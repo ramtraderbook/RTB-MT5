@@ -13,6 +13,10 @@ launched").
 here now (task 1.1) so later PRs (compilation, backtest, report
 parsing) can import a stable error hierarchy without touching this
 module again; they are not raised anywhere yet in this PR1 slice.
+
+`ProcessLaunchError` is added in PR2 (`rtb.tester.process`) — raised by
+the generic guarded launcher itself on a timeout or (when the caller
+has not opted out via `check_exit_code=False`) a non-zero exit code.
 """
 
 from __future__ import annotations
@@ -21,6 +25,7 @@ __all__ = [
     "BacktestError",
     "CompileError",
     "GuardRefusal",
+    "ProcessLaunchError",
     "ReportParseError",
     "TesterError",
 ]
@@ -46,6 +51,16 @@ class GuardRefusal(TesterError):
 class CompileError(TesterError):
     """Raised when EA compilation fails or its output cannot be
     verified (wired in a later PR — EA compilation)."""
+
+
+class ProcessLaunchError(TesterError):
+    """Raised by `rtb.tester.process.launch()` when the underlying
+    `ProcessRunner` reports a timeout, or (unless the caller passes
+    `check_exit_code=False`) a non-zero exit code. Never swallowed —
+    every timeout and every non-zero exit is surfaced through this
+    exception, carrying the exit code and captured stdout/stderr (spec
+    `tester-process-control`, requirements "Timeout enforced" and
+    "Non-zero exit surfaced, not swallowed")."""
 
 
 class BacktestError(TesterError):

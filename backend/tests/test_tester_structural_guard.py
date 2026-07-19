@@ -1,19 +1,28 @@
-"""Structural no-unguarded-spawn gate for `rtb.tester` (PR1).
+"""Structural no-unguarded-spawn gate for `rtb.tester` (PR1, extended
+PR2).
 
 A STANDING acceptance gate, not a one-time RED/GREEN pair — mirrors the
 `TestNoTradeCapabilityExists` pattern in `test_permissions.py`. It must
 keep failing the build the moment any module under
-`backend/src/rtb/tester` (other than the single future choke point,
+`backend/src/rtb/tester` (other than the single choke point,
 `rtb/tester/process.py`) imports `subprocess`, or references the MT5
 terminal/editor executable names, to spawn a process directly.
 
-No launcher exists yet in this PR1 slice (Foundation + guard only), so
-this test currently passes vacuously against `errors.py`/`guard.py`/
-`__init__.py` — it is the PR1 slice of design's "No-bypass proof"
-acceptance gate (spec `tester-launch-guard`, requirement "Single choke
-point, no bypass"). It stays in the suite unchanged as PR2+ add
-`process.py` and route every spawn through it, and is re-run again once
-`compile.py`/`backtest.py` land (tasks.md task 6.3).
+No launcher existed in the PR1 slice (Foundation + guard only), so this
+scan passed vacuously against `errors.py`/`guard.py`/`__init__.py` — it
+was the PR1 slice of design's "No-bypass proof" acceptance gate (spec
+`tester-launch-guard`, requirement "Single choke point, no bypass").
+
+PR2 adds `rtb/tester/process.py`, which now legitimately imports
+`subprocess` — the single guarded spawn choke point. This is no longer
+a vacuous pass: `TestNoUnguardedSpawnExists.
+test_process_py_is_the_single_subprocess_importer` proves BOTH sides of
+the claim at once — that `process.py` really is spawning something (not
+just excluded from the scan without ever using the exception), and that
+it is the ONLY module doing so. The scan stays in the suite unchanged
+through PR3-5 (`compile.py`/`backtest.py` must never import `subprocess`
+themselves — they call `process.launch()` instead) and is re-run again
+once those land (tasks.md task 6.3).
 
 This file intentionally never spells out the two executable names as a
 plain substring in prose above — doing so here would trip its own scan
@@ -58,10 +67,12 @@ _EXE_LITERAL_PATTERN = re.compile(r"terminal64\.exe|metaeditor64\.exe", re.IGNOR
 # This structural scan is a best-effort STANDING BACKSTOP, not the
 # real safety boundary. The real backstops are (a) `guard.py`'s path
 # canonicalization, which closes the traversal bypass this same
-# review found, and (b) PR2's launcher contract: it must spawn ONLY
-# `os.path.realpath(approved.path)`, re-verified to still be under
-# the research prefix AT SPAWN TIME — never a caller-supplied or
-# unchecked path.
+# review found, and (b) `process.py`'s `launch()` (PR2): it spawns
+# ONLY `os.path.realpath(approved.path)`, re-verified to still be
+# under the research prefix AT SPAWN TIME — never a caller-supplied
+# or unchecked path. See `backend/tests/test_tester_process.py::
+# TestSpawnTimeRealpathReVerification` for that re-verification's own
+# coverage.
 _FORBIDDEN_SPAWN_API_PATTERN = re.compile(
     r"\bos\.system\s*\("
     r"|\bos\.popen\s*\("
@@ -126,10 +137,10 @@ class TestNoUnguardedSpawnExists:
         assert not offending, "\n".join(offending)
 
     def test_alternate_spawn_apis_confined_to_future_choke_point(self) -> None:
-        """Broadened matcher applied to the real tree, same as the
-        two tests above — currently vacuously green (no such module
-        exists yet in `rtb.tester`), same standing-gate caveat as the
-        class docstring."""
+        """Broadened matcher applied to the real tree, same as the two
+        tests above — `process.py` (PR2) does not use any of these
+        alternate spawn APIs (it uses `subprocess.run` exclusively),
+        so this stays green with `process.py` present too."""
         scanned_files = _scan_target_py_files(_REPO_TESTER_SRC)
 
         offending = [
@@ -140,6 +151,27 @@ class TestNoUnguardedSpawnExists:
         ]
 
         assert not offending, "\n".join(offending)
+
+    def test_process_py_is_the_single_subprocess_importer(self) -> None:
+        """Positive half of the "single choke point" claim (PR2): now
+        that `process.py` exists and legitimately imports `subprocess`,
+        this proves the exclusion above is not a vacuous hole — exactly
+        one file under `rtb.tester` imports `subprocess`, and it is
+        `process.py`. Before PR2, this scan is UNABLE to distinguish
+        "correctly excluded" from "excluded and never actually used";
+        this test closes that gap."""
+        scanned_files = _scan_target_py_files(_REPO_TESTER_SRC)
+
+        importers = sorted(
+            py_file.name
+            for py_file in scanned_files
+            if _SUBPROCESS_IMPORT_PATTERN.search(py_file.read_text(encoding="utf-8"))
+        )
+
+        assert importers == [_ALLOWED_SPAWN_MODULE], (
+            f"expected {_ALLOWED_SPAWN_MODULE!r} to be the ONLY module under "
+            f"{_REPO_TESTER_SRC} importing subprocess, found: {importers}"
+        )
 
 
 class TestForbiddenSpawnPatternDetectsRealBypasses:
