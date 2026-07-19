@@ -1,0 +1,529 @@
+"""Thin repository layer for `rtb.storage`.
+
+One repository per table — `StrategyRepository`, `BacktestRepository`,
+`DealRepository`, `BaselineRepository` — each wrapping a
+`sqlite3.Connection` with explicit SQL and returning frozen dataclasses.
+No ORM: every query is hand-written (design decision "stdlib sqlite3 +
+repositories").
+
+`StrategyRepository.register()` enforces two uniqueness rules itself,
+inside the same transaction as the insert, rather than relying solely
+on the schema's own UNIQUE constraints surfacing an opaque
+`sqlite3.IntegrityError` (design decision "repository enforces both
+checks in-transaction ahead of the schema's own UNIQUE constraints"):
+
+- `(strategy_id, version)` must be unique -> `DuplicateStrategyVersionError`.
+- `magic_number` must be unique across the whole table -> `DuplicateMagicNumberError`.
+
+`strategy_id` is the STABLE lineage key shared across every version of
+one strategy; a new strategy *version* is registered as an entirely
+new row sharing the SAME `strategy_id`, an incremented `version`, and a
+NEW, globally unique `magic_number` — `lineage()` queries all versions
+by `strategy_id` (spec `strategy-persistence`, requirement "A New
+Strategy Version Is a New Row Sharing Strategy-ID Lineage").
+
+`BaselineRepository`'s single-active-baseline invariant is enforced by
+the schema's partial unique index
+(`idx_baselines_one_active_per_strategy`, `WHERE approved = 1`) — a
+second `approved=1` row for the same `strategy_id` raises
+`sqlite3.IntegrityError` directly from SQLite. `approve()` (PR4, Phase
+5, design decision "approve = demote-then-promote in one transaction")
+is the real approval entry point; `create()` remains the low-level
+primitive used directly by `approve()` and by tests exercising the raw
+constraint. `get_active_for_version()` (PR4) additionally joins to
+`backtests.strategy_version` so a comparison never picks up a prior
+version's baseline by accident.
+
+`rtb.storage.ingest` (PR2) is the sole writer of `backtests`/`deals`
+rows from a parsed `BacktestReport` in normal operation; the `create*`
+methods here are lower-level primitives used directly by ingestion and
+by this PR1 slice's tests.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+
+from rtb.storage.errors import DuplicateMagicNumberError, DuplicateStrategyVersionError
+
+__all__ = [
+    "Backtest",
+    "BacktestRepository",
+    "Baseline",
+    "BaselineRepository",
+    "Deal",
+    "DealRepository",
+    "Strategy",
+    "StrategyRepository",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class Strategy:
+    id: int
+    strategy_id: str
+    version: int
+    magic_number: int
+    symbol: str
+    timeframe: str
+    created_at_utc: str
+
+
+@dataclass(frozen=True, slots=True)
+class Backtest:
+    id: int
+    run_hash: str
+    strategy_id: str
+    strategy_version: int
+    magic_number: int
+    symbol: str
+    timeframe: str
+    ingested_at_utc: str
+    total_net_profit: float
+    gross_profit: float
+    gross_loss: float
+    profit_factor: float | None
+    expected_payoff: float | None
+    total_trades: int
+    max_drawdown: float | None
+    max_drawdown_percent: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class Deal:
+    id: int
+    backtest_id: int
+    seq: int
+    time_utc: str
+    deal_ticket: int
+    symbol: str
+    type: str
+    direction: str | None
+    volume: float
+    price: float
+    order_ticket: int | None
+    commission: float
+    swap: float
+    profit: float
+    balance: float | None
+    comment: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class Baseline:
+    id: int
+    strategy_id: str
+    backtest_id: int
+    analytics_json: str
+    approved: bool
+    created_at_utc: str
+
+
+_STRATEGY_COLUMNS = (
+    "id",
+    "strategy_id",
+    "version",
+    "magic_number",
+    "symbol",
+    "timeframe",
+    "created_at_utc",
+)
+
+_BACKTEST_COLUMNS = (
+    "id",
+    "run_hash",
+    "strategy_id",
+    "strategy_version",
+    "magic_number",
+    "symbol",
+    "timeframe",
+    "ingested_at_utc",
+    "total_net_profit",
+    "gross_profit",
+    "gross_loss",
+    "profit_factor",
+    "expected_payoff",
+    "total_trades",
+    "max_drawdown",
+    "max_drawdown_percent",
+)
+
+_DEAL_COLUMNS = (
+    "id",
+    "backtest_id",
+    "seq",
+    "time_utc",
+    "deal_ticket",
+    "symbol",
+    "type",
+    "direction",
+    "volume",
+    "price",
+    "order_ticket",
+    "commission",
+    "swap",
+    "profit",
+    "balance",
+    "comment",
+)
+
+_BASELINE_COLUMNS = (
+    "id",
+    "strategy_id",
+    "backtest_id",
+    "analytics_json",
+    "approved",
+    "created_at_utc",
+)
+
+
+class StrategyRepository:
+    """Repository for the `strategies` table."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    def register(
+        self,
+        *,
+        strategy_id: str,
+        version: int,
+        magic_number: int,
+        symbol: str,
+        timeframe: str,
+        created_at_utc: str,
+    ) -> Strategy:
+        """Register a new strategy version row.
+
+        `strategy_id` is the STABLE lineage key — registering a new
+        version of an existing lineage (same `strategy_id`, a new
+        `version`, a new `magic_number`) is expected and succeeds.
+
+        Raises `DuplicateStrategyVersionError` if this exact
+        `(strategy_id, version)` pair is already registered. Raises
+        `DuplicateMagicNumberError` if `magic_number` is already used by
+        any row (any strategy_id/version) — `magic_number` is unique
+        per deployed version, globally, never a shared lineage key. Both
+        checks run explicitly, in the same transaction as the insert."""
+        existing_version = self._conn.execute(
+            "SELECT 1 FROM strategies WHERE strategy_id = ? AND version = ?",
+            (strategy_id, version),
+        ).fetchone()
+        if existing_version is not None:
+            raise DuplicateStrategyVersionError(
+                f"strategy_id {strategy_id!r} version {version!r} is already registered"
+            )
+
+        existing_magic = self._conn.execute(
+            "SELECT 1 FROM strategies WHERE magic_number = ?", (magic_number,)
+        ).fetchone()
+        if existing_magic is not None:
+            raise DuplicateMagicNumberError(
+                f"magic_number {magic_number!r} is already registered"
+            )
+
+        cursor = self._conn.execute(
+            "INSERT INTO strategies "
+            "(strategy_id, version, magic_number, symbol, timeframe, created_at_utc) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (strategy_id, version, magic_number, symbol, timeframe, created_at_utc),
+        )
+        self._conn.commit()
+        return Strategy(
+            id=cursor.lastrowid,
+            strategy_id=strategy_id,
+            version=version,
+            magic_number=magic_number,
+            symbol=symbol,
+            timeframe=timeframe,
+            created_at_utc=created_at_utc,
+        )
+
+    def get(self, strategy_id: str, version: int) -> Strategy:
+        """Read one specific strategy version row by `(strategy_id,
+        version)`. Raises `KeyError` if unknown."""
+        row = self._conn.execute(
+            f"SELECT {', '.join(_STRATEGY_COLUMNS)} FROM strategies "
+            "WHERE strategy_id = ? AND version = ?",
+            (strategy_id, version),
+        ).fetchone()
+        if row is None:
+            raise KeyError((strategy_id, version))
+        return Strategy(*row)
+
+    def lineage(self, strategy_id: str) -> tuple[Strategy, ...]:
+        """All versions of the `strategy_id` lineage, ordered by
+        `version` ascending (spec `strategy-persistence`, "reading by
+        strategy_id returns ALL versions of that lineage")."""
+        rows = self._conn.execute(
+            f"SELECT {', '.join(_STRATEGY_COLUMNS)} FROM strategies "
+            "WHERE strategy_id = ? ORDER BY version ASC",
+            (strategy_id,),
+        ).fetchall()
+        return tuple(Strategy(*row) for row in rows)
+
+
+class BacktestRepository:
+    """Repository for the `backtests` table."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    def create(
+        self,
+        *,
+        run_hash: str,
+        strategy_id: str,
+        strategy_version: int,
+        magic_number: int,
+        symbol: str,
+        timeframe: str,
+        ingested_at_utc: str,
+        total_net_profit: float,
+        gross_profit: float,
+        gross_loss: float,
+        total_trades: int,
+        profit_factor: float | None = None,
+        expected_payoff: float | None = None,
+        max_drawdown: float | None = None,
+        max_drawdown_percent: float | None = None,
+    ) -> Backtest:
+        """Insert one backtest run summary row."""
+        cursor = self._conn.execute(
+            "INSERT INTO backtests "
+            "(run_hash, strategy_id, strategy_version, magic_number, symbol, timeframe, "
+            "ingested_at_utc, total_net_profit, gross_profit, gross_loss, profit_factor, "
+            "expected_payoff, total_trades, max_drawdown, max_drawdown_percent) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                run_hash,
+                strategy_id,
+                strategy_version,
+                magic_number,
+                symbol,
+                timeframe,
+                ingested_at_utc,
+                total_net_profit,
+                gross_profit,
+                gross_loss,
+                profit_factor,
+                expected_payoff,
+                total_trades,
+                max_drawdown,
+                max_drawdown_percent,
+            ),
+        )
+        self._conn.commit()
+        return self.get(cursor.lastrowid)
+
+    def get(self, backtest_id: int) -> Backtest:
+        """Read one backtest row by id. Raises `KeyError` if unknown."""
+        row = self._conn.execute(
+            f"SELECT {', '.join(_BACKTEST_COLUMNS)} FROM backtests WHERE id = ?",
+            (backtest_id,),
+        ).fetchone()
+        if row is None:
+            raise KeyError(backtest_id)
+        return Backtest(*row)
+
+    def get_by_run_hash(self, run_hash: str) -> Backtest | None:
+        """Read one backtest row by its content-hash run identity.
+        Returns `None` if no run with that hash has been ingested yet —
+        used by `rtb.storage.ingest` (PR2) to detect a re-ingest."""
+        row = self._conn.execute(
+            f"SELECT {', '.join(_BACKTEST_COLUMNS)} FROM backtests WHERE run_hash = ?",
+            (run_hash,),
+        ).fetchone()
+        return Backtest(*row) if row is not None else None
+
+
+class DealRepository:
+    """Repository for the `deals` table."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    def create_many(
+        self, backtest_id: int, deals: Iterable[Mapping[str, object]]
+    ) -> tuple[Deal, ...]:
+        """Insert every deal in `deals` linked to `backtest_id`, in a
+        single transaction. Each mapping must supply `seq`, `time_utc`,
+        `deal_ticket`, `symbol`, `type`, `direction`, `volume`, `price`,
+        `order_ticket`, `commission`, `swap`, `profit`, `balance`,
+        `comment` — matching `TesterDeal` field-for-field (spec
+        `report-ingestion`, requirement "Per-Deal Granularity Is Fully
+        Preserved")."""
+        rows = list(deals)
+        for deal in rows:
+            self._conn.execute(
+                "INSERT INTO deals "
+                "(backtest_id, seq, time_utc, deal_ticket, symbol, type, direction, volume, "
+                "price, order_ticket, commission, swap, profit, balance, comment) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    backtest_id,
+                    deal["seq"],
+                    deal["time_utc"],
+                    deal["deal_ticket"],
+                    deal["symbol"],
+                    deal["type"],
+                    deal.get("direction"),
+                    deal["volume"],
+                    deal["price"],
+                    deal.get("order_ticket"),
+                    deal["commission"],
+                    deal["swap"],
+                    deal["profit"],
+                    deal.get("balance"),
+                    deal.get("comment"),
+                ),
+            )
+        self._conn.commit()
+        return self.list_for_backtest(backtest_id)
+
+    def list_for_backtest(self, backtest_id: int) -> tuple[Deal, ...]:
+        """All deals for one backtest run, ordered by `seq` ascending
+        (document order, never `time_utc` alone — ties)."""
+        rows = self._conn.execute(
+            f"SELECT {', '.join(_DEAL_COLUMNS)} FROM deals "
+            "WHERE backtest_id = ? ORDER BY seq ASC",
+            (backtest_id,),
+        ).fetchall()
+        return tuple(Deal(*row) for row in rows)
+
+
+class BaselineRepository:
+    """Repository for the `baselines` table.
+
+    `create()` is the low-level primitive: it performs no
+    application-level demote/promote logic, relying entirely on the
+    schema's partial unique index (`idx_baselines_one_active_per_strategy`)
+    to reject a second `approved = 1` row for the same `strategy_id`
+    lineage. `approve()` (PR4, Phase 5) is the real approval entry
+    point — demote-then-promote in one transaction, manual approval
+    only, never auto-promotion (spec `baseline-comparison`, requirement
+    "Exactly One Active Baseline Per Strategy, Set by Manual Approval
+    Only"). `get_active_for_version()` (PR4) is version-aware: it
+    returns the lineage's active baseline ONLY if it was approved
+    against the exact strategy version asked for, so a newly
+    registered version starts with no active baseline even though the
+    lineage's `approved = 1` row (still keyed by `strategy_id` alone)
+    has not moved (spec requirement "Baseline Does Not Carry Over
+    Across Strategy Versions Automatically").
+    """
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    def create(
+        self,
+        *,
+        strategy_id: str,
+        backtest_id: int,
+        analytics_json: str,
+        created_at_utc: str,
+        approved: bool | int = False,
+    ) -> Baseline:
+        """Insert one baseline row. Raises `sqlite3.IntegrityError` if
+        `approved` is truthy and `strategy_id` already has another
+        `approved = 1` row (partial unique index
+        `idx_baselines_one_active_per_strategy`)."""
+        approved_int = int(bool(approved))
+        cursor = self._conn.execute(
+            "INSERT INTO baselines "
+            "(strategy_id, backtest_id, analytics_json, approved, created_at_utc) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (strategy_id, backtest_id, analytics_json, approved_int, created_at_utc),
+        )
+        self._conn.commit()
+        return self.get(cursor.lastrowid)
+
+    def get(self, baseline_id: int) -> Baseline:
+        """Read one baseline row by id. Raises `KeyError` if unknown."""
+        row = self._conn.execute(
+            f"SELECT {', '.join(_BASELINE_COLUMNS)} FROM baselines WHERE id = ?",
+            (baseline_id,),
+        ).fetchone()
+        if row is None:
+            raise KeyError(baseline_id)
+        return self._row_to_baseline(row)
+
+    def get_active(self, strategy_id: str) -> Baseline | None:
+        """The currently active (`approved = 1`) baseline for
+        `strategy_id`, or `None` if it has no active baseline."""
+        row = self._conn.execute(
+            f"SELECT {', '.join(_BASELINE_COLUMNS)} FROM baselines "
+            "WHERE strategy_id = ? AND approved = 1",
+            (strategy_id,),
+        ).fetchone()
+        return self._row_to_baseline(row) if row is not None else None
+
+    def get_active_for_version(self, strategy_id: str, version: int) -> Baseline | None:
+        """The active (`approved = 1`) baseline for `strategy_id`'s
+        lineage, but ONLY if its approved run was ingested against
+        this exact `version` — joins to `backtests.strategy_version`
+        through `backtest_id`. A newly registered strategy version
+        starts with no active baseline, even while a PRIOR version's
+        baseline is still the lineage's one `approved = 1` row (spec
+        `baseline-comparison`, requirement "Baseline Does Not Carry
+        Over Across Strategy Versions Automatically") — callers that
+        need a version-specific answer MUST use this method, never
+        `get_active()` alone."""
+        row = self._conn.execute(
+            "SELECT b.id, b.strategy_id, b.backtest_id, b.analytics_json, b.approved, "
+            "b.created_at_utc FROM baselines b "
+            "JOIN backtests t ON t.id = b.backtest_id "
+            "WHERE b.strategy_id = ? AND b.approved = 1 AND t.strategy_version = ?",
+            (strategy_id, version),
+        ).fetchone()
+        return self._row_to_baseline(row) if row is not None else None
+
+    def approve(
+        self,
+        *,
+        strategy_id: str,
+        backtest_id: int,
+        analytics_json: str,
+        created_at_utc: str,
+    ) -> Baseline:
+        """Approve one run's analytics as the active baseline for
+        `strategy_id`'s lineage — demote-then-promote in ONE
+        transaction (design decision "approve = demote-then-promote in
+        one transaction"): any existing `approved = 1` row for this
+        `strategy_id` is demoted (`approved = 0`) BEFORE the new row is
+        inserted as `approved = 1`, in the same implicit transaction
+        (both statements share the one `commit()` below), so the
+        partial unique index (`idx_baselines_one_active_per_strategy`)
+        never sees two `approved = 1` rows for the same lineage.
+
+        Manual approval ONLY — this is the sole path that ever sets
+        `approved = 1`; nothing in `rtb.storage`/`rtb.analytics`
+        auto-promotes a "best" run (spec `baseline-comparison`,
+        requirement "Exactly One Active Baseline Per Strategy, Set by
+        Manual Approval Only")."""
+        self._conn.execute(
+            "UPDATE baselines SET approved = 0 WHERE strategy_id = ? AND approved = 1",
+            (strategy_id,),
+        )
+        cursor = self._conn.execute(
+            "INSERT INTO baselines "
+            "(strategy_id, backtest_id, analytics_json, approved, created_at_utc) "
+            "VALUES (?, ?, ?, 1, ?)",
+            (strategy_id, backtest_id, analytics_json, created_at_utc),
+        )
+        self._conn.commit()
+        return self.get(cursor.lastrowid)
+
+    @staticmethod
+    def _row_to_baseline(row: tuple[object, ...]) -> Baseline:
+        (id_, strategy_id, backtest_id, analytics_json, approved, created_at_utc) = row
+        return Baseline(
+            id=id_,
+            strategy_id=strategy_id,
+            backtest_id=backtest_id,
+            analytics_json=analytics_json,
+            approved=bool(approved),
+            created_at_utc=created_at_utc,
+        )
