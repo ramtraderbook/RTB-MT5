@@ -14,19 +14,23 @@
 # here but not installed locally still loads, marked `installed: false`
 # by the registry loader (never a hard failure).
 
+# Research-terminal paths use the `C:/MT5/Research-<NN>` convention that the
+# tester launch guard enforces as its research path prefix (see
+# `rtb.tester.guard.DEFAULT_RESEARCH_PREFIX`). Demo/real terminals live under
+# `C:/MT5/Darwinex-*`, physically separated from the research tree.
 terminals:
   - id: research_01
-    path: "C:/MT5/research_01/terminal64.exe"
+    path: "C:/MT5/Research-01/terminal64.exe"
     mode: research
 
   - id: research_02
-    path: "C:/MT5/research_02/terminal64.exe"
+    path: "C:/MT5/Research-02/terminal64.exe"
     mode: research
 
   - id: darwinex_demo
-    path: "C:/MT5/darwinex_demo/terminal64.exe"
+    path: "C:/MT5/Darwinex-Demo/terminal64.exe"
     mode: audit_readonly
 
   - id: darwinex_real
-    path: "C:/MT5/darwinex_real/terminal64.exe"
+    path: "C:/MT5/Darwinex-Real/terminal64.exe"
     mode: audit_readonly
