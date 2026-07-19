@@ -1,0 +1,56 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# --- Virtual environments ---
+.venv/
+venv/
+env/
+ENV/
+
+# --- Test / coverage / tooling caches ---
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+.cache/
+
+# --- Environment / secrets ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+
+# --- IDE / editor ---
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# --- MT5 / terminal artifacts ---
+*.ex5
+*.ex4
+MQL5/Files/
+MQL5/Logs/
+terminal.ini
+*.set
+
+# --- Frontend (placeholder, Phase 8 will expand) ---
+node_modules/
+frontend/dist/
+frontend/build/
+
+# --- Misc ---
+*.log

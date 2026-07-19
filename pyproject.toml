@@ -1,0 +1,42 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "rtb"
+version = "0.1.0"
+description = "RTB-MT5 — automated research factory (System A) and user-controlled demo/real trading (System B) on top of MetaTrader 5."
+readme = "README.md"
+requires-python = ">=3.14,<3.15"
+license = { text = "MIT" }
+dependencies = [
+    "MetaTrader5>=5.0.5735",
+    "mcp>=1.28.1",
+    "pydantic>=2",
+    "PyYAML>=6",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    "ruff>=0.8",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["backend/src/rtb"]
+
+[tool.ruff]
+target-version = "py314"
+line-length = 100
+src = ["backend/src", "backend/tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["backend/tests"]
+pythonpath = ["backend/src", "backend"]
+markers = [
+    "mt5live: requires a real, running MT5 terminal (skipped by default)",
+]
+addopts = "-m 'not mt5live'"
