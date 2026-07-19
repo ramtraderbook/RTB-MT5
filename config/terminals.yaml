@@ -1,0 +1,32 @@
+# Terminal registry (Phase 1, PR3).
+#
+# Each entry declares only `id`, `path`, and `mode` — NO credentials.
+# `login`, `server`, and `password` MUST be sourced from the environment
+# or a secret store, never from this file (spec `terminal-registry`,
+# requirement "Config Schema Excludes Credentials"). The registry loader
+# rejects any entry that contains a credential-shaped field.
+#
+# `mode` must be one of:
+#   - research        # compile/backtest/optimize only, no execution
+#   - audit_readonly  # account/history/market/position reads only
+#
+# `path` does not need to exist on this machine: a terminal declared
+# here but not installed locally still loads, marked `installed: false`
+# by the registry loader (never a hard failure).
+
+terminals:
+  - id: research_01
+    path: "C:/MT5/research_01/terminal64.exe"
+    mode: research
+
+  - id: research_02
+    path: "C:/MT5/research_02/terminal64.exe"
+    mode: research
+
+  - id: darwinex_demo
+    path: "C:/MT5/darwinex_demo/terminal64.exe"
+    mode: audit_readonly
+
+  - id: darwinex_real
+    path: "C:/MT5/darwinex_real/terminal64.exe"
+    mode: audit_readonly
