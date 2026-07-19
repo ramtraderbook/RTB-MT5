@@ -1,0 +1,327 @@
+"""Tests for the MCP server skeleton (PR5, Phase 5, task 5.2).
+
+Covers spec `mt5-readonly-client` requirement "MCP Server Skeleton
+Exposes Only Read Tools" and spec `terminal-permissions` requirement
+"Trade Mutation Capability Is Structurally Absent, Not Flag-Disabled"
+for the MCP layer specifically: a server built for an `audit_readonly`
+terminal registers no trade tool, a `research` terminal registers its
+declared analysis-capability placeholders but still cannot place a live
+trade, and the dispatch mechanism itself has no generic passthrough to
+`connection.api` that a crafted tool name could reach.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+
+from rtb.mcp.server import RtbMcpServer, ToolNotFoundError
+from rtb.mt5client.connection import MT5Connection
+from rtb.mt5client.types import TerminalConnectionConfig
+from rtb.registry.models import Mode, TerminalConfig
+
+_MCP_PACKAGE_DIR = Path(__file__).resolve().parents[2] / "backend" / "src" / "rtb" / "mcp"
+
+# Structural generic-dispatch tripwire patterns (Phase 1 final integration
+# risk review, item 3 — `rtb-mt5/phase2-tester-safety-constraint`). The
+# original scan only matched the literal `getattr(..., .api)` spelling,
+# which is evadable by aliasing (`api = conn.api; getattr(api, name)`),
+# `operator.attrgetter`, or `.__getattribute__(name)`. This list flags
+# every spelling of "look up an attribute by a name computed at runtime"
+# that this codebase never has a legitimate reason to use in the `mcp`
+# package: the builtin `getattr(` call in ANY form (not just the `.api`
+# spelling), `operator.attrgetter` (with or without an immediate call),
+# `attrgetter(` on its own (covers `from operator import attrgetter`),
+# and `.__getattribute__(` (the dunder bypass around `__getattr__`).
+#
+# IMPORTANT — soundness note: this scan is a SECONDARY source tripwire,
+# not a soundness proof. It is a regex over source text; a sufficiently
+# obfuscated dynamic-dispatch construction (e.g. built from string
+# concatenation, `eval`, or reflection through a third module) could
+# still evade it. The PRIMARY runtime enforcement is
+# `ReadOnlyMT5Proxy`'s allowlist (`mt5client/connection.py`), which makes
+# trade methods structurally unreachable through `connection.api`
+# regardless of how a caller's code tries to reach them — this scan only
+# raises the bar against straightforward generic-dispatch code being
+# written in the `mcp` package in the first place.
+_FORBIDDEN_DISPATCH_PATTERNS = [
+    re.compile(r"getattr\([^)]*\.api\b"),  # original, narrower spelling
+    re.compile(r"getattr\("),  # any bare getattr(...) call at all
+    re.compile(r"operator\.attrgetter"),
+    re.compile(r"\battrgetter\("),
+    re.compile(r"\.__getattribute__\("),
+]
+
+
+def _scan_mcp_package_py_files(directory: Path) -> list[Path]:
+    """Return every `.py` file under the `rtb.mcp` package.
+
+    Vacuous-pass guard, matching the same pattern used by
+    `test_permissions.py`'s structural source scan: raises
+    `AssertionError` if `directory` is missing/not a directory, or
+    contains zero `.py` files. A scan over zero files vacuously passes
+    and proves nothing."""
+    assert directory.is_dir(), (
+        f"{directory} must exist and be a directory; the structural "
+        "source scan cannot prove anything if its target directory is "
+        "missing."
+    )
+    scanned_files = list(directory.rglob("*.py"))
+    assert scanned_files, (
+        f"Structural source scan found zero .py files under {directory} "
+        "— a scan over zero files vacuously passes and proves nothing; "
+        "this must fail instead of silently green-lighting an empty scan."
+    )
+    return scanned_files
+
+
+_TRADE_LIKE_TOOL_NAMES = [
+    "place_order",
+    "order_send",
+    "close_position",
+    "modify_position",
+    "buy",
+    "sell",
+]
+
+
+def _connected(fake_mt5) -> MT5Connection:
+    conn = MT5Connection(api=fake_mt5, cfg=TerminalConnectionConfig(path=None, installed=True))
+    conn.connect()
+    return conn
+
+
+class _CallCountingMT5Spy:
+    """Wraps a `FakeMT5` double and counts every call actually made
+    through it, regardless of which allowlisted method name is used.
+
+    Used to prove a placeholder handler (`compile`/`backtest`/
+    `optimize`) makes ZERO calls on the underlying MT5 double — not just
+    that its response text happens to say "not implemented". Forwarded
+    through `MT5Connection` -> `ReadOnlyMT5Proxy` like any other injected
+    API object, so this spy sees exactly the calls that actually reach
+    the wrapped fake.
+    """
+
+    def __init__(self, target: object) -> None:
+        self._target = target
+        self.call_count = 0
+
+    def __getattr__(self, name: str) -> object:
+        attr = getattr(self._target, name)
+        if not callable(attr):
+            return attr
+
+        def _counted(*args: object, **kwargs: object) -> object:
+            self.call_count += 1
+            return attr(*args, **kwargs)
+
+        return _counted
+
+
+def _terminal_config(mode: Mode, terminal_id: str) -> TerminalConfig:
+    return TerminalConfig(
+        id=terminal_id, path="C:/MT5/x/terminal64.exe", mode=mode, installed=False
+    )
+
+
+class TestAuditReadonlyServerRegistersOnlyReadTools:
+    """Spec scenario: Tool registry contains only read tools / No trade
+    tool reachable on demo|real."""
+
+    def test_registered_tool_names_are_exactly_the_three_read_tools(self, fake_mt5) -> None:
+        cfg = _terminal_config(Mode.AUDIT_READONLY, "darwinex_demo")
+        server = RtbMcpServer(cfg, _connected(fake_mt5))
+
+        assert server.tool_names == {"read_account", "read_history", "read_market"}
+
+    @pytest.mark.parametrize("trade_name", _TRADE_LIKE_TOOL_NAMES)
+    def test_trade_like_tool_call_fails_as_tool_not_found(self, fake_mt5, trade_name) -> None:
+        cfg = _terminal_config(Mode.AUDIT_READONLY, "darwinex_real")
+        server = RtbMcpServer(cfg, _connected(fake_mt5))
+
+        with pytest.raises(ToolNotFoundError, match=re.escape(trade_name)):
+            server.dispatch(trade_name, {})
+
+    def test_no_analysis_placeholder_tool_registered_for_audit_readonly(self, fake_mt5) -> None:
+        cfg = _terminal_config(Mode.AUDIT_READONLY, "darwinex_demo")
+        server = RtbMcpServer(cfg, _connected(fake_mt5))
+
+        assert "compile" not in server.tool_names
+        assert "backtest" not in server.tool_names
+        assert "optimize" not in server.tool_names
+
+
+class TestNoGenericDispatchEntryPoint:
+    """The registered tool names must be a subset of the read-capability
+    handler names, and there must be no code path where an arbitrary
+    method name reaches `connection.api` (no `getattr(..., name)`-style
+    passthrough anywhere in the server module)."""
+
+    def test_registered_tool_names_are_subset_of_known_capability_tool_names(
+        self, fake_mt5
+    ) -> None:
+        known_tool_names = {
+            "read_account",
+            "read_history",
+            "read_market",
+            "compile",
+            "backtest",
+            "optimize",
+        }
+        for mode, terminal_id in (
+            (Mode.RESEARCH, "research_01"),
+            (Mode.AUDIT_READONLY, "darwinex_demo"),
+        ):
+            cfg = _terminal_config(mode, terminal_id)
+            server = RtbMcpServer(cfg, _connected(fake_mt5))
+            assert server.tool_names.issubset(known_tool_names)
+
+    def test_server_module_source_has_no_generic_attribute_passthrough(self) -> None:
+        """Phase 1 final integration risk review, item 3
+        (`rtb-mt5/phase2-tester-safety-constraint`): the original scan
+        only matched the literal `getattr(..., .api)` spelling, which is
+        evadable by aliasing (`api = conn.api; getattr(api, name)`),
+        `operator.attrgetter`, or `.__getattribute__(name)`. This test
+        now scans EVERY `.py` file in the `rtb.mcp` package (not just
+        `server.py`) against the broader `_FORBIDDEN_DISPATCH_PATTERNS`
+        list, which additionally flags any bare `getattr(` call,
+        `operator.attrgetter`, standalone `attrgetter(`, and
+        `.__getattribute__(`.
+
+        SOUNDNESS NOTE: `ReadOnlyMT5Proxy`'s runtime allowlist
+        (`mt5client/connection.py`) is the PRIMARY enforcement — it makes
+        trade methods structurally unreachable through `connection.api`
+        no matter how a caller's code tries to reach them. This source
+        scan is a SECONDARY tripwire on top of that, not a soundness
+        proof by itself: it operates on source text and can in principle
+        be evaded by a sufficiently obfuscated construction (e.g. built
+        from string concatenation or `eval`). Its job is to make the
+        straightforward, common forms of generic dispatch fail the build
+        immediately if ever introduced into this package.
+        """
+        scanned_files = _scan_mcp_package_py_files(_MCP_PACKAGE_DIR)
+
+        offending: list[str] = []
+        for py_file in scanned_files:
+            text = py_file.read_text(encoding="utf-8")
+            for pattern in _FORBIDDEN_DISPATCH_PATTERNS:
+                if pattern.search(text):
+                    offending.append(f"{py_file}: matches {pattern.pattern!r}")
+
+        assert not offending, (
+            "the rtb.mcp package must never contain a generic dynamic-"
+            "attribute-lookup passthrough (getattr(...), "
+            "operator.attrgetter, attrgetter(...), or "
+            ".__getattribute__(...)); every tool must dispatch through "
+            "an explicit, hand-written handler.\n" + "\n".join(offending)
+        )
+
+
+class TestResearchServerRegistersPlaceholdersButNoTrade:
+    """Spec scenario: research mode also cannot place live trades — the
+    analysis-capability tools (compile/backtest/optimize) register as
+    declared placeholders, not wired to any execution, and no trade tool
+    is ever reachable."""
+
+    def test_research_server_registers_read_and_placeholder_tools(self, fake_mt5) -> None:
+        cfg = _terminal_config(Mode.RESEARCH, "research_01")
+        server = RtbMcpServer(cfg, _connected(fake_mt5))
+
+        assert server.tool_names == {
+            "read_account",
+            "read_history",
+            "read_market",
+            "compile",
+            "backtest",
+            "optimize",
+        }
+
+    def test_placeholder_tools_return_not_implemented_and_do_not_execute(self, fake_mt5) -> None:
+        cfg = _terminal_config(Mode.RESEARCH, "research_02")
+        spy = _CallCountingMT5Spy(fake_mt5)
+        server = RtbMcpServer(cfg, _connected(spy))
+
+        # `_connected()` already called `initialize()` once during
+        # `connect()` — capture that baseline so the per-tool assertion
+        # below proves each placeholder handler makes ZERO *further*
+        # calls on the underlying fake (any method, not just
+        # initialize/shutdown), making the "do_not_execute" half of this
+        # test's name real instead of only checking response text.
+        calls_after_connect = spy.call_count
+
+        for tool_name in ("compile", "backtest", "optimize"):
+            result = server.dispatch(tool_name, {})
+            combined_text = " ".join(item.text for item in result)
+            assert "not implemented" in combined_text.lower()
+            assert spy.call_count == calls_after_connect
+
+    @pytest.mark.parametrize("trade_name", _TRADE_LIKE_TOOL_NAMES)
+    def test_research_server_still_cannot_place_a_live_trade(self, fake_mt5, trade_name) -> None:
+        cfg = _terminal_config(Mode.RESEARCH, "research_01")
+        server = RtbMcpServer(cfg, _connected(fake_mt5))
+
+        with pytest.raises(ToolNotFoundError):
+            server.dispatch(trade_name, {})
+
+
+class TestLiveConnectSkippedByDefault:
+    """Task 5.7: an optional live-connect test against a REAL, running MT5
+    terminal. Marked `@pytest.mark.mt5live` and skipped by default via
+    `pyproject.toml`'s `addopts = "-m 'not mt5live'"` (design's Testing
+    Strategy, "Live connect optional") — this suite never requires a
+    real terminal to pass. Only exercised when run explicitly with
+    `pytest -m mt5live` on a machine with MetaTrader5 installed and at
+    least one terminal from `config/terminals.yaml` present on disk."""
+
+    @pytest.mark.mt5live
+    def test_real_terminal_connect_and_read_account_via_mcp_server(self) -> None:
+        import MetaTrader5 as mt5
+
+        from rtb.registry.loader import load_registry
+
+        registry_path = Path(__file__).resolve().parents[2] / "config" / "terminals.yaml"
+        registry = load_registry(registry_path)
+        cfg = next((c for c in registry if c.installed), None)
+        if cfg is None:
+            pytest.skip(
+                "No installed terminal found in config/terminals.yaml on this machine."
+            )
+
+        conn = MT5Connection(
+            api=mt5, cfg=TerminalConnectionConfig(path=cfg.path, installed=cfg.installed)
+        )
+        conn.connect()
+        try:
+            server = RtbMcpServer(cfg, conn)
+            result = server.dispatch("read_account", {})
+            assert result
+        finally:
+            conn.disconnect()
+
+
+class TestReadToolsCallConcreteReadHandlers:
+    """Sanity: the registered read tools are genuinely wired to the
+    read-only client, not stubs — proves task 5.1's "each Capability maps
+    to a specific, explicitly-written handler that calls a concrete read
+    method on the read-only client"."""
+
+    def test_read_account_tool_returns_account_snapshot(self, fake_mt5) -> None:
+        cfg = _terminal_config(Mode.AUDIT_READONLY, "darwinex_demo")
+        server = RtbMcpServer(cfg, _connected(fake_mt5))
+
+        result = server.dispatch("read_account", {})
+
+        combined_text = " ".join(item.text for item in result)
+        assert "12345" in combined_text  # fake_mt5's account login
+
+    def test_read_market_tool_returns_symbol_snapshot(self, fake_mt5) -> None:
+        cfg = _terminal_config(Mode.AUDIT_READONLY, "darwinex_demo")
+        server = RtbMcpServer(cfg, _connected(fake_mt5))
+
+        result = server.dispatch("read_market", {})
+
+        combined_text = " ".join(item.text for item in result)
+        assert "EURUSD" in combined_text

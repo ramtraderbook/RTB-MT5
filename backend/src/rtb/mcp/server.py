@@ -1,0 +1,305 @@
+"""MCP server skeleton.
+
+`RtbMcpServer` registers MCP tools EXCLUSIVELY from
+`permissions.factory.build_toolset()`'s output, keyed by `Capability`
+enum members. Every `Capability` a terminal's toolset grants maps to
+one specific, explicitly-written handler function that either calls a
+concrete read method on the read-only `mt5client` package (for
+`READ_ACCOUNT`/`READ_HISTORY`/`READ_MARKET`), or returns a declared
+"not implemented in Phase 1 / Phase 2" placeholder (for `COMPILE`/
+`BACKTEST`/`OPTIMIZE` — permission declarations only in this phase,
+per spec `terminal-permissions`; never wired to any compiler/tester/
+optimizer execution path).
+
+Safety wiring (adversarial risk-review requirement, and spec
+`mt5-readonly-client` requirement "MCP Server Skeleton Exposes Only
+Read Tools" / spec `terminal-permissions` requirement "Trade Mutation
+Capability Is Structurally Absent, Not Flag-Disabled"):
+
+- `dispatch()` is a CLOSED dict lookup (`self._tool_definitions.get(name)`)
+  over the handlers built from this server's own `ToolSet`. There is NO
+  generic-forwarding call — one built on Python's built-in dynamic
+  attribute-lookup facility, keyed by an arbitrary tool/method name,
+  reaching `connection`'s API object — anywhere in this module. This
+  applies to every spelling of that facility (the builtin form, the
+  dunder form, and `operator`'s callable-object form), not just one.
+  `TestNoGenericDispatchEntryPoint` in `backend/tests/test_mcp_server.py`
+  scans the whole `rtb.mcp` package's source for those patterns and
+  fails the build if one is ever introduced. That scan is a SECONDARY
+  source tripwire, not a soundness proof — it can be evaded by an
+  attacker willing to write obfuscated code; the PRIMARY runtime
+  enforcement is `ReadOnlyMT5Proxy`'s allowlist (`mt5client/connection.py`),
+  which makes trade methods structurally unreachable through
+  `connection.api` regardless of how a caller tries to reach them.
+- A server built for a terminal whose mode grants only read capabilities
+  (`audit_readonly`) therefore has no trade tool registered — there is no
+  trade `Capability` member (see `permissions/capabilities.py`) and thus
+  no trade handler exists to be registered, for ANY mode.
+- `ReadOnlyMT5Proxy` (`mt5client/connection.py`, PR4.5) remains the last
+  line of defense even if this module's registration discipline is ever
+  violated: `connection.api` structurally cannot reach a trade/order-
+  mutation method regardless of what name a caller requests.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from dataclasses import asdict
+from datetime import datetime
+from typing import NamedTuple
+
+from mcp import types
+from mcp.server.lowlevel import Server
+
+from rtb.mt5client import account, history, market
+from rtb.mt5client.connection import MT5Connection
+from rtb.permissions.capabilities import Capability
+from rtb.permissions.factory import build_toolset
+from rtb.registry.models import TerminalConfig
+
+__all__ = ["RtbMcpServer", "ToolNotFoundError"]
+
+_ToolHandler = Callable[[MT5Connection, dict[str, object]], list[types.TextContent]]
+
+
+class ToolNotFoundError(LookupError):
+    """Raised when a client calls a tool name that was never registered
+    for this server.
+
+    Structural, not permission-based: the tool object simply does not
+    exist in `self._tool_definitions` — there is no permission check to
+    fail, because nothing was ever built to reach (spec
+    `terminal-permissions`, requirement "Trade Mutation Capability Is
+    Structurally Absent, Not Flag-Disabled": "the call fails with 'tool
+    not found', proving the tool was never registered, not 'permission
+    denied'")."""
+
+
+class _ToolDefinition(NamedTuple):
+    tool: types.Tool
+    handler: _ToolHandler
+
+
+def _text_result(payload: object) -> list[types.TextContent]:
+    """Wrap a JSON-serializable payload as a single MCP text content
+    block."""
+    return [types.TextContent(type="text", text=json.dumps(payload, default=str))]
+
+
+def _handle_read_account(
+    connection: MT5Connection, arguments: dict[str, object]
+) -> list[types.TextContent]:
+    """Concrete read handler for `Capability.READ_ACCOUNT` — calls
+    `mt5client.account.get_account_info()`. No other code path reaches
+    this handler."""
+    info = account.get_account_info(connection)
+    return _text_result(asdict(info))
+
+
+def _parse_date(arguments: dict[str, object], key: str, default: datetime) -> datetime:
+    value = arguments.get(key)
+    if value is None:
+        return default
+    if isinstance(value, datetime):
+        return value
+    return datetime.fromisoformat(str(value))
+
+
+def _handle_read_history(
+    connection: MT5Connection, arguments: dict[str, object]
+) -> list[types.TextContent]:
+    """Concrete read handler for `Capability.READ_HISTORY` — calls
+    `mt5client.history.get_deals()` / `get_orders_history()`. Optional
+    `date_from`/`date_to` ISO-8601 arguments; defaults to the Unix epoch
+    through now."""
+    date_from = _parse_date(arguments, "date_from", datetime.fromtimestamp(0))
+    date_to = _parse_date(arguments, "date_to", datetime.now())
+    deals = history.get_deals(connection, date_from, date_to)
+    orders = history.get_orders_history(connection, date_from, date_to)
+    return _text_result(
+        {
+            "deals": [asdict(d) for d in deals],
+            "orders": [asdict(o) for o in orders],
+        }
+    )
+
+
+def _handle_read_market(
+    connection: MT5Connection, arguments: dict[str, object]
+) -> list[types.TextContent]:
+    """Concrete read handler for `Capability.READ_MARKET` — calls
+    `mt5client.market.list_symbols()`, `list_open_positions()`, and
+    `list_open_orders()`. A read-only market/positions snapshot."""
+    return _text_result(
+        {
+            "symbols": market.list_symbols(connection),
+            "open_positions": [asdict(p) for p in market.list_open_positions(connection)],
+            "open_orders": [asdict(o) for o in market.list_open_orders(connection)],
+        }
+    )
+
+
+def _placeholder_handler(capability_name: str) -> _ToolHandler:
+    """Build a declared placeholder handler for a research-analysis
+    capability (`COMPILE`/`BACKTEST`/`OPTIMIZE`).
+
+    Returns a fixed "not implemented" result — it never calls any
+    compiler, tester, or optimizer, and never touches `connection` or
+    `connection.api`. Wiring these to a real execution path is deferred
+    to a later phase (see docs/ROADMAP.md; spec `terminal-permissions`,
+    requirement "research Mode Declares Compile/Backtest/Optimize, No
+    Execution").
+    """
+
+    def _handler(
+        connection: MT5Connection, arguments: dict[str, object]
+    ) -> list[types.TextContent]:
+        del connection, arguments  # unused: placeholder never executes anything
+        return _text_result(
+            {
+                "status": "not_implemented",
+                "message": (
+                    f"{capability_name} is not implemented in Phase 1 / Phase 2 — "
+                    "declared as a permission only; no compiler/tester/optimizer "
+                    "execution path exists yet."
+                ),
+            }
+        )
+
+    return _handler
+
+
+# Capability -> (tool definition), built ONCE at import time. This is the
+# ONLY table `RtbMcpServer` consults to turn a granted `Capability` into a
+# registered tool + handler. There is no other registration path.
+_CAPABILITY_TOOL_DEFINITIONS: dict[Capability, _ToolDefinition] = {
+    Capability.READ_ACCOUNT: _ToolDefinition(
+        tool=types.Tool(
+            name="read_account",
+            description="Read the connected terminal's current account info (read-only).",
+            inputSchema={"type": "object", "properties": {}},
+        ),
+        handler=_handle_read_account,
+    ),
+    Capability.READ_HISTORY: _ToolDefinition(
+        tool=types.Tool(
+            name="read_history",
+            description=(
+                "Read closed-deal and historical-order records for a date range (read-only)."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "date_from": {"type": "string", "format": "date-time"},
+                    "date_to": {"type": "string", "format": "date-time"},
+                },
+            },
+        ),
+        handler=_handle_read_history,
+    ),
+    Capability.READ_MARKET: _ToolDefinition(
+        tool=types.Tool(
+            name="read_market",
+            description=(
+                "Read tradable symbols, open positions, and open orders (read-only snapshot)."
+            ),
+            inputSchema={"type": "object", "properties": {}},
+        ),
+        handler=_handle_read_market,
+    ),
+    Capability.COMPILE: _ToolDefinition(
+        tool=types.Tool(
+            name="compile",
+            description="Compile a research strategy. Declared placeholder — not implemented yet.",
+            inputSchema={"type": "object", "properties": {}},
+        ),
+        handler=_placeholder_handler("compile"),
+    ),
+    Capability.BACKTEST: _ToolDefinition(
+        tool=types.Tool(
+            name="backtest",
+            description="Run a strategy backtest. Declared placeholder — not implemented yet.",
+            inputSchema={"type": "object", "properties": {}},
+        ),
+        handler=_placeholder_handler("backtest"),
+    ),
+    Capability.OPTIMIZE: _ToolDefinition(
+        tool=types.Tool(
+            name="optimize",
+            description="Run a strategy optimization. Declared placeholder — not implemented yet.",
+            inputSchema={"type": "object", "properties": {}},
+        ),
+        handler=_placeholder_handler("optimize"),
+    ),
+}
+
+
+class RtbMcpServer:
+    """MCP server skeleton for one terminal.
+
+    Registers exactly one tool per `Capability` present in
+    `build_toolset(cfg).capabilities` — nothing more, nothing derived
+    from anywhere else. A terminal whose mode grants only read
+    capabilities (`audit_readonly`) ends up with only read tools
+    registered; there is no trade `Capability` member in this codebase,
+    so no trade tool can ever be registered for any mode.
+    """
+
+    def __init__(self, cfg: TerminalConfig, connection: MT5Connection) -> None:
+        self._cfg = cfg
+        self._connection = connection
+        toolset = build_toolset(cfg)
+        self._tool_definitions: dict[str, _ToolDefinition] = {
+            _CAPABILITY_TOOL_DEFINITIONS[capability].tool.name: _CAPABILITY_TOOL_DEFINITIONS[
+                capability
+            ]
+            for capability in toolset.capabilities
+        }
+        self._mcp_server: Server = Server(name=f"rtb-mcp-{cfg.id}")
+        self._register_handlers()
+
+    @property
+    def tool_names(self) -> frozenset[str]:
+        """The exact set of tool names registered for this terminal —
+        derived only from its granted `Capability` set."""
+        return frozenset(self._tool_definitions)
+
+    @property
+    def mcp_server(self) -> Server:
+        """The underlying low-level `mcp` SDK server instance, wired via
+        `list_tools()`/`call_tool()` to this server's closed dispatch
+        table."""
+        return self._mcp_server
+
+    def dispatch(
+        self, name: str, arguments: dict[str, object] | None = None
+    ) -> list[types.TextContent]:
+        """Explicit, closed dispatch: look up `name` in the tool
+        definitions built from THIS server's own toolset and call its
+        hand-written handler.
+
+        Raises `ToolNotFoundError` for any name not present in
+        `self._tool_definitions` — including every trade-like name
+        (`place_order`, `order_send`, `buy`, `sell`, ...), because no
+        trade `Capability`/handler exists anywhere to have been
+        registered. This method NEVER forwards `name` through a generic
+        attribute-lookup builtin to `self._connection`'s API object or
+        any other object; every reachable branch is a named function
+        chosen from a fixed dict.
+        """
+        definition = self._tool_definitions.get(name)
+        if definition is None:
+            raise ToolNotFoundError(f"tool not found: {name!r}")
+        return definition.handler(self._connection, arguments or {})
+
+    def _register_handlers(self) -> None:
+        tool_definitions = self._tool_definitions
+
+        @self._mcp_server.list_tools()
+        async def _list_tools() -> list[types.Tool]:
+            return [definition.tool for definition in tool_definitions.values()]
+
+        @self._mcp_server.call_tool()
+        async def _call_tool(name: str, arguments: dict[str, object]) -> list[types.TextContent]:
+            return self.dispatch(name, arguments)
