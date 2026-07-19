@@ -12,6 +12,8 @@ license = { text = "MIT" }
 dependencies = [
     "MetaTrader5>=5.0.5735",
     "mcp>=1.28.1",
+    "numpy>=2.3",
+    "pandas>=2.3",
     "pydantic>=2",
     "PyYAML>=6",
 ]
