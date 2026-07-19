@@ -1,0 +1,53 @@
+"""Deterministic deal analytics for RTB-MT5 (Phase 3 — COMPLETE, PR3-PR4).
+
+`rtb.analytics` wraps `pandas`/`numpy` pure functions over deals
+already loaded from `rtb.storage`'s repositories (design's "Two
+strictly separated packages" decision) -- this package issues no SQL
+of its own and never touches `sqlite3` directly.
+
+- `pairing.py`: FIFO per-symbol entry/exit deal pairing into `Trade`
+  slices, with an explicit no-guess `pairing_ok=False` fallback for
+  ambiguous/unpairable sequences.
+- `deals.py`: `compute_deal_analytics()` -- the full deterministic
+  metric set (net profit, profit factor, max drawdown, trade count,
+  win rate, avg/median trade duration, commission+swap cost,
+  long/short bias, monthly breakdown) over one backtest run's deals.
+- `models.py`: frozen, JSON-serializable dataclasses (`Trade`,
+  `PairingResult`, `MonthlyMetrics`, `DealAnalytics`) shared by both.
+- `baseline.py` (PR4): `compare_to_baseline()` -- per-metric raw +
+  percentage deviation between two `DealAnalytics`, NO pass/fail
+  threshold (Phase 7 audit-policy scope); `compare_run_to_active_baseline()`
+  -- the storage-aware wrapper that looks up and recomputes the active
+  baseline via `rtb.storage.repositories.BaselineRepository`.
+
+Public API re-exported here for convenience — equivalent to importing
+from the individual submodules directly.
+"""
+
+from __future__ import annotations
+
+from rtb.analytics.baseline import (
+    BaselineComparison,
+    MetricDeviation,
+    compare_run_to_active_baseline,
+    compare_to_baseline,
+)
+from rtb.analytics.deals import compute_deal_analytics
+from rtb.analytics.errors import AnalyticsError, NoActiveBaselineError
+from rtb.analytics.models import DealAnalytics, MonthlyMetrics, PairingResult, Trade
+from rtb.analytics.pairing import pair_deals
+
+__all__ = [
+    "AnalyticsError",
+    "BaselineComparison",
+    "DealAnalytics",
+    "MetricDeviation",
+    "MonthlyMetrics",
+    "NoActiveBaselineError",
+    "PairingResult",
+    "Trade",
+    "compare_run_to_active_baseline",
+    "compare_to_baseline",
+    "compute_deal_analytics",
+    "pair_deals",
+]
