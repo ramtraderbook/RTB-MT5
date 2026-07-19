@@ -1,0 +1,360 @@
+"""Tests for the permissions/capability model (PR4, Phase 4).
+
+Covers spec `terminal-permissions` scenarios: factory output matches
+mode, `research` declares compile/backtest/optimize with no execution,
+`audit_readonly` declares only reads, trade-mutation capability is
+structurally absent (not flag-disabled) for every registered terminal,
+and an unmapped mode fails closed.
+
+`TestNoTradeCapabilityExists` (task 4.2) is the MANDATORY structural
+source-scan acceptance gate. It is a STANDING gate, not a one-time
+RED/GREEN pair — it must stay in the suite and fail the build the
+moment a trade/order/position-mutation capability, or a literal MT5
+trade-mutation call, is introduced anywhere under `backend/src/rtb`.
+
+`TestUnmappedModeFailsClosed` (task 4.7) is the mandatory fail-closed
+RED test: an unknown/missing mode raises `ConfigError` immediately —
+`build_toolset` never returns a default capability set, permissive or
+otherwise.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from rtb.permissions.capabilities import MODE_CAPABILITIES, Capability
+from rtb.permissions.factory import CapabilityIntegrityError, ConfigError, ToolSet, build_toolset
+from rtb.registry.loader import load_registry
+from rtb.registry.models import Mode, TerminalConfig
+
+_REPO_RTB_SRC = Path(__file__).resolve().parents[2] / "backend" / "src" / "rtb"
+_REPO_CONFIG_TERMINALS = Path(__file__).resolve().parents[2] / "config" / "terminals.yaml"
+
+# Literal MT5 trade-mutation API calls. Spec `terminal-permissions`
+# testing strategy + tasks.md task 4.2: these must never be CALLED
+# anywhere under backend/src/rtb. Matched as call-sites (identifier
+# followed by an opening paren), not as bare substrings, so that
+# defensive documentation mentioning these names in prose (e.g. the
+# `MT5API` Protocol docstring in mt5client/connection.py, which lists
+# them in backtick-quoted prose as intentionally excluded — never as a
+# `.name` attribute reference) does not false-positive.
+_FORBIDDEN_MT5_CALL_PATTERNS = [
+    re.compile(r"\border_send\s*\("),
+    re.compile(r"\border_check\s*\("),
+    re.compile(r"\border_calc_\w*\s*\("),
+    re.compile(r"\bBuy\s*\("),
+    re.compile(r"\bSell\s*\("),
+    re.compile(r"\bpositions_modify\s*\("),
+]
+
+# Attribute REFERENCES to the same trade-mutation symbols — not just
+# call-sites. A call-site-only scan would miss aliasing such as
+# `f = api.order_send` (bound but not yet called at scan time, still a
+# reachable path to a live trade). Matched as `.name` so backtick-quoted
+# prose mentions (no leading dot) keep false-positive-proofing intact
+# (risk-review finding: source-scan soundness,
+# `rtb-mt5/safety-readonly-runtime-enforcement`).
+_FORBIDDEN_MT5_ATTRIBUTE_PATTERNS = [
+    re.compile(r"\.order_send\b"),
+    re.compile(r"\.order_check\b"),
+    re.compile(r"\.order_calc_\w*\b"),
+    re.compile(r"\.Buy\b"),
+    re.compile(r"\.Sell\b"),
+    re.compile(r"\.positions_modify\b"),
+]
+
+_FORBIDDEN_MT5_PATTERNS = _FORBIDDEN_MT5_CALL_PATTERNS + _FORBIDDEN_MT5_ATTRIBUTE_PATTERNS
+
+# Capability/tool NAME pattern that would indicate a trade/order/
+# position-mutation capability slipped in (design's testing strategy
+# regex, spec `terminal-permissions`).
+_FORBIDDEN_NAME_PATTERN = re.compile(
+    r"order|trade|position_(open|close|modify)|buy|sell", re.IGNORECASE
+)
+
+
+def _scan_target_py_files(directory: Path) -> list[Path]:
+    """Return every `.py` file under `directory`.
+
+    Vacuous-pass guard (risk-review finding: source-scan soundness,
+    `rtb-mt5/safety-readonly-runtime-enforcement`): raises
+    `AssertionError` if `directory` is missing/not a directory, or if it
+    contains zero `.py` files. A scan over zero files vacuously passes
+    and proves nothing — it must fail loudly instead of silently
+    green-lighting an empty scan (e.g. if `backend/src/rtb` were ever
+    renamed or moved without updating this test).
+    """
+    assert directory.is_dir(), (
+        f"{directory} must exist and be a directory; the structural "
+        "source scan cannot prove anything if its target directory is "
+        "missing."
+    )
+    scanned_files = list(directory.rglob("*.py"))
+    assert scanned_files, (
+        f"Structural source scan found zero .py files under {directory} "
+        "— a scan over zero files vacuously passes and proves nothing; "
+        "this must fail instead of silently green-lighting an empty scan."
+    )
+    return scanned_files
+
+
+def _terminal_config(mode: Mode, terminal_id: str = "some_terminal") -> TerminalConfig:
+    return TerminalConfig(
+        id=terminal_id, path="C:/MT5/x/terminal64.exe", mode=mode, installed=False
+    )
+
+
+class TestFactoryOutputMatchesMode:
+    """Spec scenario: Factory output matches mode — the factory's result
+    equals the mode's capability set with no manual override applied."""
+
+    def test_research_toolset_equals_research_capability_set(self) -> None:
+        cfg = _terminal_config(Mode.RESEARCH, "research_01")
+
+        toolset = build_toolset(cfg)
+
+        assert toolset.capabilities == MODE_CAPABILITIES[Mode.RESEARCH]
+        assert toolset.mode is Mode.RESEARCH
+        assert toolset.terminal_id == "research_01"
+
+    def test_audit_readonly_toolset_equals_audit_readonly_capability_set(self) -> None:
+        cfg = _terminal_config(Mode.AUDIT_READONLY, "darwinex_demo")
+
+        toolset = build_toolset(cfg)
+
+        assert toolset.capabilities == MODE_CAPABILITIES[Mode.AUDIT_READONLY]
+        assert toolset.mode is Mode.AUDIT_READONLY
+        assert toolset.terminal_id == "darwinex_demo"
+
+
+class TestResearchDeclaresAnalysisNoExecution:
+    """Spec scenario: research_01 has no trade tool — compile/backtest/
+    optimize are registered, no order-placement/trade-execution
+    capability exists."""
+
+    def test_research_has_compile_backtest_optimize_and_reads(self) -> None:
+        toolset = build_toolset(_terminal_config(Mode.RESEARCH, "research_01"))
+
+        assert toolset.has(Capability.COMPILE)
+        assert toolset.has(Capability.BACKTEST)
+        assert toolset.has(Capability.OPTIMIZE)
+        assert toolset.has(Capability.READ_ACCOUNT)
+        assert toolset.has(Capability.READ_HISTORY)
+        assert toolset.has(Capability.READ_MARKET)
+
+    def test_research_toolset_has_no_forbidden_capability_name(self) -> None:
+        toolset = build_toolset(_terminal_config(Mode.RESEARCH, "research_01"))
+
+        for capability in toolset.capabilities:
+            assert not _FORBIDDEN_NAME_PATTERN.search(capability.value), capability
+
+    def test_research_mode_also_cannot_place_live_trades(self) -> None:
+        """Spec scenario: research mode also cannot place live trades
+        either — no trade-execution capability exists for research,
+        even though compile/backtest/optimize remain available."""
+        toolset = build_toolset(_terminal_config(Mode.RESEARCH, "research_02"))
+
+        trade_like = {c for c in toolset.capabilities if _FORBIDDEN_NAME_PATTERN.search(c.value)}
+        assert trade_like == set()
+        assert toolset.has(Capability.COMPILE)
+        assert toolset.has(Capability.BACKTEST)
+        assert toolset.has(Capability.OPTIMIZE)
+
+
+class TestAuditReadonlyHasOnlyReads:
+    """Spec scenario: darwinex_demo has only read tools — only read-
+    backed capabilities appear for `audit_readonly` mode."""
+
+    def test_audit_readonly_capabilities_are_exactly_the_three_reads(self) -> None:
+        toolset = build_toolset(_terminal_config(Mode.AUDIT_READONLY, "darwinex_demo"))
+
+        assert toolset.capabilities == {
+            Capability.READ_ACCOUNT,
+            Capability.READ_HISTORY,
+            Capability.READ_MARKET,
+        }
+        assert not toolset.has(Capability.COMPILE)
+        assert not toolset.has(Capability.BACKTEST)
+        assert not toolset.has(Capability.OPTIMIZE)
+
+    def test_darwinex_real_also_has_only_reads(self) -> None:
+        toolset = build_toolset(_terminal_config(Mode.AUDIT_READONLY, "darwinex_real"))
+
+        assert toolset.capabilities == {
+            Capability.READ_ACCOUNT,
+            Capability.READ_HISTORY,
+            Capability.READ_MARKET,
+        }
+
+
+class TestNoTradeCapabilityExists:
+    """MANDATORY structural source-scan acceptance gate (task 4.2).
+
+    A STANDING gate: it must remain in the suite and keep failing the
+    build the moment a trade/order/position-mutation capability, MCP
+    tool symbol, or literal MT5 trade-mutation call is introduced
+    anywhere under `backend/src/rtb`.
+    """
+
+    def test_capability_enum_has_no_trade_member(self) -> None:
+        for member in Capability:
+            assert not _FORBIDDEN_NAME_PATTERN.search(member.name), member.name
+            assert not _FORBIDDEN_NAME_PATTERN.search(member.value), member.value
+
+    def test_mode_capabilities_contain_no_trade_capability_for_any_mode(self) -> None:
+        for mode, capabilities in MODE_CAPABILITIES.items():
+            for capability in capabilities:
+                assert not _FORBIDDEN_NAME_PATTERN.search(capability.value), (mode, capability)
+
+    def test_no_trade_mutation_call_anywhere_under_rtb_source(self) -> None:
+        scanned_files = _scan_target_py_files(_REPO_RTB_SRC)
+
+        offending: list[str] = []
+        for py_file in scanned_files:
+            text = py_file.read_text(encoding="utf-8")
+            for pattern in _FORBIDDEN_MT5_PATTERNS:
+                if pattern.search(text):
+                    offending.append(f"{py_file}: matches {pattern.pattern!r}")
+
+        assert not offending, "\n".join(offending)
+
+    @pytest.mark.parametrize(
+        "terminal_id", ["research_01", "research_02", "darwinex_demo", "darwinex_real"]
+    )
+    def test_no_terminal_in_real_config_gets_a_trade_capability(self, terminal_id: str) -> None:
+        registry = load_registry(_REPO_CONFIG_TERMINALS)
+        cfg = registry.get(terminal_id)
+
+        toolset = build_toolset(cfg)
+
+        for capability in toolset.capabilities:
+            assert not _FORBIDDEN_NAME_PATTERN.search(capability.value), (terminal_id, capability)
+
+
+class TestParametrizedProofAcrossAllFourTerminals:
+    """Spec scenario: Parametrized proof across all registered terminals —
+    a pytest suite introspects each constructed tool registry and
+    asserts zero trade/order-mutation tool objects exist for every
+    terminal, failing the build if one is found."""
+
+    def test_zero_trade_capabilities_for_any_registered_terminal(self) -> None:
+        registry = load_registry(_REPO_CONFIG_TERMINALS)
+        assert len(registry) == 4
+
+        for cfg in registry:
+            toolset = build_toolset(cfg)
+            assert toolset.capabilities.issubset(set(Capability))
+            for capability in toolset.capabilities:
+                assert not _FORBIDDEN_NAME_PATTERN.search(capability.value), (cfg.id, capability)
+
+
+class TestUnmappedModeFailsClosed:
+    """MANDATORY fail-closed RED test (task 4.7): an unknown/missing mode
+    raises `ConfigError` immediately. `build_toolset` NEVER returns a
+    default capability set — read-only or otherwise — for a mode it
+    does not recognize."""
+
+    def test_unmapped_mode_raises_config_error(self) -> None:
+        fake_cfg = SimpleNamespace(id="rogue_terminal", mode="live_unmapped_mode")
+
+        with pytest.raises(ConfigError, match="rogue_terminal"):
+            build_toolset(fake_cfg)
+
+    def test_unmapped_mode_never_yields_any_capabilities(self) -> None:
+        fake_cfg = SimpleNamespace(id="rogue_terminal", mode="live_unmapped_mode")
+
+        try:
+            build_toolset(fake_cfg)
+        except ConfigError:
+            pass
+        else:
+            pytest.fail(
+                "build_toolset must raise ConfigError for an unmapped mode, "
+                "never return a toolset"
+            )
+
+    def test_mode_capabilities_mapping_itself_fails_closed_on_unknown_key(self) -> None:
+        """`MODE_CAPABILITIES` must be indexed directly (`mapping[key]`)
+        everywhere, never via `.get(key, default)`. A raw unmapped key
+        must raise `KeyError`, proving no default is baked into the
+        mapping's own access contract."""
+        with pytest.raises(KeyError):
+            _ = MODE_CAPABILITIES["live_unmapped_mode"]  # type: ignore[index]
+
+
+class TestScanVacuousPassGuard:
+    """PR4.5 safety hardening (FINDING 2, risk-review finding: source-
+    scan soundness). The structural scan gate (`TestNoTradeCapabilityExists`)
+    must fail loudly, not vacuously pass, if its target directory moves,
+    is renamed, or ends up empty — proven here in isolation against
+    synthetic missing/empty directories, not just against the real
+    (currently-valid) `backend/src/rtb` tree."""
+
+    def test_missing_directory_fails_the_guard(self, tmp_path: Path) -> None:
+        missing = tmp_path / "does_not_exist"
+
+        with pytest.raises(AssertionError):
+            _scan_target_py_files(missing)
+
+    def test_empty_directory_fails_the_guard(self, tmp_path: Path) -> None:
+        empty_dir = tmp_path / "empty"
+        empty_dir.mkdir()
+
+        with pytest.raises(AssertionError):
+            _scan_target_py_files(empty_dir)
+
+    def test_real_rtb_source_directory_passes_the_guard(self) -> None:
+        scanned = _scan_target_py_files(_REPO_RTB_SRC)
+        assert len(scanned) > 0
+
+
+class TestModeCapabilitiesIsImmutable:
+    """PR4.5 safety hardening (FINDING 3, defense in depth):
+    `MODE_CAPABILITIES` is a `MappingProxyType`, not a plain `dict` — no
+    code can mutate it in place."""
+
+    def test_item_assignment_raises_type_error(self) -> None:
+        with pytest.raises(TypeError):
+            MODE_CAPABILITIES[Mode.AUDIT_READONLY] = frozenset()  # type: ignore[index]
+
+
+class TestToolSetConstructionValidatesAgainstMode:
+    """PR4.5 safety hardening (FINDING 3, defense in depth): direct
+    `ToolSet(...)` construction with a `capabilities` set that does not
+    equal `MODE_CAPABILITIES[mode]` exactly must raise
+    `CapabilityIntegrityError`, not silently accept caller-supplied
+    capabilities. `build_toolset` is documented as the single factory
+    entry point; this makes a future caller bypassing it (e.g. a PR5
+    MCP-wiring mistake) fail loudly instead of silently granting the
+    wrong capabilities."""
+
+    def test_narrowed_capabilities_raise(self) -> None:
+        narrowed = frozenset({Capability.READ_ACCOUNT})  # missing 2 of the 3 audit_readonly reads
+
+        with pytest.raises(CapabilityIntegrityError):
+            ToolSet(terminal_id="rogue_terminal", mode=Mode.AUDIT_READONLY, capabilities=narrowed)
+
+    def test_widened_capabilities_also_raise(self) -> None:
+        """A future caller trying to WIDEN audit_readonly's capabilities
+        (e.g. sneaking in COMPILE, which only `research` grants) must
+        also be rejected, not just a narrowed set."""
+        widened = MODE_CAPABILITIES[Mode.AUDIT_READONLY] | {Capability.COMPILE}
+
+        with pytest.raises(CapabilityIntegrityError):
+            ToolSet(terminal_id="rogue_terminal", mode=Mode.AUDIT_READONLY, capabilities=widened)
+
+    def test_mode_matched_capabilities_construct_successfully(self) -> None:
+        """Sanity: constructing directly WITH the exact mode-matched
+        capability set (what `build_toolset` itself does) still
+        succeeds — this gate validates mismatches, not direct
+        construction as such."""
+        toolset = ToolSet(
+            terminal_id="research_01",
+            mode=Mode.RESEARCH,
+            capabilities=MODE_CAPABILITIES[Mode.RESEARCH],
+        )
+        assert toolset.capabilities == MODE_CAPABILITIES[Mode.RESEARCH]
