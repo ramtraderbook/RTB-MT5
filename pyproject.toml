@@ -38,5 +38,6 @@ testpaths = ["backend/tests"]
 pythonpath = ["backend/src", "backend"]
 markers = [
     "mt5live: requires a real, running MT5 terminal (skipped by default)",
+    "real_terminal: requires a real, installed research MT5 terminal + MetaEditor for a genuine end-to-end run (skipped by default)",
 ]
-addopts = "-m 'not mt5live'"
+addopts = "-m 'not mt5live and not real_terminal'"

@@ -1,35 +1,85 @@
-"""Strategy Tester runner (Phase 2).
+"""Strategy Tester runner (Phase 2) — public API.
 
-Public API is wired incrementally as later PRs land: `compile_ea`,
-`run_backtest`, and the `report` types are added once their modules
-exist (design's Module Layout; tasks.md Phase 6, task 6.1). This PR1
-slice (Foundation + launch guard) exposes the error hierarchy and the
-fail-closed launch guard (`approve()`/`ApprovedTarget`).
+Every terminal spawn under this package funnels through ONE guarded
+choke point: `guard.approve()` mints an `ApprovedTarget` for a
+`research`-mode terminal only (fail closed — see
+`rtb-mt5/phase2-tester-safety-constraint`), and `process.launch()` is
+the single module in the whole codebase permitted to import
+`subprocess` (standing structural gate,
+`backend/tests/test_tester_structural_guard.py`). `compile_ea()`,
+`run_backtest()`, and `run_research_pipeline()` are all thin
+orchestrations built on top of that one choke point — none of them
+introduce an alternate spawn path.
 
-Every terminal spawn added by later PRs MUST route through
-`approve()` before touching a real process — see `rtb.tester.guard`
-and the standing structural no-unguarded-spawn gate in
-`backend/tests/test_tester_structural_guard.py`.
+## Public surface (PR6, task 6.1)
+
+- **Guard**: `approve`, `ApprovedTarget`, `DEFAULT_RESEARCH_PREFIX` —
+  the fail-closed authorization step every launch must pass first.
+- **Process control**: `launch`, `ProcessRunner`, `ProcessResult` — the
+  guarded spawn choke point and its dependency-injection seam. Exported
+  here (decision finalized in PR6; PR1-PR5 kept this internal-only)
+  because advanced callers/tests may need to compose a custom
+  compile/backtest step directly against an `ApprovedTarget` without
+  going through `compile_ea()`/`run_backtest()`. `launch()` still
+  enforces every guard/prefix check itself regardless of caller —
+  re-exporting it grants no additional authorization.
+- **EA compilation**: `compile_ea` — MetaEditor `/compile` orchestration
+  with log + `.ex5`-artifact verification (never trusts exit code
+  alone).
+- **Backtesting**: `run_backtest` — single strategy-tester run with
+  tester-section-only `.ini`/`.set` generation and report-artifact
+  verification.
+- **Report parsing**: `parse_report`, `BacktestReport`,
+  `BacktestMetrics`, `TesterDeal` — pure, side-effect-free XML
+  (SpreadsheetML) report parsing; never launches anything.
+- **End-to-end orchestration**: `run_research_pipeline` — composes
+  approve -> compile -> backtest -> parse into one guarded call (see
+  `rtb.tester.pipeline` for the full fail-closed composition contract).
+- **Errors**: the full `TesterError` hierarchy — `GuardRefusal`,
+  `ProcessLaunchError`, `CompileError`, `BacktestError`,
+  `ReportParseError`.
+
+`config_gen` (the `.ini`/`.set` writers) stays an internal building
+block consumed by `backtest.py` — it is not re-exported here; callers
+compose backtests through `run_backtest()`/`run_research_pipeline()`,
+not by hand-writing tester configs.
 """
 
 from __future__ import annotations
 
+from rtb.tester.backtest import run_backtest
+from rtb.tester.compile import compile_ea
 from rtb.tester.errors import (
     BacktestError,
     CompileError,
     GuardRefusal,
+    ProcessLaunchError,
     ReportParseError,
     TesterError,
 )
 from rtb.tester.guard import DEFAULT_RESEARCH_PREFIX, ApprovedTarget, approve
+from rtb.tester.pipeline import run_research_pipeline
+from rtb.tester.process import ProcessResult, ProcessRunner, launch
+from rtb.tester.report import BacktestMetrics, BacktestReport, TesterDeal, parse_report
 
 __all__ = [
     "ApprovedTarget",
     "BacktestError",
+    "BacktestMetrics",
+    "BacktestReport",
     "CompileError",
     "DEFAULT_RESEARCH_PREFIX",
     "GuardRefusal",
+    "ProcessLaunchError",
+    "ProcessResult",
+    "ProcessRunner",
     "ReportParseError",
+    "TesterDeal",
     "TesterError",
     "approve",
+    "compile_ea",
+    "launch",
+    "parse_report",
+    "run_backtest",
+    "run_research_pipeline",
 ]
