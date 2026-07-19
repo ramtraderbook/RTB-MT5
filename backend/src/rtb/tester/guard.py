@@ -1,0 +1,225 @@
+"""Strategy Tester launch guard — the single fail-closed choke point.
+
+`approve()` is the ONLY way to obtain permission to launch a research
+terminal's process (compile or backtest). It resolves the target via
+`rtb.registry` (Phase 1 code, consumed read-only, never modified),
+refuses any terminal whose declared mode is not `research` — including
+`audit_readonly` (demo or real), with no override path — and applies a
+research-path-prefix defense-in-depth check on top of the mode check
+(risk-review finding `rtb-mt5/phase2-tester-safety-constraint`: a
+spawned terminal process bypasses every control in the Python-API
+safety stack, so this guard is the ONLY control that stands between a
+launch request and a live/audit_readonly terminal).
+
+`ApprovedTarget` is the token `approve()` emits on success. A future
+launcher (a later PR's `process.py`) will require one of these to spawn
+anything — see `backend/tests/test_tester_structural_guard.py` for the
+standing structural gate that keeps every spawn confined to that single
+future module.
+
+Hardening pass (2026-07-19, adversarial-review finding
+`rtb-mt5/phase2-guard-hardening`, applied BEFORE PR2's launcher was
+built): the prefix check now runs on a LEXICALLY CANONICALIZED path
+(`os.path.normpath`, never touching the filesystem — a research
+terminal may legitimately be uninstalled) so a `..` segment cannot
+walk a research-mode entry's path out of the research tree and past
+the raw `startswith` check; `ApprovedTarget` also now genuinely
+raises on any post-construction attribute assignment instead of only
+claiming to via `__slots__`.
+"""
+
+from __future__ import annotations
+
+import os
+
+from rtb.registry.models import Mode, TerminalConfig
+from rtb.tester.errors import GuardRefusal
+
+__all__ = ["DEFAULT_RESEARCH_PREFIX", "ApprovedTarget", "approve"]
+
+# Default research-terminal path prefix (design's "Path defense"
+# decision). Physically separates research terminals
+# (`C:\MT5\Research-*`) from demo/real (`C:\MT5\Darwinex-*`), the same
+# terminal-isolation guardrail as the rest of the architecture. Forward
+# slashes here — `_normalize_for_comparison()` below accepts either
+# separator.
+DEFAULT_RESEARCH_PREFIX = "C:/MT5/Research-"
+
+
+def _canonicalize(path: str) -> str:
+    """Collapse `.`/`..` path segments and normalize separators
+    LEXICALLY, without touching the filesystem — `os.path.normpath`,
+    never `os.path.realpath`/`Path.resolve()`, because a registered
+    terminal may legitimately be uninstalled (no path to stat).
+
+    This MUST run before any prefix comparison. Comparing an
+    UN-canonicalized path against `research_prefix` lets a `..`
+    segment walk out of the research tree while the raw string still
+    starts with the prefix substring — e.g. a research folder path
+    followed by `/../Darwinex-Real/<terminal executable>` passes a raw
+    `startswith("C:/MT5/Research-")` check even though it resolves
+    onto a live/demo terminal (fixed 2026-07-19, adversarial-review
+    finding `rtb-mt5/phase2-guard-hardening`; see
+    `backend/tests/test_tester_guard.py::TestPathTraversalCannotBypassPrefix`
+    for the concrete exploit path)."""
+    return os.path.normpath(path)
+
+
+def _normalize_for_comparison(path: str) -> str:
+    """Normalize an already-CANONICALIZED path fragment for prefix
+    comparison: backslash to forward slash, then casefold (Windows
+    paths are case-insensitive). Callers MUST canonicalize first —
+    this function alone does not defeat traversal."""
+    return path.replace("\\", "/").casefold()
+
+
+def _is_within_research_prefix(canonical_path: str, research_prefix: str) -> bool:
+    """Path-aware prefix check comparing normalized CANONICAL path
+    parts, never raw/un-canonicalized strings.
+
+    `research_prefix` is intentionally a substring prefix rather than
+    a full path component (design's "Path defense" decision matches
+    every numbered research folder — `Research-01`, `Research-02`,
+    ...), so this compares normalized-and-casefolded canonical
+    strings rather than requiring a full `os.path.commonpath`
+    component match, which would reject that intentional multi-folder
+    prefix. Canonicalizing BOTH sides upstream is what defeats
+    traversal: once `..`/`.` segments are lexically collapsed, no
+    string can straddle outside the prefix while still starting with
+    it."""
+    canonical_prefix = _normalize_for_comparison(_canonicalize(research_prefix))
+    return _normalize_for_comparison(canonical_path).startswith(canonical_prefix)
+
+
+def _validate(terminal: TerminalConfig, *, research_prefix: str) -> str:
+    """Raise `GuardRefusal` unless `terminal` is `research`-mode AND its
+    CANONICALIZED path lies under `research_prefix`. Shared by
+    `approve()` and `ApprovedTarget.__init__` so the same checks run on
+    both the normal path and any attempt to construct `ApprovedTarget`
+    directly (defense in depth, spec `tester-launch-guard`).
+
+    Returns the canonicalized path so callers store THAT, never the
+    raw registry string — a downstream launcher trusts
+    `ApprovedTarget.path` verbatim."""
+    if terminal.mode is not Mode.RESEARCH:
+        raise GuardRefusal(
+            f"terminal {terminal.id!r} has mode {terminal.mode!r}; only "
+            "research-mode terminals may be launched — audit_readonly "
+            "terminals (demo or real) are refused unconditionally, no "
+            "override path exists."
+        )
+
+    canonical_path = _canonicalize(terminal.path)
+    if not _is_within_research_prefix(canonical_path, research_prefix):
+        raise GuardRefusal(
+            f"terminal {terminal.id!r} resolved path {terminal.path!r} "
+            f"(canonicalized: {canonical_path!r}) lies outside the "
+            f"configured research path prefix {research_prefix!r}; "
+            "refused for path-prefix mismatch even though its declared "
+            "mode is research (path-prefix defense-in-depth check)."
+        )
+
+    return canonical_path
+
+
+class ApprovedTarget:
+    """The only token that grants permission to launch a terminal
+    process. Produced by `approve()`.
+
+    Defense in depth (mirrors `rtb.permissions.factory.ToolSet`'s
+    re-validation pattern, risk-review finding
+    `rtb-mt5/safety-readonly-runtime-enforcement`): `__init__` re-runs
+    the exact same mode + path-prefix validation `approve()` uses,
+    against the CANONICALIZED path. A caller who tries to construct
+    `ApprovedTarget(...)` directly with a hand-picked
+    `TerminalConfig`/`research_prefix` combination that would never
+    have passed `approve()` fails loudly here too — there is no way to
+    mint a valid `ApprovedTarget` for a terminal that would not also
+    pass `approve()`. `.path` always holds the canonicalized form, never
+    the raw registry string.
+
+    Genuinely immutable (fixed 2026-07-19, adversarial-review finding
+    `rtb-mt5/phase2-guard-hardening` — `__slots__` alone restricts
+    which attribute NAMES can exist, it does not stop reassignment):
+    `__setattr__`/`__delattr__` are overridden to always raise
+    `AttributeError` once construction has finished, so no attribute
+    can be reassigned or deleted after construction.
+    """
+
+    __slots__ = ("_mode", "_path", "_terminal_id")
+
+    def __init__(self, terminal: TerminalConfig, *, research_prefix: str) -> None:
+        canonical_path = _validate(terminal, research_prefix=research_prefix)
+        object.__setattr__(self, "_terminal_id", terminal.id)
+        object.__setattr__(self, "_path", canonical_path)
+        object.__setattr__(self, "_mode", terminal.mode)
+
+    def __setattr__(self, name: str, value: object) -> None:
+        raise AttributeError(
+            f"ApprovedTarget is immutable; cannot set {name!r} after construction"
+        )
+
+    def __delattr__(self, name: str) -> None:
+        raise AttributeError(
+            f"ApprovedTarget is immutable; cannot delete {name!r}"
+        )
+
+    @property
+    def terminal_id(self) -> str:
+        return self._terminal_id
+
+    @property
+    def path(self) -> str:
+        return self._path
+
+    @property
+    def mode(self) -> Mode:
+        return self._mode
+
+    def __repr__(self) -> str:
+        return f"ApprovedTarget(terminal_id={self._terminal_id!r}, path={self._path!r})"
+
+
+def approve(
+    registry: object,
+    terminal_id: str,
+    *,
+    research_prefix: str = DEFAULT_RESEARCH_PREFIX,
+) -> ApprovedTarget:
+    """Resolve `terminal_id` via `registry` and authorize a launch.
+
+    Fail closed on every path:
+    - unknown/unresolvable `terminal_id` (`registry.get` raises
+      `KeyError`) → `GuardRefusal`, never a default-approved result;
+    - ANY other registry lookup error → `GuardRefusal`, never defaults
+      to authorized (spec scenario "registry lookup errors");
+    - resolved terminal's mode is not `research` → `GuardRefusal`
+      (delegated to `_validate`, shared with `ApprovedTarget`);
+    - resolved terminal's path is outside `research_prefix` →
+      `GuardRefusal` (delegated to `_validate`).
+
+    Returns an `ApprovedTarget` only when every check above passes.
+    `registry` is typed `object` here rather than
+    `rtb.registry.TerminalRegistry` so any object implementing `.get`
+    (including a test double that raises a non-`KeyError`) can be
+    passed — this guard must fail closed regardless of the registry
+    implementation's error behavior, not assume `TerminalRegistry`'s
+    specific contract.
+    """
+    if not terminal_id:
+        raise GuardRefusal("empty terminal id; refusing to authorize any launch")
+
+    try:
+        terminal = registry.get(terminal_id)  # type: ignore[attr-defined]
+    except KeyError as exc:
+        raise GuardRefusal(
+            f"unknown terminal {terminal_id!r}; refusing to authorize any launch"
+        ) from exc
+    except Exception as exc:  # noqa: BLE001 — fail closed on ANY registry error
+        raise GuardRefusal(
+            f"registry lookup failed for terminal {terminal_id!r} "
+            f"({exc.__class__.__name__}: {exc}); refusing to authorize any "
+            "launch — never defaults to authorized on a lookup error."
+        ) from exc
+
+    return ApprovedTarget(terminal, research_prefix=research_prefix)
