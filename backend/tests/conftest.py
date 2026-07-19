@@ -1,0 +1,178 @@
+"""Shared pytest fixtures for `rtb` tests.
+
+`FakeMT5` is a dependency-injected double for the `MetaTrader5` module,
+letting every `mt5client` test run without a real, running MT5 terminal
+(design's "MT5 testability" decision). It deliberately implements only
+the read-only subset of the real module's API surface consumed by
+`rtb.mt5client` — it has no `order_send`, `order_check`, `order_calc_*`,
+`Buy`, or `Sell` method, mirroring the production client's structural
+absence of trade capability.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+import pytest
+
+
+@dataclass
+class _RawAccount:
+    login: int = 12345
+    balance: float = 10_000.0
+    equity: float = 10_050.0
+    margin: float = 100.0
+    margin_free: float = 9_950.0
+    currency: str = "USD"
+    leverage: int = 100
+    margin_mode: int = 0
+
+
+@dataclass
+class _RawDeal:
+    ticket: int
+    order: int
+    time: float
+    symbol: str
+    type: int
+    volume: float
+    price: float
+    profit: float
+
+
+@dataclass
+class _RawOrder:
+    ticket: int
+    time_setup: float
+    symbol: str
+    type: int
+    volume_initial: float
+    price_open: float
+    state: int
+
+
+@dataclass
+class _RawSymbol:
+    name: str
+    bid: float = 1.1
+    ask: float = 1.1002
+    point: float = 0.0001
+    digits: int = 5
+    trade_mode: int = 4
+
+
+@dataclass
+class _RawTick:
+    time: float = 1_700_000_000.0
+    bid: float = 1.1
+    ask: float = 1.1002
+    last: float = 0.0
+    volume: float = 0.0
+
+
+@dataclass
+class _RawPosition:
+    ticket: int
+    symbol: str
+    type: int
+    volume: float
+    price_open: float
+    price_current: float
+    profit: float
+
+
+class FakeMT5:
+    """In-memory double for the `MetaTrader5` module's read-only surface.
+
+    Configure `initialize_result=False` to simulate `initialize()`
+    failure for fail-closed testing.
+    """
+
+    def __init__(self, *, initialize_result: bool = True) -> None:
+        self.initialize_result = initialize_result
+        self.initialize_calls: list[tuple[Any, ...]] = []
+        self.shutdown_called = False
+        self._account = _RawAccount()
+        self._deals: list[_RawDeal] = [
+            _RawDeal(
+                ticket=1,
+                order=1,
+                time=1_700_000_000.0,
+                symbol="EURUSD",
+                type=0,
+                volume=0.1,
+                price=1.1,
+                profit=5.0,
+            )
+        ]
+        self._orders: list[_RawOrder] = [
+            _RawOrder(
+                ticket=2,
+                time_setup=1_700_000_100.0,
+                symbol="EURUSD",
+                type=0,
+                volume_initial=0.1,
+                price_open=1.1,
+                state=1,
+            )
+        ]
+        self._symbols: list[_RawSymbol] = [_RawSymbol(name="EURUSD"), _RawSymbol(name="GBPUSD")]
+        self._positions: list[_RawPosition] = [
+            _RawPosition(
+                ticket=3,
+                symbol="EURUSD",
+                type=0,
+                volume=0.1,
+                price_open=1.1,
+                price_current=1.101,
+                profit=1.0,
+            )
+        ]
+
+    def initialize(self, *args: Any, **kwargs: Any) -> bool:
+        self.initialize_calls.append((args, kwargs))
+        return self.initialize_result
+
+    def shutdown(self) -> None:
+        self.shutdown_called = True
+
+    def last_error(self) -> tuple[int, str]:
+        return (0, "no error") if self.initialize_result else (1, "IPC initialize failed")
+
+    def account_info(self) -> _RawAccount | None:
+        return self._account
+
+    def terminal_info(self) -> object | None:
+        return object()
+
+    def history_deals_get(self, *args: Any, **kwargs: Any) -> list[_RawDeal]:
+        return list(self._deals)
+
+    def history_orders_get(self, *args: Any, **kwargs: Any) -> list[_RawOrder]:
+        return list(self._orders)
+
+    def symbols_get(self, *args: Any, **kwargs: Any) -> list[_RawSymbol]:
+        return list(self._symbols)
+
+    def symbol_info(self, symbol: str) -> _RawSymbol | None:
+        return next((s for s in self._symbols if s.name == symbol), None)
+
+    def symbol_info_tick(self, symbol: str) -> _RawTick | None:
+        return _RawTick()
+
+    def copy_rates_from_pos(self, *args: Any, **kwargs: Any) -> list[Any]:
+        return []
+
+    def positions_get(self, *args: Any, **kwargs: Any) -> list[_RawPosition]:
+        return list(self._positions)
+
+    def orders_get(self, *args: Any, **kwargs: Any) -> list[_RawOrder]:
+        return list(self._orders)
+
+
+@pytest.fixture
+def fake_mt5() -> FakeMT5:
+    """A fresh `FakeMT5` double with `initialize_result=True` and sample
+    account/history/market/position data."""
+    return FakeMT5()
