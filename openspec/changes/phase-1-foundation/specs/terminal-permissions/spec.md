@@ -1,0 +1,65 @@
+# terminal-permissions Specification
+
+## Purpose
+
+Mode-based capability model. Tool/capability registration for a terminal's MCP server/client is derived structurally from its declared mode. Safety-critical: no `audit_readonly` (demo/real) or `research` terminal may ever get a trade/order-mutation capability in this phase.
+
+## Requirements
+
+### Requirement: Permissions Are Derived From Mode via a Single Factory
+
+The system MUST derive a terminal's registered tool/capability set from its declared mode through one factory function. No flag, override, or config field MAY add capabilities outside what the mode defines.
+
+#### Scenario: Factory output matches mode
+
+- GIVEN a terminal with mode `research`
+- WHEN its tool registry is built via the factory
+- THEN the result equals the `research` capability set with no manual override applied
+
+### Requirement: `research` Mode Declares Compile/Backtest/Optimize, No Execution
+
+`research` mode MUST declare compile, backtest, and optimize permissions and MUST NOT wire any execution/trade tool in this phase.
+
+#### Scenario: research_01 has no trade tool
+
+- GIVEN `research_01` (mode `research`)
+- WHEN its MCP server is constructed
+- THEN compile/backtest/optimize tools are registered and no order-placement/trade-execution tool exists in the registry
+
+### Requirement: `audit_readonly` Mode Declares Only Reads
+
+`audit_readonly` mode MUST declare only account/history/market/position read permissions.
+
+#### Scenario: darwinex_demo has only read tools
+
+- GIVEN `darwinex_demo` (mode `audit_readonly`)
+- WHEN its MCP server is constructed
+- THEN only read-backed tools appear in the registry
+
+### Requirement: Trade Mutation Capability Is Structurally Absent, Not Flag-Disabled
+
+No order-placement, position-modification, or trade-execution tool/method MUST be constructed, imported, or registered for any `audit_readonly` or `research` terminal. Absence MUST result from the tool never being built, not from a runtime permission check.
+
+#### Scenario: No trade tool reachable on demo
+
+- GIVEN `darwinex_demo` MCP server is running
+- WHEN a client calls any trade-like tool name (e.g., `place_order`)
+- THEN the call fails with "tool not found", proving the tool was never registered, not "permission denied"
+
+#### Scenario: No trade tool reachable on real
+
+- GIVEN `darwinex_real` (mode `audit_readonly`) MCP server is running
+- WHEN a client calls any trade-like tool name
+- THEN the call fails with "tool not found" for the same structural reason
+
+#### Scenario: research mode also cannot place live trades
+
+- GIVEN `research_01` or `research_02` MCP server is running
+- WHEN a client calls any trade-execution tool name
+- THEN the call fails with "tool not found"; compile/backtest/optimize tools remain available
+
+#### Scenario: Parametrized proof across all registered terminals
+
+- GIVEN all 4 registered terminals (`research_01`, `research_02`, `darwinex_demo`, `darwinex_real`)
+- WHEN a pytest suite introspects each constructed tool registry
+- THEN it asserts zero trade/order-mutation tool objects exist for every terminal, and the suite fails the build if one is found
