@@ -265,6 +265,77 @@ STRUCTURAL LOCK — `candidates_approved_for_demo_requires_package`
 `approved_packages` row is refused at the database layer, independent of
 the state-machine guard. Verify PASS (1101 tests), ruff clean.
 
+## State-Machine Structural Hardening  ✅
+
+Tracked as SDD change `state-machine-structural-hardening`. Closes the
+last structural gaps in the robustness chain, resolving standing
+follow-up (a) and the "Evidence-table INSERT-origin guards" and
+"SQLite < 3.47 SQL-grammar guard" follow-ups below in full.
+
+- **(A) `machine.transition()` refusals.** `WALK_FORWARD_PASSED` /
+  `SENSITIVITY_PASSED` / `MONTE_CARLO_PASSED` are now refused
+  unconditionally (guards 2.6-2.8, mirroring the OOS/`APPROVED_FOR_DEMO`
+  refusals), one shared `RobustnessGateWriteOnceViolationError`. Each of
+  the five gate-guarded targets (`OUT_OF_SAMPLE_PASSED`,
+  `WALK_FORWARD_PASSED`, `SENSITIVITY_PASSED`, `MONTE_CARLO_PASSED`,
+  `APPROVED_FOR_DEMO`) is now structurally reachable ONLY via its own
+  sanctioned gate — never a bare `transition()` call.
+- **Gate reorder.** All three robustness gates (`walk_forward_gate`,
+  `sensitivity_gate`, `montecarlo_gate`) now insert their evidence row
+  BEFORE the candidate-state UPDATE, inside the same single
+  `with transaction(conn):` block — mirroring `record_oos_result()`'s
+  and the approval gate's own insert-before-update discipline. Order-only
+  change; atomicity/rollback/retry/ownership/evidence/aggregate guards
+  and the migration-002 OOS-lock trigger are unaffected.
+- **(B)+(D) Migration 008** (`user_version` 7→8, additive, 001-007
+  golden-hash-pinned unchanged): three `BEFORE INSERT` insert-origin
+  triggers on `walk_forward_results`/`sensitivity_results`/
+  `monte_carlo_results` (mirroring migration 003's `oos_results_insert_
+  requires_owned_optimized_candidate`) requiring the candidate to be in
+  each table's own exact prior state at insert time, and three
+  `BEFORE UPDATE ON candidates` evidence-required triggers (mirroring
+  migration 002/007) requiring a `passed=1` evidence row before
+  `WALK_FORWARD_PASSED`/`SENSITIVITY_PASSED`/`MONTE_CARLO_PASSED` may be
+  entered. Together with the OOS lock and the approval lock, the whole
+  chain is now bidirectionally airtight by induction at every edge up to
+  `APPROVED_FOR_DEMO` — resolves "Evidence-table INSERT-origin guards"
+  below. `CANDIDATE_REJECTED` remains deliberately unguarded.
+- **(C) RAISE-lint.** A standing structural test in
+  `test_storage_schema.py` scans the whole `schema.py` source for any
+  `RAISE(...)` call concatenating its message with `||` (SQLite < 3.47
+  incompatible) — resolves the "SQLite < 3.47 SQL-grammar guard" follow-up
+  below.
+- Large fixture-rewrite surface: every raw-insert test helper that used
+  to jump a candidate directly to an advanced state then backfill
+  evidence now stages it correctly (evidence inserted before each rung's
+  UPDATE), across `test_campaign_machine.py`, `test_storage_campaigns.py`,
+  `test_storage_schema_migration_004/005/006/007.py`,
+  `test_montecarlo_gate.py`, `test_sensitivity_gate.py`, and
+  `test_approval_gate.py` (whose now-unconstructible-at-v8 missing-
+  evidence classes are pinned to a migration-007-only connection —
+  mirroring migrations 004/005/006's own `target_version=` pinning
+  precedent). `test_campaign_integration.py`'s E2E happy path now drives
+  the three robustness hops through the REAL gates (real builders,
+  explicit Monte-Carlo seed) instead of raw `transition()` + backfill.
+  New `test_storage_schema_migration_008.py` mirrors 007's shape.
+- **Airtight closure (Judgment Day + 4R fix round).** The review (two
+  blind judges + risk; reliability/resilience/readability self-reviewed
+  after the session's 200-agent cap) found NO CRITICAL, but all three
+  delegated reviewers converged on one residual: the six triggers above
+  stop every SINGLE-statement raw forge, yet an attacker connection with
+  `PRAGMA recursive_triggers = OFF` could still `INSERT OR REPLACE` a
+  forged `passed=1` evidence row (the three evidence tables lacked a
+  `*_one_per_candidate` BEFORE INSERT trigger) and could reopen a
+  `CANDIDATE_REJECTED` candidate (no DB-level terminal lock). Migration 008
+  now also adds three `walk_forward_results`/`sensitivity_results`/
+  `monte_carlo_results` `*_one_per_candidate` triggers (abort REPLACE
+  regardless of `recursive_triggers`, mirroring `oos_results_one_per_
+  campaign`) and `candidates_no_reopen_after_rejected` (mirroring
+  `campaigns_no_reopen_after_rejected`) — making the chain airtight even
+  against a foreign raw connection. The RAISE-lint scanner was also
+  hardened (case-insensitive `RAISE(` match; `||` detected only OUTSIDE
+  string literals). Verify PASS (1149 tests), ruff clean.
+
 ## Phases 7–8 — Planned
 
 - **Phase 7 — Demo/real audit tooling (System B).** On-demand audits
@@ -298,38 +369,32 @@ the state-machine guard. Verify PASS (1101 tests), ruff clean.
   residual boundaries surfaced by the aggregate-trust review, both assigned
   to the future orchestrator that will wire the gates together (none exists
   yet — the gates are only called from tests today):
-  (a) **PARTIALLY RESOLVED (Phase 6):** `machine.transition()` now refuses
-  `APPROVED_FOR_DEMO` unconditionally — `rtb.campaign.approval_gate.
-  freeze_approved_package()` is its sole path, mirroring the OOS lock.
-  `WALK_FORWARD_PASSED` / `SENSITIVITY_PASSED` / `MONTE_CARLO_PASSED`
-  remain STILL directly reachable via a bare `transition()` call with NO
-  gate evidence — only `OUT_OF_SAMPLE_PASSED` and `APPROVED_FOR_DEMO` are
-  structurally locked so far. Consider making `transition()` refuse these
-  three remaining gate-guarded targets too, so their gates become the
-  sole path exactly like the other two edges.
+  (a) **RESOLVED (`state-machine-structural-hardening`):**
+  `machine.transition()` now refuses `APPROVED_FOR_DEMO`
+  unconditionally — `rtb.campaign.approval_gate.freeze_approved_
+  package()` is its sole path, mirroring the OOS lock. `WALK_FORWARD_
+  PASSED` / `SENSITIVITY_PASSED` / `MONTE_CARLO_PASSED` are now ALSO
+  refused unconditionally (guards 2.6-2.8, one shared
+  `RobustnessGateWriteOnceViolationError`) — each is reachable ONLY via
+  its own sanctioned gate, exactly like the other two edges.
   (b) The gate guards prove internal consistency of `(result, series/config,
   raw per-unit results)` but do not bind those inputs to the candidate's
   persisted deals / campaign policy — a self-consistent fabricated input
   triple still passes. The orchestrator must supply the candidate's real
   stored inputs.
-- **Evidence-table INSERT-origin guards (structural-lock completeness).**
-  Surfaced by the Phase-6 review: `walk_forward_results`,
-  `sensitivity_results`, and `monte_carlo_results` have NO insert-side
-  ownership/state trigger (only `oos_results` does, via migration 003).
-  Phase 6's `approved_packages_insert_requires_full_evidence` trigger and
-  the terminal APPROVED_FOR_DEMO lock require all four passed evidence
-  rows to EXIST, but a raw-SQL actor could still FORGE `passed=1` rows in
-  those three tables — so the structural lock is only as strong as those
-  tables' (currently absent) insert guards. Retrofit each to the
-  migration-003 `oos_results_insert_requires_owned_optimized_candidate`
-  pattern (require an owned candidate in the correct prior state) so the
-  whole robustness chain is structurally forge-resistant, not just
-  existence-checked. Separate change (touches Phase-5 tables).
-- **SQLite < 3.47 SQL-grammar guard (lesson from Phase 6).** `RAISE()`
-  trigger messages MUST be single string literals — never `||`-concatenated
-  expressions (only parseable on SQLite ≥ 3.47, above the project's ≥ 3.45
-  floor). The local venv bundles a newer SQLite, so passing tests do NOT
-  prove floor compatibility. Consider a lint/test asserting no `||` appears
-  inside any `RAISE(` in `schema.py`.
+- **Evidence-table INSERT-origin guards (structural-lock completeness)
+  — RESOLVED (`state-machine-structural-hardening`).** Migration 008
+  retrofits `walk_forward_results`/`sensitivity_results`/
+  `monte_carlo_results` each to the migration-003 `oos_results_insert_
+  requires_owned_optimized_candidate` pattern (requiring the candidate
+  to be in that table's own exact prior state at insert time) plus a
+  matching evidence-required `BEFORE UPDATE ON candidates` trigger for
+  each PASSED state — the whole robustness chain is now structurally
+  forge-resistant, not just existence-checked.
+- **SQLite < 3.47 SQL-grammar guard (lesson from Phase 6) — RESOLVED
+  (`state-machine-structural-hardening`).** A standing structural test
+  in `test_storage_schema.py` now asserts no `RAISE(...)` call anywhere
+  in `schema.py` concatenates its message with `||` (only parseable on
+  SQLite ≥ 3.47, above the project's ≥ 3.45 floor).
 - Optional: add a GitHub remote to turn the stacked work-unit commits into
   real PRs.
