@@ -61,6 +61,7 @@ import json
 import sqlite3
 from dataclasses import dataclass
 
+from rtb.storage.db import transaction
 from rtb.storage.repositories import BacktestRepository, DealRepository
 from rtb.tester.report import BacktestReport, TesterDeal
 
@@ -174,6 +175,25 @@ def ingest_report(
     `(binding.strategy_id, binding.version)` — the `backtests` table's
     own composite foreign key rejects an unregistered binding; ingestion
     never creates or mutates `strategies`.
+
+    Atomic (change `phase-4b-resilience-hardening`, WU-1, spec
+    `storage-transactions`, requirement "Ingestion is atomic"): the
+    `backtests` row and ALL of its `deals` rows are written inside ONE
+    `with transaction(conn):` block — a failure at any point (including
+    mid-`deals`) rolls back EVERYTHING from this call, leaving no
+    orphaned `backtests` row with zero or partial deals. The idempotency
+    short-circuit above (`get_by_run_hash()`) therefore only ever matches
+    a COMPLETE prior run — a partial run can never have been committed in
+    the first place (spec requirement, "idempotency check ignores an
+    incomplete prior run" — there is nothing incomplete left to ignore).
+
+    The `run_hash` race re-read stays OUTSIDE the `with transaction(conn):`
+    block deliberately: when a concurrent writer wins the race, this
+    call's own transaction is rolled back FIRST (by `transaction()`'s own
+    exception handling) before the re-read runs, so the re-read always
+    sees a clean, fully-committed state — either the racer's complete row
+    (found -> `created=False`) or nothing at all (not found -> some other
+    integrity violation, re-raised unchanged).
     """
     backtests = BacktestRepository(conn)
     deals_repo = DealRepository(conn)
@@ -185,24 +205,6 @@ def ingest_report(
         return IngestResult(backtest_id=existing.id, created=False, run_hash=hash_value)
 
     metrics = report.metrics
-    backtest = backtests.create(
-        run_hash=hash_value,
-        strategy_id=binding.strategy_id,
-        strategy_version=binding.version,
-        magic_number=binding.magic_number,
-        symbol=binding.symbol,
-        timeframe=binding.timeframe,
-        ingested_at_utc=ingested_at_utc,
-        total_net_profit=metrics.total_net_profit,
-        gross_profit=metrics.gross_profit,
-        gross_loss=metrics.gross_loss,
-        profit_factor=metrics.profit_factor,
-        expected_payoff=metrics.expected_payoff,
-        total_trades=metrics.total_trades,
-        max_drawdown=metrics.max_drawdown,
-        max_drawdown_percent=metrics.max_drawdown_percent,
-    )
-
     deal_rows = [
         {
             "seq": seq,
@@ -222,7 +224,45 @@ def ingest_report(
         }
         for seq, deal in enumerate(report.deals)
     ]
-    if deal_rows:
-        deals_repo.create_many(backtest.id, deal_rows)
+
+    try:
+        with transaction(conn):
+            backtest = backtests.create(
+                run_hash=hash_value,
+                strategy_id=binding.strategy_id,
+                strategy_version=binding.version,
+                magic_number=binding.magic_number,
+                symbol=binding.symbol,
+                timeframe=binding.timeframe,
+                ingested_at_utc=ingested_at_utc,
+                total_net_profit=metrics.total_net_profit,
+                gross_profit=metrics.gross_profit,
+                gross_loss=metrics.gross_loss,
+                profit_factor=metrics.profit_factor,
+                expected_payoff=metrics.expected_payoff,
+                total_trades=metrics.total_trades,
+                max_drawdown=metrics.max_drawdown,
+                max_drawdown_percent=metrics.max_drawdown_percent,
+            )
+            if deal_rows:
+                deals_repo.create_many(backtest.id, deal_rows)
+    except sqlite3.IntegrityError:
+        # The check above (`get_by_run_hash`) and the `create()` inside
+        # the transaction are check-then-act, not atomic: a concurrent
+        # ingest of the SAME run identity can win the race and insert its
+        # `backtests` row in between, tripping the `run_hash UNIQUE`
+        # constraint here. By the time we reach this `except`,
+        # `transaction()` has already rolled back this call's own
+        # (failed) attempt in full. Re-read: if a row with this exact
+        # `run_hash` now exists, the promised idempotent contract still
+        # holds — treat it as the `created=False` no-op it always was
+        # meant to be, pointing at whichever row won the race, and insert
+        # no `deals` of our own. Any OTHER integrity violation (e.g. an
+        # unregistered strategy binding's foreign key) has no matching
+        # row to find, so it still propagates unchanged.
+        raced_existing = backtests.get_by_run_hash(hash_value)
+        if raced_existing is None:
+            raise
+        return IngestResult(backtest_id=raced_existing.id, created=False, run_hash=hash_value)
 
     return IngestResult(backtest_id=backtest.id, created=True, run_hash=hash_value)

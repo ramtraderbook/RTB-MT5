@@ -83,6 +83,21 @@ def _make_candidate(
     )
 
 
+def _optimize(conn: sqlite3.Connection, candidate_row_id: int) -> None:
+    """Force-set a freshly-created (`IDEA`) candidate to `OPTIMIZED` via a
+    raw `UPDATE` -- change `phase-4b-resilience-hardening` (WU-4)
+    migration 003 requires the candidate to be OPTIMIZED (and owned by
+    the campaign named in the row, which every caller here already
+    satisfies) AT THE MOMENT of the `oos_results` INSERT, mirroring what
+    the legitimate `record_oos_result()` path does (insert the evidence
+    while the candidate is still OPTIMIZED, THEN advance its state).
+    `CandidateRepository.create()` itself only ever accepts the
+    legitimate initial state (`IDEA`) -- this raw `UPDATE` is the
+    test-only way to reach `OPTIMIZED` without going through the full
+    state machine."""
+    conn.execute("UPDATE candidates SET state = 'OPTIMIZED' WHERE id = ?", (candidate_row_id,))
+
+
 def _insert_raw_oos_result(
     conn: sqlite3.Connection, *, campaign_id: int, candidate_id: int, passed: int = 1
 ) -> None:
@@ -101,12 +116,18 @@ def conn() -> sqlite3.Connection:
 
 class TestMigration002Foundation:
     """Spec scenario: migration applied on Phase 3 schema -> schema_version
-    increments, existing strategies/backtests/deals unchanged (task 1.3)."""
+    increments, existing strategies/backtests/deals unchanged (task 1.3).
+
+    Version assertions use `>= 2` / `schema.latest_version()` rather than
+    a hardcoded `2` (change `phase-4b-resilience-hardening`, WU-4, added
+    migration 003 on top -- a fresh connect now reaches version 3; these
+    tests only assert migration 002's own tables/behavior, not an exact
+    schema version)."""
 
     def test_fresh_connect_reaches_version_2_with_new_tables(
         self, conn: sqlite3.Connection
     ) -> None:
-        assert schema.current_version(conn) == 2
+        assert schema.current_version(conn) >= 2
         tables = {
             row[0]
             for row in conn.execute(
@@ -134,7 +155,7 @@ class TestMigration002Foundation:
 
         rows = conn2.execute("SELECT strategy_id FROM strategies").fetchall()
         assert rows == [("ea_gamma",)]
-        assert schema.current_version(conn2) == 2
+        assert schema.current_version(conn2) >= 2
 
     def test_reapplying_migration_002_on_open_connection_is_noop(
         self, conn: sqlite3.Connection
@@ -143,15 +164,17 @@ class TestMigration002Foundation:
 
         result = schema.apply_migrations(conn)
 
-        assert result == version_before == 2
+        assert result == version_before == schema.latest_version()
 
     def test_downgrade_from_2_to_1_raises_without_mutating_version(
         self, conn: sqlite3.Connection
     ) -> None:
+        version_before = schema.current_version(conn)
+
         with pytest.raises(SchemaDowngradeError):
             schema.apply_migrations(conn, target_version=1)
 
-        assert schema.current_version(conn) == 2
+        assert schema.current_version(conn) == version_before
 
 
 class TestOOSResultsWriteOnceTriggers:
@@ -161,6 +184,7 @@ class TestOOSResultsWriteOnceTriggers:
     def test_raw_update_of_recorded_oos_result_is_rejected(self, conn: sqlite3.Connection) -> None:
         campaign = _make_campaign(conn, campaign_id="camp_upd")
         candidate = _make_candidate(conn, campaign.id, candidate_id="cand_upd")
+        _optimize(conn, candidate.id)
         _insert_raw_oos_result(conn, campaign_id=campaign.id, candidate_id=candidate.id)
         conn.commit()
 
@@ -177,6 +201,7 @@ class TestOOSResultsWriteOnceTriggers:
     def test_raw_delete_of_recorded_oos_result_is_rejected(self, conn: sqlite3.Connection) -> None:
         campaign = _make_campaign(conn, campaign_id="camp_del")
         candidate = _make_candidate(conn, campaign.id, candidate_id="cand_del")
+        _optimize(conn, candidate.id)
         _insert_raw_oos_result(conn, campaign_id=campaign.id, candidate_id=candidate.id)
         conn.commit()
 
@@ -194,6 +219,7 @@ class TestOOSResultsWriteOnceTriggers:
         campaign = _make_campaign(conn, campaign_id="camp_second")
         candidate1 = _make_candidate(conn, campaign.id, candidate_id="cand_a")
         candidate2 = _make_candidate(conn, campaign.id, candidate_id="cand_b")
+        _optimize(conn, candidate1.id)
         _insert_raw_oos_result(conn, campaign_id=campaign.id, candidate_id=candidate1.id)
         conn.commit()
 
@@ -217,6 +243,7 @@ class TestCandidateInsertBlockedAfterCampaignOOS:
     ) -> None:
         campaign = _make_campaign(conn, campaign_id="camp_block_insert")
         candidate1 = _make_candidate(conn, campaign.id, candidate_id="cand_block_1")
+        _optimize(conn, candidate1.id)
         _insert_raw_oos_result(conn, campaign_id=campaign.id, candidate_id=candidate1.id)
         conn.commit()
 
@@ -244,6 +271,7 @@ class TestCandidateFrozenAfterOwnOOSResult:
     ) -> None:
         campaign = _make_campaign(conn, campaign_id="camp_freeze")
         candidate = _make_candidate(conn, campaign.id, candidate_id="cand_freeze")
+        _optimize(conn, candidate.id)
         _insert_raw_oos_result(conn, campaign_id=campaign.id, candidate_id=candidate.id)
         conn.commit()
 
@@ -263,6 +291,7 @@ class TestCandidateFrozenAfterOwnOOSResult:
     ) -> None:
         campaign = _make_campaign(conn, campaign_id="camp_regress")
         candidate = _make_candidate(conn, campaign.id, candidate_id="cand_regress")
+        _optimize(conn, candidate.id)
         _insert_raw_oos_result(conn, campaign_id=campaign.id, candidate_id=candidate.id)
         conn.execute(
             "UPDATE candidates SET state = 'OUT_OF_SAMPLE_PASSED' WHERE id = ?",
@@ -359,6 +388,8 @@ class TestOOSLockRestartProof:
         conn1 = db.connect(db_path)
         campaign = _make_campaign(conn1, campaign_id="camp_restart")
         candidate = _make_candidate(conn1, campaign.id, candidate_id="cand_restart")
+        _optimize(conn1, candidate.id)
+        conn1.commit()
         OOSResultRepository(conn1)._record(
             campaign_id=campaign.id,
             candidate_id=candidate.id,
@@ -389,6 +420,8 @@ class TestRepositoryRefusalLayer:
         campaign = _make_campaign(conn, campaign_id="camp_repo_refuse")
         candidate1 = _make_candidate(conn, campaign.id, candidate_id="cand_repo_1")
         candidate2 = _make_candidate(conn, campaign.id, candidate_id="cand_repo_2")
+        _optimize(conn, candidate1.id)
+        conn.commit()
         repo = OOSResultRepository(conn)
         repo._record(
             campaign_id=campaign.id,
@@ -414,6 +447,8 @@ class TestRepositoryRefusalLayer:
     ) -> None:
         campaign = _make_campaign(conn, campaign_id="camp_repo_block")
         candidate = _make_candidate(conn, campaign.id, candidate_id="cand_repo_block_1")
+        _optimize(conn, candidate.id)
+        conn.commit()
         OOSResultRepository(conn)._record(
             campaign_id=campaign.id,
             candidate_id=candidate.id,
@@ -467,6 +502,7 @@ class TestOOSOutcomeStructurallyBoundToState:
     ) -> None:
         campaign = _make_campaign(conn, campaign_id="camp_oos_bind_failed")
         candidate = _make_candidate(conn, campaign.id, candidate_id="cand_oos_bind_failed")
+        _optimize(conn, candidate.id)
         _insert_raw_oos_result(
             conn, campaign_id=campaign.id, candidate_id=candidate.id, passed=0
         )
@@ -481,7 +517,11 @@ class TestOOSOutcomeStructurallyBoundToState:
         row = conn.execute(
             "SELECT state FROM candidates WHERE id = ?", (candidate.id,)
         ).fetchone()
-        assert row[0] == "IDEA"
+        # Forced to OPTIMIZED (via `_optimize()`) before the failed-result
+        # insert, per migration 003's INSERT-side requirement -- the
+        # rejected UPDATE above never took effect, so it stays OPTIMIZED,
+        # not IDEA.
+        assert row[0] == "OPTIMIZED"
 
     def test_raw_update_to_oos_passed_with_passed_oos_result_succeeds(
         self, conn: sqlite3.Connection
@@ -492,6 +532,7 @@ class TestOOSOutcomeStructurallyBoundToState:
         in the same transaction, one statement later)."""
         campaign = _make_campaign(conn, campaign_id="camp_oos_bind_ok")
         candidate = _make_candidate(conn, campaign.id, candidate_id="cand_oos_bind_ok")
+        _optimize(conn, candidate.id)
         _insert_raw_oos_result(
             conn, campaign_id=campaign.id, candidate_id=candidate.id, passed=1
         )
@@ -568,6 +609,7 @@ class TestCandidateFreezeCoversAllNonStateColumns:
     ) -> None:
         campaign = _make_campaign(conn, campaign_id="camp_freeze_passes")
         candidate = _make_candidate(conn, campaign.id, candidate_id="cand_freeze_passes")
+        _optimize(conn, candidate.id)
         _insert_raw_oos_result(conn, campaign_id=campaign.id, candidate_id=candidate.id)
         conn.commit()
 
@@ -587,6 +629,7 @@ class TestCandidateFreezeCoversAllNonStateColumns:
     ) -> None:
         campaign = _make_campaign(conn, campaign_id="camp_freeze_created")
         candidate = _make_candidate(conn, campaign.id, candidate_id="cand_freeze_created")
+        _optimize(conn, candidate.id)
         _insert_raw_oos_result(conn, campaign_id=campaign.id, candidate_id=candidate.id)
         conn.commit()
 
@@ -626,6 +669,8 @@ class TestOOSResultRepositoryRecordIsNotPublicBypass:
         campaign = _make_campaign(conn, campaign_id="camp_internal_record")
         candidate1 = _make_candidate(conn, campaign.id, candidate_id="cand_internal_1")
         candidate2 = _make_candidate(conn, campaign.id, candidate_id="cand_internal_2")
+        _optimize(conn, candidate1.id)
+        conn.commit()
         repo = OOSResultRepository(conn)
         repo._record(
             campaign_id=campaign.id,
@@ -868,26 +913,35 @@ class TestOOSStateBindIsCampaignScopedAndCoversAllPostOOSStates:
     def test_cross_campaign_oos_result_does_not_satisfy_the_bind(
         self, conn: sqlite3.Connection
     ) -> None:
+        """Change `phase-4b-resilience-hardening` (WU-4) migration 003
+        closes this fabrication one layer EARLIER than this test
+        originally proved: the cross-campaign `oos_results` INSERT
+        itself is now rejected (candidate does not belong to
+        `other_campaign`), so the row this test used to seed via raw SQL
+        can no longer be constructed at all -- the subsequent
+        `candidates_oos_passed_requires_passed_result` UPDATE-bind check
+        this test originally exercised is now unreachable via this raw
+        path, which is exactly the point: defense in depth, one layer
+        deeper."""
         other_campaign = _make_campaign(conn, campaign_id="camp_oos_cross_other")
         victim_campaign = _make_campaign(conn, campaign_id="camp_oos_cross_victim")
         victim = _make_candidate(conn, victim_campaign.id, candidate_id="cand_oos_cross_victim")
-        # passed=1 evidence recorded against a DIFFERENT campaign than
-        # the victim's own -- must NOT satisfy the bind.
-        _insert_raw_oos_result(
-            conn, campaign_id=other_campaign.id, candidate_id=victim.id, passed=1
-        )
+        _optimize(conn, victim.id)
         conn.commit()
 
+        # passed=1 evidence recorded against a DIFFERENT campaign than
+        # the victim's own -- migration 003 rejects the INSERT itself.
         with pytest.raises(sqlite3.IntegrityError):
-            conn.execute(
-                "UPDATE candidates SET state = 'OUT_OF_SAMPLE_PASSED' WHERE id = ?",
-                (victim.id,),
+            _insert_raw_oos_result(
+                conn, campaign_id=other_campaign.id, candidate_id=victim.id, passed=1
             )
 
+        count = conn.execute("SELECT COUNT(*) FROM oos_results").fetchone()[0]
+        assert count == 0
         row = conn.execute(
             "SELECT state FROM candidates WHERE id = ?", (victim.id,)
         ).fetchone()
-        assert row[0] == "IDEA"
+        assert row[0] == "OPTIMIZED"
 
     @pytest.mark.parametrize(
         "state",
@@ -919,6 +973,7 @@ class TestOOSStateBindIsCampaignScopedAndCoversAllPostOOSStates:
         `oos_results` row)."""
         campaign = _make_campaign(conn, campaign_id="camp_oos_direct_ok")
         candidate = _make_candidate(conn, campaign.id, candidate_id="cand_oos_direct_ok")
+        _optimize(conn, candidate.id)
         _insert_raw_oos_result(conn, campaign_id=campaign.id, candidate_id=candidate.id, passed=1)
 
         conn.execute(

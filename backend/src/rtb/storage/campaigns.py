@@ -51,6 +51,7 @@ import sqlite3
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from rtb.storage.db import transaction
 from rtb.storage.errors import (
     InvalidCandidateStateError,
     MissingLimitsError,
@@ -263,26 +264,26 @@ class CampaignRepository:
         _validate_limits(limits)
         limits_json = json.dumps(dict(limits), sort_keys=True)
 
-        cursor = self._conn.execute(
-            "INSERT INTO campaigns "
-            "(campaign_id, spec_json, limits_json, train_start_utc, train_end_utc, "
-            "validation_start_utc, validation_end_utc, oos_start_utc, oos_end_utc, "
-            "state, created_at_utc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                campaign_id,
-                spec_json,
-                limits_json,
-                train_start_utc,
-                train_end_utc,
-                validation_start_utc,
-                validation_end_utc,
-                oos_start_utc,
-                oos_end_utc,
-                state,
-                created_at_utc,
-            ),
-        )
-        self._conn.commit()
+        with transaction(self._conn):
+            cursor = self._conn.execute(
+                "INSERT INTO campaigns "
+                "(campaign_id, spec_json, limits_json, train_start_utc, train_end_utc, "
+                "validation_start_utc, validation_end_utc, oos_start_utc, oos_end_utc, "
+                "state, created_at_utc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    campaign_id,
+                    spec_json,
+                    limits_json,
+                    train_start_utc,
+                    train_end_utc,
+                    validation_start_utc,
+                    validation_end_utc,
+                    oos_start_utc,
+                    oos_end_utc,
+                    state,
+                    created_at_utc,
+                ),
+            )
         return self._get_by_row_id(cursor.lastrowid)
 
     def get(self, campaign_id: str) -> Campaign:
@@ -353,36 +354,36 @@ class CandidateRepository:
                 f"candidates may only be created in {INITIAL_CANDIDATE_STATE!r} state, "
                 f"got {state!r}"
             )
-        if self._campaign_has_oos_result(campaign_id):
-            raise OOSWriteOnceViolationError(
-                f"campaign row id {campaign_id!r} already has a recorded oos_results "
-                "row: no new candidates may be created"
-            )
+        with transaction(self._conn):
+            if self._campaign_has_oos_result(campaign_id):
+                raise OOSWriteOnceViolationError(
+                    f"campaign row id {campaign_id!r} already has a recorded oos_results "
+                    "row: no new candidates may be created"
+                )
 
-        try:
-            cursor = self._conn.execute(
-                "INSERT INTO candidates "
-                "(campaign_id, candidate_id, state, params_json, lineage_strategy_id, "
-                "generation, optimization_passes, parameter_count, complexity_score, "
-                "created_at_utc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    campaign_id,
-                    candidate_id,
-                    state,
-                    params_json,
-                    lineage_strategy_id,
-                    generation,
-                    optimization_passes,
-                    parameter_count,
-                    complexity_score,
-                    created_at_utc,
-                ),
-            )
-        except sqlite3.IntegrityError as exc:
-            raise OOSWriteOnceViolationError(
-                f"campaign row id {campaign_id!r} refused candidate insert: {exc}"
-            ) from exc
-        self._conn.commit()
+            try:
+                cursor = self._conn.execute(
+                    "INSERT INTO candidates "
+                    "(campaign_id, candidate_id, state, params_json, lineage_strategy_id, "
+                    "generation, optimization_passes, parameter_count, complexity_score, "
+                    "created_at_utc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        campaign_id,
+                        candidate_id,
+                        state,
+                        params_json,
+                        lineage_strategy_id,
+                        generation,
+                        optimization_passes,
+                        parameter_count,
+                        complexity_score,
+                        created_at_utc,
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise OOSWriteOnceViolationError(
+                    f"campaign row id {campaign_id!r} refused candidate insert: {exc}"
+                ) from exc
         return self._get_by_row_id(cursor.lastrowid)
 
     def get(self, candidate_id: str) -> Candidate:
@@ -450,30 +451,30 @@ class OOSResultRepository:
         `oos_results_one_per_campaign` trigger enforce the same
         invariant independently, even for raw SQL bypassing every
         repository."""
-        if self.locked(campaign_id):
-            raise OOSWriteOnceViolationError(
-                f"campaign row id {campaign_id!r} already has a recorded oos_results row"
-            )
+        with transaction(self._conn):
+            if self.locked(campaign_id):
+                raise OOSWriteOnceViolationError(
+                    f"campaign row id {campaign_id!r} already has a recorded oos_results row"
+                )
 
-        try:
-            cursor = self._conn.execute(
-                "INSERT INTO oos_results "
-                "(campaign_id, candidate_id, backtest_id, passed, metrics_json, "
-                "recorded_at_utc) VALUES (?, ?, ?, ?, ?, ?)",
-                (
-                    campaign_id,
-                    candidate_id,
-                    backtest_id,
-                    int(bool(passed)),
-                    metrics_json,
-                    recorded_at_utc,
-                ),
-            )
-        except sqlite3.IntegrityError as exc:
-            raise OOSWriteOnceViolationError(
-                f"campaign row id {campaign_id!r} refused oos_results insert: {exc}"
-            ) from exc
-        self._conn.commit()
+            try:
+                cursor = self._conn.execute(
+                    "INSERT INTO oos_results "
+                    "(campaign_id, candidate_id, backtest_id, passed, metrics_json, "
+                    "recorded_at_utc) VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        campaign_id,
+                        candidate_id,
+                        backtest_id,
+                        int(bool(passed)),
+                        metrics_json,
+                        recorded_at_utc,
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise OOSWriteOnceViolationError(
+                    f"campaign row id {campaign_id!r} refused oos_results insert: {exc}"
+                ) from exc
         return self._get_by_row_id(cursor.lastrowid)
 
     def locked(self, campaign_id: int) -> bool:
@@ -540,14 +541,24 @@ class TransitionLogRepository:
         path anywhere in this repository — the `transition_log_no_update`
         / `transition_log_no_delete` triggers enforce append-only-ness
         independently, even against raw SQL (Judgment Day audit trail,
-        design decision "Audit")."""
-        cursor = self._conn.execute(
-            "INSERT INTO transition_log "
-            "(campaign_id, candidate_id, from_state, to_state, reason, occurred_at_utc) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (campaign_id, candidate_id, from_state, to_state, reason, occurred_at_utc),
-        )
-        self._conn.commit()
+        design decision "Audit").
+
+        Wrapped in `transaction()` (change `phase-4b-resilience-hardening`,
+        WU-1). Callers that previously relied on this method's own
+        `commit()` being the one that flushed a whole preceding sequence
+        of uncommitted writes (`rtb.campaign.service.record_oos_result()`,
+        `rtb.campaign.machine.transition()`,
+        `rtb.campaign.limits.enforce_campaign_limits()`) now wrap their
+        OWN sequence in an explicit `with transaction(conn):` — this call
+        JOINS that outer transaction (no double-commit) instead of being
+        the implicit commit point."""
+        with transaction(self._conn):
+            cursor = self._conn.execute(
+                "INSERT INTO transition_log "
+                "(campaign_id, candidate_id, from_state, to_state, reason, occurred_at_utc) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (campaign_id, candidate_id, from_state, to_state, reason, occurred_at_utc),
+            )
         return self._get_by_row_id(cursor.lastrowid)
 
     def list_for_campaign(self, campaign_id: int) -> tuple[TransitionLog, ...]:

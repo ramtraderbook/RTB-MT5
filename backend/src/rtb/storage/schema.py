@@ -42,6 +42,21 @@ the Database Layer").
 Reserved table names for later phases (Phase 6-7) — intentionally NOT
 created by any migration through PR1 of Phase 4: `deployments`,
 `accounts`, `demo_reviews`, `live_reviews`, `audit_decisions`.
+
+Migration 003 (`user_version` 2->3, change `phase-4b-resilience-hardening`,
+WU-4) is additive on top of migration 002 — it does not modify
+`_MIGRATION_001_INITIAL_SCHEMA` or `_MIGRATION_002_CAMPAIGNS` in any
+way. It adds ONE new trigger,
+`oos_results_insert_requires_owned_optimized_candidate`, closing a
+folded-in Phase 4 Judgment Day residual (Engram
+`rtb-mt5/phase4-judgment-day`, residual #1): migration 002's triggers
+bind candidate/campaign STATE against an `oos_results` row once one
+exists, but nothing on the `oos_results` INSERT itself checked that the
+referenced candidate genuinely belongs to the referenced campaign and is
+still `OPTIMIZED` — a raw 2-statement sequence (INSERT a `passed=1`
+evidence row for a foreign or non-`OPTIMIZED` candidate, then UPDATE its
+state) could still fabricate a pass. This migration closes that
+fabrication at its origin.
 """
 
 from __future__ import annotations
@@ -272,9 +287,46 @@ CREATE TRIGGER transition_log_no_delete BEFORE DELETE ON transition_log
 BEGIN SELECT RAISE(ABORT, 'transition_log is append-only'); END;
 """
 
+_MIGRATION_003_OOS_INSERT_OWNERSHIP_GUARD = """
+-- Judgment Day residual hardening (change `phase-4b-resilience-hardening`,
+-- WU-4, folded-in Phase 4 Judgment Day residual #1, Engram
+-- `rtb-mt5/phase4-judgment-day`): migration 002's round-2 triggers close
+-- every UPDATE/INSERT/INSERT-OR-REPLACE path that could fabricate a
+-- candidate/campaign STATE once an `oos_results` row exists, but
+-- `oos_results` itself had no INSERT-side check that the referenced
+-- candidate actually belongs to the referenced campaign and is still
+-- OPTIMIZED at insert time. Without this trigger, a raw 2-statement
+-- sequence -- INSERT a passed=1 oos_results row for a candidate
+-- belonging to a DIFFERENT campaign (or one that is not OPTIMIZED), then
+-- UPDATE that candidate's state -- could still fabricate a pass, because
+-- `candidates_oos_passed_requires_passed_result` only checks that SOME
+-- passed=1 row exists for (candidate_id, campaign_id); it does not
+-- constrain how that row got there. This trigger closes the fabrication
+-- at its origin: the oos_results INSERT itself.
+--
+-- The legitimate path (`rtb.campaign.service.record_oos_result()`)
+-- inserts the oos_results row FIRST, in the same transaction, BEFORE it
+-- ever updates the candidate's state to a post-OOS value -- so at INSERT
+-- time the candidate is still OPTIMIZED and this check passes exactly as
+-- today. Ordering is unaffected; this only rejects the raw-SQL bypass.
+CREATE TRIGGER oos_results_insert_requires_owned_optimized_candidate
+BEFORE INSERT ON oos_results
+WHEN NOT EXISTS (
+    SELECT 1 FROM candidates
+    WHERE id = NEW.candidate_id
+      AND campaign_id = NEW.campaign_id
+      AND state = 'OPTIMIZED'
+)
+BEGIN
+    SELECT RAISE(ABORT,
+        'oos_results insert requires candidate owned by campaign, in OPTIMIZED state');
+END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
+    (3, _MIGRATION_003_OOS_INSERT_OWNERSHIP_GUARD),
 )
 
 
@@ -322,7 +374,28 @@ def apply_migrations(conn: sqlite3.Connection, *, target_version: int | None = N
 
     for version, sql_script in MIGRATIONS:
         if current < version <= target:
-            conn.executescript(sql_script)
-            conn.execute(f"PRAGMA user_version = {version}")
-    conn.commit()
+            # `executescript()` bypasses the connection's own transaction
+            # management entirely — it runs the raw SQL text as-is, so
+            # under `isolation_level=None` (true autocommit,
+            # `phase-4b-resilience-hardening` WU-1) each statement in the
+            # script would otherwise commit individually, one at a time.
+            # Transaction control MUST therefore live inside the script
+            # text itself: `BEGIN IMMEDIATE` up front, the migration's own
+            # DDL, the `PRAGMA user_version` bump (transactional along
+            # with the DDL — both are part of the database header/schema
+            # and are rolled back together on failure), then `COMMIT` —
+            # spec `storage-transactions`, requirement "Migrations apply
+            # atomically". A failure partway through leaves an explicit
+            # open transaction on `conn`; `conn.rollback()` restores both
+            # the schema AND `user_version` to their pre-migration state
+            # before the exception propagates, so a partial migration
+            # never leaves a half-applied schema or a stale-but-advanced
+            # version number behind (`db.connect()` closes the connection
+            # on top of this, per its own docstring).
+            script = f"BEGIN IMMEDIATE;\n{sql_script}\nPRAGMA user_version = {version};\nCOMMIT;"
+            try:
+                conn.executescript(script)
+            except Exception:
+                conn.rollback()
+                raise
     return target

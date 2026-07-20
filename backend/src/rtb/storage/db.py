@@ -8,16 +8,25 @@ stale schema (spec `strategy-persistence`, requirement "Schema
 Initialization Is Idempotent and Versioned", scenario "first run
 creates schema"). Accepts a filesystem path or the special SQLite
 literal `":memory:"` for tests.
+
+`transaction()` (change `phase-4b-resilience-hardening`, WU-1, spec
+`storage-transactions`) is the ONE shared atomic-transaction primitive
+every multi-statement `rtb.storage`/`rtb.campaign` write path composes
+inside. It depends on `connect()` opening every connection with
+`isolation_level=None` — see that function's docstring for the exact
+pinned semantics and the two rejected alternatives.
 """
 
 from __future__ import annotations
 
+import contextlib
 import sqlite3
+from collections.abc import Iterator
 from pathlib import Path
 
 from rtb.storage.schema import apply_migrations
 
-__all__ = ["connect"]
+__all__ = ["connect", "transaction"]
 
 
 def connect(path: str | Path = ":memory:") -> sqlite3.Connection:
@@ -40,10 +49,94 @@ def connect(path: str | Path = ":memory:") -> sqlite3.Connection:
     existing row. Turned ON unconditionally so those guards hold for
     every connection, matching the trigger-level enforcement this schema
     already relies on.
+
+    `PRAGMA busy_timeout = 5000` (change `phase-4b-resilience-hardening`,
+    WU-5, spec `storage-transactions`, requirement "busy_timeout PRAGMA
+    set on every connect"): set EXPLICITLY, in code, rather than relying
+    on `sqlite3.connect()`'s own `timeout` keyword argument (which
+    happens to default to `5.0` seconds and would otherwise produce the
+    same effective value) — so a concurrent writer that hits a locked
+    database (`BEGIN IMMEDIATE` contention under the `transaction()`
+    primitive) retries for up to 5 seconds instead of raising `database
+    is locked` immediately, and the timeout is documented and enforced
+    here regardless of how the underlying connection was opened.
+
+    `isolation_level=None` (change `phase-4b-resilience-hardening`,
+    WU-1, spec `storage-transactions`, decision "TRANSACTION SEMANTICS
+    (the flagged risk, pinned)"): opens the connection in TRUE sqlite3
+    autocommit mode — the `sqlite3` module itself never issues an
+    implicit `BEGIN` before a DML/DDL statement, and every statement not
+    inside an explicit `BEGIN` commits immediately, on its own. This is
+    the ONLY mode in which this module's own explicit `BEGIN
+    IMMEDIATE`/`COMMIT`/`ROLLBACK` calls (via `transaction()` below) are
+    the SOLE source of transaction boundaries — no accidental,
+    undocumented grouping of consecutive statements into one implicit
+    transaction (the legacy default, `isolation_level=""`, silently
+    opens an implicit transaction before the first DML statement, which
+    both makes an explicit `BEGIN IMMEDIATE` inside that implicit
+    transaction an error, and was the very mechanism that let
+    multi-statement writers commit partial state one statement at a
+    time). Two alternatives were explicitly REJECTED: the legacy default
+    (implicit isolation) — an explicit `BEGIN` issued while an implicit
+    transaction is already open raises `sqlite3.OperationalError:
+    cannot start a transaction within a transaction`; and CPython 3.12+'s
+    `autocommit=True` keyword — despite the name, it makes
+    `Connection.commit()`/`.rollback()` NO-OPS even against an
+    explicitly-opened transaction, which would silently defeat
+    `transaction()`'s own commit/rollback calls.
+
+    If `apply_migrations()` raises, the connection is closed before the
+    exception propagates — a failed migration must never leak an open
+    `sqlite3.Connection` (spec `storage-transactions`, requirement
+    "Connection is closed on migration-failure path (not leaked)").
     """
-    conn = sqlite3.connect(str(path))
+    conn = sqlite3.connect(str(path), isolation_level=None)
+    conn.execute("PRAGMA busy_timeout = 5000")
     conn.execute("PRAGMA journal_mode = WAL")
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA recursive_triggers = ON")
-    apply_migrations(conn)
+    try:
+        apply_migrations(conn)
+    except Exception:
+        conn.close()
+        raise
     return conn
+
+
+@contextlib.contextmanager
+def transaction(conn: sqlite3.Connection) -> Iterator[None]:
+    """The ONE shared atomic-transaction primitive (change
+    `phase-4b-resilience-hardening`, WU-1, spec `storage-transactions`,
+    requirement "Transaction context manager").
+
+    Nesting-aware: if `conn` is ALREADY inside an open transaction
+    (`conn.in_transaction` is `True` — i.e. this call is nested inside an
+    outer `with transaction(conn):` block, or any other code that opened
+    one), this call JOINS it — it yields control straight through and
+    issues no `BEGIN`/`COMMIT`/`ROLLBACK` of its own; the OWNING
+    (outermost) `transaction()` call is the one that ultimately commits
+    or rolls back everything, including this nested call's writes. No
+    `SAVEPOINT`s are used — a nested call can never partially commit or
+    partially roll back independently of its owner.
+
+    Otherwise (this call is the OWNER): issues `BEGIN IMMEDIATE` — the
+    write lock is acquired up front, so there is no later "upgrade from
+    a read lock to a write lock" `SQLITE_BUSY` mid-transaction; requires
+    `conn` to have been opened with `isolation_level=None` (see
+    `connect()`'s docstring) — then yields. On normal (no exception)
+    exit, commits. On ANY exception (including a non-`Exception`
+    `BaseException` such as `KeyboardInterrupt`), rolls back and
+    re-raises the original exception unchanged (spec requirement
+    "Rollback leaves no partial state — failure on the LAST statement
+    still rolls back earlier ones in the same transaction")."""
+    if conn.in_transaction:
+        yield
+        return
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+    except BaseException:
+        conn.rollback()
+        raise
+    else:
+        conn.commit()

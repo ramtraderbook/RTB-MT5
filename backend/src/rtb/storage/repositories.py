@@ -46,6 +46,7 @@ import sqlite3
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
+from rtb.storage.db import transaction
 from rtb.storage.errors import DuplicateMagicNumberError, DuplicateStrategyVersionError
 
 __all__ = [
@@ -206,31 +207,75 @@ class StrategyRepository:
         `DuplicateMagicNumberError` if `magic_number` is already used by
         any row (any strategy_id/version) — `magic_number` is unique
         per deployed version, globally, never a shared lineage key. Both
-        checks run explicitly, in the same transaction as the insert."""
-        existing_version = self._conn.execute(
-            "SELECT 1 FROM strategies WHERE strategy_id = ? AND version = ?",
-            (strategy_id, version),
-        ).fetchone()
-        if existing_version is not None:
-            raise DuplicateStrategyVersionError(
-                f"strategy_id {strategy_id!r} version {version!r} is already registered"
-            )
+        checks run explicitly, in the same transaction as the insert.
 
-        existing_magic = self._conn.execute(
-            "SELECT 1 FROM strategies WHERE magic_number = ?", (magic_number,)
-        ).fetchone()
-        if existing_magic is not None:
-            raise DuplicateMagicNumberError(
-                f"magic_number {magic_number!r} is already registered"
-            )
+        Check-then-insert is not atomic against a CONCURRENT writer: a
+        second process/thread can win the race and insert a matching
+        row in the window between these checks and the `INSERT` below.
+        The `INSERT` is wrapped in `try/except sqlite3.IntegrityError`
+        and re-reads (same discipline as `rtb.storage.ingest`'s
+        `run_hash` race handling, change `phase-4b-resilience-hardening`
+        WU-6) to translate that race into the SAME typed error a
+        synchronous duplicate would raise — never a raw
+        `sqlite3.IntegrityError` (spec `strategy-persistence`,
+        requirement "register() concurrent-duplicate race ... raises the
+        SAME typed domain error as the synchronous duplicate case").
 
-        cursor = self._conn.execute(
-            "INSERT INTO strategies "
-            "(strategy_id, version, magic_number, symbol, timeframe, created_at_utc) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (strategy_id, version, magic_number, symbol, timeframe, created_at_utc),
-        )
-        self._conn.commit()
+        The check-then-insert sequence and the `INSERT` itself all run
+        inside ONE `transaction()` (change `phase-4b-resilience-hardening`,
+        WU-1) — `BEGIN IMMEDIATE` takes the write lock up front, ahead of
+        the checks, serializing concurrent writers against each other: a
+        SEPARATE connection attempting a colliding write while THIS call
+        holds the lock blocks (via `busy_timeout`) until this transaction
+        resolves, so the two-connection interleaving the `except
+        sqlite3.IntegrityError` branch below was originally written for
+        (WU-6) is now structurally much narrower — it remains as
+        defense-in-depth for the one residual blind spot: an
+        already-committed colliding row that this call's OWN pre-check
+        (`_find_existing_version`/`_find_existing_magic`) somehow misses
+        (see `test_storage_repositories_race.py` for how that's proven).
+        Standalone (not called from inside a caller's own transaction),
+        this OWNS its own `BEGIN IMMEDIATE`/`COMMIT`; nested inside a
+        caller's `with transaction(conn):`, it JOINS that transaction
+        instead — no double-commit either way."""
+        with transaction(self._conn):
+            if self._find_existing_version(strategy_id, version):
+                raise DuplicateStrategyVersionError(
+                    f"strategy_id {strategy_id!r} version {version!r} is already registered"
+                )
+
+            if self._find_existing_magic(magic_number):
+                raise DuplicateMagicNumberError(
+                    f"magic_number {magic_number!r} is already registered"
+                )
+
+            try:
+                cursor = self._conn.execute(
+                    "INSERT INTO strategies "
+                    "(strategy_id, version, magic_number, symbol, timeframe, created_at_utc) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (strategy_id, version, magic_number, symbol, timeframe, created_at_utc),
+                )
+            except sqlite3.IntegrityError as exc:
+                # A concurrent writer won the check-then-insert race above.
+                # Re-read to find out WHICH constraint the race tripped and
+                # translate it into the matching typed error — never leave
+                # the raw sqlite3.IntegrityError to propagate.
+                if self._find_existing_version(strategy_id, version):
+                    raise DuplicateStrategyVersionError(
+                        f"strategy_id {strategy_id!r} version {version!r} is already registered"
+                    ) from exc
+
+                if self._find_existing_magic(magic_number):
+                    raise DuplicateMagicNumberError(
+                        f"magic_number {magic_number!r} is already registered"
+                    ) from exc
+
+                # Neither uniqueness check finds a matching row — some
+                # other integrity violation (e.g. a schema constraint
+                # this method doesn't know about); propagate unchanged
+                # rather than guess.
+                raise
         return Strategy(
             id=cursor.lastrowid,
             strategy_id=strategy_id,
@@ -239,6 +284,33 @@ class StrategyRepository:
             symbol=symbol,
             timeframe=timeframe,
             created_at_utc=created_at_utc,
+        )
+
+    def _find_existing_version(self, strategy_id: str, version: int) -> bool:
+        """Whether a `strategies` row already exists for this exact
+        `(strategy_id, version)` pair. Extracted as its own method
+        (change `phase-4b-resilience-hardening`, WU-1) so it can be
+        monkeypatched independently in tests that need to simulate
+        `register()`'s pre-check missing an already-committed row (its
+        one residual race blind spot now that `register()` itself opens
+        `BEGIN IMMEDIATE` up front — see `register()`'s docstring)."""
+        return (
+            self._conn.execute(
+                "SELECT 1 FROM strategies WHERE strategy_id = ? AND version = ?",
+                (strategy_id, version),
+            ).fetchone()
+            is not None
+        )
+
+    def _find_existing_magic(self, magic_number: int) -> bool:
+        """Whether a `strategies` row already exists with this exact
+        `magic_number`, across any `strategy_id`/`version`. Extracted for
+        the same reason as `_find_existing_version()` above."""
+        return (
+            self._conn.execute(
+                "SELECT 1 FROM strategies WHERE magic_number = ?", (magic_number,)
+            ).fetchone()
+            is not None
         )
 
     def get(self, strategy_id: str, version: int) -> Strategy:
@@ -290,32 +362,38 @@ class BacktestRepository:
         max_drawdown: float | None = None,
         max_drawdown_percent: float | None = None,
     ) -> Backtest:
-        """Insert one backtest run summary row."""
-        cursor = self._conn.execute(
-            "INSERT INTO backtests "
-            "(run_hash, strategy_id, strategy_version, magic_number, symbol, timeframe, "
-            "ingested_at_utc, total_net_profit, gross_profit, gross_loss, profit_factor, "
-            "expected_payoff, total_trades, max_drawdown, max_drawdown_percent) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                run_hash,
-                strategy_id,
-                strategy_version,
-                magic_number,
-                symbol,
-                timeframe,
-                ingested_at_utc,
-                total_net_profit,
-                gross_profit,
-                gross_loss,
-                profit_factor,
-                expected_payoff,
-                total_trades,
-                max_drawdown,
-                max_drawdown_percent,
-            ),
-        )
-        self._conn.commit()
+        """Insert one backtest run summary row. Wrapped in `transaction()`
+        (change `phase-4b-resilience-hardening`, WU-1) — standalone, this
+        OWNS its own `BEGIN IMMEDIATE`/`COMMIT`; called from
+        `rtb.storage.ingest.ingest_report()`'s own `with
+        transaction(conn):`, it JOINS that outer transaction instead, so
+        the `backtests` row and its `deals` rows commit (or roll back)
+        together, never separately."""
+        with transaction(self._conn):
+            cursor = self._conn.execute(
+                "INSERT INTO backtests "
+                "(run_hash, strategy_id, strategy_version, magic_number, symbol, timeframe, "
+                "ingested_at_utc, total_net_profit, gross_profit, gross_loss, profit_factor, "
+                "expected_payoff, total_trades, max_drawdown, max_drawdown_percent) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    run_hash,
+                    strategy_id,
+                    strategy_version,
+                    magic_number,
+                    symbol,
+                    timeframe,
+                    ingested_at_utc,
+                    total_net_profit,
+                    gross_profit,
+                    gross_loss,
+                    profit_factor,
+                    expected_payoff,
+                    total_trades,
+                    max_drawdown,
+                    max_drawdown_percent,
+                ),
+            )
         return self.get(cursor.lastrowid)
 
     def get(self, backtest_id: int) -> Backtest:
@@ -354,33 +432,42 @@ class DealRepository:
         `order_ticket`, `commission`, `swap`, `profit`, `balance`,
         `comment` — matching `TesterDeal` field-for-field (spec
         `report-ingestion`, requirement "Per-Deal Granularity Is Fully
-        Preserved")."""
+        Preserved").
+
+        Wrapped in `transaction()` (change `phase-4b-resilience-hardening`,
+        WU-1) — standalone, this OWNS its own `BEGIN IMMEDIATE`/`COMMIT`
+        around every deal insert; called from
+        `rtb.storage.ingest.ingest_report()`'s own `with
+        transaction(conn):`, it JOINS that outer transaction instead, so
+        a failure partway through this loop rolls back every deal
+        already inserted in THIS call, AND the `backtests` row created
+        earlier in the same outer transaction."""
         rows = list(deals)
-        for deal in rows:
-            self._conn.execute(
-                "INSERT INTO deals "
-                "(backtest_id, seq, time_utc, deal_ticket, symbol, type, direction, volume, "
-                "price, order_ticket, commission, swap, profit, balance, comment) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    backtest_id,
-                    deal["seq"],
-                    deal["time_utc"],
-                    deal["deal_ticket"],
-                    deal["symbol"],
-                    deal["type"],
-                    deal.get("direction"),
-                    deal["volume"],
-                    deal["price"],
-                    deal.get("order_ticket"),
-                    deal["commission"],
-                    deal["swap"],
-                    deal["profit"],
-                    deal.get("balance"),
-                    deal.get("comment"),
-                ),
-            )
-        self._conn.commit()
+        with transaction(self._conn):
+            for deal in rows:
+                self._conn.execute(
+                    "INSERT INTO deals "
+                    "(backtest_id, seq, time_utc, deal_ticket, symbol, type, direction, "
+                    "volume, price, order_ticket, commission, swap, profit, balance, "
+                    "comment) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        backtest_id,
+                        deal["seq"],
+                        deal["time_utc"],
+                        deal["deal_ticket"],
+                        deal["symbol"],
+                        deal["type"],
+                        deal.get("direction"),
+                        deal["volume"],
+                        deal["price"],
+                        deal.get("order_ticket"),
+                        deal["commission"],
+                        deal["swap"],
+                        deal["profit"],
+                        deal.get("balance"),
+                        deal.get("comment"),
+                    ),
+                )
         return self.list_for_backtest(backtest_id)
 
     def list_for_backtest(self, backtest_id: int) -> tuple[Deal, ...]:
@@ -429,15 +516,16 @@ class BaselineRepository:
         """Insert one baseline row. Raises `sqlite3.IntegrityError` if
         `approved` is truthy and `strategy_id` already has another
         `approved = 1` row (partial unique index
-        `idx_baselines_one_active_per_strategy`)."""
+        `idx_baselines_one_active_per_strategy`). Wrapped in
+        `transaction()` (change `phase-4b-resilience-hardening`, WU-1)."""
         approved_int = int(bool(approved))
-        cursor = self._conn.execute(
-            "INSERT INTO baselines "
-            "(strategy_id, backtest_id, analytics_json, approved, created_at_utc) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (strategy_id, backtest_id, analytics_json, approved_int, created_at_utc),
-        )
-        self._conn.commit()
+        with transaction(self._conn):
+            cursor = self._conn.execute(
+                "INSERT INTO baselines "
+                "(strategy_id, backtest_id, analytics_json, approved, created_at_utc) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (strategy_id, backtest_id, analytics_json, approved_int, created_at_utc),
+            )
         return self.get(cursor.lastrowid)
 
     def get(self, baseline_id: int) -> Baseline:
@@ -490,30 +578,34 @@ class BaselineRepository:
     ) -> Baseline:
         """Approve one run's analytics as the active baseline for
         `strategy_id`'s lineage — demote-then-promote in ONE
-        transaction (design decision "approve = demote-then-promote in
-        one transaction"): any existing `approved = 1` row for this
+        `transaction()` (change `phase-4b-resilience-hardening`, WU-1;
+        design decision "approve = demote-then-promote in one
+        transaction"): any existing `approved = 1` row for this
         `strategy_id` is demoted (`approved = 0`) BEFORE the new row is
-        inserted as `approved = 1`, in the same implicit transaction
-        (both statements share the one `commit()` below), so the
-        partial unique index (`idx_baselines_one_active_per_strategy`)
-        never sees two `approved = 1` rows for the same lineage.
+        inserted as `approved = 1`, both inside the SAME `with
+        transaction(self._conn):` block — a failure on the promote
+        `INSERT` (after the demote `UPDATE` already ran) rolls back the
+        demote too, so the prior active baseline is never left demoted
+        with no replacement; the partial unique index
+        (`idx_baselines_one_active_per_strategy`) never sees two
+        `approved = 1` rows for the same lineage either way.
 
         Manual approval ONLY — this is the sole path that ever sets
         `approved = 1`; nothing in `rtb.storage`/`rtb.analytics`
         auto-promotes a "best" run (spec `baseline-comparison`,
         requirement "Exactly One Active Baseline Per Strategy, Set by
         Manual Approval Only")."""
-        self._conn.execute(
-            "UPDATE baselines SET approved = 0 WHERE strategy_id = ? AND approved = 1",
-            (strategy_id,),
-        )
-        cursor = self._conn.execute(
-            "INSERT INTO baselines "
-            "(strategy_id, backtest_id, analytics_json, approved, created_at_utc) "
-            "VALUES (?, ?, ?, 1, ?)",
-            (strategy_id, backtest_id, analytics_json, created_at_utc),
-        )
-        self._conn.commit()
+        with transaction(self._conn):
+            self._conn.execute(
+                "UPDATE baselines SET approved = 0 WHERE strategy_id = ? AND approved = 1",
+                (strategy_id,),
+            )
+            cursor = self._conn.execute(
+                "INSERT INTO baselines "
+                "(strategy_id, backtest_id, analytics_json, approved, created_at_utc) "
+                "VALUES (?, ?, ?, 1, ?)",
+                (strategy_id, backtest_id, analytics_json, created_at_utc),
+            )
         return self.get(cursor.lastrowid)
 
     @staticmethod
