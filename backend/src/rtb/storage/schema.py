@@ -196,6 +196,26 @@ prior one, is a single string literal -- never a `||`-concatenated
 expression (see the migration-007 note above; a standing structural
 test in `test_storage_schema.py` scans the whole module source for
 violations).
+
+Migration 009 (`user_version` 8->9, change `phase-7-audit-tooling`,
+Phase 7) is additive on top of migration 008 -- it does not modify any
+prior migration script in any way (001-008 remain byte-identical,
+008 golden-pinned). It adds ONE new write-once STRICT table,
+`audit_results`, persisting the outcome of `rtb.audit.runner.
+run_audit()`'s on-demand demo/real audit: an FK to the frozen
+`approved_packages` row the audit ran against, terminal/account
+provenance, the audited window bounds, the JSON-serialized
+`AuditThresholdConfig` used, the serialized `BaselineComparison`
+payload (`comparison_json`, required for PASS/FAIL, nullable for
+BLOCKED), and the verdict. Unlike `approved_packages`, MULTIPLE audits
+per package are allowed -- there is no one-per-package trigger;
+`audit_hash` (UNIQUE) is the idempotency key
+`rtb.storage.audits.AuditResultRepository.record()` looks up first, so
+a byte-identical re-audit is a no-op rather than a duplicate row. The
+table gains the same `no_update`/`no_delete` write-once triggers as
+every prior write-once evidence table, PLUS a `one_per_hash` BEFORE
+INSERT guard applying the migration-008 `INSERT OR REPLACE` lesson from
+the start (see the migration's own comment block below).
 """
 
 from __future__ import annotations
@@ -798,6 +818,74 @@ WHEN OLD.state = 'CANDIDATE_REJECTED' AND NEW.state <> 'CANDIDATE_REJECTED'
 BEGIN SELECT RAISE(ABORT, 'candidate is CANDIDATE_REJECTED: cannot transition out of it'); END;
 """
 
+_MIGRATION_009_AUDIT_RESULTS = """
+-- RAISE() messages in this migration (and every other migration) must be
+-- a single string literal, never a `||`-concatenated expression: SQLite
+-- only accepts an arbitrary expression as RAISE()'s second argument since
+-- 3.47.0, and this project's supported floor is >= 3.45 (see module
+-- docstring above); a concatenated message makes CREATE TRIGGER a parse
+-- error on the supported floor.
+--
+-- Change `phase-7-audit-tooling` (Phase 7): additive persistence for
+-- on-demand demo/real audit results, linked to the frozen
+-- `approved_packages` row the audit was run against. Multiple audits per
+-- package are allowed (no one-per-package trigger, unlike
+-- `approved_packages` itself) -- a user may re-audit the same approved
+-- package as many times as they like; `audit_hash` (UNIQUE) is the
+-- idempotency key `rtb.storage.audits.AuditResultRepository.record()`
+-- looks up FIRST, so an identical re-audit (same package/terminal/
+-- account/window/threshold-config/deal-history) returns the existing
+-- row instead of inserting a duplicate.
+--
+-- `blocked_reason`/`comparison_json` encode the verdict taxonomy (design
+-- decision "Verdict taxonomy", spec `audit-verdict`): `blocked_reason`
+-- is set if and only if `verdict = 'BLOCKED'`; `comparison_json` is
+-- REQUIRED for PASS/FAIL (the comparison ran and produced a payload) but
+-- MAY be NULL for BLOCKED (some BLOCKED paths -- e.g. no active
+-- baseline, adapter failure, approved package not found -- never reach a
+-- computed comparison at all).
+CREATE TABLE audit_results (
+    id INTEGER PRIMARY KEY,
+    approved_package_id INTEGER NOT NULL REFERENCES approved_packages (id),
+    audit_hash TEXT NOT NULL UNIQUE,
+    deals_sha256 TEXT NOT NULL,
+    terminal_id TEXT NOT NULL,
+    account_login INTEGER NOT NULL,
+    account_kind TEXT NOT NULL CHECK (account_kind IN ('demo', 'real')),
+    window_start_utc TEXT NOT NULL,
+    window_end_utc TEXT NOT NULL,
+    verdict TEXT NOT NULL CHECK (verdict IN ('PASS', 'FAIL', 'BLOCKED')),
+    blocked_reason TEXT CHECK ((verdict = 'BLOCKED') = (blocked_reason IS NOT NULL)),
+    comparison_json TEXT CHECK (verdict = 'BLOCKED' OR comparison_json IS NOT NULL),
+    threshold_config_json TEXT NOT NULL,
+    deal_count INTEGER NOT NULL,
+    recorded_at_utc TEXT NOT NULL
+) STRICT;
+
+CREATE TRIGGER audit_results_no_update BEFORE UPDATE ON audit_results
+BEGIN SELECT RAISE(ABORT, 'audit_results is write-once: UPDATE forbidden'); END;
+
+CREATE TRIGGER audit_results_no_delete BEFORE DELETE ON audit_results
+BEGIN SELECT RAISE(ABORT, 'audit_results is write-once: DELETE forbidden'); END;
+
+-- Migration-008 lesson applied from the start (mirrors
+-- `walk_forward_results_one_per_candidate`/`sensitivity_results_
+-- one_per_candidate`/`monte_carlo_results_one_per_candidate`): a bare
+-- `UNIQUE(audit_hash)` column constraint does NOT stop `INSERT OR
+-- REPLACE` from overwriting an existing row that collides on
+-- `audit_hash` -- REPLACE resolves the conflict with its own internal
+-- DELETE, which does NOT fire the `BEFORE DELETE` trigger above under a
+-- foreign connection with `PRAGMA recursive_triggers = OFF`. A BEFORE
+-- INSERT one-per-hash guard fires on REPLACE's insert half regardless
+-- of that pragma, so its RAISE(ABORT) backs out the whole statement,
+-- keeping the original row untouched. The legitimate write path
+-- (`AuditResultRepository.record()`) never re-inserts a hash it already
+-- looked up via `get_by_hash()` first, so this is a pure no-op there.
+CREATE TRIGGER audit_results_one_per_hash BEFORE INSERT ON audit_results
+WHEN EXISTS (SELECT 1 FROM audit_results WHERE audit_hash = NEW.audit_hash)
+BEGIN SELECT RAISE(ABORT, 'audit_results is write-once: audit_hash already recorded'); END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -807,6 +895,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (6, _MIGRATION_006_SENSITIVITY_RESULTS),
     (7, _MIGRATION_007_APPROVED_PACKAGES),
     (8, _MIGRATION_008_ROBUSTNESS_CHAIN_LOCK),
+    (9, _MIGRATION_009_AUDIT_RESULTS),
 )
 
 

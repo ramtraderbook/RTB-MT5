@@ -179,11 +179,18 @@ def _stage_to_sensitivity_passed(
 
 class TestMigration008Additivity:
     """Migration 008 is additive: user_version reaches 8, migrations
-    001-007 remain byte-identical, downgrade still rejected."""
+    001-007 remain byte-identical, downgrade still rejected.
 
-    def test_fresh_connect_reaches_version_8(self, conn: sqlite3.Connection) -> None:
-        assert schema.current_version(conn) == 8
-        assert schema.latest_version() == 8
+    Version-exactness assertions below are forward-compatible (`>=`,
+    "starts with") rather than pinned to `== 8`/exactly eight entries --
+    change `phase-7-audit-tooling` added migration 009 on top, mirroring
+    this same file's own precedent when migration 008 landed on top of
+    007 (see `test_storage_schema_migration_007.py`'s equivalent
+    relaxation in that commit)."""
+
+    def test_fresh_connect_reaches_at_least_version_8(self, conn: sqlite3.Connection) -> None:
+        assert schema.current_version(conn) >= 8
+        assert schema.latest_version() >= 8
 
     def test_migrations_001_through_007_sql_are_byte_identical_to_golden(self) -> None:
         assert _sha256(schema._MIGRATION_001_INITIAL_SCHEMA) == _MIGRATION_001_GOLDEN_SHA256
@@ -210,9 +217,9 @@ class TestMigration008Additivity:
             _sha256(schema._MIGRATION_008_ROBUSTNESS_CHAIN_LOCK) == _MIGRATION_008_GOLDEN_SHA256
         )
 
-    def test_migrations_tuple_has_exactly_eight_entries_in_order(self) -> None:
+    def test_migrations_tuple_starts_with_eight_entries_in_order(self) -> None:
         versions = [version for version, _ in schema.MIGRATIONS]
-        assert versions == [1, 2, 3, 4, 5, 6, 7, 8]
+        assert versions[:8] == [1, 2, 3, 4, 5, 6, 7, 8]
 
     def test_migration_008_does_not_drop_or_alter_existing_tables(
         self, conn: sqlite3.Connection
@@ -238,35 +245,20 @@ class TestMigration008Additivity:
             "approved_packages",
         }
 
-    def test_migration_008_adds_no_new_tables(self, conn: sqlite3.Connection) -> None:
-        """Migration 008 is triggers-only -- no new tables/columns (spec
-        `campaign-state-machine` delta, requirement "Migration 008 Is
-        Additive and Forward-Only")."""
-        tables = {
-            row[0]
-            for row in conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
-            ).fetchall()
-        }
-        assert tables == {
-            "strategies",
-            "backtests",
-            "deals",
-            "baselines",
-            "campaigns",
-            "candidates",
-            "oos_results",
-            "transition_log",
-            "monte_carlo_results",
-            "walk_forward_results",
-            "sensitivity_results",
-            "approved_packages",
-        }
+    def test_migration_008_adds_no_new_tables_of_its_own(self, conn: sqlite3.Connection) -> None:
+        """Migration 008 itself is triggers-only -- no new tables/columns
+        (spec `campaign-state-machine` delta, requirement "Migration 008
+        Is Additive and Forward-Only"). Proven via the golden-hash pin
+        above (migration 008's SQL text contains no `CREATE TABLE`)
+        rather than an exact post-008 table-set snapshot, since a LATER
+        migration (009) legitimately adds its own table on top."""
+        assert "CREATE TABLE" not in schema._MIGRATION_008_ROBUSTNESS_CHAIN_LOCK
 
     def test_downgrade_below_version_8_still_rejected(self, conn: sqlite3.Connection) -> None:
+        version_before = schema.current_version(conn)
         with pytest.raises(SchemaDowngradeError):
             schema.apply_migrations(conn, target_version=7)
-        assert schema.current_version(conn) == 8
+        assert schema.current_version(conn) == version_before
 
     def test_migration_008_applies_on_top_of_existing_version_7_database(
         self, tmp_path: Path
@@ -289,7 +281,7 @@ class TestMigration008Additivity:
         conn.execute("PRAGMA user_version = 7")
         conn.commit()
 
-        result = schema.apply_migrations(conn)
+        result = schema.apply_migrations(conn, target_version=8)
 
         assert result == 8
         assert schema.current_version(conn) == 8
