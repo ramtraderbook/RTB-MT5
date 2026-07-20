@@ -93,15 +93,10 @@ Failure at `GENERATED`/`COMPILED`/`SMOKE_TEST_PASSED`/`BACKTESTED`/`OPTIMIZED` m
 - WHEN the failure is recorded
 - THEN the candidate moves to `CANDIDATE_REJECTED` and the campaign moves to `CAMPAIGN_REJECTED` (no fallback candidate exists, since generation is closed)
 
-### Requirement: Monte Carlo and Walk-Forward Gates Apply Configurable Pass Criteria; Sensitivity Remains Occupiable-Only
+### Requirement: Monte Carlo, Walk-Forward, and Sensitivity Gates Apply Configurable Pass Criteria
 
-`SENSITIVITY_PASSED` remains a legal occupiable state with no evaluator (deferred, out of scope — `campaign-sensitivity`, a later change). `WALK_FORWARD_PASSED` now requires a computed fold-results object (produced by `walk-forward-robustness`: per-fold backtest metrics over deterministic in-sample folds confined to `train_start_utc..oos_start_utc`) and a configurable per-campaign pass criterion, `(fold_results) -> passed`, with a documented default; a criterion failure routes through the existing post-OOS rejection rule (candidate `CANDIDATE_REJECTED` + campaign `CAMPAIGN_REJECTED`). `MONTE_CARLO_PASSED` continues to require a `MonteCarloResult` (produced by `monte-carlo-robustness`) and its own configurable per-campaign pass criterion; DEFAULT: real observed max-drawdown ≤ the `MonteCarloResult` p90 drawdown envelope (optionally also a risk-of-ruin ceiling). Both robustness engines only compute their respective result objects; each capability's own gate adapter applies the criterion and drives its edge directly — `OUT_OF_SAMPLE_PASSED -> {WALK_FORWARD_PASSED, CANDIDATE_REJECTED}` for walk-forward, `SENSITIVITY_PASSED -> {MONTE_CARLO_PASSED, CANDIDATE_REJECTED}` for Monte Carlo — without introducing any new state or transition edge.
-(Previously: only the Monte Carlo gate had an evaluator; walk-forward and sensitivity were both occupiable-only with evaluation logic entirely out of scope.)
-
-#### Scenario: Sensitivity gate remains occupiable-only (unchanged)
-- GIVEN a candidate in `WALK_FORWARD_PASSED`
-- WHEN a caller reports a sensitivity pass
-- THEN the candidate moves to `SENSITIVITY_PASSED`; no evaluation logic runs inside this capability
+`WALK_FORWARD_PASSED` continues to require a computed fold-results object (produced by `walk-forward-robustness`) and a configurable per-campaign pass criterion, `(fold_results) -> passed`, with a documented default; a criterion failure routes through the existing post-OOS rejection rule (candidate `CANDIDATE_REJECTED` + campaign `CAMPAIGN_REJECTED`). `SENSITIVITY_PASSED` now also requires a computed grid-results object (produced by `parameter-sensitivity-robustness`: per-point backtest metrics over a deterministic OAT perturbation grid built from a config-declared perturbation spec around the candidate's optimum) and its own configurable per-campaign pass criterion, `(grid_results) -> passed`, with a documented default targeting the isolated-peak (overfit) failure mode; a criterion failure routes through the same existing post-OOS rejection rule. `MONTE_CARLO_PASSED` continues to require a `MonteCarloResult` (produced by `monte-carlo-robustness`) and its own configurable per-campaign pass criterion; DEFAULT: real observed max-drawdown ≤ the `MonteCarloResult` p90 drawdown envelope (optionally also a risk-of-ruin ceiling). All three robustness engines only compute their respective result objects; each capability's own gate adapter applies the criterion and drives its edge directly — `OUT_OF_SAMPLE_PASSED -> {WALK_FORWARD_PASSED, CANDIDATE_REJECTED}` for walk-forward, `WALK_FORWARD_PASSED -> {SENSITIVITY_PASSED, CANDIDATE_REJECTED}` for sensitivity, `SENSITIVITY_PASSED -> {MONTE_CARLO_PASSED, CANDIDATE_REJECTED}` for Monte Carlo — without introducing any new state or transition edge. This is the last occupiable-only edge in the state machine to gain an evaluator; every post-OOS gate now enforces a pass criterion before advancing.
+(Previously: Monte Carlo and walk-forward had evaluators; `SENSITIVITY_PASSED` remained occupiable-only with no evaluation logic.)
 
 #### Scenario: Walk-forward gate passes under the default criterion
 - GIVEN a candidate in `OUT_OF_SAMPLE_PASSED` with computed fold results and no campaign-specific criterion override
@@ -118,6 +113,21 @@ Failure at `GENERATED`/`COMPILED`/`SMOKE_TEST_PASSED`/`BACKTESTED`/`OPTIMIZED` m
 - WHEN each gate evaluates its own candidate
 - THEN each applies only its own campaign's configured criterion, and repeated evaluation of the same fold results yields the same pass/fail outcome
 
+#### Scenario: Sensitivity gate passes under the default criterion
+- GIVEN a candidate in `WALK_FORWARD_PASSED` with computed grid results and no campaign-specific criterion override
+- WHEN the `SENSITIVITY_PASSED` transition is evaluated
+- THEN the gate applies the documented default isolated-peak-targeting stability criterion, and the candidate moves to `SENSITIVITY_PASSED` only if the grid results pass it
+
+#### Scenario: Sensitivity gate fails and rejects the campaign
+- GIVEN a candidate in `WALK_FORWARD_PASSED` whose grid results fail the configured stability criterion (isolated-peak overfit detected)
+- WHEN the `SENSITIVITY_PASSED` transition is evaluated
+- THEN the candidate moves to `CANDIDATE_REJECTED` and the campaign moves to `CAMPAIGN_REJECTED`, consistent with the existing post-OOS rejection rule
+
+#### Scenario: Sensitivity criterion is deterministic and campaign-configurable
+- GIVEN two campaigns with different configured pass criteria evaluating equivalent grid results
+- WHEN each gate evaluates its own candidate
+- THEN each applies only its own campaign's configured criterion, and repeated evaluation of the same grid results yields the same pass/fail outcome
+
 #### Scenario: Monte Carlo gate passes under the default criterion (unchanged)
 - GIVEN a candidate in `SENSITIVITY_PASSED` with a computed `MonteCarloResult` and no campaign-specific criterion override
 - WHEN the `MONTE_CARLO_PASSED` transition is evaluated
@@ -130,8 +140,8 @@ Failure at `GENERATED`/`COMPILED`/`SMOKE_TEST_PASSED`/`BACKTESTED`/`OPTIMIZED` m
 
 #### Scenario: OOS-lock and state-binding semantics preserved
 - GIVEN the OOS write-once lock and state-binding invariants from Phase 4/4b
-- WHEN the walk-forward gate or the Monte Carlo gate is evaluated for a candidate
-- THEN no new states or transition edges are introduced, neither gate writes or re-writes an `oos_results` row, and OOS-lock/state-binding enforcement (write-once `oos_results`, immutability post-evaluation) is unaffected
+- WHEN the walk-forward gate, the sensitivity gate, or the Monte Carlo gate is evaluated for a candidate
+- THEN no new states or transition edges are introduced, none of the three gates writes or re-writes an `oos_results` row, and OOS-lock/state-binding enforcement (write-once `oos_results`, immutability post-evaluation) is unaffected
 
 ### Requirement: Execution Reuses Phase 2 Tester
 Any transition requiring a backtest or optimization run MUST invoke `rtb.tester` (Phase 2). This capability MUST NOT implement a second execution engine.

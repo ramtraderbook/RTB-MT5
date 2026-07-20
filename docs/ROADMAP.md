@@ -10,7 +10,7 @@ file is updated as each phase's PRs land.
 | 2 | Strategy Tester Runner (minimal safe vertical) | `phase-2-strategy-tester` | **Done** |
 | 3 | Persistence & Analytics (SQLite storage, deterministic analytics, baselines) | `phase-3-persistence-analytics` | **Done** |
 | 4 | Campaign state machine + OOS write-once lock | `phase-4-campaign-state-machine` (+ `-4b-resilience-hardening`, `-4c-real-terminal-compat`) | **Done** |
-| 5 | Robustness engines (walk-forward, sensitivity, Monte-Carlo) | `phase-5-monte-carlo-robustness`, `campaign-walk-forward` | **In progress** — Monte-Carlo + walk-forward done; sensitivity pending |
+| 5 | Robustness engines (walk-forward, sensitivity, Monte-Carlo) | `phase-5-monte-carlo-robustness`, `campaign-walk-forward`, `campaign-sensitivity` | **Done** |
 | 6 | Approved-package freezing (`APPROVED_FOR_DEMO`) | — | Not yet designed |
 | 7 | Demo/real audit tooling (System B) | — | Not yet designed |
 | 8 | Frontend (React + FastAPI), MLflow, skfolio portfolio | — | Not yet designed |
@@ -152,7 +152,7 @@ the first live-terminal validation (relative `Expert=`, `/portable`,
 absolute paths, `.htm` report resolution, per-terminal portable flag,
 cold-start IPC timeout).
 
-## Phase 5 — Robustness engines  ⏳ (Monte-Carlo + walk-forward done; sensitivity remaining)
+## Phase 5 — Robustness engines  ✅ COMPLETE
 
 Tracked as SDD change `phase-5-monte-carlo-robustness`
 (`openspec/changes/archive/2026-07-20-phase-5-monte-carlo-robustness/`).
@@ -194,11 +194,40 @@ confinement and criterion validation); verify PASS (851 tests).
 > and sensitivity do NOT need a native MT5 optimization sweep — looping
 > `run_backtest()` is both simpler and a stronger determinism guarantee.
 
-**Remaining for Phase 5:** parameter **sensitivity** (next SDD change,
-`campaign-sensitivity`). A native MT5 **tester-optimization** sweep is a
-separate, optional later upgrade — deferred and gated on first capturing
-a real optimization-output fixture (avoiding the `report.py`
-format-guessing mistake), and NOT required to complete Phase 5.
+**Sensitivity — done** (SDD change `campaign-sensitivity`,
+`openspec/changes/archive/2026-07-20-campaign-sensitivity/`). New package `rtb.sensitivity`:
+a pure OAT (one-at-a-time) perturbation-grid generator -- baseline point
+at index 0, each declared parameter varied `±n_steps` around its base
+value while every other parameter holds at its optimum (linear
+`total = 1 + Σ 2·n_steps`, cross-product explicitly rejected), bound to
+the candidate's own parsed `params_json` with typed `GridSpecError` on
+an absent parameter, a bool/non-numeric base value, an int-base/
+float-step mismatch, or a generated value outside a declared bound (NO
+clamping) -- and a hard `MAX_GRID_POINTS=50` cap checked BEFORE any point
+is generated. Each grid point loops the existing tester `run_backtest()`
+over the SAME shared in-sample window (no native optimizer, same
+determinism guarantee as walk-forward). Gate `campaign.sensitivity_gate`
+mirrors `walk_forward_gate` (single atomic transaction, standalone
+limits, ownership guard, an evidence-binding + window-confinement guard
+closing the "grid computed around a different candidate's optimum" and
+"OOS-touching evaluation window" gaps). Default stability criterion
+targets the isolated-peak failure mode
+(`baseline_net_profit > 0 AND robust_point_fraction >= 0.7`, a neighbor
+counting as robust iff profitable and retaining >= 50% of the baseline's
+net profit). Per-point failure = abort-and-raise, no mutation,
+retry-safe. Migration 006 `sensitivity_results`, additive on top of
+migration 005 (001-005 golden-hash-pinned, byte-identical). Wires the
+final Phase 5 edge, `WALK_FORWARD_PASSED -> SENSITIVITY_PASSED |
+CANDIDATE_REJECTED`. Cleared a full **Judgment Day + 4R** (no CRITICAL;
+two fix rounds completed the evidence-binding guard over both persisted
+collections, pinned the migration-005/006 golden hashes, persisted the
+evaluation window, and fixed a float-precision false-reject the strict
+guard itself introduced); verify PASS (975 tests).
+
+A native MT5 **tester-optimization** sweep remains a separate, optional
+later upgrade — deferred and gated on first capturing a real
+optimization-output fixture (avoiding the `report.py` format-guessing
+mistake), and was never required to complete Phase 5.
 
 ## Phases 6–8 — Planned
 
@@ -218,5 +247,12 @@ format-guessing mistake), and NOT required to complete Phase 5.
   run against fakes; `@real_terminal` / `mt5live` tests are gated.
 - Add `backend/var/` to `.gitignore` before real backtests write job
   artifacts there.
+- **Cross-gate aggregate-trust hardening.** All three robustness gates
+  (Monte-Carlo, walk-forward, sensitivity) currently TRUST the aggregate
+  fields on the supplied result object (`dd_p90`, `robust_point_fraction`,
+  `baseline_net_profit`, …) rather than recomputing them from the raw
+  per-sim / per-fold / per-point results — a crafted result with honest
+  structure but fabricated aggregates could pass a gate. Harden uniformly
+  across all three gates in a dedicated change (not bolted onto one).
 - Optional: add a GitHub remote to turn the stacked work-unit commits into
   real PRs.
