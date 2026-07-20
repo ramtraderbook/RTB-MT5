@@ -1,0 +1,81 @@
+"""`rtb.campaign` — pure orchestration for Phase 4 (change
+`phase-4-campaign-state-machine`): the candidate/campaign state machine
+(`states.py`, `machine.py`), the campaign limit guards (`limits.py`),
+and this package's own typed errors (`errors.py`).
+
+This package holds no SQL schema of its own -- persistence is
+`rtb.storage.campaigns` (migration 002, PR1). `rtb.campaign.machine`
+and `rtb.campaign.limits` read/write through a caller-supplied
+`sqlite3.Connection` using `rtb.storage.campaigns` repositories for
+reads/inserts, and their own minimal parameterized `UPDATE` statements
+for the `state` column transitions this package is the sole authority
+for validating.
+
+PR2 (done): `states`, `machine`, `limits`, `errors`. PR3 (done) adds
+`service.py` -- `record_oos_result()`, the one-look OOS write-once
+service and the only code path allowed to write
+`OUT_OF_SAMPLE_PASSED`, plus its two companion guards
+(`guard_candidate_generation_allowed()`,
+`guard_candidate_mutable()`) for callers outside this package. PR4
+(this state) adds `pipeline.py` -- `record_backtest_result()` wires
+`rtb.tester.report.BacktestReport` as the `BACKTESTED` transition's
+sole evidence source, and `generate_candidate()` wires PR3's guards
+plus PR2's limits into the candidate-generation call site.
+"""
+
+from __future__ import annotations
+
+from rtb.campaign.errors import (
+    CampaignClosedError,
+    CampaignError,
+    CampaignLimitExceededError,
+    IllegalTransitionError,
+    MissingLimitsError,
+    OOSWriteOnceViolationError,
+)
+from rtb.campaign.limits import (
+    CampaignLimits,
+    CampaignUsage,
+    enforce_campaign_limits,
+    first_violated_limit,
+)
+from rtb.campaign.machine import transition
+from rtb.campaign.pipeline import generate_candidate, record_backtest_result
+from rtb.campaign.service import (
+    guard_candidate_generation_allowed,
+    guard_candidate_mutable,
+    record_oos_result,
+)
+from rtb.campaign.states import (
+    CAMPAIGN_TERMINAL_STATES,
+    CAMPAIGN_TRANSITIONS,
+    CANDIDATE_TERMINAL_STATES,
+    CANDIDATE_TRANSITIONS,
+    CampaignState,
+    CandidateState,
+)
+
+__all__ = [
+    "CAMPAIGN_TERMINAL_STATES",
+    "CAMPAIGN_TRANSITIONS",
+    "CANDIDATE_TERMINAL_STATES",
+    "CANDIDATE_TRANSITIONS",
+    "CampaignClosedError",
+    "CampaignError",
+    "CampaignLimitExceededError",
+    "CampaignLimits",
+    "CampaignState",
+    "CampaignUsage",
+    "CandidateState",
+    "IllegalTransitionError",
+    "MissingLimitsError",
+    "OOSWriteOnceViolationError",
+    "enforce_campaign_limits",
+    "first_violated_limit",
+    "generate_candidate",
+    "guard_candidate_generation_allowed",
+    "guard_candidate_mutable",
+    "record_backtest_result",
+    "record_oos_result",
+    "transition",
+]
