@@ -75,6 +75,19 @@ additional write-once RAISE triggers beyond that `UNIQUE` column — this
 migration does not touch, and is not required to touch, the OOS
 write-once invariant, which lives entirely in `oos_results` and remains
 untouched by this migration).
+
+Migration 005 (`user_version` 4->5, change `campaign-walk-forward`) is
+additive on top of migration 004 — it does not modify any prior
+migration script in any way. It adds ONE new STRICT table,
+`walk_forward_results`, persisting the JSON-serialized fold windows and
+per-fold metrics of `rtb.walkforward.models.WalkForwardResult` (the
+walk-forward runner's output) linked to the candidate it was computed
+for, plus the aggregate stability metrics and the gate's pass/fail
+outcome that `rtb.campaign.walk_forward_gate.
+evaluate_walk_forward_gate()` records alongside its own guarded
+candidate/campaign state write. `candidate_id` is `UNIQUE`, mirroring
+migration 004's reasoning exactly — no new RAISE triggers beyond that
+`UNIQUE` column, and no changes to the OOS write-once invariant.
 """
 
 from __future__ import annotations
@@ -362,11 +375,40 @@ CREATE TABLE monte_carlo_results (
 ) STRICT;
 """
 
+_MIGRATION_005_WALK_FORWARD_RESULTS = """
+-- change `campaign-walk-forward`: additive persistence for
+-- `rtb.walkforward.models.WalkForwardResult`, linked to the candidate
+-- the walk-forward gate evaluated. `candidate_id` is UNIQUE -- the
+-- sanctioned write path
+-- (`rtb.campaign.walk_forward_gate.evaluate_walk_forward_gate()`)
+-- inserts at most one row per candidate, since it only runs once the
+-- candidate leaves OUT_OF_SAMPLE_PASSED. Fold windows and per-fold
+-- metrics are stored as separate JSON columns (not one nested blob)
+-- so each can be queried/inspected independently. No `backtest_id` FK
+-- -- N fold backtests exist per row; the evidence is self-contained in
+-- the JSON columns (design decision, "No backtest_id FK"). No new
+-- triggers on `candidates`, `campaigns`, `oos_results`, or
+-- `transition_log` -- this migration does not touch the OOS
+-- write-once invariant or any prior migration, mirroring migration
+-- 004's reasoning exactly.
+CREATE TABLE walk_forward_results (
+    id INTEGER PRIMARY KEY,
+    candidate_id INTEGER NOT NULL UNIQUE REFERENCES candidates (id),
+    fold_windows_json TEXT NOT NULL,    -- list of rtb.walkforward.models.FoldWindow.to_dict()
+    fold_metrics_json TEXT NOT NULL,    -- list of rtb.walkforward.models.FoldResult.to_dict()
+    profitable_fold_fraction REAL NOT NULL,
+    max_fold_profit_share REAL NOT NULL,
+    passed INTEGER NOT NULL CHECK (passed IN (0, 1)),
+    recorded_at_utc TEXT NOT NULL
+) STRICT;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
     (3, _MIGRATION_003_OOS_INSERT_OWNERSHIP_GUARD),
     (4, _MIGRATION_004_MONTE_CARLO_RESULTS),
+    (5, _MIGRATION_005_WALK_FORWARD_RESULTS),
 )
 
 

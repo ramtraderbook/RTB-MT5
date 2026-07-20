@@ -86,6 +86,8 @@ __all__ = [
     # part of the package's advertised public surface.
     "TransitionLog",
     "TransitionLogRepository",
+    "WalkForwardResultRecord",
+    "WalkForwardResultRepository",
 ]
 
 INITIAL_CANDIDATE_STATE: str = "IDEA"
@@ -185,6 +187,26 @@ class MonteCarloResultRecord:
     recorded_at_utc: str
 
 
+@dataclass(frozen=True, slots=True)
+class WalkForwardResultRecord:
+    """One persisted row of `walk_forward_results` (migration 005,
+    change `campaign-walk-forward`) -- the storage-layer envelope
+    around `rtb.walkforward.models.WalkForwardResult`'s fold windows and
+    per-fold metrics (stored as two separate JSON columns), plus the
+    aggregate stability metrics and the gate's pass/fail outcome. Not
+    to be confused with `rtb.walkforward.models.WalkForwardResult`, the
+    in-memory domain object these JSON columns serialize."""
+
+    id: int
+    candidate_id: int
+    fold_windows_json: str
+    fold_metrics_json: str
+    profitable_fold_fraction: float
+    max_fold_profit_share: float
+    passed: bool
+    recorded_at_utc: str
+
+
 _CAMPAIGN_COLUMNS = (
     "id",
     "campaign_id",
@@ -241,6 +263,17 @@ _MONTE_CARLO_RESULT_COLUMNS = (
     "passed",
     "real_max_drawdown",
     "result_json",
+    "recorded_at_utc",
+)
+
+_WALK_FORWARD_RESULT_COLUMNS = (
+    "id",
+    "candidate_id",
+    "fold_windows_json",
+    "fold_metrics_json",
+    "profitable_fold_fraction",
+    "max_fold_profit_share",
+    "passed",
     "recorded_at_utc",
 )
 
@@ -699,5 +732,98 @@ class MonteCarloResultRepository:
             passed=bool(passed),
             real_max_drawdown=real_max_drawdown,
             result_json=result_json,
+            recorded_at_utc=recorded_at_utc,
+        )
+
+
+class WalkForwardResultRepository:
+    """Repository for the additive `walk_forward_results` table
+    (migration 005, change `campaign-walk-forward`). Same
+    nesting-aware `insert()` shape as `MonteCarloResultRepository` --
+    `transaction()` JOINS an already-open outer transaction (the gate's
+    own single `with transaction(conn):` block) rather than opening a
+    second one, so the candidate-state UPDATE, `transition_log`
+    append(s), and this insert all land in ONE atomic unit."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    def insert(
+        self,
+        *,
+        candidate_id: int,
+        fold_windows_json: str,
+        fold_metrics_json: str,
+        profitable_fold_fraction: float,
+        max_fold_profit_share: float,
+        passed: bool,
+        recorded_at_utc: str,
+    ) -> WalkForwardResultRecord:
+        """Insert one walk-forward result row for `candidate_id` (the
+        candidate's INTEGER row id). `candidate_id` is `UNIQUE` at the
+        schema layer -- a second insert for the same candidate raises
+        `sqlite3.IntegrityError`, matching the fact that the sanctioned
+        write path (`rtb.campaign.walk_forward_gate.
+        evaluate_walk_forward_gate()`) only ever reaches this call once
+        per candidate."""
+        with transaction(self._conn):
+            cursor = self._conn.execute(
+                "INSERT INTO walk_forward_results "
+                "(candidate_id, fold_windows_json, fold_metrics_json, "
+                "profitable_fold_fraction, max_fold_profit_share, passed, "
+                "recorded_at_utc) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    candidate_id,
+                    fold_windows_json,
+                    fold_metrics_json,
+                    profitable_fold_fraction,
+                    max_fold_profit_share,
+                    int(bool(passed)),
+                    recorded_at_utc,
+                ),
+            )
+        return self._get_by_row_id(cursor.lastrowid)
+
+    def get(self, candidate_id: int) -> WalkForwardResultRecord | None:
+        """The persisted walk-forward result for `candidate_id` (the
+        candidate's INTEGER row id), or `None` if none has been
+        recorded yet."""
+        row = self._conn.execute(
+            f"SELECT {', '.join(_WALK_FORWARD_RESULT_COLUMNS)} FROM walk_forward_results "
+            "WHERE candidate_id = ?",
+            (candidate_id,),
+        ).fetchone()
+        return self._row_to_record(row) if row is not None else None
+
+    def _get_by_row_id(self, row_id: int) -> WalkForwardResultRecord:
+        row = self._conn.execute(
+            f"SELECT {', '.join(_WALK_FORWARD_RESULT_COLUMNS)} FROM walk_forward_results "
+            "WHERE id = ?",
+            (row_id,),
+        ).fetchone()
+        if row is None:
+            raise KeyError(row_id)
+        return self._row_to_record(row)
+
+    @staticmethod
+    def _row_to_record(row: tuple[object, ...]) -> WalkForwardResultRecord:
+        (
+            id_,
+            candidate_id,
+            fold_windows_json,
+            fold_metrics_json,
+            profitable_fold_fraction,
+            max_fold_profit_share,
+            passed,
+            recorded_at_utc,
+        ) = row
+        return WalkForwardResultRecord(
+            id=id_,
+            candidate_id=candidate_id,
+            fold_windows_json=fold_windows_json,
+            fold_metrics_json=fold_metrics_json,
+            profitable_fold_fraction=profitable_fold_fraction,
+            max_fold_profit_share=max_fold_profit_share,
+            passed=bool(passed),
             recorded_at_utc=recorded_at_utc,
         )
