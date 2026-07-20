@@ -67,7 +67,7 @@ from rtb.tester.report import BacktestReport
 
 _RESEARCH_PREFIX = "C:/MT5/Research-"
 _FIXTURE_REPORT = (
-    Path(__file__).parent / "fixtures" / "tester_reports" / "sample_backtest_report.xml"
+    Path(__file__).parent / "fixtures" / "tester_reports" / "real_backtest_report.htm"
 )
 
 _GENEROUS_LIMITS = {
@@ -119,22 +119,41 @@ def _make_campaign(
 # filesystem-side-effect contract, no real MT5 terminal spawned) --------
 
 
-def _terminal(
-    terminal_id: str = "research_01",
-    *,
-    path: str = "C:/MT5/Research-01/terminal64.exe",
-    mode: Mode = Mode.RESEARCH,
-) -> TerminalConfig:
-    return TerminalConfig(id=terminal_id, path=path, mode=mode, installed=True)
-
-
 def _registry(*terminals: TerminalConfig) -> TerminalRegistry:
     return TerminalRegistry(list(terminals))
 
 
+def _research_terminal_and_experts_dir(
+    tmp_path: Path, *, terminal_id: str = "research_01"
+) -> tuple[TerminalConfig, Path]:
+    """Build a research-mode `TerminalConfig` rooted at `tmp_path` with
+    a real `MQL5\\Experts` directory on disk (PR2, Phase 4c
+    `phase-4c-real-terminal-compat` -- backtest's `Expert=`
+    relativization and report-location resolution are both now derived
+    from the terminal's own directory). Duplicated from
+    `test_tester_pipeline.py`'s helper of the same name/contract, per
+    this file's own stated convention."""
+    terminal_root = tmp_path / "Research-01"
+    experts_dir = terminal_root / "MQL5" / "Experts"
+    experts_dir.mkdir(parents=True, exist_ok=True)
+    terminal = TerminalConfig(
+        id=terminal_id,
+        path=str(terminal_root / "terminal64.exe"),
+        mode=Mode.RESEARCH,
+        installed=True,
+    )
+    return terminal, experts_dir
+
+
 def _identity_realpath(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(process.os.path, "realpath", lambda path: path)
-    monkeypatch.setattr(tester_compile.os.path, "realpath", lambda path: path)
+    """Accepts (and ignores) a `strict` kwarg: `Path.resolve()` (used
+    by `backtest.py`'s `Expert=` relativization, PR2) calls
+    `os.path.realpath(self, strict=strict)` internally on this Python
+    version -- since `process.os` IS the real `os` module, this patch
+    is reached from that call too, not just `process.py`'s own direct
+    `os.path.realpath(approved.path)` call."""
+    monkeypatch.setattr(process.os.path, "realpath", lambda path, **_kwargs: path)
+    monkeypatch.setattr(tester_compile.os.path, "realpath", lambda path, **_kwargs: path)
 
 
 @dataclass
@@ -174,7 +193,19 @@ class FakeBacktestRunner:
     def run(self, command, *, cwd: Path, timeout: float) -> process.ProcessResult:
         self.calls.append(RecordedCall(command=list(command), cwd=Path(cwd), timeout=timeout))
         if self.write_report:
-            (Path(cwd) / "report.xml").write_bytes(_FIXTURE_REPORT.read_bytes())
+            # PR2 (Phase 4c): a portable-install terminal writes a bare
+            # Report=<name> value as <name>.htm relative to ITS OWN
+            # directory, never the job cwd -- see
+            # test_tester_backtest.py::FakeBacktestRunner.
+            data_dir = Path(command[0]).parent
+            data_dir.mkdir(parents=True, exist_ok=True)
+            ini_content = process.read_utf16le_log(Path(cwd) / "tester.ini")
+            report_name = next(
+                line.split("=", 1)[1]
+                for line in ini_content.splitlines()
+                if line.startswith("Report=")
+            )
+            (data_dir / f"{report_name}.htm").write_bytes(_FIXTURE_REPORT.read_bytes())
         return process.ProcessResult(
             exit_code=self.exit_code, stdout="", stderr="", timed_out=False
         )
@@ -186,21 +217,22 @@ def _run_fake_backtest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Backt
     fakes, returning a genuine `BacktestReport`. No real MT5 terminal or
     MetaEditor is ever spawned."""
     _identity_realpath(monkeypatch)
-    registry = _registry(_terminal())
+    terminal, experts_dir = _research_terminal_and_experts_dir(tmp_path)
+    registry = _registry(terminal)
     compile_runner = FakeCompileRunner(log_content="0 errors, 0 warnings\n", write_ex5=True)
     backtest_runner = FakeBacktestRunner(write_report=True)
 
     return tester_pipeline.run_research_pipeline(
         registry,
         "research_01",
-        tmp_path / "MyEA.mq5",
+        experts_dir / "MyEA.mq5",
         symbol="EURUSD",
         period="M15",
         from_date=date(2024, 1, 1),
         to_date=date(2024, 6, 1),
         compile_runner=compile_runner,
         backtest_runner=backtest_runner,
-        research_prefix=_RESEARCH_PREFIX,
+        research_prefix=str(tmp_path),
         jobs_root=tmp_path / "jobs",
     )
 

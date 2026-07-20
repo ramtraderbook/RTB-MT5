@@ -1,76 +1,106 @@
-"""Backtest report parsing — MT5 Strategy Tester XML (SpreadsheetML)
-reports (PR5, Phase 2).
+"""Backtest report parsing — REAL MT5 Strategy Tester HTML reports
+(change `phase-4c-real-terminal-compat`, PR1).
 
 This module NEVER launches a terminal — it is a pure, side-effect-free
 parser over an already-produced report file
-(`rtb.tester.backtest.run_backtest()`'s own output,
-`<job_dir>/report.xml`, design's Key Contracts "Report format":
-SpreadsheetML parsed via `xml.etree`). It imports no `subprocess`/
-`os.system`/`os.startfile`/... and contains no research-terminal or
-MetaEditor executable-name literal (standing structural
-no-unguarded-spawn gate, `backend/tests/test_tester_structural_guard.py`).
+(`rtb.tester.backtest.run_backtest()`'s own output). It imports no
+`subprocess`/`os.system`/`os.startfile`/... and contains no
+research-terminal or MetaEditor executable-name literal (standing
+structural no-unguarded-spawn gate,
+`backend/tests/test_tester_structural_guard.py`).
 
 ## Format
 
-MT5's Strategy Tester "Save as Report" -> XML (Excel 2003) writes the
-Microsoft "SpreadsheetML" dialect
-(`xmlns="urn:schemas-microsoft-com:office:spreadsheet"`) — a single
-`<Workbook>` -> `<Worksheet>` -> `<Table>` of `<Row>`/`<Cell>`/`<Data>`
-elements. There is no separate "summary" vs "deals" XML element: both
-live in the SAME table, distinguished only by a literal `"Deals"`
-marker row, immediately followed by a header row naming each deal
-column (`Time`, `Deal`, `Symbol`, ...). `Cell` elements carry an
-`ss:Index` attribute to skip merged/empty columns — this parser reads
-that attribute rather than assuming every `Row` has a dense,
-gap-free `Cell` sequence, and reads summary metrics as arbitrarily
-many label/value pairs per row (not one pair per row), since real MT5
-summary rows commonly pack two metrics side by side.
+MT5's Strategy Tester "Save as Report" writes lenient **HTML 4.01**
+(`DOCTYPE html PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN"`), NOT
+the SpreadsheetML (Excel 2003) XML dialect an earlier version of this
+module assumed — confirmed against a genuinely captured real-terminal
+report (`backend/tests/fixtures/tester_reports/real_backtest_report.htm`,
+build 5833). The document is two sibling `<table>` elements: the first
+holds the "Settings"/"Results" summary grid plus embedded chart
+`<img>` references; the second holds an "Orders" table followed by the
+"Deals" table, both introduced by a literal single-cell marker row
+(`"Orders"`/`"Deals"`). There is no `ss:Index`/colspan-driven column
+map to read — every row is parsed as a flat, ordered list of cell
+texts, and label/value pairing is colspan-proof left-to-right
+adjacency (a label cell's value is simply the NEXT cell in that same
+row), matching real MT5 rows that commonly pack up to three
+label/value pairs side by side.
 
-## Fixture provenance — IMPORTANT, read before trusting this parser blindly
-
-No research terminal is installed in this environment (Phase 2's
-guard/process modules are exercised entirely via `FakeRunner`
-doubles — see PR1-PR4). `backend/tests/fixtures/tester_reports/` is
-therefore a DONOR-FORMAT-BASED approximation of a real MT5 XML
-report, hand-built to match MT5's well-documented XML (Excel 2003)
-export dialect — it was NOT captured from an actual terminal run.
-Exact label wording, decimal/locale formatting, and column ordering
-CAN drift across MT5 builds. This parser, and its fixture, MUST be
-re-validated (and the fixture replaced/augmented with a genuinely
-captured report) once a research terminal is installed — tracked as
-an open follow-up, not resolved by this PR (design's "Open
-Questions": "Real report fixtures pending first research-terminal
-install").
+Because the real format tolerates unclosed/implicitly-closed markup
+(and to avoid a hard dependency this project does not otherwise need,
+e.g. `lxml`/`bs4`), this parser is a small `html.parser.HTMLParser`
+subclass (`_TableHTMLParser`) rather than an XML parser — it MUST NOT
+reject a report merely because a `<tr>`/`<td>` was never explicitly
+closed; it implicitly closes the currently-open cell/row whenever a
+new sibling row/cell tag begins (mirroring how browsers/MT5 itself
+render this markup).
 
 ## Encoding
 
-MT5-written files are commonly UTF-16LE (design's "Encodings"
-decision: MT5 hard-requires UTF-16LE for `.ini`/`.set`/logs; XML
-report exports follow the same convention in the wild). This module
-does not assume a fixed encoding: it first checks for a UTF-16LE /
-UTF-16BE / UTF-8 byte-order mark, then falls back to the XML
-declaration's own `encoding=` attribute, and only then defaults to
-UTF-8 with a UTF-16LE retry — robust to a report written in either
-encoding rather than hard-coding one (see `_decode_report_bytes()`).
+MT5-written files are UTF-16LE with a byte-order mark (confirmed
+against the real captured fixture). This module does not assume a
+fixed encoding: it first checks for a UTF-16LE / UTF-16BE / UTF-8 byte
+-order mark, then falls back to a legacy XML-declaration-style
+`encoding=` sniff (harmless no-op for genuine HTML input, kept only
+because it is a cheap defensive fallback for a hand-edited or
+mislabeled file), and only then defaults to UTF-8 with a UTF-16LE
+retry — robust to a report written in either encoding rather than
+hard-coding one (see `_decode_report_bytes()`, UNCHANGED from the
+previous SpreadsheetML-era implementation).
 
 ## Failure contract
 
-Every failure path raises `ReportParseError` — malformed/truncated
-XML, a missing `"Deals"` marker/header, a missing required summary
-metric, an unparseable metric value, a deals header missing a
-required column, or a deal row with an unparseable value. There is no
+Every failure path raises `ReportParseError` — malformed/truncated/
+unreadable input, a missing `"Deals"` section marker/header, a missing
+required summary metric, an unparseable metric value, an unrecognized
+Deals row shape, or an unparseable individual deal field. There is no
 partial/default-filled `BacktestMetrics`/`TesterDeal` returned on any
-of these paths (spec `backtest-report-parsing`, requirement
-"Malformed/unrecognized reports fail explicitly").
+of these paths (spec `backtest-report-parsing`, requirement "Malformed
+or unrecognized reports fail explicitly" — this now also fails closed
+on an unsupported locale/build layout, since an unrecognized label
+vocabulary simply never satisfies the required-metric whitelist).
+
+## Number format
+
+The confirmed real-terminal number format uses a SPACE (and, as cheap
+insurance against locale variance, no-break space / narrow no-break
+space / thin space) as the thousands-grouping separator (e.g.
+`"10 000.00"`, `"9 994.94"`) — never a comma. Comma-grouped values
+(`"1,234"`, `"1,234.56"`) are therefore never a recognized grouping
+convention here and fail closed via the ordinary `float()` parse
+failure, wrapped as `ReportParseError` — this parser never silently
+guesses between a US-comma-grouped and a EU-decimal-comma reading.
+
+## Leading "balance" deal row
+
+The Deals table's first row is always a `type="balance"` row recording
+the initial deposit (empty `Symbol`/`Order`/`Volume`/`Price`/
+`Direction` columns) — it is not a trade. Per this change's design
+decision, this row is VALIDATED (its `Symbol`/`Order`/`Volume` columns
+really are empty) and then SKIPPED — it never appears in the returned
+`deals` tuple. A `type="balance"` row that fails that validation (e.g.
+a non-empty `Symbol`) is refused with `ReportParseError` rather than
+silently guessed at.
+
+A `type="balance"` row that is NOT the leading row is a legitimate
+mid-run `TesterDeposit()`/`TesterWithdrawal()` operation, not the
+initial deposit — it is INCLUDED in the returned `deals` tuple as an
+ordinary `TesterDeal` (never refused, never silently dropped).
+
+The Deals table's terminal bold "totals" row (fewer than 13 cells,
+empty first cell) ends deal-row extraction; the sibling "Orders" table
+(same document, before the "Deals" marker) is never mistaken for it —
+it simply never matches the `"Deals"` sole-non-empty-cell marker rule.
 """
 
 from __future__ import annotations
 
 import codecs
 import re
-import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import datetime
+from html.parser import HTMLParser
 from pathlib import Path
 
 from rtb.tester.errors import ReportParseError
@@ -83,7 +113,7 @@ _DEAL_TIME_FORMAT = "%Y.%m.%d %H:%M:%S"
 # (including the trailing colon). Missing ANY of these is a hard
 # `ReportParseError` — never a partial `BacktestMetrics` (spec
 # requirement "Malformed/unrecognized reports fail explicitly").
-_METRIC_LABELS = frozenset(
+_REQUIRED_METRIC_LABELS = frozenset(
     {
         "Total Net Profit:",
         "Gross Profit:",
@@ -95,8 +125,36 @@ _METRIC_LABELS = frozenset(
     }
 )
 
-# Required deal columns, matched case-insensitively against the
-# header row that immediately follows the "Deals" marker row.
+# `Total Deals:` — spec requirement "Total Trades Is Required; Total
+# Deals Is Optional And Distinct": `Total Trades:` is required,
+# `Total Deals:` (a different MT5 concept — trade count vs. individual
+# buy/sell/balance deal count) is optional, captured on
+# `BacktestMetrics.total_deals` (`None` when the report has no such
+# label at all — phase-4c review backlog, WARNING fix reconciling this
+# module with the OpenSpec delta's own "Total Deals captured
+# separately" scenario).
+_OPTIONAL_METRIC_LABELS = frozenset({"Total Deals:"})
+
+# Every metric label `_extract_metric_pairs()` recognizes as a
+# label/value pair — required ones are enforced present by
+# `_parse_metrics()`; optional ones simply default to `None` if absent.
+_METRIC_LABELS = _REQUIRED_METRIC_LABELS | _OPTIONAL_METRIC_LABELS
+
+# Cap on the report file's size in bytes, checked BEFORE the whole file
+# is ever loaded into memory (phase-4c review backlog, WARNING fix: no
+# size bound previously — a hostile or corrupted multi-gigabyte file at
+# this path would be read into memory in full by `_read_report_text()`
+# before any parsing even begins). A genuine MT5 tester report is at
+# most a few hundred KB, but a legitimate multi-year/high-frequency
+# backtest report can run considerably larger — 256 MiB (bumped from an
+# initial 64 MiB, phase-4c softening-pass fix) is generous headroom for
+# that case while still ruling out an unbounded read.
+_MAX_REPORT_SIZE_BYTES = 256 * 1024 * 1024
+
+# Required deal columns, matched case-insensitively and POSITIONALLY
+# against the header row that immediately follows the "Deals" marker
+# row — the real Deals header is always exactly these 13 columns,
+# dense (no merged/skipped cells), in this exact order.
 _DEAL_COLUMNS = (
     "time",
     "deal",
@@ -116,41 +174,40 @@ _DEAL_COLUMNS = (
 _DRAWDOWN_PATTERN = re.compile(r"^\s*(-?[\d\s.,]+)\s*\(\s*(-?[\d.,]+)\s*%\s*\)\s*$")
 _ENCODING_DECLARATION_PATTERN = re.compile(rb'encoding=["\']([\w-]+)["\']')
 
-# Matches an English/US-formatted number using comma as the
-# thousands-GROUPING separator and a dot as the decimal separator
-# (e.g. `1,234.56`, `-1,234,567.89`) — deliberately narrow:
-# every comma-separated group after the first MUST be exactly three
-# digits. A EU-style decimal-comma value (e.g. `1234,56`) never
-# matches this (its lone group has only two digits), so it falls
-# through unchanged to `float()` below and still fails closed with
-# `ReportParseError`, exactly as before this fix — EU decimal-comma
-# support is intentionally deferred until validated against a real
-# captured MT5 report (see this module's docstring, "Fixture
-# provenance": no research terminal is installed here yet).
-#
-# The decimal part (`\.\d+`) is MANDATORY (change
-# `phase-4b-resilience-hardening`, WU-3; backlog #2877, gap 3(b)): a
-# grouped value with NO decimal point (e.g. `1,234` or `10,000`) is
-# genuinely AMBIGUOUS with an EU-style value using `,` as a decimal
-# separator on a 3+-digit fraction — an earlier version of this pattern
-# made the decimal part optional and silently parsed `1,234` as
-# `1234.0`, which a re-judge pass flagged as a silent-wrong regression
-# (a fail-closed parser must never guess between two plausible
-# readings). A no-decimal-point grouped value now falls through
-# unchanged to the bare `float()` call below, which raises `ValueError`
-# on the un-stripped comma and is wrapped in `ReportParseError` —
-# fail-closed restored, matching this pattern's ORIGINAL pre-thousands-
-# separator-fix behavior for that specific ambiguous shape.
-_US_THOUSANDS_GROUPED_PATTERN = re.compile(r"^-?\d{1,3}(,\d{3})+\.\d+$")
+# Real MT5 thousands-grouping separators confirmed against the
+# captured fixture (space, e.g. "10 000.00") plus close Unicode
+# relatives (no-break space, narrow no-break space, thin space) kept
+# as cheap defensive coverage for locale/font variance — NOT the
+# comma. Comma-grouped values are deliberately NOT stripped here: they
+# fall straight through to `float()` below and fail closed (spec
+# requirement "Ambiguous grouped-separator numbers fail closed" —
+# comma grouping is not the confirmed real-terminal format).
+_THOUSANDS_SEPARATOR_CHARS = (
+    "\u0020",  # SPACE -- the confirmed real-terminal separator
+    "\u00a0",  # NO-BREAK SPACE
+    "\u202f",  # NARROW NO-BREAK SPACE
+    "\u2009",  # THIN SPACE
+)
+
+_CELL_TAGS = frozenset({"td", "th"})
+_ROW_TAG = "tr"
+_TABLE_TAG = "table"
 
 
 @dataclass(frozen=True, slots=True)
 class BacktestMetrics:
-    """Summary metrics extracted from a tester report's summary rows
+    """Summary metrics extracted from a tester report's Results grid
     (spec `backtest-report-parsing`, requirement "Parser produces
     structured metrics"). Read-only, same style as Phase 1's models —
     never partially filled: `parse_report()` either returns a
-    complete instance or raises `ReportParseError`."""
+    complete instance or raises `ReportParseError`.
+
+    `total_deals` (phase-4c review backlog, WARNING fix) is `Total
+    Deals:` — a DIFFERENT MT5 concept from `total_trades` (individual
+    buy/sell/balance deal count vs. round-trip trade count) — captured
+    when the report has that label, `None` when it does not (spec
+    requirement "Total Trades Is Required; Total Deals Is Optional And
+    Distinct")."""
 
     total_net_profit: float
     gross_profit: float
@@ -160,6 +217,7 @@ class BacktestMetrics:
     total_trades: int
     max_drawdown: float
     max_drawdown_percent: float
+    total_deals: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,71 +250,113 @@ class BacktestReport:
     deals: tuple[TesterDeal, ...]
 
 
-def _local_name(tag: str) -> str:
-    """Strip an XML namespace URI wrapper (`{uri}Tag` -> `Tag`) so this
-    parser matches `Row`/`Cell`/`Data` regardless of the SpreadsheetML
-    namespace prefix MT5 happens to emit."""
-    return tag.rsplit("}", 1)[-1]
+class _TableHTMLParser(HTMLParser):
+    """Tolerant table-model parser: `<table>` -> `<tr>` -> ordered
+    cell-text list, FLATTENED across every `<table>` in the document
+    (mirrors the previous XML implementation's `root.iter()` over
+    every `Row` element regardless of nesting) — the real report's
+    Results and Deals grids live in separate sibling `<table>`
+    elements, and a single flattened, document-order row list keeps
+    every downstream scan (metrics-before-marker, deals-after-header)
+    simple and order-preserving.
 
+    Implicitly closes the currently-open cell/row whenever a new
+    sibling `<tr>`/`<td>`/`<th>` begins, so a report with an unclosed
+    `<tr>` or `<td>` (real MT5 HTML is HTML 4.01, not XHTML — some
+    exports omit closing tags) is still parsed correctly rather than
+    losing or merging cell content.
+    """
 
-def _cell_text(cell: ET.Element) -> str:
-    data = next((child for child in cell if _local_name(child.tag) == "Data"), None)
-    if data is None or data.text is None:
-        return ""
-    return data.text
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.rows: list[list[str]] = []
+        self._table_depth = 0
+        self._current_row: list[str] | None = None
+        self._current_cell: list[str] | None = None
 
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag = tag.lower()
+        if tag == _TABLE_TAG:
+            self._close_row()
+            self._table_depth += 1
+        elif tag == _ROW_TAG:
+            self._close_row()
+            if self._table_depth > 0:
+                self._current_row = []
+        elif tag in _CELL_TAGS:
+            self._close_cell()
+            if self._current_row is not None:
+                self._current_cell = []
+        elif tag == "br" and self._current_cell is not None:
+            # A line break inside a cell is rendered whitespace, not
+            # nothing — insert a separator so two visually-distinct
+            # lines never accidentally concatenate into one token.
+            self._current_cell.append(" ")
 
-def _cell_index(cell: ET.Element) -> int | None:
-    for key, value in cell.attrib.items():
-        if _local_name(key) == "Index":
-            try:
-                return int(value)
-            except ValueError:
-                return None
-    return None
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        # Tolerates XHTML-style self-closed tags (`<br/>`) exactly as
+        # their non-self-closed HTML 4.01 equivalent.
+        self.handle_starttag(tag, attrs)
 
+    def handle_endtag(self, tag: str) -> None:
+        tag = tag.lower()
+        if tag in _CELL_TAGS:
+            self._close_cell()
+        elif tag == _ROW_TAG:
+            self._close_row()
+        elif tag == _TABLE_TAG:
+            self._close_row()
+            if self._table_depth > 0:
+                self._table_depth -= 1
 
-def _row_cells(row: ET.Element) -> dict[int, str]:
-    """Map each `Cell` in `row` to its 1-based column index, honoring
-    an explicit `ss:Index` attribute (used by MT5 to skip merged/empty
-    columns) and otherwise continuing sequentially from the previous
-    cell's index — never assuming a dense, gap-free `Cell` sequence."""
-    cells: dict[int, str] = {}
-    next_index = 1
-    for cell in row:
-        if _local_name(cell.tag) != "Cell":
-            continue
-        index = _cell_index(cell)
-        if index is None:
-            index = next_index
-        cells[index] = _cell_text(cell)
-        next_index = index + 1
-    return cells
+    def handle_data(self, data: str) -> None:
+        if self._current_cell is not None:
+            self._current_cell.append(data)
 
+    def close(self) -> None:
+        self._close_row()
+        super().close()
 
-def _iter_rows(root: ET.Element) -> list[dict[int, str]]:
-    return [
-        _row_cells(element) for element in root.iter() if _local_name(element.tag) == "Row"
-    ]
+    def _close_cell(self) -> None:
+        if self._current_cell is not None and self._current_row is not None:
+            self._current_row.append("".join(self._current_cell).strip())
+        self._current_cell = None
 
-
-def _first_cell_text(row: dict[int, str]) -> str:
-    if not row:
-        return ""
-    return row[min(row)].strip()
-
-
-def _row_has_content(row: dict[int, str]) -> bool:
-    return any(text.strip() for text in row.values())
+    def _close_row(self) -> None:
+        self._close_cell()
+        if self._current_row is not None:
+            self.rows.append(self._current_row)
+        self._current_row = None
 
 
 def _decode_report_bytes(raw: bytes, *, path: object) -> str:
     if raw.startswith(codecs.BOM_UTF16_LE):
-        return raw.decode("utf-16-le")
+        try:
+            return raw.decode("utf-16-le")
+        except UnicodeDecodeError as exc:
+            raise ReportParseError(
+                f"report at {path!r} has a UTF-16LE byte-order mark but its "
+                f"bytes cannot be decoded as UTF-16LE (truncated/corrupt "
+                f"file?): {exc}"
+            ) from exc
     if raw.startswith(codecs.BOM_UTF16_BE):
-        return raw.decode("utf-16-be")
+        try:
+            return raw.decode("utf-16-be")
+        except UnicodeDecodeError as exc:
+            raise ReportParseError(
+                f"report at {path!r} has a UTF-16BE byte-order mark but its "
+                f"bytes cannot be decoded as UTF-16BE (truncated/corrupt "
+                f"file?): {exc}"
+            ) from exc
     if raw.startswith(codecs.BOM_UTF8):
-        return raw.decode("utf-8-sig")
+        try:
+            return raw.decode("utf-8-sig")
+        except UnicodeDecodeError as exc:
+            raise ReportParseError(
+                f"report at {path!r} has a UTF-8 byte-order mark but its "
+                f"bytes cannot be decoded as UTF-8 (truncated/corrupt "
+                f"file?): {exc}"
+            ) from exc
 
     declared_encoding = _sniff_xml_declared_encoding(raw)
     if declared_encoding is not None:
@@ -291,6 +391,19 @@ def _sniff_xml_declared_encoding(raw: bytes) -> str | None:
 def _read_report_text(path: str | Path) -> str:
     path = Path(path)
     try:
+        size = path.stat().st_size
+    except OSError as exc:
+        raise ReportParseError(f"report at {path!r} could not be read: {exc}") from exc
+
+    if size > _MAX_REPORT_SIZE_BYTES:
+        raise ReportParseError(
+            f"report at {path!r} is {size} bytes, exceeding the "
+            f"{_MAX_REPORT_SIZE_BYTES}-byte size bound for a genuine MT5 "
+            "tester report; refusing to load the whole file into memory "
+            "(phase-4c review backlog, size-bound fail-closed fix)."
+        )
+
+    try:
         raw = path.read_bytes()
     except OSError as exc:
         raise ReportParseError(f"report at {path!r} could not be read: {exc}") from exc
@@ -301,16 +414,24 @@ def _read_report_text(path: str | Path) -> str:
     return _decode_report_bytes(raw, path=path)
 
 
-def _parse_xml(text: str, *, path: object) -> ET.Element:
+def _parse_html_rows(text: str, *, path: object) -> list[list[str]]:
+    parser = _TableHTMLParser()
     try:
-        return ET.fromstring(text)  # noqa: S314 — parsing our own tester job output, not untrusted input
-    except ET.ParseError as exc:
-        raise ReportParseError(f"report at {path!r} is not valid XML: {exc}") from exc
+        parser.feed(text)
+        parser.close()
+    except Exception as exc:  # noqa: BLE001 — html.parser is lenient by
+        # design and rarely raises; this is a last-resort fail-closed
+        # guard against a genuinely pathological input, not the normal
+        # error path (spec requirement "Malformed/unrecognized reports
+        # fail explicitly").
+        raise ReportParseError(f"report at {path!r} could not be parsed as HTML: {exc}") from exc
+    return parser.rows
 
 
-def _find_deals_marker(rows: list[dict[int, str]], *, path: object) -> int:
+def _find_deals_marker(rows: list[list[str]], *, path: object) -> int:
     for index, row in enumerate(rows):
-        if _first_cell_text(row) == "Deals":
+        non_empty = [cell for cell in row if cell.strip()]
+        if len(non_empty) == 1 and non_empty[0].strip() == "Deals":
             return index
     raise ReportParseError(
         f"report at {path!r} has no 'Deals' section marker row; not a "
@@ -318,22 +439,20 @@ def _find_deals_marker(rows: list[dict[int, str]], *, path: object) -> int:
     )
 
 
-def _extract_metric_pairs(row: dict[int, str]) -> dict[str, str]:
+def _extract_metric_pairs(row: list[str]) -> dict[str, str]:
     """Scan `row` left to right for label/value pairs, where a label
-    is one of `_METRIC_LABELS` and its value is the NEXT non-empty
-    cell after it — real MT5 summary rows commonly pack two metrics
-    side by side in the same row (e.g. "Gross Profit:" ... "Total
-    Trades:" ...), not just one label per row."""
-    ordered_cells = sorted(row.items())
+    is one of `_METRIC_LABELS` and its value is the NEXT cell after it
+    — colspan-proof left-to-right adjacency: real MT5 Results rows
+    commonly pack up to three metrics side by side (e.g. "Gross
+    Profit:" ... "Balance Drawdown Maximal:" ... "Equity Drawdown
+    Maximal:" ...), not just one label per row."""
     pairs: dict[str, str] = {}
     i = 0
-    n = len(ordered_cells)
+    n = len(row)
     while i < n:
-        _, text = ordered_cells[i]
-        label = text.strip()
+        label = row[i].strip()
         if label in _METRIC_LABELS and i + 1 < n:
-            _, value_text = ordered_cells[i + 1]
-            pairs[label] = value_text.strip()
+            pairs[label] = row[i + 1].strip()
             i += 2
             continue
         i += 1
@@ -341,15 +460,75 @@ def _extract_metric_pairs(row: dict[int, str]) -> dict[str, str]:
 
 
 def _parse_float(value: str, *, field: str, path: object) -> float:
-    normalized = value.replace("\xa0", "").replace(" ", "")
-    if _US_THOUSANDS_GROUPED_PATTERN.match(normalized):
-        normalized = normalized.replace(",", "")
+    normalized = value
+    for separator in _THOUSANDS_SEPARATOR_CHARS:
+        normalized = normalized.replace(separator, "")
     try:
         return float(normalized)
     except ValueError as exc:
         raise ReportParseError(
             f"report at {path!r} has an unparseable {field} value {value!r}: {exc}"
         ) from exc
+
+
+# A plain integer, EITHER fully ungrouped (`"1234"`) OR
+# thousands-grouped in exact 3-digit groups (`"1 234"`, `"10 000"`) —
+# no decimal point, no `nan`/`inf`, no fractional value, and no
+# mis-grouped run of digits (e.g. `"1 2 3.45"`/`"1 23"`, which would
+# otherwise strip separators down to a plausible-looking value and
+# silently truncate/misparse). Used for `Total Trades:`/`Total
+# Deals:` ONLY — every other metric field is a genuine float and keeps
+# using `_parse_float()` above.
+#
+# MT5 space-grouping is only CONFIRMED for MONETARY values (e.g.
+# `"10 000.00"`); an integer COUNT metric (`Total Trades:`/`Total
+# Deals:`) may legitimately render ungrouped even at 4+ digits (e.g.
+# `"1234"`) — rejecting that shape was itself an over-strict phase-4c
+# review-backlog regression against a legitimate report, corrected in
+# this softening pass by accepting BOTH shapes (phase-4c review
+# backlog, CONFIRMED-SEVERE fix: `total_trades` previously went
+# through `_parse_float()` + `int()`, which truncates a fractional
+# value instead of rejecting it, and never validated grouping shape at
+# all).
+_INTEGER_METRIC_PATTERN = re.compile(
+    r"^-?(?:\d+|\d{1,3}(?:["
+    + "".join(re.escape(separator) for separator in _THOUSANDS_SEPARATOR_CHARS)
+    + r"]\d{3})+)$"
+)
+
+
+def _parse_integer_metric(value: str, *, field: str, path: object) -> int:
+    """Parse a whole-count metric value (`Total Trades:`/`Total
+    Deals:`) — fail-closed integer-SHAPE validation, not merely a
+    float-then-truncate: a fractional value (`"1.5"`), `nan`/`inf`
+    (neither of which is a digit sequence at all), and a mis-grouped
+    run of digits (`"1 2 3.45"`/`"1 23"` — groups of the wrong size)
+    are all REJECTED with `ReportParseError` rather than silently
+    truncated or misparsed. Both an ungrouped (`"1234"`) and a
+    correctly space-grouped (`"1 234"`) non-negative integer are
+    accepted. A NEGATIVE value is also rejected — a count metric
+    (`Total Trades`/`Total Deals`) can never be negative."""
+    stripped = value.strip()
+    if not _INTEGER_METRIC_PATTERN.match(stripped):
+        raise ReportParseError(
+            f"report at {path!r} has an unparseable {field} value {value!r}: "
+            "expected a plain integer, either ungrouped (e.g. '1234') or "
+            "thousands-grouped in exact 3-digit groups (e.g. '1 234', "
+            "'10 000') — a fractional value, 'nan'/'inf', or a mis-grouped "
+            "digit run is refused rather than silently truncated or "
+            "misparsed."
+        )
+    normalized = stripped
+    for separator in _THOUSANDS_SEPARATOR_CHARS:
+        normalized = normalized.replace(separator, "")
+    parsed = int(normalized)
+    if parsed < 0:
+        raise ReportParseError(
+            f"report at {path!r} has a negative {field} value {value!r}: "
+            "a count metric (Total Trades/Total Deals) can never be "
+            "negative."
+        )
+    return parsed
 
 
 def _parse_drawdown(value: str, *, path: object) -> tuple[float, float]:
@@ -366,12 +545,12 @@ def _parse_drawdown(value: str, *, path: object) -> tuple[float, float]:
     )
 
 
-def _parse_metrics(summary_rows: list[dict[int, str]], *, path: object) -> BacktestMetrics:
+def _parse_metrics(summary_rows: list[list[str]], *, path: object) -> BacktestMetrics:
     found: dict[str, str] = {}
     for row in summary_rows:
         found.update(_extract_metric_pairs(row))
 
-    missing = sorted(_METRIC_LABELS - found.keys())
+    missing = sorted(_REQUIRED_METRIC_LABELS - found.keys())
     if missing:
         raise ReportParseError(
             f"report at {path!r} is missing required summary metric(s): "
@@ -380,6 +559,13 @@ def _parse_metrics(summary_rows: list[dict[int, str]], *, path: object) -> Backt
 
     drawdown_absolute, drawdown_percent = _parse_drawdown(
         found["Balance Drawdown Maximal:"], path=path
+    )
+
+    total_deals_raw = found.get("Total Deals:")
+    total_deals = (
+        _parse_integer_metric(total_deals_raw, field="Total Deals", path=path)
+        if total_deals_raw is not None
+        else None
     )
 
     return BacktestMetrics(
@@ -392,16 +578,22 @@ def _parse_metrics(summary_rows: list[dict[int, str]], *, path: object) -> Backt
         expected_payoff=_parse_float(
             found["Expected Payoff:"], field="Expected Payoff", path=path
         ),
-        total_trades=int(_parse_float(found["Total Trades:"], field="Total Trades", path=path)),
+        total_trades=_parse_integer_metric(
+            found["Total Trades:"], field="Total Trades", path=path
+        ),
         max_drawdown=drawdown_absolute,
         max_drawdown_percent=drawdown_percent,
+        total_deals=total_deals,
     )
 
 
-def _parse_deals_header(header_row: dict[int, str], *, path: object) -> dict[str, int]:
-    column_by_name = {
-        text.strip().lower(): index for index, text in header_row.items() if text.strip()
-    }
+def _parse_deals_header(header_row: list[str], *, path: object) -> dict[str, int]:
+    if len(header_row) != len(_DEAL_COLUMNS):
+        raise ReportParseError(
+            f"report at {path!r} deals header has {len(header_row)} column(s); "
+            f"expected exactly {len(_DEAL_COLUMNS)}: {_DEAL_COLUMNS}."
+        )
+    column_by_name = {text.strip().lower(): index for index, text in enumerate(header_row)}
     missing = [name for name in _DEAL_COLUMNS if name not in column_by_name]
     if missing:
         raise ReportParseError(
@@ -421,10 +613,10 @@ def _parse_deal_time(value: str, *, path: object) -> datetime:
 
 
 def _parse_deal_row(
-    row: dict[int, str], column_by_name: dict[str, int], *, path: object
+    row: list[str], column_by_name: dict[str, int], *, path: object
 ) -> TesterDeal:
     def cell(name: str) -> str:
-        return row.get(column_by_name[name], "").strip()
+        return row[column_by_name[name]].strip()
 
     try:
         deal_ticket = int(cell("deal"))
@@ -451,28 +643,128 @@ def _parse_deal_row(
     )
 
 
+def _parse_balance_deal_row(
+    row: list[str], column_by_name: dict[str, int], *, path: object
+) -> TesterDeal:
+    """Parse a NON-LEADING `type="balance"` Deals row (a legitimate
+    mid-run `TesterDeposit()`/`TesterWithdrawal()` operation, phase-4c
+    softening-pass fix) into an ordinary `TesterDeal`.
+
+    Unlike a normal trade row, a balance row's `Symbol`/`Direction`/
+    `Volume`/`Price`/`Order` columns are legitimately EMPTY (no order,
+    symbol, or volume is associated with a balance operation) — these
+    default to `""`/`0.0`/`0` here instead of being required non-empty
+    like `_parse_deal_row()` requires, matching real MT5 output rather
+    than refusing a genuine mid-run balance deal."""
+
+    def cell(name: str) -> str:
+        return row[column_by_name[name]].strip()
+
+    def optional_float(name: str) -> float:
+        text = cell(name)
+        return 0.0 if not text else _parse_float(text, field=f"deal {name}", path=path)
+
+    def optional_int(name: str) -> int:
+        text = cell(name)
+        if not text:
+            return 0
+        try:
+            return int(text)
+        except ValueError as exc:
+            raise ReportParseError(
+                f"report at {path!r} has an unparseable balance deal row: "
+                f"{exc}; row={row!r}"
+            ) from exc
+
+    try:
+        deal_ticket = int(cell("deal"))
+    except ValueError as exc:
+        raise ReportParseError(
+            f"report at {path!r} has an unparseable balance deal row: "
+            f"{exc}; row={row!r}"
+        ) from exc
+
+    return TesterDeal(
+        time=_parse_deal_time(cell("time"), path=path),
+        deal=deal_ticket,
+        symbol=cell("symbol"),
+        type=cell("type"),
+        direction=cell("direction"),
+        volume=optional_float("volume"),
+        price=optional_float("price"),
+        order=optional_int("order"),
+        commission=_parse_float(cell("commission"), field="deal commission", path=path),
+        swap=_parse_float(cell("swap"), field="deal swap", path=path),
+        profit=_parse_float(cell("profit"), field="deal profit", path=path),
+        balance=_parse_float(cell("balance"), field="deal balance", path=path),
+        comment=cell("comment"),
+    )
+
+
+def _maybe_parse_deal_row(
+    row: list[str], column_by_name: dict[str, int], *, path: object, is_leading: bool
+) -> TesterDeal | None:
+    """Returns a parsed `TesterDeal`, or `None` when `row` is the
+    Deals table's LEADING (`is_leading=True`, position 0) `type=
+    "balance"` row (the initial deposit, not a trade) — VALIDATED (its
+    `Symbol`/`Order`/`Volume` columns really are empty) then SKIPPED,
+    per this change's design decision. A leading `balance`-shaped row
+    that fails that validation is refused rather than silently guessed
+    at (spec `backtest-report-parsing`, "Malformed/unrecognized reports
+    fail explicitly").
+
+    A `type="balance"` row that is NOT the leading row (phase-4c
+    softening-pass fix) is a legitimate mid-run
+    `TesterDeposit()`/`TesterWithdrawal()` operation, NOT the initial
+    deposit — it is INCLUDED in the returned deals as an ordinary
+    `TesterDeal` via `_parse_balance_deal_row()`, never refused or
+    silently dropped. Hard-failing an entire report over a legitimate
+    non-leading balance row was itself an over-strict regression; only
+    the LEADING row is ever validated-then-skipped."""
+
+    def cell(name: str) -> str:
+        return row[column_by_name[name]].strip()
+
+    if cell("type") == "balance":
+        if is_leading:
+            if cell("symbol") or cell("order") or cell("volume"):
+                raise ReportParseError(
+                    f"report at {path!r} has a 'balance'-type deal row with "
+                    "an unexpected non-empty symbol/order/volume column; "
+                    "refusing to guess whether it is a real trade or the "
+                    f"initial deposit row: {row!r}"
+                )
+            return None
+        return _parse_balance_deal_row(row, column_by_name, path=path)
+    return _parse_deal_row(row, column_by_name, path=path)
+
+
 def parse_report(path: str | Path) -> BacktestReport:
-    """Parse an MT5 Strategy Tester XML report at `path` into a
+    """Parse a real MT5 Strategy Tester HTML report at `path` into a
     `BacktestReport` (summary `BacktestMetrics` + a `TesterDeal` tuple
-    in document order).
+    in document order, EXCLUDING the Deals table's leading
+    `type="balance"` initial-deposit row — see this module's
+    docstring).
 
     Raises `ReportParseError` — never a partial/default-filled result
     — when: the file cannot be read or is empty; its bytes cannot be
-    decoded under any supported encoding; its content is not valid
-    XML; it has no `"Deals"` section marker or no header row
+    decoded under any supported encoding; its content cannot be parsed
+    as HTML; it has no `"Deals"` section marker or no header row
     following one; a required summary metric is missing or
-    unparseable; the deals header is missing a required column; or
-    any individual deal row has an unparseable value (spec
-    `backtest-report-parsing`, requirements "Parser produces
-    structured metrics", "Parser produces per-deal records", and
-    "Malformed/unrecognized reports fail explicitly")."""
+    unparseable; the deals header does not have exactly the 13
+    expected columns; a Deals row has an unrecognized shape; or any
+    individual deal field is unparseable (spec `backtest-report-
+    parsing`, requirements "Parser produces structured metrics",
+    "Parser produces per-deal records", "Deals table leading balance
+    row and extra Orders table are handled", and "Malformed or
+    unrecognized reports fail explicitly")."""
     text = _read_report_text(path)
-    root = _parse_xml(text, path=path)
-    rows = _iter_rows(root)
+    rows = _parse_html_rows(text, path=path)
 
     if not rows:
         raise ReportParseError(
-            f"report at {path!r} contains no rows; not a valid MT5 tester report."
+            f"report at {path!r} contains no table rows; not a valid MT5 "
+            "tester report."
         )
 
     deals_marker_index = _find_deals_marker(rows, path=path)
@@ -484,7 +776,25 @@ def parse_report(path: str | Path) -> BacktestReport:
         )
     column_by_name = _parse_deals_header(rows[deals_marker_index + 1], path=path)
 
-    deal_rows = [row for row in rows[deals_marker_index + 2 :] if _row_has_content(row)]
-    deals = tuple(_parse_deal_row(row, column_by_name, path=path) for row in deal_rows)
+    deals: list[TesterDeal] = []
+    deal_row_position = 0
+    for row in rows[deals_marker_index + 2 :]:
+        if len(row) == len(_DEAL_COLUMNS):
+            deal = _maybe_parse_deal_row(
+                row, column_by_name, path=path, is_leading=(deal_row_position == 0)
+            )
+            deal_row_position += 1
+            if deal is not None:
+                deals.append(deal)
+            continue
+        if not row or row[0].strip() == "":
+            # The bold totals row (or a trailing spacer row) — the
+            # Deals table's terminator, not a malformed row.
+            break
+        raise ReportParseError(
+            f"report at {path!r} has an unrecognized Deals table row shape "
+            f"(expected exactly {len(_DEAL_COLUMNS)} cells, or a terminating "
+            f"totals/spacer row with an empty first cell): {row!r}"
+        )
 
-    return BacktestReport(metrics=metrics, deals=deals)
+    return BacktestReport(metrics=metrics, deals=tuple(deals))
