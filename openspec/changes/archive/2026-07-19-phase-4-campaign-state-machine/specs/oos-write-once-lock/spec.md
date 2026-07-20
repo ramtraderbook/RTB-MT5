@@ -1,0 +1,96 @@
+# OOS Write-Once Lock Specification
+
+## Purpose
+
+Structurally enforces the single-look out-of-sample (OOS) invariant: the locked OOS window is evaluated at most once per campaign, that evaluation permanently closes candidate generation, and neither the OOS result nor the evaluated candidate can ever be altered. Enforcement is layered — state-machine guard AND SQL write-once triggers — so no application code path, direct DB access, or process restart can bypass it.
+
+## Requirements
+
+### Requirement: OOS Window Is Fixed Per-Campaign at Creation
+Train, validation, locked-OOS, and walk-forward date windows MUST be set once at campaign creation and MUST be identical for every candidate in that campaign. Candidate generation/optimization MUST NOT be informed by data inside the locked-OOS window.
+
+#### Scenario: Windows shared across candidates
+- GIVEN a campaign created with train/validation/OOS/walk-forward windows
+- WHEN multiple candidates are generated afterward
+- THEN all of them are assigned the same windows
+
+#### Scenario: Window change rejected
+- GIVEN an existing campaign
+- WHEN a request attempts to change its OOS window
+- THEN it is rejected with an explicit error
+
+### Requirement: Candidates Are Generated and Optimized Using Only Train+Validation Data
+#### Scenario: OOS data referenced during generation
+- GIVEN a candidate generation/optimization request
+- WHEN it references the locked-OOS window as a data source
+- THEN it is rejected with an explicit error and no candidate is created or mutated
+
+### Requirement: The Locked OOS May Be Evaluated At Most Once Per Campaign
+The `OUT_OF_SAMPLE_PASSED` transition (pass or fail) MUST be attempted for at most one candidate per campaign. Any second attempt, for the same or a different candidate, MUST be rejected once an OOS result row exists for that campaign.
+
+#### Scenario: First OOS evaluation succeeds
+- GIVEN a campaign with no recorded OOS result
+- WHEN the selected candidate's OOS evaluation is recorded
+- THEN the transition succeeds and the campaign moves to `OOS_CLOSED`
+
+#### Scenario: Second OOS evaluation rejected — different candidate
+- GIVEN a campaign already has an OOS result recorded
+- WHEN a different candidate's OOS evaluation is attempted
+- THEN it is rejected with an explicit error and no second `oos_results` row is written
+
+#### Scenario: Retry of same candidate rejected
+- GIVEN a candidate's OOS result is already recorded
+- WHEN the same evaluation is retried with identical inputs
+- THEN it is rejected identically — identical inputs grant no exception
+
+### Requirement: Touching the OOS Closes Candidate Generation for the Campaign
+Once an `oos_results` row exists for a campaign, any request to generate a new candidate MUST be rejected, regardless of whether the recorded OOS outcome was pass or fail.
+
+#### Scenario: Generation blocked after OOS pass
+- GIVEN a campaign's OOS evaluation passed
+- WHEN a request to generate another candidate is made
+- THEN it is rejected and the campaign remains `OOS_CLOSED`
+
+#### Scenario: Generation blocked after OOS fail
+- GIVEN a campaign's OOS evaluation failed (campaign now `CAMPAIGN_REJECTED`)
+- WHEN a request to generate another candidate is made
+- THEN it is rejected
+
+### Requirement: An Evaluated Candidate Is Immutable
+Once a candidate has an associated `oos_results` row, its parameters, compiled artifact, and prior-state history MUST NOT be modified by any code path.
+
+#### Scenario: Re-optimization of an OOS-evaluated candidate rejected
+- GIVEN a candidate already has a recorded OOS result
+- WHEN a request attempts to re-optimize or re-parameterize it
+- THEN it is rejected with an explicit error and the candidate row is unchanged
+
+### Requirement: OOS Result Rows Are Write-Once at the Database Layer
+The schema MUST enforce write-once at the SQL level (triggers rejecting `UPDATE`/`DELETE` on `oos_results` rows), independent of and in addition to state-machine/application guards.
+
+#### Scenario: Direct UPDATE blocked
+- GIVEN an existing `oos_results` row
+- WHEN an `UPDATE` statement is issued directly against it, bypassing the application
+- THEN a SQLite trigger raises, the statement fails, and the row is unchanged
+
+#### Scenario: Direct DELETE blocked
+- GIVEN an existing `oos_results` row
+- WHEN a `DELETE` statement is issued directly against it
+- THEN a trigger raises, the statement fails, and the row remains
+
+#### Scenario: First INSERT succeeds
+- GIVEN a campaign with no `oos_results` row yet
+- WHEN the first OOS evaluation is inserted
+- THEN it succeeds normally (write-once permits exactly one write, not zero)
+
+#### Scenario: Restart cannot bypass the lock
+- GIVEN a process restarts between candidate optimization and OOS evaluation
+- WHEN the repository resumes work
+- THEN it reads `oos_results` presence from the DB (source of truth) and correctly refuses further candidate generation or a second OOS evaluation
+
+### Requirement: Migration Is Additive and Forward-Only
+New tables (`campaigns`, `candidates`, `data_windows`, `oos_results`) and triggers MUST be added via an additive, forward-only migration consistent with the `strategy-persistence` schema-versioning rules; existing Phase 1-3 tables and data MUST remain untouched.
+
+#### Scenario: Migration applied on top of Phase 3 schema
+- GIVEN the Phase 3 schema is present
+- WHEN the Phase 4 migration runs
+- THEN `schema_version` increments and existing `strategies`/`backtests`/`deals` tables and rows are unchanged
