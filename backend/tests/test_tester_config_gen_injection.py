@@ -53,7 +53,13 @@ def _approved(**kwargs: object) -> ApprovedTarget:
 
 
 def _identity_realpath(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(process.os.path, "realpath", lambda path: path)
+    """Accepts (and ignores) a `strict` kwarg: `Path.resolve()` (used
+    by `backtest.py`'s `Expert=` relativization, PR2) calls
+    `os.path.realpath(self, strict=strict)` internally on this Python
+    version -- since `process.os` IS the real `os` module, this patch
+    is reached from that call too, not just `process.py`'s own direct
+    `os.path.realpath(approved.path)` call."""
+    monkeypatch.setattr(process.os.path, "realpath", lambda path, **_kwargs: path)
 
 
 class TestCrlfInjectionIsRejectedInBacktestConfig:
@@ -150,11 +156,19 @@ class TestCrlfInjectionIsRejectedViaRunBacktest:
         _identity_realpath(monkeypatch)
         approved = _approved()
         job_dir = tmp_path / "job"
+        # Under the terminal's own MQL5\Experts directory (PR2's
+        # Expert= relativization runs BEFORE config validation inside
+        # run_backtest() — this must resolve cleanly so the test
+        # isolates the CRLF-injection failure mode alone, not a
+        # `BacktestError` from an unrelated ex5-path check). No real
+        # filesystem access is needed here: `_identity_realpath` above
+        # makes every `Path.resolve()` call in this test a no-op.
+        ex5_path = Path("C:/MT5/Research-01/MQL5/Experts/MyEA.ex5")
 
         with pytest.raises(ConfigError):
             tester_backtest.run_backtest(
                 approved,
-                tmp_path / "MyEA.ex5",
+                ex5_path,
                 symbol=_INJECTION_POC,
                 period="M15",
                 from_date=date(2024, 1, 1),

@@ -1,4 +1,5 @@
-"""Single strategy-tester backtest run (PR4, Phase 2).
+"""Single strategy-tester backtest run (PR4, Phase 2; runner fixes,
+PR2, Phase 4c `phase-4c-real-terminal-compat`).
 
 `run_backtest()` is the ONLY public entry point this module adds. Like
 `compile.py` (PR3), it never spawns a process directly — this module
@@ -24,42 +25,94 @@ Given `approved`, this function:
 
 1. Creates an isolated per-job working directory (`cwd`, or a fresh
    `jobs_root/<uuid4>` if `cwd` is omitted — same pattern as
-   `process.launch()` itself and `compile.py`).
-2. Builds a `config_gen.BacktestConfig` and writes a tester-section-only
+   `process.launch()` itself and `compile.py`), always made ABSOLUTE
+   (see "Real-terminal compatibility fixes" below).
+2. Relativizes `ex5_path` against the terminal's own `MQL5\\Experts`
+   directory (see "Real-terminal compatibility fixes").
+3. Builds a `config_gen.BacktestConfig` and writes a tester-section-only
    `.ini` (`config_gen.write_tester_ini()`) plus, if EA `inputs` were
    given, a `.set` file (`config_gen.write_ea_set_file()`) into that
    job directory.
-3. Calls `process.launch(approved, args=["/config:<ini>"], ...)`.
+4. Calls `process.launch(approved, args=["/config:<ini>"], ...)`.
    Unlike PR3's MetaEditor, the research terminal's exit code in
    tester mode IS a meaningful success/failure signal (donor
    convention) — this call uses `launch()`'s default
    `check_exit_code=True`, so a non-zero exit already raises
    `ProcessLaunchError` inside `launch()` itself.
-4. Catches `ProcessLaunchError` (raised by `launch()` on a timeout or,
-   per step 3, a non-zero exit) and re-raises it as `BacktestError` —
+5. Catches `ProcessLaunchError` (raised by `launch()` on a timeout or,
+   per step 4, a non-zero exit) and re-raises it as `BacktestError` —
    this module's own typed failure — so callers of `run_backtest()`
    never have to know about `process.py`'s internal error type (spec
    requirement: timeout/non-zero exit "surfaced" as a clear backtest
    error, not swallowed).
-5. Independently verifies the expected report file actually exists on
+6. Independently verifies the expected report file actually exists on
    disk before returning its path — never trusts the exit code alone
    for that (design's "Success detection" decision, same discipline as
    PR3's `.ex5` check): a `0` exit code with no report is STILL a
    failure, raised as `BacktestError` (spec `backtest-single-run`,
    requirement "Successful run verifies report produced").
 
-## Report path
+## Real-terminal compatibility fixes (Phase 4c, PR2)
 
-Per design's Key Contracts ("Report format": `Report=<job>\\report.xml`
--> SpreadsheetML parsed via `xml.etree`), the report is always written
-to `<job_dir>/report.xml` — a fixed filename this module controls, not
-a caller-supplied name. Report PARSING itself (SpreadsheetML ->
-`BacktestMetrics`/`TesterDeal`) is out of scope for this PR — that is
-PR5's `report.py`.
+A real-terminal validation run surfaced three runner bugs, all traced
+to incident Engram `rtb-mt5/terminal-isolation-process-kill`:
+
+1. **`Expert=` must be relative to `MQL5\\Experts`, never absolute.**
+   MT5 always prepends `Experts\\` itself when resolving `Expert=`, so
+   an absolute (or differently-rooted) value double-prefixes and the
+   EA is never found. `ex5_path` is relativized against
+   `<terminal_dir>/MQL5/Experts` (`terminal_dir` derived from
+   `os.path.realpath(approved.path)`'s own parent directory — the same
+   computation `process.launch()` performs internally at spawn time,
+   so both agree on where the terminal actually lives). A path that is
+   not under that directory fails closed with `BacktestError` BEFORE
+   the research terminal is ever launched — never silently truncated
+   or guessed at.
+2. **Report location.** `Report=` is now written as a BARE, unique
+   name (`report_<uuid8>`, no path, no extension) — a portable-install
+   terminal (`process.launch()`'s `/portable` flag, PR2) writes
+   `<name>.htm` relative to ITS OWN data directory, which for a
+   portable install IS the install directory
+   (`os.path.realpath(approved.path).parent` — the same `terminal_dir`
+   used for `Expert=` relativization above), never the job's working
+   directory and never an absolute `Report=` value (MT5 does not
+   honor one). After a successful run, this module independently
+   verifies `<terminal_dir>/<name>.htm` actually exists (never trusts
+   the exit code alone — same discipline as `.ex5` verification),
+   copies it into the job directory as `report.htm`, and copies any
+   sibling `<name>*.png` chart artifacts alongside it. A missing
+   report still fails closed as `BacktestError`, exactly as before —
+   only WHERE it looks changed. This report-location resolution ONLY
+   works for a portable-install terminal: `run_backtest()` fails
+   closed with a clear `BacktestError` BEFORE ever launching when
+   `portable=False` is passed (phase-4c review backlog, CONFIRMED-
+   SEVERE fix) — a non-portable terminal writes `Report=` relative to
+   the shared per-user MT5 data directory instead, whose location this
+   module does not resolve. Once the report and PNGs are safely
+   copied into the job directory, this module also ATTEMPTS to delete
+   the originals out of `terminal_dir` (phase-4c review backlog,
+   WARNING fix) — otherwise the terminal install directory accumulates
+   an unbounded `.htm`+PNG set for every backtest ever run against it.
+   The report copy and every PNG copy are wrapped so an `OSError`
+   during COPY surfaces as a typed `BacktestError` with context, never
+   a raw, unannotated exception — the copy is what the caller depends
+   on. Cleanup of the ORIGINALS afterward is BEST-EFFORT ONLY
+   (phase-4c softening-pass fix): a transient failure to unlink an
+   original (e.g. a Windows AV/indexer file lock) is swallowed per
+   file, never raised as `BacktestError` — the copy already succeeded,
+   so a successful backtest is never reported as failed over
+   after-the-fact housekeeping.
+3. **Absolute paths.** The job directory and the `.ini`/`.set` paths
+   built from it are always absolute (job directory made absolute the
+   same way `process.launch()` does — see that module's docstring),
+   so the `/config:<ini_path>` argument handed to the terminal is
+   never relative.
 """
 
 from __future__ import annotations
 
+import os
+import shutil
 import uuid
 from collections.abc import Mapping
 from datetime import date
@@ -74,7 +127,31 @@ __all__ = ["run_backtest"]
 
 _INI_FILENAME = "tester.ini"
 _SET_FILENAME = "tester.set"
-_REPORT_FILENAME = "report.xml"
+_REPORT_FILENAME = "report.htm"
+_EXPERTS_SUBDIR = Path("MQL5") / "Experts"
+
+
+def _relativize_expert(ex5_path: str | Path, terminal_dir: Path) -> str:
+    """Relativize `ex5_path` against `terminal_dir/MQL5/Experts`.
+
+    MT5 prepends `Experts\\` to `Expert=` itself — an ABSOLUTE (or
+    differently-rooted) value double-prefixes and the EA is never
+    found (confirmed real-terminal bug, incident Engram
+    `rtb-mt5/terminal-isolation-process-kill`). Fails closed with
+    `BacktestError` (never a raw `ValueError`) if `ex5_path` is not
+    under that directory."""
+    experts_dir = (terminal_dir / _EXPERTS_SUBDIR).resolve()
+    resolved_ex5 = Path(ex5_path).resolve()
+    try:
+        return str(resolved_ex5.relative_to(experts_dir))
+    except ValueError as exc:
+        raise BacktestError(
+            f"expert {ex5_path!r} is not under the terminal's MQL5\\Experts "
+            f"directory ({experts_dir}); Expert= must be relative to "
+            "MQL5\\Experts — MT5 prepends 'Experts\\' itself, so an "
+            "absolute or differently-rooted path is never found by the "
+            "terminal."
+        ) from exc
 
 
 def run_backtest(
@@ -89,13 +166,14 @@ def run_backtest(
     deposit: float = 10000.0,
     currency: str = "USD",
     leverage: int = 100,
-    model: int = 1,
+    model: int = 1,  # MT5 tester Model: 1 == "1-minute OHLC" (see config_gen._VALID_MODELS)
     symbol_suffix: str = "",
     runner: process.ProcessRunner | None = None,
     research_prefix: str = DEFAULT_RESEARCH_PREFIX,
     jobs_root: str | Path = process.DEFAULT_JOBS_ROOT,
     cwd: str | Path | None = None,
     timeout: float = 300,
+    portable: bool = True,
 ) -> Path:
     """Run ONE backtest for `ex5_path` on `symbol`/`period` between
     `from_date` and `to_date`, routed through the guard + the single
@@ -107,13 +185,20 @@ def run_backtest(
     same defense-in-depth pattern as `process.launch()` and
     `compile.compile_ea()`.
 
-    Returns the path to the produced report (`<job_dir>/report.xml`)
-    on success. Raises `BacktestError` when: the run times out; the
-    run exits non-zero; or the run completes but no report file was
-    produced — never a silent/partial success. Raises `GuardRefusal`
-    if `approved` was never actually authorized for research mode
-    (delegated to `guard.approve()`/`ApprovedTarget.__init__`, both
-    unmodified by this PR) before `run_backtest()` is ever reached.
+    Returns the path to the produced report (`<job_dir>/report.htm`)
+    on success. Raises `BacktestError` when: `ex5_path` cannot be
+    relativized against the terminal's own `MQL5\\Experts` directory
+    (fails BEFORE any process is spawned); the run times out; the run
+    exits non-zero; or the run completes but no report file was
+    produced at `<terminal_dir>/<name>.htm` — never a silent/partial
+    success. Raises `GuardRefusal` if `approved` was never actually
+    authorized for research mode (delegated to `guard.approve()`/
+    `ApprovedTarget.__init__`, both unmodified by this PR) before
+    `run_backtest()` is ever reached.
+
+    See this module's docstring, "Real-terminal compatibility fixes",
+    for the `Expert=` relativization, report-location resolution, and
+    absolute-path details.
     """
     if not isinstance(approved, ApprovedTarget):
         raise TypeError(
@@ -122,21 +207,62 @@ def run_backtest(
             "first."
         )
 
-    job_dir = Path(cwd) if cwd is not None else Path(jobs_root) / str(uuid.uuid4())
+    job_dir = (Path(cwd) if cwd is not None else Path(jobs_root) / str(uuid.uuid4())).absolute()
     job_dir.mkdir(parents=True, exist_ok=True)
 
-    report_path = job_dir / _REPORT_FILENAME
+    # Same computation `process.launch()` performs internally at spawn
+    # time — both this module and `process.py` independently agree on
+    # where the terminal actually lives, never trusting a cached/stale
+    # value (mirrors the FORWARD CONSTRAINT pattern from
+    # `rtb-mt5/phase2-guard-hardening`).
+    terminal_dir = Path(os.path.realpath(approved.path)).parent
+    expert_relative = _relativize_expert(ex5_path, terminal_dir)
+
+    # Report-location resolution below is BRANCHED on `portable`
+    # (phase-4c review backlog, CONFIRMED-SEVERE fix): this module only
+    # knows how to find the produced report for a portable-install
+    # terminal (`portable=True`, the default) — a bare `Report=<name>`
+    # value is only guaranteed to land under `terminal_dir` in that
+    # mode (see this module's docstring, "Real-terminal compatibility
+    # fixes"). A non-portable terminal instead writes it relative to
+    # the SHARED per-user MT5 data directory
+    # (`%APPDATA%\MetaQuotes\Terminal\<hash>\`), whose location this
+    # module does not resolve. Fail closed BEFORE the terminal is ever
+    # launched, with a message that explains WHY report resolution is
+    # unsupported here — never a confusing generic "report not found"
+    # that would otherwise result from checking the wrong directory and
+    # silently reporting a false failure.
+    if not portable:
+        raise BacktestError(
+            f"run_backtest() for {ex5_path!r} on {symbol!r} was called "
+            "with portable=False: this function only resolves the "
+            "produced report under the terminal's own directory for a "
+            "portable-install terminal (portable=True, the default) — a "
+            "non-portable terminal writes Report=<bare name> relative to "
+            "the shared per-user MT5 data directory instead, whose "
+            "location this module does not resolve. Report retrieval "
+            "for a non-portable terminal is not supported by "
+            "run_backtest(); pass portable=True (the default), or "
+            "resolve/copy the report yourself for a non-portable run."
+        )
+
+    # A bare, unique name — no path, no extension. A portable-install
+    # terminal writes `<name>.htm` relative to ITS OWN data directory
+    # (== `terminal_dir` for a portable install), never honoring an
+    # absolute `Report=` value.
+    report_name = f"report_{uuid.uuid4().hex[:8]}"
+
     ini_path = job_dir / _INI_FILENAME
     set_path = job_dir / _SET_FILENAME
 
     config = BacktestConfig(
-        expert=str(ex5_path),
+        expert=expert_relative,
         symbol=symbol,
         symbol_suffix=symbol_suffix,
         period=period,
         from_date=from_date,
         to_date=to_date,
-        report=str(report_path),
+        report=report_name,
         deposit=deposit,
         currency=currency,
         leverage=leverage,
@@ -159,18 +285,67 @@ def run_backtest(
             timeout=timeout,
             research_prefix=research_prefix,
             jobs_root=jobs_root,
+            portable=portable,
         )
     except ProcessLaunchError as exc:
         raise BacktestError(
             f"backtest run for {ex5_path!r} on {symbol!r} failed: {exc}"
         ) from exc
 
-    if not report_path.exists():
+    produced_report = terminal_dir / f"{report_name}.htm"
+    if not produced_report.exists():
         raise BacktestError(
             f"backtest run for {ex5_path!r} on {symbol!r} completed but "
-            f"produced no report at {report_path!r}; the exit code alone is "
-            "never trusted — this is reported as a failure, not a silent "
-            "success."
+            f"produced no report at {produced_report!r} (resolved against "
+            "the terminal's own data directory — a portable-install "
+            "terminal writes a bare Report= name there, never to an "
+            "absolute path or the job's working directory); the exit "
+            "code alone is never trusted — this is reported as a "
+            "failure, not a silent success."
         )
+
+    report_path = job_dir / _REPORT_FILENAME
+    try:
+        shutil.copyfile(produced_report, report_path)
+    except OSError as exc:
+        raise BacktestError(
+            f"backtest run for {ex5_path!r} on {symbol!r} produced a "
+            f"report at {produced_report!r} but it could not be copied "
+            f"to {report_path!r}: {exc}"
+        ) from exc
+
+    # Sibling chart artifacts (e.g. `<name>-hst.png`, `<name>-mfemae.png`)
+    # MT5 writes alongside the report in the same data directory —
+    # copied out for the caller's convenience, never parsed as metrics.
+    copied_artifacts: list[Path] = []
+    for artifact in terminal_dir.glob(f"{report_name}*.png"):
+        destination = job_dir / artifact.name
+        try:
+            shutil.copyfile(artifact, destination)
+        except OSError as exc:
+            raise BacktestError(
+                f"backtest run for {ex5_path!r} on {symbol!r} produced "
+                f"chart artifact {artifact!r} but it could not be "
+                f"copied to {destination!r}: {exc}"
+            ) from exc
+        copied_artifacts.append(artifact)
+
+    # Delete the originals out of the terminal's own install/data
+    # directory now that they are safely copied into the job dir
+    # (phase-4c review backlog, WARNING fix) — BEST-EFFORT ONLY
+    # (phase-4c softening-pass fix): the copy above has already
+    # succeeded, so this is pure post-success housekeeping, not a new
+    # correctness requirement. A transient failure to remove an
+    # ORIGINAL (e.g. a Windows AV/indexer file lock) must NEVER turn an
+    # otherwise-successful backtest into a reported `BacktestError` —
+    # the caller already has a valid, complete `report_path`. Every
+    # original (the report AND every copied PNG) is still ATTEMPTED —
+    # a per-file `OSError` is swallowed and does not stop the rest of
+    # the cleanup — but no cleanup failure is ever raised.
+    for original in (produced_report, *copied_artifacts):
+        try:
+            original.unlink()
+        except OSError:
+            pass
 
     return report_path
