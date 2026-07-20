@@ -41,6 +41,7 @@ from pathlib import Path
 import pytest
 
 from rtb.campaign import machine
+from rtb.campaign.approval_gate import freeze_approved_package
 from rtb.campaign.errors import (
     CampaignClosedError,
     CampaignLimitExceededError,
@@ -54,12 +55,17 @@ from rtb.registry.loader import TerminalRegistry
 from rtb.registry.models import Mode, TerminalConfig
 from rtb.storage import db
 from rtb.storage.campaigns import (
+    ApprovedPackageRepository,
     Campaign,
     CampaignRepository,
     Candidate,
     CandidateRepository,
+    MonteCarloResultRepository,
+    SensitivityResultRepository,
     TransitionLogRepository,
+    WalkForwardResultRepository,
 )
+from rtb.storage.repositories import StrategyRepository
 from rtb.tester import compile as tester_compile
 from rtb.tester import pipeline as tester_pipeline
 from rtb.tester import process
@@ -311,6 +317,14 @@ class TestFullHappyPathIdeaToApprovedForDemo:
         self, conn: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         campaign = _make_campaign(conn, campaign_id="camp_happy")
+        strategy = StrategyRepository(conn).register(
+            strategy_id="strat_happy",
+            version=1,
+            magic_number=910001,
+            symbol="EURUSD",
+            timeframe="M15",
+            created_at_utc="2020-01-01T00:00:00Z",
+        )
 
         candidate = generate_candidate(
             conn,
@@ -322,6 +336,7 @@ class TestFullHappyPathIdeaToApprovedForDemo:
             parameter_count=5,
             complexity_score=1.0,
             created_at_utc="2020-01-02T00:00:00Z",
+            lineage_strategy_id=strategy.strategy_id,
         )
         assert candidate.state == CandidateState.IDEA.value
 
@@ -346,7 +361,6 @@ class TestFullHappyPathIdeaToApprovedForDemo:
             CandidateState.WALK_FORWARD_PASSED,
             CandidateState.SENSITIVITY_PASSED,
             CandidateState.MONTE_CARLO_PASSED,
-            CandidateState.APPROVED_FOR_DEMO,
         ):
             candidate = machine.transition(
                 conn,
@@ -357,8 +371,60 @@ class TestFullHappyPathIdeaToApprovedForDemo:
                 usage=_SAFE_USAGE,
                 reason=f"advanced to {target.value}",
             )
+        assert candidate.state == CandidateState.MONTE_CARLO_PASSED.value
+
+        # The terminal APPROVED_FOR_DEMO edge is driven ONLY by the
+        # approved-package freeze gate (change
+        # `phase-6-approved-package-freezing`) -- a bare machine.transition()
+        # call refuses this target unconditionally (see
+        # TestOOSInvariantsHoldEndToEnd's sibling coverage for the OOS
+        # edge, and test_campaign_machine.py for this edge's own matrix
+        # coverage). Seed the walk-forward/sensitivity/Monte-Carlo
+        # evidence rows the freeze gate requires (the OOS row already
+        # exists from `record_oos_result()` above).
+        WalkForwardResultRepository(conn).insert(
+            candidate_id=candidate.id,
+            fold_windows_json="[]",
+            fold_metrics_json="[]",
+            profitable_fold_fraction=1.0,
+            max_fold_profit_share=0.2,
+            passed=True,
+            recorded_at_utc="2020-02-07T00:00:01Z",
+        )
+        SensitivityResultRepository(conn).insert(
+            candidate_id=candidate.id,
+            base_params_json='{"period": 14}',
+            grid_points_json="[]",
+            grid_metrics_json="[]",
+            robust_point_fraction=1.0,
+            baseline_net_profit=100.0,
+            evaluation_from_utc="2020-01-01",
+            evaluation_to_utc="2020-05-31",
+            passed=True,
+            recorded_at_utc="2020-02-07T00:00:02Z",
+        )
+        MonteCarloResultRepository(conn).insert(
+            candidate_id=candidate.id,
+            passed=True,
+            real_max_drawdown=10.0,
+            result_json="{}",
+            recorded_at_utc="2020-02-07T00:00:03Z",
+        )
+
+        candidate, package = freeze_approved_package(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            strategy=strategy,
+            code_sha256="a" * 64,
+            usage=_SAFE_USAGE,
+            now_utc="2020-02-07T00:00:04Z",
+            reason=f"advanced to {CandidateState.APPROVED_FOR_DEMO.value}",
+        )
 
         assert candidate.state == CandidateState.APPROVED_FOR_DEMO.value
+        assert ApprovedPackageRepository(conn).get(candidate.id) is not None
+        assert package.candidate_id == candidate.id
 
         final_campaign = CampaignRepository(conn).get("camp_happy")
         assert final_campaign.state == "ACTIVE"

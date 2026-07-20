@@ -109,6 +109,28 @@ a distinct, storage-layer exception type and is never confused with
   `ValueError` instead (change `gate-aggregate-trust-hardening`, Fix 4)
   -- `AggregateMismatchError` is reserved solely for genuine
   recompute/re-run mismatches and laundered builder/engine errors.
+- `IncompleteApprovalEvidenceError`: raised by
+  `rtb.campaign.approval_gate.freeze_approved_package()`'s missing-
+  evidence guard (change `phase-6-approved-package-freezing`, spec
+  `approved-package-freezing`, requirement "Missing-Evidence Guard Fails
+  Closed") when any of the four upstream evidence rows (`oos_results`,
+  `walk_forward_results`, `sensitivity_results`, `monte_carlo_results`)
+  is missing, `passed=0`, the `oos_results` row is not bound to THIS
+  candidate, or `candidate.lineage_strategy_id` does not match the
+  supplied `strategy.strategy_id` -- no mutation performed. This gate
+  never re-runs the underlying robustness engines to re-verify
+  aggregates (spec requirement "Freeze Trusts Guarded Evidence Rows");
+  it only checks presence and the `passed` flag each row's own guarded
+  writer already established.
+- `ApprovalFreezeViolationError`: raised by
+  `rtb.campaign.machine.transition()` when the caller attempts to enter
+  `APPROVED_FOR_DEMO` directly (change `phase-6-approved-package-
+  freezing`, spec `campaign-state-machine` delta, requirement "Only
+  Table-Defined Transitions Succeed"). That state is writable ONLY via
+  `rtb.campaign.approval_gate.freeze_approved_package()` -- never
+  through the generic transition function -- mirroring
+  `OOSWriteOnceViolationError`'s exact bypass-attempt shape for
+  `OUT_OF_SAMPLE_PASSED`.
 """
 
 from __future__ import annotations
@@ -120,12 +142,14 @@ from typing import Any
 
 __all__ = [
     "AggregateMismatchError",
+    "ApprovalFreezeViolationError",
     "CampaignClosedError",
     "CampaignError",
     "CampaignLimitExceededError",
     "CandidateOwnershipError",
     "FoldConfinementError",
     "IllegalTransitionError",
+    "IncompleteApprovalEvidenceError",
     "MissingLimitsError",
     "OOSWriteOnceViolationError",
     "SensitivityEvidenceError",
@@ -206,6 +230,21 @@ class AggregateMismatchError(CampaignError):
     laundered builder/engine errors -- an out-of-range TRUSTED
     threshold passed to a guard is a separate, plain `ValueError`
     (Fix 4), never this type."""
+
+
+class IncompleteApprovalEvidenceError(CampaignError):
+    """`freeze_approved_package()`'s missing-evidence guard: one of the
+    four required upstream evidence rows is missing, `passed=0`, the
+    `oos_results` row is not bound to this candidate, or
+    `candidate.lineage_strategy_id` does not match the supplied
+    strategy's identity -- no mutation performed."""
+
+
+class ApprovalFreezeViolationError(CampaignError):
+    """Direct attempt to enter `APPROVED_FOR_DEMO` through
+    `rtb.campaign.machine.transition()` — only
+    `rtb.campaign.approval_gate.freeze_approved_package()` may write
+    that state (spec `approved-package-freezing`)."""
 
 
 def _aggregate_equal(a: Any, b: Any) -> bool:

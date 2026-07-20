@@ -23,6 +23,7 @@ import pytest
 
 from rtb.campaign import machine
 from rtb.campaign.errors import (
+    ApprovalFreezeViolationError,
     CampaignClosedError,
     IllegalTransitionError,
     OOSWriteOnceViolationError,
@@ -105,7 +106,23 @@ def _make_candidate(
     INSERT -- so this force-sets the candidate to `OPTIMIZED` via a raw
     `UPDATE` immediately before seeding that row, mirroring exactly what
     the legitimate `record_oos_result()` path does (insert the evidence
-    while the candidate is still OPTIMIZED, THEN advance its state)."""
+    while the candidate is still OPTIMIZED, THEN advance its state).
+
+    Change `phase-6-approved-package-freezing` (migration 007's
+    structural lock, `candidates_approved_for_demo_requires_package`):
+    when `state` is `APPROVED_FOR_DEMO`, this ALSO seeds a dummy
+    `approved_packages` row FIRST -- mirroring exactly what the
+    legitimate `rtb.campaign.approval_gate.freeze_approved_package()`
+    path does (insert the package, THEN advance candidate state) --
+    without it, the force-set `UPDATE` below would itself be refused by
+    the new structural lock. Judgment Day Fix 1 additionally requires the
+    THREE non-OOS evidence rows (`walk_forward_results`,
+    `sensitivity_results`, `monte_carlo_results`, each `passed=1`) to
+    already exist for this candidate BEFORE that `approved_packages`
+    insert -- `approved_packages_insert_requires_full_evidence` refuses
+    the insert otherwise -- so those are seeded here too, dummy but
+    passing, mirroring the same insert-before-insert-before-update
+    discipline the legitimate freeze gate follows."""
     candidate = CandidateRepository(conn).create(
         campaign_id=campaign_row_id,
         candidate_id=candidate_id,
@@ -126,6 +143,33 @@ def _make_candidate(
             "metrics_json, recorded_at_utc) VALUES (?, ?, NULL, 1, '{}', "
             "'2020-01-01T00:00:00Z')",
             (campaign_row_id, candidate.id),
+        )
+    if state == CandidateState.APPROVED_FOR_DEMO.value:
+        conn.execute(
+            "INSERT INTO walk_forward_results (candidate_id, fold_windows_json, "
+            "fold_metrics_json, profitable_fold_fraction, max_fold_profit_share, passed, "
+            "recorded_at_utc) VALUES (?, '[]', '[]', 1.0, 0.2, 1, '2020-01-01T00:00:00Z')",
+            (candidate.id,),
+        )
+        conn.execute(
+            "INSERT INTO sensitivity_results (candidate_id, base_params_json, "
+            "grid_points_json, grid_metrics_json, robust_point_fraction, "
+            "baseline_net_profit, evaluation_from_utc, evaluation_to_utc, passed, "
+            "recorded_at_utc) VALUES (?, '{}', '[]', '[]', 1.0, 10.0, '2020-01-01', "
+            "'2020-05-31', 1, '2020-01-01T00:00:00Z')",
+            (candidate.id,),
+        )
+        conn.execute(
+            "INSERT INTO monte_carlo_results (candidate_id, backtest_id, passed, "
+            "real_max_drawdown, result_json, recorded_at_utc) VALUES (?, NULL, 1, 10.0, "
+            "'{}', '2020-01-01T00:00:00Z')",
+            (candidate.id,),
+        )
+        conn.execute(
+            "INSERT INTO approved_packages (candidate_id, manifest_json, code_sha256, "
+            "package_sha256, recorded_at_utc) VALUES (?, '{}', ?, ?, "
+            "'2020-01-01T00:00:00Z')",
+            (candidate.id, "0" * 64, "0" * 64),
         )
     conn.execute("UPDATE candidates SET state = ? WHERE id = ?", (state, candidate.id))
     conn.commit()
@@ -174,6 +218,25 @@ class TestExhaustiveTransitionMatrix:
             # Guard 2 (OOS lock) fires before the table lookup, for every
             # source -- this generic function never writes that state.
             with pytest.raises(OOSWriteOnceViolationError):
+                machine.transition(
+                    conn,
+                    campaign=campaign,
+                    candidate=candidate,
+                    target_state=target,
+                    now_utc="2020-06-01T00:00:00Z",
+                    reason="test",
+                    usage=_SAFE_USAGE,
+                )
+            self._assert_no_mutation(conn, candidate.id, source)
+            return
+
+        if target is CandidateState.APPROVED_FOR_DEMO:
+            # Guard 2.5 (approval freeze lock, change
+            # `phase-6-approved-package-freezing`) fires before the table
+            # lookup, for every source -- this generic function never
+            # writes that state; only
+            # rtb.campaign.approval_gate.freeze_approved_package() may.
+            with pytest.raises(ApprovalFreezeViolationError):
                 machine.transition(
                     conn,
                     campaign=campaign,

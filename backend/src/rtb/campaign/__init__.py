@@ -33,18 +33,28 @@ Phase 5 slice 3, FINAL (change `campaign-sensitivity`) adds
 `sensitivity_gate.py` -- `evaluate_sensitivity_gate()`, a structural
 mirror of the walk-forward gate driving
 `WALK_FORWARD_PASSED -> SENSITIVITY_PASSED | CANDIDATE_REJECTED`.
+
+Phase 6 (change `phase-6-approved-package-freezing`) adds
+`manifest.py` -- the pure canonical-manifest/checksum builder -- and
+`approval_gate.py` -- `freeze_approved_package()`, the sole sanctioned
+path onto the terminal `MONTE_CARLO_PASSED -> APPROVED_FOR_DEMO` edge.
+`machine.transition()` refuses that target unconditionally (mirroring
+the OOS lock).
 """
 
 from __future__ import annotations
 
+from rtb.campaign.approval_gate import freeze_approved_package
 from rtb.campaign.errors import (
     AggregateMismatchError,
+    ApprovalFreezeViolationError,
     CampaignClosedError,
     CampaignError,
     CampaignLimitExceededError,
     CandidateOwnershipError,
     FoldConfinementError,
     IllegalTransitionError,
+    IncompleteApprovalEvidenceError,
     MissingLimitsError,
     OOSWriteOnceViolationError,
     SensitivityEvidenceError,
@@ -56,6 +66,14 @@ from rtb.campaign.limits import (
     first_violated_limit,
 )
 from rtb.campaign.machine import transition
+from rtb.campaign.manifest import (
+    MANIFEST_VERSION,
+    build_manifest,
+    canonical_manifest_json,
+    hash_ea_source,
+    package_sha256,
+    validate_code_sha256,
+)
 from rtb.campaign.montecarlo_gate import (
     MonteCarloCriterion,
     default_monte_carlo_criterion,
@@ -93,6 +111,7 @@ from rtb.campaign.walk_forward_gate import (
 
 __all__ = [
     "AggregateMismatchError",
+    "ApprovalFreezeViolationError",
     "CAMPAIGN_TERMINAL_STATES",
     "CAMPAIGN_TRANSITIONS",
     "CANDIDATE_TERMINAL_STATES",
@@ -107,12 +126,16 @@ __all__ = [
     "CandidateState",
     "FoldConfinementError",
     "IllegalTransitionError",
+    "IncompleteApprovalEvidenceError",
+    "MANIFEST_VERSION",
     "MissingLimitsError",
     "MonteCarloCriterion",
     "OOSWriteOnceViolationError",
     "SensitivityCriterion",
     "SensitivityEvidenceError",
     "WalkForwardCriterion",
+    "build_manifest",
+    "canonical_manifest_json",
     "default_monte_carlo_criterion",
     "default_sensitivity_criterion",
     "default_walk_forward_criterion",
@@ -121,15 +144,19 @@ __all__ = [
     "evaluate_sensitivity_gate",
     "evaluate_walk_forward_gate",
     "first_violated_limit",
+    "freeze_approved_package",
     "generate_candidate",
     "guard_candidate_generation_allowed",
     "guard_candidate_mutable",
+    "hash_ea_source",
     "monte_carlo_criterion_with_ruin_ceiling",
+    "package_sha256",
     "record_backtest_result",
     "record_oos_result",
     "sensitivity_criterion",
     "sensitivity_criterion_from_config",
     "transition",
+    "validate_code_sha256",
     "walk_forward_criterion",
     "walk_forward_criterion_from_config",
 ]

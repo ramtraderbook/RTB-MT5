@@ -14,6 +14,13 @@ evaluated in this exact sequence:
      service); this generic function refuses it unconditionally,
      regardless of what `rtb.campaign.states.CANDIDATE_TRANSITIONS`
      says about the edge's shape.
+  2.5. Approval freeze lock (change `phase-6-approved-package-freezing`)
+     -- `target_state` must not be `APPROVED_FOR_DEMO` -- else
+     `ApprovalFreezeViolationError`. That state is writable ONLY via
+     `rtb.campaign.approval_gate.freeze_approved_package()` (the
+     evidence-completeness-gated freeze gate); this generic function
+     refuses it unconditionally too, mirroring guard 2's OOS-lock shape
+     exactly.
   3. Campaign limits -- `rtb.campaign.limits.enforce_campaign_limits()`.
      A violation rejects the campaign and logs one audit row (in the
      SAME transaction as that rejection) BEFORE this function raises
@@ -50,6 +57,7 @@ from __future__ import annotations
 import sqlite3
 
 from rtb.campaign.errors import (
+    ApprovalFreezeViolationError,
     CampaignClosedError,
     IllegalTransitionError,
     OOSWriteOnceViolationError,
@@ -90,6 +98,13 @@ def transition(
             "OUT_OF_SAMPLE_PASSED may only be entered via "
             "rtb.campaign.service.record_oos_result() -- never through "
             "rtb.campaign.machine.transition()"
+        )
+
+    if target is CandidateState.APPROVED_FOR_DEMO:
+        raise ApprovalFreezeViolationError(
+            "APPROVED_FOR_DEMO may only be entered via "
+            "rtb.campaign.approval_gate.freeze_approved_package() -- never "
+            "through rtb.campaign.machine.transition()"
         )
 
     enforce_campaign_limits(conn, campaign=campaign, usage=usage, now_utc=now_utc)
