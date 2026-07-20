@@ -1,0 +1,85 @@
+# Monte-Carlo Robustness Specification
+
+## Purpose
+
+Deterministic Monte-Carlo simulation engine over a candidate's already-stored per-deal trade sequence (Phase 3 `rtb.analytics`/`rtb.storage`). Distinguishes robust from fragile candidates by resampling the produced trade sequence — never by launching new MT5 runs. Computes distributional statistics only; applying a pass/fail criterion is the consumer's responsibility (see `campaign-state-machine`).
+
+## Requirements
+
+### Requirement: Full Determinism From Seed, Deals, and Config
+The engine MUST use a single seeded `numpy.random.Generator(PCG64(seed))` for all randomness, stable sort keys, and a fixed output key order. It MUST NOT use unseeded RNG or wall-clock-derived values anywhere in the computation path. Given the same per-deal trade sequence, seed, and config, the engine MUST produce a byte-identical `MonteCarloResult`.
+
+#### Scenario: Byte-identical replay
+- GIVEN a stored per-deal trade sequence, a seed, and a config
+- WHEN the engine runs twice (same or different process) with identical inputs
+- THEN both runs produce byte-identical serialized `MonteCarloResult` JSON
+
+#### Scenario: Different seed changes the outcome
+- GIVEN the same deals and config but two different seeds
+- WHEN both runs execute
+- THEN the resulting percentile statistics differ, confirming randomness is seed-driven and not degenerate/fixed
+
+### Requirement: Fail-Closed on Degraded or Insufficient Deal Input
+The engine MUST reject unusable input with a typed error instead of computing a result.
+
+#### Scenario: Unpairable deals rejected
+- GIVEN a per-deal sequence flagged `pairing_ok=False` by Phase 3 `deal-analytics`
+- WHEN Monte-Carlo simulation is requested
+- THEN the engine raises a typed error and produces no `MonteCarloResult`
+
+#### Scenario: Empty or insufficient deals rejected
+- GIVEN zero deals or fewer than the minimum required trade count
+- WHEN simulation is requested
+- THEN the engine fails closed with a typed error, never a partial or garbage result
+
+### Requirement: Four Resampling Methods With Defined Semantics
+The engine MUST implement random reorder (permutation preserving the exact multiset of trade P&L values), bootstrap resample-with-replacement (same simulated length, trades may repeat), random trade dropout (reduces simulated trade count per a configured dropout rate), and additive cost/slippage perturbation (configurable account-currency amount per trade, applied BEFORE reordering/resampling/dropout).
+
+#### Scenario: Reorder preserves the trade multiset
+- GIVEN N deals with known P&L values
+- WHEN a reorder simulation runs
+- THEN the simulated sequence contains exactly the same N P&L values in permuted order, sum unchanged
+
+#### Scenario: Dropout reduces trade count
+- GIVEN N deals and a configured dropout rate greater than zero
+- WHEN a dropout simulation runs
+- THEN the simulated trade count is strictly less than N, consistent with the configured rate
+
+#### Scenario: Bootstrap allows repeated trades
+- GIVEN N deals
+- WHEN a bootstrap simulation runs
+- THEN the simulated sequence has length N and may contain the same original trade more than once
+
+#### Scenario: Cost perturbation applied before reordering
+- GIVEN a configured additive cost per trade
+- WHEN any simulation method runs
+- THEN the cost is subtracted from each trade's P&L before permutation, resampling, or dropout is applied
+
+### Requirement: MonteCarloResult Output Contract
+The result MUST include max-drawdown percentiles (p50/p80/p90/p95), profit percentiles (p10/p50/p90), longest-losing-streak distribution, risk of ruin (probability of breaching the configured ruin threshold), expectancy confidence interval, and probability of ending negative. It MUST be JSON-serializable with a fixed key order.
+
+#### Scenario: Full statistic set produced
+- GIVEN a valid deal sequence, seed, and config with `n_simulations=1000`
+- WHEN the engine runs
+- THEN the returned `MonteCarloResult` contains all listed statistics and serializes to JSON without error
+
+### Requirement: Configurable Ruin Threshold
+The ruin threshold MUST be configurable per run; the DEFAULT is a percentage of starting balance. Risk of ruin is the fraction of simulations whose minimum equity breaches the threshold.
+
+#### Scenario: Default ruin threshold applied
+- GIVEN no explicit ruin threshold in config
+- WHEN the engine runs
+- THEN it uses the default percentage-of-starting-balance threshold to compute risk of ruin
+
+#### Scenario: Explicit ruin threshold overrides default
+- GIVEN a config with an explicit ruin threshold
+- WHEN the engine runs
+- THEN risk of ruin is computed against the explicit threshold, not the default
+
+### Requirement: Input Limited to Stored Deals, No New MT5 Execution
+The engine MUST NOT launch any MT5 process or run. It only consumes already-persisted per-deal sequences from Phase 3 storage/analytics.
+
+#### Scenario: No MT5 launch
+- GIVEN a Monte-Carlo simulation request
+- WHEN the engine executes
+- THEN no MT5 terminal or process is started; all input comes from stored deals

@@ -9,8 +9,8 @@ file is updated as each phase's PRs land.
 | 1 | Foundation & Safety Substrate | `phase-1-foundation` | **Done** |
 | 2 | Strategy Tester Runner (minimal safe vertical) | `phase-2-strategy-tester` | **Done** |
 | 3 | Persistence & Analytics (SQLite storage, deterministic analytics, baselines) | `phase-3-persistence-analytics` | **Done** |
-| 4 | Campaign state machine + OOS write-once lock | — | Not yet designed |
-| 5 | Robustness engines (walk-forward, sensitivity, Monte-Carlo) | — | Not yet designed |
+| 4 | Campaign state machine + OOS write-once lock | `phase-4-campaign-state-machine` (+ `-4b-resilience-hardening`, `-4c-real-terminal-compat`) | **Done** |
+| 5 | Robustness engines (walk-forward, sensitivity, Monte-Carlo) | `phase-5-monte-carlo-robustness` (Monte-Carlo) | **In progress** — Monte-Carlo done; walk-forward + sensitivity pending |
 | 6 | Approved-package freezing (`APPROVED_FOR_DEMO`) | — | Not yet designed |
 | 7 | Demo/real audit tooling (System B) | — | Not yet designed |
 | 8 | Frontend (React + FastAPI), MLflow, skfolio portfolio | — | Not yet designed |
@@ -133,15 +133,49 @@ Phase 7's scope. Dependencies added: pandas, numpy (cp314 wheels
 confirmed). Close-out: 238 passed / 2 deselected, ruff clean; no Phase 1/2
 file modified.
 
-## Phases 4–8 — Planned
+## Phase 4 — Campaign state machine + OOS write-once lock  ✅
 
-- **Phase 4 — Campaign state machine + OOS write-once lock.** The
-  anti-overfitting heart: the out-of-sample results must be write-once and
-  regeneration structurally blocked by the state machine, not by
-  discipline. **Judgment Day gate** per the review policy.
-- **Phase 5 — Robustness engines.** Walk-forward, parameter sensitivity,
-  and Monte-Carlo (numba cp314 wheel confirmed available). MT5 executes;
-  the external layer orchestrates and analyzes.
+The anti-overfitting heart. Delivered across three archived SDD changes:
+`phase-4-campaign-state-machine`, `phase-4b-resilience-hardening`, and
+`phase-4c-real-terminal-compat` (all under `openspec/changes/archive/`).
+The out-of-sample result is write-once and regeneration is structurally
+blocked — enforced by four independent layers (migration-002
+UPDATE/DELETE/second-insert triggers on `oos_results`, the state-machine
+guard, repository refusal, and `record_oos_result` as the sole entry to
+`OUT_OF_SAMPLE_PASSED`), not by discipline. Restart-proof (the lock is
+derived from row existence, not a flag). Per-limit `CAMPAIGN_REJECTED`,
+fail-closed transitions, campaign-scoped ownership. Cleared its
+**Judgment Day gate** (CRITICAL on OOS/state binding fixed in two
+rounds). `phase-4c` added real-terminal compatibility fixes surfaced by
+the first live-terminal validation (relative `Expert=`, `/portable`,
+absolute paths, `.htm` report resolution, per-terminal portable flag,
+cold-start IPC timeout).
+
+## Phase 5 — Robustness engines  ⏳ (Monte-Carlo done)
+
+Tracked as SDD change `phase-5-monte-carlo-robustness`
+(`openspec/changes/archive/2026-07-20-phase-5-monte-carlo-robustness/`).
+New package `rtb.robustness` (PR1): a deterministic Monte-Carlo engine —
+one `Generator(PCG64(seed))` with an sha256-derived, collision-resistant
+seed, four fixed-order resampling methods (cost/reorder/bootstrap/dropout),
+`np.percentile(method="linear")` pinned, fail-closed typed input, and
+fail-closed `MonteCarloConfig` bounds (`n_simulations` 1..100_000,
+`dropout_rate` ∈ [0,1], `ruin_threshold_pct` ∈ (0,100), `min_trades` ≥ 1).
+The Monte-Carlo gate (PR2, `campaign.montecarlo_gate`) drives
+`SENSITIVITY_PASSED → MONTE_CARLO_PASSED | CANDIDATE_REJECTED` in ONE
+atomic transaction (mirroring `record_oos_result`), enforces campaign
+limits as a standalone prior step, guards candidate↔campaign ownership,
+and preserves the OOS write-once lock (the plain candidate `UPDATE` still
+fires the migration-002 trigger). New STRICT `monte_carlo_results` table
+(migration 004). Cleared a full **Judgment Day + 4R** review: a CRITICAL
+gate two-transaction atomicity gap and a Monte-Carlo dropout math bug
+(streak/expectancy distortion) both fixed and iterated to green; verify
+PASS (746 tests). **Deferred (not started):** walk-forward (needs the
+tester optimization sweep, not yet built) and parameter sensitivity
+(needs real-terminal orchestration).
+
+## Phases 6–8 — Planned
+
 - **Phase 6 — Approved-package freezing.** Immutable `APPROVED_FOR_DEMO`
   package (frozen code + params + manifest + checksums); any change = new
   version.
