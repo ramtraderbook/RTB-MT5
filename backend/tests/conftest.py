@@ -27,6 +27,7 @@ class _RawAccount:
     currency: str = "USD"
     leverage: int = 100
     margin_mode: int = 0
+    trade_mode: int = 0
 
 
 @dataclass
@@ -39,6 +40,11 @@ class _RawDeal:
     volume: float
     price: float
     profit: float
+    entry: int = 0
+    commission: float = 0.0
+    swap: float = 0.0
+    fee: float = 0.0
+    position_id: int = 0
 
 
 @dataclass
@@ -92,6 +98,7 @@ class FakeMT5:
     def __init__(self, *, initialize_result: bool = True) -> None:
         self.initialize_result = initialize_result
         self.initialize_calls: list[tuple[Any, ...]] = []
+        self.history_deals_get_calls: list[tuple[Any, ...]] = []
         self.shutdown_called = False
         self._account = _RawAccount()
         self._deals: list[_RawDeal] = [
@@ -104,6 +111,11 @@ class FakeMT5:
                 volume=0.1,
                 price=1.1,
                 profit=5.0,
+                entry=0,
+                commission=-0.5,
+                swap=-0.1,
+                fee=0.0,
+                position_id=1,
             )
         ]
         self._orders: list[_RawOrder] = [
@@ -147,6 +159,7 @@ class FakeMT5:
         return object()
 
     def history_deals_get(self, *args: Any, **kwargs: Any) -> list[_RawDeal]:
+        self.history_deals_get_calls.append((args, kwargs))
         return list(self._deals)
 
     def history_orders_get(self, *args: Any, **kwargs: Any) -> list[_RawOrder]:

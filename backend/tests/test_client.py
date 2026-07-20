@@ -73,6 +73,7 @@ class TestReadAccountAndHistory:
         info = account.get_account_info(conn)
         assert info.login == 12345
         assert info.balance == 10_000.0
+        assert info.trade_mode == 0
         assert fake_mt5.shutdown_called is False
 
     def test_get_deals_returns_history_for_date_range(self, fake_mt5: FakeMT5) -> None:
@@ -82,6 +83,30 @@ class TestReadAccountAndHistory:
         deals = history.get_deals(conn, date_from, date_to)
         assert len(deals) == 1
         assert deals[0].symbol == "EURUSD"
+
+    def test_get_deals_returns_widened_provenance_fields(self, fake_mt5: FakeMT5) -> None:
+        """Spec `mt5-readonly-client`, scenario "get_deals() returns the
+        widened fields": `entry`, `commission`, `swap`, `fee`, and
+        `position_id` are present alongside the existing fields, sourced
+        from the SAME `history_deals_get()` call."""
+        conn = _connected(fake_mt5)
+        date_from = datetime(2024, 1, 1, tzinfo=UTC)
+        date_to = datetime(2024, 12, 31, tzinfo=UTC)
+
+        deals = history.get_deals(conn, date_from, date_to)
+
+        assert len(deals) == 1
+        deal = deals[0]
+        assert deal.entry == 0
+        assert deal.commission == -0.5
+        assert deal.swap == -0.1
+        assert deal.fee == 0.0
+        assert deal.position_id == 1
+        # existing fields continue to work unchanged
+        assert deal.ticket == 1
+        assert deal.symbol == "EURUSD"
+        # exactly one history_deals_get() call for this invocation
+        assert len(fake_mt5.history_deals_get_calls) == 1
 
     def test_get_orders_history_returns_history_for_date_range(self, fake_mt5: FakeMT5) -> None:
         conn = _connected(fake_mt5)

@@ -56,6 +56,7 @@ def get_account_info(connection: MT5Connection) -> AccountInfo:
         currency=raw.currency,
         leverage=raw.leverage,
         margin_mode=raw.margin_mode,
+        trade_mode=raw.trade_mode,
     )
 
 

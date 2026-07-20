@@ -49,7 +49,13 @@ class TerminalConnectionConfig:
 
 @dataclass(frozen=True, slots=True)
 class AccountInfo:
-    """Read-only snapshot of the connected terminal's account state."""
+    """Read-only snapshot of the connected terminal's account state.
+
+    `trade_mode` (change `phase-7-audit-tooling`, PR1) is the raw MT5
+    `ACCOUNT_TRADE_MODE_*` integer -- read-only pass-through, no
+    demo/real interpretation here. Interpreting it (0 -> demo, 2 ->
+    real, anything else fail-closed) is `rtb.audit.runner.run_audit()`'s
+    responsibility, not this read layer's."""
 
     login: int
     balance: float
@@ -59,11 +65,20 @@ class AccountInfo:
     currency: str
     leverage: int
     margin_mode: int
+    trade_mode: int
 
 
 @dataclass(frozen=True, slots=True)
 class DealRecord:
-    """Read-only snapshot of one closed deal from account history."""
+    """Read-only snapshot of one closed deal from account history.
+
+    `entry`, `commission`, `swap`, `fee`, and `position_id` (change
+    `phase-7-audit-tooling`, PR1, spec `mt5-readonly-client`) are
+    additive provenance fields already present in the raw
+    `history_deals_get()` payload but previously dropped by
+    `get_deals()`'s mapping -- no new MT5 API call is introduced. No
+    default values: construction fails closed if any raw field is
+    missing rather than silently substituting a guessed value."""
 
     ticket: int
     order: int
@@ -73,6 +88,11 @@ class DealRecord:
     volume: float
     price: float
     profit: float
+    entry: int
+    commission: float
+    swap: float
+    fee: float
+    position_id: int
 
 
 @dataclass(frozen=True, slots=True)

@@ -18,7 +18,13 @@ __all__ = ["get_deals", "get_orders_history"]
 def get_deals(
     connection: MT5Connection, date_from: datetime, date_to: datetime
 ) -> list[DealRecord]:
-    """Read closed-deal history for a date range. Read-only."""
+    """Read closed-deal history for a date range. Read-only.
+
+    Maps the widened `entry`/`commission`/`swap`/`fee`/`position_id`
+    fields (change `phase-7-audit-tooling`, PR1, spec
+    `mt5-readonly-client`) from the SAME `history_deals_get()` payload
+    already fetched below -- exactly one call per invocation, no new
+    API surface."""
     raw_deals = connection.api.history_deals_get(date_from, date_to)
     if not raw_deals:
         return []
@@ -32,6 +38,11 @@ def get_deals(
             volume=d.volume,
             price=d.price,
             profit=d.profit,
+            entry=d.entry,
+            commission=d.commission,
+            swap=d.swap,
+            fee=d.fee,
+            position_id=d.position_id,
         )
         for d in raw_deals
     ]
