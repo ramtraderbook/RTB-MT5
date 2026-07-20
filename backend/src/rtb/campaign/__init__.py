@@ -40,6 +40,12 @@ from rtb.campaign.limits import (
     first_violated_limit,
 )
 from rtb.campaign.machine import transition
+from rtb.campaign.montecarlo_gate import (
+    MonteCarloCriterion,
+    default_monte_carlo_criterion,
+    evaluate_monte_carlo_gate,
+    monte_carlo_criterion_with_ruin_ceiling,
+)
 from rtb.campaign.pipeline import generate_candidate, record_backtest_result
 from rtb.campaign.service import (
     guard_candidate_generation_allowed,
@@ -69,12 +75,16 @@ __all__ = [
     "CandidateState",
     "IllegalTransitionError",
     "MissingLimitsError",
+    "MonteCarloCriterion",
     "OOSWriteOnceViolationError",
+    "default_monte_carlo_criterion",
     "enforce_campaign_limits",
+    "evaluate_monte_carlo_gate",
     "first_violated_limit",
     "generate_candidate",
     "guard_candidate_generation_allowed",
     "guard_candidate_mutable",
+    "monte_carlo_criterion_with_ruin_ceiling",
     "record_backtest_result",
     "record_oos_result",
     "transition",
