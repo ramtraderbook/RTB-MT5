@@ -1,0 +1,437 @@
+"""The walk-forward gate adapter (change `campaign-walk-forward`, PR4,
+task 13.1-13.3) -- a STRUCTURAL MIRROR of the post-Judgment-Day
+`rtb.campaign.montecarlo_gate` (same guard order, same single-
+transaction atomicity, same retry-safety guarantee), adapted for the
+`OUT_OF_SAMPLE_PASSED -> WALK_FORWARD_PASSED | CANDIDATE_REJECTED` edge
+(spec `campaign-state-machine` delta, requirement "Monte Carlo and
+Walk-Forward Gates Apply Configurable Pass Criteria"). No new states or
+edges are introduced anywhere in this module --
+`rtb.campaign.states.CANDIDATE_TRANSITIONS` already lists
+`OUT_OF_SAMPLE_PASSED -> {WALK_FORWARD_PASSED, CANDIDATE_REJECTED}`;
+this module only decides WHICH of those two edges applies, and persists
+the evidence it decided from.
+
+Like `montecarlo_gate.evaluate_monte_carlo_gate()`, this module does
+NOT call `rtb.campaign.machine.transition()`: a gate evaluation never
+generates new candidates, so this module issues its own guarded
+UPDATEs directly for the candidate/campaign/evidence write sequence,
+exactly one write sequence, ONE atomic unit. It DOES still call
+`rtb.campaign.limits.enforce_campaign_limits()` directly, as a
+standalone step BEFORE that atomic block -- exactly the same ordering
+reasoning as `montecarlo_gate` (see that module's docstring, step 3,
+for the exact "why this never produces a two-transaction half-state"
+argument; it applies here unchanged).
+
+`evaluate_walk_forward_gate()`'s guard/write sequence, in order:
+
+  0. Candidate-ownership guard: `candidate.campaign_id == campaign.id`
+     -- else `CandidateOwnershipError`, no mutation.
+  0.5. Fold-confinement guard (defense-in-depth on the OOS-confinement
+     invariant): every fold window in `result.fold_windows` AND every
+     fold result in `result.fold_results` (the two collections this
+     gate actually persists, as `fold_windows_json` and
+     `fold_metrics_json` respectively) MUST lie within
+     `[campaign.train_start_utc, campaign.oos_start_utc)` -- else
+     `FoldConfinementError`, no mutation. Pure, no DB access -- reads
+     only the `campaign`/`result` values already in hand. A malformed
+     `campaign.train_start_utc`/`oos_start_utc` or window/result date
+     string is also caught here and re-raised as `FoldConfinementError`
+     (never leaks `rtb.walkforward.errors.FoldWindowError`). This never
+     trusts the caller-supplied `result` blindly: a wrong `oos_start`
+     at fold-GENERATION time (before this gate is ever called) could
+     otherwise persist OOS-crossing evidence and still drive
+     `WALK_FORWARD_PASSED`; `rtb.walkforward.models.
+     build_walk_forward_result()` separately rejects a `fold_windows`/
+     `fold_results` length mismatch, so a caller cannot evade the
+     `fold_windows` half of this check with an empty-or-confined
+     `fold_windows` alongside an OOS-crossing `fold_results`.
+  1. Fail-loud guard: raises `RuntimeError` immediately -- before
+     touching `conn` at all -- if `conn` is ALREADY inside an open
+     transaction.
+  2. The pass criterion is computed OUTSIDE any transaction -- a pure
+     function of `result` alone (a `WalkForwardResult`), no DB access,
+     no clock/random reads (spec `walk-forward-robustness`, requirement
+     "Configurable, Deterministic Aggregate Pass Criterion").
+  3. `enforce_campaign_limits(conn, campaign=campaign, usage=usage,
+     now_utc=now_utc)` -- a STANDALONE step, called OUTSIDE and BEFORE
+     the atomic block in step 4. Same mutually-exclusive-transactions
+     argument as `montecarlo_gate` step 3.
+  4. ONE `with transaction(conn):` block does ALL of the following:
+       a. Re-reads the campaign's current `state` fresh from `conn` and
+          requires `ACTIVE` -- else `CampaignClosedError`, no mutation.
+       b. Re-reads the candidate's current `state` fresh from `conn` and
+          requires `OUT_OF_SAMPLE_PASSED` -- else `IllegalTransitionError`,
+          no mutation.
+       c. Looks up `(OUT_OF_SAMPLE_PASSED, target)` in
+          `rtb.campaign.states.CANDIDATE_TRANSITIONS` -- else
+          `IllegalTransitionError`, no mutation.
+       d. `UPDATE candidates SET state = ?` -- a plain UPDATE, so
+          migration-002's `candidates_oos_passed_requires_passed_result`
+          BEFORE UPDATE trigger still fires and still requires a
+          same-campaign `passed=1` `oos_results` row for the candidate to
+          reach `WALK_FORWARD_PASSED` (or anything past it), exactly as
+          it would if `transition()` had issued the UPDATE. The OOS
+          write-once lock is never touched by this module (spec
+          scenario "OOS-lock and state-binding semantics preserved").
+       e. Appends the candidate's `transition_log` audit row.
+       f. On FAIL only (spec `campaign-state-machine` delta, scenario
+          "Walk-forward gate fails and rejects the campaign", mirroring
+          `montecarlo_gate`'s failure branch and the general Phase 4
+          rule "Pre-OOS Failures Are Per-Candidate; Post-OOS-Touch
+          Failures Reject the Campaign"): `UPDATE campaigns SET state =
+          'CAMPAIGN_REJECTED'` and appends the campaign-level audit row.
+       g. Inserts the persisted `walk_forward_results` row
+          (`rtb.storage.campaigns.WalkForwardResultRepository.insert()`,
+          nesting-aware, JOINS this same block rather than opening its
+          own transaction).
+
+Retry-safe by construction: every write in step 4 above lands in ONE
+atomic unit, identical to `montecarlo_gate`'s own guarantee -- a
+mid-write failure rolls back the candidate state, the campaign state,
+the `walk_forward_results` row, AND every `transition_log` append
+together; the candidate is left exactly where it started, still
+`OUT_OF_SAMPLE_PASSED`, the campaign still `ACTIVE`, no orphaned
+evidence row, no orphaned audit row.
+
+Note: a `FoldExecutionError`/`InsufficientFoldTradesError`/
+`FoldWindowError` raised by `rtb.walkforward.folds.generate_fold_windows()`
+or `rtb.walkforward.runner.run_walk_forward()` NEVER reaches this
+module at all -- those are INCONCLUSIVE orchestration failures (design
+decision 3), raised entirely within `rtb.walkforward`, before a caller
+ever has a `WalkForwardResult` to pass to this gate. This gate only
+ever sees a CONCLUSIVE, fully-aggregated `WalkForwardResult` -- it has
+no knowledge of, and performs no handling for, per-fold execution
+failures.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Callable
+
+from rtb.campaign.errors import (
+    CampaignClosedError,
+    CandidateOwnershipError,
+    FoldConfinementError,
+    IllegalTransitionError,
+)
+from rtb.campaign.limits import CampaignUsage, enforce_campaign_limits
+from rtb.campaign.states import CANDIDATE_TRANSITIONS, CampaignState, CandidateState
+from rtb.storage.campaigns import (
+    Campaign,
+    Candidate,
+    TransitionLogRepository,
+    WalkForwardResultRepository,
+)
+from rtb.storage.db import transaction
+from rtb.walkforward.config import (
+    DEFAULT_MAX_FOLD_PROFIT_SHARE,
+    DEFAULT_MIN_PROFITABLE_FOLD_FRACTION,
+    WalkForwardConfig,
+)
+from rtb.walkforward.errors import WalkForwardError
+from rtb.walkforward.folds import parse_utc_date
+from rtb.walkforward.models import WalkForwardResult
+
+__all__ = [
+    "WalkForwardCriterion",
+    "default_walk_forward_criterion",
+    "evaluate_walk_forward_gate",
+    "walk_forward_criterion",
+    "walk_forward_criterion_from_config",
+]
+
+WalkForwardCriterion = Callable[[WalkForwardResult], bool]
+"""A pure `(result) -> passed` function -- no DB access, no clock/
+random reads (spec `walk-forward-robustness`, requirement
+"Configurable, Deterministic Aggregate Pass Criterion")."""
+
+
+def default_walk_forward_criterion(result: WalkForwardResult) -> bool:
+    """DEFAULT stability criterion (design decision 2): AND of
+    `profitable_fold_fraction >= DEFAULT_MIN_PROFITABLE_FOLD_FRACTION`,
+    `total_net_profit > 0`, `max_fold_profit_share <=
+    DEFAULT_MAX_FOLD_PROFIT_SHARE` -- the SAME named constants
+    `WalkForwardConfig` uses for its own field defaults
+    (`rtb.walkforward.config`), so the default criterion and the
+    default config can never drift apart into duplicated bare literals.
+    3-of-5 tolerates <= 2 adverse-regime folds but rejects coin-flips;
+    the dominance bound targets exactly the "one lucky window carries
+    the result" failure mode; AND-composed = fail-closed."""
+    return (
+        result.profitable_fold_fraction >= DEFAULT_MIN_PROFITABLE_FOLD_FRACTION
+        and result.total_net_profit > 0
+        and result.max_fold_profit_share <= DEFAULT_MAX_FOLD_PROFIT_SHARE
+    )
+
+
+def walk_forward_criterion(
+    min_profitable_fraction: float, max_profit_share: float
+) -> WalkForwardCriterion:
+    """Build a criterion applying ONLY the caller's own configured
+    thresholds (spec `walk-forward-robustness`, requirement "Criterion
+    is deterministic and campaign-configurable") -- `total_net_profit >
+    0` remains a fixed part of every criterion this factory produces
+    (a campaign can never opt out of requiring a net-positive result;
+    only the profitable-fraction and dominance thresholds are
+    configurable), mirroring `rtb.campaign.montecarlo_gate.
+    monte_carlo_criterion_with_ruin_ceiling()`'s "campaign opts in to
+    its OWN thresholds" shape.
+
+    Raises `WalkForwardError` -- fail-closed, mirroring
+    `WalkForwardConfig.__post_init__`'s own range validation -- if
+    either `min_profitable_fraction` or `max_profit_share` is outside
+    `(0, 1]`. Without this, a caller accidentally passing e.g. `1.5`
+    would silently degrade the gate to only checking
+    `total_net_profit > 0`, defeating the dominance bound entirely."""
+    if not (0.0 < min_profitable_fraction <= 1.0):
+        raise WalkForwardError(
+            "walk_forward_criterion(): min_profitable_fraction must be within "
+            f"(0, 1], got {min_profitable_fraction!r}"
+        )
+    if not (0.0 < max_profit_share <= 1.0):
+        raise WalkForwardError(
+            "walk_forward_criterion(): max_profit_share must be within (0, 1], "
+            f"got {max_profit_share!r}"
+        )
+
+    def _criterion(result: WalkForwardResult) -> bool:
+        return (
+            result.profitable_fold_fraction >= min_profitable_fraction
+            and result.total_net_profit > 0
+            and result.max_fold_profit_share <= max_profit_share
+        )
+
+    return _criterion
+
+
+def walk_forward_criterion_from_config(config: WalkForwardConfig) -> WalkForwardCriterion:
+    """Build a criterion FROM a `WalkForwardConfig`'s own
+    `min_profitable_fold_fraction`/`max_fold_profit_share` fields --
+    the fix that makes those two fields actually CONSUMED by production
+    code (previously validated at construction time but read by
+    nothing): a campaign configuring stricter-than-default thresholds
+    on its `WalkForwardConfig` now actually gets them enforced here,
+    instead of every gate silently falling back to
+    `default_walk_forward_criterion()`'s fixed constants."""
+    return walk_forward_criterion(
+        config.min_profitable_fold_fraction, config.max_fold_profit_share
+    )
+
+
+def _validate_fold_confinement(campaign: Campaign, result: WalkForwardResult) -> None:
+    """Cross-validate EVERY collection of dates `evaluate_walk_forward_gate()`
+    goes on to persist -- both `result.fold_windows` (persisted as
+    `fold_windows_json`) AND `result.fold_results` (persisted as
+    `fold_metrics_json`, via each `FoldResult`'s own `from_date`/
+    `to_date`) -- against `campaign`'s OWN persisted
+    `train_start_utc`/`oos_start_utc`; pure, no DB access, no mutation.
+    Raises `FoldConfinementError` on the first violating window or fold
+    result (spec `walk-forward-robustness`, requirement "In-Sample Fold
+    Confinement Is Load-Bearing" -- defense-in-depth:
+    `generate_fold_windows()` already enforces this at generation time,
+    and `build_walk_forward_result()` already rejects a `fold_windows`/
+    `fold_results` length mismatch, but this gate must not blindly
+    trust a caller-supplied `result` on EITHER collection it persists).
+
+    Never lets a `rtb.walkforward.errors.FoldWindowError` escape this
+    module (module docstring's own claim): `parse_utc_date()` raises
+    that type -- NOT a `rtb.campaign.CampaignError` -- on a malformed or
+    non-UTC `campaign.train_start_utc`/`oos_start_utc` or window/result
+    date string; caught here and re-raised as the campaign-typed
+    `FoldConfinementError` so every caller catching `CampaignError` for
+    gate refusals actually catches this one too."""
+    try:
+        train_start = parse_utc_date(campaign.train_start_utc)
+        oos_start = parse_utc_date(campaign.oos_start_utc)
+        for window in result.fold_windows:
+            from_date = parse_utc_date(window.from_date)
+            to_date = parse_utc_date(window.to_date)
+            if from_date < train_start or to_date >= oos_start:
+                raise FoldConfinementError(
+                    f"fold {window.index} ({window.from_date}..{window.to_date}) falls "
+                    f"outside campaign {campaign.campaign_id!r}'s own confinement bounds "
+                    f"[{campaign.train_start_utc!r}, {campaign.oos_start_utc!r}) -- "
+                    "refusing to persist this evidence as a walk-forward evaluation"
+                )
+        for fold in result.fold_results:
+            from_date = parse_utc_date(fold.from_date)
+            to_date = parse_utc_date(fold.to_date)
+            if from_date < train_start or to_date >= oos_start:
+                raise FoldConfinementError(
+                    f"fold result {fold.index} ({fold.from_date}..{fold.to_date}) falls "
+                    f"outside campaign {campaign.campaign_id!r}'s own confinement bounds "
+                    f"[{campaign.train_start_utc!r}, {campaign.oos_start_utc!r}) -- "
+                    "refusing to persist this evidence as a walk-forward evaluation"
+                )
+    except WalkForwardError as exc:
+        raise FoldConfinementError(
+            f"campaign {campaign.campaign_id!r}'s own train_start_utc/oos_start_utc "
+            "bounds, or a fold window/result date on the supplied WalkForwardResult, "
+            f"could not be parsed as a contractually-UTC date: {exc}"
+        ) from exc
+
+
+def evaluate_walk_forward_gate(
+    conn: sqlite3.Connection,
+    *,
+    campaign: Campaign,
+    candidate: Candidate,
+    result: WalkForwardResult,
+    usage: CampaignUsage,
+    now_utc: str,
+    criterion: WalkForwardCriterion = default_walk_forward_criterion,
+    reason: str = "",
+) -> Candidate:
+    """Evaluate `candidate` (which MUST be `OUT_OF_SAMPLE_PASSED`)
+    against `result` using `criterion` (default:
+    `default_walk_forward_criterion`), drive the resulting
+    `WALK_FORWARD_PASSED`/`CANDIDATE_REJECTED` transition, and persist
+    the evaluation. Returns the updated `Candidate` on success.
+
+    `usage` is checked against `campaign`'s six limits via
+    `rtb.campaign.limits.enforce_campaign_limits()`, called as a
+    STANDALONE step BEFORE this function's own atomic write block (see
+    the module docstring for the exact ordering and why it never
+    produces a two-transaction half-state). A violated limit rejects
+    the campaign and this function lets `CampaignLimitExceededError`
+    propagate; the candidate is left untouched at `OUT_OF_SAMPLE_PASSED`.
+
+    See the module docstring for the exact guard/write-sequence order
+    and the retry-safety guarantee."""
+    if candidate.campaign_id != campaign.id:
+        raise CandidateOwnershipError(
+            f"candidate {candidate.candidate_id!r} belongs to campaign row id "
+            f"{candidate.campaign_id!r}, not campaign {campaign.campaign_id!r} "
+            f"(row id {campaign.id!r}): walk-forward gate evaluation refused"
+        )
+
+    _validate_fold_confinement(campaign, result)
+
+    if conn.in_transaction:
+        raise RuntimeError(
+            "evaluate_walk_forward_gate() must be called OUTSIDE any transaction "
+            "already open on `conn` -- it opens its own single `with "
+            "transaction(conn):` block for the whole candidate/campaign/evidence "
+            "write sequence; calling this function from inside a caller's own "
+            "open transaction would silently fold this call's writes into a "
+            "transaction it does not own instead of failing loudly, immediately, "
+            "here"
+        )
+
+    passed = bool(criterion(result))
+    target = CandidateState.WALK_FORWARD_PASSED if passed else CandidateState.CANDIDATE_REJECTED
+    effective_reason = reason or ("walkforward:passed" if passed else "walkforward:rejected")
+
+    # STANDALONE step, OUTSIDE and BEFORE the atomic block below -- see
+    # the module docstring (step 3) and `montecarlo_gate`'s own
+    # docstring (step 3) for why this can never leave a half-written
+    # state spanning the two transactions.
+    enforce_campaign_limits(conn, campaign=campaign, usage=usage, now_utc=now_utc)
+
+    with transaction(conn):
+        # Structural guards, re-checked HERE against `conn` fresh --
+        # never against the `campaign`/`candidate` snapshots the caller
+        # passed in -- and BEFORE any UPDATE/INSERT in this block, so a
+        # guard failure leaves `conn` with nothing to roll back and no
+        # mutation of any kind ever reaches disk.
+        campaign_row = conn.execute(
+            "SELECT state FROM campaigns WHERE id = ?", (campaign.id,)
+        ).fetchone()
+        fresh_campaign_state = campaign_row[0] if campaign_row is not None else None
+        if fresh_campaign_state is None or (
+            CampaignState(fresh_campaign_state) is not CampaignState.ACTIVE
+        ):
+            raise CampaignClosedError(
+                f"campaign {campaign.campaign_id!r} is {fresh_campaign_state!r}, not "
+                "ACTIVE: no walk-forward evaluation accepted"
+            )
+
+        candidate_row = conn.execute(
+            "SELECT state FROM candidates WHERE id = ?", (candidate.id,)
+        ).fetchone()
+        fresh_candidate_state = candidate_row[0] if candidate_row is not None else None
+        if fresh_candidate_state is None or (
+            CandidateState(fresh_candidate_state) is not CandidateState.OUT_OF_SAMPLE_PASSED
+        ):
+            raise IllegalTransitionError(
+                f"candidate {candidate.candidate_id!r} is {fresh_candidate_state!r}, not "
+                "OUT_OF_SAMPLE_PASSED: the walk-forward gate only evaluates candidates "
+                "at that state -- without this guard a candidate at almost any other "
+                "non-terminal state could reach CANDIDATE_REJECTED through this "
+                "function too, which is not this gate's job to decide"
+            )
+
+        current = CandidateState.OUT_OF_SAMPLE_PASSED
+        legal_targets = CANDIDATE_TRANSITIONS[current]
+        if target not in legal_targets:
+            raise IllegalTransitionError(
+                f"{current.value} -> {target.value} is not a legal candidate transition "
+                f"(legal targets from {current.value}: "
+                f"{sorted(s.value for s in legal_targets) or 'none (terminal state)'})"
+            )
+
+        conn.execute(
+            "UPDATE candidates SET state = ? WHERE id = ?", (target.value, candidate.id)
+        )
+        TransitionLogRepository(conn).append(
+            campaign_id=campaign.id,
+            candidate_id=candidate.id,
+            from_state=current.value,
+            to_state=target.value,
+            reason=effective_reason,
+            occurred_at_utc=now_utc,
+        )
+
+        if not passed:
+            # FAIL path: post-OOS-touch failure also rejects the campaign
+            # (spec `campaign-state-machine` delta, scenario "Walk-forward
+            # gate fails and rejects the campaign") -- same transaction
+            # as the candidate write and the result insert below.
+            conn.execute(
+                "UPDATE campaigns SET state = 'CAMPAIGN_REJECTED' WHERE id = ?",
+                (campaign.id,),
+            )
+            TransitionLogRepository(conn).append(
+                campaign_id=campaign.id,
+                candidate_id=None,
+                from_state=fresh_campaign_state,
+                to_state="CAMPAIGN_REJECTED",
+                reason=effective_reason,
+                occurred_at_utc=now_utc,
+            )
+
+        fold_windows_json = _fold_windows_json(result)
+        fold_metrics_json = _fold_metrics_json(result)
+        WalkForwardResultRepository(conn).insert(
+            candidate_id=candidate.id,
+            fold_windows_json=fold_windows_json,
+            fold_metrics_json=fold_metrics_json,
+            profitable_fold_fraction=result.profitable_fold_fraction,
+            max_fold_profit_share=result.max_fold_profit_share,
+            passed=passed,
+            recorded_at_utc=now_utc,
+        )
+
+    return Candidate(
+        id=candidate.id,
+        campaign_id=candidate.campaign_id,
+        candidate_id=candidate.candidate_id,
+        state=target.value,
+        params_json=candidate.params_json,
+        lineage_strategy_id=candidate.lineage_strategy_id,
+        generation=candidate.generation,
+        optimization_passes=candidate.optimization_passes,
+        parameter_count=candidate.parameter_count,
+        complexity_score=candidate.complexity_score,
+        created_at_utc=candidate.created_at_utc,
+    )
+
+
+def _fold_windows_json(result: WalkForwardResult) -> str:
+    return json.dumps([window.to_dict() for window in result.fold_windows], separators=(",", ":"))
+
+
+def _fold_metrics_json(result: WalkForwardResult) -> str:
+    return json.dumps([fold.to_dict() for fold in result.fold_results], separators=(",", ":"))

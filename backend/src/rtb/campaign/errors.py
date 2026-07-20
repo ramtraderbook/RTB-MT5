@@ -53,6 +53,15 @@ a distinct, storage-layer exception type and is never confused with
   `OOSWriteOnceViolationError` only for the write-once race case, never
   for a genuine ownership mismatch) -- this typed error makes the
   mismatch explicit and fails BEFORE any mutation is attempted.
+- `FoldConfinementError`: raised by
+  `rtb.campaign.walk_forward_gate.evaluate_walk_forward_gate()`'s
+  defense-in-depth guard (change `campaign-walk-forward`, Judgment Day
+  hardening round) when a `WalkForwardResult`'s fold windows fall
+  outside the campaign's own persisted `[train_start_utc,
+  oos_start_utc)` bounds -- a wrong `oos_start` at fold-generation time
+  must never be allowed to persist OOS-crossing evidence as a passing
+  walk-forward evaluation. Pure, no DB access, no mutation performed;
+  mirrors `CandidateOwnershipError`'s fail-before-any-write shape.
 """
 
 from __future__ import annotations
@@ -62,6 +71,7 @@ __all__ = [
     "CampaignError",
     "CampaignLimitExceededError",
     "CandidateOwnershipError",
+    "FoldConfinementError",
     "IllegalTransitionError",
     "MissingLimitsError",
     "OOSWriteOnceViolationError",
@@ -106,3 +116,11 @@ class CandidateOwnershipError(CampaignError):
     would otherwise surface as a raw `sqlite3.IntegrityError` from the
     `oos_results` INSERT with an explicit, typed, fail-before-any-write
     error."""
+
+
+class FoldConfinementError(CampaignError):
+    """`evaluate_walk_forward_gate()`'s cross-validation guard: a fold
+    window or fold result in the caller-supplied `WalkForwardResult`
+    falls outside the campaign's own persisted `[train_start_utc,
+    oos_start_utc)` bounds, or one of those bound/date strings could
+    not be parsed as a contractually-UTC date — no mutation performed."""

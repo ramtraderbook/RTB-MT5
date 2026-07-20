@@ -17,10 +17,18 @@ service and the only code path allowed to write
 `OUT_OF_SAMPLE_PASSED`, plus its two companion guards
 (`guard_candidate_generation_allowed()`,
 `guard_candidate_mutable()`) for callers outside this package. PR4
-(this state) adds `pipeline.py` -- `record_backtest_result()` wires
+adds `pipeline.py` -- `record_backtest_result()` wires
 `rtb.tester.report.BacktestReport` as the `BACKTESTED` transition's
 sole evidence source, and `generate_candidate()` wires PR3's guards
 plus PR2's limits into the candidate-generation call site.
+
+Phase 5 slice 1 (`phase-5-monte-carlo-robustness`) adds
+`montecarlo_gate.py` -- `evaluate_monte_carlo_gate()`, driving
+`SENSITIVITY_PASSED -> MONTE_CARLO_PASSED | CANDIDATE_REJECTED`. Phase
+5 slice 2 (change `campaign-walk-forward`) adds `walk_forward_gate.py`
+-- `evaluate_walk_forward_gate()`, a structural mirror of the
+Monte-Carlo gate driving
+`OUT_OF_SAMPLE_PASSED -> WALK_FORWARD_PASSED | CANDIDATE_REJECTED`.
 """
 
 from __future__ import annotations
@@ -60,6 +68,12 @@ from rtb.campaign.states import (
     CampaignState,
     CandidateState,
 )
+from rtb.campaign.walk_forward_gate import (
+    WalkForwardCriterion,
+    default_walk_forward_criterion,
+    evaluate_walk_forward_gate,
+    walk_forward_criterion,
+)
 
 __all__ = [
     "CAMPAIGN_TERMINAL_STATES",
@@ -77,9 +91,12 @@ __all__ = [
     "MissingLimitsError",
     "MonteCarloCriterion",
     "OOSWriteOnceViolationError",
+    "WalkForwardCriterion",
     "default_monte_carlo_criterion",
+    "default_walk_forward_criterion",
     "enforce_campaign_limits",
     "evaluate_monte_carlo_gate",
+    "evaluate_walk_forward_gate",
     "first_violated_limit",
     "generate_candidate",
     "guard_candidate_generation_allowed",
@@ -88,4 +105,5 @@ __all__ = [
     "record_backtest_result",
     "record_oos_result",
     "transition",
+    "walk_forward_criterion",
 ]
