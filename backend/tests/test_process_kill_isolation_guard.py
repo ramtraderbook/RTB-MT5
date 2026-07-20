@@ -11,6 +11,18 @@ IMAGE-NAME kill that terminates EVERY `terminal64.exe` process on the
 machine, not just the one this system spawned. This is a first-class
 safety-isolation violation, at the level of the OOS write-once lock.
 
+Phase 4c (change `phase-4c-real-terminal-compat`, PR4, task 4.3) adds
+`rtb.tester.process`'s isolation-safe already-running-terminal
+preflight — a READ-ONLY `Get-CimInstance Win32_Process` enumeration
+feeding ONLY a refusal decision, never a kill decision. This standing
+gate already re-scans the FULL tree (including that new code) every
+time it runs, so no scan-target change was needed to "cover" it;
+`TestNoImageNameKillExists.
+test_process_py_enumeration_is_present_and_still_pid_scoped_kill_only`
+below is the explicit MANDATORY RED test proving BOTH that the
+enumeration code genuinely exists (not a vacuous pass) AND that adding
+it introduced no forbidden image-name/broad-kill pattern.
+
 This is a STANDING acceptance gate, not a one-time RED/GREEN pair —
 same pattern as `test_tester_structural_guard.py`'s
 `TestNoUnguardedSpawnExists`. It scans the FULL `backend/src/rtb` tree
@@ -108,6 +120,30 @@ class TestNoImageNameKillExists:
         assert not _IMAGE_NAME_KILL_PATTERN.search(source), (
             f"{process_py} unexpectedly matches the forbidden "
             "image-name/broad-kill pattern"
+        )
+
+    def test_process_py_enumeration_is_present_and_still_pid_scoped_kill_only(
+        self,
+    ) -> None:
+        """MANDATORY RED test (PR4, task 4.3): extends this standing
+        gate's coverage to the new PR4 already-running-terminal
+        preflight enumeration path (`PowerShellProcessLister`,
+        `Get-CimInstance Win32_Process`) — proves BOTH that the
+        enumeration code genuinely exists (not a vacuous pass, this
+        test fails before PR4's `PowerShellProcessLister` is
+        implemented) AND that adding it did not introduce any
+        image-name/broad-kill pattern anywhere in `process.py`."""
+        process_py = _REPO_SRC_ROOT / "tester" / _ALLOWED_KILL_MODULE
+        source = process_py.read_text(encoding="utf-8")
+
+        assert "Get-CimInstance" in source, (
+            f"expected {process_py} to contain the PR4 read-only "
+            "process-enumeration call (Get-CimInstance Win32_Process) "
+            "for the already-running-terminal preflight"
+        )
+        assert not _IMAGE_NAME_KILL_PATTERN.search(source), (
+            f"{process_py}'s new PR4 enumeration path unexpectedly "
+            "matches the forbidden image-name/broad-kill pattern"
         )
 
 

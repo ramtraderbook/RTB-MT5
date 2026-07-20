@@ -45,13 +45,36 @@ even while a same-process-run timeout/kill is in flight; (4) the
 internal kill-target guard clause refuses (raises) rather than ever
 invoking `kill_tree` on a PID that does not match the one this system
 itself spawned.
+
+`TestForeignTerminalPreflightRefusesAndNeverKills`,
+`TestOwnTrackedPidPreflightBoundedWaitThenRefuse`,
+`TestNoRunningTerminalPreflightProceeds`, and
+`TestPreflightEnumerationIsReadOnly` (Phase 4c
+`phase-4c-real-terminal-compat`, PR4, tasks 4.1-4.2) are the MANDATORY
+RED tests for the isolation-safe already-running-terminal preflight —
+the SAME incident's forward-looking safeguard: enumeration feeds ONLY
+a refusal decision, never a kill/wait-then-kill decision. Every test
+below injects a fake `ProcessLister` (`_FakeProcessLister`) — NO real
+MT5 terminal is enumerated or spawned by any of these. The autouse
+`_no_real_process_enumeration` and `_reset_spawned_pids_registry`
+fixtures below also protect every PRE-EXISTING test in this file: they
+call `process.launch()` without injecting a `process_lister` at all,
+which (by design) now falls back to the production
+`PowerShellProcessLister` — and `_approved()`'s literal path
+(`C:/MT5/Research-01/terminal64.exe`) is not a made-up placeholder, it
+is the ACTUAL install path of the real research terminal from the
+incident, so a real, unpatched default here would make this entire
+file's outcome depend on whether that real terminal happens to be
+running on this machine at test time.
 """
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -59,10 +82,53 @@ import pytest
 
 from rtb.registry.models import Mode, TerminalConfig
 from rtb.tester import process
-from rtb.tester.errors import GuardRefusal, ProcessLaunchError
+from rtb.tester.errors import (
+    ForeignTerminalRunningError,
+    GuardRefusal,
+    ProcessEnumerationError,
+    ProcessLaunchError,
+)
 from rtb.tester.guard import ApprovedTarget
 
 _RESEARCH_PREFIX = "C:/MT5/Research-"
+
+# Captured at import time, BEFORE this file's own autouse
+# `_no_real_process_enumeration` fixture (below) ever patches
+# `process.PowerShellProcessLister` to a fake double — `TestPowerShellProcessLister`
+# needs the REAL production class, not whatever the autouse safety net
+# has swapped the module attribute to for a given test.
+_REAL_POWERSHELL_PROCESS_LISTER = process.PowerShellProcessLister
+
+
+class _FakeClock:
+    """Deterministic, test-only stand-in for both `time.monotonic` and
+    `time.sleep` (phase-4c review backlog, CONFIRMED-SEVERE fix #2:
+    `_wait_for_own_pid_to_free` now tracks genuine wall-clock elapsed
+    time via `time.monotonic()`, so a test proving the bound terminates
+    without waiting real wall-clock time must fake BOTH functions
+    consistently — faking `sleep` alone, as before this fix, would
+    leave `monotonic()` reading the REAL system clock, turning every
+    "fast" test into a real ~30s wait). `sleep()` advances the fake
+    clock by exactly the requested duration; `monotonic()` reads it
+    back — together they let a test simulate an arbitrary amount of
+    "wall-clock time", including time attributed to a slow
+    `lister.list_processes()` call, without ever actually waiting."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+def _patch_fake_clock(monkeypatch: pytest.MonkeyPatch) -> _FakeClock:
+    clock = _FakeClock()
+    monkeypatch.setattr(process.time, "sleep", clock.sleep)
+    monkeypatch.setattr(process.time, "monotonic", clock.monotonic)
+    return clock
 
 
 def _terminal(
@@ -107,6 +173,60 @@ def _identity_realpath(monkeypatch: pytest.MonkeyPatch) -> None:
     tests that are not specifically about the traversal/realpath
     check itself."""
     monkeypatch.setattr(process.os.path, "realpath", lambda path: path)
+
+
+class _FakeProcessLister:
+    """Real, standalone `ProcessLister` double (not a mock) — records
+    every `list_processes()` call and returns a caller-configured
+    canned list of `(pid, exe_path)` pairs. Deliberately has NO other
+    method: `ProcessLister` exposes exactly one capability
+    (`list_processes`), so a fake implementing nothing else structurally
+    proves production code never reaches for anything beyond read-only
+    enumeration on it (MANDATORY RED test: "Enumeration is read-only";
+    calling anything else on this double would raise `AttributeError`)."""
+
+    def __init__(self, processes: Sequence[tuple[int, str]] = ()) -> None:
+        self._processes = list(processes)
+        self.calls: list[str] = []
+
+    def list_processes(self, image_name: str) -> list[tuple[int, str]]:
+        self.calls.append(image_name)
+        return list(self._processes)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_process_enumeration(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Autouse safety net for EVERY test in this file: replaces the
+    production `PowerShellProcessLister` `process.launch()` falls back
+    to when no `process_lister` is injected with a harmless
+    empty-result double.
+
+    Without this, every pre-existing test below (calling
+    `process.launch()` without injecting a `process_lister`) would shell
+    out to a REAL PowerShell `Get-CimInstance` query against the real
+    machine on every call — and `_approved()`'s literal test path
+    (`C:/MT5/Research-01/terminal64.exe`) is the ACTUAL install path of
+    the real research terminal documented in incident Engram
+    `rtb-mt5/terminal-isolation-process-kill`, not a made-up
+    placeholder. If that real terminal happens to be running on this
+    machine while this suite executes, every one of those tests would
+    non-deterministically raise `ForeignTerminalRunningError` instead of
+    exercising what they actually test. Tests that specifically exercise
+    the preflight below inject their OWN explicit `process_lister` (a
+    `_FakeProcessLister`), which takes priority over this default."""
+    monkeypatch.setattr(process, "PowerShellProcessLister", lambda: _FakeProcessLister())
+
+
+@pytest.fixture(autouse=True)
+def _reset_spawned_pids_registry():
+    """Autouse: `_SPAWNED_PIDS` is process-wide, append-only module
+    state (see its own docstring in `process.py`) — reset it before AND
+    after every test in this file so a PID registered by one test can
+    never leak into another test's own-vs-foreign preflight
+    determination."""
+    process._SPAWNED_PIDS.clear()
+    yield
+    process._SPAWNED_PIDS.clear()
 
 
 class TestLaunchRequiresApprovedTarget:
@@ -217,7 +337,11 @@ class TestValidLaunchInvokesRunner:
         assert len(fake_runner.calls) == 1
         call = fake_runner.calls[0]
         assert call.command[0] == approved.path
-        assert call.command[1:] == ["/config:job.ini"]
+        # `/portable` is appended by default (PR2, Phase 4c
+        # `phase-4c-real-terminal-compat`) — see
+        # `TestPortableFlagOnLaunchCommand` below for the dedicated
+        # RED test.
+        assert call.command[1:] == ["/config:job.ini", "/portable"]
         assert call.timeout == 42
         assert call.cwd == tmp_path
 
@@ -247,6 +371,105 @@ class TestValidLaunchInvokesRunner:
 
         assert constructed == ["constructed"]
         assert len(invoked) == 1
+
+
+class TestPortableFlagOnLaunchCommand:
+    """MANDATORY RED test (PR2, Phase 4c `phase-4c-real-terminal-compat`,
+    task 2.2/2.6): `/portable` is present on every launch command by
+    default — required for a portable-install research terminal to
+    actually run in portable mode (real-terminal-confirmed fix,
+    incident Engram `rtb-mt5/terminal-isolation-process-kill`)."""
+
+    def test_portable_flag_present_by_default(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _identity_realpath(monkeypatch)
+        approved = _approved()
+        fake_runner = FakeRunner(
+            process.ProcessResult(exit_code=0, stdout="", stderr="", timed_out=False)
+        )
+
+        process.launch(
+            approved,
+            runner=fake_runner,
+            args=["/config:job.ini"],
+            cwd=tmp_path,
+            timeout=5,
+            research_prefix=_RESEARCH_PREFIX,
+        )
+
+        assert "/portable" in fake_runner.calls[0].command
+        assert fake_runner.calls[0].command[-1] == "/portable"
+
+    def test_portable_flag_can_be_disabled(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _identity_realpath(monkeypatch)
+        approved = _approved()
+        fake_runner = FakeRunner(
+            process.ProcessResult(exit_code=0, stdout="", stderr="", timed_out=False)
+        )
+
+        process.launch(
+            approved,
+            runner=fake_runner,
+            cwd=tmp_path,
+            timeout=5,
+            research_prefix=_RESEARCH_PREFIX,
+            portable=False,
+        )
+
+        assert "/portable" not in fake_runner.calls[0].command
+
+
+class TestJobDirectoryIsAlwaysAbsolute:
+    """MANDATORY RED test (PR2, task 2.3/2.6): the per-job working
+    directory handed to `runner.run()` is always absolute, even when
+    built from the (relative-by-default) `DEFAULT_JOBS_ROOT` or an
+    explicit relative `cwd` — a relative `cwd` resolves against
+    whatever the SPAWNED process's own notion of "relative" is, not
+    necessarily this codebase's (real-terminal bug class, incident
+    Engram `rtb-mt5/terminal-isolation-process-kill`)."""
+
+    def test_relative_explicit_cwd_is_made_absolute(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _identity_realpath(monkeypatch)
+        monkeypatch.chdir(tmp_path)
+        approved = _approved()
+        fake_runner = FakeRunner(
+            process.ProcessResult(exit_code=0, stdout="", stderr="", timed_out=False)
+        )
+
+        process.launch(
+            approved,
+            runner=fake_runner,
+            timeout=5,
+            cwd=Path("relative_job_dir"),
+            research_prefix=_RESEARCH_PREFIX,
+        )
+
+        assert fake_runner.calls[0].cwd.is_absolute()
+
+    def test_default_jobs_root_derived_dir_is_absolute(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _identity_realpath(monkeypatch)
+        monkeypatch.chdir(tmp_path)
+        approved = _approved()
+        fake_runner = FakeRunner(
+            process.ProcessResult(exit_code=0, stdout="", stderr="", timed_out=False)
+        )
+
+        process.launch(
+            approved,
+            runner=fake_runner,
+            timeout=5,
+            jobs_root=Path("relative_jobs_root"),
+            research_prefix=_RESEARCH_PREFIX,
+        )
+
+        assert fake_runner.calls[0].cwd.is_absolute()
 
 
 class TestIsolatedJobDirectories:
@@ -593,6 +816,583 @@ class TestRefuseForeignPidGuard:
 
     def test_matching_pid_does_not_raise(self) -> None:
         process._refuse_if_not_own_spawn(4242, spawned_pid=4242)
+
+
+class TestForeignTerminalPreflightRefusesAndNeverKills:
+    """MANDATORY RED test (task 4.1, PR4, Phase 4c
+    `phase-4c-real-terminal-compat`): a FOREIGN, untracked terminal64.exe
+    already running against our target executable causes an immediate
+    refusal — `ForeignTerminalRunningError` — and a kill-spy proves the
+    foreign process is NEVER touched: this is detect-and-refuse ONLY,
+    never detect-and-kill (CRITICAL isolation invariant, incident Engram
+    `rtb-mt5/terminal-isolation-process-kill`)."""
+
+    def test_foreign_running_terminal_raises_and_kill_is_never_invoked(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _identity_realpath(monkeypatch)
+        approved = _approved()
+        foreign_lister = _FakeProcessLister(processes=[(9999, approved.path)])
+        fake_runner = FakeRunner(
+            process.ProcessResult(exit_code=0, stdout="", stderr="", timed_out=False)
+        )
+        kill_spy_calls: list[int] = []
+        monkeypatch.setattr(process, "kill_tree", lambda pid: kill_spy_calls.append(pid))
+
+        with pytest.raises(ForeignTerminalRunningError):
+            process.launch(
+                approved,
+                runner=fake_runner,
+                timeout=5,
+                cwd=tmp_path,
+                research_prefix=_RESEARCH_PREFIX,
+                process_lister=foreign_lister,
+            )
+
+        assert kill_spy_calls == [], "the foreign process must NEVER be killed"
+        assert fake_runner.calls == [], "nothing must be spawned once a foreign conflict is found"
+        assert foreign_lister.calls == ["terminal64.exe"]
+
+    def test_foreign_terminal_error_is_a_process_launch_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """`ForeignTerminalRunningError` is a `ProcessLaunchError`
+        subtype — a caller that already handles the general launch
+        failure family catches this too, without needing to know the
+        specific subtype up front."""
+        _identity_realpath(monkeypatch)
+        approved = _approved()
+        foreign_lister = _FakeProcessLister(processes=[(9999, approved.path)])
+        fake_runner = FakeRunner(
+            process.ProcessResult(exit_code=0, stdout="", stderr="", timed_out=False)
+        )
+
+        with pytest.raises(ProcessLaunchError):
+            process.launch(
+                approved,
+                runner=fake_runner,
+                timeout=5,
+                cwd=tmp_path,
+                research_prefix=_RESEARCH_PREFIX,
+                process_lister=foreign_lister,
+            )
+
+    def test_running_process_for_a_different_install_is_ignored(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A running terminal64.exe that exists but whose executable
+        path does NOT match our own target (a different install
+        entirely — e.g. the user's separate `C:\\Program Files`
+        live-strategy terminal from the incident) is not a conflict at
+        all: it never matches, is never even considered foreign, and is
+        simply ignored."""
+        _identity_realpath(monkeypatch)
+        approved = _approved()
+        other_install_lister = _FakeProcessLister(
+            processes=[(1234, "C:/Program Files/MetaTrader 5/terminal64.exe")]
+        )
+        fake_runner = FakeRunner(
+            process.ProcessResult(exit_code=0, stdout="", stderr="", timed_out=False)
+        )
+
+        result = process.launch(
+            approved,
+            runner=fake_runner,
+            timeout=5,
+            cwd=tmp_path,
+            research_prefix=_RESEARCH_PREFIX,
+            process_lister=other_install_lister,
+        )
+
+        assert result.exit_code == 0
+        assert len(fake_runner.calls) == 1
+
+
+class TestOwnTrackedPidPreflightBoundedWaitThenRefuse:
+    """MANDATORY RED test (task 4.2, PR4): when the already-running
+    process IS a PID this system itself previously spawned and tracks
+    (an in-flight prior job against the SAME executable), the preflight
+    MAY wait for it rather than refusing outright — but the wait is
+    BOUNDED: if the tracked PID is still busy once the bound expires,
+    the launch is refused. `time.sleep`/`time.monotonic` are both
+    monkeypatched to a deterministic `_FakeClock` so these tests prove
+    the bound genuinely terminates (does not hang) without actually
+    waiting real wall-clock time."""
+
+    def test_bounded_wait_then_refuse_when_still_busy(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _identity_realpath(monkeypatch)
+        _patch_fake_clock(monkeypatch)
+        approved = _approved()
+        process._register_spawned_pid(approved.path, 4242)
+        still_busy_lister = _FakeProcessLister(processes=[(4242, approved.path)])
+        fake_runner = FakeRunner(
+            process.ProcessResult(exit_code=0, stdout="", stderr="", timed_out=False)
+        )
+
+        with pytest.raises(ProcessLaunchError, match="4242"):
+            process.launch(
+                approved,
+                runner=fake_runner,
+                timeout=5,
+                cwd=tmp_path,
+                research_prefix=_RESEARCH_PREFIX,
+                process_lister=still_busy_lister,
+            )
+
+        assert fake_runner.calls == []
+        # A genuine bounded WAIT (multiple re-polls), not a single
+        # immediate check-and-refuse.
+        assert still_busy_lister.calls.count("terminal64.exe") > 1
+
+    def test_own_tracked_pid_is_not_the_foreign_error_subtype(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A busy-own-PID refusal is a plain `ProcessLaunchError` — NOT
+        `ForeignTerminalRunningError` — the two situations are distinct
+        and callers may want to tell them apart."""
+        _identity_realpath(monkeypatch)
+        _patch_fake_clock(monkeypatch)
+        approved = _approved()
+        process._register_spawned_pid(approved.path, 7777)
+        still_busy_lister = _FakeProcessLister(processes=[(7777, approved.path)])
+        fake_runner = FakeRunner(
+            process.ProcessResult(exit_code=0, stdout="", stderr="", timed_out=False)
+        )
+
+        with pytest.raises(ProcessLaunchError) as exc_info:
+            process.launch(
+                approved,
+                runner=fake_runner,
+                timeout=5,
+                cwd=tmp_path,
+                research_prefix=_RESEARCH_PREFIX,
+                process_lister=still_busy_lister,
+            )
+
+        assert not isinstance(exc_info.value, ForeignTerminalRunningError)
+
+    def test_bounded_wait_proceeds_once_pid_frees_up(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Mirror-image happy path: our own tracked PID frees up
+        partway through the bounded wait, and the launch proceeds
+        normally instead of refusing."""
+        _identity_realpath(monkeypatch)
+        _patch_fake_clock(monkeypatch)
+        approved = _approved()
+        process._register_spawned_pid(approved.path, 5151)
+        poll_count = {"n": 0}
+
+        class _FreesUpAfterTwoPollsLister:
+            def list_processes(self, image_name: str) -> list[tuple[int, str]]:
+                poll_count["n"] += 1
+                if poll_count["n"] <= 2:
+                    return [(5151, approved.path)]
+                return []
+
+        fake_runner = FakeRunner(
+            process.ProcessResult(exit_code=0, stdout="", stderr="", timed_out=False)
+        )
+
+        result = process.launch(
+            approved,
+            runner=fake_runner,
+            timeout=5,
+            cwd=tmp_path,
+            research_prefix=_RESEARCH_PREFIX,
+            process_lister=_FreesUpAfterTwoPollsLister(),
+        )
+
+        assert result.exit_code == 0
+        assert len(fake_runner.calls) == 1
+        assert poll_count["n"] > 2
+
+
+class TestNoRunningTerminalPreflightProceeds:
+    """MANDATORY RED test (PR4 happy path): when the injected
+    `ProcessLister` reports no matching running process at all, the
+    preflight is a no-op and `launch()` proceeds exactly as it did
+    before this PR — proves the preflight doesn't accidentally block
+    the normal, no-conflict case."""
+
+    def test_empty_process_list_launch_proceeds_normally(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _identity_realpath(monkeypatch)
+        approved = _approved()
+        empty_lister = _FakeProcessLister(processes=[])
+        fake_runner = FakeRunner(
+            process.ProcessResult(exit_code=0, stdout="ok", stderr="", timed_out=False)
+        )
+
+        result = process.launch(
+            approved,
+            runner=fake_runner,
+            timeout=5,
+            cwd=tmp_path,
+            research_prefix=_RESEARCH_PREFIX,
+            process_lister=empty_lister,
+        )
+
+        assert result.exit_code == 0
+        assert len(fake_runner.calls) == 1
+        assert empty_lister.calls == ["terminal64.exe"]
+
+    def test_default_process_lister_is_powershell_process_lister_when_not_injected(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Proves the production wiring (`launch()` defaults to
+        `PowerShellProcessLister` when no `process_lister` is injected)
+        without ever shelling out for real: `PowerShellProcessLister`
+        itself is replaced with a spy double for this one test only,
+        overriding this file's own autouse safety-net fixture."""
+        _identity_realpath(monkeypatch)
+        constructed: list[str] = []
+        queried: list[str] = []
+
+        class _SpyPowerShellProcessLister:
+            def __init__(self) -> None:
+                constructed.append("constructed")
+
+            def list_processes(self, image_name: str) -> list[tuple[int, str]]:
+                queried.append(image_name)
+                return []
+
+        monkeypatch.setattr(process, "PowerShellProcessLister", _SpyPowerShellProcessLister)
+        approved = _approved()
+        fake_runner = FakeRunner(
+            process.ProcessResult(exit_code=0, stdout="", stderr="", timed_out=False)
+        )
+
+        process.launch(
+            approved,
+            runner=fake_runner,
+            timeout=5,
+            cwd=tmp_path,
+            research_prefix=_RESEARCH_PREFIX,
+        )
+
+        assert constructed == ["constructed"]
+        assert queried == ["terminal64.exe"]
+
+
+class TestPreflightEnumerationIsReadOnly:
+    """MANDATORY RED test: the `ProcessLister` protocol exposes ONLY
+    `list_processes` — the preflight has no way to ask an injected
+    lister to terminate anything, structurally, not just by
+    convention."""
+
+    def test_process_lister_protocol_has_no_termination_method(self) -> None:
+        protocol_members = {name for name in dir(process.ProcessLister) if not name.startswith("_")}
+        assert "list_processes" in protocol_members
+        forbidden_substrings = ("kill", "terminate", "stop", "signal", "close")
+        assert not any(
+            substring in member.lower()
+            for member in protocol_members
+            for substring in forbidden_substrings
+        ), protocol_members
+
+    def test_only_list_processes_is_ever_called_on_the_injected_lister(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _identity_realpath(monkeypatch)
+        approved = _approved()
+        lister = _FakeProcessLister(processes=[(9999, approved.path)])
+        fake_runner = FakeRunner(
+            process.ProcessResult(exit_code=0, stdout="", stderr="", timed_out=False)
+        )
+
+        with pytest.raises(ForeignTerminalRunningError):
+            process.launch(
+                approved,
+                runner=fake_runner,
+                timeout=5,
+                cwd=tmp_path,
+                research_prefix=_RESEARCH_PREFIX,
+                process_lister=lister,
+            )
+
+        # `_FakeProcessLister` defines no method other than
+        # `list_processes` — calling anything else on it would have
+        # raised `AttributeError` before this point; `.calls` records
+        # exactly what WAS invoked.
+        assert lister.calls == ["terminal64.exe"]
+
+
+class TestPowerShellProcessLister:
+    """Runtime-harness test (Work Unit Evidence): the production
+    `PowerShellProcessLister` genuinely shells out to a REAL
+    `Get-CimInstance Win32_Process` query — never a fake here — but only
+    ever asked about either a distinctive, essentially guaranteed-absent
+    image name, or the CURRENT Python interpreter's own image name (a
+    real, known-running process this test itself IS), so this proves
+    the real read-only wiring parses cleanly without depending on any
+    actual MT5 process, real or otherwise, being installed or running."""
+
+    def test_no_matching_process_returns_empty_list(self) -> None:
+        # Deliberately `_REAL_POWERSHELL_PROCESS_LISTER`, NOT
+        # `process.PowerShellProcessLister` — this file's own autouse
+        # `_no_real_process_enumeration` fixture patches the latter to a
+        # fake double for every test in this file; this class is the
+        # one deliberate exception that needs the REAL production class.
+        lister = _REAL_POWERSHELL_PROCESS_LISTER()
+
+        result = lister.list_processes(
+            "rtb_mt5_pr4_preflight_test_sentinel_does_not_exist.exe"
+        )
+
+        assert result == []
+
+    def test_result_shape_is_pid_exe_path_pairs_for_a_real_running_process(self) -> None:
+        """Queries for the CURRENT interpreter's own image name — a
+        real, known-running process with a real, known PID — proving
+        `PowerShellProcessLister` correctly turns `Get-CimInstance`'s
+        real output into `(int pid, str exe_path)` pairs, with zero MT5
+        dependency."""
+        own_image_name = Path(sys.executable).name
+
+        lister = _REAL_POWERSHELL_PROCESS_LISTER()
+        result = lister.list_processes(own_image_name)
+
+        assert all(isinstance(pid, int) and isinstance(exe_path, str) for pid, exe_path in result)
+        assert any(pid == os.getpid() for pid, _exe_path in result), (
+            f"expected our own PID {os.getpid()} among processes matching "
+            f"{own_image_name!r}, got {result}"
+        )
+
+
+class TestPowerShellEnumerationTimeoutSurfacesTypedError:
+    """MANDATORY RED test (phase-4c review backlog, CONFIRMED-SEVERE
+    fix #2): the underlying `Get-CimInstance` subprocess call
+    previously had NO timeout at all — a hung WMI/CIM query would hang
+    the entire preflight (and therefore `launch()`) indefinitely before
+    the runner ever ran. A `subprocess.TimeoutExpired` now surfaces as
+    a typed `ProcessEnumerationError`, never a raw `TimeoutExpired`
+    leaking past this module's boundary, and never a hang."""
+
+    def test_timeout_expired_surfaces_as_process_enumeration_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def _hangs(command, **kwargs):
+            raise subprocess.TimeoutExpired(cmd=command, timeout=kwargs.get("timeout", 15))
+
+        monkeypatch.setattr(process.subprocess, "run", _hangs)
+        lister = _REAL_POWERSHELL_PROCESS_LISTER()
+
+        with pytest.raises(ProcessEnumerationError, match="timed out"):
+            lister.list_processes("terminal64.exe")
+
+    def test_timeout_bound_is_passed_to_subprocess_run(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        captured: dict[str, object] = {}
+
+        def _record(command, **kwargs):
+            captured.update(kwargs)
+            return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+        monkeypatch.setattr(process.subprocess, "run", _record)
+        lister = _REAL_POWERSHELL_PROCESS_LISTER()
+
+        lister.list_processes("terminal64.exe")
+
+        assert captured.get("timeout") == process.PROCESS_ENUMERATION_TIMEOUT_SECONDS
+
+
+class TestPowerShellEnumerationFailsClosedOnFailure:
+    """MANDATORY RED test (phase-4c review backlog, CONFIRMED-SEVERE
+    fix #3): the preflight previously failed OPEN on an enumeration
+    failure (`check=False`, return code/stderr ignored) — a non-zero
+    PowerShell exit or a missing `powershell.exe` was silently treated
+    as an empty (falsely "nothing running") process list. Enumeration
+    failure must now raise `ProcessEnumerationError` instead — fail
+    CLOSED, never silently proceed as if no conflicting process
+    exists."""
+
+    def test_non_zero_exit_raises_process_enumeration_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def _failing(command, **_kwargs):
+            return subprocess.CompletedProcess(command, 1, stdout="", stderr="access denied")
+
+        monkeypatch.setattr(process.subprocess, "run", _failing)
+        lister = _REAL_POWERSHELL_PROCESS_LISTER()
+
+        with pytest.raises(ProcessEnumerationError, match="access denied"):
+            lister.list_processes("terminal64.exe")
+
+    def test_missing_powershell_executable_raises_process_enumeration_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def _missing(*_args, **_kwargs):
+            raise FileNotFoundError("powershell not found")
+
+        monkeypatch.setattr(process.subprocess, "run", _missing)
+        lister = _REAL_POWERSHELL_PROCESS_LISTER()
+
+        with pytest.raises(ProcessEnumerationError, match="powershell"):
+            lister.list_processes("terminal64.exe")
+
+
+class TestImageNameValidationRejectsInjectionAttempts:
+    """MANDATORY RED test (phase-4c review backlog, CONFIRMED-SEVERE
+    fix #4): `image_name` was interpolated directly into the
+    PowerShell `-Command` string with NO validation — a hostile
+    registry/executable-path filename containing a quote/`$`/backtick
+    could inject PowerShell, the ONE runtime path that could have
+    defeated the never-kill terminal-isolation invariant. Every such
+    value must be rejected with a typed error BEFORE it is ever
+    interpolated — `subprocess.run` must never even be called."""
+
+    @pytest.mark.parametrize(
+        "hostile_image_name",
+        [
+            "evil.exe'; Remove-Item C:\\ -Recurse -Force #",
+            'evil"; Stop-Process -Name terminal64 #',
+            "evil$($env:COMPUTERNAME).exe",
+            "evil`whoami`.exe",
+            "../terminal64.exe",
+            "sub/dir/terminal64.exe",
+            "sub\\dir\\terminal64.exe",
+        ],
+    )
+    def test_hostile_image_name_rejected_before_subprocess_run(
+        self, hostile_image_name: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls: list[object] = []
+        monkeypatch.setattr(process.subprocess, "run", lambda *a, **k: calls.append((a, k)))
+        lister = _REAL_POWERSHELL_PROCESS_LISTER()
+
+        with pytest.raises(ProcessEnumerationError):
+            lister.list_processes(hostile_image_name)
+
+        assert calls == [], "a hostile image_name must never reach subprocess.run"
+
+    def test_plain_image_names_are_accepted(self) -> None:
+        # Validation alone — never actually enumerates — just proves
+        # legitimate plain filenames still pass.
+        process._validate_image_name("terminal64.exe")
+        process._validate_image_name("metaeditor64.exe")
+        process._validate_image_name("python.exe")
+
+    def test_trailing_newline_is_rejected(self) -> None:
+        """MANDATORY RED test (phase-4c softening-pass fix, item D): a
+        trailing `$` anchor (used with `re.match`) still permits
+        exactly one trailing `\\n` before the match position — so
+        `"terminal64.exe\\n"` previously passed validation. Switched to
+        `fullmatch()`, which requires the entire string to be
+        consumed."""
+        with pytest.raises(ProcessEnumerationError):
+            process._validate_image_name("terminal64.exe\n")
+
+
+class TestWaitForOwnPidAccountsForListerCallDuration:
+    """MANDATORY RED test (phase-4c review backlog, CONFIRMED-SEVERE
+    fix #2, second bullet): `_wait_for_own_pid_to_free` must be bounded
+    in GENUINE wall-clock time — a slow `lister.list_processes()` call
+    itself (e.g. a real enumeration taking several seconds) must count
+    toward `OWN_TERMINAL_WAIT_BOUND_SECONDS`, not just an
+    assumed-instant `OWN_TERMINAL_WAIT_POLL_SECONDS` constant per
+    iteration regardless of how long the call actually took."""
+
+    def test_slow_enumeration_calls_count_toward_the_wait_bound(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        clock = _patch_fake_clock(monkeypatch)
+
+        class _SlowLister:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def list_processes(self, image_name: str) -> list[tuple[int, str]]:
+                self.calls += 1
+                # Each enumeration call itself "takes" 20s of wall-clock
+                # time — a genuinely slow real PowerShell call, well
+                # under its own `PROCESS_ENUMERATION_TIMEOUT_SECONDS`
+                # bound but still substantial.
+                clock.now += 20.0
+                return [(4242, "x")]
+
+        slow_lister = _SlowLister()
+
+        result = process._wait_for_own_pid_to_free(
+            4242, lister=slow_lister, image_name="terminal64.exe"
+        )
+
+        assert result is False
+        # With `OWN_TERMINAL_WAIT_BOUND_SECONDS` == 30 and each call
+        # consuming 20s of real wall-clock time (plus the 1s poll
+        # sleep), only 1-2 calls can ever fit inside the bound once the
+        # call's own duration is genuinely accounted for — a bug that
+        # ignored call duration would have allowed up to 30 calls
+        # (bound / poll-interval), regardless of how slow each one was.
+        assert slow_lister.calls <= 2
+
+
+class TestSpawnedPidsRegistryIsPrunedOnExit:
+    """MANDATORY RED test (phase-4c review backlog, WARNING fix #5):
+    `_SPAWNED_PIDS` was append-only for the lifetime of the Python
+    process — a PID that has since exited stayed recorded as "ours"
+    forever, so if the OS later reused that exact PID for an unrelated
+    FOREIGN process, the preflight would misclassify it as our own
+    prior spawn. `SubprocessRunner.run()` must prune its own PID out of
+    the registry once the process it spawned has genuinely exited."""
+
+    def test_pid_is_unregistered_after_process_exits_normally(self, tmp_path: Path) -> None:
+        runner = process.SubprocessRunner()
+        command = [sys.executable, "-c", "print('done')"]
+
+        runner.run(command, cwd=tmp_path, timeout=10)
+
+        tracked = process._SPAWNED_PIDS.get(process._casefold_normalized_path(command[0]), set())
+        assert tracked == set(), f"PID should have been pruned after exit, still tracked: {tracked}"
+
+    def test_pid_is_unregistered_after_timeout_kill(self, tmp_path: Path) -> None:
+        runner = process.SubprocessRunner()
+        command = [sys.executable, "-c", "import time; time.sleep(120)"]
+
+        result = runner.run(command, cwd=tmp_path, timeout=0.5)
+
+        assert result.timed_out is True
+        tracked = process._SPAWNED_PIDS.get(process._casefold_normalized_path(command[0]), set())
+        assert tracked == set(), (
+            f"PID should have been pruned after timeout-kill, still tracked: {tracked}"
+        )
+
+    def test_stale_unregistered_pid_is_treated_as_foreign_not_own(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Directly exercises the preflight-level consequence of
+        pruning: a PID this system spawned and tracked, but that has
+        SINCE exited (simulated here via the same
+        `_unregister_spawned_pid` `SubprocessRunner.run()` itself
+        calls), must be classified as FOREIGN — not our own — if the OS
+        later reuses that PID for an unrelated process."""
+        _identity_realpath(monkeypatch)
+        approved = _approved()
+        process._register_spawned_pid(approved.path, 4242)
+        process._unregister_spawned_pid(approved.path, 4242)  # simulates the process exiting
+        reused_pid_lister = _FakeProcessLister(processes=[(4242, approved.path)])
+        fake_runner = FakeRunner(
+            process.ProcessResult(exit_code=0, stdout="", stderr="", timed_out=False)
+        )
+        kill_spy_calls: list[int] = []
+        monkeypatch.setattr(process, "kill_tree", lambda pid: kill_spy_calls.append(pid))
+
+        with pytest.raises(ForeignTerminalRunningError):
+            process.launch(
+                approved,
+                runner=fake_runner,
+                timeout=5,
+                cwd=tmp_path,
+                research_prefix=_RESEARCH_PREFIX,
+                process_lister=reused_pid_lister,
+            )
+
+        assert kill_spy_calls == [], "a reused/foreign PID must never be killed either"
+        assert fake_runner.calls == []
 
 
 class TestReadUtf16LeLog:

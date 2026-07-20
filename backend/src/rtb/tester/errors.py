@@ -17,6 +17,22 @@ module again; they are not raised anywhere yet in this PR1 slice.
 `ProcessLaunchError` is added in PR2 (`rtb.tester.process`) — raised by
 the generic guarded launcher itself on a timeout or (when the caller
 has not opted out via `check_exit_code=False`) a non-zero exit code.
+
+`ForeignTerminalRunningError` is added in PR4 (Phase 4c
+`phase-4c-real-terminal-compat`, `rtb.tester.process`'s
+already-running-terminal preflight) — raised when a process matching
+the launch target's own executable is already running and was NOT
+spawned/tracked by this system itself. Traces to incident Engram
+`rtb-mt5/terminal-isolation-process-kill`.
+
+`ProcessEnumerationError` (phase-4c review backlog, CONFIRMED-SEVERE
+fix) is raised by `rtb.tester.process.PowerShellProcessLister` when the
+READ-ONLY process-enumeration query itself cannot be trusted — it timed
+out, `powershell.exe` was not found, or the query exited non-zero. The
+already-running-terminal preflight this enumeration feeds MUST fail
+closed on any of these: an enumeration failure must never be silently
+treated as "no conflicting process found" (that would let a genuinely
+foreign, already-running terminal go undetected).
 """
 
 from __future__ import annotations
@@ -25,7 +41,9 @@ __all__ = [
     "BacktestError",
     "CompileError",
     "ConfigError",
+    "ForeignTerminalRunningError",
     "GuardRefusal",
+    "ProcessEnumerationError",
     "ProcessLaunchError",
     "ReportParseError",
     "TesterError",
@@ -75,6 +93,37 @@ class ProcessLaunchError(TesterError):
     exception, carrying the exit code and captured stdout/stderr (spec
     `tester-process-control`, requirements "Timeout enforced" and
     "Non-zero exit surfaced, not swallowed")."""
+
+
+class ForeignTerminalRunningError(ProcessLaunchError):
+    """Raised by `rtb.tester.process.launch()`'s already-running-terminal
+    preflight when a process matching the launch's target executable is
+    already running and was NOT spawned/tracked by this system itself.
+
+    This is ALWAYS a REFUSAL — the foreign process is never killed,
+    signaled, or waited on (CRITICAL isolation invariant, incident
+    Engram `rtb-mt5/terminal-isolation-process-kill`: a prior real-
+    terminal validation killed the user's OTHER, unrelated MT5 terminal
+    by using an image-name kill). The operator must clear the conflict
+    externally (close the foreign instance themselves) and may retry
+    the same launch afterward — this is a typed, retryable error, not a
+    permanent failure."""
+
+
+class ProcessEnumerationError(ProcessLaunchError):
+    """Raised by `rtb.tester.process.PowerShellProcessLister` when the
+    READ-ONLY `Get-CimInstance` process-enumeration query cannot be
+    trusted: it timed out (the preflight must NEVER hang),
+    `powershell.exe` itself was not found, the query process exited
+    non-zero, or the requested `image_name` failed the plain-filename
+    validation guarding against PowerShell command injection.
+
+    A `ProcessLaunchError` subtype so a caller that already handles the
+    general launch-failure family catches this too. FAIL CLOSED: this
+    is raised instead of returning an empty process list on any
+    enumeration failure — an unverifiable already-running-terminal
+    preflight must never be silently treated as "nothing is running"
+    (phase-4c review backlog, CONFIRMED-SEVERE fix)."""
 
 
 class BacktestError(TesterError):

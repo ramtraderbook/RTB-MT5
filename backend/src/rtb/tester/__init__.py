@@ -30,8 +30,10 @@ introduce an alternate spawn path.
   tester-section-only `.ini`/`.set` generation and report-artifact
   verification.
 - **Report parsing**: `parse_report`, `BacktestReport`,
-  `BacktestMetrics`, `TesterDeal` — pure, side-effect-free XML
-  (SpreadsheetML) report parsing; never launches anything.
+  `BacktestMetrics`, `TesterDeal` — pure, side-effect-free HTML (the
+  real MT5 Strategy Tester report format, confirmed against a captured
+  real-terminal report — see `rtb.tester.report`'s own docstring)
+  report parsing; never launches anything.
 - **End-to-end orchestration**: `run_research_pipeline` — composes
   approve -> compile -> backtest -> parse into one guarded call (see
   `rtb.tester.pipeline` for the full fail-closed composition contract).

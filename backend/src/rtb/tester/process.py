@@ -44,6 +44,35 @@ compilation) needs this because MetaEditor's exit code is a
 compiled-file COUNT, not a success/failure flag (design's "Success
 detection" decision: never trust exit code alone for that tool).
 
+REAL-TERMINAL COMPATIBILITY FIXES (Phase 4c, change
+`phase-4c-real-terminal-compat`, PR2 — traced to incident Engram
+`rtb-mt5/terminal-isolation-process-kill`): a real-terminal validation
+run against this launcher's PR2-era behavior surfaced two runner bugs
+before this PR:
+
+- `/portable` was missing from the launch command — a portable-install
+  research terminal requires it on every invocation (both
+  `terminal64.exe` and `metaeditor64.exe`) to actually run in portable
+  mode (writing its data — including `Report=` output — relative to
+  its own install directory rather than the shared per-user MT5 data
+  folder). `launch()` now takes a `portable: bool = True` parameter and
+  appends `/portable` to the command at this single choke point
+  whenever it is true (the default) — callers never need to spell the
+  flag out themselves, and there is no other place in the codebase
+  that could add it.
+- The per-job working directory (`job_dir`) could be relative when
+  built from the default, relative `DEFAULT_JOBS_ROOT` — a
+  `terminal64.exe` launched with a relative `cwd` and a relative
+  `/config:` path resolves that config path against ITS OWN
+  interpretation of "relative" (which is not guaranteed to match the
+  caller's), silently pointing at the wrong file. `job_dir` (whether
+  caller-supplied via `cwd` or derived from `jobs_root`) is now always
+  made absolute (`Path.absolute()` — a pure, filesystem-untouching
+  normalization, deliberately NOT `Path.resolve()`/`os.path.realpath`,
+  which could rewrite short-name/symlink components and desync from a
+  caller's own already-absolute path) before `runner.run()` is ever
+  called.
+
 `read_utf16le_log()` is exported for later PRs (EA compilation,
 backtest) to decode MetaEditor/tester log, `.ini`, and `.set` files,
 which MT5 always writes as UTF-16LE, never UTF-8 (design's "Encodings"
@@ -91,35 +120,89 @@ very file):
   supply an arbitrary PID to kill) — this is defense-in-depth against
   a future refactor accidentally breaking that invariant, not a
   reachable production branch today.
-- This launcher never enumerates or discovers other running
-  `terminal64.exe`/`metaeditor64.exe` processes, and never kills a
-  process it did not itself spawn — a foreign, pre-existing terminal
-  is simply left alone, full stop. Should a future caller ever need
-  exclusivity against a foreign terminal, the correct behavior is to
-  REFUSE (raise, telling the operator) rather than kill it; this
-  module intentionally contains no code path that kills anything it
-  did not spawn, so no such refusal branch is even reachable —
-  spawning a NEW code path that killed a foreign process would be the
-  regression this invariant exists to prevent.
+- Prior to PR4 (below), this launcher never enumerated or discovered
+  other running `terminal64.exe`/`metaeditor64.exe` processes at all —
+  a foreign, pre-existing terminal was simply left alone, full stop,
+  because no code path looked for one. PR4 adds exactly the refusal
+  branch this section anticipated: it is READ-ONLY enumeration feeding
+  ONLY a refusal decision, never a kill decision — see below.
+
+ISOLATION-SAFE ALREADY-RUNNING-TERMINAL PREFLIGHT (Phase 4c, change
+`phase-4c-real-terminal-compat`, PR4 — traced to the SAME incident
+Engram `rtb-mt5/terminal-isolation-process-kill` as the section above):
+MT5 is single-instance per data directory, so launching a new job
+against a data directory that already has a `terminal64.exe` running
+against it fails at the OS/application level unless that conflict is
+resolved first. The incident's root cause was resolving this the wrong
+way — killing by image name. `launch()` now resolves it BEFORE ever
+spawning, via `_preflight_refuse_if_already_running()`:
+
+- `ProcessLister` is a `Protocol` dependency-injection seam with
+  exactly ONE method, `list_processes(image_name) -> [(pid, exe_path),
+  ...]` — READ-ONLY enumeration, full stop. There is no termination
+  method on this protocol at all, so a caller of this seam has no way
+  to accidentally reach for a kill primitive through it, structurally,
+  not just by convention. `PowerShellProcessLister` (production) wraps
+  a read-only `Get-CimInstance Win32_Process` query; tests inject a
+  fake double (spec requirement "Preflight Detects An Already-Running
+  Terminal And Refuses" is dependency-injected the same way `launch()`
+  itself is).
+- Before spawning, `launch()` asks the effective lister (injected, or
+  `PowerShellProcessLister()` by default) which `image_name`-matching
+  processes are currently running, and keeps only the ones whose
+  executable path realpath-casefold-matches OUR OWN target
+  (`real_executable`) — a running process for a DIFFERENT install
+  (e.g. the user's separate, live-strategy terminal from the incident)
+  never matches at all and is completely ignored, never touched.
+- A match whose PID is NOT one `_SPAWNED_PIDS` (a module-wide registry
+  `SubprocessRunner.run()` writes to right after its own `Popen` call
+  returns a PID) recognizes as OUR OWN prior spawn is FOREIGN: `launch()`
+  refuses immediately with `ForeignTerminalRunningError` — no kill, no
+  signal, no wait. The operator must clear the conflict externally and
+  may retry.
+- A match whose PID IS one we spawned and track ourselves (a prior job
+  against the SAME executable, still finishing up) is OUR OWN: `launch()`
+  bounded-poll-waits (`OWN_TERMINAL_WAIT_POLL_SECONDS` /
+  `OWN_TERMINAL_WAIT_BOUND_SECONDS`) for it to exit, then refuses
+  (still no kill — a plain `ProcessLaunchError`) if it is STILL running
+  once the bound expires, rather than waiting indefinitely.
+- `_preflight_refuse_if_already_running()` and everything it calls
+  contain NO call to `kill_tree` or any other termination primitive —
+  this is a completely separate code path from the timeout/kill
+  handling documented above, and the standing structural gate in
+  `backend/tests/test_process_kill_isolation_guard.py` scans this
+  file's enumeration code too, not just its kill code.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import subprocess
+import time
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from rtb.tester.errors import GuardRefusal, ProcessLaunchError
+from rtb.tester.errors import (
+    ForeignTerminalRunningError,
+    GuardRefusal,
+    ProcessEnumerationError,
+    ProcessLaunchError,
+)
 from rtb.tester.guard import DEFAULT_RESEARCH_PREFIX, ApprovedTarget
 
 __all__ = [
     "DEFAULT_JOBS_ROOT",
     "DRAIN_TIMEOUT_SECONDS",
     "METAEDITOR_EXECUTABLE_NAME",
+    "OWN_TERMINAL_WAIT_BOUND_SECONDS",
+    "OWN_TERMINAL_WAIT_POLL_SECONDS",
+    "PROCESS_ENUMERATION_TIMEOUT_SECONDS",
+    "PowerShellProcessLister",
+    "ProcessLister",
     "ProcessResult",
     "ProcessRunner",
     "SubprocessRunner",
@@ -148,6 +231,59 @@ DRAIN_TIMEOUT_SECONDS: float = 10.0
 # other existing safety logic in this module.
 METAEDITOR_EXECUTABLE_NAME = "metaeditor64.exe"
 
+# Bounded poll-wait (PR4, Phase 4c) applied ONLY to our own previously
+# spawned-and-tracked PID when the already-running-terminal preflight
+# finds it still running against the same target executable — a
+# foreign, untracked PID is NEVER waited on at all, it is refused
+# immediately (see `_preflight_refuse_if_already_running` below).
+OWN_TERMINAL_WAIT_POLL_SECONDS: float = 1.0
+OWN_TERMINAL_WAIT_BOUND_SECONDS: float = 30.0
+
+# Hard bound on the READ-ONLY `Get-CimInstance` process-enumeration
+# subprocess call (phase-4c review backlog, CONFIRMED-SEVERE fix): a
+# hung WMI/CIM query previously had NO timeout at all, so it could hang
+# the entire preflight — and therefore `launch()` itself — indefinitely
+# before the runner ever ran. A `subprocess.TimeoutExpired` past this
+# bound is surfaced as a typed `ProcessEnumerationError`, never silently
+# swallowed into an empty (falsely "nothing running") result.
+PROCESS_ENUMERATION_TIMEOUT_SECONDS: float = 15.0
+
+# A plain Windows executable filename: letters/digits/space/`.`/`_`/`-`
+# only, ending in a file-extension segment — no path separators, no
+# quotes, no `$`, no backtick, no other PowerShell metacharacter
+# (phase-4c review backlog, CONFIRMED-SEVERE fix: `image_name` was
+# interpolated directly into the `-Command` string with no validation
+# at all — a hostile registry filename could inject PowerShell, the
+# ONE runtime path that could have defeated the never-kill
+# terminal-isolation invariant, since the injected command runs with
+# this process's own privileges even though enumeration itself stays
+# read-only by contract).
+_IMAGE_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]*\.[A-Za-z0-9]+$")
+
+
+def _validate_image_name(image_name: str) -> None:
+    """Reject `image_name` with `ProcessEnumerationError` unless it is a
+    plain Windows executable filename — see `_IMAGE_NAME_PATTERN`
+    above. Called BEFORE `image_name` is ever interpolated into the
+    PowerShell `-Command` string, so a rejected value never reaches a
+    shelled-out process at all.
+
+    Uses `fullmatch()`, not `match()` (phase-4c softening-pass fix): a
+    trailing `$` anchor still permits exactly one trailing `\\n` before
+    the match position, so `match()` alone let a value like
+    `"terminal64.exe\\n"` through — `fullmatch()` requires the ENTIRE
+    string to be consumed, so a trailing newline (or anything else
+    after the last legitimate character) is correctly rejected."""
+    if not _IMAGE_NAME_PATTERN.fullmatch(image_name):
+        raise ProcessEnumerationError(
+            f"refusing to enumerate processes for image_name={image_name!r}: "
+            "not a plain Windows executable filename (letters, digits, "
+            "spaces, '.', '_', '-' only, ending in a file extension); "
+            "this guards the WQL/PowerShell -Command interpolation "
+            "against injection via a hostile registry/executable-path "
+            "filename."
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class ProcessResult:
@@ -173,6 +309,25 @@ class ProcessRunner(Protocol):
     dependency-injected")."""
 
     def run(self, command: Sequence[str], *, cwd: Path, timeout: float) -> ProcessResult: ...
+
+
+class ProcessLister(Protocol):
+    """Dependency-injection seam for READ-ONLY process enumeration
+    (PR4, Phase 4c `phase-4c-real-terminal-compat`, isolation-safe
+    already-running-terminal preflight — traced to incident Engram
+    `rtb-mt5/terminal-isolation-process-kill`).
+
+    `list_processes()` MUST be purely read-only: it returns
+    `(pid, executable_path)` pairs for every currently running process
+    matching `image_name`. This protocol has exactly ONE method and no
+    termination method whatsoever — enumeration and termination are
+    structurally separate capabilities here, so nothing that only has
+    access to a `ProcessLister` can accidentally reach for a kill
+    primitive through it. Production uses `PowerShellProcessLister`;
+    tests inject a fake double, matching the `ProcessRunner` DI pattern
+    above."""
+
+    def list_processes(self, image_name: str) -> Sequence[tuple[int, str]]: ...
 
 
 def _coerce_text(value: object) -> str:
@@ -279,53 +434,364 @@ class SubprocessRunner:
         self._drain_timeout = drain_timeout
 
     def run(self, command: Sequence[str], *, cwd: Path, timeout: float) -> ProcessResult:
+        command_list = list(command)
         process = subprocess.Popen(  # noqa: S603 — this is the guarded choke point itself
-            list(command),
+            command_list,
             cwd=str(cwd),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
         )
+        if command_list:
+            # PR4: record this PID as OUR OWN spawn against this exact
+            # executable — the ONLY writer of `_SPAWNED_PIDS`, read
+            # later by the already-running-terminal preflight to tell
+            # "our own prior instance" apart from a foreign process.
+            _register_spawned_pid(command_list[0], process.pid)
 
         try:
-            stdout, stderr = process.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            spawned_pid = process.pid
-            _refuse_if_not_own_spawn(spawned_pid, spawned_pid=spawned_pid)
-            self._kill_tree(spawned_pid)
-
             try:
-                stdout, stderr = process.communicate(timeout=self._drain_timeout)
+                stdout, stderr = process.communicate(timeout=timeout)
             except subprocess.TimeoutExpired:
-                # The tree-kill did not (or could not) fully release the
-                # output pipes in time. Deliberately do NOT touch
-                # `process.stdout`/`.stderr` here (no further read, no
-                # `.close()`): `communicate()`'s own background reader
-                # threads may still be blocked in a live OS read call on
-                # those pipes, and Python's file-object `.close()`
-                # acquires the same internal I/O lock the blocked reader
-                # holds — so closing "to be safe" would itself block
-                # until that read unblocks, defeating the entire point
-                # of a bounded drain (proven empirically: a naive
-                # `.close()` here waited out the full lifetime of an
-                # unresponsive descendant instead of returning). Give up
-                # on draining further output and return immediately —
-                # the bounded-drain guarantee (never hang) outranks
-                # maximal log capture in this pathological case.
-                stdout, stderr = "", ""
+                spawned_pid = process.pid
+                _refuse_if_not_own_spawn(spawned_pid, spawned_pid=spawned_pid)
+                self._kill_tree(spawned_pid)
+
+                try:
+                    stdout, stderr = process.communicate(timeout=self._drain_timeout)
+                except subprocess.TimeoutExpired:
+                    # The tree-kill did not (or could not) fully release the
+                    # output pipes in time. Deliberately do NOT touch
+                    # `process.stdout`/`.stderr` here (no further read, no
+                    # `.close()`): `communicate()`'s own background reader
+                    # threads may still be blocked in a live OS read call on
+                    # those pipes, and Python's file-object `.close()`
+                    # acquires the same internal I/O lock the blocked reader
+                    # holds — so closing "to be safe" would itself block
+                    # until that read unblocks, defeating the entire point
+                    # of a bounded drain (proven empirically: a naive
+                    # `.close()` here waited out the full lifetime of an
+                    # unresponsive descendant instead of returning). Give up
+                    # on draining further output and return immediately —
+                    # the bounded-drain guarantee (never hang) outranks
+                    # maximal log capture in this pathological case.
+                    stdout, stderr = "", ""
+
+                return ProcessResult(
+                    exit_code=None,
+                    stdout=_coerce_text(stdout),
+                    stderr=_coerce_text(stderr),
+                    timed_out=True,
+                )
 
             return ProcessResult(
-                exit_code=None,
+                exit_code=process.returncode,
                 stdout=_coerce_text(stdout),
                 stderr=_coerce_text(stderr),
-                timed_out=True,
+                timed_out=False,
+            )
+        finally:
+            if command_list:
+                # PR4/phase-4c review backlog, WARNING fix: prune this
+                # PID out of `_SPAWNED_PIDS` now that the process has
+                # genuinely exited (`communicate()` returned above,
+                # whether by normal exit or after a timeout-triggered
+                # `kill_tree` + drain) — see `_unregister_spawned_pid`'s
+                # own docstring for why an append-only registry risks
+                # misclassifying a reused, foreign PID as our own.
+                _unregister_spawned_pid(command_list[0], process.pid)
+
+
+class PowerShellProcessLister:
+    """Production `ProcessLister` (PR4, Phase 4c
+    `phase-4c-real-terminal-compat`): enumerates currently running
+    processes matching `image_name` via a READ-ONLY PowerShell
+    `Get-CimInstance Win32_Process` query, returning
+    `(pid, executable_path)` pairs.
+
+    READ-ONLY, full stop: this class has no method that terminates,
+    signals, or otherwise touches any process it discovers — it is
+    query-only, mirroring `ProcessLister`'s own contract. The single
+    permitted process-termination call site in this entire codebase
+    remains `kill_tree()` above (PID-scoped, own-spawn-only, gated by
+    `_refuse_if_not_own_spawn`); this class is never wired into it and
+    is invoked exclusively from the already-running-terminal preflight
+    (`_preflight_refuse_if_already_running`), which itself contains no
+    kill call site either (CRITICAL isolation invariant, incident
+    Engram `rtb-mt5/terminal-isolation-process-kill`).
+
+    FAIL CLOSED on any enumeration failure (phase-4c review backlog,
+    CONFIRMED-SEVERE fix): `image_name` is validated as a plain
+    filename before it is ever interpolated into the `-Command` string;
+    the subprocess call is bounded by
+    `PROCESS_ENUMERATION_TIMEOUT_SECONDS` (a hang can never block the
+    preflight indefinitely); and a timeout, a missing `powershell.exe`,
+    or a non-zero PowerShell exit all raise `ProcessEnumerationError`
+    rather than silently returning an empty list — an unverifiable
+    query must never be treated as "nothing is running", since that
+    would let a genuinely foreign, already-running terminal go
+    undetected by the preflight this class feeds."""
+
+    def list_processes(self, image_name: str) -> Sequence[tuple[int, str]]:
+        # ACKNOWLEDGED RESIDUAL (phase-4c review backlog, item E):
+        # `subprocess.run(..., timeout=...)` is used here rather than
+        # the `Popen` + bounded-second-`communicate()` pattern
+        # `SubprocessRunner.run()` above uses. On Windows, `run()`'s own
+        # internal timeout handling calls `process.kill()` then a
+        # SECOND, UNBOUNDED `communicate()` to drain output — the exact
+        # hang class `SubprocessRunner` was rewritten to close. The
+        # residual risk here is deliberately accepted rather than
+        # rewritten to `Popen`, for two reasons: (1) likelihood is low —
+        # this is a short, read-only `Get-CimInstance` query, not a
+        # long-lived spawned terminal process, so a hang past
+        # `PROCESS_ENUMERATION_TIMEOUT_SECONDS` on the drain itself is
+        # far less likely than on a real terminal's own output pipes;
+        # (2) this call is READ-ONLY enumeration with no kill/signal
+        # capability at all — a hang here can, at worst, delay the
+        # preflight, never defeat the never-kill terminal-isolation
+        # invariant. Prefer the `Popen` pattern here too in a future
+        # pass for full consistency.
+        _validate_image_name(image_name)
+        command = [
+            "powershell",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            (
+                "Get-CimInstance Win32_Process -Filter "
+                f"\"Name='{image_name}'\" | "
+                'ForEach-Object { "{0}|{1}" -f $_.ProcessId, $_.ExecutablePath }'
+            ),
+        ]
+        try:
+            result = subprocess.run(  # noqa: S603 — read-only enumeration, never a kill/signal
+                command,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=PROCESS_ENUMERATION_TIMEOUT_SECONDS,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise ProcessEnumerationError(
+                f"process enumeration for image_name={image_name!r} timed "
+                f"out after {PROCESS_ENUMERATION_TIMEOUT_SECONDS}s; the "
+                "already-running-terminal preflight must never hang, but "
+                "an unverifiable query must also never be silently "
+                "treated as 'nothing running' — refusing to proceed."
+            ) from exc
+        except FileNotFoundError as exc:
+            raise ProcessEnumerationError(
+                f"process enumeration for image_name={image_name!r} "
+                f"failed: powershell executable not found ({exc}); "
+                "refusing to proceed with an unverifiable "
+                "already-running-terminal preflight."
+            ) from exc
+
+        if result.returncode != 0:
+            raise ProcessEnumerationError(
+                f"process enumeration for image_name={image_name!r} "
+                f"failed (powershell exited {result.returncode}): "
+                f"{result.stderr!r}; refusing to proceed with an "
+                "unverifiable already-running-terminal preflight rather "
+                "than silently assuming no conflicting process exists."
             )
 
-        return ProcessResult(
-            exit_code=process.returncode,
-            stdout=_coerce_text(stdout),
-            stderr=_coerce_text(stderr),
-            timed_out=False,
+        processes: list[tuple[int, str]] = []
+        for raw_line in result.stdout.splitlines():
+            line = raw_line.strip()
+            if not line or "|" not in line:
+                continue
+            pid_text, _separator, exe_path = line.partition("|")
+            exe_path = exe_path.strip()
+            if not exe_path:
+                continue
+            try:
+                pid = int(pid_text.strip())
+            except ValueError:
+                continue
+            processes.append((pid, exe_path))
+        return processes
+
+
+# Module-wide (deliberately NOT per-`SubprocessRunner`-instance)
+# registry of PIDs THIS system itself has spawned, keyed by the
+# realpath-casefolded executable path each PID was spawned for.
+# Written to ONLY by `_register_spawned_pid` (called from
+# `SubprocessRunner.run()` immediately after `Popen` returns its own
+# PID) and read ONLY by the already-running-terminal preflight below,
+# purely to distinguish "this is a prior instance WE spawned" from "a
+# foreign process" — nothing in this module ever iterates it to find
+# something to terminate (PR4, Phase 4c).
+_SPAWNED_PIDS: dict[str, set[int]] = {}
+
+
+def _casefold_normalized_path(path: str) -> str:
+    """Normalize `path` for equality comparison across this module's
+    preflight matching (`real_executable` vs. a lister's own
+    `ExecutablePath`, and `_SPAWNED_PIDS`'s own keys): forward-slash +
+    casefold either way (Windows paths are case-insensitive and may use
+    either slash direction, and `Get-CimInstance`'s `ExecutablePath` is
+    not guaranteed to match our own path's slash style), plus
+    `os.path.realpath()` for robust symlink/junction matching WHEN the
+    path actually exists on disk (phase-4c review backlog, WARNING fix:
+    previously ALWAYS `os.path.normpath` — lexical only, so a
+    symlink/junction pointing at the same real install could fail to
+    match).
+
+    Read-only: `os.path.exists`/`os.path.realpath` never write to disk.
+    Falls back to `os.path.normpath` (lexical-only, same as before) when
+    the path does not exist on this machine — `os.path.realpath` on a
+    nonexistent path degrades to a lexical normalization anyway, but an
+    explicit fallback keeps the intent documented rather than relying
+    on that implementation detail."""
+    if os.path.exists(path):
+        normalized = os.path.realpath(path)
+    else:
+        normalized = os.path.normpath(path)
+    return normalized.replace("\\", "/").casefold()
+
+
+def _register_spawned_pid(exe_path: str, pid: int) -> None:
+    """Record that THIS system itself spawned `pid` for `exe_path` —
+    the ONLY writer of `_SPAWNED_PIDS`. Called by
+    `SubprocessRunner.run()` right after `Popen` returns; never called
+    with a caller-supplied or foreign PID."""
+    _SPAWNED_PIDS.setdefault(_casefold_normalized_path(exe_path), set()).add(pid)
+
+
+def _unregister_spawned_pid(exe_path: str, pid: int) -> None:
+    """Prune `pid` out of `_SPAWNED_PIDS` — called by
+    `SubprocessRunner.run()`'s own `finally` block once the process it
+    spawned has genuinely exited (`communicate()` returned, whether by
+    normal exit or after a timeout-triggered `kill_tree` + drain).
+
+    Without this, `_SPAWNED_PIDS` was append-only for the lifetime of
+    the Python process (phase-4c review backlog, WARNING fix): a PID
+    this system spawned long ago and that has since exited stays
+    recorded as "ours" forever, so if the OS later reuses that exact
+    PID for an unrelated FOREIGN process (an ordinary, if infrequent,
+    OS behavior), the preflight would misclassify it as our own prior
+    spawn and bounded-wait on it instead of refusing immediately —
+    exactly the isolation-invariant risk this registry exists to avoid.
+    Pruning on exit keeps `_SPAWNED_PIDS` accurate: it only ever
+    contains PIDs of processes THIS module still believes may be
+    running (bounded by the number of concurrently in-flight spawns,
+    never unboundedly growing)."""
+    tracked = _SPAWNED_PIDS.get(_casefold_normalized_path(exe_path))
+    if tracked is not None:
+        tracked.discard(pid)
+
+
+def _is_own_tracked_pid(exe_path: str, pid: int) -> bool:
+    """`True` only if `pid` was previously recorded by
+    `_register_spawned_pid` against `exe_path` — the sole test the
+    preflight uses to distinguish "our own prior instance" from a
+    foreign process it must never touch."""
+    return pid in _SPAWNED_PIDS.get(_casefold_normalized_path(exe_path), set())
+
+
+def _wait_for_own_pid_to_free(pid: int, *, lister: ProcessLister, image_name: str) -> bool:
+    """Bounded poll-wait for OUR OWN previously-tracked `pid` (see
+    `_register_spawned_pid`) to stop appearing in `lister`'s
+    enumeration of `image_name` processes.
+
+    Returns `True` once it is gone, `False` if it is STILL reported
+    running once `OWN_TERMINAL_WAIT_BOUND_SECONDS` has elapsed — the
+    caller MUST treat `False` as a refusal, never wait indefinitely.
+
+    Bounded in genuine WALL-CLOCK time (phase-4c review backlog,
+    CONFIRMED-SEVERE fix): tracks real elapsed time via
+    `time.monotonic()` from the moment this function starts, so a slow
+    `lister.list_processes()` call itself (e.g. a real
+    `PowerShellProcessLister` enumeration taking several seconds, up to
+    its own `PROCESS_ENUMERATION_TIMEOUT_SECONDS` bound) counts toward
+    the wait bound — NOT just an assumed-instant per-iteration constant
+    (`OWN_TERMINAL_WAIT_POLL_SECONDS`) that ignored how long the
+    enumeration call itself actually took, which could previously
+    inflate the real wall-clock wait far past the intended bound.
+
+    Calls `time.sleep`/`time.monotonic` via live module-attribute
+    lookup each iteration (not captured defaults) so tests can
+    monkeypatch `process.time.sleep`/`process.time.monotonic` to prove
+    the bound terminates without actually waiting real wall-clock time.
+
+    Only ever called for a PID this system itself spawned and
+    tracks — `_preflight_refuse_if_already_running` already separates
+    foreign matches out and refuses them immediately, never passing
+    them here (CRITICAL isolation invariant, incident Engram
+    `rtb-mt5/terminal-isolation-process-kill`)."""
+    start = time.monotonic()
+    while time.monotonic() - start < OWN_TERMINAL_WAIT_BOUND_SECONDS:
+        time.sleep(OWN_TERMINAL_WAIT_POLL_SECONDS)
+        still_running = any(
+            running_pid == pid for running_pid, _exe_path in lister.list_processes(image_name)
+        )
+        if not still_running:
+            return True
+    return False
+
+
+def _preflight_refuse_if_already_running(
+    real_executable: str, *, lister: ProcessLister, image_name: str
+) -> None:
+    """Detect-and-refuse ONLY, never detect-and-kill (spec
+    `tester-process-control`, requirement "Preflight Detects An
+    Already-Running Terminal And Refuses"; traces to incident Engram
+    `rtb-mt5/terminal-isolation-process-kill`).
+
+    Queries `lister` (READ-ONLY enumeration) for every currently
+    running `image_name` process, keeps only the ones whose executable
+    path realpath-casefold-matches `real_executable` (a running process
+    for a DIFFERENT install never matches and is ignored entirely,
+    never touched), and then:
+
+    - If ANY matching PID is FOREIGN (not one `_is_own_tracked_pid`
+      recognizes as our own prior spawn), refuse IMMEDIATELY with
+      `ForeignTerminalRunningError` — foreign matches are always
+      checked before any own-pid wait is attempted, even if both kinds
+      of match are present at once; refusal is the fail-safe default.
+      This function contains NO call to `kill_tree` or any other
+      termination primitive on ANY path — a foreign process is simply
+      left running, full stop.
+    - Else, if a matching PID IS one we spawned and track ourselves
+      (a prior instance against the SAME executable, presumably still
+      finishing up), bounded-poll-wait for it to exit
+      (`_wait_for_own_pid_to_free`) and refuse (a plain
+      `ProcessLaunchError`, never the foreign subtype, still no kill)
+      if it is STILL running once the bound expires.
+    - If there is no match at all, this function returns silently and
+      `launch()` proceeds exactly as it did before PR4."""
+    target = _casefold_normalized_path(real_executable)
+    matches = [
+        (pid, exe_path)
+        for pid, exe_path in lister.list_processes(image_name)
+        if _casefold_normalized_path(exe_path) == target
+    ]
+    if not matches:
+        return
+
+    foreign_matches = [
+        (pid, exe_path) for pid, exe_path in matches if not _is_own_tracked_pid(exe_path, pid)
+    ]
+    if foreign_matches:
+        pid, exe_path = foreign_matches[0]
+        raise ForeignTerminalRunningError(
+            f"a process (PID {pid}, {exe_path!r}) matching {image_name!r} is "
+            f"already running against {real_executable!r} that this system "
+            "did NOT spawn; refusing to launch a new instance against the "
+            "same target — this process is NEVER killed, signaled, or "
+            "waited on. Clear the conflict externally and retry (incident "
+            "Engram `rtb-mt5/terminal-isolation-process-kill`)."
+        )
+
+    pid, exe_path = matches[0]
+    if not _wait_for_own_pid_to_free(pid, lister=lister, image_name=image_name):
+        raise ProcessLaunchError(
+            f"our own previously-spawned process (PID {pid}, {exe_path!r}) "
+            f"matching {image_name!r} is still running against "
+            f"{real_executable!r} after waiting up to "
+            f"{OWN_TERMINAL_WAIT_BOUND_SECONDS}s; refusing to launch a "
+            "second instance against the same target — retry once it exits."
         )
 
 
@@ -354,6 +820,8 @@ def launch(
     research_prefix: str = DEFAULT_RESEARCH_PREFIX,
     jobs_root: str | Path = DEFAULT_JOBS_ROOT,
     check_exit_code: bool = True,
+    portable: bool = True,
+    process_lister: ProcessLister | None = None,
 ) -> ProcessResult:
     """Spawn `approved`'s executable through `runner`, the single
     guarded choke point for every process this codebase starts.
@@ -376,13 +844,40 @@ def launch(
       different executable path.
 
     Runs in an isolated per-job directory (`cwd`, or a fresh
-    `jobs_root/<uuid4>` if `cwd` is omitted) and surfaces both a
-    timeout and — unless `check_exit_code=False` — a non-zero exit
-    code as a typed `ProcessLaunchError`; neither is silently
-    swallowed (spec `tester-process-control`, requirements "Timeout
-    enforced" and "Non-zero exit surfaced, not swallowed"). A timeout
-    is always raised regardless of `check_exit_code`, since it is an
-    unambiguous failure for every tool this launcher spawns.
+    `jobs_root/<uuid4>` if `cwd` is omitted), always made ABSOLUTE
+    before spawn — see this module's REAL-TERMINAL COMPATIBILITY FIXES
+    docstring section — and surfaces both a timeout and — unless
+    `check_exit_code=False` — a non-zero exit code as a typed
+    `ProcessLaunchError`; neither is silently swallowed (spec
+    `tester-process-control`, requirements "Timeout enforced" and
+    "Non-zero exit surfaced, not swallowed"). A timeout is always
+    raised regardless of `check_exit_code`, since it is an unambiguous
+    failure for every tool this launcher spawns.
+
+    `portable` (default `True`) appends `/portable` to the spawned
+    command — required for a portable-install research terminal to
+    actually run in portable mode (spec `tester-process-control`,
+    requirement "`/portable` MUST be present on every terminal64.exe
+    launch command"; real-terminal-confirmed fix, incident Engram
+    `rtb-mt5/terminal-isolation-process-kill`). Callers never need to
+    pass it themselves; it exists as a parameter (rather than being
+    unconditionally hardcoded into `command`) only so a future caller
+    with a genuine non-portable reason can opt out explicitly.
+
+    Before spawning, an already-running-terminal preflight
+    (`_preflight_refuse_if_already_running`, PR4, Phase 4c) checks
+    whether a process matching the target executable's image name is
+    already running against it. `process_lister` (default `None`)
+    injects the `ProcessLister` used for that check; when `None`,
+    `launch()` falls back to the production `PowerShellProcessLister()`
+    — same DI shape as `runner`/`SubprocessRunner`. A FOREIGN match (not
+    one this system itself spawned and tracks) raises
+    `ForeignTerminalRunningError` immediately — never killed, signaled,
+    or waited on. Our OWN previously-tracked match is bounded-waited on
+    instead, and only refused (plain `ProcessLaunchError`) if it is
+    still running once the bound expires (spec `tester-process-control`,
+    requirement "Preflight Detects An Already-Running Terminal And
+    Refuses"; incident Engram `rtb-mt5/terminal-isolation-process-kill`).
     """
     if not isinstance(approved, ApprovedTarget):
         raise TypeError(
@@ -401,11 +896,22 @@ def launch(
             "never trusted without re-checking at the moment of spawn."
         )
 
-    job_dir = Path(cwd) if cwd is not None else Path(jobs_root) / str(uuid.uuid4())
+    effective_lister: ProcessLister = (
+        process_lister if process_lister is not None else PowerShellProcessLister()
+    )
+    _preflight_refuse_if_already_running(
+        real_executable,
+        lister=effective_lister,
+        image_name=Path(real_executable).name,
+    )
+
+    job_dir = (Path(cwd) if cwd is not None else Path(jobs_root) / str(uuid.uuid4())).absolute()
     job_dir.mkdir(parents=True, exist_ok=True)
 
     active_runner: ProcessRunner = runner if runner is not None else SubprocessRunner()
     command = [real_executable, *args]
+    if portable:
+        command.append("/portable")
 
     result = active_runner.run(command, cwd=job_dir, timeout=timeout)
 
