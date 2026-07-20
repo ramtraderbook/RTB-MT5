@@ -235,6 +235,78 @@ class TestNoTradeCapabilityExists:
             assert not _FORBIDDEN_NAME_PATTERN.search(capability.value), (terminal_id, capability)
 
 
+class TestAuditModuleCoveredByStructuralScan:
+    """Task 3.12 (change `phase-7-audit-tooling`): the forbidden-symbol
+    structural source-scan's target list already covers the new
+    `rtb/audit/` package tree -- `_scan_target_py_files(_REPO_RTB_SRC)`
+    recursively globs (`rglob("*.py")`) the WHOLE `backend/src/rtb`
+    tree, so no scan-target-list change was needed for `rtb.audit` to
+    be included; this test proves that inclusion explicitly rather than
+    leaving it merely assumed, and proves `rtb.audit` introduces no
+    `Capability`/`MODE_CAPABILITIES` diff."""
+
+    def test_audit_package_files_are_included_in_the_scanned_set(self) -> None:
+        audit_dir = _REPO_RTB_SRC / "audit"
+        scanned_files = _scan_target_py_files(_REPO_RTB_SRC)
+        audit_files = {p for p in scanned_files if audit_dir in p.parents}
+
+        assert audit_files, (
+            f"expected the structural scan over {_REPO_RTB_SRC} to include files under "
+            f"{audit_dir}, but found none -- the scan target list no longer covers "
+            "rtb.audit"
+        )
+        expected = {
+            audit_dir / name
+            for name in (
+                "__init__.py",
+                "errors.py",
+                "adapter.py",
+                "config.py",
+                "criterion.py",
+                "identity.py",
+                "runner.py",
+            )
+        }
+        assert expected <= audit_files
+
+    def test_rtb_audit_defines_no_forbidden_symbol(self) -> None:
+        audit_dir = _REPO_RTB_SRC / "audit"
+        offending: list[str] = []
+        for py_file in audit_dir.rglob("*.py"):
+            text = py_file.read_text(encoding="utf-8")
+            for pattern in _FORBIDDEN_MT5_PATTERNS:
+                if pattern.search(text):
+                    offending.append(f"{py_file}: matches {pattern.pattern!r}")
+        assert not offending, "\n".join(offending)
+
+    def test_rtb_audit_introduces_no_capability_enum_member(self) -> None:
+        """`rtb.audit` MUST NOT add any `Capability` enum member or
+        `MODE_CAPABILITIES` change -- verified here against the SAME
+        `MODE_CAPABILITIES`/`Capability` this file's other tests pin,
+        after `rtb.audit` has been imported (module-level import above
+        already executed by the time this test runs)."""
+        for member in Capability:
+            assert not _FORBIDDEN_NAME_PATTERN.search(member.name), member.name
+        for mode, capabilities in MODE_CAPABILITIES.items():
+            for capability in capabilities:
+                assert not _FORBIDDEN_NAME_PATTERN.search(capability.value), (mode, capability)
+
+    def test_rtb_audit_never_imports_permissions_or_mcp(self) -> None:
+        """Design decision "Module layout": `rtb.audit` depends only on
+        `rtb.mt5client`, `rtb.analytics`, and `rtb.storage` -- never
+        `rtb.permissions` or `rtb.mcp`."""
+        audit_dir = _REPO_RTB_SRC / "audit"
+        forbidden_imports = re.compile(
+            r"^\s*(from|import)\s+rtb\.(permissions|mcp)\b", re.MULTILINE
+        )
+        offending: list[str] = []
+        for py_file in audit_dir.rglob("*.py"):
+            text = py_file.read_text(encoding="utf-8")
+            if forbidden_imports.search(text):
+                offending.append(str(py_file))
+        assert not offending, "\n".join(offending)
+
+
 class TestParametrizedProofAcrossAllFourTerminals:
     """Spec scenario: Parametrized proof across all registered terminals —
     a pytest suite introspects each constructed tool registry and

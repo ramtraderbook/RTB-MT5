@@ -10,11 +10,21 @@ Reconstruction Preconditions")."""
 
 from __future__ import annotations
 
-__all__ = ["AuditError", "BalanceReconstructionError"]
+__all__ = ["ApprovedPackageNotFoundError", "AuditError", "BalanceReconstructionError"]
 
 
 class AuditError(Exception):
     """Base class for every typed error raised by `rtb.audit`."""
+
+
+class ApprovedPackageNotFoundError(AuditError):
+    """Raised by `rtb.audit.runner.run_audit()` when `candidate_id` has
+    no `approved_packages` row. Raised BEFORE any `audit_results` write
+    is attempted -- `audit_results.approved_package_id` is `NOT NULL
+    REFERENCES approved_packages (id)`, so there is no valid FK target
+    to persist against; unlike every other BLOCKED path (which already
+    has a resolved `approved_package_id` by the time it fails), this
+    one cannot leave an audit trail row at all."""
 
 
 class BalanceReconstructionError(AuditError):
