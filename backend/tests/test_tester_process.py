@@ -1,4 +1,5 @@
-"""Tests for the Strategy Tester process-control launcher (PR2, Phase 2).
+"""Tests for the Strategy Tester process-control launcher (PR2, Phase 2;
+PR5/WU-2, Phase 4 — process-tree kill + terminal isolation).
 
 Covers spec `tester-process-control` scenarios: dependency-injected
 launch (`FakeRunner` only, zero real terminals), timeout enforcement,
@@ -24,11 +25,33 @@ explicit type/spawn-time-reverification/timeout/non-zero-exit
 requirements): written before `rtb.tester.process` existed, they fail
 at collection/import time (`ModuleNotFoundError`) until `process.py` is
 implemented (task 2.11).
+
+`TestProcessTreeKillOnTimeout`, `TestBoundedDrainNeverHangs`,
+`TestForeignProcessNeverTargeted`, and `TestRefuseForeignPidGuard`
+(PR5/WU-2, Phase 4, tasks 4.1-4.2) are the MANDATORY RED tests for the
+CRITICAL terminal-isolation incident (Engram
+`rtb-mt5/terminal-isolation-process-kill`): a prior real-terminal
+validation killed the user's OTHER, unrelated MT5 terminal (a
+live-strategy terminal) by using `taskkill /IM terminal64.exe` — an
+image-name kill that terminates EVERY installation, not just the one
+this system spawned. These tests use only dummy Python child processes
+spawned by the test itself — never a real MT5 terminal — and prove:
+(1) our own spawned process TREE is fully terminated on timeout via a
+PID-scoped `taskkill /T /F /PID <our pid>`, with no orphaned
+descendants; (2) the post-kill drain is time-bounded so the timeout
+path itself can never hang, even if the tree-kill fails to reach a
+descendant; (3) a process this system did NOT spawn is never touched,
+even while a same-process-run timeout/kill is in flight; (4) the
+internal kill-target guard clause refuses (raises) rather than ever
+invoking `kill_tree` on a PID that does not match the one this system
+itself spawned.
 """
 
 from __future__ import annotations
 
+import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -424,6 +447,152 @@ class TestSubprocessRunner:
 
         assert result.timed_out is True
         assert result.exit_code is None
+
+
+def _pid_is_running(pid: int) -> bool:
+    """Test-only helper: is `pid` still a live process, per `tasklist`?
+
+    Deliberately does NOT use `taskkill`/`psutil`/`ctypes` — a plain,
+    read-only `tasklist /FI "PID eq <pid>"` query, parsed for the pid
+    appearing in its output. Used only to assert outcomes in these
+    tests; production code never enumerates or queries processes this
+    way."""
+    result = subprocess.run(
+        ["tasklist", "/FI", f"PID eq {pid}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return str(pid) in result.stdout
+
+
+class TestProcessTreeKillOnTimeout:
+    """MANDATORY RED test (task 4.1): a dummy process TREE — a parent
+    Python process that itself spawns a child — is terminated in full
+    on timeout via a PID-scoped `taskkill /T /F /PID <our own pid>`.
+    No real MT5 terminal is spawned anywhere in this test. Uses the
+    REAL (non-injected) production `kill_tree`, so this proves the
+    actual Windows `taskkill /T /F` wiring, not just a fake double."""
+
+    def test_parent_and_child_both_terminated_no_orphans(self, tmp_path: Path) -> None:
+        parent_pid_file = tmp_path / "parent.pid"
+        child_pid_file = tmp_path / "child.pid"
+        script = tmp_path / "tree_spawner.py"
+        script.write_text(
+            "import os, subprocess, sys, time\n"
+            f"open(r'{parent_pid_file}', 'w').write(str(os.getpid()))\n"
+            "child = subprocess.Popen([sys.executable, '-c', "
+            "'import time; time.sleep(120)'])\n"
+            f"open(r'{child_pid_file}', 'w').write(str(child.pid))\n"
+            "time.sleep(120)\n",
+            encoding="utf-8",
+        )
+
+        runner = process.SubprocessRunner()
+        started = time.monotonic()
+        result = runner.run([sys.executable, str(script)], cwd=tmp_path, timeout=1.5)
+        elapsed = time.monotonic() - started
+
+        assert result.timed_out is True
+        assert result.exit_code is None
+        # Bounded: real timeout(1.5) + real drain(<=10.0) + generous margin —
+        # never anywhere close to the dummy children's own 120s sleep.
+        assert elapsed < 20.0
+
+        parent_pid = int(parent_pid_file.read_text())
+        child_pid = int(child_pid_file.read_text())
+        assert not _pid_is_running(parent_pid), "parent (our own spawned PID) still alive"
+        assert not _pid_is_running(child_pid), "child (orphaned descendant) still alive"
+
+
+class TestBoundedDrainNeverHangs:
+    """MANDATORY RED test (task 4.2): even when the injected `kill_tree`
+    fails to actually terminate anything (simulating a `taskkill`
+    failure or a descendant a real kill could not reach), the post-kill
+    drain still returns within a bounded time — the timeout path itself
+    can never hang. Uses a short injected `drain_timeout` so the test
+    itself stays fast while still proving boundedness, not just
+    production's 10.0s default."""
+
+    def test_drain_returns_within_bound_even_when_kill_tree_is_a_noop(
+        self, tmp_path: Path
+    ) -> None:
+        recorded_pids: list[int] = []
+
+        def _noop_kill_tree(pid: int) -> None:
+            # Simulates a `taskkill` that silently failed to reach the
+            # process tree — production must still bound the drain.
+            recorded_pids.append(pid)
+
+        runner = process.SubprocessRunner(kill_tree=_noop_kill_tree, drain_timeout=0.3)
+        long_sleep = [sys.executable, "-c", "import time; time.sleep(120)"]
+
+        try:
+            started = time.monotonic()
+            result = runner.run(long_sleep, cwd=tmp_path, timeout=0.2)
+            elapsed = time.monotonic() - started
+
+            assert result.timed_out is True
+            assert elapsed < 5.0, "drain must be bounded even when kill_tree is a no-op"
+            assert len(recorded_pids) == 1
+        finally:
+            # Test-only cleanup: our injected kill_tree deliberately did
+            # nothing, so the dummy process is still alive — kill it for
+            # real here so the test does not leak a lingering process.
+            for pid in recorded_pids:
+                subprocess.run(
+                    ["taskkill", "/T", "/F", "/PID", str(pid)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+
+
+class TestForeignProcessNeverTargeted:
+    """MANDATORY RED test: a process this system did NOT spawn (a
+    stand-in for the user's OTHER, unrelated MT5 terminal from the
+    incident) is never touched, even while a DIFFERENT, our-own-spawned
+    process is independently timed out and its tree killed. Proves the
+    isolation invariant empirically, not just by code inspection."""
+
+    def test_foreign_process_survives_our_own_timeout_kill(self, tmp_path: Path) -> None:
+        foreign = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+            cwd=str(tmp_path),
+        )
+        try:
+            runner = process.SubprocessRunner()
+            ours = [sys.executable, "-c", "import time; time.sleep(120)"]
+
+            result = runner.run(ours, cwd=tmp_path, timeout=1.0)
+
+            assert result.timed_out is True
+            assert foreign.poll() is None, (
+                "a process this system did not spawn was touched by our "
+                "own timeout/kill handling — this is exactly the "
+                "terminal-isolation violation from the incident"
+            )
+            assert _pid_is_running(foreign.pid), "foreign process must remain alive"
+        finally:
+            foreign.kill()
+            foreign.wait(timeout=10)
+
+
+class TestRefuseForeignPidGuard:
+    """MANDATORY RED test: the internal guard clause that gates every
+    `kill_tree` call site refuses (raises `ProcessLaunchError`) rather
+    than ever invoking `kill_tree` on a PID that does not match the
+    exact PID this system itself spawned. This is a structural
+    belt-and-braces check — in production the two values are always
+    equal by construction — but it must fail loudly, not silently
+    proceed, if a future refactor ever breaks that invariant."""
+
+    def test_mismatched_pid_raises_and_never_calls_kill_tree(self) -> None:
+        with pytest.raises(ProcessLaunchError, match="refus"):
+            process._refuse_if_not_own_spawn(999999, spawned_pid=1)
+
+    def test_matching_pid_does_not_raise(self) -> None:
+        process._refuse_if_not_own_spawn(4242, spawned_pid=4242)
 
 
 class TestReadUtf16LeLog:

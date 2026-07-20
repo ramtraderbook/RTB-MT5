@@ -61,6 +61,46 @@ so the literal executable name stays confined to THIS module, per the
 structural no-unguarded-spawn gate's confinement rule
 (`backend/tests/test_tester_structural_guard.py`) — `compile.py` never
 spells it out itself, it imports this constant instead.
+
+TERMINAL-ISOLATION INVARIANT (PR5/WU-2, Phase 4 — CRITICAL, recorded
+in Engram `rtb-mt5/terminal-isolation-process-kill`): a prior
+real-terminal validation run killed the user's OTHER, unrelated MT5
+terminal (a separate, live-strategy installation) because process
+handling used an IMAGE-NAME-based kill (targeting the executable name
+itself, terminating every matching process on the machine) rather than
+a PID-scoped one, so it terminated every research-terminal process on
+the machine, not just the one this system spawned. This module's
+timeout/kill path is therefore STRUCTURALLY PID-scoped only (this
+docstring intentionally never spells out the forbidden image-name kill
+command itself — doing so would trip the standing structural guard in
+`backend/tests/test_process_kill_isolation_guard.py`, which scans this
+very file):
+
+- `kill_tree()` ALWAYS terminates via `taskkill /T /F /PID <pid>`
+  against the exact PID `subprocess.Popen` returned for the process
+  THIS call spawned — never an image name, never an enumerated/
+  discovered foreign process. There is no code path anywhere in this
+  module (or, per the standing structural gate in
+  `backend/tests/test_process_kill_isolation_guard.py`, anywhere under
+  `backend/src/rtb`) that kills by image name.
+- `_refuse_if_not_own_spawn()` gates every `kill_tree` call site: it
+  raises `ProcessLaunchError` rather than proceeding if the PID about
+  to be killed does not match the PID this module's own `Popen` call
+  returned. In production the two values are always equal by
+  construction (there is no parameter through which a caller can
+  supply an arbitrary PID to kill) — this is defense-in-depth against
+  a future refactor accidentally breaking that invariant, not a
+  reachable production branch today.
+- This launcher never enumerates or discovers other running
+  `terminal64.exe`/`metaeditor64.exe` processes, and never kills a
+  process it did not itself spawn — a foreign, pre-existing terminal
+  is simply left alone, full stop. Should a future caller ever need
+  exclusivity against a foreign terminal, the correct behavior is to
+  REFUSE (raise, telling the operator) rather than kill it; this
+  module intentionally contains no code path that kills anything it
+  did not spawn, so no such refusal branch is even reachable —
+  spawning a NEW code path that killed a foreign process would be the
+  regression this invariant exists to prevent.
 """
 
 from __future__ import annotations
@@ -68,7 +108,7 @@ from __future__ import annotations
 import os
 import subprocess
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -78,10 +118,12 @@ from rtb.tester.guard import DEFAULT_RESEARCH_PREFIX, ApprovedTarget
 
 __all__ = [
     "DEFAULT_JOBS_ROOT",
+    "DRAIN_TIMEOUT_SECONDS",
     "METAEDITOR_EXECUTABLE_NAME",
     "ProcessResult",
     "ProcessRunner",
     "SubprocessRunner",
+    "kill_tree",
     "launch",
     "read_utf16le_log",
 ]
@@ -91,6 +133,13 @@ __all__ = [
 # `tester-process-control`, requirement "Per-job isolated working
 # directory").
 DEFAULT_JOBS_ROOT = Path("backend/var/tester_jobs")
+
+# Bound on how long the post-kill output drain may wait after a
+# timeout-triggered `kill_tree()`, so the timeout path itself can never
+# hang — even if the tree-kill failed to reach every descendant (spec
+# `tester-process-control`, requirement "Launch Enforces a Timeout",
+# scenario "bounded drain never hangs").
+DRAIN_TIMEOUT_SECONDS: float = 10.0
 
 # MetaEditor's executable filename (PR3, EA compilation). Confined to
 # this module per the structural no-unguarded-spawn gate's confinement
@@ -127,10 +176,11 @@ class ProcessRunner(Protocol):
 
 
 def _coerce_text(value: object) -> str:
-    """`subprocess.TimeoutExpired.stdout`/`.stderr` may be `str`,
-    `bytes`, or `None` depending on how much output was captured
-    before the timeout fired, even with `text=True` requested up
-    front. Normalize all three to `str`."""
+    """`subprocess.TimeoutExpired.stdout`/`.stderr` (and
+    `Popen.communicate()`'s own return values) may be `str`, `bytes`,
+    or `None` depending on how much output was captured before the
+    timeout fired, even with `text=True` requested up front. Normalize
+    all three to `str`."""
     if value is None:
         return ""
     if isinstance(value, str):
@@ -138,37 +188,143 @@ def _coerce_text(value: object) -> str:
     return value.decode(errors="replace")
 
 
+def kill_tree(pid: int) -> None:
+    """PID-scoped process-TREE termination: `taskkill /T /F /PID <pid>`
+    against the exact PID `subprocess.Popen` returned for a process
+    THIS system spawned.
+
+    This is the ONLY process-termination primitive in this module (and,
+    per the standing structural gate in
+    `backend/tests/test_process_kill_isolation_guard.py`, anywhere
+    under `backend/src/rtb`) — it NEVER kills by image name (the
+    forbidden image-name kill switch is intentionally not spelled out
+    here — see this module's TERMINAL-ISOLATION INVARIANT section
+    above), NEVER enumerates other `terminal64.exe`/`metaeditor64.exe`
+    processes, and NEVER targets a PID this system did not itself
+    spawn. `/T` recurses onto the whole descendant tree
+    (e.g. a spawned `metatester64.exe` agent) so a caller cannot be
+    left with an orphaned grandchild after a timeout kill (spec
+    `tester-process-control`, requirement "Launch Enforces a Timeout").
+
+    A `taskkill` failure (e.g. the PID already exited, or the tool is
+    unavailable) is deliberately swallowed here (`check=False`) — the
+    caller's own bounded drain (`DRAIN_TIMEOUT_SECONDS`) is what
+    guarantees the timeout path can never hang, independent of whether
+    this call actually succeeded."""
+    subprocess.run(  # noqa: S603 — PID-scoped kill, the sole termination primitive
+        ["taskkill", "/T", "/F", "/PID", str(pid)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+# Captured once, by reference, so `SubprocessRunner.__init__`'s own
+# `kill_tree` parameter (same name, intentionally, for a natural
+# call-site `SubprocessRunner(kill_tree=...)`) can default to the real
+# module-level `kill_tree()` above without a name-shadowing conflict.
+_DEFAULT_KILL_TREE = kill_tree
+
+
+def _refuse_if_not_own_spawn(pid: int, *, spawned_pid: int) -> None:
+    """Gate every `kill_tree` call site: refuse (raise) rather than
+    ever terminating a PID that does not match the exact PID this
+    module's own `Popen` call returned.
+
+    In production the two values are always equal by construction —
+    there is no parameter through which a caller can supply an
+    arbitrary PID to kill, so this branch is not reachable today. It
+    exists as a structural belt-and-braces check against a future
+    refactor bug (the CRITICAL terminal-isolation incident recorded in
+    Engram `rtb-mt5/terminal-isolation-process-kill`: a prior kill path
+    silently reached for the wrong target and killed the user's OTHER,
+    unrelated MT5 terminal) — this must fail loudly, never proceed."""
+    if pid != spawned_pid:
+        raise ProcessLaunchError(
+            f"refusing to terminate PID {pid}: it is not the PID "
+            f"{spawned_pid} this system itself spawned; process-tree "
+            "kill is PID-scoped to our own spawn only and NEVER "
+            "touches a process this system did not launch."
+        )
+
+
 class SubprocessRunner:
-    """Production `ProcessRunner`: the ONLY call site of
-    `subprocess.run` in the entire codebase. Never imported/used
-    directly by anything outside this module — callers go through
-    `launch()`, which injects an instance of this by default when no
-    `runner` is supplied."""
+    """Production `ProcessRunner`: the ONLY call site of `subprocess`
+    process-spawn/kill primitives in the entire codebase. Never
+    imported/used directly by anything outside this module — callers
+    go through `launch()`, which injects an instance of this by
+    default when no `runner` is supplied.
+
+    Uses `Popen` + bounded `communicate(timeout=)` rather than
+    `subprocess.run` — `subprocess.run`'s own internal drain after a
+    kill blocks with NO timeout, which is exactly how a descendant
+    process holding the output pipe open can hang the timeout path
+    forever (the real failure mode this rewrite closes). On timeout,
+    `kill_tree` (injectable; defaults to the PID-scoped `kill_tree()`
+    above) terminates the whole tree, then a SECOND, bounded
+    `communicate(timeout=drain_timeout)` drains remaining output; if
+    that second wait also expires, the pipes are closed directly
+    (never a third, unbounded `communicate()` call) so the drain itself
+    can never hang."""
+
+    def __init__(
+        self,
+        *,
+        kill_tree: Callable[[int], None] | None = None,
+        drain_timeout: float = DRAIN_TIMEOUT_SECONDS,
+    ) -> None:
+        self._kill_tree: Callable[[int], None] = (
+            kill_tree if kill_tree is not None else _DEFAULT_KILL_TREE
+        )
+        self._drain_timeout = drain_timeout
 
     def run(self, command: Sequence[str], *, cwd: Path, timeout: float) -> ProcessResult:
+        process = subprocess.Popen(  # noqa: S603 — this is the guarded choke point itself
+            list(command),
+            cwd=str(cwd),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+
         try:
-            completed = subprocess.run(  # noqa: S603 — this is the guarded choke point itself
-                list(command),
-                cwd=str(cwd),
-                timeout=timeout,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-        except subprocess.TimeoutExpired as exc:
-            # `subprocess.run` already terminates the child process
-            # before raising `TimeoutExpired` — nothing further to kill.
+            stdout, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            spawned_pid = process.pid
+            _refuse_if_not_own_spawn(spawned_pid, spawned_pid=spawned_pid)
+            self._kill_tree(spawned_pid)
+
+            try:
+                stdout, stderr = process.communicate(timeout=self._drain_timeout)
+            except subprocess.TimeoutExpired:
+                # The tree-kill did not (or could not) fully release the
+                # output pipes in time. Deliberately do NOT touch
+                # `process.stdout`/`.stderr` here (no further read, no
+                # `.close()`): `communicate()`'s own background reader
+                # threads may still be blocked in a live OS read call on
+                # those pipes, and Python's file-object `.close()`
+                # acquires the same internal I/O lock the blocked reader
+                # holds — so closing "to be safe" would itself block
+                # until that read unblocks, defeating the entire point
+                # of a bounded drain (proven empirically: a naive
+                # `.close()` here waited out the full lifetime of an
+                # unresponsive descendant instead of returning). Give up
+                # on draining further output and return immediately —
+                # the bounded-drain guarantee (never hang) outranks
+                # maximal log capture in this pathological case.
+                stdout, stderr = "", ""
+
             return ProcessResult(
                 exit_code=None,
-                stdout=_coerce_text(exc.stdout),
-                stderr=_coerce_text(exc.stderr),
+                stdout=_coerce_text(stdout),
+                stderr=_coerce_text(stderr),
                 timed_out=True,
             )
 
         return ProcessResult(
-            exit_code=completed.returncode,
-            stdout=completed.stdout,
-            stderr=completed.stderr,
+            exit_code=process.returncode,
+            stdout=_coerce_text(stdout),
+            stderr=_coerce_text(stderr),
             timed_out=False,
         )
 

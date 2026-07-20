@@ -24,6 +24,7 @@ from __future__ import annotations
 __all__ = [
     "BacktestError",
     "CompileError",
+    "ConfigError",
     "GuardRefusal",
     "ProcessLaunchError",
     "ReportParseError",
@@ -33,6 +34,19 @@ __all__ = [
 
 class TesterError(Exception):
     """Base class for every typed error raised by `rtb.tester`."""
+
+
+class ConfigError(TesterError):
+    """Raised by `rtb.tester.config_gen` when a caller-supplied config
+    field (a `BacktestConfig` string field, or a `write_ea_set_file()`
+    key/value) contains a newline (`\\r`/`\\n`) or other control
+    character. Fail-closed defense against CRLF/INI injection: such a
+    field, if ever written verbatim into an `.ini`/`.set` line, could
+    inject additional lines/sections (e.g. a forged `[Common]` block
+    carrying `Login`/`Password`/`Server`) that bypass the per-line
+    `_assert_tester_only_keys()` allowlist check, which can only ever
+    validate the lines this module intentionally builds — not lines
+    smuggled inside a single field's value."""
 
 
 class GuardRefusal(TesterError):

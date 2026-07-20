@@ -71,7 +71,7 @@ from pathlib import Path
 
 from rtb.registry.models import TerminalConfig
 from rtb.tester import process
-from rtb.tester.errors import CompileError, GuardRefusal
+from rtb.tester.errors import CompileError, GuardRefusal, ProcessLaunchError
 from rtb.tester.guard import DEFAULT_RESEARCH_PREFIX, ApprovedTarget
 
 __all__ = ["compile_ea"]
@@ -165,13 +165,16 @@ def compile_ea(
     never launched.
 
     Returns the path to the produced `.ex5` on success. Raises
-    `CompileError` when the compile log reports errors, or when the
-    log is clean but the expected `.ex5` was not produced — never a
-    silent/partial success (spec `ea-compilation`, requirements
-    "Successful compile verifies .ex5 produced" and "Compile errors
-    surfaced from logs"). Raises `GuardRefusal` if the derived
-    MetaEditor path fails its research-prefix re-check before anything
-    is spawned (`runner.run` is never invoked in that case).
+    `CompileError` when: the launch itself times out
+    (`process.launch()`'s own `ProcessLaunchError` is caught here and
+    re-raised as `CompileError` with context, never leaked
+    undocumented); the compile log reports errors; or the log is clean
+    but the expected `.ex5` was not produced — never a silent/partial
+    success (spec `ea-compilation`, requirements "Successful compile
+    verifies .ex5 produced" and "Compile errors surfaced from logs").
+    Raises `GuardRefusal` if the derived MetaEditor path fails its
+    research-prefix re-check before anything is spawned (`runner.run`
+    is never invoked in that case).
     """
     if not isinstance(approved, ApprovedTarget):
         raise TypeError(
@@ -194,15 +197,25 @@ def compile_ea(
     # `check_exit_code=False` is mandatory here; success is determined
     # exclusively by the log + artifact checks below, never the exit
     # code (spec `ea-compilation`).
-    process.launch(
-        metaeditor_approved,
-        runner=runner,
-        args=[f"/compile:{mq5_path}", f"/log:{log_path}"],
-        cwd=job_dir,
-        timeout=timeout,
-        research_prefix=research_prefix,
-        check_exit_code=False,
-    )
+    try:
+        process.launch(
+            metaeditor_approved,
+            runner=runner,
+            args=[f"/compile:{mq5_path}", f"/log:{log_path}"],
+            cwd=job_dir,
+            timeout=timeout,
+            research_prefix=research_prefix,
+            check_exit_code=False,
+        )
+    except ProcessLaunchError as exc:
+        # `process.launch()` raises its own `ProcessLaunchError` on a
+        # timeout regardless of `check_exit_code` — undocumented for
+        # this function's own contract otherwise. Re-raise as
+        # `CompileError` with context so `compile_ea()` never leaks an
+        # error type its own docstring doesn't promise.
+        raise CompileError(
+            f"MetaEditor launch for {mq5_path!r} did not complete: {exc}"
+        ) from exc
 
     if not log_path.exists():
         raise CompileError(
