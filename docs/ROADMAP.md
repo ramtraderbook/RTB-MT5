@@ -245,14 +245,35 @@ mistake), and was never required to complete Phase 5.
 - First real-terminal validation is still pending: the full
   approve→compile→backtest→parse chain and hedging classification have only
   run against fakes; `@real_terminal` / `mt5live` tests are gated.
-- Add `backend/var/` to `.gitignore` before real backtests write job
-  artifacts there.
-- **Cross-gate aggregate-trust hardening.** All three robustness gates
-  (Monte-Carlo, walk-forward, sensitivity) currently TRUST the aggregate
-  fields on the supplied result object (`dd_p90`, `robust_point_fraction`,
-  `baseline_net_profit`, …) rather than recomputing them from the raw
-  per-sim / per-fold / per-point results — a crafted result with honest
-  structure but fabricated aggregates could pass a gate. Harden uniformly
-  across all three gates in a dedicated change (not bolted onto one).
+- Add `backend/var/` to `.gitignore` — **done** (`chore: gitignore
+  backend/var runtime artifacts`).
+- **Cross-gate aggregate-trust hardening — done** (SDD change
+  `gate-aggregate-trust-hardening`). All three robustness gates now
+  recompute ground truth before trusting a caller-supplied result's
+  aggregate fields: `walk_forward_gate`/`sensitivity_gate` recompute via
+  their existing pure builders (`build_walk_forward_result()`,
+  `build_sensitivity_result()` with the config-trusted
+  `max_neighbor_profit_degradation`, never the self-reported
+  `neighbor_degradation_threshold`), and `montecarlo_gate` re-runs
+  `run_monte_carlo(series, config)` with the same `config.seed` (now
+  required keyword-only arguments on `evaluate_monte_carlo_gate()`). Any
+  mismatch (exact equality, no tolerance) raises the shared
+  `AggregateMismatchError` BEFORE any state mutation, alongside the
+  existing evidence-binding/confinement guards. No schema/migration/
+  state-machine change; no production caller existed to migrate.
+- **Orchestrator gate-binding (future System-A wiring, Phase 6/7).** Two
+  residual boundaries surfaced by the aggregate-trust review, both assigned
+  to the future orchestrator that will wire the gates together (none exists
+  yet — the gates are only called from tests today):
+  (a) `machine.transition()` can still drive the gate-guarded target states
+  (`WALK_FORWARD_PASSED` / `SENSITIVITY_PASSED` / `MONTE_CARLO_PASSED`)
+  directly with NO gate evidence — only `OUT_OF_SAMPLE_PASSED` is
+  structurally locked. Consider making `transition()` refuse the
+  gate-guarded targets so the gates are the sole path.
+  (b) The gate guards prove internal consistency of `(result, series/config,
+  raw per-unit results)` but do not bind those inputs to the candidate's
+  persisted deals / campaign policy — a self-consistent fabricated input
+  triple still passes. The orchestrator must supply the candidate's real
+  stored inputs.
 - Optional: add a GitHub remote to turn the stacked work-unit commits into
   real PRs.
