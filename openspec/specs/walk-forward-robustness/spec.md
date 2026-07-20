@@ -1,0 +1,120 @@
+# Walk-Forward Robustness Specification
+
+## Purpose
+
+Deterministic walk-forward robustness gate over a candidate's in-sample range. Generates fold windows strictly confined to `train_start_utc..oos_start_utc`, runs each fold as one independent deterministic Phase 2 `run_backtest()` call, aggregates per-fold metrics into a configurable stability criterion, and persists the outcome. Distinguishes candidates that generalize across in-sample folds from single-window overfits before a candidate may advance past `OUT_OF_SAMPLE_PASSED`. Never re-evaluates or touches the locked OOS window — that remains `oos-write-once-lock`/`monte-carlo-robustness` territory; the one-look invariant covers the whole anti-overfitting architecture, not just OOS storage.
+
+## Requirements
+
+### Requirement: Deterministic Orchestration Over Independently Deterministic Per-Fold Backtests
+
+Fold-window generation, per-fold dispatch order, and result aggregation MUST be pure functions of the campaign's in-sample range and fold configuration — no clock or random reads. Each fold MUST be evaluated by exactly one call to the existing Phase 2 `run_backtest()` (same generated `.ini`/`.set` -> same tester output); the orchestrator MUST NOT depend on, invoke, or require the native MT5 optimizer.
+
+#### Scenario: Byte-identical orchestration replay
+- GIVEN the same in-sample range, fold config, and candidate parameters
+- WHEN the walk-forward orchestration runs twice
+- THEN both runs generate identical fold windows, dispatch folds in the same order, and produce byte-identical aggregated results
+
+#### Scenario: Per-fold backtest is a single deterministic run
+- GIVEN a generated fold window and the candidate's `.set` file
+- WHEN that fold is evaluated
+- THEN exactly one `run_backtest()` call executes for that fold, and no native MT5 optimizer sweep is invoked anywhere in the path
+
+### Requirement: In-Sample Fold Confinement Is Load-Bearing
+
+Every fold window MUST lie strictly within `train_start_utc..oos_start_utc`. A fold window that would intersect or cross `oos_start_utc` MUST be rejected (fail-closed), never clamped or silently truncated into the locked OOS range.
+
+#### Scenario: All generated folds lie within the in-sample range
+- GIVEN a campaign's `train_start_utc`, `oos_start_utc`, and a fold configuration
+- WHEN fold windows are generated
+- THEN every fold's start and end timestamps satisfy `train_start_utc <= fold_start` and `fold_end <= oos_start_utc`
+
+#### Scenario: A fold crossing oos_start_utc is rejected
+- GIVEN a fold configuration that would produce a window extending past `oos_start_utc`
+- WHEN fold generation runs
+- THEN it fails closed with a typed error and no fold windows are produced or dispatched
+
+### Requirement: Configurable, Deterministic Aggregate Pass Criterion
+
+The pass criterion MUST be a pure function `(fold_results) -> passed` with no clock or random reads, campaign-configurable, with a documented default.
+
+#### Scenario: Default criterion evaluated
+- GIVEN a candidate's fold results and no campaign-specific criterion override
+- WHEN the criterion is evaluated
+- THEN the documented default stability rule is applied and a boolean `passed` is returned
+
+#### Scenario: Criterion is deterministic and campaign-configurable
+- GIVEN two campaigns with different configured criteria evaluating equivalent fold results
+- WHEN each is evaluated
+- THEN each applies only its own campaign's criterion, and repeated evaluation of identical fold results yields the same outcome every time
+
+### Requirement: Single-Transaction Gate Atomicity and Guards
+
+The gate MUST validate `candidate.campaign_id == campaign.id` before any write, raising a typed ownership error otherwise. It MUST raise loudly, before touching `conn`, if called while `conn` is already inside an open transaction. It MUST call the standalone `enforce_campaign_limits()` before, and outside, its own atomic block. It MUST then perform the candidate-state UPDATE, `transition_log` append(s), and the `walk_forward_results` insert inside exactly ONE `with transaction(conn):` block; a mid-write failure MUST roll back all of it, leaving the candidate at its prior state with no orphaned rows, and a retried call MUST be safe.
+
+#### Scenario: Ownership mismatch rejected before any write
+- GIVEN a candidate whose `campaign_id` does not match the target campaign
+- WHEN the walk-forward gate is evaluated
+- THEN a typed ownership error is raised and no row is written
+
+#### Scenario: Called inside an open transaction fails loudly
+- GIVEN `conn` already has an open transaction
+- WHEN the walk-forward gate is invoked
+- THEN it raises immediately, before any statement executes
+
+#### Scenario: Mid-write failure rolls back completely and retry succeeds
+- GIVEN the candidate-state UPDATE and `transition_log` append succeeded but the `walk_forward_results` insert fails before commit
+- WHEN the transaction rolls back
+- THEN the candidate remains `OUT_OF_SAMPLE_PASSED`, no `walk_forward_results` row exists, and re-invoking the gate with the same inputs succeeds and produces exactly one evidence row
+
+### Requirement: Fail-Closed on Degenerate Fold Input or Per-Fold Failure
+
+Degenerate inputs — fewer than the configured minimum fold count, a fold with insufficient trades, or a per-fold backtest execution failure — MUST fail closed by raising a typed error. Such a failure is INCONCLUSIVE (an infrastructure or insufficient-data condition), NOT a criterion FAIL: it MUST NOT transition the candidate, MUST NOT write a `walk_forward_results` row, and MUST leave the candidate at `OUT_OF_SAMPLE_PASSED` so a later retry (once the cause is resolved) is safe. This deliberately distinguishes an infrastructure/degenerate failure from a genuine criterion failure — only a conclusive criterion evaluation may drive `CANDIDATE_REJECTED`, since a post-OOS rejection irreversibly ends the campaign and must never be triggered by a transient tester error. No partial or silent-pass result is ever produced.
+
+#### Scenario: Too few folds raises without mutation
+- GIVEN a fold configuration producing fewer folds than the configured minimum
+- WHEN orchestration runs
+- THEN it fails closed with a typed error, no `walk_forward_results` row is written, and the candidate remains `OUT_OF_SAMPLE_PASSED`
+
+#### Scenario: A fold with insufficient trades raises without mutation
+- GIVEN a fold whose backtest produces fewer trades than the configured minimum
+- WHEN aggregation is attempted
+- THEN it fails closed with a typed error rather than computing a criterion over insufficient data, no evidence row is written, and the candidate remains `OUT_OF_SAMPLE_PASSED`
+
+#### Scenario: A per-fold backtest failure raises without mutation and is retry-safe
+- GIVEN one fold's `run_backtest()` call raises or errors
+- WHEN orchestration is running the fold sequence
+- THEN the whole walk-forward evaluation fails closed with a typed error, no partial fold set is silently aggregated into a pass, the candidate is NOT transitioned (stays `OUT_OF_SAMPLE_PASSED`), no `walk_forward_results` row is written, and re-invoking the gate after the cause is resolved is safe
+
+### Requirement: walk_forward_results Persistence Contract
+
+`walk_forward_results` MUST be a STRICT SQLite table with `UNIQUE(candidate_id)` referencing `candidates(id)`, storing the fold windows, per-fold metrics (JSON), the aggregate stability metric, `passed`, and `recorded_at_utc`. Migration 005 MUST be additive and forward-only.
+
+#### Scenario: First evaluation insert succeeds
+- GIVEN a candidate with no existing `walk_forward_results` row
+- WHEN the gate records its evaluation
+- THEN exactly one row is inserted with fold windows, per-fold metrics, aggregate metric, `passed`, and `recorded_at_utc`
+
+#### Scenario: Second insert for the same candidate rejected
+- GIVEN a candidate already has a `walk_forward_results` row
+- WHEN a second insert is attempted for that `candidate_id`
+- THEN it is rejected by the `UNIQUE(candidate_id)` constraint
+
+#### Scenario: Migration is additive
+- GIVEN the Phase 4/5-slice-1 schema is present
+- WHEN migration 005 runs
+- THEN `schema_version` increments, `walk_forward_results` exists, and all prior tables/rows are unchanged
+
+### Requirement: No New MT5 Execution Path; Research-Terminal Isolation Unaffected
+
+The orchestrator MUST NOT define, import, or expose any order-mutation symbol (`order_send`, `order_check`, `order_calc_*`, `Buy(`, `Sell(`), and MUST launch fold backtests only through the existing `research`-terminal guard/launch choke point (unchanged from Phase 2/4).
+
+#### Scenario: Structural source-scan stays green
+- GIVEN the walk-forward module tree
+- WHEN the structural source-scan test runs
+- THEN it finds no forbidden trade/order-mutation symbols anywhere under the new module(s)
+
+#### Scenario: Fold backtests run only on research terminals
+- GIVEN a fold's `run_backtest()` dispatch
+- WHEN it launches the MT5 tester
+- THEN it goes through the existing `guard.approve()`/`process.launch()` choke point and only ever targets a `research`-mode terminal

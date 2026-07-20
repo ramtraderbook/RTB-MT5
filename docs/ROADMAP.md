@@ -10,7 +10,7 @@ file is updated as each phase's PRs land.
 | 2 | Strategy Tester Runner (minimal safe vertical) | `phase-2-strategy-tester` | **Done** |
 | 3 | Persistence & Analytics (SQLite storage, deterministic analytics, baselines) | `phase-3-persistence-analytics` | **Done** |
 | 4 | Campaign state machine + OOS write-once lock | `phase-4-campaign-state-machine` (+ `-4b-resilience-hardening`, `-4c-real-terminal-compat`) | **Done** |
-| 5 | Robustness engines (walk-forward, sensitivity, Monte-Carlo) | `phase-5-monte-carlo-robustness` (Monte-Carlo) | **In progress** — Monte-Carlo done; walk-forward + sensitivity pending |
+| 5 | Robustness engines (walk-forward, sensitivity, Monte-Carlo) | `phase-5-monte-carlo-robustness`, `campaign-walk-forward` | **In progress** — Monte-Carlo + walk-forward done; sensitivity pending |
 | 6 | Approved-package freezing (`APPROVED_FOR_DEMO`) | — | Not yet designed |
 | 7 | Demo/real audit tooling (System B) | — | Not yet designed |
 | 8 | Frontend (React + FastAPI), MLflow, skfolio portfolio | — | Not yet designed |
@@ -152,7 +152,7 @@ the first live-terminal validation (relative `Expert=`, `/portable`,
 absolute paths, `.htm` report resolution, per-terminal portable flag,
 cold-start IPC timeout).
 
-## Phase 5 — Robustness engines  ⏳ (Monte-Carlo done)
+## Phase 5 — Robustness engines  ⏳ (Monte-Carlo + walk-forward done; sensitivity remaining)
 
 Tracked as SDD change `phase-5-monte-carlo-robustness`
 (`openspec/changes/archive/2026-07-20-phase-5-monte-carlo-robustness/`).
@@ -171,9 +171,34 @@ fires the migration-002 trigger). New STRICT `monte_carlo_results` table
 (migration 004). Cleared a full **Judgment Day + 4R** review: a CRITICAL
 gate two-transaction atomicity gap and a Monte-Carlo dropout math bug
 (streak/expectancy distortion) both fixed and iterated to green; verify
-PASS (746 tests). **Deferred (not started):** walk-forward (needs the
-tester optimization sweep, not yet built) and parameter sensitivity
-(needs real-terminal orchestration).
+PASS (746 tests).
+
+**Walk-forward — done** (SDD change `campaign-walk-forward`,
+`openspec/changes/archive/2026-07-20-campaign-walk-forward/`). New package
+`rtb.walkforward`: a pure rolling fold-window generator (N=5,
+non-overlapping, pinned arithmetic) **confined to the in-sample range
+`train_start_utc..oos_start_utc`** — folds never touch the locked OOS
+window, preserving the one-look invariant beyond the storage lock. Each
+fold loops the existing tester `run_backtest()` (no native optimizer —
+deterministic orchestration over N deterministic single backtests). Gate
+`campaign.walk_forward_gate` mirrors the Monte-Carlo gate (single atomic
+transaction, standalone limits, ownership + fold-confinement guards, OOS
+lock preserved). Default stability criterion targets the one-lucky-window
+failure mode (`profitable_fold_fraction ≥ 0.6 AND total_net_profit > 0 AND
+max_fold_profit_share ≤ 0.65`). Per-fold failure = abort-and-raise, no
+mutation, retry-safe. Migration 005 `walk_forward_results`. Cleared a full
+**Judgment Day + 4R** (no CRITICAL; two fix rounds hardened fold
+confinement and criterion validation); verify PASS (851 tests).
+
+> An early exploration **flipped the assumed dependency**: walk-forward
+> and sensitivity do NOT need a native MT5 optimization sweep — looping
+> `run_backtest()` is both simpler and a stronger determinism guarantee.
+
+**Remaining for Phase 5:** parameter **sensitivity** (next SDD change,
+`campaign-sensitivity`). A native MT5 **tester-optimization** sweep is a
+separate, optional later upgrade — deferred and gated on first capturing
+a real optimization-output fixture (avoiding the `report.py`
+format-guessing mistake), and NOT required to complete Phase 5.
 
 ## Phases 6–8 — Planned
 
