@@ -37,12 +37,112 @@ Both writers here use `encoding="utf-16-le"`.
 
 from __future__ import annotations
 
+import math
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
+from rtb.tester.errors import ConfigError
+
 __all__ = ["BacktestConfig", "write_ea_set_file", "write_tester_ini"]
+
+# Matches a newline (`\r`/`\n`) or any other ASCII control character.
+# Any caller-supplied config field VALUE (or `.set` key) matching this
+# is rejected BEFORE it is ever interpolated into an ini/set line —
+# CRLF/INI injection defense (see `_reject_control_characters()`).
+_CONTROL_CHAR_PATTERN = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _reject_control_characters(field: str, value: str) -> None:
+    """Fail-closed defense against CRLF/INI injection: reject `value`
+    if it contains a newline (`\\r`/`\\n`) or any other control
+    character, BEFORE it is interpolated into a single ini/set line
+    and joined with CRLF.
+
+    `_assert_tester_only_keys()` below can only validate the KEY of
+    each line THIS module intentionally builds — it has no way to see
+    additional lines/sections smuggled inside a single caller-supplied
+    field's VALUE (e.g. `symbol="EURUSD\\r\\n[Common]\\r\\nLogin=5"`
+    would otherwise inject a forged `[Common]` section carrying
+    live-account credential keys). Raising here, at the point each
+    field enters the builder, ensures no injected line can ever be
+    written to disk."""
+    if _CONTROL_CHAR_PATTERN.search(value):
+        raise ConfigError(
+            f"refusing to build tester config: field {field!r} contains a "
+            f"newline or other control character ({value!r}); writing it "
+            "verbatim into a single ini/set line could inject additional "
+            "lines/sections (e.g. a forged [Common] section with "
+            "Login/Password/Server) that bypass the tester-only allowlist."
+        )
+
+
+# Valid MT5 Strategy Tester `Model` values (Every tick=0, 1-minute
+# OHLC=1, Open prices only=2, Math calculations=3, Every tick based on
+# real ticks=4). Any other value is refused before a config is built.
+_VALID_MODELS = frozenset({0, 1, 2, 3, 4})
+
+
+def _reject_invalid_deposit(value: object) -> None:
+    """Fail-closed runtime validation for `BacktestConfig.deposit`
+    (change `phase-4b-resilience-hardening`, WU-3): `deposit` is
+    type-HINTED as `float` but Python dataclasses do not enforce type
+    hints at runtime — a caller could pass a `str` (including one
+    carrying an embedded CRLF, e.g. a forged `[Common]` section) and it
+    would be interpolated verbatim into the `Deposit=` ini line by
+    `_build_tester_ini_lines()`, completing the SAME injection class
+    `_reject_control_characters()` defends the 6 string fields against.
+    Requires a real, finite, positive `int`/`float` (`bool` is
+    deliberately excluded — `bool` is a subclass of `int` in Python but
+    is never a meaningful deposit amount)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ConfigError(
+            f"refusing to build tester config: field 'deposit' must be a "
+            f"real number (int or float), got {value!r} "
+            f"({type(value).__name__}); a non-numeric value could smuggle "
+            "control characters/injected lines into the generated .ini."
+        )
+    if not math.isfinite(value) or value <= 0:
+        raise ConfigError(
+            f"refusing to build tester config: field 'deposit' must be a "
+            f"finite, positive number, got {value!r}"
+        )
+
+
+def _reject_invalid_leverage(value: object) -> None:
+    """Fail-closed runtime validation for `BacktestConfig.leverage`
+    (change `phase-4b-resilience-hardening`, WU-3) — same rationale as
+    `_reject_invalid_deposit()`. Requires a real, positive `int`
+    (`bool` excluded)."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ConfigError(
+            f"refusing to build tester config: field 'leverage' must be "
+            f"an integer, got {value!r} ({type(value).__name__}); a "
+            "non-integer value could smuggle control characters/injected "
+            "lines into the generated .ini."
+        )
+    if value <= 0:
+        raise ConfigError(
+            f"refusing to build tester config: field 'leverage' must be "
+            f"a positive integer, got {value!r}"
+        )
+
+
+def _reject_invalid_model(value: object) -> None:
+    """Fail-closed runtime validation for `BacktestConfig.model`
+    (change `phase-4b-resilience-hardening`, WU-3) — same rationale as
+    `_reject_invalid_deposit()`. Requires an `int` (`bool` excluded)
+    that is one of the 5 legitimate MT5 tester model values."""
+    if isinstance(value, bool) or not isinstance(value, int) or value not in _VALID_MODELS:
+        raise ConfigError(
+            f"refusing to build tester config: field 'model' must be one "
+            f"of {sorted(_VALID_MODELS)}, got {value!r} "
+            f"({type(value).__name__}); a non-numeric/out-of-range value "
+            "could smuggle control characters/injected lines into the "
+            "generated .ini."
+        )
 
 # Positive allowlist of every key `write_tester_ini()` may ever emit.
 # Any other key — including every live-account/credential or
@@ -93,6 +193,26 @@ class BacktestConfig:
         """`symbol` with `symbol_suffix` appended — donor-pattern
         broker-suffix handling (e.g. `EURUSD` + `.m` -> `EURUSD.m`)."""
         return f"{self.symbol}{self.symbol_suffix}"
+
+    def __post_init__(self) -> None:
+        """CRLF/INI injection defense in depth: every caller-controlled
+        string field is rejected here, at construction time, if it
+        contains a newline or other control character — BEFORE
+        `write_tester_ini()` ever builds a single ini line from it
+        (see `_reject_control_characters()`).
+
+        `deposit`/`leverage`/`model` (change
+        `phase-4b-resilience-hardening`, WU-3) get the same
+        defense-in-depth treatment via strict runtime numeric/enum
+        validation — they are type-HINTED as `float`/`int`/`int` but,
+        unlike the string fields above, were never runtime-checked, so
+        a `str` value (including one carrying an embedded CRLF) could
+        reach `_build_tester_ini_lines()` unchecked."""
+        for field_name in ("expert", "symbol", "symbol_suffix", "period", "report", "currency"):
+            _reject_control_characters(field_name, getattr(self, field_name))
+        _reject_invalid_deposit(self.deposit)
+        _reject_invalid_leverage(self.leverage)
+        _reject_invalid_model(self.model)
 
 
 def _build_tester_ini_lines(config: BacktestConfig) -> list[str]:
@@ -151,7 +271,16 @@ def write_ea_set_file(inputs: Mapping[str, object], path: str | Path) -> Path:
     keys/values — nothing added, nothing dropped (spec
     `backtest-single-run`, requirement ".set reflects only requested
     EA inputs"). UTF-16LE encoded, same as the `.ini` writer above."""
-    lines = [f"{key}={value}" for key, value in inputs.items()]
+    lines: list[str] = []
+    for key, value in inputs.items():
+        value_text = str(value)
+        # CRLF/INI injection defense, same discipline as
+        # `BacktestConfig.__post_init__` above: a `.set` key or value
+        # carrying an embedded newline could otherwise inject
+        # additional lines into the generated `.set` file.
+        _reject_control_characters(f".set key {key!r}", str(key))
+        _reject_control_characters(f".set value for key {key!r}", value_text)
+        lines.append(f"{key}={value_text}")
 
     path = Path(path)
     content = "\r\n".join(lines)

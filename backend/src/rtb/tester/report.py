@@ -116,6 +116,33 @@ _DEAL_COLUMNS = (
 _DRAWDOWN_PATTERN = re.compile(r"^\s*(-?[\d\s.,]+)\s*\(\s*(-?[\d.,]+)\s*%\s*\)\s*$")
 _ENCODING_DECLARATION_PATTERN = re.compile(rb'encoding=["\']([\w-]+)["\']')
 
+# Matches an English/US-formatted number using comma as the
+# thousands-GROUPING separator and a dot as the decimal separator
+# (e.g. `1,234.56`, `-1,234,567.89`) — deliberately narrow:
+# every comma-separated group after the first MUST be exactly three
+# digits. A EU-style decimal-comma value (e.g. `1234,56`) never
+# matches this (its lone group has only two digits), so it falls
+# through unchanged to `float()` below and still fails closed with
+# `ReportParseError`, exactly as before this fix — EU decimal-comma
+# support is intentionally deferred until validated against a real
+# captured MT5 report (see this module's docstring, "Fixture
+# provenance": no research terminal is installed here yet).
+#
+# The decimal part (`\.\d+`) is MANDATORY (change
+# `phase-4b-resilience-hardening`, WU-3; backlog #2877, gap 3(b)): a
+# grouped value with NO decimal point (e.g. `1,234` or `10,000`) is
+# genuinely AMBIGUOUS with an EU-style value using `,` as a decimal
+# separator on a 3+-digit fraction — an earlier version of this pattern
+# made the decimal part optional and silently parsed `1,234` as
+# `1234.0`, which a re-judge pass flagged as a silent-wrong regression
+# (a fail-closed parser must never guess between two plausible
+# readings). A no-decimal-point grouped value now falls through
+# unchanged to the bare `float()` call below, which raises `ValueError`
+# on the un-stripped comma and is wrapped in `ReportParseError` —
+# fail-closed restored, matching this pattern's ORIGINAL pre-thousands-
+# separator-fix behavior for that specific ambiguous shape.
+_US_THOUSANDS_GROUPED_PATTERN = re.compile(r"^-?\d{1,3}(,\d{3})+\.\d+$")
+
 
 @dataclass(frozen=True, slots=True)
 class BacktestMetrics:
@@ -315,6 +342,8 @@ def _extract_metric_pairs(row: dict[int, str]) -> dict[str, str]:
 
 def _parse_float(value: str, *, field: str, path: object) -> float:
     normalized = value.replace("\xa0", "").replace(" ", "")
+    if _US_THOUSANDS_GROUPED_PATTERN.match(normalized):
+        normalized = normalized.replace(",", "")
     try:
         return float(normalized)
     except ValueError as exc:
