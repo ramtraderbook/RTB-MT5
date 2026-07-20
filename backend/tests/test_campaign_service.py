@@ -27,6 +27,7 @@ import pytest
 from rtb.campaign import machine
 from rtb.campaign.errors import (
     CampaignClosedError,
+    CandidateOwnershipError,
     IllegalTransitionError,
     OOSWriteOnceViolationError,
 )
@@ -103,7 +104,13 @@ def _make_candidate_at_state(
     seeding a matching `passed=1` `oos_results` row FIRST when `state`
     is one of the post-OOS states (FIX 4 requires that same-campaign/
     -candidate evidence for ALL post-OOS states, not just
-    `OUT_OF_SAMPLE_PASSED`)."""
+    `OUT_OF_SAMPLE_PASSED`). Change `phase-4b-resilience-hardening`
+    (WU-4) migration 003 additionally requires the candidate to be
+    OPTIMIZED (and owned by this same campaign, already true here) AT
+    THE MOMENT of the `oos_results` INSERT -- so this force-sets the
+    candidate to `OPTIMIZED` via a raw `UPDATE` immediately before
+    seeding that row, mirroring exactly what the legitimate
+    `record_oos_result()` path does."""
     candidate = CandidateRepository(conn).create(
         campaign_id=campaign_row_id,
         candidate_id=candidate_id,
@@ -116,6 +123,9 @@ def _make_candidate_at_state(
     if state == candidate.state:
         return candidate
     if state in _POST_OOS_STATES:
+        conn.execute(
+            "UPDATE candidates SET state = 'OPTIMIZED' WHERE id = ?", (candidate.id,)
+        )
         conn.execute(
             "INSERT INTO oos_results (campaign_id, candidate_id, backtest_id, passed, "
             "metrics_json, recorded_at_utc) VALUES (?, ?, NULL, 1, '{}', "
@@ -615,3 +625,102 @@ class TestCampaignMustBeActive:
             )
 
         assert OOSResultRepository(conn).locked(campaign.id) is False
+
+
+class TestGuard5CandidateOwnership:
+    """WU-4 (change `phase-4b-resilience-hardening`, folded-in Phase 4
+    Judgment Day residual #2, Engram `rtb-mt5/phase4-judgment-day`):
+    `record_oos_result()` asserts `candidate.campaign_id == campaign.id`
+    as GUARD 5 -- LAST, after guards 1-4 -- raising the TYPED
+    `CandidateOwnershipError` instead of letting a raw
+    `sqlite3.IntegrityError` (or, worse, a silently-wrong INSERT tying
+    the evidence to the wrong campaign) reach the caller."""
+
+    def test_candidate_from_a_different_campaign_raises_typed_ownership_error(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign_a = _make_campaign(conn, campaign_id="camp_owner_a")
+        campaign_b = _make_campaign(conn, campaign_id="camp_owner_b")
+        candidate_b = _make_optimized_candidate(conn, campaign_b.id, candidate_id="cand_owner_b")
+
+        with pytest.raises(CandidateOwnershipError):
+            record_oos_result(
+                conn,
+                campaign=campaign_a,
+                candidate=candidate_b,
+                usage=_SAFE_USAGE,
+                passed=True,
+                backtest_id=None,
+                metrics_json="{}",
+                now_utc="2022-02-01T00:00:00Z",
+            )
+
+        # No mutation: neither campaign's OOS lock is touched, and the
+        # foreign candidate's state is unchanged.
+        assert OOSResultRepository(conn).locked(campaign_a.id) is False
+        assert OOSResultRepository(conn).locked(campaign_b.id) is False
+        reloaded = CandidateRepository(conn).get("cand_owner_b")
+        assert reloaded.state == CandidateState.OPTIMIZED.value
+
+    def test_ownership_error_is_typed_not_a_raw_integrity_error(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """Explicitly proves the mismatch surfaces as the domain-typed
+        error, never a raw `sqlite3.IntegrityError` bubbling up from the
+        DB layer -- the exact residual the JD flagged."""
+        campaign_a = _make_campaign(conn, campaign_id="camp_owner_typed_a")
+        campaign_b = _make_campaign(conn, campaign_id="camp_owner_typed_b")
+        candidate_b = _make_optimized_candidate(
+            conn, campaign_b.id, candidate_id="cand_owner_typed_b"
+        )
+
+        try:
+            record_oos_result(
+                conn,
+                campaign=campaign_a,
+                candidate=candidate_b,
+                usage=_SAFE_USAGE,
+                passed=True,
+                backtest_id=None,
+                metrics_json="{}",
+                now_utc="2022-02-01T00:00:00Z",
+            )
+            pytest.fail("expected CandidateOwnershipError")
+        except sqlite3.IntegrityError:
+            pytest.fail("ownership mismatch leaked as a raw sqlite3.IntegrityError")
+        except CandidateOwnershipError:
+            pass
+
+
+class TestLegitimateOwnedOptimizedCandidateStillWorksRegression:
+    """WU-4 regression guard: guard 5 must not disturb the legitimate
+    one-look path -- an OPTIMIZED candidate genuinely owned by the SAME
+    campaign still records successfully end-to-end (oos_results row +
+    candidate advance + audit log), exactly as before this change."""
+
+    def test_same_campaign_optimized_candidate_still_records_successfully(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_owner_legit")
+        candidate = _make_optimized_candidate(conn, campaign.id, candidate_id="cand_owner_legit")
+
+        updated, oos_result = record_oos_result(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            usage=_SAFE_USAGE,
+            passed=True,
+            backtest_id=None,
+            metrics_json="{}",
+            now_utc="2022-02-01T00:00:00Z",
+        )
+
+        assert updated.state == CandidateState.OUT_OF_SAMPLE_PASSED.value
+        assert oos_result.campaign_id == campaign.id
+        assert oos_result.candidate_id == candidate.id
+        assert OOSResultRepository(conn).locked(campaign.id) is True
+        rows = conn.execute(
+            "SELECT to_state FROM transition_log WHERE campaign_id = ? ORDER BY id",
+            (campaign.id,),
+        ).fetchall()
+        assert rows == [(CandidateState.OUT_OF_SAMPLE_PASSED.value,)]

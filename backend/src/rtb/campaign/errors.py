@@ -41,6 +41,18 @@ a distinct, storage-layer exception type and is never confused with
   `transition_log` row, in the same transaction (spec `campaign-limits`,
   requirement "Exceeding Any Limit Deterministically Rejects the
   Campaign").
+- `CandidateOwnershipError`: raised by
+  `rtb.campaign.service.record_oos_result()` as GUARD 5 -- the LAST
+  guard, added AFTER guards 1-4 so existing guard-order error precedence
+  is untouched (change `phase-4b-resilience-hardening`, WU-4, folded-in
+  Phase 4 Judgment Day residual #2, Engram
+  `rtb-mt5/phase4-judgment-day`) -- when `candidate.campaign_id !=
+  campaign.id`. Before this guard existed, that mismatch only surfaced
+  as a raw `sqlite3.IntegrityError` bubbling up from the `oos_results`
+  INSERT (caught and re-raised as
+  `OOSWriteOnceViolationError` only for the write-once race case, never
+  for a genuine ownership mismatch) -- this typed error makes the
+  mismatch explicit and fails BEFORE any mutation is attempted.
 """
 
 from __future__ import annotations
@@ -49,6 +61,7 @@ __all__ = [
     "CampaignClosedError",
     "CampaignError",
     "CampaignLimitExceededError",
+    "CandidateOwnershipError",
     "IllegalTransitionError",
     "MissingLimitsError",
     "OOSWriteOnceViolationError",
@@ -85,3 +98,11 @@ class CampaignLimitExceededError(CampaignError):
     """One of the six campaign limits was exceeded — raised AFTER the
     campaign has already been rejected (`CAMPAIGN_REJECTED`) and the
     audit `transition_log` row appended, in the same transaction."""
+
+
+class CandidateOwnershipError(CampaignError):
+    """`record_oos_result()`'s GUARD 5 (LAST): `candidate.campaign_id`
+    does not match `campaign.id` — no mutation performed. Replaces what
+    would otherwise surface as a raw `sqlite3.IntegrityError` from the
+    `oos_results` INSERT with an explicit, typed, fail-before-any-write
+    error."""

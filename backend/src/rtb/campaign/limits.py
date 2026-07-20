@@ -48,6 +48,7 @@ from dataclasses import dataclass
 
 from rtb.campaign.errors import CampaignLimitExceededError, MissingLimitsError
 from rtb.storage.campaigns import REQUIRED_LIMIT_KEYS, Campaign, TransitionLogRepository
+from rtb.storage.db import transaction
 
 __all__ = [
     "CampaignLimits",
@@ -153,33 +154,59 @@ def enforce_campaign_limits(
     """Check `campaign`'s limits against `usage`. If any limit is
     violated (first-violation-wins, deterministic order): reject the
     campaign (`UPDATE campaigns SET state = 'CAMPAIGN_REJECTED'`) and
-    append ONE `transition_log` audit row with
-    `reason='limit:<name>'`, BOTH in the same transaction -- the
-    `UPDATE` is left uncommitted on `conn` and is committed together
-    with the log `INSERT` by
-    `TransitionLogRepository.append()`'s single `commit()` call, so
-    either both writes land or (on any error before that commit)
-    neither does -- then raises `CampaignLimitExceededError`. No-op
-    (returns normally, no mutation) if no limit is violated (spec
-    `campaign-limits`, requirement "Exceeding Any Limit Deterministically
-    Rejects the Campaign")."""
+    append ONE `transition_log` audit row with `reason='limit:<name>'`,
+    atomically in ONE `transaction()` (change
+    `phase-4b-resilience-hardening`, WU-1) -- either both writes land or
+    (on any error before that transaction's commit) neither does -- then
+    raises `CampaignLimitExceededError` AFTER that transaction has
+    already committed. No-op (returns normally, no mutation) if no limit
+    is violated (spec `campaign-limits`, requirement "Exceeding Any Limit
+    Deterministically Rejects the Campaign").
+
+    FAIL-LOUD GUARD (WU-1): raises `RuntimeError` immediately -- before
+    touching `conn` at all -- if `conn` is ALREADY inside an open
+    transaction at entry. This function's rejection MUST durably commit
+    even though it goes on to raise `CampaignLimitExceededError`
+    afterward -- if this call merely JOINED an already-open outer
+    transaction (instead of OWNING its own `BEGIN IMMEDIATE`/`COMMIT`),
+    the caller's own subsequent, unhandled raise (this function's own,
+    propagating up) would let the OUTER transaction's eventual rollback
+    undo the rejection this function just "committed". Every current
+    caller (`rtb.campaign.machine.transition()`,
+    `rtb.campaign.service.record_oos_result()`) already calls this as a
+    GUARD, before opening its own transaction -- so `conn.in_transaction`
+    is `False` at every legitimate call site today; this guard exists to
+    keep it that way, fail-closed, rather than silently letting a future
+    caller break the "rejection survives the raise" guarantee."""
+    if conn.in_transaction:
+        raise RuntimeError(
+            "enforce_campaign_limits() must be called OUTSIDE any transaction "
+            "already open on `conn` -- it needs to OWN its own BEGIN "
+            "IMMEDIATE/COMMIT so a rejection it commits survives even though "
+            "it goes on to raise CampaignLimitExceededError afterward; calling "
+            "it from inside a caller's own `with transaction(conn):` would let "
+            "that caller's eventual rollback (triggered by this same raise) "
+            "undo the rejection this function just committed"
+        )
+
     limits = CampaignLimits.from_mapping(campaign.limits)
     violated = first_violated_limit(limits, usage)
     if violated is None:
         return
 
-    conn.execute(
-        "UPDATE campaigns SET state = 'CAMPAIGN_REJECTED' WHERE id = ?",
-        (campaign.id,),
-    )
-    TransitionLogRepository(conn).append(
-        campaign_id=campaign.id,
-        candidate_id=None,
-        from_state=campaign.state,
-        to_state="CAMPAIGN_REJECTED",
-        reason=f"limit:{violated}",
-        occurred_at_utc=now_utc,
-    )
+    with transaction(conn):
+        conn.execute(
+            "UPDATE campaigns SET state = 'CAMPAIGN_REJECTED' WHERE id = ?",
+            (campaign.id,),
+        )
+        TransitionLogRepository(conn).append(
+            campaign_id=campaign.id,
+            candidate_id=None,
+            from_state=campaign.state,
+            to_state="CAMPAIGN_REJECTED",
+            reason=f"limit:{violated}",
+            occurred_at_utc=now_utc,
+        )
     raise CampaignLimitExceededError(
         f"campaign {campaign.campaign_id!r} exceeded limit {violated!r}"
     )

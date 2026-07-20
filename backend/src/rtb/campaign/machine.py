@@ -27,9 +27,10 @@ evaluated in this exact sequence:
      both map to an empty `frozenset`.
 
 On success: one `UPDATE candidates SET state = ?` and one
-`transition_log` append, both in the same transaction (the `UPDATE` is
-left uncommitted on `conn`, committed together with the log `INSERT`
-by `TransitionLogRepository.append()`'s single `commit()` call).
+`transition_log` append, both inside ONE `with transaction(conn):`
+block (change `phase-4b-resilience-hardening`, WU-1) — a failure on the
+log append rolls back the `UPDATE` too, never leaving a torn/partial
+transition.
 
 `now_utc` and `reason` are ALWAYS caller-supplied -- this module never
 reads a wall clock or a random source, so identical inputs always
@@ -56,6 +57,7 @@ from rtb.campaign.errors import (
 from rtb.campaign.limits import CampaignUsage, enforce_campaign_limits
 from rtb.campaign.states import CANDIDATE_TRANSITIONS, CampaignState, CandidateState
 from rtb.storage.campaigns import Campaign, Candidate, TransitionLogRepository
+from rtb.storage.db import transaction
 
 __all__ = ["transition"]
 
@@ -100,15 +102,18 @@ def transition(
             f"{sorted(s.value for s in legal_targets) or 'none (terminal state)'})"
         )
 
-    conn.execute("UPDATE candidates SET state = ? WHERE id = ?", (target.value, candidate.id))
-    TransitionLogRepository(conn).append(
-        campaign_id=campaign.id,
-        candidate_id=candidate.id,
-        from_state=current.value,
-        to_state=target.value,
-        reason=reason,
-        occurred_at_utc=now_utc,
-    )
+    with transaction(conn):
+        conn.execute(
+            "UPDATE candidates SET state = ? WHERE id = ?", (target.value, candidate.id)
+        )
+        TransitionLogRepository(conn).append(
+            campaign_id=campaign.id,
+            candidate_id=candidate.id,
+            from_state=current.value,
+            to_state=target.value,
+            reason=reason,
+            occurred_at_utc=now_utc,
+        )
 
     return Candidate(
         id=candidate.id,

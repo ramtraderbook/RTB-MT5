@@ -98,7 +98,14 @@ def _make_candidate(
     `oos_results` row FIRST when `state` is one of the post-OOS states
     (the `candidates_oos_passed_requires_passed_result` trigger, FIX 4,
     now requires that same-campaign/-candidate evidence for ALL post-OOS
-    states, not just `OUT_OF_SAMPLE_PASSED`)."""
+    states, not just `OUT_OF_SAMPLE_PASSED`). Change
+    `phase-4b-resilience-hardening` (WU-4) migration 003 additionally
+    requires the candidate to be OPTIMIZED (and owned by this same
+    campaign, already true here) AT THE MOMENT of the `oos_results`
+    INSERT -- so this force-sets the candidate to `OPTIMIZED` via a raw
+    `UPDATE` immediately before seeding that row, mirroring exactly what
+    the legitimate `record_oos_result()` path does (insert the evidence
+    while the candidate is still OPTIMIZED, THEN advance its state)."""
     candidate = CandidateRepository(conn).create(
         campaign_id=campaign_row_id,
         candidate_id=candidate_id,
@@ -111,6 +118,9 @@ def _make_candidate(
     if state == candidate.state:
         return candidate
     if state in _POST_OOS_STATES:
+        conn.execute(
+            "UPDATE candidates SET state = 'OPTIMIZED' WHERE id = ?", (candidate.id,)
+        )
         conn.execute(
             "INSERT INTO oos_results (campaign_id, candidate_id, backtest_id, passed, "
             "metrics_json, recorded_at_utc) VALUES (?, ?, NULL, 1, '{}', "

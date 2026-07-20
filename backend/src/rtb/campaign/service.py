@@ -21,13 +21,12 @@ every source and every caller. This function runs in ONE transaction:
      `campaign-state-machine`, requirement "Pre-OOS Failures Are
      Per-Candidate; Post-OOS-Touch Failures Reject the Campaign").
 
-All of the above lands in a SINGLE `sqlite3` implicit transaction: every
-statement before the final one is left uncommitted on `conn`, and the
-LAST `TransitionLogRepository.append()` call's own `commit()` lands
-everything together -- the same "leave prior writes uncommitted, let
-the final repo call commit" pattern PR2's `machine.transition()` and
-`limits.enforce_campaign_limits()` already use. This function
-deliberately does NOT call the storage layer's private
+All of the above lands in ONE explicit `with transaction(conn):` block
+(change `phase-4b-resilience-hardening`, WU-1, spec
+`storage-transactions`): every statement runs inside it, and a failure
+at ANY point rolls back everything already written by this call --
+never an orphaned `oos_results` row with no matching candidate/campaign
+state change. This function deliberately does NOT call the storage layer's private
 `OOSResultRepository._record()` (which commits immediately after its
 own `INSERT`) -- using it here would split the oos_results write into
 its own separate transaction, ahead of the candidate/campaign state
@@ -54,6 +53,19 @@ task 3.3, for the same fail-closed discipline):
   4. Candidate must be `OPTIMIZED` -- the only legal source state for
      `OUT_OF_SAMPLE_PASSED` in `rtb.campaign.states.CANDIDATE_TRANSITIONS`
      -- else `IllegalTransitionError`.
+  5. Candidate must belong to `campaign` -- `candidate.campaign_id ==
+     campaign.id` -- else `CandidateOwnershipError` (change
+     `phase-4b-resilience-hardening`, WU-4, folded-in Phase 4 Judgment
+     Day residual #2, Engram `rtb-mt5/phase4-judgment-day`). Added LAST,
+     after guards 1-4, so the existing guard-order error precedence for
+     every other case (closed campaign, write-once lock, limits,
+     candidate state) is untouched -- this guard only ever fires for a
+     genuine cross-campaign candidate/campaign pairing, which previously
+     surfaced only as a raw `sqlite3.IntegrityError` from the
+     `oos_results` INSERT (migration 003's
+     `oos_results_insert_requires_owned_optimized_candidate` trigger
+     closes the same fabrication independently at the DB layer, even for
+     raw SQL that bypasses this guard entirely).
 
 On any guard failure: no mutation of any kind (no `INSERT`, no
 `UPDATE`) is ever issued on `conn`.
@@ -96,6 +108,7 @@ import sqlite3
 
 from rtb.campaign.errors import (
     CampaignClosedError,
+    CandidateOwnershipError,
     IllegalTransitionError,
     OOSWriteOnceViolationError,
 )
@@ -108,6 +121,7 @@ from rtb.storage.campaigns import (
     OOSResultRepository,
     TransitionLogRepository,
 )
+from rtb.storage.db import transaction
 
 __all__ = [
     "guard_candidate_generation_allowed",
@@ -158,66 +172,99 @@ def record_oos_result(
             "only an OPTIMIZED candidate may be evaluated against the locked OOS window"
         )
 
+    if candidate.campaign_id != campaign.id:
+        raise CandidateOwnershipError(
+            f"candidate {candidate.candidate_id!r} belongs to campaign row id "
+            f"{candidate.campaign_id!r}, not campaign {campaign.campaign_id!r} "
+            f"(row id {campaign.id!r}): OOS evaluation refused"
+        )
+
     target = CandidateState.OUT_OF_SAMPLE_PASSED if passed else CandidateState.CANDIDATE_REJECTED
 
-    try:
-        cursor = conn.execute(
-            "INSERT INTO oos_results "
-            "(campaign_id, candidate_id, backtest_id, passed, metrics_json, recorded_at_utc) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (campaign.id, candidate.id, backtest_id, int(bool(passed)), metrics_json, now_utc),
-        )
-    except sqlite3.IntegrityError as exc:  # pragma: no cover - race guarded above
-        raise OOSWriteOnceViolationError(
-            f"campaign {campaign.campaign_id!r} refused oos_results insert (race): {exc}"
-        ) from exc
+    # Everything below is ONE atomic unit (change `phase-4b-resilience-hardening`,
+    # WU-1, spec `oos-write-once-lock`, requirement "recording ... is now
+    # atomic; mid-sequence failure rolls back completely, no orphaned
+    # oos_results row"): a failure at ANY point after the `oos_results`
+    # INSERT (e.g. the candidate `UPDATE`, or either `transition_log`
+    # append) rolls back the INSERT too — an orphaned oos_results row can
+    # no longer permanently lock a campaign's OOS after a mid-sequence
+    # crash. The INSERT-before-UPDATE ORDER is preserved byte-for-byte
+    # (JD-approved semantics, see module docstring): the oos_results row
+    # is still written FIRST, while the candidate is still OPTIMIZED, so
+    # migration 002's `candidates_oos_passed_requires_passed_result`
+    # BEFORE UPDATE trigger still sees the same-transaction passed=1 row
+    # when the candidate UPDATE below runs — `transaction()`'s nesting
+    # awareness changes nothing about statement order or visibility
+    # within one transaction, only how the whole sequence commits/rolls
+    # back as a unit.
+    with transaction(conn):
+        try:
+            cursor = conn.execute(
+                "INSERT INTO oos_results "
+                "(campaign_id, candidate_id, backtest_id, passed, metrics_json, "
+                "recorded_at_utc) VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    campaign.id,
+                    candidate.id,
+                    backtest_id,
+                    int(bool(passed)),
+                    metrics_json,
+                    now_utc,
+                ),
+            )
+        except sqlite3.IntegrityError as exc:  # pragma: no cover - race guarded above
+            raise OOSWriteOnceViolationError(
+                f"campaign {campaign.campaign_id!r} refused oos_results insert (race): {exc}"
+            ) from exc
 
-    oos_result = OOSResult(
-        id=cursor.lastrowid,
-        campaign_id=campaign.id,
-        candidate_id=candidate.id,
-        backtest_id=backtest_id,
-        passed=bool(passed),
-        metrics_json=metrics_json,
-        recorded_at_utc=now_utc,
-    )
-
-    conn.execute("UPDATE candidates SET state = ? WHERE id = ?", (target.value, candidate.id))
-
-    if passed:
-        TransitionLogRepository(conn).append(
+        oos_result = OOSResult(
+            id=cursor.lastrowid,
             campaign_id=campaign.id,
             candidate_id=candidate.id,
-            from_state=current.value,
-            to_state=target.value,
-            reason=reason or "oos:passed",
-            occurred_at_utc=now_utc,
+            backtest_id=backtest_id,
+            passed=bool(passed),
+            metrics_json=metrics_json,
+            recorded_at_utc=now_utc,
         )
-    else:
+
         conn.execute(
-            "INSERT INTO transition_log "
-            "(campaign_id, candidate_id, from_state, to_state, reason, occurred_at_utc) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (
-                campaign.id,
-                candidate.id,
-                current.value,
-                target.value,
-                reason or "oos:failed",
-                now_utc,
-            ),
+            "UPDATE candidates SET state = ? WHERE id = ?", (target.value, candidate.id)
         )
-        conn.execute(
-            "UPDATE campaigns SET state = 'CAMPAIGN_REJECTED' WHERE id = ?", (campaign.id,)
-        )
-        TransitionLogRepository(conn).append(
-            campaign_id=campaign.id,
-            candidate_id=None,
-            from_state=campaign.state,
-            to_state="CAMPAIGN_REJECTED",
-            reason="oos:failed",
-            occurred_at_utc=now_utc,
-        )
+
+        if passed:
+            TransitionLogRepository(conn).append(
+                campaign_id=campaign.id,
+                candidate_id=candidate.id,
+                from_state=current.value,
+                to_state=target.value,
+                reason=reason or "oos:passed",
+                occurred_at_utc=now_utc,
+            )
+        else:
+            conn.execute(
+                "INSERT INTO transition_log "
+                "(campaign_id, candidate_id, from_state, to_state, reason, occurred_at_utc) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    campaign.id,
+                    candidate.id,
+                    current.value,
+                    target.value,
+                    reason or "oos:failed",
+                    now_utc,
+                ),
+            )
+            conn.execute(
+                "UPDATE campaigns SET state = 'CAMPAIGN_REJECTED' WHERE id = ?", (campaign.id,)
+            )
+            TransitionLogRepository(conn).append(
+                campaign_id=campaign.id,
+                candidate_id=None,
+                from_state=campaign.state,
+                to_state="CAMPAIGN_REJECTED",
+                reason="oos:failed",
+                occurred_at_utc=now_utc,
+            )
 
     updated_candidate = Candidate(
         id=candidate.id,
