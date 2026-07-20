@@ -1,0 +1,617 @@
+"""Tests for `rtb.campaign.service` (PR3, Phase 5 of change
+`phase-4-campaign-state-machine`) -- the OOS write-once "one look"
+service, the load-bearing invariant slice.
+
+Mandatory RED tests (task 5.1, plus the user-mandated Judgment-Day
+proof list): written before `rtb/campaign/service.py` existed. At that
+point every test in this file failed at collection
+(`ModuleNotFoundError: No module named 'rtb.campaign.service'`). They
+now pass against the implementation.
+
+Covers spec `oos-write-once-lock`, requirements "The Locked OOS May Be
+Evaluated At Most Once Per Campaign", "Touching the OOS Closes
+Candidate Generation for the Campaign", "An Evaluated Candidate Is
+Immutable", and "OOS Result Rows Are Write-Once at the Database Layer";
+and spec `campaign-state-machine`, requirement "Pre-OOS Failures Are
+Per-Candidate; Post-OOS-Touch Failures Reject the Campaign" (OOS
+failure branch).
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from rtb.campaign import machine
+from rtb.campaign.errors import (
+    CampaignClosedError,
+    IllegalTransitionError,
+    OOSWriteOnceViolationError,
+)
+from rtb.campaign.limits import CampaignUsage
+from rtb.campaign.service import (
+    guard_candidate_generation_allowed,
+    guard_candidate_mutable,
+    record_oos_result,
+)
+from rtb.campaign.states import CampaignState, CandidateState
+from rtb.storage import db
+from rtb.storage.campaigns import CampaignRepository, CandidateRepository, OOSResultRepository
+from rtb.storage.errors import OOSWriteOnceViolationError as StorageOOSWriteOnceViolationError
+
+_LIMITS = {
+    "max_candidates": 1000,
+    "max_generations": 1000,
+    "max_optimization_passes": 1000,
+    "max_campaign_runtime_seconds": 1_000_000,
+    "max_parameter_count": 1000,
+    "max_strategy_complexity_score": 1000.0,
+}
+
+# Usage well within every limit above -- the limits guard never fires
+# unless a test deliberately constructs a violating CampaignUsage.
+_SAFE_USAGE = CampaignUsage(
+    candidate_count=1,
+    generation=1,
+    optimization_passes=1,
+    elapsed_runtime_seconds=1.0,
+    parameter_count=1,
+    complexity_score=1.0,
+)
+
+
+@pytest.fixture
+def conn() -> sqlite3.Connection:
+    return db.connect(":memory:")
+
+
+def _make_campaign(conn: sqlite3.Connection, *, campaign_id: str = "camp_s"):
+    return CampaignRepository(conn).create(
+        campaign_id=campaign_id,
+        spec_json="{}",
+        limits=_LIMITS,
+        train_start_utc="2020-01-01T00:00:00Z",
+        train_end_utc="2021-01-01T00:00:00Z",
+        validation_start_utc="2021-01-01T00:00:00Z",
+        validation_end_utc="2021-06-01T00:00:00Z",
+        oos_start_utc="2021-06-01T00:00:00Z",
+        oos_end_utc="2022-01-01T00:00:00Z",
+        created_at_utc="2020-01-01T00:00:00Z",
+    )
+
+
+_POST_OOS_STATES = frozenset(
+    {
+        CandidateState.OUT_OF_SAMPLE_PASSED.value,
+        CandidateState.WALK_FORWARD_PASSED.value,
+        CandidateState.SENSITIVITY_PASSED.value,
+        CandidateState.MONTE_CARLO_PASSED.value,
+        CandidateState.APPROVED_FOR_DEMO.value,
+    }
+)
+
+
+def _make_candidate_at_state(
+    conn: sqlite3.Connection, campaign_row_id: int, *, candidate_id: str, state: str
+):
+    """Test-only construction of a candidate directly AT `state`.
+    `CandidateRepository.create()` only accepts the legitimate initial
+    state (`IDEA`, Judgment Day ROUND-2 FIX 1/2) -- so this inserts at
+    `IDEA` and, if `state` differs, force-sets it via a raw `UPDATE`,
+    seeding a matching `passed=1` `oos_results` row FIRST when `state`
+    is one of the post-OOS states (FIX 4 requires that same-campaign/
+    -candidate evidence for ALL post-OOS states, not just
+    `OUT_OF_SAMPLE_PASSED`)."""
+    candidate = CandidateRepository(conn).create(
+        campaign_id=campaign_row_id,
+        candidate_id=candidate_id,
+        params_json='{"period": 14}',
+        generation=1,
+        parameter_count=5,
+        complexity_score=1.0,
+        created_at_utc="2020-01-01T00:00:00Z",
+    )
+    if state == candidate.state:
+        return candidate
+    if state in _POST_OOS_STATES:
+        conn.execute(
+            "INSERT INTO oos_results (campaign_id, candidate_id, backtest_id, passed, "
+            "metrics_json, recorded_at_utc) VALUES (?, ?, NULL, 1, '{}', "
+            "'2020-01-01T00:00:00Z')",
+            (campaign_row_id, candidate.id),
+        )
+    conn.execute("UPDATE candidates SET state = ? WHERE id = ?", (state, candidate.id))
+    conn.commit()
+    return CandidateRepository(conn).get(candidate_id)
+
+
+def _make_optimized_candidate(
+    conn: sqlite3.Connection, campaign_row_id: int, *, candidate_id: str = "cand_s"
+):
+    return _make_candidate_at_state(
+        conn, campaign_row_id, candidate_id=candidate_id, state=CandidateState.OPTIMIZED.value
+    )
+
+
+class TestOneLookRecordsExactlyOnce:
+    """Spec `oos-write-once-lock`, requirement "The Locked OOS May Be
+    Evaluated At Most Once Per Campaign" -- the SINGLE "one look" entry,
+    the ONLY way a candidate enters `OUT_OF_SAMPLE_PASSED`."""
+
+    def test_first_evaluation_succeeds_and_enters_out_of_sample_passed(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_one_look")
+        candidate = _make_optimized_candidate(conn, campaign.id)
+
+        updated, oos_result = record_oos_result(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            usage=_SAFE_USAGE,
+            passed=True,
+            backtest_id=None,
+            metrics_json="{}",
+            now_utc="2022-02-01T00:00:00Z",
+        )
+
+        assert updated.state == CandidateState.OUT_OF_SAMPLE_PASSED.value
+        assert oos_result.campaign_id == campaign.id
+        assert oos_result.candidate_id == candidate.id
+        assert oos_result.passed is True
+        assert OOSResultRepository(conn).locked(campaign.id) is True
+
+    def test_second_record_for_same_campaign_refused_at_service_guard(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_second_look")
+        candidate1 = _make_optimized_candidate(conn, campaign.id, candidate_id="cand_first")
+        candidate2 = _make_optimized_candidate(conn, campaign.id, candidate_id="cand_second")
+        record_oos_result(
+            conn,
+            campaign=campaign,
+            candidate=candidate1,
+            usage=_SAFE_USAGE,
+            passed=True,
+            backtest_id=None,
+            metrics_json="{}",
+            now_utc="2022-02-01T00:00:00Z",
+        )
+
+        with pytest.raises(OOSWriteOnceViolationError):
+            record_oos_result(
+                conn,
+                campaign=campaign,
+                candidate=candidate2,
+                usage=_SAFE_USAGE,
+                passed=True,
+                backtest_id=None,
+                metrics_json="{}",
+                now_utc="2022-02-02T00:00:00Z",
+            )
+
+        # No second oos_results row exists.
+        count = conn.execute("SELECT COUNT(*) FROM oos_results").fetchone()[0]
+        assert count == 1
+        # candidate2 was never advanced past OPTIMIZED.
+        reloaded = CandidateRepository(conn).get("cand_second")
+        assert reloaded.state == CandidateState.OPTIMIZED.value
+
+    def test_second_record_also_refused_at_the_database_layer_directly(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """Proves the DB itself (UNIQUE(campaign_id) + the
+        `oos_results_one_per_campaign` trigger) would reject a second
+        write for this campaign even bypassing `record_oos_result()`
+        entirely -- both enforcement layers are exercised, not just the
+        service guard."""
+        campaign = _make_campaign(conn, campaign_id="camp_second_look_raw")
+        candidate1 = _make_optimized_candidate(conn, campaign.id, candidate_id="cand_raw_1")
+        candidate2 = _make_optimized_candidate(conn, campaign.id, candidate_id="cand_raw_2")
+        record_oos_result(
+            conn,
+            campaign=campaign,
+            candidate=candidate1,
+            usage=_SAFE_USAGE,
+            passed=True,
+            backtest_id=None,
+            metrics_json="{}",
+            now_utc="2022-02-01T00:00:00Z",
+        )
+
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO oos_results "
+                "(campaign_id, candidate_id, backtest_id, passed, metrics_json, "
+                "recorded_at_utc) VALUES (?, ?, ?, ?, ?, ?)",
+                (campaign.id, candidate2.id, None, 1, "{}", "2022-02-03T00:00:00Z"),
+            )
+
+    def test_retry_of_same_candidate_identical_inputs_also_refused(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_retry")
+        candidate = _make_optimized_candidate(conn, campaign.id)
+        record_oos_result(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            usage=_SAFE_USAGE,
+            passed=True,
+            backtest_id=None,
+            metrics_json="{}",
+            now_utc="2022-02-01T00:00:00Z",
+        )
+
+        with pytest.raises(OOSWriteOnceViolationError):
+            record_oos_result(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                usage=_SAFE_USAGE,
+                passed=True,
+                backtest_id=None,
+                metrics_json="{}",
+                now_utc="2022-02-01T00:00:00Z",
+            )
+
+
+class TestGenerationRefusedAfterOOSLock:
+    """Spec `oos-write-once-lock`, requirement "Touching the OOS Closes
+    Candidate Generation for the Campaign" -- regardless of pass/fail."""
+
+    @pytest.mark.parametrize("passed", [True, False])
+    def test_guard_refuses_new_generation_after_oos_recorded(
+        self, conn: sqlite3.Connection, passed: bool
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id=f"camp_gen_refused_{passed}")
+        candidate = _make_optimized_candidate(conn, campaign.id, candidate_id=f"cand_gen_{passed}")
+        record_oos_result(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            usage=_SAFE_USAGE,
+            passed=passed,
+            backtest_id=None,
+            metrics_json="{}",
+            now_utc="2022-02-01T00:00:00Z",
+        )
+        reloaded_campaign = CampaignRepository(conn).get(campaign.campaign_id)
+
+        with pytest.raises(CampaignClosedError):
+            guard_candidate_generation_allowed(conn, reloaded_campaign)
+
+    def test_candidate_repository_create_also_refuses_after_oos_recorded(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """PR1's repository-layer + trigger guard independently proves
+        the same closure -- this service does not weaken it."""
+        campaign = _make_campaign(conn, campaign_id="camp_gen_repo_refused")
+        candidate = _make_optimized_candidate(conn, campaign.id, candidate_id="cand_gen_repo")
+        record_oos_result(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            usage=_SAFE_USAGE,
+            passed=True,
+            backtest_id=None,
+            metrics_json="{}",
+            now_utc="2022-02-01T00:00:00Z",
+        )
+
+        with pytest.raises(StorageOOSWriteOnceViolationError):
+            CandidateRepository(conn).create(
+                campaign_id=campaign.id,
+                candidate_id="cand_gen_new_after_lock",
+                params_json="{}",
+                generation=2,
+                parameter_count=5,
+                complexity_score=1.0,
+                created_at_utc="2022-02-02T00:00:00Z",
+            )
+
+    def test_guard_allows_generation_before_any_oos_recorded(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_gen_allowed")
+        guard_candidate_generation_allowed(conn, campaign)  # must not raise
+
+
+class TestCandidateImmutableAfterOwnOOS:
+    """Spec `oos-write-once-lock`, requirement "An Evaluated Candidate
+    Is Immutable"."""
+
+    def test_service_guard_refuses_mutation_after_oos_recorded(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_immutable_guard")
+        candidate = _make_optimized_candidate(conn, campaign.id, candidate_id="cand_immutable")
+        record_oos_result(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            usage=_SAFE_USAGE,
+            passed=True,
+            backtest_id=None,
+            metrics_json="{}",
+            now_utc="2022-02-01T00:00:00Z",
+        )
+        reloaded = CandidateRepository(conn).get("cand_immutable")
+
+        with pytest.raises(OOSWriteOnceViolationError):
+            guard_candidate_mutable(conn, reloaded)
+
+    def test_guard_allows_mutation_before_oos_recorded(self, conn: sqlite3.Connection) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_mutable_ok")
+        candidate = _make_optimized_candidate(conn, campaign.id, candidate_id="cand_mutable_ok")
+
+        guard_candidate_mutable(conn, candidate)  # must not raise
+
+    def test_raw_sql_update_of_non_state_column_after_oos_raises_integrity_error(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """Direct proof the DB-level freeze trigger
+        (`candidates_freeze_after_campaign_oos`) rejects the write
+        independently of any Python-level guard."""
+        campaign = _make_campaign(conn, campaign_id="camp_immutable_raw")
+        candidate = _make_optimized_candidate(conn, campaign.id, candidate_id="cand_immutable_raw")
+        record_oos_result(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            usage=_SAFE_USAGE,
+            passed=True,
+            backtest_id=None,
+            metrics_json="{}",
+            now_utc="2022-02-01T00:00:00Z",
+        )
+
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "UPDATE candidates SET params_json = ? WHERE id = ?",
+                ('{"period": 999}', candidate.id),
+            )
+
+
+class TestFailedOOSRejectsCampaign:
+    """Spec `campaign-state-machine`, requirement "Pre-OOS Failures Are
+    Per-Candidate; Post-OOS-Touch Failures Reject the Campaign" -- the
+    OOS-failure branch: candidate -> `CANDIDATE_REJECTED`, campaign ->
+    `CAMPAIGN_REJECTED`, first-class outcome."""
+
+    def test_failed_oos_moves_candidate_and_campaign_to_rejected(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_oos_fail")
+        candidate = _make_optimized_candidate(conn, campaign.id, candidate_id="cand_oos_fail")
+
+        updated, oos_result = record_oos_result(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            usage=_SAFE_USAGE,
+            passed=False,
+            backtest_id=None,
+            metrics_json="{}",
+            now_utc="2022-02-01T00:00:00Z",
+        )
+
+        assert updated.state == CandidateState.CANDIDATE_REJECTED.value
+        assert oos_result.passed is False
+        reloaded_campaign = CampaignRepository(conn).get(campaign.campaign_id)
+        assert reloaded_campaign.state == CampaignState.CAMPAIGN_REJECTED.value
+
+    def test_failed_oos_writes_exactly_two_transition_log_rows(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_oos_fail_log")
+        candidate = _make_optimized_candidate(conn, campaign.id, candidate_id="cand_oos_fail_log")
+
+        record_oos_result(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            usage=_SAFE_USAGE,
+            passed=False,
+            backtest_id=None,
+            metrics_json="{}",
+            now_utc="2022-02-01T00:00:00Z",
+        )
+
+        rows = conn.execute(
+            "SELECT candidate_id, to_state FROM transition_log WHERE campaign_id = ? ORDER BY id",
+            (campaign.id,),
+        ).fetchall()
+        assert len(rows) == 2
+        assert rows[0][1] == CandidateState.CANDIDATE_REJECTED.value
+        assert rows[1] == (None, CampaignState.CAMPAIGN_REJECTED.value)
+
+
+class TestRestartProofLock:
+    """Spec `oos-write-once-lock`, scenario "process restart between
+    optimization and OOS evaluation -> repository reads oos_results
+    presence from DB" -- lock is DERIVED from row existence, never a
+    cached/in-memory flag, and survives a fresh connection/process."""
+
+    def test_campaign_still_oos_closed_after_reconnect(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "restart_service.sqlite3"
+        conn1 = db.connect(db_path)
+        campaign = _make_campaign(conn1, campaign_id="camp_restart_service")
+        candidate = _make_optimized_candidate(
+            conn1, campaign.id, candidate_id="cand_restart_service"
+        )
+        record_oos_result(
+            conn1,
+            campaign=campaign,
+            candidate=candidate,
+            usage=_SAFE_USAGE,
+            passed=True,
+            backtest_id=None,
+            metrics_json="{}",
+            now_utc="2022-02-01T00:00:00Z",
+        )
+        conn1.close()
+
+        conn2 = db.connect(db_path)  # fresh connection -- no shared state with conn1
+        reloaded_campaign = CampaignRepository(conn2).get("camp_restart_service")
+
+        assert OOSResultRepository(conn2).locked(reloaded_campaign.id) is True
+        with pytest.raises(CampaignClosedError):
+            guard_candidate_generation_allowed(conn2, reloaded_campaign)
+
+    def test_no_new_candidate_addable_after_reconnect(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "restart_service_gen.sqlite3"
+        conn1 = db.connect(db_path)
+        campaign = _make_campaign(conn1, campaign_id="camp_restart_gen")
+        candidate = _make_optimized_candidate(conn1, campaign.id, candidate_id="cand_restart_gen")
+        record_oos_result(
+            conn1,
+            campaign=campaign,
+            candidate=candidate,
+            usage=_SAFE_USAGE,
+            passed=True,
+            backtest_id=None,
+            metrics_json="{}",
+            now_utc="2022-02-01T00:00:00Z",
+        )
+        conn1.close()
+
+        conn2 = db.connect(db_path)
+        reloaded_campaign = CampaignRepository(conn2).get("camp_restart_gen")
+
+        with pytest.raises(StorageOOSWriteOnceViolationError):
+            CandidateRepository(conn2).create(
+                campaign_id=reloaded_campaign.id,
+                candidate_id="cand_restart_gen_new",
+                params_json="{}",
+                generation=2,
+                parameter_count=5,
+                complexity_score=1.0,
+                created_at_utc="2022-02-02T00:00:00Z",
+            )
+
+
+class TestServiceIsOnlyPathToOOSPassed:
+    """The service is the ONLY way a candidate enters
+    `OUT_OF_SAMPLE_PASSED` -- direct `machine.transition()` to that
+    state is still refused (PR2's guard is untouched by PR3)."""
+
+    def test_direct_machine_transition_to_oos_passed_still_refused(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_only_path")
+        candidate = _make_optimized_candidate(conn, campaign.id, candidate_id="cand_only_path")
+
+        with pytest.raises(OOSWriteOnceViolationError):
+            machine.transition(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                target_state=CandidateState.OUT_OF_SAMPLE_PASSED,
+                now_utc="2022-02-01T00:00:00Z",
+                usage=_SAFE_USAGE,
+                reason="illegal direct attempt",
+            )
+
+        # The candidate is untouched -- still OPTIMIZED, not OOS-evaluated.
+        reloaded = CandidateRepository(conn).get("cand_only_path")
+        assert reloaded.state == CandidateState.OPTIMIZED.value
+        assert OOSResultRepository(conn).locked(campaign.id) is False
+
+        # But the service succeeds where the generic machine refuses.
+        updated, _ = record_oos_result(
+            conn,
+            campaign=campaign,
+            candidate=reloaded,
+            usage=_SAFE_USAGE,
+            passed=True,
+            backtest_id=None,
+            metrics_json="{}",
+            now_utc="2022-02-01T00:00:01Z",
+        )
+        assert updated.state == CandidateState.OUT_OF_SAMPLE_PASSED.value
+
+
+class TestNonOptimizedCandidateRefused:
+    """`record_oos_result()` is only legal from `OPTIMIZED` -- any other
+    source state is refused with no mutation (fail-closed, mirroring
+    `machine.transition()`'s guard-4 table-lookup discipline).
+
+    `WALK_FORWARD_PASSED` and `APPROVED_FOR_DEMO` are deliberately absent
+    from this parametrize list (Judgment Day ROUND-2 FIX 4 ripple): both
+    are post-OOS states, so constructing a candidate directly at either
+    one now REQUIRES a same-campaign `passed=1` `oos_results` row to
+    exist (`_make_candidate_at_state` seeds one). But once that row
+    exists, `record_oos_result()`'s guard 2 (OOS lock,
+    `OOSWriteOnceViolationError`) fires before guard 4 (candidate state,
+    `IllegalTransitionError`) is ever reached -- a different, and already
+    separately covered, scenario (see `TestOneLookRecordsExactlyOnce`).
+    The "non-OPTIMIZED source refused via guard 4, OOS still unlocked"
+    scenario this test targets is no longer constructible for those two
+    states, which is exactly FIX 4's intended closure."""
+
+    @pytest.mark.parametrize(
+        "state",
+        [
+            CandidateState.IDEA,
+            CandidateState.GENERATED,
+            CandidateState.COMPILED,
+            CandidateState.SMOKE_TEST_PASSED,
+            CandidateState.BACKTESTED,
+            CandidateState.CANDIDATE_REJECTED,
+        ],
+    )
+    def test_non_optimized_source_state_refused(
+        self, conn: sqlite3.Connection, state: CandidateState
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id=f"camp_non_opt_{state.value}")
+        candidate = _make_candidate_at_state(
+            conn,
+            campaign.id,
+            candidate_id=f"cand_non_opt_{state.value}",
+            state=state.value,
+        )
+
+        with pytest.raises(IllegalTransitionError):
+            record_oos_result(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                usage=_SAFE_USAGE,
+                passed=True,
+                backtest_id=None,
+                metrics_json="{}",
+                now_utc="2022-02-01T00:00:00Z",
+            )
+
+        assert OOSResultRepository(conn).locked(campaign.id) is False
+
+
+class TestCampaignMustBeActive:
+    """Guard 1 (mirrors `machine.transition()`): a non-`ACTIVE` campaign
+    refuses `record_oos_result()` regardless of candidate state."""
+
+    def test_campaign_rejected_refuses_oos_recording(self, conn: sqlite3.Connection) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_not_active")
+        candidate = _make_optimized_candidate(conn, campaign.id, candidate_id="cand_not_active")
+        conn.execute(
+            "UPDATE campaigns SET state = 'CAMPAIGN_REJECTED' WHERE id = ?", (campaign.id,)
+        )
+        conn.commit()
+        reloaded_campaign = CampaignRepository(conn).get("camp_not_active")
+
+        with pytest.raises(CampaignClosedError):
+            record_oos_result(
+                conn,
+                campaign=reloaded_campaign,
+                candidate=candidate,
+                usage=_SAFE_USAGE,
+                passed=True,
+                backtest_id=None,
+                metrics_json="{}",
+                now_utc="2022-02-01T00:00:00Z",
+            )
+
+        assert OOSResultRepository(conn).locked(campaign.id) is False

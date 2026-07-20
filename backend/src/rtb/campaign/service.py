@@ -1,0 +1,274 @@
+"""The OOS write-once service -- the "one look" (task 5.2, change
+`phase-4-campaign-state-machine`, PR3, the load-bearing invariant
+slice).
+
+`record_oos_result()` is the SINGLE entry point through which a
+candidate may enter `OUT_OF_SAMPLE_PASSED` -- `rtb.campaign.machine`'s
+`transition()` unconditionally refuses that state (guard 2, PR2) for
+every source and every caller. This function runs in ONE transaction:
+
+  1. Insert the `oos_results` row (the locked-OOS evaluation, at most
+     one per campaign, ever -- enforced independently by migration
+     002's `UNIQUE(campaign_id)` + `oos_results_one_per_campaign`
+     trigger).
+  2. Advance the candidate's `state` (`OUT_OF_SAMPLE_PASSED` on pass,
+     `CANDIDATE_REJECTED` on fail).
+  3. Append the `transition_log` audit row(s) for that candidate
+     transition.
+  4. On fail ONLY: also reject the campaign
+     (`UPDATE campaigns SET state = 'CAMPAIGN_REJECTED'`) and append
+     ONE more audit row for that campaign-level event (spec
+     `campaign-state-machine`, requirement "Pre-OOS Failures Are
+     Per-Candidate; Post-OOS-Touch Failures Reject the Campaign").
+
+All of the above lands in a SINGLE `sqlite3` implicit transaction: every
+statement before the final one is left uncommitted on `conn`, and the
+LAST `TransitionLogRepository.append()` call's own `commit()` lands
+everything together -- the same "leave prior writes uncommitted, let
+the final repo call commit" pattern PR2's `machine.transition()` and
+`limits.enforce_campaign_limits()` already use. This function
+deliberately does NOT call the storage layer's private
+`OOSResultRepository._record()` (which commits immediately after its
+own `INSERT`) -- using it here would split the oos_results write into
+its own separate transaction, ahead of the candidate/campaign state
+changes, breaking the "one look, one transaction" guarantee this module
+exists to provide. `record_oos_result()` (this function) is the ONLY
+sanctioned, public way to record the campaign's one look (Judgment Day
+fix, change `phase-4-campaign-state-machine`): `OOSResultRepository`'s
+own insert primitive is private and not exported from `rtb.storage`'s
+public `__all__`.
+
+Guard order (mirrors `rtb.campaign.machine.transition()`'s guard order,
+task 3.3, for the same fail-closed discipline):
+
+  1. Campaign must be `ACTIVE` -- else `CampaignClosedError`.
+  2. OOS lock -- refuse a second look, service-level pre-check on top
+     of the DB-level `UNIQUE`/trigger enforcement below -- else
+     `OOSWriteOnceViolationError`.
+  3. Campaign limits -- `rtb.campaign.limits.enforce_campaign_limits()`
+     (task 4.3's "every service entry" wiring; a violation rejects the
+     campaign and logs one audit row, in the same transaction as that
+     rejection, before this function raises
+     `CampaignLimitExceededError` -- the OOS look itself never
+     happens).
+  4. Candidate must be `OPTIMIZED` -- the only legal source state for
+     `OUT_OF_SAMPLE_PASSED` in `rtb.campaign.states.CANDIDATE_TRANSITIONS`
+     -- else `IllegalTransitionError`.
+
+On any guard failure: no mutation of any kind (no `INSERT`, no
+`UPDATE`) is ever issued on `conn`.
+
+`guard_candidate_generation_allowed()` and `guard_candidate_mutable()`
+are the two companion guards spec `oos-write-once-lock` requires for
+callers OUTSIDE this module (PR4's generation/optimization
+orchestrator):
+
+- `guard_candidate_generation_allowed(conn, campaign)`: raises
+  `CampaignClosedError` if the campaign is not `ACTIVE`, OR if its OOS
+  is already locked (an `oos_results` row exists) -- "OOS locked" is a
+  DERIVED closure (there is no persisted `OOS_CLOSED` campaign state,
+  design decision "OOS-lock source of truth"), so this is a distinct
+  check from guard 1 above, which only looks at the persisted `state`
+  column. PR1's `CandidateRepository.create()` and migration 002's
+  `candidates_no_insert_after_campaign_oos` trigger enforce the same
+  invariant independently, even for a caller that skips this guard
+  entirely or bypasses the repository with raw SQL.
+- `guard_candidate_mutable(conn, candidate)`: raises
+  `OOSWriteOnceViolationError` if `candidate` already has a recorded
+  `oos_results` row -- for any caller about to re-optimize or
+  re-parameterize an already-evaluated candidate. Migration 002's
+  `candidates_freeze_after_campaign_oos` trigger enforces the same
+  invariant independently, even against raw SQL that never calls this
+  function.
+
+Restart-proof by construction: every guard above reads `conn` fresh on
+every call (`OOSResultRepository.locked()`, `SELECT ... WHERE
+candidate_id = ?`) -- there is no cached flag anywhere in this module,
+so a brand-new connection to an existing database file (a process
+restart between optimization and OOS evaluation) sees the identical,
+correct answer (spec `oos-write-once-lock`, scenario "process restart
+between optimization and OOS evaluation").
+"""
+
+from __future__ import annotations
+
+import sqlite3
+
+from rtb.campaign.errors import (
+    CampaignClosedError,
+    IllegalTransitionError,
+    OOSWriteOnceViolationError,
+)
+from rtb.campaign.limits import CampaignUsage, enforce_campaign_limits
+from rtb.campaign.states import CampaignState, CandidateState
+from rtb.storage.campaigns import (
+    Campaign,
+    Candidate,
+    OOSResult,
+    OOSResultRepository,
+    TransitionLogRepository,
+)
+
+__all__ = [
+    "guard_candidate_generation_allowed",
+    "guard_candidate_mutable",
+    "record_oos_result",
+]
+
+
+def record_oos_result(
+    conn: sqlite3.Connection,
+    *,
+    campaign: Campaign,
+    candidate: Candidate,
+    usage: CampaignUsage,
+    passed: bool,
+    backtest_id: int | None,
+    metrics_json: str,
+    now_utc: str,
+    reason: str = "",
+) -> tuple[Candidate, OOSResult]:
+    """Record the ONE locked-OOS evaluation `campaign` will ever have,
+    for `candidate` (which MUST be `OPTIMIZED`), and advance its state
+    accordingly. Returns `(updated_candidate, oos_result)` on success.
+
+    Fail-closed on every guard -- see the module docstring for the
+    exact guard order and the single-transaction write sequence. This
+    is the ONLY function in `rtb.campaign` that may write
+    `OUT_OF_SAMPLE_PASSED`.
+    """
+    if CampaignState(campaign.state) is not CampaignState.ACTIVE:
+        raise CampaignClosedError(
+            f"campaign {campaign.campaign_id!r} is {campaign.state!r}, not ACTIVE: "
+            "no OOS evaluation accepted"
+        )
+
+    if OOSResultRepository(conn).locked(campaign.id):
+        raise OOSWriteOnceViolationError(
+            f"campaign {campaign.campaign_id!r} already has a recorded oos_results row: "
+            "the locked out-of-sample window may be evaluated at most once per campaign"
+        )
+
+    enforce_campaign_limits(conn, campaign=campaign, usage=usage, now_utc=now_utc)
+
+    current = CandidateState(candidate.state)
+    if current is not CandidateState.OPTIMIZED:
+        raise IllegalTransitionError(
+            f"candidate {candidate.candidate_id!r} is {current.value!r}, not OPTIMIZED: "
+            "only an OPTIMIZED candidate may be evaluated against the locked OOS window"
+        )
+
+    target = CandidateState.OUT_OF_SAMPLE_PASSED if passed else CandidateState.CANDIDATE_REJECTED
+
+    try:
+        cursor = conn.execute(
+            "INSERT INTO oos_results "
+            "(campaign_id, candidate_id, backtest_id, passed, metrics_json, recorded_at_utc) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (campaign.id, candidate.id, backtest_id, int(bool(passed)), metrics_json, now_utc),
+        )
+    except sqlite3.IntegrityError as exc:  # pragma: no cover - race guarded above
+        raise OOSWriteOnceViolationError(
+            f"campaign {campaign.campaign_id!r} refused oos_results insert (race): {exc}"
+        ) from exc
+
+    oos_result = OOSResult(
+        id=cursor.lastrowid,
+        campaign_id=campaign.id,
+        candidate_id=candidate.id,
+        backtest_id=backtest_id,
+        passed=bool(passed),
+        metrics_json=metrics_json,
+        recorded_at_utc=now_utc,
+    )
+
+    conn.execute("UPDATE candidates SET state = ? WHERE id = ?", (target.value, candidate.id))
+
+    if passed:
+        TransitionLogRepository(conn).append(
+            campaign_id=campaign.id,
+            candidate_id=candidate.id,
+            from_state=current.value,
+            to_state=target.value,
+            reason=reason or "oos:passed",
+            occurred_at_utc=now_utc,
+        )
+    else:
+        conn.execute(
+            "INSERT INTO transition_log "
+            "(campaign_id, candidate_id, from_state, to_state, reason, occurred_at_utc) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                campaign.id,
+                candidate.id,
+                current.value,
+                target.value,
+                reason or "oos:failed",
+                now_utc,
+            ),
+        )
+        conn.execute(
+            "UPDATE campaigns SET state = 'CAMPAIGN_REJECTED' WHERE id = ?", (campaign.id,)
+        )
+        TransitionLogRepository(conn).append(
+            campaign_id=campaign.id,
+            candidate_id=None,
+            from_state=campaign.state,
+            to_state="CAMPAIGN_REJECTED",
+            reason="oos:failed",
+            occurred_at_utc=now_utc,
+        )
+
+    updated_candidate = Candidate(
+        id=candidate.id,
+        campaign_id=candidate.campaign_id,
+        candidate_id=candidate.candidate_id,
+        state=target.value,
+        params_json=candidate.params_json,
+        lineage_strategy_id=candidate.lineage_strategy_id,
+        generation=candidate.generation,
+        optimization_passes=candidate.optimization_passes,
+        parameter_count=candidate.parameter_count,
+        complexity_score=candidate.complexity_score,
+        created_at_utc=candidate.created_at_utc,
+    )
+    return updated_candidate, oos_result
+
+
+def guard_candidate_generation_allowed(conn: sqlite3.Connection, campaign: Campaign) -> None:
+    """Raise `CampaignClosedError` if `campaign` is not open for new
+    candidate generation: either its `state` is not `ACTIVE`, or its
+    OOS is already locked (an `oos_results` row exists -- a DERIVED
+    closure, never a persisted state). No-op (returns normally) when
+    generation is allowed. Callers (PR4's generation/optimization
+    orchestrator) MUST call this before creating a new candidate row;
+    `CandidateRepository.create()` and migration 002's
+    `candidates_no_insert_after_campaign_oos` trigger enforce the same
+    invariant independently even if a caller skips this guard."""
+    if CampaignState(campaign.state) is not CampaignState.ACTIVE:
+        raise CampaignClosedError(
+            f"campaign {campaign.campaign_id!r} is {campaign.state!r}, not ACTIVE: "
+            "no new candidates may be generated"
+        )
+    if OOSResultRepository(conn).locked(campaign.id):
+        raise CampaignClosedError(
+            f"campaign {campaign.campaign_id!r} OOS is locked (oos_results row exists): "
+            "no new candidates may be generated, regardless of pass/fail"
+        )
+
+
+def guard_candidate_mutable(conn: sqlite3.Connection, candidate: Candidate) -> None:
+    """Raise `OOSWriteOnceViolationError` if `candidate` already has a
+    recorded OOS result -- for any caller about to re-optimize or
+    re-parameterize it. No-op (returns normally) when the candidate is
+    still mutable. Migration 002's `candidates_freeze_after_campaign_oos`
+    trigger enforces the same invariant independently, even against raw
+    SQL that never calls this function."""
+    row = conn.execute(
+        "SELECT 1 FROM oos_results WHERE candidate_id = ?", (candidate.id,)
+    ).fetchone()
+    if row is not None:
+        raise OOSWriteOnceViolationError(
+            f"candidate {candidate.candidate_id!r} already has a recorded oos_results row: "
+            "it is immutable"
+        )
