@@ -62,6 +62,18 @@ a distinct, storage-layer exception type and is never confused with
   must never be allowed to persist OOS-crossing evidence as a passing
   walk-forward evaluation. Pure, no DB access, no mutation performed;
   mirrors `CandidateOwnershipError`'s fail-before-any-write shape.
+- `SensitivityEvidenceError`: raised by
+  `rtb.campaign.sensitivity_gate.evaluate_sensitivity_gate()`'s
+  defense-in-depth guard (change `campaign-sensitivity`, Phase 5 FINAL
+  slice) when a `SensitivityResult`'s `base_params` do not match the
+  candidate's own persisted `params_json`, no baseline grid point is
+  present, `grid_points`/`point_results` do not correspond one-to-one,
+  or the supplied evaluation window falls outside the campaign's own
+  persisted `[train_start_utc, oos_start_utc)` bounds -- a grid computed
+  around a DIFFERENT candidate's optimum, or over a window that touches
+  the locked OOS range, must never be allowed to persist as a passing
+  sensitivity evaluation. Pure, no DB access, no mutation performed;
+  mirrors `FoldConfinementError`'s shape exactly.
 """
 
 from __future__ import annotations
@@ -75,6 +87,7 @@ __all__ = [
     "IllegalTransitionError",
     "MissingLimitsError",
     "OOSWriteOnceViolationError",
+    "SensitivityEvidenceError",
 ]
 
 
@@ -124,3 +137,14 @@ class FoldConfinementError(CampaignError):
     falls outside the campaign's own persisted `[train_start_utc,
     oos_start_utc)` bounds, or one of those bound/date strings could
     not be parsed as a contractually-UTC date — no mutation performed."""
+
+
+class SensitivityEvidenceError(CampaignError):
+    """`evaluate_sensitivity_gate()`'s cross-validation guard: a
+    caller-supplied `SensitivityResult`'s `base_params` do not match the
+    candidate's own persisted `params_json`, no baseline grid point is
+    present, `grid_points`/`point_results` do not correspond one-to-one,
+    the supplied evaluation window falls outside the campaign's own
+    persisted `[train_start_utc, oos_start_utc)` bounds, or one of those
+    bound/date strings could not be parsed as a contractually-UTC date
+    — no mutation performed."""

@@ -1,0 +1,1091 @@
+"""Tests for `rtb.campaign.sensitivity_gate` (change
+`campaign-sensitivity`, PR4).
+
+Mandatory RED tests (Phase 12 of the tasks artifact): written before
+`rtb/campaign/sensitivity_gate.py` existed. Structural mirror of
+`test_walk_forward_gate.py`, adapted for the
+`WALK_FORWARD_PASSED -> SENSITIVITY_PASSED | CANDIDATE_REJECTED` edge:
+candidate-ownership guard, evidence-binding + window-confinement +
+length-mismatch guard, `conn.in_transaction` fail-loud guard, pure
+criterion outside transactions, standalone `enforce_campaign_limits()`,
+ONE atomic `with transaction(conn):` write block (candidate state,
+FAIL-only campaign rejection, `sensitivity_results` evidence row, every
+`transition_log` audit append together), retry-safe, and the OOS
+write-once lock / migration-002 state-binding triggers entirely
+untouched.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from typing import Any
+
+import pytest
+
+from rtb.campaign.errors import (
+    CampaignLimitExceededError,
+    CandidateOwnershipError,
+    IllegalTransitionError,
+    SensitivityEvidenceError,
+)
+from rtb.campaign.limits import CampaignUsage
+from rtb.campaign.sensitivity_gate import (
+    default_sensitivity_criterion,
+    evaluate_sensitivity_gate,
+    sensitivity_criterion,
+    sensitivity_criterion_from_config,
+)
+from rtb.campaign.states import CandidateState
+from rtb.sensitivity.config import SensitivityConfig
+from rtb.sensitivity.errors import SensitivityError
+from rtb.sensitivity.grid import generate_perturbation_grid
+from rtb.sensitivity.models import (
+    GridPoint,
+    GridPointResult,
+    SensitivityResult,
+    build_sensitivity_result,
+)
+from rtb.storage import db
+from rtb.storage.campaigns import (
+    CampaignRepository,
+    CandidateRepository,
+    SensitivityResultRepository,
+    TransitionLogRepository,
+)
+
+_LIMITS = {
+    "max_candidates": 1000,
+    "max_generations": 1000,
+    "max_optimization_passes": 1000,
+    "max_campaign_runtime_seconds": 1_000_000,
+    "max_parameter_count": 1000,
+    "max_strategy_complexity_score": 1000.0,
+}
+
+_SAFE_USAGE = CampaignUsage(
+    candidate_count=1,
+    generation=1,
+    optimization_passes=1,
+    elapsed_runtime_seconds=1.0,
+    parameter_count=1,
+    complexity_score=1.0,
+)
+
+_TRAIN_START = "2020-01-01T00:00:00Z"
+_OOS_START = "2020-06-30T00:00:00Z"
+_EVAL_FROM = "2020-01-01"
+_EVAL_TO = "2020-06-29"
+
+_BASE_PARAMS = {"period": 14}
+
+
+def _make_result(
+    *, base_params: dict | None = None, profits: list[float] | None = None
+) -> SensitivityResult:
+    """A plausible `SensitivityResult` fixture -- baseline=100, 4
+    neighbors [90, 95, 110, 120] (all robust under the default
+    criterion) unless overridden."""
+    base_params = base_params if base_params is not None else _BASE_PARAMS
+    from rtb.sensitivity.config import ParameterPerturbation
+
+    config = SensitivityConfig(
+        perturbations=(ParameterPerturbation(name="period", step=1, n_steps=2),)
+    )
+    grid = generate_perturbation_grid(base_params, config)
+    profits = profits if profits is not None else [100.0, 90.0, 95.0, 110.0, 120.0]
+    point_results = tuple(
+        GridPointResult(
+            index=point.index,
+            param_name=point.param_name,
+            offset=point.offset,
+            net_profit=profit,
+            profit_factor=1.5,
+            expected_payoff=10.0,
+            total_trades=15,
+            max_drawdown=100.0,
+            max_drawdown_percent=5.0,
+        )
+        for point, profit in zip(grid, profits, strict=True)
+    )
+    return build_sensitivity_result(
+        base_params, grid, point_results, max_neighbor_profit_degradation=0.5
+    )
+
+
+@pytest.fixture
+def conn() -> sqlite3.Connection:
+    return db.connect(":memory:")
+
+
+def _make_campaign(
+    conn: sqlite3.Connection,
+    *,
+    campaign_id: str = "camp_sens",
+    train_start_utc: str = _TRAIN_START,
+    oos_start_utc: str = _OOS_START,
+):
+    return CampaignRepository(conn).create(
+        campaign_id=campaign_id,
+        spec_json="{}",
+        limits=_LIMITS,
+        train_start_utc=train_start_utc,
+        train_end_utc=oos_start_utc,
+        validation_start_utc=train_start_utc,
+        validation_end_utc=oos_start_utc,
+        oos_start_utc=oos_start_utc,
+        oos_end_utc="2021-01-01T00:00:00Z",
+        created_at_utc="2020-01-01T00:00:00Z",
+    )
+
+
+def _make_candidate_at_walk_forward_passed(
+    conn: sqlite3.Connection,
+    campaign_row_id: int,
+    *,
+    candidate_id: str,
+    params_json: str = json.dumps(_BASE_PARAMS),
+):
+    """Force-construct a candidate directly AT `WALK_FORWARD_PASSED` --
+    mirrors `test_walk_forward_gate.py`'s
+    `_make_candidate_at_out_of_sample_passed()`, one state further: seed
+    the same-campaign `passed=1` `oos_results` row the migration-002
+    `candidates_oos_passed_requires_passed_result` trigger requires,
+    THEN force the state to `WALK_FORWARD_PASSED`."""
+    candidate = CandidateRepository(conn).create(
+        campaign_id=campaign_row_id,
+        candidate_id=candidate_id,
+        params_json=params_json,
+        generation=1,
+        parameter_count=5,
+        complexity_score=1.0,
+        created_at_utc="2020-01-01T00:00:00Z",
+    )
+    conn.execute("UPDATE candidates SET state = 'OPTIMIZED' WHERE id = ?", (candidate.id,))
+    conn.execute(
+        "INSERT INTO oos_results (campaign_id, candidate_id, backtest_id, passed, "
+        "metrics_json, recorded_at_utc) VALUES (?, ?, NULL, 1, '{}', '2020-01-01T00:00:00Z')",
+        (campaign_row_id, candidate.id),
+    )
+    conn.execute(
+        "UPDATE candidates SET state = 'WALK_FORWARD_PASSED' WHERE id = ?", (candidate.id,)
+    )
+    conn.commit()
+    return CandidateRepository(conn).get(candidate_id)
+
+
+class _FailAfterSQLProxy:
+    """Duck-typed proxy around a real `sqlite3.Connection` (mirrors
+    `test_walk_forward_gate.py`'s helper of the same shape)."""
+
+    def __init__(self, real_conn: sqlite3.Connection, *, fail_after_substring: str) -> None:
+        self._real = real_conn
+        self._fail_after_substring = fail_after_substring
+        self._triggered = False
+
+    def execute(self, sql: str, params: tuple[Any, ...] = ()) -> sqlite3.Cursor:
+        cursor = self._real.execute(sql, params)
+        if not self._triggered and self._fail_after_substring in sql:
+            self._triggered = True
+            raise RuntimeError(f"simulated failure after: {self._fail_after_substring!r}")
+        return cursor
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._real, name)
+
+
+def _evaluate(
+    conn,
+    *,
+    campaign,
+    candidate,
+    result,
+    usage=_SAFE_USAGE,
+    now_utc="2020-06-01T00:00:00Z",
+    **kwargs,
+):
+    return evaluate_sensitivity_gate(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        result=result,
+        evaluation_from_utc=_EVAL_FROM,
+        evaluation_to_utc=_EVAL_TO,
+        usage=usage,
+        now_utc=now_utc,
+        **kwargs,
+    )
+
+
+class TestCriterionTruthTable:
+    """Task 12.1: `default_sensitivity_criterion()` truth table --
+    INDEPENDENT hand-derived oracle cases, incl. plateau-passes/
+    isolated-peak-fails edges (MC lesson: never golden-only)."""
+
+    def test_passes_when_baseline_positive_and_robust_fraction_at_least_default(self) -> None:
+        result = _make_result(profits=[100.0, 90.0, 95.0, 110.0, 120.0])
+        assert result.baseline_net_profit == 100.0
+        assert result.robust_point_fraction == 1.0
+        assert default_sensitivity_criterion(result) is True
+
+    def test_fails_when_baseline_not_positive(self) -> None:
+        # baseline <= 0 -- fails regardless of how robust the neighbors
+        # otherwise look.
+        result = _make_result(profits=[0.0, 90.0, 95.0, 110.0, 120.0])
+        assert result.baseline_net_profit == 0.0
+        assert default_sensitivity_criterion(result) is False
+
+    def test_fails_when_baseline_negative(self) -> None:
+        result = _make_result(profits=[-10.0, 90.0, 95.0, 110.0, 120.0])
+        assert default_sensitivity_criterion(result) is False
+
+    def test_fails_isolated_peak_only_baseline_profitable(self) -> None:
+        # Isolated peak -- baseline profitable, EVERY neighbor a loss.
+        # robust_point_fraction = 0/4 = 0.0 < 0.7.
+        result = _make_result(profits=[100.0, -10.0, -10.0, -10.0, -10.0])
+        assert result.baseline_net_profit == 100.0
+        assert result.robust_point_fraction == 0.0
+        assert default_sensitivity_criterion(result) is False
+
+    def test_boundary_exactly_at_070_threshold_passes(self) -> None:
+        # baseline=100, degradation=0.5 -> threshold=50.0. 3/4 neighbors
+        # robust (>=50, profitable): 0.75 >= 0.7 passes.
+        result = _make_result(profits=[100.0, 60.0, 60.0, 60.0, -5.0])
+        assert result.robust_point_fraction == 0.75
+        assert default_sensitivity_criterion(result) is True
+
+    def test_just_below_070_threshold_fails(self) -> None:
+        # 2/4 robust = 0.5 < 0.7.
+        result = _make_result(profits=[100.0, 60.0, 60.0, -5.0, -5.0])
+        assert result.robust_point_fraction == 0.5
+        assert default_sensitivity_criterion(result) is False
+
+    def test_plateau_all_neighbors_robust_passes(self) -> None:
+        # A "plateau" -- every neighbor stays close to the baseline.
+        result = _make_result(profits=[100.0, 95.0, 98.0, 97.0, 99.0])
+        assert result.robust_point_fraction == 1.0
+        assert default_sensitivity_criterion(result) is True
+
+    def test_boundary_exactly_at_070_ieee754_equality_passes(self) -> None:
+        # Reliability WARNING fix: the existing "boundary" test above
+        # uses 0.75, never the exact 0.70 value the `>=` comparison
+        # actually pivots on -- mutating `default_sensitivity_criterion`'s
+        # `>=` to `>` would still pass that test. This fixture builds a
+        # 10-neighbor grid (n_steps=5) with EXACTLY 7 robust neighbors:
+        # 7/10 == 0.7 in IEEE-754 double precision, matching the SAME
+        # literal `0.7` `DEFAULT_MIN_ROBUST_POINT_FRACTION` is defined
+        # with byte-for-byte -- so this pins the inclusive `>=` boundary
+        # for real.
+        from rtb.sensitivity.config import ParameterPerturbation
+
+        config = SensitivityConfig(
+            perturbations=(ParameterPerturbation(name="period", step=1, n_steps=5),)
+        )
+        grid = generate_perturbation_grid(_BASE_PARAMS, config)
+        # baseline=100.0 (index 0), degradation=0.5 -> threshold=50.0.
+        # 7 neighbors at 60.0 (>0 and >=50.0: robust) + 3 neighbors at
+        # 40.0 (<50.0: not robust) = 7/10 neighbors robust.
+        profits = [100.0] + [60.0] * 7 + [40.0] * 3
+        point_results = tuple(
+            GridPointResult(
+                index=point.index,
+                param_name=point.param_name,
+                offset=point.offset,
+                net_profit=profit,
+                profit_factor=1.5,
+                expected_payoff=10.0,
+                total_trades=15,
+                max_drawdown=100.0,
+                max_drawdown_percent=5.0,
+            )
+            for point, profit in zip(grid, profits, strict=True)
+        )
+        result = build_sensitivity_result(
+            _BASE_PARAMS, grid, point_results, max_neighbor_profit_degradation=0.5
+        )
+        assert result.robust_point_fraction == 7 / 10
+        assert result.robust_point_fraction == 0.7  # exact IEEE-754 equality, not merely close
+        assert default_sensitivity_criterion(result) is True
+
+
+class TestCriterionFactory:
+    """Task 12.2: `sensitivity_criterion(min_robust_fraction)` and
+    `sensitivity_criterion_from_config(config)` factories apply ONLY
+    their own configured thresholds, both validate `(0,1]` fail-closed."""
+
+    def test_factory_uses_configured_threshold_not_default(self) -> None:
+        result = _make_result(profits=[100.0, 60.0, 60.0, -5.0, -5.0])  # 0.5 fraction
+        assert default_sensitivity_criterion(result) is False
+        lenient = sensitivity_criterion(min_robust_fraction=0.4)
+        assert lenient(result) is True
+
+    def test_factory_still_enforces_positive_baseline(self) -> None:
+        result = _make_result(profits=[-10.0, 90.0, 95.0, 110.0, 120.0])
+        lenient = sensitivity_criterion(min_robust_fraction=0.1)
+        assert lenient(result) is False
+
+    def test_min_robust_fraction_above_one_rejected(self) -> None:
+        with pytest.raises(SensitivityError, match="min_robust_fraction"):
+            sensitivity_criterion(min_robust_fraction=1.5)
+
+    def test_min_robust_fraction_zero_rejected(self) -> None:
+        with pytest.raises(SensitivityError, match="min_robust_fraction"):
+            sensitivity_criterion(min_robust_fraction=0.0)
+
+    def test_config_derived_criterion_uses_the_configs_own_threshold(self) -> None:
+        from rtb.sensitivity.config import ParameterPerturbation
+
+        strict_config = SensitivityConfig(
+            perturbations=(ParameterPerturbation(name="period", step=1, n_steps=1),),
+            min_robust_point_fraction=0.95,
+        )
+        criterion = sensitivity_criterion_from_config(strict_config)
+        result = _make_result(profits=[100.0, 60.0, 60.0, -5.0, -5.0])  # 0.5 fraction
+        assert criterion(result) is False
+
+    def test_config_derived_criterion_matches_default_for_default_config(self) -> None:
+        from rtb.sensitivity.config import ParameterPerturbation
+
+        perturbation = ParameterPerturbation(name="period", step=1, n_steps=1)
+        criterion = sensitivity_criterion_from_config(
+            SensitivityConfig(perturbations=(perturbation,))
+        )
+        result = _make_result()
+        assert criterion(result) == default_sensitivity_criterion(result)
+
+
+class TestOwnershipGuard:
+    """Task 12.3: candidate.campaign_id != campaign.id -> ownership
+    error, no row written."""
+
+    def test_mismatched_candidate_campaign_raises_ownership_error_no_mutation(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        owning_campaign = _make_campaign(conn, campaign_id="camp_sens_owner")
+        other_campaign = _make_campaign(conn, campaign_id="camp_sens_other")
+        candidate = _make_candidate_at_walk_forward_passed(
+            conn, owning_campaign.id, candidate_id="cand_sens_owner_mismatch"
+        )
+        result = _make_result()
+
+        with pytest.raises(CandidateOwnershipError):
+            _evaluate(conn, campaign=other_campaign, candidate=candidate, result=result)
+
+        reloaded = CandidateRepository(conn).get("cand_sens_owner_mismatch")
+        assert reloaded.state == CandidateState.WALK_FORWARD_PASSED.value
+        assert SensitivityResultRepository(conn).get(candidate.id) is None
+        assert conn.in_transaction is False
+
+
+class TestFailLoudInsideOpenTransaction:
+    """Task 12.4: `conn` already `in_transaction` -> raises immediately
+    before any statement."""
+
+    def test_raises_runtime_error_when_conn_already_in_transaction(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_sens_nested_guard")
+        candidate = _make_candidate_at_walk_forward_passed(
+            conn, campaign.id, candidate_id="cand_sens_nested_guard"
+        )
+        result = _make_result()
+
+        with db.transaction(conn):
+            with pytest.raises(RuntimeError, match="must be called OUTSIDE"):
+                _evaluate(conn, campaign=campaign, candidate=candidate, result=result)
+
+        reloaded = CandidateRepository(conn).get("cand_sens_nested_guard")
+        assert reloaded.state == CandidateState.WALK_FORWARD_PASSED.value
+        assert SensitivityResultRepository(conn).get(candidate.id) is None
+
+
+class TestEvidenceBindingGuard:
+    """Task 12.5-12.8: evidence-binding + window-confinement +
+    length-mismatch guard rejections, each with NO mutation."""
+
+    def test_base_params_mismatch_rejected_no_mutation(self, conn: sqlite3.Connection) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_sens_params_mismatch")
+        candidate = _make_candidate_at_walk_forward_passed(
+            conn,
+            campaign.id,
+            candidate_id="cand_sens_params_mismatch",
+            params_json=json.dumps({"period": 99}),
+        )
+        result = _make_result()  # base_params = {"period": 14}, mismatched
+
+        with pytest.raises(SensitivityEvidenceError):
+            _evaluate(conn, campaign=campaign, candidate=candidate, result=result)
+
+        reloaded = CandidateRepository(conn).get("cand_sens_params_mismatch")
+        assert reloaded.state == CandidateState.WALK_FORWARD_PASSED.value
+        assert SensitivityResultRepository(conn).get(candidate.id) is None
+        assert conn.in_transaction is False
+
+    def test_missing_baseline_point_rejected_no_mutation(self, conn: sqlite3.Connection) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_sens_no_baseline")
+        candidate = _make_candidate_at_walk_forward_passed(
+            conn, campaign.id, candidate_id="cand_sens_no_baseline"
+        )
+        # Craft a result with NO baseline point (every grid point has a
+        # non-None param_name) -- bypasses build_sensitivity_result() by
+        # constructing SensitivityResult directly.
+        grid_points = (
+            GridPoint(index=0, param_name="period", offset=1, params={"period": 15}),
+            GridPoint(index=1, param_name="period", offset=2, params={"period": 16}),
+        )
+        point_results = (
+            GridPointResult(
+                index=0, param_name="period", offset=1, net_profit=100.0, profit_factor=1.5,
+                expected_payoff=10.0, total_trades=15, max_drawdown=10.0, max_drawdown_percent=1.0,
+            ),
+            GridPointResult(
+                index=1, param_name="period", offset=2, net_profit=90.0, profit_factor=1.5,
+                expected_payoff=10.0, total_trades=15, max_drawdown=10.0, max_drawdown_percent=1.0,
+            ),
+        )
+        crafted_result = SensitivityResult(
+            n_points=2,
+            base_params=_BASE_PARAMS,
+            grid_points=grid_points,
+            point_results=point_results,
+            baseline_net_profit=100.0,
+            robust_point_fraction=1.0,
+            neighbor_degradation_threshold=0.5,
+            worst_point_net_profit=90.0,
+        )
+
+        with pytest.raises(SensitivityEvidenceError):
+            _evaluate(conn, campaign=campaign, candidate=candidate, result=crafted_result)
+
+        reloaded = CandidateRepository(conn).get("cand_sens_no_baseline")
+        assert reloaded.state == CandidateState.WALK_FORWARD_PASSED.value
+        assert SensitivityResultRepository(conn).get(candidate.id) is None
+        assert conn.in_transaction is False
+
+    def test_baseline_params_not_equal_to_base_params_rejected_no_mutation(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """Fix 2(a): grid point 0 has `param_name is None` (looks like a
+        baseline) but its OWN `params` do not equal `result.base_params`
+        -- a crafted result whose declared `base_params` matches the
+        candidate, but whose baseline grid point was actually computed
+        around a different value, must still be rejected."""
+        campaign = _make_campaign(conn, campaign_id="camp_sens_baseline_mismatch")
+        candidate = _make_candidate_at_walk_forward_passed(
+            conn, campaign.id, candidate_id="cand_sens_baseline_mismatch"
+        )
+        grid_points = (
+            GridPoint(index=0, param_name=None, offset=0, params={"period": 99}),
+            GridPoint(index=1, param_name="period", offset=1, params={"period": 15}),
+        )
+        point_results = (
+            GridPointResult(
+                index=0, param_name=None, offset=0, net_profit=100.0, profit_factor=1.5,
+                expected_payoff=10.0, total_trades=15, max_drawdown=10.0, max_drawdown_percent=1.0,
+            ),
+            GridPointResult(
+                index=1, param_name="period", offset=1, net_profit=90.0, profit_factor=1.5,
+                expected_payoff=10.0, total_trades=15, max_drawdown=10.0, max_drawdown_percent=1.0,
+            ),
+        )
+        crafted_result = SensitivityResult(
+            n_points=2,
+            base_params=_BASE_PARAMS,  # {"period": 14} -- matches the candidate
+            grid_points=grid_points,   # but the baseline POINT's own params don't
+            point_results=point_results,
+            baseline_net_profit=100.0,
+            robust_point_fraction=1.0,
+            neighbor_degradation_threshold=0.5,
+            worst_point_net_profit=90.0,
+        )
+
+        with pytest.raises(SensitivityEvidenceError):
+            _evaluate(conn, campaign=campaign, candidate=candidate, result=crafted_result)
+
+        reloaded = CandidateRepository(conn).get("cand_sens_baseline_mismatch")
+        assert reloaded.state == CandidateState.WALK_FORWARD_PASSED.value
+        assert SensitivityResultRepository(conn).get(candidate.id) is None
+        assert conn.in_transaction is False
+
+    def test_baseline_not_at_index_zero_rejected_no_mutation(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """Fix 2(a): a real baseline point (`param_name is None`, params
+        matching `base_params`) exists SOMEWHERE in `grid_points`, but not
+        at index 0 -- must still be rejected (the old `any()` check would
+        have accepted this)."""
+        campaign = _make_campaign(conn, campaign_id="camp_sens_baseline_not_index0")
+        candidate = _make_candidate_at_walk_forward_passed(
+            conn, campaign.id, candidate_id="cand_sens_baseline_not_index0"
+        )
+        grid_points = (
+            GridPoint(index=0, param_name="period", offset=1, params={"period": 15}),
+            GridPoint(index=1, param_name=None, offset=0, params=_BASE_PARAMS),
+        )
+        point_results = (
+            GridPointResult(
+                index=0, param_name="period", offset=1, net_profit=90.0, profit_factor=1.5,
+                expected_payoff=10.0, total_trades=15, max_drawdown=10.0, max_drawdown_percent=1.0,
+            ),
+            GridPointResult(
+                index=1, param_name=None, offset=0, net_profit=100.0, profit_factor=1.5,
+                expected_payoff=10.0, total_trades=15, max_drawdown=10.0, max_drawdown_percent=1.0,
+            ),
+        )
+        crafted_result = SensitivityResult(
+            n_points=2,
+            base_params=_BASE_PARAMS,
+            grid_points=grid_points,
+            point_results=point_results,
+            baseline_net_profit=90.0,
+            robust_point_fraction=1.0,
+            neighbor_degradation_threshold=0.5,
+            worst_point_net_profit=90.0,
+        )
+
+        with pytest.raises(SensitivityEvidenceError):
+            _evaluate(conn, campaign=campaign, candidate=candidate, result=crafted_result)
+
+        reloaded = CandidateRepository(conn).get("cand_sens_baseline_not_index0")
+        assert reloaded.state == CandidateState.WALK_FORWARD_PASSED.value
+        assert SensitivityResultRepository(conn).get(candidate.id) is None
+        assert conn.in_transaction is False
+
+    def test_non_baseline_point_differing_in_more_than_one_key_rejected_no_mutation(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """Fix 2(b): a non-baseline grid point whose `params` differ from
+        `base_params` in TWO keys (not a genuine single-axis OAT
+        perturbation) must be rejected, even though `base_params` itself
+        matches the candidate and the baseline is correctly at index 0."""
+        campaign = _make_campaign(conn, campaign_id="camp_sens_multi_key_diff")
+        base_params = {"period": 14, "lots": 0.1}
+        candidate = _make_candidate_at_walk_forward_passed(
+            conn,
+            campaign.id,
+            candidate_id="cand_sens_multi_key_diff",
+            params_json=json.dumps(base_params),
+        )
+        grid_points = (
+            GridPoint(index=0, param_name=None, offset=0, params=base_params),
+            # Both "period" AND "lots" differ from base_params -- not a
+            # genuine one-at-a-time perturbation.
+            GridPoint(
+                index=1, param_name="period", offset=1,
+                params={"period": 15, "lots": 0.2},
+            ),
+        )
+        point_results = (
+            GridPointResult(
+                index=0, param_name=None, offset=0, net_profit=100.0, profit_factor=1.5,
+                expected_payoff=10.0, total_trades=15, max_drawdown=10.0, max_drawdown_percent=1.0,
+            ),
+            GridPointResult(
+                index=1, param_name="period", offset=1, net_profit=90.0, profit_factor=1.5,
+                expected_payoff=10.0, total_trades=15, max_drawdown=10.0, max_drawdown_percent=1.0,
+            ),
+        )
+        crafted_result = SensitivityResult(
+            n_points=2,
+            base_params=base_params,
+            grid_points=grid_points,
+            point_results=point_results,
+            baseline_net_profit=100.0,
+            robust_point_fraction=1.0,
+            neighbor_degradation_threshold=0.5,
+            worst_point_net_profit=90.0,
+        )
+
+        with pytest.raises(SensitivityEvidenceError):
+            _evaluate(conn, campaign=campaign, candidate=candidate, result=crafted_result)
+
+        reloaded = CandidateRepository(conn).get("cand_sens_multi_key_diff")
+        assert reloaded.state == CandidateState.WALK_FORWARD_PASSED.value
+        assert SensitivityResultRepository(conn).get(candidate.id) is None
+        assert conn.in_transaction is False
+
+    def test_non_baseline_point_identical_to_base_accepted_no_false_reject(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """Round-2 correction: a non-baseline grid point whose perturbed
+        value coincidentally rounds back to `base_params` (0 differing
+        keys) -- the float-precision edge `generate_perturbation_grid()`
+        can produce for an extreme-magnitude base whose ULP exceeds
+        `n_steps*step`, e.g. `1e16 + 1.0 == 1e16` -- is a genuine,
+        degenerate OAT perturbation, NOT tampering, and must be ACCEPTED
+        by the guard instead of raising `SensitivityEvidenceError`."""
+        campaign = _make_campaign(conn, campaign_id="camp_sens_zero_key_diff")
+        base_params = {"period": 1e16}
+        candidate = _make_candidate_at_walk_forward_passed(
+            conn,
+            campaign.id,
+            candidate_id="cand_sens_zero_key_diff",
+            params_json=json.dumps(base_params),
+        )
+        grid_points = (
+            GridPoint(index=0, param_name=None, offset=0, params=base_params),
+            # 1e16 + 1.0 == 1e16 in float64 -- the perturbed value
+            # collapses back to base, so 0 keys differ.
+            GridPoint(index=1, param_name="period", offset=1, params={"period": 1e16}),
+        )
+        point_results = (
+            GridPointResult(
+                index=0, param_name=None, offset=0, net_profit=100.0, profit_factor=1.5,
+                expected_payoff=10.0, total_trades=15, max_drawdown=10.0, max_drawdown_percent=1.0,
+            ),
+            GridPointResult(
+                index=1, param_name="period", offset=1, net_profit=100.0, profit_factor=1.5,
+                expected_payoff=10.0, total_trades=15, max_drawdown=10.0, max_drawdown_percent=1.0,
+            ),
+        )
+        crafted_result = SensitivityResult(
+            n_points=2,
+            base_params=base_params,
+            grid_points=grid_points,
+            point_results=point_results,
+            baseline_net_profit=100.0,
+            robust_point_fraction=1.0,
+            neighbor_degradation_threshold=0.5,
+            worst_point_net_profit=100.0,
+        )
+
+        updated = _evaluate(conn, campaign=campaign, candidate=candidate, result=crafted_result)
+
+        assert updated.state == CandidateState.SENSITIVITY_PASSED.value
+
+    def test_non_baseline_point_differing_key_not_matching_param_name_rejected_no_mutation(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """Round-2 correction (closes re-judge A's SUGGESTION): a
+        non-baseline grid point that differs from `base_params` in
+        exactly ONE key, but that key is NOT the point's own declared
+        `param_name` -- the persisted perturbation label lies about which
+        parameter it actually perturbed -- must be rejected."""
+        campaign = _make_campaign(conn, campaign_id="camp_sens_param_name_mismatch")
+        base_params = {"period": 14, "lots": 0.1}
+        candidate = _make_candidate_at_walk_forward_passed(
+            conn,
+            campaign.id,
+            candidate_id="cand_sens_param_name_mismatch",
+            params_json=json.dumps(base_params),
+        )
+        grid_points = (
+            GridPoint(index=0, param_name=None, offset=0, params=base_params),
+            # Declares param_name="period", but the key that actually
+            # differs from base_params is "lots".
+            GridPoint(
+                index=1, param_name="period", offset=1,
+                params={"period": 14, "lots": 0.2},
+            ),
+        )
+        point_results = (
+            GridPointResult(
+                index=0, param_name=None, offset=0, net_profit=100.0, profit_factor=1.5,
+                expected_payoff=10.0, total_trades=15, max_drawdown=10.0, max_drawdown_percent=1.0,
+            ),
+            GridPointResult(
+                index=1, param_name="period", offset=1, net_profit=90.0, profit_factor=1.5,
+                expected_payoff=10.0, total_trades=15, max_drawdown=10.0, max_drawdown_percent=1.0,
+            ),
+        )
+        crafted_result = SensitivityResult(
+            n_points=2,
+            base_params=base_params,
+            grid_points=grid_points,
+            point_results=point_results,
+            baseline_net_profit=100.0,
+            robust_point_fraction=1.0,
+            neighbor_degradation_threshold=0.5,
+            worst_point_net_profit=90.0,
+        )
+
+        with pytest.raises(SensitivityEvidenceError):
+            _evaluate(conn, campaign=campaign, candidate=candidate, result=crafted_result)
+
+        reloaded = CandidateRepository(conn).get("cand_sens_param_name_mismatch")
+        assert reloaded.state == CandidateState.WALK_FORWARD_PASSED.value
+        assert SensitivityResultRepository(conn).get(candidate.id) is None
+        assert conn.in_transaction is False
+
+    def test_inverted_evaluation_window_rejected_no_mutation(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """Fix 3: `evaluation_from_utc > evaluation_to_utc` -- an inverted
+        window -- must be rejected even though `evaluation_from_utc`
+        alone is `>= train_start` and `evaluation_to_utc` alone is
+        `< oos_start`."""
+        campaign = _make_campaign(conn, campaign_id="camp_sens_inverted_window")
+        candidate = _make_candidate_at_walk_forward_passed(
+            conn, campaign.id, candidate_id="cand_sens_inverted_window"
+        )
+        result = _make_result()
+
+        with pytest.raises(SensitivityEvidenceError):
+            evaluate_sensitivity_gate(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                result=result,
+                evaluation_from_utc=_EVAL_TO,   # swapped: from > to
+                evaluation_to_utc=_EVAL_FROM,
+                usage=_SAFE_USAGE,
+                now_utc="2020-06-01T00:00:00Z",
+            )
+
+        reloaded = CandidateRepository(conn).get("cand_sens_inverted_window")
+        assert reloaded.state == CandidateState.WALK_FORWARD_PASSED.value
+        assert SensitivityResultRepository(conn).get(candidate.id) is None
+        assert conn.in_transaction is False
+
+    def test_window_end_at_oos_start_rejected_no_mutation(self, conn: sqlite3.Connection) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_sens_window_end")
+        candidate = _make_candidate_at_walk_forward_passed(
+            conn, campaign.id, candidate_id="cand_sens_window_end"
+        )
+        result = _make_result()
+
+        with pytest.raises(SensitivityEvidenceError):
+            evaluate_sensitivity_gate(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                result=result,
+                evaluation_from_utc=_EVAL_FROM,
+                evaluation_to_utc="2020-06-30",  # == campaign.oos_start_utc's date
+                usage=_SAFE_USAGE,
+                now_utc="2020-06-01T00:00:00Z",
+            )
+
+        reloaded = CandidateRepository(conn).get("cand_sens_window_end")
+        assert reloaded.state == CandidateState.WALK_FORWARD_PASSED.value
+        assert SensitivityResultRepository(conn).get(candidate.id) is None
+        assert conn.in_transaction is False
+
+    def test_window_start_before_train_start_rejected_no_mutation(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_sens_window_start")
+        candidate = _make_candidate_at_walk_forward_passed(
+            conn, campaign.id, candidate_id="cand_sens_window_start"
+        )
+        result = _make_result()
+
+        with pytest.raises(SensitivityEvidenceError):
+            evaluate_sensitivity_gate(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                result=result,
+                evaluation_from_utc="2019-12-31",  # before train_start_utc
+                evaluation_to_utc=_EVAL_TO,
+                usage=_SAFE_USAGE,
+                now_utc="2020-06-01T00:00:00Z",
+            )
+
+        reloaded = CandidateRepository(conn).get("cand_sens_window_start")
+        assert reloaded.state == CandidateState.WALK_FORWARD_PASSED.value
+        assert SensitivityResultRepository(conn).get(candidate.id) is None
+        assert conn.in_transaction is False
+
+    def test_window_within_bounds_is_accepted(self, conn: sqlite3.Connection) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_sens_window_ok")
+        candidate = _make_candidate_at_walk_forward_passed(
+            conn, campaign.id, candidate_id="cand_sens_window_ok"
+        )
+        result = _make_result()
+
+        updated = _evaluate(conn, campaign=campaign, candidate=candidate, result=result)
+
+        assert updated.state == CandidateState.SENSITIVITY_PASSED.value
+
+    def test_grid_points_point_results_length_mismatch_rejected_no_mutation(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_sens_length_mismatch")
+        candidate = _make_candidate_at_walk_forward_passed(
+            conn, campaign.id, candidate_id="cand_sens_length_mismatch"
+        )
+        grid_points = (
+            GridPoint(index=0, param_name=None, offset=0, params=_BASE_PARAMS),
+            GridPoint(index=1, param_name="period", offset=1, params={"period": 15}),
+        )
+        point_results = (
+            GridPointResult(
+                index=0, param_name=None, offset=0, net_profit=100.0, profit_factor=1.5,
+                expected_payoff=10.0, total_trades=15, max_drawdown=10.0, max_drawdown_percent=1.0,
+            ),
+        )
+        crafted_result = SensitivityResult(
+            n_points=1,
+            base_params=_BASE_PARAMS,
+            grid_points=grid_points,
+            point_results=point_results,
+            baseline_net_profit=100.0,
+            robust_point_fraction=1.0,
+            neighbor_degradation_threshold=0.5,
+            worst_point_net_profit=100.0,
+        )
+
+        with pytest.raises(SensitivityEvidenceError):
+            _evaluate(conn, campaign=campaign, candidate=candidate, result=crafted_result)
+
+        reloaded = CandidateRepository(conn).get("cand_sens_length_mismatch")
+        assert reloaded.state == CandidateState.WALK_FORWARD_PASSED.value
+        assert SensitivityResultRepository(conn).get(candidate.id) is None
+        assert conn.in_transaction is False
+
+    def test_malformed_campaign_bound_is_rejected_as_campaign_typed_error(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(
+            conn, campaign_id="camp_sens_malformed_bound", train_start_utc="not-a-valid-date"
+        )
+        candidate = _make_candidate_at_walk_forward_passed(
+            conn, campaign.id, candidate_id="cand_sens_malformed_bound"
+        )
+        result = _make_result()
+
+        with pytest.raises(SensitivityEvidenceError):
+            _evaluate(conn, campaign=campaign, candidate=candidate, result=result)
+
+        reloaded = CandidateRepository(conn).get("cand_sens_malformed_bound")
+        assert reloaded.state == CandidateState.WALK_FORWARD_PASSED.value
+        assert SensitivityResultRepository(conn).get(candidate.id) is None
+        assert conn.in_transaction is False
+
+
+class TestGatePass:
+    """Task 12.9: candidate in WALK_FORWARD_PASSED, passing grid
+    results, no override -> SENSITIVITY_PASSED + sensitivity_results
+    row."""
+
+    def test_passing_result_transitions_to_sensitivity_passed(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_sens_pass")
+        candidate = _make_candidate_at_walk_forward_passed(
+            conn, campaign.id, candidate_id="cand_sens_pass"
+        )
+        result = _make_result()
+
+        updated = _evaluate(conn, campaign=campaign, candidate=candidate, result=result)
+
+        assert updated.state == CandidateState.SENSITIVITY_PASSED.value
+        reloaded = CandidateRepository(conn).get("cand_sens_pass")
+        assert reloaded.state == CandidateState.SENSITIVITY_PASSED.value
+
+        logs = TransitionLogRepository(conn).list_for_campaign(campaign.id)
+        candidate_logs = [log for log in logs if log.candidate_id == candidate.id]
+        assert len(candidate_logs) == 1
+        assert candidate_logs[0].from_state == CandidateState.WALK_FORWARD_PASSED.value
+        assert candidate_logs[0].to_state == CandidateState.SENSITIVITY_PASSED.value
+
+        row = SensitivityResultRepository(conn).get(candidate.id)
+        assert row is not None
+        assert row.passed is True
+        assert row.robust_point_fraction == result.robust_point_fraction
+        assert row.baseline_net_profit == result.baseline_net_profit
+        # Fix 5: the evaluation window is persisted, not discarded.
+        assert row.evaluation_from_utc == _EVAL_FROM
+        assert row.evaluation_to_utc == _EVAL_TO
+
+        reloaded_campaign = CampaignRepository(conn).get(campaign.campaign_id)
+        assert reloaded_campaign.state == "ACTIVE"
+
+
+class TestGateReject:
+    """Task 12.10: failing grid results -> CANDIDATE_REJECTED +
+    CAMPAIGN_REJECTED, sensitivity_results.passed=0 recorded."""
+
+    def test_failing_result_rejects_candidate_and_campaign(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_sens_reject")
+        candidate = _make_candidate_at_walk_forward_passed(
+            conn, campaign.id, candidate_id="cand_sens_reject"
+        )
+        result = _make_result(profits=[100.0, -10.0, -10.0, -10.0, -10.0])  # isolated peak
+
+        updated = _evaluate(conn, campaign=campaign, candidate=candidate, result=result)
+
+        assert updated.state == CandidateState.CANDIDATE_REJECTED.value
+        reloaded_candidate = CandidateRepository(conn).get("cand_sens_reject")
+        assert reloaded_candidate.state == CandidateState.CANDIDATE_REJECTED.value
+
+        reloaded_campaign = CampaignRepository(conn).get(campaign.campaign_id)
+        assert reloaded_campaign.state == "CAMPAIGN_REJECTED"
+
+        logs = TransitionLogRepository(conn).list_for_campaign(campaign.id)
+        candidate_logs = [log for log in logs if log.candidate_id == candidate.id]
+        campaign_level_logs = [log for log in logs if log.candidate_id is None]
+        assert len(candidate_logs) == 1
+        assert candidate_logs[0].to_state == CandidateState.CANDIDATE_REJECTED.value
+        assert len(campaign_level_logs) == 1
+        assert campaign_level_logs[0].to_state == "CAMPAIGN_REJECTED"
+
+        row = SensitivityResultRepository(conn).get(candidate.id)
+        assert row is not None
+        assert row.passed is False
+        assert row.evaluation_from_utc == _EVAL_FROM
+        assert row.evaluation_to_utc == _EVAL_TO
+
+
+class TestGateAtomicity:
+    """Task 12.11: mid-write failure after candidate UPDATE +
+    transition_log append -> full rollback, candidate stays
+    WALK_FORWARD_PASSED, retry succeeds with exactly one evidence row;
+    also covers a mid-write failure inside the sensitivity_results
+    insert on the PASS path."""
+
+    def test_failure_after_candidate_update_rolls_back_everything_and_retry_succeeds(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_sens_atomic_1")
+        candidate = _make_candidate_at_walk_forward_passed(
+            conn, campaign.id, candidate_id="cand_sens_atomic_1"
+        )
+        result = _make_result(profits=[100.0, -10.0, -10.0, -10.0, -10.0])  # would REJECT
+        proxy = _FailAfterSQLProxy(conn, fail_after_substring="UPDATE candidates SET state")
+
+        with pytest.raises(RuntimeError, match="simulated failure after"):
+            _evaluate(proxy, campaign=campaign, candidate=candidate, result=result)
+
+        assert conn.in_transaction is False
+        reloaded_candidate = CandidateRepository(conn).get("cand_sens_atomic_1")
+        assert reloaded_candidate.state == CandidateState.WALK_FORWARD_PASSED.value
+        reloaded_campaign = CampaignRepository(conn).get(campaign.campaign_id)
+        assert reloaded_campaign.state == "ACTIVE"
+        assert SensitivityResultRepository(conn).get(candidate.id) is None
+        logs = TransitionLogRepository(conn).list_for_campaign(campaign.id)
+        assert len(logs) == 0
+
+        updated = _evaluate(
+            conn,
+            campaign=campaign,
+            candidate=reloaded_candidate,
+            result=result,
+            now_utc="2020-06-01T00:00:01Z",
+        )
+        assert updated.state == CandidateState.CANDIDATE_REJECTED.value
+        reloaded_after_retry = CandidateRepository(conn).get("cand_sens_atomic_1")
+        assert reloaded_after_retry.state == CandidateState.CANDIDATE_REJECTED.value
+        assert SensitivityResultRepository(conn).get(candidate.id) is not None
+        logs_after_retry = TransitionLogRepository(conn).list_for_campaign(campaign.id)
+        candidate_logs = [log for log in logs_after_retry if log.candidate_id == candidate.id]
+        assert len(candidate_logs) == 1
+
+    def test_failure_inside_result_insert_rolls_back_candidate_too_on_pass_path(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_sens_atomic_2")
+        candidate = _make_candidate_at_walk_forward_passed(
+            conn, campaign.id, candidate_id="cand_sens_atomic_2"
+        )
+        result = _make_result()  # would PASS
+        proxy = _FailAfterSQLProxy(conn, fail_after_substring="INSERT INTO sensitivity_results")
+
+        with pytest.raises(RuntimeError, match="simulated failure after"):
+            _evaluate(proxy, campaign=campaign, candidate=candidate, result=result)
+
+        assert conn.in_transaction is False
+        reloaded_candidate = CandidateRepository(conn).get("cand_sens_atomic_2")
+        assert reloaded_candidate.state == CandidateState.WALK_FORWARD_PASSED.value
+        assert SensitivityResultRepository(conn).get(candidate.id) is None
+        logs = TransitionLogRepository(conn).list_for_campaign(campaign.id)
+        assert len(logs) == 0
+
+        updated = _evaluate(
+            conn,
+            campaign=campaign,
+            candidate=reloaded_candidate,
+            result=result,
+            now_utc="2020-06-01T00:00:01Z",
+        )
+        assert updated.state == CandidateState.SENSITIVITY_PASSED.value
+
+
+class TestOOSLockAndStateBindingPreserved:
+    """Task 12.12: no new states/edges, gate never writes/re-writes
+    oos_results."""
+
+    def test_gate_does_not_touch_oos_results(self, conn: sqlite3.Connection) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_sens_oos_lock")
+        candidate = _make_candidate_at_walk_forward_passed(
+            conn, campaign.id, candidate_id="cand_sens_oos_lock"
+        )
+        oos_count_before = conn.execute("SELECT COUNT(*) FROM oos_results").fetchone()[0]
+        result = _make_result()
+
+        _evaluate(conn, campaign=campaign, candidate=candidate, result=result)
+
+        oos_count_after = conn.execute("SELECT COUNT(*) FROM oos_results").fetchone()[0]
+        assert oos_count_after == oos_count_before
+
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "UPDATE oos_results SET passed = 0 WHERE candidate_id = ?", (candidate.id,)
+            )
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute("DELETE FROM oos_results WHERE candidate_id = ?", (candidate.id,))
+
+    def test_candidate_not_at_walk_forward_passed_is_refused_no_mutation(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_sens_wrong_state")
+        candidate = CandidateRepository(conn).create(
+            campaign_id=campaign.id,
+            candidate_id="cand_sens_wrong_state",
+            params_json=json.dumps(_BASE_PARAMS),
+            generation=1,
+            parameter_count=5,
+            complexity_score=1.0,
+            created_at_utc="2020-01-01T00:00:00Z",
+        )
+        result = _make_result()
+
+        with pytest.raises(IllegalTransitionError):
+            _evaluate(conn, campaign=campaign, candidate=candidate, result=result)
+
+        reloaded = CandidateRepository(conn).get("cand_sens_wrong_state")
+        assert reloaded.state == "IDEA"
+        assert SensitivityResultRepository(conn).get(candidate.id) is None
+        assert conn.in_transaction is False
+
+
+class TestGateEnforcesCampaignLimits:
+    def test_usage_exceeding_a_limit_raises_and_rejects_campaign_candidate_untouched(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_sens_limits_exceeded")
+        candidate = _make_candidate_at_walk_forward_passed(
+            conn, campaign.id, candidate_id="cand_sens_limits_exceeded"
+        )
+        result = _make_result()  # would otherwise PASS
+        over_limit_usage = CampaignUsage(
+            candidate_count=_LIMITS["max_candidates"] + 1,
+            generation=1,
+            optimization_passes=1,
+            elapsed_runtime_seconds=1.0,
+            parameter_count=1,
+            complexity_score=1.0,
+        )
+
+        with pytest.raises(CampaignLimitExceededError):
+            _evaluate(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                result=result,
+                usage=over_limit_usage,
+            )
+
+        reloaded_campaign = CampaignRepository(conn).get(campaign.campaign_id)
+        assert reloaded_campaign.state == "CAMPAIGN_REJECTED"
+        reloaded_candidate = CandidateRepository(conn).get("cand_sens_limits_exceeded")
+        assert reloaded_candidate.state == CandidateState.WALK_FORWARD_PASSED.value
+        assert SensitivityResultRepository(conn).get(candidate.id) is None
+        logs = TransitionLogRepository(conn).list_for_campaign(campaign.id)
+        assert len(logs) == 1
+        assert logs[0].candidate_id is None
+        assert logs[0].reason == "limit:max_candidates"
+        assert conn.in_transaction is False

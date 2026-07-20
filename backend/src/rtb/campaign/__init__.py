@@ -29,6 +29,10 @@ Phase 5 slice 1 (`phase-5-monte-carlo-robustness`) adds
 -- `evaluate_walk_forward_gate()`, a structural mirror of the
 Monte-Carlo gate driving
 `OUT_OF_SAMPLE_PASSED -> WALK_FORWARD_PASSED | CANDIDATE_REJECTED`.
+Phase 5 slice 3, FINAL (change `campaign-sensitivity`) adds
+`sensitivity_gate.py` -- `evaluate_sensitivity_gate()`, a structural
+mirror of the walk-forward gate driving
+`WALK_FORWARD_PASSED -> SENSITIVITY_PASSED | CANDIDATE_REJECTED`.
 """
 
 from __future__ import annotations
@@ -40,6 +44,7 @@ from rtb.campaign.errors import (
     IllegalTransitionError,
     MissingLimitsError,
     OOSWriteOnceViolationError,
+    SensitivityEvidenceError,
 )
 from rtb.campaign.limits import (
     CampaignLimits,
@@ -55,6 +60,13 @@ from rtb.campaign.montecarlo_gate import (
     monte_carlo_criterion_with_ruin_ceiling,
 )
 from rtb.campaign.pipeline import generate_candidate, record_backtest_result
+from rtb.campaign.sensitivity_gate import (
+    SensitivityCriterion,
+    default_sensitivity_criterion,
+    evaluate_sensitivity_gate,
+    sensitivity_criterion,
+    sensitivity_criterion_from_config,
+)
 from rtb.campaign.service import (
     guard_candidate_generation_allowed,
     guard_candidate_mutable,
@@ -91,11 +103,15 @@ __all__ = [
     "MissingLimitsError",
     "MonteCarloCriterion",
     "OOSWriteOnceViolationError",
+    "SensitivityCriterion",
+    "SensitivityEvidenceError",
     "WalkForwardCriterion",
     "default_monte_carlo_criterion",
+    "default_sensitivity_criterion",
     "default_walk_forward_criterion",
     "enforce_campaign_limits",
     "evaluate_monte_carlo_gate",
+    "evaluate_sensitivity_gate",
     "evaluate_walk_forward_gate",
     "first_violated_limit",
     "generate_candidate",
@@ -104,6 +120,8 @@ __all__ = [
     "monte_carlo_criterion_with_ruin_ceiling",
     "record_backtest_result",
     "record_oos_result",
+    "sensitivity_criterion",
+    "sensitivity_criterion_from_config",
     "transition",
     "walk_forward_criterion",
 ]
