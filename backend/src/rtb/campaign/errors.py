@@ -74,11 +74,52 @@ a distinct, storage-layer exception type and is never confused with
   the locked OOS range, must never be allowed to persist as a passing
   sensitivity evaluation. Pure, no DB access, no mutation performed;
   mirrors `FoldConfinementError`'s shape exactly.
+- `AggregateMismatchError`: ONE shared error (change
+  `gate-aggregate-trust-hardening`) raised by all three robustness
+  gates' own `_validate_*_aggregates()` guards --
+  `rtb.campaign.walk_forward_gate._validate_walk_forward_aggregates()`,
+  `rtb.campaign.sensitivity_gate._validate_sensitivity_aggregates()`,
+  and `rtb.campaign.montecarlo_gate._validate_monte_carlo_aggregates()`
+  -- when a caller-supplied result's self-reported aggregate fields do
+  not match a fresh, independent recompute/re-run over the SAME
+  underlying inputs (`build_walk_forward_result()`,
+  `build_sensitivity_result()` with the config-trusted
+  `max_neighbor_profit_degradation`, or `run_monte_carlo()`
+  respectively). The message names the gate, the first mismatching
+  field (in declared-field order), and both the recomputed and the
+  supplied value. Each guard runs BEFORE any state mutation, alongside
+  the existing evidence-binding/confinement guards, and never lets the
+  underlying builder/engine error type leak: `FoldWindowError`,
+  `GridSpecError`, and the Monte-Carlo engine's `ValueError` (raised
+  when `config.seed is None`) are all laundered into this one type
+  instead. A caller-supplied result that agrees with the recompute in
+  every field is unaffected -- this guard only ever rejects, it never
+  auto-corrects. The field-by-field comparison itself is NaN-aware
+  (Fix 2, resilience hardening round): two `float` fields (including
+  nested ones, e.g. inside a `fold_results`/`point_results`/`methods`
+  tuple element) count as EQUAL when they are numerically `==` OR BOTH
+  are `NaN` -- a byte-identical result carrying a `NaN` statistic is no
+  longer misreported as tampering. Centralized in the ONE shared
+  `_raise_if_aggregate_mismatch()` helper below (Fix 6) all three
+  guards call, so this equality rule and the first-mismatch reporting
+  can never drift apart across the three gates again. NOTE: an
+  out-of-range TRUSTED `max_neighbor_profit_degradation` passed to
+  `_validate_sensitivity_aggregates()` is a caller/config programming
+  error, not a result-aggregate mismatch, and is raised as a plain
+  `ValueError` instead (change `gate-aggregate-trust-hardening`, Fix 4)
+  -- `AggregateMismatchError` is reserved solely for genuine
+  recompute/re-run mismatches and laundered builder/engine errors.
 """
 
 from __future__ import annotations
 
+import dataclasses
+import math
+from collections.abc import Mapping
+from typing import Any
+
 __all__ = [
+    "AggregateMismatchError",
     "CampaignClosedError",
     "CampaignError",
     "CampaignLimitExceededError",
@@ -148,3 +189,113 @@ class SensitivityEvidenceError(CampaignError):
     persisted `[train_start_utc, oos_start_utc)` bounds, or one of those
     bound/date strings could not be parsed as a contractually-UTC date
     — no mutation performed."""
+
+
+class AggregateMismatchError(CampaignError):
+    """Raised by `_validate_walk_forward_aggregates()`,
+    `_validate_sensitivity_aggregates()`, or
+    `_validate_monte_carlo_aggregates()` (one shared error across all
+    three robustness gates -- see this class's own module-docstring
+    entry) when a caller-supplied result's self-reported aggregate
+    fields do not equal a fresh, independent recompute/re-run over the
+    same underlying inputs — no mutation performed. Equality is
+    NaN-aware (see `_raise_if_aggregate_mismatch()` below): a NaN field
+    that agrees with the recompute's own NaN is NOT a mismatch;
+    anything else (finite-vs-different-finite, or NaN-vs-finite) still
+    is. Reserved solely for genuine recompute/re-run mismatches and
+    laundered builder/engine errors -- an out-of-range TRUSTED
+    threshold passed to a guard is a separate, plain `ValueError`
+    (Fix 4), never this type."""
+
+
+def _aggregate_equal(a: Any, b: Any) -> bool:
+    """NaN-aware, recursive equality used by
+    `_raise_if_aggregate_mismatch()` (change `gate-aggregate-trust-
+    hardening`, Fix 2): two `float` values are EQUAL when `a == b` OR
+    both are `float` `NaN` (`float("nan") != float("nan")` under plain
+    `==`, which would otherwise falsely report a byte-identical
+    NaN-carrying field as a mismatch). Tuple/sequence-valued fields
+    (e.g. `WalkForwardResult.fold_windows`, `MonteCarloResult.methods`)
+    and nested dataclass elements (e.g. each `FoldResult`/
+    `GridPointResult` inside such a tuple) are compared element-wise/
+    field-wise under this SAME rule, so a `NaN` nested two levels deep
+    is still recognized as equal to itself rather than only at the top
+    level. Mapping-valued fields (e.g. `SensitivityResult.base_params`,
+    `GridPoint.params`) are compared key-set-then-value-wise under this
+    SAME rule too (defense-in-depth, resilience hardening round): today
+    every builder passes those dicts through by reference, so plain
+    `==` already handles a NaN value via CPython's per-object identity
+    shortcut, but a future builder that reconstructs the mapping with
+    fresh float objects must not silently reintroduce the NaN
+    false-reject inside a dict. A key set mismatch is UNEQUAL; equal
+    key sets compare each value recursively. Anything else falls back
+    to plain `==`."""
+    if isinstance(a, float) and isinstance(b, float):
+        return a == b or (math.isnan(a) and math.isnan(b))
+    if isinstance(a, tuple) and isinstance(b, tuple):
+        return len(a) == len(b) and all(
+            _aggregate_equal(x, y) for x, y in zip(a, b, strict=True)
+        )
+    if dataclasses.is_dataclass(a) and dataclasses.is_dataclass(b) and type(a) is type(b):
+        return all(
+            _aggregate_equal(getattr(a, field.name), getattr(b, field.name))
+            for field in dataclasses.fields(a)
+        )
+    if isinstance(a, Mapping) and isinstance(b, Mapping):
+        return a.keys() == b.keys() and all(
+            _aggregate_equal(a[key], b[key]) for key in a.keys()
+        )
+    return a == b
+
+
+def _raise_if_aggregate_mismatch(
+    gate_label: str, candidate_id: str, fresh: Any, supplied: Any
+) -> None:
+    """ONE shared helper (change `gate-aggregate-trust-hardening`,
+    Fix 6) for all three robustness gates' own `_validate_*_
+    aggregates()` guards: compares `fresh` (the guard's own recompute/
+    re-run) against `supplied` (the caller-supplied result) field by
+    field, in `dataclasses.fields(fresh)` declared order, using the
+    NaN-aware `_aggregate_equal()` above, and raises
+    `AggregateMismatchError` naming `gate_label`, the FIRST mismatching
+    field, and both values, on the first field that disagrees. Returns
+    normally (no mutation, no side effect) if every field agrees --
+    including a field where BOTH `fresh` and `supplied` carry `NaN`,
+    which is no longer misreported as a mismatch (Fix 2). Centralizes
+    what was previously triplicated, byte-for-byte, across
+    `montecarlo_gate._validate_monte_carlo_aggregates()`,
+    `walk_forward_gate._validate_walk_forward_aggregates()`, and
+    `sensitivity_gate._validate_sensitivity_aggregates()`.
+
+    `type(fresh) is type(supplied)` is checked FIRST (defense-in-depth,
+    resilience hardening round): the nested-dataclass branch inside
+    `_aggregate_equal()` already enforces this type identity for
+    dataclass fields nested inside `fresh`/`supplied`, but until now
+    the top-level pair itself was never checked, and fields were
+    iterated from `dataclasses.fields(supplied)` -- the caller-supplied,
+    untrusted side. A `supplied` of a different dataclass type that
+    happens to carry a matching SUBSET of field names could therefore
+    slip through unexamined extra/renamed fields. Both are fixed here:
+    a type mismatch is itself reported as an `AggregateMismatchError`,
+    and fields are now enumerated from `dataclasses.fields(fresh)` --
+    the guard's own trusted recompute -- instead. Every current caller
+    passes a `fresh`/`supplied` pair of the SAME dataclass type, so
+    this is unobservable from any existing gate; it only rejects a
+    hypothetical type-mismatched pair that was never reachable before."""
+    if type(fresh) is not type(supplied):
+        raise AggregateMismatchError(
+            f"{gate_label} aggregate-consistency guard: candidate "
+            f"{candidate_id!r}'s supplied result type does not match the "
+            f"recompute's type -- recomputed={type(fresh).__name__}, "
+            f"supplied={type(supplied).__name__}"
+        )
+    for field in dataclasses.fields(fresh):
+        fresh_value = getattr(fresh, field.name)
+        supplied_value = getattr(supplied, field.name)
+        if not _aggregate_equal(fresh_value, supplied_value):
+            raise AggregateMismatchError(
+                f"{gate_label} aggregate-consistency guard: candidate "
+                f"{candidate_id!r}'s supplied result does not match the "
+                f"recompute -- first mismatching field {field.name!r}: "
+                f"recomputed={fresh_value!r}, supplied={supplied_value!r}"
+            )

@@ -38,9 +38,12 @@ mirror of the walk-forward gate driving
 from __future__ import annotations
 
 from rtb.campaign.errors import (
+    AggregateMismatchError,
     CampaignClosedError,
     CampaignError,
     CampaignLimitExceededError,
+    CandidateOwnershipError,
+    FoldConfinementError,
     IllegalTransitionError,
     MissingLimitsError,
     OOSWriteOnceViolationError,
@@ -85,9 +88,11 @@ from rtb.campaign.walk_forward_gate import (
     default_walk_forward_criterion,
     evaluate_walk_forward_gate,
     walk_forward_criterion,
+    walk_forward_criterion_from_config,
 )
 
 __all__ = [
+    "AggregateMismatchError",
     "CAMPAIGN_TERMINAL_STATES",
     "CAMPAIGN_TRANSITIONS",
     "CANDIDATE_TERMINAL_STATES",
@@ -98,7 +103,9 @@ __all__ = [
     "CampaignLimits",
     "CampaignState",
     "CampaignUsage",
+    "CandidateOwnershipError",
     "CandidateState",
+    "FoldConfinementError",
     "IllegalTransitionError",
     "MissingLimitsError",
     "MonteCarloCriterion",
@@ -124,4 +131,5 @@ __all__ = [
     "sensitivity_criterion_from_config",
     "transition",
     "walk_forward_criterion",
+    "walk_forward_criterion_from_config",
 ]
