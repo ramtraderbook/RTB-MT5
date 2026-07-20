@@ -55,6 +55,7 @@ from rtb.storage.campaigns import (
     CandidateRepository,
     SensitivityResultRepository,
     TransitionLogRepository,
+    WalkForwardResultRepository,
 )
 
 _LIMITS = {
@@ -157,12 +158,21 @@ def _make_candidate_at_walk_forward_passed(
     candidate_id: str,
     params_json: str = json.dumps(_BASE_PARAMS),
 ):
-    """Force-construct a candidate directly AT `WALK_FORWARD_PASSED` --
-    mirrors `test_walk_forward_gate.py`'s
-    `_make_candidate_at_out_of_sample_passed()`, one state further: seed
+    """Correctly-staged raw staircase (change
+    `state-machine-structural-hardening`): force-construct a candidate
+    directly AT `WALK_FORWARD_PASSED` -- mirrors
+    `test_walk_forward_gate.py`'s
+    `_make_candidate_at_out_of_sample_passed()`, one rung further: seed
     the same-campaign `passed=1` `oos_results` row the migration-002
     `candidates_oos_passed_requires_passed_result` trigger requires,
-    THEN force the state to `WALK_FORWARD_PASSED`."""
+    advance to `OUT_OF_SAMPLE_PASSED`, THEN insert a `passed=1`
+    `walk_forward_results` row BEFORE the final UPDATE -- migration
+    008's `walk_forward_results_insert_requires_oos_passed_candidate`
+    INSERT-origin trigger requires the candidate to be
+    `OUT_OF_SAMPLE_PASSED` at insert time, and its
+    `candidates_walk_forward_passed_requires_passed_result` UPDATE
+    trigger requires that row to already exist before the candidate
+    reaches `WALK_FORWARD_PASSED`."""
     candidate = CandidateRepository(conn).create(
         campaign_id=campaign_row_id,
         candidate_id=candidate_id,
@@ -177,6 +187,18 @@ def _make_candidate_at_walk_forward_passed(
         "INSERT INTO oos_results (campaign_id, candidate_id, backtest_id, passed, "
         "metrics_json, recorded_at_utc) VALUES (?, ?, NULL, 1, '{}', '2020-01-01T00:00:00Z')",
         (campaign_row_id, candidate.id),
+    )
+    conn.execute(
+        "UPDATE candidates SET state = 'OUT_OF_SAMPLE_PASSED' WHERE id = ?", (candidate.id,)
+    )
+    WalkForwardResultRepository(conn).insert(
+        candidate_id=candidate.id,
+        fold_windows_json="[]",
+        fold_metrics_json="[]",
+        profitable_fold_fraction=1.0,
+        max_fold_profit_share=0.2,
+        passed=True,
+        recorded_at_utc="2020-01-01T00:00:00Z",
     )
     conn.execute(
         "UPDATE candidates SET state = 'WALK_FORWARD_PASSED' WHERE id = ?", (candidate.id,)

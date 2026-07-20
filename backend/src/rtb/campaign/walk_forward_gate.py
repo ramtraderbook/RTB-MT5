@@ -79,25 +79,33 @@ argument; it applies here unchanged).
        c. Looks up `(OUT_OF_SAMPLE_PASSED, target)` in
           `rtb.campaign.states.CANDIDATE_TRANSITIONS` -- else
           `IllegalTransitionError`, no mutation.
-       d. `UPDATE candidates SET state = ?` -- a plain UPDATE, so
+       d. Inserts the persisted `walk_forward_results` row
+          (`rtb.storage.campaigns.WalkForwardResultRepository.insert()`,
+          nesting-aware, JOINS this same block rather than opening its
+          own transaction) -- FIRST, change `state-machine-structural-
+          hardening`, while the candidate is still
+          `OUT_OF_SAMPLE_PASSED`: satisfies the migration-008
+          `walk_forward_results` BEFORE INSERT trigger, and guarantees
+          the row already exists by the time step e's UPDATE runs into
+          the migration-008 evidence-required BEFORE UPDATE trigger.
+       e. `UPDATE candidates SET state = ?` -- a plain UPDATE, so
           migration-002's `candidates_oos_passed_requires_passed_result`
-          BEFORE UPDATE trigger still fires and still requires a
-          same-campaign `passed=1` `oos_results` row for the candidate to
-          reach `WALK_FORWARD_PASSED` (or anything past it), exactly as
-          it would if `transition()` had issued the UPDATE. The OOS
-          write-once lock is never touched by this module (spec
-          scenario "OOS-lock and state-binding semantics preserved").
-       e. Appends the candidate's `transition_log` audit row.
-       f. On FAIL only (spec `campaign-state-machine` delta, scenario
+          BEFORE UPDATE trigger and migration-008's evidence-required
+          trigger both still fire and still require a same-campaign
+          `passed=1` `oos_results` row (resp. `walk_forward_results`
+          row) for the candidate to reach `WALK_FORWARD_PASSED` (or
+          anything past it), exactly as it would if `transition()` had
+          issued the UPDATE. The OOS write-once lock is never touched by
+          this module (spec scenario "OOS-lock and state-binding
+          semantics preserved").
+       f. Appends the candidate's `transition_log` audit row.
+       g. On FAIL only (spec `campaign-state-machine` delta, scenario
           "Walk-forward gate fails and rejects the campaign", mirroring
           `montecarlo_gate`'s failure branch and the general Phase 4
           rule "Pre-OOS Failures Are Per-Candidate; Post-OOS-Touch
           Failures Reject the Campaign"): `UPDATE campaigns SET state =
-          'CAMPAIGN_REJECTED'` and appends the campaign-level audit row.
-       g. Inserts the persisted `walk_forward_results` row
-          (`rtb.storage.campaigns.WalkForwardResultRepository.insert()`,
-          nesting-aware, JOINS this same block rather than opening its
-          own transaction).
+          'CAMPAIGN_REJECTED'` and appends the campaign-level audit
+          row -- kept LAST.
 
 Retry-safe by construction: every write in step 4 above lands in ONE
 atomic unit, identical to `montecarlo_gate`'s own guarantee -- a
@@ -418,6 +426,28 @@ def evaluate_walk_forward_gate(
                 f"{sorted(s.value for s in legal_targets) or 'none (terminal state)'})"
             )
 
+        # Evidence INSERT happens FIRST, while the candidate is still
+        # OUT_OF_SAMPLE_PASSED (change `state-machine-structural-
+        # hardening`, mirroring `record_oos_result()`/the approval
+        # gate's insert-before-update discipline): this satisfies the
+        # migration-008 `walk_forward_results` BEFORE INSERT trigger,
+        # which requires the candidate to be in its exact PRIOR state at
+        # insert time, and guarantees the row already exists (same-
+        # transaction visibility) by the time the candidate UPDATE below
+        # runs into the migration-008 evidence-required BEFORE UPDATE
+        # trigger on `WALK_FORWARD_PASSED`.
+        fold_windows_json = _fold_windows_json(result)
+        fold_metrics_json = _fold_metrics_json(result)
+        WalkForwardResultRepository(conn).insert(
+            candidate_id=candidate.id,
+            fold_windows_json=fold_windows_json,
+            fold_metrics_json=fold_metrics_json,
+            profitable_fold_fraction=result.profitable_fold_fraction,
+            max_fold_profit_share=result.max_fold_profit_share,
+            passed=passed,
+            recorded_at_utc=now_utc,
+        )
+
         conn.execute(
             "UPDATE candidates SET state = ? WHERE id = ?", (target.value, candidate.id)
         )
@@ -433,8 +463,9 @@ def evaluate_walk_forward_gate(
         if not passed:
             # FAIL path: post-OOS-touch failure also rejects the campaign
             # (spec `campaign-state-machine` delta, scenario "Walk-forward
-            # gate fails and rejects the campaign") -- same transaction
-            # as the candidate write and the result insert below.
+            # gate fails and rejects the campaign") -- kept LAST, same
+            # transaction as the candidate write and the result insert
+            # above.
             conn.execute(
                 "UPDATE campaigns SET state = 'CAMPAIGN_REJECTED' WHERE id = ?",
                 (campaign.id,),
@@ -447,18 +478,6 @@ def evaluate_walk_forward_gate(
                 reason=effective_reason,
                 occurred_at_utc=now_utc,
             )
-
-        fold_windows_json = _fold_windows_json(result)
-        fold_metrics_json = _fold_metrics_json(result)
-        WalkForwardResultRepository(conn).insert(
-            candidate_id=candidate.id,
-            fold_windows_json=fold_windows_json,
-            fold_metrics_json=fold_metrics_json,
-            profitable_fold_fraction=result.profitable_fold_fraction,
-            max_fold_profit_share=result.max_fold_profit_share,
-            passed=passed,
-            recorded_at_utc=now_utc,
-        )
 
     return Candidate(
         id=candidate.id,

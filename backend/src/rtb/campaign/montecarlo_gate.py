@@ -114,24 +114,30 @@ transactions -- see step 3 below for exactly why.
           no mutation. Both possible targets are legal edges today, but
           this keeps the table the sole source of truth rather than
           hard-coding that assumption here.
-       d. `UPDATE candidates SET state = ?` -- this is a plain UPDATE, so
+       d. Inserts the persisted `monte_carlo_results` row
+          (`rtb.storage.campaigns.MonteCarloResultRepository.insert()`,
+          nesting-aware, JOINS this same block rather than opening its
+          own transaction) -- FIRST, change `state-machine-structural-
+          hardening`, while the candidate is still `SENSITIVITY_PASSED`:
+          satisfies the migration-008 `monte_carlo_results` BEFORE
+          INSERT trigger, and guarantees the row already exists by the
+          time step e's UPDATE runs into the migration-008
+          evidence-required BEFORE UPDATE trigger.
+       e. `UPDATE candidates SET state = ?` -- this is a plain UPDATE, so
           migration-002's `candidates_oos_passed_requires_passed_result`
-          BEFORE UPDATE trigger still fires and still requires a
-          same-campaign `passed=1` `oos_results` row for the candidate to
-          reach `MONTE_CARLO_PASSED`, exactly as it would if `transition()`
-          had issued the UPDATE.
-       e. Appends the candidate's `transition_log` audit row.
-       f. On FAIL only (spec `campaign-state-machine` delta, scenario "MC
+          BEFORE UPDATE trigger and migration-008's evidence-required
+          trigger both still fire and still require a same-campaign
+          `passed=1` `oos_results` row (resp. `monte_carlo_results` row)
+          for the candidate to reach `MONTE_CARLO_PASSED`, exactly as it
+          would if `transition()` had issued the UPDATE.
+       f. Appends the candidate's `transition_log` audit row.
+       g. On FAIL only (spec `campaign-state-machine` delta, scenario "MC
           gate fails and rejects campaign", mirroring `rtb.campaign.
           service.record_oos_result()`'s failure branch and the general
           Phase 4 rule "Pre-OOS Failures Are Per-Candidate; Post-OOS-
           Touch Failures Reject the Campaign"): `UPDATE campaigns SET
           state = 'CAMPAIGN_REJECTED'` and appends the campaign-level
-          audit row.
-       g. Inserts the persisted `monte_carlo_results` row
-          (`rtb.storage.campaigns.MonteCarloResultRepository.insert()`,
-          nesting-aware, JOINS this same block rather than opening its
-          own transaction).
+          audit row -- kept LAST.
 
 Retry-safe by construction: because every write in step 4 above lands
 in ONE atomic unit, a mid-write failure (simulated MID-transaction
@@ -367,6 +373,15 @@ def evaluate_monte_carlo_gate(
                 f"{sorted(s.value for s in legal_targets) or 'none (terminal state)'})"
             )
 
+        MonteCarloResultRepository(conn).insert(
+            candidate_id=candidate.id,
+            backtest_id=backtest_id,
+            passed=passed,
+            real_max_drawdown=real_max_drawdown,
+            result_json=result.to_json(),
+            recorded_at_utc=now_utc,
+        )
+
         conn.execute(
             "UPDATE candidates SET state = ? WHERE id = ?", (target.value, candidate.id)
         )
@@ -382,8 +397,8 @@ def evaluate_monte_carlo_gate(
         if not passed:
             # FAIL path: post-OOS-touch failure also rejects the campaign
             # (spec `campaign-state-machine` delta, scenario "MC gate
-            # fails and rejects campaign") -- same transaction as the
-            # candidate write and the result insert below.
+            # fails and rejects campaign") -- kept LAST, same transaction
+            # as the candidate write and the result insert above.
             conn.execute(
                 "UPDATE campaigns SET state = 'CAMPAIGN_REJECTED' WHERE id = ?",
                 (campaign.id,),
@@ -396,15 +411,6 @@ def evaluate_monte_carlo_gate(
                 reason=effective_reason,
                 occurred_at_utc=now_utc,
             )
-
-        MonteCarloResultRepository(conn).insert(
-            candidate_id=candidate.id,
-            backtest_id=backtest_id,
-            passed=passed,
-            real_max_drawdown=real_max_drawdown,
-            result_json=result.to_json(),
-            recorded_at_utc=now_utc,
-        )
 
     return Candidate(
         id=candidate.id,

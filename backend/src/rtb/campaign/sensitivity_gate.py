@@ -108,26 +108,33 @@ half-state" argument; it applies here unchanged).
        c. Looks up `(WALK_FORWARD_PASSED, target)` in
           `rtb.campaign.states.CANDIDATE_TRANSITIONS` -- else
           `IllegalTransitionError`, no mutation.
-       d. `UPDATE candidates SET state = ?` -- a plain UPDATE, so
+       d. Inserts the persisted `sensitivity_results` row
+          (`rtb.storage.campaigns.SensitivityResultRepository.insert()`,
+          nesting-aware, JOINS this same block rather than opening its
+          own transaction) -- FIRST, change `state-machine-structural-
+          hardening`, while the candidate is still `WALK_FORWARD_PASSED`:
+          satisfies the migration-008 `sensitivity_results` BEFORE
+          INSERT trigger, and guarantees the row already exists by the
+          time step e's UPDATE runs into the migration-008
+          evidence-required BEFORE UPDATE trigger.
+       e. `UPDATE candidates SET state = ?` -- a plain UPDATE, so
           migration-002's `candidates_oos_passed_requires_passed_result`
-          BEFORE UPDATE trigger still fires and still requires a
-          same-campaign `passed=1` `oos_results` row for the candidate to
-          reach `SENSITIVITY_PASSED` (or anything past it), exactly as it
-          would if `transition()` had issued the UPDATE. The OOS
-          write-once lock is never touched by this module (spec
-          scenario "OOS-lock and state-binding semantics preserved").
-       e. Appends the candidate's `transition_log` audit row.
-       f. On FAIL only (spec `campaign-state-machine` delta, scenario
+          BEFORE UPDATE trigger and migration-008's evidence-required
+          trigger both still fire and still require a same-campaign
+          `passed=1` `oos_results` row (resp. `sensitivity_results` row)
+          for the candidate to reach `SENSITIVITY_PASSED` (or anything
+          past it), exactly as it would if `transition()` had issued the
+          UPDATE. The OOS write-once lock is never touched by this
+          module (spec scenario "OOS-lock and state-binding semantics
+          preserved").
+       f. Appends the candidate's `transition_log` audit row.
+       g. On FAIL only (spec `campaign-state-machine` delta, scenario
           "Sensitivity gate fails and rejects the campaign", mirroring
           `montecarlo_gate`/`walk_forward_gate`'s failure branch and the
           general Phase 4 rule "Pre-OOS Failures Are Per-Candidate;
           Post-OOS-Touch Failures Reject the Campaign"): `UPDATE
           campaigns SET state = 'CAMPAIGN_REJECTED'` and appends the
-          campaign-level audit row.
-       g. Inserts the persisted `sensitivity_results` row
-          (`rtb.storage.campaigns.SensitivityResultRepository.insert()`,
-          nesting-aware, JOINS this same block rather than opening its
-          own transaction).
+          campaign-level audit row -- kept LAST.
 
 Retry-safe by construction: every write in step 4 above lands in ONE
 atomic unit, identical to `montecarlo_gate`/`walk_forward_gate`'s own
@@ -573,6 +580,19 @@ def evaluate_sensitivity_gate(
                 f"{sorted(s.value for s in legal_targets) or 'none (terminal state)'})"
             )
 
+        SensitivityResultRepository(conn).insert(
+            candidate_id=candidate.id,
+            base_params_json=_base_params_json(result),
+            grid_points_json=_grid_points_json(result),
+            grid_metrics_json=_grid_metrics_json(result),
+            robust_point_fraction=result.robust_point_fraction,
+            baseline_net_profit=result.baseline_net_profit,
+            evaluation_from_utc=evaluation_from_utc,
+            evaluation_to_utc=evaluation_to_utc,
+            passed=passed,
+            recorded_at_utc=now_utc,
+        )
+
         conn.execute(
             "UPDATE candidates SET state = ? WHERE id = ?", (target.value, candidate.id)
         )
@@ -588,8 +608,9 @@ def evaluate_sensitivity_gate(
         if not passed:
             # FAIL path: post-OOS-touch failure also rejects the campaign
             # (spec `campaign-state-machine` delta, scenario "Sensitivity
-            # gate fails and rejects the campaign") -- same transaction
-            # as the candidate write and the result insert below.
+            # gate fails and rejects the campaign") -- kept LAST, same
+            # transaction as the candidate write and the result insert
+            # above.
             conn.execute(
                 "UPDATE campaigns SET state = 'CAMPAIGN_REJECTED' WHERE id = ?",
                 (campaign.id,),
@@ -602,19 +623,6 @@ def evaluate_sensitivity_gate(
                 reason=effective_reason,
                 occurred_at_utc=now_utc,
             )
-
-        SensitivityResultRepository(conn).insert(
-            candidate_id=candidate.id,
-            base_params_json=_base_params_json(result),
-            grid_points_json=_grid_points_json(result),
-            grid_metrics_json=_grid_metrics_json(result),
-            robust_point_fraction=result.robust_point_fraction,
-            baseline_net_profit=result.baseline_net_profit,
-            evaluation_from_utc=evaluation_from_utc,
-            evaluation_to_utc=evaluation_to_utc,
-            passed=passed,
-            recorded_at_utc=now_utc,
-        )
 
     return Candidate(
         id=candidate.id,

@@ -67,7 +67,9 @@ from rtb.storage.campaigns import (
     CampaignRepository,
     CandidateRepository,
     MonteCarloResultRepository,
+    SensitivityResultRepository,
     TransitionLogRepository,
+    WalkForwardResultRepository,
 )
 
 _LIMITS = {
@@ -151,13 +153,22 @@ def _make_campaign(conn: sqlite3.Connection, *, campaign_id: str = "camp_mc"):
 def _make_candidate_at_sensitivity_passed(
     conn: sqlite3.Connection, campaign_row_id: int, *, candidate_id: str
 ):
-    """Force-construct a candidate directly AT `SENSITIVITY_PASSED` --
-    mirrors `test_campaign_machine.py`'s `_make_candidate` helper: insert
-    at the legitimate `IDEA` state, force `OPTIMIZED`, seed the
-    same-campaign `passed=1` `oos_results` row the migration-002
+    """Correctly-staged raw staircase (change
+    `state-machine-structural-hardening`): force-construct a candidate
+    directly AT `SENSITIVITY_PASSED` -- mirrors
+    `test_campaign_machine.py`'s `_make_candidate` helper: insert at the
+    legitimate `IDEA` state, force `OPTIMIZED`, seed the same-campaign
+    `passed=1` `oos_results` row the migration-002
     `candidates_oos_passed_requires_passed_result` trigger requires for
-    every post-OOS state (including `SENSITIVITY_PASSED` and
-    `MONTE_CARLO_PASSED`), THEN force the state to `SENSITIVITY_PASSED`."""
+    every post-OOS state, advance to `OUT_OF_SAMPLE_PASSED`, insert a
+    `passed=1` `walk_forward_results` row and advance to
+    `WALK_FORWARD_PASSED`, THEN insert a `passed=1` `sensitivity_
+    results` row BEFORE the final UPDATE to `SENSITIVITY_PASSED` --
+    migration 008's INSERT-origin triggers on `walk_forward_results`/
+    `sensitivity_results` require the candidate to be in each table's
+    own exact prior state at insert time, and the matching
+    evidence-required UPDATE triggers require each row to already exist
+    before the candidate reaches its PASSED state."""
     candidate = CandidateRepository(conn).create(
         campaign_id=campaign_row_id,
         candidate_id=candidate_id,
@@ -172,6 +183,33 @@ def _make_candidate_at_sensitivity_passed(
         "INSERT INTO oos_results (campaign_id, candidate_id, backtest_id, passed, "
         "metrics_json, recorded_at_utc) VALUES (?, ?, NULL, 1, '{}', '2020-01-01T00:00:00Z')",
         (campaign_row_id, candidate.id),
+    )
+    conn.execute(
+        "UPDATE candidates SET state = 'OUT_OF_SAMPLE_PASSED' WHERE id = ?", (candidate.id,)
+    )
+    WalkForwardResultRepository(conn).insert(
+        candidate_id=candidate.id,
+        fold_windows_json="[]",
+        fold_metrics_json="[]",
+        profitable_fold_fraction=1.0,
+        max_fold_profit_share=0.2,
+        passed=True,
+        recorded_at_utc="2020-01-01T00:00:00Z",
+    )
+    conn.execute(
+        "UPDATE candidates SET state = 'WALK_FORWARD_PASSED' WHERE id = ?", (candidate.id,)
+    )
+    SensitivityResultRepository(conn).insert(
+        candidate_id=candidate.id,
+        base_params_json="{}",
+        grid_points_json="[]",
+        grid_metrics_json="[]",
+        robust_point_fraction=1.0,
+        baseline_net_profit=10.0,
+        evaluation_from_utc="2020-01-01",
+        evaluation_to_utc="2020-05-31",
+        passed=True,
+        recorded_at_utc="2020-01-01T00:00:00Z",
     )
     conn.execute(
         "UPDATE candidates SET state = 'SENSITIVITY_PASSED' WHERE id = ?", (candidate.id,)
