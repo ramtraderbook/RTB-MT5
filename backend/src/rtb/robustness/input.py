@@ -1,0 +1,121 @@
+"""Deal input extraction and seed derivation (Phase 5 slice 1, task 3.1).
+
+`extract_pnl_series()` turns a candidate's already-stored per-deal
+sequence into a `PnLSeries` -- fail-closed on any degraded/empty/
+insufficient input (spec `monte-carlo-robustness`, requirement
+"Fail-Closed on Degraded or Insufficient Deal Input"). The input unit
+is paired-trade net P&L (`Trade.profit + Trade.commission +
+Trade.swap`) from `rtb.analytics.pairing.pair_deals()` -- a `Trade` is
+the atomic realized-P&L event, and pairing carries the degraded signal
+(design decision "Input unit = paired-trade net P&L ... rejected
+per-deal out-profits").
+
+`derive_seed()` uses `hashlib.sha256` -- NEVER the builtin `hash()`,
+which is salted per-process (`PYTHONHASHSEED`) and therefore NOT
+reproducible across processes, or even across separate runs of the
+SAME process (design decision GOTCHA: "Builtin hash() is salted
+per-process -> NOT reproducible; hashlib is stable across processes").
+
+The two components are length-prefixed before hashing (Judgment Day
+suggestion fix), NOT joined with a bare `f"{campaign_id}:{candidate_id}"`
+separator: a `:` inside either id would otherwise let two distinct
+pairs collide on the same hashed payload -- e.g. `("a:b", "c")` and
+`("a", "b:c")` both used to hash `"a:b:c"`. Still `hashlib.sha256`,
+still `int.from_bytes(digest[:8], byteorder="big")` -- only the bytes
+being hashed changed.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+from rtb.analytics.pairing import pair_deals
+from rtb.robustness.config import MonteCarloConfig
+from rtb.robustness.errors import DegradedInputError, EmptyInputError, InsufficientTradesError
+from rtb.storage.repositories import Deal
+
+__all__ = ["PnLSeries", "derive_seed", "extract_pnl_series"]
+
+
+@dataclass(frozen=True, slots=True)
+class PnLSeries:
+    """One candidate's paired-trade net P&L series plus the starting
+    balance its equity curve is built from."""
+
+    net_pnl: tuple[float, ...]
+    starting_balance: float
+
+
+def derive_seed(campaign_id: str, candidate_id: str) -> int:
+    """Deterministic seed derivation, stable across processes and
+    across separate runs of the same process (design decision "Seed
+    derivation = int.from_bytes(sha256(...).digest()[:8])", collision
+    fix per module docstring: each component is length-prefixed before
+    hashing, instead of joined with a bare `:` separator, so a `:`
+    inside `campaign_id` or `candidate_id` cannot make two distinct
+    `(campaign_id, candidate_id)` pairs derive the same seed).
+    Config-overridable -- callers may set `MonteCarloConfig.seed`
+    directly instead of deriving it here."""
+    digest = hashlib.sha256(_length_prefixed(campaign_id) + _length_prefixed(candidate_id)).digest()
+    return int.from_bytes(digest[:8], byteorder="big")
+
+
+def _length_prefixed(component: str) -> bytes:
+    """UTF-8-encode `component` and prefix it with its own byte
+    length as a fixed-width 8-byte big-endian integer -- makes the
+    concatenation of two length-prefixed components unambiguous
+    (collision-resistant), unlike a bare separator-joined string."""
+    encoded = component.encode()
+    return len(encoded).to_bytes(8, byteorder="big") + encoded
+
+
+def extract_pnl_series(deals: Sequence[Deal], config: MonteCarloConfig) -> PnLSeries:
+    """Extract a `PnLSeries` from `deals`, fail-closed.
+
+    Raises `EmptyInputError` if `deals` is empty, `DegradedInputError`
+    if `rtb.analytics.pairing.pair_deals()` reports `pairing_ok=False`,
+    and `InsufficientTradesError` if fewer than `config.min_trades`
+    trades were paired. Never returns a partial result on any of these
+    paths.
+
+    `starting_balance` is derived from the leading `type='balance'`
+    deal row (the initial deposit) when the FIRST deal by `seq` is a
+    balance row; otherwise `config.starting_balance` is used as-is
+    (design open question, resolved: "derived from the leading
+    balance deal row ... when available, else required in config").
+    """
+    if not deals:
+        raise EmptyInputError("no deals supplied -- nothing to resample")
+
+    pairing_result = pair_deals(deals)
+    if not pairing_result.pairing_ok:
+        raise DegradedInputError(
+            "deal pairing is degraded (ambiguous_deal_count="
+            f"{pairing_result.ambiguous_deal_count}) -- refusing to run Monte Carlo "
+            "over an incomplete trade sequence"
+        )
+
+    trades = pairing_result.trades
+    if len(trades) < config.min_trades:
+        raise InsufficientTradesError(
+            f"only {len(trades)} paired trades available, need >= {config.min_trades}"
+        )
+
+    net_pnl = tuple(trade.profit + trade.commission + trade.swap for trade in trades)
+    starting_balance = _resolve_starting_balance(deals, config)
+    return PnLSeries(net_pnl=net_pnl, starting_balance=starting_balance)
+
+
+def _resolve_starting_balance(deals: Sequence[Deal], config: MonteCarloConfig) -> float:
+    """The leading deal by `seq` -- if it is a `type='balance'` row,
+    it IS the initial deposit, so its own `balance` column (or
+    `profit`, when `balance` was not recorded) already equals the
+    starting balance. Otherwise fall back to `config.starting_balance`."""
+    leading = min(deals, key=lambda deal: deal.seq)
+    if leading.type == "balance":
+        if leading.balance is not None:
+            return float(leading.balance)
+        return float(leading.profit)
+    return config.starting_balance

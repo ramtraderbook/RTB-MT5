@@ -1,0 +1,431 @@
+"""RED->GREEN tests for `rtb.robustness.engine` (Phase 5 slice 1,
+Phase 2 tasks 2.4, 2.6, 2.7, 2.8, plus the `np.percentile(method=
+"linear")` pin).
+
+Written before `rtb.robustness.engine` existed -- fail at collection
+time (`ModuleNotFoundError`) until `engine.py` lands (Phase 3), same
+RED-first discipline as `rtb.analytics`'s own test suite.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from rtb.robustness import engine as engine_module
+from rtb.robustness.config import MAX_N_SIMULATIONS, MonteCarloConfig
+from rtb.robustness.engine import run_monte_carlo
+from rtb.robustness.errors import RobustnessError
+from rtb.robustness.input import PnLSeries
+
+
+def _series(n_trades: int, starting_balance: float = 10_000.0) -> PnLSeries:
+    """A fixed (seeded fixture-construction RNG, NOT the engine's own
+    RNG) set of `n_trades` distinct P&L values."""
+    rng = np.random.default_rng(123)
+    pnl = tuple(float(v) for v in rng.normal(loc=5.0, scale=50.0, size=n_trades))
+    return PnLSeries(net_pnl=pnl, starting_balance=starting_balance)
+
+
+class TestByteIdenticalReplay:
+    """Spec `monte-carlo-robustness`, requirement "Full Determinism
+    From Seed, Deals, and Config", scenario "byte-identical replay"."""
+
+    def test_same_series_seed_config_run_twice_is_byte_identical(self) -> None:
+        series = _series(40)
+        config = MonteCarloConfig(seed=999, n_simulations=200)
+
+        first = run_monte_carlo(series, config)
+        second = run_monte_carlo(series, config)
+
+        assert first.to_json() == second.to_json()
+
+
+class TestMissingSeedFailsClosed:
+    def test_seed_none_raises_value_error(self) -> None:
+        with pytest.raises(ValueError):
+            run_monte_carlo(_series(40), MonteCarloConfig())
+
+
+class TestDifferentSeedChangesOutcome:
+    """Spec scenario "different seed changes outcome" -- confirms the
+    engine is not degenerate (e.g. accidentally ignoring the seed)."""
+
+    def test_different_seed_same_series_config_differs(self) -> None:
+        series = _series(60)
+        result_a = run_monte_carlo(series, MonteCarloConfig(seed=1, n_simulations=300))
+        result_b = run_monte_carlo(series, MonteCarloConfig(seed=2, n_simulations=300))
+
+        assert result_a.to_json() != result_b.to_json()
+
+
+class TestLockedMethodOrder:
+    """RED task 2.6: reordering `config.methods` changes the output --
+    proves the engine applies the EXACT order given, never a silently
+    canonicalized order (design decision "Shared-stream draw order is
+    the determinism contract")."""
+
+    def test_reordering_methods_tuple_changes_result(self) -> None:
+        series = _series(50)
+        default_order = MonteCarloConfig(
+            seed=42, n_simulations=200, methods=("cost", "reorder", "bootstrap", "dropout")
+        )
+        scrambled_order = MonteCarloConfig(
+            seed=42, n_simulations=200, methods=("reorder", "cost", "dropout", "bootstrap")
+        )
+
+        result_default = run_monte_carlo(series, default_order)
+        result_scrambled = run_monte_carlo(series, scrambled_order)
+
+        assert result_default.to_json() != result_scrambled.to_json()
+
+
+class TestPercentileMethodIsPinnedToLinear:
+    """RED task: `numpy.percentile(..., method="linear")` must be used
+    explicitly everywhere the engine reduces to percentiles (design
+    decision "pinned explicitly ... to pin bytes across numpy
+    versions")."""
+
+    def test_every_percentile_call_pins_method_linear(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls: list[dict[str, object]] = []
+        original_percentile = np.percentile
+
+        def _spy(*args: object, **kwargs: object) -> object:
+            calls.append(kwargs)
+            return original_percentile(*args, **kwargs)
+
+        monkeypatch.setattr(engine_module.np, "percentile", _spy)
+
+        run_monte_carlo(_series(40), MonteCarloConfig(seed=7, n_simulations=50))
+
+        assert calls, "expected at least one np.percentile call"
+        assert all(call.get("method") == "linear" for call in calls)
+
+
+class TestPerMethodCorrectness:
+    """Spec `monte-carlo-robustness`, requirement "Four Resampling
+    Methods With Defined Semantics" -- one scenario per method,
+    exercised directly against the engine's private per-method
+    helpers with an explicit `Generator` (RED task 2.7)."""
+
+    def test_reorder_preserves_multiset(self) -> None:
+        base = np.array([1.0, -2.0, 3.5, -4.5, 5.0], dtype=np.float64)
+        rng = np.random.Generator(np.random.PCG64(7))
+
+        result, mask = engine_module._apply_reorder(base, None, rng, n=100)
+
+        assert result.shape == (100, 5)
+        assert mask is None
+        for row in result:
+            assert np.array_equal(np.sort(row), np.sort(base))
+        assert np.allclose(result.sum(axis=1), base.sum())
+
+    def test_reorder_carries_an_existing_keep_mask_in_lockstep(self) -> None:
+        """If "dropout" already ran (keep_mask exists) before a later
+        "reorder", the mask must travel with the SAME permutation as
+        the values -- not go stale / misaligned (Judgment Day fix
+        support: mask must stay valid for reduction regardless of
+        `config.methods` order)."""
+        base = np.array([1.0, -2.0, 3.5, -4.5, 5.0], dtype=np.float64)
+        rng = np.random.Generator(np.random.PCG64(7))
+        tiled = np.tile(base, (100, 1))
+        keep_mask = np.zeros_like(tiled, dtype=bool)
+        keep_mask[:, 0] = True  # only column 0 ("1.0") starts out kept per row
+
+        result, mask = engine_module._apply_reorder(tiled, keep_mask, rng, n=100)
+
+        assert mask is not None
+        assert mask.shape == (100, 5)
+        # Exactly one kept slot per row, still, and it still points at
+        # the value "1.0" (the only value that was ever marked kept).
+        assert np.all(mask.sum(axis=1) == 1)
+        kept_values = result[mask]
+        assert np.all(kept_values == 1.0)
+
+    def test_dropout_reduces_active_count(self) -> None:
+        base = np.ones(200, dtype=np.float64)
+        rng = np.random.Generator(np.random.PCG64(7))
+        config = MonteCarloConfig(dropout_rate=0.3)
+
+        result, mask = engine_module._apply_dropout(base, None, config, rng, n=500)
+
+        assert result.shape == (500, 200)
+        assert mask.shape == (500, 200)
+        assert mask.dtype == np.bool_
+        active_fraction = float(np.mean(result != 0.0))
+        # Deterministic given the seeded rng -- large N*T makes this a
+        # tight, reproducible statistical assertion, not a flaky one.
+        assert active_fraction == pytest.approx(0.7, abs=0.03)
+        # The keep mask and the zeroed values agree exactly.
+        assert np.array_equal(mask, result != 0.0)
+
+    def test_bootstrap_allows_repeats(self) -> None:
+        base = np.array([1.0, 2.0, 3.0, 4.0, 5.0], dtype=np.float64)
+        rng = np.random.Generator(np.random.PCG64(7))
+
+        result, mask = engine_module._apply_bootstrap(base, None, rng, n=200)
+
+        assert result.shape == (200, 5)
+        assert mask is None
+        has_repeat = any(np.unique(row).size < row.size for row in result)
+        assert has_repeat
+
+    def test_cost_perturbs_pnl_before_resampling(self) -> None:
+        base = np.array([10.0, -5.0, 20.0], dtype=np.float64)
+        rng = np.random.Generator(np.random.PCG64(7))
+        config = MonteCarloConfig(per_trade_cost=1.5, slippage_max=0.0)
+
+        result = engine_module._apply_cost(base, config, rng, n=10)
+
+        assert result.shape == (10, 3)
+        expected = base - 1.5
+        for row in result:
+            assert np.allclose(row, expected)
+
+
+class TestCostAppliedBeforeResamplingEndToEnd:
+    """Nit fix: `test_cost_perturbs_pnl_before_resampling` above only
+    proves `_apply_cost()` in isolation -- it says nothing about
+    where the engine actually SLOTS "cost" into the composed
+    pipeline. This test drives the full public `run_monte_carlo()`
+    entry point and independently replays the SAME private helpers,
+    with a FRESH `Generator` seeded identically, in each of the two
+    possible orders -- proving the real pipeline matches the
+    cost-before-bootstrap composition and DIFFERS from a
+    cost-after-bootstrap composition of those exact same helpers."""
+
+    def test_full_run_matches_cost_before_bootstrap_not_after(self) -> None:
+        base = np.array([100.0, -50.0, 30.0, -20.0, 80.0], dtype=np.float64)
+        series = PnLSeries(net_pnl=tuple(base.tolist()), starting_balance=1_000.0)
+        config = MonteCarloConfig(
+            seed=555,
+            n_simulations=50,
+            methods=("cost", "bootstrap"),
+            per_trade_cost=5.0,
+            slippage_max=2.0,
+            dropout_rate=0.0,
+        )
+
+        result = run_monte_carlo(series, config)
+
+        # Replica A: cost applied BEFORE bootstrap -- the contract
+        # `run_monte_carlo()` is supposed to honor.
+        rng_a = np.random.Generator(np.random.PCG64(config.seed))
+        costed_a = engine_module._apply_cost(base, config, rng_a, config.n_simulations)
+        matrix_a, mask_a = engine_module._apply_bootstrap(
+            costed_a, None, rng_a, config.n_simulations
+        )
+        expected_a = engine_module._reduce_to_result(
+            matrix_a,
+            np.ones_like(matrix_a, dtype=bool) if mask_a is None else mask_a,
+            series.starting_balance,
+            config,
+        )
+
+        # Replica B: cost applied AFTER bootstrap -- the contract
+        # violation this test guards against.
+        rng_b = np.random.Generator(np.random.PCG64(config.seed))
+        matrix_b, mask_b = engine_module._apply_bootstrap(base, None, rng_b, config.n_simulations)
+        costed_b = engine_module._apply_cost(matrix_b, config, rng_b, config.n_simulations)
+        expected_b = engine_module._reduce_to_result(
+            costed_b,
+            np.ones_like(costed_b, dtype=bool) if mask_b is None else mask_b,
+            series.starting_balance,
+            config,
+        )
+
+        assert result.to_json() == expected_a.to_json()
+        assert result.to_json() != expected_b.to_json()
+
+
+class TestConfigValidation:
+    """Resilience fix: `MonteCarloConfig.__post_init__` validates
+    fail-closed, raising `RobustnessError` BEFORE any simulation can
+    run -- one test per rejection branch (mirrors
+    `rtb.storage.campaigns._validate_limits`'s pattern)."""
+
+    def test_valid_default_config_constructs_without_error(self) -> None:
+        MonteCarloConfig()  # must not raise
+
+    def test_n_simulations_zero_rejected(self) -> None:
+        with pytest.raises(RobustnessError):
+            MonteCarloConfig(n_simulations=0)
+
+    def test_n_simulations_negative_rejected(self) -> None:
+        with pytest.raises(RobustnessError):
+            MonteCarloConfig(n_simulations=-1)
+
+    def test_n_simulations_above_oom_ceiling_rejected(self) -> None:
+        with pytest.raises(RobustnessError):
+            MonteCarloConfig(n_simulations=MAX_N_SIMULATIONS + 1)
+
+    def test_n_simulations_at_oom_ceiling_accepted(self) -> None:
+        MonteCarloConfig(n_simulations=MAX_N_SIMULATIONS)  # must not raise
+
+    def test_dropout_rate_below_zero_rejected(self) -> None:
+        with pytest.raises(RobustnessError):
+            MonteCarloConfig(dropout_rate=-0.1)
+
+    def test_dropout_rate_above_one_rejected(self) -> None:
+        with pytest.raises(RobustnessError):
+            MonteCarloConfig(dropout_rate=1.1)
+
+    def test_dropout_rate_boundary_values_accepted(self) -> None:
+        MonteCarloConfig(dropout_rate=0.0)  # must not raise
+        MonteCarloConfig(dropout_rate=1.0)  # must not raise
+
+    def test_ruin_threshold_pct_zero_rejected(self) -> None:
+        with pytest.raises(RobustnessError):
+            MonteCarloConfig(ruin_threshold_pct=0.0)
+
+    def test_ruin_threshold_pct_negative_rejected(self) -> None:
+        with pytest.raises(RobustnessError):
+            MonteCarloConfig(ruin_threshold_pct=-5.0)
+
+    def test_ruin_threshold_pct_at_or_above_100_rejected(self) -> None:
+        with pytest.raises(RobustnessError):
+            MonteCarloConfig(ruin_threshold_pct=100.0)
+        with pytest.raises(RobustnessError):
+            MonteCarloConfig(ruin_threshold_pct=150.0)
+
+    def test_min_trades_below_one_rejected(self) -> None:
+        with pytest.raises(RobustnessError):
+            MonteCarloConfig(min_trades=0)
+
+    def test_min_trades_negative_rejected(self) -> None:
+        with pytest.raises(RobustnessError):
+            MonteCarloConfig(min_trades=-1)
+
+    def test_negative_per_trade_cost_rejected(self) -> None:
+        with pytest.raises(RobustnessError):
+            MonteCarloConfig(per_trade_cost=-0.01)
+
+    def test_negative_slippage_max_rejected(self) -> None:
+        with pytest.raises(RobustnessError):
+            MonteCarloConfig(slippage_max=-0.01)
+
+
+class TestReductionOracle:
+    """Reliability fix: the golden fixture in `test_robustness_golden.py`
+    was previously the ONLY end-to-end proof of `_reduce_to_result()`'s
+    correctness -- a self-captured snapshot that ENCODES a reduction
+    bug rather than catching one (exactly how the dropout math bug
+    slipped through). This class instead hand-computes every reduced
+    statistic from a TINY, fully known `(4, 5)` matrix + keep mask,
+    constructed directly (bypassing the RNG entirely), and asserts
+    exact values -- including a dropout-aware losing-streak/expectancy
+    case (row 1) and the zero-kept-trades edge case (row 3).
+
+    Row layout (matrix values BEFORE dropout zeroing is already
+    baked in, matching what `_apply_dropout()` would have produced):
+      row 0: [10, -5, -5, 20, -5], all kept -- plain losing-streak
+             case (max run of 2, at columns 1-2).
+      row 1: [-3, 0, -3, 0, -3], kept = [T, F, T, F, T] -- two
+             dropped trades sit INSIDE what would otherwise be one
+             unbroken losing run of 5 straight -3.0 losses; the fix
+             must report streak 3 (the run continues THROUGH the
+             drops) and expectancy -3.0 (mean over the 3 KEPT -3.0
+             trades only) -- the pre-fix code reported streak 1 (a
+             zeroed slot is not `< 0.0`, so it wrongly broke the run)
+             and expectancy -1.8 (-9.0 / 5, diluted by the 2 dropped
+             zero-slots).
+      row 2: [-1, -2, -3, -4, -5], all kept -- longest streak (5),
+             drives `losing_streak_max`.
+      row 3: [0, 0, 0, 0, 0], kept = [F, F, F, F, F] -- the
+             zero-kept-trades edge case: streak must be the documented
+             `0` (not NaN/crash), expectancy must be the documented
+             `0.0` (not a `0/0` NaN).
+
+    All expected percentile/mean/threshold values below were derived
+    independently (hand arithmetic, cross-checked with a throwaway
+    `numpy.percentile(..., method="linear")` calculator call over
+    these exact fixed arrays -- NOT by running the engine)."""
+
+    def _matrix_and_mask(self) -> tuple[np.ndarray, np.ndarray]:
+        matrix = np.array(
+            [
+                [10.0, -5.0, -5.0, 20.0, -5.0],
+                [-3.0, 0.0, -3.0, 0.0, -3.0],
+                [-1.0, -2.0, -3.0, -4.0, -5.0],
+                [0.0, 0.0, 0.0, 0.0, 0.0],
+            ],
+            dtype=np.float64,
+        )
+        keep_mask = np.array(
+            [
+                [True, True, True, True, True],
+                [True, False, True, False, True],
+                [True, True, True, True, True],
+                [False, False, False, False, False],
+            ],
+            dtype=bool,
+        )
+        return matrix, keep_mask
+
+    def test_longest_losing_streak_is_dropout_aware(self) -> None:
+        matrix, keep_mask = self._matrix_and_mask()
+
+        streak_per_sim = engine_module._longest_losing_streak(matrix, keep_mask)
+
+        assert streak_per_sim.tolist() == [2, 3, 5, 0]
+
+    def test_expectancy_per_sim_is_dropout_aware(self) -> None:
+        matrix, keep_mask = self._matrix_and_mask()
+
+        expectancy_per_sim = engine_module._expectancy_per_sim(matrix, keep_mask)
+
+        assert expectancy_per_sim.tolist() == pytest.approx([3.0, -3.0, -3.0, 0.0])
+
+    def test_full_reduction_matches_hand_computed_statistics(self) -> None:
+        matrix, keep_mask = self._matrix_and_mask()
+        starting_balance = 1_000.0
+        config = MonteCarloConfig(ruin_threshold_pct=99.0, min_trades=1, seed=1)
+
+        result = engine_module._reduce_to_result(matrix, keep_mask, starting_balance, config)
+
+        # Drawdown percentiles over max_dd_per_sim = [10, 9, 15, 0].
+        assert result.dd_p50 == pytest.approx(9.5)
+        assert result.dd_p80 == pytest.approx(12.0)
+        assert result.dd_p90 == pytest.approx(13.5)
+        assert result.dd_p95 == pytest.approx(14.25)
+
+        # Profit percentiles over final_profit_per_sim = [15, -9, -15, 0].
+        assert result.profit_p10 == pytest.approx(-13.2)
+        assert result.profit_p50 == pytest.approx(-4.5)
+        assert result.profit_p90 == pytest.approx(10.5)
+
+        # Losing-streak percentiles over the dropout-aware
+        # losing_streak_per_sim = [2, 3, 5, 0] (see class docstring).
+        assert result.losing_streak_p50 == pytest.approx(2.5)
+        assert result.losing_streak_p90 == pytest.approx(4.4)
+        assert result.losing_streak_max == 5
+
+        # risk_of_ruin: min_equity_per_sim = [1000, 991, 985, 1000],
+        # threshold = 99% of 1000 = 990 -- only row 2 (985) breaches.
+        assert result.risk_of_ruin == pytest.approx(0.25)
+
+        # Expectancy CI over the dropout-aware
+        # mean_pnl_per_sim = [3.0, -3.0, -3.0, 0.0] (see class docstring).
+        assert result.expectancy_ci_low == pytest.approx(-3.0)
+        assert result.expectancy_ci_mid == pytest.approx(-1.5)
+        assert result.expectancy_ci_high == pytest.approx(2.775)
+
+        # prob_end_negative: final_profit_per_sim = [15, -9, -15, 0] --
+        # rows 1 and 2 are negative, row 3's exact 0.0 is NOT negative.
+        assert result.prob_end_negative == pytest.approx(0.5)
+
+    def test_all_kept_matches_pre_fix_unmasked_behavior(self) -> None:
+        """Backward-compatibility guard: an all-`True` keep mask
+        (the "dropout" method never ran) must reduce identically to
+        the old unmasked `matrix.mean(axis=1)` / unmasked longest-run
+        behavior -- the fix must not change any no-dropout result."""
+        matrix, _ = self._matrix_and_mask()
+        all_kept = np.ones_like(matrix, dtype=bool)
+
+        streak_per_sim = engine_module._longest_losing_streak(matrix, all_kept)
+        expectancy_per_sim = engine_module._expectancy_per_sim(matrix, all_kept)
+
+        assert streak_per_sim.tolist() == [2, 1, 5, 0]
+        assert expectancy_per_sim.tolist() == pytest.approx(matrix.mean(axis=1).tolist())
