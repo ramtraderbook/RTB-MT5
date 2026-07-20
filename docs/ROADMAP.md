@@ -15,12 +15,13 @@ file is updated as each phase's PRs land.
 | 7 | Demo/real audit tooling (System B) | — | Not yet designed |
 | 8 | Frontend (React + FastAPI), MLflow, skfolio portfolio | — | Not yet designed |
 
-> **Review policy** (see Engram `rtb-mt5/review-policy`): risk-tiered.
-> Per safety-critical slice → one targeted adversarial lens before building
-> on it. Per phase → `sdd-verify`; full 4R only on hot paths / over budget.
-> **Judgment Day** is reserved for Phase 4 (OOS-lock), Phase 7
-> (audit/deploy), and the gate before the first real-money / real-terminal
-> run — plus any release.
+> **Review policy** (see Engram `rtb-mt5/review-policy`): intense audit
+> EVERY phase. Before any phase closes it runs a full **Judgment Day**
+> (two blind judges) **and** full **4R** (risk / reliability / resilience
+> / readability) together, with bounded fix rounds iterating to green,
+> then `sdd-verify` → work-unit commits → `sdd-archive`. No phase ships
+> without it. (This supersedes the earlier risk-tiered policy that
+> reserved Judgment Day for select phases.)
 
 ---
 
