@@ -84,6 +84,8 @@ __all__ = [
     # explicit `from rtb.storage.campaigns import OOSResultRepository`
     # submodule import for internal/test use — they are simply no longer
     # part of the package's advertised public surface.
+    "SensitivityResultRecord",
+    "SensitivityResultRepository",
     "TransitionLog",
     "TransitionLogRepository",
     "WalkForwardResultRecord",
@@ -207,6 +209,32 @@ class WalkForwardResultRecord:
     recorded_at_utc: str
 
 
+@dataclass(frozen=True, slots=True)
+class SensitivityResultRecord:
+    """One persisted row of `sensitivity_results` (migration 006,
+    change `campaign-sensitivity`) -- the storage-layer envelope around
+    `rtb.sensitivity.models.SensitivityResult`'s base params, grid
+    points, and per-point metrics (stored as three separate JSON
+    columns), plus the aggregate stability metrics, the
+    `evaluation_from_utc`/`evaluation_to_utc` shared in-sample window
+    every grid point in this row was backtested over, and the gate's
+    pass/fail outcome. Not to be confused with `rtb.sensitivity.models.
+    SensitivityResult`, the in-memory domain object these JSON columns
+    serialize."""
+
+    id: int
+    candidate_id: int
+    base_params_json: str
+    grid_points_json: str
+    grid_metrics_json: str
+    robust_point_fraction: float
+    baseline_net_profit: float
+    evaluation_from_utc: str
+    evaluation_to_utc: str
+    passed: bool
+    recorded_at_utc: str
+
+
 _CAMPAIGN_COLUMNS = (
     "id",
     "campaign_id",
@@ -273,6 +301,20 @@ _WALK_FORWARD_RESULT_COLUMNS = (
     "fold_metrics_json",
     "profitable_fold_fraction",
     "max_fold_profit_share",
+    "passed",
+    "recorded_at_utc",
+)
+
+_SENSITIVITY_RESULT_COLUMNS = (
+    "id",
+    "candidate_id",
+    "base_params_json",
+    "grid_points_json",
+    "grid_metrics_json",
+    "robust_point_fraction",
+    "baseline_net_profit",
+    "evaluation_from_utc",
+    "evaluation_to_utc",
     "passed",
     "recorded_at_utc",
 )
@@ -824,6 +866,112 @@ class WalkForwardResultRepository:
             fold_metrics_json=fold_metrics_json,
             profitable_fold_fraction=profitable_fold_fraction,
             max_fold_profit_share=max_fold_profit_share,
+            passed=bool(passed),
+            recorded_at_utc=recorded_at_utc,
+        )
+
+
+class SensitivityResultRepository:
+    """Repository for the additive `sensitivity_results` table
+    (migration 006, change `campaign-sensitivity`). Same nesting-aware
+    `insert()` shape as `WalkForwardResultRepository` -- `transaction()`
+    JOINS an already-open outer transaction (the gate's own single
+    `with transaction(conn):` block) rather than opening a second one,
+    so the candidate-state UPDATE, `transition_log` append(s), and this
+    insert all land in ONE atomic unit."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    def insert(
+        self,
+        *,
+        candidate_id: int,
+        base_params_json: str,
+        grid_points_json: str,
+        grid_metrics_json: str,
+        robust_point_fraction: float,
+        baseline_net_profit: float,
+        evaluation_from_utc: str,
+        evaluation_to_utc: str,
+        passed: bool,
+        recorded_at_utc: str,
+    ) -> SensitivityResultRecord:
+        """Insert one sensitivity result row for `candidate_id` (the
+        candidate's INTEGER row id). `candidate_id` is `UNIQUE` at the
+        schema layer -- a second insert for the same candidate raises
+        `sqlite3.IntegrityError`, matching the fact that the sanctioned
+        write path (`rtb.campaign.sensitivity_gate.
+        evaluate_sensitivity_gate()`) only ever reaches this call once
+        per candidate."""
+        with transaction(self._conn):
+            cursor = self._conn.execute(
+                "INSERT INTO sensitivity_results "
+                "(candidate_id, base_params_json, grid_points_json, grid_metrics_json, "
+                "robust_point_fraction, baseline_net_profit, evaluation_from_utc, "
+                "evaluation_to_utc, passed, recorded_at_utc) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    candidate_id,
+                    base_params_json,
+                    grid_points_json,
+                    grid_metrics_json,
+                    robust_point_fraction,
+                    baseline_net_profit,
+                    evaluation_from_utc,
+                    evaluation_to_utc,
+                    int(bool(passed)),
+                    recorded_at_utc,
+                ),
+            )
+        return self._get_by_row_id(cursor.lastrowid)
+
+    def get(self, candidate_id: int) -> SensitivityResultRecord | None:
+        """The persisted sensitivity result for `candidate_id` (the
+        candidate's INTEGER row id), or `None` if none has been recorded
+        yet."""
+        row = self._conn.execute(
+            f"SELECT {', '.join(_SENSITIVITY_RESULT_COLUMNS)} FROM sensitivity_results "
+            "WHERE candidate_id = ?",
+            (candidate_id,),
+        ).fetchone()
+        return self._row_to_record(row) if row is not None else None
+
+    def _get_by_row_id(self, row_id: int) -> SensitivityResultRecord:
+        row = self._conn.execute(
+            f"SELECT {', '.join(_SENSITIVITY_RESULT_COLUMNS)} FROM sensitivity_results "
+            "WHERE id = ?",
+            (row_id,),
+        ).fetchone()
+        if row is None:
+            raise KeyError(row_id)
+        return self._row_to_record(row)
+
+    @staticmethod
+    def _row_to_record(row: tuple[object, ...]) -> SensitivityResultRecord:
+        (
+            id_,
+            candidate_id,
+            base_params_json,
+            grid_points_json,
+            grid_metrics_json,
+            robust_point_fraction,
+            baseline_net_profit,
+            evaluation_from_utc,
+            evaluation_to_utc,
+            passed,
+            recorded_at_utc,
+        ) = row
+        return SensitivityResultRecord(
+            id=id_,
+            candidate_id=candidate_id,
+            base_params_json=base_params_json,
+            grid_points_json=grid_points_json,
+            grid_metrics_json=grid_metrics_json,
+            robust_point_fraction=robust_point_fraction,
+            baseline_net_profit=baseline_net_profit,
+            evaluation_from_utc=evaluation_from_utc,
+            evaluation_to_utc=evaluation_to_utc,
             passed=bool(passed),
             recorded_at_utc=recorded_at_utc,
         )

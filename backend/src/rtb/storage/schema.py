@@ -88,6 +88,23 @@ evaluate_walk_forward_gate()` records alongside its own guarded
 candidate/campaign state write. `candidate_id` is `UNIQUE`, mirroring
 migration 004's reasoning exactly — no new RAISE triggers beyond that
 `UNIQUE` column, and no changes to the OOS write-once invariant.
+
+Migration 006 (`user_version` 5->6, change `campaign-sensitivity`, the
+FINAL Phase 5 slice) is additive on top of migration 005 — it does not
+modify any prior migration script in any way. It adds ONE new STRICT
+table, `sensitivity_results`, persisting the JSON-serialized OAT
+perturbation grid and per-point metrics of `rtb.sensitivity.models.
+SensitivityResult` (the sensitivity runner's output) linked to the
+candidate it was computed for, plus the aggregate stability metrics, the
+`evaluation_from_utc`/`evaluation_to_utc` in-sample window every grid
+point in the row was backtested over (unlike `walk_forward_results`'s
+per-fold windows, sensitivity shares ONE window across the whole grid --
+mirrors `oos_results`, `montecarlo_gate`'s own audit-window reasoning),
+and the gate's pass/fail outcome that `rtb.campaign.sensitivity_gate.
+evaluate_sensitivity_gate()` records alongside its own guarded
+candidate/campaign state write. `candidate_id` is `UNIQUE`, mirroring
+migrations 004/005's reasoning exactly — no new RAISE triggers beyond
+that `UNIQUE` column, and no changes to the OOS write-once invariant.
 """
 
 from __future__ import annotations
@@ -403,12 +420,44 @@ CREATE TABLE walk_forward_results (
 ) STRICT;
 """
 
+_MIGRATION_006_SENSITIVITY_RESULTS = """
+-- change `campaign-sensitivity` (Phase 5, FINAL slice): additive
+-- persistence for `rtb.sensitivity.models.SensitivityResult`, linked to
+-- the candidate the sensitivity gate evaluated. `candidate_id` is
+-- UNIQUE -- the sanctioned write path
+-- (`rtb.campaign.sensitivity_gate.evaluate_sensitivity_gate()`) inserts
+-- at most one row per candidate, since it only runs once the candidate
+-- leaves WALK_FORWARD_PASSED. The base params this grid was bound to,
+-- the grid points, and per-point metrics are stored as separate JSON
+-- columns (not one nested blob) so each can be queried/inspected
+-- independently, mirroring migration 005's shape. No `backtest_id` FK
+-- -- N grid-point backtests exist per row; the evidence is
+-- self-contained in the JSON columns. No new triggers on `candidates`,
+-- `campaigns`, `oos_results`, or `transition_log` -- this migration does
+-- not touch the OOS write-once invariant or any prior migration,
+-- mirroring migrations 004/005's reasoning exactly.
+CREATE TABLE sensitivity_results (
+    id INTEGER PRIMARY KEY,
+    candidate_id INTEGER NOT NULL UNIQUE REFERENCES candidates (id),
+    base_params_json TEXT NOT NULL,     -- rtb.sensitivity.models.SensitivityResult.base_params
+    grid_points_json TEXT NOT NULL,     -- list of rtb.sensitivity.models.GridPoint.to_dict()
+    grid_metrics_json TEXT NOT NULL,    -- list of rtb.sensitivity.models.GridPointResult.to_dict()
+    robust_point_fraction REAL NOT NULL,
+    baseline_net_profit REAL NOT NULL,
+    evaluation_from_utc TEXT NOT NULL,  -- the shared in-sample window every grid point ran over
+    evaluation_to_utc TEXT NOT NULL,
+    passed INTEGER NOT NULL CHECK (passed IN (0, 1)),
+    recorded_at_utc TEXT NOT NULL
+) STRICT;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
     (3, _MIGRATION_003_OOS_INSERT_OWNERSHIP_GUARD),
     (4, _MIGRATION_004_MONTE_CARLO_RESULTS),
     (5, _MIGRATION_005_WALK_FORWARD_RESULTS),
+    (6, _MIGRATION_006_SENSITIVITY_RESULTS),
 )
 
 
