@@ -21,6 +21,16 @@ evaluated in this exact sequence:
      evidence-completeness-gated freeze gate); this generic function
      refuses it unconditionally too, mirroring guard 2's OOS-lock shape
      exactly.
+  2.6-2.8. Robustness-gate write-once locks (change
+     `state-machine-structural-hardening`) -- `target_state` must not be
+     `WALK_FORWARD_PASSED`, `SENSITIVITY_PASSED`, or `MONTE_CARLO_PASSED`
+     -- else `RobustnessGateWriteOnceViolationError`. Each of those three
+     states is writable ONLY via its own sanctioned gate --
+     `rtb.campaign.walk_forward_gate.evaluate_walk_forward_gate()`,
+     `rtb.campaign.sensitivity_gate.evaluate_sensitivity_gate()`, and
+     `rtb.campaign.montecarlo_gate.evaluate_monte_carlo_gate()`
+     respectively -- this generic function refuses all three
+     unconditionally too, mirroring guards 2 and 2.5's exact shape.
   3. Campaign limits -- `rtb.campaign.limits.enforce_campaign_limits()`.
      A violation rejects the campaign and logs one audit row (in the
      SAME transaction as that rejection) BEFORE this function raises
@@ -61,6 +71,7 @@ from rtb.campaign.errors import (
     CampaignClosedError,
     IllegalTransitionError,
     OOSWriteOnceViolationError,
+    RobustnessGateWriteOnceViolationError,
 )
 from rtb.campaign.limits import CampaignUsage, enforce_campaign_limits
 from rtb.campaign.states import CANDIDATE_TRANSITIONS, CampaignState, CandidateState
@@ -105,6 +116,27 @@ def transition(
             "APPROVED_FOR_DEMO may only be entered via "
             "rtb.campaign.approval_gate.freeze_approved_package() -- never "
             "through rtb.campaign.machine.transition()"
+        )
+
+    if target is CandidateState.WALK_FORWARD_PASSED:
+        raise RobustnessGateWriteOnceViolationError(
+            "WALK_FORWARD_PASSED may only be entered via "
+            "rtb.campaign.walk_forward_gate.evaluate_walk_forward_gate() -- "
+            "never through rtb.campaign.machine.transition()"
+        )
+
+    if target is CandidateState.SENSITIVITY_PASSED:
+        raise RobustnessGateWriteOnceViolationError(
+            "SENSITIVITY_PASSED may only be entered via "
+            "rtb.campaign.sensitivity_gate.evaluate_sensitivity_gate() -- "
+            "never through rtb.campaign.machine.transition()"
+        )
+
+    if target is CandidateState.MONTE_CARLO_PASSED:
+        raise RobustnessGateWriteOnceViolationError(
+            "MONTE_CARLO_PASSED may only be entered via "
+            "rtb.campaign.montecarlo_gate.evaluate_monte_carlo_gate() -- "
+            "never through rtb.campaign.machine.transition()"
         )
 
     enforce_campaign_limits(conn, campaign=campaign, usage=usage, now_utc=now_utc)

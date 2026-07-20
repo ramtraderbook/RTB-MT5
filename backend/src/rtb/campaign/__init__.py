@@ -57,6 +57,7 @@ from rtb.campaign.errors import (
     IncompleteApprovalEvidenceError,
     MissingLimitsError,
     OOSWriteOnceViolationError,
+    RobustnessGateWriteOnceViolationError,
     SensitivityEvidenceError,
 )
 from rtb.campaign.limits import (
@@ -131,6 +132,7 @@ __all__ = [
     "MissingLimitsError",
     "MonteCarloCriterion",
     "OOSWriteOnceViolationError",
+    "RobustnessGateWriteOnceViolationError",
     "SensitivityCriterion",
     "SensitivityEvidenceError",
     "WalkForwardCriterion",

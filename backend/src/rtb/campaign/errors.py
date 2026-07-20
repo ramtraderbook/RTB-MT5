@@ -131,6 +131,22 @@ a distinct, storage-layer exception type and is never confused with
   through the generic transition function -- mirroring
   `OOSWriteOnceViolationError`'s exact bypass-attempt shape for
   `OUT_OF_SAMPLE_PASSED`.
+- `RobustnessGateWriteOnceViolationError`: raised by
+  `rtb.campaign.machine.transition()` when the caller attempts to enter
+  `WALK_FORWARD_PASSED`, `SENSITIVITY_PASSED`, or `MONTE_CARLO_PASSED`
+  directly (change `state-machine-structural-hardening`, spec
+  `campaign-state-machine` delta, requirement "Only Table-Defined
+  Transitions Succeed"). Those three states are writable ONLY via their
+  own sanctioned gate --
+  `rtb.campaign.walk_forward_gate.evaluate_walk_forward_gate()`,
+  `rtb.campaign.sensitivity_gate.evaluate_sensitivity_gate()`, and
+  `rtb.campaign.montecarlo_gate.evaluate_monte_carlo_gate()`
+  respectively -- never through the generic transition function --
+  mirroring `OOSWriteOnceViolationError`'s and
+  `ApprovalFreezeViolationError`'s exact bypass-attempt shape. ONE
+  shared error type across all three targets (`AggregateMismatchError`
+  shared-error precedent), distinguishing them from the OOS/freeze
+  refusals while keeping each gate the sole path to its own state.
 """
 
 from __future__ import annotations
@@ -152,6 +168,7 @@ __all__ = [
     "IncompleteApprovalEvidenceError",
     "MissingLimitsError",
     "OOSWriteOnceViolationError",
+    "RobustnessGateWriteOnceViolationError",
     "SensitivityEvidenceError",
 ]
 
@@ -245,6 +262,17 @@ class ApprovalFreezeViolationError(CampaignError):
     `rtb.campaign.machine.transition()` — only
     `rtb.campaign.approval_gate.freeze_approved_package()` may write
     that state (spec `approved-package-freezing`)."""
+
+
+class RobustnessGateWriteOnceViolationError(CampaignError):
+    """Direct attempt to enter `WALK_FORWARD_PASSED`, `SENSITIVITY_PASSED`,
+    or `MONTE_CARLO_PASSED` through `rtb.campaign.machine.transition()` —
+    each state is writable ONLY via its own sanctioned gate --
+    `rtb.campaign.walk_forward_gate.evaluate_walk_forward_gate()`,
+    `rtb.campaign.sensitivity_gate.evaluate_sensitivity_gate()`, or
+    `rtb.campaign.montecarlo_gate.evaluate_monte_carlo_gate()`
+    respectively -- never through the generic transition function (spec
+    `state-machine-structural-hardening`)."""
 
 
 def _aggregate_equal(a: Any, b: Any) -> bool:

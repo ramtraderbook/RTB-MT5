@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import itertools
 import sqlite3
+from typing import Any
 
 import pytest
 
@@ -27,6 +28,7 @@ from rtb.campaign.errors import (
     CampaignClosedError,
     IllegalTransitionError,
     OOSWriteOnceViolationError,
+    RobustnessGateWriteOnceViolationError,
 )
 from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.states import CANDIDATE_TRANSITIONS, CampaignState, CandidateState
@@ -87,42 +89,104 @@ _POST_OOS_STATES = frozenset(
 )
 
 
+def _insert_oos_evidence(
+    conn: sqlite3.Connection, campaign_row_id: int, candidate_row_id: int
+) -> None:
+    conn.execute(
+        "INSERT INTO oos_results (campaign_id, candidate_id, backtest_id, passed, "
+        "metrics_json, recorded_at_utc) VALUES (?, ?, NULL, 1, '{}', "
+        "'2020-01-01T00:00:00Z')",
+        (campaign_row_id, candidate_row_id),
+    )
+
+
+def _insert_walk_forward_evidence(conn: sqlite3.Connection, candidate_row_id: int) -> None:
+    conn.execute(
+        "INSERT INTO walk_forward_results (candidate_id, fold_windows_json, "
+        "fold_metrics_json, profitable_fold_fraction, max_fold_profit_share, passed, "
+        "recorded_at_utc) VALUES (?, '[]', '[]', 1.0, 0.2, 1, '2020-01-01T00:00:00Z')",
+        (candidate_row_id,),
+    )
+
+
+def _insert_sensitivity_evidence(conn: sqlite3.Connection, candidate_row_id: int) -> None:
+    conn.execute(
+        "INSERT INTO sensitivity_results (candidate_id, base_params_json, "
+        "grid_points_json, grid_metrics_json, robust_point_fraction, "
+        "baseline_net_profit, evaluation_from_utc, evaluation_to_utc, passed, "
+        "recorded_at_utc) VALUES (?, '{}', '[]', '[]', 1.0, 10.0, '2020-01-01', "
+        "'2020-05-31', 1, '2020-01-01T00:00:00Z')",
+        (candidate_row_id,),
+    )
+
+
+def _insert_monte_carlo_evidence(conn: sqlite3.Connection, candidate_row_id: int) -> None:
+    conn.execute(
+        "INSERT INTO monte_carlo_results (candidate_id, backtest_id, passed, "
+        "real_max_drawdown, result_json, recorded_at_utc) VALUES (?, NULL, 1, 10.0, "
+        "'{}', '2020-01-01T00:00:00Z')",
+        (candidate_row_id,),
+    )
+
+
+def _insert_approved_package_evidence(conn: sqlite3.Connection, candidate_row_id: int) -> None:
+    conn.execute(
+        "INSERT INTO approved_packages (candidate_id, manifest_json, code_sha256, "
+        "package_sha256, recorded_at_utc) VALUES (?, '{}', ?, ?, "
+        "'2020-01-01T00:00:00Z')",
+        (candidate_row_id, "0" * 64, "0" * 64),
+    )
+
+
+# Correctly-staged raw staircase (change `state-machine-structural-
+# hardening`): the ordered post-OOS rung chain, each rung paired with
+# the evidence-insert step that migration 008's (and migration 007's)
+# own INSERT-origin/evidence-required triggers now require to already
+# exist BEFORE the candidate UPDATE that rung represents -- mirroring
+# the real gates' own insert-before-update discipline exactly.
+_POST_OOS_RUNGS: tuple[tuple[str, Any], ...] = (
+    # OOS evidence is inserted separately above (needs campaign_row_id,
+    # which this rung loop's generic insert_evidence(conn, candidate.id)
+    # shape does not carry).
+    (CandidateState.OUT_OF_SAMPLE_PASSED.value, None),
+    (CandidateState.WALK_FORWARD_PASSED.value, _insert_walk_forward_evidence),
+    (CandidateState.SENSITIVITY_PASSED.value, _insert_sensitivity_evidence),
+    (CandidateState.MONTE_CARLO_PASSED.value, _insert_monte_carlo_evidence),
+    (CandidateState.APPROVED_FOR_DEMO.value, _insert_approved_package_evidence),
+)
+
+
 def _make_candidate(
     conn: sqlite3.Connection, campaign_row_id: int, *, state: str, candidate_id: str
 ):
     """Test-only construction of a candidate directly AT `state`, for
     exhaustive/isolated state-machine testing that must not walk every
-    legal edge one hop at a time. `CandidateRepository.create()` only
-    accepts the legitimate initial state (`IDEA`, Judgment Day ROUND-2
-    FIX 1/2) -- so this inserts at `IDEA` and, if `state` differs,
-    force-sets it via a raw `UPDATE`, seeding a matching `passed=1`
-    `oos_results` row FIRST when `state` is one of the post-OOS states
-    (the `candidates_oos_passed_requires_passed_result` trigger, FIX 4,
-    now requires that same-campaign/-candidate evidence for ALL post-OOS
-    states, not just `OUT_OF_SAMPLE_PASSED`). Change
-    `phase-4b-resilience-hardening` (WU-4) migration 003 additionally
-    requires the candidate to be OPTIMIZED (and owned by this same
-    campaign, already true here) AT THE MOMENT of the `oos_results`
-    INSERT -- so this force-sets the candidate to `OPTIMIZED` via a raw
-    `UPDATE` immediately before seeding that row, mirroring exactly what
-    the legitimate `record_oos_result()` path does (insert the evidence
-    while the candidate is still OPTIMIZED, THEN advance its state).
+    legal edge one hop at a time via the real gates. `CandidateRepository.
+    create()` only accepts the legitimate initial state (`IDEA`, Judgment
+    Day ROUND-2 FIX 1/2) -- so this inserts at `IDEA` and, if `state`
+    differs, force-sets it via raw `UPDATE`(s).
 
-    Change `phase-6-approved-package-freezing` (migration 007's
-    structural lock, `candidates_approved_for_demo_requires_package`):
-    when `state` is `APPROVED_FOR_DEMO`, this ALSO seeds a dummy
-    `approved_packages` row FIRST -- mirroring exactly what the
-    legitimate `rtb.campaign.approval_gate.freeze_approved_package()`
-    path does (insert the package, THEN advance candidate state) --
-    without it, the force-set `UPDATE` below would itself be refused by
-    the new structural lock. Judgment Day Fix 1 additionally requires the
-    THREE non-OOS evidence rows (`walk_forward_results`,
-    `sensitivity_results`, `monte_carlo_results`, each `passed=1`) to
-    already exist for this candidate BEFORE that `approved_packages`
-    insert -- `approved_packages_insert_requires_full_evidence` refuses
-    the insert otherwise -- so those are seeded here too, dummy but
-    passing, mirroring the same insert-before-insert-before-update
-    discipline the legitimate freeze gate follows."""
+    For any state OUTSIDE the post-OOS chain (`GENERATED`, `COMPILED`,
+    `SMOKE_TEST_PASSED`, `BACKTESTED`, `OPTIMIZED`, `CANDIDATE_REJECTED`)
+    this is still a single raw UPDATE -- none of those states require any
+    evidence row.
+
+    For a post-OOS state (change `state-machine-structural-hardening`,
+    correctly-staged raw staircase): force `OPTIMIZED`, insert the
+    same-campaign `passed=1` `oos_results` row migration 002's
+    `candidates_oos_passed_requires_passed_result` trigger requires
+    (migration 003 additionally requires the candidate to be OPTIMIZED
+    AT THE MOMENT of that INSERT, mirroring `record_oos_result()`'s own
+    insert-before-update ordering), advance to `OUT_OF_SAMPLE_PASSED`,
+    THEN walk `_POST_OOS_RUNGS` one rung at a time up to the requested
+    `state` -- each rung's own evidence row inserted BEFORE the UPDATE
+    that rung's migration-008 (or migration-007, for
+    `APPROVED_FOR_DEMO`) evidence-required trigger checks for. Migration
+    008's INSERT-origin triggers on `walk_forward_results`/
+    `sensitivity_results`/`monte_carlo_results` additionally require the
+    candidate to be in each table's own exact prior state at insert
+    time -- satisfied here because each rung's evidence is inserted
+    immediately after the PREVIOUS rung's UPDATE, never before it."""
     candidate = CandidateRepository(conn).create(
         campaign_id=campaign_row_id,
         candidate_id=candidate_id,
@@ -134,44 +198,30 @@ def _make_candidate(
     )
     if state == candidate.state:
         return candidate
-    if state in _POST_OOS_STATES:
+    if state not in _POST_OOS_STATES:
+        conn.execute("UPDATE candidates SET state = ? WHERE id = ?", (state, candidate.id))
+        conn.commit()
+        return CandidateRepository(conn).get(candidate_id)
+
+    conn.execute("UPDATE candidates SET state = 'OPTIMIZED' WHERE id = ?", (candidate.id,))
+    _insert_oos_evidence(conn, campaign_row_id, candidate.id)
+    conn.execute(
+        "UPDATE candidates SET state = 'OUT_OF_SAMPLE_PASSED' WHERE id = ?", (candidate.id,)
+    )
+    for rung_state, insert_evidence in _POST_OOS_RUNGS:
+        if rung_state == CandidateState.OUT_OF_SAMPLE_PASSED.value:
+            # Already reached above -- the OOS evidence insert needs
+            # campaign_row_id, which this rung loop's generic
+            # `insert_evidence(conn, candidate.id)` shape does not carry.
+            if state == rung_state:
+                break
+            continue
+        insert_evidence(conn, candidate.id)
         conn.execute(
-            "UPDATE candidates SET state = 'OPTIMIZED' WHERE id = ?", (candidate.id,)
+            "UPDATE candidates SET state = ? WHERE id = ?", (rung_state, candidate.id)
         )
-        conn.execute(
-            "INSERT INTO oos_results (campaign_id, candidate_id, backtest_id, passed, "
-            "metrics_json, recorded_at_utc) VALUES (?, ?, NULL, 1, '{}', "
-            "'2020-01-01T00:00:00Z')",
-            (campaign_row_id, candidate.id),
-        )
-    if state == CandidateState.APPROVED_FOR_DEMO.value:
-        conn.execute(
-            "INSERT INTO walk_forward_results (candidate_id, fold_windows_json, "
-            "fold_metrics_json, profitable_fold_fraction, max_fold_profit_share, passed, "
-            "recorded_at_utc) VALUES (?, '[]', '[]', 1.0, 0.2, 1, '2020-01-01T00:00:00Z')",
-            (candidate.id,),
-        )
-        conn.execute(
-            "INSERT INTO sensitivity_results (candidate_id, base_params_json, "
-            "grid_points_json, grid_metrics_json, robust_point_fraction, "
-            "baseline_net_profit, evaluation_from_utc, evaluation_to_utc, passed, "
-            "recorded_at_utc) VALUES (?, '{}', '[]', '[]', 1.0, 10.0, '2020-01-01', "
-            "'2020-05-31', 1, '2020-01-01T00:00:00Z')",
-            (candidate.id,),
-        )
-        conn.execute(
-            "INSERT INTO monte_carlo_results (candidate_id, backtest_id, passed, "
-            "real_max_drawdown, result_json, recorded_at_utc) VALUES (?, NULL, 1, 10.0, "
-            "'{}', '2020-01-01T00:00:00Z')",
-            (candidate.id,),
-        )
-        conn.execute(
-            "INSERT INTO approved_packages (candidate_id, manifest_json, code_sha256, "
-            "package_sha256, recorded_at_utc) VALUES (?, '{}', ?, ?, "
-            "'2020-01-01T00:00:00Z')",
-            (candidate.id, "0" * 64, "0" * 64),
-        )
-    conn.execute("UPDATE candidates SET state = ? WHERE id = ?", (state, candidate.id))
+        if state == rung_state:
+            break
     conn.commit()
     return CandidateRepository(conn).get(candidate_id)
 
@@ -237,6 +287,29 @@ class TestExhaustiveTransitionMatrix:
             # writes that state; only
             # rtb.campaign.approval_gate.freeze_approved_package() may.
             with pytest.raises(ApprovalFreezeViolationError):
+                machine.transition(
+                    conn,
+                    campaign=campaign,
+                    candidate=candidate,
+                    target_state=target,
+                    now_utc="2020-06-01T00:00:00Z",
+                    reason="test",
+                    usage=_SAFE_USAGE,
+                )
+            self._assert_no_mutation(conn, candidate.id, source)
+            return
+
+        if target in (
+            CandidateState.WALK_FORWARD_PASSED,
+            CandidateState.SENSITIVITY_PASSED,
+            CandidateState.MONTE_CARLO_PASSED,
+        ):
+            # Guards 2.6-2.8 (robustness-gate write-once locks, change
+            # `state-machine-structural-hardening`) fire before the table
+            # lookup, for every source -- this generic function never
+            # writes these three states; only each target's own
+            # sanctioned gate may.
+            with pytest.raises(RobustnessGateWriteOnceViolationError):
                 machine.transition(
                     conn,
                     campaign=campaign,
