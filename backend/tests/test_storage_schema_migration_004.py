@@ -96,6 +96,54 @@ def _make_candidate(conn: sqlite3.Connection, campaign_row_id: int, *, candidate
     )
 
 
+def _stage_candidate_to_sensitivity_passed(
+    conn: sqlite3.Connection, campaign_row_id: int, *, candidate_id: str
+):
+    """Correctly-staged raw staircase (change
+    `state-machine-structural-hardening`): advance a fresh candidate to
+    `SENSITIVITY_PASSED` one rung at a time, inserting each rung's own
+    `passed=1` evidence row BEFORE the candidate UPDATE that rung's
+    migration-008 evidence-required trigger will check for -- mirroring
+    the real gates' own insert-before-update ordering exactly. Needed
+    here because `MonteCarloResultRepository.insert()` now requires
+    (migration 008's `monte_carlo_results_insert_requires_sensitivity_
+    passed_candidate` INSERT-origin trigger) the candidate to be
+    `SENSITIVITY_PASSED` at insert time -- a fresh `IDEA` candidate no
+    longer suffices."""
+    candidate = _make_candidate(conn, campaign_row_id, candidate_id=candidate_id)
+    conn.execute("UPDATE candidates SET state = 'OPTIMIZED' WHERE id = ?", (candidate.id,))
+    conn.execute(
+        "INSERT INTO oos_results (campaign_id, candidate_id, backtest_id, passed, "
+        "metrics_json, recorded_at_utc) VALUES (?, ?, NULL, 1, '{}', '2020-01-01T00:00:00Z')",
+        (campaign_row_id, candidate.id),
+    )
+    conn.execute(
+        "UPDATE candidates SET state = 'OUT_OF_SAMPLE_PASSED' WHERE id = ?", (candidate.id,)
+    )
+    conn.execute(
+        "INSERT INTO walk_forward_results (candidate_id, fold_windows_json, "
+        "fold_metrics_json, profitable_fold_fraction, max_fold_profit_share, passed, "
+        "recorded_at_utc) VALUES (?, '[]', '[]', 1.0, 0.2, 1, '2020-01-01T00:00:00Z')",
+        (candidate.id,),
+    )
+    conn.execute(
+        "UPDATE candidates SET state = 'WALK_FORWARD_PASSED' WHERE id = ?", (candidate.id,)
+    )
+    conn.execute(
+        "INSERT INTO sensitivity_results (candidate_id, base_params_json, "
+        "grid_points_json, grid_metrics_json, robust_point_fraction, "
+        "baseline_net_profit, evaluation_from_utc, evaluation_to_utc, passed, "
+        "recorded_at_utc) VALUES (?, '{}', '[]', '[]', 1.0, 10.0, '2020-01-01', "
+        "'2020-05-31', 1, '2020-01-01T00:00:00Z')",
+        (candidate.id,),
+    )
+    conn.execute(
+        "UPDATE candidates SET state = 'SENSITIVITY_PASSED' WHERE id = ?", (candidate.id,)
+    )
+    conn.commit()
+    return CandidateRepository(conn).get(candidate_id)
+
+
 def _make_result_json() -> str:
     result = MonteCarloResult(
         n_simulations=1000,
@@ -215,7 +263,9 @@ class TestMonteCarloResultsSchema:
         self, conn: sqlite3.Connection
     ) -> None:
         campaign = _make_campaign(conn)
-        candidate = _make_candidate(conn, campaign.id, candidate_id="cand_unique")
+        candidate = _stage_candidate_to_sensitivity_passed(
+            conn, campaign.id, candidate_id="cand_unique"
+        )
         repo = MonteCarloResultRepository(conn)
         repo.insert(
             candidate_id=candidate.id,
@@ -267,7 +317,9 @@ class TestMonteCarloResultRepository:
 
     def test_insert_then_get_round_trips(self, conn: sqlite3.Connection) -> None:
         campaign = _make_campaign(conn, campaign_id="camp_004_repo")
-        candidate = _make_candidate(conn, campaign.id, candidate_id="cand_004_repo")
+        candidate = _stage_candidate_to_sensitivity_passed(
+            conn, campaign.id, candidate_id="cand_004_repo"
+        )
         result_json = _make_result_json()
 
         inserted = MonteCarloResultRepository(conn).insert(

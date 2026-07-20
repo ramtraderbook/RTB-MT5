@@ -105,6 +105,43 @@ def _make_candidate(conn: sqlite3.Connection, campaign_row_id: int, *, candidate
     )
 
 
+def _stage_candidate_to_walk_forward_passed(
+    conn: sqlite3.Connection, campaign_row_id: int, *, candidate_id: str
+):
+    """Correctly-staged raw staircase (change
+    `state-machine-structural-hardening`): advance a fresh candidate to
+    `WALK_FORWARD_PASSED`, inserting each rung's own `passed=1` evidence
+    row BEFORE the candidate UPDATE that rung's migration-008
+    evidence-required trigger will check for -- mirroring the real
+    gates' own insert-before-update ordering exactly. Needed here
+    because `SensitivityResultRepository.insert()` now requires
+    (migration 008's `sensitivity_results_insert_requires_walk_forward_
+    passed_candidate` INSERT-origin trigger) the candidate to be
+    `WALK_FORWARD_PASSED` at insert time -- a fresh `IDEA` candidate no
+    longer suffices."""
+    candidate = _make_candidate(conn, campaign_row_id, candidate_id=candidate_id)
+    conn.execute("UPDATE candidates SET state = 'OPTIMIZED' WHERE id = ?", (candidate.id,))
+    conn.execute(
+        "INSERT INTO oos_results (campaign_id, candidate_id, backtest_id, passed, "
+        "metrics_json, recorded_at_utc) VALUES (?, ?, NULL, 1, '{}', '2020-01-01T00:00:00Z')",
+        (campaign_row_id, candidate.id),
+    )
+    conn.execute(
+        "UPDATE candidates SET state = 'OUT_OF_SAMPLE_PASSED' WHERE id = ?", (candidate.id,)
+    )
+    conn.execute(
+        "INSERT INTO walk_forward_results (candidate_id, fold_windows_json, "
+        "fold_metrics_json, profitable_fold_fraction, max_fold_profit_share, passed, "
+        "recorded_at_utc) VALUES (?, '[]', '[]', 1.0, 0.2, 1, '2020-01-01T00:00:00Z')",
+        (candidate.id,),
+    )
+    conn.execute(
+        "UPDATE candidates SET state = 'WALK_FORWARD_PASSED' WHERE id = ?", (candidate.id,)
+    )
+    conn.commit()
+    return CandidateRepository(conn).get(candidate_id)
+
+
 def _make_base_params_json() -> str:
     return json.dumps({"period": 14}, separators=(",", ":"))
 
@@ -262,7 +299,9 @@ class TestSensitivityResultsSchema:
         self, conn: sqlite3.Connection
     ) -> None:
         campaign = _make_campaign(conn)
-        candidate = _make_candidate(conn, campaign.id, candidate_id="cand_unique")
+        candidate = _stage_candidate_to_walk_forward_passed(
+            conn, campaign.id, candidate_id="cand_unique"
+        )
         repo = SensitivityResultRepository(conn)
         repo.insert(
             candidate_id=candidate.id,
@@ -324,7 +363,9 @@ class TestSensitivityResultRepository:
 
     def test_insert_then_get_round_trips(self, conn: sqlite3.Connection) -> None:
         campaign = _make_campaign(conn, campaign_id="camp_006_repo")
-        candidate = _make_candidate(conn, campaign.id, candidate_id="cand_006_repo")
+        candidate = _stage_candidate_to_walk_forward_passed(
+            conn, campaign.id, candidate_id="cand_006_repo"
+        )
         base_params_json = _make_base_params_json()
         grid_points_json = _make_grid_points_json()
         grid_metrics_json = _make_grid_metrics_json()

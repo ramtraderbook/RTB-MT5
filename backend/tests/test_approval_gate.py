@@ -34,7 +34,7 @@ from rtb.campaign.errors import (
 )
 from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.states import CandidateState
-from rtb.storage import db
+from rtb.storage import db, schema
 from rtb.storage.campaigns import (
     ApprovedPackageRepository,
     CampaignRepository,
@@ -74,6 +74,32 @@ def conn() -> sqlite3.Connection:
     return db.connect(":memory:")
 
 
+def _connect_v7() -> sqlite3.Connection:
+    """A connection pinned at migration 007, NEVER advanced to migration
+    008 (change `state-machine-structural-hardening`). Used exclusively
+    by `TestMissingEvidenceGuard` (and one sibling test with the same
+    shape): those tests' precondition states -- a candidate AT
+    `MONTE_CARLO_PASSED` missing one or more upstream `walk_forward_
+    results`/`sensitivity_results`/`monte_carlo_results` rows -- are
+    UNCONSTRUCTIBLE at v8, since migration 008's own INSERT-origin and
+    evidence-required triggers now refuse exactly the raw-SQL shapes
+    these tests build. A v7 database is precisely what this gate's own
+    defense-in-depth `_validate_approval_evidence()` guard still defends
+    against even without migration 008's help -- pinning these tests to
+    v7 keeps proving that defense-in-depth layer in isolation, mirroring
+    `test_storage_schema_migration_004/005/006.py`'s own
+    `target_version=`-pinning precedent for "this state is a fixture of
+    an EARLIER migration, not the latest one." Mirrors `db.connect()`'s
+    own pragma setup exactly (see that function's docstring)."""
+    conn = sqlite3.connect(":memory:", isolation_level=None)
+    conn.execute("PRAGMA busy_timeout = 5000")
+    conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA recursive_triggers = ON")
+    schema.apply_migrations(conn, target_version=7)
+    return conn
+
+
 def _make_strategy(conn: sqlite3.Connection, *, strategy_id: str, version: int = 1):
     return StrategyRepository(conn).register(
         strategy_id=strategy_id,
@@ -107,9 +133,80 @@ def _make_candidate_at_monte_carlo_passed(
     candidate_id: str,
     lineage_strategy_id: str | None,
 ):
-    """Force-construct a candidate directly AT `MONTE_CARLO_PASSED`,
-    with a REAL same-candidate `passed=1` `oos_results` row (mirrors
-    `test_montecarlo_gate.py`'s helper of the same shape)."""
+    """Correctly-staged raw staircase (change
+    `state-machine-structural-hardening`): advance a fresh candidate all
+    the way to `MONTE_CARLO_PASSED`, inserting each rung's own
+    `passed=1` evidence row (via the REAL `WalkForwardResultRepository`/
+    `SensitivityResultRepository`/`MonteCarloResultRepository` -- the
+    `_seed_walk_forward`/`_seed_sensitivity`/`_seed_monte_carlo` helpers
+    below) BEFORE the candidate UPDATE that rung's migration-008
+    evidence-required trigger will check for -- mirroring the real
+    gates' own insert-before-update ordering exactly. `_seed_all_
+    evidence()`/`_seed_walk_forward()`/etc. calls that used to run
+    AFTER this constructor (backfilling evidence onto an already-
+    MONTE_CARLO_PASSED candidate) are folded in HERE now -- a raw jump
+    straight to `MONTE_CARLO_PASSED` with only `oos_results` seeded, the
+    way this helper used to work, is no longer constructible once
+    migration 008 exists (its own INSERT-origin and evidence-required
+    triggers refuse exactly that shape). `TestMissingEvidenceGuard` (and
+    one `TestHappyPathAndAtomicity` sibling test with the same shape)
+    still needs that OLD, evidence-INCOMPLETE shape -- see
+    `_make_candidate_at_monte_carlo_passed_oos_only()` below, used only
+    against a `_connect_v7()` connection where migration 008's triggers
+    do not yet exist."""
+    candidate = CandidateRepository(conn).create(
+        campaign_id=campaign_row_id,
+        candidate_id=candidate_id,
+        params_json="{}",
+        generation=1,
+        parameter_count=5,
+        complexity_score=1.0,
+        created_at_utc="2020-01-01T00:00:00Z",
+        lineage_strategy_id=lineage_strategy_id,
+    )
+    conn.execute("UPDATE candidates SET state = 'OPTIMIZED' WHERE id = ?", (candidate.id,))
+    conn.execute(
+        "INSERT INTO oos_results (campaign_id, candidate_id, backtest_id, passed, "
+        "metrics_json, recorded_at_utc) VALUES (?, ?, NULL, 1, '{}', '2020-01-01T00:00:00Z')",
+        (campaign_row_id, candidate.id),
+    )
+    conn.execute(
+        "UPDATE candidates SET state = 'OUT_OF_SAMPLE_PASSED' WHERE id = ?", (candidate.id,)
+    )
+    _seed_walk_forward(conn, candidate.id)
+    conn.execute(
+        "UPDATE candidates SET state = 'WALK_FORWARD_PASSED' WHERE id = ?", (candidate.id,)
+    )
+    _seed_sensitivity(conn, candidate.id)
+    conn.execute(
+        "UPDATE candidates SET state = 'SENSITIVITY_PASSED' WHERE id = ?", (candidate.id,)
+    )
+    _seed_monte_carlo(conn, candidate.id)
+    conn.execute(
+        "UPDATE candidates SET state = 'MONTE_CARLO_PASSED' WHERE id = ?", (candidate.id,)
+    )
+    conn.commit()
+    return CandidateRepository(conn).get(candidate_id)
+
+
+def _make_candidate_at_monte_carlo_passed_oos_only(
+    conn: sqlite3.Connection,
+    campaign_row_id: int,
+    *,
+    candidate_id: str,
+    lineage_strategy_id: str | None,
+):
+    """The ORIGINAL (pre-migration-008) shape of
+    `_make_candidate_at_monte_carlo_passed()`, kept VERBATIM: force-
+    construct a candidate directly AT `MONTE_CARLO_PASSED` with only a
+    REAL same-candidate `passed=1` `oos_results` row -- no walk-forward/
+    sensitivity/Monte-Carlo evidence. Used EXCLUSIVELY against a
+    `_connect_v7()` connection (change `state-machine-structural-
+    hardening`): migration 008's INSERT-origin/evidence-required
+    triggers refuse this exact raw jump at v8, so the precondition
+    states `TestMissingEvidenceGuard` needs (a candidate AT
+    `MONTE_CARLO_PASSED` missing one or more upstream evidence rows) are
+    only constructible pre-migration-008."""
     candidate = CandidateRepository(conn).create(
         campaign_id=campaign_row_id,
         candidate_id=candidate_id,
@@ -180,8 +277,12 @@ def _full_setup(conn: sqlite3.Connection, *, suffix: str):
     """Build a fully evidence-complete candidate ready to freeze:
     registered strategy, campaign, candidate at `MONTE_CARLO_PASSED`
     with a matching `lineage_strategy_id`, and all three non-OOS
-    evidence rows seeded (the OOS row already exists from the
-    MONTE_CARLO_PASSED force-construction helper)."""
+    evidence rows seeded (the OOS row, plus every rung's own evidence
+    row, is inserted by the correctly-staged staircase inside
+    `_make_candidate_at_monte_carlo_passed()` -- change
+    `state-machine-structural-hardening`, no separate `_seed_all_
+    evidence()` call needed anymore, since a second INSERT against the
+    SAME candidate_id would now violate `UNIQUE(candidate_id)`)."""
     strategy = _make_strategy(conn, strategy_id=f"strat_{suffix}")
     campaign = _make_campaign(conn, campaign_id=f"camp_{suffix}")
     candidate = _make_candidate_at_monte_carlo_passed(
@@ -190,7 +291,6 @@ def _full_setup(conn: sqlite3.Connection, *, suffix: str):
         candidate_id=f"cand_{suffix}",
         lineage_strategy_id=strategy.strategy_id,
     )
-    _seed_all_evidence(conn, candidate.id)
     return strategy, campaign, candidate
 
 
@@ -297,7 +397,6 @@ class TestIdentityGuard:
         candidate = _make_candidate_at_monte_carlo_passed(
             conn, campaign.id, candidate_id="cand_identity_none", lineage_strategy_id=None
         )
-        _seed_all_evidence(conn, candidate.id)
 
         with pytest.raises(IncompleteApprovalEvidenceError):
             freeze_approved_package(
@@ -324,7 +423,6 @@ class TestIdentityGuard:
             candidate_id="cand_identity_mismatch",
             lineage_strategy_id=other_strategy.strategy_id,
         )
-        _seed_all_evidence(conn, candidate.id)
 
         with pytest.raises(IncompleteApprovalEvidenceError):
             freeze_approved_package(
@@ -366,7 +464,25 @@ class TestCodeSha256FormatGuard:
 class TestMissingEvidenceGuard:
     """Tasks 11.4-11.8: each of the four evidence rows, missing, failed,
     or mis-bound, is refused with no mutation and no approved_packages
-    row."""
+    row.
+
+    Change `state-machine-structural-hardening`: every test in this
+    class needs a candidate AT `MONTE_CARLO_PASSED` missing (or holding
+    a `passed=0`) one or more upstream evidence rows -- a precondition
+    state migration 008's own INSERT-origin/evidence-required triggers
+    make UNCONSTRUCTIBLE at v8. This class therefore overrides the
+    module-level `conn` fixture with a `_connect_v7()`-pinned connection
+    (migration 008 never applied) and uses the OLD, verbatim raw-jump
+    constructor `_make_candidate_at_monte_carlo_passed_oos_only()`
+    instead of the new correctly-staged staircase -- keeping this
+    defense-in-depth layer (`_validate_approval_evidence()`, evaluated
+    entirely independently of migration 008) proven in isolation, the
+    same way `test_storage_schema_migration_004/005/006.py` pin their
+    own `target_version=` for fixtures tied to an earlier migration."""
+
+    @pytest.fixture
+    def conn(self) -> sqlite3.Connection:
+        return _connect_v7()
 
     def test_missing_oos_evidence_rejected(self, conn: sqlite3.Connection) -> None:
         """A candidate that never reached a same-candidate passed=1
@@ -392,7 +508,7 @@ class TestMissingEvidenceGuard:
             created_at_utc="2020-01-01T00:00:00Z",
             lineage_strategy_id=strategy.strategy_id,
         )
-        owner = _make_candidate_at_monte_carlo_passed(
+        owner = _make_candidate_at_monte_carlo_passed_oos_only(
             conn, campaign.id, candidate_id="cand_missing_oos_owner",
             lineage_strategy_id=strategy.strategy_id,
         )
@@ -417,7 +533,7 @@ class TestMissingEvidenceGuard:
     def test_missing_walk_forward_evidence_rejected(self, conn: sqlite3.Connection) -> None:
         strategy = _make_strategy(conn, strategy_id="strat_missing_wf")
         campaign = _make_campaign(conn, campaign_id="camp_missing_wf")
-        candidate = _make_candidate_at_monte_carlo_passed(
+        candidate = _make_candidate_at_monte_carlo_passed_oos_only(
             conn, campaign.id, candidate_id="cand_missing_wf",
             lineage_strategy_id=strategy.strategy_id,
         )
@@ -442,7 +558,7 @@ class TestMissingEvidenceGuard:
     def test_missing_sensitivity_evidence_rejected(self, conn: sqlite3.Connection) -> None:
         strategy = _make_strategy(conn, strategy_id="strat_missing_sens")
         campaign = _make_campaign(conn, campaign_id="camp_missing_sens")
-        candidate = _make_candidate_at_monte_carlo_passed(
+        candidate = _make_candidate_at_monte_carlo_passed_oos_only(
             conn, campaign.id, candidate_id="cand_missing_sens",
             lineage_strategy_id=strategy.strategy_id,
         )
@@ -467,7 +583,7 @@ class TestMissingEvidenceGuard:
     def test_missing_monte_carlo_evidence_rejected(self, conn: sqlite3.Connection) -> None:
         strategy = _make_strategy(conn, strategy_id="strat_missing_mc")
         campaign = _make_campaign(conn, campaign_id="camp_missing_mc")
-        candidate = _make_candidate_at_monte_carlo_passed(
+        candidate = _make_candidate_at_monte_carlo_passed_oos_only(
             conn, campaign.id, candidate_id="cand_missing_mc",
             lineage_strategy_id=strategy.strategy_id,
         )
@@ -495,7 +611,7 @@ class TestMissingEvidenceGuard:
     ) -> None:
         strategy = _make_strategy(conn, strategy_id=f"strat_failed_{which}")
         campaign = _make_campaign(conn, campaign_id=f"camp_failed_{which}")
-        candidate = _make_candidate_at_monte_carlo_passed(
+        candidate = _make_candidate_at_monte_carlo_passed_oos_only(
             conn, campaign.id, candidate_id=f"cand_failed_{which}",
             lineage_strategy_id=strategy.strategy_id,
         )
@@ -781,9 +897,16 @@ class TestHappyPathAndAtomicity:
     def test_missing_evidence_failure_never_touches_campaign_state(
         self, conn: sqlite3.Connection
     ) -> None:
+        """Change `state-machine-structural-hardening`: this precondition
+        (a candidate AT `MONTE_CARLO_PASSED` with no evidence beyond the
+        `oos_results` row) is UNCONSTRUCTIBLE at v8 -- same reasoning as
+        `TestMissingEvidenceGuard` above -- so this test builds its own
+        `_connect_v7()` connection instead of using the module-level
+        (v8) `conn` fixture parameter."""
+        conn = _connect_v7()
         strategy = _make_strategy(conn, strategy_id="strat_no_reject")
         campaign = _make_campaign(conn, campaign_id="camp_no_reject")
-        candidate = _make_candidate_at_monte_carlo_passed(
+        candidate = _make_candidate_at_monte_carlo_passed_oos_only(
             conn, campaign.id, candidate_id="cand_no_reject",
             lineage_strategy_id=strategy.strategy_id,
         )
@@ -985,7 +1108,6 @@ class TestManifestBuiltFromFreshCandidateRead:
             candidate_id="cand_fresh_identity",
             lineage_strategy_id=other_strategy.strategy_id,
         )
-        _seed_all_evidence(conn, candidate.id)
 
         # The caller's own in-memory copy is stale: it claims a
         # `lineage_strategy_id` that matches `strategy`, so guard 0.5

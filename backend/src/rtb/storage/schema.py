@@ -166,6 +166,36 @@ lacking the evidence is refused. This is the CORRECT insert-side guard
 for `approved_packages` — see the trigger's own comment below for why
 an EARLIER insert-side design (requiring the candidate to already be
 `APPROVED_FOR_DEMO` at insert time) was dropped instead of this one.
+
+Migration 008 (`user_version` 7->8, change
+`state-machine-structural-hardening`) is additive on top of migration
+007 -- it does not modify any prior migration script in any way (001-007
+remain byte-identical, 007 golden-pinned). It adds six new triggers, NO
+new tables or columns, closing the last structural gap in the
+robustness chain: three `BEFORE INSERT` insert-origin triggers on
+`walk_forward_results`/`sensitivity_results`/`monte_carlo_results`
+(mirroring migration 003's `oos_results_insert_requires_owned_
+optimized_candidate`, `candidate_id` only -- these tables have no
+`campaign_id` column), each requiring the referenced candidate to be in
+its exact prior state (`OUT_OF_SAMPLE_PASSED`/`WALK_FORWARD_PASSED`/
+`SENSITIVITY_PASSED` respectively) at insert time; and three `BEFORE
+UPDATE ON candidates` evidence-required triggers (mirroring migration
+002's `candidates_oos_passed_requires_passed_result` and migration
+007's `candidates_approved_for_demo_requires_package`), each requiring
+a same-candidate `passed=1` evidence row before `WALK_FORWARD_PASSED`/
+`SENSITIVITY_PASSED`/`MONTE_CARLO_PASSED` may be entered. Together with
+migration 002's OOS lock and migration 007's approval lock, the chain
+is now bidirectionally airtight by induction at every edge up to
+`APPROVED_FOR_DEMO` -- the database itself enforces gate ordering, not
+merely `rtb.campaign.machine.transition()`'s own unconditional refusals
+(machine.py guards 2.6-2.8) or gate call order. See the migration's own
+comment block below for the exact reasoning and the gate-reorder half
+that keeps every legitimate gate call deadlock-free against these new
+triggers. Every `RAISE(...)` message in this migration, like every
+prior one, is a single string literal -- never a `||`-concatenated
+expression (see the migration-007 note above; a standing structural
+test in `test_storage_schema.py` scans the whole module source for
+violations).
 """
 
 from __future__ import annotations
@@ -637,6 +667,137 @@ BEGIN SELECT RAISE(ABORT,
     'candidate needs an approved_packages row to enter APPROVED_FOR_DEMO'); END;
 """
 
+_MIGRATION_008_ROBUSTNESS_CHAIN_LOCK = """
+-- RAISE() messages in this migration (and every other migration) must be
+-- a single string literal, never a `||`-concatenated expression: SQLite
+-- only accepts an arbitrary expression as RAISE()'s second argument since
+-- 3.47.0, and this project's supported floor is >= 3.45 (see module
+-- docstring above); a concatenated message makes CREATE TRIGGER a parse
+-- error on the supported floor.
+--
+-- Change `state-machine-structural-hardening`: closes the LAST structural
+-- gap in the robustness chain -- migration 002's
+-- candidates_oos_passed_requires_passed_result already binds
+-- WALK_FORWARD_PASSED/SENSITIVITY_PASSED/MONTE_CARLO_PASSED/
+-- APPROVED_FOR_DEMO to a same-campaign passed=1 oos_results row, and
+-- migration 007's candidates_approved_for_demo_requires_package binds
+-- APPROVED_FOR_DEMO to an approved_packages row -- but nothing before this
+-- migration bound WALK_FORWARD_PASSED to a passed=1 walk_forward_results
+-- row, SENSITIVITY_PASSED to a passed=1 sensitivity_results row, or
+-- MONTE_CARLO_PASSED to a passed=1 monte_carlo_results row (a raw UPDATE
+-- straight to any of the three PASSED states, with no evidence row at
+-- all, previously only tripped the OOS-lock trigger, which only requires
+-- the FAR-upstream oos_results row). Nor did anything before this
+-- migration check, on the evidence-table INSERT side, that the candidate
+-- was actually AT its evidence's own required prior state (mirroring
+-- migration 003's oos_results_insert_requires_owned_optimized_candidate)
+-- -- a raw INSERT of a walk_forward_results/sensitivity_results/
+-- monte_carlo_results row for a wrongly-staged candidate could otherwise
+-- backfill fabricated evidence ahead of a later raw UPDATE. The six
+-- triggers below close both directions for all three robustness targets,
+-- exactly mirroring the OOS lock's own INSERT-origin (migration 003) and
+-- UPDATE-evidence (migration 002/007) shape. `CANDIDATE_REJECTED` is
+-- deliberately left unguarded by the UPDATE-side triggers -- it is
+-- reachable with zero evidence, by design, from any of these gates' own
+-- fail paths.
+--
+-- The legitimate gate path
+-- (`rtb.campaign.walk_forward_gate.evaluate_walk_forward_gate()`,
+-- `rtb.campaign.sensitivity_gate.evaluate_sensitivity_gate()`,
+-- `rtb.campaign.montecarlo_gate.evaluate_monte_carlo_gate()`) inserts its
+-- own evidence row FIRST, in the same transaction, while the candidate is
+-- still at its exact prior state -- BEFORE ever UPDATEing candidate state
+-- (change `state-machine-structural-hardening`'s gate-reorder half,
+-- mirroring `record_oos_result()`'s and the freeze gate's own
+-- insert-before-update discipline) -- so both the INSERT-origin trigger
+-- and the UPDATE-evidence trigger below are satisfied by every legitimate
+-- call, with no deadlock: the evidence row already exists (same-
+-- transaction visibility) by the time the candidate UPDATE runs.
+
+CREATE TRIGGER walk_forward_results_insert_requires_oos_passed_candidate
+BEFORE INSERT ON walk_forward_results
+WHEN NOT EXISTS (
+    SELECT 1 FROM candidates WHERE id = NEW.candidate_id AND state = 'OUT_OF_SAMPLE_PASSED'
+)
+BEGIN SELECT RAISE(ABORT,
+    'walk_forward_results insert requires candidate in OUT_OF_SAMPLE_PASSED state'); END;
+
+CREATE TRIGGER sensitivity_results_insert_requires_walk_forward_passed_candidate
+BEFORE INSERT ON sensitivity_results
+WHEN NOT EXISTS (
+    SELECT 1 FROM candidates WHERE id = NEW.candidate_id AND state = 'WALK_FORWARD_PASSED'
+)
+BEGIN SELECT RAISE(ABORT,
+    'sensitivity_results insert requires candidate in WALK_FORWARD_PASSED state'); END;
+
+CREATE TRIGGER monte_carlo_results_insert_requires_sensitivity_passed_candidate
+BEFORE INSERT ON monte_carlo_results
+WHEN NOT EXISTS (
+    SELECT 1 FROM candidates WHERE id = NEW.candidate_id AND state = 'SENSITIVITY_PASSED'
+)
+BEGIN SELECT RAISE(ABORT,
+    'monte_carlo_results insert requires candidate in SENSITIVITY_PASSED state'); END;
+
+CREATE TRIGGER candidates_walk_forward_passed_requires_passed_result BEFORE UPDATE ON candidates
+WHEN NEW.state = 'WALK_FORWARD_PASSED'
+ AND NOT EXISTS (SELECT 1 FROM walk_forward_results WHERE candidate_id = NEW.id AND passed = 1)
+BEGIN SELECT RAISE(ABORT,
+    'candidate needs a passed=1 walk_forward_results row to enter WALK_FORWARD_PASSED'); END;
+
+CREATE TRIGGER candidates_sensitivity_passed_requires_passed_result BEFORE UPDATE ON candidates
+WHEN NEW.state = 'SENSITIVITY_PASSED'
+ AND NOT EXISTS (SELECT 1 FROM sensitivity_results WHERE candidate_id = NEW.id AND passed = 1)
+BEGIN SELECT RAISE(ABORT,
+    'candidate needs a passed=1 sensitivity_results row to enter SENSITIVITY_PASSED'); END;
+
+CREATE TRIGGER candidates_monte_carlo_passed_requires_passed_result BEFORE UPDATE ON candidates
+WHEN NEW.state = 'MONTE_CARLO_PASSED'
+ AND NOT EXISTS (SELECT 1 FROM monte_carlo_results WHERE candidate_id = NEW.id AND passed = 1)
+BEGIN SELECT RAISE(ABORT,
+    'candidate needs a passed=1 monte_carlo_results row to enter MONTE_CARLO_PASSED'); END;
+
+-- Full-review residual (all three reviewers CONFIRMED, WARNING): the six
+-- triggers above make the chain airtight against every SINGLE-statement raw
+-- UPDATE/INSERT, but two pre-existing gaps let an attacker-controlled
+-- connection with `PRAGMA recursive_triggers = OFF` still launder evidence:
+--   (i)  the three evidence tables had no `*_one_per_candidate` BEFORE
+--        INSERT trigger (only UNIQUE(candidate_id) + migration-007's
+--        BEFORE DELETE `*_no_delete`). Under a foreign connection with
+--        recursive_triggers OFF, `INSERT OR REPLACE` deletes the existing
+--        passed=0 row WITHOUT firing that BEFORE DELETE trigger, then
+--        re-inserts it as passed=1. A BEFORE INSERT one-per-candidate
+--        trigger fires on REPLACE's insert half regardless of the
+--        recursive_triggers setting, so its RAISE(ABORT) backs out the
+--        whole statement -- exactly the `oos_results_one_per_campaign` /
+--        `campaigns_no_reopen_after_rejected` fix pattern.
+--   (ii) `CANDIDATE_REJECTED` was terminal only in rtb.campaign.states,
+--        not at the DB layer (no analogue of
+--        `campaigns_no_reopen_after_rejected`), so a raw UPDATE could move
+--        a rejected candidate back to an earlier PASSED state its own
+--        genuine passed=1 evidence still satisfies. Combined with (i) that
+--        completed a forge. The trigger below makes CANDIDATE_REJECTED
+--        structurally terminal for candidates too.
+-- No legitimate path re-inserts an evidence row (each gate inserts exactly
+-- once, per its fresh prior-state guard + UNIQUE(candidate_id)) or reopens
+-- a rejected candidate (the gates only ever transition INTO
+-- CANDIDATE_REJECTED), so both are pure no-ops on the sanctioned path.
+CREATE TRIGGER walk_forward_results_one_per_candidate BEFORE INSERT ON walk_forward_results
+WHEN EXISTS (SELECT 1 FROM walk_forward_results WHERE candidate_id = NEW.candidate_id)
+BEGIN SELECT RAISE(ABORT, 'walk_forward_results is write-once: candidate already has a row'); END;
+
+CREATE TRIGGER sensitivity_results_one_per_candidate BEFORE INSERT ON sensitivity_results
+WHEN EXISTS (SELECT 1 FROM sensitivity_results WHERE candidate_id = NEW.candidate_id)
+BEGIN SELECT RAISE(ABORT, 'sensitivity_results is write-once: candidate already has a row'); END;
+
+CREATE TRIGGER monte_carlo_results_one_per_candidate BEFORE INSERT ON monte_carlo_results
+WHEN EXISTS (SELECT 1 FROM monte_carlo_results WHERE candidate_id = NEW.candidate_id)
+BEGIN SELECT RAISE(ABORT, 'monte_carlo_results is write-once: candidate already has a row'); END;
+
+CREATE TRIGGER candidates_no_reopen_after_rejected BEFORE UPDATE ON candidates
+WHEN OLD.state = 'CANDIDATE_REJECTED' AND NEW.state <> 'CANDIDATE_REJECTED'
+BEGIN SELECT RAISE(ABORT, 'candidate is CANDIDATE_REJECTED: cannot transition out of it'); END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -645,6 +806,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (5, _MIGRATION_005_WALK_FORWARD_RESULTS),
     (6, _MIGRATION_006_SENSITIVITY_RESULTS),
     (7, _MIGRATION_007_APPROVED_PACKAGES),
+    (8, _MIGRATION_008_ROBUSTNESS_CHAIN_LOCK),
 )
 
 

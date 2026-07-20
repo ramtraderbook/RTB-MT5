@@ -12,6 +12,8 @@ and `rtb.storage.schema` existed and failed at collection time
 
 from __future__ import annotations
 
+import inspect
+import re
 import sqlite3
 
 import pytest
@@ -113,3 +115,96 @@ class TestDowngradeRejected:
             schema.apply_migrations(conn, target_version=0)
 
         assert _table_names(conn) == tables_before
+
+
+# Matches `RAISE(` case-INSENSITIVELY with optional whitespace before the
+# paren (JD-A round-1: SQLite keywords are case-insensitive, so a future
+# lowercase `raise(abort, 'a' || 'b')` is just as broken and must not evade
+# the lint). `re.IGNORECASE`.
+_RAISE_CALL_RE = re.compile(r"raise\s*\(", re.IGNORECASE)
+
+
+def _find_raise_spans(source: str) -> list[str]:
+    """Quote-aware paren-depth scanner (change
+    `state-machine-structural-hardening`, spec `campaign-state-machine`
+    delta, requirement "RAISE Messages Are Single String Literals"):
+    finds every `RAISE(` occurrence in `source` (case-insensitive, with
+    optional whitespace before the paren) and returns, for each, the
+    STRUCTURAL text strictly BETWEEN its opening paren and its OWN
+    matching closing paren -- with the contents of single-quoted SQL
+    string literals REMOVED. Paren depth and single-quoted-string state
+    (including a doubled `''` escaped-quote) are tracked so a literal's
+    own `(`/`)`/`'` are never mistaken for the call's structural
+    delimiters, AND so a `||` that appears INSIDE a message literal (as
+    ordinary text) is not mistaken for genuine `||` message concatenation
+    -- only a `||` OUTSIDE the quotes breaks SQLite < 3.47 (JD-B round-1).
+    A `RAISE(` with no matching close (malformed source) raises
+    `ValueError` rather than silently returning a truncated/empty span."""
+    spans: list[str] = []
+    for match in _RAISE_CALL_RE.finditer(source):
+        i = match.end()
+        depth = 1
+        in_string = False
+        structural: list[str] = []
+        while i < len(source):
+            ch = source[i]
+            if in_string:
+                if ch == "'":
+                    if i + 1 < len(source) and source[i + 1] == "'":
+                        i += 2
+                        continue
+                    in_string = False
+                # characters inside a string literal are NOT structural
+            else:
+                if ch == "'":
+                    in_string = True
+                elif ch == "(":
+                    depth += 1
+                    structural.append(ch)
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0:
+                        spans.append("".join(structural))
+                        break
+                    structural.append(ch)
+                else:
+                    structural.append(ch)
+            i += 1
+        else:
+            raise ValueError(
+                f"unterminated RAISE( starting at offset {match.start()} -- malformed source"
+            )
+    return spans
+
+
+class TestRaiseMessagesAreSingleStringLiterals:
+    """Spec `campaign-state-machine` delta, requirement "RAISE Messages
+    Are Single String Literals": no `RAISE(...)` call anywhere in
+    `schema.py` (including migration 008's new triggers) concatenates
+    its message with `||` -- SQLite versions below 3.47 do not accept a
+    concatenation expression as `RAISE()`'s message argument."""
+
+    # Actual count at the time this floor was set: 38 (spread across
+    # every migration's trigger bodies plus a handful of docstring/
+    # comment prose mentions of `RAISE(ABORT)`/`RAISE()`). Floored well
+    # below that, and well above zero, so a scanner that regresses to
+    # matching nothing (e.g. a broken `RAISE(` literal, or `source`
+    # accidentally resolving to an empty/wrong module) fails loudly
+    # instead of green-washing an empty pass.
+    _MIN_RAISE_OCCURRENCES = 35
+
+    def test_no_raise_call_concatenates_its_message_with_double_pipe(self) -> None:
+        source = inspect.getsource(schema)
+
+        spans = _find_raise_spans(source)
+
+        assert len(spans) >= self._MIN_RAISE_OCCURRENCES, (
+            f"expected at least {self._MIN_RAISE_OCCURRENCES} RAISE( occurrences in "
+            f"schema.py, found {len(spans)} -- scanner may be broken (matching "
+            "nothing) rather than the schema genuinely shrinking"
+        )
+        violations = [span for span in spans if "||" in span]
+        assert violations == [], (
+            f"found {len(violations)} RAISE(...) call(s) concatenating their message "
+            f"with `||` (SQLite < 3.47 incompatible): {violations!r}"
+        )

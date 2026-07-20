@@ -48,11 +48,20 @@ from rtb.campaign.errors import (
     OOSWriteOnceViolationError,
 )
 from rtb.campaign.limits import CampaignUsage
+from rtb.campaign.montecarlo_gate import evaluate_monte_carlo_gate
 from rtb.campaign.pipeline import generate_candidate, record_backtest_result
+from rtb.campaign.sensitivity_gate import evaluate_sensitivity_gate
 from rtb.campaign.service import record_oos_result
 from rtb.campaign.states import CandidateState
+from rtb.campaign.walk_forward_gate import evaluate_walk_forward_gate
 from rtb.registry.loader import TerminalRegistry
 from rtb.registry.models import Mode, TerminalConfig
+from rtb.robustness.config import MonteCarloConfig
+from rtb.robustness.engine import run_monte_carlo
+from rtb.robustness.input import PnLSeries
+from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
+from rtb.sensitivity.grid import generate_perturbation_grid
+from rtb.sensitivity.models import GridPointResult, build_sensitivity_result
 from rtb.storage import db
 from rtb.storage.campaigns import (
     ApprovedPackageRepository,
@@ -60,16 +69,16 @@ from rtb.storage.campaigns import (
     CampaignRepository,
     Candidate,
     CandidateRepository,
-    MonteCarloResultRepository,
-    SensitivityResultRepository,
     TransitionLogRepository,
-    WalkForwardResultRepository,
 )
 from rtb.storage.repositories import StrategyRepository
 from rtb.tester import compile as tester_compile
 from rtb.tester import pipeline as tester_pipeline
 from rtb.tester import process
 from rtb.tester.report import BacktestReport
+from rtb.walkforward.config import WalkForwardConfig
+from rtb.walkforward.folds import generate_fold_windows
+from rtb.walkforward.models import FoldResult, WalkForwardResult, build_walk_forward_result
 
 _RESEARCH_PREFIX = "C:/MT5/Research-"
 _FIXTURE_REPORT = (
@@ -119,6 +128,84 @@ def _make_campaign(
         oos_end_utc="2022-01-01T00:00:00Z",
         created_at_utc="2020-01-01T00:00:00Z",
     )
+
+
+# --- Real robustness-gate result builders (change
+# `state-machine-structural-hardening`, E2E rewrite -- duplicated
+# fixture shapes from test_walk_forward_gate.py/test_sensitivity_gate.py/
+# test_montecarlo_gate.py, per this file's own stated convention of not
+# importing test-only helpers across test files). Drives the three
+# robustness hops via the REAL `evaluate_walk_forward_gate()`/
+# `evaluate_sensitivity_gate()`/`evaluate_monte_carlo_gate()`, never raw
+# `machine.transition()` + evidence backfill (migration 008's
+# INSERT-origin/evidence-required triggers make that raw shape
+# unconstructible now anyway). --------------------------------------
+
+
+def _walk_forward_result(campaign: Campaign) -> WalkForwardResult:
+    """5 folds, all profitable, confined within `campaign`'s own
+    `[train_start_utc, oos_start_utc)` bounds -- passes the default
+    walk-forward criterion."""
+    config = WalkForwardConfig(n_folds=5, min_fold_days=1)
+    windows = generate_fold_windows(campaign.train_start_utc, campaign.oos_start_utc, config)
+    fold_results = tuple(
+        FoldResult(
+            index=window.index,
+            from_date=window.from_date,
+            to_date=window.to_date,
+            net_profit=100.0,
+            profit_factor=1.5,
+            expected_payoff=10.0,
+            total_trades=15,
+            max_drawdown=50.0,
+            max_drawdown_percent=5.0,
+        )
+        for window in windows
+    )
+    return build_walk_forward_result(windows, fold_results)
+
+
+def _sensitivity_result(candidate_params: dict[str, object]) -> tuple:
+    """A baseline plus 4 OAT-perturbed neighbors (all robust), matching
+    `candidate_params` exactly -- passes the default sensitivity
+    criterion. Returns `(SensitivityResult, max_neighbor_profit_
+    degradation)`."""
+    config = SensitivityConfig(
+        perturbations=(ParameterPerturbation(name="period", step=1, n_steps=2),)
+    )
+    grid = generate_perturbation_grid(candidate_params, config)
+    profits = [100.0, 90.0, 95.0, 110.0, 120.0]
+    point_results = tuple(
+        GridPointResult(
+            index=point.index,
+            param_name=point.param_name,
+            offset=point.offset,
+            net_profit=profit,
+            profit_factor=1.5,
+            expected_payoff=10.0,
+            total_trades=15,
+            max_drawdown=100.0,
+            max_drawdown_percent=5.0,
+        )
+        for point, profit in zip(grid, profits, strict=True)
+    )
+    max_neighbor_profit_degradation = 0.5
+    result = build_sensitivity_result(
+        candidate_params,
+        grid,
+        point_results,
+        max_neighbor_profit_degradation=max_neighbor_profit_degradation,
+    )
+    return result, max_neighbor_profit_degradation
+
+
+def _monte_carlo_series_and_config() -> tuple[PnLSeries, MonteCarloConfig]:
+    """30 paired-trade net P&L values, explicit fixed seed -- so the
+    gate's own `run_monte_carlo(series, config)` re-run is
+    byte-identical to this fixture's own honest computation."""
+    series = PnLSeries(net_pnl=tuple([-100.0] * 15 + [90.0] * 15), starting_balance=10000.0)
+    config = MonteCarloConfig(n_simulations=500, seed=20260720, ruin_threshold_pct=90.0)
+    return series, config
 
 
 # --- Tester fakes (duplicated from test_tester_pipeline.py -- same
@@ -357,20 +444,53 @@ class TestFullHappyPathIdeaToApprovedForDemo:
         assert candidate.state == CandidateState.OUT_OF_SAMPLE_PASSED.value
         assert oos_result.passed is True
 
-        for target in (
-            CandidateState.WALK_FORWARD_PASSED,
-            CandidateState.SENSITIVITY_PASSED,
-            CandidateState.MONTE_CARLO_PASSED,
-        ):
-            candidate = machine.transition(
-                conn,
-                campaign=campaign,
-                candidate=candidate,
-                target_state=target,
-                now_utc="2020-02-07T00:00:00Z",
-                usage=_SAFE_USAGE,
-                reason=f"advanced to {target.value}",
-            )
+        # The three robustness hops are driven via the REAL gates (change
+        # `state-machine-structural-hardening`, E2E rewrite) -- never raw
+        # `machine.transition()` + evidence backfill: migration 008's
+        # INSERT-origin/evidence-required triggers make that raw shape
+        # unconstructible now anyway, and this is what the sanctioned
+        # production call path actually looks like.
+        walk_forward_result = _walk_forward_result(campaign)
+        candidate = evaluate_walk_forward_gate(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            result=walk_forward_result,
+            usage=_SAFE_USAGE,
+            now_utc="2020-02-07T00:00:01Z",
+        )
+        assert candidate.state == CandidateState.WALK_FORWARD_PASSED.value
+
+        candidate_params = {"period": 14}
+        sensitivity_result, max_neighbor_profit_degradation = _sensitivity_result(
+            candidate_params
+        )
+        candidate = evaluate_sensitivity_gate(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            result=sensitivity_result,
+            evaluation_from_utc="2020-01-01",
+            evaluation_to_utc="2020-05-31",
+            max_neighbor_profit_degradation=max_neighbor_profit_degradation,
+            usage=_SAFE_USAGE,
+            now_utc="2020-02-07T00:00:02Z",
+        )
+        assert candidate.state == CandidateState.SENSITIVITY_PASSED.value
+
+        series, mc_config = _monte_carlo_series_and_config()
+        monte_carlo_result = run_monte_carlo(series, mc_config)
+        candidate = evaluate_monte_carlo_gate(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            result=monte_carlo_result,
+            real_max_drawdown=monte_carlo_result.dd_p90 - 1.0,
+            series=series,
+            config=mc_config,
+            usage=_SAFE_USAGE,
+            now_utc="2020-02-07T00:00:03Z",
+        )
         assert candidate.state == CandidateState.MONTE_CARLO_PASSED.value
 
         # The terminal APPROVED_FOR_DEMO edge is driven ONLY by the
@@ -379,38 +499,10 @@ class TestFullHappyPathIdeaToApprovedForDemo:
         # call refuses this target unconditionally (see
         # TestOOSInvariantsHoldEndToEnd's sibling coverage for the OOS
         # edge, and test_campaign_machine.py for this edge's own matrix
-        # coverage). Seed the walk-forward/sensitivity/Monte-Carlo
-        # evidence rows the freeze gate requires (the OOS row already
-        # exists from `record_oos_result()` above).
-        WalkForwardResultRepository(conn).insert(
-            candidate_id=candidate.id,
-            fold_windows_json="[]",
-            fold_metrics_json="[]",
-            profitable_fold_fraction=1.0,
-            max_fold_profit_share=0.2,
-            passed=True,
-            recorded_at_utc="2020-02-07T00:00:01Z",
-        )
-        SensitivityResultRepository(conn).insert(
-            candidate_id=candidate.id,
-            base_params_json='{"period": 14}',
-            grid_points_json="[]",
-            grid_metrics_json="[]",
-            robust_point_fraction=1.0,
-            baseline_net_profit=100.0,
-            evaluation_from_utc="2020-01-01",
-            evaluation_to_utc="2020-05-31",
-            passed=True,
-            recorded_at_utc="2020-02-07T00:00:02Z",
-        )
-        MonteCarloResultRepository(conn).insert(
-            candidate_id=candidate.id,
-            passed=True,
-            real_max_drawdown=10.0,
-            result_json="{}",
-            recorded_at_utc="2020-02-07T00:00:03Z",
-        )
-
+        # coverage). All four upstream evidence rows already exist, each
+        # inserted by its own gate above (the OOS row from
+        # `record_oos_result()`, the other three from the real gate calls
+        # just above).
         candidate, package = freeze_approved_package(
             conn,
             campaign=campaign,

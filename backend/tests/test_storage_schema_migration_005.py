@@ -86,6 +86,32 @@ def _make_candidate(conn: sqlite3.Connection, campaign_row_id: int, *, candidate
     )
 
 
+def _stage_candidate_to_out_of_sample_passed(
+    conn: sqlite3.Connection, campaign_row_id: int, *, candidate_id: str
+):
+    """Correctly-staged raw staircase (change
+    `state-machine-structural-hardening`): advance a fresh candidate to
+    `OUT_OF_SAMPLE_PASSED`, inserting its `passed=1` `oos_results` row
+    BEFORE the candidate UPDATE, mirroring `record_oos_result()`'s own
+    insert-before-update ordering. Needed here because
+    `WalkForwardResultRepository.insert()` now requires (migration 008's
+    `walk_forward_results_insert_requires_oos_passed_candidate`
+    INSERT-origin trigger) the candidate to be `OUT_OF_SAMPLE_PASSED` at
+    insert time -- a fresh `IDEA` candidate no longer suffices."""
+    candidate = _make_candidate(conn, campaign_row_id, candidate_id=candidate_id)
+    conn.execute("UPDATE candidates SET state = 'OPTIMIZED' WHERE id = ?", (candidate.id,))
+    conn.execute(
+        "INSERT INTO oos_results (campaign_id, candidate_id, backtest_id, passed, "
+        "metrics_json, recorded_at_utc) VALUES (?, ?, NULL, 1, '{}', '2020-01-01T00:00:00Z')",
+        (campaign_row_id, candidate.id),
+    )
+    conn.execute(
+        "UPDATE candidates SET state = 'OUT_OF_SAMPLE_PASSED' WHERE id = ?", (candidate.id,)
+    )
+    conn.commit()
+    return CandidateRepository(conn).get(candidate_id)
+
+
 def _make_fold_windows_json() -> str:
     return json.dumps(
         [{"index": 0, "from_date": "2020-01-02", "to_date": "2020-02-06"}],
@@ -212,7 +238,9 @@ class TestWalkForwardResultsSchema:
         self, conn: sqlite3.Connection
     ) -> None:
         campaign = _make_campaign(conn)
-        candidate = _make_candidate(conn, campaign.id, candidate_id="cand_unique")
+        candidate = _stage_candidate_to_out_of_sample_passed(
+            conn, campaign.id, candidate_id="cand_unique"
+        )
         repo = WalkForwardResultRepository(conn)
         repo.insert(
             candidate_id=candidate.id,
@@ -268,7 +296,9 @@ class TestWalkForwardResultRepository:
 
     def test_insert_then_get_round_trips(self, conn: sqlite3.Connection) -> None:
         campaign = _make_campaign(conn, campaign_id="camp_005_repo")
-        candidate = _make_candidate(conn, campaign.id, candidate_id="cand_005_repo")
+        candidate = _stage_candidate_to_out_of_sample_passed(
+            conn, campaign.id, candidate_id="cand_005_repo"
+        )
         fold_windows_json = _make_fold_windows_json()
         fold_metrics_json = _make_fold_metrics_json()
 

@@ -109,6 +109,57 @@ def _insert_raw_oos_result(
     )
 
 
+def _insert_raw_walk_forward_result(
+    conn: sqlite3.Connection, *, candidate_id: int, passed: int = 1
+) -> None:
+    """Change `state-machine-structural-hardening`: migration 008's
+    `walk_forward_results_insert_requires_oos_passed_candidate` trigger
+    requires the candidate to be `OUT_OF_SAMPLE_PASSED` AT THE MOMENT of
+    this INSERT -- callers must insert this row BEFORE advancing the
+    candidate to `WALK_FORWARD_PASSED`, mirroring the real gate's own
+    insert-before-update ordering (the "correctly-staged raw staircase")."""
+    conn.execute(
+        "INSERT INTO walk_forward_results (candidate_id, fold_windows_json, "
+        "fold_metrics_json, profitable_fold_fraction, max_fold_profit_share, passed, "
+        "recorded_at_utc) VALUES (?, '[]', '[]', 1.0, 0.2, ?, '2020-01-01T00:00:00Z')",
+        (candidate_id, passed),
+    )
+
+
+def _insert_raw_sensitivity_result(
+    conn: sqlite3.Connection, *, candidate_id: int, passed: int = 1
+) -> None:
+    """Same staircase discipline as `_insert_raw_walk_forward_result()`,
+    for migration 008's
+    `sensitivity_results_insert_requires_walk_forward_passed_candidate`
+    trigger -- the candidate must be `WALK_FORWARD_PASSED` at insert
+    time."""
+    conn.execute(
+        "INSERT INTO sensitivity_results (candidate_id, base_params_json, "
+        "grid_points_json, grid_metrics_json, robust_point_fraction, "
+        "baseline_net_profit, evaluation_from_utc, evaluation_to_utc, passed, "
+        "recorded_at_utc) VALUES (?, '{}', '[]', '[]', 1.0, 10.0, '2020-01-01', "
+        "'2020-05-31', ?, '2020-01-01T00:00:00Z')",
+        (candidate_id, passed),
+    )
+
+
+def _insert_raw_monte_carlo_result(
+    conn: sqlite3.Connection, *, candidate_id: int, passed: int = 1
+) -> None:
+    """Same staircase discipline as `_insert_raw_walk_forward_result()`,
+    for migration 008's
+    `monte_carlo_results_insert_requires_sensitivity_passed_candidate`
+    trigger -- the candidate must be `SENSITIVITY_PASSED` at insert
+    time."""
+    conn.execute(
+        "INSERT INTO monte_carlo_results (candidate_id, backtest_id, passed, "
+        "real_max_drawdown, result_json, recorded_at_utc) VALUES (?, NULL, ?, 10.0, "
+        "'{}', '2020-01-01T00:00:00Z')",
+        (candidate_id, passed),
+    )
+
+
 @pytest.fixture
 def conn() -> sqlite3.Connection:
     return db.connect(":memory:")
@@ -969,9 +1020,24 @@ class TestOOSStateBindIsCampaignScopedAndCoversAllPostOOSStates:
         candidate, any post-OOS state UP TO AND INCLUDING
         `MONTE_CARLO_PASSED` is reachable directly -- mirrors the
         legitimate chain (`record_oos_result()` inserting the row, then
-        `machine.transition()` advancing WALK_FORWARD_PASSED -> ... ->
-        MONTE_CARLO_PASSED, all validated against that SAME
-        `oos_results` row).
+        each robustness gate advancing WALK_FORWARD_PASSED -> ... ->
+        MONTE_CARLO_PASSED, all validated against that SAME `oos_results`
+        row and, since migration 008 (change
+        `state-machine-structural-hardening`), against each state's own
+        `passed=1` evidence row too).
+
+        Correctly-staged raw staircase (change
+        `state-machine-structural-hardening`): migration 008's INSERT-
+        origin triggers on `walk_forward_results`/`sensitivity_results`/
+        `monte_carlo_results` require the candidate to be in each table's
+        own exact prior state AT INSERT TIME, and migration 008's
+        UPDATE-side evidence triggers require the matching `passed=1`
+        row to already exist before the candidate reaches each PASSED
+        state -- so each evidence row is inserted, THEN the candidate is
+        advanced one rung, mirroring the real gates' own insert-before-
+        update ordering exactly; a raw jump straight to
+        `MONTE_CARLO_PASSED` with only `oos_results` seeded is no longer
+        constructible after migration 008.
 
         `APPROVED_FOR_DEMO` is deliberately EXCLUDED from this raw-UPDATE
         proof (change `phase-6-approved-package-freezing`): that ONE
@@ -983,7 +1049,21 @@ class TestOOSStateBindIsCampaignScopedAndCoversAllPostOOSStates:
         candidate = _make_candidate(conn, campaign.id, candidate_id="cand_oos_direct_ok")
         _optimize(conn, candidate.id)
         _insert_raw_oos_result(conn, campaign_id=campaign.id, candidate_id=candidate.id, passed=1)
+        conn.execute(
+            "UPDATE candidates SET state = 'OUT_OF_SAMPLE_PASSED' WHERE id = ?", (candidate.id,)
+        )
 
+        _insert_raw_walk_forward_result(conn, candidate_id=candidate.id, passed=1)
+        conn.execute(
+            "UPDATE candidates SET state = 'WALK_FORWARD_PASSED' WHERE id = ?", (candidate.id,)
+        )
+
+        _insert_raw_sensitivity_result(conn, candidate_id=candidate.id, passed=1)
+        conn.execute(
+            "UPDATE candidates SET state = 'SENSITIVITY_PASSED' WHERE id = ?", (candidate.id,)
+        )
+
+        _insert_raw_monte_carlo_result(conn, candidate_id=candidate.id, passed=1)
         conn.execute(
             "UPDATE candidates SET state = 'MONTE_CARLO_PASSED' WHERE id = ?", (candidate.id,)
         )

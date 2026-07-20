@@ -116,34 +116,33 @@ def _insert_raw_oos_result(
     conn.commit()
 
 
-def _make_candidate_at_monte_carlo_passed(
+def _stage_candidate_to_out_of_sample_passed(
     conn: sqlite3.Connection, campaign_row_id: int, *, candidate_id: str
 ):
-    """Force-construct a candidate directly AT `MONTE_CARLO_PASSED` --
-    mirrors `test_montecarlo_gate.py`'s helper of the same shape: seed
-    the same-campaign `passed=1` `oos_results` row migration 002's
-    `candidates_oos_passed_requires_passed_result` trigger requires for
-    every post-OOS state."""
+    """Correctly-staged raw staircase, first rung (change
+    `state-machine-structural-hardening`): a fresh candidate advanced to
+    `OUT_OF_SAMPLE_PASSED`, its `passed=1` `oos_results` row inserted
+    BEFORE the candidate UPDATE, mirroring `record_oos_result()`'s own
+    insert-before-update ordering."""
     candidate = _make_candidate(conn, campaign_row_id, candidate_id=candidate_id)
     _optimize(conn, candidate.id)
     _insert_raw_oos_result(conn, campaign_id=campaign_row_id, candidate_id=candidate.id, passed=1)
     conn.execute(
-        "UPDATE candidates SET state = 'MONTE_CARLO_PASSED' WHERE id = ?", (candidate.id,)
+        "UPDATE candidates SET state = 'OUT_OF_SAMPLE_PASSED' WHERE id = ?", (candidate.id,)
     )
     conn.commit()
     return CandidateRepository(conn).get(candidate_id)
 
 
-def _seed_all_evidence(conn: sqlite3.Connection, candidate_row_id: int) -> None:
-    """Seed passed=1 rows in the three non-OOS evidence tables for
-    `candidate_row_id` -- the OOS row is already seeded by
-    `_make_candidate_at_monte_carlo_passed()`. Required (Judgment Day
-    Fix 1) before `ApprovedPackageRepository.insert()` will succeed for
-    that candidate: `approved_packages_insert_requires_full_evidence`
-    refuses the insert unless all four evidence rows are present and
-    passing."""
+def _stage_candidate_to_walk_forward_passed(
+    conn: sqlite3.Connection, campaign_row_id: int, *, candidate_id: str
+):
+    """Correctly-staged raw staircase, second rung."""
+    candidate = _stage_candidate_to_out_of_sample_passed(
+        conn, campaign_row_id, candidate_id=candidate_id
+    )
     WalkForwardResultRepository(conn).insert(
-        candidate_id=candidate_row_id,
+        candidate_id=candidate.id,
         fold_windows_json="[]",
         fold_metrics_json="[]",
         profitable_fold_fraction=1.0,
@@ -151,8 +150,22 @@ def _seed_all_evidence(conn: sqlite3.Connection, candidate_row_id: int) -> None:
         passed=True,
         recorded_at_utc="2020-01-01T00:00:00Z",
     )
+    conn.execute(
+        "UPDATE candidates SET state = 'WALK_FORWARD_PASSED' WHERE id = ?", (candidate.id,)
+    )
+    conn.commit()
+    return CandidateRepository(conn).get(candidate_id)
+
+
+def _stage_candidate_to_sensitivity_passed(
+    conn: sqlite3.Connection, campaign_row_id: int, *, candidate_id: str
+):
+    """Correctly-staged raw staircase, third rung."""
+    candidate = _stage_candidate_to_walk_forward_passed(
+        conn, campaign_row_id, candidate_id=candidate_id
+    )
     SensitivityResultRepository(conn).insert(
-        candidate_id=candidate_row_id,
+        candidate_id=candidate.id,
         base_params_json="{}",
         grid_points_json="[]",
         grid_metrics_json="[]",
@@ -163,13 +176,86 @@ def _seed_all_evidence(conn: sqlite3.Connection, candidate_row_id: int) -> None:
         passed=True,
         recorded_at_utc="2020-01-01T00:00:00Z",
     )
+    conn.execute(
+        "UPDATE candidates SET state = 'SENSITIVITY_PASSED' WHERE id = ?", (candidate.id,)
+    )
+    conn.commit()
+    return CandidateRepository(conn).get(candidate_id)
+
+
+def _make_candidate_at_monte_carlo_passed(
+    conn: sqlite3.Connection, campaign_row_id: int, *, candidate_id: str
+):
+    """Correctly-staged raw staircase, FINAL rung (change
+    `state-machine-structural-hardening`): a fresh candidate advanced
+    ALL THE WAY to `MONTE_CARLO_PASSED`, one rung at a time, each rung's
+    own `passed=1` evidence row inserted BEFORE the candidate UPDATE
+    that rung's migration-008 evidence-required trigger checks for.
+    `_seed_all_evidence()`'s three inserts -- which used to run AFTER a
+    raw jump straight to `MONTE_CARLO_PASSED` with only `oos_results`
+    seeded -- are folded in HERE now: that raw-jump-then-backfill shape
+    is no longer constructible once migration 008 exists (its own
+    INSERT-origin triggers require the candidate to already be in each
+    table's own prior state at insert time)."""
+    candidate = _stage_candidate_to_sensitivity_passed(
+        conn, campaign_row_id, candidate_id=candidate_id
+    )
     MonteCarloResultRepository(conn).insert(
-        candidate_id=candidate_row_id,
+        candidate_id=candidate.id,
         passed=True,
         real_max_drawdown=10.0,
         result_json="{}",
         recorded_at_utc="2020-01-01T00:00:00Z",
     )
+    conn.execute(
+        "UPDATE candidates SET state = 'MONTE_CARLO_PASSED' WHERE id = ?", (candidate.id,)
+    )
+    conn.commit()
+    return CandidateRepository(conn).get(candidate_id)
+
+
+def _make_candidate_at_monte_carlo_passed_oos_only(
+    conn: sqlite3.Connection, campaign_row_id: int, *, candidate_id: str
+):
+    """The ORIGINAL (pre-migration-008) shape of
+    `_make_candidate_at_monte_carlo_passed()`, kept VERBATIM: force-
+    construct a candidate directly AT `MONTE_CARLO_PASSED` with only a
+    `passed=1` `oos_results` row -- no walk-forward/sensitivity/
+    Monte-Carlo evidence. Used EXCLUSIVELY against a `_connect_v7()`
+    connection (change `state-machine-structural-hardening`) by
+    `TestApprovedPackagesInsertRequiresFullEvidence.
+    test_raw_insert_missing_one_evidence_row_is_refused`: migration
+    008's INSERT-origin/evidence-required triggers refuse this exact raw
+    jump at v8."""
+    candidate = _make_candidate(conn, campaign_row_id, candidate_id=candidate_id)
+    _optimize(conn, candidate.id)
+    _insert_raw_oos_result(conn, campaign_id=campaign_row_id, candidate_id=candidate.id, passed=1)
+    conn.execute(
+        "UPDATE candidates SET state = 'MONTE_CARLO_PASSED' WHERE id = ?", (candidate.id,)
+    )
+    conn.commit()
+    return CandidateRepository(conn).get(candidate_id)
+
+
+def _connect_v7() -> sqlite3.Connection:
+    """A connection pinned at migration 007, NEVER advanced to migration
+    008 (change `state-machine-structural-hardening`). Used exclusively
+    by `TestApprovedPackagesInsertRequiresFullEvidence.
+    test_raw_insert_missing_one_evidence_row_is_refused`: that test's
+    precondition (a candidate holding SOME but not ALL of the three
+    non-OOS evidence rows, in an arbitrary combination) is
+    UNCONSTRUCTIBLE at v8 -- migration 008's own chain-ordering triggers
+    make it impossible to hold `sensitivity_results` without
+    `walk_forward_results` already present, for instance. Mirrors
+    `db.connect()`'s own pragma setup exactly (see that function's
+    docstring)."""
+    conn = sqlite3.connect(":memory:", isolation_level=None)
+    conn.execute("PRAGMA busy_timeout = 5000")
+    conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA recursive_triggers = ON")
+    schema.apply_migrations(conn, target_version=7)
+    return conn
 
 
 def _valid_hex(prefix: str = "a") -> str:
@@ -177,12 +263,23 @@ def _valid_hex(prefix: str = "a") -> str:
 
 
 class TestMigration007Additivity:
-    """Migration 007 is additive: user_version reaches 7, migrations
-    001-006 remain byte-identical, downgrade still rejected."""
+    """Migration 007 is additive: user_version reaches (at least) 7,
+    migrations 001-006 remain byte-identical, downgrade still rejected.
 
-    def test_fresh_connect_reaches_version_7(self, conn: sqlite3.Connection) -> None:
-        assert schema.current_version(conn) == 7
-        assert schema.latest_version() == 7
+    NOTE (change `state-machine-structural-hardening`): the exact-
+    equality (`== 7`) and un-pinned `apply_migrations(conn)` (implicitly
+    targeting `latest_version()`) assertions this class originally had
+    were tied to migration 007 being the newest migration at the time.
+    Migration 008 (this change) is now additive on top of it, so these
+    assertions are widened to `>=`/explicit `target_version=7` — mirrors
+    the SAME forward-compatible pattern
+    `test_storage_schema_migration_004/005/006.py` already used for
+    exactly this reason. This does not touch migration 007's own SQL
+    text (still golden-hash-pinned below) or its behavior."""
+
+    def test_fresh_connect_reaches_at_least_version_7(self, conn: sqlite3.Connection) -> None:
+        assert schema.current_version(conn) >= 7
+        assert schema.latest_version() >= 7
 
     def test_migrations_001_through_006_sql_are_byte_identical_to_golden(self) -> None:
         assert _sha256(schema._MIGRATION_001_INITIAL_SCHEMA) == _MIGRATION_001_GOLDEN_SHA256
@@ -206,9 +303,9 @@ class TestMigration007Additivity:
             _sha256(schema._MIGRATION_007_APPROVED_PACKAGES) == _MIGRATION_007_GOLDEN_SHA256
         )
 
-    def test_migrations_tuple_has_exactly_seven_entries_in_order(self) -> None:
+    def test_migrations_tuple_starts_with_seven_entries_in_order(self) -> None:
         versions = [version for version, _ in schema.MIGRATIONS]
-        assert versions == [1, 2, 3, 4, 5, 6, 7]
+        assert versions[:7] == [1, 2, 3, 4, 5, 6, 7]
 
     def test_migration_007_does_not_drop_or_alter_existing_tables(
         self, conn: sqlite3.Connection
@@ -235,9 +332,10 @@ class TestMigration007Additivity:
         }
 
     def test_downgrade_below_version_7_still_rejected(self, conn: sqlite3.Connection) -> None:
+        version_before = schema.current_version(conn)
         with pytest.raises(SchemaDowngradeError):
             schema.apply_migrations(conn, target_version=6)
-        assert schema.current_version(conn) == 7
+        assert schema.current_version(conn) == version_before
 
     def test_migration_007_applies_on_top_of_existing_version_6_database(
         self, tmp_path: Path
@@ -258,7 +356,7 @@ class TestMigration007Additivity:
         conn.execute("PRAGMA user_version = 6")
         conn.commit()
 
-        result = schema.apply_migrations(conn)
+        result = schema.apply_migrations(conn, target_version=7)
 
         assert result == 7
         assert schema.current_version(conn) == 7
@@ -329,7 +427,6 @@ class TestApprovedPackagesWriteOnce:
         # Satisfy the insert-side evidence guard (Judgment Day Fix 1)
         # before the package insert, and the structural lock: insert the
         # package BEFORE the candidate UPDATE to APPROVED_FOR_DEMO.
-        _seed_all_evidence(conn, candidate.id)
         ApprovedPackageRepository(conn).insert(
             candidate_id=candidate.id,
             manifest_json="{}",
@@ -402,7 +499,6 @@ class TestStructuralLock:
         candidate = _make_candidate_at_monte_carlo_passed(
             conn, campaign.id, candidate_id="cand_lock_satisfied"
         )
-        _seed_all_evidence(conn, candidate.id)
 
         ApprovedPackageRepository(conn).insert(
             candidate_id=candidate.id,
@@ -422,7 +518,7 @@ class TestStructuralLock:
         assert row[0] == "APPROVED_FOR_DEMO"
 
     def test_two_statement_raw_bypass_to_approved_for_demo_is_closed_end_to_end(
-        self, conn: sqlite3.Connection
+        self,
     ) -> None:
         """Judgment Day Fix 1, proven end-to-end: the raw 2-statement
         bypass this fix closes -- INSERT a bogus `approved_packages` row
@@ -437,9 +533,19 @@ class TestStructuralLock:
         never legally acquire an `approved_packages` row without its full
         evidence chain in the first place, so the migration-002 OOS-lock
         UPDATE trigger can no longer be exercised via this bypass shape
-        at all -- it is unreachable, not merely redundant."""
+        at all -- it is unreachable, not merely redundant.
+
+        Change `state-machine-structural-hardening`: this precondition
+        (a candidate holding ONLY the `oos_results` row, at
+        `MONTE_CARLO_PASSED`) is itself UNCONSTRUCTIBLE at v8 -- migration
+        008's own evidence-required UPDATE trigger would refuse the raw
+        jump to `MONTE_CARLO_PASSED` before this test even gets to
+        exercise the INSERT-side guard under test. Uses `_connect_v7()`
+        (migration 008 never applied) and the verbatim OOS-only
+        constructor instead of the module-level `conn` fixture."""
+        conn = _connect_v7()
         campaign = _make_campaign(conn, campaign_id="camp_lock_oos_still_fires")
-        candidate = _make_candidate_at_monte_carlo_passed(
+        candidate = _make_candidate_at_monte_carlo_passed_oos_only(
             conn, campaign.id, candidate_id="cand_lock_oos_still_fires"
         )
         # Only the OOS row exists (from the MONTE_CARLO_PASSED
@@ -492,10 +598,21 @@ class TestApprovedPackagesInsertRequiresFullEvidence:
 
     @pytest.mark.parametrize("missing", ["walk_forward", "sensitivity", "monte_carlo"])
     def test_raw_insert_missing_one_evidence_row_is_refused(
-        self, conn: sqlite3.Connection, missing: str
+        self, missing: str
     ) -> None:
+        """Change `state-machine-structural-hardening`: this
+        precondition (a candidate holding SOME but not ALL of the three
+        non-OOS evidence rows) is UNCONSTRUCTIBLE at v8 -- migration
+        008's own chain-ordering triggers refuse, e.g., a
+        `sensitivity_results` insert while `walk_forward_results` is
+        absent. Uses `_connect_v7()` (migration 008 never applied)
+        instead of the module-level `conn` fixture, mirroring
+        `TestApprovedPackagesInsertRequiresFullEvidence` in
+        `test_approval_gate.py`'s own v7-pinning of this exact test
+        shape."""
+        conn = _connect_v7()
         campaign = _make_campaign(conn, campaign_id=f"camp_insert_missing_{missing}")
-        candidate = _make_candidate_at_monte_carlo_passed(
+        candidate = _make_candidate_at_monte_carlo_passed_oos_only(
             conn, campaign.id, candidate_id=f"cand_insert_missing_{missing}"
         )
         if missing != "walk_forward":
@@ -545,7 +662,6 @@ class TestApprovedPackagesInsertRequiresFullEvidence:
         candidate = _make_candidate_at_monte_carlo_passed(
             conn, campaign.id, candidate_id="cand_insert_full_evidence"
         )
-        _seed_all_evidence(conn, candidate.id)
 
         inserted = ApprovedPackageRepository(conn).insert(
             candidate_id=candidate.id,
@@ -565,7 +681,9 @@ class TestEvidenceTablesWriteOnceHardening:
         self, conn: sqlite3.Connection
     ) -> None:
         campaign = _make_campaign(conn, campaign_id="camp_evidence_mc")
-        candidate = _make_candidate(conn, campaign.id, candidate_id="cand_evidence_mc")
+        candidate = _stage_candidate_to_sensitivity_passed(
+            conn, campaign.id, candidate_id="cand_evidence_mc"
+        )
         MonteCarloResultRepository(conn).insert(
             candidate_id=candidate.id,
             passed=True,
@@ -587,7 +705,9 @@ class TestEvidenceTablesWriteOnceHardening:
         self, conn: sqlite3.Connection
     ) -> None:
         campaign = _make_campaign(conn, campaign_id="camp_evidence_wf")
-        candidate = _make_candidate(conn, campaign.id, candidate_id="cand_evidence_wf")
+        candidate = _stage_candidate_to_out_of_sample_passed(
+            conn, campaign.id, candidate_id="cand_evidence_wf"
+        )
         WalkForwardResultRepository(conn).insert(
             candidate_id=candidate.id,
             fold_windows_json="[]",
@@ -611,7 +731,9 @@ class TestEvidenceTablesWriteOnceHardening:
         self, conn: sqlite3.Connection
     ) -> None:
         campaign = _make_campaign(conn, campaign_id="camp_evidence_sens")
-        candidate = _make_candidate(conn, campaign.id, candidate_id="cand_evidence_sens")
+        candidate = _stage_candidate_to_walk_forward_passed(
+            conn, campaign.id, candidate_id="cand_evidence_sens"
+        )
         SensitivityResultRepository(conn).insert(
             candidate_id=candidate.id,
             base_params_json="{}",
@@ -643,7 +765,6 @@ class TestApprovedPackageRepository:
         candidate = _make_candidate_at_monte_carlo_passed(
             conn, campaign.id, candidate_id="cand_007_repo"
         )
-        _seed_all_evidence(conn, candidate.id)
 
         inserted = ApprovedPackageRepository(conn).insert(
             candidate_id=candidate.id,
