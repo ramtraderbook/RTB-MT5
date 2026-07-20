@@ -1,0 +1,351 @@
+"""Tests for `rtb.campaign.states` and `rtb.campaign.machine` (PR2,
+Phase 3 of change `phase-4-campaign-state-machine`).
+
+Mandatory RED tests (tasks 3.2, 3.4, plus the user-mandated OOS-direct-
+entry refusal): written before `rtb/campaign/{states,machine}.py`
+existed. At that point every test in this file failed at collection
+(`ModuleNotFoundError: No module named 'rtb.campaign.machine'` /
+`'rtb.campaign.states'`). They now pass against the implementation.
+
+Covers spec `campaign-state-machine`, requirement "Only Table-Defined
+Transitions Succeed" (exhaustive state x state matrix — task 3.2),
+determinism (task 3.4), and the PR2 scope instruction: a direct attempt
+to enter `OUT_OF_SAMPLE_PASSED` via `machine.transition()` (bypassing
+the PR3 OOS service) must be refused.
+"""
+
+from __future__ import annotations
+
+import itertools
+import sqlite3
+
+import pytest
+
+from rtb.campaign import machine
+from rtb.campaign.errors import (
+    CampaignClosedError,
+    IllegalTransitionError,
+    OOSWriteOnceViolationError,
+)
+from rtb.campaign.limits import CampaignUsage
+from rtb.campaign.states import CANDIDATE_TRANSITIONS, CampaignState, CandidateState
+from rtb.storage import db
+from rtb.storage.campaigns import CampaignRepository, CandidateRepository, TransitionLogRepository
+
+_LIMITS = {
+    "max_candidates": 1000,
+    "max_generations": 1000,
+    "max_optimization_passes": 1000,
+    "max_campaign_runtime_seconds": 1_000_000,
+    "max_parameter_count": 1000,
+    "max_strategy_complexity_score": 1000.0,
+}
+
+# Usage well within every limit above -- guard 3 (limits) never fires
+# unless a test deliberately constructs a violating CampaignUsage.
+_SAFE_USAGE = CampaignUsage(
+    candidate_count=1,
+    generation=1,
+    optimization_passes=1,
+    elapsed_runtime_seconds=1.0,
+    parameter_count=1,
+    complexity_score=1.0,
+)
+
+ALL_STATES: tuple[CandidateState, ...] = tuple(CandidateState)
+
+
+@pytest.fixture
+def conn() -> sqlite3.Connection:
+    return db.connect(":memory:")
+
+
+def _make_campaign(conn: sqlite3.Connection, *, campaign_id: str = "camp_m"):
+    return CampaignRepository(conn).create(
+        campaign_id=campaign_id,
+        spec_json="{}",
+        limits=_LIMITS,
+        train_start_utc="2020-01-01T00:00:00Z",
+        train_end_utc="2021-01-01T00:00:00Z",
+        validation_start_utc="2021-01-01T00:00:00Z",
+        validation_end_utc="2021-06-01T00:00:00Z",
+        oos_start_utc="2021-06-01T00:00:00Z",
+        oos_end_utc="2022-01-01T00:00:00Z",
+        created_at_utc="2020-01-01T00:00:00Z",
+    )
+
+
+_POST_OOS_STATES = frozenset(
+    {
+        CandidateState.OUT_OF_SAMPLE_PASSED.value,
+        CandidateState.WALK_FORWARD_PASSED.value,
+        CandidateState.SENSITIVITY_PASSED.value,
+        CandidateState.MONTE_CARLO_PASSED.value,
+        CandidateState.APPROVED_FOR_DEMO.value,
+    }
+)
+
+
+def _make_candidate(
+    conn: sqlite3.Connection, campaign_row_id: int, *, state: str, candidate_id: str
+):
+    """Test-only construction of a candidate directly AT `state`, for
+    exhaustive/isolated state-machine testing that must not walk every
+    legal edge one hop at a time. `CandidateRepository.create()` only
+    accepts the legitimate initial state (`IDEA`, Judgment Day ROUND-2
+    FIX 1/2) -- so this inserts at `IDEA` and, if `state` differs,
+    force-sets it via a raw `UPDATE`, seeding a matching `passed=1`
+    `oos_results` row FIRST when `state` is one of the post-OOS states
+    (the `candidates_oos_passed_requires_passed_result` trigger, FIX 4,
+    now requires that same-campaign/-candidate evidence for ALL post-OOS
+    states, not just `OUT_OF_SAMPLE_PASSED`)."""
+    candidate = CandidateRepository(conn).create(
+        campaign_id=campaign_row_id,
+        candidate_id=candidate_id,
+        params_json="{}",
+        generation=1,
+        parameter_count=5,
+        complexity_score=1.0,
+        created_at_utc="2020-01-01T00:00:00Z",
+    )
+    if state == candidate.state:
+        return candidate
+    if state in _POST_OOS_STATES:
+        conn.execute(
+            "INSERT INTO oos_results (campaign_id, candidate_id, backtest_id, passed, "
+            "metrics_json, recorded_at_utc) VALUES (?, ?, NULL, 1, '{}', "
+            "'2020-01-01T00:00:00Z')",
+            (campaign_row_id, candidate.id),
+        )
+    conn.execute("UPDATE candidates SET state = ? WHERE id = ?", (state, candidate.id))
+    conn.commit()
+    return CandidateRepository(conn).get(candidate_id)
+
+
+class TestStatesAreFixedAndFrozen:
+    """Spec `campaign-state-machine`, requirement "Candidate States Are
+    Fixed and Enumerable" (task 3.1)."""
+
+    def test_twelve_candidate_states_defined(self) -> None:
+        assert len(ALL_STATES) == 12
+
+    def test_three_campaign_states_defined(self) -> None:
+        assert {s.value for s in CampaignState} == {"ACTIVE", "CAMPAIGN_REJECTED", "COMPLETED"}
+
+    def test_transition_table_covers_every_state_as_a_key(self) -> None:
+        assert set(CANDIDATE_TRANSITIONS.keys()) == set(ALL_STATES)
+
+    def test_transition_table_is_frozen_mapping_of_frozensets(self) -> None:
+        for targets in CANDIDATE_TRANSITIONS.values():
+            assert isinstance(targets, frozenset)
+        with pytest.raises(TypeError):
+            CANDIDATE_TRANSITIONS["IDEA"] = frozenset()  # type: ignore[index]
+
+
+class TestExhaustiveTransitionMatrix:
+    """Spec `campaign-state-machine`, requirement "Only Table-Defined
+    Transitions Succeed" (task 3.2) — every legal edge succeeds, every
+    other pair (including any terminal-state source) fails closed with
+    no mutation and no `transition_log` row."""
+
+    @pytest.mark.parametrize("source,target", list(itertools.product(ALL_STATES, repeat=2)))
+    def test_matrix_cell(
+        self, conn: sqlite3.Connection, source: CandidateState, target: CandidateState
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id=f"camp_{source.value}_{target.value}")
+        candidate = _make_candidate(
+            conn,
+            campaign.id,
+            state=source.value,
+            candidate_id=f"cand_{source.value}_{target.value}",
+        )
+
+        if target is CandidateState.OUT_OF_SAMPLE_PASSED:
+            # Guard 2 (OOS lock) fires before the table lookup, for every
+            # source -- this generic function never writes that state.
+            with pytest.raises(OOSWriteOnceViolationError):
+                machine.transition(
+                    conn,
+                    campaign=campaign,
+                    candidate=candidate,
+                    target_state=target,
+                    now_utc="2020-06-01T00:00:00Z",
+                    reason="test",
+                    usage=_SAFE_USAGE,
+                )
+            self._assert_no_mutation(conn, candidate.id, source)
+            return
+
+        is_legal = target in CANDIDATE_TRANSITIONS[source]
+
+        if is_legal:
+            result = machine.transition(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                target_state=target,
+                now_utc="2020-06-01T00:00:00Z",
+                reason="test",
+                usage=_SAFE_USAGE,
+            )
+            assert result.state == target.value
+            logs = TransitionLogRepository(conn).list_for_campaign(campaign.id)
+            assert len(logs) == 1
+            assert logs[0].from_state == source.value
+            assert logs[0].to_state == target.value
+        else:
+            with pytest.raises(IllegalTransitionError):
+                machine.transition(
+                    conn,
+                    campaign=campaign,
+                    candidate=candidate,
+                    target_state=target,
+                    now_utc="2020-06-01T00:00:00Z",
+                    reason="test",
+                    usage=_SAFE_USAGE,
+                )
+            self._assert_no_mutation(conn, candidate.id, source)
+
+    @staticmethod
+    def _assert_no_mutation(
+        conn: sqlite3.Connection, candidate_row_id: int, source: CandidateState
+    ) -> None:
+        row = conn.execute(
+            "SELECT state FROM candidates WHERE id = ?", (candidate_row_id,)
+        ).fetchone()
+        assert row[0] == source.value
+        log_count = conn.execute(
+            "SELECT COUNT(*) FROM transition_log WHERE candidate_id = ?", (candidate_row_id,)
+        ).fetchone()[0]
+        assert log_count == 0
+
+
+class TestCampaignMustBeActive:
+    """Spec `campaign-state-machine` guard order step 1 -- no transition
+    is accepted once the campaign has left `ACTIVE`."""
+
+    @pytest.mark.parametrize("campaign_state", ["CAMPAIGN_REJECTED", "COMPLETED"])
+    def test_transition_refused_when_campaign_not_active(
+        self, conn: sqlite3.Connection, campaign_state: str
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id=f"camp_inactive_{campaign_state}")
+        candidate = _make_candidate(conn, campaign.id, state="IDEA", candidate_id="cand_inactive")
+        conn.execute("UPDATE campaigns SET state = ? WHERE id = ?", (campaign_state, campaign.id))
+        conn.commit()
+        campaign = CampaignRepository(conn).get(campaign.campaign_id)
+
+        with pytest.raises(CampaignClosedError):
+            machine.transition(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                target_state=CandidateState.GENERATED,
+                now_utc="2020-06-01T00:00:00Z",
+                reason="test",
+                usage=_SAFE_USAGE,
+            )
+
+        row = conn.execute("SELECT state FROM candidates WHERE id = ?", (candidate.id,)).fetchone()
+        assert row[0] == "IDEA"
+        log_count = conn.execute(
+            "SELECT COUNT(*) FROM transition_log WHERE candidate_id = ?", (candidate.id,)
+        ).fetchone()[0]
+        assert log_count == 0
+
+
+class TestDirectOOSEntryRefused:
+    """User-mandated PR2 RED test: a direct attempt to enter
+    `OUT_OF_SAMPLE_PASSED` via `machine.transition()` (bypassing the PR3
+    OOS service) is refused, from its one legitimately-adjacent source
+    (`OPTIMIZED`) and from an arbitrary other source."""
+
+    def test_direct_entry_from_optimized_refused(self, conn: sqlite3.Connection) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_oos_direct_1")
+        candidate = _make_candidate(
+            conn, campaign.id, state="OPTIMIZED", candidate_id="cand_oos_direct_1"
+        )
+
+        with pytest.raises(OOSWriteOnceViolationError):
+            machine.transition(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                target_state=CandidateState.OUT_OF_SAMPLE_PASSED,
+                now_utc="2020-06-01T00:00:00Z",
+                reason="test",
+                usage=_SAFE_USAGE,
+            )
+
+        row = conn.execute("SELECT state FROM candidates WHERE id = ?", (candidate.id,)).fetchone()
+        assert row[0] == "OPTIMIZED"
+        log_count = conn.execute(
+            "SELECT COUNT(*) FROM transition_log WHERE candidate_id = ?", (candidate.id,)
+        ).fetchone()[0]
+        assert log_count == 0
+
+    def test_direct_entry_from_unrelated_source_refused(self, conn: sqlite3.Connection) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_oos_direct_2")
+        candidate = _make_candidate(
+            conn, campaign.id, state="IDEA", candidate_id="cand_oos_direct_2"
+        )
+
+        with pytest.raises(OOSWriteOnceViolationError):
+            machine.transition(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                target_state=CandidateState.OUT_OF_SAMPLE_PASSED,
+                now_utc="2020-06-01T00:00:00Z",
+                reason="test",
+                usage=_SAFE_USAGE,
+            )
+
+
+class TestDeterminism:
+    """Task 3.4: identical `(state, event, now_utc)` repeated N times
+    yields identical outcomes and identical log content -- no wall-clock
+    or random reads inside the decision logic."""
+
+    def test_repeated_identical_transition_yields_identical_outcome_and_log(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        outcomes = []
+        logs = []
+        for i in range(5):
+            campaign = _make_campaign(conn, campaign_id=f"camp_det_{i}")
+            candidate = _make_candidate(
+                conn, campaign.id, state="COMPILED", candidate_id=f"cand_det_{i}"
+            )
+
+            result = machine.transition(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                target_state=CandidateState.SMOKE_TEST_PASSED,
+                now_utc="2020-06-01T00:00:00Z",
+                reason="smoke test passed",
+                usage=_SAFE_USAGE,
+            )
+            outcomes.append(result.state)
+
+            campaign_logs = TransitionLogRepository(conn).list_for_campaign(campaign.id)
+            assert len(campaign_logs) == 1
+            entry = campaign_logs[0]
+            logs.append((entry.from_state, entry.to_state, entry.reason, entry.occurred_at_utc))
+
+        assert len(set(outcomes)) == 1
+        assert len(set(logs)) == 1
+
+    def test_transition_source_has_no_clock_or_random_imports(self) -> None:
+        """Static, import-free proof that the decision logic never reads
+        the wall clock or a random source: `machine.py`'s source text
+        contains no reference to `datetime.now`, `datetime.utcnow`,
+        `time.time`, or the `random` module. `now_utc` is always caller-
+        injected (see the `test_repeated_identical_transition...` test
+        above for the behavioral proof)."""
+        import inspect
+
+        source = inspect.getsource(machine)
+        forbidden = ("datetime.now(", "datetime.utcnow(", "time.time(", "import random", "random.")
+        for token in forbidden:
+            assert token not in source, f"machine.py must not use {token!r}"

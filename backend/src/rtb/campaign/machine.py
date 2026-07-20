@@ -1,0 +1,125 @@
+"""The candidate state machine core (task 3.3, change
+`phase-4-campaign-state-machine`, PR2).
+
+`transition()` is fail-closed: any guard failure raises WITHOUT issuing
+any `UPDATE`/`INSERT` on `conn` -- the candidate's `state` and
+`transition_log` are only ever touched after every guard has passed.
+Guard order (design decision "Guard order in machine.transition"),
+evaluated in this exact sequence:
+
+  1. Campaign must be `ACTIVE` -- else `CampaignClosedError`.
+  2. OOS lock -- `target_state` must not be `OUT_OF_SAMPLE_PASSED` --
+     else `OOSWriteOnceViolationError`. That state is writable ONLY via
+     `rtb.campaign.service.record_oos_result()` (PR3, the one-look OOS
+     service); this generic function refuses it unconditionally,
+     regardless of what `rtb.campaign.states.CANDIDATE_TRANSITIONS`
+     says about the edge's shape.
+  3. Campaign limits -- `rtb.campaign.limits.enforce_campaign_limits()`.
+     A violation rejects the campaign and logs one audit row (in the
+     SAME transaction as that rejection) BEFORE this function raises
+     `CampaignLimitExceededError` -- the originally-requested candidate
+     transition never happens either way.
+  4. Transition table lookup -- `target_state` must be in
+     `CANDIDATE_TRANSITIONS[candidate.state]` -- else
+     `IllegalTransitionError`. Absent-from-table covers illegal edges,
+     skips, backward moves, and any transition attempted from either
+     terminal state (`APPROVED_FOR_DEMO`, `CANDIDATE_REJECTED`), since
+     both map to an empty `frozenset`.
+
+On success: one `UPDATE candidates SET state = ?` and one
+`transition_log` append, both in the same transaction (the `UPDATE` is
+left uncommitted on `conn`, committed together with the log `INSERT`
+by `TransitionLogRepository.append()`'s single `commit()` call).
+
+`now_utc` and `reason` are ALWAYS caller-supplied -- this module never
+reads a wall clock or a random source, so identical inputs always
+yield an identical outcome and identical log content (task 3.4,
+determinism).
+
+There is deliberately no `CandidateRepository`/`CampaignRepository`
+method for updating `state` (see `rtb.storage.campaigns` module
+docstring: those repositories only expose `create`/`get`, immutable by
+omission everywhere else) -- `transition()` issues its own
+parameterized `UPDATE` directly, because validating and applying a
+transition is this package's job, not the storage layer's.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+
+from rtb.campaign.errors import (
+    CampaignClosedError,
+    IllegalTransitionError,
+    OOSWriteOnceViolationError,
+)
+from rtb.campaign.limits import CampaignUsage, enforce_campaign_limits
+from rtb.campaign.states import CANDIDATE_TRANSITIONS, CampaignState, CandidateState
+from rtb.storage.campaigns import Campaign, Candidate, TransitionLogRepository
+
+__all__ = ["transition"]
+
+
+def transition(
+    conn: sqlite3.Connection,
+    *,
+    campaign: Campaign,
+    candidate: Candidate,
+    target_state: CandidateState | str,
+    now_utc: str,
+    usage: CampaignUsage,
+    reason: str = "",
+) -> Candidate:
+    """Attempt one candidate state transition, fail-closed. Returns an
+    updated `Candidate` (same identity fields, new `state`) on success.
+    Raises without any mutation on any guard failure -- see the module
+    docstring for the exact guard order."""
+    target = CandidateState(target_state)
+    current = CandidateState(candidate.state)
+
+    if CampaignState(campaign.state) is not CampaignState.ACTIVE:
+        raise CampaignClosedError(
+            f"campaign {campaign.campaign_id!r} is {campaign.state!r}, not ACTIVE: "
+            "no further transitions accepted"
+        )
+
+    if target is CandidateState.OUT_OF_SAMPLE_PASSED:
+        raise OOSWriteOnceViolationError(
+            "OUT_OF_SAMPLE_PASSED may only be entered via "
+            "rtb.campaign.service.record_oos_result() -- never through "
+            "rtb.campaign.machine.transition()"
+        )
+
+    enforce_campaign_limits(conn, campaign=campaign, usage=usage, now_utc=now_utc)
+
+    legal_targets = CANDIDATE_TRANSITIONS[current]
+    if target not in legal_targets:
+        raise IllegalTransitionError(
+            f"{current.value} -> {target.value} is not a legal candidate transition "
+            f"(legal targets from {current.value}: "
+            f"{sorted(s.value for s in legal_targets) or 'none (terminal state)'})"
+        )
+
+    conn.execute("UPDATE candidates SET state = ? WHERE id = ?", (target.value, candidate.id))
+    TransitionLogRepository(conn).append(
+        campaign_id=campaign.id,
+        candidate_id=candidate.id,
+        from_state=current.value,
+        to_state=target.value,
+        reason=reason,
+        occurred_at_utc=now_utc,
+    )
+
+    return Candidate(
+        id=candidate.id,
+        campaign_id=candidate.campaign_id,
+        candidate_id=candidate.candidate_id,
+        state=target.value,
+        params_json=candidate.params_json,
+        lineage_strategy_id=candidate.lineage_strategy_id,
+        generation=candidate.generation,
+        optimization_passes=candidate.optimization_passes,
+        parameter_count=candidate.parameter_count,
+        complexity_score=candidate.complexity_score,
+        created_at_utc=candidate.created_at_utc,
+    )

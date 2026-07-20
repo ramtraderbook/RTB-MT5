@@ -1,0 +1,185 @@
+"""Campaign limits — the 6 required ceiling values and their
+deterministic, atomic enforcement (task 4.1-4.4, change
+`phase-4-campaign-state-machine`, PR2).
+
+`CampaignLimits` is a frozen dataclass with no defaults: every one of
+the six required fields must be supplied explicitly (spec
+`campaign-limits`, requirement "Every Campaign MUST Declare All Six
+Limits at Creation" — no "unlimited" sentinel). `from_mapping()` is the
+domain-layer twin of
+`rtb.storage.campaigns._validate_limits()` (storage already enforces
+presence/positivity at `CampaignRepository.create()`; this repeats the
+same check so `rtb.campaign` never depends on a row round-tripping
+through storage just to validate a limits mapping) — it reuses
+`rtb.storage.campaigns.REQUIRED_LIMIT_KEYS` as the single source of
+truth for the six key names, so the two validations can never drift
+out of sync on WHICH keys are required.
+
+`first_violated_limit()` is a pure function: no DB access, no clock
+reads, deterministic first-violation-wins order (candidates,
+generations, optimization passes, runtime, parameter_count,
+complexity_score) — every input is caller-supplied via `CampaignUsage`.
+Runtime is checked with `elapsed_runtime_seconds >=
+max_campaign_runtime_seconds` (design: "elapsed runtime >=
+max_campaign_runtime -> further transitions rejected"); every other
+limit is a strict `>` ceiling.
+
+`enforce_campaign_limits()` is the side-effecting half: on the first
+violation it rejects the campaign (`CAMPAIGN_REJECTED`) and appends
+ONE audit `transition_log` row, in the SAME transaction (the campaign
+`UPDATE` and the log `INSERT` share one `sqlite3` implicit transaction,
+committed once by
+`rtb.storage.campaigns.TransitionLogRepository.append()`), then raises
+`CampaignLimitExceededError`. It is a no-op (returns normally, no
+mutation) when no limit is violated.
+
+`complexity_score` is a CALLER-SUPPLIED value in Phase 4 — this module
+only enforces the ceiling (`usage.complexity_score >
+limits.max_strategy_complexity_score`). The scoring FORMULA that
+produces `complexity_score` is deferred to Phase 5 (design's "Open
+question", pinned in task 4.4): nothing in `rtb.campaign` computes it.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+from rtb.campaign.errors import CampaignLimitExceededError, MissingLimitsError
+from rtb.storage.campaigns import REQUIRED_LIMIT_KEYS, Campaign, TransitionLogRepository
+
+__all__ = [
+    "CampaignLimits",
+    "CampaignUsage",
+    "enforce_campaign_limits",
+    "first_violated_limit",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class CampaignLimits:
+    """The 6 required, positive-only ceiling values for one campaign.
+    No defaults -- every field must be supplied (spec `campaign-limits`,
+    requirement "Every Campaign MUST Declare All Six Limits at
+    Creation")."""
+
+    max_candidates: int
+    max_generations: int
+    max_optimization_passes: int
+    max_campaign_runtime_seconds: float
+    max_parameter_count: int
+    max_strategy_complexity_score: float
+
+    @classmethod
+    def from_mapping(cls, limits: Mapping[str, float]) -> CampaignLimits:
+        """Build a `CampaignLimits` from a mapping (typically
+        `rtb.storage.campaigns.Campaign.limits`). Raises
+        `MissingLimitsError` if any of `REQUIRED_LIMIT_KEYS` is absent,
+        or present but not a positive number -- no "unlimited" sentinel
+        (0, negative, `None`) is ever accepted."""
+        missing = [key for key in REQUIRED_LIMIT_KEYS if key not in limits]
+        if missing:
+            raise MissingLimitsError(
+                f"campaign limits missing required keys: {sorted(missing)}"
+            )
+        non_positive = [
+            key
+            for key in REQUIRED_LIMIT_KEYS
+            if not isinstance(limits[key], (int, float))
+            or isinstance(limits[key], bool)
+            or limits[key] <= 0
+        ]
+        if non_positive:
+            raise MissingLimitsError(
+                f"campaign limits must be positive numbers, got non-positive/invalid "
+                f"values for: {sorted(non_positive)}"
+            )
+        return cls(
+            max_candidates=int(limits["max_candidates"]),
+            max_generations=int(limits["max_generations"]),
+            max_optimization_passes=int(limits["max_optimization_passes"]),
+            max_campaign_runtime_seconds=float(limits["max_campaign_runtime_seconds"]),
+            max_parameter_count=int(limits["max_parameter_count"]),
+            max_strategy_complexity_score=float(limits["max_strategy_complexity_score"]),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class CampaignUsage:
+    """The current usage counters checked against a `CampaignLimits`.
+    Every field is CALLER-supplied -- this module never queries the
+    database or reads a clock to compute usage; that is the caller's
+    (PR3/PR4 service and integration layer's) responsibility, keeping
+    the limit check itself pure and deterministic."""
+
+    candidate_count: int
+    generation: int
+    optimization_passes: int
+    elapsed_runtime_seconds: float
+    parameter_count: int
+    complexity_score: float
+
+
+def first_violated_limit(limits: CampaignLimits, usage: CampaignUsage) -> str | None:
+    """The name of the FIRST limit `usage` exceeds, checked in the
+    design's fixed deterministic order (candidates, generations,
+    optimization passes, runtime, parameter_count, complexity_score),
+    or `None` if none are exceeded. Pure function: no DB access, no
+    clock reads, no randomness -- identical `(limits, usage)` always
+    yields the identical result."""
+    if usage.candidate_count > limits.max_candidates:
+        return "max_candidates"
+    if usage.generation > limits.max_generations:
+        return "max_generations"
+    if usage.optimization_passes > limits.max_optimization_passes:
+        return "max_optimization_passes"
+    if usage.elapsed_runtime_seconds >= limits.max_campaign_runtime_seconds:
+        return "max_campaign_runtime_seconds"
+    if usage.parameter_count > limits.max_parameter_count:
+        return "max_parameter_count"
+    if usage.complexity_score > limits.max_strategy_complexity_score:
+        return "max_strategy_complexity_score"
+    return None
+
+
+def enforce_campaign_limits(
+    conn: sqlite3.Connection,
+    *,
+    campaign: Campaign,
+    usage: CampaignUsage,
+    now_utc: str,
+) -> None:
+    """Check `campaign`'s limits against `usage`. If any limit is
+    violated (first-violation-wins, deterministic order): reject the
+    campaign (`UPDATE campaigns SET state = 'CAMPAIGN_REJECTED'`) and
+    append ONE `transition_log` audit row with
+    `reason='limit:<name>'`, BOTH in the same transaction -- the
+    `UPDATE` is left uncommitted on `conn` and is committed together
+    with the log `INSERT` by
+    `TransitionLogRepository.append()`'s single `commit()` call, so
+    either both writes land or (on any error before that commit)
+    neither does -- then raises `CampaignLimitExceededError`. No-op
+    (returns normally, no mutation) if no limit is violated (spec
+    `campaign-limits`, requirement "Exceeding Any Limit Deterministically
+    Rejects the Campaign")."""
+    limits = CampaignLimits.from_mapping(campaign.limits)
+    violated = first_violated_limit(limits, usage)
+    if violated is None:
+        return
+
+    conn.execute(
+        "UPDATE campaigns SET state = 'CAMPAIGN_REJECTED' WHERE id = ?",
+        (campaign.id,),
+    )
+    TransitionLogRepository(conn).append(
+        campaign_id=campaign.id,
+        candidate_id=None,
+        from_state=campaign.state,
+        to_state="CAMPAIGN_REJECTED",
+        reason=f"limit:{violated}",
+        occurred_at_utc=now_utc,
+    )
+    raise CampaignLimitExceededError(
+        f"campaign {campaign.campaign_id!r} exceeded limit {violated!r}"
+    )

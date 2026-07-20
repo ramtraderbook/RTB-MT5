@@ -1,0 +1,87 @@
+"""Typed errors for `rtb.campaign` — the pure-orchestration layer's own
+error hierarchy (task 3.5, change `phase-4-campaign-state-machine`,
+PR2).
+
+These are intentionally independent of `rtb.storage.errors`, even
+though a couple of names overlap conceptually (design decision "New
+`rtb/campaign/` package = pure orchestration"): `rtb.campaign.machine`
+and `rtb.campaign.limits` never raise or catch `rtb.storage` exception
+types as part of their own control flow, so the state machine and
+limit guards stay testable and reasoned about without importing
+storage internals. `rtb.storage.campaigns` repository calls *within*
+this package still surface `rtb.storage.errors.OOSWriteOnceViolationError`
+for raw trigger races (see `machine.transition()` docstring); that is
+a distinct, storage-layer exception type and is never confused with
+`rtb.campaign.errors.OOSWriteOnceViolationError` below.
+
+- `IllegalTransitionError`: raised by `rtb.campaign.machine.transition()`
+  when `(current_state, target_state)` is absent from
+  `rtb.campaign.states.CANDIDATE_TRANSITIONS` (spec
+  `campaign-state-machine`, requirement "Only Table-Defined Transitions
+  Succeed") — fail closed, no mutation performed.
+- `CampaignClosedError`: raised when a transition is attempted against
+  a campaign whose `state` is not `ACTIVE` (already `CAMPAIGN_REJECTED`
+  or `COMPLETED`) — no mutation performed.
+- `OOSWriteOnceViolationError`: raised by
+  `rtb.campaign.machine.transition()` when the caller attempts to enter
+  `OUT_OF_SAMPLE_PASSED` directly. That state is writable ONLY via
+  `rtb.campaign.service.record_oos_result()` (PR3, the one-look OOS
+  service) — never through the generic transition function (spec
+  `oos-write-once-lock`).
+- `MissingLimitsError`: raised by
+  `rtb.campaign.limits.CampaignLimits.from_mapping()` when any of the
+  six required limit keys is absent or non-positive (spec
+  `campaign-limits`) — the campaign-package-local twin of
+  `rtb.storage.errors.MissingLimitsError` (storage already enforces
+  this at `CampaignRepository.create()`; this is the domain-layer
+  guard for constructing a `CampaignLimits` value directly).
+- `CampaignLimitExceededError`: raised by
+  `rtb.campaign.limits.enforce_campaign_limits()` AFTER it has already
+  rejected the campaign (`CAMPAIGN_REJECTED`) and appended the audit
+  `transition_log` row, in the same transaction (spec `campaign-limits`,
+  requirement "Exceeding Any Limit Deterministically Rejects the
+  Campaign").
+"""
+
+from __future__ import annotations
+
+__all__ = [
+    "CampaignClosedError",
+    "CampaignError",
+    "CampaignLimitExceededError",
+    "IllegalTransitionError",
+    "MissingLimitsError",
+    "OOSWriteOnceViolationError",
+]
+
+
+class CampaignError(Exception):
+    """Base class for every typed error raised by `rtb.campaign`."""
+
+
+class IllegalTransitionError(CampaignError):
+    """The requested candidate state transition is not in
+    `rtb.campaign.states.CANDIDATE_TRANSITIONS`."""
+
+
+class CampaignClosedError(CampaignError):
+    """The campaign is not `ACTIVE` (already `CAMPAIGN_REJECTED` or
+    `COMPLETED`); no further transitions are accepted."""
+
+
+class OOSWriteOnceViolationError(CampaignError):
+    """Direct attempt to enter `OUT_OF_SAMPLE_PASSED` through
+    `rtb.campaign.machine.transition()` — only
+    `rtb.campaign.service.record_oos_result()` (PR3) may write that
+    state."""
+
+
+class MissingLimitsError(CampaignError):
+    """A `CampaignLimits` value is missing one of the six required
+    keys, or a key is present but not a positive number."""
+
+
+class CampaignLimitExceededError(CampaignError):
+    """One of the six campaign limits was exceeded — raised AFTER the
+    campaign has already been rejected (`CAMPAIGN_REJECTED`) and the
+    audit `transition_log` row appended, in the same transaction."""
