@@ -11,7 +11,7 @@ file is updated as each phase's PRs land.
 | 3 | Persistence & Analytics (SQLite storage, deterministic analytics, baselines) | `phase-3-persistence-analytics` | **Done** |
 | 4 | Campaign state machine + OOS write-once lock | `phase-4-campaign-state-machine` (+ `-4b-resilience-hardening`, `-4c-real-terminal-compat`) | **Done** |
 | 5 | Robustness engines (walk-forward, sensitivity, Monte-Carlo) | `phase-5-monte-carlo-robustness`, `campaign-walk-forward`, `campaign-sensitivity` | **Done** |
-| 6 | Approved-package freezing (`APPROVED_FOR_DEMO`) | — | Not yet designed |
+| 6 | Approved-package freezing (`APPROVED_FOR_DEMO`) | `phase-6-approved-package-freezing` | **Done** |
 | 7 | Demo/real audit tooling (System B) | — | Not yet designed |
 | 8 | Frontend (React + FastAPI), MLflow, skfolio portfolio | — | Not yet designed |
 
@@ -229,11 +229,44 @@ later upgrade — deferred and gated on first capturing a real
 optimization-output fixture (avoiding the `report.py` format-guessing
 mistake), and was never required to complete Phase 5.
 
-## Phases 6–8 — Planned
+## Phase 6 — Approved-package freezing  ✅
 
-- **Phase 6 — Approved-package freezing.** Immutable `APPROVED_FOR_DEMO`
-  package (frozen code + params + manifest + checksums); any change = new
-  version.
+Tracked as SDD change `phase-6-approved-package-freezing`. Freezes an
+approved candidate into an immutable, checksummed, versioned package —
+the reproducible, tamper-evident handoff from System A to System B. New
+pure module `rtb.campaign.manifest`: `build_manifest()` snapshots
+strategy identity, candidate params (VERBATIM), `code_sha256`, and all
+four upstream evidence rows (`*_json` columns embedded verbatim, floats
+via `repr()`, no DB row ids) into a canonical `json.dumps(sort_keys=True,
+separators=(",",":"))` document; `package_sha256` checksums those exact
+bytes so the stored `manifest_json` re-hashes forever;
+`hash_ea_source()` is a read-only, stat-before-read, 10 MiB-bounded,
+streamed sha256 of the caller-supplied `.mq5`/`.ex5` source (bytes not
+archived — a documented limitation).
+
+New gate `rtb.campaign.approval_gate.freeze_approved_package()` is the
+SOLE path onto `APPROVED_FOR_DEMO` — evidence-completeness-gated, not
+criterion-gated: it fails closed with `IncompleteApprovalEvidenceError`
+(no mutation, campaign never rejected) unless all four upstream
+robustness-evidence rows are present and `passed=1` (OOS additionally
+bound to the same candidate, and `candidate.lineage_strategy_id` bound
+to the supplied strategy), then inserts the write-once `approved_packages`
+row FIRST and only then updates candidate state, in one atomic
+transaction — retry-safe, read-only against every evidence table.
+`machine.transition()` now refuses `APPROVED_FOR_DEMO` unconditionally
+(guard 2.5, mirroring the OOS lock), closing the OOS-edge portion of
+standing follow-up (a) below. Migration 007 (additive, 001-006
+golden-hash-pinned unchanged): write-once `approved_packages`, write-once
+hardening on the three Phase-5 evidence tables, and THE LOAD-BEARING
+STRUCTURAL LOCK — `candidates_approved_for_demo_requires_package`
+(`BEFORE UPDATE ON candidates`, mirrors migration 002's
+`candidates_oos_passed_requires_passed_result`) — a raw
+`UPDATE candidates SET state='APPROVED_FOR_DEMO'` with no prior
+`approved_packages` row is refused at the database layer, independent of
+the state-machine guard. Verify PASS (1101 tests), ruff clean.
+
+## Phases 7–8 — Planned
+
 - **Phase 7 — Demo/real audit tooling (System B).** On-demand audits
   comparing live results vs. the research envelope; threshold policy lives
   here. **Judgment Day gate.**
@@ -261,19 +294,42 @@ mistake), and was never required to complete Phase 5.
   `AggregateMismatchError` BEFORE any state mutation, alongside the
   existing evidence-binding/confinement guards. No schema/migration/
   state-machine change; no production caller existed to migrate.
-- **Orchestrator gate-binding (future System-A wiring, Phase 6/7).** Two
+- **Orchestrator gate-binding (future System-A wiring, Phase 7).** Two
   residual boundaries surfaced by the aggregate-trust review, both assigned
   to the future orchestrator that will wire the gates together (none exists
   yet — the gates are only called from tests today):
-  (a) `machine.transition()` can still drive the gate-guarded target states
-  (`WALK_FORWARD_PASSED` / `SENSITIVITY_PASSED` / `MONTE_CARLO_PASSED`)
-  directly with NO gate evidence — only `OUT_OF_SAMPLE_PASSED` is
-  structurally locked. Consider making `transition()` refuse the
-  gate-guarded targets so the gates are the sole path.
+  (a) **PARTIALLY RESOLVED (Phase 6):** `machine.transition()` now refuses
+  `APPROVED_FOR_DEMO` unconditionally — `rtb.campaign.approval_gate.
+  freeze_approved_package()` is its sole path, mirroring the OOS lock.
+  `WALK_FORWARD_PASSED` / `SENSITIVITY_PASSED` / `MONTE_CARLO_PASSED`
+  remain STILL directly reachable via a bare `transition()` call with NO
+  gate evidence — only `OUT_OF_SAMPLE_PASSED` and `APPROVED_FOR_DEMO` are
+  structurally locked so far. Consider making `transition()` refuse these
+  three remaining gate-guarded targets too, so their gates become the
+  sole path exactly like the other two edges.
   (b) The gate guards prove internal consistency of `(result, series/config,
   raw per-unit results)` but do not bind those inputs to the candidate's
   persisted deals / campaign policy — a self-consistent fabricated input
   triple still passes. The orchestrator must supply the candidate's real
   stored inputs.
+- **Evidence-table INSERT-origin guards (structural-lock completeness).**
+  Surfaced by the Phase-6 review: `walk_forward_results`,
+  `sensitivity_results`, and `monte_carlo_results` have NO insert-side
+  ownership/state trigger (only `oos_results` does, via migration 003).
+  Phase 6's `approved_packages_insert_requires_full_evidence` trigger and
+  the terminal APPROVED_FOR_DEMO lock require all four passed evidence
+  rows to EXIST, but a raw-SQL actor could still FORGE `passed=1` rows in
+  those three tables — so the structural lock is only as strong as those
+  tables' (currently absent) insert guards. Retrofit each to the
+  migration-003 `oos_results_insert_requires_owned_optimized_candidate`
+  pattern (require an owned candidate in the correct prior state) so the
+  whole robustness chain is structurally forge-resistant, not just
+  existence-checked. Separate change (touches Phase-5 tables).
+- **SQLite < 3.47 SQL-grammar guard (lesson from Phase 6).** `RAISE()`
+  trigger messages MUST be single string literals — never `||`-concatenated
+  expressions (only parseable on SQLite ≥ 3.47, above the project's ≥ 3.45
+  floor). The local venv bundles a newer SQLite, so passing tests do NOT
+  prove floor compatibility. Consider a lint/test asserting no `||` appears
+  inside any `RAISE(` in `schema.py`.
 - Optional: add a GitHub remote to turn the stacked work-unit commits into
   real PRs.

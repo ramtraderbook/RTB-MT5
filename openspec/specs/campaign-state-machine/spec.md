@@ -58,7 +58,8 @@ A candidate or campaign state transition — including any associated row writes
 - THEN the transaction rolls back — no `oos_results` row exists and the campaign remains OOS-open, consistent with `oos-write-once-lock`
 
 ### Requirement: Only Table-Defined Transitions Succeed
-A single transition table is the sole source of truth for legality. Any transition (candidate or campaign) absent from the table, or attempted from a terminal state, MUST be rejected with an explicit error and MUST NOT mutate state.
+A single transition table is the sole source of truth for legality for every edge except the two write-once-locked edges below. Any transition (candidate or campaign) absent from the table, or attempted from a terminal state, MUST be rejected with an explicit error and MUST NOT mutate state. Two targets are refused by `machine.transition()` unconditionally, before any table lookup: `OUT_OF_SAMPLE_PASSED` (writable only via `record_oos_result()`) and `APPROVED_FOR_DEMO` (writable only via the approved-package freeze gate, `approved-package-freezing`). A `target_state` of either MUST raise a typed error and MUST NOT mutate state, regardless of what the transition table would otherwise permit.
+(Previously: only `OUT_OF_SAMPLE_PASSED` was refused unconditionally; `APPROVED_FOR_DEMO` was table-permitted and reachable via a bare `transition()` call with zero freeze evidence.)
 
 #### Scenario: Legal transition succeeds
 - GIVEN a candidate in `COMPILED`
@@ -74,6 +75,11 @@ A single transition table is the sole source of truth for legality. Any transiti
 - GIVEN a candidate in `APPROVED_FOR_DEMO`
 - WHEN any further transition is requested
 - THEN it is rejected and the state is unchanged
+
+#### Scenario: APPROVED_FOR_DEMO refused via bare transition()
+- GIVEN a candidate in `MONTE_CARLO_PASSED`
+- WHEN `machine.transition()` is called directly with `target_state=APPROVED_FOR_DEMO`, bypassing the freeze gate
+- THEN it raises a typed error before any table lookup, no state or `transition_log` row is written, and the candidate remains `MONTE_CARLO_PASSED`
 
 ### Requirement: Pre-OOS Failures Are Per-Candidate; Post-OOS-Touch Failures Reject the Campaign
 Failure at `GENERATED`/`COMPILED`/`SMOKE_TEST_PASSED`/`BACKTESTED`/`OPTIMIZED` moves only the candidate to `CANDIDATE_REJECTED`; the campaign stays `ACTIVE` and MAY generate further candidates within limits. Failure at `OUT_OF_SAMPLE_PASSED` or any later state moves the candidate to `CANDIDATE_REJECTED` AND the campaign to `CAMPAIGN_REJECTED`, because generation is closed once the OOS is touched (see `oos-write-once-lock`).
@@ -95,8 +101,9 @@ Failure at `GENERATED`/`COMPILED`/`SMOKE_TEST_PASSED`/`BACKTESTED`/`OPTIMIZED` m
 
 ### Requirement: Monte Carlo, Walk-Forward, and Sensitivity Gates Apply Configurable Pass Criteria
 
-`WALK_FORWARD_PASSED` continues to require a computed fold-results object (produced by `walk-forward-robustness`) and a configurable per-campaign pass criterion, `(fold_results) -> passed`, with a documented default; a criterion failure routes through the existing post-OOS rejection rule (candidate `CANDIDATE_REJECTED` + campaign `CAMPAIGN_REJECTED`). `SENSITIVITY_PASSED` now also requires a computed grid-results object (produced by `parameter-sensitivity-robustness`: per-point backtest metrics over a deterministic OAT perturbation grid built from a config-declared perturbation spec around the candidate's optimum) and its own configurable per-campaign pass criterion, `(grid_results) -> passed`, with a documented default targeting the isolated-peak (overfit) failure mode; a criterion failure routes through the same existing post-OOS rejection rule. `MONTE_CARLO_PASSED` continues to require a `MonteCarloResult` (produced by `monte-carlo-robustness`) and its own configurable per-campaign pass criterion; DEFAULT: real observed max-drawdown ≤ the `MonteCarloResult` p90 drawdown envelope (optionally also a risk-of-ruin ceiling). All three robustness engines only compute their respective result objects; each capability's own gate adapter applies the criterion and drives its edge directly — `OUT_OF_SAMPLE_PASSED -> {WALK_FORWARD_PASSED, CANDIDATE_REJECTED}` for walk-forward, `WALK_FORWARD_PASSED -> {SENSITIVITY_PASSED, CANDIDATE_REJECTED}` for sensitivity, `SENSITIVITY_PASSED -> {MONTE_CARLO_PASSED, CANDIDATE_REJECTED}` for Monte Carlo — without introducing any new state or transition edge. This is the last occupiable-only edge in the state machine to gain an evaluator; every post-OOS gate now enforces a pass criterion before advancing.
+`WALK_FORWARD_PASSED` continues to require a computed fold-results object (produced by `walk-forward-robustness`) and a configurable per-campaign pass criterion, `(fold_results) -> passed`, with a documented default; a criterion failure routes through the existing post-OOS rejection rule (candidate `CANDIDATE_REJECTED` + campaign `CAMPAIGN_REJECTED`). `SENSITIVITY_PASSED` now also requires a computed grid-results object (produced by `parameter-sensitivity-robustness`: per-point backtest metrics over a deterministic OAT perturbation grid built from a config-declared perturbation spec around the candidate's optimum) and its own configurable per-campaign pass criterion, `(grid_results) -> passed`, with a documented default targeting the isolated-peak (overfit) failure mode; a criterion failure routes through the same existing post-OOS rejection rule. `MONTE_CARLO_PASSED` continues to require a `MonteCarloResult` (produced by `monte-carlo-robustness`) and its own configurable per-campaign pass criterion; DEFAULT: real observed max-drawdown ≤ the `MonteCarloResult` p90 drawdown envelope (optionally also a risk-of-ruin ceiling). All three robustness engines only compute their respective result objects; each capability's own gate adapter applies the criterion and drives its edge directly — `OUT_OF_SAMPLE_PASSED -> {WALK_FORWARD_PASSED, CANDIDATE_REJECTED}` for walk-forward, `WALK_FORWARD_PASSED -> {SENSITIVITY_PASSED, CANDIDATE_REJECTED}` for sensitivity, `SENSITIVITY_PASSED -> {MONTE_CARLO_PASSED, CANDIDATE_REJECTED}` for Monte Carlo — without introducing any new state or transition edge. The terminal `MONTE_CARLO_PASSED -> APPROVED_FOR_DEMO` edge — the last occupiable-only edge in the state machine — now also has a required gate: the approved-package freeze gate (`approved-package-freezing`), which is evidence-completeness-gated (all four upstream evidence rows present and `passed=1`) rather than statistically-criterion-gated, and is the sole path onto `APPROVED_FOR_DEMO`; a missing-evidence failure raises a typed error and leaves the candidate at `MONTE_CARLO_PASSED` — unlike the three statistical gates above, it does NOT reject the campaign.
 (Previously: Monte Carlo and walk-forward had evaluators; `SENSITIVITY_PASSED` remained occupiable-only with no evaluation logic.)
+(Previously: the `MONTE_CARLO_PASSED -> APPROVED_FOR_DEMO` edge was a bare, unevaluated state flip — reachable via `transition()` with zero freeze evidence.)
 
 #### Scenario: Walk-forward gate passes under the default criterion
 - GIVEN a candidate in `OUT_OF_SAMPLE_PASSED` with computed fold results and no campaign-specific criterion override
@@ -138,10 +145,18 @@ Failure at `GENERATED`/`COMPILED`/`SMOKE_TEST_PASSED`/`BACKTESTED`/`OPTIMIZED` m
 - WHEN the `MONTE_CARLO_PASSED` transition is evaluated
 - THEN the candidate moves to `CANDIDATE_REJECTED` and the campaign moves to `CAMPAIGN_REJECTED`, consistent with the existing post-OOS rejection rule
 
-#### Scenario: OOS-lock and state-binding semantics preserved
-- GIVEN the OOS write-once lock and state-binding invariants from Phase 4/4b
-- WHEN the walk-forward gate, the sensitivity gate, or the Monte Carlo gate is evaluated for a candidate
-- THEN no new states or transition edges are introduced, none of the three gates writes or re-writes an `oos_results` row, and OOS-lock/state-binding enforcement (write-once `oos_results`, immutability post-evaluation) is unaffected
+#### Scenario: APPROVED_FOR_DEMO gate requires evidence completeness, not a statistical criterion
+- GIVEN a candidate in `MONTE_CARLO_PASSED` with all four gate-evidence rows present and `passed=1`
+- WHEN the freeze gate evaluates the `APPROVED_FOR_DEMO` transition
+- THEN it advances the candidate to `APPROVED_FOR_DEMO` and writes the approved package, without applying any numeric drawdown/stability criterion
+
+#### Scenario: Missing freeze evidence fails closed without rejecting the campaign
+- GIVEN a candidate in `MONTE_CARLO_PASSED` missing one of the four required evidence rows
+- WHEN the freeze gate evaluates the `APPROVED_FOR_DEMO` transition
+- THEN it raises a typed error, the candidate remains `MONTE_CARLO_PASSED`, the campaign is NOT rejected, and no `approved_packages` row is written
+
+#### Scenario: OOS-lock and state-binding semantics preserved (updated)
+- GIVEN OOS write-once lock/state-binding invariants, WHEN the walk-forward, sensitivity, Monte Carlo, or approved-package freeze gate is evaluated for a candidate, THEN no new states/edges are introduced, none of the four gates writes/re-writes an oos_results row, OOS-lock/state-binding enforcement is unaffected
 
 ### Requirement: Execution Reuses Phase 2 Tester
 Any transition requiring a backtest or optimization run MUST invoke `rtb.tester` (Phase 2). This capability MUST NOT implement a second execution engine.
