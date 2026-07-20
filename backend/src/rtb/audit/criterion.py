@@ -27,7 +27,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from rtb.analytics.baseline import BaselineComparison
+from rtb.analytics.baseline import BaselineComparison, MetricDeviation
 from rtb.audit.config import AuditThresholdConfig, MetricTolerance
 
 __all__ = [
@@ -61,10 +61,25 @@ def default_audit_criterion(comparison: BaselineComparison, config: AuditThresho
     return not _breached_tolerances(comparison, config.tolerances)
 
 
-def _is_adverse(delta_pct: float, tolerance: MetricTolerance) -> bool:
+def _is_adverse(deviation: MetricDeviation, tolerance: MetricTolerance) -> bool:
+    """Whether `deviation` breached `tolerance`'s adverse-direction
+    threshold (bugfix, `jd-fix-round-1`, FIX-5).
+
+    Judged on the ACTUAL raw movement (`deviation.delta_raw`, current
+    minus baseline) against a threshold scaled to the baseline's
+    MAGNITUDE (`abs(deviation.baseline)`), never on `delta_pct`'s sign
+    alone: `delta_pct = delta_raw / baseline * 100` flips sign whenever
+    `baseline` is negative -- e.g. baseline `net_profit = -100`, current
+    `-200` is a WORSE outcome (a bigger loss), but its `delta_pct` is
+    `+100.0`, which the old sign-only check read as an IMPROVEMENT,
+    silently swallowing a real breach (false PASS). Comparing raw
+    deltas against a magnitude-scaled threshold gives the identical
+    answer to the old check whenever `baseline > 0` (the common case),
+    and the CORRECT one when `baseline < 0`."""
+    threshold_raw = tolerance.max_adverse_pct / 100.0 * abs(deviation.baseline)
     if tolerance.adverse == "above":
-        return delta_pct > tolerance.max_adverse_pct
-    return delta_pct < -tolerance.max_adverse_pct
+        return deviation.delta_raw > threshold_raw
+    return deviation.delta_raw < -threshold_raw
 
 
 def _breached_tolerances(
@@ -80,7 +95,7 @@ def _breached_tolerances(
             # conservative (fail) answer rather than a silent pass.
             breached.append(tolerance.metric)
             continue
-        if _is_adverse(deviation.delta_pct, tolerance):
+        if _is_adverse(deviation, tolerance):
             breached.append(tolerance.metric)
     return tuple(breached)
 

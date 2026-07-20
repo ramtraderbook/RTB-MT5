@@ -884,6 +884,25 @@ BEGIN SELECT RAISE(ABORT, 'audit_results is write-once: DELETE forbidden'); END;
 CREATE TRIGGER audit_results_one_per_hash BEFORE INSERT ON audit_results
 WHEN EXISTS (SELECT 1 FROM audit_results WHERE audit_hash = NEW.audit_hash)
 BEGIN SELECT RAISE(ABORT, 'audit_results is write-once: audit_hash already recorded'); END;
+
+-- Full-review residual (bugfix, `jd-fix-round-1`, FIX-2): the guard
+-- above only matches `NEW.audit_hash` -- it does NOT stop an `INSERT OR
+-- REPLACE` that supplies a FRESH `audit_hash` together with an
+-- EXISTING `id`. That statement resolves its PRIMARY KEY conflict via
+-- REPLACE's own internal DELETE, which, exactly like the `audit_hash`
+-- case above, does NOT fire the `BEFORE DELETE` `audit_results_no_delete`
+-- trigger under a foreign connection with `PRAGMA recursive_triggers =
+-- OFF` -- destroying and replacing a committed row (e.g. silently
+-- rewriting a recorded FAIL into a PASS) while leaving `audit_hash`
+-- uniqueness untouched. A BEFORE INSERT guard keyed on `NEW.id` instead
+-- fires on REPLACE's insert half regardless of that pragma, closing
+-- this second rowid-keyed bypass the same way. No legitimate insert
+-- ever supplies an existing `id` (every column is `INTEGER PRIMARY KEY`
+-- -- SQLite always assigns a fresh rowid when the column is omitted),
+-- so this is a pure no-op on the sanctioned write path.
+CREATE TRIGGER audit_results_one_per_id BEFORE INSERT ON audit_results
+WHEN NEW.id IS NOT NULL AND EXISTS (SELECT 1 FROM audit_results WHERE id = NEW.id)
+BEGIN SELECT RAISE(ABORT, 'audit_results is write-once: id already recorded'); END;
 """
 
 MIGRATIONS: tuple[tuple[int, str], ...] = (

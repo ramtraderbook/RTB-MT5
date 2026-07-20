@@ -8,7 +8,7 @@ missing/undefined baseline yields BLOCKED, never PASS."""
 from __future__ import annotations
 
 from rtb.analytics.baseline import _METRIC_NAMES, BaselineComparison, MetricDeviation
-from rtb.audit.config import AuditThresholdConfig
+from rtb.audit.config import AuditThresholdConfig, MetricTolerance
 from rtb.audit.criterion import (
     VERDICT_BLOCKED,
     VERDICT_FAIL,
@@ -125,3 +125,39 @@ class TestEvaluateAuditTaxonomy:
 
         assert evaluation.verdict != VERDICT_PASS
         assert evaluation.verdict == VERDICT_BLOCKED
+
+
+class TestAdverseDirectionCorrectForNegativeBaseline:
+    """Bugfix `jd-fix-round-1`, FIX-5: `_is_adverse()` judged the
+    adverse direction on `delta_pct`'s sign alone, which flips when the
+    baseline metric value is negative -- a WORSE result could read as
+    an improvement (false PASS). Fixed to judge on the actual raw
+    movement (current vs baseline) instead."""
+
+    def test_worse_negative_net_profit_is_detected_as_a_breach(self) -> None:
+        """baseline net_profit=-100, current=-200 (a bigger loss --
+        WORSE) has delta_pct=+100.0 (a positive number, since dividing
+        by a negative baseline flips the sign) -- the old sign-only
+        check read this as an IMPROVEMENT and never breached."""
+        comparison = _comparison(net_profit=(-100.0, -200.0))
+        config = AuditThresholdConfig(
+            tolerances=(MetricTolerance("net_profit", "below", 50.0),),
+        )
+
+        evaluation = evaluate_audit(comparison, config)
+
+        assert evaluation.verdict == VERDICT_FAIL
+        assert "net_profit" in evaluation.breaches
+
+    def test_improved_negative_net_profit_is_not_a_breach(self) -> None:
+        """baseline net_profit=-100, current=-50 (a smaller loss --
+        an IMPROVEMENT) must never breach."""
+        comparison = _comparison(net_profit=(-100.0, -50.0))
+        config = AuditThresholdConfig(
+            tolerances=(MetricTolerance("net_profit", "below", 50.0),),
+        )
+
+        evaluation = evaluate_audit(comparison, config)
+
+        assert evaluation.verdict == VERDICT_PASS
+        assert evaluation.breaches == ()

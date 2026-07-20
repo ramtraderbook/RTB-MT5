@@ -18,13 +18,14 @@ persisted row, per spec.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import UTC, datetime
 
 import pytest
 
 from rtb.audit.config import AuditThresholdConfig, MetricTolerance
-from rtb.audit.criterion import VERDICT_BLOCKED, VERDICT_PASS
+from rtb.audit.criterion import VERDICT_BLOCKED, VERDICT_FAIL, VERDICT_PASS
 from rtb.audit.errors import ApprovedPackageNotFoundError
 from rtb.audit.runner import run_audit
 from rtb.campaign.approval_gate import freeze_approved_package
@@ -475,4 +476,602 @@ class TestIdempotentReRun:
         )
 
         assert first.id == second.id
+        assert len(AuditResultRepository(conn).list_for_package(package.id)) == 1
+
+
+class TestAuditHashKeyedOnActiveBaselineIdentity:
+    """Bugfix `jd-fix-round-1`, FIX-1: `compute_audit_hash()` now
+    carries the active baseline's own STABLE identity for the
+    EVALUATED (PASS/FAIL) path, and a BLOCKED-stage discriminator for
+    every BLOCKED path -- so a stale idempotent row is never returned
+    for an identical re-audit after the active baseline has changed
+    (or newly appeared), and two DIFFERENT BLOCKED reasons over an
+    otherwise-identical re-audit are never collapsed into the SAME
+    row."""
+
+    def test_baseline_activated_after_blocked_run_yields_fresh_evaluated_row(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """(a) BLOCKED-no-baseline, then activate a baseline, re-run
+        the identical window -> a NEW row with a real PASS/FAIL
+        verdict, never the stale BLOCKED one."""
+        strategy, candidate, package = _setup_approved_package(
+            conn, suffix="fix1_activate", with_baseline=False
+        )
+        fake_mt5 = _sound_fake_mt5(sell_profit=100.0)
+        mt5_conn = _connected(fake_mt5)
+
+        first = run_audit(
+            conn,
+            mt5_conn,
+            candidate_id=candidate.id,
+            terminal_id="darwinex_demo",
+            window_start_utc=_WINDOW_START,
+            window_end_utc=_WINDOW_END,
+            config=_NET_PROFIT_ONLY_CONFIG,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+        assert first.verdict == VERDICT_BLOCKED
+        assert "no active baseline" in first.blocked_reason
+
+        backtest = BacktestRepository(conn).create(
+            run_hash="fix1_activate_backtest",
+            strategy_id=strategy.strategy_id,
+            strategy_version=strategy.version,
+            magic_number=strategy.magic_number,
+            symbol="EURUSD",
+            timeframe="M15",
+            ingested_at_utc="2020-01-01T00:00:00Z",
+            total_net_profit=100.0,
+            gross_profit=100.0,
+            gross_loss=0.0,
+            total_trades=1,
+        )
+        DealRepository(conn).create_many(
+            backtest.id,
+            [
+                {
+                    "seq": 0,
+                    "time_utc": "2019-01-01T00:00:00Z",
+                    "deal_ticket": 501,
+                    "symbol": "EURUSD",
+                    "type": "buy",
+                    "direction": "in",
+                    "volume": 0.1,
+                    "price": 1.1,
+                    "order_ticket": 601,
+                    "commission": 0.0,
+                    "swap": 0.0,
+                    "profit": 0.0,
+                    "balance": None,
+                    "comment": None,
+                },
+                {
+                    "seq": 1,
+                    "time_utc": "2019-01-02T00:00:00Z",
+                    "deal_ticket": 502,
+                    "symbol": "EURUSD",
+                    "type": "sell",
+                    "direction": "out",
+                    "volume": 0.1,
+                    "price": 1.2,
+                    "order_ticket": 602,
+                    "commission": 0.0,
+                    "swap": 0.0,
+                    "profit": 100.0,
+                    "balance": None,
+                    "comment": None,
+                },
+            ],
+        )
+        BaselineRepository(conn).approve(
+            strategy_id=strategy.strategy_id,
+            backtest_id=backtest.id,
+            analytics_json="{}",
+            created_at_utc="2020-06-01T00:00:00Z",
+        )
+
+        second = run_audit(
+            conn,
+            mt5_conn,
+            candidate_id=candidate.id,
+            terminal_id="darwinex_demo",
+            window_start_utc=_WINDOW_START,
+            window_end_utc=_WINDOW_END,
+            config=_NET_PROFIT_ONLY_CONFIG,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+
+        assert second.id != first.id
+        assert second.verdict != VERDICT_BLOCKED
+        assert len(AuditResultRepository(conn).list_for_package(package.id)) == 2
+
+    def test_baseline_swapped_after_pass_yields_fresh_row(self, conn: sqlite3.Connection) -> None:
+        """(b) PASS against baseline A, `approve()` baseline B for the
+        SAME strategy/version, re-run the identical window -> a NEW
+        row."""
+        strategy, candidate, package = _setup_approved_package(conn, suffix="fix1_swap")
+        fake_mt5 = _sound_fake_mt5(sell_profit=100.0)
+        mt5_conn = _connected(fake_mt5)
+
+        first = run_audit(
+            conn,
+            mt5_conn,
+            candidate_id=candidate.id,
+            terminal_id="darwinex_demo",
+            window_start_utc=_WINDOW_START,
+            window_end_utc=_WINDOW_END,
+            config=_NET_PROFIT_ONLY_CONFIG,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+        assert first.verdict == VERDICT_PASS
+
+        backtest_b = BacktestRepository(conn).create(
+            run_hash="fix1_swap_backtest_b",
+            strategy_id=strategy.strategy_id,
+            strategy_version=strategy.version,
+            magic_number=strategy.magic_number,
+            symbol="EURUSD",
+            timeframe="M15",
+            ingested_at_utc="2020-01-01T00:00:00Z",
+            total_net_profit=50.0,
+            gross_profit=50.0,
+            gross_loss=0.0,
+            total_trades=1,
+        )
+        DealRepository(conn).create_many(
+            backtest_b.id,
+            [
+                {
+                    "seq": 0,
+                    "time_utc": "2019-01-01T00:00:00Z",
+                    "deal_ticket": 511,
+                    "symbol": "EURUSD",
+                    "type": "buy",
+                    "direction": "in",
+                    "volume": 0.1,
+                    "price": 1.1,
+                    "order_ticket": 611,
+                    "commission": 0.0,
+                    "swap": 0.0,
+                    "profit": 0.0,
+                    "balance": None,
+                    "comment": None,
+                },
+                {
+                    "seq": 1,
+                    "time_utc": "2019-01-02T00:00:00Z",
+                    "deal_ticket": 512,
+                    "symbol": "EURUSD",
+                    "type": "sell",
+                    "direction": "out",
+                    "volume": 0.1,
+                    "price": 1.2,
+                    "order_ticket": 612,
+                    "commission": 0.0,
+                    "swap": 0.0,
+                    "profit": 50.0,
+                    "balance": None,
+                    "comment": None,
+                },
+            ],
+        )
+        BaselineRepository(conn).approve(
+            strategy_id=strategy.strategy_id,
+            backtest_id=backtest_b.id,
+            analytics_json="{}",
+            created_at_utc="2020-06-01T00:00:00Z",
+        )
+
+        second = run_audit(
+            conn,
+            mt5_conn,
+            candidate_id=candidate.id,
+            terminal_id="darwinex_demo",
+            window_start_utc=_WINDOW_START,
+            window_end_utc=_WINDOW_END,
+            config=_NET_PROFIT_ONLY_CONFIG,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+
+        assert second.id != first.id
+        assert len(AuditResultRepository(conn).list_for_package(package.id)) == 2
+
+    def test_two_distinct_blocked_reasons_over_same_window_yield_two_rows(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """(c) adapter-failure BLOCKED and zero-window-deals BLOCKED
+        share the SAME empty `deals_sha256` -- without a stage
+        discriminator, the second call would silently return the
+        FIRST call's row (and its unrelated `blocked_reason`)."""
+        _, candidate, package = _setup_approved_package(conn, suffix="fix1_collision")
+
+        # Run 1: adapter failure -- no verified balance anchor at all.
+        adapter_fail_mt5 = FakeMT5()
+        adapter_fail_mt5._account.trade_mode = 0
+        adapter_fail_mt5._account.balance = 999.0
+        adapter_fail_mt5._deals = [
+            _raw_deal(
+                adapter_fail_mt5,
+                ticket=1,
+                time=1_700_000_100.0,
+                type=0,
+                entry=0,
+                profit=0.0,
+                position_id=10,
+            ),
+        ]
+        first = run_audit(
+            conn,
+            _connected(adapter_fail_mt5),
+            candidate_id=candidate.id,
+            terminal_id="darwinex_demo",
+            window_start_utc=_WINDOW_START,
+            window_end_utc=_WINDOW_END,
+            config=_NET_PROFIT_ONLY_CONFIG,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+        assert first.verdict == VERDICT_BLOCKED
+        assert "live-deal adaptation failed" in first.blocked_reason
+
+        # Run 2: sound adaptation, but every deal falls OUTSIDE the
+        # SAME window bounds -- zero window deals, not an adapter
+        # failure.
+        zero_window_mt5 = FakeMT5()
+        zero_window_mt5._account.trade_mode = 0
+        zero_window_mt5._account.balance = 1_100.0
+        zero_window_mt5._deals = [
+            _raw_deal(
+                zero_window_mt5, ticket=1, time=1_699_000_000.0, type=2, entry=0, profit=1_000.0
+            ),
+            _raw_deal(
+                zero_window_mt5,
+                ticket=2,
+                time=1_699_000_100.0,
+                type=0,
+                entry=0,
+                profit=0.0,
+                position_id=10,
+            ),
+            _raw_deal(
+                zero_window_mt5,
+                ticket=3,
+                time=1_699_000_200.0,
+                type=1,
+                entry=1,
+                profit=100.0,
+                position_id=10,
+            ),
+        ]
+        second = run_audit(
+            conn,
+            _connected(zero_window_mt5),
+            candidate_id=candidate.id,
+            terminal_id="darwinex_demo",
+            window_start_utc=_WINDOW_START,
+            window_end_utc=_WINDOW_END,
+            config=_NET_PROFIT_ONLY_CONFIG,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+
+        assert second.verdict == VERDICT_BLOCKED
+        assert "zero deals" in second.blocked_reason
+        assert second.id != first.id
+        assert second.blocked_reason != first.blocked_reason
+        assert len(AuditResultRepository(conn).list_for_package(package.id)) == 2
+
+
+class TestWindowBoundNormalization:
+    """Bugfix `jd-fix-round-1`, FIX-3: window bounds are parsed to a
+    UTC instant and re-rendered to the canonical storage format before
+    either the membership filter or `compute_audit_hash()` see them --
+    the same instant expressed in different (but equally valid)
+    ISO-8601 shapes filters and hashes identically."""
+
+    def test_equivalent_window_bound_formats_yield_the_same_row(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        _, candidate, package = _setup_approved_package(conn, suffix="fix3_formats")
+        fake_mt5 = _sound_fake_mt5(sell_profit=100.0)
+
+        # The buy (1_700_000_100.0) and sell (1_700_000_200.0) deals'
+        # own canonical instants, expressed three different (but
+        # equally valid) ways -- boundary-inclusive on both ends.
+        start_variants = [
+            "2023-11-14T22:15:00Z",
+            "2023-11-14T22:15:00+00:00",
+            "2023-11-14 22:15:00Z",
+        ]
+        end_variants = [
+            "2023-11-14T22:16:40Z",
+            "2023-11-14T22:16:40+00:00",
+            "2023-11-14 22:16:40Z",
+        ]
+
+        results = []
+        for start, end in zip(start_variants, end_variants, strict=True):
+            mt5_conn = _connected(fake_mt5)
+            results.append(
+                run_audit(
+                    conn,
+                    mt5_conn,
+                    candidate_id=candidate.id,
+                    terminal_id="darwinex_demo",
+                    window_start_utc=start,
+                    window_end_utc=end,
+                    config=_NET_PROFIT_ONLY_CONFIG,
+                    now_utc="2020-06-01T00:00:00Z",
+                )
+            )
+
+        assert results[0].id == results[1].id == results[2].id
+        assert all(r.deal_count == 2 for r in results)
+        assert len(AuditResultRepository(conn).list_for_package(package.id)) == 1
+
+    def test_invalid_window_bound_yields_blocked_not_a_crash(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """Before the fix, a malformed window bound propagated an
+        uncaught `ValueError` straight out of `datetime.fromisoformat()`
+        -- fail-closed now means a persisted BLOCKED row instead."""
+        _, candidate, package = _setup_approved_package(conn, suffix="fix3_invalid")
+        fake_mt5 = _sound_fake_mt5(sell_profit=100.0)
+        mt5_conn = _connected(fake_mt5)
+
+        result = run_audit(
+            conn,
+            mt5_conn,
+            candidate_id=candidate.id,
+            terminal_id="darwinex_demo",
+            window_start_utc="not-a-valid-instant",
+            window_end_utc=_WINDOW_END,
+            config=_NET_PROFIT_ONLY_CONFIG,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+
+        assert result.verdict == VERDICT_BLOCKED
+        assert "invalid audit window bound" in result.blocked_reason
+        assert len(AuditResultRepository(conn).list_for_package(package.id)) == 1
+
+
+class TestCashFlowExcludedFromAnalyticsWindow:
+    """Bugfix `jd-fix-round-1`, FIX-4: a mid-window deposit/withdrawal
+    is excluded (and its dollar contribution rebased away) from the
+    analytics/comparison input -- an otherwise-identical window with a
+    mid-window deposit produces the SAME `max_drawdown_percent` and the
+    SAME verdict as the deposit-free window."""
+
+    def _approve_drawdown_baseline(self, conn: sqlite3.Connection, strategy) -> None:
+        backtest = BacktestRepository(conn).create(
+            run_hash=f"fix4_baseline_backtest_{strategy.strategy_id}",
+            strategy_id=strategy.strategy_id,
+            strategy_version=strategy.version,
+            magic_number=strategy.magic_number,
+            symbol="EURUSD",
+            timeframe="M15",
+            ingested_at_utc="2020-01-01T00:00:00Z",
+            total_net_profit=800.0,
+            gross_profit=1_000.0,
+            gross_loss=-200.0,
+            total_trades=2,
+        )
+        DealRepository(conn).create_many(
+            backtest.id,
+            [
+                {
+                    "seq": 0,
+                    "time_utc": "2019-01-01T00:00:00Z",
+                    "deal_ticket": 701,
+                    "symbol": "EURUSD",
+                    "type": "buy",
+                    "direction": "in",
+                    "volume": 0.1,
+                    "price": 1.1,
+                    "order_ticket": 801,
+                    "commission": 0.0,
+                    "swap": 0.0,
+                    "profit": 0.0,
+                    "balance": 0.0,
+                    "comment": None,
+                },
+                {
+                    "seq": 1,
+                    "time_utc": "2019-01-02T00:00:00Z",
+                    "deal_ticket": 702,
+                    "symbol": "EURUSD",
+                    "type": "sell",
+                    "direction": "out",
+                    "volume": 0.1,
+                    "price": 1.2,
+                    "order_ticket": 802,
+                    "commission": 0.0,
+                    "swap": 0.0,
+                    "profit": 1_000.0,
+                    "balance": 1_000.0,
+                    "comment": None,
+                },
+                {
+                    "seq": 2,
+                    "time_utc": "2019-01-03T00:00:00Z",
+                    "deal_ticket": 703,
+                    "symbol": "EURUSD",
+                    "type": "buy",
+                    "direction": "in",
+                    "volume": 0.1,
+                    "price": 1.1,
+                    "order_ticket": 803,
+                    "commission": 0.0,
+                    "swap": 0.0,
+                    "profit": 0.0,
+                    "balance": 1_000.0,
+                    "comment": None,
+                },
+                {
+                    "seq": 3,
+                    "time_utc": "2019-01-04T00:00:00Z",
+                    "deal_ticket": 704,
+                    "symbol": "EURUSD",
+                    "type": "sell",
+                    "direction": "out",
+                    "volume": 0.1,
+                    "price": 1.0,
+                    "order_ticket": 804,
+                    "commission": 0.0,
+                    "swap": 0.0,
+                    "profit": -200.0,
+                    "balance": 800.0,
+                    "comment": None,
+                },
+            ],
+        )
+        BaselineRepository(conn).approve(
+            strategy_id=strategy.strategy_id,
+            backtest_id=backtest.id,
+            analytics_json="{}",
+            created_at_utc="2020-06-01T00:00:00Z",
+        )
+
+    def _round_trip_deals(self, fake: FakeMT5) -> None:
+        fake._deals = [
+            _raw_deal(fake, ticket=1, time=1_600_000_000.0, type=2, entry=0, profit=1_000.0),
+            _raw_deal(
+                fake, ticket=2, time=1_700_000_010.0, type=0, entry=0, profit=0.0, position_id=10
+            ),
+            _raw_deal(
+                fake, ticket=3, time=1_700_000_020.0, type=1, entry=1, profit=-300.0, position_id=10
+            ),
+            _raw_deal(
+                fake, ticket=4, time=1_700_000_030.0, type=0, entry=0, profit=0.0, position_id=20
+            ),
+            _raw_deal(
+                fake, ticket=5, time=1_700_000_040.0, type=1, entry=1, profit=500.0, position_id=20
+            ),
+            _raw_deal(
+                fake, ticket=6, time=1_700_000_050.0, type=0, entry=0, profit=0.0, position_id=30
+            ),
+            _raw_deal(
+                fake, ticket=7, time=1_700_000_060.0, type=1, entry=1, profit=-800.0, position_id=30
+            ),
+            _raw_deal(
+                fake, ticket=8, time=1_700_000_070.0, type=0, entry=0, profit=0.0, position_id=40
+            ),
+            _raw_deal(
+                fake, ticket=9, time=1_700_000_080.0, type=1, entry=1, profit=200.0, position_id=40
+            ),
+        ]
+
+    def test_mid_window_deposit_does_not_change_max_drawdown_percent_or_verdict(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        strategy, candidate_no_deposit, _ = _setup_approved_package(
+            conn, suffix="fix4_no_deposit", with_baseline=False
+        )
+        self._approve_drawdown_baseline(conn, strategy)
+
+        config = AuditThresholdConfig(
+            tolerances=(MetricTolerance("max_drawdown_percent", "above", 10_000.0),),
+            min_trades=1,
+        )
+
+        no_deposit_mt5 = FakeMT5()
+        no_deposit_mt5._account.trade_mode = 0
+        no_deposit_mt5._account.balance = 600.0  # 1000 -300+500-800+200
+        self._round_trip_deals(no_deposit_mt5)
+
+        no_deposit_result = run_audit(
+            conn,
+            _connected(no_deposit_mt5),
+            candidate_id=candidate_no_deposit.id,
+            terminal_id="darwinex_demo",
+            window_start_utc=_iso(1_700_000_000.0),
+            window_end_utc=_iso(1_700_000_100.0),
+            config=config,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+        assert no_deposit_result.verdict != VERDICT_BLOCKED
+
+        strategy_b, candidate_with_deposit, _ = _setup_approved_package(
+            conn, suffix="fix4_with_deposit", with_baseline=False
+        )
+        self._approve_drawdown_baseline(conn, strategy_b)
+
+        with_deposit_mt5 = FakeMT5()
+        with_deposit_mt5._account.trade_mode = 0
+        with_deposit_mt5._account.balance = 5_600.0  # 600 + a 5000 mid-window deposit
+        self._round_trip_deals(with_deposit_mt5)
+        # Insert a 5000 mid-window deposit right after the first
+        # round-trip closes (ticket 3) and before the second opens
+        # (ticket 4) -- every deal from here on has its own absolute
+        # balance level inflated by 5000 (the exact masking this fix
+        # closes).
+        with_deposit_mt5._deals.insert(
+            3,
+            _raw_deal(
+                with_deposit_mt5, ticket=10, time=1_700_000_025.0, type=2, entry=0, profit=5_000.0
+            ),
+        )
+
+        with_deposit_result = run_audit(
+            conn,
+            _connected(with_deposit_mt5),
+            candidate_id=candidate_with_deposit.id,
+            terminal_id="darwinex_demo",
+            window_start_utc=_iso(1_700_000_000.0),
+            window_end_utc=_iso(1_700_000_100.0),
+            config=config,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+        assert with_deposit_result.verdict != VERDICT_BLOCKED
+
+        assert with_deposit_result.verdict == no_deposit_result.verdict
+
+        no_deposit_dd = json.loads(no_deposit_result.comparison_json)
+        with_deposit_dd = json.loads(with_deposit_result.comparison_json)
+
+        def _max_dd_pct(payload: dict) -> float:
+            for deviation in payload["deviations"]:
+                if deviation["name"] == "max_drawdown_percent":
+                    return deviation["current"]
+            raise AssertionError("max_drawdown_percent not found in comparison payload")
+
+        assert _max_dd_pct(no_deposit_dd) == _max_dd_pct(with_deposit_dd)
+
+
+class TestEndToEndFailVerdict:
+    """Test gap (`jd-fix-round-1`, FIX-6): a runner-level test driving
+    `run_audit()` all the way to a persisted `verdict='FAIL'` row
+    (`blocked_reason` NULL, `comparison_json` NOT NULL), satisfying
+    migration 009's CHECK constraints."""
+
+    def test_breached_tolerance_persists_a_fail_row(self, conn: sqlite3.Connection) -> None:
+        _, candidate, package = _setup_approved_package(conn, suffix="fix6_fail")
+        # baseline net_profit=100.0 (see _setup_approved_package); a
+        # live sell_profit of 10.0 is a 90% adverse drop -- breaches
+        # the default 50% max_adverse_pct tolerance.
+        fake_mt5 = _sound_fake_mt5(sell_profit=10.0)
+        mt5_conn = _connected(fake_mt5)
+
+        result = run_audit(
+            conn,
+            mt5_conn,
+            candidate_id=candidate.id,
+            terminal_id="darwinex_demo",
+            window_start_utc=_WINDOW_START,
+            window_end_utc=_WINDOW_END,
+            config=_NET_PROFIT_ONLY_CONFIG,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+
+        assert result.verdict == VERDICT_FAIL
+        assert result.blocked_reason is None
+        assert result.comparison_json is not None
+        json.loads(result.comparison_json)  # persisted comparison_json is valid JSON
+
+        row = conn.execute(
+            "SELECT verdict, blocked_reason, comparison_json FROM audit_results WHERE id = ?",
+            (result.id,),
+        ).fetchone()
+        assert row[0] == "FAIL"
+        assert row[1] is None
+        assert row[2] is not None
         assert len(AuditResultRepository(conn).list_for_package(package.id)) == 1

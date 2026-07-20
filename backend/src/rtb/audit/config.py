@@ -27,7 +27,15 @@ from dataclasses import dataclass, field
 from rtb.analytics.baseline import _METRIC_NAMES
 from rtb.audit.errors import AuditError
 
-__all__ = ["AuditThresholdConfig", "MetricTolerance"]
+__all__ = ["DEFAULT_BALANCE_TOLERANCE", "AuditThresholdConfig", "MetricTolerance"]
+
+# Shared default (opportunistic cleanup, `jd-fix-round-1`) for the
+# live-terminal balance cross-check tolerance -- both
+# `AuditThresholdConfig.balance_tolerance` (this module) and
+# `rtb.audit.adapter.adapt_live_deals()`'s own `balance_tolerance`
+# parameter default to this SAME value, so the two can never silently
+# drift apart.
+DEFAULT_BALANCE_TOLERANCE = 0.01
 
 _VALID_ADVERSE_DIRECTIONS = ("above", "below")
 
@@ -113,7 +121,7 @@ class AuditThresholdConfig:
 
     tolerances: tuple[MetricTolerance, ...] = field(default_factory=_default_tolerances)
     min_trades: int = 30
-    balance_tolerance: float = 0.01
+    balance_tolerance: float = DEFAULT_BALANCE_TOLERANCE
 
     def __post_init__(self) -> None:
         _validate_config(self)

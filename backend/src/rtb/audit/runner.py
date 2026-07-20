@@ -30,11 +30,11 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 
 from rtb.analytics.baseline import compare_run_to_active_baseline
 from rtb.analytics.deals import compute_deal_analytics
-from rtb.analytics.errors import NoActiveBaselineError
 from rtb.audit.adapter import adapt_live_deals
 from rtb.audit.config import AuditThresholdConfig
 from rtb.audit.criterion import VERDICT_BLOCKED, evaluate_audit
@@ -47,7 +47,7 @@ from rtb.mt5client.connection import MT5Connection
 from rtb.storage import schema
 from rtb.storage.audits import AuditResult, AuditResultRepository
 from rtb.storage.campaigns import ApprovedPackageRepository
-from rtb.storage.repositories import BaselineRepository, DealRepository
+from rtb.storage.repositories import BaselineRepository, Deal, DealRepository
 
 __all__ = ["run_audit"]
 
@@ -58,9 +58,92 @@ _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 # (e.g. ACCOUNT_TRADE_MODE_CONTEST=1) is refused, never guessed.
 _TRADE_MODE_TO_ACCOUNT_KIND: dict[int, str] = {0: "demo", 2: "real"}
 
+# The SAME canonical storage format `rtb.audit.adapter._to_iso_utc()`
+# always renders (`YYYY-MM-DDTHH:MM:SSZ`) -- window bounds are
+# normalized to this exact shape (bugfix, `jd-fix-round-1`, FIX-3)
+# before either the membership filter or `compute_audit_hash()` ever
+# see them, so two differently-formatted-but-identical instants (e.g.
+# `...Z` vs `...+00:00` vs a space-separated variant) always filter
+# and hash identically.
+_CANONICAL_UTC_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
-def _parse_utc(text: str) -> datetime:
-    return datetime.fromisoformat(text)
+
+class _InvalidWindowBoundError(ValueError):
+    """Raised by `_parse_canonical_utc()` when a caller-supplied window
+    bound is not a valid, exactly-representable UTC instant -- fail
+    closed into a persisted `BLOCKED` row (`run_audit()`), never a
+    silently mis-filtered window or an uncaught exception."""
+
+
+def _parse_canonical_utc(text: str) -> datetime:
+    """Parse `text` as a UTC instant, fail-closed (bugfix,
+    `jd-fix-round-1`, FIX-3) on anything that is not exactly
+    representable in `_CANONICAL_UTC_FORMAT` -- a naive (tz-less)
+    value, a non-UTC offset, or sub-second precision that format would
+    silently truncate. `datetime.fromisoformat()` itself accepts far
+    more variants (any offset, a space separator, sub-second
+    precision) than this project's canonical storage format can
+    represent, which is exactly why raw lexicographic string
+    comparison against it (the pre-fix behavior) could silently
+    mis-filter window-boundary deals and break hash idempotency."""
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError as exc:
+        raise _InvalidWindowBoundError(f"{text!r} is not a valid ISO-8601 UTC instant") from exc
+    if parsed.tzinfo is None:
+        raise _InvalidWindowBoundError(
+            f"{text!r} has no UTC offset/timezone -- refusing to guess"
+        )
+    if parsed.utcoffset() != timedelta(0):
+        raise _InvalidWindowBoundError(f"{text!r} is not a UTC instant (non-zero UTC offset)")
+    if parsed.microsecond != 0:
+        raise _InvalidWindowBoundError(
+            f"{text!r} carries sub-second precision that cannot be represented canonically"
+        )
+    return parsed.astimezone(UTC)
+
+
+def _render_canonical_utc(instant: datetime) -> str:
+    return instant.strftime(_CANONICAL_UTC_FORMAT)
+
+
+def _exclude_cash_flow_deals(deals: list[Deal]) -> list[Deal]:
+    """The analytics/comparison input for `compute_deal_analytics()`
+    (bugfix, `jd-fix-round-1`, FIX-4): `type == 'balance'` (cash-flow --
+    deposit/withdrawal) deals excluded entirely, with the remaining
+    trading deals' `balance` re-based to a fresh cumulative sum of
+    their OWN `profit + commission + swap` -- i.e. as if no cash flow
+    had ever occurred.
+
+    Backtest baselines carry no cash-flow deals at all, so comparing a
+    live window's `max_drawdown`/`max_drawdown_percent` (which reads
+    the running `balance` column, design decision "max DD from balance
+    column") against one is incommensurable whenever a mid-window
+    deposit/withdrawal is present: `rtb.audit.adapter.adapt_live_deals()`
+    folds every cash flow into the SAME running-balance column the
+    terminal cross-check uses (by design, and left untouched here --
+    see that module's own docstring), so a deposit inflates every
+    subsequent trading deal's absolute balance level (masking a real
+    drawdown breach -> false PASS) and a withdrawal deflates it
+    (manufacturing one -> false FAIL). Simply dropping the cash-flow
+    deals' OWN rows is not enough -- their dollar contribution would
+    still be baked into every later trading deal's `balance` field;
+    re-basing the running balance from the trading deals' own deltas
+    removes that contribution entirely, restoring commensurability with
+    the cash-flow-free backtest baseline.
+
+    KNOWN LIMITATION (documented follow-up, not fixed this round): a
+    windowed audit has no visibility into any drawdown peak that
+    occurred BEFORE `window_start_utc` -- the re-based running balance
+    here always starts fresh from the window's own first trading deal,
+    never a true pre-window account peak."""
+    trading_deals = [deal for deal in deals if deal.type != "balance"]
+    running_balance = 0.0
+    rebased: list[Deal] = []
+    for deal in trading_deals:
+        running_balance += deal.profit + deal.commission + deal.swap
+        rebased.append(replace(deal, balance=running_balance))
+    return rebased
 
 
 def run_audit(
@@ -114,17 +197,23 @@ def run_audit(
         comparison_json: str | None,
         deals_sha256: str,
         deal_count: int,
+        canonical_window_start_utc: str,
+        canonical_window_end_utc: str,
+        active_baseline_identity: str | None = None,
+        blocked_stage: str | None = None,
     ) -> AuditResult:
         audit_hash = compute_audit_hash(
             package_sha256=approved_package.package_sha256,
             terminal_id=terminal_id,
             account_login=account_info.login,
             account_kind=account_kind,
-            window_start_utc=window_start_utc,
-            window_end_utc=window_end_utc,
+            window_start_utc=canonical_window_start_utc,
+            window_end_utc=canonical_window_end_utc,
             threshold_config_json=effective_config.to_json(),
             deals_sha256=deals_sha256,
             schema_version=schema.latest_version(),
+            active_baseline_identity=active_baseline_identity,
+            blocked_stage=blocked_stage,
         )
         return AuditResultRepository(conn).record(
             approved_package_id=approved_package.id,
@@ -133,8 +222,8 @@ def run_audit(
             terminal_id=terminal_id,
             account_login=account_info.login,
             account_kind=account_kind,
-            window_start_utc=window_start_utc,
-            window_end_utc=window_end_utc,
+            window_start_utc=canonical_window_start_utc,
+            window_end_utc=canonical_window_end_utc,
             verdict=verdict,
             blocked_reason=blocked_reason,
             comparison_json=comparison_json,
@@ -145,7 +234,35 @@ def run_audit(
 
     _empty_deals_sha256 = compute_deals_sha256(())
 
-    full_history = mt5_history.get_deals(connection, _EPOCH, _parse_utc(window_end_utc))
+    # FIX-3 (bugfix, `jd-fix-round-1`): parse+validate both window
+    # bounds to a UTC instant ONCE, up front, fail-closed into a
+    # persisted BLOCKED row on anything not exactly representable in
+    # this project's canonical storage format -- every use of the
+    # window bounds below (the MT5 history read, the membership
+    # filter, the persisted row, and the audit_hash) uses these SAME
+    # parsed/canonical values from here on, never the caller's raw
+    # strings again.
+    try:
+        window_start_instant = _parse_canonical_utc(window_start_utc)
+        window_end_instant = _parse_canonical_utc(window_end_utc)
+    except _InvalidWindowBoundError as exc:
+        canonical_window_start_utc = window_start_utc
+        canonical_window_end_utc = window_end_utc
+        return _persist(
+            verdict=VERDICT_BLOCKED,
+            blocked_reason=f"invalid audit window bound: {exc}",
+            comparison_json=None,
+            deals_sha256=_empty_deals_sha256,
+            deal_count=0,
+            canonical_window_start_utc=canonical_window_start_utc,
+            canonical_window_end_utc=canonical_window_end_utc,
+            blocked_stage="invalid_window_bounds",
+        )
+
+    canonical_window_start_utc = _render_canonical_utc(window_start_instant)
+    canonical_window_end_utc = _render_canonical_utc(window_end_instant)
+
+    full_history = mt5_history.get_deals(connection, _EPOCH, window_end_instant)
     try:
         adapted = adapt_live_deals(
             full_history,
@@ -159,39 +276,73 @@ def run_audit(
             comparison_json=None,
             deals_sha256=_empty_deals_sha256,
             deal_count=0,
+            canonical_window_start_utc=canonical_window_start_utc,
+            canonical_window_end_utc=canonical_window_end_utc,
+            blocked_stage="adapter_failure",
         )
 
-    window_deals = [d for d in adapted if window_start_utc <= d.time_utc <= window_end_utc]
+    window_deals = [
+        d
+        for d in adapted
+        if window_start_instant <= _parse_canonical_utc(d.time_utc) <= window_end_instant
+    ]
     if not window_deals:
         return _persist(
             verdict=VERDICT_BLOCKED,
             blocked_reason=(
-                f"zero deals in audit window [{window_start_utc!r}, {window_end_utc!r}]"
+                f"zero deals in audit window [{canonical_window_start_utc!r}, "
+                f"{canonical_window_end_utc!r}]"
             ),
             comparison_json=None,
             deals_sha256=_empty_deals_sha256,
             deal_count=0,
+            canonical_window_start_utc=canonical_window_start_utc,
+            canonical_window_end_utc=canonical_window_end_utc,
+            blocked_stage="zero_window_deals",
         )
 
-    deals_sha256 = compute_deals_sha256(window_deals)
-    current = compute_deal_analytics(window_deals)
+    # FIX-4 (bugfix, `jd-fix-round-1`): exclude cash-flow deals from the
+    # analytics/comparison input -- see `_exclude_cash_flow_deals()`'s
+    # own docstring. `deal_count` still reflects the full audited
+    # window (all deal types); `deals_sha256`/`current` reflect only
+    # the analytics input actually used.
+    analytics_deals = _exclude_cash_flow_deals(window_deals)
+    deals_sha256 = compute_deals_sha256(analytics_deals)
+    current = compute_deal_analytics(analytics_deals)
 
-    try:
-        comparison = compare_run_to_active_baseline(
-            baseline_repo=BaselineRepository(conn),
-            deal_repo=DealRepository(conn),
-            strategy_id=strategy_id,
-            strategy_version=strategy_version,
-            current=current,
-        )
-    except NoActiveBaselineError as exc:
+    # FIX-1 (bugfix, `jd-fix-round-1`): resolve the active baseline
+    # directly, in the runner, BEFORE comparing -- both so a "no active
+    # baseline" BLOCKED result never wedges an identical re-audit after
+    # a baseline is later approved (its hash carries no
+    # `active_baseline_identity`, so it can never collide with the
+    # EVALUATED path's hash below, which always does), and so the
+    # EVALUATED path has the active baseline's own STABLE identity
+    # (`backtest_id`) on hand to key its hash with.
+    active_baseline = BaselineRepository(conn).get_active_for_version(
+        strategy_id, strategy_version
+    )
+    if active_baseline is None:
         return _persist(
             verdict=VERDICT_BLOCKED,
-            blocked_reason=f"no active baseline: {exc}",
+            blocked_reason=(
+                f"no active baseline: strategy_id {strategy_id!r} version "
+                f"{strategy_version!r} has no active baseline"
+            ),
             comparison_json=None,
             deals_sha256=deals_sha256,
             deal_count=len(window_deals),
+            canonical_window_start_utc=canonical_window_start_utc,
+            canonical_window_end_utc=canonical_window_end_utc,
+            blocked_stage="no_active_baseline",
         )
+
+    comparison = compare_run_to_active_baseline(
+        baseline_repo=BaselineRepository(conn),
+        deal_repo=DealRepository(conn),
+        strategy_id=strategy_id,
+        strategy_version=strategy_version,
+        current=current,
+    )
 
     evaluation = evaluate_audit(comparison, effective_config)
     return _persist(
@@ -200,4 +351,7 @@ def run_audit(
         comparison_json=evaluation.comparison.to_json(),
         deals_sha256=deals_sha256,
         deal_count=len(window_deals),
+        canonical_window_start_utc=canonical_window_start_utc,
+        canonical_window_end_utc=canonical_window_end_utc,
+        active_baseline_identity=str(active_baseline.backtest_id),
     )

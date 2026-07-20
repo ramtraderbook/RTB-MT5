@@ -10,9 +10,11 @@ analytics()` -> `rtb.analytics.compare_run_to_active_baseline()` ->
 `rtb.campaign` -- zero safety-surface change (spec `audit-verdict`,
 requirement "No Trade/Order-Mutation Capability Introduced").
 
-Public surface (task 3.13, finalized in PR3): `run_audit`,
-`AuditThresholdConfig`, `evaluate_audit`, `AuditError`,
-`BalanceReconstructionError`, and the verdict constants."""
+Public surface (task 3.13, finalized in PR3; corrected to match
+`__all__`, `jd-fix-round-1`): `run_audit`, `AuditThresholdConfig`,
+`MetricTolerance`, `evaluate_audit`, `AuditEvaluation`, `AuditError`,
+`ApprovedPackageNotFoundError`, `BalanceReconstructionError`, and the
+verdict constants (`VERDICT_PASS`/`VERDICT_FAIL`/`VERDICT_BLOCKED`)."""
 
 from __future__ import annotations
 

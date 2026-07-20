@@ -31,6 +31,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from datetime import UTC, datetime
 
+from rtb.audit.config import DEFAULT_BALANCE_TOLERANCE
 from rtb.audit.errors import BalanceReconstructionError
 from rtb.mt5client.types import DealRecord
 from rtb.storage.repositories import Deal
@@ -58,7 +59,7 @@ def adapt_live_deals(
     deal_records: Sequence[DealRecord],
     *,
     terminal_balance: float,
-    balance_tolerance: float = 0.01,
+    balance_tolerance: float = DEFAULT_BALANCE_TOLERANCE,
 ) -> list[Deal]:
     """Adapt the FULL, already-fetched account deal history into
     `Deal`-shaped rows with reconstructed running balances (spec

@@ -71,8 +71,10 @@ _MIGRATION_006_GOLDEN_SHA256 = "a5212cf8aa494325e628c0b93c47a4e5c37661cae33cb9be
 _MIGRATION_007_GOLDEN_SHA256 = "07b8296533a4ed57a28e5062975914f2d410fd39a32702ffc7e5fa1ba2e1a37f"
 _MIGRATION_008_GOLDEN_SHA256 = "2899807be0c707e0982e02a71234d6d949360277c25a304406e836a20c899fa8"
 
-# Golden hash of migration 009's OWN SQL text.
-_MIGRATION_009_GOLDEN_SHA256 = "aff1c47587be9716c4a8794619c3b157f1cb29c31d85af1f3d613d0ba1d0fdbc"
+# Golden hash of migration 009's OWN SQL text. Updated (bugfix,
+# `jd-fix-round-1`, FIX-2) when `audit_results_one_per_id` was added --
+# see that trigger's own comment for why.
+_MIGRATION_009_GOLDEN_SHA256 = "2c2b0788774dfc001a77efb0f1826dc8eced141534a5cea91f40a7f394ec5c0c"
 
 
 def _sha256(text: str) -> str:
@@ -311,6 +313,7 @@ class TestTriggerSetPresent:
             "audit_results_no_update",
             "audit_results_no_delete",
             "audit_results_one_per_hash",
+            "audit_results_one_per_id",
         } <= triggers
 
 
@@ -410,6 +413,52 @@ class TestInsertOrReplaceGuardResists:
             "SELECT verdict FROM audit_results WHERE approved_package_id = ?", (package.id,)
         ).fetchone()
         assert row[0] == "PASS"
+
+
+class TestInsertOrReplaceIdBypassClosed:
+    """Bugfix `jd-fix-round-1`, FIX-2: an `INSERT OR REPLACE` supplying
+    a FRESH `audit_hash` together with an EXISTING `id` resolves its
+    PRIMARY KEY conflict via REPLACE's own internal DELETE, which does
+    NOT fire `audit_results_no_delete` under `PRAGMA recursive_triggers
+    = OFF` -- `audit_results_one_per_hash` alone (matching only
+    `NEW.audit_hash`) does not stop this, since the hash here is fresh.
+    `audit_results_one_per_id` closes it."""
+
+    def test_insert_or_replace_fresh_hash_existing_id_refused_with_recursive_triggers_off(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        package = _make_approved_package(conn, suffix="id_bypass")
+        _insert_audit_result(
+            conn,
+            approved_package_id=package.id,
+            audit_hash="hash_id_bypass_original",
+            verdict="PASS",
+        )
+        conn.commit()
+
+        existing_id = conn.execute(
+            "SELECT id FROM audit_results WHERE audit_hash = 'hash_id_bypass_original'"
+        ).fetchone()[0]
+
+        conn.execute("PRAGMA recursive_triggers = OFF")
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT OR REPLACE INTO audit_results (id, approved_package_id, audit_hash, "
+                "deals_sha256, terminal_id, account_login, account_kind, window_start_utc, "
+                "window_end_utc, verdict, blocked_reason, comparison_json, "
+                "threshold_config_json, deal_count, recorded_at_utc) VALUES (?, ?, ?, "
+                "'deadbeef', 'darwinex_demo', 12345, 'demo', '2020-01-01T00:00:00Z', "
+                "'2020-02-01T00:00:00Z', 'FAIL', NULL, '{\"deviations\":[]}', '{}', 3, "
+                "'2020-01-06T00:00:00Z')",
+                (existing_id, package.id, "hash_id_bypass_fresh"),
+            )
+        conn.rollback()
+
+        row = conn.execute(
+            "SELECT verdict, audit_hash FROM audit_results WHERE id = ?", (existing_id,)
+        ).fetchone()
+        assert row[0] == "PASS"
+        assert row[1] == "hash_id_bypass_original"
 
 
 class TestComparisonJsonCheckConstraint:
