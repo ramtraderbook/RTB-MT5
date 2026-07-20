@@ -57,6 +57,24 @@ still `OPTIMIZED` — a raw 2-statement sequence (INSERT a `passed=1`
 evidence row for a foreign or non-`OPTIMIZED` candidate, then UPDATE its
 state) could still fabricate a pass. This migration closes that
 fabrication at its origin.
+
+Migration 004 (`user_version` 3->4, change `phase-5-monte-carlo-robustness`,
+PR2) is additive on top of migration 003 — it does not modify any prior
+migration script in any way. It adds ONE new STRICT table,
+`monte_carlo_results`, persisting the JSON-serialized
+`rtb.robustness.models.MonteCarloResult` (PR1's pure-statistical engine
+output) linked to the candidate it was computed for, plus the real
+observed max-drawdown and the gate's pass/fail outcome that
+`rtb.campaign.montecarlo_gate.evaluate_monte_carlo_gate()` records
+alongside its (unchanged) call to `rtb.campaign.machine.transition()`.
+`candidate_id` is `UNIQUE` — at most one persisted Monte-Carlo result
+per candidate, matching the fact that the sanctioned gate path can only
+ever reach `SENSITIVITY_PASSED`'s `MONTE_CARLO_PASSED`/
+`CANDIDATE_REJECTED` edge once per candidate (the table has no
+additional write-once RAISE triggers beyond that `UNIQUE` column — this
+migration does not touch, and is not required to touch, the OOS
+write-once invariant, which lives entirely in `oos_results` and remains
+untouched by this migration).
 """
 
 from __future__ import annotations
@@ -323,10 +341,32 @@ BEGIN
 END;
 """
 
+_MIGRATION_004_MONTE_CARLO_RESULTS = """
+-- Phase 5 PR2 (change `phase-5-monte-carlo-robustness`): additive
+-- persistence for `rtb.robustness.models.MonteCarloResult`, linked to
+-- the candidate the Monte-Carlo gate evaluated. `candidate_id` is
+-- UNIQUE -- the sanctioned write path
+-- (`rtb.campaign.montecarlo_gate.evaluate_monte_carlo_gate()`) inserts
+-- at most one row per candidate, since it only runs once the candidate
+-- leaves SENSITIVITY_PASSED. No new triggers on `candidates`,
+-- `campaigns`, `oos_results`, or `transition_log` -- this migration
+-- does not touch the OOS write-once invariant or any prior migration.
+CREATE TABLE monte_carlo_results (
+    id INTEGER PRIMARY KEY,
+    candidate_id INTEGER NOT NULL UNIQUE REFERENCES candidates (id),
+    backtest_id INTEGER REFERENCES backtests (id),
+    passed INTEGER NOT NULL CHECK (passed IN (0, 1)),
+    real_max_drawdown REAL NOT NULL,
+    result_json TEXT NOT NULL,      -- rtb.robustness.models.MonteCarloResult.to_json()
+    recorded_at_utc TEXT NOT NULL
+) STRICT;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
     (3, _MIGRATION_003_OOS_INSERT_OWNERSHIP_GUARD),
+    (4, _MIGRATION_004_MONTE_CARLO_RESULTS),
 )
 
 

@@ -95,20 +95,27 @@ def _make_candidate_at_state(
 
 
 class TestMigration003Additivity:
-    """Migration 003 is additive: user_version reaches 3, migrations
-    001/002 remain byte-identical, downgrade still rejected."""
+    """Migration 003 is additive: user_version reaches (at least) 3,
+    migrations 001/002 remain byte-identical, downgrade still rejected.
 
-    def test_fresh_connect_reaches_version_3(self, conn: sqlite3.Connection) -> None:
-        assert schema.current_version(conn) == 3
-        assert schema.latest_version() == 3
+    NOTE (change `phase-5-monte-carlo-robustness`, PR2): these
+    assertions were loosened from exact-equality against `3` to
+    `>= 3`/prefix checks when migration 004 was appended on top of this
+    one -- migration 003 itself is untouched; only this test file's
+    "is 003 the LATEST migration" assumption, true when this file was
+    written, needed updating to stay true as an additive migration."""
+
+    def test_fresh_connect_reaches_at_least_version_3(self, conn: sqlite3.Connection) -> None:
+        assert schema.current_version(conn) >= 3
+        assert schema.latest_version() >= 3
 
     def test_migration_001_and_002_sql_are_byte_identical_to_golden(self) -> None:
         assert _sha256(schema._MIGRATION_001_INITIAL_SCHEMA) == _MIGRATION_001_GOLDEN_SHA256
         assert _sha256(schema._MIGRATION_002_CAMPAIGNS) == _MIGRATION_002_GOLDEN_SHA256
 
-    def test_migrations_tuple_has_exactly_three_entries_in_order(self) -> None:
+    def test_migrations_tuple_starts_with_three_entries_in_order(self) -> None:
         versions = [version for version, _ in schema.MIGRATIONS]
-        assert versions == [1, 2, 3]
+        assert versions[:3] == [1, 2, 3]
 
     def test_migration_003_does_not_drop_or_alter_existing_tables(
         self, conn: sqlite3.Connection
@@ -131,9 +138,10 @@ class TestMigration003Additivity:
         }
 
     def test_downgrade_below_version_3_still_rejected(self, conn: sqlite3.Connection) -> None:
+        version_before = schema.current_version(conn)
         with pytest.raises(SchemaDowngradeError):
             schema.apply_migrations(conn, target_version=2)
-        assert schema.current_version(conn) == 3
+        assert schema.current_version(conn) == version_before
 
     def test_migration_003_applies_on_top_of_existing_version_2_database(
         self, tmp_path: Path
@@ -146,7 +154,10 @@ class TestMigration003Additivity:
         conn.execute("PRAGMA user_version = 2")
         conn.commit()
 
-        result = schema.apply_migrations(conn)
+        # Isolate migration 003's own applicability: target it explicitly
+        # rather than the codebase's current latest version (which, after
+        # `phase-5-monte-carlo-robustness` PR2, is 4).
+        result = schema.apply_migrations(conn, target_version=3)
 
         assert result == 3
         assert schema.current_version(conn) == 3

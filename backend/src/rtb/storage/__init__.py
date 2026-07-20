@@ -27,6 +27,8 @@ from rtb.storage.campaigns import (
     CampaignRepository,
     Candidate,
     CandidateRepository,
+    MonteCarloResultRecord,
+    MonteCarloResultRepository,
     OOSResult,
     TransitionLog,
     TransitionLogRepository,
@@ -71,6 +73,8 @@ __all__ = [
     "IngestResult",
     "InvalidCandidateStateError",
     "MissingLimitsError",
+    "MonteCarloResultRecord",
+    "MonteCarloResultRepository",
     "OOSResult",
     # NOTE: "OOSResultRepository" is deliberately NOT re-exported here
     # (Judgment Day fix, change `phase-4-campaign-state-machine`) — see

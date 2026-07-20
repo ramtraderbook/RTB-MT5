@@ -1,5 +1,13 @@
 """Repository layer for the Phase 4 campaign tables (migration 002):
-`campaigns`, `candidates`, `oos_results`, `transition_log`.
+`campaigns`, `candidates`, `oos_results`, `transition_log`. Also holds
+`MonteCarloResultRepository` (migration 004, change
+`phase-5-monte-carlo-robustness`, PR2) for the additive
+`monte_carlo_results` table -- unlike `OOSResultRepository`, it is fully
+public: inserting a Monte-Carlo result row never mutates candidate/
+campaign `state` by itself (that is `rtb.campaign.machine.transition()`'s
+job, called separately by `rtb.campaign.montecarlo_gate`), so there is no
+guarded-transaction bypass risk analogous to `OOSResultRepository`'s
+private `_record()`.
 
 Same no-ORM, hand-written-SQL, frozen-dataclass, typed-error pattern as
 `repositories.py` (design decision "Storage placement" — kept as a
@@ -64,6 +72,8 @@ __all__ = [
     "CampaignRepository",
     "Candidate",
     "CandidateRepository",
+    "MonteCarloResultRecord",
+    "MonteCarloResultRepository",
     "OOSResult",
     # NOTE: "OOSResultRepository" is deliberately absent from `__all__`
     # (Judgment Day fix, change `phase-4-campaign-state-machine`) — its
@@ -157,6 +167,24 @@ class TransitionLog:
     occurred_at_utc: str
 
 
+@dataclass(frozen=True, slots=True)
+class MonteCarloResultRecord:
+    """One persisted row of `monte_carlo_results` (migration 004) --
+    the storage-layer envelope around `rtb.robustness.models.
+    MonteCarloResult.to_json()` plus the real observed max-drawdown and
+    the gate's pass/fail outcome. Not to be confused with
+    `rtb.robustness.models.MonteCarloResult`, the in-memory domain
+    object this row's `result_json` serializes."""
+
+    id: int
+    candidate_id: int
+    backtest_id: int | None
+    passed: bool
+    real_max_drawdown: float
+    result_json: str
+    recorded_at_utc: str
+
+
 _CAMPAIGN_COLUMNS = (
     "id",
     "campaign_id",
@@ -204,6 +232,16 @@ _TRANSITION_LOG_COLUMNS = (
     "to_state",
     "reason",
     "occurred_at_utc",
+)
+
+_MONTE_CARLO_RESULT_COLUMNS = (
+    "id",
+    "candidate_id",
+    "backtest_id",
+    "passed",
+    "real_max_drawdown",
+    "result_json",
+    "recorded_at_utc",
 )
 
 
@@ -580,3 +618,86 @@ class TransitionLogRepository:
         if row is None:
             raise KeyError(row_id)
         return TransitionLog(*row)
+
+
+class MonteCarloResultRepository:
+    """Repository for the additive `monte_carlo_results` table
+    (migration 004, change `phase-5-monte-carlo-robustness`, PR2)."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    def insert(
+        self,
+        *,
+        candidate_id: int,
+        passed: bool,
+        real_max_drawdown: float,
+        result_json: str,
+        recorded_at_utc: str,
+        backtest_id: int | None = None,
+    ) -> MonteCarloResultRecord:
+        """Insert one Monte-Carlo result row for `candidate_id` (the
+        candidate's INTEGER row id). `candidate_id` is `UNIQUE` at the
+        schema layer -- a second insert for the same candidate raises
+        `sqlite3.IntegrityError`, matching the fact that the sanctioned
+        write path (`rtb.campaign.montecarlo_gate.
+        evaluate_monte_carlo_gate()`) only ever reaches this call once
+        per candidate."""
+        with transaction(self._conn):
+            cursor = self._conn.execute(
+                "INSERT INTO monte_carlo_results "
+                "(candidate_id, backtest_id, passed, real_max_drawdown, result_json, "
+                "recorded_at_utc) VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    candidate_id,
+                    backtest_id,
+                    int(bool(passed)),
+                    real_max_drawdown,
+                    result_json,
+                    recorded_at_utc,
+                ),
+            )
+        return self._get_by_row_id(cursor.lastrowid)
+
+    def get(self, candidate_id: int) -> MonteCarloResultRecord | None:
+        """The persisted Monte-Carlo result for `candidate_id` (the
+        candidate's INTEGER row id), or `None` if none has been recorded
+        yet."""
+        row = self._conn.execute(
+            f"SELECT {', '.join(_MONTE_CARLO_RESULT_COLUMNS)} FROM monte_carlo_results "
+            "WHERE candidate_id = ?",
+            (candidate_id,),
+        ).fetchone()
+        return self._row_to_record(row) if row is not None else None
+
+    def _get_by_row_id(self, row_id: int) -> MonteCarloResultRecord:
+        row = self._conn.execute(
+            f"SELECT {', '.join(_MONTE_CARLO_RESULT_COLUMNS)} FROM monte_carlo_results "
+            "WHERE id = ?",
+            (row_id,),
+        ).fetchone()
+        if row is None:
+            raise KeyError(row_id)
+        return self._row_to_record(row)
+
+    @staticmethod
+    def _row_to_record(row: tuple[object, ...]) -> MonteCarloResultRecord:
+        (
+            id_,
+            candidate_id,
+            backtest_id,
+            passed,
+            real_max_drawdown,
+            result_json,
+            recorded_at_utc,
+        ) = row
+        return MonteCarloResultRecord(
+            id=id_,
+            candidate_id=candidate_id,
+            backtest_id=backtest_id,
+            passed=bool(passed),
+            real_max_drawdown=real_max_drawdown,
+            result_json=result_json,
+            recorded_at_utc=recorded_at_utc,
+        )
