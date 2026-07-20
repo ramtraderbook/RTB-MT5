@@ -78,6 +78,32 @@ A real-terminal end-to-end test MUST exist but MUST be marked so it is skipped b
 - WHEN the test suite runs
 - THEN the real-terminal E2E test is skipped, and the rest of the suite passes
 
+### Requirement: Launch Command Includes `/portable`
+
+Every terminal64.exe launch invoked by the runner MUST include the `/portable` command-line flag so the terminal reads/writes its data folder in portable mode rather than the shared per-Windows-user data folder.
+
+#### Scenario: /portable present on the launch command
+
+- GIVEN a backtest or compile launch request
+- WHEN the runner builds the terminal64.exe command line
+- THEN `/portable` is present among its arguments
+
+### Requirement: Preflight Detects An Already-Running Terminal And Refuses
+
+Before launching, the runner MUST check whether a terminal64.exe instance is already running against the target data directory. If a running instance is detected that is NOT a process this system itself spawned and is tracking, the runner MUST refuse the launch attempt with a clear, typed, retryable error — it MUST NOT wait on, signal, or terminate that instance. The operator may retry once the conflicting instance is cleared. If the running instance IS a process this system spawned and is tracking (its own recorded PID), the runner MAY wait for that PID instead of refusing.
+
+#### Scenario: foreign already-running terminal causes refusal, not a kill
+
+- GIVEN a terminal64.exe process already running against the target data directory, which this system did not spawn
+- WHEN a new backtest launch is attempted against that data directory
+- THEN the launch is refused with a clear, typed error identifying the conflict, no process is killed or signaled, and the same request MAY be retried later once the operator clears the conflict
+
+#### Scenario: our own tracked instance is waited on, not refused
+
+- GIVEN a terminal64.exe process already running against the target data directory whose PID matches this system's own recorded spawn for that data directory
+- WHEN a new launch targeting the same data directory is attempted
+- THEN the runner MAY wait on that tracked PID rather than refusing, and never enumerates or kills any other process to proceed
+
 ### Requirement: Process Termination Is PID-Scoped To Our Own Spawn, Never Image-Name
 
 The runner MUST terminate ONLY the exact process (and its descendant tree) that its own `subprocess.Popen` call spawned, identified by that call's own returned PID. The runner MUST NEVER terminate a process by image/executable name (e.g. a broad `terminal64.exe`/`metatester64.exe` name-based kill), and MUST NEVER enumerate and kill other running processes matching those names. No module anywhere in the codebase may contain an image-name-based or enumerate-and-kill process-termination call. This invariant exists because a prior real-terminal validation run used an image-name-based kill and terminated the user's OTHER, unrelated, live-strategy MT5 terminal — an unrelated installation, not the one this system spawned (incident recorded in Engram `rtb-mt5/terminal-isolation-process-kill`).
@@ -96,10 +122,16 @@ The runner MUST terminate ONLY the exact process (and its descendant tree) that 
 
 ### Requirement: The Launcher Never Touches A Process It Did Not Spawn
 
-The runner MUST NOT terminate, signal, or otherwise act on any process it did not itself spawn — including a foreign, pre-existing instance of the same executable (e.g. another already-running research terminal, or a terminal belonging to a different installation entirely). If exclusivity against such a foreign process were ever required for a clean run, the runner MUST refuse (raise a clear, typed error informing the operator) rather than kill the foreign process; this codebase intentionally contains no code path that kills a process it did not spawn.
+The runner MUST NOT terminate, signal, or otherwise act on any process it did not itself spawn — including a foreign, pre-existing instance of the same executable (e.g. another already-running research terminal, or a terminal belonging to a different installation entirely). Exclusivity conflicts against such a foreign process MUST be resolved by the preflight already-running-terminal check refusing the launch attempt (never by killing the foreign process); this codebase intentionally contains no code path that kills a process it did not spawn. Only a PID this system itself spawned and tracks may ever be waited-on or terminated.
 
 #### Scenario: a foreign, unrelated process survives a timeout/kill on our own spawned process
 
 - GIVEN a foreign process that this system did not spawn is running concurrently
 - WHEN this system's own spawned process times out and its tree is killed
 - THEN the foreign process is left completely untouched and remains running
+
+#### Scenario: exclusivity conflict resolved by refusal, never by killing
+
+- GIVEN a foreign terminal64.exe already running against the target data directory at preflight time
+- WHEN the runner attempts to launch a new job against that same data directory
+- THEN the runner refuses the attempt with a retryable error instead of killing, signaling, or waiting indefinitely on the foreign process

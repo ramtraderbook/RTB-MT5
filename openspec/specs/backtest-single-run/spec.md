@@ -44,6 +44,26 @@ The config generator MUST emit an `.ini` containing only the `[Tester]` section 
 - WHEN the config generator builds the `.ini`
 - THEN the resulting file contains a `[Tester]` section and no login/password/auto-trading keys
 
+### Requirement: `Expert=` Is Relative To `MQL5\Experts`
+
+The config generator MUST write the `.ini` `Expert=` value as a path relative to the terminal's `MQL5\Experts` directory, MUST NOT write an absolute filesystem path.
+
+#### Scenario: Expert value is relative
+
+- GIVEN a backtest request naming EA `RtbValidationEA` located at `<data_dir>\MQL5\Experts\RtbValidationEA.ex5`
+- WHEN the config generator builds the `.ini`
+- THEN `Expert=` is written as `RtbValidationEA` (or its relative subpath under `Experts`), not the absolute filesystem path
+
+### Requirement: Job, Log, And Report Paths Handed To Tools Are Absolute
+
+Every filesystem path passed to the terminal or MetaEditor process (job working directory, log file, and the `Report=` `.ini` key) MUST be an absolute path.
+
+#### Scenario: absolute paths passed to the launched process
+
+- GIVEN a backtest request being launched
+- WHEN the runner invokes terminal64.exe
+- THEN the job directory, log path, and `Report=` value handed to the process are all absolute paths
+
 ### Requirement: Backtest Request Passes Through the Launch Guard
 
 Every backtest launch MUST be authorized by `tester-launch-guard` before terminal64.exe is invoked.
@@ -56,17 +76,17 @@ Every backtest launch MUST be authorized by `tester-launch-guard` before termina
 
 ### Requirement: Successful Run Verifies a Report Was Produced
 
-On process completion, the flow MUST verify the expected report file exists in the job's isolated working directory before reporting success.
+On process completion, the flow MUST locate the produced report as `<name>.htm` relative to the terminal's data directory (the location MT5 actually writes it to), not by checking for the absolute path given in the `.ini` `Report=` key — MT5 resolves `Report=` relative to the data directory regardless of what was written there. The flow MUST verify this resolved report file exists, together with any sibling PNG chart artifacts, before reporting success.
 
-#### Scenario: report verified present
+#### Scenario: report verified present via data-dir-relative resolution
 
-- GIVEN a fake launcher that exits 0 and writes the expected report file
+- GIVEN a fake launcher that exits 0 and writes `<name>.htm` under the terminal data directory (not at the absolute `Report=` path string)
 - WHEN the backtest flow runs
-- THEN the result reports success only after confirming the report file exists
+- THEN the result reports success, having located the report via the data-dir-relative path
 
 #### Scenario: exit 0 but missing report is a failure
 
-- GIVEN a fake launcher that exits 0 but writes no report file
+- GIVEN a fake launcher that exits 0 but writes no report file at the resolved data-dir-relative location
 - WHEN the backtest flow runs
 - THEN the result reports failure, not success
 
