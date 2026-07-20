@@ -17,6 +17,7 @@ untouched.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import sqlite3
 from typing import Any
@@ -24,6 +25,7 @@ from typing import Any
 import pytest
 
 from rtb.campaign.errors import (
+    AggregateMismatchError,
     CampaignLimitExceededError,
     CandidateOwnershipError,
     IllegalTransitionError,
@@ -31,6 +33,7 @@ from rtb.campaign.errors import (
 )
 from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.sensitivity_gate import (
+    _validate_sensitivity_aggregates,
     default_sensitivity_criterion,
     evaluate_sensitivity_gate,
     sensitivity_criterion,
@@ -81,11 +84,16 @@ _BASE_PARAMS = {"period": 14}
 
 
 def _make_result(
-    *, base_params: dict | None = None, profits: list[float] | None = None
+    *,
+    base_params: dict | None = None,
+    profits: list[float] | None = None,
+    max_neighbor_profit_degradation: float = 0.5,
 ) -> SensitivityResult:
     """A plausible `SensitivityResult` fixture -- baseline=100, 4
     neighbors [90, 95, 110, 120] (all robust under the default
-    criterion) unless overridden."""
+    criterion) unless overridden. `max_neighbor_profit_degradation`
+    defaults to `0.5` but is overridable (Fix 1 coverage: a campaign
+    using a NON-default threshold)."""
     base_params = base_params if base_params is not None else _BASE_PARAMS
     from rtb.sensitivity.config import ParameterPerturbation
 
@@ -109,7 +117,10 @@ def _make_result(
         for point, profit in zip(grid, profits, strict=True)
     )
     return build_sensitivity_result(
-        base_params, grid, point_results, max_neighbor_profit_degradation=0.5
+        base_params,
+        grid,
+        point_results,
+        max_neighbor_profit_degradation=max_neighbor_profit_degradation,
     )
 
 
@@ -202,8 +213,14 @@ def _evaluate(
     result,
     usage=_SAFE_USAGE,
     now_utc="2020-06-01T00:00:00Z",
+    max_neighbor_profit_degradation=0.5,
     **kwargs,
 ):
+    """Fix 1: `max_neighbor_profit_degradation` is now a REQUIRED
+    keyword-only parameter of `evaluate_sensitivity_gate()` -- this
+    helper defaults it to `0.5`, matching `_make_result()`'s own
+    default, so every existing call site keeps working unchanged unless
+    a test explicitly overrides it."""
     return evaluate_sensitivity_gate(
         conn,
         campaign=campaign,
@@ -213,6 +230,7 @@ def _evaluate(
         evaluation_to_utc=_EVAL_TO,
         usage=usage,
         now_utc=now_utc,
+        max_neighbor_profit_degradation=max_neighbor_profit_degradation,
         **kwargs,
     )
 
@@ -728,6 +746,7 @@ class TestEvidenceBindingGuard:
                 result=result,
                 evaluation_from_utc=_EVAL_TO,   # swapped: from > to
                 evaluation_to_utc=_EVAL_FROM,
+                max_neighbor_profit_degradation=0.5,
                 usage=_SAFE_USAGE,
                 now_utc="2020-06-01T00:00:00Z",
             )
@@ -752,6 +771,7 @@ class TestEvidenceBindingGuard:
                 result=result,
                 evaluation_from_utc=_EVAL_FROM,
                 evaluation_to_utc="2020-06-30",  # == campaign.oos_start_utc's date
+                max_neighbor_profit_degradation=0.5,
                 usage=_SAFE_USAGE,
                 now_utc="2020-06-01T00:00:00Z",
             )
@@ -778,6 +798,7 @@ class TestEvidenceBindingGuard:
                 result=result,
                 evaluation_from_utc="2019-12-31",  # before train_start_utc
                 evaluation_to_utc=_EVAL_TO,
+                max_neighbor_profit_degradation=0.5,
                 usage=_SAFE_USAGE,
                 now_utc="2020-06-01T00:00:00Z",
             )
@@ -852,6 +873,280 @@ class TestEvidenceBindingGuard:
         assert reloaded.state == CandidateState.WALK_FORWARD_PASSED.value
         assert SensitivityResultRepository(conn).get(candidate.id) is None
         assert conn.in_transaction is False
+
+
+class _NoSQLProxy:
+    """Duck-typed proxy that raises `AssertionError` on the FIRST
+    `execute()` call -- proves a guard raises before ANY SQL statement
+    runs against `conn` (mirrors `test_walk_forward_gate.py`'s helper
+    of the same shape)."""
+
+    def __init__(self, real_conn: sqlite3.Connection) -> None:
+        self._real = real_conn
+
+    def execute(self, sql: str, params: tuple[Any, ...] = ()) -> sqlite3.Cursor:
+        raise AssertionError(
+            f"aggregate-consistency guard executed SQL before raising: {sql!r}"
+        )
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._real, name)
+
+
+class TestAggregateConsistencyGuard:
+    """Change `gate-aggregate-trust-hardening`: `_validate_sensitivity_
+    aggregates()` recomputes `build_sensitivity_result()` from the
+    supplied result's own `base_params`/`grid_points`/`point_results`,
+    using the gate's TRUSTED `max_neighbor_profit_degradation` -- never
+    the caller's self-reported `neighbor_degradation_threshold` -- and
+    rejects with `AggregateMismatchError` on any mismatch, before any
+    mutation."""
+
+    def test_honest_result_matches_recompute_and_proceeds_no_false_reject(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_sens_agg_honest")
+        candidate = _make_candidate_at_walk_forward_passed(
+            conn, campaign.id, candidate_id="cand_sens_agg_honest"
+        )
+        result = _make_result()
+
+        updated = _evaluate(conn, campaign=campaign, candidate=candidate, result=result)
+
+        assert updated.state == CandidateState.SENSITIVITY_PASSED.value
+
+    def test_hand_set_robust_point_fraction_rejected_before_any_mutation(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_sens_agg_fraction")
+        candidate = _make_candidate_at_walk_forward_passed(
+            conn, campaign.id, candidate_id="cand_sens_agg_fraction"
+        )
+        honest = _make_result()
+        tampered = dataclasses.replace(
+            honest, robust_point_fraction=honest.robust_point_fraction - 0.5
+        )
+
+        with pytest.raises(AggregateMismatchError):
+            _evaluate(conn, campaign=campaign, candidate=candidate, result=tampered)
+
+        reloaded = CandidateRepository(conn).get("cand_sens_agg_fraction")
+        assert reloaded.state == CandidateState.WALK_FORWARD_PASSED.value
+        assert SensitivityResultRepository(conn).get(candidate.id) is None
+        assert conn.in_transaction is False
+
+    def test_inflated_self_reported_threshold_cannot_buy_a_pass(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """Genuine `point_results`, self-reported
+        `neighbor_degradation_threshold` hand-set to `1.0` while the
+        gate's trusted `max_neighbor_profit_degradation` stays at the
+        stricter default `0.5` -- the recompute (using the TRUSTED
+        value, never `result.neighbor_degradation_threshold`) differs
+        from the supplied result -> `AggregateMismatchError`."""
+        campaign = _make_campaign(conn, campaign_id="camp_sens_agg_threshold")
+        candidate = _make_candidate_at_walk_forward_passed(
+            conn, campaign.id, candidate_id="cand_sens_agg_threshold"
+        )
+        honest = _make_result()
+        tampered = dataclasses.replace(honest, neighbor_degradation_threshold=1.0)
+
+        with pytest.raises(AggregateMismatchError):
+            _evaluate(conn, campaign=campaign, candidate=candidate, result=tampered)
+
+        reloaded = CandidateRepository(conn).get("cand_sens_agg_threshold")
+        assert reloaded.state == CandidateState.WALK_FORWARD_PASSED.value
+        assert SensitivityResultRepository(conn).get(candidate.id) is None
+
+    # NOTE (deviation from the tasks-artifact list of 6 remaining
+    # fields): `base_params` and `grid_points` are deliberately
+    # EXCLUDED from this parametrized, full-gate tamper matrix.
+    # `build_sensitivity_result()` echoes both straight through to the
+    # output (they are INPUT identities the builder never derives or
+    # recomputes from anything else -- only their LENGTH correspondence
+    # is checked), so a `dataclasses.replace(honest, base_params=...)`
+    # tamper is, by construction, always exactly reproduced by the
+    # recompute: there is no way for either field to independently
+    # disagree with the recompute through THIS guard alone. Any
+    # `base_params` mismatch against the candidate's own persisted
+    # `params_json`, or any `grid_points`/`point_results` length
+    # mismatch, is ALSO checked by the pre-existing
+    # `_validate_sensitivity_evidence()` guard (step 0.5), which runs
+    # immediately before this one and would raise
+    # `SensitivityEvidenceError` first -- see
+    # `test_empty_point_results_direct_unit_call_launders_grid_spec_error`
+    # below for a direct unit-level exercise of this guard's own
+    # length-mismatch/`GridSpecError`-laundering path, bypassing the
+    # evidence guard the way task 5.7 in the tasks artifact describes.
+    @pytest.mark.parametrize(
+        "field, tamper",
+        [
+            ("n_points", lambda r: r.n_points + 1),
+            (
+                "point_results",
+                lambda r: (
+                    dataclasses.replace(
+                        r.point_results[0], net_profit=r.point_results[0].net_profit + 1.0
+                    ),
+                )
+                + r.point_results[1:],
+            ),
+            ("baseline_net_profit", lambda r: r.baseline_net_profit + 1.0),
+            ("worst_point_net_profit", lambda r: r.worst_point_net_profit - 1.0),
+        ],
+    )
+    def test_each_remaining_field_tampered_individually_rejected(
+        self, conn: sqlite3.Connection, field: str, tamper
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id=f"camp_sens_agg_{field}")
+        candidate = _make_candidate_at_walk_forward_passed(
+            conn, campaign.id, candidate_id=f"cand_sens_agg_{field}"
+        )
+        honest = _make_result()
+        tampered = dataclasses.replace(honest, **{field: tamper(honest)})
+
+        with pytest.raises(AggregateMismatchError):
+            _evaluate(conn, campaign=campaign, candidate=candidate, result=tampered)
+
+        reloaded = CandidateRepository(conn).get(f"cand_sens_agg_{field}")
+        assert reloaded.state == CandidateState.WALK_FORWARD_PASSED.value
+        assert SensitivityResultRepository(conn).get(candidate.id) is None
+
+    def test_out_of_range_trusted_threshold_fails_closed_before_recompute(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """Fix 4: an out-of-range TRUSTED `max_neighbor_profit_
+        degradation` is a caller/config programming error, not a
+        result-aggregate mismatch -- the guard raises a plain
+        `ValueError`, never `AggregateMismatchError`."""
+        campaign = _make_campaign(conn, campaign_id="camp_sens_agg_bad_threshold")
+        candidate = _make_candidate_at_walk_forward_passed(
+            conn, campaign.id, candidate_id="cand_sens_agg_bad_threshold"
+        )
+        result = _make_result()
+
+        for bad_value in (0.0, 1.5):
+            with pytest.raises(ValueError):
+                _evaluate(
+                    conn,
+                    campaign=campaign,
+                    candidate=candidate,
+                    result=result,
+                    max_neighbor_profit_degradation=bad_value,
+                )
+
+        reloaded = CandidateRepository(conn).get("cand_sens_agg_bad_threshold")
+        assert reloaded.state == CandidateState.WALK_FORWARD_PASSED.value
+        assert SensitivityResultRepository(conn).get(candidate.id) is None
+        assert conn.in_transaction is False
+
+    def test_guard_runs_before_transaction_zero_sql_executed(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_sens_agg_zero_sql")
+        candidate = _make_candidate_at_walk_forward_passed(
+            conn, campaign.id, candidate_id="cand_sens_agg_zero_sql"
+        )
+        honest = _make_result()
+        tampered = dataclasses.replace(
+            honest, robust_point_fraction=honest.robust_point_fraction - 0.5
+        )
+        proxy = _NoSQLProxy(conn)
+
+        with pytest.raises(AggregateMismatchError):
+            _evaluate(proxy, campaign=campaign, candidate=candidate, result=tampered)
+
+    def test_empty_point_results_direct_unit_call_launders_grid_spec_error(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """Task 5.7: a unit-level call to `_validate_sensitivity_
+        aggregates()` with a `SensitivityResult` constructed directly
+        (bypassing `build_sensitivity_result()`) with empty
+        `grid_points`/`point_results` -- the guard's internal recompute
+        raises `GridSpecError`, laundered to `AggregateMismatchError`,
+        never leaking `GridSpecError`. Exercised at the unit level
+        (not through the full `evaluate_sensitivity_gate()` gate)
+        because the pre-existing `_validate_sensitivity_evidence()`
+        guard already rejects an empty `grid_points` on its own, before
+        this guard would ever run in the full call sequence -- see the
+        NOTE above `test_each_remaining_field_tampered_individually_
+        rejected` for why `grid_points`/`point_results` structural
+        mismatches cannot independently reach this guard through the
+        public `evaluate_sensitivity_gate()` entry point."""
+        campaign = _make_campaign(conn, campaign_id="camp_sens_agg_empty_points")
+        candidate = _make_candidate_at_walk_forward_passed(
+            conn, campaign.id, candidate_id="cand_sens_agg_empty_points"
+        )
+        crafted_result = SensitivityResult(
+            n_points=0,
+            base_params=_BASE_PARAMS,
+            grid_points=(),
+            point_results=(),
+            baseline_net_profit=0.0,
+            robust_point_fraction=0.0,
+            neighbor_degradation_threshold=0.5,
+            worst_point_net_profit=0.0,
+        )
+
+        with pytest.raises(AggregateMismatchError):
+            _validate_sensitivity_aggregates(candidate, crafted_result, 0.5)
+
+
+class TestRequiredTrustedThresholdNoDefault:
+    """Fix 1: `max_neighbor_profit_degradation` is a REQUIRED keyword-
+    only parameter of `evaluate_sensitivity_gate()`, matching MC's
+    required `series`/`config` pattern -- a campaign configuring a
+    NON-default `SensitivityConfig.max_neighbor_profit_degradation`
+    (e.g. `0.3`) must have that exact value forwarded, or an honest
+    result gets false-rejected (recompute would silently use the wrong
+    threshold)."""
+
+    def test_non_default_threshold_honest_result_accepted_with_matching_value(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_sens_nondefault_ok")
+        candidate = _make_candidate_at_walk_forward_passed(
+            conn, campaign.id, candidate_id="cand_sens_nondefault_ok"
+        )
+        result = _make_result(max_neighbor_profit_degradation=0.3)
+
+        updated = _evaluate(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            result=result,
+            max_neighbor_profit_degradation=0.3,
+        )
+
+        assert updated.state == CandidateState.SENSITIVITY_PASSED.value
+
+    def test_non_default_threshold_rejected_with_mismatching_value(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """A caller that forgets to forward the campaign's own `0.3` and
+        instead passes (or falls back to) a DIFFERENT threshold (e.g.
+        the module default `0.5`) recomputes against the WRONG
+        threshold -- the honest `0.3`-built result is false-rejected as
+        an `AggregateMismatchError`, exactly the bug Fix 1 closes by
+        making the caller supply the right value explicitly."""
+        campaign = _make_campaign(conn, campaign_id="camp_sens_nondefault_mismatch")
+        candidate = _make_candidate_at_walk_forward_passed(
+            conn, campaign.id, candidate_id="cand_sens_nondefault_mismatch"
+        )
+        result = _make_result(max_neighbor_profit_degradation=0.3)
+
+        with pytest.raises(AggregateMismatchError):
+            _evaluate(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                result=result,
+                max_neighbor_profit_degradation=0.5,
+            )
+
+        reloaded = CandidateRepository(conn).get("cand_sens_nondefault_mismatch")
+        assert reloaded.state == CandidateState.WALK_FORWARD_PASSED.value
+        assert SensitivityResultRepository(conn).get(candidate.id) is None
 
 
 class TestGatePass:

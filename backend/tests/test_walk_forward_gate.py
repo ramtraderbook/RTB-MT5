@@ -16,12 +16,15 @@ untouched.
 
 from __future__ import annotations
 
+import dataclasses
+import math
 import sqlite3
 from typing import Any
 
 import pytest
 
 from rtb.campaign.errors import (
+    AggregateMismatchError,
     CampaignLimitExceededError,
     CandidateOwnershipError,
     FoldConfinementError,
@@ -512,6 +515,235 @@ class TestFoldConfinementGuard:
         assert reloaded.state == CandidateState.OUT_OF_SAMPLE_PASSED.value
         assert WalkForwardResultRepository(conn).get(candidate.id) is None
         assert conn.in_transaction is False
+
+
+class _NoSQLProxy:
+    """Duck-typed proxy that raises `AssertionError` on the FIRST
+    `execute()` call -- used to prove a guard raises before ANY SQL
+    statement runs against `conn` (task 2.4: zero-mutation assertion)."""
+
+    def __init__(self, real_conn: sqlite3.Connection) -> None:
+        self._real = real_conn
+
+    def execute(self, sql: str, params: tuple[Any, ...] = ()) -> sqlite3.Cursor:
+        raise AssertionError(
+            f"aggregate-consistency guard executed SQL before raising: {sql!r}"
+        )
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._real, name)
+
+
+class TestAggregateConsistencyGuard:
+    """Change `gate-aggregate-trust-hardening`: `_validate_walk_forward_
+    aggregates()` recomputes `build_walk_forward_result()` from the
+    supplied result's own `fold_windows`/`fold_results` and rejects with
+    `AggregateMismatchError` on any mismatch, before any mutation."""
+
+    def test_honest_result_matches_recompute_and_proceeds_no_false_reject(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_wf_agg_honest")
+        candidate = _make_candidate_at_out_of_sample_passed(
+            conn, campaign.id, candidate_id="cand_wf_agg_honest"
+        )
+        result = _make_result()
+
+        updated = evaluate_walk_forward_gate(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            result=result,
+            usage=_SAFE_USAGE,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+
+        assert updated.state == CandidateState.WALK_FORWARD_PASSED.value
+
+    def test_hand_set_total_net_profit_rejected_before_any_mutation(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_wf_agg_total")
+        candidate = _make_candidate_at_out_of_sample_passed(
+            conn, campaign.id, candidate_id="cand_wf_agg_total"
+        )
+        honest = _make_result()
+        tampered = dataclasses.replace(honest, total_net_profit=honest.total_net_profit + 1.0)
+
+        with pytest.raises(AggregateMismatchError):
+            evaluate_walk_forward_gate(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                result=tampered,
+                usage=_SAFE_USAGE,
+                now_utc="2020-06-01T00:00:00Z",
+            )
+
+        reloaded = CandidateRepository(conn).get("cand_wf_agg_total")
+        assert reloaded.state == CandidateState.OUT_OF_SAMPLE_PASSED.value
+        assert WalkForwardResultRepository(conn).get(candidate.id) is None
+        assert conn.in_transaction is False
+
+    @pytest.mark.parametrize(
+        "field, tamper",
+        [
+            ("n_folds", lambda r: r.n_folds + 1),
+            ("fold_windows", lambda r: r.fold_windows[:-1]),
+            (
+                "fold_results",
+                lambda r: r.fold_results[:-1]
+                + (
+                    dataclasses.replace(
+                        r.fold_results[-1], net_profit=r.fold_results[-1].net_profit + 1.0
+                    ),
+                ),
+            ),
+            ("profitable_fold_fraction", lambda r: r.profitable_fold_fraction + 0.01),
+            ("max_fold_profit_share", lambda r: r.max_fold_profit_share + 0.01),
+            ("worst_fold_net_profit", lambda r: r.worst_fold_net_profit - 1.0),
+        ],
+    )
+    def test_each_remaining_field_tampered_individually_rejected(
+        self, conn: sqlite3.Connection, field: str, tamper
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id=f"camp_wf_agg_{field}")
+        candidate = _make_candidate_at_out_of_sample_passed(
+            conn, campaign.id, candidate_id=f"cand_wf_agg_{field}"
+        )
+        honest = _make_result()
+        tampered = dataclasses.replace(honest, **{field: tamper(honest)})
+
+        with pytest.raises(AggregateMismatchError):
+            evaluate_walk_forward_gate(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                result=tampered,
+                usage=_SAFE_USAGE,
+                now_utc="2020-06-01T00:00:00Z",
+            )
+
+        reloaded = CandidateRepository(conn).get(f"cand_wf_agg_{field}")
+        assert reloaded.state == CandidateState.OUT_OF_SAMPLE_PASSED.value
+        assert WalkForwardResultRepository(conn).get(candidate.id) is None
+
+    def test_guard_runs_before_transaction_zero_sql_executed(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_wf_agg_zero_sql")
+        candidate = _make_candidate_at_out_of_sample_passed(
+            conn, campaign.id, candidate_id="cand_wf_agg_zero_sql"
+        )
+        honest = _make_result()
+        tampered = dataclasses.replace(honest, total_net_profit=honest.total_net_profit + 1.0)
+        proxy = _NoSQLProxy(conn)
+
+        with pytest.raises(AggregateMismatchError):
+            evaluate_walk_forward_gate(
+                proxy,
+                campaign=campaign,
+                candidate=candidate,
+                result=tampered,
+                usage=_SAFE_USAGE,
+                now_utc="2020-06-01T00:00:00Z",
+            )
+
+    def test_empty_fold_results_bypassing_builder_launders_fold_window_error(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """A `WalkForwardResult` constructed directly (bypassing
+        `build_walk_forward_result()`) with an empty `fold_results` --
+        the guard's internal recompute raises `FoldWindowError`,
+        laundered to `AggregateMismatchError`, never leaking
+        `FoldWindowError`."""
+        campaign = _make_campaign(conn, campaign_id="camp_wf_agg_empty_folds")
+        candidate = _make_candidate_at_out_of_sample_passed(
+            conn, campaign.id, candidate_id="cand_wf_agg_empty_folds"
+        )
+        crafted_result = WalkForwardResult(
+            n_folds=0,
+            fold_windows=(),
+            fold_results=(),
+            total_net_profit=0.0,
+            profitable_fold_fraction=0.0,
+            max_fold_profit_share=0.0,
+            worst_fold_net_profit=0.0,
+        )
+
+        with pytest.raises(AggregateMismatchError):
+            evaluate_walk_forward_gate(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                result=crafted_result,
+                usage=_SAFE_USAGE,
+                now_utc="2020-06-01T00:00:00Z",
+            )
+
+        reloaded = CandidateRepository(conn).get("cand_wf_agg_empty_folds")
+        assert reloaded.state == CandidateState.OUT_OF_SAMPLE_PASSED.value
+        assert WalkForwardResultRepository(conn).get(candidate.id) is None
+
+    def test_honest_result_with_nan_field_not_falsely_rejected(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """Fix 2 (resilience WARNING): plain `!=` comparison would
+        falsely flag a byte-identical NaN-carrying field as a mismatch
+        (`nan != nan`). Placing a `NaN` profit FIRST in the fold list
+        makes `min()`/`sum()` propagate it deterministically into
+        `worst_fold_net_profit`/`total_net_profit` -- since the
+        recompute runs `build_walk_forward_result()` over the SAME
+        `fold_windows`/`fold_results` the supplied result already
+        carries, the recompute lands on the exact same NaN in the same
+        field, and the NaN-aware guard must NOT raise
+        `AggregateMismatchError` for that."""
+        campaign = _make_campaign(conn, campaign_id="camp_wf_agg_nan_honest")
+        candidate = _make_candidate_at_out_of_sample_passed(
+            conn, campaign.id, candidate_id="cand_wf_agg_nan_honest"
+        )
+        result = _make_result(profits=[float("nan"), 200.0, 150.0, -50.0, -20.0])
+        assert math.isnan(result.worst_fold_net_profit)
+        assert math.isnan(result.total_net_profit)
+
+        # Must not raise AggregateMismatchError -- the criterion itself
+        # rejects (NaN > 0 is False), which is an unrelated, expected
+        # outcome, not a false aggregate-mismatch report.
+        updated = evaluate_walk_forward_gate(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            result=result,
+            usage=_SAFE_USAGE,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+        assert updated.state == CandidateState.CANDIDATE_REJECTED.value
+
+    def test_nan_vs_finite_tamper_still_rejected(self, conn: sqlite3.Connection) -> None:
+        """Fix 2's counterpart: a NaN-vs-finite tamper on the SAME field
+        the previous test proved is NaN-aware-tolerant must still be
+        caught -- the NaN-aware equality is not a blanket tolerance."""
+        campaign = _make_campaign(conn, campaign_id="camp_wf_agg_nan_tamper")
+        candidate = _make_candidate_at_out_of_sample_passed(
+            conn, campaign.id, candidate_id="cand_wf_agg_nan_tamper"
+        )
+        honest = _make_result(profits=[float("nan"), 200.0, 150.0, -50.0, -20.0])
+        assert math.isnan(honest.worst_fold_net_profit)
+        tampered = dataclasses.replace(honest, worst_fold_net_profit=-999.0)
+
+        with pytest.raises(AggregateMismatchError):
+            evaluate_walk_forward_gate(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                result=tampered,
+                usage=_SAFE_USAGE,
+                now_utc="2020-06-01T00:00:00Z",
+            )
+
+        reloaded = CandidateRepository(conn).get("cand_wf_agg_nan_tamper")
+        assert reloaded.state == CandidateState.OUT_OF_SAMPLE_PASSED.value
+        assert WalkForwardResultRepository(conn).get(candidate.id) is None
 
 
 class TestBuildWalkForwardResultRejectsStructuralMismatch:

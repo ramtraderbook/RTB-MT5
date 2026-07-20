@@ -44,12 +44,37 @@ transactions -- see step 3 below for exactly why.
      mismatched `campaign`/`candidate` pair. `rtb.campaign.machine.
      transition()` still lacks this check -- a separate, pre-existing,
      out-of-scope gap).
-  1. Fail-loud guard (mirrors `rtb.campaign.limits.
+  0.5. Fail-loud guard (mirrors `rtb.campaign.limits.
      enforce_campaign_limits()`'s own guard, task 6.6): raises
      `RuntimeError` immediately -- before touching `conn` at all -- if
      `conn` is ALREADY inside an open transaction, so a caller that
      nests this call inside its own open transaction fails loudly here
      rather than silently joining a transaction it does not own.
+     Cheap-before-expensive ordering (change `gate-aggregate-trust-
+     hardening`, resilience hardening round): this O(1) check runs
+     BEFORE the aggregate-consistency guard below, so a mis-nested call
+     is refused without first paying for a full Monte-Carlo re-run.
+  1. Aggregate-consistency guard (change `gate-aggregate-trust-
+     hardening`, `_validate_monte_carlo_aggregates()`): re-runs
+     `run_monte_carlo(series, config)` -- the SAME seed carried in
+     `config.seed`, so an honest re-run is byte-identical to the
+     original engine invocation -- and rejects with
+     `AggregateMismatchError` (NaN-aware field-by-field equality, all
+     19 fields, via the shared `rtb.campaign.errors.
+     _raise_if_aggregate_mismatch()` helper) if the re-run does not
+     equal the caller-supplied `result`. This gate MUST NOT gate on the
+     supplied result's self-reported aggregate fields (`dd_p90`,
+     `risk_of_ruin`, or any other statistic) alone. Pure, no DB access,
+     no mutation -- does NOT call `rtb.robustness.input.derive_seed()`
+     itself (the seed is `config.seed`, config-overridable; re-deriving
+     it here would false-reject an explicit-seed run). Never lets the
+     engine's own `ValueError` (raised when `config.seed is None`)
+     escape this module -- laundered into `AggregateMismatchError`.
+     `series`/`config` are REQUIRED here (unlike the walk-forward/
+     sensitivity gates' recompute inputs) because a `MonteCarloResult`
+     carries only reduced statistics -- it cannot be recomputed from
+     its own fields the way a `WalkForwardResult`/`SensitivityResult`
+     can from their own folds/grid points.
   2. The pass criterion is computed OUTSIDE any transaction -- a pure
      function of `(result, real_max_drawdown)`, no DB access, no
      clock/random reads (criterion determinism is unaffected by the
@@ -127,12 +152,17 @@ import sqlite3
 from collections.abc import Callable
 
 from rtb.campaign.errors import (
+    AggregateMismatchError,
     CampaignClosedError,
     CandidateOwnershipError,
     IllegalTransitionError,
+    _raise_if_aggregate_mismatch,
 )
 from rtb.campaign.limits import CampaignUsage, enforce_campaign_limits
 from rtb.campaign.states import CANDIDATE_TRANSITIONS, CampaignState, CandidateState
+from rtb.robustness.config import MonteCarloConfig
+from rtb.robustness.engine import run_monte_carlo
+from rtb.robustness.input import PnLSeries
 from rtb.robustness.models import MonteCarloResult
 from rtb.storage.campaigns import (
     Campaign,
@@ -179,6 +209,41 @@ def monte_carlo_criterion_with_ruin_ceiling(ruin_ceiling: float) -> MonteCarloCr
     return _criterion
 
 
+def _validate_monte_carlo_aggregates(
+    candidate: Candidate, result: MonteCarloResult, series: PnLSeries, config: MonteCarloConfig
+) -> None:
+    """Aggregate-consistency guard (change `gate-aggregate-trust-
+    hardening`): re-runs `run_monte_carlo(series, config)` -- the SAME
+    `config.seed`, so an honest re-run is byte-identical to the
+    original engine invocation -- and raises `AggregateMismatchError`
+    if the re-run does not equal `result` (NaN-aware field-by-field
+    equality, all 19 fields, via the shared `rtb.campaign.errors.
+    _raise_if_aggregate_mismatch()` helper -- Fix 2/Fix 6). Pure, no DB
+    access, no mutation; runs BEFORE any state mutation (module
+    docstring step 1).
+
+    Does NOT call `rtb.robustness.input.derive_seed()` anywhere in this
+    guard -- the seed lives on `config.seed` alone (config-overridable);
+    re-deriving it here would false-reject a legitimate explicit-seed
+    run. A forged `result.seed != config.seed` is caught structurally
+    by the same field-by-field equality check below, since
+    `run_monte_carlo()` always stamps its output with `config.seed`.
+
+    Never lets the engine's own `ValueError` (raised by
+    `run_monte_carlo()` when `config.seed is None`) escape this module
+    -- laundered into `AggregateMismatchError`."""
+    try:
+        fresh = run_monte_carlo(series, config)
+    except ValueError as exc:
+        raise AggregateMismatchError(
+            f"Monte-Carlo aggregate-consistency guard for candidate "
+            f"{candidate.candidate_id!r}: the supplied MonteCarloResult could not be "
+            f"re-run from its own series/config: {exc}"
+        ) from exc
+
+    _raise_if_aggregate_mismatch("Monte-Carlo", candidate.candidate_id, fresh, result)
+
+
 def evaluate_monte_carlo_gate(
     conn: sqlite3.Connection,
     *,
@@ -186,6 +251,8 @@ def evaluate_monte_carlo_gate(
     candidate: Candidate,
     result: MonteCarloResult,
     real_max_drawdown: float,
+    series: PnLSeries,
+    config: MonteCarloConfig,
     usage: CampaignUsage,
     now_utc: str,
     criterion: MonteCarloCriterion = default_monte_carlo_criterion,
@@ -197,6 +264,17 @@ def evaluate_monte_carlo_gate(
     `default_monte_carlo_criterion`), drive the resulting
     `MONTE_CARLO_PASSED`/`CANDIDATE_REJECTED` transition, and persist the
     evaluation. Returns the updated `Candidate` on success.
+
+    `series`/`config` (required, change `gate-aggregate-trust-
+    hardening`) are the SAME inputs `result` was originally produced
+    from -- `_validate_monte_carlo_aggregates()` re-runs
+    `run_monte_carlo(series, config)` and rejects `result` if it does
+    not match, BEFORE any state mutation (see the module docstring,
+    step 1). Unlike the walk-forward/sensitivity gates (which recompute
+    their result type straight from its own persisted fold/grid-point
+    fields), MC requires these separate `series`/`config` inputs because
+    a `MonteCarloResult` carries only REDUCED statistics -- it has no
+    fields from which the same result could be recomputed on its own.
 
     `usage` is checked against `campaign`'s six limits via
     `rtb.campaign.limits.enforce_campaign_limits()`, called as a
@@ -225,6 +303,12 @@ def evaluate_monte_carlo_gate(
             "transaction it does not own instead of failing loudly, immediately, "
             "here"
         )
+
+    # Cheap-before-expensive ordering (change `gate-aggregate-trust-
+    # hardening`, resilience hardening round): the O(1) in_transaction
+    # check above runs BEFORE this re-run, so a mis-nested call is
+    # refused without paying for a full Monte-Carlo re-run first.
+    _validate_monte_carlo_aggregates(candidate, result, series, config)
 
     passed = bool(criterion(result, real_max_drawdown))
     target = CandidateState.MONTE_CARLO_PASSED if passed else CandidateState.CANDIDATE_REJECTED

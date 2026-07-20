@@ -1,5 +1,6 @@
 """Tests for `rtb.campaign.montecarlo_gate` (Phase 5 PR2, change
-`phase-5-monte-carlo-robustness`).
+`phase-5-monte-carlo-robustness`; signature and aggregate-consistency
+guard hardened by change `gate-aggregate-trust-hardening`).
 
 Mandatory RED tests (Phase 6 of the tasks artifact, plus the user's
 explicit PR2 launch instructions): written before
@@ -23,16 +24,29 @@ block, so a mid-write failure rolls back all of it together and the
 gate is safely retryable afterward; the gate fails loud (RuntimeError)
 if invoked while `conn` is already inside an open transaction,
 mirroring `rtb.campaign.limits.enforce_campaign_limits()`'s own guard.
+
+Change `gate-aggregate-trust-hardening` (PR3) additionally REQUIRES
+`series`/`config` on every `evaluate_monte_carlo_gate()` call --
+`_validate_monte_carlo_aggregates()` re-runs `run_monte_carlo(series,
+config)` and rejects with `AggregateMismatchError` if the caller-
+supplied `MonteCarloResult` does not match the re-run exactly. Every
+`_make_result()` fixture in this file is therefore GENUINE
+`run_monte_carlo()` output (never hand-built) -- see
+`TestAggregateConsistencyGuard` for the guard's own dedicated coverage,
+and `_series()`/`_config()` below for the shared honest fixture inputs
+every other test class in this file also threads through.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import sqlite3
 from typing import Any
 
 import pytest
 
 from rtb.campaign.errors import (
+    AggregateMismatchError,
     CampaignLimitExceededError,
     CandidateOwnershipError,
     IllegalTransitionError,
@@ -44,6 +58,9 @@ from rtb.campaign.montecarlo_gate import (
     monte_carlo_criterion_with_ruin_ceiling,
 )
 from rtb.campaign.states import CandidateState
+from rtb.robustness.config import MonteCarloConfig
+from rtb.robustness.engine import run_monte_carlo
+from rtb.robustness.input import PnLSeries
 from rtb.robustness.models import MonteCarloResult
 from rtb.storage import db
 from rtb.storage.campaigns import (
@@ -72,36 +89,43 @@ _SAFE_USAGE = CampaignUsage(
 )
 
 
+def _series() -> PnLSeries:
+    """30 paired-trade net P&L values (15 losses of -100.0, 15 gains of
+    90.0), deterministic and reused by every test in this file -- so
+    every genuine `run_monte_carlo()` re-run inside the gate's own
+    aggregate-consistency guard is byte-identical to this fixture's own
+    honest computation."""
+    return PnLSeries(net_pnl=tuple([-100.0] * 15 + [90.0] * 15), starting_balance=10000.0)
+
+
+def _config(**overrides: Any) -> MonteCarloConfig:
+    """A `MonteCarloConfig` with a FIXED explicit `seed` (a literal is
+    sufficient for deterministic replay across every test in this file
+    -- no need to derive one via `rtb.robustness.input.derive_seed()`)
+    and `ruin_threshold_pct=90.0` (rather than the engine's `50.0`
+    default) so `_series()`'s genuine `run_monte_carlo()` output has a
+    non-trivial, non-zero `risk_of_ruin` -- needed by
+    `TestGateReject`'s ruin-ceiling tests, which must exercise a real
+    `risk_of_ruin > 0` to prove the ceiling criterion actually rejects
+    something the default criterion would pass."""
+    params: dict[str, Any] = {
+        "n_simulations": 500,
+        "seed": 20260720,
+        "ruin_threshold_pct": 90.0,
+    }
+    params.update(overrides)
+    return MonteCarloConfig(**params)
+
+
 def _make_result(
-    *,
-    dd_p90: float = 2000.0,
-    risk_of_ruin: float = 0.02,
+    *, series: PnLSeries | None = None, config: MonteCarloConfig | None = None
 ) -> MonteCarloResult:
-    """A plausible `MonteCarloResult` fixture -- exact statistic values
-    beyond `dd_p90`/`risk_of_ruin` are irrelevant to the gate, which
-    only ever reads those two fields (plus whatever a caller-supplied
-    `criterion` reads)."""
-    return MonteCarloResult(
-        n_simulations=1000,
-        seed=20260720,
-        methods=("cost", "reorder", "bootstrap", "dropout"),
-        starting_balance=10000.0,
-        dd_p50=1000.0,
-        dd_p80=1600.0,
-        dd_p90=dd_p90,
-        dd_p95=2400.0,
-        profit_p10=-200.0,
-        profit_p50=500.0,
-        profit_p90=1500.0,
-        losing_streak_p50=3.0,
-        losing_streak_p90=6.0,
-        losing_streak_max=8,
-        risk_of_ruin=risk_of_ruin,
-        expectancy_ci_low=-5.0,
-        expectancy_ci_mid=10.0,
-        expectancy_ci_high=25.0,
-        prob_end_negative=0.15,
-    )
+    """The HONEST `MonteCarloResult` fixture -- genuine
+    `run_monte_carlo(series, config)` output, never hand-built (change
+    `gate-aggregate-trust-hardening`: the gate's own aggregate-
+    consistency guard now re-runs the engine and rejects any hand-built
+    result that disagrees with it)."""
+    return run_monte_carlo(series if series is not None else _series(), config or _config())
 
 
 @pytest.fixture
@@ -180,6 +204,24 @@ class _FailAfterSQLProxy:
         return getattr(self._real, name)
 
 
+class _NoSQLProxy:
+    """Duck-typed proxy that raises `AssertionError` on the FIRST
+    `execute()` call -- proves a guard raises before ANY SQL statement
+    runs against `conn` (mirrors `test_walk_forward_gate.py`'s helper
+    of the same shape)."""
+
+    def __init__(self, real_conn: sqlite3.Connection) -> None:
+        self._real = real_conn
+
+    def execute(self, sql: str, params: tuple[Any, ...] = ()) -> sqlite3.Cursor:
+        raise AssertionError(
+            f"aggregate-consistency guard executed SQL before raising: {sql!r}"
+        )
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._real, name)
+
+
 class TestGatePass:
     """Task 6.1: real max-DD <= MC p90, no override -> transition() to
     MONTE_CARLO_PASSED, atomic, audit row."""
@@ -191,14 +233,16 @@ class TestGatePass:
         candidate = _make_candidate_at_sensitivity_passed(
             conn, campaign.id, candidate_id="cand_pass"
         )
-        result = _make_result(dd_p90=2000.0)
+        result = _make_result()
 
         updated = evaluate_monte_carlo_gate(
             conn,
             campaign=campaign,
             candidate=candidate,
             result=result,
-            real_max_drawdown=1500.0,
+            real_max_drawdown=result.dd_p90 - 1.0,
+            series=_series(),
+            config=_config(),
             usage=_SAFE_USAGE,
             now_utc="2020-06-01T00:00:00Z",
         )
@@ -216,7 +260,7 @@ class TestGatePass:
         mc_row = MonteCarloResultRepository(conn).get(candidate.id)
         assert mc_row is not None
         assert mc_row.passed is True
-        assert mc_row.real_max_drawdown == 1500.0
+        assert mc_row.real_max_drawdown == result.dd_p90 - 1.0
 
         # Campaign untouched -- only a candidate-level pass, no campaign
         # side effect (spec: only post-OOS FAILURES reject the campaign).
@@ -229,14 +273,16 @@ class TestGatePass:
         candidate = _make_candidate_at_sensitivity_passed(
             conn, campaign.id, candidate_id="cand_boundary"
         )
-        result = _make_result(dd_p90=2000.0)
+        result = _make_result()
 
         updated = evaluate_monte_carlo_gate(
             conn,
             campaign=campaign,
             candidate=candidate,
             result=result,
-            real_max_drawdown=2000.0,
+            real_max_drawdown=result.dd_p90,
+            series=_series(),
+            config=_config(),
             usage=_SAFE_USAGE,
             now_utc="2020-06-01T00:00:00Z",
         )
@@ -256,14 +302,16 @@ class TestGateReject:
         candidate = _make_candidate_at_sensitivity_passed(
             conn, campaign.id, candidate_id="cand_reject"
         )
-        result = _make_result(dd_p90=2000.0)
+        result = _make_result()
 
         updated = evaluate_monte_carlo_gate(
             conn,
             campaign=campaign,
             candidate=candidate,
             result=result,
-            real_max_drawdown=2500.0,
+            real_max_drawdown=result.dd_p90 + 1.0,
+            series=_series(),
+            config=_config(),
             usage=_SAFE_USAGE,
             now_utc="2020-06-01T00:00:00Z",
         )
@@ -286,12 +334,15 @@ class TestGateReject:
         mc_row = MonteCarloResultRepository(conn).get(candidate.id)
         assert mc_row is not None
         assert mc_row.passed is False
-        assert mc_row.real_max_drawdown == 2500.0
+        assert mc_row.real_max_drawdown == result.dd_p90 + 1.0
 
     def test_ruin_ceiling_exceeded_rejects_when_configured(self, conn: sqlite3.Connection) -> None:
         """Task 6.3: optional configured risk-of-ruin ceiling exceeded ->
         CANDIDATE_REJECTED -- off unless configured (the default
-        criterion never looks at `risk_of_ruin` at all)."""
+        criterion never looks at `risk_of_ruin` at all). `_config()`'s
+        `ruin_threshold_pct=90.0` gives `_series()`'s genuine
+        `run_monte_carlo()` output a non-trivial `risk_of_ruin > 0`; the
+        configured ceiling here is set BELOW that genuine value."""
         campaign = _make_campaign(conn, campaign_id="camp_mc_ruin")
         candidate = _make_candidate_at_sensitivity_passed(
             conn, campaign.id, candidate_id="cand_ruin"
@@ -299,17 +350,21 @@ class TestGateReject:
         # Real max-DD is comfortably WITHIN dd_p90 -- would PASS under the
         # default criterion -- but risk_of_ruin exceeds the configured
         # ceiling, so the ruin-aware criterion must still reject.
-        result = _make_result(dd_p90=2000.0, risk_of_ruin=0.10)
+        result = _make_result()
+        assert result.risk_of_ruin > 0.0
+        ceiling = result.risk_of_ruin / 2.0
 
         updated = evaluate_monte_carlo_gate(
             conn,
             campaign=campaign,
             candidate=candidate,
             result=result,
-            real_max_drawdown=1000.0,
+            real_max_drawdown=result.dd_p90 - 1.0,
+            series=_series(),
+            config=_config(),
             usage=_SAFE_USAGE,
             now_utc="2020-06-01T00:00:00Z",
-            criterion=monte_carlo_criterion_with_ruin_ceiling(0.05),
+            criterion=monte_carlo_criterion_with_ruin_ceiling(ceiling),
         )
 
         assert updated.state == CandidateState.CANDIDATE_REJECTED.value
@@ -324,14 +379,16 @@ class TestGateReject:
         candidate = _make_candidate_at_sensitivity_passed(
             conn, campaign.id, candidate_id="cand_ruin_off"
         )
-        result = _make_result(dd_p90=2000.0, risk_of_ruin=0.10)
+        result = _make_result()
 
         updated = evaluate_monte_carlo_gate(
             conn,
             campaign=campaign,
             candidate=candidate,
             result=result,
-            real_max_drawdown=1000.0,
+            real_max_drawdown=result.dd_p90 - 1.0,
+            series=_series(),
+            config=_config(),
             usage=_SAFE_USAGE,
             now_utc="2020-06-01T00:00:00Z",
         )
@@ -344,16 +401,19 @@ class TestGateDeterministic:
     (pure, deterministic, per-campaign-configurable criterion)."""
 
     def test_default_criterion_is_pure_and_repeatable(self) -> None:
-        result = _make_result(dd_p90=2000.0)
-        outcomes = {default_monte_carlo_criterion(result, 1800.0) for _ in range(5)}
+        result = _make_result()
+        outcomes = {default_monte_carlo_criterion(result, result.dd_p90 - 200.0) for _ in range(5)}
         assert outcomes == {True}
-        outcomes_fail = {default_monte_carlo_criterion(result, 2200.0) for _ in range(5)}
+        outcomes_fail = {
+            default_monte_carlo_criterion(result, result.dd_p90 + 200.0) for _ in range(5)
+        }
         assert outcomes_fail == {False}
 
     def test_ruin_criterion_is_pure_and_repeatable(self) -> None:
-        result = _make_result(dd_p90=2000.0, risk_of_ruin=0.03)
-        criterion = monte_carlo_criterion_with_ruin_ceiling(0.05)
-        outcomes = {criterion(result, 1000.0) for _ in range(5)}
+        result = _make_result()
+        assert result.risk_of_ruin > 0.0
+        criterion = monte_carlo_criterion_with_ruin_ceiling(result.risk_of_ruin * 2.0)
+        outcomes = {criterion(result, result.dd_p90 - 200.0) for _ in range(5)}
         assert outcomes == {True}
 
     def test_two_campaigns_different_criteria_same_result_diverge_independently(
@@ -371,14 +431,18 @@ class TestGateDeterministic:
         candidate_strict = _make_candidate_at_sensitivity_passed(
             conn, campaign_strict.id, candidate_id="cand_det_strict"
         )
-        result = _make_result(dd_p90=2000.0, risk_of_ruin=0.10)
+        result = _make_result()
+        assert result.risk_of_ruin > 0.0
+        strict_ceiling = result.risk_of_ruin / 2.0
 
         outcome_default = evaluate_monte_carlo_gate(
             conn,
             campaign=campaign_default,
             candidate=candidate_default,
             result=result,
-            real_max_drawdown=1000.0,
+            real_max_drawdown=result.dd_p90 - 1.0,
+            series=_series(),
+            config=_config(),
             usage=_SAFE_USAGE,
             now_utc="2020-06-01T00:00:00Z",
         )
@@ -387,10 +451,12 @@ class TestGateDeterministic:
             campaign=campaign_strict,
             candidate=candidate_strict,
             result=result,
-            real_max_drawdown=1000.0,
+            real_max_drawdown=result.dd_p90 - 1.0,
+            series=_series(),
+            config=_config(),
             usage=_SAFE_USAGE,
             now_utc="2020-06-01T00:00:00Z",
-            criterion=monte_carlo_criterion_with_ruin_ceiling(0.05),
+            criterion=monte_carlo_criterion_with_ruin_ceiling(strict_ceiling),
         )
 
         assert outcome_default.state == CandidateState.MONTE_CARLO_PASSED.value
@@ -415,14 +481,16 @@ class TestOOSLockAndStateBindingPreserved:
             conn, campaign.id, candidate_id="cand_oos_lock"
         )
         oos_count_before = conn.execute("SELECT COUNT(*) FROM oos_results").fetchone()[0]
-        result = _make_result(dd_p90=2000.0)
+        result = _make_result()
 
         evaluate_monte_carlo_gate(
             conn,
             campaign=campaign,
             candidate=candidate,
             result=result,
-            real_max_drawdown=1500.0,
+            real_max_drawdown=result.dd_p90 - 1.0,
+            series=_series(),
+            config=_config(),
             usage=_SAFE_USAGE,
             now_utc="2020-06-01T00:00:00Z",
         )
@@ -488,7 +556,7 @@ class TestOOSLockAndStateBindingPreserved:
             complexity_score=1.0,
             created_at_utc="2020-01-01T00:00:00Z",
         )
-        result = _make_result(dd_p90=2000.0)
+        result = _make_result()
 
         with pytest.raises(IllegalTransitionError):
             evaluate_monte_carlo_gate(
@@ -496,7 +564,9 @@ class TestOOSLockAndStateBindingPreserved:
                 campaign=campaign,
                 candidate=candidate,
                 result=result,
-                real_max_drawdown=1500.0,
+                real_max_drawdown=result.dd_p90 - 1.0,
+                series=_series(),
+                config=_config(),
                 usage=_SAFE_USAGE,
                 now_utc="2020-06-01T00:00:00Z",
             )
@@ -532,7 +602,7 @@ class TestGateAtomicity:
         candidate = _make_candidate_at_sensitivity_passed(
             conn, campaign.id, candidate_id="cand_atomic_1"
         )
-        result = _make_result(dd_p90=2000.0)
+        result = _make_result()
         proxy = _FailAfterSQLProxy(conn, fail_after_substring="UPDATE candidates SET state")
 
         with pytest.raises(RuntimeError, match="simulated failure after"):
@@ -541,7 +611,10 @@ class TestGateAtomicity:
                 campaign=campaign,
                 candidate=candidate,
                 result=result,
-                real_max_drawdown=2500.0,  # would REJECT -- exercises the more complex path
+                # would REJECT -- exercises the more complex path
+                real_max_drawdown=result.dd_p90 + 1.0,
+                series=_series(),
+                config=_config(),
                 usage=_SAFE_USAGE,
                 now_utc="2020-06-01T00:00:00Z",
             )
@@ -563,7 +636,9 @@ class TestGateAtomicity:
             campaign=campaign,
             candidate=reloaded_candidate,
             result=result,
-            real_max_drawdown=2500.0,
+            real_max_drawdown=result.dd_p90 + 1.0,
+            series=_series(),
+            config=_config(),
             usage=_SAFE_USAGE,
             now_utc="2020-06-01T00:00:01Z",
         )
@@ -595,7 +670,7 @@ class TestGateAtomicity:
         candidate = _make_candidate_at_sensitivity_passed(
             conn, campaign.id, candidate_id="cand_atomic_2"
         )
-        result = _make_result(dd_p90=2000.0)
+        result = _make_result()
         proxy = _FailAfterSQLProxy(conn, fail_after_substring="UPDATE campaigns SET state")
 
         with pytest.raises(RuntimeError, match="simulated failure after"):
@@ -604,7 +679,9 @@ class TestGateAtomicity:
                 campaign=campaign,
                 candidate=candidate,
                 result=result,
-                real_max_drawdown=2500.0,
+                real_max_drawdown=result.dd_p90 + 1.0,
+                series=_series(),
+                config=_config(),
                 usage=_SAFE_USAGE,
                 now_utc="2020-06-01T00:00:00Z",
             )
@@ -633,7 +710,9 @@ class TestGateAtomicity:
             campaign=campaign,
             candidate=reloaded_candidate,
             result=result,
-            real_max_drawdown=2500.0,
+            real_max_drawdown=result.dd_p90 + 1.0,
+            series=_series(),
+            config=_config(),
             usage=_SAFE_USAGE,
             now_utc="2020-06-01T00:00:01Z",
         )
@@ -657,7 +736,7 @@ class TestGateAtomicity:
         candidate = _make_candidate_at_sensitivity_passed(
             conn, campaign.id, candidate_id="cand_atomic_3"
         )
-        result = _make_result(dd_p90=2000.0)
+        result = _make_result()
         proxy = _FailAfterSQLProxy(conn, fail_after_substring="INSERT INTO monte_carlo_results")
 
         with pytest.raises(RuntimeError, match="simulated failure after"):
@@ -666,7 +745,9 @@ class TestGateAtomicity:
                 campaign=campaign,
                 candidate=candidate,
                 result=result,
-                real_max_drawdown=1500.0,  # would PASS
+                real_max_drawdown=result.dd_p90 - 1.0,  # would PASS
+                series=_series(),
+                config=_config(),
                 usage=_SAFE_USAGE,
                 now_utc="2020-06-01T00:00:00Z",
             )
@@ -683,7 +764,9 @@ class TestGateAtomicity:
             campaign=campaign,
             candidate=reloaded_candidate,
             result=result,
-            real_max_drawdown=1500.0,
+            real_max_drawdown=result.dd_p90 - 1.0,
+            series=_series(),
+            config=_config(),
             usage=_SAFE_USAGE,
             now_utc="2020-06-01T00:00:01Z",
         )
@@ -703,7 +786,7 @@ class TestGateFailsLoudInsideOpenTransaction:
         candidate = _make_candidate_at_sensitivity_passed(
             conn, campaign.id, candidate_id="cand_nested_guard"
         )
-        result = _make_result(dd_p90=2000.0)
+        result = _make_result()
 
         with db.transaction(conn):
             with pytest.raises(RuntimeError, match="must be called OUTSIDE"):
@@ -712,13 +795,53 @@ class TestGateFailsLoudInsideOpenTransaction:
                     campaign=campaign,
                     candidate=candidate,
                     result=result,
-                    real_max_drawdown=1500.0,
+                    real_max_drawdown=result.dd_p90 - 1.0,
+                    series=_series(),
+                    config=_config(),
                     usage=_SAFE_USAGE,
                     now_utc="2020-06-01T00:00:00Z",
                 )
 
         # No mutation at all -- the guard fired before touching `conn`.
         reloaded = CandidateRepository(conn).get("cand_nested_guard")
+        assert reloaded.state == CandidateState.SENSITIVITY_PASSED.value
+        assert MonteCarloResultRepository(conn).get(candidate.id) is None
+
+    def test_in_transaction_guard_runs_before_aggregate_guard_even_with_tampered_result(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """Fix 3 (resilience SUGGESTION): cheap-before-expensive
+        ordering -- the O(1) `conn.in_transaction` check now runs
+        BEFORE `_validate_monte_carlo_aggregates()`'s full Monte-Carlo
+        re-run. Proven here with a TAMPERED result (which the aggregate
+        guard would otherwise reject) supplied inside an open
+        transaction: the raised error is `RuntimeError` (the cheap
+        guard), never `AggregateMismatchError` (the expensive guard) --
+        if the aggregate guard ran first, it would raise
+        `AggregateMismatchError` instead, since it never even reaches
+        the `in_transaction` check."""
+        campaign = _make_campaign(conn, campaign_id="camp_mc_reorder_guard")
+        candidate = _make_candidate_at_sensitivity_passed(
+            conn, campaign.id, candidate_id="cand_mc_reorder_guard"
+        )
+        honest = _make_result()
+        tampered = dataclasses.replace(honest, dd_p90=honest.dd_p90 + 500.0)
+
+        with db.transaction(conn):
+            with pytest.raises(RuntimeError, match="must be called OUTSIDE"):
+                evaluate_monte_carlo_gate(
+                    conn,
+                    campaign=campaign,
+                    candidate=candidate,
+                    result=tampered,
+                    real_max_drawdown=honest.dd_p90 - 1.0,
+                    series=_series(),
+                    config=_config(),
+                    usage=_SAFE_USAGE,
+                    now_utc="2020-06-01T00:00:00Z",
+                )
+
+        reloaded = CandidateRepository(conn).get("cand_mc_reorder_guard")
         assert reloaded.state == CandidateState.SENSITIVITY_PASSED.value
         assert MonteCarloResultRepository(conn).get(candidate.id) is None
 
@@ -732,14 +855,16 @@ class TestGateFailsLoudInsideOpenTransaction:
         candidate = _make_candidate_at_sensitivity_passed(
             conn, campaign.id, candidate_id="cand_standalone"
         )
-        result = _make_result(dd_p90=2000.0)
+        result = _make_result()
 
         updated = evaluate_monte_carlo_gate(
             conn,
             campaign=campaign,
             candidate=candidate,
             result=result,
-            real_max_drawdown=1500.0,
+            real_max_drawdown=result.dd_p90 - 1.0,
+            series=_series(),
+            config=_config(),
             usage=_SAFE_USAGE,
             now_utc="2020-06-01T00:00:00Z",
         )
@@ -763,7 +888,7 @@ class TestGateEnforcesCampaignLimits:
         candidate = _make_candidate_at_sensitivity_passed(
             conn, campaign.id, candidate_id="cand_limits_exceeded"
         )
-        result = _make_result(dd_p90=2000.0)
+        result = _make_result()
         over_limit_usage = CampaignUsage(
             candidate_count=_LIMITS["max_candidates"] + 1,
             generation=1,
@@ -779,7 +904,9 @@ class TestGateEnforcesCampaignLimits:
                 campaign=campaign,
                 candidate=candidate,
                 result=result,
-                real_max_drawdown=1500.0,  # would otherwise PASS
+                real_max_drawdown=result.dd_p90 - 1.0,  # would otherwise PASS
+                series=_series(),
+                config=_config(),
                 usage=over_limit_usage,
                 now_utc="2020-06-01T00:00:00Z",
             )
@@ -821,7 +948,7 @@ class TestGateCandidateOwnership:
         candidate = _make_candidate_at_sensitivity_passed(
             conn, owning_campaign.id, candidate_id="cand_owner_mismatch"
         )
-        result = _make_result(dd_p90=2000.0)
+        result = _make_result()
 
         with pytest.raises(CandidateOwnershipError):
             evaluate_monte_carlo_gate(
@@ -829,7 +956,9 @@ class TestGateCandidateOwnership:
                 campaign=other_campaign,
                 candidate=candidate,
                 result=result,
-                real_max_drawdown=1500.0,
+                real_max_drawdown=result.dd_p90 - 1.0,
+                series=_series(),
+                config=_config(),
                 usage=_SAFE_USAGE,
                 now_utc="2020-06-01T00:00:00Z",
             )
@@ -842,3 +971,216 @@ class TestGateCandidateOwnership:
         logs = TransitionLogRepository(conn).list_for_campaign(other_campaign.id)
         assert len(logs) == 0
         assert conn.in_transaction is False
+
+
+# Every field `MonteCarloResult` declares, in declared order -- used by
+# `TestAggregateConsistencyGuard.test_each_field_tampered_individually_
+# rejected` below (change `gate-aggregate-trust-hardening`, tasks 8.4/
+# 8.5/8.6). Unlike `WalkForwardResult.fold_windows`/`SensitivityResult.
+# base_params`, EVERY one of these 19 fields is independently
+# detectable: `run_monte_carlo()` stamps `n_simulations`/`seed`/
+# `methods`/`starting_balance` from the TRUSTED `config`/`series`
+# arguments the guard re-runs with (never echoed from the caller-
+# supplied `result`), and every remaining field is a genuine reduction
+# over the re-run's own resampled matrix -- so a tamper on ANY field
+# alone is always caught by the guard's fresh re-run.
+_MC_FIELD_TAMPERS: list[tuple[str, Any]] = [
+    ("n_simulations", lambda r: r.n_simulations + 1),
+    ("seed", lambda r: r.seed + 1),
+    ("methods", lambda r: r.methods[:-1]),
+    ("starting_balance", lambda r: r.starting_balance + 1.0),
+    ("dd_p50", lambda r: r.dd_p50 + 1.0),
+    ("dd_p80", lambda r: r.dd_p80 + 1.0),
+    ("dd_p90", lambda r: r.dd_p90 + 1.0),
+    ("dd_p95", lambda r: r.dd_p95 + 1.0),
+    ("profit_p10", lambda r: r.profit_p10 + 1.0),
+    ("profit_p50", lambda r: r.profit_p50 + 1.0),
+    ("profit_p90", lambda r: r.profit_p90 + 1.0),
+    ("losing_streak_p50", lambda r: r.losing_streak_p50 + 1.0),
+    ("losing_streak_p90", lambda r: r.losing_streak_p90 + 1.0),
+    ("losing_streak_max", lambda r: r.losing_streak_max + 1),
+    ("risk_of_ruin", lambda r: min(r.risk_of_ruin + 0.1, 1.0)),
+    ("expectancy_ci_low", lambda r: r.expectancy_ci_low + 1.0),
+    ("expectancy_ci_mid", lambda r: r.expectancy_ci_mid + 1.0),
+    ("expectancy_ci_high", lambda r: r.expectancy_ci_high + 1.0),
+    ("prob_end_negative", lambda r: min(r.prob_end_negative + 0.1, 1.0)),
+]
+
+
+class TestAggregateConsistencyGuard:
+    """Change `gate-aggregate-trust-hardening`: `_validate_monte_carlo_
+    aggregates()` re-runs `run_monte_carlo(series, config)` and rejects
+    with `AggregateMismatchError` on any mismatch against the supplied
+    `MonteCarloResult`, before any mutation. The gate never calls
+    `rtb.robustness.input.derive_seed()` itself -- the seed lives on
+    `config.seed` alone."""
+
+    def test_honest_result_matches_rerun_and_proceeds_no_false_reject(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_mc_agg_honest")
+        candidate = _make_candidate_at_sensitivity_passed(
+            conn, campaign.id, candidate_id="cand_mc_agg_honest"
+        )
+        result = _make_result()
+
+        updated = evaluate_monte_carlo_gate(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            result=result,
+            real_max_drawdown=result.dd_p90 - 1.0,
+            series=_series(),
+            config=_config(),
+            usage=_SAFE_USAGE,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+
+        assert updated.state == CandidateState.MONTE_CARLO_PASSED.value
+
+    def test_tampered_dd_p90_rejected_before_any_mutation(self, conn: sqlite3.Connection) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_mc_agg_dd_p90")
+        candidate = _make_candidate_at_sensitivity_passed(
+            conn, campaign.id, candidate_id="cand_mc_agg_dd_p90"
+        )
+        honest = _make_result()
+        tampered = dataclasses.replace(honest, dd_p90=honest.dd_p90 + 500.0)
+
+        with pytest.raises(AggregateMismatchError):
+            evaluate_monte_carlo_gate(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                result=tampered,
+                real_max_drawdown=honest.dd_p90 - 1.0,
+                series=_series(),
+                config=_config(),
+                usage=_SAFE_USAGE,
+                now_utc="2020-06-01T00:00:00Z",
+            )
+
+        reloaded = CandidateRepository(conn).get("cand_mc_agg_dd_p90")
+        assert reloaded.state == CandidateState.SENSITIVITY_PASSED.value
+        assert MonteCarloResultRepository(conn).get(candidate.id) is None
+        assert conn.in_transaction is False
+
+    @pytest.mark.parametrize("field, tamper", _MC_FIELD_TAMPERS)
+    def test_each_field_tampered_individually_rejected(
+        self, conn: sqlite3.Connection, field: str, tamper
+    ) -> None:
+        """Task 8.5/8.6: every one of the 19 compared fields, tampered
+        individually, is rejected. `seed` (task 8.6) is covered by this
+        SAME generic parametrized path -- there is no separate check,
+        proving it goes through the identical guard as every other
+        field."""
+        campaign = _make_campaign(conn, campaign_id=f"camp_mc_agg_{field}")
+        candidate = _make_candidate_at_sensitivity_passed(
+            conn, campaign.id, candidate_id=f"cand_mc_agg_{field}"
+        )
+        honest = _make_result()
+        tampered = dataclasses.replace(honest, **{field: tamper(honest)})
+
+        with pytest.raises(AggregateMismatchError):
+            evaluate_monte_carlo_gate(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                result=tampered,
+                real_max_drawdown=honest.dd_p90 - 1.0,
+                series=_series(),
+                config=_config(),
+                usage=_SAFE_USAGE,
+                now_utc="2020-06-01T00:00:00Z",
+            )
+
+        reloaded = CandidateRepository(conn).get(f"cand_mc_agg_{field}")
+        assert reloaded.state == CandidateState.SENSITIVITY_PASSED.value
+        assert MonteCarloResultRepository(conn).get(candidate.id) is None
+
+    def test_config_seed_none_launders_engine_value_error(self, conn: sqlite3.Connection) -> None:
+        """Task 8.7: `config.seed=None` -- the engine's `ValueError` is
+        laundered to `AggregateMismatchError`, never a bare `ValueError`;
+        the guard MUST NOT call `derive_seed()` itself (design decision
+        1) -- if it did, this call would silently succeed with a
+        derived seed instead of failing closed on the caller's own
+        unset `config.seed`."""
+        campaign = _make_campaign(conn, campaign_id="camp_mc_agg_seed_none")
+        candidate = _make_candidate_at_sensitivity_passed(
+            conn, campaign.id, candidate_id="cand_mc_agg_seed_none"
+        )
+        honest = _make_result()
+        no_seed_config = _config(seed=None)
+
+        with pytest.raises(AggregateMismatchError):
+            evaluate_monte_carlo_gate(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                result=honest,
+                real_max_drawdown=honest.dd_p90 - 1.0,
+                series=_series(),
+                config=no_seed_config,
+                usage=_SAFE_USAGE,
+                now_utc="2020-06-01T00:00:00Z",
+            )
+
+        reloaded = CandidateRepository(conn).get("cand_mc_agg_seed_none")
+        assert reloaded.state == CandidateState.SENSITIVITY_PASSED.value
+        assert MonteCarloResultRepository(conn).get(candidate.id) is None
+
+    def test_guard_runs_before_transaction_zero_sql_executed(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_mc_agg_zero_sql")
+        candidate = _make_candidate_at_sensitivity_passed(
+            conn, campaign.id, candidate_id="cand_mc_agg_zero_sql"
+        )
+        honest = _make_result()
+        tampered = dataclasses.replace(honest, dd_p90=honest.dd_p90 + 500.0)
+        proxy = _NoSQLProxy(conn)
+
+        with pytest.raises(AggregateMismatchError):
+            evaluate_monte_carlo_gate(
+                proxy,
+                campaign=campaign,
+                candidate=candidate,
+                result=tampered,
+                real_max_drawdown=honest.dd_p90 - 1.0,
+                series=_series(),
+                config=_config(),
+                usage=_SAFE_USAGE,
+                now_utc="2020-06-01T00:00:00Z",
+            )
+
+    def test_existing_structural_guards_remain_unaffected(self, conn: sqlite3.Connection) -> None:
+        """Task 8.9: re-running the ownership/campaign-limits/atomicity
+        behaviors (already exercised end-to-end by the classes above,
+        now all threaded with `series=`/`config=`) confirms the new
+        aggregate guard is additive -- e.g. ownership is STILL checked
+        BEFORE the aggregate guard even runs, so a mismatched-ownership
+        call raises `CandidateOwnershipError`, not
+        `AggregateMismatchError`, even when `result` is ALSO tampered."""
+        owning_campaign = _make_campaign(conn, campaign_id="camp_mc_agg_ownership_first")
+        other_campaign = _make_campaign(conn, campaign_id="camp_mc_agg_ownership_other")
+        candidate = _make_candidate_at_sensitivity_passed(
+            conn, owning_campaign.id, candidate_id="cand_mc_agg_ownership_first"
+        )
+        honest = _make_result()
+        tampered = dataclasses.replace(honest, dd_p90=honest.dd_p90 + 500.0)
+
+        with pytest.raises(CandidateOwnershipError):
+            evaluate_monte_carlo_gate(
+                conn,
+                campaign=other_campaign,
+                candidate=candidate,
+                result=tampered,
+                real_max_drawdown=honest.dd_p90 - 1.0,
+                series=_series(),
+                config=_config(),
+                usage=_SAFE_USAGE,
+                now_utc="2020-06-01T00:00:00Z",
+            )
+
+        reloaded = CandidateRepository(conn).get("cand_mc_agg_ownership_first")
+        assert reloaded.state == CandidateState.SENSITIVITY_PASSED.value
+        assert MonteCarloResultRepository(conn).get(candidate.id) is None

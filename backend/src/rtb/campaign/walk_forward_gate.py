@@ -45,6 +45,20 @@ argument; it applies here unchanged).
      `fold_results` length mismatch, so a caller cannot evade the
      `fold_windows` half of this check with an empty-or-confined
      `fold_windows` alongside an OOS-crossing `fold_results`.
+  0.6. Aggregate-consistency guard (change `gate-aggregate-trust-
+     hardening`, `_validate_walk_forward_aggregates()`): recomputes
+     `build_walk_forward_result(result.fold_windows, result.fold_results)`
+     -- the SAME pure builder, no formula reimplementation -- and
+     rejects with `AggregateMismatchError` (exact frozen-dataclass
+     equality, no tolerance) if the recompute does not equal the
+     caller-supplied `result`. This gate MUST NOT gate on
+     self-reported aggregates (`total_net_profit`,
+     `profitable_fold_fraction`, `max_fold_profit_share`, etc.) alone
+     -- a hand-set aggregate that the folds themselves do not produce
+     must never drive `WALK_FORWARD_PASSED`. Pure, no DB access, no
+     mutation. Never lets a `rtb.walkforward.errors.WalkForwardError`
+     escape this module (same claim as the confinement guard above):
+     laundered into `AggregateMismatchError`.
   1. Fail-loud guard: raises `RuntimeError` immediately -- before
      touching `conn` at all -- if `conn` is ALREADY inside an open
      transaction.
@@ -111,10 +125,12 @@ import sqlite3
 from collections.abc import Callable
 
 from rtb.campaign.errors import (
+    AggregateMismatchError,
     CampaignClosedError,
     CandidateOwnershipError,
     FoldConfinementError,
     IllegalTransitionError,
+    _raise_if_aggregate_mismatch,
 )
 from rtb.campaign.limits import CampaignUsage, enforce_campaign_limits
 from rtb.campaign.states import CANDIDATE_TRANSITIONS, CampaignState, CandidateState
@@ -132,7 +148,7 @@ from rtb.walkforward.config import (
 )
 from rtb.walkforward.errors import WalkForwardError
 from rtb.walkforward.folds import parse_utc_date
-from rtb.walkforward.models import WalkForwardResult
+from rtb.walkforward.models import WalkForwardResult, build_walk_forward_result
 
 __all__ = [
     "WalkForwardCriterion",
@@ -273,6 +289,34 @@ def _validate_fold_confinement(campaign: Campaign, result: WalkForwardResult) ->
         ) from exc
 
 
+def _validate_walk_forward_aggregates(candidate: Candidate, result: WalkForwardResult) -> None:
+    """Aggregate-consistency guard (change `gate-aggregate-trust-
+    hardening`): recompute ground truth via the existing pure builder
+    `build_walk_forward_result(result.fold_windows, result.fold_results)`
+    -- no formula reimplementation -- and raise `AggregateMismatchError`
+    if the recompute does not equal `result` (NaN-aware field-by-field
+    equality via the shared `rtb.campaign.errors.
+    _raise_if_aggregate_mismatch()` helper -- Fix 2/Fix 6). Pure, no DB
+    access, no mutation; runs BEFORE any state mutation (module
+    docstring step 0.6).
+
+    Never lets a `rtb.walkforward.errors.WalkForwardError` (e.g.
+    `FoldWindowError` on an empty or length-mismatched `fold_results`)
+    escape this module -- laundered into `AggregateMismatchError`,
+    mirroring `_validate_fold_confinement()`'s own type-laundering
+    discipline."""
+    try:
+        fresh = build_walk_forward_result(result.fold_windows, result.fold_results)
+    except WalkForwardError as exc:
+        raise AggregateMismatchError(
+            f"walk-forward aggregate-consistency guard for candidate "
+            f"{candidate.candidate_id!r}: the supplied WalkForwardResult could not be "
+            f"recomputed from its own fold_windows/fold_results: {exc}"
+        ) from exc
+
+    _raise_if_aggregate_mismatch("walk-forward", candidate.candidate_id, fresh, result)
+
+
 def evaluate_walk_forward_gate(
     conn: sqlite3.Connection,
     *,
@@ -308,6 +352,8 @@ def evaluate_walk_forward_gate(
         )
 
     _validate_fold_confinement(campaign, result)
+
+    _validate_walk_forward_aggregates(candidate, result)
 
     if conn.in_transaction:
         raise RuntimeError(

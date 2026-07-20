@@ -62,6 +62,31 @@ half-state" argument; it applies here unchanged).
      `walk_forward_gate._validate_fold_confinement()`'s reasoning
      exactly, adapted for sensitivity's single shared in-sample window
      instead of N per-fold windows).
+  0.6. Aggregate-consistency guard (change `gate-aggregate-trust-
+     hardening`, `_validate_sensitivity_aggregates()`): `max_neighbor_
+     profit_degradation` is a REQUIRED keyword-only parameter of
+     `evaluate_sensitivity_gate()` (Fix 1, no default -- a campaign
+     configuring a non-default `SensitivityConfig.max_neighbor_profit_
+     degradation` that a caller forgets to forward would otherwise
+     silently recompute against the WRONG threshold and false-reject
+     every honest result). This guard validates the TRUSTED value is
+     within `(0, 1]` fail-closed FIRST -- raising a plain `ValueError`
+     (Fix 4: an out-of-range trusted threshold is a caller/config
+     programming error, not a result-aggregate mismatch) -- then
+     recomputes `build_sensitivity_result(result.base_params,
+     result.grid_points, result.point_results, max_neighbor_profit_
+     degradation=<trusted>)` -- NEVER `result.neighbor_degradation_
+     threshold` -- and rejects with `AggregateMismatchError`
+     (NaN-aware field-by-field equality via the shared
+     `rtb.campaign.errors._raise_if_aggregate_mismatch()` helper) if
+     the recompute does not equal the caller-supplied `result`.
+     Because the recomputed threshold equals the TRUSTED value, this
+     same equality check also closes the "inflated self-reported
+     `neighbor_degradation_threshold`" gap: a caller cannot buy a pass
+     by inflating that field alone. Pure, no DB access, no mutation.
+     Never lets a `rtb.sensitivity.errors.SensitivityError` (covers
+     `GridSpecError`) escape this module -- laundered into
+     `AggregateMismatchError`.
   1. Fail-loud guard: raises `RuntimeError` immediately -- before
      touching `conn` at all -- if `conn` is ALREADY inside an open
      transaction.
@@ -130,16 +155,21 @@ import sqlite3
 from collections.abc import Callable
 
 from rtb.campaign.errors import (
+    AggregateMismatchError,
     CampaignClosedError,
     CandidateOwnershipError,
     IllegalTransitionError,
     SensitivityEvidenceError,
+    _raise_if_aggregate_mismatch,
 )
 from rtb.campaign.limits import CampaignUsage, enforce_campaign_limits
 from rtb.campaign.states import CANDIDATE_TRANSITIONS, CampaignState, CandidateState
-from rtb.sensitivity.config import DEFAULT_MIN_ROBUST_POINT_FRACTION, SensitivityConfig
+from rtb.sensitivity.config import (
+    DEFAULT_MIN_ROBUST_POINT_FRACTION,
+    SensitivityConfig,
+)
 from rtb.sensitivity.errors import SensitivityError
-from rtb.sensitivity.models import SensitivityResult
+from rtb.sensitivity.models import SensitivityResult, build_sensitivity_result
 from rtb.storage.campaigns import (
     Campaign,
     Candidate,
@@ -360,6 +390,59 @@ def _validate_sensitivity_evidence(
         )
 
 
+def _validate_sensitivity_aggregates(
+    candidate: Candidate, result: SensitivityResult, max_neighbor_profit_degradation: float
+) -> None:
+    """Aggregate-consistency guard (change `gate-aggregate-trust-
+    hardening`): validates the TRUSTED `max_neighbor_profit_degradation`
+    is within `(0, 1]` fail-closed FIRST -- raising a plain `ValueError`
+    (Fix 4: an out-of-range TRUSTED threshold is a caller/config
+    programming error, not a result-aggregate mismatch, so it is never
+    `AggregateMismatchError`) -- then recomputes
+    `build_sensitivity_result(result.base_params, result.grid_points,
+    result.point_results, max_neighbor_profit_degradation=<trusted>)` --
+    NEVER `result.neighbor_degradation_threshold` -- and raises
+    `AggregateMismatchError` if the recompute does not equal `result`
+    (NaN-aware field-by-field equality, all 8 fields, via the shared
+    `rtb.campaign.errors._raise_if_aggregate_mismatch()` helper -- Fix
+    2/Fix 6). Pure, no DB access, no mutation; runs BEFORE any state
+    mutation (module docstring step 0.6).
+
+    Because the recomputed `neighbor_degradation_threshold` equals the
+    TRUSTED value passed in here (never the caller's self-reported
+    field), an inflated `result.neighbor_degradation_threshold` cannot
+    buy a pass: the recompute will disagree on that field alone if
+    nothing else.
+
+    Never lets a `rtb.sensitivity.errors.SensitivityError` (covers
+    `GridSpecError` from an empty or length-mismatched
+    `point_results`/`grid_points`) escape this module -- laundered into
+    `AggregateMismatchError`."""
+    if not (0.0 < max_neighbor_profit_degradation <= 1.0):
+        raise ValueError(
+            "sensitivity aggregate-consistency guard: the trusted "
+            f"max_neighbor_profit_degradation must be within (0, 1], got "
+            f"{max_neighbor_profit_degradation!r} -- refusing to evaluate candidate "
+            f"{candidate.candidate_id!r} against an out-of-range trusted threshold"
+        )
+
+    try:
+        fresh = build_sensitivity_result(
+            result.base_params,
+            result.grid_points,
+            result.point_results,
+            max_neighbor_profit_degradation=max_neighbor_profit_degradation,
+        )
+    except SensitivityError as exc:
+        raise AggregateMismatchError(
+            f"sensitivity aggregate-consistency guard for candidate "
+            f"{candidate.candidate_id!r}: the supplied SensitivityResult could not be "
+            f"recomputed from its own base_params/grid_points/point_results: {exc}"
+        ) from exc
+
+    _raise_if_aggregate_mismatch("sensitivity", candidate.candidate_id, fresh, result)
+
+
 def evaluate_sensitivity_gate(
     conn: sqlite3.Connection,
     *,
@@ -368,6 +451,7 @@ def evaluate_sensitivity_gate(
     result: SensitivityResult,
     evaluation_from_utc: str,
     evaluation_to_utc: str,
+    max_neighbor_profit_degradation: float,
     usage: CampaignUsage,
     now_utc: str,
     criterion: SensitivityCriterion = default_sensitivity_criterion,
@@ -378,6 +462,19 @@ def evaluate_sensitivity_gate(
     `default_sensitivity_criterion`), drive the resulting
     `SENSITIVITY_PASSED`/`CANDIDATE_REJECTED` transition, and persist the
     evaluation. Returns the updated `Candidate` on success.
+
+    `max_neighbor_profit_degradation` is REQUIRED (Fix 1, no default --
+    matching the Monte-Carlo gate's required `series`/`config`
+    pattern): it is the TRUSTED threshold `_validate_sensitivity_
+    aggregates()` recomputes `result` against -- NEVER `result.
+    neighbor_degradation_threshold`, which is only ever self-reported by
+    the caller (change `gate-aggregate-trust-hardening`). The caller
+    MUST forward the campaign's own `SensitivityConfig.max_neighbor_
+    profit_degradation` here; a caller that silently falls back to a
+    module-level default for a campaign configuring a non-default
+    threshold would false-reject EVERY honest result (the recompute
+    would use the wrong threshold and disagree with the supplied
+    `result` on every field derived from it).
 
     `evaluation_from_utc`/`evaluation_to_utc` is the SAME in-sample
     window every grid point in `result` was backtested over (sensitivity
@@ -410,6 +507,8 @@ def evaluate_sensitivity_gate(
         evaluation_from_utc=evaluation_from_utc,
         evaluation_to_utc=evaluation_to_utc,
     )
+
+    _validate_sensitivity_aggregates(candidate, result, max_neighbor_profit_degradation)
 
     if conn.in_transaction:
         raise RuntimeError(
