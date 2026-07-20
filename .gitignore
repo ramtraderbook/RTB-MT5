@@ -47,6 +47,9 @@ MQL5/Logs/
 terminal.ini
 *.set
 
+# --- Backend runtime artifacts (tester job dirs, per-fold/per-point reports) ---
+backend/var/
+
 # --- Frontend (placeholder, Phase 8 will expand) ---
 node_modules/
 frontend/dist/
