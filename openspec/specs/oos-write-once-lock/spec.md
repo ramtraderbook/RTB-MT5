@@ -30,7 +30,7 @@ Train, validation, locked-OOS, and walk-forward date windows MUST be set once at
 - THEN it is rejected with an explicit error and no candidate is created or mutated
 
 ### Requirement: The Locked OOS May Be Evaluated At Most Once Per Campaign
-An OOS evaluation (pass or fail) MUST be recorded for at most one candidate per campaign. Any second attempt, for the same or a different candidate, MUST be rejected once an `oos_results` row exists for that campaign.
+An OOS evaluation (pass or fail) MUST be recorded for at most one candidate per campaign. Any second attempt, for the same or a different candidate, MUST be rejected once an `oos_results` row exists for that campaign. Recording an OOS evaluation — the `oos_results` insert together with the associated candidate/campaign state transition and transition-log write — MUST occur atomically: any failure mid-sequence MUST roll back the entire recording, leaving no `oos_results` row and no partial candidate/campaign state change.
 
 #### Scenario: First OOS evaluation succeeds
 - GIVEN a campaign with no recorded OOS result
@@ -46,6 +46,11 @@ An OOS evaluation (pass or fail) MUST be recorded for at most one candidate per 
 - GIVEN a candidate's OOS result is already recorded
 - WHEN the same evaluation is retried with identical inputs
 - THEN it is rejected identically — identical inputs grant no exception
+
+#### Scenario: Mid-sequence failure during recording rolls back completely
+- GIVEN a campaign with no recorded OOS result
+- WHEN the transition-log write fails after the `oos_results` insert succeeded, but before the transaction commits
+- THEN the whole recording rolls back — no `oos_results` row exists, candidate/campaign state is unchanged, and a subsequent correctly-formed attempt is still treated as the campaign's first OOS evaluation
 
 ### Requirement: Touching the OOS Closes Candidate Generation for the Campaign
 Once an `oos_results` row exists for a campaign, any request to generate a new candidate MUST be rejected, regardless of whether the recorded OOS outcome was pass or fail.
@@ -90,6 +95,32 @@ The schema MUST enforce write-once at the SQL level (triggers rejecting `UPDATE`
 - GIVEN a process restarts between candidate optimization and OOS evaluation
 - WHEN the repository resumes work
 - THEN it reads `oos_results` presence from the DB (source of truth) and correctly refuses further candidate generation or a second OOS evaluation
+
+### Requirement: record_oos_result Validates Candidate-Campaign Ownership With a Typed Error
+
+`record_oos_result` MUST validate that the candidate's `campaign_id` equals the target campaign's `id` before recording. A mismatch MUST raise a typed domain error (not a raw `IntegrityError`) and MUST NOT write any row.
+
+#### Scenario: candidate belongs to a different campaign
+
+- GIVEN a candidate whose `campaign_id` does not match the campaign passed to `record_oos_result`
+- WHEN recording is attempted
+- THEN a typed ownership error is raised, no `oos_results` row is written, and no raw database error leaks to the caller
+
+### Requirement: oos_results INSERT Is Validated at the Database Layer
+
+The schema MUST enforce, via an INSERT-side trigger on `oos_results`, that the referenced `candidate_id` belongs to the referenced `campaign_id` AND that the candidate is in the `OPTIMIZED` state at insert time. This closes the raw-SQL bypass where a direct two-statement sequence (insert `passed=1` evidence, then update state) could fabricate a pass outside the application layer.
+
+#### Scenario: raw INSERT with mismatched campaign_id is blocked
+
+- GIVEN a candidate belonging to campaign A
+- WHEN a raw `INSERT INTO oos_results` references campaign B with that candidate's id
+- THEN the trigger raises, the statement fails, and no row is written
+
+#### Scenario: raw INSERT for a non-OPTIMIZED candidate is blocked
+
+- GIVEN a candidate not in `OPTIMIZED` state
+- WHEN a raw `INSERT INTO oos_results` references that candidate
+- THEN the trigger raises, the statement fails, and no row is written
 
 ### Requirement: Migration Is Additive and Forward-Only
 New tables (`campaigns`, `candidates`, `data_windows`, `oos_results`) and triggers MUST be added via an additive, forward-only migration consistent with the `strategy-persistence` schema-versioning rules; existing Phase 1-3 tables and data MUST remain untouched.

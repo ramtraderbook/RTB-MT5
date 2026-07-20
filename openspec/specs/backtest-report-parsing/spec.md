@@ -26,6 +26,28 @@ The parser MUST extract the report's deal list into a sequence of frozen per-dea
 - WHEN the parser processes it
 - THEN it returns exactly N deal records with fields matching the fixture data
 
+### Requirement: Ambiguous Grouped-Separator Numbers Fail Closed
+
+A numeric field value matching the ambiguous grouped-comma pattern (digits, a comma, exactly three trailing digits, and NO decimal point — e.g. `"1,234"`) is ambiguous between a thousands-grouped integer and an alternate locale convention. The parser MUST reject such a value with an explicit parsing error rather than silently guessing either interpretation. The true real-terminal number format will be confirmed later against a captured report; until then, ambiguous values fail closed.
+
+#### Scenario: ambiguous grouped number is rejected
+
+- GIVEN a report field value `"1,234"` with no decimal point
+- WHEN the parser processes it
+- THEN it raises an explicit parsing error and returns no metrics/deals result for that field — it MUST NOT silently interpret it as `1234`
+
+#### Scenario: unambiguous decimal-grouped value still parses
+
+- GIVEN a report field value `"1,234.56"` (comma grouping WITH a decimal point)
+- WHEN the parser processes it
+- THEN it is accepted and parsed as `1234.56`, since the decimal point removes the ambiguity
+
+#### Scenario: plain ungrouped number still parses
+
+- GIVEN a report field value `"1234"` with no separator
+- WHEN the parser processes it
+- THEN it is accepted and parsed as `1234`
+
 ### Requirement: Malformed or Unrecognized Reports Fail Explicitly
 
 The parser MUST raise an explicit parse error when the report is missing, empty, or does not match the expected structured format; it MUST NOT return partial or default-filled results silently.

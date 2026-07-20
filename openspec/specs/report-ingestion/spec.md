@@ -18,9 +18,25 @@ The system MUST persist a parsed `BacktestReport`'s summary metrics as a `backte
 - THEN a `backtests` row is created linking the summary metrics to strategy_id + magic_number
 - AND exactly N `deals` rows are created, each linked to the same `backtests` row
 
+### Requirement: Ingestion Is Atomic
+
+The `backtests` row and ALL of its `deals` rows MUST be persisted within a single transaction (see `storage-transactions`). A failure at any point during ingestion MUST leave neither the `backtests` row nor any of its `deals` rows committed — never a `backtests` row with zero or partial deals.
+
+#### Scenario: mid-ingest failure leaves nothing committed
+
+- GIVEN a parsed `BacktestReport` with N deals being ingested
+- WHEN a simulated failure ("database is locked") occurs after the `backtests` row insert but before all `deals` rows are written
+- THEN the transaction rolls back and neither the `backtests` row nor any `deals` row for that run exists afterward
+
+#### Scenario: successful ingestion is all-or-nothing visible
+
+- GIVEN ingestion of a report with N deals completes without error
+- WHEN the caller reads the run back
+- THEN the `backtests` row and all N `deals` rows are visible together — never one without the other
+
 ### Requirement: Ingestion Is Idempotent Per Run Identity
 
-The system MUST compute a run identity from `strategy_id + magic_number + hash(params/report content)`. Re-ingesting a report that produces the same run identity MUST NOT create a duplicate `backtests` row or duplicate `deals` rows (upsert or no-op). A report whose params, dates, or content differ MUST be treated as a distinct new run.
+The system MUST compute a run identity from `strategy_id + magic_number + hash(params/report content)`. Re-ingesting a report that produces the same run identity MUST NOT create a duplicate `backtests` row or duplicate `deals` rows (upsert or no-op). A report whose params, dates, or content differ MUST be treated as a distinct new run. The idempotency short-circuit MUST only match a prior run that is COMPLETE (a `backtests` row together with its full `deals` set); it MUST NOT treat a bare `backtests` row lacking deals as satisfying idempotency.
 
 #### Scenario: re-ingesting identical report is a no-op
 
@@ -35,6 +51,12 @@ The system MUST compute a run identity from `strategy_id + magic_number + hash(p
 - WHEN the caller ingests a report for the same strategy_id S and magic_number M but with different EA parameters or date range
 - THEN a new `backtests` row is created with a distinct run identity
 - AND its deals are stored separately from the prior run's deals
+
+#### Scenario: idempotency check ignores an incomplete prior run
+
+- GIVEN a run identity for which no complete prior run exists (defense-in-depth: the atomic ingestion requirement above prevents this state from arising, but the check does not trust that alone)
+- WHEN the caller ingests a report for that run identity
+- THEN ingestion proceeds as a fresh run rather than short-circuiting as a no-op
 
 ### Requirement: Per-Deal Granularity Is Fully Preserved
 

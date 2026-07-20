@@ -6,6 +6,34 @@ Builds a tester-section-only terminal `.ini` and EA `.set`, launches one backtes
 
 ## Requirements
 
+### Requirement: Numeric/Enum Fields Reject Invalid Runtime Values
+
+The `deposit`, `leverage`, and `model` (tester model/account-type) parameters MUST be validated at runtime as strictly numeric (`deposit`, `leverage`) or a valid enum member (`model`); non-numeric or invalid values MUST be rejected before config generation. This structurally prevents string/CRLF injection through these fields, matching the existing control-character rejection applied to the string-typed fields.
+
+#### Scenario: CRLF-injected deposit value rejected
+
+- GIVEN a backtest request with `deposit="10000\r\nExtraKey=evil"`
+- WHEN the request is validated
+- THEN it is rejected with an explicit error before any `.ini` content is generated
+
+#### Scenario: non-numeric leverage rejected
+
+- GIVEN a backtest request with `leverage="abc"`
+- WHEN the request is validated
+- THEN it is rejected with an explicit error
+
+#### Scenario: invalid model enum value rejected
+
+- GIVEN a backtest request with a `model` value outside the valid tester-model enum
+- WHEN the request is validated
+- THEN it is rejected with an explicit error
+
+#### Scenario: valid numeric/enum values pass through
+
+- GIVEN a backtest request with `deposit=10000`, `leverage=100`, and a valid `model` enum value
+- WHEN the request is validated
+- THEN validation succeeds and config generation proceeds normally
+
 ### Requirement: Generated Config Contains Tester Section Only
 
 The config generator MUST emit an `.ini` containing only the `[Tester]` section (and required non-trading terminal bootstrap keys); it MUST NOT emit any live-trading, account-login, or auto-trading-enable configuration.

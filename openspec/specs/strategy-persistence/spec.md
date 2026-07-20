@@ -40,6 +40,16 @@ The system MUST apply schema migrations in increasing `schema_version` order and
 - WHEN the storage layer initializes
 - THEN it raises an explicit error and does not modify the database
 
+### Requirement: Migration Failure Leaves the Schema Consistent
+
+Migrations MUST apply per the `storage-transactions` atomicity guarantee. A partial migration failure MUST NOT leave a partial schema; `schema_version` MUST remain at its pre-migration value, and the database MUST remain openable on a subsequent connect, with the migration safely retryable.
+
+#### Scenario: partial migration failure does not brick the database
+
+- GIVEN a database at `schema_version` N
+- WHEN the migration to N+1 fails after creating some but not all of its schema objects
+- THEN `schema_version` remains N, no partial objects from the failed migration exist, and a subsequent connect reopens the database and can retry the migration without a "table already exists" error
+
 ### Requirement: Strategies Are Registered With Identity Fields
 
 The system MUST allow creating a `strategies` row with `strategy_id`, `magic_number`, `symbol`, `timeframe`, and `version`, and MUST allow reading a strategy back by `strategy_id` (returning all versions of that lineage).
@@ -62,6 +72,16 @@ The system MUST allow creating a `strategies` row with `strategy_id`, `magic_num
 - GIVEN a `strategies` row already exists with a given `magic_number`
 - WHEN the caller attempts to register another strategy (any strategy_id/version) with that same `magic_number`
 - THEN the system raises an explicit error and does not create a second row
+
+### Requirement: register() Handles a Concurrent-Duplicate Race With a Typed Error
+
+If a concurrent insert wins a race on `(strategy_id, version)` or `magic_number` uniqueness between the pre-check and the insert (TOCTOU), `register()` MUST catch the resulting database-level constraint violation and raise the same typed domain error used for the non-concurrent duplicate case. It MUST NOT let a raw `IntegrityError` leak to the caller.
+
+#### Scenario: concurrent duplicate insert race raises a typed error
+
+- GIVEN two concurrent `register()` calls for the same `(strategy_id, version)`
+- WHEN both proceed past an initial uniqueness check and one insert wins the race
+- THEN the losing call raises the same typed duplicate-registration error as a synchronous duplicate attempt, not a raw `IntegrityError`
 
 ### Requirement: A New Strategy Version Is a New Row Sharing Strategy-ID Lineage
 

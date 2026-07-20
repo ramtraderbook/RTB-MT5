@@ -6,6 +6,22 @@ Stores an explicitly approved baseline metric set per strategy and compares newl
 
 ## Requirements
 
+### Requirement: Approve Is Atomic (Demote + Promote)
+
+Approving a new baseline MUST demote the previous active baseline (if any) and promote the new run's analytics within a single transaction (see `storage-transactions`). A failure during promote MUST roll back the demote as well — a strategy MUST NEVER be left with zero active baselines as a side effect of a failed approval.
+
+#### Scenario: promote failure rolls back the demote
+
+- GIVEN strategy_id S has an active baseline from run A
+- WHEN the caller approves run B as the new baseline and the promote step fails mid-sequence
+- THEN the transaction rolls back, run A remains the active baseline, and the strategy is never left with no active baseline
+
+#### Scenario: successful approve leaves exactly one active baseline
+
+- GIVEN strategy_id S has an active baseline from run A
+- WHEN the caller approves run B and both demote and promote succeed
+- THEN run B is the sole active baseline for strategy_id S and run A's baseline is no longer active
+
 ### Requirement: Exactly One Active Baseline Per Strategy, Set by Manual Approval Only
 
 The system MUST allow a caller to explicitly approve a `backtests` run's analytics as the active baseline for a `strategy_id`. At most one baseline MUST be active per `strategy_id` at any time. The system MUST NOT auto-promote the best-performing run as a baseline; approval MUST always be an explicit caller action.

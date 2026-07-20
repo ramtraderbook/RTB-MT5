@@ -24,6 +24,22 @@ Enforces mandatory per-campaign resource budgets so unbounded search ("keep tryi
 - WHEN creation is attempted
 - THEN it is rejected with an explicit error
 
+### Requirement: CAMPAIGN_REJECTED and Its Audit Row Are Written Atomically
+
+When a limit breach moves a campaign to `CAMPAIGN_REJECTED`, the state transition and the recorded audit/reason row MUST be written within a single transaction (see `storage-transactions`). A failure mid-sequence MUST roll back both, leaving the campaign in its prior state with no orphaned audit row.
+
+#### Scenario: audit-row write failure rolls back the rejection
+
+- GIVEN a campaign that has exhausted `max_candidates`
+- WHEN the `CAMPAIGN_REJECTED` transition succeeds but the audit-row write fails before commit
+- THEN the transaction rolls back — the campaign remains in its prior state (not `CAMPAIGN_REJECTED`) and no orphaned audit row exists
+
+#### Scenario: retry after rollback produces a consistent outcome
+
+- GIVEN the rejection+audit write rolled back due to a transient failure
+- WHEN the limit check is retried
+- THEN the campaign transitions to `CAMPAIGN_REJECTED` with exactly one matching audit row, never a duplicate or partial one
+
 ### Requirement: Exceeding Any Limit Deterministically Rejects the Campaign
 The system MUST check the relevant limit before performing the action that would exceed it, and MUST transition the campaign to `CAMPAIGN_REJECTED` (with a recorded reason) instead of performing that action.
 

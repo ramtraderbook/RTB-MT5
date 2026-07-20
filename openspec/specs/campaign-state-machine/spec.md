@@ -41,6 +41,22 @@ Campaign state transitions reflect the aggregate progression of candidate genera
 - WHEN any candidate's `OUT_OF_SAMPLE_PASSED` transition is attempted (pass or fail)
 - THEN an `oos_results` row is inserted before the candidate state transition is evaluated, marking the campaign as "OOS-closed" via row existence
 
+### Requirement: State Transitions Persist Atomically
+
+A candidate or campaign state transition — including any associated row writes such as the OOS-closure `oos_results` insert — MUST be persisted within a single transaction (see `storage-transactions`). A failure mid-sequence MUST roll back the entire transition, leaving the prior, last-legal state intact rather than a torn/partial transition.
+
+#### Scenario: transition failure rolls back to the prior legal state
+
+- GIVEN a candidate in `COMPILED`
+- WHEN the `SMOKE_TEST_PASSED` transition is being persisted and a failure occurs mid-sequence
+- THEN the transaction rolls back and the candidate remains in `COMPILED`, not left in an undefined or partially-written state
+
+#### Scenario: OOS-touch transition failure leaves no orphaned oos_results row
+
+- GIVEN a campaign in `ACTIVE` with no `oos_results` row
+- WHEN the `OUT_OF_SAMPLE_PASSED` transition's row writes fail partway
+- THEN the transaction rolls back — no `oos_results` row exists and the campaign remains OOS-open, consistent with `oos-write-once-lock`
+
 ### Requirement: Only Table-Defined Transitions Succeed
 A single transition table is the sole source of truth for legality. Any transition (candidate or campaign) absent from the table, or attempted from a terminal state, MUST be rejected with an explicit error and MUST NOT mutate state.
 
