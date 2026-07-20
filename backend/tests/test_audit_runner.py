@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import types
 from datetime import UTC, datetime
 
 import pytest
@@ -278,6 +279,27 @@ def _raw_deal(fake: FakeMT5, **kwargs: object):
     }
     defaults.update(kwargs)
     return _RawDeal(**defaults)
+
+
+def _with_date_aware_history(fake: FakeMT5) -> FakeMT5:
+    """Patches `fake.history_deals_get()` (bugfix, `jd-fix-round-2`
+    tests only) to actually respect its `date_from`/`date_to` args.
+
+    The SHARED `FakeMT5` in `conftest.py` deliberately keeps ignoring
+    its date args -- changing that class-wide would risk the hundreds
+    of OTHER tests across the suite that rely on its current
+    always-return-everything behavior. Patching just this one instance
+    is enough to prove `run_audit()`'s fetch bound actually moved from
+    `window_end_utc` to `now_utc` (bugfix, `jd-fix-round-2`)."""
+
+    def _history_deals_get(self: FakeMT5, date_from, date_to, *args: object, **kwargs: object):
+        self.history_deals_get_calls.append(((date_from, date_to, *args), kwargs))
+        from_ts = date_from.timestamp()
+        to_ts = date_to.timestamp()
+        return [d for d in self._deals if from_ts <= d.time <= to_ts]
+
+    fake.history_deals_get = types.MethodType(_history_deals_get, fake)
+    return fake
 
 
 def _connected(fake_mt5: FakeMT5) -> MT5Connection:
@@ -1074,4 +1096,205 @@ class TestEndToEndFailVerdict:
         assert row[0] == "FAIL"
         assert row[1] is None
         assert row[2] is not None
+        assert len(AuditResultRepository(conn).list_for_package(package.id)) == 1
+
+
+class TestFullHistoryReconstructionToNow:
+    """Bugfix `jd-fix-round-2`: the balance-reconstruction cross-check
+    fetches and reconstructs the FULL account history from epoch to
+    NOW (never merely to `window_end_utc`), so `window_end_utc` may be
+    ANY point in the past. Before this fix, `run_audit()` fetched only
+    `epoch -> window_end_utc` yet cross-checked the reconstruction
+    against the terminal's CURRENT `AccountInfo.balance` -- any account
+    with activity after `window_end_utc` failed that precondition and
+    the audit was ALWAYS BLOCKED, defeating the entire retrospective-
+    audit use case."""
+
+    def test_activity_after_window_end_yields_real_verdict_not_blocked(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """Fail-before/pass-after: a deposit AND a closed round-trip
+        trade both landing strictly AFTER `_WINDOW_END` used to make
+        this BLOCKED (partial reconstruction != current balance); now
+        the full chain reconciles and a real verdict is produced."""
+        _, candidate, package = _setup_approved_package(conn, suffix="fix2_post_activity")
+        fake_mt5 = _with_date_aware_history(_sound_fake_mt5(sell_profit=100.0))
+        # Post-window activity: a mid-history deposit, then another
+        # closed round-trip trade -- both strictly AFTER `_WINDOW_END`
+        # (1_700_000_300.0).
+        fake_mt5._deals.append(
+            _raw_deal(fake_mt5, ticket=10, time=1_700_000_400.0, type=2, entry=0, profit=500.0)
+        )
+        fake_mt5._deals.append(
+            _raw_deal(
+                fake_mt5,
+                ticket=11,
+                time=1_700_000_500.0,
+                type=0,
+                entry=0,
+                profit=0.0,
+                position_id=20,
+            )
+        )
+        fake_mt5._deals.append(
+            _raw_deal(
+                fake_mt5,
+                ticket=12,
+                time=1_700_000_600.0,
+                type=1,
+                entry=1,
+                profit=250.0,
+                position_id=20,
+            )
+        )
+        # Full chain: 1000 (anchor) + 100 (in-window sell) + 500 (post-
+        # window deposit) + 250 (post-window sell) = 1850.0 -- the
+        # CURRENT terminal balance a sound full reconstruction reaches.
+        fake_mt5._account.balance = 1_850.0
+        mt5_conn = _connected(fake_mt5)
+
+        result = run_audit(
+            conn,
+            mt5_conn,
+            candidate_id=candidate.id,
+            terminal_id="darwinex_demo",
+            window_start_utc=_WINDOW_START,
+            window_end_utc=_WINDOW_END,
+            config=_NET_PROFIT_ONLY_CONFIG,
+            now_utc=_iso(1_700_000_700.0),
+        )
+
+        assert result.verdict != VERDICT_BLOCKED
+        assert result.verdict in (VERDICT_PASS, VERDICT_FAIL)
+        # Only the two in-window trading deals (buy, sell) -- the post-
+        # window deposit/trade are part of the reconstruction but NOT
+        # the analytics window.
+        assert result.deal_count == 2
+        assert len(AuditResultRepository(conn).list_for_package(package.id)) == 1
+
+    def test_broken_full_chain_still_blocks(self, conn: sqlite3.Connection) -> None:
+        """The cross-check still catches a genuinely unsound full
+        reconstruction: post-window activity is present, but the
+        terminal's reported CURRENT balance does not match what the
+        full (epoch -> now) chain reconstructs to -- e.g. a deal
+        missing from the fetched history. Still fails closed to
+        BLOCKED, exactly like before this fix."""
+        _, candidate, package = _setup_approved_package(conn, suffix="fix2_broken_chain")
+        fake_mt5 = _with_date_aware_history(_sound_fake_mt5(sell_profit=100.0))
+        fake_mt5._deals.append(
+            _raw_deal(fake_mt5, ticket=10, time=1_700_000_400.0, type=2, entry=0, profit=500.0)
+        )
+        fake_mt5._deals.append(
+            _raw_deal(
+                fake_mt5,
+                ticket=11,
+                time=1_700_000_500.0,
+                type=0,
+                entry=0,
+                profit=0.0,
+                position_id=20,
+            )
+        )
+        fake_mt5._deals.append(
+            _raw_deal(
+                fake_mt5,
+                ticket=12,
+                time=1_700_000_600.0,
+                type=1,
+                entry=1,
+                profit=250.0,
+                position_id=20,
+            )
+        )
+        # Sound full reconstruction reaches 1_850.0 (see the sibling
+        # test above) -- but the terminal reports a balance that
+        # implies a deal is missing from the fetched history (e.g. an
+        # un-synced/dropped deal), so the full chain does NOT reconcile.
+        fake_mt5._account.balance = 5_000.0
+        mt5_conn = _connected(fake_mt5)
+
+        result = run_audit(
+            conn,
+            mt5_conn,
+            candidate_id=candidate.id,
+            terminal_id="darwinex_demo",
+            window_start_utc=_WINDOW_START,
+            window_end_utc=_WINDOW_END,
+            config=_NET_PROFIT_ONLY_CONFIG,
+            now_utc=_iso(1_700_000_700.0),
+        )
+
+        assert result.verdict == VERDICT_BLOCKED
+        assert "live-deal adaptation failed" in result.blocked_reason
+        assert len(AuditResultRepository(conn).list_for_package(package.id)) == 1
+
+    def test_reaudit_of_same_historical_window_stays_idempotent(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """Idempotency is preserved across the fetch-to-now change: a
+        re-audit of the SAME historical window, run AFTER more real-
+        world activity has landed (a later `now_utc`, more post-window
+        deals, a higher current balance), still returns the EXISTING
+        row -- the window slice's own content, and therefore
+        `audit_hash`, never changes."""
+        _, candidate, package = _setup_approved_package(conn, suffix="fix2_idempotent")
+        fake_mt5 = _with_date_aware_history(_sound_fake_mt5(sell_profit=100.0))
+        fake_mt5._deals.append(
+            _raw_deal(fake_mt5, ticket=10, time=1_700_000_400.0, type=2, entry=0, profit=500.0)
+        )
+        fake_mt5._account.balance = 1_600.0  # 1000 + 100 (window) + 500 (deposit)
+        mt5_conn = _connected(fake_mt5)
+
+        first = run_audit(
+            conn,
+            mt5_conn,
+            candidate_id=candidate.id,
+            terminal_id="darwinex_demo",
+            window_start_utc=_WINDOW_START,
+            window_end_utc=_WINDOW_END,
+            config=_NET_PROFIT_ONLY_CONFIG,
+            now_utc=_iso(1_700_000_500.0),
+        )
+        assert first.verdict != VERDICT_BLOCKED
+
+        # More real-world time passes: another closed round-trip trade
+        # lands, well after the window and after the first audit's
+        # `now_utc` -- the account's CURRENT balance moves accordingly.
+        fake_mt5._deals.append(
+            _raw_deal(
+                fake_mt5,
+                ticket=11,
+                time=1_700_000_600.0,
+                type=0,
+                entry=0,
+                profit=0.0,
+                position_id=20,
+            )
+        )
+        fake_mt5._deals.append(
+            _raw_deal(
+                fake_mt5,
+                ticket=12,
+                time=1_700_000_700.0,
+                type=1,
+                entry=1,
+                profit=300.0,
+                position_id=20,
+            )
+        )
+        fake_mt5._account.balance = 1_900.0  # 1_600 + 300
+
+        second = run_audit(
+            conn,
+            mt5_conn,
+            candidate_id=candidate.id,
+            terminal_id="darwinex_demo",
+            window_start_utc=_WINDOW_START,
+            window_end_utc=_WINDOW_END,
+            config=_NET_PROFIT_ONLY_CONFIG,
+            now_utc=_iso(1_700_000_900.0),
+        )
+
+        assert second.id == first.id
+        assert second.verdict == first.verdict
         assert len(AuditResultRepository(conn).list_for_package(package.id)) == 1

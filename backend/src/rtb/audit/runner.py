@@ -159,9 +159,23 @@ def run_audit(
 ) -> AuditResult:
     """Run one on-demand audit of the approved package frozen for
     `candidate_id` against the account connected via `connection`, over
-    `[window_start_utc, window_end_utc]`. Persists exactly one
+    `[window_start_utc, window_end_utc]` -- `window_end_utc` may be
+    ANY point in the past; historical/retrospective windows are fully
+    supported (bugfix, `jd-fix-round-2`). Persists exactly one
     `audit_results` row (idempotent -- an identical re-audit returns the
     existing row) and returns it.
+
+    The balance-reconstruction cross-check (`rtb.audit.adapter.
+    adapt_live_deals()`) always reconstructs the FULL account history
+    from epoch to `now_utc` (never just to `window_end_utc`) and
+    cross-checks against the terminal's CURRENT `AccountInfo.balance`
+    -- only the canonical WINDOW slice of that reconstruction is then
+    handed to `compute_deal_analytics()`. Reconstructing to `now_utc`
+    rather than `window_end_utc` is what makes a `window_end_utc` in
+    the past auditable at all: any account activity AFTER the window
+    is still part of the SAME verified chain, so it no longer defeats
+    the cross-check precondition the way reconstructing only to
+    `window_end_utc` did (bugfix, `jd-fix-round-2`).
 
     Raises `ApprovedPackageNotFoundError` if `candidate_id` has no
     `approved_packages` row, or `AccountInfoUnavailableError`/
@@ -182,6 +196,15 @@ def run_audit(
     strategy_id = manifest["identity"]["strategy_id"]
     strategy_version = manifest["identity"]["version"]
 
+    # This EARLY read is for `account_info.login`/`.trade_mode` only --
+    # every persisted row (including every BLOCKED-before-history-fetch
+    # path below) needs `account_login`/`account_kind` on hand. The
+    # `.balance` actually used for the reconstruction cross-check is
+    # read AGAIN, separately, immediately after the full history fetch
+    # below (bugfix, `jd-fix-round-2`, TOCTOU tightening) -- using this
+    # early snapshot for the cross-check would widen the race between
+    # "balance read" and "history fetch" by however long the window-
+    # bound parsing/validation below (before the fetch) takes.
     account_info = mt5_account.get_account_info(connection)  # may raise AccountInfoUnavailableError
     account_kind = _TRADE_MODE_TO_ACCOUNT_KIND.get(account_info.trade_mode)
     if account_kind is None:
@@ -238,13 +261,18 @@ def run_audit(
     # bounds to a UTC instant ONCE, up front, fail-closed into a
     # persisted BLOCKED row on anything not exactly representable in
     # this project's canonical storage format -- every use of the
-    # window bounds below (the MT5 history read, the membership
-    # filter, the persisted row, and the audit_hash) uses these SAME
-    # parsed/canonical values from here on, never the caller's raw
-    # strings again.
+    # window bounds below (the membership filter, the persisted row,
+    # and the audit_hash) uses these SAME parsed/canonical values from
+    # here on, never the caller's raw strings again. `now_utc` (bugfix,
+    # `jd-fix-round-2`) is parsed here too -- it is the upper bound of
+    # the FULL history fetch below (epoch -> now, never epoch -> the
+    # possibly-historical `window_end_utc`), so an unparseable `now_utc`
+    # fails closed exactly like an unparseable window bound, never an
+    # uncaught exception.
     try:
         window_start_instant = _parse_canonical_utc(window_start_utc)
         window_end_instant = _parse_canonical_utc(window_end_utc)
+        now_instant = _parse_canonical_utc(now_utc)
     except _InvalidWindowBoundError as exc:
         canonical_window_start_utc = window_start_utc
         canonical_window_end_utc = window_end_utc
@@ -262,11 +290,22 @@ def run_audit(
     canonical_window_start_utc = _render_canonical_utc(window_start_instant)
     canonical_window_end_utc = _render_canonical_utc(window_end_instant)
 
-    full_history = mt5_history.get_deals(connection, _EPOCH, window_end_instant)
+    # bugfix, `jd-fix-round-2`: fetch the FULL account history from
+    # epoch to NOW (never bounded at `window_end_instant`) -- the
+    # reconstruction cross-check below validates the entire chain, so
+    # any account activity AFTER `window_end_utc` is included and
+    # verified rather than silently defeating the cross-check (see
+    # module docstring). Read the balance snapshot used for that
+    # cross-check AFTER the history fetch, as close to it as possible
+    # (residual TOCTOU: a deal landing between this fetch and the
+    # following read is still possible; the existing fail-closed
+    # BLOCKED-on-mismatch below is retry-safe and catches it).
+    full_history = mt5_history.get_deals(connection, _EPOCH, now_instant)
+    crosscheck_balance = mt5_account.get_account_info(connection).balance
     try:
         adapted = adapt_live_deals(
             full_history,
-            terminal_balance=account_info.balance,
+            terminal_balance=crosscheck_balance,
             balance_tolerance=effective_config.balance_tolerance,
         )
     except BalanceReconstructionError as exc:

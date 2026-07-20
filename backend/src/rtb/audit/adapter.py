@@ -7,15 +7,22 @@ already fetched via `mt5client.history.get_deals()` -- it issues no MT5
 API call of its own (spec requirement "No New MT5 API Surface").
 
 Design decision "Balance reconstruction (anchor + preconditions)": the
-caller passes the FULL account history (epoch -> window end), already
-read via `get_deals()`. This function orders it by `(time, ticket)`
-ascending, requires the first ordered deal to be a balance-type deposit
-(`profit > 0`) as the reconstruction anchor, accumulates `profit +
-commission + swap + fee` across EVERY deal in order (including
-balance-type deals), and cross-checks the final running balance against
-the live terminal's `AccountInfo.balance` within `balance_tolerance`.
-Any unmet precondition raises `BalanceReconstructionError` BEFORE any
-adapted `Deal` is returned -- no partial output.
+caller passes the FULL account history (epoch -> NOW, not merely to the
+audited window's end -- bugfix, `jd-fix-round-2`: reconstructing only
+to `window_end` while cross-checking against the CURRENT live balance
+made any account with activity after the window ALWAYS fail this
+precondition, permanently blocking every historical/retrospective
+window), already read via `get_deals()`. This function orders it by
+`(time, ticket)` ascending, requires the first ordered deal to be a
+balance-type deposit (`profit > 0`) as the reconstruction anchor,
+accumulates `profit + commission + swap + fee` across EVERY deal in
+order (including balance-type deals), and cross-checks the final
+running balance against the live terminal's `AccountInfo.balance`
+within `balance_tolerance`. Any unmet precondition raises
+`BalanceReconstructionError` BEFORE any adapted `Deal` is returned --
+no partial output. The caller then slices only the audited window out
+of this full, already-verified reconstruction for analytics -- see
+`rtb.audit.runner.run_audit()`'s own docstring.
 
 Output `Deal` rows are in-memory only -- NEVER inserted into the
 `deals` table (design decision "Module layout"): `id`/`seq` are the
