@@ -11,6 +11,21 @@ when `initialize()` returns `False`. It never silently continues (spec
 `mt5-readonly-client`; design's "Fail closed" decision; threat matrix
 row "Terminal process attach").
 
+Cold-start fix (change `phase-4c-real-terminal-compat`, PR3 — traced
+to incident Engram `rtb-mt5/terminal-isolation-process-kill`): a
+real-terminal validation run's cold-start `initialize()` call (no
+prior MT5 init in the process) returned MT5 error -10005 (IPC timeout)
+using the underlying library's own defaults. `connect()` now always
+passes `portable=cfg.portable` (default `True` — cold start always
+runs in portable mode for a research terminal, the same convention
+`process.launch()`'s own `/portable` flag establishes for the tester
+runner, PR2; a standard/non-portable demo/real terminal may configure
+`portable=False` — phase-4c review backlog, CONFIRMED-SEVERE fix:
+`connect()` previously hardcoded `portable=True` unconditionally,
+forcing every terminal, including a genuinely non-portable install,
+into the wrong data directory) and a configurable, longer IPC `timeout`
+(`cfg.timeout_ms`, `TerminalConnectionConfig`) to `initialize()`.
+
 Runtime hardening (adversarial risk review
 `rtb-mt5/safety-readonly-runtime-enforcement`): the `MT5API` Protocol
 below only excludes trade/order-mutation symbols at STATIC-typecheck
@@ -33,6 +48,7 @@ __all__ = [
     "MT5API",
     "MT5Connection",
     "ReadOnlyMT5Proxy",
+    "TerminalConnectFailedError",
     "TerminalConnectionConfig",
     "TerminalNotInstalledError",
 ]
@@ -71,6 +87,21 @@ class TerminalNotInstalledError(RuntimeError):
     """Raised when connecting to a terminal that is not installed on this
     machine, or whose `initialize()` call fails. Fail-closed: this is
     raised instead of allowing the connection to silently proceed."""
+
+
+class TerminalConnectFailedError(TerminalNotInstalledError):
+    """Raised specifically when `cfg.installed` is `True` but
+    `initialize()` itself returns `False` — DISTINCT from the terminal
+    genuinely not being installed on this machine (phase-4c review
+    backlog, SUGGESTION fix: the prior single `TerminalNotInstalledError`
+    was misleading here, since an `initialize()` failure may be an IPC
+    timeout — e.g. code -10005, the exact failure this module's own
+    cold-start fix targets — not the terminal being absent at all).
+
+    A `TerminalNotInstalledError` subclass so existing callers catching
+    the parent type are unaffected; a caller that wants to distinguish
+    "never installed" from "`initialize()` failed" can catch this
+    specific subtype instead."""
 
 
 class MT5API(Protocol):
@@ -191,6 +222,16 @@ class MT5Connection:
           is never even called.
         - `initialize()` returns `False` -> raises with the MT5 error
           code/message, never marks the connection as established.
+
+        Cold-start fix (`rtb-mt5/terminal-isolation-process-kill`):
+        always passes `portable=cfg.portable` (default `True` — a
+        research terminal's cold start always runs in portable mode;
+        `phase-4c review backlog, CONFIRMED-SEVERE fix — was
+        previously hardcoded regardless of `cfg`) and
+        `timeout=cfg.timeout_ms` to `initialize()`, on top of `path=`
+        when `cfg.path` is set. A real-terminal cold start previously
+        failed with MT5 error -10005 (IPC timeout) using the library's
+        own short default timeout.
         """
         if not self._cfg.installed:
             raise TerminalNotInstalledError(
@@ -198,12 +239,22 @@ class MT5Connection:
                 "machine; refusing to connect."
             )
 
-        ok = self._api.initialize(path=self._cfg.path) if self._cfg.path else self._api.initialize()
+        init_kwargs: dict[str, object] = {
+            "portable": self._cfg.portable,
+            "timeout": self._cfg.timeout_ms,
+        }
+        if self._cfg.path:
+            init_kwargs["path"] = self._cfg.path
+        ok = self._api.initialize(**init_kwargs)
         if not ok:
             code, message = self._api.last_error()
-            raise TerminalNotInstalledError(
+            raise TerminalConnectFailedError(
                 f"MT5 initialize() failed (code={code}, message={message!r}); "
-                "refusing to proceed."
+                "refusing to proceed. This may be an IPC timeout (e.g. code "
+                "-10005) rather than the terminal genuinely being absent — "
+                "see TerminalConnectFailedError for callers that want to "
+                "distinguish the two; it is still a TerminalNotInstalledError "
+                "for backward compatibility."
             )
 
         self._connected = True

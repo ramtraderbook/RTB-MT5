@@ -20,10 +20,31 @@ class TerminalConnectionConfig:
     (see design's "Registry paths" decision, implemented in PR3). Phase 2
     only needs `path` and `installed` — the full `TerminalConfig` model
     (id, mode, ...) is PR3 scope.
-    """
+
+    `timeout_ms` (change `phase-4c-real-terminal-compat`, PR3 — traced
+    to incident Engram `rtb-mt5/terminal-isolation-process-kill`): a
+    real-terminal cold-start `initialize()` call returned MT5 error
+    -10005 (IPC timeout) using the underlying library's own short
+    default. `MT5Connection.connect()` always passes this value as the
+    `timeout` kwarg to `initialize()`. The default, 120 seconds, is
+    deliberately generous for a cold start; callers with a faster
+    terminal may configure a shorter value.
+
+    `portable` (phase-4c review backlog, CONFIRMED-SEVERE fix —
+    `connect()` previously hardcoded `portable=True` for every
+    terminal, unconditionally) is passed through verbatim as the
+    `portable` kwarg to `initialize()`. Defaults to `True` because a
+    research terminal's cold start always runs in portable mode (the
+    same convention `process.launch()`'s own `/portable` flag
+    establishes for the tester runner). A standard/non-portable
+    demo/real terminal (a genuinely non-portable install, distinct
+    from the research terminal's own convention) may configure
+    `portable=False`."""
 
     path: str | None
     installed: bool = True
+    timeout_ms: int = 120_000
+    portable: bool = True
 
 
 @dataclass(frozen=True, slots=True)
