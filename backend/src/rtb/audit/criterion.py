@@ -1,0 +1,163 @@
+"""`AuditCriterion` + `evaluate_audit()` (change `phase-7-audit-tooling`,
+PR2, spec `audit-verdict`).
+
+`evaluate_audit()` is a PURE function -- no DB access, no clock/random
+reads -- over an already-computed `BaselineComparison` and an
+`AuditThresholdConfig`, returning exactly one overall verdict (`PASS`,
+`FAIL`, or `BLOCKED`) plus the full comparison payload for
+traceability. It never emits a per-metric pass/fail flag (spec
+requirement "evaluate_audit() Yields One Overall Verdict Plus
+Per-Metric Detail").
+
+Verdict taxonomy (design decision "Verdict taxonomy"):
+  BLOCKED -- fail-closed: the comparison could not soundly gate at all
+    (a gated metric's `delta_raw`/`delta_pct` is `None`, including a
+    zero baseline, or `trade_count` is below `config.min_trades`).
+  FAIL -- the comparison ran and at least one gated metric breached its
+    tolerance -- informational only, mutates nothing.
+  PASS -- the comparison ran and every gated metric stayed within
+    tolerance.
+
+Non-gated metrics (any `BaselineComparison` metric with no matching
+`MetricTolerance`) are carried in the comparison payload but never gate
+the verdict."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from rtb.analytics.baseline import BaselineComparison
+from rtb.audit.config import AuditThresholdConfig, MetricTolerance
+
+__all__ = [
+    "VERDICT_BLOCKED",
+    "VERDICT_FAIL",
+    "VERDICT_PASS",
+    "AuditCriterion",
+    "AuditEvaluation",
+    "default_audit_criterion",
+    "evaluate_audit",
+]
+
+VERDICT_PASS = "PASS"
+VERDICT_FAIL = "FAIL"
+VERDICT_BLOCKED = "BLOCKED"
+
+AuditCriterion = Callable[[BaselineComparison, AuditThresholdConfig], bool]
+"""A pure `(comparison, config) -> passed` function -- no I/O, no
+mutation of its inputs (spec `audit-verdict`, requirement "AuditCriterion
+Is a Pure Callable With a Default")."""
+
+
+def default_audit_criterion(comparison: BaselineComparison, config: AuditThresholdConfig) -> bool:
+    """DEFAULT criterion: passes iff every gated metric's adverse
+    deviation stays within its `MetricTolerance.max_adverse_pct`. A
+    gated metric with a `None` `delta_pct` is treated as a FAIL here --
+    `evaluate_audit()` itself upgrades that specific case to BLOCKED
+    (a criterion cannot distinguish FAIL from BLOCKED; only
+    `evaluate_audit()` does, per the module docstring's verdict
+    taxonomy)."""
+    return not _breached_tolerances(comparison, config.tolerances)
+
+
+def _is_adverse(delta_pct: float, tolerance: MetricTolerance) -> bool:
+    if tolerance.adverse == "above":
+        return delta_pct > tolerance.max_adverse_pct
+    return delta_pct < -tolerance.max_adverse_pct
+
+
+def _breached_tolerances(
+    comparison: BaselineComparison, tolerances: tuple[MetricTolerance, ...]
+) -> tuple[str, ...]:
+    breached: list[str] = []
+    for tolerance in tolerances:
+        deviation = comparison.get(tolerance.metric)
+        if deviation.delta_pct is None:
+            # None-metric handling is evaluate_audit()'s job (-> BLOCKED);
+            # the criterion itself only ever reports a breach here so a
+            # caller invoking the criterion directly still gets a
+            # conservative (fail) answer rather than a silent pass.
+            breached.append(tolerance.metric)
+            continue
+        if _is_adverse(deviation.delta_pct, tolerance):
+            breached.append(tolerance.metric)
+    return tuple(breached)
+
+
+@dataclass(frozen=True, slots=True)
+class AuditEvaluation:
+    """The pure result of `evaluate_audit()`: exactly one overall
+    `verdict`, an optional `blocked_reason` (non-`None` iff
+    `verdict == BLOCKED`), the full `comparison` payload for
+    traceability, and `breaches` -- the gated metric names that
+    breached tolerance (empty for PASS/BLOCKED)."""
+
+    verdict: str
+    blocked_reason: str | None
+    comparison: BaselineComparison
+    breaches: tuple[str, ...]
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "verdict": self.verdict,
+            "blocked_reason": self.blocked_reason,
+            "comparison": self.comparison.to_dict(),
+            "breaches": list(self.breaches),
+        }
+
+
+def evaluate_audit(
+    comparison: BaselineComparison,
+    config: AuditThresholdConfig,
+    *,
+    trade_count: int | None = None,
+    criterion: AuditCriterion = default_audit_criterion,
+) -> AuditEvaluation:
+    """Evaluate `comparison` against `config` and return exactly one
+    `AuditEvaluation` (spec `audit-verdict`).
+
+    `trade_count` defaults to `comparison.get("trade_count").current`
+    when not supplied explicitly -- BLOCKED if it is below
+    `config.min_trades`. Any gated metric with a `None`
+    `delta_raw`/`delta_pct` (including a zero baseline) ALSO yields
+    BLOCKED, never FAIL -- the comparison could not soundly gate that
+    metric at all (design decision "Verdict taxonomy")."""
+    effective_trade_count = (
+        trade_count if trade_count is not None else comparison.get("trade_count").current
+    )
+    if effective_trade_count is None or effective_trade_count < config.min_trades:
+        return AuditEvaluation(
+            verdict=VERDICT_BLOCKED,
+            blocked_reason=(
+                f"trade_count {effective_trade_count!r} is below config.min_trades "
+                f"{config.min_trades!r}"
+            ),
+            comparison=comparison,
+            breaches=(),
+        )
+
+    none_metrics = tuple(
+        tolerance.metric
+        for tolerance in config.tolerances
+        if comparison.get(tolerance.metric).delta_pct is None
+    )
+    if none_metrics:
+        return AuditEvaluation(
+            verdict=VERDICT_BLOCKED,
+            blocked_reason=(
+                f"gated metric(s) {none_metrics!r} have an undefined deviation "
+                "(None delta_raw/delta_pct, e.g. a zero baseline) -- cannot soundly gate"
+            ),
+            comparison=comparison,
+            breaches=(),
+        )
+
+    passed = bool(criterion(comparison, config))
+    breaches = () if passed else _breached_tolerances(comparison, config.tolerances)
+    return AuditEvaluation(
+        verdict=VERDICT_PASS if passed else VERDICT_FAIL,
+        blocked_reason=None,
+        comparison=comparison,
+        breaches=breaches,
+    )
