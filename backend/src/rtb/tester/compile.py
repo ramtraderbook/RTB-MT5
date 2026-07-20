@@ -185,7 +185,21 @@ def compile_ea(
 
     metaeditor_approved = _derive_metaeditor_target(approved, research_prefix=research_prefix)
 
-    job_dir = Path(cwd) if cwd is not None else Path(jobs_root) / str(uuid.uuid4())
+    # `job_dir` is always made ABSOLUTE (`Path.absolute()` — a pure,
+    # filesystem-untouching normalization, deliberately NOT
+    # `Path.resolve()`/`os.path.realpath`) before use, mirroring
+    # `run_backtest()` (`backtest.py`) and `process.launch()` itself
+    # exactly. Without this, `job_dir` (and the `/log:<log_path>`
+    # argument built from it) stays relative to whatever the caller's
+    # process cwd happens to be, while `process.launch()` still
+    # absolutizes the subprocess `cwd` it hands the runner — a REAL
+    # MetaEditor process then resolves the relative `/log:` argument
+    # against that ABSOLUTE subprocess cwd, landing somewhere
+    # `compile_ea()`'s own post-launch check (below) never looks,
+    # producing a false `CompileError('MetaEditor produced no log')`
+    # even though MetaEditor compiled successfully (confirmed against
+    # a real terminal, Engram `rtb-mt5/real-terminal-revalidation`).
+    job_dir = (Path(cwd) if cwd is not None else Path(jobs_root) / str(uuid.uuid4())).absolute()
     job_dir.mkdir(parents=True, exist_ok=True)
 
     mq5_path = Path(mq5_path)

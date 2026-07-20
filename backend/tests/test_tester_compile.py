@@ -371,6 +371,143 @@ class TestCompileErrorsSurfacedFromLogs:
             )
 
 
+class RealisticFakeCompileRunner:
+    """`ProcessRunner` double that faithfully replicates how a REAL
+    subprocess resolves a relative path argument: relative to the
+    subprocess's OWN `cwd` (the value `run()` receives), never the
+    test process's own cwd -- exactly the semantics a real spawned
+    MetaEditor has via the OS. The plain `FakeCompileRunner` above
+    resolves path args directly against the test process's cwd, which
+    happens to coincide with the subprocess cwd in every OTHER test in
+    this module (all of which pass an already-absolute `cwd=`) and
+    therefore cannot catch a `job_dir` that reaches the runner as a
+    RELATIVE path while `compile_ea()` itself checks for the produced
+    log using a DIFFERENT resolution -- the real production bug this
+    class exists to expose (Engram `rtb-mt5/real-terminal-revalidation`,
+    GAP 1)."""
+
+    def __init__(
+        self,
+        *,
+        log_content: str,
+        write_ex5: bool,
+        exit_code: int = 0,
+    ) -> None:
+        self.log_content = log_content
+        self.write_ex5 = write_ex5
+        self.exit_code = exit_code
+        self.calls: list[RecordedCall] = []
+
+    def run(self, command, *, cwd: Path, timeout: float) -> process.ProcessResult:
+        self.calls.append(RecordedCall(command=list(command), cwd=Path(cwd), timeout=timeout))
+
+        compile_arg = next(arg for arg in command if arg.startswith("/compile:"))
+        log_arg = next(arg for arg in command if arg.startswith("/log:"))
+        mq5_path_argument = Path(compile_arg.removeprefix("/compile:"))
+        log_path_argument = Path(log_arg.removeprefix("/log:"))
+
+        # Real subprocess semantics: a RELATIVE argument resolves
+        # against the subprocess's OWN cwd (the `cwd` this run() was
+        # called with) -- never the caller/test process's cwd.
+        resolved_log_path = (
+            log_path_argument
+            if log_path_argument.is_absolute()
+            else Path(cwd) / log_path_argument
+        )
+        resolved_mq5_path = (
+            mq5_path_argument if mq5_path_argument.is_absolute() else Path(cwd) / mq5_path_argument
+        )
+
+        resolved_log_path.parent.mkdir(parents=True, exist_ok=True)
+        resolved_log_path.write_text(self.log_content, encoding="utf-16-le")
+        if self.write_ex5:
+            resolved_mq5_path.with_suffix(".ex5").write_bytes(b"fake-compiled-bytecode")
+
+        return process.ProcessResult(
+            exit_code=self.exit_code, stdout="", stderr="", timed_out=False
+        )
+
+
+class TestJobDirAbsolutizedForRealSubprocessCompatibility:
+    """MANDATORY RED test for the real production bug found during
+    real-terminal re-validation (Engram
+    `rtb-mt5/real-terminal-revalidation`, GAP 1): with the DEFAULT
+    relative `jobs_root`, `compile_ea()` failed to absolutize its own
+    `job_dir` before building the `/log:<log_path>` argument and
+    checking for it afterward -- unlike `backtest.py`'s
+    `run_backtest()` and `process.launch()` itself, both of which
+    always call `.absolute()` on `job_dir` before use. Because
+    `process.launch()` DOES absolutize the subprocess `cwd` it hands
+    the runner, a REAL MetaEditor process resolves the (still
+    relative) `/log:` argument against that ABSOLUTE cwd -- landing at
+    a different location than the one `compile_ea()` itself checks
+    for afterward (which was built from the original, un-absolutized
+    `job_dir`) -- producing a FALSE `CompileError('MetaEditor produced
+    no log')` even though MetaEditor compiled successfully. Confirmed
+    live against a real terminal; an already-absolute `cwd=` masks the
+    bug in every other test in this module, which is why a dedicated
+    Fake that honors real subprocess cwd-relative resolution is needed
+    to catch it here."""
+
+    def test_default_relative_jobs_root_produces_absolute_log_path(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _identity_realpath(monkeypatch)
+        approved = _approved()
+        mq5_dir = tmp_path / "ea_source"
+        mq5_dir.mkdir()
+        mq5_path = mq5_dir / "MyEA.mq5"
+
+        # An arbitrary process cwd, deliberately DIFFERENT from where
+        # the default relative `jobs_root` would land if resolved
+        # against some other directory -- mirrors invoking
+        # `compile_ea()` (via `run_research_pipeline`) from an
+        # arbitrary working directory in production.
+        arbitrary_cwd = tmp_path / "arbitrary_invocation_dir"
+        arbitrary_cwd.mkdir()
+        monkeypatch.chdir(arbitrary_cwd)
+
+        fake_runner = RealisticFakeCompileRunner(
+            log_content="0 errors, 0 warnings\n", write_ex5=True
+        )
+
+        ex5_path = tester_compile.compile_ea(
+            approved,
+            mq5_path,
+            runner=fake_runner,
+            research_prefix=_RESEARCH_PREFIX,
+            timeout=30,
+            # `cwd` intentionally omitted -- exercises the DEFAULT
+            # relative `jobs_root` branch, the exact code path
+            # `run_research_pipeline` uses in production.
+        )
+
+        assert len(fake_runner.calls) == 1
+        call = fake_runner.calls[0]
+        log_arg = next(arg for arg in call.command if arg.startswith("/log:"))
+        log_path_argument = Path(log_arg.removeprefix("/log:"))
+
+        assert log_path_argument.is_absolute(), (
+            "compile_ea() handed the runner a RELATIVE /log: path even "
+            "with the default relative jobs_root -- this is the "
+            "production bug: a real MetaEditor process resolves a "
+            "relative /log: argument against its OWN (already "
+            "absolutized) subprocess cwd, landing somewhere "
+            "compile_ea()'s own post-launch check never looks."
+        )
+        assert call.cwd.is_absolute()
+        assert log_path_argument.parent == call.cwd, (
+            "the /log: path handed to the runner and the subprocess "
+            "cwd process.launch() actually used must be the SAME "
+            "absolute location -- otherwise a real MetaEditor process "
+            "and compile_ea()'s own post-launch check disagree on "
+            "where the log lives."
+        )
+
+        assert ex5_path == mq5_path.with_suffix(".ex5")
+        assert ex5_path.exists()
+
+
 class TestCompileInvokesMetaeditorViaProcessLaunch:
     """Confirms the actual compile flags contract (design's Key
     Contracts: `/compile:<mq5>` `/log:<logfile>`) and that the derived
