@@ -68,6 +68,8 @@ from rtb.storage.errors import (
 
 __all__ = [
     "REQUIRED_LIMIT_KEYS",
+    "ApprovedPackageRecord",
+    "ApprovedPackageRepository",
     "Campaign",
     "CampaignRepository",
     "Candidate",
@@ -235,6 +237,24 @@ class SensitivityResultRecord:
     recorded_at_utc: str
 
 
+@dataclass(frozen=True, slots=True)
+class ApprovedPackageRecord:
+    """One persisted row of `approved_packages` (migration 007, change
+    `phase-6-approved-package-freezing`) -- the write-once, checksummed
+    package handoff for one frozen candidate: the canonical manifest
+    (`rtb.campaign.manifest.build_manifest()`'s `manifest_json`, the
+    EXACT canonical bytes that re-hash to `package_sha256`),
+    `code_sha256` (the caller-precomputed EA source checksum), and
+    `package_sha256` itself. Mirrors `OOSResult`'s write-once shape."""
+
+    id: int
+    candidate_id: int
+    manifest_json: str
+    code_sha256: str
+    package_sha256: str
+    recorded_at_utc: str
+
+
 _CAMPAIGN_COLUMNS = (
     "id",
     "campaign_id",
@@ -316,6 +336,15 @@ _SENSITIVITY_RESULT_COLUMNS = (
     "evaluation_from_utc",
     "evaluation_to_utc",
     "passed",
+    "recorded_at_utc",
+)
+
+_APPROVED_PACKAGE_COLUMNS = (
+    "id",
+    "candidate_id",
+    "manifest_json",
+    "code_sha256",
+    "package_sha256",
     "recorded_at_utc",
 )
 
@@ -973,5 +1002,79 @@ class SensitivityResultRepository:
             evaluation_from_utc=evaluation_from_utc,
             evaluation_to_utc=evaluation_to_utc,
             passed=bool(passed),
+            recorded_at_utc=recorded_at_utc,
+        )
+
+
+class ApprovedPackageRepository:
+    """Repository for the write-once `approved_packages` table
+    (migration 007, change `phase-6-approved-package-freezing`).
+    Nesting-aware `insert()`, same shape as `WalkForwardResultRepository`/
+    `SensitivityResultRepository` -- `transaction()` JOINS an
+    already-open outer transaction (the freeze gate's own single `with
+    transaction(conn):` block) rather than opening a second one, so the
+    `approved_packages` insert and the candidate-state UPDATE that
+    follows it land in ONE atomic unit. The freeze gate MUST insert here
+    BEFORE issuing that UPDATE -- migration 007's
+    `candidates_approved_for_demo_requires_package` trigger requires this
+    row to already exist for the candidate at UPDATE time."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    def insert(
+        self,
+        *,
+        candidate_id: int,
+        manifest_json: str,
+        code_sha256: str,
+        package_sha256: str,
+        recorded_at_utc: str,
+    ) -> ApprovedPackageRecord:
+        """Insert the ONE `approved_packages` row `candidate_id` will
+        ever have. `candidate_id` is `UNIQUE` at the schema layer -- a
+        second insert for the same candidate raises
+        `sqlite3.IntegrityError`, matching the fact that the sanctioned
+        write path (`rtb.campaign.approval_gate.
+        freeze_approved_package()`) only ever reaches this call once per
+        candidate."""
+        with transaction(self._conn):
+            cursor = self._conn.execute(
+                "INSERT INTO approved_packages "
+                "(candidate_id, manifest_json, code_sha256, package_sha256, "
+                "recorded_at_utc) VALUES (?, ?, ?, ?, ?)",
+                (candidate_id, manifest_json, code_sha256, package_sha256, recorded_at_utc),
+            )
+        return self._get_by_row_id(cursor.lastrowid)
+
+    def get(self, candidate_id: int) -> ApprovedPackageRecord | None:
+        """The persisted approved package for `candidate_id` (the
+        candidate's INTEGER row id), or `None` if none has been recorded
+        yet."""
+        row = self._conn.execute(
+            f"SELECT {', '.join(_APPROVED_PACKAGE_COLUMNS)} FROM approved_packages "
+            "WHERE candidate_id = ?",
+            (candidate_id,),
+        ).fetchone()
+        return self._row_to_record(row) if row is not None else None
+
+    def _get_by_row_id(self, row_id: int) -> ApprovedPackageRecord:
+        row = self._conn.execute(
+            f"SELECT {', '.join(_APPROVED_PACKAGE_COLUMNS)} FROM approved_packages WHERE id = ?",
+            (row_id,),
+        ).fetchone()
+        if row is None:
+            raise KeyError(row_id)
+        return self._row_to_record(row)
+
+    @staticmethod
+    def _row_to_record(row: tuple[object, ...]) -> ApprovedPackageRecord:
+        (id_, candidate_id, manifest_json, code_sha256, package_sha256, recorded_at_utc) = row
+        return ApprovedPackageRecord(
+            id=id_,
+            candidate_id=candidate_id,
+            manifest_json=manifest_json,
+            code_sha256=code_sha256,
+            package_sha256=package_sha256,
             recorded_at_utc=recorded_at_utc,
         )

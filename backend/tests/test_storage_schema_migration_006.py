@@ -150,12 +150,23 @@ def _make_grid_metrics_json() -> str:
 
 
 class TestMigration006Additivity:
-    """Migration 006 is additive: user_version reaches 6, migrations
-    001-005 remain byte-identical, downgrade still rejected."""
+    """Migration 006 is additive: user_version reaches (at least) 6,
+    migrations 001-005 remain byte-identical, downgrade still rejected.
 
-    def test_fresh_connect_reaches_version_6(self, conn: sqlite3.Connection) -> None:
-        assert schema.current_version(conn) == 6
-        assert schema.latest_version() == 6
+    NOTE (change `phase-6-approved-package-freezing`, PR2): the
+    exact-equality (`== 6`) and un-pinned `apply_migrations(conn)`
+    (implicitly targeting `latest_version()`) assertions this class
+    originally had were tied to migration 006 being the newest migration
+    at the time. Migration 007 (this change) is now additive on top of
+    it, so these assertions are widened to `>=`/explicit
+    `target_version=6` -- mirrors the SAME forward-compatible pattern
+    `test_storage_schema_migration_005.py` already used (`>= 5`) for
+    exactly this reason. This does not touch migration 006's own SQL
+    text (still golden-hash-pinned below) or its behavior."""
+
+    def test_fresh_connect_reaches_at_least_version_6(self, conn: sqlite3.Connection) -> None:
+        assert schema.current_version(conn) >= 6
+        assert schema.latest_version() >= 6
 
     def test_migrations_001_through_005_sql_are_byte_identical_to_golden(self) -> None:
         assert _sha256(schema._MIGRATION_001_INITIAL_SCHEMA) == _MIGRATION_001_GOLDEN_SHA256
@@ -179,9 +190,9 @@ class TestMigration006Additivity:
             _sha256(schema._MIGRATION_006_SENSITIVITY_RESULTS) == _MIGRATION_006_GOLDEN_SHA256
         )
 
-    def test_migrations_tuple_has_exactly_six_entries_in_order(self) -> None:
+    def test_migrations_tuple_starts_with_six_entries_in_order(self) -> None:
         versions = [version for version, _ in schema.MIGRATIONS]
-        assert versions == [1, 2, 3, 4, 5, 6]
+        assert versions[:6] == [1, 2, 3, 4, 5, 6]
 
     def test_migration_006_does_not_drop_or_alter_existing_tables(
         self, conn: sqlite3.Connection
@@ -207,9 +218,10 @@ class TestMigration006Additivity:
         }
 
     def test_downgrade_below_version_6_still_rejected(self, conn: sqlite3.Connection) -> None:
+        version_before = schema.current_version(conn)
         with pytest.raises(SchemaDowngradeError):
             schema.apply_migrations(conn, target_version=5)
-        assert schema.current_version(conn) == 6
+        assert schema.current_version(conn) == version_before
 
     def test_migration_006_applies_on_top_of_existing_version_5_database(
         self, tmp_path: Path
@@ -228,7 +240,7 @@ class TestMigration006Additivity:
         conn.execute("PRAGMA user_version = 5")
         conn.commit()
 
-        result = schema.apply_migrations(conn)
+        result = schema.apply_migrations(conn, target_version=6)
 
         assert result == 6
         assert schema.current_version(conn) == 6

@@ -105,6 +105,67 @@ evaluate_sensitivity_gate()` records alongside its own guarded
 candidate/campaign state write. `candidate_id` is `UNIQUE`, mirroring
 migrations 004/005's reasoning exactly — no new RAISE triggers beyond
 that `UNIQUE` column, and no changes to the OOS write-once invariant.
+
+Migration 007 (`user_version` 6->7, change
+`phase-6-approved-package-freezing`, Phase 6) is additive on top of
+migration 006 — it does not modify any prior migration script in any
+way. It adds ONE new write-once STRICT table, `approved_packages`
+(mirrors `oos_results`'s write-once shape: `candidate_id UNIQUE
+REFERENCES candidates(id)`, `no_update`/`no_delete`/`one_per_candidate`
+RAISE triggers), persisting the canonical manifest
+(`rtb.campaign.manifest.build_manifest()`'s `manifest_json`),
+`code_sha256`, and `package_sha256` for one frozen candidate. It also
+adds `no_update`/`no_delete` write-once-hardening triggers on the three
+Phase-5 evidence tables (`monte_carlo_results`, `walk_forward_results`,
+`sensitivity_results`) — those tables previously relied only on
+`UNIQUE(candidate_id)` plus repository-layer immutable-by-omission; the
+freeze gate reads them fresh, OUTSIDE its own transaction, and TRUSTS
+presence + `passed=1` (spec `approved-package-freezing`, requirement
+"Freeze Trusts Guarded Evidence Rows"), so making them structurally
+write-once closes the TOCTOU window between that read and the gate's
+later atomic write, exactly as `oos_results`'s own triggers already do.
+
+THE LOAD-BEARING STRUCTURAL LOCK: `candidates_approved_for_demo_
+requires_package`, a `BEFORE UPDATE ON candidates` trigger mirroring
+migration 002's `candidates_oos_passed_requires_passed_result`
+(`schema.py`) EXACTLY in style — `RAISE(ABORT)`s when `NEW.state =
+'APPROVED_FOR_DEMO'` and no `approved_packages` row exists for
+`NEW.id`. A raw `UPDATE candidates SET state = 'APPROVED_FOR_DEMO'`
+with no prior `approved_packages` row is refused here, independent of
+and in addition to `rtb.campaign.machine.transition()`'s own
+unconditional refusal to write this state at all (guard 2.5, mirroring
+the OOS lock). The freeze gate (`rtb.campaign.approval_gate.
+freeze_approved_package()`) satisfies this lock by inserting the
+`approved_packages` row FIRST, in the same transaction, before ever
+UPDATEing candidate state — mirroring `record_oos_result()`'s own
+insert-before-update discipline for `oos_results` exactly.
+
+Judgment Day headline fix (folded into this same change before ship):
+the candidates-side lock above only checks that an `approved_packages`
+row EXISTS — it says nothing about how that row got there. Without a
+matching guard on the `approved_packages` INSERT itself, a raw
+2-statement sequence (INSERT a bogus `approved_packages` row for a
+candidate — any `manifest_json`/hashes the caller likes — then UPDATE
+that candidate's state to `APPROVED_FOR_DEMO`) would still satisfy the
+lock above and reach `APPROVED_FOR_DEMO` while skipping walk-forward/
+sensitivity/Monte-Carlo evidence entirely: `MONTE_CARLO_PASSED` itself
+is not structurally bound to that evidence chain — only
+`OUT_OF_SAMPLE_PASSED` is, via `candidates_oos_passed_requires_passed_
+result`. `approved_packages_insert_requires_full_evidence` (a `BEFORE
+INSERT ON approved_packages` trigger, modeled on migration 003's
+`oos_results_insert_requires_owned_optimized_candidate` insert-origin
+guard) closes this: it `RAISE(ABORT)`s unless a passed=1 `oos_results`
+row bound to BOTH `NEW.candidate_id` and that candidate's own
+`campaign_id`, a passed=1 `walk_forward_results` row, a passed=1
+`sensitivity_results` row, and a passed=1 `monte_carlo_results` row all
+already exist for `NEW.candidate_id` — the same four-row binding
+`rtb.campaign.approval_gate._validate_approval_evidence()` already
+requires before it ever calls `ApprovedPackageRepository.insert()`, so
+the legitimate freeze gate is unaffected; only a raw/bogus insert
+lacking the evidence is refused. This is the CORRECT insert-side guard
+for `approved_packages` — see the trigger's own comment below for why
+an EARLIER insert-side design (requiring the candidate to already be
+`APPROVED_FOR_DEMO` at insert time) was dropped instead of this one.
 """
 
 from __future__ import annotations
@@ -451,6 +512,131 @@ CREATE TABLE sensitivity_results (
 ) STRICT;
 """
 
+_MIGRATION_007_APPROVED_PACKAGES = """
+-- RAISE() messages in this migration (and every other migration) must be
+-- a single string literal, never a `||`-concatenated expression: SQLite
+-- only accepts an arbitrary expression as RAISE()'s second argument since
+-- 3.47.0, and this project's supported floor is >= 3.45 (see module
+-- docstring above); a concatenated message makes CREATE TRIGGER a parse
+-- error on the supported floor and migration 007 never applies.
+CREATE TABLE approved_packages (        -- THE write-once table: one per candidate, ever
+    id INTEGER PRIMARY KEY,
+    candidate_id INTEGER NOT NULL UNIQUE REFERENCES candidates (id),
+    manifest_json TEXT NOT NULL,
+    code_sha256 TEXT NOT NULL,
+    package_sha256 TEXT NOT NULL,
+    recorded_at_utc TEXT NOT NULL
+) STRICT;
+
+CREATE TRIGGER approved_packages_no_update BEFORE UPDATE ON approved_packages
+BEGIN SELECT RAISE(ABORT, 'approved_packages is write-once: UPDATE forbidden'); END;
+
+CREATE TRIGGER approved_packages_no_delete BEFORE DELETE ON approved_packages
+BEGIN SELECT RAISE(ABORT, 'approved_packages is write-once: DELETE forbidden'); END;
+
+-- second insert already blocked by UNIQUE(candidate_id); explicit trigger adds a clear message
+CREATE TRIGGER approved_packages_one_per_candidate BEFORE INSERT ON approved_packages
+WHEN EXISTS (SELECT 1 FROM approved_packages WHERE candidate_id = NEW.candidate_id)
+BEGIN SELECT RAISE(ABORT,
+    'approved_packages is write-once: candidate package already recorded'); END;
+
+-- Judgment Day headline fix (change phase-6-approved-package-freezing):
+-- the candidates-side lock (candidates_approved_for_demo_requires_package,
+-- below) only checks that an approved_packages row EXISTS -- nothing on
+-- the INSERT itself checked that the row is backed by the full upstream
+-- evidence chain. Without this trigger a raw 2-statement sequence --
+-- INSERT a bogus approved_packages row for a candidate, then UPDATE that
+-- candidate's state to APPROVED_FOR_DEMO -- would still satisfy the
+-- candidates-side lock and reach APPROVED_FOR_DEMO while skipping
+-- walk-forward/sensitivity/Monte-Carlo evidence entirely (MONTE_CARLO_
+-- PASSED is not itself structurally bound to that evidence -- only
+-- OUT_OF_SAMPLE_PASSED is, via candidates_oos_passed_requires_passed_
+-- result). This trigger closes that INSERT-side bypass at its origin,
+-- modeled on migration 003's
+-- oos_results_insert_requires_owned_optimized_candidate: it requires a
+-- passed=1 oos_results row bound to BOTH NEW.candidate_id AND that
+-- candidate's own campaign_id (matching
+-- rtb.campaign.approval_gate._validate_approval_evidence()'s own
+-- binding), a passed=1 walk_forward_results row, a passed=1
+-- sensitivity_results row, and a passed=1 monte_carlo_results row, all
+-- for NEW.candidate_id.
+--
+-- DEVIATION NOTE (task 6.3): an EARLIER insert-side design considered
+-- here, approved_packages_insert_requires_approved_candidate (requiring
+-- the candidate to already be APPROVED_FOR_DEMO at INSERT time), was
+-- DROPPED -- it would deadlock the freeze gate's own insert-before-update
+-- ordering below (the package row must exist BEFORE the candidate
+-- reaches APPROVED_FOR_DEMO, so a guard demanding APPROVED_FOR_DEMO at
+-- insert time could never be satisfied by the legitimate gate at all).
+-- approved_packages_insert_requires_full_evidence is the correct
+-- insert-side guard: it requires the EVIDENCE the legitimate gate's own
+-- missing-evidence guard already requires to exist before insert(), not
+-- a target state the gate cannot have reached yet. Do not re-introduce
+-- the deadlocking APPROVED_FOR_DEMO-at-insert shape.
+CREATE TRIGGER approved_packages_insert_requires_full_evidence
+BEFORE INSERT ON approved_packages
+WHEN NOT EXISTS (
+    SELECT 1 FROM oos_results
+    WHERE candidate_id = NEW.candidate_id
+      AND campaign_id = (SELECT campaign_id FROM candidates WHERE id = NEW.candidate_id)
+      AND passed = 1
+) OR NOT EXISTS (
+    SELECT 1 FROM walk_forward_results WHERE candidate_id = NEW.candidate_id AND passed = 1
+) OR NOT EXISTS (
+    SELECT 1 FROM sensitivity_results WHERE candidate_id = NEW.candidate_id AND passed = 1
+) OR NOT EXISTS (
+    SELECT 1 FROM monte_carlo_results WHERE candidate_id = NEW.candidate_id AND passed = 1
+)
+BEGIN SELECT RAISE(ABORT,
+    'approved_packages insert requires passed oos/walk_forward/sensitivity/monte_carlo evidence');
+END;
+
+-- Write-once hardening (change phase-6-approved-package-freezing): the
+-- three Phase-5 robustness-evidence tables had no UPDATE/DELETE-blocking
+-- triggers of their own -- only UNIQUE(candidate_id) plus repository-
+-- layer immutable-by-omission. The freeze gate reads all four evidence
+-- rows fresh, OUTSIDE its own transaction, and TRUSTS presence + passed=1
+-- (spec "Freeze Trusts Guarded Evidence Rows"); without these triggers a
+-- racing raw UPDATE/DELETE against the SAME rows between that read and
+-- the gate's later atomic write could still slip through a stale pass.
+-- Making the three tables structurally write-once, exactly like
+-- oos_results, closes that TOCTOU window at the database layer.
+CREATE TRIGGER monte_carlo_results_no_update BEFORE UPDATE ON monte_carlo_results
+BEGIN SELECT RAISE(ABORT, 'monte_carlo_results is write-once: UPDATE forbidden'); END;
+
+CREATE TRIGGER monte_carlo_results_no_delete BEFORE DELETE ON monte_carlo_results
+BEGIN SELECT RAISE(ABORT, 'monte_carlo_results is write-once: DELETE forbidden'); END;
+
+CREATE TRIGGER walk_forward_results_no_update BEFORE UPDATE ON walk_forward_results
+BEGIN SELECT RAISE(ABORT, 'walk_forward_results is write-once: UPDATE forbidden'); END;
+
+CREATE TRIGGER walk_forward_results_no_delete BEFORE DELETE ON walk_forward_results
+BEGIN SELECT RAISE(ABORT, 'walk_forward_results is write-once: DELETE forbidden'); END;
+
+CREATE TRIGGER sensitivity_results_no_update BEFORE UPDATE ON sensitivity_results
+BEGIN SELECT RAISE(ABORT, 'sensitivity_results is write-once: UPDATE forbidden'); END;
+
+CREATE TRIGGER sensitivity_results_no_delete BEFORE DELETE ON sensitivity_results
+BEGIN SELECT RAISE(ABORT, 'sensitivity_results is write-once: DELETE forbidden'); END;
+
+-- THE LOAD-BEARING STRUCTURAL LOCK: mirrors migration-002's
+-- candidates_oos_passed_requires_passed_result exactly in style. A
+-- candidate may only enter APPROVED_FOR_DEMO if an approved_packages row
+-- already exists for it -- the freeze gate (rtb.campaign.approval_gate)
+-- satisfies this by inserting the approved_packages row FIRST, in the
+-- same transaction, before ever UPDATEing candidate state (mirrors
+-- record_oos_result()'s insert-before-update discipline for oos_results
+-- exactly). A raw UPDATE candidates SET state='APPROVED_FOR_DEMO' with no
+-- prior approved_packages row is refused here, independent of and in
+-- addition to rtb.campaign.machine.transition()'s own unconditional
+-- refusal to write this state at all.
+CREATE TRIGGER candidates_approved_for_demo_requires_package BEFORE UPDATE ON candidates
+WHEN NEW.state = 'APPROVED_FOR_DEMO'
+ AND NOT EXISTS (SELECT 1 FROM approved_packages WHERE candidate_id = NEW.id)
+BEGIN SELECT RAISE(ABORT,
+    'candidate needs an approved_packages row to enter APPROVED_FOR_DEMO'); END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -458,6 +644,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (4, _MIGRATION_004_MONTE_CARLO_RESULTS),
     (5, _MIGRATION_005_WALK_FORWARD_RESULTS),
     (6, _MIGRATION_006_SENSITIVITY_RESULTS),
+    (7, _MIGRATION_007_APPROVED_PACKAGES),
 )
 
 

@@ -966,22 +966,30 @@ class TestOOSStateBindIsCampaignScopedAndCoversAllPostOOSStates:
         self, conn: sqlite3.Connection
     ) -> None:
         """Once same-campaign passed=1 evidence exists for the
-        candidate, any post-OOS state is reachable directly -- mirrors
-        the legitimate chain (`record_oos_result()` inserting the row,
-        then `machine.transition()` advancing WALK_FORWARD_PASSED ->
-        ... -> APPROVED_FOR_DEMO, all validated against that SAME
-        `oos_results` row)."""
+        candidate, any post-OOS state UP TO AND INCLUDING
+        `MONTE_CARLO_PASSED` is reachable directly -- mirrors the
+        legitimate chain (`record_oos_result()` inserting the row, then
+        `machine.transition()` advancing WALK_FORWARD_PASSED -> ... ->
+        MONTE_CARLO_PASSED, all validated against that SAME
+        `oos_results` row).
+
+        `APPROVED_FOR_DEMO` is deliberately EXCLUDED from this raw-UPDATE
+        proof (change `phase-6-approved-package-freezing`): that ONE
+        further edge additionally requires an `approved_packages` row
+        (migration 007's `candidates_approved_for_demo_requires_package`
+        structural lock) -- see `test_storage_schema_migration_007.py`'s
+        `TestStructuralLock` for that dedicated coverage."""
         campaign = _make_campaign(conn, campaign_id="camp_oos_direct_ok")
         candidate = _make_candidate(conn, campaign.id, candidate_id="cand_oos_direct_ok")
         _optimize(conn, candidate.id)
         _insert_raw_oos_result(conn, campaign_id=campaign.id, candidate_id=candidate.id, passed=1)
 
         conn.execute(
-            "UPDATE candidates SET state = 'APPROVED_FOR_DEMO' WHERE id = ?", (candidate.id,)
+            "UPDATE candidates SET state = 'MONTE_CARLO_PASSED' WHERE id = ?", (candidate.id,)
         )
         conn.commit()
 
         row = conn.execute(
             "SELECT state FROM candidates WHERE id = ?", (candidate.id,)
         ).fetchone()
-        assert row[0] == "APPROVED_FOR_DEMO"
+        assert row[0] == "MONTE_CARLO_PASSED"
