@@ -1,0 +1,571 @@
+"""Repository layer for the Phase 4 campaign tables (migration 002):
+`campaigns`, `candidates`, `oos_results`, `transition_log`.
+
+Same no-ORM, hand-written-SQL, frozen-dataclass, typed-error pattern as
+`repositories.py` (design decision "Storage placement" — kept as a
+separate module so Phase 3's `repositories.py` stays untouched).
+
+`OOSResultRepository.locked()` is the restart-proof OOS lock check: it
+issues a fresh `SELECT ... EXISTS` against `oos_results` on every call —
+there is no cached flag anywhere in this module, so the answer is
+correct immediately after opening a brand-new connection to an existing
+database file (design decision "OOS-lock source of truth" — lock =
+existence of an `oos_results` row, never a mutable flag).
+
+`CandidateRepository.create()` and `OOSResultRepository._record()` add a
+repository-layer refusal (`OOSWriteOnceViolationError`) ON TOP OF the
+migration-002 triggers: both pre-check `oos_results` presence before
+attempting the INSERT, and also translate the trigger's raw
+`sqlite3.IntegrityError` into the typed error if a race slips past the
+pre-check (design decision "Enforcement depth: 4 layers" — schema
+`UNIQUE` + `RAISE` triggers + repository refusal + state-machine guard,
+the last of which is `rtb.campaign.machine`, out of scope for this PR1
+slice).
+
+`OOSResultRepository._record()` is deliberately PRIVATE (Judgment Day
+fix, change `phase-4-campaign-state-machine`): it is not exported from
+this module's `__all__` and not re-exported from `rtb.storage`'s
+`__all__` either. The only sanctioned way to record the campaign's
+"one look" is `rtb.campaign.service.record_oos_result()`, which performs
+the equivalent insert as one step of its own single guarded transaction
+(campaign ACTIVE -> OOS lock -> limits -> candidate OPTIMIZED guards,
+then insert + candidate/campaign state update + audit log, committed
+together). A public standalone `record()` would let a caller insert a
+passed/failed `oos_results` row with none of those guards ever
+running.
+
+`CampaignRepository.create()` validates all six required limits are
+present and positive BEFORE issuing any INSERT — no partial row is ever
+persisted for a rejected campaign (spec `campaign-limits`, requirement
+"Every Campaign MUST Declare All Six Limits at Creation"). Campaign
+windows and limits have no update method anywhere in this module — they
+are immutable by omission, matching spec `oos-write-once-lock` ("OOS
+Window Is Fixed Per-Campaign at Creation") and `campaign-limits`
+("Limits Are Immutable Once the Campaign Exists").
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+from rtb.storage.errors import (
+    InvalidCandidateStateError,
+    MissingLimitsError,
+    OOSWriteOnceViolationError,
+)
+
+__all__ = [
+    "REQUIRED_LIMIT_KEYS",
+    "Campaign",
+    "CampaignRepository",
+    "Candidate",
+    "CandidateRepository",
+    "OOSResult",
+    # NOTE: "OOSResultRepository" is deliberately absent from `__all__`
+    # (Judgment Day fix, change `phase-4-campaign-state-machine`) — its
+    # only public capability, `.record()`, was a bypass around
+    # `rtb.campaign.service.record_oos_result()`'s single guarded
+    # transaction; it is now the private `_record()`. `.locked()` and
+    # `.get()` remain safe, read-only, and are still reachable via an
+    # explicit `from rtb.storage.campaigns import OOSResultRepository`
+    # submodule import for internal/test use — they are simply no longer
+    # part of the package's advertised public surface.
+    "TransitionLog",
+    "TransitionLogRepository",
+]
+
+INITIAL_CANDIDATE_STATE: str = "IDEA"
+"""The only legitimate state a candidate may be CREATED in --
+`CandidateRepository.create()` rejects any other `state` argument with
+`InvalidCandidateStateError` (Judgment Day ROUND-2 FIX 2). Every other
+candidate state is reached only by UPDATE, via
+`rtb.campaign.machine.transition()` or
+`rtb.campaign.service.record_oos_result()` -- never by INSERT. Migration
+002's `candidates_insert_must_be_initial_state` BEFORE INSERT trigger
+enforces the identical invariant independently, even against raw SQL
+that bypasses this repository entirely."""
+
+REQUIRED_LIMIT_KEYS: tuple[str, ...] = (
+    "max_candidates",
+    "max_generations",
+    "max_optimization_passes",
+    "max_campaign_runtime_seconds",
+    "max_parameter_count",
+    "max_strategy_complexity_score",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class Campaign:
+    id: int
+    campaign_id: str
+    spec_json: str
+    limits_json: str
+    train_start_utc: str
+    train_end_utc: str
+    validation_start_utc: str
+    validation_end_utc: str
+    oos_start_utc: str
+    oos_end_utc: str
+    state: str
+    created_at_utc: str
+
+    @property
+    def limits(self) -> dict[str, float]:
+        """`limits_json` decoded back into a mapping."""
+        return json.loads(self.limits_json)
+
+
+@dataclass(frozen=True, slots=True)
+class Candidate:
+    id: int
+    campaign_id: int
+    candidate_id: str
+    state: str
+    params_json: str
+    lineage_strategy_id: str | None
+    generation: int
+    optimization_passes: int
+    parameter_count: int
+    complexity_score: float
+    created_at_utc: str
+
+
+@dataclass(frozen=True, slots=True)
+class OOSResult:
+    id: int
+    campaign_id: int
+    candidate_id: int
+    backtest_id: int | None
+    passed: bool
+    metrics_json: str
+    recorded_at_utc: str
+
+
+@dataclass(frozen=True, slots=True)
+class TransitionLog:
+    id: int
+    campaign_id: int
+    candidate_id: int | None
+    from_state: str
+    to_state: str
+    reason: str
+    occurred_at_utc: str
+
+
+_CAMPAIGN_COLUMNS = (
+    "id",
+    "campaign_id",
+    "spec_json",
+    "limits_json",
+    "train_start_utc",
+    "train_end_utc",
+    "validation_start_utc",
+    "validation_end_utc",
+    "oos_start_utc",
+    "oos_end_utc",
+    "state",
+    "created_at_utc",
+)
+
+_CANDIDATE_COLUMNS = (
+    "id",
+    "campaign_id",
+    "candidate_id",
+    "state",
+    "params_json",
+    "lineage_strategy_id",
+    "generation",
+    "optimization_passes",
+    "parameter_count",
+    "complexity_score",
+    "created_at_utc",
+)
+
+_OOS_RESULT_COLUMNS = (
+    "id",
+    "campaign_id",
+    "candidate_id",
+    "backtest_id",
+    "passed",
+    "metrics_json",
+    "recorded_at_utc",
+)
+
+_TRANSITION_LOG_COLUMNS = (
+    "id",
+    "campaign_id",
+    "candidate_id",
+    "from_state",
+    "to_state",
+    "reason",
+    "occurred_at_utc",
+)
+
+
+def _validate_limits(limits: Mapping[str, float]) -> None:
+    """Raise `MissingLimitsError` if any of `REQUIRED_LIMIT_KEYS` is
+    absent from `limits`, or present but not a positive number — no
+    "unlimited" sentinel (0, negative, `None`) is ever accepted (spec
+    `campaign-limits`, requirement "Every Campaign MUST Declare All Six
+    Limits at Creation")."""
+    missing = [key for key in REQUIRED_LIMIT_KEYS if key not in limits]
+    if missing:
+        raise MissingLimitsError(
+            f"campaign limits missing required keys: {sorted(missing)}"
+        )
+    non_positive = [
+        key
+        for key in REQUIRED_LIMIT_KEYS
+        if not isinstance(limits[key], (int, float))
+        or isinstance(limits[key], bool)
+        or limits[key] <= 0
+    ]
+    if non_positive:
+        raise MissingLimitsError(
+            f"campaign limits must be positive numbers, got non-positive/invalid "
+            f"values for: {sorted(non_positive)}"
+        )
+
+
+class CampaignRepository:
+    """Repository for the `campaigns` table."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    def create(
+        self,
+        *,
+        campaign_id: str,
+        spec_json: str,
+        limits: Mapping[str, float],
+        train_start_utc: str,
+        train_end_utc: str,
+        validation_start_utc: str,
+        validation_end_utc: str,
+        oos_start_utc: str,
+        oos_end_utc: str,
+        created_at_utc: str,
+        state: str = "ACTIVE",
+    ) -> Campaign:
+        """Create a new campaign row. `limits` MUST contain all of
+        `REQUIRED_LIMIT_KEYS`, each a positive number — raises
+        `MissingLimitsError` BEFORE any INSERT is attempted otherwise, so
+        no row is ever persisted for a rejected campaign. Train/
+        validation/OOS windows are fixed here, at creation — there is no
+        method anywhere in this repository to change them afterward
+        (spec `oos-write-once-lock`, requirement "OOS Window Is Fixed
+        Per-Campaign at Creation")."""
+        _validate_limits(limits)
+        limits_json = json.dumps(dict(limits), sort_keys=True)
+
+        cursor = self._conn.execute(
+            "INSERT INTO campaigns "
+            "(campaign_id, spec_json, limits_json, train_start_utc, train_end_utc, "
+            "validation_start_utc, validation_end_utc, oos_start_utc, oos_end_utc, "
+            "state, created_at_utc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                campaign_id,
+                spec_json,
+                limits_json,
+                train_start_utc,
+                train_end_utc,
+                validation_start_utc,
+                validation_end_utc,
+                oos_start_utc,
+                oos_end_utc,
+                state,
+                created_at_utc,
+            ),
+        )
+        self._conn.commit()
+        return self._get_by_row_id(cursor.lastrowid)
+
+    def get(self, campaign_id: str) -> Campaign:
+        """Read one campaign row by its public `campaign_id`. Raises
+        `KeyError` if unknown."""
+        row = self._conn.execute(
+            f"SELECT {', '.join(_CAMPAIGN_COLUMNS)} FROM campaigns WHERE campaign_id = ?",
+            (campaign_id,),
+        ).fetchone()
+        if row is None:
+            raise KeyError(campaign_id)
+        return Campaign(*row)
+
+    def _get_by_row_id(self, row_id: int) -> Campaign:
+        row = self._conn.execute(
+            f"SELECT {', '.join(_CAMPAIGN_COLUMNS)} FROM campaigns WHERE id = ?",
+            (row_id,),
+        ).fetchone()
+        if row is None:
+            raise KeyError(row_id)
+        return Campaign(*row)
+
+
+class CandidateRepository:
+    """Repository for the `candidates` table."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    def create(
+        self,
+        *,
+        campaign_id: int,
+        candidate_id: str,
+        params_json: str,
+        generation: int,
+        parameter_count: int,
+        complexity_score: float,
+        created_at_utc: str,
+        state: str = "IDEA",
+        lineage_strategy_id: str | None = None,
+        optimization_passes: int = 0,
+    ) -> Candidate:
+        """Insert one candidate row for `campaign_id` (the campaign's
+        INTEGER row id, not its public `campaign_id` text). Refuses with
+        `OOSWriteOnceViolationError` — no row persisted — if the campaign
+        already has an `oos_results` row (spec `oos-write-once-lock`,
+        requirement "Touching the OOS Closes Candidate Generation for the
+        Campaign"). The migration-002 trigger
+        `candidates_no_insert_after_campaign_oos` enforces the same
+        invariant independently, even for raw SQL that bypasses this
+        repository entirely — this pre-check plus the `except` below are
+        the repository-layer half of the 4-layer enforcement.
+
+        Also refuses with `InvalidCandidateStateError` — no row
+        persisted — if `state` is anything other than
+        `INITIAL_CANDIDATE_STATE` (`'IDEA'`) (Judgment Day ROUND-2
+        FIX 2): a candidate may only be CREATED at the legitimate
+        initial state; every later state is reached exclusively by
+        UPDATE, via `rtb.campaign.machine.transition()` or
+        `rtb.campaign.service.record_oos_result()`. Migration 002's
+        `candidates_insert_must_be_initial_state` BEFORE INSERT trigger
+        enforces the same invariant independently, even for raw SQL
+        (including `INSERT OR REPLACE`) that bypasses this repository
+        entirely."""
+        if state != INITIAL_CANDIDATE_STATE:
+            raise InvalidCandidateStateError(
+                f"candidates may only be created in {INITIAL_CANDIDATE_STATE!r} state, "
+                f"got {state!r}"
+            )
+        if self._campaign_has_oos_result(campaign_id):
+            raise OOSWriteOnceViolationError(
+                f"campaign row id {campaign_id!r} already has a recorded oos_results "
+                "row: no new candidates may be created"
+            )
+
+        try:
+            cursor = self._conn.execute(
+                "INSERT INTO candidates "
+                "(campaign_id, candidate_id, state, params_json, lineage_strategy_id, "
+                "generation, optimization_passes, parameter_count, complexity_score, "
+                "created_at_utc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    campaign_id,
+                    candidate_id,
+                    state,
+                    params_json,
+                    lineage_strategy_id,
+                    generation,
+                    optimization_passes,
+                    parameter_count,
+                    complexity_score,
+                    created_at_utc,
+                ),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise OOSWriteOnceViolationError(
+                f"campaign row id {campaign_id!r} refused candidate insert: {exc}"
+            ) from exc
+        self._conn.commit()
+        return self._get_by_row_id(cursor.lastrowid)
+
+    def get(self, candidate_id: str) -> Candidate:
+        """Read one candidate row by its public `candidate_id`. Raises
+        `KeyError` if unknown."""
+        row = self._conn.execute(
+            f"SELECT {', '.join(_CANDIDATE_COLUMNS)} FROM candidates WHERE candidate_id = ?",
+            (candidate_id,),
+        ).fetchone()
+        if row is None:
+            raise KeyError(candidate_id)
+        return Candidate(*row)
+
+    def _get_by_row_id(self, row_id: int) -> Candidate:
+        row = self._conn.execute(
+            f"SELECT {', '.join(_CANDIDATE_COLUMNS)} FROM candidates WHERE id = ?",
+            (row_id,),
+        ).fetchone()
+        if row is None:
+            raise KeyError(row_id)
+        return Candidate(*row)
+
+    def _campaign_has_oos_result(self, campaign_id: int) -> bool:
+        row = self._conn.execute(
+            "SELECT 1 FROM oos_results WHERE campaign_id = ?", (campaign_id,)
+        ).fetchone()
+        return row is not None
+
+
+class OOSResultRepository:
+    """Repository for the write-once `oos_results` table."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    def _record(
+        self,
+        *,
+        campaign_id: int,
+        candidate_id: int,
+        backtest_id: int | None,
+        passed: bool,
+        metrics_json: str,
+        recorded_at_utc: str,
+    ) -> OOSResult:
+        """INTERNAL primitive — insert the ONE `oos_results` row this
+        campaign will ever have. Deliberately NOT public API: it commits
+        immediately after its own `INSERT`, on its own, outside of any
+        candidate/campaign state transition. The ONLY sanctioned way to
+        record the "one look" is `rtb.campaign.service.record_oos_result()`,
+        which performs the equivalent insert itself, inline, as ONE step
+        of its single guarded transaction (campaign ACTIVE -> OOS lock ->
+        limits -> candidate OPTIMIZED, THEN insert + candidate/campaign
+        state update + audit log, all committed together). A public
+        standalone `record()` would let a caller fabricate a passed/failed
+        `oos_results` row without any of those guards ever running — the
+        Judgment Day CRITICAL finding this method's privacy fixes. Kept
+        here, private, only for this module's own internal use and for
+        tests that need to seed an `oos_results` row directly without
+        exercising the full service. Refuses with
+        `OOSWriteOnceViolationError` — no row persisted — if a result
+        already exists for `campaign_id` (spec `oos-write-once-lock`,
+        requirement "The Locked OOS May Be Evaluated At Most Once Per
+        Campaign"). The schema's `UNIQUE(campaign_id)` constraint and the
+        `oos_results_one_per_campaign` trigger enforce the same
+        invariant independently, even for raw SQL bypassing every
+        repository."""
+        if self.locked(campaign_id):
+            raise OOSWriteOnceViolationError(
+                f"campaign row id {campaign_id!r} already has a recorded oos_results row"
+            )
+
+        try:
+            cursor = self._conn.execute(
+                "INSERT INTO oos_results "
+                "(campaign_id, candidate_id, backtest_id, passed, metrics_json, "
+                "recorded_at_utc) VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    campaign_id,
+                    candidate_id,
+                    backtest_id,
+                    int(bool(passed)),
+                    metrics_json,
+                    recorded_at_utc,
+                ),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise OOSWriteOnceViolationError(
+                f"campaign row id {campaign_id!r} refused oos_results insert: {exc}"
+            ) from exc
+        self._conn.commit()
+        return self._get_by_row_id(cursor.lastrowid)
+
+    def locked(self, campaign_id: int) -> bool:
+        """Whether `campaign_id` (the campaign's INTEGER row id) has a
+        recorded OOS result — DERIVED fresh from `oos_results` on every
+        call, never from a cached flag. Restart-proof: correct
+        immediately on a brand-new connection to an existing database
+        file, because the row's existence, not process memory, is the
+        source of truth (design decision "OOS-lock source of truth")."""
+        row = self._conn.execute(
+            "SELECT 1 FROM oos_results WHERE campaign_id = ?", (campaign_id,)
+        ).fetchone()
+        return row is not None
+
+    def get(self, campaign_id: int) -> OOSResult | None:
+        """The recorded OOS result for `campaign_id`, or `None` if the
+        campaign hasn't been evaluated yet."""
+        row = self._conn.execute(
+            f"SELECT {', '.join(_OOS_RESULT_COLUMNS)} FROM oos_results WHERE campaign_id = ?",
+            (campaign_id,),
+        ).fetchone()
+        return self._row_to_result(row) if row is not None else None
+
+    def _get_by_row_id(self, row_id: int) -> OOSResult:
+        row = self._conn.execute(
+            f"SELECT {', '.join(_OOS_RESULT_COLUMNS)} FROM oos_results WHERE id = ?",
+            (row_id,),
+        ).fetchone()
+        if row is None:
+            raise KeyError(row_id)
+        return self._row_to_result(row)
+
+    @staticmethod
+    def _row_to_result(row: tuple[object, ...]) -> OOSResult:
+        (id_, campaign_id, candidate_id, backtest_id, passed, metrics_json, recorded_at_utc) = row
+        return OOSResult(
+            id=id_,
+            campaign_id=campaign_id,
+            candidate_id=candidate_id,
+            backtest_id=backtest_id,
+            passed=bool(passed),
+            metrics_json=metrics_json,
+            recorded_at_utc=recorded_at_utc,
+        )
+
+
+class TransitionLogRepository:
+    """Repository for the append-only `transition_log` table."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    def append(
+        self,
+        *,
+        campaign_id: int,
+        from_state: str,
+        to_state: str,
+        reason: str,
+        occurred_at_utc: str,
+        candidate_id: int | None = None,
+    ) -> TransitionLog:
+        """Append one audit row. `transition_log` has no update/delete
+        path anywhere in this repository — the `transition_log_no_update`
+        / `transition_log_no_delete` triggers enforce append-only-ness
+        independently, even against raw SQL (Judgment Day audit trail,
+        design decision "Audit")."""
+        cursor = self._conn.execute(
+            "INSERT INTO transition_log "
+            "(campaign_id, candidate_id, from_state, to_state, reason, occurred_at_utc) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (campaign_id, candidate_id, from_state, to_state, reason, occurred_at_utc),
+        )
+        self._conn.commit()
+        return self._get_by_row_id(cursor.lastrowid)
+
+    def list_for_campaign(self, campaign_id: int) -> tuple[TransitionLog, ...]:
+        """All audit rows for one campaign, ordered by `id` ascending
+        (insertion order — append-only, so this is also chronological
+        order)."""
+        rows = self._conn.execute(
+            f"SELECT {', '.join(_TRANSITION_LOG_COLUMNS)} FROM transition_log "
+            "WHERE campaign_id = ? ORDER BY id ASC",
+            (campaign_id,),
+        ).fetchall()
+        return tuple(TransitionLog(*row) for row in rows)
+
+    def _get_by_row_id(self, row_id: int) -> TransitionLog:
+        row = self._conn.execute(
+            f"SELECT {', '.join(_TRANSITION_LOG_COLUMNS)} FROM transition_log WHERE id = ?",
+            (row_id,),
+        ).fetchone()
+        if row is None:
+            raise KeyError(row_id)
+        return TransitionLog(*row)

@@ -29,9 +29,21 @@ def connect(path: str | Path = ":memory:") -> sqlite3.Connection:
     `PRAGMA journal_mode = WAL` is a no-op for `":memory:"` databases
     (SQLite keeps them in `memory` journal mode regardless) — it is
     still issued unconditionally so on-disk databases always get WAL.
+
+    `PRAGMA recursive_triggers = ON` (Judgment Day ROUND-2 fix, change
+    `phase-4-campaign-state-machine`): OFF is SQLite's default, and with
+    it off, `INSERT OR REPLACE`'s internal conflict-resolution DELETE
+    does NOT fire `BEFORE DELETE` triggers at all — silently bypassing
+    every write-once/append-only/no-reopen DELETE guard in migration 002
+    (`campaigns_no_delete_when_rejected`, `oos_results_no_delete`,
+    `transition_log_no_delete`) for any caller using `REPLACE` against an
+    existing row. Turned ON unconditionally so those guards hold for
+    every connection, matching the trigger-level enforcement this schema
+    already relies on.
     """
     conn = sqlite3.connect(str(path))
     conn.execute("PRAGMA journal_mode = WAL")
     conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA recursive_triggers = ON")
     apply_migrations(conn)
     return conn
