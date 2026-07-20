@@ -1,0 +1,157 @@
+"""Live-deal adapter: widened `DealRecord` sequences -> analytics `Deal`
+shape, with deterministic running-balance reconstruction (change
+`phase-7-audit-tooling`, PR1, spec `live-deal-adaptation`).
+
+`adapt_live_deals()` consumes ONLY already-widened `DealRecord` values
+already fetched via `mt5client.history.get_deals()` -- it issues no MT5
+API call of its own (spec requirement "No New MT5 API Surface").
+
+Design decision "Balance reconstruction (anchor + preconditions)": the
+caller passes the FULL account history (epoch -> window end), already
+read via `get_deals()`. This function orders it by `(time, ticket)`
+ascending, requires the first ordered deal to be a balance-type deposit
+(`profit > 0`) as the reconstruction anchor, accumulates `profit +
+commission + swap + fee` across EVERY deal in order (including
+balance-type deals), and cross-checks the final running balance against
+the live terminal's `AccountInfo.balance` within `balance_tolerance`.
+Any unmet precondition raises `BalanceReconstructionError` BEFORE any
+adapted `Deal` is returned -- no partial output.
+
+Output `Deal` rows are in-memory only -- NEVER inserted into the
+`deals` table (design decision "Module layout"): `id`/`seq` are the
+deal's 0-based position in the ordered full history, `backtest_id` is
+the sentinel `-1`, and `fee` is folded into `commission` (the `Deal`
+shape has no separate `fee` column). `time_utc` is rendered in the same
+storage ISO-UTC format (`YYYY-MM-DDTHH:MM:SSZ`) the rest of `rtb.storage`
+uses.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from datetime import UTC, datetime
+
+from rtb.audit.errors import BalanceReconstructionError
+from rtb.mt5client.types import DealRecord
+from rtb.storage.repositories import Deal
+
+__all__ = ["adapt_live_deals"]
+
+# MT5 `ENUM_DEAL_TYPE` codes this adapter recognizes -- DEAL_TYPE_BUY=0,
+# DEAL_TYPE_SELL=1, DEAL_TYPE_BALANCE=2. Every other code (credit,
+# charge, correction, bonus, commission, ...) is deliberately unmapped
+# and refused (design decision, spec requirement 4).
+_TYPE_MAP: dict[int, str] = {0: "buy", 1: "sell", 2: "balance"}
+
+# MT5 `ENUM_DEAL_ENTRY` codes recognized for TRADING deals (buy/sell)
+# only -- DEAL_ENTRY_IN=0, DEAL_ENTRY_OUT=1. DEAL_ENTRY_INOUT(2) and
+# DEAL_ENTRY_OUT_BY(3) are deliberately unmapped and refused. Balance
+# deals carry no `entry` requirement at all.
+_ENTRY_MAP: dict[int, str] = {0: "in", 1: "out"}
+
+
+def _to_iso_utc(epoch_seconds: float) -> str:
+    return datetime.fromtimestamp(epoch_seconds, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def adapt_live_deals(
+    deal_records: Sequence[DealRecord],
+    *,
+    terminal_balance: float,
+    balance_tolerance: float = 0.01,
+) -> list[Deal]:
+    """Adapt the FULL, already-fetched account deal history into
+    `Deal`-shaped rows with reconstructed running balances (spec
+    `live-deal-adaptation`).
+
+    Raises `BalanceReconstructionError` -- and returns no adapted
+    output at all -- if:
+      1. `deal_records` is empty.
+      2. The first deal ordered by `(time, ticket)` is not a
+         balance-type deposit (`type` maps to `"balance"` AND
+         `profit > 0`).
+      3. Any deal ticket is duplicated.
+      4. Any deal's `type` does not map to `buy`/`sell`/`balance`, or
+         any `buy`/`sell` deal's `entry` does not map to `in`/`out`.
+      5. The final reconstructed balance is not within
+         `balance_tolerance` of `terminal_balance` (the live terminal's
+         `AccountInfo.balance`).
+    """
+    if not deal_records:
+        raise BalanceReconstructionError(
+            "adapt_live_deals() received an empty deal history -- there is no "
+            "anchor to reconstruct a running balance from"
+        )
+
+    ordered = sorted(deal_records, key=lambda record: (record.time, record.ticket))
+
+    anchor = ordered[0]
+    anchor_type = _TYPE_MAP.get(anchor.type)
+    if anchor_type != "balance" or anchor.profit <= 0:
+        raise BalanceReconstructionError(
+            f"history does not start at a verified anchor: the first ordered deal "
+            f"(ticket={anchor.ticket!r}) must be a balance-type deposit with "
+            f"profit > 0, got type={anchor.type!r} profit={anchor.profit!r}"
+        )
+
+    seen_tickets: set[int] = set()
+    adapted: list[Deal] = []
+    running_balance = 0.0
+
+    for seq, record in enumerate(ordered):
+        if record.ticket in seen_tickets:
+            raise BalanceReconstructionError(
+                f"duplicate deal ticket {record.ticket!r} in history -- refusing "
+                "to reconstruct a running balance over a non-chronological or "
+                "duplicated window"
+            )
+        seen_tickets.add(record.ticket)
+
+        deal_type = _TYPE_MAP.get(record.type)
+        if deal_type is None:
+            raise BalanceReconstructionError(
+                f"deal ticket {record.ticket!r} has an unmapped MT5 type code "
+                f"{record.type!r}"
+            )
+
+        direction: str | None = None
+        if deal_type != "balance":
+            direction = _ENTRY_MAP.get(record.entry)
+            if direction is None:
+                raise BalanceReconstructionError(
+                    f"deal ticket {record.ticket!r} (type={deal_type!r}) has an "
+                    f"unmapped MT5 entry code {record.entry!r}"
+                )
+
+        commission = record.commission + record.fee
+        running_balance += record.profit + commission + record.swap
+
+        adapted.append(
+            Deal(
+                id=seq,
+                backtest_id=-1,
+                seq=seq,
+                time_utc=_to_iso_utc(record.time),
+                deal_ticket=record.ticket,
+                symbol=record.symbol,
+                type=deal_type,
+                direction=direction,
+                volume=record.volume,
+                price=record.price,
+                order_ticket=record.order,
+                commission=commission,
+                swap=record.swap,
+                profit=record.profit,
+                balance=running_balance,
+                comment=None,
+            )
+        )
+
+    if abs(running_balance - terminal_balance) > balance_tolerance:
+        raise BalanceReconstructionError(
+            f"reconstructed final balance {running_balance!r} does not match the "
+            f"live terminal's AccountInfo.balance {terminal_balance!r} within "
+            f"balance_tolerance {balance_tolerance!r}"
+        )
+
+    return adapted
