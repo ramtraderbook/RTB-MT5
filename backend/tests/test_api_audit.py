@@ -8,6 +8,7 @@ terminal, over a TMP-FILE SQLite database (never `:memory:`, matching
 
 from __future__ import annotations
 
+import logging
 import threading
 from pathlib import Path
 
@@ -71,7 +72,7 @@ def _client(db_path: Path, registry_path: Path, fake_mt5: FakeMT5) -> TestClient
     settings = ApiSettings(
         db_path=db_path, registry_path=registry_path, mt5_api_factory=lambda: fake_mt5
     )
-    return TestClient(create_app(settings))
+    return TestClient(create_app(settings), base_url="http://127.0.0.1")
 
 
 def _run_request(candidate_id: int, terminal_id: str = "darwinex_demo") -> dict[str, object]:
@@ -712,6 +713,98 @@ class TestSuccessfulPassVerdictThroughEndpoint:
         # `trade_count` (30 closes) `config.min_trades` checks internally.
         assert body["deal_count"] == 60
         assert isinstance(body["comparison"], dict)
+
+
+class TestGenericErrorDetailAndServerSideLogging:
+    """Spec `web-api`, requirements "5xx Responses Return Generic Error
+    Detail" and "Server-Side Logging of Full Exception Detail": every
+    5xx body is a generic string with no filesystem path or MT5
+    diagnostic code, 4xx bodies stay descriptive, and every exception is
+    logged server-side with its full detail regardless of the HTTP body
+    shown."""
+
+    def test_503_body_is_generic_with_no_registry_path(
+        self, db_path: Path, registry_path: Path
+    ) -> None:
+        candidate, _ = _seed_package(db_path, suffix="generic_503")
+        fake_mt5 = FakeMT5(initialize_result=False)
+        client = _client(db_path, registry_path, fake_mt5)
+
+        response = client.post("/audits/run", json=_run_request(candidate.id))
+
+        assert response.status_code == 503
+        body = response.json()
+        assert body["detail"] == "audit terminal unavailable"
+        assert "terminal64.exe" not in body["detail"]
+        assert str(registry_path) not in body["detail"]
+        assert body["error"] == "TerminalConnectFailedError"
+
+    def test_502_body_is_generic_for_unreadable_account_info(
+        self, db_path: Path, registry_path: Path
+    ) -> None:
+        candidate, _ = _seed_package(db_path, suffix="generic_502")
+
+        class _NoAccountInfoFakeMT5(FakeMT5):
+            def account_info(self) -> None:
+                return None
+
+        fake_mt5 = _NoAccountInfoFakeMT5()
+        client = _client(db_path, registry_path, fake_mt5)
+
+        response = client.post("/audits/run", json=_run_request(candidate.id))
+
+        assert response.status_code == 502
+        body = response.json()
+        assert body["detail"] == "audit account information unavailable"
+        assert body["error"] == "AccountInfoUnavailableError"
+
+    def test_403_detail_stays_descriptive(
+        self, db_path: Path, registry_path: Path
+    ) -> None:
+        candidate, _ = _seed_package(db_path, suffix="descriptive_403")
+        fake_mt5 = _sound_fake_mt5()
+        client = _client(db_path, registry_path, fake_mt5)
+
+        response = client.post(
+            "/audits/run", json=_run_request(candidate.id, terminal_id="research_one")
+        )
+
+        assert response.status_code == 403
+        assert "research_one" in response.json()["detail"]
+
+    def test_5xx_exception_is_logged_as_error_with_full_detail(
+        self, db_path: Path, registry_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        candidate, _ = _seed_package(db_path, suffix="logged_503")
+        fake_mt5 = FakeMT5(initialize_result=False)
+        client = _client(db_path, registry_path, fake_mt5)
+
+        with caplog.at_level(logging.ERROR, logger="rtb.api"):
+            response = client.post("/audits/run", json=_run_request(candidate.id))
+
+        assert response.status_code == 503
+        error_records = [r for r in caplog.records if r.levelname == "ERROR"]
+        assert error_records, "expected an ERROR log record for the 5xx response"
+        full_message = error_records[0].getMessage()
+        assert "TerminalConnectFailedError" in full_message
+        assert "code=" in full_message  # full diagnostic detail, not the generic body
+
+    def test_4xx_exception_is_logged_as_warning(
+        self, db_path: Path, registry_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        candidate, _ = _seed_package(db_path, suffix="logged_403")
+        fake_mt5 = _sound_fake_mt5()
+        client = _client(db_path, registry_path, fake_mt5)
+
+        with caplog.at_level(logging.WARNING, logger="rtb.api"):
+            response = client.post(
+                "/audits/run", json=_run_request(candidate.id, terminal_id="research_one")
+            )
+
+        assert response.status_code == 403
+        warning_records = [r for r in caplog.records if r.levelname == "WARNING"]
+        assert warning_records, "expected a WARNING log record for the 4xx response"
+        assert "TerminalModeRejectedError" in warning_records[0].getMessage()
 
 
 class TestEntrypointLoopbackOnly:

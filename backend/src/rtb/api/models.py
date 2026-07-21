@@ -20,7 +20,7 @@ from typing import Any
 
 from pydantic import BaseModel, field_validator
 
-from rtb.audit.runner import _InvalidWindowBoundError, _parse_canonical_utc
+from rtb.audit.window import InvalidWindowBoundError, parse_canonical_utc
 from rtb.storage.audits import AuditResult
 from rtb.storage.campaigns import (
     ApprovedPackageRecord,
@@ -286,10 +286,12 @@ class AuditRunRequest(BaseModel):
     response").
 
     `window_start_utc`/`window_end_utc` are validated here (bugfix,
-    `jd-fix-round-1` FIX-4) with the EXACT SAME canonical-UTC parsing
-    rule `rtb.audit.runner` itself uses (`_parse_canonical_utc` -- reused
-    directly, not duplicated, so the two can never silently drift out of
-    sync): a malformed or non-canonical bound is rejected with HTTP 422
+    `jd-fix-round-1` FIX-4; refactored `phase-8a-api-hardening` onto the
+    shared public `rtb.audit.window` module) with the EXACT SAME
+    canonical-UTC parsing rule the audit-execution runner itself uses
+    (`parse_canonical_utc` -- reused directly, not duplicated, so the two
+    can never silently drift out of sync): a malformed or non-canonical
+    bound is rejected with HTTP 422
     by Pydantic BEFORE the request handler ever runs, so no MT5 connect
     attempt and no persisted `audit_results` row happens for it. Before
     this fix, a malformed bound instead reached `run_audit()`, which
@@ -309,7 +311,7 @@ class AuditRunRequest(BaseModel):
     @classmethod
     def _validate_canonical_utc_window_bound(cls, value: str) -> str:
         try:
-            _parse_canonical_utc(value)
-        except _InvalidWindowBoundError as exc:
+            parse_canonical_utc(value)
+        except InvalidWindowBoundError as exc:
             raise ValueError(str(exc)) from exc
         return value

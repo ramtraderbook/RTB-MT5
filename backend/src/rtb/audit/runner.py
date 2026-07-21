@@ -31,7 +31,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 from rtb.analytics.baseline import compare_run_to_active_baseline
 from rtb.analytics.deals import compute_deal_analytics
@@ -40,6 +40,9 @@ from rtb.audit.config import AuditThresholdConfig
 from rtb.audit.criterion import VERDICT_BLOCKED, evaluate_audit
 from rtb.audit.errors import ApprovedPackageNotFoundError, BalanceReconstructionError
 from rtb.audit.identity import compute_audit_hash, compute_deals_sha256
+from rtb.audit.window import CANONICAL_UTC_FORMAT as _CANONICAL_UTC_FORMAT
+from rtb.audit.window import InvalidWindowBoundError as _InvalidWindowBoundError
+from rtb.audit.window import parse_canonical_utc as _parse_canonical_utc
 from rtb.mt5client import account as mt5_account
 from rtb.mt5client import history as mt5_history
 from rtb.mt5client.account import AccountInfoUnavailableError
@@ -57,50 +60,6 @@ _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 # ACCOUNT_TRADE_MODE_DEMO=0, ACCOUNT_TRADE_MODE_REAL=2. Anything else
 # (e.g. ACCOUNT_TRADE_MODE_CONTEST=1) is refused, never guessed.
 _TRADE_MODE_TO_ACCOUNT_KIND: dict[int, str] = {0: "demo", 2: "real"}
-
-# The SAME canonical storage format `rtb.audit.adapter._to_iso_utc()`
-# always renders (`YYYY-MM-DDTHH:MM:SSZ`) -- window bounds are
-# normalized to this exact shape (bugfix, `jd-fix-round-1`, FIX-3)
-# before either the membership filter or `compute_audit_hash()` ever
-# see them, so two differently-formatted-but-identical instants (e.g.
-# `...Z` vs `...+00:00` vs a space-separated variant) always filter
-# and hash identically.
-_CANONICAL_UTC_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
-
-
-class _InvalidWindowBoundError(ValueError):
-    """Raised by `_parse_canonical_utc()` when a caller-supplied window
-    bound is not a valid, exactly-representable UTC instant -- fail
-    closed into a persisted `BLOCKED` row (`run_audit()`), never a
-    silently mis-filtered window or an uncaught exception."""
-
-
-def _parse_canonical_utc(text: str) -> datetime:
-    """Parse `text` as a UTC instant, fail-closed (bugfix,
-    `jd-fix-round-1`, FIX-3) on anything that is not exactly
-    representable in `_CANONICAL_UTC_FORMAT` -- a naive (tz-less)
-    value, a non-UTC offset, or sub-second precision that format would
-    silently truncate. `datetime.fromisoformat()` itself accepts far
-    more variants (any offset, a space separator, sub-second
-    precision) than this project's canonical storage format can
-    represent, which is exactly why raw lexicographic string
-    comparison against it (the pre-fix behavior) could silently
-    mis-filter window-boundary deals and break hash idempotency."""
-    try:
-        parsed = datetime.fromisoformat(text)
-    except ValueError as exc:
-        raise _InvalidWindowBoundError(f"{text!r} is not a valid ISO-8601 UTC instant") from exc
-    if parsed.tzinfo is None:
-        raise _InvalidWindowBoundError(
-            f"{text!r} has no UTC offset/timezone -- refusing to guess"
-        )
-    if parsed.utcoffset() != timedelta(0):
-        raise _InvalidWindowBoundError(f"{text!r} is not a UTC instant (non-zero UTC offset)")
-    if parsed.microsecond != 0:
-        raise _InvalidWindowBoundError(
-            f"{text!r} carries sub-second precision that cannot be represented canonically"
-        )
-    return parsed.astimezone(UTC)
 
 
 def _render_canonical_utc(instant: datetime) -> str:

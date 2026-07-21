@@ -89,7 +89,7 @@ def db_path(tmp_path: Path) -> Path:
 @pytest.fixture
 def client(db_path: Path, tmp_path: Path) -> TestClient:
     settings = ApiSettings(db_path=db_path, registry_path=tmp_path / "terminals.yaml")
-    return TestClient(create_app(settings))
+    return TestClient(create_app(settings), base_url="http://127.0.0.1")
 
 
 class TestListCampaigns:
@@ -227,6 +227,25 @@ class TestGetCandidate:
         assert body["monte_carlo_result"]["passed"] is True
 
 
+class TestHostHeaderHardening:
+    """Spec `web-api`, requirement "Host-Header Restriction to Loopback
+    Names": `TrustedHostMiddleware` rejects any non-loopback `Host`
+    header before it reaches any route handler; loopback names pass
+    through normally."""
+
+    def test_non_loopback_host_is_rejected(self, client: TestClient) -> None:
+        response = client.get("/campaigns", headers={"host": "attacker.example.com"})
+        assert response.status_code == 400
+
+    def test_loopback_ip_with_port_passes(self, client: TestClient) -> None:
+        response = client.get("/campaigns", headers={"host": "127.0.0.1:8000"})
+        assert response.status_code == 200
+
+    def test_localhost_passes(self, client: TestClient) -> None:
+        response = client.get("/campaigns", headers={"host": "localhost"})
+        assert response.status_code == 200
+
+
 def _flatten_routes(routes) -> list:
     """Recurse into every `app.include_router(...)`-added wrapper so the
     real `APIRoute` leaves are visible (bugfix, `jd-fix-round-1` FIX-6):
@@ -306,7 +325,7 @@ class TestEmptyDatabaseListEndpoints:
         settings = ApiSettings(
             db_path=empty_db_path, registry_path=tmp_path / "terminals.yaml"
         )
-        return TestClient(create_app(settings))
+        return TestClient(create_app(settings), base_url="http://127.0.0.1")
 
     def test_empty_campaigns_returns_200_empty_list(self, empty_client: TestClient) -> None:
         response = empty_client.get("/campaigns")
