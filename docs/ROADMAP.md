@@ -12,7 +12,7 @@ file is updated as each phase's PRs land.
 | 4 | Campaign state machine + OOS write-once lock | `phase-4-campaign-state-machine` (+ `-4b-resilience-hardening`, `-4c-real-terminal-compat`) | **Done** |
 | 5 | Robustness engines (walk-forward, sensitivity, Monte-Carlo) | `phase-5-monte-carlo-robustness`, `campaign-walk-forward`, `campaign-sensitivity` | **Done** |
 | 6 | Approved-package freezing (`APPROVED_FOR_DEMO`) | `phase-6-approved-package-freezing` | **Done** |
-| 7 | Demo/real audit tooling (System B) | — | Not yet designed |
+| 7 | Demo/real audit tooling (System B) | `phase-7-audit-tooling` | **Done** |
 | 8 | Frontend (React + FastAPI), MLflow, skfolio portfolio | — | Not yet designed |
 
 > **Review policy** (see Engram `rtb-mt5/review-policy`): intense audit
@@ -336,11 +336,53 @@ follow-up (a) and the "Evidence-table INSERT-origin guards" and
   hardened (case-insensitive `RAISE(` match; `||` detected only OUTSIDE
   string literals). Verify PASS (1149 tests), ruff clean.
 
-## Phases 7–8 — Planned
+## Phase 7 — Demo/real audit tooling (System B)  ✅
 
-- **Phase 7 — Demo/real audit tooling (System B).** On-demand audits
-  comparing live results vs. the research envelope; threshold policy lives
-  here. **Judgment Day gate.**
+Tracked as SDD change `phase-7-audit-tooling`. The System-B counterpart to
+the automatic research factory: an **on-demand audit** that compares a
+live/demo trading window against the frozen research envelope and yields a
+fail-closed **PASS / FAIL / BLOCKED** verdict — this is where the
+threshold policy lives (Phase 3 shipped `compare_to_baseline()` with
+per-metric deviations but deliberately no pass/fail, deferring
+classification to here). New pure package `rtb.audit` (compute only; SQL
+confined to `storage/audits.py`): a live-deal adapter that widens
+`mt5client.DealRecord`/`AccountInfo` with fields the raw MT5 payload
+already carries and deterministically reconstructs the running balance
+over the FULL `epoch → now` history (mandatory deposit anchor, ordered by
+`(time, ticket)`, cross-checked against the current terminal balance —
+fail-closed BLOCKED on any of five preconditions); a frozen fail-closed
+`AuditThresholdConfig` + pure `evaluate_audit()` over the Phase-3
+`BaselineComparison`; and `run_audit()` wiring the vertical to a write-once
+`audit_results` row (migration 009, additive; 001-008 golden-hash-pinned
+unchanged) keyed by an idempotency hash over the audited window + active
+baseline identity. **Envelope** = Phase-3 baseline for the per-metric
+computation + `approved_package_id` FK for provenance (missing/stale
+baseline → BLOCKED, never PASS). **Verdict** = overall PASS/FAIL/BLOCKED
+plus the per-metric deviation payload persisted; FAIL is informational
+(mutates nothing). **Same** threshold policy for demo and real. Trigger is
+library-only (`run_audit()`); the MCP audit tool is deferred. The safety
+invariant holds unchanged: no trade/order-mutation surface, no
+`Capability`/`MODE_CAPABILITIES` change, `rtb.audit` pure read/compute, and
+the structural source-scan test was extended to cover `rtb/audit/`.
+
+Cleared a full **Judgment Day (2 blind judges) + 4R** with **5 bounded fix
+rounds** iterating to green: the review found and closed audit-hash
+under-keying (stale verdict on re-audit after a baseline change — now keyed
+on the active baseline identity + a BLOCKED-stage discriminator), an
+`INSERT OR REPLACE` rowid write-once bypass under
+`recursive_triggers = OFF` (new `audit_results_one_per_id` BEFORE INSERT
+guard, mirroring the migration-008 lesson), a lexicographic/unvalidated
+window-bound mis-filter (canonical UTC normalization used for both the
+filter and the hash), cash-flow (`type='balance'`) deals distorting
+drawdown (excluded from the analytics window while still driving
+reconstruction), a `_is_adverse` negative-baseline sign inversion, the
+window_end-anchored cross-check that blocked all historical audits
+(reconstruct to now), and a since-inception window-seed regression
+(positional seed off the guaranteed anchor). Verify PASS-WITH-NOTES; 1233
+tests passed / 1 deselected, ruff clean.
+
+## Phase 8 — Planned
+
 - **Phase 8 — Frontend & portfolio.** React + FastAPI UI, MLflow
   experiment tracking, skfolio portfolio selection.
 
