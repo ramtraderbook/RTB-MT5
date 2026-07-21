@@ -1,0 +1,127 @@
+/** Hand-written TypeScript interfaces mirroring `backend/src/rtb/api/models.py`
+ * field-for-field: `X | None` -> `X | null`; `dict[str, Any]` ->
+ * `Record<string, unknown>`; `list[Any]` -> `unknown[]`; exact snake_case
+ * field names. Kept as a thin, dependency-free mirror rather than codegen
+ * (design decision "Types") — the contract is small and fully enumerated. */
+
+export interface CampaignResponse {
+  id: number;
+  campaign_id: string;
+  spec: Record<string, unknown>;
+  limits: Record<string, unknown>;
+  train_start_utc: string;
+  train_end_utc: string;
+  validation_start_utc: string;
+  validation_end_utc: string;
+  oos_start_utc: string;
+  oos_end_utc: string;
+  state: string;
+  created_at_utc: string;
+}
+
+export interface OOSResultResponse {
+  id: number;
+  campaign_id: number;
+  candidate_id: number;
+  backtest_id: number | null;
+  passed: boolean;
+  metrics: Record<string, unknown>;
+  recorded_at_utc: string;
+}
+
+export interface WalkForwardResultResponse {
+  id: number;
+  candidate_id: number;
+  fold_windows: unknown[];
+  fold_metrics: unknown[];
+  profitable_fold_fraction: number;
+  max_fold_profit_share: number;
+  passed: boolean;
+  recorded_at_utc: string;
+}
+
+export interface SensitivityResultResponse {
+  id: number;
+  candidate_id: number;
+  base_params: Record<string, unknown>;
+  grid_points: unknown[];
+  grid_metrics: unknown[];
+  robust_point_fraction: number;
+  baseline_net_profit: number;
+  evaluation_from_utc: string;
+  evaluation_to_utc: string;
+  passed: boolean;
+  recorded_at_utc: string;
+}
+
+export interface MonteCarloResultResponse {
+  id: number;
+  candidate_id: number;
+  backtest_id: number | null;
+  passed: boolean;
+  real_max_drawdown: number;
+  result: Record<string, unknown>;
+  recorded_at_utc: string;
+}
+
+export interface CandidateResponse {
+  id: number;
+  campaign_id: number;
+  candidate_id: string;
+  state: string;
+  params: Record<string, unknown>;
+  lineage_strategy_id: string | null;
+  generation: number;
+  optimization_passes: number;
+  parameter_count: number;
+  complexity_score: number;
+  created_at_utc: string;
+}
+
+/** `CandidateResponse` plus the 4 independently-nullable robustness
+ * evidence blocks, each `null` when the candidate has not reached that
+ * gate yet. */
+export interface CandidateDetailResponse extends CandidateResponse {
+  oos_result: OOSResultResponse | null;
+  walk_forward_result: WalkForwardResultResponse | null;
+  sensitivity_result: SensitivityResultResponse | null;
+  monte_carlo_result: MonteCarloResultResponse | null;
+}
+
+export interface ApprovedPackageResponse {
+  id: number;
+  candidate_id: number;
+  manifest: Record<string, unknown>;
+  code_sha256: string;
+  package_sha256: string;
+  recorded_at_utc: string;
+}
+
+export interface AuditResultResponse {
+  id: number;
+  approved_package_id: number;
+  audit_hash: string;
+  deals_sha256: string;
+  terminal_id: string;
+  account_login: number;
+  account_kind: string;
+  window_start_utc: string;
+  window_end_utc: string;
+  verdict: string;
+  blocked_reason: string | null;
+  comparison: Record<string, unknown> | null;
+  threshold_config: Record<string, unknown>;
+  deal_count: number;
+  recorded_at_utc: string;
+}
+
+/** Request body for `POST /audits/run`. `candidate_id` is the NUMERIC
+ * row id (`CandidateResponse.id`), distinct from the STRING business
+ * `candidate_id` used to navigate to `GET /candidates/{id}` — never
+ * conflate the two (design decision "Candidate IDs"). */
+export interface AuditRunRequest {
+  terminal_id: string;
+  candidate_id: number;
+  window_start_utc: string;
+  window_end_utc: string;
+}

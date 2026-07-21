@@ -1,0 +1,40 @@
+import { render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { describe, expect, it } from "vitest";
+import { CampaignsListPage } from "./CampaignsListPage";
+import { mockFetch } from "../test/mockFetch";
+
+function renderPage() {
+  return render(
+    <MemoryRouter>
+      <CampaignsListPage />
+    </MemoryRouter>,
+  );
+}
+
+describe("CampaignsListPage", () => {
+  it("shows a loading state before the fetch resolves", () => {
+    mockFetch(200, []);
+    renderPage();
+    // Assertion runs synchronously, before the mocked fetch promise settles.
+    expect(screen.getByRole("status")).toHaveTextContent("Loading");
+  });
+
+  it("renders campaigns once loaded", async () => {
+    mockFetch(200, [{ id: 1, campaign_id: "camp-1", state: "IDEA" }]);
+    renderPage();
+    expect(await screen.findByText("camp-1 (IDEA)")).toBeInTheDocument();
+  });
+
+  it("shows an empty state when the list is empty", async () => {
+    mockFetch(200, []);
+    renderPage();
+    expect(await screen.findByText("No data")).toBeInTheDocument();
+  });
+
+  it("shows a backend-unavailable error on 5xx", async () => {
+    mockFetch(503, { detail: "leaked", error: "TerminalNotInstalledError" });
+    renderPage();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Audit terminal unavailable");
+  });
+});
