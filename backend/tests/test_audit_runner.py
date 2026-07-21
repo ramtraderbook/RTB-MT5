@@ -1486,6 +1486,228 @@ class TestSinceInceptionWindowSeedsBalanceByPosition:
         assert max_dd_pct != pytest.approx(600.0)
 
 
+def _approve_nonzero_drawdown_baseline(conn: sqlite3.Connection, strategy, *, suffix: str) -> None:
+    """Approve a baseline whose OWN `max_drawdown_percent` is a real,
+    non-`None`/non-zero value (a win followed by a loss) -- required so
+    a test gating on `max_drawdown_percent` reaches an EVALUATED
+    PASS/FAIL verdict rather than BLOCKED on a `None` baseline
+    deviation (mirrors `TestSinceInceptionWindowSeedsBalanceByPosition.
+    _approve_drawdown_baseline`'s shape; duplicated here, not shared,
+    to avoid touching that unrelated test class)."""
+    backtest = BacktestRepository(conn).create(
+        run_hash=f"round5_baseline_backtest_{suffix}",
+        strategy_id=strategy.strategy_id,
+        strategy_version=strategy.version,
+        magic_number=strategy.magic_number,
+        symbol="EURUSD",
+        timeframe="M15",
+        ingested_at_utc="2020-01-01T00:00:00Z",
+        total_net_profit=-100.0,
+        gross_profit=100.0,
+        gross_loss=-200.0,
+        total_trades=2,
+    )
+    DealRepository(conn).create_many(
+        backtest.id,
+        [
+            {
+                "seq": 0,
+                "time_utc": "2019-01-01T00:00:00Z",
+                "deal_ticket": 2001,
+                "symbol": "EURUSD",
+                "type": "buy",
+                "direction": "in",
+                "volume": 0.1,
+                "price": 1.1,
+                "order_ticket": 2101,
+                "commission": 0.0,
+                "swap": 0.0,
+                "profit": 0.0,
+                "balance": 1_000.0,
+                "comment": None,
+            },
+            {
+                "seq": 1,
+                "time_utc": "2019-01-02T00:00:00Z",
+                "deal_ticket": 2002,
+                "symbol": "EURUSD",
+                "type": "sell",
+                "direction": "out",
+                "volume": 0.1,
+                "price": 1.2,
+                "order_ticket": 2102,
+                "commission": 0.0,
+                "swap": 0.0,
+                "profit": 100.0,
+                "balance": 1_100.0,
+                "comment": None,
+            },
+            {
+                "seq": 2,
+                "time_utc": "2019-01-03T00:00:00Z",
+                "deal_ticket": 2003,
+                "symbol": "EURUSD",
+                "type": "buy",
+                "direction": "in",
+                "volume": 0.1,
+                "price": 1.1,
+                "order_ticket": 2103,
+                "commission": 0.0,
+                "swap": 0.0,
+                "profit": 0.0,
+                "balance": 1_100.0,
+                "comment": None,
+            },
+            {
+                "seq": 3,
+                "time_utc": "2019-01-04T00:00:00Z",
+                "deal_ticket": 2004,
+                "symbol": "EURUSD",
+                "type": "sell",
+                "direction": "out",
+                "volume": 0.1,
+                "price": 1.0,
+                "order_ticket": 2104,
+                "commission": 0.0,
+                "swap": 0.0,
+                "profit": -200.0,
+                "balance": 900.0,
+                "comment": None,
+            },
+        ],
+    )
+    BaselineRepository(conn).approve(
+        strategy_id=strategy.strategy_id,
+        backtest_id=backtest.id,
+        analytics_json="{}",
+        created_at_utc="2020-06-01T00:00:00Z",
+    )
+
+
+class TestRound5CashFlowSeedSemanticsPins:
+    """PIN tests, `jd-fix-round-5`: no behavior change -- these assert
+    the CURRENT, INTENDED `_exclude_cash_flow_deals()`/`run_audit()`
+    window-seed behavior documented in that function's own docstring
+    (FIX-9, `jd-fix-round-4`): the seed is the absolute reconstructed
+    balance immediately before the window's FIRST IN-WINDOW TRADING
+    deal, by position. An in-window cash-flow deal landing BEFORE that
+    first trade is therefore folded into the seed as starting capital
+    (commensurable with the cash-flow-free backtest baseline); an
+    in-window cash-flow deal AFTER the first trade is still excluded
+    from the running sum (FIX-4's anti-masking property, unchanged)."""
+
+    def test_all_cash_flow_window_blocks_fail_closed(self, conn: sqlite3.Connection) -> None:
+        """A window whose in-window deals are ALL `type=='balance'` (no
+        trading deals at all) must never crash and must never PASS/FAIL
+        -- `_exclude_cash_flow_deals()` excludes every one of them,
+        leaving zero analytics deals, so `compute_deal_analytics()`
+        reports `trade_count=0`, which is below `min_trades=1` ->
+        `evaluate_audit()`'s fail-closed `min_trades` gate persists
+        BLOCKED."""
+        _, candidate, package = _setup_approved_package(conn, suffix="round5_all_cash_flow")
+        anchor_time = 1_700_000_000.0
+        fake = FakeMT5()
+        fake._account.trade_mode = 0
+        fake._account.balance = 1_200.0  # 1000 (anchor) + 200 (in-window deposit)
+        fake._deals = [
+            # Anchor deposit, BEFORE the window -- required reconstruction
+            # anchor, not itself an in-window deal.
+            _raw_deal(fake, ticket=1, time=anchor_time, type=2, entry=0, profit=1_000.0),
+            # The ONLY in-window deal: a cash-flow (balance) deposit, no
+            # trading deals in-window at all.
+            _raw_deal(fake, ticket=2, time=anchor_time + 60.0, type=2, entry=0, profit=200.0),
+        ]
+
+        result = run_audit(
+            conn,
+            _connected(fake),
+            candidate_id=candidate.id,
+            terminal_id="darwinex_demo",
+            window_start_utc=_iso(anchor_time + 50.0),
+            window_end_utc=_iso(anchor_time + 100.0),
+            config=_NET_PROFIT_ONLY_CONFIG,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+
+        assert result.verdict == VERDICT_BLOCKED
+        assert result.blocked_reason is not None
+        assert "trade_count" in result.blocked_reason
+        assert len(AuditResultRepository(conn).list_for_package(package.id)) == 1
+
+    def test_pre_first_trade_in_window_deposit_is_starting_capital(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """A window opens, an in-window deposit lands BEFORE the first
+        in-window trading deal, then a losing round-trip trade draws the
+        balance down. The deposit is folded into the seed as starting
+        capital (documented, intended -- FIX-9): seed = 1000 (anchor) +
+        200 (pre-first-trade in-window deposit) = 1200. Trading deals:
+        buy-open profit=0.0 -> balance 1200; sell-close profit=-300.0 ->
+        balance 900. `max_drawdown` = peak(1200) - trough(900) = 300;
+        `max_drawdown_percent` = 300 / 1200 * 100 = 25.0 -- computed by
+        hand here to pin the deposit-inclusive seed, NOT the naive
+        (pre-FIX-9) `1000`-seed alternative, which would instead yield
+        300 / 1000 * 100 = 30.0 for the SAME deals."""
+        strategy, candidate, package = _setup_approved_package(
+            conn, suffix="round5_pre_trade_deposit", with_baseline=False
+        )
+        _approve_nonzero_drawdown_baseline(conn, strategy, suffix="round5_pre_trade_deposit")
+        anchor_time = 1_700_000_000.0
+        fake = FakeMT5()
+        fake._account.trade_mode = 0
+        fake._account.balance = 900.0  # 1000 (anchor) + 200 (deposit) + 0 - 300
+        fake._deals = [
+            _raw_deal(fake, ticket=1, time=anchor_time, type=2, entry=0, profit=1_000.0),
+            # In-window deposit, BEFORE the first in-window trading deal.
+            _raw_deal(
+                fake, ticket=2, time=anchor_time + 60.0, type=2, entry=0, profit=200.0
+            ),
+            _raw_deal(
+                fake,
+                ticket=3,
+                time=anchor_time + 70.0,
+                type=0,
+                entry=0,
+                profit=0.0,
+                position_id=10,
+            ),
+            _raw_deal(
+                fake,
+                ticket=4,
+                time=anchor_time + 80.0,
+                type=1,
+                entry=1,
+                profit=-300.0,
+                position_id=10,
+            ),
+        ]
+        config = AuditThresholdConfig(
+            tolerances=(MetricTolerance("max_drawdown_percent", "above", 10_000.0),),
+            min_trades=1,
+        )
+
+        result = run_audit(
+            conn,
+            _connected(fake),
+            candidate_id=candidate.id,
+            terminal_id="darwinex_demo",
+            window_start_utc=_iso(anchor_time + 50.0),
+            window_end_utc=_iso(anchor_time + 100.0),
+            config=config,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+
+        assert result.verdict != VERDICT_BLOCKED
+        assert result.comparison_json is not None
+        comparison = json.loads(result.comparison_json)
+        deviations = {d["name"]: d for d in comparison["deviations"]}
+        max_dd_pct = deviations["max_drawdown_percent"]["current"]
+        assert max_dd_pct is not None
+        assert max_dd_pct == pytest.approx(25.0)
+        assert max_dd_pct != pytest.approx(30.0)
+        assert len(AuditResultRepository(conn).list_for_package(package.id)) == 1
+
+
 class TestEndToEndFailVerdict:
     """Test gap (`jd-fix-round-1`, FIX-6): a runner-level test driving
     `run_audit()` all the way to a persisted `verdict='FAIL'` row

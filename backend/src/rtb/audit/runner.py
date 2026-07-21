@@ -110,15 +110,24 @@ def _render_canonical_utc(instant: datetime) -> str:
 def _exclude_cash_flow_deals(deals: list[Deal], *, starting_balance: float) -> list[Deal]:
     """The analytics/comparison input for `compute_deal_analytics()`
     (bugfix, `jd-fix-round-1`, FIX-4; corrected `jd-fix-round-3`,
-    FIX-7): `type == 'balance'` (cash-flow -- deposit/withdrawal) deals
-    excluded entirely, with the remaining trading deals' `balance`
-    recomputed from `starting_balance` -- the caller-supplied ABSOLUTE
-    reconstructed balance the full epoch->now history already had
-    immediately BEFORE this window opened -- plus a running cumulative
-    sum of their OWN `profit + commission + swap`. i.e. as if no
-    IN-WINDOW cash flow had ever occurred, while the window's balance
-    series still carries the account's real, positive absolute level
-    rather than an artificial 0.0 anchor.
+    FIX-7; seed computation clarified `jd-fix-round-4`, FIX-9): `type ==
+    'balance'` (cash-flow -- deposit/withdrawal) deals excluded
+    entirely, with the remaining trading deals' `balance` recomputed
+    from `starting_balance` -- the caller-supplied ABSOLUTE reconstructed
+    balance the full epoch->now history already had immediately BEFORE
+    the window's FIRST IN-WINDOW TRADING deal (by position, per FIX-9;
+    see `run_audit()`'s own inline comment) -- plus a running cumulative
+    sum of their OWN `profit + commission + swap`. Consequently, an
+    in-window cash-flow deal that lands BEFORE that first trading deal
+    is already folded into `starting_balance` and counts as STARTING
+    CAPITAL (intended -- commensurable with the cash-flow-free backtest
+    baseline, exactly like a deposit made before the window even
+    opened), while any in-window cash flow AFTER that first trade is
+    still excluded from the running sum below, preserving the
+    anti-masking property FIX-4 exists for. i.e. as if no POST-FIRST-
+    TRADE in-window cash flow had ever occurred, while the window's
+    balance series still carries the account's real, positive absolute
+    level rather than an artificial 0.0 anchor.
 
     Backtest baselines carry no cash-flow deals at all, so comparing a
     live window's `max_drawdown`/`max_drawdown_percent` (which reads
@@ -375,10 +384,11 @@ def run_audit(
     # exclude cash-flow deals from the analytics/comparison input, and
     # anchor the window's running balance at the REAL absolute
     # reconstructed level the full epoch->now history already had
-    # immediately BEFORE this window opened -- see
-    # `_exclude_cash_flow_deals()`'s own docstring. `deal_count` still
-    # reflects the full audited window (all deal types); `deals_sha256`/
-    # `current` reflect only the analytics input actually used.
+    # immediately BEFORE the window's FIRST IN-WINDOW TRADING deal (by
+    # position -- FIX-9, below) -- see `_exclude_cash_flow_deals()`'s
+    # own docstring. `deal_count` still reflects the full audited window
+    # (all deal types); `deals_sha256`/`current` reflect only the
+    # analytics input actually used.
     # FIX-9 (bugfix, `jd-fix-round-4`): seed by POSITION in the full
     # ordered `adapted` sequence, never by a `time_utc < window_start`
     # filter. A `window_start_utc` at or before the timestamp of the
