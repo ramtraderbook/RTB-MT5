@@ -136,3 +136,12 @@ def __getattr__(name: str) -> object:
 
         return getattr(_ingest, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    """Introspection-only (PEP 562): merges the module's own globals with
+    `_LAZY_INGEST_ATTRS` so `dir(rtb.storage)` surfaces the four lazily
+    re-exported names too, not just what is eagerly bound above. No
+    behavior change -- `__getattr__` above is still the only thing that
+    actually resolves them."""
+    return sorted(set(globals()) | _LAZY_INGEST_ATTRS)

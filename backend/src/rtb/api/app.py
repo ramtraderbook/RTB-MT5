@@ -8,9 +8,13 @@ for the structural proof.
 
 Exception handlers map domain errors to the HTTP status taxonomy design
 decision "HTTP Error Taxonomy": `ApprovedPackageNotFoundError` -> 404;
-`TerminalModeRejectedError` (a non-`audit_readonly` or unknown terminal,
-PR2) -> 403; `TerminalNotInstalledError` / `TerminalConnectFailedError`
--> 503; `AccountInfoUnavailableError` -> 502.
+`TerminalModeRejectedError` (PR2, a KNOWN terminal id whose registry
+mode is not `audit_readonly`) -> 403; `TerminalNotInstalledError` /
+`TerminalConnectFailedError` -> 503; `AccountInfoUnavailableError` ->
+502. An UNKNOWN terminal id is a plain `KeyError` from
+`TerminalRegistry.get()`, translated locally at the call site (see FIX-3
+below) to 404 -- it never reaches `TerminalModeRejectedError`, which is
+only raised once the terminal HAS been found and its mode checked.
 
 Bugfix, `jd-fix-round-1` FIX-3: this factory deliberately does NOT
 register a blanket handler for the builtin `KeyError` (it did, prior to

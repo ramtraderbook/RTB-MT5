@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 from rtb.api import __main__ as api_main
 from rtb.api.app import create_app
 from rtb.api.deps import ApiSettings
+from rtb.api.models import AuditRunRequest as AuditRunRequestModel
 from rtb.storage import db
 from rtb.storage.audits import AuditResultRepository
 from rtb.storage.repositories import BacktestRepository, BaselineRepository, DealRepository
@@ -278,6 +279,120 @@ class TestConcurrentAuditExecutionsAreSerialized:
 
         assert response.status_code == 200
         assert events == ["lock_acquired", "initialize", "shutdown", "lock_released"], events
+
+
+class TestConcurrentAuditExecutionsAreSerializedAcrossRealThreads:
+    """C2 (jd-fix-round-2): `TestConcurrentAuditExecutionsAreSerialized`
+    above only proves the lock spans ONE request's own critical section
+    (via a `monkeypatch`-installed recording double, single thread) -- it
+    never proves the lock actually SERIALIZES two independently, truly
+    concurrent executions running on separate OS threads. This test
+    drives `run_audit_endpoint` directly on two real `threading.Thread`s
+    against the REAL, un-monkeypatched `_MT5_EXECUTION_LOCK`.
+
+    Synchronization is a 2-party `threading.Barrier` with a short bounded
+    timeout, rendezvoused inside the fake MT5's `initialize()` -- not an
+    arbitrary sleep. A `threading.Barrier(2)` only releases once BOTH
+    parties have called `wait()`; if the two executions' critical
+    sections ever truly overlap, both threads' `initialize()` calls
+    reach the barrier concurrently and it releases normally. If
+    `_MT5_EXECUTION_LOCK` correctly serializes them, the second thread
+    can only start its OWN `connect()`->`initialize()` call after the
+    first thread's ENTIRE connect()->run_audit()->disconnect() section
+    has already returned and released the lock -- so the barrier's
+    single, solo arrival always times out (`BrokenBarrierError`) for
+    both calls, every run. A shared, lock-protected concurrency counter
+    additionally proves at most 1 execution was ever inside
+    `initialize()` at once -- this is the actual pass/fail oracle; the
+    barrier only exists to force the interleaving ATTEMPT deterministically
+    rather than hoping the OS scheduler happens to overlap two unlocked
+    threads within an arbitrary sleep window. This test would FAIL (peak
+    concurrency > 1) if `_MT5_EXECUTION_LOCK` were ever replaced with a
+    no-op/`contextlib.nullcontext`."""
+
+    def test_two_real_threads_never_overlap_inside_the_lock(
+        self, db_path: Path, registry_path: Path
+    ) -> None:
+        from rtb.api.routes.audits import run_audit_endpoint
+        from rtb.registry.loader import load_registry
+
+        candidate_a, _ = _seed_package(db_path, suffix="thread_lock_a", with_baseline=False)
+        candidate_b, _ = _seed_package(db_path, suffix="thread_lock_b", with_baseline=False)
+
+        class _ConcurrencyProbe:
+            def __init__(self) -> None:
+                self._guard = threading.Lock()
+                self.active = 0
+                self.max_active = 0
+
+            def enter(self) -> None:
+                with self._guard:
+                    self.active += 1
+                    self.max_active = max(self.max_active, self.active)
+
+            def exit(self) -> None:
+                with self._guard:
+                    self.active -= 1
+
+        probe = _ConcurrencyProbe()
+        barrier = threading.Barrier(2)
+        rendezvoused_together = threading.Event()
+
+        class _RendezvousFakeMT5(FakeMT5):
+            def initialize(self, *args: object, **kwargs: object) -> bool:
+                probe.enter()
+                try:
+                    barrier.wait(timeout=1.0)
+                except threading.BrokenBarrierError:
+                    pass
+                else:
+                    # Both threads reached the barrier together -> their
+                    # critical sections DID overlap -- the lock failed.
+                    rendezvoused_together.set()
+                finally:
+                    probe.exit()
+                return super().initialize(*args, **kwargs)
+
+        fake_mt5 = _RendezvousFakeMT5()
+        settings = ApiSettings(
+            db_path=db_path, registry_path=registry_path, mt5_api_factory=lambda: fake_mt5
+        )
+        errors: list[BaseException] = []
+
+        def _run(candidate_id: int) -> None:
+            conn = db.connect(db_path)
+            try:
+                registry = load_registry(registry_path)
+                request_body = AuditRunRequestModel(
+                    terminal_id="darwinex_demo",
+                    candidate_id=candidate_id,
+                    window_start_utc=_WINDOW_START,
+                    window_end_utc=_WINDOW_END,
+                )
+                run_audit_endpoint(request_body, conn, registry, settings)
+            except BaseException as exc:  # noqa: BLE001 -- captured for the assertion below
+                errors.append(exc)
+            finally:
+                conn.close()
+
+        thread_a = threading.Thread(target=_run, args=(candidate_a.id,))
+        thread_b = threading.Thread(target=_run, args=(candidate_b.id,))
+        thread_a.start()
+        thread_b.start()
+        thread_a.join(timeout=30)
+        thread_b.join(timeout=30)
+
+        assert not thread_a.is_alive() and not thread_b.is_alive(), "threads did not finish"
+        assert not errors, f"unexpected exception(s) from run_audit_endpoint: {errors!r}"
+        assert probe.max_active <= 1, (
+            f"peak concurrent holders inside initialize() was {probe.max_active}, expected "
+            "<= 1 -- _MT5_EXECUTION_LOCK failed to serialize the two executions"
+        )
+        assert not rendezvoused_together.is_set(), (
+            "both executions' initialize() calls rendezvoused inside the barrier "
+            "together -- their critical sections overlapped, meaning "
+            "_MT5_EXECUTION_LOCK failed to serialize concurrent executions"
+        )
 
 
 class TestConcurrentReadRequestsSucceed:

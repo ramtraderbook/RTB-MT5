@@ -88,7 +88,7 @@ def _setup_approved_package(conn: sqlite3.Connection, *, suffix: str, with_basel
     """Register a strategy, optionally approve one offline baseline
     backtest for it (one round-trip trade, net_profit=100), then stage
     and freeze a candidate all the way to an `approved_packages` row.
-    Returns `(strategy, package)`."""
+    Returns `(strategy, candidate, package)`."""
     strategy = StrategyRepository(conn).register(
         strategy_id=f"strat_{suffix}",
         version=1,
