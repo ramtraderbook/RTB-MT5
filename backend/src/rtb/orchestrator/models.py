@@ -57,7 +57,8 @@ from rtb.sensitivity.errors import (
     InsufficientPointTradesError,
 )
 from rtb.tester.backtest import run_backtest
-from rtb.tester.errors import BacktestError, ReportParseError
+from rtb.tester.compile import compile_ea
+from rtb.tester.errors import BacktestError, CompileLaunchError, ReportParseError
 from rtb.tester.report import BacktestMetrics, BacktestReport, parse_report
 from rtb.walkforward.config import WalkForwardConfig
 from rtb.walkforward.errors import (
@@ -70,12 +71,14 @@ __all__ = [
     "NONRETRYABLE_INCONCLUSIVE",
     "RETRYABLE",
     "CandidateArtifacts",
+    "CompileFn",
     "OutcomeKind",
     "ParseReportFn",
     "PipelineConfigs",
     "PipelineOutcome",
     "RetryPolicy",
     "RunBacktestFn",
+    "SmokeConfig",
     "TesterDeps",
     "default_oos_criterion",
 ]
@@ -156,9 +159,17 @@ def default_oos_criterion(metrics: BacktestMetrics) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class CandidateArtifacts:
-    """The externally-supplied, already-compiled candidate this driver
-    drives through the gate chain -- generation/compilation is out of
-    this driver's scope (a later change's generation orchestrator)."""
+    """The externally-supplied candidate this driver drives through the
+    gate chain -- generation is out of this driver's scope (a later
+    change's generation orchestrator).
+
+    `mq5_path` (change `phase-9-compile-smoke-front`) is the
+    caller-minted, already-generated `.mq5` source path this driver
+    compiles via `TesterDeps.compile_ea_fn` at a `GENERATED` entry --
+    like `approved: ApprovedTarget`, the driver never invents it, only
+    forwards it. `None` at a `GENERATED` entry is a caller binding
+    error (`InputBindingError`, fail-closed); at every OTHER entry
+    state, `ex5_path` alone is used and `mq5_path` is simply unused."""
 
     ex5_path: Path
     symbol: str
@@ -166,29 +177,78 @@ class CandidateArtifacts:
     code_sha256: str
     jobs_cwd: Path | None = None
     backtest_kwargs: Mapping[str, object] = field(default_factory=dict)
+    mq5_path: Path | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SmokeConfig:
+    """Config for the `COMPILED -> SMOKE_TEST_PASSED` mechanical sanity
+    backtest (change `phase-9-compile-smoke-front`): a SHORT run over a
+    prefix of the campaign's in-sample training window (clamped to
+    `train_end` -- when `window_days` is >= the train span, the clamp
+    makes `to_date == train_end`, i.e. the full IS window), but NEVER
+    OOS -- just enough to catch a candidate that compiles but produces
+    zero/degenerate trades before the real, full-window backtest at the
+    next step.
+
+    `window_days` is REQUIRED (no default) -- there is no silent
+    "smoke window" strategy default; every campaign driving a candidate
+    through `COMPILED` must declare its own window. `min_smoke_trades`
+    is a mechanical sanity constant (default `1`, i.e. "produced at
+    least one trade"), injectable but never strategy-encoding.
+
+    Fail-closed at construction (mirrors `RetryPolicy.__post_init__`):
+    `window_days < 1` or `min_smoke_trades < 1` would silently mean a
+    degenerate or nonsensical window/threshold, rejected immediately,
+    before this config can ever reach `run_candidate_pipeline()`. A
+    `min_smoke_trades` of `0` is specifically forbidden: the smoke pass
+    condition is `trades >= min_smoke_trades`, so a `0` threshold is
+    always satisfied and would make the dud-rejection path unreachable,
+    silently voiding the sanity check."""
+
+    window_days: int
+    min_smoke_trades: int = 1
+
+    def __post_init__(self) -> None:
+        if self.window_days <= 0:
+            raise OrchestratorError(
+                f"SmokeConfig.window_days must be >= 1, got {self.window_days!r}"
+            )
+        if self.min_smoke_trades < 1:
+            raise OrchestratorError(
+                "SmokeConfig.min_smoke_trades must be >= 1, got "
+                f"{self.min_smoke_trades!r}"
+            )
 
 
 @dataclass(frozen=True, slots=True)
 class PipelineConfigs:
     """The in-sample optimization engine's config, the three
-    robustness-engine configs, plus the injectable OOS pass criterion,
-    all threaded verbatim into the real runners/gates this driver calls.
+    robustness-engine configs, the smoke-test config, plus the
+    injectable OOS pass criterion, all threaded verbatim into the real
+    runners/gates this driver calls.
 
     `optimization` is REQUIRED (change `phase-9b-candidate-optimization`)
     -- placed BEFORE the defaulted `oos_criterion` field, matching every
     other required config here -- there is no silent "optimization
     disabled" fallback; every campaign driving a candidate through
-    `BACKTESTED` must declare its own `OptimizationConfig`."""
+    `BACKTESTED` must declare its own `OptimizationConfig`.
+
+    `smoke` is likewise REQUIRED (change `phase-9-compile-smoke-front`)
+    -- no silent "smoke window" default; every campaign driving a
+    candidate through `COMPILED` must declare its own `SmokeConfig`."""
 
     walk_forward: WalkForwardConfig
     sensitivity: SensitivityConfig
     monte_carlo: MonteCarloConfig
     optimization: OptimizationConfig
+    smoke: SmokeConfig
     oos_criterion: Callable[[BacktestMetrics], bool] = default_oos_criterion
 
 
 RunBacktestFn = Callable[..., Path]
 ParseReportFn = Callable[[Path], BacktestReport]
+CompileFn = Callable[..., Path]
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,10 +256,16 @@ class TesterDeps:
     """The existing fake-tester dependency-injection seam (mirrors
     `rtb.walkforward.runner.run_walk_forward`/`rtb.sensitivity.runner.
     run_sensitivity`'s own `run_backtest_fn`/`parse_report_fn`
-    parameters), forwarded to every step that runs a backtest."""
+    parameters), forwarded to every step that runs a backtest.
+
+    `compile_ea_fn` (change `phase-9-compile-smoke-front`) is the same
+    seam pattern for the `GENERATED -> COMPILED` step -- defaults to the
+    real `rtb.tester.compile.compile_ea`, injectable for fakes exactly
+    like `run_backtest_fn`/`parse_report_fn`."""
 
     run_backtest_fn: RunBacktestFn = run_backtest
     parse_report_fn: ParseReportFn = parse_report
+    compile_ea_fn: CompileFn = compile_ea
 
 
 RETRYABLE: tuple[type[Exception], ...] = (
@@ -208,6 +274,7 @@ RETRYABLE: tuple[type[Exception], ...] = (
     OptimizationPointExecutionError,
     BacktestError,
     ReportParseError,
+    CompileLaunchError,
 )
 """Nondeterministic EXECUTION errors -- retried up to
 `RetryPolicy.max_attempts` times before becoming `INCONCLUSIVE`."""

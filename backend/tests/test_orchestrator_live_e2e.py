@@ -27,7 +27,7 @@ from rtb.optimization.config import OptimizationAxis, OptimizationConfig
 from rtb.optimization.grid import generate_optimization_grid
 from rtb.optimization.runner import run_optimization
 from rtb.orchestrator.driver import run_candidate_pipeline
-from rtb.orchestrator.models import CandidateArtifacts, OutcomeKind, PipelineConfigs
+from rtb.orchestrator.models import CandidateArtifacts, OutcomeKind, PipelineConfigs, SmokeConfig
 from rtb.registry.loader import load_registry
 from rtb.robustness.config import MonteCarloConfig
 from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
@@ -128,6 +128,7 @@ def test_run_candidate_pipeline_against_a_real_research_terminal(tmp_path: Path)
             optimization=OptimizationConfig(
                 axes=(OptimizationAxis(name="period", step=1, n_steps=1),)
             ),
+            smoke=SmokeConfig(window_days=30),
         ),
         usage=usage,
         now_fn=lambda: datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),

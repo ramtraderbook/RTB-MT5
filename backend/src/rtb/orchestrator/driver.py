@@ -16,6 +16,8 @@ past that step.
 
 This module reaches the tester ONLY via `rtb.tester.backtest.
 run_backtest` (through the injectable `TesterDeps.run_backtest_fn`),
+`rtb.tester.compile.compile_ea` (through the injectable `TesterDeps.
+compile_ea_fn`, change `phase-9-compile-smoke-front`),
 `rtb.walkforward.runner.run_walk_forward`, and
 `rtb.sensitivity.runner.run_sensitivity` -- each of which, in turn,
 only ever spawns a process through `rtb.tester.process.launch()`. This
@@ -24,8 +26,8 @@ surface (no `order_send`, `order_check`, `order_calc_*`, `Buy`, or
 `Sell` call anywhere), and never targets a foreign/`audit_readonly`
 terminal -- the caller-minted `approved: ApprovedTarget` (obtained from
 `rtb.tester.guard.approve()` by the CALLER) is only ever FORWARDED to
-the tester/walk-forward/sensitivity entry points above; this module
-never mints one itself and never calls `guard.approve()`.
+the tester/compile/walk-forward/sensitivity entry points above; this
+module never mints one itself and never calls `guard.approve()`.
 
 ## Failure model
 
@@ -75,13 +77,17 @@ import functools
 import json
 import sqlite3
 from collections.abc import Callable
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from rtb.campaign.approval_gate import freeze_approved_package
 from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.montecarlo_gate import evaluate_monte_carlo_gate
 from rtb.campaign.optimization_gate import evaluate_optimization_gate
-from rtb.campaign.pipeline import record_backtest_result
+from rtb.campaign.pipeline import (
+    record_backtest_result,
+    record_compile_result,
+    record_smoke_result,
+)
 from rtb.campaign.sensitivity_gate import (
     evaluate_sensitivity_gate,
     sensitivity_criterion_from_config,
@@ -119,6 +125,7 @@ from rtb.storage.campaigns import (
 )
 from rtb.storage.ingest import StrategyBinding, ingest_report
 from rtb.storage.repositories import BacktestRepository, DealRepository, Strategy
+from rtb.tester.errors import CompileError, CompileLaunchError
 from rtb.tester.guard import ApprovedTarget
 from rtb.walkforward.folds import generate_fold_windows
 from rtb.walkforward.runner import run_walk_forward
@@ -127,6 +134,8 @@ __all__ = ["run_candidate_pipeline"]
 
 _ENTRY_STATES: frozenset[CandidateState] = frozenset(
     {
+        CandidateState.GENERATED,
+        CandidateState.COMPILED,
         CandidateState.SMOKE_TEST_PASSED,
         CandidateState.BACKTESTED,
         CandidateState.OPTIMIZED,
@@ -137,10 +146,13 @@ _ENTRY_STATES: frozenset[CandidateState] = frozenset(
     }
 )
 """The only candidate states `run_candidate_pipeline()` accepts as an
-entry point (design decision "Entry contract"). `IDEA`/`GENERATED`/
-`COMPILED` carry no evidence to input-bind (generation/compilation
-truthing is out of scope); `APPROVED_FOR_DEMO`/`CANDIDATE_REJECTED` are
-already terminal."""
+entry point (design decision "Entry contract"). `GENERATED`/`COMPILED`
+were added by change `phase-9-compile-smoke-front` -- a caller-supplied
+`.mq5` (`CandidateArtifacts.mq5_path`) is the evidence this driver can
+now input-bind for the compile + smoke-test front. `IDEA` still carries
+no evidence to input-bind (generation truthing is out of scope, a
+future generation orchestrator's job); `APPROVED_FOR_DEMO`/
+`CANDIDATE_REJECTED` are already terminal."""
 
 _DEFAULT_RETRY_POLICY = RetryPolicy()
 _DEFAULT_TESTER_DEPS = TesterDeps()
@@ -230,6 +242,149 @@ def _run_with_retry(step_fn: Callable[[], object], retry_policy: RetryPolicy) ->
             last_retryable_failure = repr(exc)
             if attempts >= retry_policy.max_attempts:
                 raise _InconclusiveStop(failure=last_retryable_failure, attempts=attempts) from exc
+
+
+def _step_generated(
+    conn: sqlite3.Connection,
+    *,
+    approved: ApprovedTarget,
+    campaign: Campaign,
+    candidate: Candidate,
+    artifacts: CandidateArtifacts,
+    usage: CampaignUsage,
+    now_fn: Callable[[], str],
+    deps: TesterDeps,
+) -> None:
+    """Drive `GENERATED -> COMPILED` (change
+    `phase-9-compile-smoke-front`): compile `artifacts.mq5_path` via
+    `deps.compile_ea_fn` (the real `rtb.tester.compile.compile_ea` by
+    default), then record the outcome through
+    `record_compile_result()` -- the sole sanctioned writer for this
+    edge.
+
+    `artifacts.mq5_path` is caller-minted (like `approved`) -- this
+    driver never invents it. `None` at this entry state is a caller
+    binding error: `InputBindingError` propagates immediately (mirrors
+    `_step_sensitivity_passed()`'s own binding check at driver.py, never
+    silently substituting or fabricating a source path). A supplied
+    `mq5_path` whose suffix isn't `.mq5`, or whose `.ex5` sibling does
+    not match `artifacts.ex5_path`, is the same class of caller error --
+    fails closed the same way, before `compile_ea_fn` is ever called.
+
+    `CompileLaunchError` (a transient MetaEditor launch/timeout hiccup)
+    is re-raised UNCAUGHT here so it reaches `_run_with_retry()` and is
+    classified `RETRYABLE`. The base `CompileError` (a genuine,
+    log-reported compile failure -- a terminal candidate defect) is
+    caught HERE, persisted as `CANDIDATE_REJECTED` via
+    `record_compile_result(failure=...)`, and this function returns
+    normally -- the loop's own fresh re-read then reports
+    `REJECTED_BY_GATE`, mirroring every other gate's own FAIL handling
+    in this module."""
+    if artifacts.mq5_path is None:
+        raise InputBindingError(
+            f"candidate {candidate.candidate_id!r} is at GENERATED but "
+            "artifacts.mq5_path is None -- refusing to compile without a "
+            "caller-supplied .mq5 source path"
+        )
+    if artifacts.mq5_path.suffix.lower() != ".mq5":
+        raise InputBindingError(
+            f"candidate {candidate.candidate_id!r}'s artifacts.mq5_path "
+            f"{artifacts.mq5_path!r} does not have a '.mq5' suffix -- a "
+            "sibling-consistency check alone is not a real allowlist "
+            "(e.g. mq5_path == ex5_path would satisfy it), refusing to "
+            "compile a source path that isn't genuinely a .mq5 file"
+        )
+    if artifacts.mq5_path.with_suffix(".ex5") != artifacts.ex5_path:
+        raise InputBindingError(
+            f"candidate {candidate.candidate_id!r}'s artifacts.mq5_path "
+            f"{artifacts.mq5_path!r} does not bind to artifacts.ex5_path "
+            f"{artifacts.ex5_path!r} -- the .mq5's own .ex5 sibling must "
+            "equal the declared ex5_path, refusing to compile a mismatched "
+            "pair"
+        )
+
+    cwd = artifacts.jobs_cwd / "compile" if artifacts.jobs_cwd is not None else None
+
+    try:
+        produced = deps.compile_ea_fn(approved, artifacts.mq5_path, cwd=cwd)
+    except CompileLaunchError:
+        raise
+    except CompileError as exc:
+        record_compile_result(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            usage=usage,
+            now_utc=now_fn(),
+            failure=repr(exc),
+        )
+        return
+
+    record_compile_result(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        usage=usage,
+        now_utc=now_fn(),
+        ex5_path=produced,
+    )
+
+
+def _step_compiled(
+    conn: sqlite3.Connection,
+    *,
+    approved: ApprovedTarget,
+    campaign: Campaign,
+    candidate: Candidate,
+    params: dict[str, object],
+    artifacts: CandidateArtifacts,
+    configs: PipelineConfigs,
+    usage: CampaignUsage,
+    now_fn: Callable[[], str],
+    deps: TesterDeps,
+) -> None:
+    """Drive `COMPILED -> SMOKE_TEST_PASSED` (change
+    `phase-9-compile-smoke-front`): a SHORT mechanical sanity backtest
+    over a CLAMPED PREFIX of the campaign's in-sample training window
+    -- `to_date` is `train_start + configs.smoke.window_days`, capped at
+    `train_end` -- pure date arithmetic (no `now_fn`), so this window is
+    ALWAYS a prefix of the in-sample window, NEVER out-of-sample and
+    NEVER the full in-sample window either.
+
+    Deliberately does NOT call `ingest_report()` -- see
+    `record_smoke_result()`'s own docstring. Result recorded via
+    `record_smoke_result()`, the sole sanctioned writer for this edge:
+    pass (trades >= `configs.smoke.min_smoke_trades`) ->
+    `SMOKE_TEST_PASSED`; dud (too few trades) -> `CANDIDATE_REJECTED`.
+    Execution hiccups (`BacktestError`/`ReportParseError`) are already
+    `RETRYABLE` (unchanged classification) -> bounded retry ->
+    `INCONCLUSIVE`, no new classification needed here."""
+    train_start = _parse_date(campaign.train_start_utc)
+    train_end = _parse_date(campaign.train_end_utc)
+    to_date = min(train_start + timedelta(days=configs.smoke.window_days), train_end)
+    cwd = artifacts.jobs_cwd / "smoke" if artifacts.jobs_cwd is not None else None
+
+    report_path = deps.run_backtest_fn(
+        approved,
+        artifacts.ex5_path,
+        symbol=artifacts.symbol,
+        period=artifacts.period,
+        from_date=train_start,
+        to_date=to_date,
+        inputs=params,
+        cwd=cwd,
+        **artifacts.backtest_kwargs,
+    )
+    report = deps.parse_report_fn(report_path)
+    record_smoke_result(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        usage=usage,
+        report=report,
+        min_smoke_trades=configs.smoke.min_smoke_trades,
+        now_utc=now_fn(),
+    )
 
 
 def _step_smoke_test_passed(
@@ -537,11 +692,12 @@ def run_candidate_pipeline(
     persisted inputs, re-reading `candidate`'s persisted `state` fresh
     every iteration and executing exactly the step that state demands.
 
-    `candidate.state` MUST be one of `SMOKE_TEST_PASSED` ..
-    `MONTE_CARLO_PASSED` at entry -- any other state (including a
-    terminal state, or a not-yet-backtested state such as `IDEA`)
-    raises `UnsupportedEntryStateError` before any read or write on
-    `conn`. Resuming a mid-chain candidate after a restart is the
+    `candidate.state` MUST be one of `GENERATED` .. `MONTE_CARLO_PASSED`
+    at entry (change `phase-9-compile-smoke-front` added `GENERATED`/
+    `COMPILED`) -- any other state (including a terminal state, or a
+    not-yet-generated state such as `IDEA`) raises
+    `UnsupportedEntryStateError` before any read or write on `conn`.
+    Resuming a mid-chain candidate after a restart is the
     sanctioned way to continue: this driver's own fresh re-read of
     `candidate.state` on the FIRST iteration is that same entry state,
     so it dispatches straight into the step that state demands, never
@@ -630,7 +786,39 @@ def run_candidate_pipeline(
                 ),
             )
 
-            if state is CandidateState.SMOKE_TEST_PASSED:
+            if state is CandidateState.GENERATED:
+                _run_with_retry(
+                    functools.partial(
+                        _step_generated,
+                        conn,
+                        approved=approved,
+                        campaign=fresh_campaign,
+                        candidate=current,
+                        artifacts=artifacts,
+                        usage=fresh_usage,
+                        now_fn=now_fn,
+                        deps=deps,
+                    ),
+                    retry_policy,
+                )
+            elif state is CandidateState.COMPILED:
+                _run_with_retry(
+                    functools.partial(
+                        _step_compiled,
+                        conn,
+                        approved=approved,
+                        campaign=fresh_campaign,
+                        candidate=current,
+                        params=effective_params,
+                        artifacts=artifacts,
+                        configs=configs,
+                        usage=fresh_usage,
+                        now_fn=now_fn,
+                        deps=deps,
+                    ),
+                    retry_policy,
+                )
+            elif state is CandidateState.SMOKE_TEST_PASSED:
                 _run_with_retry(
                     functools.partial(
                         _step_smoke_test_passed,

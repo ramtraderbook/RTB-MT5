@@ -17,12 +17,13 @@ class OrchestratorError(Exception):
 
 class UnsupportedEntryStateError(OrchestratorError):
     """`run_candidate_pipeline()` was invoked with a candidate whose
-    persisted `state` lies outside `{SMOKE_TEST_PASSED ..
-    MONTE_CARLO_PASSED}` -- no read or write is ever issued on `conn`
-    before this is raised. Candidate generation/compilation truthing
-    (the `IDEA -> ... -> SMOKE_TEST_PASSED` edges) carries no evidence
-    this driver can input-bind, and is out of scope (a future
-    generation orchestrator's job, not this one's)."""
+    persisted `state` lies outside `{GENERATED .. MONTE_CARLO_PASSED}`
+    (change `phase-9-compile-smoke-front` extended the entry contract
+    down to `GENERATED`/`COMPILED`) -- no read or write is ever issued
+    on `conn` before this is raised. Candidate GENERATION (the
+    `IDEA -> GENERATED` edge) still carries no evidence this driver can
+    input-bind, and is out of scope (a future generation orchestrator's
+    job, not this one's)."""
 
 
 class InputBindingError(OrchestratorError):

@@ -40,6 +40,7 @@ from __future__ import annotations
 __all__ = [
     "BacktestError",
     "CompileError",
+    "CompileLaunchError",
     "ConfigError",
     "ForeignTerminalRunningError",
     "GuardRefusal",
@@ -83,6 +84,27 @@ class GuardRefusal(TesterError):
 class CompileError(TesterError):
     """Raised when EA compilation fails or its output cannot be
     verified (wired in a later PR — EA compilation)."""
+
+
+class CompileLaunchError(CompileError):
+    """Raised for an ENVIRONMENT/infrastructure fault at compile time —
+    never a genuine candidate defect (change
+    `phase-9-compile-smoke-front`): `compile_ea()`'s own MetaEditor
+    launch did not complete cleanly (any `ProcessLaunchError` caught at
+    the launch call site — a launch timeout, a foreign-terminal refusal
+    (`ForeignTerminalRunningError`), or a process-enumeration failure
+    (`ProcessEnumerationError`); i.e. the launch could not complete
+    cleanly), MetaEditor produced no log at all, the produced log could
+    not be read (corrupt/undecodable, or deleted mid-race), or a clean
+    "0 errors" log with the expected `.ex5` artifact missing (vanished
+    post-clean-compile). A subclass of `CompileError`, so every existing
+    caller that already catches `CompileError` is unaffected; a caller
+    that needs to distinguish a transient, retryable environment fault
+    (worth retrying) from a genuine, log-reported compile failure (a
+    terminal candidate defect) can catch this narrower type first.
+
+    Never raised for a genuine log-reported compile error — that always
+    keeps raising the base `CompileError`."""
 
 
 class ProcessLaunchError(TesterError):

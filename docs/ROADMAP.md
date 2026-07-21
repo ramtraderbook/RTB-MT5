@@ -16,6 +16,7 @@ file is updated as each phase's PRs land.
 | 8 | Frontend (React + FastAPI), MLflow, skfolio portfolio | `phase-8a-web-api` (+ 8b/8c/8d) | **Done** |
 | 9a | Single-candidate research-factory driver (System A orchestrator) | `phase-9a-orchestrator-driver` | **Done** (live E2E gated, unexecuted) |
 | 9b | Candidate optimization engine + gate (in-sample cross-product search) | `phase-9b-candidate-optimization` | **Done** (live E2E gated, unexecuted) |
+| 9-front | Compile + smoke-test pipeline front (`GENERATED -> COMPILED -> SMOKE_TEST_PASSED`) | `phase-9-compile-smoke-front` | **Done** (live E2E gated, unexecuted); candidate generation (`IDEA -> GENERATED`) remains deferred/product-gated |
 
 > **Review policy** (see Engram `rtb-mt5/review-policy`): intense audit
 > EVERY phase. Before any phase closes it runs a full **Judgment Day**
@@ -626,6 +627,48 @@ candidate's own `params_json` when no optimization evidence exists yet.
 `Capability`/`MODE_CAPABILITIES` change; `rtb.optimization` spawns
 backtests ONLY through the injected `run_backtest_fn` guarded entry
 point, mirroring `rtb.sensitivity`/`rtb.walkforward`'s own discipline.
+
+## Phase 9-front — Compile + smoke-test pipeline front (System A)  ✅
+
+Tracked as SDD change `phase-9-compile-smoke-front`. Wires the two
+previously-unwired front states into `rtb.orchestrator.driver.
+run_candidate_pipeline()`: `GENERATED -> COMPILED` (via a new
+`_step_generated`, calling `rtb.tester.compile.compile_ea` through the
+injectable `TesterDeps.compile_ea_fn` seam) and `COMPILED ->
+SMOKE_TEST_PASSED` (via a new `_step_compiled`, a SHORT mechanical
+sanity backtest over a clamped PREFIX of the campaign's in-sample
+training window — never OOS, never the full IS window). `_ENTRY_STATES`
+now accepts `GENERATED`/`COMPILED` as pipeline entry points.
+
+A new `CompileLaunchError(CompileError)` subclass (`tester/errors.py`)
+lets the driver classify a transient MetaEditor launch/timeout hiccup
+(`RETRYABLE`, bounded retry -> `INCONCLUSIVE`) separately from a
+genuine, log-reported compile failure (`CANDIDATE_REJECTED`, a terminal
+candidate defect) — `compile_ea()`'s guarded choke-point (`process.
+launch()` via a thrice-revalidated research-only `ApprovedTarget`) is
+unchanged except for that one exception type on the launch path. Two
+new thin boundary writers in `campaign/pipeline.py`
+(`record_compile_result()`/`record_smoke_result()`) mirror
+`record_backtest_result()`'s exactly-one-of/`isinstance()` discipline —
+the driver still never calls `machine.transition()` directly. The
+smoke run is deliberately NOT ingested (`ingest_report()` is never
+called for it) — it is a throwaway sanity check, not evidence; the full
+in-sample backtest at the next step remains the real evidence.
+
+New `orchestrator.models.SmokeConfig(window_days: int, min_smoke_trades:
+int = 1)` — `window_days` REQUIRED, no default (no silent "smoke
+window" strategy default); `PipelineConfigs.smoke` is likewise
+REQUIRED. `CandidateArtifacts.mq5_path: Path | None = None` is the
+caller-minted `.mq5` source (like `ApprovedTarget`, the driver never
+invents it) — `None`, or a `.mq5`/`.ex5` suffix mismatch, at a
+`GENERATED` entry fails closed with `InputBindingError` before any
+compile is attempted.
+
+**Explicitly deferred, no defaults added:** candidate GENERATION
+(`IDEA -> GENERATED`) — a future generation orchestrator's job, not this
+change's. No schema/migration/`Capability` change; `COMPILED`/
+`SMOKE_TEST_PASSED` remain plain, non-gate-locked table edges exactly as
+before.
 
 ### Standing follow-ups (all phases)
 

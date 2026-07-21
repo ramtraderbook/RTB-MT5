@@ -46,6 +46,7 @@ from rtb.orchestrator.models import (
     OutcomeKind,
     PipelineConfigs,
     RetryPolicy,
+    SmokeConfig,
     TesterDeps,
 )
 from rtb.registry.loader import TerminalRegistry
@@ -208,6 +209,7 @@ def _configs(
         optimization=OptimizationConfig(
             axes=(OptimizationAxis(name="period", step=1, n_steps=1),)
         ),
+        smoke=SmokeConfig(window_days=30),
     )
 
 

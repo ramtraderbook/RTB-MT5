@@ -34,7 +34,7 @@ from rtb.registry.loader import TerminalRegistry
 from rtb.registry.models import Mode, TerminalConfig
 from rtb.tester import compile as tester_compile
 from rtb.tester import process
-from rtb.tester.errors import CompileError, GuardRefusal
+from rtb.tester.errors import CompileError, CompileLaunchError, GuardRefusal
 from rtb.tester.guard import ApprovedTarget, approve
 
 _RESEARCH_PREFIX = "C:/MT5/Research-"
@@ -371,6 +371,249 @@ class TestCompileErrorsSurfacedFromLogs:
             )
 
 
+class FakeTimeoutCompileRunner:
+    """`ProcessRunner` double simulating a MetaEditor launch that never
+    completes -- returns a `timed_out=True` result and writes no log,
+    no `.ex5` -- exactly `process.launch()`'s own contract for a real
+    subprocess timeout (change `phase-9-compile-smoke-front`)."""
+
+    def __init__(self) -> None:
+        self.calls: list[RecordedCall] = []
+
+    def run(self, command, *, cwd: Path, timeout: float) -> process.ProcessResult:
+        self.calls.append(RecordedCall(command=list(command), cwd=Path(cwd), timeout=timeout))
+        return process.ProcessResult(exit_code=None, stdout="", stderr="", timed_out=True)
+
+
+class TestCompileLaunchErrorSplit:
+    """Change `phase-9-compile-smoke-front`, Phase 1: a MetaEditor
+    launch/timeout hiccup raises the narrower `CompileLaunchError` (a
+    `CompileError` subclass), while a genuine log-reported compile
+    failure or missing-artifact/missing-log outcome still raises the
+    base `CompileError` -- so a caller that only ever caught
+    `CompileError` is unaffected, but the orchestrator driver can
+    distinguish the two (transient vs. terminal)."""
+
+    def test_launch_timeout_raises_compile_launch_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _identity_realpath(monkeypatch)
+        approved = _approved()
+        mq5_path = tmp_path / "MyEA.mq5"
+        fake_runner = FakeTimeoutCompileRunner()
+
+        with pytest.raises(CompileLaunchError) as exc_info:
+            tester_compile.compile_ea(
+                approved,
+                mq5_path,
+                runner=fake_runner,
+                cwd=tmp_path / "job",
+                research_prefix=_RESEARCH_PREFIX,
+                timeout=30,
+            )
+
+        # `CompileLaunchError` is a `CompileError` subclass -- any
+        # existing caller that only catches `CompileError` still works.
+        assert isinstance(exc_info.value, CompileError)
+        assert len(fake_runner.calls) == 1
+
+    def test_missing_log_still_raises_base_compile_error_not_launch_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A genuine log-reported/artifact-verification failure (the
+        launch itself completed) must NEVER be misclassified as
+        `CompileLaunchError` -- only an actual launch/timeout hiccup
+        is."""
+        _identity_realpath(monkeypatch)
+        approved = _approved()
+        mq5_path = tmp_path / "MyEA.mq5"
+        fake_runner = FakeCompileRunner(
+            log_content=(
+                "MyEA.mq5(10,5) : error 123: 'x' - undeclared identifier\n"
+                "1 errors, 0 warnings\n"
+            ),
+            write_ex5=False,
+            exit_code=0,
+        )
+
+        with pytest.raises(CompileError) as exc_info:
+            tester_compile.compile_ea(
+                approved,
+                mq5_path,
+                runner=fake_runner,
+                cwd=tmp_path / "job",
+                research_prefix=_RESEARCH_PREFIX,
+                timeout=30,
+            )
+
+        assert not isinstance(exc_info.value, CompileLaunchError)
+
+    def test_missing_ex5_artifact_raises_compile_launch_error_not_candidate_reject(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """FIX 1 (Judgment Day): a clean "0 errors" log with no produced
+        `.ex5` is an ENVIRONMENT/infrastructure fault (artifact vanished
+        post-clean-compile), never a candidate defect -- raises the
+        transient/retryable `CompileLaunchError`, not a base
+        `CompileError` (which would permanently reject a possibly-good
+        candidate)."""
+        _identity_realpath(monkeypatch)
+        approved = _approved()
+        mq5_path = tmp_path / "MyEA.mq5"
+        fake_runner = FakeCompileRunner(
+            log_content="0 errors, 0 warnings\n", write_ex5=False, exit_code=0
+        )
+
+        with pytest.raises(CompileLaunchError) as exc_info:
+            tester_compile.compile_ea(
+                approved,
+                mq5_path,
+                runner=fake_runner,
+                cwd=tmp_path / "job",
+                research_prefix=_RESEARCH_PREFIX,
+                timeout=30,
+            )
+
+        assert isinstance(exc_info.value, CompileError)
+
+    def test_no_log_produced_raises_compile_launch_error_not_candidate_reject(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """FIX 1 (Judgment Day): "MetaEditor produced no log" is an
+        ENVIRONMENT/infrastructure fault, never a candidate defect -- a
+        genuinely malformed strategy always yields a log WITH error
+        lines. Must raise the transient/retryable `CompileLaunchError`,
+        not a base `CompileError` (which would permanently reject a
+        possibly-good candidate). Distinct from the timeout case
+        (`FakeTimeoutCompileRunner`): here the launch completes
+        (`timed_out=False`) but simply never writes a log."""
+
+        class _FakeNoLogCompileRunner:
+            def __init__(self) -> None:
+                self.calls: list[RecordedCall] = []
+
+            def run(self, command, *, cwd: Path, timeout: float) -> process.ProcessResult:
+                self.calls.append(
+                    RecordedCall(command=list(command), cwd=Path(cwd), timeout=timeout)
+                )
+                return process.ProcessResult(
+                    exit_code=0, stdout="", stderr="", timed_out=False
+                )
+
+        _identity_realpath(monkeypatch)
+        approved = _approved()
+        mq5_path = tmp_path / "MyEA.mq5"
+        fake_runner = _FakeNoLogCompileRunner()
+
+        with pytest.raises(CompileLaunchError) as exc_info:
+            tester_compile.compile_ea(
+                approved,
+                mq5_path,
+                runner=fake_runner,
+                cwd=tmp_path / "job",
+                research_prefix=_RESEARCH_PREFIX,
+                timeout=30,
+            )
+
+        assert isinstance(exc_info.value, CompileError)
+        assert len(fake_runner.calls) == 1
+
+    def test_corrupt_log_raises_compile_launch_error_not_an_uncaught_crash(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """FIX 2 (Judgment Day): an undecodable/corrupt (or
+        mid-race-deleted-and-replaced) compile log must not crash
+        `compile_ea()` with an uncaught `UnicodeDecodeError` -- it is an
+        environment fault, raised as the transient/retryable
+        `CompileLaunchError` instead."""
+
+        class _FakeCorruptLogCompileRunner:
+            def __init__(self) -> None:
+                self.calls: list[RecordedCall] = []
+
+            def run(self, command, *, cwd: Path, timeout: float) -> process.ProcessResult:
+                self.calls.append(
+                    RecordedCall(command=list(command), cwd=Path(cwd), timeout=timeout)
+                )
+                log_arg = next(arg for arg in command if arg.startswith("/log:"))
+                log_path = Path(log_arg.removeprefix("/log:"))
+                # An odd-length byte sequence is undecodable as
+                # UTF-16LE -- simulates a corrupt/truncated log.
+                log_path.write_bytes(b"\x00\x01\x02")
+                return process.ProcessResult(
+                    exit_code=0, stdout="", stderr="", timed_out=False
+                )
+
+        _identity_realpath(monkeypatch)
+        approved = _approved()
+        mq5_path = tmp_path / "MyEA.mq5"
+        fake_runner = _FakeCorruptLogCompileRunner()
+
+        with pytest.raises(CompileLaunchError) as exc_info:
+            tester_compile.compile_ea(
+                approved,
+                mq5_path,
+                runner=fake_runner,
+                cwd=tmp_path / "job",
+                research_prefix=_RESEARCH_PREFIX,
+                timeout=30,
+            )
+
+        assert isinstance(exc_info.value, CompileError)
+
+
+class TestStaleJobDirNeverProducesAFalseSuccess:
+    """FIX 3 (Judgment Day): the driver passes a FIXED compile `cwd`, so
+    a reused job dir can carry a stale log/`.ex5` from a PRIOR run.
+    `compile_ea()` must unlink both BEFORE launching, so a failed
+    re-run (one that itself writes no log) can never read a prior run's
+    stale "0 errors" log or stale artifact as its own success (change
+    `phase-9-compile-smoke-front`)."""
+
+    def test_stale_log_and_ex5_do_not_produce_a_false_success(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class _FakeNoLogCompileRunner:
+            def __init__(self) -> None:
+                self.calls: list[RecordedCall] = []
+
+            def run(self, command, *, cwd: Path, timeout: float) -> process.ProcessResult:
+                self.calls.append(
+                    RecordedCall(command=list(command), cwd=Path(cwd), timeout=timeout)
+                )
+                # Deliberately writes NOTHING -- this run's own log/ex5
+                # never materialize; any "success" observed below could
+                # only come from the STALE files left in the job dir.
+                return process.ProcessResult(
+                    exit_code=0, stdout="", stderr="", timed_out=False
+                )
+
+        _identity_realpath(monkeypatch)
+        approved = _approved()
+        mq5_path = tmp_path / "MyEA.mq5"
+        job_dir = tmp_path / "job"
+        job_dir.mkdir()
+
+        # Pre-existing, stale "success" artifacts from a prior run in
+        # this same (reused) job dir.
+        (job_dir / "compile.log").write_text("0 errors, 0 warnings\n", encoding="utf-16-le")
+        mq5_path.with_suffix(".ex5").write_bytes(b"stale-bytecode-from-a-prior-run")
+
+        fake_runner = _FakeNoLogCompileRunner()
+
+        with pytest.raises(CompileLaunchError):
+            tester_compile.compile_ea(
+                approved,
+                mq5_path,
+                runner=fake_runner,
+                cwd=job_dir,
+                research_prefix=_RESEARCH_PREFIX,
+                timeout=30,
+            )
+
+        assert len(fake_runner.calls) == 1
+
+
 class RealisticFakeCompileRunner:
     """`ProcessRunner` double that faithfully replicates how a REAL
     subprocess resolves a relative path argument: relative to the
@@ -426,6 +669,81 @@ class RealisticFakeCompileRunner:
         return process.ProcessResult(
             exit_code=self.exit_code, stdout="", stderr="", timed_out=False
         )
+
+
+class TestCompileEaGuardsCallerContractBeforeCleanup:
+    """Re-judge (change `phase-9-compile-smoke-front`): the pre-launch
+    stale-artifact cleanup must never destroy a caller's file, and a
+    locked/undeletable leftover is a transient environment fault, not an
+    uncaught crash."""
+
+    def test_non_mq5_source_is_rejected_and_never_deleted(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A caller passing a non-`.mq5` path (e.g. an existing `.ex5`)
+        as the source must be rejected with a `ValueError` BEFORE the
+        pre-launch cleanup runs -- otherwise `ex5_path == mq5_path` and
+        the caller's file would be silently unlinked."""
+        _identity_realpath(monkeypatch)
+        approved = _approved()
+        # The caller mistakenly passes an existing artifact as the source.
+        ex5_as_source = tmp_path / "AlreadyCompiled.ex5"
+        ex5_as_source.write_bytes(b"precious-existing-artifact")
+        fake_runner = FakeCompileRunner(
+            log_content="0 errors, 0 warnings\n", write_ex5=True, exit_code=0
+        )
+
+        with pytest.raises(ValueError, match=r"\.mq5 source"):
+            tester_compile.compile_ea(
+                approved,
+                ex5_as_source,
+                runner=fake_runner,
+                cwd=tmp_path / "job",
+                research_prefix=_RESEARCH_PREFIX,
+                timeout=30,
+            )
+
+        # The file the caller passed was NOT deleted, and MetaEditor was
+        # never even launched.
+        assert ex5_as_source.exists()
+        assert ex5_as_source.read_bytes() == b"precious-existing-artifact"
+        assert len(fake_runner.calls) == 0
+
+    def test_undeletable_stale_artifact_raises_compile_launch_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A locked leftover (e.g. a prior timed-out MetaEditor still
+        holding the log handle) makes `unlink` raise `PermissionError`;
+        this environment/IO fault must surface as the transient,
+        retryable `CompileLaunchError`, never escape uncaught."""
+        _identity_realpath(monkeypatch)
+        approved = _approved()
+        mq5_path = tmp_path / "MyEA.mq5"
+        fake_runner = FakeCompileRunner(
+            log_content="0 errors, 0 warnings\n", write_ex5=True, exit_code=0
+        )
+
+        real_unlink = Path.unlink
+
+        def _locked_unlink(self: Path, *, missing_ok: bool = False) -> None:
+            if self.suffix == ".log":
+                raise PermissionError(f"{self!r} is held open by another process")
+            return real_unlink(self, missing_ok=missing_ok)
+
+        monkeypatch.setattr(Path, "unlink", _locked_unlink)
+
+        with pytest.raises(CompileLaunchError):
+            tester_compile.compile_ea(
+                approved,
+                mq5_path,
+                runner=fake_runner,
+                cwd=tmp_path / "job",
+                research_prefix=_RESEARCH_PREFIX,
+                timeout=30,
+            )
+
+        # The launch never happened -- cleanup fails closed before spawn.
+        assert len(fake_runner.calls) == 0
 
 
 class TestJobDirAbsolutizedForRealSubprocessCompatibility:

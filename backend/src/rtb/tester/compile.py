@@ -55,11 +55,15 @@ ONLY by:
 2. Independently confirming the expected `.ex5` artifact actually
    exists on disk.
 
-Either check failing raises `CompileError` — a log reporting errors
-(any line containing "error", excluding the "0 errors" summary line
-itself) surfaces those lines in the exception message; a clean log
-with a missing `.ex5` is reported as an output-verification failure,
-never silently treated as success.
+A log reporting errors (any line containing "error", excluding the
+"0 errors" summary line itself) raises the base `CompileError`,
+surfacing those lines in the exception message — the one genuine,
+log-reported candidate defect. Every other verification failure here —
+no log produced at all, the log unreadable, or a clean "0 errors" log
+with a missing `.ex5` — is an ENVIRONMENT/infrastructure fault, never
+something the candidate's own source could cause, and raises
+`CompileLaunchError` (transient, retryable) instead (change
+`phase-9-compile-smoke-front`).
 """
 
 from __future__ import annotations
@@ -71,7 +75,7 @@ from pathlib import Path
 
 from rtb.registry.models import TerminalConfig
 from rtb.tester import process
-from rtb.tester.errors import CompileError, GuardRefusal, ProcessLaunchError
+from rtb.tester.errors import CompileError, CompileLaunchError, GuardRefusal, ProcessLaunchError
 from rtb.tester.guard import DEFAULT_RESEARCH_PREFIX, ApprovedTarget
 
 __all__ = ["compile_ea"]
@@ -165,14 +169,25 @@ def compile_ea(
     never launched.
 
     Returns the path to the produced `.ex5` on success. Raises
-    `CompileError` when: the launch itself times out
-    (`process.launch()`'s own `ProcessLaunchError` is caught here and
-    re-raised as `CompileError` with context, never leaked
-    undocumented); the compile log reports errors; or the log is clean
-    but the expected `.ex5` was not produced — never a silent/partial
-    success (spec `ea-compilation`, requirements "Successful compile
-    verifies .ex5 produced" and "Compile errors surfaced from logs").
-    Raises `GuardRefusal` if the derived MetaEditor path fails its
+    `CompileLaunchError` (a `CompileError` subclass, change
+    `phase-9-compile-smoke-front`) for any ENVIRONMENT/infrastructure
+    fault that leaves the compile outcome unverifiable — never a
+    candidate defect: the launch itself did not complete cleanly (any
+    `ProcessLaunchError` — a launch timeout, a foreign-terminal refusal,
+    or a process-enumeration failure, i.e. the launch could not
+    complete cleanly — caught here and re-raised with context, never
+    leaked undocumented), MetaEditor produced no log at all, the
+    produced log could not be read (corrupt/undecodable, or deleted
+    mid-race), or a clean "0 errors" log with the expected `.ex5`
+    missing (vanished post-clean-compile). Raises the base
+    `CompileError` ONLY when the compile log itself reports errors —
+    the one genuine, log-reported candidate defect; a malformed
+    strategy's own source always yields a log WITH error lines, so
+    every other verification gap above cannot be caused by the
+    candidate itself and is retried instead of rejected (spec
+    `ea-compilation`, requirements "Successful compile verifies .ex5
+    produced" and "Compile errors surfaced from logs"). Raises
+    `GuardRefusal` if the derived MetaEditor path fails its
     research-prefix re-check before anything is spawned (`runner.run`
     is never invoked in that case).
     """
@@ -203,8 +218,39 @@ def compile_ea(
     job_dir.mkdir(parents=True, exist_ok=True)
 
     mq5_path = Path(mq5_path)
+    # A non-`.mq5` source is a caller contract violation. Validate it
+    # HERE (not only at the driver's `_step_generated` binding check) so
+    # EVERY caller is protected — otherwise a caller passing an existing
+    # `.ex5` as the source would have `ex5_path == mq5_path`, and the
+    # pre-launch cleanup below would silently DELETE that file before
+    # launch (change `phase-9-compile-smoke-front`; re-judge finding).
+    if mq5_path.suffix.lower() != ".mq5":
+        raise ValueError(
+            f"compile_ea() requires a .mq5 source path, got {mq5_path!r}; "
+            "a non-.mq5 source is a caller contract violation."
+        )
     ex5_path = mq5_path.with_suffix(".ex5")
     log_path = job_dir / _COMPILE_LOG_FILENAME
+
+    # The driver always passes a FIXED compile `cwd` (job dirs are
+    # reused across retries), so `log_path`/`ex5_path` can be leftovers
+    # from a prior run in the same directory. Unlink both BEFORE
+    # launching so a failed re-run can never read a prior run's stale
+    # "0 errors" log or stale artifact as its own success (change
+    # `phase-9-compile-smoke-front`). A locked/undeletable leftover
+    # (e.g. a prior timed-out MetaEditor whose kill did not release the
+    # handle) is an environment/IO fault, not a candidate defect —
+    # surface it as the same transient `CompileLaunchError` the
+    # post-launch IO guards use, so the driver retries (bounded) instead
+    # of crashing uncaught (re-judge finding).
+    try:
+        log_path.unlink(missing_ok=True)
+        ex5_path.unlink(missing_ok=True)
+    except OSError as exc:
+        raise CompileLaunchError(
+            f"could not clear stale compile artifacts before launch for "
+            f"{mq5_path!r}: {exc}"
+        ) from exc
 
     # MetaEditor's exit code is a compiled-file COUNT, not a
     # success/failure flag (design's "Success detection" decision) —
@@ -225,19 +271,37 @@ def compile_ea(
         # `process.launch()` raises its own `ProcessLaunchError` on a
         # timeout regardless of `check_exit_code` — undocumented for
         # this function's own contract otherwise. Re-raise as
-        # `CompileError` with context so `compile_ea()` never leaks an
-        # error type its own docstring doesn't promise.
-        raise CompileError(
+        # `CompileLaunchError` (a `CompileError` subclass, change
+        # `phase-9-compile-smoke-front`) with context so `compile_ea()`
+        # never leaks an error type its own docstring doesn't promise,
+        # while still letting a caller distinguish this transient
+        # launch/timeout hiccup from a genuine log-reported compile
+        # failure (raised below as base `CompileError`).
+        raise CompileLaunchError(
             f"MetaEditor launch for {mq5_path!r} did not complete: {exc}"
         ) from exc
 
     if not log_path.exists():
-        raise CompileError(
+        # No log at all is an ENVIRONMENT/infrastructure fault, never a
+        # candidate defect: a genuinely malformed strategy ALWAYS yields
+        # a log WITH error lines -- "no log at all" cannot be caused by
+        # the candidate's own source, so this is transient/retryable,
+        # never a terminal reject (change `phase-9-compile-smoke-front`).
+        raise CompileLaunchError(
             f"MetaEditor produced no log at {log_path!r} for {mq5_path!r}; "
             "cannot verify the compile outcome without a log."
         )
 
-    log_content = process.read_utf16le_log(log_path)
+    try:
+        log_content = process.read_utf16le_log(log_path)
+    except (UnicodeDecodeError, OSError) as exc:
+        # A corrupt/undecodable or mid-race-deleted log is an
+        # environment/IO fault, not a candidate defect -- transient,
+        # retryable (change `phase-9-compile-smoke-front`).
+        raise CompileLaunchError(
+            f"compile log at {log_path!r} for {mq5_path!r} could not be "
+            f"read: {exc!r}"
+        ) from exc
 
     if not _ZERO_ERRORS_PATTERN.search(log_content):
         error_lines = _extract_error_lines(log_content)
@@ -247,12 +311,18 @@ def compile_ea(
         )
 
     if not ex5_path.exists():
-        raise CompileError(
+        # Clean "0 errors" log but no artifact = IO/AV/environment fault
+        # post-clean-compile, never a candidate defect -- a genuinely
+        # malformed strategy never produces a clean log in the first
+        # place, so this is transient/retryable (change
+        # `phase-9-compile-smoke-front`).
+        raise CompileLaunchError(
             f'compile of {mq5_path!r} reported "0 errors" but did not '
             f"produce the expected artifact {ex5_path!r}; exit code alone "
             "is never trusted (design's \"Success detection\" decision) — "
             "verified via log + artifact existence, this compile is "
-            "reported as a failure (output verification failed)."
+            "reported as an environment fault (output verification "
+            "failed) rather than rejecting the candidate."
         )
 
     return ex5_path
