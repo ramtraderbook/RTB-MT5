@@ -9,7 +9,14 @@ from __future__ import annotations
 
 import math
 
-from rtb.optimization.models import OptimizationPointResult
+import pytest
+
+from rtb.optimization.errors import NoSelectablePointError
+from rtb.optimization.models import (
+    OptimizationGridPoint,
+    OptimizationPointResult,
+    build_optimization_result,
+)
 from rtb.optimization.objective import mar_objective
 
 
@@ -64,6 +71,74 @@ class TestOtherFailClosedGuards:
         result = _point(net_profit=1e308, max_drawdown=1e-308)
         score = objective(result)
         assert score is None or math.isfinite(score)
+
+
+class TestCustomObjectiveNonFiniteScoreNeverSelectable:
+    """Judgment Day FIX-5: `build_optimization_result()` must guard
+    against a NON-finite score from a caller-INJECTED custom objective
+    -- one that does NOT share `mar_objective()`'s own `math.isfinite()`
+    discipline -- treating it as NOT selectable, mirroring the default
+    objective's own fail-closed guard, rather than letting a NaN reach
+    `max()`/`min()` and raise an unhandled `ValueError`."""
+
+    def _grid_and_results(self, n: int = 3) -> tuple:
+        grid = tuple(
+            OptimizationGridPoint(index=i, offsets={"period": i - 1}, params={"period": 14 + i})
+            for i in range(n)
+        )
+        point_results = tuple(
+            OptimizationPointResult(
+                index=i, offsets={"period": i - 1}, net_profit=100.0, max_drawdown=10.0,
+                total_trades=20,
+            )
+            for i in range(n)
+        )
+        return grid, point_results
+
+    def test_nan_custom_objective_score_excluded_raises_no_selectable_point_error(self) -> None:
+        grid, point_results = self._grid_and_results()
+
+        def _nan_objective(result: OptimizationPointResult) -> float | None:
+            return float("nan")
+
+        with pytest.raises(NoSelectablePointError):
+            build_optimization_result(
+                {"period": 14}, grid, point_results,
+                objective=_nan_objective, objective_name="nan_custom",
+            )
+
+    def test_nan_for_only_the_would_be_best_point_falls_back_to_next_finite_score(self) -> None:
+        grid, point_results = self._grid_and_results()
+
+        def _mixed_objective(result: OptimizationPointResult) -> float | None:
+            # Index 1 would otherwise win (highest raw score) but reports
+            # NaN -- it must be excluded, never crash `max()`/`min()`,
+            # and never be silently "selected".
+            if result.index == 1:
+                return float("nan")
+            return float(result.index)
+
+        result = build_optimization_result(
+            {"period": 14}, grid, point_results,
+            objective=_mixed_objective, objective_name="mixed_custom",
+        )
+        assert result.best_index == 2
+        assert result.best_score == 2.0
+        # The raw NaN score is still preserved in the persisted record.
+        assert math.isnan(result.scores[1])
+
+    def test_infinite_custom_objective_score_also_excluded(self) -> None:
+        grid, point_results = self._grid_and_results()
+
+        def _inf_objective(result: OptimizationPointResult) -> float | None:
+            return float("inf") if result.index == 0 else float(result.index)
+
+        result = build_optimization_result(
+            {"period": 14}, grid, point_results,
+            objective=_inf_objective, objective_name="inf_custom",
+        )
+        assert result.best_index == 2
+        assert math.isinf(result.scores[0])
 
 
 class TestBestSelectablePointWins:

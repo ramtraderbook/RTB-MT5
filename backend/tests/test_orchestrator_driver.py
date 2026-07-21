@@ -606,9 +606,79 @@ def test_backtested_step_runs_optimization_and_gates_optimized(conn: sqlite3.Con
     assert len(rows) == 1
     assert rows[0].pass_number == 1
     assert rows[0].passed is True
-    # Every grid point dispatched over the TRAINING window, never OOS.
-    assert all(call.from_date == date(2020, 1, 1) for call in fake.calls[: len(rows)])
-    assert all(call.to_date == date(2021, 1, 1) for call in fake.calls[: len(rows)])
+    # EVERY grid-point dispatch (not merely the first) is over the
+    # TRAINING window, never OOS -- Judgment Day FIX-3: the prior
+    # `fake.calls[: len(rows)]` slice (`len(rows) == 1`, one
+    # `optimization_results` row per PASS, not per grid point) only ever
+    # checked the FIRST of the `_OPTIMIZATION_GRID_SIZE` grid dispatches.
+    grid_calls = fake.calls[:_OPTIMIZATION_GRID_SIZE]
+    assert len(grid_calls) == _OPTIMIZATION_GRID_SIZE
+    assert all(call.from_date == date(2020, 1, 1) for call in grid_calls)
+    assert all(call.to_date == date(2021, 1, 1) for call in grid_calls)
+    assert all(call.from_date != date(2021, 6, 1) for call in grid_calls)
+    assert all(call.to_date != date(2022, 1, 1) for call in grid_calls)
+
+
+def test_backtested_through_optimized_downstream_dispatches_use_optimized_params(
+    conn: sqlite3.Connection,
+) -> None:
+    """Judgment Day FIX-4: the prior stale-params regression test
+    (`test_optimized_step_ingests_oos_and_threads_backtest_id`) entered
+    the pipeline ALREADY at `OPTIMIZED` (staged externally via
+    `_advance_candidate()`, which itself calls
+    `evaluate_optimization_gate()` BEFORE this call ever starts) -- so
+    `candidate.params_json` was ALREADY the optimized best point before
+    `run_candidate_pipeline()` was even invoked, and a reverted
+    driver.py:500 capture-once bug (`params = json.loads(candidate.
+    params_json)`, read ONCE before the dispatch loop) would have
+    captured that SAME already-optimized value and passed either way.
+
+    THIS test instead drives a candidate from `BACKTESTED` THROUGH this
+    call's OWN real optimization step (which mutates `params_json` to
+    the selected best point INSIDE this call) -- so a reverted
+    capture-once bug would keep dispatching the STALE pre-loop original
+    `_PARAMS` to every step after it, never the freshly-recorded
+    optimized best; this test would then fail on the `!= _PARAMS`
+    assertions below."""
+    campaign, candidate, strategy, _ = _setup(
+        conn, name="downstream_optimized_params", entry_state=CandidateState.BACKTESTED
+    )
+    fake = FakeTester(
+        [_optimization_probe_report()] * _OPTIMIZATION_GRID_SIZE + [_make_profitable_report()]
+    )
+
+    outcome = _run(
+        conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps()
+    )
+
+    assert outcome.kind is OutcomeKind.APPROVED
+    latest = OptimizationResultRepository(conn).latest_passed(candidate.id)
+    assert latest is not None
+    best_params = json.loads(latest.best_params_json)
+    assert best_params != _PARAMS
+
+    # The OOS backtest and every walk-forward fold dispatch the SAME
+    # `inputs` for every call (no per-fold parameter variation) -- these
+    # must equal the OPTIMIZED best_params, never the stale original.
+    n_folds = WalkForwardConfig().n_folds
+    oos_call = fake.calls[_OPTIMIZATION_GRID_SIZE]
+    wf_calls = fake.calls[_OPTIMIZATION_GRID_SIZE + 1 : _OPTIMIZATION_GRID_SIZE + 1 + n_folds]
+    assert len(wf_calls) == n_folds
+    assert oos_call.inputs == best_params
+    assert oos_call.inputs != _PARAMS
+    assert all(call.inputs == best_params for call in wf_calls)
+    assert all(call.inputs != _PARAMS for call in wf_calls)
+
+    # The sensitivity grid's own BASELINE point (index 0, offset 0 --
+    # `dict(base_params)` verbatim, per `generate_perturbation_grid()`)
+    # is the call immediately after the walk-forward folds -- it must be
+    # generated around the OPTIMIZED best_params, never the stale
+    # original (the OTHER sensitivity points deliberately PERTURB away
+    # from that base, so only the baseline point is an exact-equality
+    # check here).
+    sensitivity_baseline_call = fake.calls[_OPTIMIZATION_GRID_SIZE + 1 + n_folds]
+    assert sensitivity_baseline_call.inputs == best_params
+    assert sensitivity_baseline_call.inputs != _PARAMS
 
 
 def test_backtested_step_point_execution_failure_is_inconclusive_no_mutation(
@@ -631,6 +701,48 @@ def test_backtested_step_point_execution_failure_is_inconclusive_no_mutation(
 
     assert outcome.kind is OutcomeKind.INCONCLUSIVE
     assert outcome.stopped_at == CandidateState.BACKTESTED.value
+    reloaded = CandidateRepository(conn).get(candidate.candidate_id)
+    assert reloaded.state == CandidateState.BACKTESTED.value
+    assert OptimizationResultRepository(conn).list_for_candidate(candidate.id) == ()
+
+
+def test_optimization_evidence_error_fails_closed_as_inconclusive_not_crash(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Judgment Day FIX-1, defense-in-depth: a GENUINELY-mismatched
+    `OptimizationResult.base_params` (simulated tamper/corruption --
+    distinct from the float-reconstruction bug the root-cause fix
+    eliminates) raises `OptimizationEvidenceError` from
+    `evaluate_optimization_gate()`'s evidence guard. Classified
+    `NONRETRYABLE_INCONCLUSIVE` (`rtb.orchestrator.models`) so
+    `run_candidate_pipeline()` returns a clean `INCONCLUSIVE` outcome
+    -- candidate left at `BACKTESTED`, no mutation -- instead of letting
+    the guard's typed error crash out of this function uncaught."""
+    import dataclasses
+
+    campaign, candidate, strategy, _ = _setup(
+        conn, name="opt_evidence_corrupt", entry_state=CandidateState.BACKTESTED
+    )
+
+    import rtb.orchestrator.driver as driver_module
+
+    real_run_optimization = driver_module.run_optimization
+
+    def _tampered_run_optimization(*args, **kwargs):
+        result = real_run_optimization(*args, **kwargs)
+        return dataclasses.replace(result, base_params={"period": 999.0})
+
+    monkeypatch.setattr(driver_module, "run_optimization", _tampered_run_optimization)
+
+    fake = FakeTester([_optimization_probe_report()] * _OPTIMIZATION_GRID_SIZE)
+
+    outcome = _run(
+        conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps()
+    )
+
+    assert outcome.kind is OutcomeKind.INCONCLUSIVE
+    assert outcome.stopped_at == CandidateState.BACKTESTED.value
+    assert "OptimizationEvidenceError" in outcome.failure
     reloaded = CandidateRepository(conn).get(candidate.candidate_id)
     assert reloaded.state == CandidateState.BACKTESTED.value
     assert OptimizationResultRepository(conn).list_for_candidate(candidate.id) == ()

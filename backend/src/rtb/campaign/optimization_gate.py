@@ -405,6 +405,13 @@ def evaluate_optimization_gate(
                 f"{sorted(s.value for s in legal_targets) or 'none (terminal state)'})"
             )
 
+        # ONE local (Judgment Day FIX-7): the SAME serialized
+        # `best_params` string is used for the evidence row's
+        # `best_params_json` and the candidate's `new_params_json` --
+        # computed once here so the persisted evidence and the
+        # candidate's own params can never silently drift apart.
+        new_params_json = json.dumps(dict(result.best_params), separators=(",", ":"))
+
         OptimizationResultRepository(conn).insert(
             candidate_id=candidate.id,
             pass_number=new_pass_number,
@@ -414,7 +421,7 @@ def evaluate_optimization_gate(
             scores_json=_scores_json(result),
             objective_name=result.objective_name,
             best_index=result.best_index,
-            best_params_json=json.dumps(dict(result.best_params), separators=(",", ":")),
+            best_params_json=new_params_json,
             best_score=result.best_score,
             evaluation_from_utc=evaluation_from_utc,
             evaluation_to_utc=evaluation_to_utc,
@@ -422,7 +429,6 @@ def evaluate_optimization_gate(
             recorded_at_utc=now_utc,
         )
 
-        new_params_json = json.dumps(dict(result.best_params), separators=(",", ":"))
         conn.execute(
             "UPDATE candidates SET state = ?, optimization_passes = ?, params_json = ? "
             "WHERE id = ?",

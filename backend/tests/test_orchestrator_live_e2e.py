@@ -188,6 +188,7 @@ def test_run_optimization_against_a_real_research_terminal(tmp_path: Path) -> No
         ex5_path,
         grid,
         config,
+        base_params=base_params,
         symbol="EURUSD",
         period="M15",
         from_date=date(2023, 1, 1),

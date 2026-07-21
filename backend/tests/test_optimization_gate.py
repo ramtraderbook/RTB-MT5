@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import date
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -34,6 +36,7 @@ from rtb.optimization.config import OptimizationAxis, OptimizationConfig
 from rtb.optimization.grid import generate_optimization_grid
 from rtb.optimization.models import OptimizationPointResult, build_optimization_result
 from rtb.optimization.objective import objective_from_config
+from rtb.optimization.runner import run_optimization
 from rtb.storage import db
 from rtb.storage.campaigns import (
     CampaignRepository,
@@ -41,6 +44,7 @@ from rtb.storage.campaigns import (
     OptimizationResultRepository,
     TransitionLogRepository,
 )
+from rtb.tester.report import BacktestMetrics, BacktestReport
 
 _LIMITS = {
     "max_candidates": 1000,
@@ -254,6 +258,80 @@ class TestEvidenceGuardRegenerateAndCompare:
         assert CandidateRepository(conn).get("cand_opt_evidence_grid").state == "BACKTESTED"
 
 
+class _FakeOptTester:
+    """Minimal fake `run_backtest_fn`/`parse_report_fn` seam for
+    `run_optimization()` -- mirrors `test_optimization_runner.py`'s
+    `_FakeTester`."""
+
+    def __init__(self, metrics_sequence: list[BacktestMetrics]) -> None:
+        self._metrics_sequence = metrics_sequence
+        self.calls = 0
+
+    def run_backtest_fn(self, approved: object, ex5_path: object, **kwargs: object) -> Path:
+        self.calls += 1
+        return Path(f"C:/fake/report_{self.calls}.htm")
+
+    def parse_report_fn(self, path: Path) -> BacktestReport:
+        index = int(path.stem.rsplit("_", 1)[-1]) - 1
+        return BacktestReport(metrics=self._metrics_sequence[index], deals=())
+
+
+class TestFractionalFloatBaseParamsNoReconstruction:
+    """Judgment Day FIX-1 (CRITICAL): `base=0.1`, `step=0.7` is NOT
+    float-invertible via `point.params[name] - offset*step` -- the
+    pre-fix `run_optimization()` reconstructed `base_params` that way and
+    could produce a value that failed `evaluate_optimization_gate()`'s
+    exact-equality evidence guard on an otherwise HONEST run.
+    `run_optimization()` now takes `base_params` as an explicit,
+    required keyword-only argument, threaded VERBATIM into
+    `OptimizationResult.base_params` -- exercised here through the REAL
+    `run_optimization()` + `evaluate_optimization_gate()` pair, not a
+    hand-built `OptimizationResult`."""
+
+    def test_fractional_axis_reaches_optimized_with_byte_identical_base_params(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_opt_fractional")
+        fractional_params = {"period": 0.1}
+        candidate = _make_candidate_at_backtested(
+            conn, campaign.id, candidate_id="cand_opt_fractional",
+            params_json=json.dumps(fractional_params),
+        )
+        fractional_config = OptimizationConfig(
+            axes=(OptimizationAxis(name="period", step=0.7, n_steps=2),)
+        )
+        grid = generate_optimization_grid(fractional_params, fractional_config)
+        fake = _FakeOptTester(
+            [
+                BacktestMetrics(
+                    total_net_profit=50.0 + 25.0 * i, gross_profit=100.0 + 25.0 * i,
+                    gross_loss=-10.0, profit_factor=1.5, expected_payoff=5.0,
+                    total_trades=20, max_drawdown=10.0, max_drawdown_percent=5.0,
+                )
+                for i in range(len(grid))
+            ]
+        )
+
+        result = run_optimization(
+            object(), "C:/fake.ex5", grid, fractional_config,
+            base_params=fractional_params,
+            symbol="EURUSD", period="H1",
+            from_date=date(2020, 1, 1), to_date=date(2020, 6, 30),
+            run_backtest_fn=fake.run_backtest_fn, parse_report_fn=fake.parse_report_fn,
+        )
+
+        # The runner's own returned result already carries the caller's
+        # EXACT base_params -- no float arithmetic reconstruction.
+        assert result.base_params == fractional_params
+
+        updated = _evaluate(conn, campaign=campaign, candidate=candidate, result=result,
+                             config=fractional_config)
+
+        assert updated.state == CandidateState.OPTIMIZED.value
+        row = OptimizationResultRepository(conn).list_for_candidate(candidate.id)[0]
+        assert json.loads(row.base_params_json) == fractional_params
+
+
 class TestAggregateMismatchGuard:
     def test_inflated_self_reported_best_point_rejected(self, conn: sqlite3.Connection) -> None:
         campaign = _make_campaign(conn, campaign_id="camp_opt_aggregate")
@@ -389,6 +467,32 @@ class TestFreshSnapshotConcurrentPassGuard:
 
         with pytest.raises(IllegalTransitionError):
             _evaluate(conn, campaign=campaign, candidate=candidate, result=result)
+
+
+class TestGateFailsLoudInsideOpenTransaction:
+    """Judgment Day FIX-6: `evaluate_optimization_gate()` raises
+    `RuntimeError`, fail-loud, before touching anything, if `conn` is
+    already inside an open transaction -- mirrors
+    `test_montecarlo_gate.py::TestGateFailsLoudInsideOpenTransaction`
+    and `rtb.campaign.limits.enforce_campaign_limits()`'s own guard."""
+
+    def test_raises_runtime_error_when_conn_already_in_transaction(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_opt_nested_guard")
+        candidate = _make_candidate_at_backtested(
+            conn, campaign.id, candidate_id="cand_opt_nested_guard"
+        )
+        result = _make_result()
+
+        with db.transaction(conn):
+            with pytest.raises(RuntimeError, match="must be called OUTSIDE"):
+                _evaluate(conn, campaign=campaign, candidate=candidate, result=result)
+
+        # No mutation at all -- the guard fired before touching `conn`.
+        reloaded = CandidateRepository(conn).get("cand_opt_nested_guard")
+        assert reloaded.state == CandidateState.BACKTESTED.value
+        assert OptimizationResultRepository(conn).list_for_candidate(candidate.id) == ()
 
 
 class TestSelfLoopSecondPass:

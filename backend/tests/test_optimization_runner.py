@@ -76,12 +76,12 @@ class _FailingRunBacktest:
 def _grid(n_steps: int = 1, base_params: dict | None = None):
     base_params = base_params if base_params is not None else {"period": 14.0}
     config = OptimizationConfig(axes=(OptimizationAxis(name="period", step=1.0, n_steps=n_steps),))
-    return generate_optimization_grid(base_params, config), config
+    return generate_optimization_grid(base_params, config), config, base_params
 
 
 class TestMissingWindowKwargsIsConstructionError:
     def test_missing_from_date_and_to_date_raises_before_any_point_runs(self) -> None:
-        grid, config = _grid()
+        grid, config, base_params = _grid()
         fake = _FakeTester([])
 
         with pytest.raises(TypeError):
@@ -90,6 +90,7 @@ class TestMissingWindowKwargsIsConstructionError:
                 _EX5_PATH,
                 grid,
                 config,
+                base_params=base_params,
                 symbol="EURUSD",
                 period="H1",
                 run_backtest_fn=fake.run_backtest_fn,
@@ -109,7 +110,7 @@ class TestPerPointExecutionFailureAbortsRun:
     def test_run_backtest_failure_raises_point_execution_error_no_partial_aggregation(
         self,
     ) -> None:
-        grid, config = _grid(n_steps=2)  # 5 points
+        grid, config, base_params = _grid(n_steps=2)  # 5 points
         failing = _FailingRunBacktest(fail_at_call=3)
 
         with pytest.raises(OptimizationPointExecutionError, match="grid point 2"):
@@ -118,6 +119,7 @@ class TestPerPointExecutionFailureAbortsRun:
                 _EX5_PATH,
                 grid,
                 config,
+                base_params=base_params,
                 symbol="EURUSD",
                 period="H1",
                 from_date=_FROM_DATE,
@@ -127,7 +129,7 @@ class TestPerPointExecutionFailureAbortsRun:
             )
 
     def test_report_parse_failure_raises_point_execution_error(self) -> None:
-        grid, config = _grid(n_steps=1)
+        grid, config, base_params = _grid(n_steps=1)
 
         def _run_backtest_fn(approved: object, ex5_path: object, **kwargs: object) -> Path:
             return Path("C:/fake/report.htm")
@@ -141,6 +143,7 @@ class TestPerPointExecutionFailureAbortsRun:
                 _EX5_PATH,
                 grid,
                 config,
+                base_params=base_params,
                 symbol="EURUSD",
                 period="H1",
                 from_date=_FROM_DATE,
@@ -152,7 +155,7 @@ class TestPerPointExecutionFailureAbortsRun:
 
 class TestZeroSelectablePointsRaises:
     def test_every_point_degenerate_raises_no_selectable_point_error(self) -> None:
-        grid, config = _grid(n_steps=1)  # 3 points
+        grid, config, base_params = _grid(n_steps=1)  # 3 points
         fake = _FakeTester([_metrics(net_profit=-10.0) for _ in range(len(grid))])
 
         with pytest.raises(NoSelectablePointError):
@@ -161,6 +164,7 @@ class TestZeroSelectablePointsRaises:
                 _EX5_PATH,
                 grid,
                 config,
+                base_params=base_params,
                 symbol="EURUSD",
                 period="H1",
                 from_date=_FROM_DATE,
@@ -172,7 +176,7 @@ class TestZeroSelectablePointsRaises:
 
 class TestBestPointSelectionTieBreak:
     def test_tie_breaks_to_lowest_index(self) -> None:
-        grid, config = _grid(n_steps=1)  # 3 points, indices 0,1,2
+        grid, config, base_params = _grid(n_steps=1)  # 3 points, indices 0,1,2
         fake = _FakeTester(
             [
                 _metrics(net_profit=100.0, max_drawdown=10.0),  # score 10.0
@@ -185,6 +189,7 @@ class TestBestPointSelectionTieBreak:
             _EX5_PATH,
             grid,
             config,
+            base_params=base_params,
             symbol="EURUSD",
             period="H1",
             from_date=_FROM_DATE,
@@ -196,7 +201,7 @@ class TestBestPointSelectionTieBreak:
         assert result.best_score == 10.0
 
     def test_max_score_wins_when_no_tie(self) -> None:
-        grid, config = _grid(n_steps=1)
+        grid, config, base_params = _grid(n_steps=1)
         fake = _FakeTester(
             [
                 _metrics(net_profit=50.0, max_drawdown=10.0),  # 5.0
@@ -209,6 +214,7 @@ class TestBestPointSelectionTieBreak:
             _EX5_PATH,
             grid,
             config,
+            base_params=base_params,
             symbol="EURUSD",
             period="H1",
             from_date=_FROM_DATE,
@@ -221,7 +227,7 @@ class TestBestPointSelectionTieBreak:
 
 class TestDeterminism:
     def test_two_identical_runs_produce_byte_identical_grid_and_best_point(self) -> None:
-        grid, config = _grid(n_steps=2)
+        grid, config, base_params = _grid(n_steps=2)
         profits = [300.0, -50.0, 200.0, -100.0, 50.0]
 
         fake_a = _FakeTester([_metrics(net_profit=p) for p in profits])
@@ -230,6 +236,7 @@ class TestDeterminism:
             _EX5_PATH,
             grid,
             config,
+            base_params=base_params,
             symbol="EURUSD",
             period="H1",
             from_date=_FROM_DATE,
@@ -244,6 +251,7 @@ class TestDeterminism:
             _EX5_PATH,
             grid,
             config,
+            base_params=base_params,
             symbol="EURUSD",
             period="H1",
             from_date=_FROM_DATE,
@@ -257,7 +265,7 @@ class TestDeterminism:
 
 class TestPerPointCwdIsolation:
     def test_shared_cwd_is_split_into_a_per_point_subdirectory(self) -> None:
-        grid, config = _grid(n_steps=1)  # 3 points
+        grid, config, base_params = _grid(n_steps=1)  # 3 points
         fake = _FakeTester([_metrics(net_profit=50.0) for _ in range(len(grid))])
 
         run_optimization(
@@ -265,6 +273,7 @@ class TestPerPointCwdIsolation:
             _EX5_PATH,
             grid,
             config,
+            base_params=base_params,
             symbol="EURUSD",
             period="H1",
             from_date=_FROM_DATE,
@@ -281,6 +290,73 @@ class TestPerPointCwdIsolation:
             Path("C:/fake/job") / "point_2",
         ]
         assert len(set(dispatched_cwds)) == 3
+
+
+class TestBaseParamsThreadedVerbatimNoReconstruction:
+    """Judgment Day FIX-1 (CRITICAL): `run_optimization()` takes
+    `base_params` as an explicit, required, no-default keyword-only
+    argument and threads it VERBATIM into `OptimizationResult.
+    base_params` -- it is NEVER reconstructed via arithmetic from a grid
+    point's own `params`/`offsets` (the pre-fix `_reconstruct_base_
+    params()`, which inverted `base + offset*step` and was NOT an exact
+    inverse for non-dyadic floats). Mirrors `rtb.sensitivity.runner.
+    run_sensitivity()`'s own exact-read discipline (`base_params =
+    grid[0].params`)."""
+
+    def test_base_params_is_a_required_keyword_only_no_default_argument(self) -> None:
+        signature = inspect.signature(run_optimization)
+        param = signature.parameters["base_params"]
+        assert param.kind is inspect.Parameter.KEYWORD_ONLY
+        assert param.default is inspect.Parameter.empty
+
+    def test_fractional_float_axis_base_params_is_byte_identical_not_reconstructed(
+        self,
+    ) -> None:
+        """`base=0.1`, `step=0.7` is NOT float-invertible via
+        `point.params[name] - offset*step` -- a pre-fix reconstruction
+        would silently disagree with the caller's own exact
+        `base_params` at the bit level. `result.base_params` must equal
+        the caller-supplied `base_params` EXACTLY (`==`, not merely
+        numerically close), for every grid point in the fixture,
+        including grid point 0 (whose own offsets are all `-n_steps`,
+        never a distinguished "baseline" the way sensitivity's OAT grid
+        has one at index 0)."""
+        fractional_base_params = {"period": 0.1}
+        config = OptimizationConfig(
+            axes=(OptimizationAxis(name="period", step=0.7, n_steps=2),)
+        )
+        grid = generate_optimization_grid(fractional_base_params, config)
+        # Sanity check that this fixture actually reproduces the
+        # non-invertibility this fix targets: naive float reconstruction
+        # from grid point 0 must NOT equal the exact original.
+        point_0 = grid[0]
+        naive_reconstruction = {
+            "period": point_0.params["period"] - point_0.offsets["period"] * config.axes[0].step
+        }
+        assert naive_reconstruction != fractional_base_params
+
+        fake = _FakeTester([_metrics(net_profit=50.0) for _ in range(len(grid))])
+        result = run_optimization(
+            _APPROVED,
+            _EX5_PATH,
+            grid,
+            config,
+            base_params=fractional_base_params,
+            symbol="EURUSD",
+            period="H1",
+            from_date=_FROM_DATE,
+            to_date=_TO_DATE,
+            run_backtest_fn=fake.run_backtest_fn,
+            parse_report_fn=fake.parse_report_fn,
+        )
+
+        assert result.base_params == fractional_base_params
+
+    def test_run_optimization_source_never_reconstructs_base_params(self) -> None:
+        import rtb.optimization.runner as runner_module
+
+        source = inspect.getsource(runner_module)
+        assert "_reconstruct_base_params" not in source
 
 
 class TestNeverReferencesOOSWindow:

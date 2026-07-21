@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
+from rtb.campaign.errors import OptimizationEvidenceError
 from rtb.optimization.config import OptimizationConfig
 from rtb.optimization.errors import (
     NoSelectablePointError,
@@ -218,6 +219,7 @@ NONRETRYABLE_INCONCLUSIVE: tuple[type[Exception], ...] = (
     GridSpecError,
     OptimizationGridError,
     NoSelectablePointError,
+    OptimizationEvidenceError,
     EmptyInputError,
     DegradedInputError,
     InsufficientTradesError,
@@ -238,4 +240,23 @@ leaves, but a FUTURE `rtb.robustness` subclass this driver has not been
 updated to enumerate explicitly should still fail closed into
 `INCONCLUSIVE` (a degenerate-data condition from that package, by
 construction) rather than silently falling through to "propagates
-unchanged" and being mistaken for an unclassified invariant violation."""
+unchanged" and being mistaken for an unclassified invariant violation.
+
+`OptimizationEvidenceError` (Judgment Day FIX-1, defense-in-depth) is
+`rtb.campaign.optimization_gate.evaluate_optimization_gate()`'s own
+evidence-binding guard refusal -- raised BEFORE any mutation, purely
+from a mismatch between the caller-supplied `OptimizationResult` and
+the candidate's own persisted `params_json`/window bounds. With
+`run_optimization()`'s `base_params` now threaded verbatim (never
+float-reconstructed), this guard should never fire on an honest
+`_step_backtested()` dispatch again -- but a GENUINE mismatch (data
+corruption, a tampered result) is a deterministic, non-retryable
+degenerate-evidence condition, not an unclassified invariant violation:
+classified here so it fails CLOSED into a clean `INCONCLUSIVE` outcome
+(candidate left at its prior state, no mutation) instead of crashing
+`run_candidate_pipeline()` uncaught. Every OTHER `CampaignError` guard
+refusal (`IllegalTransitionError`, `CampaignClosedError`,
+`AggregateMismatchError`, ...) deliberately remains unclassified,
+propagating unchanged per this module's own docstring -- this is the
+ONE narrow, reviewed exception, scoped to the evidence guard this
+change's own root-cause fix targets."""

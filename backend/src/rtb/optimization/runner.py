@@ -35,7 +35,24 @@ far is simply discarded when the exception propagates. A point with too
 few trades or a non-positive/degenerate outcome is NOT an execution
 failure here -- it is simply excluded from selection by the objective
 (`build_optimization_result()` raises `NoSelectablePointError` only if
-EVERY point ends up excluded)."""
+EVERY point ends up excluded).
+
+`base_params` is a REQUIRED, no-default, keyword-only argument (Judgment
+Day FIX-1, CRITICAL): the caller's OWN exact parameter mapping this grid
+was generated from, threaded verbatim into `OptimizationResult.
+base_params` -- NEVER reconstructed via arithmetic from a grid point's
+own `params`/`offsets`. A prior version of this function reconstructed
+`base_params` via `point.params[name] - offset*step` (inverting
+`generate_optimization_grid()`'s own `base + offset*step` formula);
+IEEE-754 float addition/subtraction is NOT an exact inverse for
+non-dyadic floats (e.g. `base=0.1`, `step=0.7`), so that reconstruction
+could silently produce a `base_params` that differed from the
+candidate's own `params_json` at the bit level, failing
+`rtb.campaign.optimization_gate.evaluate_optimization_gate()`'s
+exact-equality evidence guard on an otherwise HONEST run. Mirrors
+`rtb.sensitivity.runner.run_sensitivity()`'s own exact-read discipline
+(`base_params = grid[0].params`) -- no arithmetic reconstruction,
+anywhere, ever."""
 
 from __future__ import annotations
 
@@ -63,34 +80,13 @@ RunBacktestFn = Callable[..., Path]
 ParseReportFn = Callable[[Path], BacktestReport]
 
 
-def _reconstruct_base_params(
-    point: OptimizationGridPoint, config: OptimizationConfig
-) -> dict[str, object]:
-    """Recover the ORIGINAL `base_params` this grid was generated from,
-    using any single grid point's own `params`/`offsets` plus `config`'s
-    axis steps -- pure, no DB/clock access. Every non-axis key in
-    `point.params` already equals `base_params` verbatim (`rtb.
-    optimization.grid.generate_optimization_grid()` only ever overwrites
-    the declared axis keys); each declared axis key is inverted via
-    `base_value = point.params[name] - offsets[name] * step`. Unlike
-    `rtb.sensitivity.runner.run_sensitivity()` (whose grid always has a
-    true baseline at index 0, `offset=0` for every perturbation), the
-    cross-product grid has NO distinguished baseline point -- point 0's
-    own offsets are typically ALL `-n_steps`, not all zero -- so
-    `base_params` must be reconstructed rather than read off directly."""
-    base_params = dict(point.params)
-    for axis in config.axes:
-        offset = point.offsets[axis.name]
-        base_params[axis.name] = point.params[axis.name] - offset * axis.step
-    return base_params
-
-
 def run_optimization(
     approved: ApprovedTarget,
     ex5_path: str | Path,
     grid: tuple[OptimizationGridPoint, ...],
     config: OptimizationConfig,
     *,
+    base_params: Mapping[str, object],
     symbol: str,
     period: str,
     from_date: date,
@@ -122,6 +118,12 @@ def run_optimization(
 
     Raises `NoSelectablePointError` (via `build_optimization_result()`)
     if zero points are selectable under `objective`.
+
+    `base_params` is threaded VERBATIM into the returned `OptimizationResult.
+    base_params` -- never reconstructed from `grid`/`config` (module
+    docstring, Judgment Day FIX-1). Callers MUST pass the SAME exact
+    mapping `grid` was generated from (`rtb.optimization.grid.
+    generate_optimization_grid(base_params, config)`).
 
     `objective` defaults to `objective_from_config(config)` (the MAR-like
     `net_profit / max_drawdown` objective, fail-closed per
@@ -185,7 +187,6 @@ def run_optimization(
             )
         )
 
-    base_params: Mapping[str, object] = _reconstruct_base_params(grid[0], config)
     return build_optimization_result(
         base_params,
         grid,

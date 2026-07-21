@@ -287,7 +287,15 @@ def _step_backtested(
     injectable `deps.run_backtest_fn`/`deps.parse_report_fn` seam every
     other step uses -- NEVER `oos_start_utc`/`oos_end_utc` -- then
     `evaluate_optimization_gate()`, the sole sanctioned writer of
-    `OPTIMIZED`."""
+    `OPTIMIZED`.
+
+    `base_params=params` is threaded straight into `run_optimization()`
+    (Judgment Day FIX-1, CRITICAL) -- this caller already holds the
+    candidate's own exact `params` (its parsed `params_json`), so the
+    persisted `OptimizationResult.base_params` is guaranteed BYTE-
+    IDENTICAL to `candidate.params_json`, never a float-arithmetic
+    reconstruction that could silently disagree for a non-dyadic
+    fractional axis (e.g. `base=0.1`, `step=0.7`)."""
     train_start = _parse_date(campaign.train_start_utc)
     train_end = _parse_date(campaign.train_end_utc)
     grid = generate_optimization_grid(params, configs.optimization)
@@ -297,6 +305,7 @@ def _step_backtested(
         artifacts.ex5_path,
         grid,
         configs.optimization,
+        base_params=params,
         symbol=artifacts.symbol,
         period=artifacts.period,
         from_date=train_start,

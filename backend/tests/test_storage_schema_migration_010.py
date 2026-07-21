@@ -390,6 +390,29 @@ class TestCandidatesOptimizedRequiresPassedResult:
         refreshed = CandidateRepository(conn).get("cand_with_evidence")
         assert refreshed.state == "OPTIMIZED"
 
+    def test_raw_update_with_only_failed_evidence_row_still_refused(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """Judgment Day FIX-6: a candidate with ONLY a `passed=0`
+        `optimization_results` row (never a `passed=1` one) is STILL
+        refused `OPTIMIZED` -- the trigger's `AND passed = 1` predicate
+        does not treat the mere PRESENCE of a same-candidate row as
+        sufficient evidence."""
+        campaign = _make_campaign(conn)
+        candidate = _make_candidate_at_backtested(
+            conn, campaign.id, candidate_id="cand_only_failed_evidence"
+        )
+        _insert_optimization_result(conn, candidate_id=candidate.id, passed=0)
+        conn.commit()
+
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "UPDATE candidates SET state = 'OPTIMIZED' WHERE id = ?", (candidate.id,)
+            )
+        conn.rollback()
+        refreshed = CandidateRepository(conn).get("cand_only_failed_evidence")
+        assert refreshed.state == "BACKTESTED"
+
 
 class TestRaiseLintScanFindsNoConcatenation:
     """Task 2.7: a RAISE-lint scan over migration 010's new trigger

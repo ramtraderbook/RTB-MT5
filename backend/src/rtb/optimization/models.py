@@ -20,6 +20,7 @@ does)."""
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
@@ -138,7 +139,21 @@ def build_optimization_result(
 
     Otherwise selects the highest-scoring SELECTABLE point; ties are
     broken by the LOWEST grid index (deterministic tie-break, design
-    decision "Objective")."""
+    decision "Objective").
+
+    A non-finite score (`NaN`/`inf`/`-inf`) from ANY `objective` --
+    including a caller-INJECTED custom one, which does not share
+    `rtb.optimization.objective.mar_objective()`'s own
+    `math.isfinite()` guard -- is treated as NOT selectable (Judgment
+    Day FIX-5), mirroring the default objective's own fail-closed
+    discipline: without this guard, a `NaN` score could reach `max()`/
+    `min()` below and, depending on tuple iteration order, either be
+    silently "selected" as best or make the subsequent `score ==
+    best_score` tie-break match ZERO points (`NaN != NaN`), raising an
+    unhandled `ValueError` from `min()` on an empty sequence instead of
+    failing closed. The raw (possibly non-finite) score is still
+    preserved in `scores` for the persisted evidence record -- only
+    SELECTION excludes it."""
     if not point_results:
         raise OptimizationGridError(
             "build_optimization_result() requires at least one OptimizationPointResult; "
@@ -153,7 +168,11 @@ def build_optimization_result(
         )
 
     scores: tuple[float | None, ...] = tuple(objective(result) for result in point_results)
-    selectable = [(index, score) for index, score in enumerate(scores) if score is not None]
+    selectable = [
+        (index, score)
+        for index, score in enumerate(scores)
+        if score is not None and math.isfinite(score)
+    ]
     if not selectable:
         raise NoSelectablePointError(
             "build_optimization_result(): zero selectable grid points -- every point "
