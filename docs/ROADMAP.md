@@ -87,12 +87,24 @@ the shipped config now uses `C:/MT5/Research-01/…` matching
 `DEFAULT_RESEARCH_PREFIX`, covered by the regression test
 `backend/tests/test_shipped_config_guard.py`.
 
-**Deferred (not blockers):** the report parser's fixture is a
-donor-format approximation, to be re-validated against a real captured MT5
-report once a research terminal is installed; the genuine real-terminal
-E2E (`test_tester_e2e.py`, `@real_terminal`) is skipped by default (no MT5
-installed in this environment); optimization sweeps / job queue /
-walk-forward are later phases.
+**Real-terminal validated (2026-07-20).** The genuine real-terminal E2E
+(`test_tester_e2e.py`, `@real_terminal`) ran and **PASSED** against a real
+`research_01` MT5 terminal for the first time — the full
+`approve→compile→backtest→parse` chain, no fakes. Driven by a deterministic
+smoke EA (`C:/MT5/Research-01/MQL5/Experts/RtbSmokeTest.mq5`, alternating
+long/short round-trips); the parser extracted 480 trades / 960 deals from
+the produced report. The report parser's fixture
+(`backend/tests/fixtures/tester_reports/real_backtest_report.htm`) is a
+GENUINE captured MT5 `.htm` (not a donor approximation) — re-validation
+resolved. The launch guard's fail-closed isolation was confirmed live (it
+refused to run against an already-open terminal it did not spawn). Still
+gated by default (`-m 'not mt5live and not real_terminal'`), run explicitly
+with `RTB_E2E_MQ5_PATH` + `RTB_E2E_TERMINAL_ID`.
+
+**Deferred (not blockers):** hedging-classification is only exercised
+sequentially so far (the smoke EA holds one position at a time) — truly
+validating hedged, simultaneously-opposing positions needs a hedging
+account; optimization sweeps / job queue / walk-forward are later phases.
 
 ## Phase 3 — Persistence & Analytics  ✅
 
@@ -388,9 +400,14 @@ tests passed / 1 deselected, ruff clean.
 
 ### Standing follow-ups (all phases)
 
-- First real-terminal validation is still pending: the full
-  approve→compile→backtest→parse chain and hedging classification have only
-  run against fakes; `@real_terminal` / `mt5live` tests are gated.
+- First real-terminal validation **done (2026-07-20)**: the full
+  approve→compile→backtest→parse chain PASSED against a real `research_01`
+  terminal (`test_tester_e2e.py`, driven by `RtbSmokeTest.mq5`; 480
+  trades / 960 deals parsed from the real report). Still gated by default.
+  **Remaining:** hedging classification against simultaneously-opposing
+  positions needs a hedging account; System B (Phase 7 audit tooling) still
+  needs a real `audit_readonly` (`Darwinex-Demo`) terminal to validate
+  end-to-end against a live/demo account.
 - Add `backend/var/` to `.gitignore` — **done** (`chore: gitignore
   backend/var runtime artifacts`).
 - **Cross-gate aggregate-trust hardening — done** (SDD change
