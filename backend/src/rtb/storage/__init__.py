@@ -18,9 +18,29 @@ ingestion (`rtb.storage.ingest`, PR2) is the sole bridge from Phase-2's
 
 Public API re-exported here for convenience — equivalent to importing
 from the individual submodules directly.
+
+`IngestResult`/`StrategyBinding`/`ingest_report`/`run_hash` (bugfix,
+`jd-fix-round-1` FIX-7, change `phase-8a-web-api`) are re-exported
+LAZILY, via the module `__getattr__` below (PEP 562), rather than
+eagerly at this package's own import time. `rtb.storage.ingest` imports
+`rtb.tester.report` at ITS OWN module level — an eager re-export here
+meant importing `rtb.storage` (and therefore `rtb.storage.db`, and
+therefore `rtb.api`, which depends on it) always pulled the whole
+`rtb.tester` process-launch surface into `sys.modules` as a side effect,
+even though `rtb.api`'s own source never imports `rtb.tester` directly.
+That made the structural "`rtb.api` never imports `rtb.tester`" guarantee
+(`backend/tests/test_permissions.py::TestApiModuleCoveredByStructuralScan`)
+true only of direct imports, not of the actual runtime module graph.
+Lazy re-export closes that gap: `rtb.storage.ingest` (and `rtb.tester`)
+is now imported only on first access of one of these four names, not
+merely by importing `rtb.storage`/`rtb.storage.db`. `from rtb.storage
+import IngestResult` and `import rtb.storage.ingest` both keep working
+unchanged.
 """
 
 from __future__ import annotations
+
+from typing import TYPE_CHECKING
 
 from rtb.storage.campaigns import (
     Campaign,
@@ -44,7 +64,6 @@ from rtb.storage.errors import (
     StorageError,
     UnknownSchemaVersionError,
 )
-from rtb.storage.ingest import IngestResult, StrategyBinding, ingest_report, run_hash
 from rtb.storage.repositories import (
     Backtest,
     BacktestRepository,
@@ -56,6 +75,13 @@ from rtb.storage.repositories import (
     StrategyRepository,
 )
 from rtb.storage.schema import apply_migrations, current_version, latest_version
+
+if TYPE_CHECKING:
+    # Type-checking only -- never executed, so this import never forces
+    # `rtb.tester` to load merely by type-checking this module.
+    from rtb.storage.ingest import IngestResult, StrategyBinding, ingest_report, run_hash
+
+_LAZY_INGEST_ATTRS = frozenset({"IngestResult", "StrategyBinding", "ingest_report", "run_hash"})
 
 __all__ = [
     "Backtest",
@@ -97,3 +123,16 @@ __all__ = [
     "latest_version",
     "run_hash",
 ]
+
+
+def __getattr__(name: str) -> object:
+    """PEP 562 lazy module attribute lookup -- imports `rtb.storage.ingest`
+    (and, transitively, `rtb.tester`) only on first access of one of
+    `_LAZY_INGEST_ATTRS`, not at `rtb.storage` package-import time (bugfix,
+    `jd-fix-round-1` FIX-7). Every other attribute not already bound above
+    is a genuine `AttributeError`, matching normal module behavior."""
+    if name in _LAZY_INGEST_ATTRS:
+        from rtb.storage import ingest as _ingest
+
+        return getattr(_ingest, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

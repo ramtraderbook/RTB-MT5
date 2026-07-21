@@ -21,6 +21,8 @@ otherwise.
 from __future__ import annotations
 
 import re
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -365,6 +367,43 @@ class TestApiModuleCoveredByStructuralScan:
             if forbidden_imports.search(text):
                 offending.append(str(py_file))
         assert not offending, "\n".join(offending)
+
+    def test_importing_rtb_api_app_does_not_load_rtb_tester_at_runtime(self) -> None:
+        """Bugfix, `jd-fix-round-1` FIX-7: the previous test above only
+        proves `rtb.api`'s own SOURCE contains no direct `import
+        rtb.tester` line -- it does NOT prove the runtime module graph is
+        actually free of `rtb.tester`. Before the fix, `rtb.api.deps`
+        importing `rtb.storage.db` transitively triggered `rtb.storage`'s
+        own package `__init__.py`, which EAGERLY re-exported
+        `rtb.storage.ingest` (and therefore `rtb.tester.report`) as a
+        side effect, loading the whole `rtb.tester` process-launch
+        surface into `sys.modules` even though no `rtb.api` file ever
+        imports it directly.
+
+        Run in a REAL subprocess (never sharing this test process's own
+        already-imported module cache -- pytest itself may have already
+        imported `rtb.tester` via other test modules by the time this
+        test runs) so a fresh interpreter's `import rtb.api.app` is
+        proven to leave `rtb.tester` absent from `sys.modules`."""
+        backend_src_dir = _REPO_RTB_SRC.parent
+        probe = (
+            "import sys\n"
+            "import rtb.api.app\n"
+            "assert 'rtb.tester' not in sys.modules, sorted(\n"
+            "    m for m in sys.modules if m.startswith('rtb.')\n"
+            ")\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", probe],
+            cwd=str(backend_src_dir),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert result.returncode == 0, (
+            f"fresh `import rtb.api.app` unexpectedly loaded rtb.tester "
+            f"(stdout={result.stdout!r}, stderr={result.stderr!r})"
+        )
 
 
 class TestParametrizedProofAcrossAllFourTerminals:
