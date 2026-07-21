@@ -13,7 +13,7 @@ file is updated as each phase's PRs land.
 | 5 | Robustness engines (walk-forward, sensitivity, Monte-Carlo) | `phase-5-monte-carlo-robustness`, `campaign-walk-forward`, `campaign-sensitivity` | **Done** |
 | 6 | Approved-package freezing (`APPROVED_FOR_DEMO`) | `phase-6-approved-package-freezing` | **Done** |
 | 7 | Demo/real audit tooling (System B) | `phase-7-audit-tooling` | **Done** |
-| 8 | Frontend (React + FastAPI), MLflow, skfolio portfolio | — | Not yet designed |
+| 8 | Frontend (React + FastAPI), MLflow, skfolio portfolio | `phase-8a-web-api` (+ 8b/8c/8d) | **In progress** (8a done) |
 
 > **Review policy** (see Engram `rtb-mt5/review-policy`): intense audit
 > EVERY phase. Before any phase closes it runs a full **Judgment Day**
@@ -393,10 +393,54 @@ window_end-anchored cross-check that blocked all historical audits
 (positional seed off the guaranteed anchor). Verify PASS-WITH-NOTES; 1233
 tests passed / 1 deselected, ruff clean.
 
-## Phase 8 — Planned
+## Phase 8 — Frontend & portfolio  🚧 (in progress)
 
-- **Phase 8 — Frontend & portfolio.** React + FastAPI UI, MLflow
-  experiment tracking, skfolio portfolio selection.
+Phase 8 was one undesigned roadmap line bundling four heterogeneous
+concerns; it is decomposed into ordered, SDD-change-sized slices (umbrella
+exploration `openspec/changes/phase-8-frontend/explore.md`):
+
+| Slice | Scope | Status |
+|---|---|---|
+| **8a** | Minimal read-only FastAPI backend (`rtb.api`) + fail-closed audit-execution endpoint | **Done** |
+| 8b | React app shell consuming 8a | Planned |
+| 8c | MLflow experiment tracking | Planned (blocked on cp314 wheel check) |
+| 8d | skfolio portfolio selection | Planned (blocked on cp314 wheel check) |
+
+### Phase 8a — Web API  ✅
+
+Tracked as SDD change `phase-8a-web-api`. A local, single-user FastAPI
+backend (`rtb.api`, bound `127.0.0.1`, no auth) over the Phases 1-7
+storage/analytics: read endpoints (list campaigns; campaign + candidate
+detail with the full robustness-evidence chain; list approved packages;
+list/get stored audit results) plus ONE fail-closed audit-EXECUTION
+endpoint `POST /audits/run` that runs `run_audit()` against a
+registry-named `audit_readonly` terminal (mode validated BEFORE connect,
+guaranteed disconnect, process-serialized MT5 access). Added four additive
+read-only `list_*` repository methods + `ApprovedPackageRepository.exists`
+(no schema change). HTTP taxonomy: BLOCKED verdict → 200 (the audit ran);
+unknown id → 404; wrong-mode terminal → 403; malformed input → 422 with no
+row written; connection failure → 503. The safety invariant is unchanged
+and now GENUINELY structural for the web layer: no trade surface, no
+`Capability`/`MODE_CAPABILITIES` change, and `rtb.api` never imports
+`rtb.tester` — enforced by lazily re-exporting `rtb.storage.ingest`
+(PEP 562) so the process-launch surface no longer transitively loads, with
+a subprocess test proving it. `fastapi` added (`uvicorn`/`httpx` already
+present; all pure-Python cp314 wheels). Cleared a full **Judgment Day + 4R**
+with 2 bounded fix rounds to green (the reviewers' "red suite" alarm was a
+FastAPI-0.139.2 `_IncludedRouter` route-iteration artifact — the
+no-mutation-route test was silently vacuous and is now non-vacuous;
+real findings closed: MT5-singleton serialization, blanket `KeyError→404`
+removal, window-bound validation, package-existence 404, and the
+transitive-`rtb.tester` leak). Verify PASS; 1285 passed / 1 deselected,
+ruff clean.
+
+**Deferred (documented, not blockers):** DNS-rebinding/Host-header
+hardening; error-detail leakage via `str(exc)`; no server-side logging;
+unpaginated list endpoints; `rtb.api.models` reuse of the private
+`rtb.audit.runner._parse_canonical_utc`. **Later slices:** 8b React shell
+(greenfield), 8c MLflow and 8d skfolio (both gated on the never-executed
+cp314 wheel check in `docs/ARCHITECTURE.md` — a missing wheel would force a
+toolchain re-pin to 3.13).
 
 ### Standing follow-ups (all phases)
 

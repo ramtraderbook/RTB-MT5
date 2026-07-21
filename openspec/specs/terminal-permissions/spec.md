@@ -63,3 +63,40 @@ No order-placement, position-modification, or trade-execution tool/method MUST b
 - GIVEN all 4 registered terminals (`research_01`, `research_02`, `darwinex_demo`, `darwinex_real`)
 - WHEN a pytest suite introspects each constructed tool registry
 - THEN it asserts zero trade/order-mutation tool objects exist for every terminal, and the suite fails the build if one is found
+
+### Requirement: Structural Source-Scan Explicitly Covers rtb.api
+
+The forbidden-symbol structural source-scan test MUST be proven to include
+every file under `rtb/api/`, and `rtb.api` MUST introduce no forbidden
+trade/order-mutation symbol and no `Capability`/`MODE_CAPABILITIES` change.
+
+#### Scenario: rtb.api package files are included in the scanned set
+
+- GIVEN the structural scan's target directory (`backend/src/rtb`)
+- WHEN its scanned file set is computed
+- THEN every `.py` file under `rtb/api/` is present in that set
+
+#### Scenario: rtb.api defines no forbidden symbol
+
+- GIVEN the `rtb/api/` module tree
+- WHEN scanned for forbidden trade/order-mutation patterns
+  (`order_send`, `order_check`, `order_calc_*`, `Buy(`, `Sell(`, etc.)
+- THEN no match is found
+
+#### Scenario: rtb.api introduces no Capability/MODE_CAPABILITIES change
+
+- GIVEN `Capability` and `MODE_CAPABILITIES` after `rtb.api` is imported
+- WHEN inspected for a trade/order-mutation-named member or value
+- THEN none exists and neither structure differs from its pre-`rtb.api`
+  definition
+
+### Requirement: rtb.api Never Imports rtb.tester
+
+`rtb.api` MUST NOT import `rtb.tester` — the sole process-launch surface —
+anywhere in its module tree, structurally proven rather than assumed.
+
+#### Scenario: No rtb.tester import anywhere under rtb/api
+
+- GIVEN every `.py` file under `rtb/api/`
+- WHEN scanned for `from rtb.tester` or `import rtb.tester`
+- THEN no such import is found in any file
