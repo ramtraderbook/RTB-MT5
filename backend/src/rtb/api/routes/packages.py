@@ -2,14 +2,15 @@
 `web-api`, requirement "Read Endpoints Are Strictly Read-Only").
 
 Every handler here calls only SELECT-backed repository methods
-(`list_approved_packages`, `list_for_package`, `list_audit_results`) --
-no `insert`/`record`/`approve` call anywhere in this module."""
+(`list_approved_packages`, `list_for_package`, `list_audit_results`,
+`exists`) -- no `insert`/`record`/`approve` call anywhere in this
+module."""
 
 from __future__ import annotations
 
 import sqlite3
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 
 from rtb.api.deps import get_conn
 from rtb.api.models import ApprovedPackageResponse, AuditResultResponse
@@ -34,6 +35,15 @@ def list_approved_packages(
 def list_audits_for_package(
     approved_package_id: int, conn: sqlite3.Connection = Depends(get_conn)
 ) -> list[AuditResultResponse]:
+    # Bugfix, `jd-fix-round-1` FIX-5: an unknown `approved_package_id`
+    # must 404, matching `GET /campaigns/{id}/candidates` -- without this
+    # check, `list_for_package()` on an unknown id returns 200 `[]`,
+    # indistinguishable from a real package with zero audits.
+    if not ApprovedPackageRepository(conn).exists(approved_package_id):
+        raise HTTPException(
+            status_code=404,
+            detail=f"approved_package_id {approved_package_id!r} not found",
+        )
     results = AuditResultRepository(conn).list_for_package(approved_package_id)
     return [AuditResultResponse.from_audit_result(result) for result in results]
 

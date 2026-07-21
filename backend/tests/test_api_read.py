@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 from rtb.api.app import create_app
 from rtb.api.deps import ApiSettings
 from rtb.storage import db
+from rtb.storage.audits import AuditResultRepository
 from rtb.storage.campaigns import (
     CampaignRepository,
     CandidateRepository,
@@ -26,6 +27,7 @@ from rtb.storage.campaigns import (
     SensitivityResultRepository,
     WalkForwardResultRepository,
 )
+from tests.test_storage_lists import _setup_approved_package
 
 _LIMITS = {
     "max_candidates": 1000,
@@ -225,16 +227,191 @@ class TestGetCandidate:
         assert body["monte_carlo_result"]["passed"] is True
 
 
+def _flatten_routes(routes) -> list:
+    """Recurse into every `app.include_router(...)`-added wrapper so the
+    real `APIRoute` leaves are visible (bugfix, `jd-fix-round-1` FIX-6):
+    with FastAPI 0.139.2, `app.include_router(...)` leaves opaque
+    `fastapi.routing._IncludedRouter` wrapper objects directly in
+    `app.routes` -- they have no `.methods`/`.path` of their own, only an
+    `.original_router` attribute holding the real `APIRouter` (with its
+    own nested `.routes`). The naive `getattr(route, "methods", None)`
+    loop this test used to run skipped every one of those wrappers via
+    `continue`, silently never seeing ANY of `rtb.api`'s actual routes --
+    the "no mutation route" invariant was never actually checked."""
+    flattened: list = []
+    for route in routes:
+        original_router = getattr(route, "original_router", None)
+        if original_router is not None:
+            flattened.extend(_flatten_routes(original_router.routes))
+            continue
+        nested_routes = getattr(route, "routes", None)
+        if nested_routes is not None:
+            flattened.extend(_flatten_routes(nested_routes))
+            continue
+        flattened.append(route)
+    return flattened
+
+
+# The ONE sanctioned exception: `POST /audits/run` executes an on-demand
+# READ-ONLY audit against a connected MT5 account and persists its
+# verdict -- it is audit EXECUTION, not a mutation of any research-data
+# record (no campaign/candidate/approved-package/baseline row is ever
+# created, updated, or deleted by it). Every other route in this app
+# must be GET/HEAD/OPTIONS only.
+_SANCTIONED_MUTATION_ROUTES = frozenset({("/audits/run", "POST")})
+
+
 class TestNoMutationRouteExists:
     """Spec scenario: No mutation route exists for baseline approval."""
 
     def test_no_route_maps_to_a_mutation_verb(self, client: TestClient) -> None:
         app = client.app
-        for route in app.routes:
-            methods = getattr(route, "methods", None)
-            if methods is None:
-                continue
-            assert methods.issubset({"GET", "HEAD", "OPTIONS"}), (
-                f"route {getattr(route, 'path', route)!r} exposes mutation "
-                f"method(s) {methods - {'GET', 'HEAD', 'OPTIONS'}}"
+        flattened = _flatten_routes(app.routes)
+        api_routes = [route for route in flattened if getattr(route, "methods", None) is not None]
+
+        # Non-vacuous-pass proof (bugfix, FIX-6): the flattened set must
+        # actually contain real routes, including the one sanctioned
+        # mutation route -- otherwise this assertion set would trivially
+        # pass over an empty/wrong set exactly like the pre-fix bug did.
+        assert api_routes, (
+            "flattened route set must be non-empty to prove this check is not vacuous"
+        )
+        seen_paths = {getattr(route, "path", None) for route in api_routes}
+        assert "/audits/run" in seen_paths, (
+            "expected the flattened route set to include the sanctioned "
+            "POST /audits/run route -- this test cannot prove anything "
+            "about mutation routes if it can't even see them"
+        )
+
+        for route in api_routes:
+            path = getattr(route, "path", route)
+            mutation_methods = route.methods - {"GET", "HEAD", "OPTIONS"}
+            for method in mutation_methods:
+                assert (path, method) in _SANCTIONED_MUTATION_ROUTES, (
+                    f"route {path!r} exposes unsanctioned mutation method {method!r}"
+                )
+
+
+class TestEmptyDatabaseListEndpoints:
+    """FIX-8 (bugfix, `jd-fix-round-1`): every list endpoint returns 200
+    `[]` for a genuinely EMPTY database (no seed data at all) -- unlike
+    this module's own `client`/`db_path` fixtures, which always seed one
+    campaign/candidate."""
+
+    @pytest.fixture
+    def empty_client(self, tmp_path: Path) -> TestClient:
+        empty_db_path = tmp_path / "empty.db"
+        conn = db.connect(empty_db_path)
+        conn.close()
+        settings = ApiSettings(
+            db_path=empty_db_path, registry_path=tmp_path / "terminals.yaml"
+        )
+        return TestClient(create_app(settings))
+
+    def test_empty_campaigns_returns_200_empty_list(self, empty_client: TestClient) -> None:
+        response = empty_client.get("/campaigns")
+        assert response.status_code == 200
+        assert response.json() == []
+
+    def test_empty_approved_packages_returns_200_empty_list(
+        self, empty_client: TestClient
+    ) -> None:
+        response = empty_client.get("/approved-packages")
+        assert response.status_code == 200
+        assert response.json() == []
+
+    def test_empty_audit_results_returns_200_empty_list(self, empty_client: TestClient) -> None:
+        response = empty_client.get("/audit-results")
+        assert response.status_code == 200
+        assert response.json() == []
+
+
+class TestApprovedPackagesAndAuditResultsEndpoints:
+    """FIX-8 -- HTTP-level payload-shape coverage for
+    `GET /approved-packages` and `GET /audit-results`, neither of which
+    had any test in this module before this fix. Also covers FIX-5's
+    unknown-package-id-404 / real-package-zero-audits-200[] scenarios."""
+
+    def test_list_approved_packages_returns_stored_shape(
+        self, client: TestClient, db_path: Path
+    ) -> None:
+        conn = db.connect(db_path)
+        try:
+            package = _setup_approved_package(conn, suffix="pkg_shape")
+        finally:
+            conn.close()
+
+        response = client.get("/approved-packages")
+
+        assert response.status_code == 200
+        body = response.json()
+        matching = [entry for entry in body if entry["id"] == package.id]
+        assert len(matching) == 1
+        entry = matching[0]
+        assert entry["candidate_id"] == package.candidate_id
+        assert entry["code_sha256"] == package.code_sha256
+        assert entry["package_sha256"] == package.package_sha256
+        assert isinstance(entry["manifest"], dict)
+
+    def test_list_audits_for_unknown_package_returns_404(self, client: TestClient) -> None:
+        """FIX-5: unlike `GET /campaigns/{id}/candidates`'s existing
+        404-on-unknown-id behavior, this endpoint previously returned
+        200 `[]` for ANY id, indistinguishable from a real package with
+        zero audits."""
+        response = client.get("/approved-packages/999999/audits")
+        assert response.status_code == 404
+
+    def test_list_audits_for_real_package_with_zero_audits_returns_200_empty_list(
+        self, client: TestClient, db_path: Path
+    ) -> None:
+        """FIX-5: a REAL package id with no recorded audits yet must
+        still be 200 `[]` -- the 404 above is only for a genuinely
+        unknown id, never a real one with no evidence yet."""
+        conn = db.connect(db_path)
+        try:
+            package = _setup_approved_package(conn, suffix="pkg_no_audits")
+        finally:
+            conn.close()
+
+        response = client.get(f"/approved-packages/{package.id}/audits")
+
+        assert response.status_code == 200
+        assert response.json() == []
+
+    def test_list_audit_results_returns_stored_shape(
+        self, client: TestClient, db_path: Path
+    ) -> None:
+        conn = db.connect(db_path)
+        try:
+            package = _setup_approved_package(conn, suffix="pkg_audit_shape")
+            result = AuditResultRepository(conn).record(
+                approved_package_id=package.id,
+                audit_hash="shape_hash",
+                deals_sha256="shape_deals",
+                terminal_id="darwinex_demo",
+                account_login=1,
+                account_kind="demo",
+                window_start_utc="2020-01-01T00:00:00Z",
+                window_end_utc="2020-01-02T00:00:00Z",
+                verdict="PASS",
+                blocked_reason=None,
+                comparison_json="{}",
+                threshold_config_json="{}",
+                deal_count=1,
+                recorded_at_utc="2020-01-05T00:00:00Z",
             )
+            conn.commit()
+        finally:
+            conn.close()
+
+        response = client.get("/audit-results")
+
+        assert response.status_code == 200
+        body = response.json()
+        matching = [entry for entry in body if entry["id"] == result.id]
+        assert len(matching) == 1
+        entry = matching[0]
+        assert entry["verdict"] == "PASS"
+        assert entry["approved_package_id"] == package.id
+        assert entry["terminal_id"] == "darwinex_demo"
+        assert entry["deal_count"] == 1

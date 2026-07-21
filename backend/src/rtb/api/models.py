@@ -18,8 +18,9 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
+from rtb.audit.runner import _InvalidWindowBoundError, _parse_canonical_utc
 from rtb.storage.audits import AuditResult
 from rtb.storage.campaigns import (
     ApprovedPackageRecord,
@@ -282,9 +283,33 @@ class AuditRunRequest(BaseModel):
     Flow"). All four fields are required -- FastAPI/pydantic returns 422
     before any connection attempt when one is missing or the wrong type
     (spec `web-api`, scenario "Missing required input yields a 4xx
-    response")."""
+    response").
+
+    `window_start_utc`/`window_end_utc` are validated here (bugfix,
+    `jd-fix-round-1` FIX-4) with the EXACT SAME canonical-UTC parsing
+    rule `rtb.audit.runner` itself uses (`_parse_canonical_utc` -- reused
+    directly, not duplicated, so the two can never silently drift out of
+    sync): a malformed or non-canonical bound is rejected with HTTP 422
+    by Pydantic BEFORE the request handler ever runs, so no MT5 connect
+    attempt and no persisted `audit_results` row happens for it. Before
+    this fix, a malformed bound instead reached `run_audit()`, which
+    persisted a write-once BLOCKED row full of the raw garbage and
+    returned 200 -- each distinct garbage string defeated idempotency
+    (unbounded table growth) and violated the "fails closed with NO
+    partial state" contract for genuinely invalid input. A valid
+    canonical bound is returned unchanged and still runs exactly as
+    before."""
 
     terminal_id: str
     candidate_id: int
     window_start_utc: str
     window_end_utc: str
+
+    @field_validator("window_start_utc", "window_end_utc")
+    @classmethod
+    def _validate_canonical_utc_window_bound(cls, value: str) -> str:
+        try:
+            _parse_canonical_utc(value)
+        except _InvalidWindowBoundError as exc:
+            raise ValueError(str(exc)) from exc
+        return value

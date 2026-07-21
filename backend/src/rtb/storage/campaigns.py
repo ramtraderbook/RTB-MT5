@@ -1083,6 +1083,20 @@ class ApprovedPackageRepository:
         ).fetchone()
         return self._row_to_record(row) if row is not None else None
 
+    def exists(self, approved_package_id: int) -> bool:
+        """Whether an `approved_packages` row with this OWN `id` exists
+        -- distinct from `get()`, which is keyed by `candidate_id`
+        instead. Minimal read-only existence check (bugfix,
+        `jd-fix-round-1` FIX-5, change `phase-8a-web-api`): lets
+        `GET /approved-packages/{id}/audits` distinguish a real package
+        with zero audits (200 `[]`) from an unknown package id (404),
+        matching how `GET /campaigns/{id}/candidates` already
+        distinguishes the same two cases via `CampaignRepository.get()`."""
+        row = self._conn.execute(
+            "SELECT 1 FROM approved_packages WHERE id = ?", (approved_package_id,)
+        ).fetchone()
+        return row is not None
+
     def list_approved_packages(self) -> tuple[ApprovedPackageRecord, ...]:
         """Every persisted approved package, ordered by `id` ascending.
         SELECT-only, additive (change `phase-8a-web-api`, spec
