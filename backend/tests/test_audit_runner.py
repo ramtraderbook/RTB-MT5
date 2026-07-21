@@ -1309,6 +1309,183 @@ class TestOpeningDrawdownWindowYieldsRealVerdict:
         assert first.comparison_json == second.comparison_json
 
 
+class TestSinceInceptionWindowSeedsBalanceByPosition:
+    """Bugfix `jd-fix-round-4`, FIX-9: a "since-inception" window --
+    `window_start_utc` AT (not just before) the account's anchor-deposit
+    timestamp -- must seed the window's running balance from the
+    anchor's REAL absolute balance (by position in the full ordered
+    reconstruction), never from the pre-fix `time_utc < window_start`
+    timestamp filter. That filter matches NO deal when `window_start_utc`
+    is at or before the anchor's own timestamp (the anchor is always
+    `adapted[0]`), silently falling back to an artificial `0.0` seed --
+    which turns a true ~28.6% drawdown into a wildly wrong 600%."""
+
+    def _approve_drawdown_baseline(self, conn: sqlite3.Connection, strategy) -> None:
+        backtest = BacktestRepository(conn).create(
+            run_hash=f"fix9_baseline_backtest_{strategy.strategy_id}",
+            strategy_id=strategy.strategy_id,
+            strategy_version=strategy.version,
+            magic_number=strategy.magic_number,
+            symbol="EURUSD",
+            timeframe="M15",
+            ingested_at_utc="2020-01-01T00:00:00Z",
+            total_net_profit=800.0,
+            gross_profit=1_000.0,
+            gross_loss=-200.0,
+            total_trades=2,
+        )
+        DealRepository(conn).create_many(
+            backtest.id,
+            [
+                {
+                    "seq": 0,
+                    "time_utc": "2019-01-01T00:00:00Z",
+                    "deal_ticket": 1001,
+                    "symbol": "EURUSD",
+                    "type": "buy",
+                    "direction": "in",
+                    "volume": 0.1,
+                    "price": 1.1,
+                    "order_ticket": 1101,
+                    "commission": 0.0,
+                    "swap": 0.0,
+                    "profit": 0.0,
+                    "balance": 0.0,
+                    "comment": None,
+                },
+                {
+                    "seq": 1,
+                    "time_utc": "2019-01-02T00:00:00Z",
+                    "deal_ticket": 1002,
+                    "symbol": "EURUSD",
+                    "type": "sell",
+                    "direction": "out",
+                    "volume": 0.1,
+                    "price": 1.2,
+                    "order_ticket": 1102,
+                    "commission": 0.0,
+                    "swap": 0.0,
+                    "profit": 1_000.0,
+                    "balance": 1_000.0,
+                    "comment": None,
+                },
+                {
+                    "seq": 2,
+                    "time_utc": "2019-01-03T00:00:00Z",
+                    "deal_ticket": 1003,
+                    "symbol": "EURUSD",
+                    "type": "buy",
+                    "direction": "in",
+                    "volume": 0.1,
+                    "price": 1.1,
+                    "order_ticket": 1103,
+                    "commission": 0.0,
+                    "swap": 0.0,
+                    "profit": 0.0,
+                    "balance": 1_000.0,
+                    "comment": None,
+                },
+                {
+                    "seq": 3,
+                    "time_utc": "2019-01-04T00:00:00Z",
+                    "deal_ticket": 1004,
+                    "symbol": "EURUSD",
+                    "type": "sell",
+                    "direction": "out",
+                    "volume": 0.1,
+                    "price": 1.0,
+                    "order_ticket": 1104,
+                    "commission": 0.0,
+                    "swap": 0.0,
+                    "profit": -200.0,
+                    "balance": 800.0,
+                    "comment": None,
+                },
+            ],
+        )
+        BaselineRepository(conn).approve(
+            strategy_id=strategy.strategy_id,
+            backtest_id=backtest.id,
+            analytics_json="{}",
+            created_at_utc="2020-06-01T00:00:00Z",
+        )
+
+    def test_since_inception_window_yields_correct_max_drawdown_percent(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """`window_start_utc` == the anchor deposit's own timestamp --
+        the realistic "audit the account's entire history since
+        inception" window. Anchor 1000, then a round-trip netting +50
+        followed by a round-trip netting -300: true
+        `max_drawdown_percent` = 300 / 1050 * 100 ~= 28.5714%. Under the
+        pre-fix `0.0`-fallback seed the SAME deals instead compute
+        300 / 50 * 100 = 600% -- fail-before/pass-after proof."""
+        strategy, candidate, _ = _setup_approved_package(
+            conn, suffix="fix9_since_inception", with_baseline=False
+        )
+        self._approve_drawdown_baseline(conn, strategy)
+
+        config = AuditThresholdConfig(
+            tolerances=(MetricTolerance("max_drawdown_percent", "above", 10_000.0),),
+            min_trades=1,
+        )
+
+        anchor_time = 1_700_000_000.0
+        fake = FakeMT5()
+        fake._account.trade_mode = 0
+        fake._account.balance = 750.0  # 1000 (anchor) + 50 - 300
+        fake._deals = [
+            _raw_deal(fake, ticket=1, time=anchor_time, type=2, entry=0, profit=1_000.0),
+            _raw_deal(
+                fake, ticket=2, time=anchor_time + 10.0, type=0, entry=0, profit=0.0, position_id=10
+            ),
+            _raw_deal(
+                fake,
+                ticket=3,
+                time=anchor_time + 20.0,
+                type=1,
+                entry=1,
+                profit=50.0,
+                position_id=10,
+            ),
+            _raw_deal(
+                fake, ticket=4, time=anchor_time + 30.0, type=0, entry=0, profit=0.0, position_id=20
+            ),
+            _raw_deal(
+                fake,
+                ticket=5,
+                time=anchor_time + 40.0,
+                type=1,
+                entry=1,
+                profit=-300.0,
+                position_id=20,
+            ),
+        ]
+
+        result = run_audit(
+            conn,
+            _connected(fake),
+            candidate_id=candidate.id,
+            terminal_id="darwinex_demo",
+            # AT the anchor's own timestamp, not strictly before it --
+            # this is exactly the case the pre-fix `< window_start`
+            # timestamp filter could never match.
+            window_start_utc=_iso(anchor_time),
+            window_end_utc=_iso(anchor_time + 100.0),
+            config=config,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+
+        assert result.verdict != VERDICT_BLOCKED
+        assert result.comparison_json is not None
+        comparison = json.loads(result.comparison_json)
+        deviations = {d["name"]: d for d in comparison["deviations"]}
+        max_dd_pct = deviations["max_drawdown_percent"]["current"]
+        assert max_dd_pct is not None
+        assert max_dd_pct == pytest.approx(300.0 / 1050.0 * 100.0)
+        assert max_dd_pct != pytest.approx(600.0)
+
+
 class TestEndToEndFailVerdict:
     """Test gap (`jd-fix-round-1`, FIX-6): a runner-level test driving
     `run_audit()` all the way to a persisted `verdict='FAIL'` row

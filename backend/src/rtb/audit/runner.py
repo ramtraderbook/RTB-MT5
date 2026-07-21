@@ -152,6 +152,16 @@ def _exclude_cash_flow_deals(deals: list[Deal], *, starting_balance: float) -> l
     meaningfully positive and the drawdown percentage well-defined,
     without reintroducing any in-window cash-flow masking.
 
+    FIX-9 (bugfix, `jd-fix-round-4`): the caller now computes
+    `starting_balance` by POSITION in the full ordered reconstruction
+    (the absolute balance of the deal immediately preceding the first
+    in-window TRADING deal), not by a `time_utc < window_start`
+    timestamp filter -- see `run_audit()`'s own inline comment. A
+    `window_start_utc` at or before the account's anchor-deposit
+    timestamp satisfies no deal under the old timestamp predicate,
+    which silently fell back to an artificial `0.0` seed for exactly
+    the "since-inception" window a real audit most commonly needs.
+
     KNOWN LIMITATION (documented follow-up, not fixed this round): a
     windowed audit still has no visibility into any drawdown peak that
     occurred strictly BEFORE `window_start_utc` beyond the single
@@ -369,13 +379,32 @@ def run_audit(
     # `_exclude_cash_flow_deals()`'s own docstring. `deal_count` still
     # reflects the full audited window (all deal types); `deals_sha256`/
     # `current` reflect only the analytics input actually used.
-    window_start_balance = next(
+    # FIX-9 (bugfix, `jd-fix-round-4`): seed by POSITION in the full
+    # ordered `adapted` sequence, never by a `time_utc < window_start`
+    # filter. A `window_start_utc` at or before the timestamp of the
+    # account's very first reconstructed deal (the mandatory anchor
+    # deposit -- `adapter.adapt_live_deals()` guarantees `adapted[0]` is
+    # always a `type=='balance'` anchor) satisfies NO deal under the old
+    # strict `<` timestamp predicate, silently falling back to an
+    # artificial `0.0` seed -- exactly the "since-inception" case a real
+    # audit window most commonly needs. The absolute balance of the deal
+    # immediately PRECEDING the first in-window TRADING deal, by
+    # position, is always well-defined instead: the anchor is guaranteed
+    # to exist somewhere before it (at minimum, the anchor IS that
+    # predecessor), so `first_in_window_trading_index` is never `0`.
+    first_in_window_trading_index = next(
         (
-            d.balance
-            for d in reversed(adapted)
-            if _parse_canonical_utc(d.time_utc) < window_start_instant
+            i
+            for i, d in enumerate(adapted)
+            if d.type != "balance"
+            and window_start_instant <= _parse_canonical_utc(d.time_utc) <= window_end_instant
         ),
-        0.0,
+        None,
+    )
+    window_start_balance = (
+        adapted[first_in_window_trading_index - 1].balance
+        if first_in_window_trading_index is not None
+        else 0.0
     )
     analytics_deals = _exclude_cash_flow_deals(
         window_deals, starting_balance=window_start_balance
