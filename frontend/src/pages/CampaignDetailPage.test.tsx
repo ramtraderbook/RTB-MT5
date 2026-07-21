@@ -43,4 +43,48 @@ describe("CampaignDetailPage", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Not found");
     expect(screen.queryByText(/APPROVED_FOR_DEMO/)).not.toBeInTheDocument();
   });
+
+  it("renders the campaign detail plus a candidates-section error when the candidates sub-fetch 5xxs", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/candidates")) {
+          return new Response(JSON.stringify({ detail: "internal", error: "Exception" }), {
+            status: 500,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({ id: 1, campaign_id: "camp-1", state: "IDEA" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }),
+    );
+    renderPage();
+    expect(await screen.findByRole("heading", { name: "camp-1" })).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Backend error");
+  });
+
+  it("renders the campaign detail plus an empty-state candidates section when there are no candidates", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/candidates")) {
+          return new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({ id: 1, campaign_id: "camp-1", state: "IDEA" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }),
+    );
+    renderPage();
+    expect(await screen.findByRole("heading", { name: "camp-1" })).toBeInTheDocument();
+    expect(await screen.findByText("No data")).toBeInTheDocument();
+  });
 });

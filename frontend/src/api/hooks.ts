@@ -21,18 +21,34 @@ export type ApiState<T> = { loading: true } | ({ loading: false } & ApiResult<T>
 export function useApi<T>(fetcher: () => Promise<ApiResult<T>>, deps: unknown[]): ApiState<T> {
   const [state, setState] = useState<ApiState<T>>({ loading: true });
 
+  // `deps` is the caller-supplied reactive dependency array; `fetcher` is
+  // intentionally excluded since callers pass a fresh closure each render.
+  // oxlint cannot statically verify a dependency array referenced by
+  // variable rather than an inline array literal, so both diagnostics below
+  // are expected and suppressed deliberately (not silencing a real bug).
+  // oxlint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => {
     let cancelled = false;
     setState({ loading: true });
-    fetcher().then((result) => {
-      if (!cancelled) {
-        setState({ loading: false, ...result });
-      }
-    });
+    fetcher()
+      .then((result) => {
+        if (!cancelled) {
+          setState({ loading: false, ...result });
+        }
+      })
+      .catch(() => {
+        // `apiFetch` is contractually never supposed to reject, but if a
+        // fetcher ever does (a bug, or a future caller that bypasses
+        // `apiFetch`), this hook must not be left in perpetual `loading`
+        // forever — surface it as a backend error instead.
+        if (!cancelled) {
+          setState({ loading: false, kind: "backendError", status: 0, message: "Unexpected error" });
+        }
+      });
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
 
   return state;
@@ -58,8 +74,19 @@ export function usePackages(): ApiState<ApprovedPackageResponse[]> {
   return useApi(() => getPackages(), []);
 }
 
-export function usePackageAudits(approvedPackageId: number): ApiState<AuditResultResponse[]> {
-  return useApi(() => getPackageAudits(approvedPackageId), [approvedPackageId]);
+/** `approvedPackageId: null` means the route param failed to parse as a
+ * number — the fetcher short-circuits to an inert resolved result instead
+ * of issuing a request like `/approved-packages/NaN/audits`; the caller is
+ * expected to render a distinct "invalid id" state before trusting this
+ * hook's `ApiState` at all (fix for the NaN-route-param guard). */
+export function usePackageAudits(approvedPackageId: number | null): ApiState<AuditResultResponse[]> {
+  return useApi(
+    () =>
+      approvedPackageId === null
+        ? Promise.resolve<ApiResult<AuditResultResponse[]>>({ kind: "ok", data: [] })
+        : getPackageAudits(approvedPackageId),
+    [approvedPackageId],
+  );
 }
 
 export function useAuditResults(): ApiState<AuditResultResponse[]> {

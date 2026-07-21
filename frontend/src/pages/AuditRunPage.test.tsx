@@ -107,4 +107,19 @@ describe("AuditRunPage", () => {
     await user.click(screen.getByRole("button", { name: "Run audit" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("required");
   });
+
+  it("shows a client-side validation error for a non-numeric candidate_id instead of submitting", async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+    const user = userEvent.setup();
+    renderPage("/audits/run?candidate_id=not-a-number");
+
+    await user.type(screen.getByLabelText("Terminal ID"), "audit-1");
+    await user.type(screen.getByLabelText("Window start (UTC)"), "2026-01-01T00:00:00Z");
+    await user.type(screen.getByLabelText("Window end (UTC)"), "2026-01-02T00:00:00Z");
+    await user.click(screen.getByRole("button", { name: "Run audit" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Candidate ID must be a valid number");
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
 });

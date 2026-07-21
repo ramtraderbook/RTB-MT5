@@ -58,4 +58,26 @@ describe("CandidateDetailPage", () => {
     renderPage();
     expect(await screen.findByRole("alert")).toHaveTextContent("Not found");
   });
+
+  it("marks all 4 evidence blocks as not reached when every evidence result is null", async () => {
+    mockFetch(200, {
+      ...fullCandidate,
+      oos_result: null,
+      walk_forward_result: null,
+      sensitivity_result: null,
+      monte_carlo_result: null,
+    });
+    renderPage();
+
+    expect(await screen.findByRole("heading", { name: "cand-5" })).toBeInTheDocument();
+    for (const title of [
+      "OOS result",
+      "Walk-forward result",
+      "Sensitivity result",
+      "Monte Carlo result",
+    ]) {
+      const section = screen.getByRole("heading", { name: title }).closest("section");
+      expect(section).toHaveTextContent("not reached");
+    }
+  });
 });

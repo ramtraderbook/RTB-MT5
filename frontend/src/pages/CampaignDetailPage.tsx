@@ -18,7 +18,7 @@ export function CampaignDetailPage() {
   return (
     <div>
       <h2>{campaign.campaign_id}</h2>
-      <KeyValueTable data={campaign as unknown as Record<string, unknown>} />
+      <KeyValueTable data={campaign} />
 
       <h3>Candidates</h3>
       {candidatesState.loading && <Loading />}

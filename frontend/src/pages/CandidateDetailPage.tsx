@@ -13,7 +13,7 @@ function isScalar(value: unknown): boolean {
  * table, dict/list fields via `JsonBlock`, `null` block marked "not
  * reached" (spec `frontend-shell`, "Candidate detail with 4-block
  * evidence chain"). */
-function EvidenceBlock({ title, data }: { title: string; data: Record<string, unknown> | null }) {
+function EvidenceBlock<T extends object>({ title, data }: { title: string; data: T | null }) {
   if (data === null) {
     return (
       <section>
@@ -73,22 +73,10 @@ export function CandidateDetailPage() {
           the string `candidateId` route param — see design "Candidate IDs". */}
       <Link to={`/audits/run?candidate_id=${candidate.id}`}>Run audit</Link>
 
-      <EvidenceBlock
-        title="OOS result"
-        data={candidate.oos_result as unknown as Record<string, unknown> | null}
-      />
-      <EvidenceBlock
-        title="Walk-forward result"
-        data={candidate.walk_forward_result as unknown as Record<string, unknown> | null}
-      />
-      <EvidenceBlock
-        title="Sensitivity result"
-        data={candidate.sensitivity_result as unknown as Record<string, unknown> | null}
-      />
-      <EvidenceBlock
-        title="Monte Carlo result"
-        data={candidate.monte_carlo_result as unknown as Record<string, unknown> | null}
-      />
+      <EvidenceBlock title="OOS result" data={candidate.oos_result} />
+      <EvidenceBlock title="Walk-forward result" data={candidate.walk_forward_result} />
+      <EvidenceBlock title="Sensitivity result" data={candidate.sensitivity_result} />
+      <EvidenceBlock title="Monte Carlo result" data={candidate.monte_carlo_result} />
     </div>
   );
 }

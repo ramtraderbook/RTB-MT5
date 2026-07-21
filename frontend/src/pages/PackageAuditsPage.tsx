@@ -8,8 +8,12 @@ import { KeyValueTable } from "../components/KeyValueTable";
 export function PackageAuditsPage() {
   const { approvedPackageId } = useParams<{ approvedPackageId: string }>();
   const packageId = Number(approvedPackageId);
-  const state = usePackageAudits(packageId);
+  const isValidId = approvedPackageId !== undefined && Number.isFinite(packageId);
+  const state = usePackageAudits(isValidId ? packageId : null);
 
+  if (!isValidId) {
+    return <p role="alert">Invalid package id: "{approvedPackageId}"</p>;
+  }
   if (state.loading) return <Loading />;
   if (state.kind !== "ok") return <ErrorMessage result={state} />;
   if (state.data.length === 0) return <EmptyState />;
@@ -18,7 +22,7 @@ export function PackageAuditsPage() {
     <ul>
       {state.data.map((audit) => (
         <li key={audit.id}>
-          <KeyValueTable data={audit as unknown as Record<string, unknown>} />
+          <KeyValueTable data={audit} />
         </li>
       ))}
     </ul>

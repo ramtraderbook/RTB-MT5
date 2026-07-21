@@ -1,6 +1,10 @@
 import { JsonBlock } from "./JsonBlock";
 
-export function KeyValueTable({ data }: { data: Record<string, unknown> }) {
+/** Generic over `T extends object` rather than fixed to
+ * `Record<string, unknown>` so callers can pass typed API response objects
+ * directly — no `as unknown as Record<string, unknown>` cast needed at call
+ * sites (fix for the type-erasing cast pattern flagged in review). */
+export function KeyValueTable<T extends object>({ data }: { data: T }) {
   const entries = Object.entries(data);
   return (
     <table>
@@ -9,7 +13,9 @@ export function KeyValueTable({ data }: { data: Record<string, unknown> }) {
           <tr key={key}>
             <th scope="row">{key}</th>
             <td>
-              {value !== null && typeof value === "object" ? (
+              {value === null ? (
+                "—"
+              ) : typeof value === "object" ? (
                 <JsonBlock value={value} />
               ) : (
                 String(value)

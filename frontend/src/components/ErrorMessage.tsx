@@ -14,8 +14,8 @@ export function ErrorMessage<T>({ result }: { result: ErrorResult<T> }) {
         <div role="alert">
           <p>Validation error</p>
           <ul>
-            {result.fieldErrors.map((fieldError) => (
-              <li key={fieldError.field}>
+            {result.fieldErrors.map((fieldError, index) => (
+              <li key={`${index}-${fieldError.field}`}>
                 {fieldError.field}: {fieldError.message}
               </li>
             ))}

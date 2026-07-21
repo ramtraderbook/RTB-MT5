@@ -15,7 +15,7 @@ export function AuditResultsPage() {
     <ul>
       {state.data.map((audit) => (
         <li key={audit.id}>
-          <KeyValueTable data={audit as unknown as Record<string, unknown>} />
+          <KeyValueTable data={audit} />
         </li>
       ))}
     </ul>

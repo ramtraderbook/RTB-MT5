@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { apiFetch } from "./client";
 import { mockFetch, mockFetchReject } from "../test/mockFetch";
 
@@ -95,5 +95,29 @@ describe("apiFetch", () => {
     mockFetch(200, []);
     await apiFetch("/campaigns");
     expect(globalThis.fetch).toHaveBeenCalledWith("/api/campaigns", undefined);
+  });
+
+  it("maps a 422 detail[] item lacking a `loc` array to a generic field/message instead of throwing", async () => {
+    mockFetch(422, { detail: [{ msg: "field required", type: "missing" }] });
+    const result = await apiFetch("/audits/run");
+    expect(result).toEqual({
+      kind: "validationError",
+      fieldErrors: [{ field: "unknown", message: "field required" }],
+    });
+  });
+
+  it("maps a 200 body of literal JSON null to a distinct backendError, not ok/null and not 'Network error'", async () => {
+    mockFetch(200, null);
+    const result = await apiFetch("/campaigns");
+    expect(result).toEqual({ kind: "backendError", status: 0, message: "Invalid response body" });
+  });
+
+  it("maps a 200 body that fails JSON parsing to a distinct backendError, not 'Network error'", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("not json", { status: 200, headers: { "Content-Type": "application/json" } })),
+    );
+    const result = await apiFetch("/campaigns");
+    expect(result).toEqual({ kind: "backendError", status: 0, message: "Invalid response body" });
   });
 });
