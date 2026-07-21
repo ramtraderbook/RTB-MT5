@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from rtb.mcp.server import RtbMcpServer, ToolNotFoundError
+from rtb.mcp.server import _CAPABILITY_TOOL_DEFINITIONS, RtbMcpServer, ToolNotFoundError
 from rtb.mt5client.connection import MT5Connection
 from rtb.mt5client.types import TerminalConnectionConfig
 from rtb.registry.models import Mode, TerminalConfig
@@ -325,3 +325,31 @@ class TestReadToolsCallConcreteReadHandlers:
 
         combined_text = " ".join(item.text for item in result)
         assert "EURUSD" in combined_text
+
+    def test_read_history_tool_with_empty_arguments_uses_safe_defaults(self, fake_mt5) -> None:
+        """A1 regression: dispatching `read_history` with EMPTY arguments
+        must exercise the datetime-default path (`date_from`/`date_to`
+        both omitted) without raising. `datetime.fromtimestamp(0)` used to
+        raise `OSError` on Windows hosts in UTC-negative timezones; the
+        fixed `datetime(1970, 1, 1)` default cannot. The call must return
+        the fake's deals and orders."""
+        cfg = _terminal_config(Mode.AUDIT_READONLY, "darwinex_demo")
+        server = RtbMcpServer(cfg, _connected(fake_mt5))
+
+        result = server.dispatch("read_history", {})
+
+        combined_text = " ".join(item.text for item in result)
+        assert "deals" in combined_text
+        assert "orders" in combined_text
+        # the fake's sample deal (ticket 1, EURUSD) and order (ticket 2)
+        assert "EURUSD" in combined_text
+
+
+class TestCapabilityToolDefinitionsAreImmutable:
+    """D4: the module-level `_CAPABILITY_TOOL_DEFINITIONS` registry is
+    wrapped in `types.MappingProxyType` (mirroring `MODE_CAPABILITIES`),
+    so no code can mutate the tool registry in place at runtime."""
+
+    def test_item_assignment_raises_type_error(self) -> None:
+        with pytest.raises(TypeError):
+            _CAPABILITY_TOOL_DEFINITIONS["injected"] = None  # type: ignore[index]

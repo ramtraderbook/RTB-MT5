@@ -46,7 +46,8 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from dataclasses import asdict
-from datetime import datetime
+from datetime import datetime, timedelta
+from types import MappingProxyType
 from typing import NamedTuple
 
 from mcp import types
@@ -112,9 +113,13 @@ def _handle_read_history(
     """Concrete read handler for `Capability.READ_HISTORY` — calls
     `mt5client.history.get_deals()` / `get_orders_history()`. Optional
     `date_from`/`date_to` ISO-8601 arguments; defaults to the Unix epoch
-    through now."""
-    date_from = _parse_date(arguments, "date_from", datetime.fromtimestamp(0))
-    date_to = _parse_date(arguments, "date_to", datetime.now())
+    (a fixed `datetime(1970, 1, 1)`, never `datetime.fromtimestamp(0)`,
+    which raises `OSError` on Windows hosts in UTC-negative timezones)
+    through now plus one day. The upper bound is padded by a day so a
+    local-vs-broker timezone skew can never silently drop the most recent
+    deals from an audit window."""
+    date_from = _parse_date(arguments, "date_from", datetime(1970, 1, 1))
+    date_to = _parse_date(arguments, "date_to", datetime.now() + timedelta(days=1))
     deals = history.get_deals(connection, date_from, date_to)
     orders = history.get_orders_history(connection, date_from, date_to)
     return _text_result(
@@ -172,8 +177,12 @@ def _placeholder_handler(capability_name: str) -> _ToolHandler:
 
 # Capability -> (tool definition), built ONCE at import time. This is the
 # ONLY table `RtbMcpServer` consults to turn a granted `Capability` into a
-# registered tool + handler. There is no other registration path.
-_CAPABILITY_TOOL_DEFINITIONS: dict[Capability, _ToolDefinition] = {
+# registered tool + handler. There is no other registration path. Wrapped
+# in `MappingProxyType` (mirroring `MODE_CAPABILITIES`) so this read-only
+# registry cannot be mutated in place at runtime — a future wiring mistake
+# that tried `_CAPABILITY_TOOL_DEFINITIONS[x] = ...` fails loudly with
+# `TypeError` instead of silently altering the registered tool set.
+_CAPABILITY_TOOL_DEFINITIONS: MappingProxyType[Capability, _ToolDefinition] = MappingProxyType({
     Capability.READ_ACCOUNT: _ToolDefinition(
         tool=types.Tool(
             name="read_account",
@@ -232,7 +241,7 @@ _CAPABILITY_TOOL_DEFINITIONS: dict[Capability, _ToolDefinition] = {
         ),
         handler=_placeholder_handler("optimize"),
     ),
-}
+})
 
 
 class RtbMcpServer:
