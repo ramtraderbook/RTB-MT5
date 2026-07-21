@@ -107,13 +107,18 @@ def _render_canonical_utc(instant: datetime) -> str:
     return instant.strftime(_CANONICAL_UTC_FORMAT)
 
 
-def _exclude_cash_flow_deals(deals: list[Deal]) -> list[Deal]:
+def _exclude_cash_flow_deals(deals: list[Deal], *, starting_balance: float) -> list[Deal]:
     """The analytics/comparison input for `compute_deal_analytics()`
-    (bugfix, `jd-fix-round-1`, FIX-4): `type == 'balance'` (cash-flow --
-    deposit/withdrawal) deals excluded entirely, with the remaining
-    trading deals' `balance` re-based to a fresh cumulative sum of
-    their OWN `profit + commission + swap` -- i.e. as if no cash flow
-    had ever occurred.
+    (bugfix, `jd-fix-round-1`, FIX-4; corrected `jd-fix-round-3`,
+    FIX-7): `type == 'balance'` (cash-flow -- deposit/withdrawal) deals
+    excluded entirely, with the remaining trading deals' `balance`
+    recomputed from `starting_balance` -- the caller-supplied ABSOLUTE
+    reconstructed balance the full epoch->now history already had
+    immediately BEFORE this window opened -- plus a running cumulative
+    sum of their OWN `profit + commission + swap`. i.e. as if no
+    IN-WINDOW cash flow had ever occurred, while the window's balance
+    series still carries the account's real, positive absolute level
+    rather than an artificial 0.0 anchor.
 
     Backtest baselines carry no cash-flow deals at all, so comparing a
     live window's `max_drawdown`/`max_drawdown_percent` (which reads
@@ -128,17 +133,33 @@ def _exclude_cash_flow_deals(deals: list[Deal]) -> list[Deal]:
     (manufacturing one -> false FAIL). Simply dropping the cash-flow
     deals' OWN rows is not enough -- their dollar contribution would
     still be baked into every later trading deal's `balance` field;
-    re-basing the running balance from the trading deals' own deltas
-    removes that contribution entirely, restoring commensurability with
-    the cash-flow-free backtest baseline.
+    excluding their OWN delta from the running sum (while still seeding
+    that sum from the real pre-window absolute level) removes exactly
+    their in-window contribution, restoring commensurability with the
+    cash-flow-free backtest baseline.
+
+    FIX-7 (bugfix, `jd-fix-round-3`): the prior behavior rebased this
+    running sum to start at 0.0 instead of `starting_balance`. A window
+    whose FIRST trading deals are a losing streak (common: the very
+    first chronological trading deal is typically a zero-profit
+    position-open) then drove the running peak down to (or never
+    above) exactly 0.0, and `_max_drawdown()`'s peak==0 guard returned
+    `max_drawdown_percent=None` for that -- otherwise perfectly
+    soundly-computable -- window, which the default gated config maps
+    to a fail-closed BLOCKED verdict. Seeding the running sum from the
+    REAL absolute pre-window balance (always positive -- it descends
+    from the verified epoch anchor deposit) keeps the running peak
+    meaningfully positive and the drawdown percentage well-defined,
+    without reintroducing any in-window cash-flow masking.
 
     KNOWN LIMITATION (documented follow-up, not fixed this round): a
-    windowed audit has no visibility into any drawdown peak that
-    occurred BEFORE `window_start_utc` -- the re-based running balance
-    here always starts fresh from the window's own first trading deal,
-    never a true pre-window account peak."""
+    windowed audit still has no visibility into any drawdown peak that
+    occurred strictly BEFORE `window_start_utc` beyond the single
+    absolute balance level the window opens at -- if the true all-time
+    peak is higher than that opening level, this window's drawdown
+    calculation still cannot see it."""
     trading_deals = [deal for deal in deals if deal.type != "balance"]
-    running_balance = 0.0
+    running_balance = starting_balance
     rebased: list[Deal] = []
     for deal in trading_deals:
         running_balance += deal.profit + deal.commission + deal.swap
@@ -340,12 +361,25 @@ def run_audit(
             blocked_stage="zero_window_deals",
         )
 
-    # FIX-4 (bugfix, `jd-fix-round-1`): exclude cash-flow deals from the
-    # analytics/comparison input -- see `_exclude_cash_flow_deals()`'s
-    # own docstring. `deal_count` still reflects the full audited
-    # window (all deal types); `deals_sha256`/`current` reflect only
-    # the analytics input actually used.
-    analytics_deals = _exclude_cash_flow_deals(window_deals)
+    # FIX-4 (bugfix, `jd-fix-round-1`), FIX-7 (bugfix, `jd-fix-round-3`):
+    # exclude cash-flow deals from the analytics/comparison input, and
+    # anchor the window's running balance at the REAL absolute
+    # reconstructed level the full epoch->now history already had
+    # immediately BEFORE this window opened -- see
+    # `_exclude_cash_flow_deals()`'s own docstring. `deal_count` still
+    # reflects the full audited window (all deal types); `deals_sha256`/
+    # `current` reflect only the analytics input actually used.
+    window_start_balance = next(
+        (
+            d.balance
+            for d in reversed(adapted)
+            if _parse_canonical_utc(d.time_utc) < window_start_instant
+        ),
+        0.0,
+    )
+    analytics_deals = _exclude_cash_flow_deals(
+        window_deals, starting_balance=window_start_balance
+    )
     deals_sha256 = compute_deals_sha256(analytics_deals)
     current = compute_deal_analytics(analytics_deals)
 
@@ -356,7 +390,14 @@ def run_audit(
     # `active_baseline_identity`, so it can never collide with the
     # EVALUATED path's hash below, which always does), and so the
     # EVALUATED path has the active baseline's own STABLE identity
-    # (`backtest_id`) on hand to key its hash with.
+    # (`backtest_id`) on hand to key its hash with. FIX-8 (bugfix,
+    # `jd-fix-round-3`): this ONE resolution below is now the ONLY
+    # resolution -- it is threaded into `compare_run_to_active_baseline()`
+    # via its `active_baseline` argument below, rather than that
+    # function resolving the active baseline a second time itself, so
+    # the hash identity and the actual comparison are always computed
+    # against the SAME baseline object even under a concurrent
+    # `BaselineRepository.approve()`.
     active_baseline = BaselineRepository(conn).get_active_for_version(
         strategy_id, strategy_version
     )
@@ -375,12 +416,20 @@ def run_audit(
             blocked_stage="no_active_baseline",
         )
 
+    # FIX-8 (bugfix, `jd-fix-round-3`): thread the SAME already-resolved
+    # `active_baseline` (above) into the comparison instead of letting
+    # `compare_run_to_active_baseline()` resolve it AGAIN internally --
+    # closes a TOCTOU window where a concurrent
+    # `BaselineRepository.approve()` between the two reads could key
+    # `compute_audit_hash()`'s `active_baseline_identity` on one
+    # baseline while the verdict was actually computed against another.
     comparison = compare_run_to_active_baseline(
         baseline_repo=BaselineRepository(conn),
         deal_repo=DealRepository(conn),
         strategy_id=strategy_id,
         strategy_version=strategy_version,
         current=current,
+        active_baseline=active_baseline,
     )
 
     evaluation = evaluate_audit(comparison, effective_config)

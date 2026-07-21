@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from rtb.analytics.deals import compute_deal_analytics
 from rtb.analytics.errors import NoActiveBaselineError
 from rtb.analytics.models import DealAnalytics
-from rtb.storage.repositories import BaselineRepository, DealRepository
+from rtb.storage.repositories import Baseline, BaselineRepository, DealRepository
 
 __all__ = [
     "BaselineComparison",
@@ -164,6 +164,7 @@ def compare_run_to_active_baseline(
     strategy_id: str,
     strategy_version: int,
     current: DealAnalytics,
+    active_baseline: Baseline | None = None,
 ) -> BaselineComparison:
     """Compare `current` against `strategy_id`'s active baseline FOR
     `strategy_version`. Recomputes the baseline run's `DealAnalytics`
@@ -175,8 +176,24 @@ def compare_run_to_active_baseline(
     active baseline approved for THIS exact version (spec
     `baseline-comparison`, scenarios "comparison requested with no
     active baseline" and "Baseline Does Not Carry Over Across Strategy
-    Versions Automatically")."""
-    active = baseline_repo.get_active_for_version(strategy_id, strategy_version)
+    Versions Automatically").
+
+    `active_baseline` (bugfix, `jd-fix-round-3`, FIX-8): an already-
+    resolved `Baseline` row, when the caller (`rtb.audit.runner.
+    run_audit()`) has already looked one up itself -- e.g. to key
+    `compute_audit_hash()`'s `active_baseline_identity`. When supplied,
+    `baseline_repo.get_active_for_version()` is NOT called again here,
+    closing a TOCTOU window where a concurrent `BaselineRepository.
+    approve()` between the runner's own lookup and this function's
+    (previously separate) internal lookup could key the audit hash on
+    one baseline while actually comparing against a DIFFERENT one. When
+    omitted (every existing caller), behavior is unchanged: this
+    function resolves the active baseline itself."""
+    active = (
+        active_baseline
+        if active_baseline is not None
+        else baseline_repo.get_active_for_version(strategy_id, strategy_version)
+    )
     if active is None:
         raise NoActiveBaselineError(
             f"strategy_id {strategy_id!r} version {strategy_version!r} has no active baseline"
