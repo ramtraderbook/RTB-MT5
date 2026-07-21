@@ -17,6 +17,7 @@ import sqlite3
 from fastapi import APIRouter, Depends
 
 from rtb.api.deps import get_conn
+from rtb.api.errors import not_found_from_key_error
 from rtb.api.models import (
     CampaignResponse,
     CandidateDetailResponse,
@@ -48,7 +49,10 @@ def list_campaigns(conn: sqlite3.Connection = Depends(get_conn)) -> list[Campaig
 def get_campaign(
     campaign_id: str, conn: sqlite3.Connection = Depends(get_conn)
 ) -> CampaignResponse:
-    campaign = CampaignRepository(conn).get(campaign_id)
+    try:
+        campaign = CampaignRepository(conn).get(campaign_id)
+    except KeyError as exc:
+        raise not_found_from_key_error(exc) from exc
     return CampaignResponse.from_campaign(campaign)
 
 
@@ -56,7 +60,10 @@ def get_campaign(
 def list_campaign_candidates(
     campaign_id: str, conn: sqlite3.Connection = Depends(get_conn)
 ) -> list[CandidateResponse]:
-    campaign = CampaignRepository(conn).get(campaign_id)
+    try:
+        campaign = CampaignRepository(conn).get(campaign_id)
+    except KeyError as exc:
+        raise not_found_from_key_error(exc) from exc
     candidates = CandidateRepository(conn).list_candidates_for_campaign(campaign.id)
     return [CandidateResponse.from_candidate(candidate) for candidate in candidates]
 
@@ -65,8 +72,19 @@ def list_campaign_candidates(
 def get_candidate(
     candidate_id: str, conn: sqlite3.Connection = Depends(get_conn)
 ) -> CandidateDetailResponse:
-    candidate = CandidateRepository(conn).get(candidate_id)
+    try:
+        candidate = CandidateRepository(conn).get(candidate_id)
+    except KeyError as exc:
+        raise not_found_from_key_error(exc) from exc
 
+    # OOS evidence is one-row-PER-CAMPAIGN (write-once "one look" lock,
+    # `oos_results.campaign_id` UNIQUE), not per-candidate -- unlike
+    # walk-forward/sensitivity/Monte-Carlo below, which are each keyed
+    # directly by `candidate.id`. So this looks the row up by
+    # `candidate.campaign_id` first, then guards with
+    # `oos.candidate_id == candidate.id`: a sibling candidate from the
+    # SAME campaign that never itself reached the OOS gate must still
+    # see `oos_result=None`, not another candidate's evidence.
     oos = OOSResultRepository(conn).get(candidate.campaign_id)
     oos_response = (
         OOSResultResponse.from_oos_result(oos)

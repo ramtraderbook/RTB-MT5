@@ -6,7 +6,24 @@ import between the app factory and its route modules."""
 
 from __future__ import annotations
 
-__all__ = ["TerminalModeRejectedError"]
+from fastapi import HTTPException
+
+__all__ = ["TerminalModeRejectedError", "not_found_from_key_error"]
+
+
+def not_found_from_key_error(exc: KeyError) -> HTTPException:
+    """Build the 404 `HTTPException` for a legitimately-unknown id
+    (bugfix, `jd-fix-round-1` FIX-3): `app.py` no longer maps EVERY
+    builtin `KeyError` to 404 globally -- that blanket handler also
+    misdirected a genuine internal `KeyError` raised deep inside a
+    handler (e.g. `run_audit()` reading a malformed manifest) into a
+    misleading 404 instead of a real 500. Call sites translate ONLY the
+    specific, intentional "unknown id" lookups (`TerminalRegistry.get()`,
+    `CampaignRepository.get()`, `CandidateRepository.get()`) via their
+    own local `except KeyError as exc: raise not_found_from_key_error(exc)
+    from exc` -- every OTHER `KeyError` now propagates uncaught and
+    surfaces as a real 500."""
+    return HTTPException(status_code=404, detail=str(exc))
 
 
 class TerminalModeRejectedError(Exception):

@@ -7,11 +7,22 @@ Purely additive read (PR1) + audit-execution (PR2) surface over Phases
 for the structural proof.
 
 Exception handlers map domain errors to the HTTP status taxonomy design
-decision "HTTP Error Taxonomy": `KeyError` / `ApprovedPackageNotFoundError`
--> 404; `TerminalModeRejectedError` (a non-`audit_readonly` or unknown
-terminal, PR2) -> 403; `TerminalNotInstalledError` /
-`TerminalConnectFailedError` -> 503; `AccountInfoUnavailableError` -> 502.
-"""
+decision "HTTP Error Taxonomy": `ApprovedPackageNotFoundError` -> 404;
+`TerminalModeRejectedError` (a non-`audit_readonly` or unknown terminal,
+PR2) -> 403; `TerminalNotInstalledError` / `TerminalConnectFailedError`
+-> 503; `AccountInfoUnavailableError` -> 502.
+
+Bugfix, `jd-fix-round-1` FIX-3: this factory deliberately does NOT
+register a blanket handler for the builtin `KeyError` (it did, prior to
+this fix, map every `KeyError` -> 404). A `KeyError` can be raised for
+many reasons besides "unknown id looked up by a route" -- e.g. deep
+inside `run_audit()` reading a malformed manifest dict -- and mapping
+ALL of them to 404 hid genuine internal errors behind a misleading
+"not found" response instead of a real 500. The legitimately-unknown-id
+cases (`TerminalRegistry.get()`, `CampaignRepository.get()`,
+`CandidateRepository.get()`) now translate their OWN `KeyError` locally,
+at the call site, via `rtb.api.errors.not_found_from_key_error()` --
+see `routes/campaigns.py` and `routes/audits.py`."""
 
 from __future__ import annotations
 
@@ -50,7 +61,6 @@ def create_app(settings: ApiSettings) -> FastAPI:
     app.include_router(packages_router)
     app.include_router(audits_router)
 
-    app.add_exception_handler(KeyError, _json_error_handler(404))
     app.add_exception_handler(ApprovedPackageNotFoundError, _json_error_handler(404))
     app.add_exception_handler(TerminalModeRejectedError, _json_error_handler(403))
     app.add_exception_handler(TerminalNotInstalledError, _json_error_handler(503))

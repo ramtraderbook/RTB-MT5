@@ -8,6 +8,7 @@ terminal, over a TMP-FILE SQLite database (never `:memory:`, matching
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 
 import pytest
@@ -19,7 +20,8 @@ from rtb.api.app import create_app
 from rtb.api.deps import ApiSettings
 from rtb.storage import db
 from rtb.storage.audits import AuditResultRepository
-from tests.conftest import FakeMT5
+from rtb.storage.repositories import BacktestRepository, BaselineRepository, DealRepository
+from tests.conftest import FakeMT5, _RawDeal
 from tests.test_audit_runner import _iso, _setup_approved_package, _sound_fake_mt5
 
 _WINDOW_START = _iso(1_700_000_050.0)
@@ -219,6 +221,382 @@ class TestConnectionAlwaysReleased:
             assert AuditResultRepository(conn).list_audit_results() == ()
         finally:
             conn.close()
+
+
+class TestConcurrentAuditExecutionsAreSerialized:
+    """Bugfix, `jd-fix-round-1` FIX-1: the whole connect()->run_audit()->
+    disconnect() critical section in `routes/audits.py` must be guarded
+    by `_MT5_EXECUTION_LOCK` so two concurrent `POST /audits/run`
+    executions never interleave their MT5 calls.
+
+    Deterministic, no threads/sleeps: `_MT5_EXECUTION_LOCK` is swapped
+    for a recording context manager, and `FakeMT5.initialize()`/
+    `shutdown()` append to the SAME ordered event log. A single request
+    then proves the lock is acquired strictly BEFORE `connect()` calls
+    `initialize()` and released strictly AFTER `disconnect()` calls
+    `shutdown()` -- i.e. the lock spans the ENTIRE critical section, not
+    merely part of it. (Before this fix, `routes.audits` had no
+    `_MT5_EXECUTION_LOCK` attribute at all, so `monkeypatch.setattr`
+    below itself fails closed with an `AttributeError`.)"""
+
+    def test_lock_wraps_the_whole_connect_run_disconnect_section(
+        self,
+        db_path: Path,
+        registry_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from rtb.api.routes import audits as audits_module
+
+        events: list[str] = []
+
+        class _RecordingLock:
+            def __enter__(self) -> _RecordingLock:
+                events.append("lock_acquired")
+                return self
+
+            def __exit__(self, *exc_info: object) -> bool:
+                events.append("lock_released")
+                return False
+
+        monkeypatch.setattr(audits_module, "_MT5_EXECUTION_LOCK", _RecordingLock())
+
+        candidate, _ = _seed_package(db_path, suffix="lock_order", with_baseline=False)
+
+        class _EventRecordingFakeMT5(FakeMT5):
+            def initialize(self, *args: object, **kwargs: object) -> bool:
+                events.append("initialize")
+                return super().initialize(*args, **kwargs)
+
+            def shutdown(self) -> None:
+                events.append("shutdown")
+                super().shutdown()
+
+        fake_mt5 = _EventRecordingFakeMT5()
+        client = _client(db_path, registry_path, fake_mt5)
+
+        response = client.post("/audits/run", json=_run_request(candidate.id))
+
+        assert response.status_code == 200
+        assert events == ["lock_acquired", "initialize", "shutdown", "lock_released"], events
+
+
+class TestConcurrentReadRequestsSucceed:
+    """FIX-2 (VERIFY-THEN-FIX): concurrent requests to a read endpoint
+    must all succeed -- per-request SQLite connections opened/closed on
+    different anyio threadpool workers must never intermittently raise
+    `sqlite3.ProgrammingError`. This test is the regression guard
+    regardless of whether `db.connect()` needed a `check_same_thread`
+    change to pass it (see the fix report for the verify result)."""
+
+    def test_many_concurrent_get_campaigns_all_return_200(
+        self, db_path: Path, registry_path: Path
+    ) -> None:
+        # Pre-migrate the schema ONCE before any concurrent request --
+        # matching a real server, which already has a fully-migrated
+        # database before its first request ever arrives. Without this,
+        # 20 threads would each independently trigger `db.connect()`'s
+        # own `apply_migrations()` on a brand-new, not-yet-created
+        # database file, racing each other over schema CREATE
+        # statements -- a genuinely different failure mode than the
+        # per-request-connection threading question FIX-2 itself is
+        # about.
+        conn = db.connect(db_path)
+        conn.close()
+
+        fake_mt5 = _sound_fake_mt5()
+        client = _client(db_path, registry_path, fake_mt5)
+        results: list[int] = []
+        errors: list[BaseException] = []
+
+        def _call() -> None:
+            try:
+                response = client.get("/campaigns")
+                results.append(response.status_code)
+            except BaseException as exc:  # noqa: BLE001 -- capture for the assertion below
+                errors.append(exc)
+
+        threads = [threading.Thread(target=_call) for _ in range(20)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+
+        assert not errors, f"concurrent GET /campaigns raised: {errors!r}"
+        assert len(results) == 20
+        assert all(status == 200 for status in results), results
+
+
+class TestMalformedAuditWindowRejected:
+    """Bugfix, `jd-fix-round-1` FIX-4: a malformed/non-canonical UTC
+    window bound must be rejected with 422 BEFORE any MT5 connect or
+    `audit_results` persistence -- never a persisted BLOCKED row full of
+    the raw garbage."""
+
+    @pytest.mark.parametrize(
+        "malformed_bound",
+        [
+            "not-a-timestamp",
+            "2020-01-01 00:00:00",  # missing 'T'/'Z', space-separated
+            "2020-01-01T00:00:00+02:00",  # non-UTC offset
+            "2020-01-01T00:00:00.123456Z",  # sub-second precision
+            "2020-01-01T00:00:00",  # no timezone at all
+        ],
+    )
+    def test_malformed_window_start_returns_422_and_writes_no_row(
+        self, db_path: Path, registry_path: Path, malformed_bound: str
+    ) -> None:
+        candidate, _ = _seed_package(db_path, suffix="malformed_window", with_baseline=False)
+        fake_mt5 = _sound_fake_mt5()
+        client = _client(db_path, registry_path, fake_mt5)
+        conn = db.connect(db_path)
+        try:
+            rows_before = len(AuditResultRepository(conn).list_audit_results())
+        finally:
+            conn.close()
+
+        body = _run_request(candidate.id)
+        body["window_start_utc"] = malformed_bound
+
+        response = client.post("/audits/run", json=body)
+
+        assert response.status_code == 422
+        assert fake_mt5.initialize_calls == []
+        conn = db.connect(db_path)
+        try:
+            rows_after = len(AuditResultRepository(conn).list_audit_results())
+        finally:
+            conn.close()
+        assert rows_after == rows_before
+
+    def test_valid_canonical_window_still_runs(
+        self, db_path: Path, registry_path: Path
+    ) -> None:
+        candidate, package = _seed_package(db_path, suffix="valid_window", with_baseline=False)
+        fake_mt5 = _sound_fake_mt5()
+        client = _client(db_path, registry_path, fake_mt5)
+
+        response = client.post("/audits/run", json=_run_request(candidate.id))
+
+        assert response.status_code == 200
+        assert response.json()["approved_package_id"] == package.id
+
+
+def _pass_verdict_fake_mt5() -> FakeMT5:
+    """A `FakeMT5` double whose live deal history is a verified anchor
+    followed by 30 in-window round-trip trades (25 wins @ +6.0, 5
+    losses @ -10.0, evenly interleaved to keep drawdown shallow) --
+    net_profit=100.0, gross_profit=150.0, gross_loss=-50.0,
+    profit_factor=3.0, trade_count=30 (clears the DEFAULT
+    `AuditThresholdConfig.min_trades=30` floor the API endpoint always
+    uses, unlike most of `test_audit_runner.py`'s scenarios, which
+    override `config` with a lenient `min_trades=1` custom config that
+    `POST /audits/run` has no way to inject)."""
+    fake = FakeMT5()
+    fake._account.trade_mode = 0
+    fake._account.balance = 1_100.0  # 1000.0 anchor + 100.0 net profit
+
+    deals: list[_RawDeal] = []
+    anchor_time = 1_700_000_000.0
+    deals.append(
+        _RawDeal(
+            ticket=1,
+            order=1,
+            time=anchor_time,
+            symbol="EURUSD",
+            type=2,  # DEAL_TYPE_BALANCE
+            volume=0.0,
+            price=0.0,
+            profit=1_000.0,
+        )
+    )
+    ticket = 10
+    for i in range(30):
+        open_time = anchor_time + 100 + i * 200
+        close_time = open_time + 100
+        is_loss = (i + 1) % 6 == 0
+        profit = -10.0 if is_loss else 6.0
+        deals.append(
+            _RawDeal(
+                ticket=ticket,
+                order=ticket,
+                time=open_time,
+                symbol="EURUSD",
+                type=0,
+                volume=0.1,
+                price=1.1,
+                profit=0.0,
+                entry=0,
+                position_id=100 + i,
+            )
+        )
+        deals.append(
+            _RawDeal(
+                ticket=ticket + 1,
+                order=ticket + 1,
+                time=close_time,
+                symbol="EURUSD",
+                type=1,
+                volume=0.1,
+                price=1.1,
+                profit=profit,
+                entry=1,
+                position_id=100 + i,
+            )
+        )
+        ticket += 2
+
+    fake._deals = deals
+    return fake
+
+
+def _seed_matching_baseline(db_path: Path, *, strategy_id: str, strategy_version: int) -> None:
+    """Insert a 2-round-trip baseline (1 win +150.0, 1 loss -50.0, WITH
+    real `balance` values so `max_drawdown_percent` is defined) -- net
+    profit 100.0, profit_factor 3.0, matching `_pass_verdict_fake_mt5()`'s
+    live window closely enough to stay within every DEFAULT
+    `AuditThresholdConfig` tolerance. Unlike `_setup_approved_package()`'s
+    own shared baseline helper (which stores `balance=None` for every
+    deal, making `max_drawdown_percent` always `None` -- fine for the
+    `_NET_PROFIT_ONLY_CONFIG` every other test in this suite uses, but
+    unusable for a genuine DEFAULT-config PASS)."""
+    conn = db.connect(db_path)
+    try:
+        backtest = BacktestRepository(conn).create(
+            run_hash=f"run_{strategy_id}_pass_verdict",
+            strategy_id=strategy_id,
+            strategy_version=strategy_version,
+            magic_number=900_001,
+            symbol="EURUSD",
+            timeframe="M15",
+            ingested_at_utc="2020-01-01T00:00:00Z",
+            total_net_profit=100.0,
+            gross_profit=150.0,
+            gross_loss=-50.0,
+            total_trades=2,
+        )
+        DealRepository(conn).create_many(
+            backtest.id,
+            [
+                {
+                    "seq": 0,
+                    "time_utc": "2019-01-01T00:00:00Z",
+                    "deal_ticket": 101,
+                    "symbol": "EURUSD",
+                    "type": "buy",
+                    "direction": "in",
+                    "volume": 0.1,
+                    "price": 1.1,
+                    "order_ticket": 201,
+                    "commission": 0.0,
+                    "swap": 0.0,
+                    "profit": 0.0,
+                    "balance": 1_000.0,
+                    "comment": None,
+                },
+                {
+                    "seq": 1,
+                    "time_utc": "2019-01-02T00:00:00Z",
+                    "deal_ticket": 102,
+                    "symbol": "EURUSD",
+                    "type": "sell",
+                    "direction": "out",
+                    "volume": 0.1,
+                    "price": 1.2,
+                    "order_ticket": 202,
+                    "commission": 0.0,
+                    "swap": 0.0,
+                    "profit": 150.0,
+                    "balance": 1_150.0,
+                    "comment": None,
+                },
+                {
+                    "seq": 2,
+                    "time_utc": "2019-01-03T00:00:00Z",
+                    "deal_ticket": 103,
+                    "symbol": "EURUSD",
+                    "type": "sell",
+                    "direction": "in",
+                    "volume": 0.1,
+                    "price": 1.2,
+                    "order_ticket": 203,
+                    "commission": 0.0,
+                    "swap": 0.0,
+                    "profit": 0.0,
+                    "balance": 1_150.0,
+                    "comment": None,
+                },
+                {
+                    "seq": 3,
+                    "time_utc": "2019-01-04T00:00:00Z",
+                    "deal_ticket": 104,
+                    "symbol": "EURUSD",
+                    "type": "buy",
+                    "direction": "out",
+                    "volume": 0.1,
+                    "price": 1.1,
+                    "order_ticket": 204,
+                    "commission": 0.0,
+                    "swap": 0.0,
+                    "profit": -50.0,
+                    "balance": 1_100.0,
+                    "comment": None,
+                },
+            ],
+        )
+        BaselineRepository(conn).approve(
+            strategy_id=strategy_id,
+            backtest_id=backtest.id,
+            analytics_json="{}",
+            created_at_utc="2020-01-01T00:00:00Z",
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+class TestSuccessfulPassVerdictThroughEndpoint:
+    """FIX-8: a genuinely EVALUATED (non-BLOCKED) verdict through
+    `POST /audits/run`, using the DEFAULT `AuditThresholdConfig` the
+    endpoint always applies (`min_trades=30`, all four default
+    tolerances gated) -- `TestBlockedVerdictIsSuccessful` already covers
+    the BLOCKED case; this covers the PASS/FAIL "real evaluation"
+    response shape, which had no HTTP-level test before."""
+
+    def test_pass_verdict_returns_200_with_expected_body(
+        self, db_path: Path, registry_path: Path
+    ) -> None:
+        candidate, package = _seed_package(db_path, suffix="pass_verdict", with_baseline=False)
+        _seed_matching_baseline(
+            db_path, strategy_id=candidate.lineage_strategy_id, strategy_version=1
+        )
+
+        fake_mt5 = _pass_verdict_fake_mt5()
+        client = _client(db_path, registry_path, fake_mt5)
+        window_start = _iso(1_700_000_050.0)
+        window_end = _iso(1_700_006_100.0)
+
+        response = client.post(
+            "/audits/run",
+            json={
+                "terminal_id": "darwinex_demo",
+                "candidate_id": candidate.id,
+                "window_start_utc": window_start,
+                "window_end_utc": window_end,
+            },
+        )
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body["verdict"] == "PASS"
+        assert body["blocked_reason"] is None
+        assert body["approved_package_id"] == package.id
+        assert body["terminal_id"] == "darwinex_demo"
+        assert body["account_kind"] == "demo"
+        # `deal_count` is the full audited window's deal ROW count (both
+        # open and close legs of all 30 round trips), NOT the gated
+        # `trade_count` (30 closes) `config.min_trades` checks internally.
+        assert body["deal_count"] == 60
+        assert isinstance(body["comparison"], dict)
 
 
 class TestEntrypointLoopbackOnly:
