@@ -1,0 +1,276 @@
+"""Pydantic response models for `rtb.api` (PR1 read endpoints; PR2 adds
+`ApprovedPackageResponse`/`AuditResultResponse` consumers).
+
+Every model is a read-projection of an existing storage dataclass --
+`*_json` columns are decoded to `dict`/`list` fields here (design
+decision "Evidence shape (Q4)": typed envelope per record, with `*_json`
+columns decoded to `dict[str, Any]`) so API consumers never have to
+double-decode a JSON string embedded in a JSON response. Nested
+robustness-evidence shapes (metrics, fold data, grid data, manifest,
+comparison) stay untyped (`dict[str, Any]` / `list[Any]`) rather than
+fully re-typed here -- they are canonically owned by their producing
+domain module (`rtb.campaign`, `rtb.walkforward`, `rtb.sensitivity`,
+`rtb.robustness`, `rtb.analytics.baseline`), and retyping them in this
+module would duplicate and drift from that ownership."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from pydantic import BaseModel
+
+from rtb.storage.audits import AuditResult
+from rtb.storage.campaigns import (
+    ApprovedPackageRecord,
+    Campaign,
+    Candidate,
+    MonteCarloResultRecord,
+    OOSResult,
+    SensitivityResultRecord,
+    WalkForwardResultRecord,
+)
+
+__all__ = [
+    "ApprovedPackageResponse",
+    "AuditResultResponse",
+    "CampaignResponse",
+    "CandidateDetailResponse",
+    "CandidateResponse",
+    "MonteCarloResultResponse",
+    "OOSResultResponse",
+    "SensitivityResultResponse",
+    "WalkForwardResultResponse",
+]
+
+
+class CampaignResponse(BaseModel):
+    id: int
+    campaign_id: str
+    spec: dict[str, Any]
+    limits: dict[str, Any]
+    train_start_utc: str
+    train_end_utc: str
+    validation_start_utc: str
+    validation_end_utc: str
+    oos_start_utc: str
+    oos_end_utc: str
+    state: str
+    created_at_utc: str
+
+    @classmethod
+    def from_campaign(cls, campaign: Campaign) -> CampaignResponse:
+        return cls(
+            id=campaign.id,
+            campaign_id=campaign.campaign_id,
+            spec=json.loads(campaign.spec_json),
+            limits=campaign.limits,
+            train_start_utc=campaign.train_start_utc,
+            train_end_utc=campaign.train_end_utc,
+            validation_start_utc=campaign.validation_start_utc,
+            validation_end_utc=campaign.validation_end_utc,
+            oos_start_utc=campaign.oos_start_utc,
+            oos_end_utc=campaign.oos_end_utc,
+            state=campaign.state,
+            created_at_utc=campaign.created_at_utc,
+        )
+
+
+class OOSResultResponse(BaseModel):
+    id: int
+    campaign_id: int
+    candidate_id: int
+    backtest_id: int | None
+    passed: bool
+    metrics: dict[str, Any]
+    recorded_at_utc: str
+
+    @classmethod
+    def from_oos_result(cls, result: OOSResult) -> OOSResultResponse:
+        return cls(
+            id=result.id,
+            campaign_id=result.campaign_id,
+            candidate_id=result.candidate_id,
+            backtest_id=result.backtest_id,
+            passed=result.passed,
+            metrics=json.loads(result.metrics_json),
+            recorded_at_utc=result.recorded_at_utc,
+        )
+
+
+class WalkForwardResultResponse(BaseModel):
+    id: int
+    candidate_id: int
+    fold_windows: list[Any]
+    fold_metrics: list[Any]
+    profitable_fold_fraction: float
+    max_fold_profit_share: float
+    passed: bool
+    recorded_at_utc: str
+
+    @classmethod
+    def from_record(cls, record: WalkForwardResultRecord) -> WalkForwardResultResponse:
+        return cls(
+            id=record.id,
+            candidate_id=record.candidate_id,
+            fold_windows=json.loads(record.fold_windows_json),
+            fold_metrics=json.loads(record.fold_metrics_json),
+            profitable_fold_fraction=record.profitable_fold_fraction,
+            max_fold_profit_share=record.max_fold_profit_share,
+            passed=record.passed,
+            recorded_at_utc=record.recorded_at_utc,
+        )
+
+
+class SensitivityResultResponse(BaseModel):
+    id: int
+    candidate_id: int
+    base_params: dict[str, Any]
+    grid_points: list[Any]
+    grid_metrics: list[Any]
+    robust_point_fraction: float
+    baseline_net_profit: float
+    evaluation_from_utc: str
+    evaluation_to_utc: str
+    passed: bool
+    recorded_at_utc: str
+
+    @classmethod
+    def from_record(cls, record: SensitivityResultRecord) -> SensitivityResultResponse:
+        return cls(
+            id=record.id,
+            candidate_id=record.candidate_id,
+            base_params=json.loads(record.base_params_json),
+            grid_points=json.loads(record.grid_points_json),
+            grid_metrics=json.loads(record.grid_metrics_json),
+            robust_point_fraction=record.robust_point_fraction,
+            baseline_net_profit=record.baseline_net_profit,
+            evaluation_from_utc=record.evaluation_from_utc,
+            evaluation_to_utc=record.evaluation_to_utc,
+            passed=record.passed,
+            recorded_at_utc=record.recorded_at_utc,
+        )
+
+
+class MonteCarloResultResponse(BaseModel):
+    id: int
+    candidate_id: int
+    backtest_id: int | None
+    passed: bool
+    real_max_drawdown: float
+    result: dict[str, Any]
+    recorded_at_utc: str
+
+    @classmethod
+    def from_record(cls, record: MonteCarloResultRecord) -> MonteCarloResultResponse:
+        return cls(
+            id=record.id,
+            candidate_id=record.candidate_id,
+            backtest_id=record.backtest_id,
+            passed=record.passed,
+            real_max_drawdown=record.real_max_drawdown,
+            result=json.loads(record.result_json),
+            recorded_at_utc=record.recorded_at_utc,
+        )
+
+
+class CandidateResponse(BaseModel):
+    id: int
+    campaign_id: int
+    candidate_id: str
+    state: str
+    params: dict[str, Any]
+    lineage_strategy_id: str | None
+    generation: int
+    optimization_passes: int
+    parameter_count: int
+    complexity_score: float
+    created_at_utc: str
+
+    @classmethod
+    def from_candidate(cls, candidate: Candidate) -> CandidateResponse:
+        return cls(
+            id=candidate.id,
+            campaign_id=candidate.campaign_id,
+            candidate_id=candidate.candidate_id,
+            state=candidate.state,
+            params=json.loads(candidate.params_json),
+            lineage_strategy_id=candidate.lineage_strategy_id,
+            generation=candidate.generation,
+            optimization_passes=candidate.optimization_passes,
+            parameter_count=candidate.parameter_count,
+            complexity_score=candidate.complexity_score,
+            created_at_utc=candidate.created_at_utc,
+        )
+
+
+class CandidateDetailResponse(CandidateResponse):
+    """`CandidateResponse` plus OOS/walk-forward/sensitivity/Monte Carlo
+    robustness evidence, each `None` when the candidate has not reached
+    that gate yet (spec `web-api`, scenario "List and detail endpoints
+    return stored data unmodified")."""
+
+    oos_result: OOSResultResponse | None = None
+    walk_forward_result: WalkForwardResultResponse | None = None
+    sensitivity_result: SensitivityResultResponse | None = None
+    monte_carlo_result: MonteCarloResultResponse | None = None
+
+
+class ApprovedPackageResponse(BaseModel):
+    id: int
+    candidate_id: int
+    manifest: dict[str, Any]
+    code_sha256: str
+    package_sha256: str
+    recorded_at_utc: str
+
+    @classmethod
+    def from_record(cls, record: ApprovedPackageRecord) -> ApprovedPackageResponse:
+        return cls(
+            id=record.id,
+            candidate_id=record.candidate_id,
+            manifest=json.loads(record.manifest_json),
+            code_sha256=record.code_sha256,
+            package_sha256=record.package_sha256,
+            recorded_at_utc=record.recorded_at_utc,
+        )
+
+
+class AuditResultResponse(BaseModel):
+    id: int
+    approved_package_id: int
+    audit_hash: str
+    deals_sha256: str
+    terminal_id: str
+    account_login: int
+    account_kind: str
+    window_start_utc: str
+    window_end_utc: str
+    verdict: str
+    blocked_reason: str | None
+    comparison: dict[str, Any] | None
+    threshold_config: dict[str, Any]
+    deal_count: int
+    recorded_at_utc: str
+
+    @classmethod
+    def from_audit_result(cls, result: AuditResult) -> AuditResultResponse:
+        return cls(
+            id=result.id,
+            approved_package_id=result.approved_package_id,
+            audit_hash=result.audit_hash,
+            deals_sha256=result.deals_sha256,
+            terminal_id=result.terminal_id,
+            account_login=result.account_login,
+            account_kind=result.account_kind,
+            window_start_utc=result.window_start_utc,
+            window_end_utc=result.window_end_utc,
+            verdict=result.verdict,
+            blocked_reason=result.blocked_reason,
+            comparison=(
+                json.loads(result.comparison_json) if result.comparison_json is not None else None
+            ),
+            threshold_config=json.loads(result.threshold_config_json),
+            deal_count=result.deal_count,
+            recorded_at_utc=result.recorded_at_utc,
+        )
