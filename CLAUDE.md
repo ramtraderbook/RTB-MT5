@@ -46,28 +46,33 @@ guarantee. Flag it back instead.
 
 ## Stack
 
-- Python 3.12 or 3.13 (see "Toolchain" below — **not** 3.14).
+- Python 3.14 (see "Toolchain" below — the settled, cp314-validated pin).
 - `pydantic>=2` for schema validation (fail-closed on unknown terminal
   `mode`).
 - `PyYAML` for `config/terminals.yaml`.
 - `MetaTrader5` (official PyPI package) for MT5 API access.
 - `mcp` (official Python MCP SDK) for the tool server.
-- `pytest` + `ruff` for testing and linting.
-- Frontend (React) is deferred to Phase 8 — see `frontend/README.md`.
+- `fastapi` + `uvicorn` (Phase 8a web API), `mlflow` (Phase 8c tracking),
+  `skfolio` (Phase 8d portfolio) — all cp314-wheel-resolvable.
+- Frontend: React + Vite + TypeScript under `frontend/` (Phase 8b), with
+  its own Vitest test runner separate from `pytest`.
+- `pytest` + `ruff` for backend testing and linting.
 
 ## Toolchain
 
-- Pinned interpreter: `.python-version` = `3.12` (fallback `3.13` if
-  3.12 is unavailable). `pyproject.toml` sets
-  `requires-python = ">=3.12,<3.14"`.
-- **Do not** use a Python 3.14 host interpreter to create the project
-  venv, even if it happens to be the only one installed on a given
-  machine and even if a `cp314` wheel of `MetaTrader5` exists on PyPI.
-  The pin exists to keep the environment reproducible and aligned with
-  the interpreter versions this project has actually been validated
-  against; don't silently widen it just because a build succeeds once.
-- To set up: `py -3.12 -m venv .venv` (or `py -3.13 -m venv .venv` as
-  fallback), activate it, then `pip install -e ".[dev]"`.
+- Pinned interpreter: `.python-version` = `3.14`. `pyproject.toml` sets
+  `requires-python = ">=3.14,<3.15"` and `ruff` `target-version = "py314"`.
+  This is the SETTLED decision (see `docs/ARCHITECTURE.md`): cp314 wheels
+  were confirmed for every dependency — `MetaTrader5`, `pandas`/`numpy`,
+  `fastapi`/`uvicorn`, `mlflow` (+ `scikit-learn`/`scipy`/`pyarrow`), and
+  `skfolio` (+ `cvxpy`/`clarabel`) all resolve `--only-binary=:all:`.
+- **Do not silently widen or change the pin.** It keeps the environment
+  reproducible and aligned with the interpreter this project has been
+  validated against. Do not create the venv with a 3.13/3.15 host just
+  because it happens to be installed; use 3.14.
+- The venv lives at the project ROOT: `./.venv`. To set up:
+  `py -3.14 -m venv .venv`, activate it, then `pip install -e ".[dev]"`.
+  Run backend tooling via `./.venv/Scripts/python.exe` (Windows).
 
 ## How to run tests
 
@@ -77,14 +82,23 @@ pytest
 
 `pyproject.toml` configures `testpaths = ["backend/tests"]` and
 `pythonpath = ["backend/src"]`, so this works from the repository root
-with no extra flags. Tests marked `@pytest.mark.mt5live` (introduced in
-Phase 5) require a real running MT5 terminal and are excluded by default
-via `addopts = "-m 'not mt5live'"`.
+with no extra flags. Tests marked `@pytest.mark.mt5live` or
+`@pytest.mark.real_terminal` require a real running MT5 terminal and are
+excluded by default via `addopts = "-m 'not mt5live and not real_terminal'"`.
+Prefer the pinned interpreter explicitly:
+`./.venv/Scripts/python.exe -m pytest --ignore=backend/tests/test_mcp_server.py -q`
+(the `--ignore` avoids a collection error when the optional `mcp` package
+is absent from a given environment). The frontend has its own suite:
+`cd frontend && npm test` (Vitest), kept separate from `pytest`.
 
 ## Phase status
 
-See `docs/ROADMAP.md` for the authoritative table. Snapshot: Phase 1
-(Foundation & Safety Substrate) is in progress; PR1 (scaffolding,
-toolchain, orientation docs) is done. PR2-PR5 (read-only MT5 client,
-terminal registry, permissions model, MCP server + account-mode
-detection) are pending.
+See `docs/ROADMAP.md` for the authoritative table. Snapshot: **Phases 1-8
+are complete and archived** (Foundation, Strategy Tester, Persistence &
+Analytics, Campaign state machine + OOS lock, Robustness engines,
+Approved-package freezing, System-B audit tooling, and Phase 8 —
+web API + hardening + React shell + MLflow + skfolio). **Phase 9a**
+(the single-candidate System-A research-factory orchestrator driver) is
+also done, closing the input-binding follow-up. Remaining: 9b (candidate
+generation/optimization), 9c (unattended job/queue), and the gated
+real-terminal E2E runs.
