@@ -20,7 +20,7 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from rtb.registry.loader import load_registry
+from rtb.registry.loader import DuplicateTerminalIdError, load_registry
 from rtb.registry.models import Mode
 
 
@@ -128,6 +128,81 @@ class TestMissingRequiredFieldRejected:
         del entries[0]["mode"]
         config_path = _write_config(tmp_path, {"terminals": entries})
 
+        with pytest.raises(ValidationError):
+            load_registry(config_path)
+
+
+class TestDuplicateTerminalIdRejected:
+    """C1: two entries sharing an `id` must fail closed, not silently
+    last-writer-win. `get(id)` and iteration would otherwise disagree on
+    which terminal that id refers to."""
+
+    def test_duplicate_id_raises(self, tmp_path: Path) -> None:
+        entries = _valid_entries()
+        entries[1]["id"] = entries[0]["id"]  # research_02 now collides with research_01
+        config_path = _write_config(tmp_path, {"terminals": entries})
+
+        with pytest.raises(DuplicateTerminalIdError):
+            load_registry(config_path)
+
+
+class TestMalformedShapeRaisesValidationError:
+    """C3: malformed document shapes must raise the single documented
+    error type (`pydantic.ValidationError`), not a raw
+    `ValueError`/`TypeError`/`AttributeError` leaking from ad-hoc dict
+    access."""
+
+    def _write_raw(self, tmp_path: Path, text: str) -> Path:
+        config_path = tmp_path / "terminals.yaml"
+        config_path.write_text(text, encoding="utf-8")
+        return config_path
+
+    def test_non_mapping_document_raises_validation_error(self, tmp_path: Path) -> None:
+        config_path = self._write_raw(tmp_path, "- just\n- a\n- list\n")
+        with pytest.raises(ValidationError):
+            load_registry(config_path)
+
+    def test_scalar_list_entry_raises_validation_error(self, tmp_path: Path) -> None:
+        config_path = _write_config(tmp_path, {"terminals": ["just_a_scalar_string"]})
+        with pytest.raises(ValidationError):
+            load_registry(config_path)
+
+    def test_non_string_path_raises_validation_error(self, tmp_path: Path) -> None:
+        entries = _valid_entries()
+        entries[0]["path"] = 12345  # path must be a string
+        config_path = _write_config(tmp_path, {"terminals": entries})
+        with pytest.raises(ValidationError):
+            load_registry(config_path)
+
+    @pytest.mark.parametrize("scalar", ["false", "0", '""'])
+    def test_present_falsy_scalar_terminals_raises_validation_error(
+        self, tmp_path: Path, scalar: str
+    ) -> None:
+        """R2-1: a present-but-FALSY scalar `terminals` value must raise,
+        not be silently coerced into a valid empty registry via
+        `... or []`."""
+        config_path = self._write_raw(tmp_path, f"terminals: {scalar}\n")
+        with pytest.raises(ValidationError):
+            load_registry(config_path)
+
+    def test_empty_mapping_document_loads_empty_registry(self, tmp_path: Path) -> None:
+        """An empty mapping (terminals key absent) still loads an empty
+        registry — only a PRESENT falsy scalar is rejected."""
+        config_path = self._write_raw(tmp_path, "{}\n")
+        registry = load_registry(config_path)
+        assert len(registry) == 0
+
+    def test_null_terminals_loads_empty_registry(self, tmp_path: Path) -> None:
+        config_path = self._write_raw(tmp_path, "terminals:\n")
+        registry = load_registry(config_path)
+        assert len(registry) == 0
+
+    def test_unknown_top_level_key_raises_validation_error(self, tmp_path: Path) -> None:
+        """R2-2: a misspelled top-level key (`Terminals:`) must raise,
+        not load as a silently-empty registry."""
+        config_path = _write_config(
+            tmp_path, {"Terminals": _valid_entries()}  # capital T typo
+        )
         with pytest.raises(ValidationError):
             load_registry(config_path)
 
