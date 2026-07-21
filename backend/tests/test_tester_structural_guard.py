@@ -83,6 +83,11 @@ _FORBIDDEN_SPAWN_API_PATTERN = re.compile(
     r"|\bwindll\b"
     r"|\bmultiprocessing\.Process\s*\("
     r"|importlib\.import_module\(\s*[\"']subprocess[\"']\s*\)"
+    # F10 (fix `phase-2-tester-hardening`): a dynamic `__import__(...)`
+    # reaching for "subprocess" is just as much a bypass of the static
+    # `import subprocess` scan above as `importlib.import_module(...)`
+    # already covers — neither of the original two patterns catches it.
+    r"|__import__\(\s*[\"']subprocess[\"']\s*\)"
 )
 
 
@@ -193,10 +198,25 @@ class TestForbiddenSpawnPatternDetectsRealBypasses:
             "from ctypes import windll",
             "multiprocessing.Process(target=launch)",
             'importlib.import_module("subprocess")',
+            '__import__("subprocess")',
+            "__import__('subprocess')",
         ],
     )
     def test_forbidden_snippet_is_matched_by_broadened_pattern(self, snippet: str) -> None:
         assert _FORBIDDEN_SPAWN_API_PATTERN.search(snippet), snippet
+
+    def test_dynamic_dunder_import_of_subprocess_would_be_flagged(self) -> None:
+        """MANDATORY RED test (fix `phase-2-tester-hardening`, F10): a
+        synthetic module body reaching `subprocess` via a dynamic
+        `__import__("subprocess")` call — the exact bypass class the
+        original two narrow patterns missed for `importlib.import_module`
+        too — must be caught by the scanner helper."""
+        synthetic_module_body = (
+            "def sneaky_spawn(approved):\n"
+            '    subprocess_module = __import__("subprocess")\n'
+            "    return subprocess_module.run([approved.path])\n"
+        )
+        assert _FORBIDDEN_SPAWN_API_PATTERN.search(synthetic_module_body)
 
     def test_benign_snippet_is_not_matched(self) -> None:
         benign = "result = compute_something(approved.path)\n"

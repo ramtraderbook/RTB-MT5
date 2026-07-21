@@ -27,7 +27,7 @@ not `bool`, one of the 5 valid MT5 model values), they PASS (GREEN).
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 import pytest
@@ -165,3 +165,60 @@ class TestDefaultsStillConstructCleanly:
         assert config.deposit == 10000.0
         assert config.leverage == 100
         assert config.model == 1
+
+
+class TestFromToDateStrictValidation:
+    """MANDATORY RED tests (fix `phase-2-tester-hardening`, F7):
+    `from_date`/`to_date` are type-HINTED as `datetime.date` but
+    `__post_init__` never runtime-validated them, and
+    `_build_tester_ini_lines()` trusted `strftime()` output without
+    control-char checking — unlike the 6 string fields, which already
+    get that defense."""
+
+    def test_non_date_from_date_is_rejected(self, tmp_path: Path) -> None:
+        with pytest.raises(ConfigError, match="from_date"):
+            config_gen.BacktestConfig(**_valid_kwargs(tmp_path, from_date="2024-01-01"))
+
+    def test_non_date_to_date_is_rejected(self, tmp_path: Path) -> None:
+        with pytest.raises(ConfigError, match="to_date"):
+            config_gen.BacktestConfig(**_valid_kwargs(tmp_path, to_date="2024-06-01"))
+
+    def test_none_from_date_is_rejected(self, tmp_path: Path) -> None:
+        with pytest.raises(ConfigError, match="from_date"):
+            config_gen.BacktestConfig(**_valid_kwargs(tmp_path, from_date=None))
+
+    def test_malicious_strftime_subclass_is_rejected(self, tmp_path: Path) -> None:
+        """A hostile `date` SUBCLASS overriding `strftime()` to return a
+        control-character-carrying string must still be caught — the
+        `isinstance(value, date)` check alone is not enough, since a
+        real subclass passes it while still being able to render
+        arbitrary text via an overridden `strftime()`."""
+
+        class _HostileDate(date):
+            def strftime(self, _fmt: str) -> str:  # noqa: D102
+                return "2024.01.01\r\n[Common]\r\nLogin=5"
+
+        hostile = _HostileDate(2024, 1, 1)
+
+        with pytest.raises(ConfigError, match="from_date"):
+            config_gen.BacktestConfig(**_valid_kwargs(tmp_path, from_date=hostile))
+
+    def test_datetime_instance_is_accepted_as_a_date_subclass(self, tmp_path: Path) -> None:
+        config = config_gen.BacktestConfig(
+            **_valid_kwargs(
+                tmp_path,
+                from_date=datetime(2024, 1, 1, 9, 30),
+                to_date=datetime(2024, 6, 1, 17, 0),
+            )
+        )
+        assert config.from_date == datetime(2024, 1, 1, 9, 30)
+
+    def test_valid_dates_pass_through_and_render_in_ini(self, tmp_path: Path) -> None:
+        config = config_gen.BacktestConfig(**_valid_kwargs(tmp_path))
+        ini_path = tmp_path / "tester.ini"
+
+        config_gen.write_tester_ini(config, ini_path)
+
+        content = ini_path.read_text(encoding="utf-16-le")
+        assert "FromDate=2024.01.01" in content.splitlines()
+        assert "ToDate=2024.06.01" in content.splitlines()

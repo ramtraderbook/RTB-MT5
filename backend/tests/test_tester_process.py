@@ -73,6 +73,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -672,6 +673,45 @@ class TestSubprocessRunner:
         assert result.exit_code is None
 
 
+class TestMissingExecutableSurfacesAsProcessLaunchError:
+    """MANDATORY RED test (fix `phase-2-tester-hardening`, F4): the
+    `subprocess.Popen(...)` call previously sat OUTSIDE any `try:` in
+    `SubprocessRunner.run()`, so a non-existent executable (or another
+    OS-level spawn fault) raised a raw `FileNotFoundError`/`OSError`
+    that escaped the `ProcessLaunchError`/`CompileLaunchError` typed-
+    error contract `compile_ea()`/`run_backtest()` callers depend on.
+    Uses the REAL `SubprocessRunner` against a genuinely non-existent
+    path — no fake, no mock — to prove the actual `Popen` wiring is
+    fixed, not just a mocked substitute."""
+
+    def test_nonexistent_executable_raises_process_launch_error_not_raw_oserror(
+        self, tmp_path: Path
+    ) -> None:
+        runner = process.SubprocessRunner()
+        command = [
+            str(tmp_path / "this_executable_definitely_does_not_exist_rtb.exe"),
+            "/some:arg",
+        ]
+
+        with pytest.raises(ProcessLaunchError, match="this_executable_definitely_does_not_exist"):
+            runner.run(command, cwd=tmp_path, timeout=5)
+
+    def test_pid_is_never_registered_when_popen_itself_fails(self, tmp_path: Path) -> None:
+        """Guards the `_register_spawned_pid` ordering: a failed spawn
+        must never leave a phantom entry in `_SPAWNED_PIDS` — there is
+        no PID to register at all."""
+        process._SPAWNED_PIDS.clear()
+        runner = process.SubprocessRunner()
+        command = [str(tmp_path / "still_does_not_exist_rtb.exe")]
+
+        with pytest.raises(ProcessLaunchError):
+            runner.run(command, cwd=tmp_path, timeout=5)
+
+        assert process._SPAWNED_PIDS == {} or all(
+            not pids for pids in process._SPAWNED_PIDS.values()
+        )
+
+
 def _pid_is_running(pid: int) -> bool:
     """Test-only helper: is `pid` still a live process, per `tasklist`?
 
@@ -1236,6 +1276,201 @@ class TestPowerShellEnumerationFailsClosedOnFailure:
             lister.list_processes("terminal64.exe")
 
 
+class TestMalformedEnumerationRowFailsClosed:
+    """MANDATORY RED test (fix `phase-2-tester-hardening`, F6; hardened
+    R2-F6 after a confirmed availability regression). The prior
+    row-parsing loop silently `continue`d past a row lacking `"|"`, an
+    empty executable path, or a non-int PID. But the CIM query is
+    already filtered by `Name='<image_name>'`, so ANY non-empty row it
+    returns PROVES a matching image IS running — silently dropping a
+    STRUCTURALLY unparseable row (no `"|"` at all, a non-integer PID)
+    makes an unverifiable-but-non-empty result read as "nothing
+    running", the exact fail-OPEN class `ProcessEnumerationError`
+    exists elsewhere in this class to prevent. An EMPTY/whitespace
+    `ExecutablePath`, however, is NORMAL documented WMI behavior (a
+    process running as a different user, elevated, or exiting mid-scan)
+    — R2-F6 SKIPS such a row instead of raising, since a path-less row
+    can never be path-matched to our own target and the F6 fix's
+    original blanket raise instead hard-blocked every `launch()`
+    system-wide whenever an unrelated terminal64.exe install merely
+    happened to be running. Only a genuinely EMPTY `stdout` is the
+    OTHER legitimate "no processes" outcome."""
+
+    def test_row_missing_pipe_separator_raises_process_enumeration_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def _malformed(command, **_kwargs):
+            return subprocess.CompletedProcess(
+                command, 0, stdout="this is not a valid row at all\n", stderr=""
+            )
+
+        monkeypatch.setattr(process.subprocess, "run", _malformed)
+        lister = _REAL_POWERSHELL_PROCESS_LISTER()
+
+        with pytest.raises(ProcessEnumerationError):
+            lister.list_processes("terminal64.exe")
+
+    def test_row_with_empty_executable_path_is_skipped_not_raised(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """R2-F6: an empty `ExecutablePath` is normal WMI behavior for a
+        path-less row (different user/elevated/exiting) — SKIPPED, never
+        raised, since it can never be path-matched to our own target."""
+
+        def _empty_path_row(command, **_kwargs):
+            return subprocess.CompletedProcess(command, 0, stdout="4242|\n", stderr="")
+
+        monkeypatch.setattr(process.subprocess, "run", _empty_path_row)
+        lister = _REAL_POWERSHELL_PROCESS_LISTER()
+
+        assert lister.list_processes("terminal64.exe") == []
+
+    def test_empty_executable_path_row_excluded_among_well_formed_rows(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A path-less row must be dropped WITHOUT poisoning the rest of
+        an otherwise well-formed result."""
+
+        def _mixed(command, **_kwargs):
+            return subprocess.CompletedProcess(
+                command,
+                0,
+                stdout="4242|\n7777|C:/MT5/Research-02/terminal64.exe\n",
+                stderr="",
+            )
+
+        monkeypatch.setattr(process.subprocess, "run", _mixed)
+        lister = _REAL_POWERSHELL_PROCESS_LISTER()
+
+        assert lister.list_processes("terminal64.exe") == [
+            (7777, "C:/MT5/Research-02/terminal64.exe")
+        ]
+
+    def test_row_with_non_integer_pid_raises_process_enumeration_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def _malformed(command, **_kwargs):
+            return subprocess.CompletedProcess(
+                command, 0, stdout="not-a-pid|C:/MT5/Research-01/terminal64.exe\n", stderr=""
+            )
+
+        monkeypatch.setattr(process.subprocess, "run", _malformed)
+        lister = _REAL_POWERSHELL_PROCESS_LISTER()
+
+        with pytest.raises(ProcessEnumerationError):
+            lister.list_processes("terminal64.exe")
+
+    def test_one_malformed_row_among_well_formed_ones_still_fails_closed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A single unparseable row must poison the whole result — a
+        partial parse that silently drops just the bad row would still
+        under-report what is genuinely running."""
+
+        def _mixed(command, **_kwargs):
+            return subprocess.CompletedProcess(
+                command,
+                0,
+                stdout="4242|C:/MT5/Research-01/terminal64.exe\nmalformed-row-no-pipe\n",
+                stderr="",
+            )
+
+        monkeypatch.setattr(process.subprocess, "run", _mixed)
+        lister = _REAL_POWERSHELL_PROCESS_LISTER()
+
+        with pytest.raises(ProcessEnumerationError):
+            lister.list_processes("terminal64.exe")
+
+    def test_genuinely_empty_stdout_returns_empty_list_not_an_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The legitimate "nothing running" outcome — a truly empty
+        query result — must still return `[]`, never raise."""
+
+        def _empty(command, **_kwargs):
+            return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+        monkeypatch.setattr(process.subprocess, "run", _empty)
+        lister = _REAL_POWERSHELL_PROCESS_LISTER()
+
+        assert lister.list_processes("terminal64.exe") == []
+
+    def test_blank_lines_alone_return_empty_list_not_an_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Whitespace-only output (e.g. the query's own trailing
+        newline(s)) is not a row at all — still a legitimate empty
+        result, not a parse failure."""
+
+        def _blank(command, **_kwargs):
+            return subprocess.CompletedProcess(command, 0, stdout="\n\n  \n", stderr="")
+
+        monkeypatch.setattr(process.subprocess, "run", _blank)
+        lister = _REAL_POWERSHELL_PROCESS_LISTER()
+
+        assert lister.list_processes("terminal64.exe") == []
+
+    def test_well_formed_rows_still_parse_unchanged(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def _well_formed(command, **_kwargs):
+            return subprocess.CompletedProcess(
+                command,
+                0,
+                stdout=(
+                    "4242|C:/MT5/Research-01/terminal64.exe\n"
+                    "7777|C:/MT5/Research-02/terminal64.exe\n"
+                ),
+                stderr="",
+            )
+
+        monkeypatch.setattr(process.subprocess, "run", _well_formed)
+        lister = _REAL_POWERSHELL_PROCESS_LISTER()
+
+        result = lister.list_processes("terminal64.exe")
+
+        assert result == [
+            (4242, "C:/MT5/Research-01/terminal64.exe"),
+            (7777, "C:/MT5/Research-02/terminal64.exe"),
+        ]
+
+    def test_unrelated_null_path_terminal64_row_does_not_block_launch(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Regression test (R2-F6): an UNRELATED `terminal64.exe`
+        install sharing the same bare image name but reporting a NULL/
+        empty `ExecutablePath` (different user, elevated, or exiting
+        mid-scan) must never hard-block `launch()` against OUR OWN,
+        genuinely clear target — this is the exact cross-install
+        scenario the over-broad F6 `raise` regressed on: pre-F6 it was
+        `continue`d with zero effect, and the preflight only ever
+        matches conflicts by realpath-casefolded PATH (see
+        `_preflight_refuse_if_already_running`), so a path-less row can
+        never be attributed to our target in the first place."""
+        _identity_realpath(monkeypatch)
+        approved = _approved()
+
+        def _null_path_row(command, **_kwargs):
+            return subprocess.CompletedProcess(command, 0, stdout="9999|\n", stderr="")
+
+        monkeypatch.setattr(process.subprocess, "run", _null_path_row)
+        fake_runner = FakeRunner(
+            process.ProcessResult(exit_code=0, stdout="ok", stderr="", timed_out=False)
+        )
+
+        result = process.launch(
+            approved,
+            runner=fake_runner,
+            timeout=5,
+            cwd=tmp_path,
+            research_prefix=_RESEARCH_PREFIX,
+            process_lister=_REAL_POWERSHELL_PROCESS_LISTER(),
+        )
+
+        assert result.exit_code == 0
+        assert len(fake_runner.calls) == 1
+
+
 class TestImageNameValidationRejectsInjectionAttempts:
     """MANDATORY RED test (phase-4c review backlog, CONFIRMED-SEVERE
     fix #4): `image_name` was interpolated directly into the
@@ -1421,3 +1656,177 @@ class TestReadUtf16LeLog:
         content = process.read_utf16le_log(log_path)
 
         assert content != "0 errors, 0 warnings\n"
+
+
+class TestLaunchLockSerializesPreflightAndSpawn:
+    """MANDATORY tests (fix `phase-2-tester-hardening`, F8): a
+    module-level lock now serializes the already-running-terminal
+    preflight check against the spawn (`Popen`) + PID-registration step
+    that follows it, hardening the check-then-act sequence against a
+    future concurrent caller (the current design is single-caller in
+    production, so this is defense in depth, not a reachable production
+    race today — see `process._LAUNCH_LOCK`'s own docstring). A fully
+    deterministic PROOF of cross-thread mutual exclusion IS feasible
+    here (unlike some other concurrency concerns in this module) because
+    `SubprocessRunner.run()`'s spawn+registration critical section can
+    be genuinely blocked by holding the SAME real `threading.Lock` from
+    another thread — no timing-dependent sleep/poll race needed."""
+
+    def test_lock_object_exists_and_is_a_real_threading_lock(self) -> None:
+        assert isinstance(process._LAUNCH_LOCK, type(threading.Lock()))
+
+    def test_subprocess_runner_spawn_blocks_while_lock_is_externally_held(
+        self, tmp_path: Path
+    ) -> None:
+        runner = process.SubprocessRunner()
+        worker_started = threading.Event()
+        worker_finished = threading.Event()
+        results: dict[str, process.ProcessResult] = {}
+
+        def _worker() -> None:
+            worker_started.set()
+            # Blocks here until the main thread below releases
+            # `_LAUNCH_LOCK` — proving `SubprocessRunner.run()` really
+            # does acquire the SAME module-level lock around its own
+            # spawn+registration step.
+            results["result"] = runner.run(
+                [sys.executable, "-c", "print('ok')"], cwd=tmp_path, timeout=10
+            )
+            worker_finished.set()
+
+        process._LAUNCH_LOCK.acquire()
+        try:
+            thread = threading.Thread(target=_worker)
+            thread.start()
+            assert worker_started.wait(timeout=5), "worker thread never started"
+            # The worker must NOT have completed (spawned+registered)
+            # while this thread still holds the lock.
+            assert not worker_finished.wait(timeout=0.5), (
+                "SubprocessRunner.run() spawned while _LAUNCH_LOCK was "
+                "externally held — the spawn+registration critical "
+                "section is not actually serialized by the lock."
+            )
+        finally:
+            process._LAUNCH_LOCK.release()
+
+        thread.join(timeout=5)
+        assert worker_finished.is_set()
+        assert results["result"].exit_code == 0
+
+    def test_launch_holds_the_lock_across_the_preflight_check(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """`launch()` itself must hold `_LAUNCH_LOCK` while running the
+        already-running-terminal preflight — proven by having the
+        injected `ProcessLister` assert the lock is already held (i.e.
+        NOT acquirable non-blocking) at the moment it is called."""
+        _identity_realpath(monkeypatch)
+        approved = _approved()
+        lock_was_held_during_preflight: list[bool] = []
+
+        class _AssertingLister:
+            def list_processes(self, image_name: str) -> list[tuple[int, str]]:
+                # `Lock.acquire(blocking=False)` returns `False`
+                # immediately if the lock is already held elsewhere —
+                # here, by `launch()` itself, on this SAME thread. A
+                # plain `threading.Lock` is non-reentrant, so this
+                # would deadlock if `launch()` were NOT already holding
+                # it when this callback runs; `acquire(blocking=False)`
+                # avoids that risk while still proving the lock state.
+                acquired = process._LAUNCH_LOCK.acquire(blocking=False)
+                if acquired:
+                    process._LAUNCH_LOCK.release()
+                lock_was_held_during_preflight.append(not acquired)
+                return []
+
+        fake_runner = FakeRunner(
+            process.ProcessResult(exit_code=0, stdout="", stderr="", timed_out=False)
+        )
+
+        process.launch(
+            approved,
+            runner=fake_runner,
+            cwd=tmp_path,
+            timeout=5,
+            research_prefix=_RESEARCH_PREFIX,
+            process_lister=_AssertingLister(),
+        )
+
+        assert lock_was_held_during_preflight == [True]
+
+    def test_lock_is_released_before_the_bounded_own_pid_wait_begins(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """MANDATORY regression test (fix `phase-2-tester-hardening`,
+        R2-F8, both judges CONFIRMED — one CRITICAL): `_LAUNCH_LOCK`
+        must NOT be held across the bounded (up to ~30s) own-pid wait
+        that `_preflight_refuse_if_already_running` may trigger —
+        proven by a SECOND thread genuinely acquiring the lock while
+        the FIRST thread's `launch()` call is blocked inside that
+        wait's `lister.list_processes()` callback. Uses a real
+        `threading.Event` for deterministic synchronization — no
+        sleep-polling, and `time.sleep`/`time.monotonic` are faked so
+        the wait's own internal bookkeeping never actually waits real
+        wall-clock time; only the lister callback itself blocks."""
+        _identity_realpath(monkeypatch)
+        _patch_fake_clock(monkeypatch)
+        approved = _approved()
+        process._register_spawned_pid(approved.path, 6161)
+
+        entered_wait_poll = threading.Event()
+        release_wait_poll = threading.Event()
+        call_count = {"n": 0}
+
+        class _BlockingDuringWaitLister:
+            def list_processes(self, image_name: str) -> list[tuple[int, str]]:
+                call_count["n"] += 1
+                if call_count["n"] == 1:
+                    # The FAST enumerate-and-classify preflight check —
+                    # still under `_LAUNCH_LOCK` at this point.
+                    return [(6161, approved.path)]
+                # Every subsequent call comes from
+                # `_wait_for_own_pid_to_free`'s bounded poll, which must
+                # run OUTSIDE the lock (R2-F8).
+                entered_wait_poll.set()
+                assert release_wait_poll.wait(timeout=5), "test deadlocked"
+                return []
+
+        fake_runner = FakeRunner(
+            process.ProcessResult(exit_code=0, stdout="", stderr="", timed_out=False)
+        )
+        results: dict[str, process.ProcessResult] = {}
+
+        def _worker() -> None:
+            results["result"] = process.launch(
+                approved,
+                runner=fake_runner,
+                timeout=5,
+                cwd=tmp_path,
+                research_prefix=_RESEARCH_PREFIX,
+                process_lister=_BlockingDuringWaitLister(),
+            )
+
+        thread = threading.Thread(target=_worker)
+        thread.start()
+
+        assert entered_wait_poll.wait(timeout=5), "worker never reached the own-pid wait"
+
+        # The lock must be acquirable HERE, from the MAIN thread, while
+        # the worker thread is still blocked inside the own-pid wait —
+        # proving `launch()` already released `_LAUNCH_LOCK` before/for
+        # that wait, rather than holding it across the whole ~30s bound.
+        acquired = process._LAUNCH_LOCK.acquire(blocking=False)
+        try:
+            assert acquired, (
+                "_LAUNCH_LOCK was still held while the worker thread was "
+                "blocked inside the bounded own-pid wait — the wait must "
+                "run OUTSIDE the lock (R2-F8)."
+            )
+        finally:
+            if acquired:
+                process._LAUNCH_LOCK.release()
+
+        release_wait_poll.set()
+        thread.join(timeout=5)
+        assert not thread.is_alive(), "worker thread never completed"
+        assert results["result"].exit_code == 0

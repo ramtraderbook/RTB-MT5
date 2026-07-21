@@ -30,9 +30,10 @@ Given `approved`, this function:
 2. Relativizes `ex5_path` against the terminal's own `MQL5\\Experts`
    directory (see "Real-terminal compatibility fixes").
 3. Builds a `config_gen.BacktestConfig` and writes a tester-section-only
-   `.ini` (`config_gen.write_tester_ini()`) plus, if EA `inputs` were
-   given, a `.set` file (`config_gen.write_ea_set_file()`) into that
-   job directory.
+   `.ini` (`config_gen.write_tester_ini()`) into the job directory. If
+   EA `inputs` were given, also writes a `.set` file
+   (`config_gen.write_ea_set_file()`) — see "EA inputs (`.set`) wiring"
+   below for WHERE, which is NOT the job directory.
 4. Calls `process.launch(approved, args=["/config:<ini>"], ...)`.
    Unlike PR3's MetaEditor, the research terminal's exit code in
    tester mode IS a meaningful success/failure signal (donor
@@ -102,11 +103,35 @@ to incident Engram `rtb-mt5/terminal-isolation-process-kill`:
    file, never raised as `BacktestError` — the copy already succeeded,
    so a successful backtest is never reported as failed over
    after-the-fact housekeeping.
-3. **Absolute paths.** The job directory and the `.ini`/`.set` paths
-   built from it are always absolute (job directory made absolute the
-   same way `process.launch()` does — see that module's docstring),
-   so the `/config:<ini_path>` argument handed to the terminal is
-   never relative.
+3. **Absolute paths.** The job directory and the `.ini` path built from
+   it are always absolute (job directory made absolute the same way
+   `process.launch()` does — see that module's docstring), so the
+   `/config:<ini_path>` argument handed to the terminal is never
+   relative.
+
+## EA inputs (`.set`) wiring (fix `phase-2-tester-hardening`, F1)
+
+MT5's Strategy Tester loads EA inputs ONLY via an `ExpertParameters=
+<setfilename>` key inside the tester `.ini`, resolved relative to the
+terminal data directory's `MQL5\\Profiles\\Tester\\` folder — never the
+job's own working directory. A prior version of this module wrote a
+`.set` file into the job directory but never emitted
+`ExpertParameters=` at all, so every backtest silently ran with
+compiled EA defaults regardless of `inputs=`.
+
+When `inputs` is non-empty, `run_backtest()` now writes the `.set` file
+to `<terminal_dir>/MQL5/Profiles/Tester/<unique_name>.set` (parents
+created as needed; `<unique_name>` is a fresh `rtb_<uuid8>` per run, so
+concurrent runs against the same terminal can never collide) and sets
+`BacktestConfig.expert_parameters` to that bare filename, so
+`config_gen._build_tester_ini_lines()` emits the `ExpertParameters=`
+line. When `inputs` is empty (the common case), NEITHER the
+`ExpertParameters=` line NOR any `.set` file is written — input-less
+runs are byte-for-byte unchanged from before this fix. After the run
+(success or failure), the written `Profiles\\Tester` `.set` file is
+best-effort deleted (`unlink(missing_ok=True)`, same discipline as the
+report-artifact cleanup above) — it is scratch state for a single run,
+not something that should accumulate in the terminal's own directory.
 """
 
 from __future__ import annotations
@@ -120,15 +145,21 @@ from pathlib import Path
 
 from rtb.tester import process
 from rtb.tester.config_gen import BacktestConfig, write_ea_set_file, write_tester_ini
-from rtb.tester.errors import BacktestError, ProcessLaunchError
+from rtb.tester.errors import BacktestError, ConfigError, ProcessLaunchError
 from rtb.tester.guard import DEFAULT_RESEARCH_PREFIX, ApprovedTarget
 
 __all__ = ["run_backtest"]
 
 _INI_FILENAME = "tester.ini"
-_SET_FILENAME = "tester.set"
 _REPORT_FILENAME = "report.htm"
 _EXPERTS_SUBDIR = Path("MQL5") / "Experts"
+# Where MT5 actually resolves an `ExpertParameters=<name>.set` `.ini`
+# value from — relative to the terminal's OWN data directory, never the
+# job's working directory (fix `phase-2-tester-hardening`, F1). The
+# job-dir `tester.set` this module previously wrote was NEVER read by
+# MT5 at all — `ExpertParameters=` was never emitted in the `.ini` in
+# the first place, so every EA `inputs=` value was silently ignored.
+_PROFILES_TESTER_SUBDIR = Path("MQL5") / "Profiles" / "Tester"
 
 
 def _relativize_expert(ex5_path: str | Path, terminal_dir: Path) -> str:
@@ -253,82 +284,161 @@ def run_backtest(
     report_name = f"report_{uuid.uuid4().hex[:8]}"
 
     ini_path = job_dir / _INI_FILENAME
-    set_path = job_dir / _SET_FILENAME
 
-    config = BacktestConfig(
-        expert=expert_relative,
-        symbol=symbol,
-        symbol_suffix=symbol_suffix,
-        period=period,
-        from_date=from_date,
-        to_date=to_date,
-        report=report_name,
-        deposit=deposit,
-        currency=currency,
-        leverage=leverage,
-        model=model,
-    )
-    write_tester_ini(config, ini_path)
-    write_ea_set_file(inputs or {}, set_path)
+    # F1: EA inputs (`.set`) wiring — see this module's docstring, "EA
+    # inputs (`.set`) wiring", for the full rationale. Only written (and
+    # only referenced from the `.ini` via `expert_parameters`) when
+    # `inputs` is genuinely non-empty, so an input-less run's generated
+    # `.ini` is byte-for-byte unchanged from before this fix.
+    effective_inputs = inputs or {}
+    profile_set_path: Path | None = None
+    expert_parameters: str | None = None
+    if effective_inputs:
+        set_basename = f"rtb_{uuid.uuid4().hex[:8]}"
+        profiles_tester_dir = terminal_dir / _PROFILES_TESTER_SUBDIR
+        profile_set_path = profiles_tester_dir / f"{set_basename}.set"
+        expert_parameters = f"{set_basename}.set"
 
     try:
-        # Unlike PR3's MetaEditor (whose exit code is a compiled-file
-        # COUNT), the research terminal's exit code in tester mode IS
-        # a meaningful success/failure signal (donor convention) — the
-        # default `check_exit_code=True` is correct here, so a
-        # non-zero exit already raises `ProcessLaunchError` below.
-        process.launch(
-            approved,
-            runner=runner,
-            args=[f"/config:{ini_path}"],
-            cwd=job_dir,
-            timeout=timeout,
-            research_prefix=research_prefix,
-            jobs_root=jobs_root,
-            portable=portable,
-        )
-    except ProcessLaunchError as exc:
-        raise BacktestError(
-            f"backtest run for {ex5_path!r} on {symbol!r} failed: {exc}"
-        ) from exc
-
-    produced_report = terminal_dir / f"{report_name}.htm"
-    if not produced_report.exists():
-        raise BacktestError(
-            f"backtest run for {ex5_path!r} on {symbol!r} completed but "
-            f"produced no report at {produced_report!r} (resolved against "
-            "the terminal's own data directory — a portable-install "
-            "terminal writes a bare Report= name there, never to an "
-            "absolute path or the job's working directory); the exit "
-            "code alone is never trusted — this is reported as a "
-            "failure, not a silent success."
-        )
-
-    report_path = job_dir / _REPORT_FILENAME
-    try:
-        shutil.copyfile(produced_report, report_path)
-    except OSError as exc:
-        raise BacktestError(
-            f"backtest run for {ex5_path!r} on {symbol!r} produced a "
-            f"report at {produced_report!r} but it could not be copied "
-            f"to {report_path!r}: {exc}"
-        ) from exc
-
-    # Sibling chart artifacts (e.g. `<name>-hst.png`, `<name>-mfemae.png`)
-    # MT5 writes alongside the report in the same data directory —
-    # copied out for the caller's convenience, never parsed as metrics.
-    copied_artifacts: list[Path] = []
-    for artifact in terminal_dir.glob(f"{report_name}*.png"):
-        destination = job_dir / artifact.name
         try:
-            shutil.copyfile(artifact, destination)
+            config = BacktestConfig(
+                expert=expert_relative,
+                symbol=symbol,
+                symbol_suffix=symbol_suffix,
+                period=period,
+                from_date=from_date,
+                to_date=to_date,
+                report=report_name,
+                deposit=deposit,
+                currency=currency,
+                leverage=leverage,
+                model=model,
+                expert_parameters=expert_parameters,
+            )
+            try:
+                write_tester_ini(config, ini_path)
+            except OSError as exc:
+                # P1 (fix `phase-2-tester-hardening`): `write_tester_ini()`
+                # can itself raise a plain `OSError` (permission denied,
+                # disk full, an AV/indexer lock on Windows) independently
+                # of the `.set` write below — this is its OWN try/except
+                # so the resulting `BacktestError` message always names
+                # the file that actually failed to write (`ini_path`),
+                # never misattributing an `.ini` failure to the `.set`
+                # path (which is `None` on a no-inputs run).
+                raise BacktestError(
+                    f"backtest .ini file for {ex5_path!r} on {symbol!r} "
+                    f"could not be written at {ini_path!r}: {exc}"
+                ) from exc
+            if profile_set_path is not None:
+                profile_set_path.parent.mkdir(parents=True, exist_ok=True)
+                write_ea_set_file(effective_inputs, profile_set_path)
+        except (ConfigError, ValueError) as exc:
+            # F5: `BacktestConfig(...)`/`write_tester_ini()`/
+            # `write_ea_set_file()` can raise `ConfigError` (CRLF/injection,
+            # or an invalid deposit/leverage/model/date field) or a bare
+            # `ValueError` (`_assert_tester_only_keys()`'s allowlist check) —
+            # previously untyped and able to escape past a caller that only
+            # catches `BacktestError`. Re-raised here as this module's own
+            # typed failure, same discipline as the `ProcessLaunchError`
+            # mapping below. Deliberately narrower than a bare `except
+            # Exception` — a `TypeError` (e.g. the `approved` contract check
+            # above) must still propagate unwrapped.
+            raise BacktestError(
+                f"backtest config for {ex5_path!r} on {symbol!r} could not be "
+                f"built: {exc}"
+            ) from exc
+        except OSError as exc:
+            # R2-F1: `profile_set_path.parent.mkdir()`/
+            # `write_ea_set_file()` can also raise a plain `OSError`
+            # (permission denied, disk full, an AV/indexer lock on
+            # Windows) — previously untyped and able to escape past a
+            # caller that only catches `BacktestError`, breaking the very
+            # contract F5 (above) tightened for every other IO operation
+            # in this function. Re-raised here as this module's own typed
+            # failure; this whole block now lives inside the SAME outer
+            # `try`/`finally` as the launch/report stage below, so its
+            # `finally` best-effort cleanup also covers a partially
+            # written `.set` file left behind by this failure. P1 (fix
+            # `phase-2-tester-hardening`): `write_tester_ini()`'s own
+            # `OSError` is now caught and mapped separately above, so this
+            # handler only ever fires for the `.set` write below it and
+            # `profile_set_path` is always accurate here.
+            raise BacktestError(
+                f"backtest .set file for {ex5_path!r} on {symbol!r} could "
+                f"not be written at {profile_set_path!r}: {exc}"
+            ) from exc
+
+        try:
+            # Unlike PR3's MetaEditor (whose exit code is a compiled-file
+            # COUNT), the research terminal's exit code in tester mode IS
+            # a meaningful success/failure signal (donor convention) — the
+            # default `check_exit_code=True` is correct here, so a
+            # non-zero exit already raises `ProcessLaunchError` below.
+            process.launch(
+                approved,
+                runner=runner,
+                args=[f"/config:{ini_path}"],
+                cwd=job_dir,
+                timeout=timeout,
+                research_prefix=research_prefix,
+                jobs_root=jobs_root,
+                portable=portable,
+            )
+        except ProcessLaunchError as exc:
+            raise BacktestError(
+                f"backtest run for {ex5_path!r} on {symbol!r} failed: {exc}"
+            ) from exc
+
+        produced_report = terminal_dir / f"{report_name}.htm"
+        if not produced_report.exists():
+            raise BacktestError(
+                f"backtest run for {ex5_path!r} on {symbol!r} completed but "
+                f"produced no report at {produced_report!r} (resolved against "
+                "the terminal's own data directory — a portable-install "
+                "terminal writes a bare Report= name there, never to an "
+                "absolute path or the job's working directory); the exit "
+                "code alone is never trusted — this is reported as a "
+                "failure, not a silent success."
+            )
+
+        report_path = job_dir / _REPORT_FILENAME
+        try:
+            shutil.copyfile(produced_report, report_path)
         except OSError as exc:
             raise BacktestError(
-                f"backtest run for {ex5_path!r} on {symbol!r} produced "
-                f"chart artifact {artifact!r} but it could not be "
-                f"copied to {destination!r}: {exc}"
+                f"backtest run for {ex5_path!r} on {symbol!r} produced a "
+                f"report at {produced_report!r} but it could not be copied "
+                f"to {report_path!r}: {exc}"
             ) from exc
-        copied_artifacts.append(artifact)
+
+        # Sibling chart artifacts (e.g. `<name>-hst.png`, `<name>-mfemae.png`)
+        # MT5 writes alongside the report in the same data directory —
+        # copied out for the caller's convenience, never parsed as metrics.
+        copied_artifacts: list[Path] = []
+        for artifact in terminal_dir.glob(f"{report_name}*.png"):
+            destination = job_dir / artifact.name
+            try:
+                shutil.copyfile(artifact, destination)
+            except OSError as exc:
+                raise BacktestError(
+                    f"backtest run for {ex5_path!r} on {symbol!r} produced "
+                    f"chart artifact {artifact!r} but it could not be "
+                    f"copied to {destination!r}: {exc}"
+                ) from exc
+            copied_artifacts.append(artifact)
+    finally:
+        # F1 cleanup: the `Profiles\Tester` `.set` file is per-run
+        # scratch state, never meant to accumulate in the terminal's own
+        # directory — best-effort ONLY (same discipline as the report/
+        # PNG originals cleanup below): a transient failure to remove it
+        # (e.g. a Windows AV/indexer lock) must never mask/override
+        # whatever this function is already raising or about to return.
+        if profile_set_path is not None:
+            try:
+                profile_set_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     # Delete the originals out of the terminal's own install/data
     # directory now that they are safely copied into the job dir

@@ -97,6 +97,7 @@ it simply never matches the `"Deals"` sole-non-empty-cell marker rule.
 from __future__ import annotations
 
 import codecs
+import math
 import re
 from dataclasses import dataclass
 from datetime import datetime
@@ -459,16 +460,51 @@ def _extract_metric_pairs(row: list[str]) -> dict[str, str]:
     return pairs
 
 
+# A plain decimal-number shape, broadened by R2-A4 to cover every
+# legitimate numeric shape bare `float()` accepts: optional leading
+# sign (`+`/`-`), an integer or fractional mantissa (including a bare
+# fraction like ".5"), and an optional scientific-notation exponent
+# (e.g. "1.5e-05"). Still deliberately NOT everything bare `float()`
+# accepts (fix `phase-2-tester-hardening`, F2): "nan"/"inf"/"infinity"
+# (case-insensitively, with or without a sign) and underscore-grouped
+# literals ("1_000") are still rejected — none of which is a genuine
+# MT5-rendered report value, and a non-finite metric silently
+# propagating into `BacktestMetrics` would be a much more confusing
+# failure downstream than a clear, immediate `ReportParseError` here.
+_STRICT_DECIMAL_PATTERN = re.compile(r"^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$")
+
+
 def _parse_float(value: str, *, field: str, path: object) -> float:
     normalized = value
     for separator in _THOUSANDS_SEPARATOR_CHARS:
         normalized = normalized.replace(separator, "")
+    stripped = normalized.strip()
+    if not _STRICT_DECIMAL_PATTERN.match(stripped):
+        raise ReportParseError(
+            f"report at {path!r} has an unparseable {field} value {value!r}: "
+            "expected a plain decimal number (optional leading '+'/'-' "
+            "sign, an integer, fractional, or bare-fraction mantissa e.g. "
+            "'.5', with an optional scientific-notation exponent e.g. "
+            "'1.5e-05') — 'nan'/'inf'/'infinity' and underscore-grouped "
+            "numbers are never a recognized shape here, matching the "
+            "sibling integer-metric parser's own shape-validation "
+            "discipline."
+        )
     try:
-        return float(normalized)
+        parsed = float(stripped)
     except ValueError as exc:
         raise ReportParseError(
             f"report at {path!r} has an unparseable {field} value {value!r}: {exc}"
         ) from exc
+    if not math.isfinite(parsed):
+        # Defense in depth: the strict shape regex above should already
+        # make this unreachable (no digit sequence float()-parses to a
+        # non-finite value), but a non-finite metric must never slip
+        # through silently if that assumption is ever wrong.
+        raise ReportParseError(
+            f"report at {path!r} has a non-finite {field} value {value!r}."
+        )
+    return parsed
 
 
 # A plain integer, EITHER fully ungrouped (`"1234"`) OR

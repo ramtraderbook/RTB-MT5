@@ -857,3 +857,63 @@ class TestCompileInvokesMetaeditorViaProcessLaunch:
         assert call.command[1] == f"/compile:{mq5_path}"
         assert call.command[2] == f"/log:{tmp_path / 'job' / 'compile.log'}"
         assert call.timeout == 30
+
+
+class TestMq5PathIsAbsolutized:
+    """MANDATORY RED test (fix `phase-2-tester-hardening`, F3):
+    `mq5_path` must be absolutized before use, mirroring `job_dir`
+    immediately above it — otherwise the derived `ex5_path` and its
+    unlink/exists checks run against the Python process's own cwd,
+    while a REAL MetaEditor process resolves the (still relative)
+    `/compile:` argument against `cwd=job_dir` (a real subprocess's own
+    resolution semantics, faithfully mirrored here by
+    `RealisticFakeCompileRunner`, same double
+    `TestJobDirAbsolutizedForRealSubprocessCompatibility` above uses for
+    the sibling `job_dir` bug)."""
+
+    def test_relative_mq5_path_produces_absolute_compile_arg_and_correct_ex5_check(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _identity_realpath(monkeypatch)
+        approved = _approved()
+        source_dir = tmp_path / "ea_source"
+        source_dir.mkdir()
+        (source_dir / "MyEA.mq5").write_text("// ea source", encoding="utf-8")
+
+        # A DIFFERENT cwd than `job_dir` -- mirrors a caller invoking
+        # compile_ea() with a relative source path from an arbitrary
+        # process working directory.
+        monkeypatch.chdir(source_dir)
+        relative_mq5_path = Path("MyEA.mq5")
+        job_dir = tmp_path / "job"
+
+        fake_runner = RealisticFakeCompileRunner(
+            log_content="0 errors, 0 warnings\n", write_ex5=True
+        )
+
+        ex5_path = tester_compile.compile_ea(
+            approved,
+            relative_mq5_path,
+            runner=fake_runner,
+            cwd=job_dir,
+            research_prefix=_RESEARCH_PREFIX,
+            timeout=30,
+        )
+
+        call = fake_runner.calls[0]
+        compile_arg = next(arg for arg in call.command if arg.startswith("/compile:"))
+        compiled_path_argument = Path(compile_arg.removeprefix("/compile:"))
+        assert compiled_path_argument.is_absolute(), (
+            "compile_ea() handed the runner a RELATIVE /compile: path -- "
+            "a real MetaEditor process resolves it against cwd=job_dir, "
+            "never the Python process's own (different) cwd."
+        )
+        assert compiled_path_argument == source_dir / "MyEA.mq5"
+
+        # The returned ex5_path (and the artifact compile_ea() itself
+        # verified) must be the SAME absolute location the fake runner
+        # actually wrote the .ex5 to -- proving the ex5 cleanup/exists
+        # checks target the absolute, not the relative, location.
+        assert ex5_path == (source_dir / "MyEA.mq5").with_suffix(".ex5")
+        assert ex5_path.is_absolute()
+        assert ex5_path.exists()

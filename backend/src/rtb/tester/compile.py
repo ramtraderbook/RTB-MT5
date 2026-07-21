@@ -217,7 +217,13 @@ def compile_ea(
     job_dir = (Path(cwd) if cwd is not None else Path(jobs_root) / str(uuid.uuid4())).absolute()
     job_dir.mkdir(parents=True, exist_ok=True)
 
-    mq5_path = Path(mq5_path)
+    # Absolutized (fix `phase-2-tester-hardening`, F3), same pattern as
+    # `job_dir` immediately above: otherwise `mq5_path` (and the
+    # derived `ex5_path`/its unlink+exists checks) stay relative to the
+    # Python process's own cwd, while MetaEditor resolves `/compile:`
+    # against `cwd=job_dir` — a relative `mq5_path` then desyncs the
+    # two, checking existence/cleanup against the wrong location.
+    mq5_path = Path(mq5_path).absolute()
     # A non-`.mq5` source is a caller contract violation. Validate it
     # HERE (not only at the driver's `_step_generated` binding check) so
     # EVERY caller is protected — otherwise a caller passing an existing

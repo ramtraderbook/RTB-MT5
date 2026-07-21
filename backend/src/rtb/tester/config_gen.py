@@ -9,9 +9,11 @@ MetaEditor executable-name literal (standing structural gate in
 
 `write_tester_ini()` writes a single `[Tester]` section (design's Key
 Contracts, donor pattern from psyb0t/mt5-httpapi) containing ONLY:
-`Expert`, `Symbol`, `Period`, `Model`, `FromDate`, `ToDate`, `Deposit`,
-`Currency`, `Leverage`, `Report`, `ReplaceReport=1`,
-`ShutdownTerminal=1`. There is NO parameter anywhere on `BacktestConfig`
+`Expert`, `ExpertParameters` (only emitted when EA `inputs` were given —
+fix `phase-2-tester-hardening`, F1), `Symbol`, `Period`, `Model`,
+`FromDate`, `ToDate`, `Deposit`, `Currency`, `Leverage`, `Report`,
+`ReplaceReport=1`, `ShutdownTerminal=1`. There is NO parameter anywhere
+on `BacktestConfig`
 or `write_tester_ini()` through which a caller can inject a
 `Login`/`Password`/`Server` (live-account credential) key or an
 `AutoTrading`/`EnableAutoTrading`/`TradeAllowed` (live-trading-enabling)
@@ -144,6 +146,50 @@ def _reject_invalid_model(value: object) -> None:
             "generated .ini."
         )
 
+
+def _reject_invalid_date_field(field: str, value: object) -> None:
+    """Fail-closed runtime validation for `BacktestConfig.from_date`/
+    `.to_date` (fix `phase-2-tester-hardening`, F7). These are
+    type-HINTED as `datetime.date`, but Python dataclasses do not
+    enforce type hints at runtime — a caller could pass an arbitrary
+    object. Requires a genuine `datetime.date` instance
+    (`datetime.datetime` is deliberately ACCEPTED — it is a `date`
+    subclass and `strftime()` on it is safe), then, defense in depth,
+    runs `_reject_control_characters()` on the exact rendered
+    `strftime(_DATE_FORMAT)` text: a hostile `date` SUBCLASS could
+    override `strftime()` itself to return a control-character-carrying
+    string, which would otherwise be interpolated verbatim into the
+    generated `.ini`'s `FromDate=`/`ToDate=` line — the same CRLF/INI
+    injection class the 6 string fields already defend against."""
+    if not isinstance(value, date):
+        raise ConfigError(
+            f"refusing to build tester config: field {field!r} must be a "
+            f"real datetime.date (datetime.datetime is accepted, it is a "
+            f"date subclass), got {value!r} ({type(value).__name__})."
+        )
+    _reject_control_characters(field, value.strftime(_DATE_FORMAT))
+
+
+def _reject_non_bare_expert_parameters(value: str) -> None:
+    """Fail-closed defense in depth for `BacktestConfig.expert_parameters`
+    (P2, fix `phase-2-tester-hardening`): this module's docstring
+    ("F1: EA inputs (`.set`) wiring") documents `ExpertParameters=` as a
+    BARE `.set` filename, resolved by MT5 relative to the terminal's
+    own `MQL5\\Profiles\\Tester\\` directory — never a path. Previously
+    only control characters were rejected here, leaving a path
+    separator or `..` traversal segment free to reach the generated
+    `.ini` unchecked. Rejects any value containing a path separator
+    (`/` or `\\`) or a `..` traversal segment, on TOP of the existing
+    control-character check."""
+    if "/" in value or "\\" in value or ".." in value:
+        raise ConfigError(
+            f"refusing to build tester config: field 'expert_parameters' "
+            f"must be a bare .set filename, got {value!r}; an "
+            "ExpertParameters value must be a bare .set filename resolved "
+            "under MQL5\\Profiles\\Tester, never a path/traversal."
+        )
+
+
 # Positive allowlist of every key `write_tester_ini()` may ever emit.
 # Any other key — including every live-account/credential or
 # live-trading-enabling key — is refused by `_assert_tester_only_keys()`
@@ -151,6 +197,7 @@ def _reject_invalid_model(value: object) -> None:
 _ALLOWED_TESTER_INI_KEYS = frozenset(
     {
         "Expert",
+        "ExpertParameters",
         "Symbol",
         "Period",
         "Model",
@@ -187,6 +234,13 @@ class BacktestConfig:
     currency: str = "USD"
     leverage: int = 100
     model: int = 1
+    # Bare `.set` filename (no path), resolved by MT5 relative to the
+    # terminal's own `MQL5\Profiles\Tester\` directory — the ONLY way
+    # the Strategy Tester actually loads EA inputs (fix
+    # `phase-2-tester-hardening`, F1). `None` (the default) omits the
+    # `ExpertParameters=` line entirely, leaving input-less runs
+    # unchanged.
+    expert_parameters: str | None = None
 
     @property
     def full_symbol(self) -> str:
@@ -210,15 +264,29 @@ class BacktestConfig:
         reach `_build_tester_ini_lines()` unchecked."""
         for field_name in ("expert", "symbol", "symbol_suffix", "period", "report", "currency"):
             _reject_control_characters(field_name, getattr(self, field_name))
+        if self.expert_parameters is not None:
+            _reject_control_characters("expert_parameters", self.expert_parameters)
+            _reject_non_bare_expert_parameters(self.expert_parameters)
         _reject_invalid_deposit(self.deposit)
         _reject_invalid_leverage(self.leverage)
         _reject_invalid_model(self.model)
+        _reject_invalid_date_field("from_date", self.from_date)
+        _reject_invalid_date_field("to_date", self.to_date)
 
 
 def _build_tester_ini_lines(config: BacktestConfig) -> list[str]:
-    return [
+    lines = [
         "[Tester]",
         f"Expert={config.expert}",
+    ]
+    if config.expert_parameters is not None:
+        # MT5's Strategy Tester loads EA inputs ONLY via this key,
+        # resolved relative to the terminal data directory's
+        # `MQL5\Profiles\Tester\` folder (fix `phase-2-tester-hardening`,
+        # F1) — placed immediately after `Expert=`, mirroring MT5's own
+        # tester `.ini` convention.
+        lines.append(f"ExpertParameters={config.expert_parameters}")
+    lines += [
         f"Symbol={config.full_symbol}",
         f"Period={config.period}",
         f"Model={config.model}",
@@ -231,6 +299,7 @@ def _build_tester_ini_lines(config: BacktestConfig) -> list[str]:
         "ReplaceReport=1",
         "ShutdownTerminal=1",
     ]
+    return lines
 
 
 def _assert_tester_only_keys(lines: list[str]) -> None:
@@ -273,7 +342,15 @@ def write_ea_set_file(inputs: Mapping[str, object], path: str | Path) -> Path:
     EA inputs"). UTF-16LE encoded, same as the `.ini` writer above."""
     lines: list[str] = []
     for key, value in inputs.items():
-        value_text = str(value)
+        if isinstance(value, bool):
+            # MUST be checked BEFORE the general `str(value)` fallback
+            # (fix `phase-2-tester-hardening`, F9): `bool` is a
+            # subclass of `int` in Python, but MT5 `.set` boolean
+            # inputs use lowercase `true`/`false`, never Python's
+            # `str(True)` == `"True"`.
+            value_text = "true" if value else "false"
+        else:
+            value_text = str(value)
         # CRLF/INI injection defense, same discipline as
         # `BacktestConfig.__post_init__` above: a `.set` key or value
         # carrying an embedded newline could otherwise inject

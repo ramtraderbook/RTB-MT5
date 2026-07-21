@@ -179,6 +179,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import threading
 import time
 import uuid
 from collections.abc import Callable, Sequence
@@ -427,27 +428,59 @@ class SubprocessRunner:
         *,
         kill_tree: Callable[[int], None] | None = None,
         drain_timeout: float = DRAIN_TIMEOUT_SECONDS,
+        launch_lock: threading.Lock | None = None,
     ) -> None:
         self._kill_tree: Callable[[int], None] = (
             kill_tree if kill_tree is not None else _DEFAULT_KILL_TREE
         )
         self._drain_timeout = drain_timeout
+        # Fix `phase-2-tester-hardening`, F8 — same DI seam pattern as
+        # `kill_tree` above: defaults to the real module-level
+        # `_LAUNCH_LOCK`, injectable for tests.
+        self._launch_lock: threading.Lock = (
+            launch_lock if launch_lock is not None else _LAUNCH_LOCK
+        )
 
     def run(self, command: Sequence[str], *, cwd: Path, timeout: float) -> ProcessResult:
         command_list = list(command)
-        process = subprocess.Popen(  # noqa: S603 — this is the guarded choke point itself
-            command_list,
-            cwd=str(cwd),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        if command_list:
-            # PR4: record this PID as OUR OWN spawn against this exact
-            # executable — the ONLY writer of `_SPAWNED_PIDS`, read
-            # later by the already-running-terminal preflight to tell
-            # "our own prior instance" apart from a foreign process.
-            _register_spawned_pid(command_list[0], process.pid)
+        # F8: the spawn (`Popen`) + PID registration is the SECOND half
+        # of the check-then-act pair `launch()`'s preflight begins under
+        # the SAME lock (see `_LAUNCH_LOCK`'s own docstring above) —
+        # released again immediately after registration, deliberately
+        # BEFORE the bounded `communicate()` wait below, so a
+        # long-running spawned process never blocks a second, unrelated
+        # `launch()` call's own preflight.
+        with self._launch_lock:
+            try:
+                process = subprocess.Popen(  # noqa: S603 — the guarded choke point itself
+                    command_list,
+                    cwd=str(cwd),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+            except OSError as exc:
+                # Fix `phase-2-tester-hardening`, F4: a non-existent
+                # executable (or another OS-level spawn fault, e.g. a
+                # WinError-5 access-denied) previously raised a raw
+                # `FileNotFoundError`/`OSError` that escaped the
+                # `ProcessLaunchError`/`CompileLaunchError` typed-error
+                # contract every caller of `compile_ea()`/
+                # `run_backtest()` depends on. Re-raised here, at the
+                # sole `Popen` call site, as a typed, contract-honoring
+                # failure — never swallowed.
+                executable = command_list[0] if command_list else "<empty command>"
+                raise ProcessLaunchError(
+                    f"failed to spawn {executable!r}: {exc}"
+                ) from exc
+
+            if command_list:
+                # PR4: record this PID as OUR OWN spawn against this
+                # exact executable — the ONLY writer of `_SPAWNED_PIDS`,
+                # read later by the already-running-terminal preflight
+                # to tell "our own prior instance" apart from a foreign
+                # process.
+                _register_spawned_pid(command_list[0], process.pid)
 
         try:
             try:
@@ -599,16 +632,65 @@ class PowerShellProcessLister:
         processes: list[tuple[int, str]] = []
         for raw_line in result.stdout.splitlines():
             line = raw_line.strip()
-            if not line or "|" not in line:
+            if not line:
+                # A genuinely blank line (or the query's own trailing
+                # newline) — not a row at all, never evidence of a
+                # process.
                 continue
+            # Fail-closed row parsing (fix `phase-2-tester-hardening`,
+            # F6; hardened R2-F6 after a confirmed availability
+            # regression). The CIM query above already filtered by
+            # `Name='<image_name>'`, so ANY non-empty line it returned
+            # PROVES a matching image IS running — silently `continue`-
+            # ing past a row that is STRUCTURALLY unparseable (missing
+            # "|", a non-integer PID) would make an unverifiable-but-
+            # non-empty result read as "nothing running", exactly the
+            # fail-OPEN class `ProcessEnumerationError` exists to
+            # prevent elsewhere in this class. Only a truly EMPTY
+            # `result.stdout` (the `for` loop never enters this branch
+            # at all) is a legitimate "no processes" outcome.
+            if "|" not in line:
+                raise ProcessEnumerationError(
+                    f"process enumeration for image_name={image_name!r} "
+                    f"returned an unparseable row (no '|' separator): "
+                    f"{raw_line!r}; a row returned by a query already "
+                    "filtered to this image name proves a matching "
+                    "process IS running — refusing to silently treat an "
+                    "unverifiable row as 'nothing running'."
+                )
             pid_text, _separator, exe_path = line.partition("|")
             exe_path = exe_path.strip()
             if not exe_path:
+                # R2-F6: an EMPTY/whitespace `ExecutablePath` is NORMAL,
+                # documented WMI behavior for `Win32_Process` (a process
+                # running as a different user, elevated, or exiting
+                # mid-scan) — NOT evidence of query corruption. The CIM
+                # query above filters by BARE image name only, so a
+                # path-less row here frequently belongs to an UNRELATED
+                # `terminal64.exe` install that the preflight (which
+                # matches conflicts by realpath-casefolded PATH, see
+                # `_preflight_refuse_if_already_running`) would have
+                # deliberately ignored anyway. Path-based isolation
+                # cannot attribute a path-less row to OUR target, and for
+                # a same-user research terminal our own target always
+                # exposes its path — so SKIPPING (never raising) this row
+                # does not meaningfully reopen the fail-open concern:
+                # failing closed here would instead hard-block every
+                # `launch()` system-wide whenever an unrelated elevated/
+                # other-user terminal sharing the same image name merely
+                # happens to be running. This is the one row shape that
+                # is legitimately dropped, not a general softening of
+                # this loop's fail-closed discipline.
                 continue
             try:
                 pid = int(pid_text.strip())
-            except ValueError:
-                continue
+            except ValueError as exc:
+                raise ProcessEnumerationError(
+                    f"process enumeration for image_name={image_name!r} "
+                    f"returned a row with an unparseable PID: {raw_line!r}: "
+                    f"{exc}; refusing to silently drop a row that proves a "
+                    "matching process is running."
+                ) from exc
             processes.append((pid, exe_path))
         return processes
 
@@ -623,6 +705,43 @@ class PowerShellProcessLister:
 # foreign process" — nothing in this module ever iterates it to find
 # something to terminate (PR4, Phase 4c).
 _SPAWNED_PIDS: dict[str, set[int]] = {}
+
+# Module-level lock (fix `phase-2-tester-hardening`, F8; scope narrowed
+# by R2-F8): there is no mutual exclusion between the already-running-
+# terminal preflight check and the spawn+`_SPAWNED_PIDS` registration
+# that follows it — two concurrent `launch()` calls against the SAME
+# target could both pass the preflight (observing "nothing running
+# yet") before either has registered its own spawn, a TOCTOU on the
+# very check the preflight exists to make atomic. `launch()` holds this
+# lock across ONLY the FAST enumerate-and-classify half of
+# `_preflight_refuse_if_already_running()` — R2-F8 (both judges
+# CONFIRMED, one CRITICAL): the lock previously (mis)covered that
+# function's own up-to-`OWN_TERMINAL_WAIT_BOUND_SECONDS` (~30s)
+# own-pid wait too, serializing every OTHER launch()/compile() call for
+# up to that long, contradicting this very docstring's "brief window"
+# framing below. The bounded own-pid wait
+# (`_wait_for_own_match_or_refuse` / `_wait_for_own_pid_to_free`) now
+# runs entirely OUTSIDE the lock. `SubprocessRunner.run()` separately
+# re-acquires the SAME lock across ONLY the `Popen` spawn and
+# `_register_spawned_pid()` call — never across the bounded
+# `communicate()` process wait that follows, so a long-running spawned
+# process can never hold up a second, unrelated `launch()` call's own
+# preflight. The current design is single-caller in production — this
+# is defense in depth against a future concurrent caller, not a
+# reachable production race today (mirrors this module's other
+# belt-and-braces checks, e.g. `_refuse_if_not_own_spawn`).
+#
+# ACKNOWLEDGED RESIDUAL: because a plain (non-reentrant) `Lock` cannot
+# be held continuously by `launch()` across the entire `runner.run()`
+# call without also blocking on the bounded process wait (the thing
+# this lock must NOT do), there is a window — now potentially spanning
+# the own-pid wait too, per R2-F8 above — between `launch()` releasing
+# the lock after the fast preflight check and `SubprocessRunner.run()`
+# re-acquiring it for spawn+registration. This is a deliberately
+# accepted, narrow residual for a single-caller-today design, not a
+# claim of perfect atomicity across that gap; it does not change the
+# no-kill/refuse-only invariant, and no deadlock is introduced.
+_LAUNCH_LOCK = threading.Lock()
 
 
 def _casefold_normalized_path(path: str) -> str:
@@ -733,7 +852,7 @@ def _wait_for_own_pid_to_free(pid: int, *, lister: ProcessLister, image_name: st
 
 def _preflight_refuse_if_already_running(
     real_executable: str, *, lister: ProcessLister, image_name: str
-) -> None:
+) -> tuple[int, str] | None:
     """Detect-and-refuse ONLY, never detect-and-kill (spec
     `tester-process-control`, requirement "Preflight Detects An
     Already-Running Terminal And Refuses"; traces to incident Engram
@@ -755,11 +874,18 @@ def _preflight_refuse_if_already_running(
       left running, full stop.
     - Else, if a matching PID IS one we spawned and track ourselves
       (a prior instance against the SAME executable, presumably still
-      finishing up), bounded-poll-wait for it to exit
-      (`_wait_for_own_pid_to_free`) and refuse (a plain
-      `ProcessLaunchError`, never the foreign subtype, still no kill)
-      if it is STILL running once the bound expires.
-    - If there is no match at all, this function returns silently and
+      finishing up), returns `(pid, exe_path)` for it — this function
+      itself performs NO wait. R2-F8: the bounded, up-to-
+      `OWN_TERMINAL_WAIT_BOUND_SECONDS`-long poll-wait for that PID to
+      exit (`_wait_for_own_pid_to_free`) and the resulting refusal
+      (`ProcessLaunchError`, never the foreign subtype, still no kill)
+      are the CALLER's (`launch()`'s) responsibility, run OUTSIDE
+      `_LAUNCH_LOCK` — this function's own enumerate-and-classify work
+      is fast and stays under the lock, but holding the lock across an
+      up-to-30s wait would serialize every other launch()/compile()
+      call for that long, contradicting the lock's own narrow-critical-
+      section intent (see `_LAUNCH_LOCK`'s own docstring).
+    - If there is no match at all, this function returns `None` and
       `launch()` proceeds exactly as it did before PR4."""
     target = _casefold_normalized_path(real_executable)
     matches = [
@@ -768,7 +894,7 @@ def _preflight_refuse_if_already_running(
         if _casefold_normalized_path(exe_path) == target
     ]
     if not matches:
-        return
+        return None
 
     foreign_matches = [
         (pid, exe_path) for pid, exe_path in matches if not _is_own_tracked_pid(exe_path, pid)
@@ -784,7 +910,18 @@ def _preflight_refuse_if_already_running(
             "Engram `rtb-mt5/terminal-isolation-process-kill`)."
         )
 
-    pid, exe_path = matches[0]
+    return matches[0]
+
+
+def _wait_for_own_match_or_refuse(
+    pid: int, exe_path: str, *, real_executable: str, lister: ProcessLister, image_name: str
+) -> None:
+    """Bounded-poll-wait (R2-F8: called OUTSIDE `_LAUNCH_LOCK`) for our
+    own previously-tracked `pid` (as returned by
+    `_preflight_refuse_if_already_running`) to exit, and refuse (a
+    plain `ProcessLaunchError`, never the foreign subtype, still no
+    kill) if it is STILL running once `OWN_TERMINAL_WAIT_BOUND_SECONDS`
+    expires."""
     if not _wait_for_own_pid_to_free(pid, lister=lister, image_name=image_name):
         raise ProcessLaunchError(
             f"our own previously-spawned process (PID {pid}, {exe_path!r}) "
@@ -874,8 +1011,10 @@ def launch(
     one this system itself spawned and tracks) raises
     `ForeignTerminalRunningError` immediately — never killed, signaled,
     or waited on. Our OWN previously-tracked match is bounded-waited on
-    instead, and only refused (plain `ProcessLaunchError`) if it is
-    still running once the bound expires (spec `tester-process-control`,
+    instead (R2-F8: this wait runs OUTSIDE `_LAUNCH_LOCK` — only the
+    fast enumerate-and-classify step that precedes it is held under the
+    lock), and only refused (plain `ProcessLaunchError`) if it is still
+    running once the bound expires (spec `tester-process-control`,
     requirement "Preflight Detects An Already-Running Terminal And
     Refuses"; incident Engram `rtb-mt5/terminal-isolation-process-kill`).
     """
@@ -899,11 +1038,36 @@ def launch(
     effective_lister: ProcessLister = (
         process_lister if process_lister is not None else PowerShellProcessLister()
     )
-    _preflight_refuse_if_already_running(
-        real_executable,
-        lister=effective_lister,
-        image_name=Path(real_executable).name,
-    )
+    image_name = Path(real_executable).name
+    # F8/R2-F8: held across the FAST enumerate-and-classify preflight
+    # step ONLY, never across the bounded (up to
+    # `OWN_TERMINAL_WAIT_BOUND_SECONDS`, ~30s) own-pid wait that may
+    # follow it — `SubprocessRunner.run()` (the production runner)
+    # re-acquires this SAME lock around its own spawn+registration step
+    # below, forming the two halves of one check-then-act critical
+    # section (see `_LAUNCH_LOCK`'s own docstring for the acknowledged
+    # residual gap between the two). R2-F8: the lock was previously
+    # (mis)held across the ENTIRE preflight, including the own-pid wait
+    # — serializing every other launch()/compile() call for up to ~30s,
+    # contradicting this lock's own narrow-critical-section intent. The
+    # lock is released immediately after the fast check below; the wait
+    # (if any) runs unlocked, and only its outcome (refuse or proceed)
+    # determines whether `launch()` continues on to spawn.
+    with _LAUNCH_LOCK:
+        own_match = _preflight_refuse_if_already_running(
+            real_executable,
+            lister=effective_lister,
+            image_name=image_name,
+        )
+    if own_match is not None:
+        pid, exe_path = own_match
+        _wait_for_own_match_or_refuse(
+            pid,
+            exe_path,
+            real_executable=real_executable,
+            lister=effective_lister,
+            image_name=image_name,
+        )
 
     job_dir = (Path(cwd) if cwd is not None else Path(jobs_root) / str(uuid.uuid4())).absolute()
     job_dir.mkdir(parents=True, exist_ok=True)
