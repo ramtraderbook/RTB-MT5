@@ -32,9 +32,16 @@ from rtb.portfolio.models import AlignedReturns, PortfolioAllocation, PortfolioE
 __all__ = ["select_portfolio"]
 
 # Design decision "Degenerate fail-closed": `min(eigvalsh(Σ)) <=
-# _MIN_EIGENVALUE_FRACTION * max(1.0, max_eig)` covers singular/
-# zero-variance/duplicated-series/T<=N covariance matrices.
-_MIN_EIGENVALUE_FRACTION = 1e-12
+# max(_MIN_EIGENVALUE_ABSOLUTE_FLOOR, _MIN_EIGENVALUE_RELATIVE_TOLERANCE *
+# max_eig)` covers singular/zero-variance/duplicated-series/T<=N
+# covariance matrices. Scale-invariant (relative to the matrix's own
+# largest eigenvalue) rather than a fixed absolute cutoff -- monthly
+# fractional-return covariances are typically << 1.0 in magnitude, where
+# an absolute-only cutoff would under-detect near-singular conditioning;
+# the tiny absolute floor only guards the degenerate all-zero-matrix case
+# (max_eig == 0).
+_MIN_EIGENVALUE_RELATIVE_TOLERANCE = 1e-9
+_MIN_EIGENVALUE_ABSOLUTE_FLOOR = 1e-15
 
 # Design decision "Weights hygiene": fail if any w_i is materially
 # negative or the raw solver sum drifts meaningfully from 1.0; otherwise
@@ -78,7 +85,10 @@ def select_portfolio(aligned: AlignedReturns) -> PortfolioAllocation:
     eigenvalues = np.linalg.eigvalsh(covariance)
     max_eigenvalue = float(np.max(eigenvalues))
     min_eigenvalue = float(np.min(eigenvalues))
-    if min_eigenvalue <= _MIN_EIGENVALUE_FRACTION * max(1.0, max_eigenvalue):
+    eigenvalue_threshold = max(
+        _MIN_EIGENVALUE_ABSOLUTE_FLOOR, _MIN_EIGENVALUE_RELATIVE_TOLERANCE * max_eigenvalue
+    )
+    if min_eigenvalue <= eigenvalue_threshold:
         raise PortfolioError(
             "covariance matrix is singular or near-singular "
             f"(min eigenvalue {min_eigenvalue!r}); refusing to select a portfolio"

@@ -231,3 +231,39 @@ class TestAlignReturnMatrix:
 
         assert aligned.asset_ids == ("C", "A", "B")
         assert isinstance(aligned, AlignedReturns)
+
+    def test_disjoint_non_overlapping_month_ranges_raises(self) -> None:
+        # A covers 2025-01..2025-12; B starts strictly after A ends -- no
+        # overlap at all (distinct from the "overlapping but short" case
+        # already covered by test_intersection_shorter_than_min_overlap_raises).
+        series_a = _series("A", _TWELVE_MONTHS, tuple(0.01 for _ in _TWELVE_MONTHS))
+        months_b = tuple(f"2026-{month:02d}" for month in range(1, 13))
+        series_b = _series("B", months_b, tuple(0.02 for _ in months_b))
+
+        with pytest.raises(PortfolioError, match="no overlapping month range"):
+            align_return_matrix([series_a, series_b], min_overlap=1)
+
+
+class TestReturnSeriesFailClosedBoundary:
+    """FIX-1: a hand-constructed `ReturnSeries` (bypassing
+    `build_return_series`) must never let a raw builtin exception escape
+    `align_return_matrix` -- every malformed-input path raises the
+    documented `PortfolioError` instead. Guarded directly on `ReturnSeries`
+    construction (models.py `__post_init__`), so even a standalone
+    hand-built instance fails closed."""
+
+    def test_empty_months_raises(self) -> None:
+        with pytest.raises(PortfolioError, match="empty months"):
+            ReturnSeries(asset_id="A", months=(), returns=())
+
+    def test_months_returns_length_mismatch_raises(self) -> None:
+        with pytest.raises(PortfolioError, match="length"):
+            ReturnSeries(asset_id="A", months=("2025-01", "2025-02"), returns=(0.01,))
+
+    def test_internal_month_gap_raises(self) -> None:
+        with pytest.raises(PortfolioError, match="contiguous"):
+            ReturnSeries(
+                asset_id="A",
+                months=("2025-01", "2025-03"),  # 2025-02 missing
+                returns=(0.01, 0.02),
+            )

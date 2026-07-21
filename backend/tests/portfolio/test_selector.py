@@ -104,3 +104,59 @@ class TestSelectPortfolioSolverFailureWrapped:
 
         with pytest.raises(PortfolioError, match="solver failed"):
             select_portfolio(_aligned(matrix, ("a", "b")))
+
+
+def _rig_fitted_weights(monkeypatch: pytest.MonkeyPatch, weights: np.ndarray) -> None:
+    """Monkeypatch `MeanRisk.fit` so the fitted estimator returns a
+    caller-chosen (possibly hygiene-violating) `weights_` array, without
+    touching the real CLARABEL solve -- isolates the post-fit weight
+    hygiene guards in `select_portfolio` themselves."""
+
+    def _fake_fit(self: object, X: object, y: object = None) -> object:
+        self.weights_ = weights  # type: ignore[attr-defined]
+        return self
+
+    monkeypatch.setattr(selector_module.MeanRisk, "fit", _fake_fit)
+
+
+class TestSelectPortfolioWeightHygieneFailClosed:
+    """FIX-2: force each of the three post-fit weight-hygiene guards via
+    a monkeypatched fitted estimator returning a deliberately bad
+    `weights_`, rather than relying on skfolio ever actually producing
+    one (design decision "Weights hygiene")."""
+
+    def test_materially_negative_weight_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        rng = np.random.default_rng(101)
+        matrix = rng.normal(0.0, 0.02, size=(12, 2))
+        _rig_fitted_weights(monkeypatch, np.array([-0.5, 1.5], dtype=np.float64))
+
+        with pytest.raises(PortfolioError, match="negative"):
+            select_portfolio(_aligned(matrix, ("a", "b")))
+
+    def test_weight_sum_drift_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        rng = np.random.default_rng(102)
+        matrix = rng.normal(0.0, 0.02, size=(12, 2))
+        _rig_fitted_weights(monkeypatch, np.array([0.6, 0.6], dtype=np.float64))
+
+        with pytest.raises(PortfolioError, match="sum to"):
+            select_portfolio(_aligned(matrix, ("a", "b")))
+
+    def test_unexpected_weights_shape_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        rng = np.random.default_rng(103)
+        matrix = rng.normal(0.0, 0.02, size=(12, 2))
+        _rig_fitted_weights(monkeypatch, np.array([0.5, 0.3, 0.2], dtype=np.float64))
+
+        with pytest.raises(PortfolioError, match="unexpected weights_ shape"):
+            select_portfolio(_aligned(matrix, ("a", "b")))
+
+
+class TestSelectPortfolioRankDeficientFailClosed:
+    def test_fewer_observations_than_assets_raises(self) -> None:
+        # T=2 observations, N=3 assets -- the sample covariance is rank
+        # <= 1, so at least two eigenvalues are ~0: the eigenvalue guard
+        # must fail closed before skfolio is ever called.
+        rng = np.random.default_rng(104)
+        matrix = rng.normal(0.0, 0.02, size=(2, 3))
+
+        with pytest.raises(PortfolioError, match="singular"):
+            select_portfolio(_aligned(matrix, ("a", "b", "c")))
