@@ -103,3 +103,67 @@ class TestParseFloatEuDecimalCommaStaysFailClosed:
         a thousands-grouped value; still raises `ReportParseError`."""
         with pytest.raises(ReportParseError):
             tester_report._parse_float("1234,56", field="Total Net Profit", path="report.xml")
+
+
+class TestParseFloatRejectsNonFiniteAndUnderscoreLiterals:
+    """MANDATORY RED tests (fix `phase-2-tester-hardening`, F2): bare
+    `float()` also happily parses "nan"/"inf"/"infinity"/"-inf"
+    (case-insensitively) and underscore-grouped literals ("1_000") —
+    none of which is a genuine MT5-rendered report value. The sibling
+    `_parse_integer_metric()` already rejects these via its own strict
+    shape regex; `_parse_float()` must match that discipline."""
+
+    @pytest.mark.parametrize(
+        "hostile_value",
+        ["nan", "NaN", "NAN", "inf", "Inf", "-inf", "infinity", "Infinity", "-Infinity"],
+    )
+    def test_non_finite_literal_is_rejected(self, hostile_value: str) -> None:
+        with pytest.raises(ReportParseError):
+            tester_report._parse_float(
+                hostile_value, field="Total Net Profit", path="report.xml"
+            )
+
+    @pytest.mark.parametrize("hostile_value", ["1_000", "1_000.50", "1_000_000"])
+    def test_underscore_grouped_literal_is_rejected(self, hostile_value: str) -> None:
+        with pytest.raises(ReportParseError):
+            tester_report._parse_float(
+                hostile_value, field="Total Net Profit", path="report.xml"
+            )
+
+    def test_legitimate_negative_decimal_still_parses(self) -> None:
+        assert tester_report._parse_float(
+            "-1786.44", field="Gross Loss", path="report.xml"
+        ) == pytest.approx(-1786.44)
+
+    def test_legitimate_space_grouped_decimal_still_parses(self) -> None:
+        assert tester_report._parse_float(
+            "10 000.00", field="Total Net Profit", path="report.xml"
+        ) == pytest.approx(10000.0)
+
+
+class TestParseFloatAcceptsShapesBareFloatAccepts:
+    """MANDATORY RED tests (fix `phase-2-tester-hardening`, R2-A4): the
+    F2 strict-shape regex was TOO strict — it also rejected legitimate
+    numeric shapes bare `float()` itself happily parses: scientific
+    notation, a leading `+`, and a bare fraction (no leading digit
+    before the `.`). No confirmed real-MT5 report has needed these
+    shapes yet, but rejecting them was an unintended over-tightening,
+    not a deliberate fail-closed decision — broadened to accept them
+    while `nan`/`inf`/`infinity`/underscore-grouped literals remain
+    rejected (`TestParseFloatRejectsNonFiniteAndUnderscoreLiterals`
+    above, unchanged)."""
+
+    def test_scientific_notation_parses(self) -> None:
+        assert tester_report._parse_float(
+            "1.5e-05", field="Total Net Profit", path="report.xml"
+        ) == pytest.approx(1.5e-05)
+
+    def test_leading_plus_sign_parses(self) -> None:
+        assert tester_report._parse_float(
+            "+1.5", field="Total Net Profit", path="report.xml"
+        ) == pytest.approx(1.5)
+
+    def test_bare_fraction_parses(self) -> None:
+        assert tester_report._parse_float(
+            ".5", field="Total Net Profit", path="report.xml"
+        ) == pytest.approx(0.5)

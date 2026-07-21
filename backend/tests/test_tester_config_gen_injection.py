@@ -28,7 +28,7 @@ import pytest
 from rtb.registry.models import Mode, TerminalConfig
 from rtb.tester import backtest as tester_backtest
 from rtb.tester import config_gen, process
-from rtb.tester.errors import ConfigError
+from rtb.tester.errors import BacktestError, ConfigError
 from rtb.tester.guard import ApprovedTarget
 
 _RESEARCH_PREFIX = "C:/MT5/Research-"
@@ -144,11 +144,55 @@ class TestCrlfInjectionIsRejectedInEaSetFile:
         assert not set_path.exists()
 
 
+class TestExpertParametersMustBeBareFilename:
+    """P2 (fix `phase-2-tester-hardening`): `expert_parameters` must be
+    a BARE `.set` filename — MT5 resolves `ExpertParameters=` relative
+    to the terminal's own `MQL5\\Profiles\\Tester\\` directory, never a
+    path. Defense in depth on top of the existing control-character
+    check: a path separator or `..` traversal segment must be rejected
+    before a config is ever built."""
+
+    @pytest.mark.parametrize(
+        "value",
+        ["..\\x.set", "sub/dir.set", "a\\b.set"],
+    )
+    def test_path_or_traversal_value_is_rejected(self, tmp_path: Path, value: str) -> None:
+        with pytest.raises(ConfigError, match="expert_parameters"):
+            config_gen.BacktestConfig(
+                expert="MyEA",
+                symbol="EURUSD",
+                period="M15",
+                from_date=date(2024, 1, 1),
+                to_date=date(2024, 6, 1),
+                report=str(tmp_path / "report.xml"),
+                expert_parameters=value,
+            )
+
+    def test_bare_filename_still_works(self, tmp_path: Path) -> None:
+        config = config_gen.BacktestConfig(
+            expert="MyEA",
+            symbol="EURUSD",
+            period="M15",
+            from_date=date(2024, 1, 1),
+            to_date=date(2024, 6, 1),
+            report=str(tmp_path / "report.xml"),
+            expert_parameters="rtb_deadbeef.set",
+        )
+        assert config.expert_parameters == "rtb_deadbeef.set"
+
+
 class TestCrlfInjectionIsRejectedViaRunBacktest:
     """End-to-end: a caller-supplied `symbol` carrying the injection
     PoC must be rejected by `run_backtest()` itself, and no `[Common]`/
     `Login` line must ever reach disk (job dir stays empty of a
-    poisoned `.ini`)."""
+    poisoned `.ini`).
+
+    Fix `phase-2-tester-hardening`, F5: `run_backtest()` now wraps a
+    `ConfigError` raised while building the config as its OWN typed
+    `BacktestError` (with the original `ConfigError` preserved as
+    `__cause__`) — a caller that only catches `BacktestError` must never
+    miss this. Updated from the original bare `pytest.raises(ConfigError)`
+    expectation to reflect that deliberate, documented behavior change."""
 
     def test_run_backtest_rejects_injected_symbol_and_writes_no_common_section(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -165,7 +209,7 @@ class TestCrlfInjectionIsRejectedViaRunBacktest:
         # makes every `Path.resolve()` call in this test a no-op.
         ex5_path = Path("C:/MT5/Research-01/MQL5/Experts/MyEA.ex5")
 
-        with pytest.raises(ConfigError):
+        with pytest.raises(BacktestError) as exc_info:
             tester_backtest.run_backtest(
                 approved,
                 ex5_path,
@@ -176,6 +220,8 @@ class TestCrlfInjectionIsRejectedViaRunBacktest:
                 cwd=job_dir,
                 research_prefix=_RESEARCH_PREFIX,
             )
+
+        assert isinstance(exc_info.value.__cause__, ConfigError)
 
         ini_path = job_dir / "tester.ini"
         if ini_path.exists():

@@ -260,7 +260,10 @@ class TestSetFileContainsExactlyRequestedInputs:
         assert parsed == {
             "StopLossPips": "50",
             "TakeProfitPips": "100",
-            "UseTrailingStop": "True",
+            # lowercase, MT5's own `.set` boolean convention (fix
+            # `phase-2-tester-hardening`, F9) — never Python's
+            # `str(True)` == `"True"`.
+            "UseTrailingStop": "true",
         }
 
     def test_empty_inputs_produce_empty_set_file(self, tmp_path: Path) -> None:
@@ -614,7 +617,23 @@ class TestSuccessfulBacktestReturnsReportPath:
         assert call.command[1] == f"/config:{job_dir / 'tester.ini'}"
         assert call.cwd == job_dir
         assert call.timeout == 30
-        assert (job_dir / "tester.set").exists()
+        # F1: the `.set` MT5 actually reads is written under the
+        # terminal's own `MQL5\Profiles\Tester\` directory, referenced
+        # from the `.ini` via `ExpertParameters=` — the job dir no
+        # longer gets a (dead, never-read) `tester.set` at all.
+        assert not (job_dir / "tester.set").exists()
+        ini_content = process.read_utf16le_log(job_dir / "tester.ini")
+        ini_lines = ini_content.splitlines()
+        expert_parameters_line = next(
+            line for line in ini_lines if line.startswith("ExpertParameters=")
+        )
+        set_basename = expert_parameters_line.split("=", 1)[1]
+        assert set_basename.endswith(".set")
+        terminal_dir = experts_dir.parent.parent
+        assert (terminal_dir / "MQL5" / "Profiles" / "Tester" / set_basename).exists() is False, (
+            "the Profiles\\Tester .set file is best-effort cleaned up "
+            "after a successful run"
+        )
 
 
 class TestMissingReportIsBacktestFailure:
@@ -906,3 +925,345 @@ class TestCopyFailureSurfacesAsBacktestError:
             )
 
         assert "disk full" in str(exc_info.value)
+
+
+class TestExpertParametersWiring:
+    """MANDATORY RED tests (fix `phase-2-tester-hardening`, F1): EA
+    `inputs` are actually WIRED into the launch, not merely written to
+    a `.set` MT5 never reads. `config_gen._build_tester_ini_lines()`
+    must emit `ExpertParameters=<name>.set` referencing a `.set` file
+    genuinely written under the terminal's own
+    `MQL5\\Profiles\\Tester\\` directory — the ONLY place MT5 resolves
+    that key from — and an input-less run must be byte-for-byte
+    unchanged (no `ExpertParameters=` line, no `.set` file at all)."""
+
+    def test_with_inputs_ini_has_expert_parameters_line_referencing_a_profiles_tester_set(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        approved, experts_dir = _research_terminal_under(tmp_path)
+        ex5_path = experts_dir / "MyEA.ex5"
+        ex5_path.write_bytes(b"\x00")
+        job_dir = tmp_path / "job"
+        terminal_dir = experts_dir.parent.parent
+        fake_runner = FakeBacktestRunner(write_report=True)
+
+        real_write_ea_set_file = tester_backtest.write_ea_set_file
+        recorded_set_paths: list[Path] = []
+
+        def _spy_write_ea_set_file(inputs: object, path: object) -> Path:
+            written = real_write_ea_set_file(inputs, path)
+            # Captured DURING the call — i.e. BEFORE the post-run
+            # best-effort cleanup unlinks it — so this proves the file
+            # genuinely existed on disk at the right location, not just
+            # that the .ini referenced a plausible-looking name.
+            recorded_set_paths.append(Path(path))
+            assert Path(path).exists()
+            return written
+
+        monkeypatch.setattr(tester_backtest, "write_ea_set_file", _spy_write_ea_set_file)
+
+        report_path = tester_backtest.run_backtest(
+            approved,
+            ex5_path,
+            symbol="EURUSD",
+            period="M15",
+            from_date=date(2024, 1, 1),
+            to_date=date(2024, 6, 1),
+            inputs={"StopLossPips": 50},
+            runner=fake_runner,
+            cwd=job_dir,
+            research_prefix=str(tmp_path),
+            timeout=30,
+        )
+
+        assert report_path.exists()
+        assert len(recorded_set_paths) == 1
+        set_path = recorded_set_paths[0]
+        assert set_path.parent == terminal_dir / "MQL5" / "Profiles" / "Tester"
+        assert set_path.suffix == ".set"
+
+        ini_content = process.read_utf16le_log(job_dir / "tester.ini")
+        # `line for line if line` filters the platform-line-ending
+        # artifact `write_text()`'s default universal-newline
+        # translation introduces on Windows (pre-existing codebase
+        # quirk, same filtering every other test in this file already
+        # applies — not something this fix changes).
+        lines = [line for line in ini_content.splitlines() if line]
+        assert lines[0] == "[Tester]"
+        assert lines[1] == "Expert=MyEA.ex5"
+        assert lines[2] == f"ExpertParameters={set_path.name}"
+
+        # Best-effort cleanup (F1) — the Profiles\Tester .set is gone
+        # once run_backtest() has returned successfully.
+        assert not set_path.exists()
+
+    def test_no_inputs_no_expert_parameters_line_and_no_set_file_written(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        approved, experts_dir = _research_terminal_under(tmp_path)
+        ex5_path = experts_dir / "MyEA.ex5"
+        ex5_path.write_bytes(b"\x00")
+        job_dir = tmp_path / "job"
+        terminal_dir = experts_dir.parent.parent
+        fake_runner = FakeBacktestRunner(write_report=True)
+
+        calls: list[tuple[object, ...]] = []
+        monkeypatch.setattr(
+            tester_backtest,
+            "write_ea_set_file",
+            lambda *args, **kwargs: calls.append((args, kwargs)),
+        )
+
+        tester_backtest.run_backtest(
+            approved,
+            ex5_path,
+            symbol="EURUSD",
+            period="M15",
+            from_date=date(2024, 1, 1),
+            to_date=date(2024, 6, 1),
+            runner=fake_runner,
+            cwd=job_dir,
+            research_prefix=str(tmp_path),
+            timeout=30,
+        )
+
+        assert calls == [], "write_ea_set_file must never be called when inputs is empty"
+
+        ini_content = process.read_utf16le_log(job_dir / "tester.ini")
+        assert "ExpertParameters=" not in ini_content
+
+        profiles_tester_dir = terminal_dir / "MQL5" / "Profiles" / "Tester"
+        assert not profiles_tester_dir.exists() or list(profiles_tester_dir.glob("*.set")) == []
+
+
+class TestSetFileOSErrorSurfacesAsBacktestError:
+    """MANDATORY RED tests (fix `phase-2-tester-hardening`, R2-F1): an
+    `OSError` raised while creating the `Profiles\\Tester` directory or
+    writing the `.set` file (permission denied, disk full, an AV/
+    indexer lock) must surface as this module's own typed
+    `BacktestError` — previously untyped and able to escape past a
+    caller that only catches `BacktestError`, breaking the very
+    contract F5 already tightened for every other IO operation in this
+    function. A partially-written `.set` file must still be cleaned up
+    best-effort by the same `finally` that handles the successful-run
+    case."""
+
+    def test_write_ea_set_file_oserror_surfaces_as_backtest_error_and_cleans_up(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        approved, experts_dir = _research_terminal_under(tmp_path)
+        ex5_path = experts_dir / "MyEA.ex5"
+        ex5_path.write_bytes(b"\x00")
+        fake_runner = FakeBacktestRunner(write_report=True)
+
+        recorded_set_paths: list[Path] = []
+
+        def _failing_write_ea_set_file(inputs: object, path: object) -> Path:
+            # Simulate a genuinely PARTIAL write (as a real disk-full/
+            # AV-lock failure could leave behind) before failing, so
+            # this test also proves the `finally` cleanup removes it.
+            Path(path).write_bytes(b"partial")
+            recorded_set_paths.append(Path(path))
+            raise OSError("simulated disk full")
+
+        monkeypatch.setattr(tester_backtest, "write_ea_set_file", _failing_write_ea_set_file)
+
+        with pytest.raises(BacktestError, match=r"\.set"):
+            tester_backtest.run_backtest(
+                approved,
+                ex5_path,
+                symbol="EURUSD",
+                period="M15",
+                from_date=date(2024, 1, 1),
+                to_date=date(2024, 6, 1),
+                inputs={"StopLossPips": 50},
+                runner=fake_runner,
+                cwd=tmp_path / "job",
+                research_prefix=str(tmp_path),
+                timeout=30,
+            )
+
+        assert fake_runner.calls == [], "must fail BEFORE the terminal is ever launched"
+        assert len(recorded_set_paths) == 1
+        assert not recorded_set_paths[0].exists(), (
+            "a partially-written .set file must be cleaned up best-effort "
+            "even when the write itself failed"
+        )
+
+    def test_profiles_tester_mkdir_oserror_surfaces_as_backtest_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        approved, experts_dir = _research_terminal_under(tmp_path)
+        ex5_path = experts_dir / "MyEA.ex5"
+        ex5_path.write_bytes(b"\x00")
+        fake_runner = FakeBacktestRunner(write_report=True)
+
+        real_mkdir = Path.mkdir
+
+        def _failing_mkdir(self: Path, *args: object, **kwargs: object) -> None:
+            if self.name == "Tester":
+                raise OSError("simulated permission denied")
+            return real_mkdir(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "mkdir", _failing_mkdir)
+
+        with pytest.raises(BacktestError, match=r"\.set"):
+            tester_backtest.run_backtest(
+                approved,
+                ex5_path,
+                symbol="EURUSD",
+                period="M15",
+                from_date=date(2024, 1, 1),
+                to_date=date(2024, 6, 1),
+                inputs={"StopLossPips": 50},
+                runner=fake_runner,
+                cwd=tmp_path / "job",
+                research_prefix=str(tmp_path),
+                timeout=30,
+            )
+
+        assert fake_runner.calls == [], "must fail BEFORE the terminal is ever launched"
+
+
+class TestIniFileOSErrorSurfacesAsBacktestError:
+    """MANDATORY RED test (fix `phase-2-tester-hardening`, P1): an
+    `OSError` raised by `write_tester_ini()` must surface as a
+    `BacktestError` naming the `.ini` file that actually failed to
+    write — previously misattributed to the `.set` file (with a
+    misleading `at None` on a no-inputs run, since `profile_set_path`
+    is only ever set when `inputs` is non-empty)."""
+
+    def test_write_tester_ini_oserror_on_no_inputs_run_names_ini_not_set(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        approved, experts_dir = _research_terminal_under(tmp_path)
+        ex5_path = experts_dir / "MyEA.ex5"
+        ex5_path.write_bytes(b"\x00")
+        fake_runner = FakeBacktestRunner(write_report=True)
+
+        def _failing_write_tester_ini(config: object, path: object) -> Path:
+            raise OSError("simulated disk full")
+
+        monkeypatch.setattr(tester_backtest, "write_tester_ini", _failing_write_tester_ini)
+
+        with pytest.raises(BacktestError) as exc_info:
+            tester_backtest.run_backtest(
+                approved,
+                ex5_path,
+                symbol="EURUSD",
+                period="M15",
+                from_date=date(2024, 1, 1),
+                to_date=date(2024, 6, 1),
+                # No `inputs` -> `profile_set_path` stays `None`; the
+                # bug this test guards against formatted the message as
+                # "...at None" instead of naming the .ini.
+                runner=fake_runner,
+                cwd=tmp_path / "job",
+                research_prefix=str(tmp_path),
+                timeout=30,
+            )
+
+        message = str(exc_info.value)
+        assert ".ini" in message, f"expected the .ini path named in the error, got: {message!r}"
+        assert "at None" not in message, (
+            f"must never misattribute an .ini write failure to the (unset) "
+            f".set path: {message!r}"
+        )
+        assert fake_runner.calls == [], "must fail BEFORE the terminal is ever launched"
+
+
+class TestBooleanInputsRenderLowercase:
+    """MANDATORY RED test (fix `phase-2-tester-hardening`, F9): a
+    Python `bool` EA input must render as MT5's own lowercase
+    `true`/`false` `.set` convention, never Python's `str(True)` ==
+    `"True"`."""
+
+    def test_true_and_false_inputs_render_lowercase(self, tmp_path: Path) -> None:
+        set_path = tmp_path / "tester.set"
+
+        config_gen.write_ea_set_file(
+            {"UseTrailingStop": True, "UseHedging": False}, set_path
+        )
+
+        content = process.read_utf16le_log(set_path)
+        parsed = dict(line.split("=", 1) for line in content.splitlines() if line)
+        assert parsed == {"UseTrailingStop": "true", "UseHedging": "false"}
+
+
+class TestConfigErrorAndValueErrorSurfaceAsBacktestError:
+    """MANDATORY RED test (fix `phase-2-tester-hardening`, F5): a
+    `ConfigError` (or bare `ValueError`) raised while building the
+    `BacktestConfig`/writing the `.ini`/`.set` must surface as this
+    module's own typed `BacktestError` — never leak past `run_backtest()`
+    untyped, where a caller that only catches `BacktestError` would
+    otherwise miss it entirely."""
+
+    def test_control_character_in_symbol_surfaces_as_backtest_error(
+        self, tmp_path: Path
+    ) -> None:
+        approved, experts_dir = _research_terminal_under(tmp_path)
+        ex5_path = experts_dir / "MyEA.ex5"
+        ex5_path.write_bytes(b"\x00")
+        fake_runner = FakeBacktestRunner(write_report=True)
+
+        with pytest.raises(BacktestError):
+            tester_backtest.run_backtest(
+                approved,
+                ex5_path,
+                symbol="EURUSD\r\n[Common]\r\nLogin=5",
+                period="M15",
+                from_date=date(2024, 1, 1),
+                to_date=date(2024, 6, 1),
+                runner=fake_runner,
+                cwd=tmp_path / "job",
+                research_prefix=str(tmp_path),
+                timeout=30,
+            )
+
+        assert fake_runner.calls == [], "must fail BEFORE the terminal is ever launched"
+
+    def test_invalid_deposit_surfaces_as_backtest_error_not_bare_config_error(
+        self, tmp_path: Path
+    ) -> None:
+        approved, experts_dir = _research_terminal_under(tmp_path)
+        ex5_path = experts_dir / "MyEA.ex5"
+        ex5_path.write_bytes(b"\x00")
+        fake_runner = FakeBacktestRunner(write_report=True)
+
+        with pytest.raises(BacktestError):
+            tester_backtest.run_backtest(
+                approved,
+                ex5_path,
+                symbol="EURUSD",
+                period="M15",
+                from_date=date(2024, 1, 1),
+                to_date=date(2024, 6, 1),
+                deposit=-1.0,
+                runner=fake_runner,
+                cwd=tmp_path / "job",
+                research_prefix=str(tmp_path),
+                timeout=30,
+            )
+
+        assert fake_runner.calls == [], "must fail BEFORE the terminal is ever launched"
+
+    def test_type_error_for_non_approved_target_still_propagates_unwrapped(
+        self, tmp_path: Path
+    ) -> None:
+        """Guards against an over-broad `except` in the F5 fix: the
+        `TypeError` raised for a non-`ApprovedTarget` caller must NEVER
+        be caught/rewrapped as `BacktestError`."""
+        fake_runner = FakeBacktestRunner(write_report=True)
+
+        with pytest.raises(TypeError, match="ApprovedTarget"):
+            tester_backtest.run_backtest(
+                "C:/MT5/Research-01/terminal64.exe",  # type: ignore[arg-type]
+                tmp_path / "MyEA.ex5",
+                symbol="EURUSD",
+                period="M15",
+                from_date=date(2024, 1, 1),
+                to_date=date(2024, 6, 1),
+                runner=fake_runner,
+            )
+
+        assert fake_runner.calls == []
