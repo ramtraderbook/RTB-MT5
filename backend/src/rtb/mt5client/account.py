@@ -65,6 +65,7 @@ class AccountMode(StrEnum):
 
     HEDGING = "hedging"
     NETTING = "netting"
+    EXCHANGE = "exchange"
 
 
 class UnknownAccountMarginModeError(RuntimeError):
@@ -76,11 +77,16 @@ class UnknownAccountMarginModeError(RuntimeError):
 # MT5 `ACCOUNT_MARGIN_MODE_*` constants (the raw integers the terminal
 # API reports on `account_info().margin_mode`). Darwinex Zero is a
 # hedging broker and reports `ACCOUNT_MARGIN_MODE_RETAIL_HEDGING`.
+# `ACCOUNT_MARGIN_MODE_EXCHANGE` (=1) is the exchange-margin mode used by
+# centralized-exchange accounts; without it an exchange account would be
+# permanently unclassifiable and raise `UnknownAccountMarginModeError`.
 _ACCOUNT_MARGIN_MODE_RETAIL_NETTING = 0
+_ACCOUNT_MARGIN_MODE_EXCHANGE = 1
 _ACCOUNT_MARGIN_MODE_RETAIL_HEDGING = 2
 
 _MARGIN_MODE_TO_ACCOUNT_MODE: dict[int, AccountMode] = {
     _ACCOUNT_MARGIN_MODE_RETAIL_NETTING: AccountMode.NETTING,
+    _ACCOUNT_MARGIN_MODE_EXCHANGE: AccountMode.EXCHANGE,
     _ACCOUNT_MARGIN_MODE_RETAIL_HEDGING: AccountMode.HEDGING,
 }
 

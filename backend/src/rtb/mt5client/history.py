@@ -12,7 +12,18 @@ from datetime import datetime
 from rtb.mt5client.connection import MT5Connection
 from rtb.mt5client.types import DealRecord, OrderRecord
 
-__all__ = ["get_deals", "get_orders_history"]
+__all__ = ["HistoryUnavailableError", "get_deals", "get_orders_history"]
+
+
+class HistoryUnavailableError(RuntimeError):
+    """Raised when an MT5 history read returns `None` — the API's
+    error signal — as distinct from an empty tuple, which is the genuine
+    "no records in range" result.
+
+    Mirrors `account.AccountInfoUnavailableError`: conflating an IPC/
+    connection error (`None`) with "zero records" (`()`) would let an
+    audit tool silently report an empty history when the terminal link
+    actually failed. Fail loud instead, consulting `last_error()`."""
 
 
 def get_deals(
@@ -24,8 +35,16 @@ def get_deals(
     fields (change `phase-7-audit-tooling`, PR1, spec
     `mt5-readonly-client`) from the SAME `history_deals_get()` payload
     already fetched below -- exactly one call per invocation, no new
-    API surface."""
+    API surface.
+
+    Raises `HistoryUnavailableError` if the API returns `None` (an
+    error); an empty tuple (genuinely no deals in range) returns `[]`."""
     raw_deals = connection.api.history_deals_get(date_from, date_to)
+    if raw_deals is None:
+        code, message = connection.api.last_error()
+        raise HistoryUnavailableError(
+            f"history_deals_get() returned None (code={code}, message={message!r})"
+        )
     if not raw_deals:
         return []
     return [
@@ -52,8 +71,16 @@ def get_orders_history(
     connection: MT5Connection, date_from: datetime, date_to: datetime
 ) -> list[OrderRecord]:
     """Read historical (already closed/canceled) order records for a date
-    range. Read-only."""
+    range. Read-only.
+
+    Raises `HistoryUnavailableError` if the API returns `None` (an
+    error); an empty tuple (genuinely no orders in range) returns `[]`."""
     raw_orders = connection.api.history_orders_get(date_from, date_to)
+    if raw_orders is None:
+        code, message = connection.api.last_error()
+        raise HistoryUnavailableError(
+            f"history_orders_get() returned None (code={code}, message={message!r})"
+        )
     if not raw_orders:
         return []
     return [

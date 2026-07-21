@@ -144,6 +144,153 @@ class TestReadMarketAndPositions:
         assert len(orders) == 1
 
 
+class TestReadErrorVsEmptyDistinction:
+    """A2 regression: MT5 read functions return `None` on error but an
+    empty tuple when there are genuinely no records. Conflating the two
+    (`if not raw: return []`) would silently report an IPC/connection
+    error as "zero records" — dangerous in an audit tool. `None` must
+    raise the module's `*UnavailableError`; an empty tuple must return
+    `[]`. Mirrors `account.AccountInfoUnavailableError`."""
+
+    _DATE_FROM = datetime(2024, 1, 1, tzinfo=UTC)
+    _DATE_TO = datetime(2024, 12, 31, tzinfo=UTC)
+
+    def test_get_deals_raises_on_none(self, fake_mt5: FakeMT5) -> None:
+        fake_mt5.history_deals_get = lambda *a, **k: None
+        conn = _connected(fake_mt5)
+        with pytest.raises(history.HistoryUnavailableError):
+            history.get_deals(conn, self._DATE_FROM, self._DATE_TO)
+
+    def test_get_deals_returns_empty_on_empty_tuple(self, fake_mt5: FakeMT5) -> None:
+        fake_mt5.history_deals_get = lambda *a, **k: ()
+        conn = _connected(fake_mt5)
+        assert history.get_deals(conn, self._DATE_FROM, self._DATE_TO) == []
+
+    def test_get_orders_history_raises_on_none(self, fake_mt5: FakeMT5) -> None:
+        fake_mt5.history_orders_get = lambda *a, **k: None
+        conn = _connected(fake_mt5)
+        with pytest.raises(history.HistoryUnavailableError):
+            history.get_orders_history(conn, self._DATE_FROM, self._DATE_TO)
+
+    def test_get_orders_history_returns_empty_on_empty_tuple(self, fake_mt5: FakeMT5) -> None:
+        fake_mt5.history_orders_get = lambda *a, **k: ()
+        conn = _connected(fake_mt5)
+        assert history.get_orders_history(conn, self._DATE_FROM, self._DATE_TO) == []
+
+    def test_list_symbols_raises_on_none(self, fake_mt5: FakeMT5) -> None:
+        fake_mt5.symbols_get = lambda *a, **k: None
+        conn = _connected(fake_mt5)
+        with pytest.raises(market.MarketDataUnavailableError):
+            market.list_symbols(conn)
+
+    def test_list_symbols_returns_empty_on_empty_tuple(self, fake_mt5: FakeMT5) -> None:
+        fake_mt5.symbols_get = lambda *a, **k: ()
+        conn = _connected(fake_mt5)
+        assert market.list_symbols(conn) == []
+
+    def test_list_open_positions_raises_on_none(self, fake_mt5: FakeMT5) -> None:
+        fake_mt5.positions_get = lambda *a, **k: None
+        conn = _connected(fake_mt5)
+        with pytest.raises(market.MarketDataUnavailableError):
+            market.list_open_positions(conn)
+
+    def test_list_open_positions_returns_empty_on_empty_tuple(self, fake_mt5: FakeMT5) -> None:
+        fake_mt5.positions_get = lambda *a, **k: ()
+        conn = _connected(fake_mt5)
+        assert market.list_open_positions(conn) == []
+
+    def test_list_open_orders_raises_on_none(self, fake_mt5: FakeMT5) -> None:
+        fake_mt5.orders_get = lambda *a, **k: None
+        conn = _connected(fake_mt5)
+        with pytest.raises(market.MarketDataUnavailableError):
+            market.list_open_orders(conn)
+
+    def test_list_open_orders_returns_empty_on_empty_tuple(self, fake_mt5: FakeMT5) -> None:
+        fake_mt5.orders_get = lambda *a, **k: ()
+        conn = _connected(fake_mt5)
+        assert market.list_open_orders(conn) == []
+
+    def test_get_rates_raises_on_none(self, fake_mt5: FakeMT5) -> None:
+        fake_mt5.copy_rates_from_pos = lambda *a, **k: None
+        conn = _connected(fake_mt5)
+        with pytest.raises(market.MarketDataUnavailableError):
+            market.get_rates(conn, "EURUSD", 1, 0, 10)
+
+    def test_get_rates_returns_empty_on_empty_tuple(self, fake_mt5: FakeMT5) -> None:
+        fake_mt5.copy_rates_from_pos = lambda *a, **k: ()
+        conn = _connected(fake_mt5)
+        assert market.get_rates(conn, "EURUSD", 1, 0, 10) == []
+
+    def test_get_symbol_info_none_is_not_an_error(self, fake_mt5: FakeMT5) -> None:
+        """`get_symbol_info` keeps `None` = "symbol not found" semantics —
+        NOT an error — so it must NOT raise `MarketDataUnavailableError`."""
+        conn = _connected(fake_mt5)
+        assert market.get_symbol_info(conn, "NONEXISTENT") is None
+
+
+class TestGetRatesRowMapping:
+    """R2-4 regression: `copy_rates_from_pos()` returns a numpy structured
+    ndarray whose rows are `numpy.void` — string-indexable but NOT
+    attribute-accessible (`bar.time` raises `AttributeError`). The old
+    `bar["x"] if isinstance(bar, dict) else bar.x` mapping failed on this
+    real shape. `get_rates` must map numpy.void rows, dict rows, AND plain
+    attribute objects."""
+
+    def test_maps_numpy_structured_array_rows(self, fake_mt5: FakeMT5) -> None:
+        import numpy as np
+
+        dtype = [
+            ("time", "<i8"),
+            ("open", "<f8"),
+            ("high", "<f8"),
+            ("low", "<f8"),
+            ("close", "<f8"),
+            ("tick_volume", "<i8"),
+        ]
+        arr = np.array(
+            [
+                (1_700_000_000, 1.1000, 1.1050, 1.0980, 1.1020, 100),
+                (1_700_000_060, 1.1020, 1.1075, 1.1010, 1.1060, 150),
+            ],
+            dtype=dtype,
+        )
+        # sanity: a row really is a numpy.void with no attribute access
+        assert isinstance(arr[0], np.void)
+        with pytest.raises(AttributeError):
+            _ = arr[0].time
+
+        fake_mt5.copy_rates_from_pos = lambda *a, **k: arr
+        conn = _connected(fake_mt5)
+
+        rates = market.get_rates(conn, "EURUSD", 1, 0, 2)
+
+        assert len(rates) == 2
+        assert int(rates[0].time) == 1_700_000_000
+        assert float(rates[0].open) == 1.1000
+        assert float(rates[0].high) == 1.1050
+        assert float(rates[0].low) == 1.0980
+        assert float(rates[0].close) == 1.1020
+        assert int(rates[0].tick_volume) == 100
+        assert int(rates[1].time) == 1_700_000_060
+
+    def test_maps_plain_attribute_object_rows(self, fake_mt5: FakeMT5) -> None:
+        """The attribute-access fallback still works for a namedtuple-ish
+        row object (no index access)."""
+        from types import SimpleNamespace
+
+        row = SimpleNamespace(
+            time=1_700_000_000, open=1.1, high=1.2, low=1.0, close=1.15, tick_volume=100
+        )
+        fake_mt5.copy_rates_from_pos = lambda *a, **k: [row]
+        conn = _connected(fake_mt5)
+
+        rates = market.get_rates(conn, "EURUSD", 1, 0, 1)
+
+        assert len(rates) == 1
+        assert rates[0].time == 1_700_000_000
+        assert rates[0].close == 1.15
+
+
 class TestNoWriteTradeMethodsExist:
     """Spec scenario: Trade method absent — not merely disabled."""
 

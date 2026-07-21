@@ -13,6 +13,7 @@ from rtb.mt5client.connection import MT5Connection
 from rtb.mt5client.types import OpenOrderInfo, PositionInfo, RateBar, SymbolInfo, TickInfo
 
 __all__ = [
+    "MarketDataUnavailableError",
     "get_rates",
     "get_symbol_info",
     "get_symbol_tick",
@@ -22,9 +23,46 @@ __all__ = [
 ]
 
 
+class MarketDataUnavailableError(RuntimeError):
+    """Raised when an MT5 market/positions/orders read returns `None` —
+    the API's error signal — as distinct from an empty tuple, which is
+    the genuine "no records" result.
+
+    Mirrors `account.AccountInfoUnavailableError`: conflating an IPC/
+    connection error (`None`) with "zero records" (`()`) would let a
+    read-only snapshot silently report an empty market/positions view
+    when the terminal link actually failed. Fail loud instead,
+    consulting `last_error()`. Does NOT apply to `get_symbol_info` /
+    `get_symbol_tick`, whose `None` return legitimately means "symbol
+    not found", not an error."""
+
+
+def _bar_field(bar: object, name: str) -> object:
+    """Read one OHLCV field from a single rate row.
+
+    `copy_rates_from_pos()` returns a numpy structured ndarray whose rows
+    are `numpy.void` — string-indexable (`bar["time"]`) but NOT attribute-
+    accessible (`bar.time` raises `AttributeError`). A dict row is also
+    string-indexable, while a plain namedtuple-ish object is attribute-
+    accessible only. Try index access first (covers dict AND numpy.void),
+    then fall back to attribute access (namedtuple-ish / plain objects)."""
+    try:
+        return bar[name]  # type: ignore[index]
+    except (TypeError, KeyError, IndexError, ValueError):
+        return getattr(bar, name)
+
+
 def list_symbols(connection: MT5Connection) -> list[str]:
-    """Read the full tradable-symbol list. Read-only."""
+    """Read the full tradable-symbol list. Read-only.
+
+    Raises `MarketDataUnavailableError` if the API returns `None` (an
+    error); an empty tuple (genuinely no symbols) returns `[]`."""
     raw = connection.api.symbols_get()
+    if raw is None:
+        code, message = connection.api.last_error()
+        raise MarketDataUnavailableError(
+            f"symbols_get() returned None (code={code}, message={message!r})"
+        )
     if not raw:
         return []
     return [s.name for s in raw]
@@ -58,18 +96,24 @@ def get_symbol_tick(connection: MT5Connection, symbol: str) -> TickInfo | None:
 def get_rates(
     connection: MT5Connection, symbol: str, timeframe: int, start_pos: int, count: int
 ) -> list[RateBar]:
-    """Read historical OHLCV bars for a symbol/timeframe. Read-only."""
+    """Read historical OHLCV bars for a symbol/timeframe. Read-only.
+
+    Raises `MarketDataUnavailableError` if the API returns `None` (an
+    error); an empty result (genuinely no bars) returns `[]`."""
     raw = connection.api.copy_rates_from_pos(symbol, timeframe, start_pos, count)
     if raw is None:
-        return []
+        code, message = connection.api.last_error()
+        raise MarketDataUnavailableError(
+            f"copy_rates_from_pos() returned None (code={code}, message={message!r})"
+        )
     return [
         RateBar(
-            time=bar["time"] if isinstance(bar, dict) else bar.time,
-            open=bar["open"] if isinstance(bar, dict) else bar.open,
-            high=bar["high"] if isinstance(bar, dict) else bar.high,
-            low=bar["low"] if isinstance(bar, dict) else bar.low,
-            close=bar["close"] if isinstance(bar, dict) else bar.close,
-            tick_volume=bar["tick_volume"] if isinstance(bar, dict) else bar.tick_volume,
+            time=_bar_field(bar, "time"),
+            open=_bar_field(bar, "open"),
+            high=_bar_field(bar, "high"),
+            low=_bar_field(bar, "low"),
+            close=_bar_field(bar, "close"),
+            tick_volume=_bar_field(bar, "tick_volume"),
         )
         for bar in raw
     ]
@@ -77,8 +121,16 @@ def get_rates(
 
 def list_open_positions(connection: MT5Connection) -> list[PositionInfo]:
     """Read currently open positions. Read-only snapshot — there is no
-    open/close/modify-position method anywhere in this client."""
+    open/close/modify-position method anywhere in this client.
+
+    Raises `MarketDataUnavailableError` if the API returns `None` (an
+    error); an empty tuple (genuinely no open positions) returns `[]`."""
     raw = connection.api.positions_get()
+    if raw is None:
+        code, message = connection.api.last_error()
+        raise MarketDataUnavailableError(
+            f"positions_get() returned None (code={code}, message={message!r})"
+        )
     if not raw:
         return []
     return [
@@ -98,8 +150,16 @@ def list_open_positions(connection: MT5Connection) -> list[PositionInfo]:
 def list_open_orders(connection: MT5Connection) -> list[OpenOrderInfo]:
     """Read currently pending (not yet filled) orders. Read-only snapshot
     — there is no place/cancel/modify-order method anywhere in this
-    client."""
+    client.
+
+    Raises `MarketDataUnavailableError` if the API returns `None` (an
+    error); an empty tuple (genuinely no pending orders) returns `[]`."""
     raw = connection.api.orders_get()
+    if raw is None:
+        code, message = connection.api.last_error()
+        raise MarketDataUnavailableError(
+            f"orders_get() returned None (code={code}, message={message!r})"
+        )
     if not raw:
         return []
     return [

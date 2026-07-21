@@ -48,6 +48,17 @@ class TestDetectAccountMode:
 
         assert mode is AccountMode.NETTING
 
+    def test_exchange_margin_mode_is_detected_as_exchange(self, fake_mt5) -> None:
+        # C2 regression: ACCOUNT_MARGIN_MODE_EXCHANGE == 1. Previously
+        # omitted from the mapping, so exchange-margin accounts were
+        # permanently unclassifiable and raised UnknownAccountMarginModeError.
+        fake_mt5._account.margin_mode = 1
+        conn = _connected(fake_mt5)
+
+        mode = detect_account_mode(conn, terminal_id="exchange_terminal")
+
+        assert mode is AccountMode.EXCHANGE
+
     def test_unknown_margin_mode_raises(self, fake_mt5) -> None:
         fake_mt5._account.margin_mode = 999
         conn = _connected(fake_mt5)
