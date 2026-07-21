@@ -139,6 +139,18 @@ class AuditResultRepository:
         ).fetchall()
         return tuple(self._row_to_record(row) for row in rows)
 
+    def list_audit_results(self) -> tuple[AuditResult, ...]:
+        """Every persisted audit result across all approved packages,
+        ordered by `id` ascending, independent of `list_for_package()`'s
+        filtered query. SELECT-only, additive (change
+        `phase-8a-web-api`, spec `storage-list-queries`, requirement
+        "AuditResultRepository.list_audit_results() Enumerates Audit
+        Results")."""
+        rows = self._conn.execute(
+            f"SELECT {', '.join(_AUDIT_RESULT_COLUMNS)} FROM audit_results ORDER BY id ASC"
+        ).fetchall()
+        return tuple(self._row_to_record(row) for row in rows)
+
     def _get_by_row_id(self, row_id: int) -> AuditResult:
         row = self._conn.execute(
             f"SELECT {', '.join(_AUDIT_RESULT_COLUMNS)} FROM audit_results WHERE id = ?",

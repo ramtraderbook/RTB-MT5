@@ -439,6 +439,17 @@ class CampaignRepository:
             raise KeyError(campaign_id)
         return Campaign(*row)
 
+    def list_campaigns(self) -> tuple[Campaign, ...]:
+        """Every persisted campaign, ordered by `id` ascending.
+        SELECT-only, additive -- no schema change, no effect on any
+        other method (change `phase-8a-web-api`, spec
+        `storage-list-queries`, requirement "CampaignRepository.
+        list_campaigns() Enumerates All Campaigns")."""
+        rows = self._conn.execute(
+            f"SELECT {', '.join(_CAMPAIGN_COLUMNS)} FROM campaigns ORDER BY id ASC"
+        ).fetchall()
+        return tuple(Campaign(*row) for row in rows)
+
     def _get_by_row_id(self, row_id: int) -> Campaign:
         row = self._conn.execute(
             f"SELECT {', '.join(_CAMPAIGN_COLUMNS)} FROM campaigns WHERE id = ?",
@@ -538,6 +549,20 @@ class CandidateRepository:
         if row is None:
             raise KeyError(candidate_id)
         return Candidate(*row)
+
+    def list_candidates_for_campaign(self, campaign_id: int) -> tuple[Candidate, ...]:
+        """Every candidate belonging to `campaign_id` (the campaign's
+        INTEGER row id), ordered by `id` ascending -- none from any
+        other campaign. SELECT-only, additive (change
+        `phase-8a-web-api`, spec `storage-list-queries`, requirement
+        "CandidateRepository.list_candidates_for_campaign() Enumerates
+        Candidates by Campaign")."""
+        rows = self._conn.execute(
+            f"SELECT {', '.join(_CANDIDATE_COLUMNS)} FROM candidates "
+            "WHERE campaign_id = ? ORDER BY id ASC",
+            (campaign_id,),
+        ).fetchall()
+        return tuple(Candidate(*row) for row in rows)
 
     def _get_by_row_id(self, row_id: int) -> Candidate:
         row = self._conn.execute(
@@ -1057,6 +1082,17 @@ class ApprovedPackageRepository:
             (candidate_id,),
         ).fetchone()
         return self._row_to_record(row) if row is not None else None
+
+    def list_approved_packages(self) -> tuple[ApprovedPackageRecord, ...]:
+        """Every persisted approved package, ordered by `id` ascending.
+        SELECT-only, additive (change `phase-8a-web-api`, spec
+        `storage-list-queries`, requirement "ApprovedPackageRepository.
+        list_approved_packages() Enumerates All Approved Packages")."""
+        rows = self._conn.execute(
+            f"SELECT {', '.join(_APPROVED_PACKAGE_COLUMNS)} FROM approved_packages "
+            "ORDER BY id ASC"
+        ).fetchall()
+        return tuple(self._row_to_record(row) for row in rows)
 
     def _get_by_row_id(self, row_id: int) -> ApprovedPackageRecord:
         row = self._conn.execute(
