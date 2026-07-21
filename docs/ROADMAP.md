@@ -434,13 +434,23 @@ removal, window-bound validation, package-existence 404, and the
 transitive-`rtb.tester` leak). Verify PASS; 1285 passed / 1 deselected,
 ruff clean.
 
-**Deferred (documented, not blockers):** DNS-rebinding/Host-header
-hardening; error-detail leakage via `str(exc)`; no server-side logging;
-unpaginated list endpoints; `rtb.api.models` reuse of the private
-`rtb.audit.runner._parse_canonical_utc`. **Later slices:** 8b React shell
-(greenfield), 8c MLflow and 8d skfolio (both gated on the never-executed
-cp314 wheel check in `docs/ARCHITECTURE.md` — a missing wheel would force a
-toolchain re-pin to 3.13).
+**Hardening follow-ups — done** (SDD change `phase-8a-api-hardening`,
+`openspec/changes/archive/2026-07-20-phase-8a-api-hardening/`): loopback
+`Host`-header restriction (`TrustedHostMiddleware`), 5xx error-detail
+hygiene (generic 502/503 bodies, no path/MT5-code leak; descriptive 4xx
+kept) with full server-side logging of every mapped exception (incl.
+422/local-404), and a behavior-preserving extraction of the window parsing
+into public `rtb.audit.window` (shared by `rtb.audit.runner` and
+`rtb.api.models`, ending the private-import coupling). Cleared Judgment Day
++ 4R (no CRITICAL, 1 fix round); verify PASS, 1304 passed / 1 deselected.
+**Still deferred (intentional / minor):** pagination on list endpoints
+(single-user v1 non-goal); IPv6 `[::1]` allow-list entry (bind is
+`127.0.0.1` only); explicit terminal-id attribution in 5xx log lines.
+
+**Later slices:** 8b React shell (greenfield), 8c MLflow and 8d skfolio
+(both gated on the never-executed cp314 wheel check in
+`docs/ARCHITECTURE.md` — a missing wheel would force a toolchain re-pin to
+3.13).
 
 ### Standing follow-ups (all phases)
 
