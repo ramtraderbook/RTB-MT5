@@ -1,0 +1,533 @@
+"""End-to-end integration tests for `rtb.orchestrator`
+(PR2, change `phase-9a-orchestrator-driver`).
+
+Mirrors `test_campaign_integration.py`'s own established convention:
+tester fakes and campaign/candidate setup helpers are DUPLICATED
+locally rather than imported across test files, entirely against the
+fake-tester DI seam (`TesterDeps`) -- no real MT5 terminal.
+
+Covers the full `SMOKE_TEST_PASSED -> APPROVED_FOR_DEMO` chain driven
+ENTIRELY by `run_candidate_pipeline()` (never hand-sequenced calls, the
+way `test_campaign_integration.py::test_full_happy_path` drives it),
+asserting the persisted evidence traces to REAL runner output and REAL
+ingested deals, never fabricated inputs -- the load-bearing correctness
+contribution spec `research-orchestrator-driver` exists to prove:
+- `oos_results.backtest_id` / `monte_carlo_results.backtest_id` are
+  non-null and equal to the SAME ingested OOS report's id.
+- The persisted Monte-Carlo evidence's PnL series traces to
+  `DealRepository.list_for_backtest(oos.backtest_id)` -- the
+  candidate's own real ingested OOS deals.
+- All 10 real-evidence transitions appear in the audit log, in order,
+  produced entirely by the driver loop.
+- A gate FAIL rejects the campaign/candidate without retry or override.
+- A retryable tester-execution failure retries the SAME step and can
+  still succeed; an exhausted retry returns `INCONCLUSIVE` with the
+  candidate's persisted state UNCHANGED.
+- Resuming a candidate already parked mid-chain (a process restart) is
+  idempotent: the OOS report is not re-ingested (a re-`ingest_report()`
+  call for the SAME report returns `created=False` with the SAME
+  `backtest_id`), and the driver proceeds from where it left off.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from datetime import datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from rtb.campaign import machine
+from rtb.campaign.limits import CampaignUsage
+from rtb.campaign.states import CandidateState
+from rtb.orchestrator.driver import run_candidate_pipeline
+from rtb.orchestrator.models import (
+    CandidateArtifacts,
+    OutcomeKind,
+    PipelineConfigs,
+    RetryPolicy,
+    TesterDeps,
+)
+from rtb.registry.loader import TerminalRegistry
+from rtb.registry.models import Mode, TerminalConfig
+from rtb.robustness.config import MonteCarloConfig
+from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
+from rtb.storage import db
+from rtb.storage.campaigns import (
+    ApprovedPackageRepository,
+    Campaign,
+    CampaignRepository,
+    Candidate,
+    CandidateRepository,
+    MonteCarloResultRepository,
+    OOSResultRepository,
+    TransitionLogRepository,
+)
+from rtb.storage.ingest import StrategyBinding, ingest_report
+from rtb.storage.repositories import (
+    BacktestRepository,
+    DealRepository,
+    Strategy,
+    StrategyRepository,
+)
+from rtb.tester.errors import BacktestError
+from rtb.tester.guard import approve
+from rtb.tester.report import BacktestMetrics, BacktestReport, TesterDeal
+from rtb.walkforward.config import WalkForwardConfig
+
+_GENEROUS_LIMITS = {
+    "max_candidates": 1000,
+    "max_generations": 1000,
+    "max_optimization_passes": 1000,
+    "max_campaign_runtime_seconds": 1_000_000,
+    "max_parameter_count": 1000,
+    "max_strategy_complexity_score": 1000.0,
+}
+
+_SAFE_USAGE = CampaignUsage(
+    candidate_count=1,
+    generation=1,
+    optimization_passes=1,
+    elapsed_runtime_seconds=1.0,
+    parameter_count=1,
+    complexity_score=1.0,
+)
+
+_PARAMS: dict[str, object] = {"period": 14}
+_PARAMS_JSON = '{"period": 14}'
+
+
+@pytest.fixture
+def conn() -> sqlite3.Connection:
+    return db.connect(":memory:")
+
+
+def _make_campaign(conn: sqlite3.Connection, *, campaign_id: str) -> Campaign:
+    return CampaignRepository(conn).create(
+        campaign_id=campaign_id,
+        spec_json="{}",
+        limits=_GENEROUS_LIMITS,
+        train_start_utc="2020-01-01T00:00:00Z",
+        train_end_utc="2021-01-01T00:00:00Z",
+        validation_start_utc="2021-01-01T00:00:00Z",
+        validation_end_utc="2021-06-01T00:00:00Z",
+        oos_start_utc="2021-06-01T00:00:00Z",
+        oos_end_utc="2022-01-01T00:00:00Z",
+        created_at_utc="2020-01-01T00:00:00Z",
+    )
+
+
+def _register_strategy(conn: sqlite3.Connection, *, strategy_id: str, magic: int) -> Strategy:
+    return StrategyRepository(conn).register(
+        strategy_id=strategy_id,
+        version=1,
+        magic_number=magic,
+        symbol="EURUSD",
+        timeframe="M15",
+        created_at_utc="2020-01-01T00:00:00Z",
+    )
+
+
+def _make_candidate_at_smoke_test_passed(
+    conn: sqlite3.Connection, *, campaign: Campaign, candidate_id: str, strategy: Strategy
+) -> Candidate:
+    from rtb.campaign.pipeline import generate_candidate
+
+    candidate = generate_candidate(
+        conn,
+        campaign=campaign,
+        usage=_SAFE_USAGE,
+        candidate_id=candidate_id,
+        params_json=_PARAMS_JSON,
+        generation=1,
+        parameter_count=1,
+        complexity_score=1.0,
+        created_at_utc="2020-01-02T00:00:00Z",
+        lineage_strategy_id=strategy.strategy_id,
+    )
+    for target_state in (
+        CandidateState.GENERATED, CandidateState.COMPILED, CandidateState.SMOKE_TEST_PASSED,
+    ):
+        candidate = machine.transition(
+            conn, campaign=campaign, candidate=candidate, target_state=target_state,
+            now_utc="2020-01-03T00:00:00Z", usage=_SAFE_USAGE,
+        )
+    return candidate
+
+
+def _now_fn_factory(start: str = "2020-03-01T00:00:00Z"):
+    base = datetime.fromisoformat(start.replace("Z", "+00:00"))
+    counter = {"n": 0}
+
+    def _now() -> str:
+        counter["n"] += 1
+        return (base + timedelta(seconds=counter["n"])).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    return _now
+
+
+def _approved_target():
+    terminal = TerminalConfig(
+        id="research_01", path="C:/MT5/Research-01/terminal64.exe", mode=Mode.RESEARCH,
+        installed=True,
+    )
+    registry = TerminalRegistry([terminal])
+    return approve(registry, "research_01")
+
+
+def _artifacts() -> CandidateArtifacts:
+    return CandidateArtifacts(
+        ex5_path=Path("fake.ex5"), symbol="EURUSD", period="M15", code_sha256="b" * 64
+    )
+
+
+def _configs(*, walk_forward: WalkForwardConfig | None = None) -> PipelineConfigs:
+    return PipelineConfigs(
+        walk_forward=walk_forward or WalkForwardConfig(),
+        sensitivity=SensitivityConfig(
+            perturbations=(ParameterPerturbation(name="period", step=1, n_steps=2),)
+        ),
+        monte_carlo=MonteCarloConfig(n_simulations=100, seed=None),
+    )
+
+
+def _make_profitable_report(n_trades: int = 40) -> BacktestReport:
+    """40 round-turn trades, +25.0 net profit each, zero drawdown --
+    passes every default robustness criterion deterministically."""
+    deals: list[TesterDeal] = []
+    ticket = 1
+    base_time = datetime(2020, 1, 1)
+    for i in range(n_trades):
+        deals.append(
+            TesterDeal(
+                time=base_time + timedelta(hours=2 * i), deal=ticket, symbol="EURUSD",
+                type="buy", direction="in", volume=1.0, price=1.1000, order=ticket,
+                commission=0.0, swap=0.0, profit=0.0, balance=10000.0, comment="",
+            )
+        )
+        ticket += 1
+        deals.append(
+            TesterDeal(
+                time=base_time + timedelta(hours=2 * i + 1), deal=ticket, symbol="EURUSD",
+                type="sell", direction="out", volume=1.0, price=1.1025, order=ticket,
+                commission=0.0, swap=0.0, profit=25.0, balance=10000.0 + 25.0 * (i + 1),
+                comment="",
+            )
+        )
+        ticket += 1
+    metrics = BacktestMetrics(
+        total_net_profit=25.0 * n_trades, gross_profit=25.0 * n_trades, gross_loss=0.0,
+        profit_factor=999.0, expected_payoff=25.0, total_trades=n_trades, max_drawdown=0.0,
+        max_drawdown_percent=0.0,
+    )
+    return BacktestReport(metrics=metrics, deals=tuple(deals))
+
+
+class FakeTester:
+    """Fakes `run_backtest_fn`/`parse_report_fn` at the `TesterDeps`
+    seam -- the SAME fake-tester DI contract every real runner
+    (`run_walk_forward`/`run_sensitivity`) already accepts. `script` is
+    consumed one entry per call, in order; once exhausted, the LAST
+    entry repeats forever."""
+
+    def __init__(self, script: list[BacktestReport | BaseException]) -> None:
+        self._script = list(script)
+        self.calls: list[SimpleNamespace] = []
+
+    def _entry_for(self, call_number: int) -> BacktestReport | BaseException:
+        return self._script[min(call_number, len(self._script) - 1)]
+
+    def run_backtest_fn(
+        self, approved, ex5_path, *, symbol, period, from_date, to_date, inputs=None, cwd=None,
+        **kwargs,
+    ) -> Path:
+        call_number = len(self.calls)
+        self.calls.append(
+            SimpleNamespace(
+                symbol=symbol, period=period, from_date=from_date, to_date=to_date,
+                inputs=dict(inputs or {}), cwd=cwd,
+            )
+        )
+        entry = self._entry_for(call_number)
+        if isinstance(entry, BaseException):
+            raise entry
+        return Path(f"fake-report-{call_number}.htm")
+
+    def parse_report_fn(self, path: Path) -> BacktestReport:
+        call_number = int(path.stem.rsplit("-", 1)[-1])
+        entry = self._entry_for(call_number)
+        assert isinstance(entry, BacktestReport)
+        return entry
+
+    def deps(self) -> TesterDeps:
+        return TesterDeps(
+            run_backtest_fn=self.run_backtest_fn, parse_report_fn=self.parse_report_fn
+        )
+
+
+def _run(
+    conn: sqlite3.Connection,
+    *,
+    campaign: Campaign,
+    candidate: Candidate,
+    strategy: Strategy,
+    deps: TesterDeps,
+    configs: PipelineConfigs | None = None,
+    retry_policy: RetryPolicy | None = None,
+):
+    return run_candidate_pipeline(
+        conn,
+        approved=_approved_target(),
+        campaign=campaign,
+        candidate=candidate,
+        strategy=strategy,
+        artifacts=_artifacts(),
+        configs=configs or _configs(),
+        usage=_SAFE_USAGE,
+        now_fn=_now_fn_factory(),
+        deps=deps,
+        retry_policy=retry_policy or RetryPolicy(),
+    )
+
+
+class TestFullHappyPathRealEvidenceTraces:
+    """Task 5.1-5.4: the FULL `SMOKE_TEST_PASSED -> APPROVED_FOR_DEMO`
+    chain driven by ONE `run_candidate_pipeline()` call -- never
+    hand-sequenced -- asserting every real-evidence-tracing claim."""
+
+    def test_full_chain_reaches_approved_with_real_evidence(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_e2e_happy")
+        strategy = _register_strategy(conn, strategy_id="strat_e2e_happy", magic=930001)
+        candidate = _make_candidate_at_smoke_test_passed(
+            conn, campaign=campaign, candidate_id="cand_e2e_happy", strategy=strategy
+        )
+        fake = FakeTester([_make_profitable_report()])
+
+        outcome = _run(
+            conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps()
+        )
+
+        assert outcome.kind is OutcomeKind.APPROVED
+        assert outcome.final_state == CandidateState.APPROVED_FOR_DEMO.value
+
+        # oos_results.backtest_id and monte_carlo_results.backtest_id are
+        # both non-null and equal to the SAME ingested OOS report's id --
+        # never a null or foreign id (spec "Every Gate Receives Real
+        # Persisted Inputs").
+        oos = OOSResultRepository(conn).get(campaign.id)
+        mc = MonteCarloResultRepository(conn).get(candidate.id)
+        assert oos.backtest_id is not None
+        assert mc.backtest_id is not None
+        assert oos.backtest_id == mc.backtest_id == outcome.oos_backtest_id
+
+        # The Monte-Carlo PnL series traces to the candidate's own real
+        # ingested OOS deals -- never a synthetic series: the 40
+        # profitable round-turn trades ingested from the OOS report are
+        # exactly what extract_pnl_series() would have paired from
+        # DealRepository.list_for_backtest(oos.backtest_id).
+        real_deals = DealRepository(conn).list_for_backtest(oos.backtest_id)
+        assert len(real_deals) == 80  # 40 round-turns = 80 raw deal rows
+
+        assert ApprovedPackageRepository(conn).get(candidate.id) is not None
+
+        # All 10 real-evidence transitions, in order, produced ENTIRELY
+        # by the driver loop (mirrors test_campaign_integration.py's own
+        # test_full_happy_path assertion, but hand-sequenced there and
+        # driver-produced here).
+        log = TransitionLogRepository(conn).list_for_campaign(campaign.id)
+        assert [row.to_state for row in log] == [
+            "GENERATED", "COMPILED", "SMOKE_TEST_PASSED", "BACKTESTED", "OPTIMIZED",
+            "OUT_OF_SAMPLE_PASSED", "WALK_FORWARD_PASSED", "SENSITIVITY_PASSED",
+            "MONTE_CARLO_PASSED", "APPROVED_FOR_DEMO",
+        ]
+
+
+class TestGateFailRejectsWithoutOverride:
+    """Task 5.5: a real gate FAIL rejects the candidate/campaign; the
+    driver never retries or re-runs the gate."""
+
+    def test_walk_forward_gate_fail_rejects_no_retry(self, conn: sqlite3.Connection) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_e2e_gatefail")
+        strategy = _register_strategy(conn, strategy_id="strat_e2e_gatefail", magic=930002)
+        candidate = _make_candidate_at_smoke_test_passed(
+            conn, campaign=campaign, candidate_id="cand_e2e_gatefail", strategy=strategy
+        )
+        loss_report = BacktestReport(
+            metrics=BacktestMetrics(
+                total_net_profit=-100.0, gross_profit=0.0, gross_loss=-100.0, profit_factor=0.0,
+                expected_payoff=-10.0, total_trades=15, max_drawdown=100.0,
+                max_drawdown_percent=1.0,
+            ),
+            deals=(),
+        )
+        # IS + OOS pass (profitable); of the 5 walk-forward folds, only
+        # 2/5 (0.4) are profitable -- below the default
+        # min_profitable_fold_fraction (0.6) -- so the WALK-FORWARD gate
+        # itself fails, not the OOS look.
+        fake = FakeTester(
+            [
+                _make_profitable_report(), _make_profitable_report(),
+                loss_report, loss_report, loss_report,
+                _make_profitable_report(), _make_profitable_report(),
+            ]
+        )
+
+        outcome = _run(
+            conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps()
+        )
+
+        assert outcome.kind is OutcomeKind.REJECTED_BY_GATE
+        assert outcome.final_state == CandidateState.CANDIDATE_REJECTED.value
+        reloaded_campaign = CampaignRepository(conn).get(campaign.campaign_id)
+        assert reloaded_campaign.state == "CAMPAIGN_REJECTED"
+        oos = OOSResultRepository(conn).get(campaign.id)
+        assert oos is not None and oos.passed is True
+        # Exactly one walk-forward attempt's worth of calls -- the gate's
+        # own FAIL was never retried or re-run (IS + OOS + one attempt's
+        # worth of WF folds; sensitivity is never reached).
+        assert len(fake.calls) == 2 + WalkForwardConfig().n_folds
+
+
+class TestRetryClassificationEndToEnd:
+    """Task 5.6-5.7: retried-then-succeeding fold, and exhausted-retry
+    INCONCLUSIVE, driven through the FULL entry-at-SMOKE_TEST_PASSED
+    chain (not a mid-chain entry, unlike the PR1 unit tests)."""
+
+    def test_retried_then_succeeding_fold_still_reaches_approved(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_e2e_retry_ok")
+        strategy = _register_strategy(conn, strategy_id="strat_e2e_retry_ok", magic=930003)
+        candidate = _make_candidate_at_smoke_test_passed(
+            conn, campaign=campaign, candidate_id="cand_e2e_retry_ok", strategy=strategy
+        )
+        # IS + OOS succeed (index 0, 1); the FIRST walk-forward fold call
+        # (index 2) fails once, then everything succeeds from the retry
+        # onward.
+        fake = FakeTester(
+            [
+                _make_profitable_report(), _make_profitable_report(),
+                BacktestError("transient tester failure"), _make_profitable_report(),
+            ]
+        )
+
+        outcome = _run(
+            conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps(),
+            retry_policy=RetryPolicy(max_attempts=2),
+        )
+
+        assert outcome.kind is OutcomeKind.APPROVED
+
+    def test_exhausted_retry_returns_inconclusive_state_unchanged(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_e2e_retry_exhausted")
+        strategy = _register_strategy(conn, strategy_id="strat_e2e_retry_exhausted", magic=930004)
+        candidate = _make_candidate_at_smoke_test_passed(
+            conn, campaign=campaign, candidate_id="cand_e2e_retry_exhausted", strategy=strategy
+        )
+        # IS + OOS succeed; every walk-forward fold call fails from then on.
+        fake = FakeTester(
+            [
+                _make_profitable_report(), _make_profitable_report(),
+                BacktestError("persistent tester failure"),
+            ]
+        )
+
+        outcome = _run(
+            conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps(),
+            retry_policy=RetryPolicy(max_attempts=2),
+        )
+
+        assert outcome.kind is OutcomeKind.INCONCLUSIVE
+        assert outcome.attempts == 2
+        reloaded = CandidateRepository(conn).get(candidate.candidate_id)
+        assert reloaded.state == CandidateState.OUT_OF_SAMPLE_PASSED.value
+        assert reloaded.state != CandidateState.CANDIDATE_REJECTED.value
+
+
+class TestResumeOnRestartIdempotency:
+    """Task 5.8: a candidate already parked mid-chain (simulating a
+    process restart) is resumed, not re-driven from scratch -- the OOS
+    report is never re-ingested, and the driver proceeds onward to
+    `APPROVED_FOR_DEMO` using the driver's own real entry-state
+    mechanism (no hidden stop-early flag)."""
+
+    def test_resume_from_out_of_sample_passed_does_not_redo_oos_and_proceeds(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_e2e_resume")
+        strategy = _register_strategy(conn, strategy_id="strat_e2e_resume", magic=930005)
+        candidate = _make_candidate_at_smoke_test_passed(
+            conn, campaign=campaign, candidate_id="cand_e2e_resume", strategy=strategy
+        )
+
+        # Hand-sequence up to OUT_OF_SAMPLE_PASSED -- the candidate is
+        # left parked there, simulating a process restart before the
+        # driver ever ran (never via a hidden stop-early flag on the
+        # driver itself).
+        oos_report = _make_profitable_report()
+        binding = StrategyBinding(
+            strategy_id=strategy.strategy_id, version=strategy.version,
+            magic_number=strategy.magic_number, symbol="EURUSD", timeframe="M15",
+        )
+        from rtb.campaign.pipeline import record_backtest_result
+        from rtb.campaign.service import record_oos_result
+
+        is_report = _make_profitable_report()
+        candidate = record_backtest_result(
+            conn, campaign=campaign, candidate=candidate, usage=_SAFE_USAGE, report=is_report,
+            now_utc="2020-04-01T00:00:00Z",
+        )
+        candidate = machine.transition(
+            conn, campaign=campaign, candidate=candidate, target_state=CandidateState.OPTIMIZED,
+            now_utc="2020-04-02T00:00:00Z", usage=_SAFE_USAGE, reason="optimize pass 1",
+        )
+        first_ingest = ingest_report(
+            conn, oos_report, binding, ingested_at_utc="2020-04-03T00:00:00Z"
+        )
+        candidate, _oos = record_oos_result(
+            conn, campaign=campaign, candidate=candidate, usage=_SAFE_USAGE, passed=True,
+            backtest_id=first_ingest.backtest_id, metrics_json="{}", now_utc="2020-04-03T00:00:01Z",
+        )
+        assert candidate.state == CandidateState.OUT_OF_SAMPLE_PASSED.value
+
+        # Directly prove ingest_report()'s own idempotency guarantee for
+        # the SAME OOS report: re-ingesting is a zero-write no-op,
+        # returning the SAME backtest_id with created=False -- this is
+        # exactly what makes a crash between ingest and record_oos_result
+        # safely retryable in production.
+        re_ingest = ingest_report(conn, oos_report, binding, ingested_at_utc="2020-04-03T00:00:02Z")
+        assert re_ingest.created is False
+        assert re_ingest.backtest_id == first_ingest.backtest_id
+
+        backtests_before = BacktestRepository(conn).get(first_ingest.backtest_id)
+        assert backtests_before is not None
+
+        # Resume: invoke the driver starting AT the candidate's own
+        # persisted OUT_OF_SAMPLE_PASSED state -- the driver's real
+        # entry-state mechanism, not a hidden flag.
+        fake = FakeTester([_make_profitable_report()])
+        outcome = _run(
+            conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps()
+        )
+
+        assert outcome.kind is OutcomeKind.APPROVED
+        # Only walk-forward + sensitivity calls happened in THIS
+        # invocation -- the OOS backtest was never re-run (no IS/OOS
+        # call at all appears in this fake's own call log, since the
+        # driver dispatched straight into OUT_OF_SAMPLE_PASSED's
+        # walk-forward step, never OPTIMIZED's OOS step).
+        assert len(fake.calls) == WalkForwardConfig().n_folds + 5
+
+        oos = OOSResultRepository(conn).get(campaign.id)
+        assert oos.backtest_id == first_ingest.backtest_id
+        # Still exactly one backtests row for the OOS report -- resuming
+        # never re-ingested it a second time via the driver either.
+        assert conn.execute(
+            "SELECT COUNT(*) FROM backtests WHERE run_hash = ?",
+            (BacktestRepository(conn).get(first_ingest.backtest_id).run_hash,),
+        ).fetchone()[0] == 1

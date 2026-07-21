@@ -494,6 +494,92 @@ class TestPortfolioModuleCoveredByStructuralScan:
                 assert not pattern.search(text), f"{py_file}: matches {pattern.pattern!r}"
 
 
+class TestOrchestratorModuleCoveredByStructuralScan:
+    """Change `phase-9a-orchestrator-driver`: mirrors
+    `TestAuditModuleCoveredByStructuralScan`/`TestApiModuleCoveredByStructuralScan`/
+    `TestPortfolioModuleCoveredByStructuralScan` for the new
+    `rtb/orchestrator/` package tree (spec `research-orchestrator-driver`,
+    requirement "Safety Invariant -- Guarded Entry Points Only"):
+    `rtb.orchestrator` never defines a forbidden trade/order-mutation
+    symbol, never imports `subprocess`, introduces no `Capability`/
+    `MODE_CAPABILITIES` change, and reaches the tester ONLY through the
+    existing guarded entry points."""
+
+    def test_orchestrator_package_files_are_included_in_the_scanned_set(self) -> None:
+        orchestrator_dir = _REPO_RTB_SRC / "orchestrator"
+        scanned_files = _scan_target_py_files(_REPO_RTB_SRC)
+        orchestrator_files = {p for p in scanned_files if orchestrator_dir in p.parents}
+
+        assert orchestrator_files, (
+            f"expected the structural scan over {_REPO_RTB_SRC} to include files under "
+            f"{orchestrator_dir}, but found none -- the scan target list no longer covers "
+            "rtb.orchestrator"
+        )
+        expected = {
+            orchestrator_dir / name
+            for name in ("__init__.py", "errors.py", "models.py", "driver.py")
+        }
+        assert expected <= orchestrator_files
+
+    def test_rtb_orchestrator_defines_no_forbidden_symbol(self) -> None:
+        orchestrator_dir = _REPO_RTB_SRC / "orchestrator"
+        offending: list[str] = []
+        for py_file in orchestrator_dir.rglob("*.py"):
+            text = py_file.read_text(encoding="utf-8")
+            for pattern in _FORBIDDEN_MT5_PATTERNS:
+                if pattern.search(text):
+                    offending.append(f"{py_file}: matches {pattern.pattern!r}")
+        assert not offending, "\n".join(offending)
+
+    def test_rtb_orchestrator_introduces_no_capability_enum_or_mode_capabilities_change(
+        self,
+    ) -> None:
+        """Imports `rtb.orchestrator` first, then re-checks
+        `Capability`/`MODE_CAPABILITIES` against the SAME baseline every
+        other test in this file pins -- no diff introduced."""
+        import rtb.orchestrator  # noqa: F401
+
+        for member in Capability:
+            assert not _FORBIDDEN_NAME_PATTERN.search(member.name), member.name
+            assert not _FORBIDDEN_NAME_PATTERN.search(member.value), member.value
+        for mode, capabilities in MODE_CAPABILITIES.items():
+            for capability in capabilities:
+                assert not _FORBIDDEN_NAME_PATTERN.search(capability.value), (mode, capability)
+
+    def test_rtb_orchestrator_never_imports_subprocess(self) -> None:
+        """`rtb.orchestrator` never imports `subprocess` -- the ONLY
+        module in the entire codebase permitted to do so is
+        `rtb.tester.process` (spec `research-orchestrator-driver`,
+        requirement "Safety Invariant -- Guarded Entry Points Only")."""
+        orchestrator_dir = _REPO_RTB_SRC / "orchestrator"
+        forbidden_imports = re.compile(r"^\s*(from|import)\s+subprocess\b", re.MULTILINE)
+        offending: list[str] = []
+        for py_file in orchestrator_dir.rglob("*.py"):
+            text = py_file.read_text(encoding="utf-8")
+            if forbidden_imports.search(text):
+                offending.append(str(py_file))
+        assert not offending, "\n".join(offending)
+
+    def test_rtb_orchestrator_reaches_tester_only_via_guarded_entry_points(self) -> None:
+        """`rtb.orchestrator` spawns backtests ONLY via
+        `rtb.tester.backtest.run_backtest`, `rtb.walkforward.runner.
+        run_walk_forward`, and `rtb.sensitivity.runner.run_sensitivity`
+        (each of which, in turn, only ever spawns a process through
+        `rtb.tester.process.launch()`) -- it never imports
+        `rtb.tester.process` directly, which would be an alternate,
+        unguarded spawn path."""
+        orchestrator_dir = _REPO_RTB_SRC / "orchestrator"
+        forbidden_imports = re.compile(
+            r"^\s*(from|import)\s+rtb\.tester\.process\b", re.MULTILINE
+        )
+        offending: list[str] = []
+        for py_file in orchestrator_dir.rglob("*.py"):
+            text = py_file.read_text(encoding="utf-8")
+            if forbidden_imports.search(text):
+                offending.append(str(py_file))
+        assert not offending, "\n".join(offending)
+
+
 class TestParametrizedProofAcrossAllFourTerminals:
     """Spec scenario: Parametrized proof across all registered terminals —
     a pytest suite introspects each constructed tool registry and

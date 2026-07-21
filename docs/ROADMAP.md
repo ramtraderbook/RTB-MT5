@@ -13,7 +13,8 @@ file is updated as each phase's PRs land.
 | 5 | Robustness engines (walk-forward, sensitivity, Monte-Carlo) | `phase-5-monte-carlo-robustness`, `campaign-walk-forward`, `campaign-sensitivity` | **Done** |
 | 6 | Approved-package freezing (`APPROVED_FOR_DEMO`) | `phase-6-approved-package-freezing` | **Done** |
 | 7 | Demo/real audit tooling (System B) | `phase-7-audit-tooling` | **Done** |
-| 8 | Frontend (React + FastAPI), MLflow, skfolio portfolio | `phase-8a-web-api` (+ 8b/8c/8d) | **In progress** (8a done) |
+| 8 | Frontend (React + FastAPI), MLflow, skfolio portfolio | `phase-8a-web-api` (+ 8b/8c/8d) | **Done** |
+| 9a | Single-candidate research-factory driver (System A orchestrator) | `phase-9a-orchestrator-driver` | **Done** (live E2E gated, unexecuted) |
 
 > **Review policy** (see Engram `rtb-mt5/review-policy`): intense audit
 > EVERY phase. Before any phase closes it runs a full **Judgment Day**
@@ -544,6 +545,43 @@ allocation (forbidden — weights are advisory output only).
 **Phase 8 is COMPLETE** — 8a (web API) + 8a-hardening + 8b (React shell) +
 8c (MLflow tracking) + 8d (skfolio portfolio) all shipped and archived.
 
+## Phase 9a — Single-candidate research-factory driver (System A)  ✅
+
+Tracked as SDD change `phase-9a-orchestrator-driver`. New package
+`rtb.orchestrator` (`__init__`/`errors`/`models`/`driver`): a
+synchronous, state-dispatched driver (`run_candidate_pipeline()`) that
+re-reads a candidate's persisted `state` fresh every iteration and
+drives it through the full gate chain — IS/OOS backtests, walk-forward,
+sensitivity, and Monte Carlo gates, and package freezing — feeding
+every gate the candidate's REAL persisted inputs (real `run_backtest`/
+`run_walk_forward`/`run_sensitivity` output, real ingested OOS deals for
+the Monte Carlo series) instead of the fabricated evidence
+`test_campaign_integration.py`'s own fixtures use. This closes the
+input-fabrication gap flagged under "Orchestrator gate-binding" below.
+
+Entry states `SMOKE_TEST_PASSED .. MONTE_CARLO_PASSED` accepted;
+candidate generation/compilation truthing stays out of scope (a later
+change's job). 3-way error classification: RETRYABLE tester-execution
+errors are retried up to `RetryPolicy.max_attempts`; deterministic
+degenerate-data errors return `INCONCLUSIVE` immediately; a gate's own
+FAIL is never retried or overridden; anything else (a guard refusal,
+`TypeError`, ...) propagates unchanged. Persisted state IS the resume
+marker — no hidden stop-early flag anywhere; resuming after a restart
+is re-entering the driver at the candidate's own persisted state.
+
+Reaches the tester ONLY via the existing guarded entry points
+(`run_backtest`/`run_walk_forward`/`run_sensitivity`, each of which
+spawns exclusively through `guard.approve()` → `process.launch()`);
+never imports `subprocess`; introduces NO `Capability`/
+`MODE_CAPABILITIES`/schema/migration change. Covered by the standing
+whole-tree structural source scan
+(`TestOrchestratorModuleCoveredByStructuralScan`, mirroring the
+audit/api/portfolio precedent). Tested entirely against the fake-tester
+DI seam in default `pytest`; one genuine real-terminal end-to-end run
+(`test_orchestrator_live_e2e.py`, `@pytest.mark.real_terminal`) remains
+gated and UNEXECUTED in this environment, mirroring the existing
+`test_tester_e2e.py`/`real_terminal` precedent.
+
 ### Standing follow-ups (all phases)
 
 - First real-terminal validation **done (2026-07-20)**: the full
@@ -582,11 +620,13 @@ allocation (forbidden — weights are advisory output only).
   refused unconditionally (guards 2.6-2.8, one shared
   `RobustnessGateWriteOnceViolationError`) — each is reachable ONLY via
   its own sanctioned gate, exactly like the other two edges.
-  (b) The gate guards prove internal consistency of `(result, series/config,
-  raw per-unit results)` but do not bind those inputs to the candidate's
-  persisted deals / campaign policy — a self-consistent fabricated input
-  triple still passes. The orchestrator must supply the candidate's real
-  stored inputs.
+  (b) **RESOLVED (`phase-9a-orchestrator-driver`):** the new
+  `rtb.orchestrator.driver.run_candidate_pipeline()` is now the caller
+  that supplies the candidate's real stored inputs to every gate — real
+  `run_walk_forward()`/`run_sensitivity()` output, and a Monte Carlo
+  `PnLSeries` built from `extract_pnl_series()` over the candidate's own
+  ingested OOS deals (`DealRepository.list_for_backtest(oos.backtest_id)`)
+  — never a self-consistent fabricated input triple.
 - **Evidence-table INSERT-origin guards (structural-lock completeness)
   — RESOLVED (`state-machine-structural-hardening`).** Migration 008
   retrofits `walk_forward_results`/`sensitivity_results`/
