@@ -35,6 +35,12 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
+from rtb.optimization.config import OptimizationConfig
+from rtb.optimization.errors import (
+    NoSelectablePointError,
+    OptimizationGridError,
+    OptimizationPointExecutionError,
+)
 from rtb.orchestrator.errors import OrchestratorError
 from rtb.robustness.config import MonteCarloConfig
 from rtb.robustness.errors import (
@@ -163,13 +169,20 @@ class CandidateArtifacts:
 
 @dataclass(frozen=True, slots=True)
 class PipelineConfigs:
-    """The three robustness-engine configs plus the injectable OOS
-    pass criterion, all threaded verbatim into the real runners/gates
-    this driver calls."""
+    """The in-sample optimization engine's config, the three
+    robustness-engine configs, plus the injectable OOS pass criterion,
+    all threaded verbatim into the real runners/gates this driver calls.
+
+    `optimization` is REQUIRED (change `phase-9b-candidate-optimization`)
+    -- placed BEFORE the defaulted `oos_criterion` field, matching every
+    other required config here -- there is no silent "optimization
+    disabled" fallback; every campaign driving a candidate through
+    `BACKTESTED` must declare its own `OptimizationConfig`."""
 
     walk_forward: WalkForwardConfig
     sensitivity: SensitivityConfig
     monte_carlo: MonteCarloConfig
+    optimization: OptimizationConfig
     oos_criterion: Callable[[BacktestMetrics], bool] = default_oos_criterion
 
 
@@ -191,6 +204,7 @@ class TesterDeps:
 RETRYABLE: tuple[type[Exception], ...] = (
     FoldExecutionError,
     GridPointExecutionError,
+    OptimizationPointExecutionError,
     BacktestError,
     ReportParseError,
 )
@@ -202,6 +216,8 @@ NONRETRYABLE_INCONCLUSIVE: tuple[type[Exception], ...] = (
     InsufficientPointTradesError,
     FoldWindowError,
     GridSpecError,
+    OptimizationGridError,
+    NoSelectablePointError,
     EmptyInputError,
     DegradedInputError,
     InsufficientTradesError,

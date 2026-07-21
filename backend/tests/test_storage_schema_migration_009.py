@@ -129,6 +129,16 @@ def _make_approved_package(conn: sqlite3.Connection, *, suffix: str):
         created_at_utc="2020-01-01T00:00:00Z",
         lineage_strategy_id=strategy.strategy_id,
     )
+    conn.execute("UPDATE candidates SET state = 'BACKTESTED' WHERE id = ?", (candidate.id,))
+    conn.execute(
+        "INSERT INTO optimization_results (candidate_id, pass_number, base_params_json, "
+        "grid_points_json, grid_metrics_json, scores_json, objective_name, best_index, "
+        "best_params_json, best_score, evaluation_from_utc, evaluation_to_utc, passed, "
+        "recorded_at_utc) VALUES (?, 1, '{}', '[]', '[]', '[]', "
+        "'net_profit_over_max_drawdown', 0, '{}', 1.0, '2020-01-01', '2020-06-30', 1, "
+        "'2020-01-01T00:00:00Z')",
+        (candidate.id,),
+    )
     conn.execute("UPDATE candidates SET state = 'OPTIMIZED' WHERE id = ?", (candidate.id,))
     conn.execute(
         "INSERT INTO oos_results (campaign_id, candidate_id, backtest_id, passed, "
@@ -212,11 +222,18 @@ def _insert_audit_result(
 
 class TestMigration009Additivity:
     """Migration 009 is additive: user_version reaches 9, migrations
-    001-008 remain byte-identical, downgrade still rejected."""
+    001-008 remain byte-identical, downgrade still rejected.
 
-    def test_fresh_connect_reaches_version_9(self, conn: sqlite3.Connection) -> None:
-        assert schema.current_version(conn) == 9
-        assert schema.latest_version() == 9
+    Version-exactness assertions below are forward-compatible (`>=`,
+    "starts with") rather than pinned to `== 9`/exactly nine entries --
+    change `phase-9b-candidate-optimization` added migration 010 on top,
+    mirroring this same file's own precedent when migration 009 landed on
+    top of 008 (see `test_storage_schema_migration_008.py`'s equivalent
+    relaxation in that commit)."""
+
+    def test_fresh_connect_reaches_at_least_version_9(self, conn: sqlite3.Connection) -> None:
+        assert schema.current_version(conn) >= 9
+        assert schema.latest_version() >= 9
 
     def test_migrations_001_through_008_sql_are_byte_identical_to_golden(self) -> None:
         assert _sha256(schema._MIGRATION_001_INITIAL_SCHEMA) == _MIGRATION_001_GOLDEN_SHA256
@@ -240,18 +257,20 @@ class TestMigration009Additivity:
     def test_migration_009_sql_is_byte_identical_to_golden(self) -> None:
         assert _sha256(schema._MIGRATION_009_AUDIT_RESULTS) == _MIGRATION_009_GOLDEN_SHA256
 
-    def test_migrations_tuple_has_exactly_nine_entries_in_order(self) -> None:
+    def test_migrations_tuple_starts_with_nine_entries_in_order(self) -> None:
         versions = [version for version, _ in schema.MIGRATIONS]
-        assert versions == [1, 2, 3, 4, 5, 6, 7, 8, 9]
+        assert versions[:9] == [1, 2, 3, 4, 5, 6, 7, 8, 9]
 
-    def test_migration_009_adds_exactly_one_new_table(self, conn: sqlite3.Connection) -> None:
+    def test_migration_009_does_not_drop_or_alter_existing_tables(
+        self, conn: sqlite3.Connection
+    ) -> None:
         tables = {
             row[0]
             for row in conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
             ).fetchall()
         }
-        assert tables == {
+        assert tables >= {
             "strategies",
             "backtests",
             "deals",
@@ -268,9 +287,10 @@ class TestMigration009Additivity:
         }
 
     def test_downgrade_below_version_9_still_rejected(self, conn: sqlite3.Connection) -> None:
+        version_before = schema.current_version(conn)
         with pytest.raises(SchemaDowngradeError):
             schema.apply_migrations(conn, target_version=8)
-        assert schema.current_version(conn) == 9
+        assert schema.current_version(conn) == version_before
 
     def test_migration_009_applies_on_top_of_existing_version_8_database(
         self, tmp_path: Path
@@ -295,7 +315,7 @@ class TestMigration009Additivity:
         conn.execute("PRAGMA user_version = 8")
         conn.commit()
 
-        result = schema.apply_migrations(conn)
+        result = schema.apply_migrations(conn, target_version=9)
 
         assert result == 9
         assert schema.current_version(conn) == 9

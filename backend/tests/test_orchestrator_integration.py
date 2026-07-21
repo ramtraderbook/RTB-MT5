@@ -31,6 +31,7 @@ contribution spec `research-orchestrator-driver` exists to prove:
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -40,7 +41,12 @@ import pytest
 
 from rtb.campaign import machine
 from rtb.campaign.limits import CampaignUsage
+from rtb.campaign.optimization_gate import evaluate_optimization_gate
 from rtb.campaign.states import CandidateState
+from rtb.optimization.config import OptimizationAxis, OptimizationConfig
+from rtb.optimization.grid import generate_optimization_grid
+from rtb.optimization.models import OptimizationPointResult, build_optimization_result
+from rtb.optimization.objective import objective_from_config
 from rtb.orchestrator.driver import run_candidate_pipeline
 from rtb.orchestrator.models import (
     CandidateArtifacts,
@@ -191,12 +197,33 @@ def _configs(*, walk_forward: WalkForwardConfig | None = None) -> PipelineConfig
             perturbations=(ParameterPerturbation(name="period", step=1, n_steps=2),)
         ),
         monte_carlo=MonteCarloConfig(n_simulations=100, seed=None),
+        optimization=OptimizationConfig(
+            axes=(OptimizationAxis(name="period", step=1, n_steps=1),)
+        ),
     )
 
 
-def _make_profitable_report(n_trades: int = 40) -> BacktestReport:
-    """40 round-turn trades, +25.0 net profit each, zero drawdown --
-    passes every default robustness criterion deterministically."""
+_OPTIMIZATION_GRID_SIZE = 3
+"""The number of grid points `_configs()`'s own `optimization` axis
+generates (`2*n_steps+1 = 3`, change `phase-9b-candidate-
+optimization`)."""
+
+
+def _optimization_probe_report(n_trades: int = 40) -> BacktestReport:
+    """A profitable report with a small POSITIVE drawdown -- used ONLY
+    for the optimization grid's own per-point dispatch (change
+    `phase-9b-candidate-optimization`): the default MAR-like objective
+    is non-selectable for `max_drawdown <= 0`, and a positive drawdown
+    here would otherwise false-reject the downstream Monte-Carlo gate's
+    `real_max_drawdown <= dd_p90` check (every deal here is profitable,
+    so the simulated `dd_p90` is always 0) -- kept SEPARATE from
+    `_make_profitable_report()` for exactly that reason."""
+    return _make_profitable_report(n_trades=n_trades, max_drawdown=10.0)
+
+
+def _make_profitable_report(n_trades: int = 40, max_drawdown: float = 0.0) -> BacktestReport:
+    """40 round-turn trades, +25.0 net profit each, zero drawdown by
+    default -- passes every default robustness criterion deterministically."""
     deals: list[TesterDeal] = []
     ticket = 1
     base_time = datetime(2020, 1, 1)
@@ -220,8 +247,8 @@ def _make_profitable_report(n_trades: int = 40) -> BacktestReport:
         ticket += 1
     metrics = BacktestMetrics(
         total_net_profit=25.0 * n_trades, gross_profit=25.0 * n_trades, gross_loss=0.0,
-        profit_factor=999.0, expected_payoff=25.0, total_trades=n_trades, max_drawdown=0.0,
-        max_drawdown_percent=0.0,
+        profit_factor=999.0, expected_payoff=25.0, total_trades=n_trades,
+        max_drawdown=max_drawdown, max_drawdown_percent=0.1 if max_drawdown else 0.0,
     )
     return BacktestReport(metrics=metrics, deals=tuple(deals))
 
@@ -313,7 +340,12 @@ class TestFullHappyPathRealEvidenceTraces:
         # into the OOS/Monte-Carlo gates would go undetected.
         is_report = _make_profitable_report(n_trades=40)
         oos_report = _make_profitable_report(n_trades=55)
-        fake = FakeTester([is_report, oos_report])
+        # call 0: IS backtest (BACKTESTED evidence); calls 1-3: the real
+        # BACKTESTED -> OPTIMIZED grid (change `phase-9b-candidate-
+        # optimization`); call 4+: the OOS report, repeated forever.
+        fake = FakeTester(
+            [is_report] + [_optimization_probe_report()] * _OPTIMIZATION_GRID_SIZE + [oos_report]
+        )
 
         outcome = _run(
             conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps()
@@ -400,10 +432,14 @@ class TestGateFailRejectsWithoutOverride:
         # IS + OOS pass (profitable); of the 5 walk-forward folds, only
         # 2/5 (0.4) are profitable -- below the default
         # min_profitable_fold_fraction (0.6) -- so the WALK-FORWARD gate
-        # itself fails, not the OOS look.
+        # itself fails, not the OOS look. The real BACKTESTED -> OPTIMIZED
+        # grid (change `phase-9b-candidate-optimization`) runs between the
+        # IS and OOS calls.
         fake = FakeTester(
             [
-                _make_profitable_report(), _make_profitable_report(),
+                _make_profitable_report(),
+                *([_optimization_probe_report()] * _OPTIMIZATION_GRID_SIZE),
+                _make_profitable_report(),
                 loss_report, loss_report, loss_report,
                 _make_profitable_report(), _make_profitable_report(),
             ]
@@ -420,9 +456,10 @@ class TestGateFailRejectsWithoutOverride:
         oos = OOSResultRepository(conn).get(campaign.id)
         assert oos is not None and oos.passed is True
         # Exactly one walk-forward attempt's worth of calls -- the gate's
-        # own FAIL was never retried or re-run (IS + OOS + one attempt's
-        # worth of WF folds; sensitivity is never reached).
-        assert len(fake.calls) == 2 + WalkForwardConfig().n_folds
+        # own FAIL was never retried or re-run (IS + optimization grid +
+        # OOS + one attempt's worth of WF folds; sensitivity is never
+        # reached).
+        assert len(fake.calls) == 2 + _OPTIMIZATION_GRID_SIZE + WalkForwardConfig().n_folds
 
 
 class TestRetryClassificationEndToEnd:
@@ -438,12 +475,14 @@ class TestRetryClassificationEndToEnd:
         candidate = _make_candidate_at_smoke_test_passed(
             conn, campaign=campaign, candidate_id="cand_e2e_retry_ok", strategy=strategy
         )
-        # IS + OOS succeed (index 0, 1); the FIRST walk-forward fold call
-        # (index 2) fails once, then everything succeeds from the retry
+        # IS + optimization grid + OOS succeed; the FIRST walk-forward
+        # fold call fails once, then everything succeeds from the retry
         # onward.
         fake = FakeTester(
             [
-                _make_profitable_report(), _make_profitable_report(),
+                _make_profitable_report(),
+                *([_optimization_probe_report()] * _OPTIMIZATION_GRID_SIZE),
+                _make_profitable_report(),
                 BacktestError("transient tester failure"), _make_profitable_report(),
             ]
         )
@@ -463,10 +502,13 @@ class TestRetryClassificationEndToEnd:
         candidate = _make_candidate_at_smoke_test_passed(
             conn, campaign=campaign, candidate_id="cand_e2e_retry_exhausted", strategy=strategy
         )
-        # IS + OOS succeed; every walk-forward fold call fails from then on.
+        # IS + optimization grid + OOS succeed; every walk-forward fold
+        # call fails from then on.
         fake = FakeTester(
             [
-                _make_profitable_report(), _make_profitable_report(),
+                _make_profitable_report(),
+                *([_optimization_probe_report()] * _OPTIMIZATION_GRID_SIZE),
+                _make_profitable_report(),
                 BacktestError("persistent tester failure"),
             ]
         )
@@ -516,9 +558,30 @@ class TestResumeOnRestartIdempotency:
             conn, campaign=campaign, candidate=candidate, usage=_SAFE_USAGE, report=is_report,
             now_utc="2020-04-01T00:00:00Z",
         )
-        candidate = machine.transition(
-            conn, campaign=campaign, candidate=candidate, target_state=CandidateState.OPTIMIZED,
-            now_utc="2020-04-02T00:00:00Z", usage=_SAFE_USAGE, reason="optimize pass 1",
+        # Change `phase-9b-candidate-optimization`: `OPTIMIZED` is
+        # reachable ONLY via `evaluate_optimization_gate()` --
+        # `machine.transition()` refuses it unconditionally (guard 2.9).
+        opt_config = OptimizationConfig(
+            axes=(OptimizationAxis(name="period", step=1, n_steps=1),)
+        )
+        base_params = json.loads(candidate.params_json)
+        opt_grid = generate_optimization_grid(base_params, opt_config)
+        opt_point_results = tuple(
+            OptimizationPointResult(
+                index=p.index, offsets=p.offsets, net_profit=1000.0, max_drawdown=10.0,
+                total_trades=40,
+            )
+            for p in opt_grid
+        )
+        opt_result = build_optimization_result(
+            base_params, opt_grid, opt_point_results, objective=objective_from_config(opt_config),
+            objective_name="net_profit_over_max_drawdown",
+        )
+        candidate = evaluate_optimization_gate(
+            conn, campaign=campaign, candidate=candidate, result=opt_result, config=opt_config,
+            evaluation_from_utc=campaign.train_start_utc[:10],
+            evaluation_to_utc=campaign.train_end_utc[:10],
+            usage=_SAFE_USAGE, now_utc="2020-04-02T00:00:00Z", reason="optimize pass 1",
         )
         first_ingest = ingest_report(
             conn, oos_report, binding, ingested_at_utc="2020-04-03T00:00:00Z"

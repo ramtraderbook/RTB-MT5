@@ -198,11 +198,36 @@ def _make_candidate(
     )
     if state == candidate.state:
         return candidate
+
+    def _insert_optimization_evidence() -> None:
+        # Migration 010 (change `phase-9b-candidate-optimization`)
+        # requires a same-candidate passed=1 optimization_results row
+        # BEFORE the candidate ever enters OPTIMIZED, and the row's own
+        # INSERT-origin trigger requires the candidate to already be
+        # BACKTESTED or OPTIMIZED at insert time.
+        conn.execute("UPDATE candidates SET state = 'BACKTESTED' WHERE id = ?", (candidate.id,))
+        conn.execute(
+            "INSERT INTO optimization_results (candidate_id, pass_number, base_params_json, "
+            "grid_points_json, grid_metrics_json, scores_json, objective_name, best_index, "
+            "best_params_json, best_score, evaluation_from_utc, evaluation_to_utc, passed, "
+            "recorded_at_utc) VALUES (?, 1, '{}', '[]', '[]', '[]', "
+            "'net_profit_over_max_drawdown', 0, '{}', 1.0, '2020-01-01', '2020-06-30', 1, "
+            "'2020-01-01T00:00:00Z')",
+            (candidate.id,),
+        )
+
+    if state == CandidateState.OPTIMIZED.value:
+        _insert_optimization_evidence()
+        conn.execute("UPDATE candidates SET state = 'OPTIMIZED' WHERE id = ?", (candidate.id,))
+        conn.commit()
+        return CandidateRepository(conn).get(candidate_id)
+
     if state not in _POST_OOS_STATES:
         conn.execute("UPDATE candidates SET state = ? WHERE id = ?", (state, candidate.id))
         conn.commit()
         return CandidateRepository(conn).get(candidate_id)
 
+    _insert_optimization_evidence()
     conn.execute("UPDATE candidates SET state = 'OPTIMIZED' WHERE id = ?", (candidate.id,))
     _insert_oos_evidence(conn, campaign_row_id, candidate.id)
     conn.execute(
@@ -300,15 +325,18 @@ class TestExhaustiveTransitionMatrix:
             return
 
         if target in (
+            CandidateState.OPTIMIZED,
             CandidateState.WALK_FORWARD_PASSED,
             CandidateState.SENSITIVITY_PASSED,
             CandidateState.MONTE_CARLO_PASSED,
         ):
-            # Guards 2.6-2.8 (robustness-gate write-once locks, change
-            # `state-machine-structural-hardening`) fire before the table
+            # Guards 2.6-2.9 (robustness-gate write-once locks, changes
+            # `state-machine-structural-hardening` and
+            # `phase-9b-candidate-optimization`) fire before the table
             # lookup, for every source -- this generic function never
-            # writes these three states; only each target's own
-            # sanctioned gate may.
+            # writes these four states; only each target's own sanctioned
+            # gate may. Guard 2.9 (OPTIMIZED) fires unconditionally too,
+            # including from source=OPTIMIZED itself (the self-loop).
             with pytest.raises(RobustnessGateWriteOnceViolationError):
                 machine.transition(
                     conn,

@@ -33,6 +33,7 @@ Covers:
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from dataclasses import dataclass
 from datetime import date
@@ -49,11 +50,16 @@ from rtb.campaign.errors import (
 )
 from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.montecarlo_gate import evaluate_monte_carlo_gate
+from rtb.campaign.optimization_gate import evaluate_optimization_gate
 from rtb.campaign.pipeline import generate_candidate, record_backtest_result
 from rtb.campaign.sensitivity_gate import evaluate_sensitivity_gate
 from rtb.campaign.service import record_oos_result
 from rtb.campaign.states import CandidateState
 from rtb.campaign.walk_forward_gate import evaluate_walk_forward_gate
+from rtb.optimization.config import OptimizationAxis, OptimizationConfig
+from rtb.optimization.grid import generate_optimization_grid
+from rtb.optimization.models import OptimizationPointResult, build_optimization_result
+from rtb.optimization.objective import objective_from_config
 from rtb.registry.loader import TerminalRegistry
 from rtb.registry.models import Mode, TerminalConfig
 from rtb.robustness.config import MonteCarloConfig
@@ -381,13 +387,35 @@ def _advance_to_optimized(
     )
     assert candidate.state == CandidateState.BACKTESTED.value
 
-    candidate = machine.transition(
+    # Change `phase-9b-candidate-optimization`: `OPTIMIZED` is reachable
+    # ONLY via `evaluate_optimization_gate()` -- `machine.transition()`
+    # refuses it unconditionally (guard 2.9). Build a real, minimal
+    # `OptimizationResult` bound to this candidate's own `params_json`
+    # and gate it through.
+    opt_config = OptimizationConfig(axes=(OptimizationAxis(name="period", step=1, n_steps=1),))
+    base_params = json.loads(candidate.params_json)
+    grid = generate_optimization_grid(base_params, opt_config)
+    point_results = tuple(
+        OptimizationPointResult(
+            index=p.index, offsets=p.offsets, net_profit=1000.0, max_drawdown=10.0,
+            total_trades=40,
+        )
+        for p in grid
+    )
+    result = build_optimization_result(
+        base_params, grid, point_results, objective=objective_from_config(opt_config),
+        objective_name="net_profit_over_max_drawdown",
+    )
+    candidate = evaluate_optimization_gate(
         conn,
         campaign=campaign,
         candidate=candidate,
-        target_state=CandidateState.OPTIMIZED,
-        now_utc="2020-02-05T00:00:00Z",
+        result=result,
+        config=opt_config,
+        evaluation_from_utc=campaign.train_start_utc[:10],
+        evaluation_to_utc=campaign.train_end_utc[:10],
         usage=_SAFE_USAGE,
+        now_utc="2020-02-05T00:00:00Z",
         reason="optimization pass 1",
     )
     assert candidate.state == CandidateState.OPTIMIZED.value
@@ -461,7 +489,11 @@ class TestFullHappyPathIdeaToApprovedForDemo:
         )
         assert candidate.state == CandidateState.WALK_FORWARD_PASSED.value
 
-        candidate_params = {"period": 14}
+        # Change `phase-9b-candidate-optimization`: bind the OAT grid to
+        # the candidate's CURRENT params_json -- `evaluate_optimization_
+        # gate()` updates it to the selected best point, so it may no
+        # longer equal the original declared params by this point.
+        candidate_params = json.loads(candidate.params_json)
         sensitivity_result, max_neighbor_profit_degradation = _sensitivity_result(
             candidate_params
         )
@@ -554,7 +586,7 @@ class TestFullHappyPathIdeaToApprovedForDemo:
             campaign=campaign,
             usage=_SAFE_USAGE,
             candidate_id="cand_happy_locked",
-            params_json="{}",
+            params_json='{"period": 14}',
             generation=1,
             parameter_count=5,
             complexity_score=1.0,
@@ -734,7 +766,7 @@ class TestOOSFailureRejectsCampaign:
             campaign=campaign,
             usage=_SAFE_USAGE,
             candidate_id="cand_oos_fail",
-            params_json="{}",
+            params_json='{"period": 14}',
             generation=1,
             parameter_count=5,
             complexity_score=1.0,
@@ -864,7 +896,7 @@ class TestOOSInvariantsHoldEndToEnd:
             campaign=campaign,
             usage=_SAFE_USAGE,
             candidate_id="cand_direct_oos",
-            params_json="{}",
+            params_json='{"period": 14}',
             generation=1,
             parameter_count=5,
             complexity_score=1.0,

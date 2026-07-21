@@ -79,8 +79,8 @@ from datetime import date, datetime
 
 from rtb.campaign.approval_gate import freeze_approved_package
 from rtb.campaign.limits import CampaignUsage
-from rtb.campaign.machine import transition
 from rtb.campaign.montecarlo_gate import evaluate_monte_carlo_gate
+from rtb.campaign.optimization_gate import evaluate_optimization_gate
 from rtb.campaign.pipeline import record_backtest_result
 from rtb.campaign.sensitivity_gate import (
     evaluate_sensitivity_gate,
@@ -92,6 +92,8 @@ from rtb.campaign.walk_forward_gate import (
     evaluate_walk_forward_gate,
     walk_forward_criterion_from_config,
 )
+from rtb.optimization.grid import generate_optimization_grid
+from rtb.optimization.runner import run_optimization
 from rtb.orchestrator.errors import InputBindingError, UnsupportedEntryStateError
 from rtb.orchestrator.models import (
     NONRETRYABLE_INCONCLUSIVE,
@@ -113,6 +115,7 @@ from rtb.storage.campaigns import (
     Candidate,
     CandidateRepository,
     OOSResultRepository,
+    OptimizationResultRepository,
 )
 from rtb.storage.ingest import StrategyBinding, ingest_report
 from rtb.storage.repositories import BacktestRepository, DealRepository, Strategy
@@ -174,6 +177,31 @@ def _elapsed_seconds(start_utc: str, now_utc: str) -> float:
 
 def _metrics_json(metrics: object) -> str:
     return json.dumps(dataclasses.asdict(metrics), sort_keys=True, separators=(",", ":"))
+
+
+def _resolve_effective_params(conn: sqlite3.Connection, current: Candidate) -> dict[str, object]:
+    """The candidate's EFFECTIVE parameters for every step from this
+    point on -- change `phase-9b-candidate-optimization`, fixing the
+    driver.py:500 capture-once bug (`params = json.loads(candidate.
+    params_json)`, read ONCE before the state-dispatch loop and reused
+    stale by every later step, even after the optimization gate wrote a
+    DIFFERENT best-point params for this candidate).
+
+    Reads `OptimizationResultRepository.latest_passed(current.id)` --
+    the `passed=1` `optimization_results` row with the highest
+    `pass_number` -- fresh, EVERY loop iteration (never cached): if one
+    exists, its `best_params_json` is the effective params (spec
+    `research-orchestrator-driver`, requirement "Effective Params Are
+    Re-Read Before Every Post-Optimization Step", scenario "OOS uses
+    optimized params, not the stale capture"); otherwise falls back to
+    the candidate's own original `params_json` unchanged (scenario
+    "no-evidence case falls back to original params_json") -- covers
+    every entry state up to and including `BACKTESTED` itself, before
+    any optimization pass has ever been recorded."""
+    latest = OptimizationResultRepository(conn).latest_passed(current.id)
+    if latest is None:
+        return json.loads(current.params_json)
+    return json.loads(latest.best_params_json)
 
 
 def _run_with_retry(step_fn: Callable[[], object], retry_policy: RetryPolicy) -> object:
@@ -239,19 +267,55 @@ def _step_smoke_test_passed(
 def _step_backtested(
     conn: sqlite3.Connection,
     *,
+    approved: ApprovedTarget,
     campaign: Campaign,
     candidate: Candidate,
+    params: dict[str, object],
+    artifacts: CandidateArtifacts,
+    configs: PipelineConfigs,
     usage: CampaignUsage,
     now_fn: Callable[[], str],
+    deps: TesterDeps,
 ) -> None:
-    transition(
+    """Drive `BACKTESTED -> OPTIMIZED` (change
+    `phase-9b-candidate-optimization`): generate the cross-product
+    optimization grid from `params` (the candidate's own current
+    effective params -- always its original `params_json` at this entry
+    state, since no optimization pass has been recorded yet),
+    dispatch `run_optimization()` bound to the campaign's IN-SAMPLE
+    training window (`train_start_utc`/`train_end_utc`) via the SAME
+    injectable `deps.run_backtest_fn`/`deps.parse_report_fn` seam every
+    other step uses -- NEVER `oos_start_utc`/`oos_end_utc` -- then
+    `evaluate_optimization_gate()`, the sole sanctioned writer of
+    `OPTIMIZED`."""
+    train_start = _parse_date(campaign.train_start_utc)
+    train_end = _parse_date(campaign.train_end_utc)
+    grid = generate_optimization_grid(params, configs.optimization)
+    cwd = artifacts.jobs_cwd / "optimization" if artifacts.jobs_cwd is not None else None
+    result = run_optimization(
+        approved,
+        artifacts.ex5_path,
+        grid,
+        configs.optimization,
+        symbol=artifacts.symbol,
+        period=artifacts.period,
+        from_date=train_start,
+        to_date=train_end,
+        run_backtest_fn=deps.run_backtest_fn,
+        parse_report_fn=deps.parse_report_fn,
+        cwd=cwd,
+        **artifacts.backtest_kwargs,
+    )
+    evaluate_optimization_gate(
         conn,
         campaign=campaign,
         candidate=candidate,
-        target_state=CandidateState.OPTIMIZED,
-        now_utc=now_fn(),
+        result=result,
+        config=configs.optimization,
+        evaluation_from_utc=train_start.isoformat(),
+        evaluation_to_utc=train_end.isoformat(),
         usage=usage,
-        reason="optimize:stamp (no optimizer engine; 9b)",
+        now_utc=now_fn(),
     )
 
 
@@ -497,7 +561,6 @@ def run_candidate_pipeline(
         symbol=artifacts.symbol,
         timeframe=artifacts.period,
     )
-    params: dict[str, object] = json.loads(candidate.params_json)
     candidate_repo = CandidateRepository(conn)
     campaign_repo = CampaignRepository(conn)
     oos_repo = OOSResultRepository(conn)
@@ -510,6 +573,12 @@ def run_candidate_pipeline(
         while True:
             current = candidate_repo.get(candidate.candidate_id)
             state = CandidateState(current.state)
+
+            # Fresh effective-params re-read (change
+            # `phase-9b-candidate-optimization`, fixing the driver.py:500
+            # capture-once bug): computed EVERY iteration, never cached --
+            # see `_resolve_effective_params()`'s own docstring.
+            effective_params = _resolve_effective_params(conn, current)
 
             # Fresh re-read (Judgment Day FIX-1): the moment a same-
             # candidate `oos_results` row exists -- whether written by
@@ -561,7 +630,7 @@ def run_candidate_pipeline(
                         campaign=fresh_campaign,
                         candidate=current,
                         binding=binding,
-                        params=params,
+                        params=effective_params,
                         artifacts=artifacts,
                         usage=fresh_usage,
                         now_fn=now_fn,
@@ -574,10 +643,15 @@ def run_candidate_pipeline(
                     functools.partial(
                         _step_backtested,
                         conn,
+                        approved=approved,
                         campaign=fresh_campaign,
                         candidate=current,
+                        params=effective_params,
+                        artifacts=artifacts,
+                        configs=configs,
                         usage=fresh_usage,
                         now_fn=now_fn,
+                        deps=deps,
                     ),
                     retry_policy,
                 )
@@ -590,7 +664,7 @@ def run_candidate_pipeline(
                         campaign=fresh_campaign,
                         candidate=current,
                         binding=binding,
-                        params=params,
+                        params=effective_params,
                         artifacts=artifacts,
                         configs=configs,
                         usage=fresh_usage,
@@ -607,7 +681,7 @@ def run_candidate_pipeline(
                         approved=approved,
                         campaign=fresh_campaign,
                         candidate=current,
-                        params=params,
+                        params=effective_params,
                         artifacts=artifacts,
                         configs=configs,
                         usage=fresh_usage,
@@ -624,7 +698,7 @@ def run_candidate_pipeline(
                         approved=approved,
                         campaign=fresh_campaign,
                         candidate=current,
-                        params=params,
+                        params=effective_params,
                         artifacts=artifacts,
                         configs=configs,
                         usage=fresh_usage,

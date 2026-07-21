@@ -216,6 +216,40 @@ table gains the same `no_update`/`no_delete` write-once triggers as
 every prior write-once evidence table, PLUS a `one_per_hash` BEFORE
 INSERT guard applying the migration-008 `INSERT OR REPLACE` lesson from
 the start (see the migration's own comment block below).
+
+Migration 010 (`user_version` 9->10, change
+`phase-9b-candidate-optimization`, Phase 9b) is additive on top of
+migration 009 -- it does not modify any prior migration script in any
+way (001-009 remain byte-identical, 009 golden-pinned). It adds ONE new
+STRICT table, `optimization_results`, persisting the JSON-serialized
+`rtb.optimization.models.OptimizationResult` (the in-sample optimization
+engine's output) linked to the candidate it was computed for, plus the
+in-sample `evaluation_from_utc`/`evaluation_to_utc` window every grid
+point in the row was backtested over, the selected best point, and the
+gate's pass outcome that `rtb.campaign.optimization_gate.
+evaluate_optimization_gate()` records alongside its own guarded
+candidate state write. UNLIKE `sensitivity_results`/`walk_forward_
+results`/`monte_carlo_results` (each `UNIQUE(candidate_id)`, at most one
+row ever), `optimization_results` is deliberately MULTI-PASS:
+`candidate_id` is NOT unique alone -- `UNIQUE(candidate_id, pass_number)`
+is the constraint instead, because `OPTIMIZED -> OPTIMIZED` is a
+legitimate self-loop edge (`rtb.campaign.states.CANDIDATE_TRANSITIONS`),
+bounded by `CampaignLimits.max_optimization_passes`, not a one-shot
+gate. The table gains the same `no_update`/`no_delete` write-once
+triggers as every prior evidence table (a RECORDED pass's row is never
+mutated or deleted, even though a candidate may accumulate several
+passes), an insert-origin trigger requiring the referenced candidate to
+be `BACKTESTED` (first pass) or `OPTIMIZED` (a later self-loop pass) at
+insert time, and a `one_per_pass` BEFORE INSERT guard applying the
+migration-008/009 `INSERT OR REPLACE` lesson to the `(candidate_id,
+pass_number)` pair from the start. THE LOAD-BEARING STRUCTURAL LOCK,
+`candidates_optimized_requires_passed_result`, mirrors migration-008's
+`candidates_walk_forward_passed_requires_passed_result` exactly in
+style: a candidate may only enter `OPTIMIZED` if a passed=1
+`optimization_results` row already exists for it. The optimization gate
+satisfies this by inserting its own evidence row FIRST, in the same
+transaction, before ever UPDATEing candidate state -- mirroring every
+other gate's insert-before-update discipline exactly.
 """
 
 from __future__ import annotations
@@ -905,6 +939,102 @@ WHEN NEW.id IS NOT NULL AND EXISTS (SELECT 1 FROM audit_results WHERE id = NEW.i
 BEGIN SELECT RAISE(ABORT, 'audit_results is write-once: id already recorded'); END;
 """
 
+_MIGRATION_010_OPTIMIZATION_RESULTS = """
+-- RAISE() messages in this migration (and every other migration) must be
+-- a single string literal, never a `||`-concatenated expression: SQLite
+-- only accepts an arbitrary expression as RAISE()'s second argument since
+-- 3.47.0, and this project's supported floor is >= 3.45 (see module
+-- docstring above); a concatenated message makes CREATE TRIGGER a parse
+-- error on the supported floor.
+--
+-- Change `phase-9b-candidate-optimization` (Phase 9b): additive
+-- persistence for `rtb.optimization.models.OptimizationResult` (the
+-- in-sample cross-product optimization engine's output), linked to the
+-- candidate `rtb.campaign.optimization_gate.evaluate_optimization_gate()`
+-- evaluated. UNLIKE every prior Phase-5 robustness-evidence table
+-- (`monte_carlo_results`/`walk_forward_results`/`sensitivity_results`,
+-- each `UNIQUE(candidate_id)`), this table is deliberately MULTI-PASS:
+-- `OPTIMIZED -> OPTIMIZED` is a legitimate self-loop edge
+-- (`rtb.campaign.states.CANDIDATE_TRANSITIONS`), bounded by
+-- `CampaignLimits.max_optimization_passes`, not a one-shot gate --
+-- `UNIQUE(candidate_id, pass_number)` is the constraint instead of a
+-- bare `UNIQUE(candidate_id)`.
+CREATE TABLE optimization_results (
+    id INTEGER PRIMARY KEY,
+    candidate_id INTEGER NOT NULL REFERENCES candidates (id),
+    pass_number INTEGER NOT NULL CHECK (pass_number >= 1),
+    base_params_json TEXT NOT NULL,     -- rtb.optimization.models.OptimizationResult.base_params
+    grid_points_json TEXT NOT NULL,     -- list of OptimizationGridPoint.to_dict()
+    grid_metrics_json TEXT NOT NULL,    -- list of OptimizationPointResult.to_dict()
+    scores_json TEXT NOT NULL,          -- list of float|null, parallel to grid_metrics_json
+    objective_name TEXT NOT NULL,
+    best_index INTEGER NOT NULL,
+    best_params_json TEXT NOT NULL,
+    best_score REAL NOT NULL,
+    evaluation_from_utc TEXT NOT NULL,  -- the in-sample window every grid point ran over
+    evaluation_to_utc TEXT NOT NULL,
+    passed INTEGER NOT NULL CHECK (passed IN (0, 1)),
+    recorded_at_utc TEXT NOT NULL,
+    UNIQUE (candidate_id, pass_number)
+) STRICT;
+
+CREATE TRIGGER optimization_results_no_update BEFORE UPDATE ON optimization_results
+BEGIN SELECT RAISE(ABORT, 'optimization_results is write-once: UPDATE forbidden'); END;
+
+CREATE TRIGGER optimization_results_no_delete BEFORE DELETE ON optimization_results
+BEGIN SELECT RAISE(ABORT, 'optimization_results is write-once: DELETE forbidden'); END;
+
+-- Insert-origin guard (mirrors migration-008's own insert-origin
+-- triggers): the referenced candidate must be BACKTESTED (the first
+-- pass) or OPTIMIZED (a later self-loop pass) at insert time -- a raw
+-- INSERT for a wrongly-staged candidate is refused here, independent of
+-- and in addition to the gate's own fresh-state guard.
+CREATE TRIGGER optimization_results_insert_requires_backtested_or_optimized_candidate
+BEFORE INSERT ON optimization_results
+WHEN NOT EXISTS (
+    SELECT 1 FROM candidates
+    WHERE id = NEW.candidate_id AND state IN ('BACKTESTED', 'OPTIMIZED')
+)
+BEGIN SELECT RAISE(ABORT,
+    'optimization_results insert requires candidate in BACKTESTED or OPTIMIZED state'); END;
+
+-- Migration-008/009 REPLACE-guard lesson applied from the start: a bare
+-- UNIQUE(candidate_id, pass_number) column constraint does NOT stop
+-- `INSERT OR REPLACE` from overwriting an existing row for the SAME
+-- (candidate_id, pass_number) pair -- REPLACE resolves the conflict with
+-- its own internal DELETE, which does NOT fire the BEFORE DELETE trigger
+-- above under a foreign connection with `PRAGMA recursive_triggers =
+-- OFF`. A BEFORE INSERT one-per-pass guard fires on REPLACE's insert
+-- half regardless of that pragma, closing the bypass. A genuinely NEW
+-- pass_number for the same candidate is unaffected -- multi-pass stays
+-- possible, only re-recording an EXISTING pass is refused.
+CREATE TRIGGER optimization_results_one_per_pass BEFORE INSERT ON optimization_results
+WHEN EXISTS (
+    SELECT 1 FROM optimization_results
+    WHERE candidate_id = NEW.candidate_id AND pass_number = NEW.pass_number
+)
+BEGIN SELECT RAISE(ABORT,
+    'optimization_results is write-once per pass: candidate pass already recorded'); END;
+
+-- THE LOAD-BEARING STRUCTURAL LOCK: mirrors migration-008's
+-- candidates_walk_forward_passed_requires_passed_result exactly in
+-- style. A candidate may only enter OPTIMIZED if a passed=1
+-- optimization_results row already exists for it -- the optimization
+-- gate (rtb.campaign.optimization_gate.evaluate_optimization_gate())
+-- satisfies this by inserting the optimization_results row FIRST, in the
+-- same transaction, before ever UPDATEing candidate state (mirrors every
+-- other gate's insert-before-update discipline exactly). A raw UPDATE
+-- candidates SET state='OPTIMIZED' with no prior passed=1
+-- optimization_results row is refused here, independent of and in
+-- addition to rtb.campaign.machine.transition()'s own unconditional
+-- refusal to write this state at all (guard 2.9).
+CREATE TRIGGER candidates_optimized_requires_passed_result BEFORE UPDATE ON candidates
+WHEN NEW.state = 'OPTIMIZED'
+ AND NOT EXISTS (SELECT 1 FROM optimization_results WHERE candidate_id = NEW.id AND passed = 1)
+BEGIN SELECT RAISE(ABORT,
+    'candidate needs a passed=1 optimization_results row to enter OPTIMIZED'); END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -915,6 +1045,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (7, _MIGRATION_007_APPROVED_PACKAGES),
     (8, _MIGRATION_008_ROBUSTNESS_CHAIN_LOCK),
     (9, _MIGRATION_009_AUDIT_RESULTS),
+    (10, _MIGRATION_010_OPTIMIZATION_RESULTS),
 )
 
 

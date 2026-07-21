@@ -74,6 +74,17 @@ a distinct, storage-layer exception type and is never confused with
   the locked OOS range, must never be allowed to persist as a passing
   sensitivity evaluation. Pure, no DB access, no mutation performed;
   mirrors `FoldConfinementError`'s shape exactly.
+- `OptimizationEvidenceError`: raised by
+  `rtb.campaign.optimization_gate.evaluate_optimization_gate()`'s
+  evidence guard (change `phase-9b-candidate-optimization`) when an
+  `OptimizationResult`'s `base_params` do not match the candidate's own
+  persisted `params_json`, regenerating the grid from the candidate's
+  own params and the TRUSTED `OptimizationConfig` does not exactly equal
+  the supplied `result.grid_points` (a STRONGER binding than the other
+  robustness gates' OAT-diff check), or the supplied evaluation window
+  falls outside the campaign's own persisted `[train_start_utc,
+  oos_start_utc)` bounds. Pure, no DB access, no mutation performed;
+  mirrors `SensitivityEvidenceError`'s shape.
 - `AggregateMismatchError`: ONE shared error (change
   `gate-aggregate-trust-hardening`) raised by all three robustness
   gates' own `_validate_*_aggregates()` guards --
@@ -168,6 +179,7 @@ __all__ = [
     "IncompleteApprovalEvidenceError",
     "MissingLimitsError",
     "OOSWriteOnceViolationError",
+    "OptimizationEvidenceError",
     "RobustnessGateWriteOnceViolationError",
     "SensitivityEvidenceError",
 ]
@@ -262,6 +274,21 @@ class ApprovalFreezeViolationError(CampaignError):
     `rtb.campaign.machine.transition()` — only
     `rtb.campaign.approval_gate.freeze_approved_package()` may write
     that state (spec `approved-package-freezing`)."""
+
+
+class OptimizationEvidenceError(CampaignError):
+    """`evaluate_optimization_gate()`'s cross-validation guard (change
+    `phase-9b-candidate-optimization`): raised when a caller-supplied
+    `OptimizationResult`'s `base_params` does not match the candidate's
+    own persisted `params_json`, or -- the stronger, regenerate-and-
+    compare defense-in-depth this gate applies (unlike the OAT-diff
+    binding the other robustness gates use) -- regenerating
+    `rtb.optimization.grid.generate_optimization_grid(candidate_params,
+    config)` from the candidate's own params and the TRUSTED
+    `OptimizationConfig` does not exactly equal `result.grid_points`, or
+    the supplied evaluation window falls outside the campaign's own
+    persisted `[train_start_utc, oos_start_utc)` bounds -- no mutation
+    performed. Mirrors `SensitivityEvidenceError`'s shape."""
 
 
 class RobustnessGateWriteOnceViolationError(CampaignError):

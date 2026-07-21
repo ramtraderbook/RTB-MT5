@@ -15,7 +15,7 @@ Live Run Gated")."""
 from __future__ import annotations
 
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
@@ -23,6 +23,9 @@ import pytest
 from rtb.campaign import machine
 from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.states import CandidateState
+from rtb.optimization.config import OptimizationAxis, OptimizationConfig
+from rtb.optimization.grid import generate_optimization_grid
+from rtb.optimization.runner import run_optimization
 from rtb.orchestrator.driver import run_candidate_pipeline
 from rtb.orchestrator.models import CandidateArtifacts, OutcomeKind, PipelineConfigs
 from rtb.registry.loader import load_registry
@@ -122,6 +125,9 @@ def test_run_candidate_pipeline_against_a_real_research_terminal(tmp_path: Path)
                 perturbations=(ParameterPerturbation(name="period", step=1, n_steps=2),)
             ),
             monte_carlo=MonteCarloConfig(n_simulations=1000),
+            optimization=OptimizationConfig(
+                axes=(OptimizationAxis(name="period", step=1, n_steps=1),)
+            ),
         ),
         usage=usage,
         now_fn=lambda: datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -147,3 +153,48 @@ def test_run_candidate_pipeline_against_a_real_research_terminal(tmp_path: Path)
         assert outcome.stopped_at is not None
         if outcome.kind is OutcomeKind.INCONCLUSIVE:
             assert outcome.failure is not None
+
+
+@pytest.mark.mt5live
+def test_run_optimization_against_a_real_research_terminal(tmp_path: Path) -> None:
+    """One real, isolated `run_optimization()` call against a genuine
+    research terminal (change `phase-9b-candidate-optimization`, task
+    2.31) -- the in-sample optimization step's own dedicated live path,
+    distinct from the full-chain `real_terminal` test above. Excluded by
+    default via `addopts = "-m 'not mt5live and not real_terminal'"`;
+    must be invoked explicitly, e.g. `pytest -m mt5live
+    backend/tests/test_orchestrator_live_e2e.py`.
+
+    Requires: a real, installed `research`-mode terminal registered in
+    `config/terminals.yaml`, and a genuinely compiled `.ex5` candidate on
+    disk at the path this test supplies."""
+    registry = load_registry(_REPO_CONFIG_TERMINALS)
+    research_terminals = [cfg for cfg in registry if cfg.mode.value == "research"]
+    assert research_terminals, "no research-mode terminal registered in config/terminals.yaml"
+    terminal = research_terminals[0]
+    approved = approve(registry, terminal.id)
+
+    base_params = {"period": 14}
+    config = OptimizationConfig(axes=(OptimizationAxis(name="period", step=1, n_steps=1),))
+    grid = generate_optimization_grid(base_params, config)
+
+    # Real operator supplies a genuinely compiled candidate here -- not a
+    # bare placeholder path (this whole test only runs when a real
+    # terminal, and the operator's own compiled EA, are present).
+    ex5_path = Path("MyCompiledCandidate.ex5")
+
+    result = run_optimization(
+        approved,
+        ex5_path,
+        grid,
+        config,
+        symbol="EURUSD",
+        period="M15",
+        from_date=date(2023, 1, 1),
+        to_date=date(2023, 6, 1),
+        cwd=tmp_path / "optimization",
+    )
+
+    assert result.n_points == len(grid)
+    assert result.best_index in range(len(grid))
+    assert result.best_params

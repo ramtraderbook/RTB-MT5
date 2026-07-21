@@ -57,6 +57,7 @@ from rtb.campaign.errors import (
     IncompleteApprovalEvidenceError,
     MissingLimitsError,
     OOSWriteOnceViolationError,
+    OptimizationEvidenceError,
     RobustnessGateWriteOnceViolationError,
     SensitivityEvidenceError,
 )
@@ -81,6 +82,7 @@ from rtb.campaign.montecarlo_gate import (
     evaluate_monte_carlo_gate,
     monte_carlo_criterion_with_ruin_ceiling,
 )
+from rtb.campaign.optimization_gate import evaluate_optimization_gate
 from rtb.campaign.pipeline import generate_candidate, record_backtest_result
 from rtb.campaign.sensitivity_gate import (
     SensitivityCriterion,
@@ -132,6 +134,7 @@ __all__ = [
     "MissingLimitsError",
     "MonteCarloCriterion",
     "OOSWriteOnceViolationError",
+    "OptimizationEvidenceError",
     "RobustnessGateWriteOnceViolationError",
     "SensitivityCriterion",
     "SensitivityEvidenceError",
@@ -143,6 +146,7 @@ __all__ = [
     "default_walk_forward_criterion",
     "enforce_campaign_limits",
     "evaluate_monte_carlo_gate",
+    "evaluate_optimization_gate",
     "evaluate_sensitivity_gate",
     "evaluate_walk_forward_gate",
     "first_violated_limit",

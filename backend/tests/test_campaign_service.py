@@ -122,10 +122,28 @@ def _make_candidate_at_state(
     )
     if state == candidate.state:
         return candidate
-    if state in _POST_OOS_STATES:
+    if state in _POST_OOS_STATES or state == CandidateState.OPTIMIZED.value:
+        # Migration 010 (change `phase-9b-candidate-optimization`)
+        # requires a same-candidate passed=1 optimization_results row
+        # BEFORE the candidate ever enters OPTIMIZED -- seeded here,
+        # mirroring `evaluate_optimization_gate()`'s own
+        # insert-before-update ordering.
+        conn.execute(
+            "UPDATE candidates SET state = 'BACKTESTED' WHERE id = ?", (candidate.id,)
+        )
+        conn.execute(
+            "INSERT INTO optimization_results (candidate_id, pass_number, base_params_json, "
+            "grid_points_json, grid_metrics_json, scores_json, objective_name, best_index, "
+            "best_params_json, best_score, evaluation_from_utc, evaluation_to_utc, passed, "
+            "recorded_at_utc) VALUES (?, 1, '{}', '[]', '[]', '[]', "
+            "'net_profit_over_max_drawdown', 0, '{}', 1.0, '2020-01-01', '2020-06-30', 1, "
+            "'2020-01-01T00:00:00Z')",
+            (candidate.id,),
+        )
         conn.execute(
             "UPDATE candidates SET state = 'OPTIMIZED' WHERE id = ?", (candidate.id,)
         )
+    if state in _POST_OOS_STATES:
         conn.execute(
             "INSERT INTO oos_results (campaign_id, candidate_id, backtest_id, passed, "
             "metrics_json, recorded_at_utc) VALUES (?, ?, NULL, 1, '{}', "

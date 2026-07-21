@@ -86,6 +86,8 @@ __all__ = [
     # explicit `from rtb.storage.campaigns import OOSResultRepository`
     # submodule import for internal/test use — they are simply no longer
     # part of the package's advertised public surface.
+    "OptimizationResultRecord",
+    "OptimizationResultRepository",
     "SensitivityResultRecord",
     "SensitivityResultRepository",
     "TransitionLog",
@@ -238,6 +240,40 @@ class SensitivityResultRecord:
 
 
 @dataclass(frozen=True, slots=True)
+class OptimizationResultRecord:
+    """One persisted row of `optimization_results` (migration 010,
+    change `phase-9b-candidate-optimization`) -- the storage-layer
+    envelope around `rtb.optimization.models.OptimizationResult`'s base
+    params, grid points, per-point metrics, and objective scores (stored
+    as separate JSON columns, mirroring `SensitivityResultRecord`'s
+    shape), plus the selected best point, the `evaluation_from_utc`/
+    `evaluation_to_utc` in-sample window every grid point in this row
+    was backtested over, and the gate's pass outcome. UNLIKE every other
+    evidence record in this module, `pass_number` makes this table
+    MULTI-PASS per candidate (`OPTIMIZED -> OPTIMIZED` self-loop, bounded
+    by `CampaignLimits.max_optimization_passes`) -- `(candidate_id,
+    pass_number)` is the UNIQUE pair, not `candidate_id` alone. Not to be
+    confused with `rtb.optimization.models.OptimizationResult`, the
+    in-memory domain object these JSON columns serialize."""
+
+    id: int
+    candidate_id: int
+    pass_number: int
+    base_params_json: str
+    grid_points_json: str
+    grid_metrics_json: str
+    scores_json: str
+    objective_name: str
+    best_index: int
+    best_params_json: str
+    best_score: float
+    evaluation_from_utc: str
+    evaluation_to_utc: str
+    passed: bool
+    recorded_at_utc: str
+
+
+@dataclass(frozen=True, slots=True)
 class ApprovedPackageRecord:
     """One persisted row of `approved_packages` (migration 007, change
     `phase-6-approved-package-freezing`) -- the write-once, checksummed
@@ -333,6 +369,24 @@ _SENSITIVITY_RESULT_COLUMNS = (
     "grid_metrics_json",
     "robust_point_fraction",
     "baseline_net_profit",
+    "evaluation_from_utc",
+    "evaluation_to_utc",
+    "passed",
+    "recorded_at_utc",
+)
+
+_OPTIMIZATION_RESULT_COLUMNS = (
+    "id",
+    "candidate_id",
+    "pass_number",
+    "base_params_json",
+    "grid_points_json",
+    "grid_metrics_json",
+    "scores_json",
+    "objective_name",
+    "best_index",
+    "best_params_json",
+    "best_score",
     "evaluation_from_utc",
     "evaluation_to_utc",
     "passed",
@@ -1126,5 +1180,147 @@ class ApprovedPackageRepository:
             manifest_json=manifest_json,
             code_sha256=code_sha256,
             package_sha256=package_sha256,
+            recorded_at_utc=recorded_at_utc,
+        )
+
+
+class OptimizationResultRepository:
+    """Repository for the additive, MULTI-PASS `optimization_results`
+    table (migration 010, change `phase-9b-candidate-optimization`).
+    Same nesting-aware `insert()` shape as `SensitivityResultRepository`
+    -- `transaction()` JOINS an already-open outer transaction (the
+    optimization gate's own single `with transaction(conn):` block)
+    rather than opening a second one, so the candidate-state UPDATE,
+    `transition_log` append, and this insert all land in ONE atomic
+    unit. UNLIKE `SensitivityResultRepository`, `insert()` may be called
+    more than once for the SAME `candidate_id` -- once per
+    `pass_number` -- because `OPTIMIZED -> OPTIMIZED` is a legitimate
+    self-loop edge; the schema's `UNIQUE(candidate_id, pass_number)`
+    constraint (plus the `optimization_results_one_per_pass` trigger)
+    still refuses re-recording the SAME pass twice."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    def insert(
+        self,
+        *,
+        candidate_id: int,
+        pass_number: int,
+        base_params_json: str,
+        grid_points_json: str,
+        grid_metrics_json: str,
+        scores_json: str,
+        objective_name: str,
+        best_index: int,
+        best_params_json: str,
+        best_score: float,
+        evaluation_from_utc: str,
+        evaluation_to_utc: str,
+        passed: bool,
+        recorded_at_utc: str,
+    ) -> OptimizationResultRecord:
+        """Insert one optimization-pass result row for `candidate_id`
+        (the candidate's INTEGER row id) and `pass_number`. `(candidate_
+        id, pass_number)` is `UNIQUE` at the schema layer -- a second
+        insert for the SAME pass raises `sqlite3.IntegrityError`; a
+        genuinely NEW `pass_number` for the same candidate is a
+        legitimate additional row (multi-pass, unlike every other
+        evidence repository in this module)."""
+        with transaction(self._conn):
+            cursor = self._conn.execute(
+                "INSERT INTO optimization_results "
+                "(candidate_id, pass_number, base_params_json, grid_points_json, "
+                "grid_metrics_json, scores_json, objective_name, best_index, "
+                "best_params_json, best_score, evaluation_from_utc, evaluation_to_utc, "
+                "passed, recorded_at_utc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    candidate_id,
+                    pass_number,
+                    base_params_json,
+                    grid_points_json,
+                    grid_metrics_json,
+                    scores_json,
+                    objective_name,
+                    best_index,
+                    best_params_json,
+                    best_score,
+                    evaluation_from_utc,
+                    evaluation_to_utc,
+                    int(bool(passed)),
+                    recorded_at_utc,
+                ),
+            )
+        return self._get_by_row_id(cursor.lastrowid)
+
+    def latest_passed(self, candidate_id: int) -> OptimizationResultRecord | None:
+        """The `passed=1` `optimization_results` row for `candidate_id`
+        with the HIGHEST `pass_number` -- the row the driver's effective-
+        params resolution (`rtb.orchestrator.driver._resolve_effective_
+        params()`) reads to decide whether a later pipeline step should
+        use this candidate's optimized best params instead of its
+        original `params_json`. Returns `None` if no passed row has ever
+        been recorded for this candidate."""
+        row = self._conn.execute(
+            f"SELECT {', '.join(_OPTIMIZATION_RESULT_COLUMNS)} FROM optimization_results "
+            "WHERE candidate_id = ? AND passed = 1 ORDER BY pass_number DESC LIMIT 1",
+            (candidate_id,),
+        ).fetchone()
+        return self._row_to_record(row) if row is not None else None
+
+    def list_for_candidate(self, candidate_id: int) -> tuple[OptimizationResultRecord, ...]:
+        """Every persisted optimization-pass row for `candidate_id`,
+        ordered by `pass_number` ascending."""
+        rows = self._conn.execute(
+            f"SELECT {', '.join(_OPTIMIZATION_RESULT_COLUMNS)} FROM optimization_results "
+            "WHERE candidate_id = ? ORDER BY pass_number ASC",
+            (candidate_id,),
+        ).fetchall()
+        return tuple(self._row_to_record(row) for row in rows)
+
+    def _get_by_row_id(self, row_id: int) -> OptimizationResultRecord:
+        row = self._conn.execute(
+            f"SELECT {', '.join(_OPTIMIZATION_RESULT_COLUMNS)} FROM optimization_results "
+            "WHERE id = ?",
+            (row_id,),
+        ).fetchone()
+        if row is None:
+            raise KeyError(row_id)
+        return self._row_to_record(row)
+
+    @staticmethod
+    def _row_to_record(row: tuple[object, ...]) -> OptimizationResultRecord:
+        (
+            id_,
+            candidate_id,
+            pass_number,
+            base_params_json,
+            grid_points_json,
+            grid_metrics_json,
+            scores_json,
+            objective_name,
+            best_index,
+            best_params_json,
+            best_score,
+            evaluation_from_utc,
+            evaluation_to_utc,
+            passed,
+            recorded_at_utc,
+        ) = row
+        return OptimizationResultRecord(
+            id=id_,
+            candidate_id=candidate_id,
+            pass_number=pass_number,
+            base_params_json=base_params_json,
+            grid_points_json=grid_points_json,
+            grid_metrics_json=grid_metrics_json,
+            scores_json=scores_json,
+            objective_name=objective_name,
+            best_index=best_index,
+            best_params_json=best_params_json,
+            best_score=best_score,
+            evaluation_from_utc=evaluation_from_utc,
+            evaluation_to_utc=evaluation_to_utc,
+            passed=bool(passed),
             recorded_at_utc=recorded_at_utc,
         )

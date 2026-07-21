@@ -15,6 +15,7 @@ file is updated as each phase's PRs land.
 | 7 | Demo/real audit tooling (System B) | `phase-7-audit-tooling` | **Done** |
 | 8 | Frontend (React + FastAPI), MLflow, skfolio portfolio | `phase-8a-web-api` (+ 8b/8c/8d) | **Done** |
 | 9a | Single-candidate research-factory driver (System A orchestrator) | `phase-9a-orchestrator-driver` | **Done** (live E2E gated, unexecuted) |
+| 9b | Candidate optimization engine + gate (in-sample cross-product search) | `phase-9b-candidate-optimization` | **Done** (live E2E gated, unexecuted) |
 
 > **Review policy** (see Engram `rtb-mt5/review-policy`): intense audit
 > EVERY phase. Before any phase closes it runs a full **Judgment Day**
@@ -581,6 +582,50 @@ DI seam in default `pytest`; one genuine real-terminal end-to-end run
 (`test_orchestrator_live_e2e.py`, `@pytest.mark.real_terminal`) remains
 gated and UNEXECUTED in this environment, mirroring the existing
 `test_tester_e2e.py`/`real_terminal` precedent.
+
+## Phase 9b — Candidate optimization engine + gate (System A)  ✅
+
+Tracked as SDD change `phase-9b-candidate-optimization`. Two PRs landed:
+
+**PR1** — new package `rtb.optimization` (`config`/`grid`/`objective`/
+`models`/`runner`): a deterministic, full CROSS-PRODUCT parameter-grid
+search over a candidate's IN-SAMPLE window only (structurally
+confined — `run_optimization()`'s `from_date`/`to_date` are required,
+no-default, keyword-only arguments; this package never references a
+campaign's OOS bounds). Each grid point is scored by an injectable
+risk-adjusted objective (default: `net_profit / max_drawdown`,
+fail-closed non-selectable on degenerate drawdown/profit/trade-count/
+non-finite score); the best selectable point wins, ties broken by the
+lowest grid index. Zero-selectable-points and per-point execution
+failures are typed, INCONCLUSIVE/RETRYABLE errors respectively — never
+a partial result or mutated candidate state. Covered by the standing
+whole-tree structural source scan
+(`TestOptimizationModuleCoveredByStructuralScan`).
+
+**PR2** — migration 010 (additive; `optimization_results`, a
+deliberately MULTI-PASS STRICT table — `UNIQUE(candidate_id,
+pass_number)`, not `UNIQUE(candidate_id)` — since `OPTIMIZED ->
+OPTIMIZED` is a legitimate, limit-bounded self-loop); `rtb.campaign.
+optimization_gate.evaluate_optimization_gate()`, the SOLE sanctioned
+writer of `OPTIMIZED` (`machine.transition()` refuses that target
+unconditionally, including the self-loop — guard 2.9), which
+regenerates the grid from the candidate's own params + the trusted
+`OptimizationConfig` and recomputes the aggregate/best point before
+ever trusting a caller-supplied result, inserts evidence BEFORE the
+candidate UPDATE in one atomic transaction, and updates the candidate's
+`params_json` to the selected best point (so every later gate/step
+sees the optimized parameters as canonical). `rtb.orchestrator.driver`
+wired: `_step_backtested` now runs the real optimization engine and
+gates `OPTIMIZED` through the new gate (never a bare `transition()`
+stamp); the driver.py:500 stale-params capture-once bug is fixed —
+effective params are re-read fresh every loop iteration via
+`OptimizationResultRepository.latest_passed()`, falling back to the
+candidate's own `params_json` when no optimization evidence exists yet.
+
+001-009 migrations remain byte-identical (golden-hash pinned); no
+`Capability`/`MODE_CAPABILITIES` change; `rtb.optimization` spawns
+backtests ONLY through the injected `run_backtest_fn` guarded entry
+point, mirroring `rtb.sensitivity`/`rtb.walkforward`'s own discipline.
 
 ### Standing follow-ups (all phases)
 

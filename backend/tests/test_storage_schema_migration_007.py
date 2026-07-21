@@ -101,6 +101,26 @@ def _make_candidate(conn: sqlite3.Connection, campaign_row_id: int, *, candidate
 
 
 def _optimize(conn: sqlite3.Connection, candidate_row_id: int) -> None:
+    # Migration 010 (change `phase-9b-candidate-optimization`) requires a
+    # same-candidate passed=1 optimization_results row before this UPDATE,
+    # and that row's own INSERT-origin trigger requires the candidate to
+    # already be BACKTESTED or OPTIMIZED at insert time. Guarded by a
+    # version check -- this helper is also used against `_connect_v7()`
+    # connections (below), pinned BEFORE migration 010 ever applies,
+    # where the `optimization_results` table does not exist at all.
+    if schema.current_version(conn) >= 10:
+        conn.execute(
+            "UPDATE candidates SET state = 'BACKTESTED' WHERE id = ?", (candidate_row_id,)
+        )
+        conn.execute(
+            "INSERT INTO optimization_results (candidate_id, pass_number, base_params_json, "
+            "grid_points_json, grid_metrics_json, scores_json, objective_name, best_index, "
+            "best_params_json, best_score, evaluation_from_utc, evaluation_to_utc, passed, "
+            "recorded_at_utc) VALUES (?, 1, '{}', '[]', '[]', '[]', "
+            "'net_profit_over_max_drawdown', 0, '{}', 1.0, '2020-01-01', '2020-06-30', 1, "
+            "'2020-01-01T00:00:00Z')",
+            (candidate_row_id,),
+        )
     conn.execute("UPDATE candidates SET state = 'OPTIMIZED' WHERE id = ?", (candidate_row_id,))
     conn.commit()
 

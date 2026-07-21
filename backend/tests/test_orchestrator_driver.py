@@ -17,6 +17,7 @@ targets."""
 from __future__ import annotations
 
 import hashlib
+import json
 import sqlite3
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -28,11 +29,16 @@ from rtb.campaign import machine
 from rtb.campaign.errors import CampaignClosedError
 from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.montecarlo_gate import evaluate_monte_carlo_gate
+from rtb.campaign.optimization_gate import evaluate_optimization_gate
 from rtb.campaign.pipeline import generate_candidate, record_backtest_result
 from rtb.campaign.sensitivity_gate import evaluate_sensitivity_gate
 from rtb.campaign.service import record_oos_result
 from rtb.campaign.states import CandidateState
 from rtb.campaign.walk_forward_gate import evaluate_walk_forward_gate
+from rtb.optimization.config import OptimizationAxis, OptimizationConfig
+from rtb.optimization.grid import generate_optimization_grid
+from rtb.optimization.models import OptimizationPointResult, build_optimization_result
+from rtb.optimization.objective import objective_from_config
 from rtb.orchestrator.driver import run_candidate_pipeline
 from rtb.orchestrator.errors import OrchestratorError, UnsupportedEntryStateError
 from rtb.orchestrator.models import (
@@ -59,6 +65,7 @@ from rtb.storage.campaigns import (
     CandidateRepository,
     MonteCarloResultRepository,
     OOSResultRepository,
+    OptimizationResultRepository,
     SensitivityResultRepository,
     TransitionLogRepository,
     WalkForwardResultRepository,
@@ -198,12 +205,42 @@ def _configs(
             perturbations=(ParameterPerturbation(name="period", step=1, n_steps=2),)
         ),
         monte_carlo=MonteCarloConfig(n_simulations=100, seed=mc_seed),
+        optimization=OptimizationConfig(
+            axes=(OptimizationAxis(name="period", step=1, n_steps=1),)
+        ),
     )
 
 
-def _make_profitable_report(n_trades: int = 40) -> BacktestReport:
-    """40 round-turn trades, +25.0 net profit each, zero drawdown --
-    passes every default robustness criterion (walk-forward,
+_OPTIMIZATION_GRID_SIZE = 3
+"""The number of grid points `_configs()`'s own `optimization` axis
+(`OptimizationAxis(name="period", step=1, n_steps=1)`) generates --
+`2*n_steps+1 = 3`. Tests that drive the real `BACKTESTED -> OPTIMIZED`
+step need a FakeTester script with this many leading entries (see
+`_optimization_probe_report()`'s own docstring)."""
+
+
+def _optimization_probe_report(n_trades: int = 40) -> BacktestReport:
+    """A profitable report with a small POSITIVE drawdown -- used ONLY
+    for the optimization grid's own per-point dispatch (change
+    `phase-9b-candidate-optimization`): the default MAR-like objective
+    (`net_profit / max_drawdown`) is non-selectable for `max_drawdown <=
+    0`, so a genuinely zero-drawdown report (`_make_profitable_report()`,
+    this fixture's realistic +25.0-per-trade flat profile) would make
+    every grid point non-selectable and the optimization step always
+    INCONCLUSIVE. Kept SEPARATE from `_make_profitable_report()` --
+    rather than giving that one a positive drawdown -- because its
+    `max_drawdown` also feeds `rtb.campaign.montecarlo_gate.
+    default_monte_carlo_criterion()`'s `real_max_drawdown <= dd_p90`
+    check downstream; since every deal here is profitable, the
+    Monte-Carlo-simulated `dd_p90` is always 0 -- a positive
+    `real_max_drawdown` would false-reject the Monte Carlo gate for
+    every test in this file that reaches it."""
+    return _make_profitable_report(n_trades=n_trades, max_drawdown=10.0)
+
+
+def _make_profitable_report(n_trades: int = 40, max_drawdown: float = 0.0) -> BacktestReport:
+    """40 round-turn trades, +25.0 net profit each, zero drawdown by
+    default -- passes every default robustness criterion (walk-forward,
     sensitivity, Monte Carlo) deterministically, with margin above
     every `min_trades*` floor this fixture is fed into."""
     deals: list[TesterDeal] = []
@@ -229,8 +266,8 @@ def _make_profitable_report(n_trades: int = 40) -> BacktestReport:
         ticket += 1
     metrics = BacktestMetrics(
         total_net_profit=25.0 * n_trades, gross_profit=25.0 * n_trades, gross_loss=0.0,
-        profit_factor=999.0, expected_payoff=25.0, total_trades=n_trades, max_drawdown=0.0,
-        max_drawdown_percent=0.0,
+        profit_factor=999.0, expected_payoff=25.0, total_trades=n_trades,
+        max_drawdown=max_drawdown, max_drawdown_percent=0.1 if max_drawdown else 0.0,
     )
     return BacktestReport(metrics=metrics, deals=tuple(deals))
 
@@ -314,9 +351,26 @@ def _advance_candidate(
                 now_utc=now(),
             )
         elif state is CandidateState.OPTIMIZED:
-            candidate = machine.transition(
-                conn, campaign=campaign, candidate=candidate, target_state=state,
-                now_utc=now(), usage=_SAFE_USAGE, reason="optimize pass 1",
+            opt_config = OptimizationConfig(
+                axes=(OptimizationAxis(name="period", step=1, n_steps=1),)
+            )
+            grid = generate_optimization_grid(_PARAMS, opt_config)
+            point_results = tuple(
+                OptimizationPointResult(
+                    index=p.index, offsets=p.offsets, net_profit=1000.0, max_drawdown=10.0,
+                    total_trades=40,
+                )
+                for p in grid
+            )
+            result = build_optimization_result(
+                _PARAMS, grid, point_results, objective=objective_from_config(opt_config),
+                objective_name="net_profit_over_max_drawdown",
+            )
+            candidate = evaluate_optimization_gate(
+                conn, campaign=campaign, candidate=candidate, result=result, config=opt_config,
+                evaluation_from_utc=campaign.train_start_utc[:10],
+                evaluation_to_utc=campaign.train_end_utc[:10],
+                usage=_SAFE_USAGE, now_utc=now(),
             )
         elif state is CandidateState.OUT_OF_SAMPLE_PASSED:
             report = oos_report if oos_report is not None else _make_profitable_report()
@@ -345,10 +399,16 @@ def _advance_candidate(
                 now_utc=now(),
             )
         elif state is CandidateState.SENSITIVITY_PASSED:
+            # Change `phase-9b-candidate-optimization`: bind the OAT grid
+            # to the candidate's CURRENT params_json -- `evaluate_
+            # optimization_gate()` updates it to the selected best point,
+            # so it may no longer equal the original `_PARAMS` by the
+            # time a candidate reaches WALK_FORWARD_PASSED.
+            current_params = json.loads(candidate.params_json)
             sens_config = SensitivityConfig(
                 perturbations=(ParameterPerturbation(name="period", step=1, n_steps=2),)
             )
-            grid = generate_perturbation_grid(_PARAMS, sens_config)
+            grid = generate_perturbation_grid(current_params, sens_config)
             point_results = tuple(
                 GridPointResult(
                     index=p.index, param_name=p.param_name, offset=p.offset, net_profit=1000.0,
@@ -358,7 +418,7 @@ def _advance_candidate(
                 for p in grid
             )
             result = build_sensitivity_result(
-                _PARAMS, grid, point_results,
+                current_params, grid, point_results,
                 max_neighbor_profit_degradation=sens_config.max_neighbor_profit_degradation,
             )
             candidate = evaluate_sensitivity_gate(
@@ -494,7 +554,15 @@ def test_smoke_test_passed_step_ingests_and_records_backtest(conn: sqlite3.Conne
     campaign, candidate, strategy, _ = _setup(
         conn, name="smoke", entry_state=CandidateState.SMOKE_TEST_PASSED
     )
-    fake = FakeTester([_make_profitable_report()])
+    # call 0: the smoke-test backtest itself; calls 1..3: the real
+    # BACKTESTED -> OPTIMIZED grid (change `phase-9b-candidate-
+    # optimization`); everything after: the normal zero-drawdown report,
+    # repeated forever.
+    fake = FakeTester(
+        [_make_profitable_report()]
+        + [_optimization_probe_report()] * _OPTIMIZATION_GRID_SIZE
+        + [_make_profitable_report()]
+    )
 
     outcome = _run(
         conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps()
@@ -509,19 +577,63 @@ def test_smoke_test_passed_step_ingests_and_records_backtest(conn: sqlite3.Conne
     assert conn.execute("SELECT COUNT(*) FROM backtests").fetchone()[0] >= 1
 
 
-def test_backtested_step_stamps_optimized(conn: sqlite3.Connection) -> None:
+def test_backtested_step_runs_optimization_and_gates_optimized(conn: sqlite3.Connection) -> None:
+    """Change `phase-9b-candidate-optimization`: the `BACKTESTED` step
+    now runs the real in-sample optimization engine (dispatching one
+    `run_backtest_fn` call per cross-product grid point over the
+    TRAINING window) and gates `OPTIMIZED` through
+    `evaluate_optimization_gate()` -- never a bare `transition()` stamp."""
     campaign, candidate, strategy, _ = _setup(
         conn, name="backtested", entry_state=CandidateState.BACKTESTED
     )
     before = len(TransitionLogRepository(conn).list_for_campaign(campaign.id))
-    fake = FakeTester([_make_profitable_report()])
+    # calls 0..2: the real optimization grid; everything after: the
+    # normal zero-drawdown report, repeated forever.
+    fake = FakeTester(
+        [_optimization_probe_report()] * _OPTIMIZATION_GRID_SIZE + [_make_profitable_report()]
+    )
 
-    _run(conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps())
+    outcome = _run(
+        conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps()
+    )
 
+    assert outcome.kind is OutcomeKind.APPROVED
     log = TransitionLogRepository(conn).list_for_campaign(campaign.id)
     new_entries = log[before:]
-    assert new_entries[0].to_state == CandidateState.OPTIMIZED.value
-    assert "optimize:stamp" in new_entries[0].reason
+    optimized_entry = next(e for e in new_entries if e.to_state == CandidateState.OPTIMIZED.value)
+    assert "optimization:pass=1" in optimized_entry.reason
+    rows = OptimizationResultRepository(conn).list_for_candidate(candidate.id)
+    assert len(rows) == 1
+    assert rows[0].pass_number == 1
+    assert rows[0].passed is True
+    # Every grid point dispatched over the TRAINING window, never OOS.
+    assert all(call.from_date == date(2020, 1, 1) for call in fake.calls[: len(rows)])
+    assert all(call.to_date == date(2021, 1, 1) for call in fake.calls[: len(rows)])
+
+
+def test_backtested_step_point_execution_failure_is_inconclusive_no_mutation(
+    conn: sqlite3.Connection,
+) -> None:
+    """Task 2.26: a per-point `run_backtest_fn` failure during the
+    optimization step classifies as `OptimizationPointExecutionError`
+    (`RETRYABLE`) -- exhausted retries return `INCONCLUSIVE`, the
+    candidate stays `BACKTESTED`, no `optimization_results` row is ever
+    written."""
+    campaign, candidate, strategy, _ = _setup(
+        conn, name="backtested_fail", entry_state=CandidateState.BACKTESTED
+    )
+    fake = FakeTester([BacktestError("simulated tester crash")])
+
+    outcome = _run(
+        conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps(),
+        retry_policy=RetryPolicy(max_attempts=1),
+    )
+
+    assert outcome.kind is OutcomeKind.INCONCLUSIVE
+    assert outcome.stopped_at == CandidateState.BACKTESTED.value
+    reloaded = CandidateRepository(conn).get(candidate.candidate_id)
+    assert reloaded.state == CandidateState.BACKTESTED.value
+    assert OptimizationResultRepository(conn).list_for_candidate(candidate.id) == ()
 
 
 def test_optimized_step_ingests_oos_and_threads_backtest_id(conn: sqlite3.Connection) -> None:
@@ -541,6 +653,17 @@ def test_optimized_step_ingests_oos_and_threads_backtest_id(conn: sqlite3.Connec
     assert oos.passed is True
     assert fake.calls[0].from_date == date(2021, 6, 1)
     assert fake.calls[0].to_date == date(2022, 1, 1)
+    # Stale-params regression (change `phase-9b-candidate-optimization`,
+    # task 2.23): `_advance_candidate()`'s OPTIMIZED-staging step records
+    # a real `optimization_results` row whose `best_params_json` differs
+    # from `_PARAMS` (the pre-loop original) -- the OOS step's dispatched
+    # `inputs` MUST reflect that OPTIMIZED best, never the stale
+    # `params = json.loads(candidate.params_json)` capture the driver.py
+    # bug used to reuse.
+    latest = OptimizationResultRepository(conn).latest_passed(candidate.id)
+    assert latest is not None
+    assert fake.calls[0].inputs == json.loads(latest.best_params_json)
+    assert fake.calls[0].inputs != _PARAMS
 
 
 def test_out_of_sample_passed_step_runs_real_walk_forward(conn: sqlite3.Connection) -> None:
@@ -867,7 +990,11 @@ def test_deterministic_repeated_run_from_fresh_identical_state(tmp_path: Path) -
             conn, campaign=campaign, candidate=candidate, strategy=strategy,
             target=CandidateState.SMOKE_TEST_PASSED,
         )
-        fake = FakeTester([_make_profitable_report()])
+        fake = FakeTester(
+            [_make_profitable_report()]
+            + [_optimization_probe_report()] * _OPTIMIZATION_GRID_SIZE
+            + [_make_profitable_report()]
+        )
         outcome = _run(
             conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps()
         )
@@ -904,7 +1031,12 @@ def test_stale_campaign_snapshot_does_not_mask_rejection_before_optimized_step(
         "UPDATE campaigns SET state = 'CAMPAIGN_REJECTED' WHERE id = ?", (campaign.id,)
     )
     conn.commit()
-    fake = FakeTester([_make_profitable_report()])
+    # The optimization grid itself must dispatch successfully (a
+    # selectable point) so execution actually reaches
+    # `evaluate_optimization_gate()`'s own fresh campaign-state guard --
+    # a zero-drawdown report would raise `NoSelectablePointError` before
+    # ever getting there.
+    fake = FakeTester([_optimization_probe_report()])
 
     with pytest.raises(CampaignClosedError):
         _run(conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps())

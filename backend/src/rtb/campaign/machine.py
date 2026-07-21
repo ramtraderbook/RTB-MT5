@@ -31,6 +31,21 @@ evaluated in this exact sequence:
      `rtb.campaign.montecarlo_gate.evaluate_monte_carlo_gate()`
      respectively -- this generic function refuses all three
      unconditionally too, mirroring guards 2 and 2.5's exact shape.
+  2.9. OPTIMIZED write-once lock (change
+     `phase-9b-candidate-optimization`) -- `target_state` must not be
+     `OPTIMIZED` -- else `RobustnessGateWriteOnceViolationError`, sharing
+     the same error type as guards 2.6-2.8 (one shared error across all
+     four gate-owned targets). `OPTIMIZED` is writable ONLY via
+     `rtb.campaign.optimization_gate.evaluate_optimization_gate()` --
+     this generic function refuses it unconditionally too, mirroring
+     guards 2.6-2.8's exact shape. UNLIKE guards 2.6-2.8, this refusal
+     ALSO covers the `OPTIMIZED -> OPTIMIZED` self-loop (a later
+     optimization pass on an already-`OPTIMIZED` candidate): that
+     self-loop edge is real (`rtb.campaign.states.CANDIDATE_TRANSITIONS`
+     lists it), but it too must go through the gate's own guarded
+     insert-before-update, pass-count-enforced write, never through this
+     generic function -- so this check is on `target_state` alone, with
+     no exception for `current == target`.
   3. Campaign limits -- `rtb.campaign.limits.enforce_campaign_limits()`.
      A violation rejects the campaign and logs one audit row (in the
      SAME transaction as that rejection) BEFORE this function raises
@@ -137,6 +152,14 @@ def transition(
             "MONTE_CARLO_PASSED may only be entered via "
             "rtb.campaign.montecarlo_gate.evaluate_monte_carlo_gate() -- "
             "never through rtb.campaign.machine.transition()"
+        )
+
+    if target is CandidateState.OPTIMIZED:
+        raise RobustnessGateWriteOnceViolationError(
+            "OPTIMIZED may only be entered via "
+            "rtb.campaign.optimization_gate.evaluate_optimization_gate() -- "
+            "never through rtb.campaign.machine.transition(), including the "
+            "OPTIMIZED -> OPTIMIZED self-loop"
         )
 
     enforce_campaign_limits(conn, campaign=campaign, usage=usage, now_utc=now_utc)

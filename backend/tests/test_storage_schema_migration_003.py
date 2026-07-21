@@ -89,6 +89,24 @@ def _make_candidate_at_state(
     )
     if state == candidate.state:
         return candidate
+    if state == "OPTIMIZED":
+        # Migration 010 (change `phase-9b-candidate-optimization`)
+        # requires a same-candidate passed=1 optimization_results row
+        # BEFORE this UPDATE, and that row's own INSERT-origin trigger
+        # requires the candidate to already be BACKTESTED or OPTIMIZED
+        # at insert time.
+        conn.execute(
+            "UPDATE candidates SET state = 'BACKTESTED' WHERE id = ?", (candidate.id,)
+        )
+        conn.execute(
+            "INSERT INTO optimization_results (candidate_id, pass_number, base_params_json, "
+            "grid_points_json, grid_metrics_json, scores_json, objective_name, best_index, "
+            "best_params_json, best_score, evaluation_from_utc, evaluation_to_utc, passed, "
+            "recorded_at_utc) VALUES (?, 1, '{}', '[]', '[]', '[]', "
+            "'net_profit_over_max_drawdown', 0, '{}', 1.0, '2020-01-01', '2020-06-30', 1, "
+            "'2020-01-01T00:00:00Z')",
+            (candidate.id,),
+        )
     conn.execute("UPDATE candidates SET state = ? WHERE id = ?", (state, candidate.id))
     conn.commit()
     return CandidateRepository(conn).get(candidate_id)
