@@ -2,12 +2,12 @@
 `phase-8c-mlflow-tracking`).
 
 Redirects MLflow's tracking URI to a local file store rooted at
-`DEFAULT_TRACKING_ROOT` (`backend/var/mlruns`, gitignored) instead of
-MLflow's own default `./mlruns` relative to the process's current
-working directory (design decision "Store redirect" -- programmatic and
-deterministic, no ambient `MLFLOW_TRACKING_URI` env dependence, mirrors
-`rtb.tester.process.DEFAULT_JOBS_ROOT`'s own relative-default-made-
-absolute precedent).
+`DEFAULT_TRACKING_ROOT` (`<repo>/backend/var/mlruns`, gitignored)
+instead of MLflow's own default `./mlruns` relative to the process's
+current working directory (design decision "Store redirect" --
+programmatic and deterministic, no ambient `MLFLOW_TRACKING_URI` env
+dependence, mirrors `rtb.tester.process.DEFAULT_JOBS_ROOT`'s own
+relative-default-made-absolute precedent).
 
 `configure_tracking()` is never called at import time -- importing this
 module (or any of `rtb.tracking`) has zero filesystem side effects; the
@@ -23,10 +23,18 @@ import mlflow
 
 __all__ = ["DEFAULT_TRACKING_ROOT", "configure_tracking", "tracking_uri"]
 
-DEFAULT_TRACKING_ROOT = Path("backend/var/mlruns")
-"""Relative-by-default tracking root -- made absolute by `tracking_uri()`
-before ever reaching MLflow, so the effective store location never
-depends on which directory a caller happens to run from."""
+_REPO_ROOT = Path(__file__).resolve().parents[4]
+"""`store.py` lives at `<repo>/backend/src/rtb/tracking/store.py` --
+four parents up from the file itself is always the repository root,
+regardless of the process's current working directory."""
+
+DEFAULT_TRACKING_ROOT = _REPO_ROOT / "backend" / "var" / "mlruns"
+"""Repo-anchored (not cwd-relative) tracking root -- already absolute
+because it is derived from `__file__`, so the effective store location
+is the SAME regardless of which directory a caller happens to run from
+(unlike a plain `Path("backend/var/mlruns").absolute()`, which resolves
+against the caller's cwd and would silently write outside the
+gitignored `backend/var/` tree if invoked from elsewhere)."""
 
 
 def tracking_uri(root: str | Path = DEFAULT_TRACKING_ROOT) -> str:

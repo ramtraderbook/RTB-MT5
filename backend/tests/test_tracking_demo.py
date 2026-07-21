@@ -52,10 +52,12 @@ from rtb.storage.campaigns import (
     SensitivityResultRepository,
     WalkForwardResultRepository,
 )
+from rtb.storage.ingest import StrategyBinding, run_hash
 from rtb.storage.repositories import StrategyRepository
 from rtb.tester import compile as tester_compile
 from rtb.tester import pipeline as tester_pipeline
 from rtb.tester import process
+from rtb.tester.report import BacktestReport
 from rtb.tracking import logger
 from rtb.tracking.store import tracking_uri
 from rtb.walkforward.config import WalkForwardConfig
@@ -244,7 +246,7 @@ def _advance_to_optimized(
     candidate: Candidate,
     root: Path,
     monkeypatch: pytest.MonkeyPatch,
-) -> Candidate:
+) -> tuple[Candidate, BacktestReport]:
     for target in (
         CandidateState.GENERATED,
         CandidateState.COMPILED,
@@ -269,7 +271,7 @@ def _advance_to_optimized(
         report=report,
         now_utc="2020-02-04T00:00:00Z",
     )
-    return machine.transition(
+    candidate = machine.transition(
         conn,
         campaign=campaign,
         candidate=candidate,
@@ -278,14 +280,23 @@ def _advance_to_optimized(
         usage=_SAFE_USAGE,
         reason="optimization pass 1",
     )
+    return candidate, report
 
 
-def drive_candidate_to_approved(root: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+def drive_candidate_to_approved(root: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, str]:
     """Chains the real gates from a fresh candidate to
     `APPROVED_FOR_DEMO`, then logs the full evidence chain and returns
-    the resulting MLflow `run_id`. `root` doubles as both the fake
-    terminal/jobs filesystem root AND the MLflow `tracking_root` -- one
-    self-contained directory for the whole demo run."""
+    the resulting MLflow `(run_id, backtest_run_hash)`. `root` doubles
+    as both the fake terminal/jobs filesystem root AND the MLflow
+    `tracking_root` -- one self-contained directory for the whole demo
+    run.
+
+    `backtest_run_hash` is a REAL `rtb.storage.ingest.run_hash()`
+    computed from the actual `BacktestReport` the fake backtest runner
+    produced (paired with a `StrategyBinding` built from the registered
+    `strategy`) -- so the run-identity (`rtb.run_hash`) path gets
+    genuine-data coverage here, complementing the fabricated `'b' * 64`
+    used by the plain unit test in `test_tracking.py`."""
     conn = db.connect(":memory:")
     campaign = _make_campaign(conn, campaign_id="camp_tracking_demo")
     strategy = StrategyRepository(conn).register(
@@ -309,8 +320,18 @@ def drive_candidate_to_approved(root: Path, monkeypatch: pytest.MonkeyPatch) -> 
         created_at_utc="2020-01-02T00:00:00Z",
         lineage_strategy_id=strategy.strategy_id,
     )
-    candidate = _advance_to_optimized(
+    candidate, backtest_report = _advance_to_optimized(
         conn, campaign=campaign, candidate=candidate, root=root, monkeypatch=monkeypatch
+    )
+    backtest_run_hash = run_hash(
+        backtest_report,
+        StrategyBinding(
+            strategy_id=strategy.strategy_id,
+            version=strategy.version,
+            magic_number=strategy.magic_number,
+            symbol=strategy.symbol,
+            timeframe=strategy.timeframe,
+        ),
     )
 
     candidate, oos_result = record_oos_result(
@@ -372,7 +393,7 @@ def drive_candidate_to_approved(root: Path, monkeypatch: pytest.MonkeyPatch) -> 
     sensitivity = SensitivityResultRepository(conn).get(candidate.id)
     monte_carlo = MonteCarloResultRepository(conn).get(candidate.id)
 
-    return logger.log_candidate_run(
+    run_id = logger.log_candidate_run(
         strategy=strategy,
         campaign=campaign,
         candidate=candidate,
@@ -381,12 +402,14 @@ def drive_candidate_to_approved(root: Path, monkeypatch: pytest.MonkeyPatch) -> 
         sensitivity=sensitivity,
         monte_carlo=monte_carlo,
         code_sha256=package.code_sha256,
+        backtest_run_hash=backtest_run_hash,
         tracking_root=root,
     )
+    return run_id, backtest_run_hash
 
 
 def test_demo_driver_logs_full_chain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    run_id = drive_candidate_to_approved(tmp_path, monkeypatch)
+    run_id, backtest_run_hash = drive_candidate_to_approved(tmp_path, monkeypatch)
 
     client = MlflowClient(tracking_uri=tracking_uri(tmp_path))
     experiment = client.get_experiment_by_name("camp_tracking_demo")
@@ -396,6 +419,7 @@ def test_demo_driver_logs_full_chain(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert run.info.run_name == "cand_tracking_demo"
     assert run.data.tags["rtb.strategy_id"] == "strat_tracking_demo"
     assert run.data.tags["rtb.code_sha256"] == "d" * 64
+    assert run.data.tags["rtb.run_hash"] == backtest_run_hash
     assert run.data.params["candidate_id"] == "cand_tracking_demo"
     for key in ("oos.passed", "wf.passed", "sens.passed", "mc.passed"):
         assert run.data.metrics[key] == 1.0
@@ -413,8 +437,8 @@ if __name__ == "__main__":
     #   mlflow ui --backend-store-uri file:backend/var/mlruns
     _mp = pytest.MonkeyPatch()
     try:
-        _run_id = drive_candidate_to_approved(Path("backend/var/mlruns"), _mp)
+        _run_id, _run_hash = drive_candidate_to_approved(Path("backend/var/mlruns"), _mp)
     finally:
         _mp.undo()
-    print(f"Logged demo candidate run: {_run_id}")
+    print(f"Logged demo candidate run: {_run_id} (rtb.run_hash={_run_hash})")
     print("Inspect via: mlflow ui --backend-store-uri file:backend/var/mlruns")

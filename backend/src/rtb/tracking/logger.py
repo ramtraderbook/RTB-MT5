@@ -7,13 +7,35 @@ campaign (design decision "Naming" -- experiment name =
 `campaign.campaign_id`, run name = `candidate.candidate_id`). It never
 mutates any of its inputs and never recomputes anything the caller
 already computed -- `translate.py` supplies every param/metric/tag/
-artifact value verbatim."""
+artifact value verbatim.
+
+FIX-5: every MLflow operation (experiment resolution, run creation,
+params/metrics/tags, artifacts, run termination) is issued through one
+`MlflowClient` bound to THIS call's own explicitly resolved
+`tracking_uri` -- never through the ambient-global fluent `mlflow.*`
+API (`start_run`/`log_params`/`log_metrics`/`set_tags`/`log_text`,
+which all read/write MLflow's process-global active tracking URI /
+active run). The only remaining process-global touch is a `setdefault`
+on the `MLFLOW_ALLOW_FILE_STORE` env var -- mlflow>=3's own file-store
+opt-in gate, which `MlflowClient(tracking_uri=...)` itself still
+consults on construction; `setdefault` never clobbers a value a caller
+already set explicitly, so no cross-test/concurrency leak remains.
+
+FIX-6: `*_json` artifacts are logged via `MlflowClient.log_artifact()`
+against a local temp file written with `newline=""` (no OS newline
+translation), never `mlflow.log_text()` -- which opens its temp file
+with DEFAULT newline translation and would silently turn embedded
+`\\n` into `\\r\\n` on Windows, corrupting the byte-verbatim guarantee
+for any multi-line `*_json` value."""
 
 from __future__ import annotations
 
+import os
+import tempfile
+import time
 from pathlib import Path
 
-import mlflow
+from mlflow.entities import Metric, Param, RunTag
 from mlflow.tracking import MlflowClient
 
 from rtb.campaign.manifest import build_manifest, canonical_manifest_json
@@ -27,7 +49,7 @@ from rtb.storage.campaigns import (
 )
 from rtb.storage.repositories import Strategy
 from rtb.tracking import translate
-from rtb.tracking.store import DEFAULT_TRACKING_ROOT, configure_tracking
+from rtb.tracking.store import DEFAULT_TRACKING_ROOT, tracking_uri
 
 __all__ = ["log_candidate_run"]
 
@@ -41,6 +63,23 @@ def _resolve_experiment_id(client: MlflowClient, experiment_name: str) -> str:
     if experiment is not None:
         return experiment.experiment_id
     return client.create_experiment(experiment_name)
+
+
+def _log_text_artifact_verbatim(
+    client: MlflowClient, run_id: str, content: str, artifact_path: str
+) -> None:
+    """FIX-6: log `content` as an artifact of `run_id` whose STORED
+    BYTES are guaranteed to equal `content.encode("utf-8")` exactly,
+    regardless of any embedded newlines -- writes a local temp file with
+    `newline=""` (no translation) and uploads it via
+    `MlflowClient.log_artifact()`, bound to the explicit `client`
+    (FIX-5) rather than the ambient global fluent API."""
+    parent, filename = os.path.split(artifact_path.replace("\\", "/"))
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        local_path = Path(tmp_dir) / filename
+        with open(local_path, "w", encoding="utf-8", newline="") as handle:
+            handle.write(content)
+        client.log_artifact(run_id, str(local_path), artifact_path=parent or None)
 
 
 def log_candidate_run(
@@ -72,9 +111,22 @@ def log_candidate_run(
     `tracking_root` defaults to `store.DEFAULT_TRACKING_ROOT`; tests
     MUST pass an explicit `tmp_path`-derived root (cwd guard, spec
     `experiment-tracking` requirement "Local, gitignored tracking
-    store")."""
-    configure_tracking(tracking_root)
-    client = MlflowClient()
+    store").
+
+    FIX-5: every MLflow operation below is issued through `client`, an
+    `MlflowClient` bound to THIS call's own resolved `tracking_uri` --
+    never through the ambient-global fluent `mlflow.*` API (`start_run`/
+    `log_params`/`log_metrics`/`set_tags`/`log_text`), so concurrent or
+    sequential calls with different `tracking_root`s can never clobber
+    each other's process-global tracking-URI state. `setdefault` on
+    `MLFLOW_ALLOW_FILE_STORE` is the one remaining, unavoidably
+    process-global piece of state -- it is mlflow>=3's own file-store
+    opt-in gate (see `store.configure_tracking()`'s docstring) and
+    `setdefault` never clobbers a value a caller already set
+    explicitly."""
+    os.environ.setdefault("MLFLOW_ALLOW_FILE_STORE", "true")
+    resolved_uri = tracking_uri(tracking_root)
+    client = MlflowClient(tracking_uri=resolved_uri)
     experiment_id = _resolve_experiment_id(client, campaign.campaign_id)
 
     params = translate.run_params(strategy, campaign, candidate)
@@ -82,18 +134,31 @@ def log_candidate_run(
         oos=oos, walk_forward=walk_forward, sensitivity=sensitivity, monte_carlo=monte_carlo
     )
     tags = translate.run_tags(
-        strategy=strategy, code_sha256=code_sha256, backtest_run_hash=backtest_run_hash
+        strategy=strategy,
+        candidate=candidate,
+        code_sha256=code_sha256,
+        backtest_run_hash=backtest_run_hash,
     )
     artifacts = translate.verbatim_artifacts(
-        oos=oos, walk_forward=walk_forward, sensitivity=sensitivity, monte_carlo=monte_carlo
+        candidate=candidate,
+        oos=oos,
+        walk_forward=walk_forward,
+        sensitivity=sensitivity,
+        monte_carlo=monte_carlo,
     )
 
-    with mlflow.start_run(experiment_id=experiment_id, run_name=candidate.candidate_id) as run:
-        mlflow.log_params(params)
-        mlflow.log_metrics(metrics)
-        mlflow.set_tags(tags)
+    run = client.create_run(experiment_id, run_name=candidate.candidate_id)
+    run_id = run.info.run_id
+    try:
+        timestamp_ms = int(time.time() * 1000)
+        client.log_batch(
+            run_id,
+            metrics=[Metric(key, value, timestamp_ms, 0) for key, value in metrics.items()],
+            params=[Param(key, str(value)) for key, value in params.items()],
+            tags=[RunTag(key, str(value)) for key, value in tags.items()],
+        )
         for artifact_path, content in artifacts.items():
-            mlflow.log_text(content, artifact_path)
+            _log_text_artifact_verbatim(client, run_id, content, artifact_path)
         if code_sha256 is not None:
             manifest = build_manifest(
                 strategy=strategy,
@@ -105,5 +170,12 @@ def log_candidate_run(
                 sensitivity=sensitivity,
                 monte_carlo=monte_carlo,
             )
-            mlflow.log_text(canonical_manifest_json(manifest), "manifest.json")
-        return run.info.run_id
+            _log_text_artifact_verbatim(
+                client, run_id, canonical_manifest_json(manifest), "manifest.json"
+            )
+    except BaseException:
+        client.set_terminated(run_id, status="FAILED")
+        raise
+    else:
+        client.set_terminated(run_id, status="FINISHED")
+    return run_id

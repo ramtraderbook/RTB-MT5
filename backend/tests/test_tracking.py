@@ -10,8 +10,10 @@ the bottom of this file proves neither a real `./mlruns` nor
 from __future__ import annotations
 
 import ast
+import copy
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import mlflow.artifacts
@@ -178,6 +180,27 @@ class TestTrackingUri:
         assert uri.replace("\\", "/").rstrip("/").endswith("backend/var/mlruns")
         assert not (Path.cwd() / "backend" / "var" / "mlruns").exists()
 
+    def test_default_root_is_repo_anchored_not_cwd_dependent(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """FIX-1: `DEFAULT_TRACKING_ROOT` must resolve to the SAME
+        absolute path regardless of the process's current working
+        directory -- it is anchored to the repo (derived from
+        `__file__`), never to `Path.cwd()`."""
+        expected = DEFAULT_TRACKING_ROOT
+        monkeypatch.chdir(tmp_path)
+
+        import importlib
+
+        from rtb.tracking import store as store_module
+
+        importlib.reload(store_module)
+        try:
+            assert store_module.DEFAULT_TRACKING_ROOT == expected
+            assert store_module.DEFAULT_TRACKING_ROOT.is_absolute()
+        finally:
+            importlib.reload(store_module)
+
 
 class TestRunParams:
     """Task 2.3/2.4: identity fields + candidate scalars, ints native,
@@ -202,9 +225,89 @@ class TestRunParams:
             "optimization_passes": 2,
             "parameter_count": 5,
             "complexity_score": repr(1.2345),
+            # FIX-4: `candidate.params_json = '{"period": 14}'`'s scalar
+            # entries are namespaced `param.<key>` and included browsably.
+            "param.period": "14",
         }
         assert isinstance(params["generation"], int)
         assert isinstance(params["complexity_score"], str)
+
+    def test_run_params_skips_non_scalar_and_over_long_candidate_params(self) -> None:
+        """FIX-4: nested (non-scalar) `params_json` entries are skipped
+        rather than raised on, and an over-long value is skipped too --
+        both without breaking the rest of `run_params()`."""
+        strategy = _fixture_strategy()
+        campaign = _fixture_campaign()
+        candidate = _fixture_candidate()
+        candidate = replace(
+            candidate,
+            params_json=json.dumps(
+                {
+                    "period": 14,
+                    "nested": {"a": 1},
+                    "listy": [1, 2, 3],
+                    "too_long": "x" * 1000,
+                    "flag": True,
+                }
+            ),
+        )
+
+        params = translate.run_params(strategy, campaign, candidate)
+
+        assert params["param.period"] == "14"
+        assert params["param.flag"] == "True"
+        assert "param.nested" not in params
+        assert "param.listy" not in params
+        assert "param.too_long" not in params
+
+
+class TestRunMetrics:
+    """FIX-7: Monte-Carlo metric hygiene -- identity/config fields
+    (`seed`, `n_simulations`) are never logged as metrics, and the
+    unpack loop never overwrites the fixed, authoritative `mc.passed`/
+    `mc.real_max_drawdown` entries."""
+
+    def test_mc_seed_and_n_simulations_are_not_logged_as_metrics(self) -> None:
+        oos = _fixture_oos()
+        walk_forward = _fixture_walk_forward()
+        sensitivity = _fixture_sensitivity()
+        monte_carlo = _fixture_monte_carlo()
+
+        metrics = translate.run_metrics(
+            oos=oos, walk_forward=walk_forward, sensitivity=sensitivity, monte_carlo=monte_carlo
+        )
+
+        assert "mc.seed" not in metrics
+        assert "mc.n_simulations" not in metrics
+
+    def test_mc_fixed_authoritative_metrics_are_not_overwritten_by_the_unpack_loop(
+        self,
+    ) -> None:
+        oos = _fixture_oos()
+        walk_forward = _fixture_walk_forward()
+        sensitivity = _fixture_sensitivity()
+        monte_carlo = _fixture_monte_carlo()
+
+        metrics = translate.run_metrics(
+            oos=oos, walk_forward=walk_forward, sensitivity=sensitivity, monte_carlo=monte_carlo
+        )
+
+        assert metrics["mc.passed"] == 1.0
+        assert metrics["mc.real_max_drawdown"] == monte_carlo.real_max_drawdown
+
+    def test_mc_genuine_float_measurements_are_still_logged_as_metrics(self) -> None:
+        oos = _fixture_oos()
+        walk_forward = _fixture_walk_forward()
+        sensitivity = _fixture_sensitivity()
+        monte_carlo = _fixture_monte_carlo()
+
+        metrics = translate.run_metrics(
+            oos=oos, walk_forward=walk_forward, sensitivity=sensitivity, monte_carlo=monte_carlo
+        )
+
+        assert metrics["mc.dd_p50"] == 50.0
+        assert metrics["mc.risk_of_ruin"] == 0.01
+        assert metrics["mc.losing_streak_max"] == 5.0
 
 
 class TestVerbatimArtifacts:
@@ -212,15 +315,21 @@ class TestVerbatimArtifacts:
     the fixture value, never re-serialized."""
 
     def test_verbatim_artifacts_are_byte_identical_to_inputs(self) -> None:
+        candidate = _fixture_candidate()
         oos = _fixture_oos()
         walk_forward = _fixture_walk_forward()
         sensitivity = _fixture_sensitivity()
         monte_carlo = _fixture_monte_carlo()
 
         artifacts = translate.verbatim_artifacts(
-            oos=oos, walk_forward=walk_forward, sensitivity=sensitivity, monte_carlo=monte_carlo
+            candidate=candidate,
+            oos=oos,
+            walk_forward=walk_forward,
+            sensitivity=sensitivity,
+            monte_carlo=monte_carlo,
         )
 
+        assert artifacts["evidence/candidate_params.json"] == candidate.params_json
         assert artifacts["evidence/oos_metrics.json"] == oos.metrics_json
         assert artifacts["evidence/wf_fold_windows.json"] == walk_forward.fold_windows_json
         assert artifacts["evidence/wf_fold_metrics.json"] == walk_forward.fold_metrics_json
@@ -241,6 +350,12 @@ class TestNoInputMutation:
     happens either)."""
 
     def test_translate_functions_leave_inputs_unchanged(self) -> None:
+        """FIX-2: snapshot each input via `copy.deepcopy` BEFORE calling
+        the translate functions, then compare the (still-live) inputs
+        against their pre-call snapshots AFTER. Binding `before`/`after`
+        to the SAME object references (as the previous version of this
+        test did) makes `before == after` vacuously true even under
+        mutation -- deepcopy gives this test real failure power."""
         strategy = _fixture_strategy()
         campaign = _fixture_campaign()
         candidate = _fixture_candidate()
@@ -249,19 +364,39 @@ class TestNoInputMutation:
         sensitivity = _fixture_sensitivity()
         monte_carlo = _fixture_monte_carlo()
 
-        before = (strategy, campaign, candidate, oos, walk_forward, sensitivity, monte_carlo)
+        strategy_before = copy.deepcopy(strategy)
+        campaign_before = copy.deepcopy(campaign)
+        candidate_before = copy.deepcopy(candidate)
+        oos_before = copy.deepcopy(oos)
+        walk_forward_before = copy.deepcopy(walk_forward)
+        sensitivity_before = copy.deepcopy(sensitivity)
+        monte_carlo_before = copy.deepcopy(monte_carlo)
 
         translate.run_params(strategy, campaign, candidate)
         translate.run_metrics(
             oos=oos, walk_forward=walk_forward, sensitivity=sensitivity, monte_carlo=monte_carlo
         )
-        translate.run_tags(strategy=strategy, code_sha256="a" * 64, backtest_run_hash="b" * 64)
+        translate.run_tags(
+            strategy=strategy,
+            candidate=candidate,
+            code_sha256="a" * 64,
+            backtest_run_hash="b" * 64,
+        )
         translate.verbatim_artifacts(
-            oos=oos, walk_forward=walk_forward, sensitivity=sensitivity, monte_carlo=monte_carlo
+            candidate=candidate,
+            oos=oos,
+            walk_forward=walk_forward,
+            sensitivity=sensitivity,
+            monte_carlo=monte_carlo,
         )
 
-        after = (strategy, campaign, candidate, oos, walk_forward, sensitivity, monte_carlo)
-        assert before == after
+        assert strategy == strategy_before
+        assert campaign == campaign_before
+        assert candidate == candidate_before
+        assert oos == oos_before
+        assert walk_forward == walk_forward_before
+        assert sensitivity == sensitivity_before
+        assert monte_carlo == monte_carlo_before
 
 
 class TestImportHygiene:
@@ -310,6 +445,43 @@ class TestImportHygiene:
 class TestLogCandidateRun:
     """Task 3.1-3.4: logger + tmp store integration."""
 
+    def test_does_not_leak_ambient_global_tracking_uri(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """FIX-5: `log_candidate_run()` must issue every MLflow
+        operation through an `MlflowClient` bound to its OWN explicitly
+        resolved `tracking_uri`, never the ambient global -- set a
+        sentinel global tracking URI before the call and assert it is
+        UNCHANGED afterward (proving the call never read/wrote it).
+        `monkeypatch.delenv` restores `MLFLOW_ALLOW_FILE_STORE` for the
+        rest of the suite regardless of test outcome."""
+        strategy = _fixture_strategy()
+        campaign = _fixture_campaign()
+        candidate = _fixture_candidate()
+        oos = _fixture_oos()
+        walk_forward = _fixture_walk_forward()
+        sensitivity = _fixture_sensitivity()
+        monte_carlo = _fixture_monte_carlo()
+
+        monkeypatch.delenv("MLFLOW_ALLOW_FILE_STORE", raising=False)
+        original_uri = mlflow.get_tracking_uri()
+        sentinel_uri = "file:///sentinel-must-never-be-touched"
+        mlflow.set_tracking_uri(sentinel_uri)
+        try:
+            logger.log_candidate_run(
+                strategy=strategy,
+                campaign=campaign,
+                candidate=candidate,
+                oos=oos,
+                walk_forward=walk_forward,
+                sensitivity=sensitivity,
+                monte_carlo=monte_carlo,
+                tracking_root=tmp_path,
+            )
+            assert mlflow.get_tracking_uri() == sentinel_uri
+        finally:
+            mlflow.set_tracking_uri(original_uri)
+
     def test_logs_one_run_under_one_campaign_experiment_with_expected_tags(
         self, tmp_path: Path
     ) -> None:
@@ -346,7 +518,9 @@ class TestLogCandidateRun:
         assert run.data.tags["rtb.strategy_id"] == strategy.strategy_id
         assert run.data.tags["rtb.run_hash"] == "b" * 64
         assert run.data.tags["rtb.code_sha256"] == "a" * 64
+        assert run.data.tags["rtb.candidate_state"] == candidate.state
         assert run.data.params["candidate_id"] == candidate.candidate_id
+        assert run.data.params["param.period"] == "14"
         assert run.data.metrics["oos.passed"] == 1.0
 
     def test_logged_json_artifacts_are_byte_equal_to_inputs(self, tmp_path: Path) -> None:
@@ -372,7 +546,11 @@ class TestLogCandidateRun:
         )
 
         expected = translate.verbatim_artifacts(
-            oos=oos, walk_forward=walk_forward, sensitivity=sensitivity, monte_carlo=monte_carlo
+            candidate=candidate,
+            oos=oos,
+            walk_forward=walk_forward,
+            sensitivity=sensitivity,
+            monte_carlo=monte_carlo,
         )
         uri = tracking_uri(tmp_path)
         for artifact_path, expected_text in expected.items():
@@ -411,6 +589,44 @@ class TestLogCandidateRun:
         assert manifest["code_sha256"] == "c" * 64
         assert manifest["candidate"]["candidate_id"] == candidate.candidate_id
 
+    def test_multiline_json_artifact_is_byte_exact_including_embedded_newlines(
+        self, tmp_path: Path
+    ) -> None:
+        """FIX-6: `mlflow.log_text()` opens its temp file with DEFAULT
+        newline translation -- on Windows, a bare `\\n` inside the
+        string becomes `\\r\\n` on disk, silently corrupting a
+        multi-line `*_json` artifact's stored bytes. This test's
+        `oos.metrics_json` fixture CONTAINS an embedded `\\n`: it MUST
+        FAIL against the old `mlflow.log_text` path and PASS once the
+        artifact is written via a byte-exact mechanism (`newline=""` +
+        `log_artifact`)."""
+        strategy = _fixture_strategy()
+        campaign = _fixture_campaign()
+        candidate = _fixture_candidate()
+        oos = _fixture_oos()
+        oos = replace(oos, metrics_json='{\n  "net_profit": 100.0,\n  "trades": 5\n}\n')
+        walk_forward = _fixture_walk_forward()
+        sensitivity = _fixture_sensitivity()
+        monte_carlo = _fixture_monte_carlo()
+
+        run_id = logger.log_candidate_run(
+            strategy=strategy,
+            campaign=campaign,
+            candidate=candidate,
+            oos=oos,
+            walk_forward=walk_forward,
+            sensitivity=sensitivity,
+            monte_carlo=monte_carlo,
+            tracking_root=tmp_path,
+        )
+
+        uri = tracking_uri(tmp_path)
+        local_path = mlflow.artifacts.download_artifacts(
+            run_id=run_id, artifact_path="evidence/oos_metrics.json", tracking_uri=uri
+        )
+        actual_bytes = Path(local_path).read_bytes()
+        assert actual_bytes == oos.metrics_json.encode("utf-8")
+
 
 # --- Task 3.5/3.6: cwd guard -- module-scoped so it wraps every test in
 # this file, proving none of them ever created a real store outside its
@@ -419,12 +635,25 @@ class TestLogCandidateRun:
 
 @pytest.fixture(scope="module", autouse=True)
 def _no_repo_local_mlruns_created() -> None:
+    """FIX-3: assert a BEFORE/AFTER DELTA (this test file never NEWLY
+    CREATES either location), not outright non-existence at setup.
+
+    The previous version asserted `not root_mlruns.exists()` /
+    `not project_mlruns.exists()` unconditionally at setup, which fails
+    for a non-defect reason whenever the documented manual demo
+    (`python backend/tests/test_tracking_demo.py`) has legitimately
+    created a persistent, gitignored `backend/var/mlruns` on this
+    machine beforehand. The real intent -- these tests must never WRITE
+    to those locations, they always use a `tmp_path`-derived store -- is
+    preserved by comparing existence state before and after instead."""
     root_mlruns = Path.cwd() / "mlruns"
     project_mlruns = Path.cwd() / "backend" / "var" / "mlruns"
-    assert not root_mlruns.exists()
-    assert not project_mlruns.exists()
+    root_existed_before = root_mlruns.exists()
+    project_existed_before = project_mlruns.exists()
     yield
-    assert not root_mlruns.exists(), "a real ./mlruns dir was created during test_tracking.py"
-    assert not project_mlruns.exists(), (
-        "a real backend/var/mlruns dir was created during test_tracking.py"
+    assert root_mlruns.exists() == root_existed_before, (
+        "a real ./mlruns dir was newly created or removed during test_tracking.py"
+    )
+    assert project_mlruns.exists() == project_existed_before, (
+        "a real backend/var/mlruns dir was newly created or removed during test_tracking.py"
     )

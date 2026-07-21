@@ -27,12 +27,28 @@ from rtb.storage.repositories import Strategy
 
 __all__ = ["run_metrics", "run_params", "run_tags", "verbatim_artifacts"]
 
+_MAX_PARAM_VALUE_LENGTH = 500
+"""FIX-4: a conservative, hardcoded cap for individual `param.<key>`
+string values -- `translate.py` imports no `mlflow` (see module
+docstring), so it cannot read MLflow's own `MAX_PARAM_VAL_LENGTH`
+directly; 500 chars is comfortably under every MLflow tracking-store
+backend's own param-value limit."""
+
 
 def run_params(strategy: Strategy, campaign: Campaign, candidate: Candidate) -> dict[str, object]:
     """Identity fields (strategy + campaign + candidate stable text ids)
     plus candidate scalars -- `complexity_score` via `repr()` (same
-    reasoning as `build_manifest()`), every `int` field kept native."""
-    return {
+    reasoning as `build_manifest()`), every `int` field kept native.
+
+    FIX-4: also parses `candidate.params_json` (browse-only, per design
+    "Manifest artifact") and adds each of its top-level SCALAR entries
+    as a namespaced `param.<key>` -- non-scalar values (nested
+    dict/list) and over-long values (`_MAX_PARAM_VALUE_LENGTH`) are
+    skipped rather than raised on, since a malformed/oversized single
+    strategy parameter must never break run logging. `verbatim_artifacts()`
+    additionally logs `params_json` itself as a byte-exact artifact, so
+    the full original text survives even for entries skipped here."""
+    params: dict[str, object] = {
         "strategy_id": strategy.strategy_id,
         "strategy_version": strategy.version,
         "magic_number": strategy.magic_number,
@@ -45,6 +61,35 @@ def run_params(strategy: Strategy, campaign: Campaign, candidate: Candidate) -> 
         "parameter_count": candidate.parameter_count,
         "complexity_score": repr(candidate.complexity_score),
     }
+    try:
+        candidate_params = json.loads(candidate.params_json)
+    except (json.JSONDecodeError, TypeError):
+        candidate_params = None
+    if isinstance(candidate_params, dict):
+        for key, value in candidate_params.items():
+            if isinstance(value, (dict, list)):
+                continue  # non-scalar -- not a browsable MLflow param
+            text = repr(value) if isinstance(value, float) else str(value)
+            if len(text) > _MAX_PARAM_VALUE_LENGTH:
+                continue
+            params[f"param.{key}"] = text
+    return params
+
+
+_MC_RESERVED_METRIC_KEYS = frozenset({"passed", "real_max_drawdown"})
+"""FIX-7(a): raw (un-namespaced) `MonteCarloResult`/record field names
+that already have a FIXED, authoritative `mc.*` metric entry above --
+the unpack loop below must never let a same-named `result_json` field
+overwrite one of these (defensive; no current key collision, since
+`passed`/`real_max_drawdown` live on `MonteCarloResultRecord`, not in
+`MonteCarloResult.to_dict()`, but the loop must stay safe if that ever
+changes)."""
+
+_MC_IDENTITY_CONFIG_KEYS = frozenset({"seed", "n_simulations"})
+"""FIX-7(b): int fields that are simulation IDENTITY/CONFIG, not a
+numeric MEASUREMENT -- MLflow metrics are for measurements, so these
+are never logged as `mc.*` metrics (they remain fully recoverable from
+the byte-verbatim `evidence/monte_carlo_result.json` artifact)."""
 
 
 def run_metrics(
@@ -57,10 +102,15 @@ def run_metrics(
     """Namespaced (`oos.*`/`wf.*`/`sens.*`/`mc.*`) float metrics for the
     four evidence sub-records. `passed` columns become `0.0`/`1.0`
     (MLflow metrics are always numeric). `mc.*` additionally unpacks
-    every numeric field of `json.loads(monte_carlo.result_json)` (the
-    read-only decode of `MonteCarloResult.to_dict()`'s own JSON) --
-    `methods` (a list of strings) is skipped, it is not a scalar
-    metric."""
+    every genuine numeric MEASUREMENT field of
+    `json.loads(monte_carlo.result_json)` (the read-only decode of
+    `MonteCarloResult.to_dict()`'s own JSON) -- `methods` (a list of
+    strings) is skipped, it is not a scalar metric; `seed`/
+    `n_simulations` (`_MC_IDENTITY_CONFIG_KEYS`) are skipped, they are
+    simulation identity/config, not measurements; and any field that
+    collides with an already-fixed `mc.*` key
+    (`_MC_RESERVED_METRIC_KEYS`) is skipped so the loop can never
+    overwrite the fixed, authoritative entries set above it."""
     metrics: dict[str, float] = {
         "oos.passed": 1.0 if oos.passed else 0.0,
         "wf.profitable_fold_fraction": walk_forward.profitable_fold_fraction,
@@ -74,6 +124,8 @@ def run_metrics(
     }
     mc_dict = json.loads(monte_carlo.result_json)
     for key, value in mc_dict.items():
+        if key in _MC_RESERVED_METRIC_KEYS or key in _MC_IDENTITY_CONFIG_KEYS:
+            continue
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             continue
         metrics[f"mc.{key}"] = float(value)
@@ -83,15 +135,21 @@ def run_metrics(
 def run_tags(
     *,
     strategy: Strategy,
+    candidate: Candidate,
     code_sha256: str | None = None,
     backtest_run_hash: str | None = None,
 ) -> dict[str, str]:
-    """`rtb.strategy_id` always; `rtb.run_hash` and `rtb.code_sha256`
+    """`rtb.strategy_id` and `rtb.candidate_state` (FIX-8 -- the
+    candidate's terminal state, e.g. `APPROVED_FOR_DEMO`, directly
+    browsable from the run) always; `rtb.run_hash` and `rtb.code_sha256`
     only when the caller supplies them. `backtest_run_hash` is the
     caller-supplied, ALREADY-COMPUTED `rtb.storage.ingest.run_hash()`
     output -- this module never hashes anything itself (design decision
     "Run identity")."""
-    tags: dict[str, str] = {"rtb.strategy_id": strategy.strategy_id}
+    tags: dict[str, str] = {
+        "rtb.strategy_id": strategy.strategy_id,
+        "rtb.candidate_state": candidate.state,
+    }
     if backtest_run_hash is not None:
         tags["rtb.run_hash"] = backtest_run_hash
     if code_sha256 is not None:
@@ -101,6 +159,7 @@ def run_tags(
 
 def verbatim_artifacts(
     *,
+    candidate: Candidate,
     oos: OOSResult,
     walk_forward: WalkForwardResultRecord,
     sensitivity: SensitivityResultRecord,
@@ -108,10 +167,17 @@ def verbatim_artifacts(
 ) -> dict[str, str]:
     """Artifact path -> EXACT `*_json` column content, never
     re-serialized. The caller (`logger.log_candidate_run()`) MUST log
-    each value via `mlflow.log_text`, never `mlflow.log_dict` -- the
-    latter would re-encode the string and break byte-verbatim
-    discipline."""
+    each value via a byte-exact mechanism (never `mlflow.log_dict`,
+    which would re-encode the string and break byte-verbatim
+    discipline).
+
+    FIX-4: `candidate.params_json` is ALWAYS included here (regardless
+    of whether `code_sha256`/the manifest artifact is logged), so the
+    candidate's actual strategy parameters are always present in the
+    run in full-fidelity, browsable form -- complementing the scalar
+    `param.<key>` entries `run_params()` adds."""
     return {
+        "evidence/candidate_params.json": candidate.params_json,
         "evidence/oos_metrics.json": oos.metrics_json,
         "evidence/wf_fold_windows.json": walk_forward.fold_windows_json,
         "evidence/wf_fold_metrics.json": walk_forward.fold_metrics_json,
