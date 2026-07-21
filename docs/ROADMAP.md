@@ -404,7 +404,7 @@ exploration `openspec/changes/phase-8-frontend/explore.md`):
 | **8a** | Minimal read-only FastAPI backend (`rtb.api`) + fail-closed audit-execution endpoint | **Done** |
 | 8b | React app shell consuming 8a | **Done** |
 | 8c | MLflow experiment tracking | **Done** (cp314 wheels confirmed) |
-| 8d | skfolio portfolio selection | Planned (cp314 wheels confirmed — unblocked) |
+| 8d | skfolio portfolio selection | **Done** |
 
 ### Phase 8a — Web API  ✅
 
@@ -506,8 +506,43 @@ quality); verify PASS, 1321 passed / 1 deselected, ruff clean.
 (blocked on the nonexistent orchestrator); MLflow Model Registry; sqlite
 tracking backend.
 
-**Later slice:** 8d skfolio portfolio selection (cp314 wheels confirmed —
-unblocked).
+### Phase 8d — skfolio portfolio selection  ✅
+
+Tracked as SDD change `phase-8d-skfolio-portfolio`
+(`openspec/changes/archive/2026-07-20-phase-8d-skfolio-portfolio/`) — the
+LAST Phase-8 slice. New NON-INVASIVE package `rtb.portfolio`
+(returns / selector / models): reads an approved package's ingested backtest
+`deals`, builds a per-strategy monthly fractional-return series
+(monthly `net_profit` / the first `type='balance'` deposit deal, fixed-base,
+fail-closed if absent), aligns an N-asset return matrix on the INTERSECTION
+of month ranges (trade-free in-window months → 0.0, fail-closed below a
+tunable `min_overlap`), and runs skfolio
+`MeanRisk(MINIMIZE_RISK, VARIANCE, long-only box [0,1], solver="CLARABEL")`
+to OUTPUT recommended weights + diagnostics (variance / volatility / per-asset
+risk contribution from the module's own `np.cov(ddof=1)`). Deterministic
+(pinned solver, no seed). A scale-invariant `eigvalsh` singular-covariance
+guard is the SOLE fail-closed protection (skfolio silently PSD-repairs a
+non-PD covariance) — verified against collinear / zero-variance / rank-
+deficient inputs. **NO trade surface** (it outputs an allocation, never
+executes/places anything); ZERO edits to any engine/gate/analytics/storage
+file; no `Capability`/migration/golden-hash change; auto-covered by the
+source-scan. Honest scope: a computational LIBRARY + a demonstration driver
+that chains the real gates to `APPROVED_FOR_DEMO` and wires the first-ever
+non-`None` `backtest_id` through `record_oos_result()` (new fixture
+territory) — NOT live/large-N portfolio construction (deferred: no orchestrator
+exists, and no stored `approved_package → deals` linkage exists today).
+Cleared **Judgment Day + risk + reliability** (no CRITICAL; 1 fix round —
+fail-closed `ReturnSeries` validation, guard-coverage tests, spec/dep
+reconcile, scale-invariant singular guard); verify PASS, 1356 passed / 1
+deselected, ruff clean.
+
+**Deferred (non-goals):** live/large-N portfolio construction (needs an
+orchestrator + stored `backtest_id` deal linkage); per-asset concentration /
+turnover constraints; walk-forward rebalancing; trade execution of the
+allocation (forbidden — weights are advisory output only).
+
+**Phase 8 is COMPLETE** — 8a (web API) + 8a-hardening + 8b (React shell) +
+8c (MLflow tracking) + 8d (skfolio portfolio) all shipped and archived.
 
 ### Standing follow-ups (all phases)
 
