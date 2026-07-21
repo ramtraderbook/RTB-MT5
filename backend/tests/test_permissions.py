@@ -307,6 +307,66 @@ class TestAuditModuleCoveredByStructuralScan:
         assert not offending, "\n".join(offending)
 
 
+class TestApiModuleCoveredByStructuralScan:
+    """Change `phase-8a-web-api`: mirrors
+    `TestAuditModuleCoveredByStructuralScan` for the new `rtb/api/`
+    package tree (spec `web-api`, requirement "No Trade/Order-Mutation
+    Surface Introduced"; spec `terminal-permissions`, requirements
+    "Structural Source-Scan Explicitly Covers rtb.api" and "rtb.api
+    Never Imports rtb.tester")."""
+
+    def test_api_package_files_are_included_in_the_scanned_set(self) -> None:
+        api_dir = _REPO_RTB_SRC / "api"
+        scanned_files = _scan_target_py_files(_REPO_RTB_SRC)
+        api_files = {p for p in scanned_files if api_dir in p.parents}
+
+        assert api_files, (
+            f"expected the structural scan over {_REPO_RTB_SRC} to include files under "
+            f"{api_dir}, but found none -- the scan target list no longer covers rtb.api"
+        )
+        expected = {
+            api_dir / name
+            for name in ("__init__.py", "app.py", "deps.py", "models.py")
+        }
+        assert expected <= api_files
+
+    def test_rtb_api_defines_no_forbidden_symbol(self) -> None:
+        api_dir = _REPO_RTB_SRC / "api"
+        offending: list[str] = []
+        for py_file in api_dir.rglob("*.py"):
+            text = py_file.read_text(encoding="utf-8")
+            for pattern in _FORBIDDEN_MT5_PATTERNS:
+                if pattern.search(text):
+                    offending.append(f"{py_file}: matches {pattern.pattern!r}")
+        assert not offending, "\n".join(offending)
+
+    def test_rtb_api_introduces_no_capability_enum_or_mode_capabilities_change(self) -> None:
+        """Imports `rtb.api` first (module-level import above already
+        executed by the time this test runs), then re-checks
+        `Capability`/`MODE_CAPABILITIES` against the SAME baseline every
+        other test in this file pins -- no diff introduced."""
+        import rtb.api  # noqa: F401
+
+        for member in Capability:
+            assert not _FORBIDDEN_NAME_PATTERN.search(member.name), member.name
+            assert not _FORBIDDEN_NAME_PATTERN.search(member.value), member.value
+        for mode, capabilities in MODE_CAPABILITIES.items():
+            for capability in capabilities:
+                assert not _FORBIDDEN_NAME_PATTERN.search(capability.value), (mode, capability)
+
+    def test_rtb_api_never_imports_rtb_tester_mcp_or_permissions(self) -> None:
+        api_dir = _REPO_RTB_SRC / "api"
+        forbidden_imports = re.compile(
+            r"^\s*(from|import)\s+rtb\.(tester|permissions|mcp)\b", re.MULTILINE
+        )
+        offending: list[str] = []
+        for py_file in api_dir.rglob("*.py"):
+            text = py_file.read_text(encoding="utf-8")
+            if forbidden_imports.search(text):
+                offending.append(str(py_file))
+        assert not offending, "\n".join(offending)
+
+
 class TestParametrizedProofAcrossAllFourTerminals:
     """Spec scenario: Parametrized proof across all registered terminals —
     a pytest suite introspects each constructed tool registry and
