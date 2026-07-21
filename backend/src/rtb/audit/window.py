@@ -27,8 +27,15 @@ CANONICAL_UTC_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 class InvalidWindowBoundError(ValueError):
     """Raised by `parse_canonical_utc()` when a caller-supplied window
     bound is not a valid, exactly-representable UTC instant -- fail
-    closed into a persisted `BLOCKED` row (`run_audit()`), never a
-    silently mis-filtered window or an uncaught exception."""
+    closed, never a silently mis-filtered window or an uncaught
+    exception. This error has TWO distinct consumers (bugfix,
+    `jd-fix-round-1` FIX-C: this docstring previously named only the
+    first): `rtb.audit.runner.run_audit()` catches it and persists a
+    `BLOCKED` `AuditResult` row; `rtb.api.models.AuditRunRequest`'s
+    field validator catches it and re-raises as a Pydantic `ValueError`,
+    which FastAPI turns into an HTTP 422 response with NO row ever
+    persisted. Neither consumer is privileged over the other -- both are
+    equally valid, equally fail-closed uses of the same parse failure."""
 
 
 def parse_canonical_utc(text: str) -> datetime:

@@ -806,6 +806,36 @@ class TestGenericErrorDetailAndServerSideLogging:
         assert warning_records, "expected a WARNING log record for the 4xx response"
         assert "TerminalModeRejectedError" in warning_records[0].getMessage()
 
+    def test_422_validation_error_is_logged_as_warning_with_unchanged_body(
+        self, db_path: Path, registry_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Bugfix, `jd-fix-round-1` FIX-A: spec `web-api`, scenario "4xx
+        exception is also logged" -- a 422 `RequestValidationError`
+        (malformed window bound) must ALSO emit an `rtb.api` WARNING log
+        record, not just the domain exceptions wired through
+        `_json_error_handler`. The 422 response body/status are the
+        stock FastAPI validation shape, completely unchanged (this is
+        also `TestMalformedAuditWindowRejected`'s regression target for
+        status code -- this test additionally proves the log
+        side-effect)."""
+        candidate, _ = _seed_package(db_path, suffix="logged_422")
+        fake_mt5 = _sound_fake_mt5()
+        client = _client(db_path, registry_path, fake_mt5)
+        body = _run_request(candidate.id)
+        body["window_start_utc"] = "not-a-timestamp"
+
+        with caplog.at_level(logging.WARNING, logger="rtb.api"):
+            response = client.post("/audits/run", json=body)
+
+        assert response.status_code == 422
+        assert fake_mt5.initialize_calls == []
+        response_body = response.json()
+        assert "detail" in response_body
+        assert isinstance(response_body["detail"], list)  # stock FastAPI validation shape
+        warning_records = [r for r in caplog.records if r.levelname == "WARNING"]
+        assert warning_records, "expected a WARNING log record for the 422 response"
+        assert "RequestValidationError" in warning_records[0].getMessage()
+
 
 class TestEntrypointLoopbackOnly:
     """Task 6.2: `python -m rtb.api` binds loopback only, with no

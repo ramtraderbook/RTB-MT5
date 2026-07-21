@@ -18,6 +18,26 @@ class TestParseCanonicalUtc:
         parsed = parse_canonical_utc("2020-01-01T00:00:00Z")
         assert parsed.strftime(CANONICAL_UTC_FORMAT) == "2020-01-01T00:00:00Z"
 
+    def test_accepts_non_canonical_explicit_zero_offset_spelling(self) -> None:
+        """Bugfix, `jd-fix-round-1` FIX-C: `parse_canonical_utc()`
+        intentionally accepts the explicit `+00:00` zero-UTC-offset
+        spelling (rejected only when the offset is NON-zero, per
+        `test_rejects_non_utc_offset` below) -- proven directly here,
+        rather than only transitively via a `run_audit()`-level test,
+        that it normalizes to the exact same canonical rendering as the
+        `...Z` spelling."""
+        parsed = parse_canonical_utc("2020-01-01T00:00:00+00:00")
+        assert parsed.strftime(CANONICAL_UTC_FORMAT) == "2020-01-01T00:00:00Z"
+
+    def test_accepts_non_canonical_space_separated_spelling(self) -> None:
+        """Bugfix, `jd-fix-round-1` FIX-C: `datetime.fromisoformat()`
+        (which `parse_canonical_utc()` delegates to) also accepts a
+        space separator in place of the `T` -- as long as the rest of
+        the instant is still an exact, zero-offset UTC value, this is
+        accepted and normalizes identically to the canonical spelling."""
+        parsed = parse_canonical_utc("2020-01-01 00:00:00Z")
+        assert parsed.strftime(CANONICAL_UTC_FORMAT) == "2020-01-01T00:00:00Z"
+
     def test_rejects_naive_datetime(self) -> None:
         with pytest.raises(InvalidWindowBoundError):
             parse_canonical_utc("2020-01-01T00:00:00")

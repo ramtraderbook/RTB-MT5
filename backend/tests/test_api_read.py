@@ -10,6 +10,7 @@ request connection)."""
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from pathlib import Path
 
@@ -128,6 +129,24 @@ class TestGetCampaign:
         response = client.get("/campaigns/does_not_exist")
 
         assert response.status_code == 404
+
+    def test_unknown_campaign_404_is_logged_as_warning_with_unchanged_body(
+        self, client: TestClient, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Bugfix, `jd-fix-round-1` FIX-A: spec `web-api`, scenario "4xx
+        exception is also logged" -- the local `HTTPException` 404 built
+        by `not_found_from_key_error()` must ALSO emit an `rtb.api`
+        WARNING log record. Response body/status stay exactly the stock
+        `{"detail": "..."}` `HTTPException` shape."""
+        with caplog.at_level(logging.WARNING, logger="rtb.api"):
+            response = client.get("/campaigns/does_not_exist")
+
+        assert response.status_code == 404
+        body = response.json()
+        assert "does_not_exist" in body["detail"]
+        warning_records = [r for r in caplog.records if r.levelname == "WARNING"]
+        assert warning_records, "expected a WARNING log record for the local 404 response"
+        assert "HTTPException" in warning_records[0].getMessage()
 
 
 class TestListCampaignCandidates:

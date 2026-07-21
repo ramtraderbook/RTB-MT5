@@ -38,15 +38,34 @@ path or MT5 diagnostic code ever reaches an HTTP client -- while every
 4xx response keeps its existing descriptive `detail` unchanged. The full
 detail (exception type, message, request path) is always logged
 server-side via `logging.getLogger("rtb.api")`, regardless of what the
-HTTP body shows."""
+HTTP body shows.
+
+Bugfix, `jd-fix-round-1` FIX-A: the spec's "4xx exception is also
+logged" scenario originally covered only the domain exceptions wired
+through `_json_error_handler` above (`ApprovedPackageNotFoundError` ->
+404, `TerminalModeRejectedError` -> 403) -- 422 `RequestValidationError`
+(malformed request bodies, including a non-canonical window bound) and
+the local `HTTPException` 404s (`not_found_from_key_error()`, and
+`routes/packages.py`'s unknown-`approved_package_id` 404) bypassed it
+entirely and emitted NO `rtb.api` log record. `_logging_http_exception_handler`/
+`_logging_validation_exception_handler` below now log first, then
+delegate to FastAPI's own default handler for the actual response --
+the 422/404 response body and status code are byte-for-byte unchanged
+from stock FastAPI behavior; only the log side-effect is added."""
 
 from __future__ import annotations
 
 import logging
 
 from fastapi import FastAPI, Request
+from fastapi.exception_handlers import http_exception_handler as _default_http_exception_handler
+from fastapi.exception_handlers import (
+    request_validation_exception_handler as _default_request_validation_exception_handler,
+)
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from rtb.api.deps import ApiSettings
 from rtb.api.errors import TerminalModeRejectedError
@@ -60,6 +79,12 @@ from rtb.mt5client.connection import TerminalConnectFailedError, TerminalNotInst
 __all__ = ["TerminalModeRejectedError", "create_app"]
 
 logger = logging.getLogger("rtb.api")
+
+# Bugfix, `jd-fix-round-1` FIX-C: named so the same literal is never
+# duplicated between the two `public_detail=` registrations below (both
+# `TerminalNotInstalledError` and `TerminalConnectFailedError` map to the
+# identical generic 503 body).
+_AUDIT_TERMINAL_UNAVAILABLE_DETAIL = "audit terminal unavailable"
 
 
 def _json_error_handler(status_code: int, *, public_detail: str | None = None):
@@ -89,6 +114,42 @@ def _json_error_handler(status_code: int, *, public_detail: str | None = None):
     return _handler
 
 
+async def _logging_http_exception_handler(
+    request: Request, exc: StarletteHTTPException
+) -> JSONResponse:
+    """Bugfix, `jd-fix-round-1` FIX-A: logs the local `HTTPException` 404s
+    (`not_found_from_key_error()`, `routes/packages.py`) server-side as an
+    `rtb.api` WARNING before delegating to FastAPI's own default handler
+    for the actual response -- body/status are completely unchanged."""
+    logger.warning(
+        "%s %s -> %d %s: %s",
+        request.method,
+        request.url.path,
+        exc.status_code,
+        type(exc).__name__,
+        exc.detail,
+    )
+    return await _default_http_exception_handler(request, exc)
+
+
+async def _logging_validation_exception_handler(
+    request: Request, exc: RequestValidationError
+) -> JSONResponse:
+    """Bugfix, `jd-fix-round-1` FIX-A: logs every 422 `RequestValidationError`
+    (e.g. a malformed/non-canonical audit window bound) server-side as an
+    `rtb.api` WARNING before delegating to FastAPI's own default handler
+    for the actual response -- the standard validation body/422 status are
+    completely unchanged."""
+    logger.warning(
+        "%s %s -> 422 %s: %s",
+        request.method,
+        request.url.path,
+        type(exc).__name__,
+        exc.errors(),
+    )
+    return await _default_request_validation_exception_handler(request, exc)
+
+
 def create_app(settings: ApiSettings) -> FastAPI:
     """Build the `rtb.api` FastAPI app. `settings` is stored on
     `app.state` and resolved per-request by `rtb.api.deps`."""
@@ -108,15 +169,23 @@ def create_app(settings: ApiSettings) -> FastAPI:
     app.add_exception_handler(TerminalModeRejectedError, _json_error_handler(403))
     app.add_exception_handler(
         TerminalNotInstalledError,
-        _json_error_handler(503, public_detail="audit terminal unavailable"),
+        _json_error_handler(503, public_detail=_AUDIT_TERMINAL_UNAVAILABLE_DETAIL),
     )
     app.add_exception_handler(
         TerminalConnectFailedError,
-        _json_error_handler(503, public_detail="audit terminal unavailable"),
+        _json_error_handler(503, public_detail=_AUDIT_TERMINAL_UNAVAILABLE_DETAIL),
     )
     app.add_exception_handler(
         AccountInfoUnavailableError,
         _json_error_handler(502, public_detail="audit account information unavailable"),
     )
+    # Bugfix, `jd-fix-round-1` FIX-A: these two overrides replace FastAPI's
+    # own default handlers for the SAME exception types (`app.exception_handlers`
+    # is keyed by exact class -- `StarletteHTTPException`/`RequestValidationError`
+    # -- so this REPLACES rather than shadows the stock entry). Response body
+    # and status code are byte-for-byte identical to stock FastAPI; only the
+    # `rtb.api` WARNING log side-effect is added.
+    app.add_exception_handler(StarletteHTTPException, _logging_http_exception_handler)
+    app.add_exception_handler(RequestValidationError, _logging_validation_exception_handler)
 
     return app
