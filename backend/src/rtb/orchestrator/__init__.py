@@ -18,6 +18,51 @@ only ever spawns a process through `rtb.tester.process.launch()`).
 This package never imports `subprocess`, never constructs a
 trade-mutation surface, and never targets a foreign/`audit_readonly`
 terminal.
+
+Public surface re-exported here (Judgment Day FIX-4, matching the
+`rtb.campaign`/`rtb.walkforward` idiom -- `from rtb.orchestrator import
+run_candidate_pipeline` previously raised `ImportError` since this
+module re-exported nothing): `run_candidate_pipeline()`, the result/
+config value types (`PipelineOutcome`, `OutcomeKind`, `RetryPolicy`,
+`CandidateArtifacts`, `PipelineConfigs`, `TesterDeps`,
+`default_oos_criterion`), the 3-way error-classification tuples
+(`RETRYABLE`, `NONRETRYABLE_INCONCLUSIVE`), and this package's own
+typed error hierarchy (`OrchestratorError`, `UnsupportedEntryStateError`,
+`InputBindingError`).
 """
 
 from __future__ import annotations
+
+from rtb.orchestrator.driver import run_candidate_pipeline
+from rtb.orchestrator.errors import (
+    InputBindingError,
+    OrchestratorError,
+    UnsupportedEntryStateError,
+)
+from rtb.orchestrator.models import (
+    NONRETRYABLE_INCONCLUSIVE,
+    RETRYABLE,
+    CandidateArtifacts,
+    OutcomeKind,
+    PipelineConfigs,
+    PipelineOutcome,
+    RetryPolicy,
+    TesterDeps,
+    default_oos_criterion,
+)
+
+__all__ = [
+    "NONRETRYABLE_INCONCLUSIVE",
+    "RETRYABLE",
+    "CandidateArtifacts",
+    "InputBindingError",
+    "OrchestratorError",
+    "OutcomeKind",
+    "PipelineConfigs",
+    "PipelineOutcome",
+    "RetryPolicy",
+    "TesterDeps",
+    "UnsupportedEntryStateError",
+    "default_oos_criterion",
+    "run_candidate_pipeline",
+]

@@ -24,6 +24,7 @@ from types import SimpleNamespace
 import pytest
 
 from rtb.campaign import machine
+from rtb.campaign.errors import CampaignClosedError
 from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.montecarlo_gate import evaluate_monte_carlo_gate
 from rtb.campaign.pipeline import generate_candidate, record_backtest_result
@@ -32,7 +33,7 @@ from rtb.campaign.service import record_oos_result
 from rtb.campaign.states import CandidateState
 from rtb.campaign.walk_forward_gate import evaluate_walk_forward_gate
 from rtb.orchestrator.driver import run_candidate_pipeline
-from rtb.orchestrator.errors import UnsupportedEntryStateError
+from rtb.orchestrator.errors import OrchestratorError, UnsupportedEntryStateError
 from rtb.orchestrator.models import (
     CandidateArtifacts,
     OutcomeKind,
@@ -267,12 +268,16 @@ class FakeTester:
 
 def _advance_candidate(
     conn: sqlite3.Connection, *, campaign: Campaign, candidate: Candidate, strategy: Strategy,
-    target: CandidateState,
+    target: CandidateState, oos_report: BacktestReport | None = None,
 ) -> tuple[Candidate, int | None]:
     """Hand-sequence `candidate` through the SAME sanctioned writers/
     gates `test_campaign_integration.py` uses -- never the driver
     itself -- stopping once it reaches `target`. Returns
-    `(candidate, oos_backtest_id)`."""
+    `(candidate, oos_backtest_id)`. `oos_report` overrides the report
+    ingested for the `OUT_OF_SAMPLE_PASSED` step -- defaults to
+    `_make_profitable_report()` when omitted (Judgment Day FIX-8: lets a
+    test advance through a degenerate/empty-deal OOS look without
+    duplicating this whole helper)."""
     oos_backtest_id: int | None = None
     now = _now_fn_factory()
     binding = StrategyBinding(
@@ -303,7 +308,7 @@ def _advance_candidate(
                 now_utc=now(), usage=_SAFE_USAGE, reason="optimize pass 1",
             )
         elif state is CandidateState.OUT_OF_SAMPLE_PASSED:
-            report = _make_profitable_report()
+            report = oos_report if oos_report is not None else _make_profitable_report()
             ingest = ingest_report(conn, report, binding, ingested_at_utc=now())
             candidate, _oos = record_oos_result(
                 conn, campaign=campaign, candidate=candidate, usage=_SAFE_USAGE, passed=True,
@@ -392,7 +397,8 @@ def _run(
 
 
 def _setup(
-    conn: sqlite3.Connection, *, name: str, entry_state: CandidateState
+    conn: sqlite3.Connection, *, name: str, entry_state: CandidateState,
+    oos_report: BacktestReport | None = None,
 ) -> tuple[Campaign, Candidate, Strategy, int | None]:
     campaign = _make_campaign(conn, campaign_id=f"camp_{name}")
     strategy = _register_strategy(
@@ -402,7 +408,8 @@ def _setup(
         conn, campaign=campaign, candidate_id=f"cand_{name}", strategy=strategy
     )
     candidate, oos_backtest_id = _advance_candidate(
-        conn, campaign=campaign, candidate=candidate, strategy=strategy, target=entry_state
+        conn, campaign=campaign, candidate=candidate, strategy=strategy, target=entry_state,
+        oos_report=oos_report,
     )
     assert candidate.state == entry_state.value
     return campaign, candidate, strategy, oos_backtest_id
@@ -433,22 +440,39 @@ def test_unsupported_entry_state_raises_no_mutation(conn: sqlite3.Connection) ->
 def test_terminal_entry_state_also_refused(
     conn: sqlite3.Connection, terminal_state: CandidateState
 ) -> None:
-    campaign, candidate, strategy, _ = _setup(
-        conn,
-        name=f"terminal_{terminal_state.value.lower()}",
-        entry_state=CandidateState.MONTE_CARLO_PASSED,
-    )
-    fake = FakeTester([_make_profitable_report()])
-    outcome = _run(
-        conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps()
-    )
-    assert outcome.kind is OutcomeKind.APPROVED
-    already_terminal = CandidateRepository(conn).get(candidate.candidate_id)
+    """Both parametrizations genuinely construct a candidate AT
+    `terminal_state` -- Judgment Day FIX-3: previously both
+    parametrizations drove to `APPROVED_FOR_DEMO` regardless, so the
+    `CANDIDATE_REJECTED` entry-refusal branch was never actually
+    exercised."""
+    name = f"terminal_{terminal_state.value.lower()}"
+    if terminal_state is CandidateState.APPROVED_FOR_DEMO:
+        campaign, candidate, strategy, _ = _setup(
+            conn, name=name, entry_state=CandidateState.MONTE_CARLO_PASSED,
+        )
+        fake = FakeTester([_make_profitable_report()])
+        outcome = _run(
+            conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps()
+        )
+        assert outcome.kind is OutcomeKind.APPROVED
+        already_terminal = CandidateRepository(conn).get(candidate.candidate_id)
+    else:
+        campaign = _make_campaign(conn, campaign_id=f"camp_{name}")
+        strategy = _register_strategy(conn, strategy_id=f"strat_{name}", magic=910050)
+        candidate = _make_candidate(
+            conn, campaign=campaign, candidate_id=f"cand_{name}", strategy=strategy
+        )
+        already_terminal = machine.transition(
+            conn, campaign=campaign, candidate=candidate,
+            target_state=CandidateState.CANDIDATE_REJECTED,
+            now_utc="2020-01-04T00:00:00Z", usage=_SAFE_USAGE,
+        )
+        assert already_terminal.state == CandidateState.CANDIDATE_REJECTED.value
 
     with pytest.raises(UnsupportedEntryStateError):
         _run(
             conn, campaign=campaign, candidate=already_terminal, strategy=strategy,
-            deps=fake.deps(),
+            deps=FakeTester([_make_profitable_report()]).deps(),
         )
 
 
@@ -575,6 +599,80 @@ def test_monte_carlo_passed_step_freezes_package(conn: sqlite3.Connection) -> No
     assert ApprovedPackageRepository(conn).get(candidate.id) is not None
 
 
+def test_resume_from_out_of_sample_passed_reports_persisted_oos_backtest_id(
+    conn: sqlite3.Connection,
+) -> None:
+    """Judgment Day FIX-1 (CRITICAL): a RESUMED run entering AT
+    `OUT_OF_SAMPLE_PASSED` (never through this call's own OPTIMIZED
+    step) must still report the candidate's real persisted
+    `oos_results.backtest_id` -- never `None`."""
+    campaign, candidate, strategy, _ = _setup(
+        conn, name="resume_oos_id", entry_state=CandidateState.OUT_OF_SAMPLE_PASSED
+    )
+    fake = FakeTester([_make_profitable_report()])
+
+    outcome = _run(
+        conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps()
+    )
+
+    assert outcome.kind is OutcomeKind.APPROVED
+    assert outcome.oos_backtest_id is not None
+    persisted = OOSResultRepository(conn).get(campaign.id)
+    assert persisted is not None
+    assert outcome.oos_backtest_id == persisted.backtest_id
+
+
+def test_resume_from_monte_carlo_passed_reports_persisted_oos_backtest_id(
+    conn: sqlite3.Connection,
+) -> None:
+    """Judgment Day FIX-1 (CRITICAL): same claim, resumed even further
+    down the chain, at `MONTE_CARLO_PASSED`."""
+    campaign, candidate, strategy, _ = _setup(
+        conn, name="resume_mc_id", entry_state=CandidateState.MONTE_CARLO_PASSED
+    )
+    fake = FakeTester([_make_profitable_report()])
+
+    outcome = _run(
+        conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps()
+    )
+
+    assert outcome.kind is OutcomeKind.APPROVED
+    assert outcome.oos_backtest_id is not None
+    persisted = OOSResultRepository(conn).get(campaign.id)
+    assert persisted is not None
+    assert outcome.oos_backtest_id == persisted.backtest_id
+
+
+def test_oos_criterion_fail_rejects_at_optimized_step(conn: sqlite3.Connection) -> None:
+    """Judgment Day FIX-8: an unprofitable OOS look at the OPTIMIZED
+    step itself -- distinct from the walk-forward gate FAIL exercised
+    by `test_gate_fail_returns_rejected_by_gate_no_override` below."""
+    campaign, candidate, strategy, _ = _setup(
+        conn, name="oos_criterion_fail", entry_state=CandidateState.OPTIMIZED
+    )
+    unprofitable = BacktestReport(
+        metrics=BacktestMetrics(
+            total_net_profit=-500.0, gross_profit=0.0, gross_loss=-500.0, profit_factor=0.0,
+            expected_payoff=-10.0, total_trades=40, max_drawdown=500.0, max_drawdown_percent=5.0,
+        ),
+        deals=(),
+    )
+    fake = FakeTester([unprofitable])
+
+    outcome = _run(
+        conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps()
+    )
+
+    assert outcome.kind is OutcomeKind.REJECTED_BY_GATE
+    assert outcome.stopped_at == CandidateState.OPTIMIZED.value
+    reloaded = CandidateRepository(conn).get(candidate.candidate_id)
+    assert reloaded.state == CandidateState.CANDIDATE_REJECTED.value
+    oos = OOSResultRepository(conn).get(campaign.id)
+    assert oos is not None
+    assert oos.passed is False
+    assert len(fake.calls) == 1
+
+
 def test_gate_fail_returns_rejected_by_gate_no_override(conn: sqlite3.Connection) -> None:
     campaign, candidate, strategy, _ = _setup(
         conn, name="gatefail", entry_state=CandidateState.OUT_OF_SAMPLE_PASSED
@@ -666,6 +764,62 @@ def test_nonretryable_inconclusive_is_immediate_no_retry(conn: sqlite3.Connectio
     assert reloaded.state == CandidateState.OUT_OF_SAMPLE_PASSED.value
 
 
+def test_mixed_retryable_then_nonretryable_reports_true_attempt_count(
+    conn: sqlite3.Connection,
+) -> None:
+    """Judgment Day FIX-5: a RETRYABLE failure on attempt 1 followed by
+    a NONRETRYABLE_INCONCLUSIVE failure on the retry (attempt 2) must
+    report `attempts == 2` -- previously hardcoded to `1` regardless of
+    how many attempts preceded the deterministic failure."""
+    campaign, candidate, strategy, _ = _setup(
+        conn, name="mixed_attempts", entry_state=CandidateState.OUT_OF_SAMPLE_PASSED
+    )
+    strict_wf = WalkForwardConfig(min_trades_per_fold=999)
+    fake = FakeTester([BacktestError("transient tester failure"), _make_profitable_report()])
+
+    outcome = _run(
+        conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps(),
+        configs=_configs(walk_forward=strict_wf), retry_policy=RetryPolicy(max_attempts=2),
+    )
+
+    assert outcome.kind is OutcomeKind.INCONCLUSIVE
+    assert outcome.attempts == 2
+    assert "InsufficientFoldTradesError" in outcome.failure
+    reloaded = CandidateRepository(conn).get(candidate.candidate_id)
+    assert reloaded.state == CandidateState.OUT_OF_SAMPLE_PASSED.value
+
+
+def test_empty_oos_deals_reaching_monte_carlo_step_is_nonretryable_inconclusive(
+    conn: sqlite3.Connection,
+) -> None:
+    """Judgment Day FIX-8: a genuinely empty-deal (degenerate) OOS look
+    reaching the Monte-Carlo step raises `EmptyInputError` --
+    `NONRETRYABLE_INCONCLUSIVE` -- immediately, with no tester call and
+    no mutation."""
+    degenerate_oos_report = BacktestReport(
+        metrics=BacktestMetrics(
+            total_net_profit=100.0, gross_profit=100.0, gross_loss=0.0, profit_factor=999.0,
+            expected_payoff=100.0, total_trades=0, max_drawdown=0.0, max_drawdown_percent=0.0,
+        ),
+        deals=(),
+    )
+    campaign, candidate, strategy, _ = _setup(
+        conn, name="empty_oos_deals", entry_state=CandidateState.SENSITIVITY_PASSED,
+        oos_report=degenerate_oos_report,
+    )
+    fake = FakeTester([_make_profitable_report()])
+
+    outcome = _run(
+        conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps()
+    )
+
+    assert outcome.kind is OutcomeKind.INCONCLUSIVE
+    assert outcome.attempts == 1
+    assert len(fake.calls) == 0
+    reloaded = CandidateRepository(conn).get(candidate.candidate_id)
+    assert reloaded.state == CandidateState.SENSITIVITY_PASSED.value
+
+
 def test_unclassified_exception_propagates_unchanged_no_retry(conn: sqlite3.Connection) -> None:
     campaign, candidate, strategy, _ = _setup(
         conn, name="unclassified", entry_state=CandidateState.OUT_OF_SAMPLE_PASSED
@@ -709,3 +863,41 @@ def test_deterministic_repeated_run_from_fresh_identical_state(tmp_path: Path) -
     assert outcome_1 == outcome_2
     assert log_1 == log_2
     assert mc_json_1 == mc_json_2
+
+
+# --- Phase 4: fresh campaign/usage re-reads (Judgment Day FIX-6) --------
+
+
+def test_stale_campaign_snapshot_does_not_mask_rejection_before_optimized_step(
+    conn: sqlite3.Connection,
+) -> None:
+    """A campaign rejected OUT-OF-BAND between pipeline entry and the
+    plain `BACKTESTED -> OPTIMIZED` `transition()` call must be
+    detected at that step -- the driver's own entry-time `campaign`
+    snapshot (still `ACTIVE`) must never be what `transition()`'s
+    ACTIVE-ness guard sees."""
+    campaign, candidate, strategy, _ = _setup(
+        conn, name="stale_campaign", entry_state=CandidateState.BACKTESTED
+    )
+    # Simulate an out-of-band rejection (e.g. a concurrent limit
+    # violation) between this call's entry and the BACKTESTED step --
+    # never through the driver itself.
+    conn.execute(
+        "UPDATE campaigns SET state = 'CAMPAIGN_REJECTED' WHERE id = ?", (campaign.id,)
+    )
+    conn.commit()
+    fake = FakeTester([_make_profitable_report()])
+
+    with pytest.raises(CampaignClosedError):
+        _run(conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps())
+
+    reloaded = CandidateRepository(conn).get(candidate.candidate_id)
+    assert reloaded.state == CandidateState.BACKTESTED.value
+
+
+# --- Phase 5: config validation (Judgment Day FIX-7) --------------------
+
+
+def test_retry_policy_rejects_non_positive_max_attempts() -> None:
+    with pytest.raises(OrchestratorError):
+        RetryPolicy(max_attempts=0)

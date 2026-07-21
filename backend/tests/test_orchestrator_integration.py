@@ -52,6 +52,8 @@ from rtb.orchestrator.models import (
 from rtb.registry.loader import TerminalRegistry
 from rtb.registry.models import Mode, TerminalConfig
 from rtb.robustness.config import MonteCarloConfig
+from rtb.robustness.engine import run_monte_carlo
+from rtb.robustness.input import derive_seed, extract_pnl_series
 from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
 from rtb.storage import db
 from rtb.storage.campaigns import (
@@ -64,7 +66,7 @@ from rtb.storage.campaigns import (
     OOSResultRepository,
     TransitionLogRepository,
 )
-from rtb.storage.ingest import StrategyBinding, ingest_report
+from rtb.storage.ingest import StrategyBinding, ingest_report, run_hash
 from rtb.storage.repositories import (
     BacktestRepository,
     DealRepository,
@@ -304,7 +306,14 @@ class TestFullHappyPathRealEvidenceTraces:
         candidate = _make_candidate_at_smoke_test_passed(
             conn, campaign=campaign, candidate_id="cand_e2e_happy", strategy=strategy
         )
-        fake = FakeTester([_make_profitable_report()])
+        # IS and OOS reports are DELIBERATELY DISTINGUISHABLE (different
+        # trade counts) -- Judgment Day FIX-2: a byte-identical IS/OOS
+        # fixture lets `ingest_report()`'s `run_hash` dedupe both to the
+        # SAME `backtest_id`, so a regression that threads the IS-step id
+        # into the OOS/Monte-Carlo gates would go undetected.
+        is_report = _make_profitable_report(n_trades=40)
+        oos_report = _make_profitable_report(n_trades=55)
+        fake = FakeTester([is_report, oos_report])
 
         outcome = _run(
             conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps()
@@ -323,13 +332,38 @@ class TestFullHappyPathRealEvidenceTraces:
         assert mc.backtest_id is not None
         assert oos.backtest_id == mc.backtest_id == outcome.oos_backtest_id
 
+        # The OOS backtest_id is DISTINCT from the IS backtest_id --
+        # proves the OOS/Monte-Carlo gates bound to the OOS ingest, never
+        # to the IS-step ingest (the exact fabricated-gate-input
+        # regression this test exists to catch, Judgment Day FIX-2).
+        binding = StrategyBinding(
+            strategy_id=strategy.strategy_id, version=strategy.version,
+            magic_number=strategy.magic_number, symbol="EURUSD", timeframe="M15",
+        )
+        is_backtest = BacktestRepository(conn).get_by_run_hash(run_hash(is_report, binding))
+        assert is_backtest is not None
+        assert oos.backtest_id != is_backtest.id
+
         # The Monte-Carlo PnL series traces to the candidate's own real
-        # ingested OOS deals -- never a synthetic series: the 40
-        # profitable round-turn trades ingested from the OOS report are
-        # exactly what extract_pnl_series() would have paired from
-        # DealRepository.list_for_backtest(oos.backtest_id).
+        # ingested OOS deals -- never a synthetic or foreign series: 55
+        # profitable round-turn trades ingested from the DISTINGUISHABLE
+        # OOS report are exactly what extract_pnl_series() would have
+        # paired from DealRepository.list_for_backtest(oos.backtest_id).
         real_deals = DealRepository(conn).list_for_backtest(oos.backtest_id)
-        assert len(real_deals) == 80  # 40 round-turns = 80 raw deal rows
+        assert len(real_deals) == 110  # 55 round-turns = 110 raw deal rows
+
+        # Recompute the Monte-Carlo evaluation ENTIRELY from the
+        # persisted OOS deals (never from the driver's in-memory state),
+        # using the SAME deterministic derived seed the driver itself
+        # used -- byte-identical to the persisted evidence proves the
+        # gate really evaluated the candidate's own real OOS deals, not
+        # a fabricated/foreign series (Judgment Day FIX-2).
+        mc_config = MonteCarloConfig(
+            n_simulations=100, seed=derive_seed(campaign.campaign_id, candidate.candidate_id)
+        )
+        recomputed_series = extract_pnl_series(real_deals, mc_config)
+        recomputed_result = run_monte_carlo(recomputed_series, mc_config)
+        assert recomputed_result.to_json() == mc.result_json
 
         assert ApprovedPackageRepository(conn).get(candidate.id) is not None
 

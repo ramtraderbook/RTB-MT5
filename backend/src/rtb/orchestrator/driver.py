@@ -43,11 +43,29 @@ never mints one itself and never calls `guard.approve()`.
   this attempt).
 - A `NONRETRYABLE_INCONCLUSIVE` degenerate-data error (deterministic;
   retrying could never change the outcome) returns `INCONCLUSIVE`
-  immediately, `attempts=1`, no retry attempted.
+  immediately -- itself never retried -- with `attempts` set to the
+  TRUE total number of attempts made for this step, including any
+  earlier `RETRYABLE` attempts that preceded it (`attempts=1` only when
+  it is the very first attempt; a prior transient `RETRYABLE` failure
+  on the same step raises that count, Judgment Day FIX-5).
 - Anything else (a `CampaignError` guard refusal, `TypeError`,
   `ValueError`, `sqlite3.IntegrityError`, ...) propagates UNCHANGED --
   never swallowed into `INCONCLUSIVE`, which would mask an invariant
   violation.
+
+## Fresh campaign/usage per step (Judgment Day FIX-6)
+
+This driver holds ONE `campaign`/`usage` snapshot for its entire
+(potentially hours-long) call -- but every step that checks campaign
+state or enforces campaign limits re-reads `campaign` FRESH from `conn`
+(`CampaignRepository.get()`) and recomputes `usage.elapsed_runtime_seconds`
+as the caller's own entry baseline PLUS real elapsed time (via the
+injected `now_fn`, never a wall clock) since this call's own start,
+immediately before dispatching that step -- mirroring the same
+fresh-re-read discipline this driver already applies to
+`candidate.state`. A campaign rejected out-of-band mid-pipeline, or a
+runtime ceiling crossed mid-pipeline, is therefore detected/enforced at
+the NEXT step, never masked by the entry-time snapshot.
 """
 
 from __future__ import annotations
@@ -57,7 +75,7 @@ import functools
 import json
 import sqlite3
 from collections.abc import Callable
-from datetime import date
+from datetime import date, datetime
 
 from rtb.campaign.approval_gate import freeze_approved_package
 from rtb.campaign.limits import CampaignUsage
@@ -89,7 +107,13 @@ from rtb.robustness.engine import run_monte_carlo
 from rtb.robustness.input import derive_seed, extract_pnl_series
 from rtb.sensitivity.grid import generate_perturbation_grid
 from rtb.sensitivity.runner import run_sensitivity
-from rtb.storage.campaigns import Campaign, Candidate, CandidateRepository, OOSResultRepository
+from rtb.storage.campaigns import (
+    Campaign,
+    CampaignRepository,
+    Candidate,
+    CandidateRepository,
+    OOSResultRepository,
+)
 from rtb.storage.ingest import StrategyBinding, ingest_report
 from rtb.storage.repositories import BacktestRepository, DealRepository, Strategy
 from rtb.tester.guard import ApprovedTarget
@@ -137,6 +161,17 @@ def _parse_date(text: str) -> date:
     return date.fromisoformat(text[:10])
 
 
+def _parse_datetime(text: str) -> datetime:
+    return datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+def _elapsed_seconds(start_utc: str, now_utc: str) -> float:
+    """Seconds elapsed between two `now_fn()`-produced ISO-8601 UTC
+    strings -- never a wall-clock read, always derived from the two
+    supplied, caller/`now_fn`-sourced timestamps (Judgment Day FIX-6)."""
+    return (_parse_datetime(now_utc) - _parse_datetime(start_utc)).total_seconds()
+
+
 def _metrics_json(metrics: object) -> str:
     return json.dumps(dataclasses.asdict(metrics), sort_keys=True, separators=(",", ":"))
 
@@ -145,19 +180,28 @@ def _run_with_retry(step_fn: Callable[[], object], retry_policy: RetryPolicy) ->
     """Execute `step_fn()`, applying the 3-way retry classification
     (design decision "Retry classification"). Retries the SAME whole
     `step_fn` call up to `retry_policy.max_attempts` times for a
-    `RETRYABLE` error; raises `_InconclusiveStop` immediately
-    (`attempts=1`) for a `NONRETRYABLE_INCONCLUSIVE` error; lets
+    `RETRYABLE` error; raises `_InconclusiveStop` immediately for a
+    `NONRETRYABLE_INCONCLUSIVE` error (never retried on its own) --
+    `attempts` on that path carries the TRUE total number of attempts
+    made for this step, including any earlier `RETRYABLE` attempts that
+    preceded it (Judgment Day FIX-5: previously hardcoded to `1`, which
+    under-reported a mixed RETRYABLE-then-NONRETRYABLE sequence); lets
     anything else propagate unchanged."""
     attempts = 0
+    last_retryable_failure: str | None = None
     while True:
         attempts += 1
         try:
             return step_fn()
         except NONRETRYABLE_INCONCLUSIVE as exc:
-            raise _InconclusiveStop(failure=repr(exc), attempts=1) from exc
+            failure = repr(exc)
+            if last_retryable_failure is not None:
+                failure = f"{failure} (after prior transient failure: {last_retryable_failure})"
+            raise _InconclusiveStop(failure=failure, attempts=attempts) from exc
         except RETRYABLE as exc:
+            last_retryable_failure = repr(exc)
             if attempts >= retry_policy.max_attempts:
-                raise _InconclusiveStop(failure=repr(exc), attempts=attempts) from exc
+                raise _InconclusiveStop(failure=last_retryable_failure, attempts=attempts) from exc
 
 
 def _step_smoke_test_passed(
@@ -455,7 +499,10 @@ def run_candidate_pipeline(
     )
     params: dict[str, object] = json.loads(candidate.params_json)
     candidate_repo = CandidateRepository(conn)
+    campaign_repo = CampaignRepository(conn)
+    oos_repo = OOSResultRepository(conn)
 
+    pipeline_start_utc = now_fn()
     oos_backtest_id: int | None = None
     last_step: str | None = None
 
@@ -463,6 +510,18 @@ def run_candidate_pipeline(
         while True:
             current = candidate_repo.get(candidate.candidate_id)
             state = CandidateState(current.state)
+
+            # Fresh re-read (Judgment Day FIX-1): the moment a same-
+            # candidate `oos_results` row exists -- whether written by
+            # THIS call's own OPTIMIZED step or already persisted before
+            # a resumed entry -- populate `oos_backtest_id` from its
+            # real persisted `backtest_id`, so the outcome this function
+            # eventually returns is non-null on ANY path past OOS, never
+            # only the fresh-run OPTIMIZED-dispatch path.
+            if oos_backtest_id is None:
+                persisted_oos = oos_repo.get(campaign.id)
+                if persisted_oos is not None and persisted_oos.candidate_id == current.id:
+                    oos_backtest_id = persisted_oos.backtest_id
 
             if state is CandidateState.CANDIDATE_REJECTED:
                 return PipelineOutcome(
@@ -480,18 +539,31 @@ def run_candidate_pipeline(
 
             last_step = state.value
 
+            # Fresh campaign/usage re-read (Judgment Day FIX-6): never
+            # the entry-time `campaign`/`usage` snapshot this call was
+            # invoked with -- see the module docstring, "Fresh
+            # campaign/usage per step".
+            fresh_campaign = campaign_repo.get(campaign.campaign_id)
+            fresh_usage = dataclasses.replace(
+                usage,
+                elapsed_runtime_seconds=(
+                    usage.elapsed_runtime_seconds
+                    + _elapsed_seconds(pipeline_start_utc, now_fn())
+                ),
+            )
+
             if state is CandidateState.SMOKE_TEST_PASSED:
                 _run_with_retry(
                     functools.partial(
                         _step_smoke_test_passed,
                         conn,
                         approved=approved,
-                        campaign=campaign,
+                        campaign=fresh_campaign,
                         candidate=current,
                         binding=binding,
                         params=params,
                         artifacts=artifacts,
-                        usage=usage,
+                        usage=fresh_usage,
                         now_fn=now_fn,
                         deps=deps,
                     ),
@@ -502,26 +574,26 @@ def run_candidate_pipeline(
                     functools.partial(
                         _step_backtested,
                         conn,
-                        campaign=campaign,
+                        campaign=fresh_campaign,
                         candidate=current,
-                        usage=usage,
+                        usage=fresh_usage,
                         now_fn=now_fn,
                     ),
                     retry_policy,
                 )
             elif state is CandidateState.OPTIMIZED:
-                oos_backtest_id = _run_with_retry(
+                _run_with_retry(
                     functools.partial(
                         _step_optimized,
                         conn,
                         approved=approved,
-                        campaign=campaign,
+                        campaign=fresh_campaign,
                         candidate=current,
                         binding=binding,
                         params=params,
                         artifacts=artifacts,
                         configs=configs,
-                        usage=usage,
+                        usage=fresh_usage,
                         now_fn=now_fn,
                         deps=deps,
                     ),
@@ -533,12 +605,12 @@ def run_candidate_pipeline(
                         _step_out_of_sample_passed,
                         conn,
                         approved=approved,
-                        campaign=campaign,
+                        campaign=fresh_campaign,
                         candidate=current,
                         params=params,
                         artifacts=artifacts,
                         configs=configs,
-                        usage=usage,
+                        usage=fresh_usage,
                         now_fn=now_fn,
                         deps=deps,
                     ),
@@ -550,12 +622,12 @@ def run_candidate_pipeline(
                         _step_walk_forward_passed,
                         conn,
                         approved=approved,
-                        campaign=campaign,
+                        campaign=fresh_campaign,
                         candidate=current,
                         params=params,
                         artifacts=artifacts,
                         configs=configs,
-                        usage=usage,
+                        usage=fresh_usage,
                         now_fn=now_fn,
                         deps=deps,
                     ),
@@ -566,10 +638,10 @@ def run_candidate_pipeline(
                     functools.partial(
                         _step_sensitivity_passed,
                         conn,
-                        campaign=campaign,
+                        campaign=fresh_campaign,
                         candidate=current,
                         configs=configs,
-                        usage=usage,
+                        usage=fresh_usage,
                         now_fn=now_fn,
                     ),
                     retry_policy,
@@ -579,11 +651,11 @@ def run_candidate_pipeline(
                     functools.partial(
                         _step_monte_carlo_passed,
                         conn,
-                        campaign=campaign,
+                        campaign=fresh_campaign,
                         candidate=current,
                         strategy=strategy,
                         artifacts=artifacts,
-                        usage=usage,
+                        usage=fresh_usage,
                         now_fn=now_fn,
                     ),
                     retry_policy,

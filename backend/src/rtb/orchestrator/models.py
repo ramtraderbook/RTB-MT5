@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
+from rtb.orchestrator.errors import OrchestratorError
 from rtb.robustness.config import MonteCarloConfig
 from rtb.robustness.errors import (
     DegradedInputError,
@@ -83,7 +84,20 @@ class OutcomeKind(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class PipelineOutcome:
-    """The result of one `run_candidate_pipeline()` call."""
+    """The result of one `run_candidate_pipeline()` call.
+
+    `oos_backtest_id` is non-null on ANY path that has passed
+    `OUT_OF_SAMPLE_PASSED` -- whether the OOS look was recorded during
+    THIS call (a fresh `OPTIMIZED -> OUT_OF_SAMPLE_PASSED` step) or was
+    already persisted before this call started (a RESUMED run entering
+    at `OUT_OF_SAMPLE_PASSED` .. `MONTE_CARLO_PASSED`, or any terminal
+    outcome reached from one of those entry points). The driver
+    populates it from the candidate's own persisted `oos_results.
+    backtest_id` the moment that row exists, regardless of which step
+    wrote it (Judgment Day FIX-1 -- previously only the fresh-run
+    `OPTIMIZED`-dispatch path set this field, leaving it incorrectly
+    `None` on a resumed entry). Only ever `None` for a candidate that
+    has not yet touched the OOS gate at all."""
 
     kind: OutcomeKind
     final_state: str
@@ -99,9 +113,22 @@ class RetryPolicy:
     decision "Retry classification"). `max_attempts` counts the TOTAL
     number of attempts for one step, including the first -- the
     default of 2 means "try once, retry once more on a RETRYABLE
-    failure, then stop"."""
+    failure, then stop".
+
+    Fail-closed at construction (Judgment Day FIX-7, mirroring
+    `WalkForwardConfig`/`SensitivityConfig`/`MonteCarloConfig`'s own
+    `__post_init__` discipline): `max_attempts < 1` would silently mean
+    "never even try the step once", which is nonsensical -- rejected
+    immediately, before this policy can ever reach
+    `run_candidate_pipeline()`."""
 
     max_attempts: int = 2
+
+    def __post_init__(self) -> None:
+        if self.max_attempts < 1:
+            raise OrchestratorError(
+                f"RetryPolicy.max_attempts must be >= 1, got {self.max_attempts!r}"
+            )
 
 
 def default_oos_criterion(metrics: BacktestMetrics) -> bool:
@@ -174,5 +201,18 @@ NONRETRYABLE_INCONCLUSIVE: tuple[type[Exception], ...] = (
     RobustnessError,
 )
 """Deterministic degenerate-data errors -- immediate `INCONCLUSIVE`
-(`attempts=1`), never retried: retrying identical deterministic inputs
-could never produce a different outcome."""
+(never retried on its own; `attempts` reflects however many total
+attempts the step had already made, see `_run_with_retry()`): retrying
+identical deterministic inputs could never produce a different
+outcome.
+
+`RobustnessError` (the whole `rtb.robustness` package's base error) is
+deliberately included here, in addition to its own leaf subclasses
+(`EmptyInputError`/`DegradedInputError`/`InsufficientTradesError`) --
+a deliberate, reviewed choice: every error this package's own
+`__post_init__`/engine validation currently raises IS one of those
+leaves, but a FUTURE `rtb.robustness` subclass this driver has not been
+updated to enumerate explicitly should still fail closed into
+`INCONCLUSIVE` (a degenerate-data condition from that package, by
+construction) rather than silently falling through to "propagates
+unchanged" and being mistaken for an unclassified invariant violation."""

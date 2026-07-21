@@ -24,12 +24,12 @@ from rtb.campaign import machine
 from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.states import CandidateState
 from rtb.orchestrator.driver import run_candidate_pipeline
-from rtb.orchestrator.models import CandidateArtifacts, PipelineConfigs
+from rtb.orchestrator.models import CandidateArtifacts, OutcomeKind, PipelineConfigs
 from rtb.registry.loader import load_registry
 from rtb.robustness.config import MonteCarloConfig
 from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
 from rtb.storage import db
-from rtb.storage.campaigns import CampaignRepository, CandidateRepository
+from rtb.storage.campaigns import CampaignRepository, CandidateRepository, OOSResultRepository
 from rtb.storage.repositories import StrategyRepository
 from rtb.tester.guard import approve
 from rtb.walkforward.config import WalkForwardConfig
@@ -127,4 +127,17 @@ def test_run_candidate_pipeline_against_a_real_research_terminal(tmp_path: Path)
         now_fn=lambda: datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
     )
 
-    assert outcome.kind is not None
+    # A meaningful assertion (Judgment Day FIX-9 -- `outcome.kind is not
+    # None` is tautological, since `OutcomeKind` has no `None` member):
+    # the outcome MUST be one of the three real terminal kinds, and an
+    # APPROVED outcome MUST carry real, persisted evidence -- a non-null
+    # `oos_backtest_id` equal to the candidate's own persisted
+    # `oos_results.backtest_id`.
+    assert outcome.kind in {
+        OutcomeKind.APPROVED, OutcomeKind.REJECTED_BY_GATE, OutcomeKind.INCONCLUSIVE,
+    }
+    if outcome.kind is OutcomeKind.APPROVED:
+        assert outcome.oos_backtest_id is not None
+        persisted_oos = OOSResultRepository(conn).get(campaign.id)
+        assert persisted_oos is not None
+        assert persisted_oos.backtest_id == outcome.oos_backtest_id
