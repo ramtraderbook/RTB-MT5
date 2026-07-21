@@ -1,0 +1,195 @@
+"""Per-point in-sample optimization runner (change
+`phase-9b-candidate-optimization`, PR1).
+
+`run_optimization()` loops the EXISTING Phase 2 `rtb.tester.backtest.
+run_backtest()` once per generated `OptimizationGridPoint`, parses each
+produced report with `rtb.tester.report.parse_report()`, and aggregates
+the per-point `BacktestMetrics` into an `OptimizationResult` via
+`rtb.optimization.models.build_optimization_result()`. It NEVER invokes
+or depends on the native MT5 optimizer -- every point's varied `params`
+are passed as `inputs=` to `run_backtest()`, exactly like
+`rtb.sensitivity.runner.run_sensitivity()`.
+
+`run_backtest_fn`/`parse_report_fn` are injectable (default: the real
+`run_backtest`/`parse_report`) so tests can fake the tester entirely --
+no real MT5 terminal is ever required to exercise this module's own test
+suite.
+
+**In-sample confinement is structural, not a runtime check**: `from_date`
+and `to_date` are REQUIRED, no-default, keyword-only arguments -- this
+function (and this whole package) never reads or references a
+campaign's out-of-sample window bounds; the caller (the driver /
+`rtb.campaign.optimization_gate`) is entirely responsible for binding
+this call to the in-sample training window. OOS leakage through this
+package is therefore impossible by construction, not merely refused at
+runtime.
+
+**Failure semantics are settled, not incidental** (mirrors
+`rtb.sensitivity.runner.run_sensitivity()` verbatim): a per-point
+`run_backtest()`/`parse_report()` failure raises
+`OptimizationPointExecutionError` -- INCONCLUSIVE, an infrastructure
+error, NOT a statistical criterion outcome -- so this function performs
+NO database writes of any kind and mutates NO candidate/campaign state
+on that path; whatever partial point-result list has been accumulated so
+far is simply discarded when the exception propagates. A point with too
+few trades or a non-positive/degenerate outcome is NOT an execution
+failure here -- it is simply excluded from selection by the objective
+(`build_optimization_result()` raises `NoSelectablePointError` only if
+EVERY point ends up excluded)."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from datetime import date
+from pathlib import Path
+
+from rtb.optimization.config import OptimizationConfig
+from rtb.optimization.errors import OptimizationGridError, OptimizationPointExecutionError
+from rtb.optimization.models import (
+    OptimizationGridPoint,
+    OptimizationPointResult,
+    OptimizationResult,
+    build_optimization_result,
+)
+from rtb.optimization.objective import DEFAULT_OBJECTIVE_NAME, Objective, objective_from_config
+from rtb.tester.backtest import run_backtest
+from rtb.tester.errors import BacktestError, ReportParseError
+from rtb.tester.guard import ApprovedTarget
+from rtb.tester.report import BacktestReport, parse_report
+
+__all__ = ["run_optimization"]
+
+RunBacktestFn = Callable[..., Path]
+ParseReportFn = Callable[[Path], BacktestReport]
+
+
+def _reconstruct_base_params(
+    point: OptimizationGridPoint, config: OptimizationConfig
+) -> dict[str, object]:
+    """Recover the ORIGINAL `base_params` this grid was generated from,
+    using any single grid point's own `params`/`offsets` plus `config`'s
+    axis steps -- pure, no DB/clock access. Every non-axis key in
+    `point.params` already equals `base_params` verbatim (`rtb.
+    optimization.grid.generate_optimization_grid()` only ever overwrites
+    the declared axis keys); each declared axis key is inverted via
+    `base_value = point.params[name] - offsets[name] * step`. Unlike
+    `rtb.sensitivity.runner.run_sensitivity()` (whose grid always has a
+    true baseline at index 0, `offset=0` for every perturbation), the
+    cross-product grid has NO distinguished baseline point -- point 0's
+    own offsets are typically ALL `-n_steps`, not all zero -- so
+    `base_params` must be reconstructed rather than read off directly."""
+    base_params = dict(point.params)
+    for axis in config.axes:
+        offset = point.offsets[axis.name]
+        base_params[axis.name] = point.params[axis.name] - offset * axis.step
+    return base_params
+
+
+def run_optimization(
+    approved: ApprovedTarget,
+    ex5_path: str | Path,
+    grid: tuple[OptimizationGridPoint, ...],
+    config: OptimizationConfig,
+    *,
+    symbol: str,
+    period: str,
+    from_date: date,
+    to_date: date,
+    objective: Objective | None = None,
+    objective_name: str = DEFAULT_OBJECTIVE_NAME,
+    run_backtest_fn: RunBacktestFn = run_backtest,
+    parse_report_fn: ParseReportFn = parse_report,
+    **backtest_kwargs: object,
+) -> OptimizationResult:
+    """Run ONE deterministic `run_backtest()` call per point in `grid`
+    (dispatched in grid order, over the SAME `from_date`/`to_date`
+    IN-SAMPLE window for every point -- OOS is NEVER referenced by this
+    function or this package), parse each report, and aggregate/select
+    the best point into an `OptimizationResult`.
+
+    Each point's `params` (its own varied parameter set) is passed as
+    `inputs=` to `run_backtest_fn()` -- never the native MT5 optimizer.
+
+    Raises `OptimizationGridError` if `grid` is empty, or exceeds
+    `config.max_grid_points` (a dispatch-time re-check -- a caller may
+    pass a hand-built `grid` that bypasses `generate_optimization_grid()`
+    itself).
+
+    Raises `OptimizationPointExecutionError` if any point's
+    `run_backtest_fn()` or `parse_report_fn()` call fails -- no partial
+    grid is ever aggregated into a result, and this function performs no
+    mutation of any kind.
+
+    Raises `NoSelectablePointError` (via `build_optimization_result()`)
+    if zero points are selectable under `objective`.
+
+    `objective` defaults to `objective_from_config(config)` (the MAR-like
+    `net_profit / max_drawdown` objective, fail-closed per
+    `rtb.optimization.objective`'s own docstring) when omitted.
+
+    `**backtest_kwargs` are forwarded verbatim to `run_backtest_fn()` for
+    every point -- only `inputs` varies per point, taken from each
+    `OptimizationGridPoint.params`. A caller-supplied `cwd` is EXCLUDED
+    from that verbatim forwarding and replaced with a per-point
+    subdirectory (`<cwd>/point_<index>`) instead, mirroring
+    `rtb.sensitivity.runner.run_sensitivity()`'s own per-point job
+    isolation exactly."""
+    if not grid:
+        raise OptimizationGridError(
+            "run_optimization() requires at least one OptimizationGridPoint; got an "
+            "empty `grid` tuple -- refusing to run zero points"
+        )
+    if len(grid) > config.max_grid_points:
+        raise OptimizationGridError(
+            f"run_optimization() received {len(grid)} grid point(s), exceeding "
+            f"OptimizationConfig.max_grid_points ({config.max_grid_points!r}) -- "
+            "refusing to dispatch any point. generate_optimization_grid() enforces "
+            "this cap at grid-generation time, but a caller may pass a hand-built "
+            "`grid` that bypasses it -- this re-check fail-closes at dispatch time "
+            "too, before any backtest is run."
+        )
+
+    effective_objective = objective if objective is not None else objective_from_config(config)
+
+    shared_cwd = backtest_kwargs.pop("cwd", None)
+
+    point_results: list[OptimizationPointResult] = []
+    for point in grid:
+        point_kwargs: dict[str, object] = dict(backtest_kwargs)
+        if shared_cwd is not None:
+            point_kwargs["cwd"] = Path(shared_cwd) / f"point_{point.index}"
+        try:
+            report_path = run_backtest_fn(
+                approved,
+                ex5_path,
+                symbol=symbol,
+                period=period,
+                from_date=from_date,
+                to_date=to_date,
+                inputs=point.params,
+                **point_kwargs,
+            )
+            report = parse_report_fn(report_path)
+        except (BacktestError, ReportParseError) as exc:
+            raise OptimizationPointExecutionError(
+                f"grid point {point.index} (offsets {dict(point.offsets)!r}) failed: {exc}"
+            ) from exc
+
+        point_results.append(
+            OptimizationPointResult(
+                index=point.index,
+                offsets=point.offsets,
+                net_profit=report.metrics.total_net_profit,
+                max_drawdown=report.metrics.max_drawdown,
+                total_trades=report.metrics.total_trades,
+            )
+        )
+
+    base_params: Mapping[str, object] = _reconstruct_base_params(grid[0], config)
+    return build_optimization_result(
+        base_params,
+        grid,
+        tuple(point_results),
+        objective=effective_objective,
+        objective_name=objective_name,
+    )

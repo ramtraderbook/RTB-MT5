@@ -580,6 +580,95 @@ class TestOrchestratorModuleCoveredByStructuralScan:
         assert not offending, "\n".join(offending)
 
 
+class TestOptimizationModuleCoveredByStructuralScan:
+    """Change `phase-9b-candidate-optimization`: mirrors
+    `TestOrchestratorModuleCoveredByStructuralScan` for the new
+    `rtb/optimization/` package tree (spec `in-sample-optimization`,
+    requirement "No Trade Surface, Guarded Entry Points Only"):
+    `rtb.optimization` never defines a forbidden trade/order-mutation
+    symbol, never imports `subprocess`, introduces no `Capability`/
+    `MODE_CAPABILITIES` change, and reaches the tester ONLY through the
+    injected `run_backtest_fn` guarded entry point."""
+
+    def test_optimization_package_files_are_included_in_the_scanned_set(self) -> None:
+        optimization_dir = _REPO_RTB_SRC / "optimization"
+        scanned_files = _scan_target_py_files(_REPO_RTB_SRC)
+        optimization_files = {p for p in scanned_files if optimization_dir in p.parents}
+
+        assert optimization_files, (
+            f"expected the structural scan over {_REPO_RTB_SRC} to include files under "
+            f"{optimization_dir}, but found none -- the scan target list no longer "
+            "covers rtb.optimization"
+        )
+        expected = {
+            optimization_dir / name
+            for name in (
+                "__init__.py",
+                "errors.py",
+                "config.py",
+                "models.py",
+                "grid.py",
+                "objective.py",
+                "runner.py",
+            )
+        }
+        assert expected <= optimization_files
+
+    def test_rtb_optimization_defines_no_forbidden_symbol(self) -> None:
+        optimization_dir = _REPO_RTB_SRC / "optimization"
+        offending: list[str] = []
+        for py_file in optimization_dir.rglob("*.py"):
+            text = py_file.read_text(encoding="utf-8")
+            for pattern in _FORBIDDEN_MT5_PATTERNS:
+                if pattern.search(text):
+                    offending.append(f"{py_file}: matches {pattern.pattern!r}")
+        assert not offending, "\n".join(offending)
+
+    def test_rtb_optimization_introduces_no_capability_enum_or_mode_capabilities_change(
+        self,
+    ) -> None:
+        """Imports `rtb.optimization` first, then re-checks
+        `Capability`/`MODE_CAPABILITIES` against the SAME baseline every
+        other test in this file pins -- no diff introduced."""
+        import rtb.optimization  # noqa: F401
+
+        for member in Capability:
+            assert not _FORBIDDEN_NAME_PATTERN.search(member.name), member.name
+            assert not _FORBIDDEN_NAME_PATTERN.search(member.value), member.value
+        for mode, capabilities in MODE_CAPABILITIES.items():
+            for capability in capabilities:
+                assert not _FORBIDDEN_NAME_PATTERN.search(capability.value), (mode, capability)
+
+    def test_rtb_optimization_never_imports_subprocess(self) -> None:
+        """`rtb.optimization` never imports `subprocess` -- the ONLY
+        module in the entire codebase permitted to do so is
+        `rtb.tester.process`."""
+        optimization_dir = _REPO_RTB_SRC / "optimization"
+        forbidden_imports = re.compile(r"^\s*(from|import)\s+subprocess\b", re.MULTILINE)
+        offending: list[str] = []
+        for py_file in optimization_dir.rglob("*.py"):
+            text = py_file.read_text(encoding="utf-8")
+            if forbidden_imports.search(text):
+                offending.append(str(py_file))
+        assert not offending, "\n".join(offending)
+
+    def test_rtb_optimization_reaches_tester_only_via_guarded_entry_points(self) -> None:
+        """`rtb.optimization` spawns backtests ONLY via
+        `rtb.tester.backtest.run_backtest` (through the injectable
+        `run_backtest_fn` seam) -- it never imports `rtb.tester.process`
+        directly, which would be an alternate, unguarded spawn path."""
+        optimization_dir = _REPO_RTB_SRC / "optimization"
+        forbidden_imports = re.compile(
+            r"^\s*(from|import)\s+rtb\.tester\.process\b", re.MULTILINE
+        )
+        offending: list[str] = []
+        for py_file in optimization_dir.rglob("*.py"):
+            text = py_file.read_text(encoding="utf-8")
+            if forbidden_imports.search(text):
+                offending.append(str(py_file))
+        assert not offending, "\n".join(offending)
+
+
 class TestParametrizedProofAcrossAllFourTerminals:
     """Spec scenario: Parametrized proof across all registered terminals —
     a pytest suite introspects each constructed tool registry and

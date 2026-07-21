@@ -1,0 +1,131 @@
+"""Tests for `rtb.optimization.grid.generate_optimization_grid()`
+(change `phase-9b-candidate-optimization`, PR1, tasks 1.5-1.8).
+
+Mandatory RED tests: written before `rtb/optimization/grid.py` existed.
+Mirrors `test_sensitivity_grid.py`'s structure, adapted for the
+CROSS-PRODUCT shape (spec `in-sample-optimization`, requirement
+"Caller-Declared Axes Build a Full Cross-Product Grid" and "Hard
+Grid-Point Ceiling Fails Closed Before Any Backtest")."""
+
+from __future__ import annotations
+
+import pytest
+
+from rtb.optimization.config import OptimizationAxis, OptimizationConfig
+from rtb.optimization.errors import OptimizationGridError
+from rtb.optimization.grid import generate_optimization_grid
+
+
+class TestCrossProductShape:
+    def test_two_axes_cross_product(self) -> None:
+        config = OptimizationConfig(
+            axes=(
+                OptimizationAxis(name="a", step=1.0, n_steps=1),  # 3 offsets: -1,0,1
+                OptimizationAxis(name="b", step=2.0, n_steps=2),  # 5 offsets: -2..2
+            )
+        )
+        grid = generate_optimization_grid({"a": 10.0, "b": 100.0}, config)
+
+        assert len(grid) == 3 * 5
+        assert [point.index for point in grid] == list(range(len(grid)))
+        offset_pairs = {(point.offsets["a"], point.offsets["b"]) for point in grid}
+        assert offset_pairs == {(a, b) for a in (-1, 0, 1) for b in (-2, -1, 0, 1, 2)}
+
+    def test_single_axis_grid_has_2n_plus_1_points(self) -> None:
+        config = OptimizationConfig(axes=(OptimizationAxis(name="period", step=1.0, n_steps=2),))
+        grid = generate_optimization_grid({"period": 14.0}, config)
+        assert len(grid) == 5
+
+
+class TestCeilingCheckedBeforeGeneration:
+    def test_oversize_cross_product_raises_before_any_point_generated(self) -> None:
+        config = OptimizationConfig(
+            axes=(
+                OptimizationAxis(name="a", step=1.0, n_steps=3),  # 7
+                OptimizationAxis(name="b", step=1.0, n_steps=3),  # 7 -> 49 total
+            ),
+            max_grid_points=40,
+        )
+        with pytest.raises(OptimizationGridError, match="max_grid_points"):
+            generate_optimization_grid({"a": 10.0, "b": 10.0}, config)
+
+    def test_at_ceiling_proceeds(self) -> None:
+        config = OptimizationConfig(
+            axes=(OptimizationAxis(name="a", step=1.0, n_steps=1),),  # 3 points
+            max_grid_points=3,
+        )
+        grid = generate_optimization_grid({"a": 10.0}, config)
+        assert len(grid) == 3
+
+
+class TestPerAxisPreflightRefusals:
+    def test_missing_axis_name_refused(self) -> None:
+        config = OptimizationConfig(axes=(OptimizationAxis(name="missing", step=1.0),))
+        with pytest.raises(OptimizationGridError, match="missing"):
+            generate_optimization_grid({"period": 14.0}, config)
+
+    def test_non_numeric_base_value_refused(self) -> None:
+        config = OptimizationConfig(axes=(OptimizationAxis(name="period", step=1.0),))
+        with pytest.raises(OptimizationGridError, match="numeric"):
+            generate_optimization_grid({"period": "14"}, config)
+
+    def test_bool_base_value_refused(self) -> None:
+        config = OptimizationConfig(axes=(OptimizationAxis(name="period", step=1.0),))
+        with pytest.raises(OptimizationGridError, match="numeric"):
+            generate_optimization_grid({"period": True}, config)
+
+    def test_int_base_with_float_step_refused(self) -> None:
+        config = OptimizationConfig(axes=(OptimizationAxis(name="period", step=0.5),))
+        with pytest.raises(OptimizationGridError, match="float"):
+            generate_optimization_grid({"period": 14}, config)
+
+    def test_extreme_offset_below_min_value_refused(self) -> None:
+        config = OptimizationConfig(
+            axes=(OptimizationAxis(name="lots", step=1.0, n_steps=2, min_value=0.0),)
+        )
+        with pytest.raises(OptimizationGridError, match="min_value"):
+            generate_optimization_grid({"lots": 1.0}, config)
+
+    def test_extreme_offset_above_max_value_refused(self) -> None:
+        config = OptimizationConfig(
+            axes=(OptimizationAxis(name="lots", step=1.0, n_steps=2, max_value=2.0),)
+        )
+        with pytest.raises(OptimizationGridError, match="max_value"):
+            generate_optimization_grid({"lots": 1.0}, config)
+
+    def test_no_clamping_ever(self) -> None:
+        """A bound violation always raises -- the value is never
+        silently clamped back into range."""
+        config = OptimizationConfig(
+            axes=(OptimizationAxis(name="lots", step=1.0, n_steps=1, min_value=0.5),)
+        )
+        with pytest.raises(OptimizationGridError):
+            generate_optimization_grid({"lots": 1.0}, config)
+
+
+class TestDeterministicOrder:
+    def test_offsets_ascending_zero_included(self) -> None:
+        config = OptimizationConfig(axes=(OptimizationAxis(name="period", step=1.0, n_steps=2),))
+        grid = generate_optimization_grid({"period": 14.0}, config)
+        assert [point.offsets["period"] for point in grid] == [-2, -1, 0, 1, 2]
+
+    def test_axes_iterated_in_declared_order_index_is_enumeration_order(self) -> None:
+        config = OptimizationConfig(
+            axes=(
+                OptimizationAxis(name="a", step=1.0, n_steps=1),
+                OptimizationAxis(name="b", step=1.0, n_steps=1),
+            )
+        )
+        grid = generate_optimization_grid({"a": 10.0, "b": 20.0}, config)
+        expected_order = [
+            (a, b) for a in (-1, 0, 1) for b in (-1, 0, 1)
+        ]
+        actual_order = [(point.offsets["a"], point.offsets["b"]) for point in grid]
+        assert actual_order == expected_order
+        assert [point.index for point in grid] == list(range(len(grid)))
+
+    def test_two_calls_produce_byte_identical_grids(self) -> None:
+        config = OptimizationConfig(axes=(OptimizationAxis(name="period", step=1.0, n_steps=2),))
+        grid_a = generate_optimization_grid({"period": 14.0}, config)
+        grid_b = generate_optimization_grid({"period": 14.0}, config)
+        assert [p.to_dict() for p in grid_a] == [p.to_dict() for p in grid_b]
