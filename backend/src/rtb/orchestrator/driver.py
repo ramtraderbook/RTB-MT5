@@ -1,0 +1,606 @@
+"""Single-candidate research-factory driver (Phase 9a).
+
+`run_candidate_pipeline()` is a synchronous, state-dispatched driver
+loop: it re-reads the candidate's persisted `state` fresh from `conn`
+on every iteration, executes exactly the step that state demands
+through the SAME sanctioned writer/gate every other caller in this
+codebase uses (never a private or bypass path), and loops until the
+candidate reaches a terminal state or an execution error is classified
+`INCONCLUSIVE`. Persisted state IS the resume marker: re-invoking this
+function on a partially-advanced candidate re-reads that state and
+continues from there -- a write-once step already completed (e.g. an
+`oos_results` row) is never re-executed, because its state is already
+past that step.
+
+## Safety
+
+This module reaches the tester ONLY via `rtb.tester.backtest.
+run_backtest` (through the injectable `TesterDeps.run_backtest_fn`),
+`rtb.walkforward.runner.run_walk_forward`, and
+`rtb.sensitivity.runner.run_sensitivity` -- each of which, in turn,
+only ever spawns a process through `rtb.tester.process.launch()`. This
+module never imports `subprocess`, never constructs a trade-mutation
+surface (no `order_send`, `order_check`, `order_calc_*`, `Buy`, or
+`Sell` call anywhere), and never targets a foreign/`audit_readonly`
+terminal -- the caller-minted `approved: ApprovedTarget` (obtained from
+`rtb.tester.guard.approve()` by the CALLER) is only ever FORWARDED to
+the tester/walk-forward/sensitivity entry points above; this module
+never mints one itself and never calls `guard.approve()`.
+
+## Failure model
+
+- A gate's own FAIL (criterion False) is not an exception -- the gate
+  atomically persists `CANDIDATE_REJECTED`/`CAMPAIGN_REJECTED`; this
+  driver observes the new state on its next fresh re-read and returns
+  `REJECTED_BY_GATE`. It never retries or overrides a gate's own
+  rejection.
+- A `RETRYABLE` execution error (`FoldExecutionError`,
+  `GridPointExecutionError`, `BacktestError`, `ReportParseError`) is
+  retried, re-running the SAME whole step, up to
+  `retry_policy.max_attempts` times; exhausted retries return
+  `INCONCLUSIVE` with the candidate left at its PRIOR persisted state
+  (every raise site here is pre-gate: no DB write ever happened for
+  this attempt).
+- A `NONRETRYABLE_INCONCLUSIVE` degenerate-data error (deterministic;
+  retrying could never change the outcome) returns `INCONCLUSIVE`
+  immediately, `attempts=1`, no retry attempted.
+- Anything else (a `CampaignError` guard refusal, `TypeError`,
+  `ValueError`, `sqlite3.IntegrityError`, ...) propagates UNCHANGED --
+  never swallowed into `INCONCLUSIVE`, which would mask an invariant
+  violation.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import functools
+import json
+import sqlite3
+from collections.abc import Callable
+from datetime import date
+
+from rtb.campaign.approval_gate import freeze_approved_package
+from rtb.campaign.limits import CampaignUsage
+from rtb.campaign.machine import transition
+from rtb.campaign.montecarlo_gate import evaluate_monte_carlo_gate
+from rtb.campaign.pipeline import record_backtest_result
+from rtb.campaign.sensitivity_gate import (
+    evaluate_sensitivity_gate,
+    sensitivity_criterion_from_config,
+)
+from rtb.campaign.service import record_oos_result
+from rtb.campaign.states import CandidateState
+from rtb.campaign.walk_forward_gate import (
+    evaluate_walk_forward_gate,
+    walk_forward_criterion_from_config,
+)
+from rtb.orchestrator.errors import InputBindingError, UnsupportedEntryStateError
+from rtb.orchestrator.models import (
+    NONRETRYABLE_INCONCLUSIVE,
+    RETRYABLE,
+    CandidateArtifacts,
+    OutcomeKind,
+    PipelineConfigs,
+    PipelineOutcome,
+    RetryPolicy,
+    TesterDeps,
+)
+from rtb.robustness.engine import run_monte_carlo
+from rtb.robustness.input import derive_seed, extract_pnl_series
+from rtb.sensitivity.grid import generate_perturbation_grid
+from rtb.sensitivity.runner import run_sensitivity
+from rtb.storage.campaigns import Campaign, Candidate, CandidateRepository, OOSResultRepository
+from rtb.storage.ingest import StrategyBinding, ingest_report
+from rtb.storage.repositories import BacktestRepository, DealRepository, Strategy
+from rtb.tester.guard import ApprovedTarget
+from rtb.walkforward.folds import generate_fold_windows
+from rtb.walkforward.runner import run_walk_forward
+
+__all__ = ["run_candidate_pipeline"]
+
+_ENTRY_STATES: frozenset[CandidateState] = frozenset(
+    {
+        CandidateState.SMOKE_TEST_PASSED,
+        CandidateState.BACKTESTED,
+        CandidateState.OPTIMIZED,
+        CandidateState.OUT_OF_SAMPLE_PASSED,
+        CandidateState.WALK_FORWARD_PASSED,
+        CandidateState.SENSITIVITY_PASSED,
+        CandidateState.MONTE_CARLO_PASSED,
+    }
+)
+"""The only candidate states `run_candidate_pipeline()` accepts as an
+entry point (design decision "Entry contract"). `IDEA`/`GENERATED`/
+`COMPILED` carry no evidence to input-bind (generation/compilation
+truthing is out of scope); `APPROVED_FOR_DEMO`/`CANDIDATE_REJECTED` are
+already terminal."""
+
+_DEFAULT_RETRY_POLICY = RetryPolicy()
+_DEFAULT_TESTER_DEPS = TesterDeps()
+
+
+class _InconclusiveStop(Exception):
+    """Internal control-flow signal only -- never escapes
+    `run_candidate_pipeline()`. Raised by `_run_with_retry()` once a
+    step's error classification resolves to `INCONCLUSIVE` (an
+    exhausted `RETRYABLE` error or an immediate
+    `NONRETRYABLE_INCONCLUSIVE` one), carrying the `repr()` of the
+    terminal exception and the attempt count."""
+
+    def __init__(self, *, failure: str, attempts: int) -> None:
+        super().__init__(failure)
+        self.failure = failure
+        self.attempts = attempts
+
+
+def _parse_date(text: str) -> date:
+    return date.fromisoformat(text[:10])
+
+
+def _metrics_json(metrics: object) -> str:
+    return json.dumps(dataclasses.asdict(metrics), sort_keys=True, separators=(",", ":"))
+
+
+def _run_with_retry(step_fn: Callable[[], object], retry_policy: RetryPolicy) -> object:
+    """Execute `step_fn()`, applying the 3-way retry classification
+    (design decision "Retry classification"). Retries the SAME whole
+    `step_fn` call up to `retry_policy.max_attempts` times for a
+    `RETRYABLE` error; raises `_InconclusiveStop` immediately
+    (`attempts=1`) for a `NONRETRYABLE_INCONCLUSIVE` error; lets
+    anything else propagate unchanged."""
+    attempts = 0
+    while True:
+        attempts += 1
+        try:
+            return step_fn()
+        except NONRETRYABLE_INCONCLUSIVE as exc:
+            raise _InconclusiveStop(failure=repr(exc), attempts=1) from exc
+        except RETRYABLE as exc:
+            if attempts >= retry_policy.max_attempts:
+                raise _InconclusiveStop(failure=repr(exc), attempts=attempts) from exc
+
+
+def _step_smoke_test_passed(
+    conn: sqlite3.Connection,
+    *,
+    approved: ApprovedTarget,
+    campaign: Campaign,
+    candidate: Candidate,
+    binding: StrategyBinding,
+    params: dict[str, object],
+    artifacts: CandidateArtifacts,
+    usage: CampaignUsage,
+    now_fn: Callable[[], str],
+    deps: TesterDeps,
+) -> None:
+    cwd = artifacts.jobs_cwd / "insample" if artifacts.jobs_cwd is not None else None
+    report_path = deps.run_backtest_fn(
+        approved,
+        artifacts.ex5_path,
+        symbol=artifacts.symbol,
+        period=artifacts.period,
+        from_date=_parse_date(campaign.train_start_utc),
+        to_date=_parse_date(campaign.train_end_utc),
+        inputs=params,
+        cwd=cwd,
+        **artifacts.backtest_kwargs,
+    )
+    report = deps.parse_report_fn(report_path)
+    ingest_report(conn, report, binding, ingested_at_utc=now_fn())
+    record_backtest_result(
+        conn, campaign=campaign, candidate=candidate, usage=usage, report=report, now_utc=now_fn()
+    )
+
+
+def _step_backtested(
+    conn: sqlite3.Connection,
+    *,
+    campaign: Campaign,
+    candidate: Candidate,
+    usage: CampaignUsage,
+    now_fn: Callable[[], str],
+) -> None:
+    transition(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        target_state=CandidateState.OPTIMIZED,
+        now_utc=now_fn(),
+        usage=usage,
+        reason="optimize:stamp (no optimizer engine; 9b)",
+    )
+
+
+def _step_optimized(
+    conn: sqlite3.Connection,
+    *,
+    approved: ApprovedTarget,
+    campaign: Campaign,
+    candidate: Candidate,
+    binding: StrategyBinding,
+    params: dict[str, object],
+    artifacts: CandidateArtifacts,
+    configs: PipelineConfigs,
+    usage: CampaignUsage,
+    now_fn: Callable[[], str],
+    deps: TesterDeps,
+) -> int:
+    cwd = artifacts.jobs_cwd / "oos" if artifacts.jobs_cwd is not None else None
+    report_path = deps.run_backtest_fn(
+        approved,
+        artifacts.ex5_path,
+        symbol=artifacts.symbol,
+        period=artifacts.period,
+        from_date=_parse_date(campaign.oos_start_utc),
+        to_date=_parse_date(campaign.oos_end_utc),
+        inputs=params,
+        cwd=cwd,
+        **artifacts.backtest_kwargs,
+    )
+    report = deps.parse_report_fn(report_path)
+    ingest = ingest_report(conn, report, binding, ingested_at_utc=now_fn())
+    passed = bool(configs.oos_criterion(report.metrics))
+    record_oos_result(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        usage=usage,
+        passed=passed,
+        backtest_id=ingest.backtest_id,
+        metrics_json=_metrics_json(report.metrics),
+        now_utc=now_fn(),
+    )
+    return ingest.backtest_id
+
+
+def _step_out_of_sample_passed(
+    conn: sqlite3.Connection,
+    *,
+    approved: ApprovedTarget,
+    campaign: Campaign,
+    candidate: Candidate,
+    params: dict[str, object],
+    artifacts: CandidateArtifacts,
+    configs: PipelineConfigs,
+    usage: CampaignUsage,
+    now_fn: Callable[[], str],
+    deps: TesterDeps,
+) -> None:
+    windows = generate_fold_windows(
+        campaign.train_start_utc, campaign.oos_start_utc, configs.walk_forward
+    )
+    cwd = artifacts.jobs_cwd / "wf" if artifacts.jobs_cwd is not None else None
+    result = run_walk_forward(
+        approved,
+        artifacts.ex5_path,
+        windows,
+        configs.walk_forward,
+        symbol=artifacts.symbol,
+        period=artifacts.period,
+        inputs=params,
+        run_backtest_fn=deps.run_backtest_fn,
+        parse_report_fn=deps.parse_report_fn,
+        cwd=cwd,
+        **artifacts.backtest_kwargs,
+    )
+    evaluate_walk_forward_gate(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        result=result,
+        usage=usage,
+        now_utc=now_fn(),
+        criterion=walk_forward_criterion_from_config(configs.walk_forward),
+    )
+
+
+def _step_walk_forward_passed(
+    conn: sqlite3.Connection,
+    *,
+    approved: ApprovedTarget,
+    campaign: Campaign,
+    candidate: Candidate,
+    params: dict[str, object],
+    artifacts: CandidateArtifacts,
+    configs: PipelineConfigs,
+    usage: CampaignUsage,
+    now_fn: Callable[[], str],
+    deps: TesterDeps,
+) -> None:
+    grid = generate_perturbation_grid(params, configs.sensitivity)
+    cwd = artifacts.jobs_cwd / "sens" if artifacts.jobs_cwd is not None else None
+    train_start = _parse_date(campaign.train_start_utc)
+    train_end = _parse_date(campaign.train_end_utc)
+    result = run_sensitivity(
+        approved,
+        artifacts.ex5_path,
+        grid,
+        configs.sensitivity,
+        symbol=artifacts.symbol,
+        period=artifacts.period,
+        from_date=train_start,
+        to_date=train_end,
+        run_backtest_fn=deps.run_backtest_fn,
+        parse_report_fn=deps.parse_report_fn,
+        cwd=cwd,
+        **artifacts.backtest_kwargs,
+    )
+    evaluate_sensitivity_gate(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        result=result,
+        evaluation_from_utc=train_start.isoformat(),
+        evaluation_to_utc=train_end.isoformat(),
+        max_neighbor_profit_degradation=configs.sensitivity.max_neighbor_profit_degradation,
+        usage=usage,
+        now_utc=now_fn(),
+        criterion=sensitivity_criterion_from_config(configs.sensitivity),
+    )
+
+
+def _step_sensitivity_passed(
+    conn: sqlite3.Connection,
+    *,
+    campaign: Campaign,
+    candidate: Candidate,
+    configs: PipelineConfigs,
+    usage: CampaignUsage,
+    now_fn: Callable[[], str],
+) -> None:
+    oos = OOSResultRepository(conn).get(campaign.id)
+    if oos is None or oos.candidate_id != candidate.id or oos.backtest_id is None:
+        raise InputBindingError(
+            f"candidate {candidate.candidate_id!r} has no same-candidate "
+            "oos_results row with a non-null backtest_id -- refusing to "
+            "fabricate Monte Carlo input for a candidate the locked OOS "
+            "look was never bound to"
+        )
+    deals = DealRepository(conn).list_for_backtest(oos.backtest_id)
+    mc_config = configs.monte_carlo
+    if mc_config.seed is None:
+        mc_config = dataclasses.replace(
+            mc_config, seed=derive_seed(campaign.campaign_id, candidate.candidate_id)
+        )
+    series = extract_pnl_series(deals, mc_config)
+    result = run_monte_carlo(series, mc_config)
+    real_max_drawdown = BacktestRepository(conn).get(oos.backtest_id).max_drawdown
+    evaluate_monte_carlo_gate(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        result=result,
+        real_max_drawdown=real_max_drawdown,
+        series=series,
+        config=mc_config,
+        usage=usage,
+        now_utc=now_fn(),
+        backtest_id=oos.backtest_id,
+    )
+
+
+def _step_monte_carlo_passed(
+    conn: sqlite3.Connection,
+    *,
+    campaign: Campaign,
+    candidate: Candidate,
+    strategy: Strategy,
+    artifacts: CandidateArtifacts,
+    usage: CampaignUsage,
+    now_fn: Callable[[], str],
+) -> None:
+    freeze_approved_package(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        strategy=strategy,
+        code_sha256=artifacts.code_sha256,
+        usage=usage,
+        now_utc=now_fn(),
+    )
+
+
+def run_candidate_pipeline(
+    conn: sqlite3.Connection,
+    *,
+    approved: ApprovedTarget,
+    campaign: Campaign,
+    candidate: Candidate,
+    strategy: Strategy,
+    artifacts: CandidateArtifacts,
+    configs: PipelineConfigs,
+    usage: CampaignUsage,
+    now_fn: Callable[[], str],
+    retry_policy: RetryPolicy = _DEFAULT_RETRY_POLICY,
+    deps: TesterDeps = _DEFAULT_TESTER_DEPS,
+) -> PipelineOutcome:
+    """Drive `candidate` through the full gate chain -- IS/OOS
+    backtests, walk-forward, sensitivity, and Monte Carlo gates, and
+    package freezing -- feeding every gate the candidate's REAL
+    persisted inputs, re-reading `candidate`'s persisted `state` fresh
+    every iteration and executing exactly the step that state demands.
+
+    `candidate.state` MUST be one of `SMOKE_TEST_PASSED` ..
+    `MONTE_CARLO_PASSED` at entry -- any other state (including a
+    terminal state, or a not-yet-backtested state such as `IDEA`)
+    raises `UnsupportedEntryStateError` before any read or write on
+    `conn`. Resuming a mid-chain candidate after a restart is the
+    sanctioned way to continue: this driver's own fresh re-read of
+    `candidate.state` on the FIRST iteration is that same entry state,
+    so it dispatches straight into the step that state demands, never
+    re-running an already-completed write-once step.
+
+    `approved` is a caller-minted `rtb.tester.guard.ApprovedTarget`
+    (from `guard.approve()`) -- this function only forwards it to the
+    guarded tester/walk-forward/sensitivity entry points; it never
+    mints one itself.
+
+    See the module docstring for the full failure/retry model."""
+    entry_state = CandidateState(candidate.state)
+    if entry_state not in _ENTRY_STATES:
+        raise UnsupportedEntryStateError(
+            f"run_candidate_pipeline() refuses to drive candidate "
+            f"{candidate.candidate_id!r} from state {candidate.state!r}; only "
+            f"{sorted(state.value for state in _ENTRY_STATES)} may be driven "
+            "by this driver -- candidate generation/compilation truthing is "
+            "out of scope for rtb.orchestrator"
+        )
+
+    binding = StrategyBinding(
+        strategy_id=strategy.strategy_id,
+        version=strategy.version,
+        magic_number=strategy.magic_number,
+        symbol=artifacts.symbol,
+        timeframe=artifacts.period,
+    )
+    params: dict[str, object] = json.loads(candidate.params_json)
+    candidate_repo = CandidateRepository(conn)
+
+    oos_backtest_id: int | None = None
+    last_step: str | None = None
+
+    try:
+        while True:
+            current = candidate_repo.get(candidate.candidate_id)
+            state = CandidateState(current.state)
+
+            if state is CandidateState.CANDIDATE_REJECTED:
+                return PipelineOutcome(
+                    kind=OutcomeKind.REJECTED_BY_GATE,
+                    final_state=state.value,
+                    oos_backtest_id=oos_backtest_id,
+                    stopped_at=last_step,
+                )
+            if state is CandidateState.APPROVED_FOR_DEMO:
+                return PipelineOutcome(
+                    kind=OutcomeKind.APPROVED,
+                    final_state=state.value,
+                    oos_backtest_id=oos_backtest_id,
+                )
+
+            last_step = state.value
+
+            if state is CandidateState.SMOKE_TEST_PASSED:
+                _run_with_retry(
+                    functools.partial(
+                        _step_smoke_test_passed,
+                        conn,
+                        approved=approved,
+                        campaign=campaign,
+                        candidate=current,
+                        binding=binding,
+                        params=params,
+                        artifacts=artifacts,
+                        usage=usage,
+                        now_fn=now_fn,
+                        deps=deps,
+                    ),
+                    retry_policy,
+                )
+            elif state is CandidateState.BACKTESTED:
+                _run_with_retry(
+                    functools.partial(
+                        _step_backtested,
+                        conn,
+                        campaign=campaign,
+                        candidate=current,
+                        usage=usage,
+                        now_fn=now_fn,
+                    ),
+                    retry_policy,
+                )
+            elif state is CandidateState.OPTIMIZED:
+                oos_backtest_id = _run_with_retry(
+                    functools.partial(
+                        _step_optimized,
+                        conn,
+                        approved=approved,
+                        campaign=campaign,
+                        candidate=current,
+                        binding=binding,
+                        params=params,
+                        artifacts=artifacts,
+                        configs=configs,
+                        usage=usage,
+                        now_fn=now_fn,
+                        deps=deps,
+                    ),
+                    retry_policy,
+                )
+            elif state is CandidateState.OUT_OF_SAMPLE_PASSED:
+                _run_with_retry(
+                    functools.partial(
+                        _step_out_of_sample_passed,
+                        conn,
+                        approved=approved,
+                        campaign=campaign,
+                        candidate=current,
+                        params=params,
+                        artifacts=artifacts,
+                        configs=configs,
+                        usage=usage,
+                        now_fn=now_fn,
+                        deps=deps,
+                    ),
+                    retry_policy,
+                )
+            elif state is CandidateState.WALK_FORWARD_PASSED:
+                _run_with_retry(
+                    functools.partial(
+                        _step_walk_forward_passed,
+                        conn,
+                        approved=approved,
+                        campaign=campaign,
+                        candidate=current,
+                        params=params,
+                        artifacts=artifacts,
+                        configs=configs,
+                        usage=usage,
+                        now_fn=now_fn,
+                        deps=deps,
+                    ),
+                    retry_policy,
+                )
+            elif state is CandidateState.SENSITIVITY_PASSED:
+                _run_with_retry(
+                    functools.partial(
+                        _step_sensitivity_passed,
+                        conn,
+                        campaign=campaign,
+                        candidate=current,
+                        configs=configs,
+                        usage=usage,
+                        now_fn=now_fn,
+                    ),
+                    retry_policy,
+                )
+            elif state is CandidateState.MONTE_CARLO_PASSED:
+                _run_with_retry(
+                    functools.partial(
+                        _step_monte_carlo_passed,
+                        conn,
+                        campaign=campaign,
+                        candidate=current,
+                        strategy=strategy,
+                        artifacts=artifacts,
+                        usage=usage,
+                        now_fn=now_fn,
+                    ),
+                    retry_policy,
+                )
+            else:  # pragma: no cover - unreachable given the entry guard above
+                raise UnsupportedEntryStateError(
+                    f"run_candidate_pipeline() encountered candidate "
+                    f"{current.candidate_id!r} at unexpected state {state.value!r} "
+                    "mid-chain"
+                )
+    except _InconclusiveStop as stop:
+        final_state = candidate_repo.get(candidate.candidate_id).state
+        return PipelineOutcome(
+            kind=OutcomeKind.INCONCLUSIVE,
+            final_state=final_state,
+            oos_backtest_id=oos_backtest_id,
+            stopped_at=last_step,
+            failure=stop.failure,
+            attempts=stop.attempts,
+        )
