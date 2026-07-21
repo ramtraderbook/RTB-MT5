@@ -16,6 +16,7 @@ targets."""
 
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -151,6 +152,16 @@ def _make_candidate(
         created_at_utc="2020-01-02T00:00:00Z",
         lineage_strategy_id=strategy.strategy_id,
     )
+
+
+def _stable_magic(name: str) -> int:
+    """Deterministic per-`name` magic-number offset, stable across
+    processes -- unlike the builtin `hash()`, which is `PYTHONHASHSEED`-
+    salted and therefore NOT reproducible across processes (the exact
+    gotcha `rtb.robustness.input` documents against; mirrors that
+    module's own `hashlib.sha256`-based derivation)."""
+    digest = hashlib.sha256(name.encode()).digest()
+    return int.from_bytes(digest[:4], byteorder="big") % 90_000 + 900_000
 
 
 def _now_fn_factory(start: str = "2020-03-01T00:00:00Z"):
@@ -402,7 +413,7 @@ def _setup(
 ) -> tuple[Campaign, Candidate, Strategy, int | None]:
     campaign = _make_campaign(conn, campaign_id=f"camp_{name}")
     strategy = _register_strategy(
-        conn, strategy_id=f"strat_{name}", magic=900_000 + hash(name) % 90_000
+        conn, strategy_id=f"strat_{name}", magic=_stable_magic(name)
     )
     candidate = _make_candidate(
         conn, campaign=campaign, candidate_id=f"cand_{name}", strategy=strategy
@@ -670,6 +681,13 @@ def test_oos_criterion_fail_rejects_at_optimized_step(conn: sqlite3.Connection) 
     oos = OOSResultRepository(conn).get(campaign.id)
     assert oos is not None
     assert oos.passed is False
+    # `record_oos_result(passed=False)` still wrote a real oos_results
+    # row (with a real ingested backtest_id) before the rejection --
+    # `outcome.oos_backtest_id` must reflect it, non-null (strengthens
+    # Judgment Day FIX-1 coverage for the REJECTED_BY_GATE-at-OPTIMIZED
+    # case).
+    assert outcome.oos_backtest_id is not None
+    assert outcome.oos_backtest_id == oos.backtest_id
     assert len(fake.calls) == 1
 
 

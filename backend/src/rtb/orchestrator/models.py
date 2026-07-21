@@ -86,18 +86,25 @@ class OutcomeKind(StrEnum):
 class PipelineOutcome:
     """The result of one `run_candidate_pipeline()` call.
 
-    `oos_backtest_id` is non-null on ANY path that has passed
-    `OUT_OF_SAMPLE_PASSED` -- whether the OOS look was recorded during
+    `oos_backtest_id` carries the candidate's persisted `oos_results.
+    backtest_id` once that row exists -- populated by the driver the
+    moment it does, regardless of whether the row was written during
     THIS call (a fresh `OPTIMIZED -> OUT_OF_SAMPLE_PASSED` step) or was
     already persisted before this call started (a RESUMED run entering
     at `OUT_OF_SAMPLE_PASSED` .. `MONTE_CARLO_PASSED`, or any terminal
-    outcome reached from one of those entry points). The driver
-    populates it from the candidate's own persisted `oos_results.
-    backtest_id` the moment that row exists, regardless of which step
-    wrote it (Judgment Day FIX-1 -- previously only the fresh-run
-    `OPTIMIZED`-dispatch path set this field, leaving it incorrectly
-    `None` on a resumed entry). Only ever `None` for a candidate that
-    has not yet touched the OOS gate at all."""
+    outcome reached from one of those entry points) (Judgment Day
+    FIX-1 -- previously only the fresh-run `OPTIMIZED`-dispatch path
+    set this field, leaving it incorrectly `None` on a resumed entry).
+    It is non-null whenever the orchestrator's own OPTIMIZED step wrote
+    that row -- `_step_optimized()` always threads a real
+    `ingest_report()` id into `record_oos_result(backtest_id=...)`, never
+    `None`. It is `None` either when no OOS row exists yet for this
+    candidate at all, or -- an edge case this driver never itself
+    produces -- when an `oos_results` row was seeded by SOME OTHER
+    caller with a NULL `backtest_id` (`record_oos_result()`'s own
+    `backtest_id` parameter accepts `None`); a resumed run then reports
+    that same persisted `None` faithfully rather than fabricating an
+    id."""
 
     kind: OutcomeKind
     final_state: str

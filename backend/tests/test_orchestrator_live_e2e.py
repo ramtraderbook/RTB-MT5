@@ -127,17 +127,23 @@ def test_run_candidate_pipeline_against_a_real_research_terminal(tmp_path: Path)
         now_fn=lambda: datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
     )
 
-    # A meaningful assertion (Judgment Day FIX-9 -- `outcome.kind is not
-    # None` is tautological, since `OutcomeKind` has no `None` member):
-    # the outcome MUST be one of the three real terminal kinds, and an
-    # APPROVED outcome MUST carry real, persisted evidence -- a non-null
-    # `oos_backtest_id` equal to the candidate's own persisted
-    # `oos_results.backtest_id`.
-    assert outcome.kind in {
-        OutcomeKind.APPROVED, OutcomeKind.REJECTED_BY_GATE, OutcomeKind.INCONCLUSIVE,
-    }
+    # Branch-specific evidence checks are the real content here (an
+    # `outcome.kind in {APPROVED, REJECTED_BY_GATE, INCONCLUSIVE}`
+    # membership check on its own would be tautological, since
+    # `OutcomeKind` has no other member -- Judgment Day FIX-9/round-2
+    # cleanup): an APPROVED outcome MUST carry real, persisted evidence
+    # -- a non-null `oos_backtest_id` equal to the candidate's own
+    # persisted `oos_results.backtest_id`; a non-APPROVED outcome MUST
+    # still record which step it stopped at, since this run entered at
+    # `SMOKE_TEST_PASSED` (never already-terminal), so at least one step
+    # was dispatched before the REJECTED_BY_GATE/INCONCLUSIVE stop.
     if outcome.kind is OutcomeKind.APPROVED:
         assert outcome.oos_backtest_id is not None
         persisted_oos = OOSResultRepository(conn).get(campaign.id)
         assert persisted_oos is not None
         assert persisted_oos.backtest_id == outcome.oos_backtest_id
+    else:
+        assert outcome.kind in {OutcomeKind.REJECTED_BY_GATE, OutcomeKind.INCONCLUSIVE}
+        assert outcome.stopped_at is not None
+        if outcome.kind is OutcomeKind.INCONCLUSIVE:
+            assert outcome.failure is not None
