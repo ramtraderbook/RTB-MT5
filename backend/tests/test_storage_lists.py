@@ -10,6 +10,7 @@ unmodified)."""
 from __future__ import annotations
 
 import inspect
+import itertools
 import re
 import sqlite3
 
@@ -51,6 +52,16 @@ _SAFE_USAGE = CampaignUsage(
 )
 
 _VALID_CODE_SHA256 = "c" * 64
+
+# Bugfix, `jd-fix-round-1` FIX-9: a monotonic counter, never
+# `hash(suffix)` -- Python's string hash is PYTHONHASHSEED-randomized
+# per process, so `hash(suffix) % 100_000 + 800_000` could (rarely, but
+# non-deterministically) collide across two different `suffix` values
+# within the SAME run, raising a flaky `sqlite3.IntegrityError` on
+# `StrategyRepository.register()`'s unique `magic_number` constraint.
+# `itertools.count()` guarantees every call across the whole test
+# session gets a distinct value, deterministically, every run.
+_MAGIC_NUMBER_COUNTER = itertools.count(800_000)
 
 
 @pytest.fixture
@@ -102,7 +113,7 @@ def _setup_approved_package(conn: sqlite3.Connection, *, suffix: str) -> Approve
     strategy = StrategyRepository(conn).register(
         strategy_id=f"strat_{suffix}",
         version=1,
-        magic_number=hash(suffix) % 100_000 + 800_000,
+        magic_number=next(_MAGIC_NUMBER_COUNTER),
         symbol="EURUSD",
         timeframe="M15",
         created_at_utc="2020-01-01T00:00:00Z",
