@@ -20,7 +20,7 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from rtb.registry.loader import DuplicateTerminalIdError, load_registry
+from rtb.registry.loader import DuplicateRegistryKeyError, DuplicateTerminalIdError, load_registry
 from rtb.registry.models import Mode
 
 
@@ -143,6 +143,159 @@ class TestDuplicateTerminalIdRejected:
         config_path = _write_config(tmp_path, {"terminals": entries})
 
         with pytest.raises(DuplicateTerminalIdError):
+            load_registry(config_path)
+
+
+class TestDuplicateYamlKeyRejected:
+    """Bugfix (`jd-fix-round-5`, FIX-3, hardening): plain `yaml.safe_load`
+    resolves duplicate mapping keys last-writer-wins BEFORE this
+    module's own validation ever runs, so a duplicated top-level key or
+    a duplicated key WITHIN one terminal entry loaded silently.
+    `DuplicateTerminalIdError` only catches two DISTINCT list entries
+    sharing an `id` VALUE -- neither of these is that; both are the
+    SAME mapping key appearing twice in ONE mapping node, caught by
+    `_assert_unique_scalar_keys()` over the composed node tree instead."""
+
+    def _write_raw(self, tmp_path: Path, text: str) -> Path:
+        config_path = tmp_path / "terminals.yaml"
+        config_path.write_text(text, encoding="utf-8")
+        return config_path
+
+    def test_duplicate_top_level_key_raises(self, tmp_path: Path) -> None:
+        config_path = self._write_raw(
+            tmp_path,
+            "terminals: []\nterminals: []\n",
+        )
+
+        with pytest.raises(DuplicateRegistryKeyError, match="terminals"):
+            load_registry(config_path)
+
+    def test_duplicate_key_within_one_terminal_entry_raises(self, tmp_path: Path) -> None:
+        config_path = self._write_raw(
+            tmp_path,
+            "terminals:\n"
+            "  - id: research_01\n"
+            "    id: research_01_duplicate\n"
+            "    path: C:/MT5/research_01/terminal64.exe\n"
+            "    mode: research\n",
+        )
+
+        with pytest.raises(DuplicateRegistryKeyError, match="id"):
+            load_registry(config_path)
+
+
+class TestYamlMergeKeysAndComplexKeys:
+    """Bugfix (`jd-fix-round-6`, R2-1 -- a REAL regression the original
+    `jd-fix-round-5` FIX-3 introduced, empirically proven against the
+    real loader): the first duplicate-key guard pre-constructed and
+    pre-hashed EVERY key node before construction -- which broke a
+    merge-key document plain `yaml.safe_load` supported before
+    (`ConstructorError: could not determine a constructor for the tag
+    'tag:yaml.org,2002:merge'`), and turned a complex/unhashable key
+    into a bare, undocumented `TypeError` instead of PyYAML's own
+    documented `ConstructorError`. Both are fixed: a legitimate merge
+    document loads and resolves inherited fields, and a complex key
+    surfaces as a `yaml.YAMLError`.
+
+    Bugfix (`jd-fix-round-7`, R2-6 -- a REAL hole the R2-1 merge support
+    opened, empirically proven): PyYAML's `flatten_mapping()` splices a
+    merge anchor's raw key/value pairs into the host node WITHOUT routing
+    the anchor's own mapping through the (former) `construct_mapping()`
+    guard, so a literal duplicate key inside an inline merge anchor
+    (`<<: &base {mode: a, mode: b}`) silently collapsed last-writer-wins.
+    Fixed by moving duplicate detection to a recursive scan over the
+    COMPOSED node tree (`_assert_unique_scalar_keys()`), which visits
+    merge-anchor value nodes too."""
+
+    def _write_raw(self, tmp_path: Path, text: str) -> Path:
+        config_path = tmp_path / "terminals.yaml"
+        config_path.write_text(text, encoding="utf-8")
+        return config_path
+
+    def test_merge_key_document_loads_and_resolves_inherited_fields(
+        self, tmp_path: Path
+    ) -> None:
+        """A second terminal entry using `<<: *base` inherits `path`/
+        `mode` from the first (anchored) entry, overriding only `id` --
+        proving merge keys are fully supported, not merely "does not
+        crash"."""
+        config_path = self._write_raw(
+            tmp_path,
+            "terminals:\n"
+            "  - &base\n"
+            "    id: research_01\n"
+            "    path: C:/MT5/research_01/terminal64.exe\n"
+            "    mode: research\n"
+            "  - <<: *base\n"
+            "    id: research_02\n",
+        )
+
+        registry = load_registry(config_path)
+
+        assert len(registry) == 2
+        merged = registry.get("research_02")
+        base = registry.get("research_01")
+        assert merged.path == base.path
+        assert merged.mode == base.mode
+
+    def test_complex_unhashable_key_raises_yaml_error_not_bare_type_error(
+        self, tmp_path: Path
+    ) -> None:
+        """A genuinely unhashable mapping key (`? [a, b]`, a sequence
+        key) must surface as PyYAML's own documented `yaml.YAMLError`
+        (a `ConstructorError`) -- never a bare, undocumented
+        `TypeError`, and never `DuplicateRegistryKeyError` (this is not
+        a duplicate-key case at all)."""
+        config_path = self._write_raw(
+            tmp_path,
+            "terminals:\n"
+            "  - id: research_01\n"
+            "    path: C:/MT5/research_01/terminal64.exe\n"
+            "    mode: research\n"
+            "    ? [a, b]\n"
+            "    : complex_value\n",
+        )
+
+        with pytest.raises(yaml.YAMLError):
+            load_registry(config_path)
+
+    def test_duplicate_key_inside_inline_merge_anchor_raises(self, tmp_path: Path) -> None:
+        """R2-6: a literal duplicate scalar key WITHIN an inline merge
+        anchor's own mapping (`<<: &base {mode: research, mode:
+        audit_readonly}`) must still raise `DuplicateRegistryKeyError`.
+        Before the composed-node-tree scan, `flatten_mapping()` spliced
+        the anchor's raw pairs into the host entry without ever
+        dedup-checking the anchor itself, so this collapsed silently
+        last-writer-wins (`mode` -> `audit_readonly`)."""
+        config_path = self._write_raw(
+            tmp_path,
+            "terminals:\n"
+            "  - <<: &base\n"
+            "      id: research_01\n"
+            "      mode: research\n"
+            "      mode: audit_readonly\n"
+            "    path: C:/MT5/research_01/terminal64.exe\n",
+        )
+
+        with pytest.raises(DuplicateRegistryKeyError, match="mode"):
+            load_registry(config_path)
+
+    def test_duplicate_top_level_key_hidden_in_root_merge_anchor_raises(
+        self, tmp_path: Path
+    ) -> None:
+        """R2-6: a duplicate top-level key hidden inside a document-root
+        merge anchor must also raise, not collapse silently -- the same
+        escape path as the inline-entry case but at document scope."""
+        config_path = self._write_raw(
+            tmp_path,
+            "<<: &root\n"
+            "  terminals:\n"
+            "    - {id: a, path: C:/MT5/a/terminal64.exe, mode: research}\n"
+            "  terminals:\n"
+            "    - {id: b, path: C:/MT5/b/terminal64.exe, mode: audit_readonly}\n",
+        )
+
+        with pytest.raises(DuplicateRegistryKeyError, match="terminals"):
             load_registry(config_path)
 
 
