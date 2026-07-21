@@ -3,10 +3,12 @@ import type { ApiResult } from "./client";
 import { getCampaign, getCampaignCandidates, getCampaigns } from "./campaigns";
 import { getPackageAudits, getPackages } from "./packages";
 import { getAuditResults } from "./audits";
+import { getCandidate } from "./candidates";
 import type {
   ApprovedPackageResponse,
   AuditResultResponse,
   CampaignResponse,
+  CandidateDetailResponse,
   CandidateResponse,
 } from "./types";
 
@@ -46,6 +48,10 @@ export function useCampaign(campaignId: string): ApiState<CampaignResponse> {
 
 export function useCandidates(campaignId: string): ApiState<CandidateResponse[]> {
   return useApi(() => getCampaignCandidates(campaignId), [campaignId]);
+}
+
+export function useCandidate(candidateId: string): ApiState<CandidateDetailResponse> {
+  return useApi(() => getCandidate(candidateId), [candidateId]);
 }
 
 export function usePackages(): ApiState<ApprovedPackageResponse[]> {
