@@ -107,9 +107,12 @@ decided from.
           guard 2.9). `params_json` is updated to `result.best_params`
           here (a deliberate design choice, not explicitly spelled out by
           this change's own migration-write list, but required for
-          coherence with the UNCHANGED `rtb.campaign.sensitivity_gate`/
-          `walk_forward_gate`'s own evidence-binding guards, both of which
-          validate a later result's `base_params` against THIS column):
+          coherence with the downstream chain: the UNCHANGED
+          `rtb.campaign.sensitivity_gate`'s evidence-binding guard
+          validates a later result's `base_params` against THIS column,
+          and the driver dispatches the optimized params to OOS /
+          walk-forward / Monte-Carlo (walk-forward binds by fold-window
+          confinement, not params)):
           once a candidate is `OPTIMIZED`, its canonical declared
           parameters become the selected best point going forward -- the
           full history of every pass (including the ORIGINAL pre-
