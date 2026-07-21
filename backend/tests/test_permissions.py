@@ -20,6 +20,7 @@ otherwise.
 
 from __future__ import annotations
 
+import ast
 import re
 import subprocess
 import sys
@@ -125,6 +126,149 @@ _FORBIDDEN_NAME_PATTERN = re.compile(
     r"order|trade|position_(open|close|modify)|(open|close|modify)_position|execute|buy|sell",
     re.IGNORECASE,
 )
+
+
+# R2-4 hardening (`jd-fix-round-5`, FIX-2): the regex-based
+# `_FORBIDDEN_GETATTR_PATTERNS` layer above matches receiver `[\w.]+`,
+# which cannot match a SUBSCRIPTED receiver (`getattr(apis[0],
+# 'order_send')`), a CALL-expression receiver (`getattr(factory(),
+# 'order_send')`), or a string-concatenation target (`getattr(api,
+# 'order_' + 'send')`). The runtime `ReadOnlyMT5Proxy` already enforces
+# the allowlist unconditionally regardless of source shape -- this is
+# NOT a security hole, only a hardening of this SECONDARY static scan.
+# An AST-based scan is receiver-shape-agnostic by construction (it walks
+# the actual `getattr(...)` call node, whatever its first argument
+# expression is) and can constant-fold a `BinOp` string concatenation of
+# literals, while still correctly NOT flagging a genuine NAME argument
+# (e.g. `getattr(self.__wrapped, name)` in `connection.py`) as anything
+# other than what it is: not a constant string at all.
+#
+# IMPORTANT SCOPE NOTE (`jd-fix-round-6`, R2-3): this AST layer is a
+# best-effort SECONDARY tripwire, not the authoritative control. The
+# PRIMARY, authoritative enforcement is the RUNTIME `ReadOnlyMT5Proxy`
+# allowlist, checked UNCONDITIONALLY regardless of how the attribute
+# name or receiver expression was constructed. No static scan -- this
+# one included -- can be made Turing-complete-sound: an ALIASED
+# `g = getattr; g(api, 'order_send')`, `operator.attrgetter('order_send')
+# (api)`, or reaching the symbol via `eval`/`exec` are FUNDAMENTALLY out
+# of static reach. This scan closes the CHEAP, worthwhile gaps (exotic
+# receivers, string-concatenation targets, keyword-arg dynamic imports,
+# placeholder-free f-strings) without chasing full soundness -- no test
+# in this file asserts those fundamentally-unreachable forms are caught.
+_FORBIDDEN_TRADE_SYMBOLS = frozenset(
+    {"order_send", "order_check", "positions_modify", "Buy", "Sell"}
+)
+
+
+def _is_forbidden_trade_symbol(value: str) -> bool:
+    """`order_calc_*` is a family (e.g. `order_calc_margin`,
+    `order_calc_profit`), not one literal -- matched by prefix; every
+    other forbidden symbol is matched by exact value."""
+    return value in _FORBIDDEN_TRADE_SYMBOLS or value.startswith("order_calc_")
+
+
+def _fold_constant_string(node: ast.AST) -> str | None:
+    """Best-effort constant-folding for a `getattr()`/dynamic-import
+    string argument: a plain string literal, a `BinOp` string-
+    concatenation chain of string literals (e.g. `'order_' + 'send'`),
+    or (`jd-fix-round-6`, R2-3) an f-string (`ast.JoinedStr`) whose parts
+    are ALL themselves foldable to a constant string -- e.g. a
+    placeholder-free f-string `f"order_send"`, or one whose `{...}`
+    placeholder is itself a nested foldable constant. Returns `None` for
+    anything else -- in particular a `Name` node (a variable), which is
+    the legitimate `getattr(obj, name)` dynamic-dispatch shape this scan
+    must never flag, or an f-string with a genuinely dynamic
+    (non-constant) placeholder."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left = _fold_constant_string(node.left)
+        right = _fold_constant_string(node.right)
+        if left is not None and right is not None:
+            return left + right
+        return None
+    if isinstance(node, ast.JoinedStr):
+        parts: list[str] = []
+        for value in node.values:
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                parts.append(value.value)
+                continue
+            if isinstance(value, ast.FormattedValue):
+                folded = _fold_constant_string(value.value)
+                if folded is None:
+                    return None
+                parts.append(folded)
+                continue
+            return None
+        return "".join(parts)
+    return None
+
+
+def _first_positional_or_keyword_string(node: ast.Call, *, keyword_name: str) -> str | None:
+    """Constant-folds the call's first POSITIONAL argument, or
+    (`jd-fix-round-6`, R2-3 hardening) its `keyword_name=` KEYWORD
+    argument when no positional argument was given -- closes
+    `__import__(name='MetaTrader5')`/`importlib.import_module(
+    name='MetaTrader5')`, which bypassed the original positional-only
+    check. (`getattr()`'s name argument is itself positional-only at the
+    CPython level -- a keyword form does not exist to check for.)"""
+    if node.args:
+        return _fold_constant_string(node.args[0])
+    for kw in node.keywords:
+        if kw.arg == keyword_name:
+            return _fold_constant_string(kw.value)
+    return None
+
+
+def _check_getattr_call(node: ast.Call) -> list[str]:
+    func = node.func
+    if not (isinstance(func, ast.Name) and func.id == "getattr"):
+        return []
+    if len(node.args) < 2:
+        return []
+    folded = _fold_constant_string(node.args[1])
+    if folded is not None and _is_forbidden_trade_symbol(folded):
+        return [f"getattr(..., {folded!r}) at line {node.lineno}"]
+    return []
+
+
+def _check_dynamic_mt5_import_call(node: ast.Call) -> list[str]:
+    """Flags `__import__('MetaTrader5')` and
+    `importlib.import_module('MetaTrader5')` -- the dynamic-import
+    counterparts of the static `import MetaTrader5`/`from MetaTrader5
+    import ...` lines `_MT5_IMPORT_PATTERN` already scans for -- INCLUDING
+    (`jd-fix-round-6`, R2-3) the `name=`-keyword-argument form of either
+    call. Confined to the SAME allowed dirs/files by the caller, exactly
+    like the static-import scan."""
+    func = node.func
+    target: str | None = None
+    if isinstance(func, ast.Name) and func.id == "__import__":
+        target = _first_positional_or_keyword_string(node, keyword_name="name")
+    elif (
+        isinstance(func, ast.Attribute)
+        and func.attr == "import_module"
+        and isinstance(func.value, ast.Name)
+        and func.value.id == "importlib"
+    ):
+        target = _first_positional_or_keyword_string(node, keyword_name="name")
+    if target == "MetaTrader5":
+        return [f"dynamic import of {target!r} at line {node.lineno}"]
+    return []
+
+
+def _iter_forbidden_ast_findings(source: str, filename: str = "<test>") -> list[str]:
+    """Parse `source` with `ast` and return a human-readable description
+    of every forbidden `getattr(<any receiver>, <constant-folded trade
+    symbol>)` call and every dynamic `MetaTrader5` import found,
+    regardless of the receiver expression's shape. Complements (does
+    NOT replace) the regex layer above."""
+    tree = ast.parse(source, filename=filename)
+    findings: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            findings.extend(_check_getattr_call(node))
+            findings.extend(_check_dynamic_mt5_import_call(node))
+    return findings
 
 
 def _scan_target_py_files(directory: Path) -> list[Path]:
@@ -269,6 +413,35 @@ class TestNoTradeCapabilityExists:
             for pattern in _FORBIDDEN_MT5_PATTERNS:
                 if pattern.search(text):
                     offending.append(f"{py_file}: matches {pattern.pattern!r}")
+
+        assert not offending, "\n".join(offending)
+
+    def test_ast_scan_catches_forbidden_getattr_across_the_whole_rtb_source_tree(self) -> None:
+        """R2-4 hardening (`jd-fix-round-5`, FIX-2): AST-based
+        complement to the regex scan above -- receiver-shape-agnostic
+        (catches a subscripted/called receiver the regex's `[\\w.]+`
+        cannot) and constant-folds string-concatenation targets. Also
+        flags a dynamic `__import__('MetaTrader5')`/`importlib.
+        import_module('MetaTrader5')` outside the same allowed dirs/
+        files the static-import scan already confines to. CRITICAL: the
+        real codebase is clean, so this stricter scan MUST still pass
+        here -- see `TestAstBasedGetattrScanCatchesExoticEvasions` below
+        for the synthetic-snippet proof that it is not merely vacuous."""
+        scanned_files = _scan_target_py_files(_REPO_RTB_SRC)
+
+        offending: list[str] = []
+        for py_file in scanned_files:
+            text = py_file.read_text(encoding="utf-8")
+            for finding in _iter_forbidden_ast_findings(text, filename=str(py_file)):
+                if finding.startswith("dynamic import of"):
+                    in_allowed_dir = any(
+                        allowed_dir in py_file.parents
+                        for allowed_dir in _MT5_IMPORT_ALLOWED_DIRS
+                    )
+                    is_allowed_file = py_file in _MT5_IMPORT_ALLOWED_FILES
+                    if in_allowed_dir or is_allowed_file:
+                        continue
+                offending.append(f"{py_file}: {finding}")
 
         assert not offending, "\n".join(offending)
 
@@ -922,6 +1095,89 @@ class TestForbiddenGetattrPatternsCoverEvasions:
         # NAME variable, not a quoted trade literal — must NOT match.
         legit = "return getattr(self.__wrapped, name)"
         assert not any(pattern.search(legit) for pattern in _FORBIDDEN_GETATTR_PATTERNS)
+
+
+class TestAstBasedGetattrScanCatchesExoticEvasions:
+    """R2-4 hardening (`jd-fix-round-5`, FIX-2): proves the AST-based
+    scan (`_iter_forbidden_ast_findings`) catches exactly the three
+    evasions the regex-based `_FORBIDDEN_GETATTR_PATTERNS` layer cannot
+    -- a subscripted receiver, a call-expression receiver, and a
+    string-concatenation target -- while still NOT flagging the
+    legitimate `getattr(self.__wrapped, name)` dynamic-dispatch pattern,
+    because `name` there is a `Name` node, not a foldable constant
+    string. NOT a claim the codebase is currently unsafe: the runtime
+    `ReadOnlyMT5Proxy` allowlist already enforces this unconditionally
+    regardless of source shape -- this is a hardening of the SECONDARY
+    static scan only."""
+
+    @pytest.mark.parametrize(
+        "snippet",
+        [
+            "getattr(apis[0], 'order_send')",
+            "getattr(factory(), 'order_send')",
+            "getattr(api, 'order_' + 'send')",
+            "getattr(api, 'order_' + 'calc_margin')",
+            "getattr(registry.get('t'), 'positions_modify')",
+        ],
+    )
+    def test_regex_layer_misses_but_ast_layer_catches(self, snippet: str) -> None:
+        regex_catches = any(pattern.search(snippet) for pattern in _FORBIDDEN_GETATTR_PATTERNS)
+        assert not regex_catches, (
+            f"{snippet!r} was expected to be a REGEX-LAYER MISS (that is the whole "
+            "point of this evasion) -- if this now fails, the regex patterns "
+            "widened and this test's premise needs updating"
+        )
+        assert _iter_forbidden_ast_findings(snippet), snippet
+
+    def test_ast_layer_does_not_flag_legit_dynamic_getattr(self) -> None:
+        legit = "return getattr(self.__wrapped, name)"
+        assert _iter_forbidden_ast_findings(legit) == []
+
+    def test_ast_layer_does_not_flag_non_string_field_name_getattr(self) -> None:
+        # campaign/errors.py's real shape: getattr(a, field.name) —
+        # field.name is an ATTRIBUTE access, not a constant string.
+        legit = "getattr(a, field.name)"
+        assert _iter_forbidden_ast_findings(legit) == []
+
+    @pytest.mark.parametrize(
+        "snippet",
+        [
+            "__import__('MetaTrader5')",
+            "importlib.import_module('MetaTrader5')",
+        ],
+    )
+    def test_ast_layer_catches_dynamic_mt5_import(self, snippet: str) -> None:
+        assert _iter_forbidden_ast_findings(snippet), snippet
+
+    @pytest.mark.parametrize(
+        "snippet",
+        [
+            "__import__(name='MetaTrader5')",
+            "importlib.import_module(name='MetaTrader5')",
+        ],
+    )
+    def test_ast_layer_catches_dynamic_mt5_import_via_keyword_argument(
+        self, snippet: str
+    ) -> None:
+        """`jd-fix-round-6`, R2-3: the original dynamic-import check only
+        inspected `node.args`, missing the `name=`-keyword-argument
+        form of either call entirely."""
+        assert _iter_forbidden_ast_findings(snippet), snippet
+
+    def test_ast_layer_catches_placeholder_free_fstring_getattr_target(self) -> None:
+        """`jd-fix-round-6`, R2-3: `f"order_send"` (zero placeholders)
+        parses as `ast.JoinedStr`, which the original
+        `_fold_constant_string()` always returned `None` for -- silently
+        missing this trivial evasion."""
+        snippet = 'getattr(api, f"order_send")'
+        assert _iter_forbidden_ast_findings(snippet), snippet
+
+    def test_ast_layer_does_not_flag_fstring_with_a_real_placeholder(self) -> None:
+        """An f-string with a genuinely dynamic placeholder (a `Name`,
+        not a constant) must still fold to `None` -- this is the
+        legitimate dynamic-dispatch shape, not a forbidden literal."""
+        snippet = 'getattr(api, f"{some_variable}")'
+        assert _iter_forbidden_ast_findings(snippet) == []
 
 
 class TestForbiddenNamePatternCoversTradeSpellings:

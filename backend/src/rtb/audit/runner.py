@@ -13,18 +13,27 @@ idempotent persistence).
 Fail-closed contract: ANY typed failure from the point the candidate's
 `approved_packages` row and its account provenance (`account_login`/
 `account_kind`, both `NOT NULL` audit_results columns) are resolved
-onward -- adapter fail-closed error, no active baseline, zero window
-deals, or a below-floor `trade_count` (the last two handled inside
+onward -- history unavailable (`HistoryUnavailableError` from
+`mt5client.history.get_deals()`, fix `jd-fix-round-5`, FIX-1), account
+info unavailable at the balance-crosscheck read (`AccountInfoUnavailableError`
+from the SECOND `mt5client.account.get_account_info()` call, fix
+`jd-fix-round-6`, R2-2 -- NOT the first, pre-provenance read; see below),
+adapter fail-closed error, no active baseline, zero window deals, or a
+below-floor `trade_count` (the last two handled inside
 `evaluate_audit()` itself) -- yields a PERSISTED `BLOCKED` row, never a
 partial write and never `PASS`.
 
 The ONE exception (design constraint, not a choice): `candidate_id` not
 resolving to any `approved_packages` row, or the connected account's
-`AccountInfo` not being readable/mappable at all, raises BEFORE any
-persistence is attempted -- `audit_results.approved_package_id`/
-`account_login`/`account_kind` are `NOT NULL` schema columns with no
-"unknown" sentinel; there is no valid row to write in either case (see
-`ApprovedPackageNotFoundError`'s own docstring)."""
+`AccountInfo` not being readable/mappable at all on the FIRST,
+pre-provenance `get_account_info()` read, raises BEFORE any persistence
+is attempted -- `audit_results.approved_package_id`/`account_login`/
+`account_kind` are `NOT NULL` schema columns with no "unknown" sentinel;
+there is no valid row to write in either case (see
+`ApprovedPackageNotFoundError`'s own docstring). The SECOND
+`get_account_info()` read (the balance crosscheck, taken right after the
+full-history fetch) is past that point and is guarded instead -- see
+`jd-fix-round-6`, R2-2 above."""
 
 from __future__ import annotations
 
@@ -47,6 +56,7 @@ from rtb.mt5client import account as mt5_account
 from rtb.mt5client import history as mt5_history
 from rtb.mt5client.account import AccountInfoUnavailableError
 from rtb.mt5client.connection import MT5Connection
+from rtb.mt5client.history import HistoryUnavailableError
 from rtb.storage import schema
 from rtb.storage.audits import AuditResult, AuditResultRepository
 from rtb.storage.campaigns import ApprovedPackageRepository
@@ -178,11 +188,18 @@ def run_audit(
 
     Raises `ApprovedPackageNotFoundError` if `candidate_id` has no
     `approved_packages` row, or `AccountInfoUnavailableError`/
-    `AuditError` if the connected account's info cannot be read or its
-    `trade_mode` does not map to a known account kind -- both BEFORE
-    any persistence attempt (see module docstring). Every OTHER
-    fail-closed path returns a `BLOCKED` `AuditResult`, never raises and
-    never returns `PASS`."""
+    `AuditError` if the connected account's info cannot be read (on the
+    FIRST, pre-provenance `get_account_info()` read) or its `trade_mode`
+    does not map to a known account kind -- both BEFORE any persistence
+    attempt (see module docstring). Every OTHER fail-closed path --
+    including `HistoryUnavailableError` from the full-history fetch (fix
+    `jd-fix-round-5`, FIX-1) and `AccountInfoUnavailableError` from the
+    SECOND, balance-crosscheck `get_account_info()` read (fix
+    `jd-fix-round-6`, R2-2) -- returns a `BLOCKED` `AuditResult`, never
+    raises and never returns `PASS`. Both were previously documented-but-
+    untrue gaps: an MT5 IPC failure discovered at either read AFTER
+    account provenance was already resolved used to escape uncaught,
+    breaking this exact contract."""
     effective_config = config if config is not None else AuditThresholdConfig()
 
     approved_package = ApprovedPackageRepository(conn).get(candidate_id)
@@ -299,8 +316,57 @@ def run_audit(
     # (residual TOCTOU: a deal landing between this fetch and the
     # following read is still possible; the existing fail-closed
     # BLOCKED-on-mismatch below is retry-safe and catches it).
-    full_history = mt5_history.get_deals(connection, _EPOCH, now_instant)
-    crosscheck_balance = mt5_account.get_account_info(connection).balance
+    # FIX-1 (bugfix, `jd-fix-round-5`): `get_deals()` raises
+    # `HistoryUnavailableError` when the underlying `history_deals_get()`
+    # call returns `None` (an MT5 IPC error, distinct from a genuine
+    # empty-history `()`; see `mt5client.history`'s own docstring). That
+    # exception used to propagate straight out of `run_audit()`
+    # uncaught -- discovered AFTER account provenance (`account_login`/
+    # `account_kind`) was already resolved above, which violates this
+    # module's own documented contract that every path past that point
+    # "returns a BLOCKED AuditResult, never raises" (see module
+    # docstring). Caught here and folded into the same persisted-BLOCKED
+    # shape as the adapter-failure/zero-window-deals paths below.
+    try:
+        full_history = mt5_history.get_deals(connection, _EPOCH, now_instant)
+    except HistoryUnavailableError as exc:
+        return _persist(
+            verdict=VERDICT_BLOCKED,
+            blocked_reason=f"history unavailable: {exc}",
+            comparison_json=None,
+            deals_sha256=_empty_deals_sha256,
+            deal_count=0,
+            canonical_window_start_utc=canonical_window_start_utc,
+            canonical_window_end_utc=canonical_window_end_utc,
+            blocked_stage="history_unavailable",
+        )
+    # R2-2 (bugfix, `jd-fix-round-6`): this SECOND `get_account_info()`
+    # read (the crosscheck balance, taken as close to the history fetch
+    # as possible -- see the comment above) is just as exposed to the
+    # same degraded-MT5-link class `HistoryUnavailableError` above
+    # targets -- the connection can drop between the history fetch and
+    # this read. Left unguarded, it escaped `run_audit()` uncaught, AFTER
+    # account provenance was already resolved, contradicting this
+    # module's own documented "every OTHER path returns BLOCKED, never
+    # raises" contract. Folded into the same persisted-BLOCKED shape.
+    # Deliberately does NOT touch the FIRST `get_account_info()` read
+    # above (`account_info = mt5_account.get_account_info(connection)`)
+    # -- that one is documented and tested (`test_api_audit.py`) to
+    # raise `AccountInfoUnavailableError` BEFORE any persistence is
+    # attempted; only this SECOND, post-provenance read is guarded here.
+    try:
+        crosscheck_balance = mt5_account.get_account_info(connection).balance
+    except AccountInfoUnavailableError as exc:
+        return _persist(
+            verdict=VERDICT_BLOCKED,
+            blocked_reason=f"account info unavailable at balance crosscheck: {exc}",
+            comparison_json=None,
+            deals_sha256=_empty_deals_sha256,
+            deal_count=0,
+            canonical_window_start_utc=canonical_window_start_utc,
+            canonical_window_end_utc=canonical_window_end_utc,
+            blocked_stage="account_info_unavailable",
+        )
     try:
         adapted = adapt_live_deals(
             full_history,

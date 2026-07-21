@@ -45,11 +45,40 @@ def _bar_field(bar: object, name: str) -> object:
     accessible (`bar.time` raises `AttributeError`). A dict row is also
     string-indexable, while a plain namedtuple-ish object is attribute-
     accessible only. Try index access first (covers dict AND numpy.void),
-    then fall back to attribute access (namedtuple-ish / plain objects)."""
+    then fall back to attribute access (namedtuple-ish / plain objects).
+
+    Bugfix (`jd-fix-round-5`, FIX-4, trivial nit): when BOTH accesses
+    fail (e.g. `bar` is `None`, or any row matching neither of the three
+    supported shapes), the original index-access exception -- often the
+    MORE diagnostic one (e.g. `numpy.void`'s own `ValueError` naming the
+    missing structured field) -- used to be silently replaced by the
+    fallback's bare `AttributeError`, which says only "no such
+    attribute", not WHY. Re-raised here instead -- the exact SAME
+    original exception OBJECT the index access itself failed with,
+    chained with the attribute failure as its cause -- no diagnostic is
+    lost. `ValueError` is deliberately kept in the caught set below: it
+    is exactly what `numpy.void` raises for a missing structured field,
+    and the fallback for the three valid row shapes still depends on it
+    unchanged.
+
+    Bugfix (`jd-fix-round-6`, R2-4): the first version of this
+    re-raise called `type(index_exc)(msg)` to build a NEW exception of
+    the same type with a folded-together message. That construction
+    itself can raise `TypeError` for any exception type whose
+    constructor is not a plain single-message shape (e.g. a
+    multi-argument exception subclass) -- fragile precisely in the
+    already-exceptional path this function exists to make MORE robust.
+    Simplified to re-raise the ORIGINAL exception OBJECT unchanged
+    (`raise index_exc from attribute_exc`): bulletproof regardless of
+    the caught type's constructor shape, and preserves the real
+    original message verbatim rather than a reconstructed one."""
     try:
         return bar[name]  # type: ignore[index]
-    except (TypeError, KeyError, IndexError, ValueError):
-        return getattr(bar, name)
+    except (TypeError, KeyError, IndexError, ValueError) as index_exc:
+        try:
+            return getattr(bar, name)
+        except AttributeError as attribute_exc:
+            raise index_exc from attribute_exc
 
 
 def list_symbols(connection: MT5Connection) -> list[str]:
@@ -99,7 +128,18 @@ def get_rates(
     """Read historical OHLCV bars for a symbol/timeframe. Read-only.
 
     Raises `MarketDataUnavailableError` if the API returns `None` (an
-    error); an empty result (genuinely no bars) returns `[]`."""
+    error); an empty result (genuinely no bars) returns `[]`.
+
+    Bugfix (`jd-fix-round-5`, FIX-5, trivial nit): a real `copy_rates_
+    from_pos()` result is a numpy structured array, so `_bar_field()`
+    yields numpy scalar types (`np.int64`/`np.float64`), not the native
+    `float`/`int` `RateBar` declares (see `mt5client.types`). `RateBar`
+    is a frozen dataclass -- it does not coerce -- so a numpy scalar
+    would otherwise ride along silently; harmless today, but it would
+    stringify oddly under `json.dumps(default=str)` (numpy scalar
+    `repr`, not a plain number literal). Each field is coerced to its
+    declared Python type here, at the single construction site, rather
+    than widening `RateBar`'s own field types."""
     raw = connection.api.copy_rates_from_pos(symbol, timeframe, start_pos, count)
     if raw is None:
         code, message = connection.api.last_error()
@@ -108,12 +148,12 @@ def get_rates(
         )
     return [
         RateBar(
-            time=_bar_field(bar, "time"),
-            open=_bar_field(bar, "open"),
-            high=_bar_field(bar, "high"),
-            low=_bar_field(bar, "low"),
-            close=_bar_field(bar, "close"),
-            tick_volume=_bar_field(bar, "tick_volume"),
+            time=float(_bar_field(bar, "time")),
+            open=float(_bar_field(bar, "open")),
+            high=float(_bar_field(bar, "high")),
+            low=float(_bar_field(bar, "low")),
+            close=float(_bar_field(bar, "close")),
+            tick_volume=int(_bar_field(bar, "tick_volume")),
         )
         for bar in raw
     ]

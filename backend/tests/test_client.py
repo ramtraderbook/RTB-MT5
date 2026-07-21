@@ -273,6 +273,23 @@ class TestGetRatesRowMapping:
         assert int(rates[0].tick_volume) == 100
         assert int(rates[1].time) == 1_700_000_060
 
+        # Bugfix (`jd-fix-round-5`, FIX-5, trivial nit): `RateBar` is a
+        # frozen dataclass -- it does NOT coerce -- so mapping a REAL
+        # numpy structured array's rows without an explicit cast leaves
+        # numpy scalar types (`np.int64`/`np.float64`) riding inside a
+        # dataclass declared `float`/`int`. `np.float64` happens to
+        # subclass the builtin `float` (so a bare `isinstance(x, float)`
+        # would NOT catch this), so `type(x) is float`/`type(x) is int`
+        # (exact type identity, not subclass-tolerant `isinstance`) is
+        # the assertion that actually proves native coercion happened.
+        for rate in rates:
+            assert type(rate.time) is float, type(rate.time)
+            assert type(rate.open) is float, type(rate.open)
+            assert type(rate.high) is float, type(rate.high)
+            assert type(rate.low) is float, type(rate.low)
+            assert type(rate.close) is float, type(rate.close)
+            assert type(rate.tick_volume) is int, type(rate.tick_volume)
+
     def test_maps_plain_attribute_object_rows(self, fake_mt5: FakeMT5) -> None:
         """The attribute-access fallback still works for a namedtuple-ish
         row object (no index access)."""
@@ -289,6 +306,70 @@ class TestGetRatesRowMapping:
         assert len(rates) == 1
         assert rates[0].time == 1_700_000_000
         assert rates[0].close == 1.15
+
+
+class TestBarFieldSurfacesOriginalExceptionOnDoubleFailure:
+    """Bugfix (`jd-fix-round-5`, FIX-4, trivial nit; simplified
+    `jd-fix-round-6`, R2-4): when a rate row matches NEITHER the
+    index-access shape (dict/`numpy.void`) NOR the attribute-access
+    shape (namedtuple-ish/plain object) -- e.g. `bar` is `None`, or a
+    `numpy.void` row missing the requested structured field -- the
+    original, more-diagnostic index-access exception used to be
+    silently replaced by the fallback's bare `AttributeError`.
+    `_bar_field()` now re-raises the ORIGINAL exception OBJECT itself
+    (not a reconstructed one), chained with the attribute failure as
+    its cause -- bulletproof regardless of the caught exception type's
+    constructor shape (R2-4: the prior `type(index_exc)(msg)`
+    reconstruction could itself raise `TypeError` for a non-single-
+    message exception constructor), and the real original message
+    survives verbatim."""
+
+    def test_broken_row_object_raises_the_original_index_error_chained(self) -> None:
+        from rtb.mt5client.market import _bar_field
+
+        with pytest.raises(TypeError) as exc_info:
+            _bar_field(None, "time")
+
+        # The re-raised exception IS the original `None[name]` index-
+        # access `TypeError` object -- its own message is whatever that
+        # access itself produced, unmodified.
+        assert "subscriptable" in str(exc_info.value)
+        assert exc_info.value.__cause__ is not None
+        assert isinstance(exc_info.value.__cause__, AttributeError)
+        # The field name is still visible via the CHAINED attribute-
+        # access cause's own message, even though the re-raised
+        # index-access exception's own text does not itself mention it.
+        assert "time" in str(exc_info.value.__cause__)
+
+    def test_numpy_void_missing_field_raises_the_original_value_error_chained(self) -> None:
+        """A `numpy.void` row genuinely missing the requested structured
+        field raises `ValueError` on index access (`no field of name
+        ...`) -- `_bar_field()` must re-raise THAT ORIGINAL `ValueError`
+        object, verbatim, chained with the `numpy.void` attribute-access
+        `AttributeError` as its cause. Proves `ValueError` staying in
+        the caught set is not just dead code."""
+        import numpy as np
+
+        from rtb.mt5client.market import _bar_field
+
+        dtype = [("time", "<i8"), ("open", "<f8")]
+        row = np.array([(1, 1.0)], dtype=dtype)[0]
+
+        with pytest.raises(ValueError) as exc_info:
+            _bar_field(row, "close")
+
+        assert "close" in str(exc_info.value)
+        assert exc_info.value.__cause__ is not None
+        assert isinstance(exc_info.value.__cause__, AttributeError)
+
+    def test_get_rates_propagates_the_diagnostic_error_for_a_broken_row(
+        self, fake_mt5: FakeMT5
+    ) -> None:
+        fake_mt5.copy_rates_from_pos = lambda *a, **k: [None]
+        conn = _connected(fake_mt5)
+
+        with pytest.raises(TypeError, match="subscriptable"):
+            market.get_rates(conn, "EURUSD", 1, 0, 1)
 
 
 class TestNoWriteTradeMethodsExist:

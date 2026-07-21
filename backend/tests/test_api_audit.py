@@ -758,6 +758,67 @@ class TestGenericErrorDetailAndServerSideLogging:
         assert body["detail"] == "audit account information unavailable"
         assert body["error"] == "AccountInfoUnavailableError"
 
+    def test_history_unavailable_error_maps_to_generic_502(
+        self, db_path: Path, registry_path: Path
+    ) -> None:
+        """Bugfix, `jd-fix-round-5` FIX-1(b): `HistoryUnavailableError`
+        (and its `MarketDataUnavailableError` counterpart) now has a
+        registered `app.py` handler mapping it to a generic 502, mirroring
+        `AccountInfoUnavailableError` above -- defense-in-depth for any
+        consumer path that still lets it propagate uncaught.
+
+        NOT triggerable through the real `POST /audits/run` route any
+        more: `rtb.audit.runner.run_audit()` itself now catches
+        `HistoryUnavailableError` around its `get_deals()` call and folds
+        it into a persisted BLOCKED `AuditResult` (200 response, verdict
+        BLOCKED) -- see `TestHistoryUnavailableBlocks` in
+        `test_audit_runner.py` for that path's own coverage. Proven here
+        instead via a throwaway probe route mounted on the SAME real
+        `FastAPI` app instance this test's `TestClient` serves, which
+        exercises the actual registered exception handler through a
+        genuine HTTP request/response cycle rather than reaching into
+        `app.exception_handlers` as a bare dict."""
+        from rtb.mt5client.history import HistoryUnavailableError
+
+        fake_mt5 = _sound_fake_mt5()
+        client = _client(db_path, registry_path, fake_mt5)
+        app = client.app
+
+        @app.get("/_test_only/raise_history_unavailable")
+        def _raise_history_unavailable() -> None:
+            raise HistoryUnavailableError("synthetic IPC failure (jd-fix-round-5 test only)")
+
+        response = client.get("/_test_only/raise_history_unavailable")
+
+        assert response.status_code == 502
+        body = response.json()
+        assert body["detail"] == "audit history data unavailable"
+        assert body["error"] == "HistoryUnavailableError"
+
+    def test_market_data_unavailable_error_maps_to_generic_502(
+        self, db_path: Path, registry_path: Path
+    ) -> None:
+        """`jd-fix-round-6`, R2-5: the sibling `MarketDataUnavailableError`
+        handler registered alongside `HistoryUnavailableError` above was
+        left untested -- mirrors the same throwaway-probe-route technique
+        for `MarketDataUnavailableError` specifically."""
+        from rtb.mt5client.market import MarketDataUnavailableError
+
+        fake_mt5 = _sound_fake_mt5()
+        client = _client(db_path, registry_path, fake_mt5)
+        app = client.app
+
+        @app.get("/_test_only/raise_market_data_unavailable")
+        def _raise_market_data_unavailable() -> None:
+            raise MarketDataUnavailableError("synthetic IPC failure (jd-fix-round-6 test only)")
+
+        response = client.get("/_test_only/raise_market_data_unavailable")
+
+        assert response.status_code == 502
+        body = response.json()
+        assert body["detail"] == "audit market data unavailable"
+        assert body["error"] == "MarketDataUnavailableError"
+
     def test_403_detail_stays_descriptive(
         self, db_path: Path, registry_path: Path
     ) -> None:

@@ -19,7 +19,12 @@ from pydantic import BaseModel, ConfigDict
 
 from rtb.registry.models import TerminalConfig
 
-__all__ = ["DuplicateTerminalIdError", "TerminalRegistry", "load_registry"]
+__all__ = [
+    "DuplicateRegistryKeyError",
+    "DuplicateTerminalIdError",
+    "TerminalRegistry",
+    "load_registry",
+]
 
 
 class DuplicateTerminalIdError(ValueError):
@@ -30,6 +35,99 @@ class DuplicateTerminalIdError(ValueError):
     another with the SAME id — `get(id)` and iteration would disagree on
     which terminal that id refers to. Reject the ambiguity at load time
     instead of resolving it arbitrarily."""
+
+
+class DuplicateRegistryKeyError(ValueError):
+    """Raised when the SAME scalar mapping key appears twice in one YAML
+    mapping node anywhere in the registry document (a duplicated
+    top-level key, e.g. two `terminals:` blocks, or a duplicated key
+    WITHIN one terminal entry, e.g. two `id:` lines under the same `-`
+    list item) -- INCLUDING a duplicate hidden inside a YAML merge
+    anchor's own mapping.
+
+    Bugfix (`jd-fix-round-5`, FIX-3, hardening): plain `yaml.safe_load`
+    resolves duplicate mapping keys last-writer-wins BEFORE this
+    module's own validation ever runs -- the last value silently wins
+    and every earlier one is dropped with no error. This is a distinct
+    ambiguity from `DuplicateTerminalIdError` above, which only catches
+    two DISTINCT list entries sharing an `id` value; a duplicate key
+    inside a SINGLE mapping node (top-level or nested) never reaches
+    that check at all, because pydantic only ever sees the one
+    surviving value. Fail closed here instead, at parse time, via
+    `_assert_unique_scalar_keys()` below.
+
+    Bugfix (`jd-fix-round-6`, R2-1): a YAML merge key (`<<: *anchor`) is
+    NOT treated as a duplicate here, even when repeated or combined with
+    a genuine key. A genuinely complex/unhashable mapping key (e.g.
+    `? [a, b]`) is also NOT raised as `DuplicateRegistryKeyError` -- it
+    surfaces instead as PyYAML's own documented `yaml.YAMLError` (a
+    `ConstructorError`).
+
+    Bugfix (`jd-fix-round-7`, R2-6, a REAL hole the `jd-fix-round-6`
+    R2-1 merge-key support opened): duplicate detection used to run
+    inside a `construct_mapping()` override, but PyYAML's
+    `flatten_mapping()` splices a merge anchor's raw key/value pairs
+    into the host node WITHOUT routing the anchor's OWN mapping through
+    `construct_mapping()`, so a literal duplicate key inside an inline
+    merge anchor (`<<: &base {mode: research, mode: audit_readonly}`)
+    silently collapsed last-writer-wins. Detection now runs over the
+    COMPOSED node tree instead (`_assert_unique_scalar_keys()`), which
+    visits every mapping node -- including merge-anchor value nodes --
+    regardless of how PyYAML later resolves the merge."""
+
+
+_MERGE_KEY_TAG = "tag:yaml.org,2002:merge"
+
+
+def _assert_unique_scalar_keys(node: yaml.Node, _visited: set[int] | None = None) -> None:
+    """Recursively verify that no mapping node in the COMPOSED YAML node
+    tree has the same scalar key twice, raising `DuplicateRegistryKeyError`
+    on the first collision.
+
+    Runs on the node tree from `yaml.compose()` -- BEFORE construction --
+    rather than inside a loader's `construct_mapping()`. That placement
+    is deliberate (`jd-fix-round-7`, R2-6): PyYAML's `flatten_mapping()`
+    resolves a `<<: *anchor` merge by splicing the anchor's raw
+    (key, value) node pairs directly into the host mapping, so the
+    anchor's OWN mapping is never handed to `construct_mapping()` and a
+    duplicate key literally written inside an inline merge anchor would
+    otherwise escape every check. Walking the composed node tree instead
+    visits every `MappingNode` -- host mappings, nested list-item
+    mappings, AND merge-anchor value nodes -- uniformly.
+
+    Duplicate keys are compared by raw scalar text (`ScalarNode.value`),
+    which is exactly right for a registry whose keys are all plain
+    strings (`id`/`path`/`mode`/`terminals`). The structural merge key
+    (`<<`) is never itself dedup-checked (a mapping may legitimately
+    carry one), but its value node IS descended into. A non-scalar
+    (complex/unhashable) key is left for `yaml.safe_load()` to reject
+    with its own documented `ConstructorError`. `_visited` guards against
+    re-scanning a shared anchor node (and against a self-referential
+    anchor recursing forever)."""
+    if _visited is None:
+        _visited = set()
+    if id(node) in _visited:
+        return
+    _visited.add(id(node))
+
+    if isinstance(node, yaml.MappingNode):
+        seen: set[str] = set()
+        for key_node, value_node in node.value:
+            if isinstance(key_node, yaml.ScalarNode) and key_node.tag != _MERGE_KEY_TAG:
+                key = key_node.value
+                if key in seen:
+                    raise DuplicateRegistryKeyError(
+                        f"duplicate key {key!r} at line {key_node.start_mark.line + 1} "
+                        "in the registry document; yaml.safe_load would otherwise "
+                        "resolve this last-writer-wins and silently drop the "
+                        "earlier value -- refusing to guess which one was intended."
+                    )
+                seen.add(key)
+            _assert_unique_scalar_keys(key_node, _visited)
+            _assert_unique_scalar_keys(value_node, _visited)
+    elif isinstance(node, yaml.SequenceNode):
+        for item_node in node.value:
+            _assert_unique_scalar_keys(item_node, _visited)
 
 
 class _RegistryFile(BaseModel):
@@ -112,12 +210,33 @@ def load_registry(path: str | Path) -> TerminalRegistry:
     unknown `mode`, a missing required field, a rejected credential
     field, or a malformed shape (a non-mapping document, a scalar
     `terminals` value, a scalar list entry, or a non-string `path`).
-    Raises `DuplicateTerminalIdError` if two entries share an `id`. Never
-    treats a declared terminal's own `path` being absent from this
-    machine's filesystem as a load-time error — that presence is
-    recorded as each entry's `installed` flag instead.
+    Raises `DuplicateTerminalIdError` if two entries share an `id`.
+    Raises `DuplicateRegistryKeyError` (`jd-fix-round-5`, FIX-3) if the
+    SAME scalar key appears twice in one YAML mapping node -- a
+    duplicated top-level key, a duplicated key within one terminal entry
+    (e.g. two `id:` lines under the same list item), or a duplicate key
+    hidden inside a YAML merge anchor (`jd-fix-round-7`, R2-6) -- caught
+    over the composed node tree, before last-writer-wins collapse would
+    otherwise hide it from every check below. A YAML merge key
+    (`<<: *anchor`) is fully supported and never treated as a duplicate,
+    exactly like plain `yaml.safe_load` (`jd-fix-round-6`, R2-1). A
+    genuinely complex/unhashable mapping key (e.g. `? [a, b]`) surfaces
+    as PyYAML's own `yaml.YAMLError` (a `ConstructorError`), not
+    `DuplicateRegistryKeyError` and not this function's
+    `pydantic.ValidationError`. Never treats a declared terminal's own
+    `path` being absent from this machine's filesystem as a load-time
+    error — that presence is recorded as each entry's `installed` flag
+    instead.
     """
-    parsed = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    text = Path(path).read_text(encoding="utf-8")
+    # Duplicate-key detection runs over the COMPOSED node tree (before
+    # construction) so it sees duplicates inside merge anchors too -- see
+    # `_assert_unique_scalar_keys()`. `compose()` and `safe_load()` parse
+    # the same text; a parse-level error surfaces identically from either.
+    composed = yaml.compose(text, Loader=yaml.SafeLoader)
+    if composed is not None:
+        _assert_unique_scalar_keys(composed)
+    parsed = yaml.safe_load(text)
     if parsed is None:
         parsed = {}
 

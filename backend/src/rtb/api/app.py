@@ -10,11 +10,23 @@ Exception handlers map domain errors to the HTTP status taxonomy design
 decision "HTTP Error Taxonomy": `ApprovedPackageNotFoundError` -> 404;
 `TerminalModeRejectedError` (PR2, a KNOWN terminal id whose registry
 mode is not `audit_readonly`) -> 403; `TerminalNotInstalledError` /
-`TerminalConnectFailedError` -> 503; `AccountInfoUnavailableError` ->
-502. An UNKNOWN terminal id is a plain `KeyError` from
-`TerminalRegistry.get()`, translated locally at the call site (see FIX-3
-below) to 404 -- it never reaches `TerminalModeRejectedError`, which is
-only raised once the terminal HAS been found and its mode checked.
+`TerminalConnectFailedError` -> 503; `AccountInfoUnavailableError` /
+`HistoryUnavailableError` / `MarketDataUnavailableError` -> 502. An
+UNKNOWN terminal id is a plain `KeyError` from `TerminalRegistry.get()`,
+translated locally at the call site (see FIX-3 below) to 404 -- it never
+reaches `TerminalModeRejectedError`, which is only raised once the
+terminal HAS been found and its mode checked.
+
+Bugfix, `jd-fix-round-5` FIX-1(b): `HistoryUnavailableError` (raised by
+`mt5client.history.get_deals()` on an MT5 IPC `None` return) and
+`MarketDataUnavailableError` (the analogous signal from
+`mt5client.market`) had NO registered handler here. `run_audit()` itself
+now catches `HistoryUnavailableError` and folds it into a persisted
+BLOCKED `AuditResult` (see `rtb.audit.runner`'s own fix), so this route
+handler is defense-in-depth for any OTHER consumer path that still lets
+either exception propagate uncaught -- without it, such a path fell
+through to a bare, diagnostic-leaking HTTP 500 instead of the same
+generic 502 shape `AccountInfoUnavailableError` already gets.
 
 Bugfix, `jd-fix-round-1` FIX-3: this factory deliberately does NOT
 register a blanket handler for the builtin `KeyError` (it did, prior to
@@ -75,6 +87,8 @@ from rtb.api.routes.packages import router as packages_router
 from rtb.audit.errors import ApprovedPackageNotFoundError
 from rtb.mt5client.account import AccountInfoUnavailableError
 from rtb.mt5client.connection import TerminalConnectFailedError, TerminalNotInstalledError
+from rtb.mt5client.history import HistoryUnavailableError
+from rtb.mt5client.market import MarketDataUnavailableError
 
 __all__ = ["TerminalModeRejectedError", "create_app"]
 
@@ -178,6 +192,17 @@ def create_app(settings: ApiSettings) -> FastAPI:
     app.add_exception_handler(
         AccountInfoUnavailableError,
         _json_error_handler(502, public_detail="audit account information unavailable"),
+    )
+    # Bugfix, `jd-fix-round-5` FIX-1(b): defense-in-depth 502 mappings for
+    # any consumer path that still lets these two escape uncaught -- see
+    # module docstring.
+    app.add_exception_handler(
+        HistoryUnavailableError,
+        _json_error_handler(502, public_detail="audit history data unavailable"),
+    )
+    app.add_exception_handler(
+        MarketDataUnavailableError,
+        _json_error_handler(502, public_detail="audit market data unavailable"),
     )
     # Bugfix, `jd-fix-round-1` FIX-A: these two overrides replace FastAPI's
     # own default handlers for the SAME exception types (`app.exception_handlers`

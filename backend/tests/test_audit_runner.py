@@ -31,7 +31,9 @@ from rtb.audit.errors import ApprovedPackageNotFoundError
 from rtb.audit.runner import run_audit
 from rtb.campaign.approval_gate import freeze_approved_package
 from rtb.campaign.limits import CampaignUsage
+from rtb.mt5client.account import AccountInfoUnavailableError
 from rtb.mt5client.connection import MT5Connection, TerminalConnectionConfig
+from rtb.mt5client.history import HistoryUnavailableError
 from rtb.storage import db
 from rtb.storage.audits import AuditResultRepository
 from rtb.storage.campaigns import (
@@ -312,6 +314,52 @@ def _with_date_aware_history(fake: FakeMT5) -> FakeMT5:
     return fake
 
 
+def _with_none_history(fake: FakeMT5) -> FakeMT5:
+    """Patches `fake.history_deals_get()` (`jd-fix-round-5` FIX-1 test
+    only) to return `None` -- the MT5 IPC-error signal
+    `mt5client.history.get_deals()` maps to `HistoryUnavailableError`
+    (see that module's own docstring). The SHARED `FakeMT5` in
+    `conftest.py` always returns a list; patching just this one instance
+    is enough to prove `run_audit()`'s own handling of that exception
+    without risking the hundreds of OTHER tests across the suite that
+    rely on the default always-return-a-list behavior (mirrors
+    `_with_date_aware_history` above, same rationale)."""
+
+    def _history_deals_get(self: FakeMT5, *args: object, **kwargs: object):
+        self.history_deals_get_calls.append((args, kwargs))
+        return None
+
+    fake.history_deals_get = types.MethodType(_history_deals_get, fake)
+    return fake
+
+
+def _with_none_account_info_after_n_calls(fake: FakeMT5, *, calls_before_failure: int) -> FakeMT5:
+    """Patches `fake.account_info()` (`jd-fix-round-6` R2-2 test only)
+    to answer normally for the first `calls_before_failure` calls, then
+    return `None` (the MT5 IPC-error signal
+    `mt5client.account.get_account_info()` maps to
+    `AccountInfoUnavailableError`) for every call after that.
+
+    `run_audit()` reads `account_info()` TWICE: once early (pre-
+    provenance, at `account_login`/`trade_mode` resolution -- documented
+    to raise, untouched by this fix) and once again, separately, right
+    after the full-history fetch (the balance crosscheck -- this fix's
+    target). `calls_before_failure=1` reproduces the degraded-link
+    scenario where the connection is still good for the FIRST read but
+    has dropped by the SECOND."""
+    call_count = 0
+
+    def _account_info(self: FakeMT5):
+        nonlocal call_count
+        call_count += 1
+        if call_count > calls_before_failure:
+            return None
+        return self._account
+
+    fake.account_info = types.MethodType(_account_info, fake)
+    return fake
+
+
 def _connected(fake_mt5: FakeMT5) -> MT5Connection:
     cfg = TerminalConnectionConfig(path="C:/fake/terminal64.exe", installed=True)
     conn = MT5Connection(api=fake_mt5, cfg=cfg)
@@ -475,6 +523,168 @@ class TestBlockedPaths:
         assert result.verdict == VERDICT_BLOCKED
         assert "trade_count" in result.blocked_reason
         assert len(AuditResultRepository(conn).list_for_package(package.id)) == 1
+
+
+class TestHistoryUnavailableBlocks:
+    """Bugfix (`jd-fix-round-5`, FIX-1, the real regression): commit
+    `2715873` made `mt5client.history.get_deals()` raise
+    `HistoryUnavailableError` when the MT5 API returns `None` (an IPC
+    error). `run_audit()` called `get_deals()` with NO
+    `try`/`except`, AFTER account provenance (`account_login`/
+    `account_kind`) was already resolved -- violating this module's own
+    documented contract that every path past that point "returns a
+    BLOCKED AuditResult, never raises" (see module docstring). Proven
+    here directly: an MT5 IPC failure during the full-history fetch
+    must yield a PERSISTED BLOCKED row, never an uncaught
+    `HistoryUnavailableError` escaping `run_audit()`."""
+
+    def test_history_unavailable_yields_persisted_blocked_row_not_a_raise(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        _, candidate, package = _setup_approved_package(conn, suffix="history_unavailable")
+        fake_mt5 = _with_none_history(_sound_fake_mt5())
+        mt5_conn = _connected(fake_mt5)
+
+        result = run_audit(
+            conn,
+            mt5_conn,
+            candidate_id=candidate.id,
+            terminal_id="darwinex_demo",
+            window_start_utc=_WINDOW_START,
+            window_end_utc=_WINDOW_END,
+            config=_NET_PROFIT_ONLY_CONFIG,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+
+        assert result.verdict == VERDICT_BLOCKED
+        assert result.blocked_reason is not None
+        assert "history unavailable" in result.blocked_reason
+        assert result.deal_count == 0
+        assert result.comparison_json is None
+        rows = AuditResultRepository(conn).list_for_package(package.id)
+        assert len(rows) == 1
+        assert rows[0].id == result.id
+
+    def test_history_unavailable_is_idempotent_like_every_other_blocked_path(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """A second identical audit over the same still-unavailable
+        history returns the SAME persisted row -- exactly like every
+        other BLOCKED path's idempotency guarantee."""
+        _, candidate, package = _setup_approved_package(conn, suffix="history_unavailable_idem")
+
+        first = run_audit(
+            conn,
+            _connected(_with_none_history(_sound_fake_mt5())),
+            candidate_id=candidate.id,
+            terminal_id="darwinex_demo",
+            window_start_utc=_WINDOW_START,
+            window_end_utc=_WINDOW_END,
+            config=_NET_PROFIT_ONLY_CONFIG,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+        second = run_audit(
+            conn,
+            _connected(_with_none_history(_sound_fake_mt5())),
+            candidate_id=candidate.id,
+            terminal_id="darwinex_demo",
+            window_start_utc=_WINDOW_START,
+            window_end_utc=_WINDOW_END,
+            config=_NET_PROFIT_ONLY_CONFIG,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+
+        assert first.id == second.id
+        assert len(AuditResultRepository(conn).list_for_package(package.id)) == 1
+
+    def test_get_deals_itself_raises_history_unavailable_error_on_none(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """Sanity check on the fixture: confirms `_with_none_history()`
+        genuinely reproduces the exact exception `run_audit()` must
+        catch -- proves this test is exercising the real regression, not
+        an unrelated failure mode."""
+        from rtb.mt5client import history as mt5_history
+
+        fake_mt5 = _with_none_history(FakeMT5())
+        mt5_conn = _connected(fake_mt5)
+
+        with pytest.raises(HistoryUnavailableError):
+            mt5_history.get_deals(
+                mt5_conn, datetime.fromtimestamp(0, tz=UTC), datetime.fromtimestamp(1, tz=UTC)
+            )
+
+
+class TestAccountInfoUnavailableAtCrosscheckBlocks:
+    """Bugfix (`jd-fix-round-6`, R2-2): the SECOND `get_account_info()`
+    read -- the balance crosscheck, taken right after the full-history
+    fetch, NOT the first pre-provenance read -- was left unguarded right
+    after `jd-fix-round-5` FIX-1's `get_deals()` guard. A degraded MT5
+    link dropping BETWEEN the history fetch and this second read raised
+    `AccountInfoUnavailableError` straight out of `run_audit()`, AFTER
+    account provenance was already resolved -- contradicting this
+    module's own documented "every OTHER path returns BLOCKED, never
+    raises" contract, which the `jd-fix-round-5` docstring edit had
+    (incorrectly) already claimed as true. Proven here directly: the
+    FIRST `get_account_info()` read still succeeds (provenance resolves
+    normally), only the SECOND one fails."""
+
+    def test_crosscheck_account_info_unavailable_yields_persisted_blocked_row(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        _, candidate, package = _setup_approved_package(conn, suffix="crosscheck_unavailable")
+        fake_mt5 = _with_none_account_info_after_n_calls(
+            _sound_fake_mt5(), calls_before_failure=1
+        )
+        mt5_conn = _connected(fake_mt5)
+
+        result = run_audit(
+            conn,
+            mt5_conn,
+            candidate_id=candidate.id,
+            terminal_id="darwinex_demo",
+            window_start_utc=_WINDOW_START,
+            window_end_utc=_WINDOW_END,
+            config=_NET_PROFIT_ONLY_CONFIG,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+
+        assert result.verdict == VERDICT_BLOCKED
+        assert result.blocked_reason is not None
+        assert "account info unavailable at balance crosscheck" in result.blocked_reason
+        assert result.deal_count == 0
+        assert result.comparison_json is None
+        rows = AuditResultRepository(conn).list_for_package(package.id)
+        assert len(rows) == 1
+        assert rows[0].id == result.id
+
+    def test_first_pre_provenance_read_is_untouched_and_still_raises(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """The FIRST `get_account_info()` read (pre-provenance) must
+        stay documented-to-raise, unaffected by this fix -- reproduced
+        here by failing on the VERY FIRST call (`calls_before_failure=0`),
+        which must raise BEFORE any persistence, never a BLOCKED row."""
+        _, candidate, package = _setup_approved_package(
+            conn, suffix="crosscheck_first_read_untouched"
+        )
+        fake_mt5 = _with_none_account_info_after_n_calls(
+            _sound_fake_mt5(), calls_before_failure=0
+        )
+        mt5_conn = _connected(fake_mt5)
+
+        with pytest.raises(AccountInfoUnavailableError):
+            run_audit(
+                conn,
+                mt5_conn,
+                candidate_id=candidate.id,
+                terminal_id="darwinex_demo",
+                window_start_utc=_WINDOW_START,
+                window_end_utc=_WINDOW_END,
+                config=_NET_PROFIT_ONLY_CONFIG,
+                now_utc="2020-06-01T00:00:00Z",
+            )
+        assert len(AuditResultRepository(conn).list_for_package(package.id)) == 0
 
 
 class TestIdempotentReRun:
