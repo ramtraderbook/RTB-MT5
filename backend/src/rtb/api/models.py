@@ -34,6 +34,7 @@ from rtb.storage.campaigns import (
 __all__ = [
     "ApprovedPackageResponse",
     "AuditResultResponse",
+    "AuditRunRequest",
     "CampaignResponse",
     "CandidateDetailResponse",
     "CandidateResponse",
@@ -274,3 +275,16 @@ class AuditResultResponse(BaseModel):
             deal_count=result.deal_count,
             recorded_at_utc=result.recorded_at_utc,
         )
+
+
+class AuditRunRequest(BaseModel):
+    """Request body for `POST /audits/run` (PR2, design "Audit Execution
+    Flow"). All four fields are required -- FastAPI/pydantic returns 422
+    before any connection attempt when one is missing or the wrong type
+    (spec `web-api`, scenario "Missing required input yields a 4xx
+    response")."""
+
+    terminal_id: str
+    candidate_id: int
+    window_start_utc: str
+    window_end_utc: str

@@ -19,20 +19,15 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from rtb.api.deps import ApiSettings
+from rtb.api.errors import TerminalModeRejectedError
+from rtb.api.routes.audits import router as audits_router
 from rtb.api.routes.campaigns import router as campaigns_router
+from rtb.api.routes.packages import router as packages_router
 from rtb.audit.errors import ApprovedPackageNotFoundError
 from rtb.mt5client.account import AccountInfoUnavailableError
 from rtb.mt5client.connection import TerminalConnectFailedError, TerminalNotInstalledError
 
 __all__ = ["TerminalModeRejectedError", "create_app"]
-
-
-class TerminalModeRejectedError(Exception):
-    """Raised by the audit-execution route (PR2) when the named
-    terminal's registry mode is not `audit_readonly`, or the terminal id
-    is unknown to the registry -- both refused BEFORE any MT5 connection
-    attempt (spec `web-api`, requirement "Audit-Execution Endpoint
-    Validates Terminal Mode Before Connecting")."""
 
 
 def _json_error_handler(status_code: int):
@@ -52,6 +47,8 @@ def create_app(settings: ApiSettings) -> FastAPI:
     app.state.settings = settings
 
     app.include_router(campaigns_router)
+    app.include_router(packages_router)
+    app.include_router(audits_router)
 
     app.add_exception_handler(KeyError, _json_error_handler(404))
     app.add_exception_handler(ApprovedPackageNotFoundError, _json_error_handler(404))
