@@ -406,6 +406,94 @@ class TestApiModuleCoveredByStructuralScan:
         )
 
 
+class TestPortfolioModuleCoveredByStructuralScan:
+    """Change `phase-8d-skfolio-portfolio`: mirrors
+    `TestAuditModuleCoveredByStructuralScan`/`TestApiModuleCoveredByStructuralScan`
+    for the new `rtb/portfolio/` package tree (spec `portfolio-selection`,
+    requirement "No trade surface" -- `rtb.portfolio` never defines,
+    imports, or exposes an order/position-mutation method, and introduces
+    no `Capability`/`MODE_CAPABILITIES` change)."""
+
+    def test_portfolio_package_files_are_included_in_the_scanned_set(self) -> None:
+        portfolio_dir = _REPO_RTB_SRC / "portfolio"
+        scanned_files = _scan_target_py_files(_REPO_RTB_SRC)
+        portfolio_files = {p for p in scanned_files if portfolio_dir in p.parents}
+
+        assert portfolio_files, (
+            f"expected the structural scan over {_REPO_RTB_SRC} to include files under "
+            f"{portfolio_dir}, but found none -- the scan target list no longer covers "
+            "rtb.portfolio"
+        )
+        expected = {
+            portfolio_dir / name
+            for name in ("__init__.py", "models.py", "returns.py", "selector.py")
+        }
+        assert expected <= portfolio_files
+
+    def test_rtb_portfolio_defines_no_forbidden_symbol(self) -> None:
+        portfolio_dir = _REPO_RTB_SRC / "portfolio"
+        offending: list[str] = []
+        for py_file in portfolio_dir.rglob("*.py"):
+            text = py_file.read_text(encoding="utf-8")
+            for pattern in _FORBIDDEN_MT5_PATTERNS:
+                if pattern.search(text):
+                    offending.append(f"{py_file}: matches {pattern.pattern!r}")
+        assert not offending, "\n".join(offending)
+
+    def test_rtb_portfolio_introduces_no_capability_enum_or_mode_capabilities_change(
+        self,
+    ) -> None:
+        """Imports `rtb.portfolio` first, then re-checks
+        `Capability`/`MODE_CAPABILITIES` against the SAME baseline every
+        other test in this file pins -- no diff introduced."""
+        import rtb.portfolio  # noqa: F401
+
+        for member in Capability:
+            assert not _FORBIDDEN_NAME_PATTERN.search(member.name), member.name
+            assert not _FORBIDDEN_NAME_PATTERN.search(member.value), member.value
+        for mode, capabilities in MODE_CAPABILITIES.items():
+            for capability in capabilities:
+                assert not _FORBIDDEN_NAME_PATTERN.search(capability.value), (mode, capability)
+
+    def test_rtb_portfolio_never_imports_engine_or_gate_mutation_modules(self) -> None:
+        """`rtb.portfolio` MUST call `rtb.analytics`/`rtb.storage` only as
+        read-only dependencies (spec `portfolio-selection`, requirement
+        "Non-invasive dependency on analytics and storage") -- never
+        `rtb.campaign` (the gates/state machine), `rtb.robustness`,
+        `rtb.walkforward`, `rtb.sensitivity`, `rtb.tester` (the engine/
+        gate-mutation surfaces), nor `rtb.permissions`/`rtb.mcp`/
+        `rtb.mt5client`."""
+        portfolio_dir = _REPO_RTB_SRC / "portfolio"
+        forbidden_imports = re.compile(
+            r"^\s*(from|import)\s+rtb\."
+            r"(campaign|robustness|walkforward|sensitivity|tester|permissions|mcp|mt5client)\b",
+            re.MULTILINE,
+        )
+        offending: list[str] = []
+        for py_file in portfolio_dir.rglob("*.py"):
+            text = py_file.read_text(encoding="utf-8")
+            if forbidden_imports.search(text):
+                offending.append(str(py_file))
+        assert not offending, "\n".join(offending)
+
+    def test_no_order_placement_symbol_anywhere_under_rtb_portfolio(self) -> None:
+        """Targeted assertion (task 7.1) that the existing whole-tree
+        forbidden-symbol source scan
+        (`TestNoTradeCapabilityExists.test_no_trade_mutation_call_anywhere_under_rtb_source`)
+        genuinely covers `rtb/portfolio` -- not a duplicate scan, a proof
+        that this package's own files are among the ones already scanned
+        and clean."""
+        portfolio_dir = _REPO_RTB_SRC / "portfolio"
+        scanned_files = _scan_target_py_files(_REPO_RTB_SRC)
+        portfolio_files = {p for p in scanned_files if portfolio_dir in p.parents}
+        assert portfolio_files
+
+        for py_file in portfolio_files:
+            text = py_file.read_text(encoding="utf-8")
+            for pattern in _FORBIDDEN_MT5_PATTERNS:
+                assert not pattern.search(text), f"{py_file}: matches {pattern.pattern!r}"
+
+
 class TestParametrizedProofAcrossAllFourTerminals:
     """Spec scenario: Parametrized proof across all registered terminals —
     a pytest suite introspects each constructed tool registry and

@@ -5,11 +5,7 @@ minimum-variance selector recommending capital-allocation weights (spec
 `portfolio-selection`).
 
 It never executes, places, or mutates trades/orders; it only reads via
-`rtb.analytics`/`rtb.storage` and outputs weights + diagnostics.
-
-PR1 of 2 (design.md `Migration / Rollout`, 400-line budget split):
-returns/alignment only. `select_portfolio` lands in PR2, alongside its
-`skfolio` dependency."""
+`rtb.analytics`/`rtb.storage` and outputs weights + diagnostics."""
 
 from __future__ import annotations
 
@@ -20,6 +16,7 @@ from rtb.portfolio.models import (
     ReturnSeries,
 )
 from rtb.portfolio.returns import align_return_matrix, build_return_series
+from rtb.portfolio.selector import select_portfolio
 
 __all__ = [
     "AlignedReturns",
@@ -28,4 +25,5 @@ __all__ = [
     "ReturnSeries",
     "align_return_matrix",
     "build_return_series",
+    "select_portfolio",
 ]

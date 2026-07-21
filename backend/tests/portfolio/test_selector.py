@@ -1,0 +1,106 @@
+"""Tests for `rtb.portfolio.selector` (spec `portfolio-selection`,
+requirement "Deterministic minimum-variance weight selection")."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from rtb.portfolio import AlignedReturns, PortfolioError
+from rtb.portfolio import selector as selector_module
+from rtb.portfolio.selector import select_portfolio
+
+_TWELVE_MONTHS = tuple(f"2025-{month:02d}" for month in range(1, 13))
+
+
+def _aligned(matrix: np.ndarray, asset_ids: tuple[str, ...]) -> AlignedReturns:
+    months = _TWELVE_MONTHS[: matrix.shape[0]]
+    return AlignedReturns(asset_ids=asset_ids, months=months, matrix=matrix)
+
+
+class TestSelectPortfolioClosedForm:
+    def test_two_uncorrelated_assets_match_closed_form_min_variance_weights(self) -> None:
+        # Two orthogonal +/-1 patterns (zero sample covariance), scaled to
+        # give asset "b" 4x the variance of asset "a". Closed-form
+        # unconstrained minimum-variance weights for uncorrelated assets:
+        # w_a = var_b / (var_a + var_b) = 0.8, w_b = var_a / (var_a + var_b) = 0.2.
+        pattern_a = [1, -1, 1, -1, 1, -1, 1, -1, 1, -1, 1, -1]
+        pattern_b = [1, 1, -1, -1, 1, 1, -1, -1, 1, 1, -1, -1]
+        column_a = [0.01 * value for value in pattern_a]
+        column_b = [0.02 * value for value in pattern_b]
+        matrix = np.array([column_a, column_b], dtype=np.float64).T
+
+        allocation = select_portfolio(_aligned(matrix, ("a", "b")))
+
+        assert allocation.weights == pytest.approx((0.8, 0.2), abs=1e-2)
+
+    def test_weights_sum_to_one(self) -> None:
+        rng = np.random.default_rng(20260720)
+        matrix = rng.normal(0.0, 0.02, size=(24, 3))
+
+        allocation = select_portfolio(_aligned(matrix, ("a", "b", "c")))
+
+        assert sum(allocation.weights) == pytest.approx(1.0, abs=1e-9)
+        assert all(weight >= 0.0 for weight in allocation.weights)
+
+
+class TestSelectPortfolioDeterminism:
+    def test_double_fit_on_identical_input_is_exactly_equal(self) -> None:
+        rng = np.random.default_rng(42)
+        matrix = rng.normal(0.0, 0.02, size=(18, 4))
+        aligned = _aligned(matrix, ("a", "b", "c", "d"))
+
+        first = select_portfolio(aligned)
+        second = select_portfolio(aligned)
+
+        assert np.array_equal(np.array(first.weights), np.array(second.weights))
+        assert first.variance == second.variance
+        assert first.volatility == second.volatility
+        assert first.risk_contributions == second.risk_contributions
+
+
+class TestSelectPortfolioDegenerateFailClosed:
+    def test_single_asset_raises(self) -> None:
+        matrix = np.ones((12, 1), dtype=np.float64) * 0.01
+
+        with pytest.raises(PortfolioError, match="at least 2 assets"):
+            select_portfolio(_aligned(matrix, ("a",)))
+
+    def test_single_observation_raises(self) -> None:
+        matrix = np.array([[0.01, 0.02]], dtype=np.float64)
+
+        with pytest.raises(PortfolioError, match="at least 2 monthly observations"):
+            select_portfolio(_aligned(matrix, ("a", "b")))
+
+    def test_duplicated_column_singular_covariance_raises(self) -> None:
+        rng = np.random.default_rng(7)
+        column = rng.normal(0.0, 0.02, size=12)
+        matrix = np.column_stack([column, column])
+
+        with pytest.raises(PortfolioError, match="singular"):
+            select_portfolio(_aligned(matrix, ("a", "b")))
+
+    def test_constant_zero_variance_column_raises(self) -> None:
+        rng = np.random.default_rng(11)
+        column_a = rng.normal(0.0, 0.02, size=12)
+        column_b = np.zeros(12, dtype=np.float64)
+        matrix = np.column_stack([column_a, column_b])
+
+        with pytest.raises(PortfolioError, match="singular"):
+            select_portfolio(_aligned(matrix, ("a", "b")))
+
+
+class TestSelectPortfolioSolverFailureWrapped:
+    def test_solver_exception_is_wrapped_as_portfolio_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        rng = np.random.default_rng(3)
+        matrix = rng.normal(0.0, 0.02, size=(12, 2))
+
+        def _boom(self: object, X: object, y: object = None) -> None:
+            raise RuntimeError("solver exploded")
+
+        monkeypatch.setattr(selector_module.MeanRisk, "fit", _boom)
+
+        with pytest.raises(PortfolioError, match="solver failed"):
+            select_portfolio(_aligned(matrix, ("a", "b")))

@@ -1,0 +1,143 @@
+"""skfolio minimum-variance portfolio selector (design `Design: Phase
+8d`, spec `portfolio-selection`, requirement "Deterministic
+minimum-variance weight selection").
+
+The SOLE `skfolio` import site in `rtb.portfolio` -- every other module
+in this package is plain numpy/pandas. Verified against the REAL
+installed API (`skfolio==0.20.1`, `clarabel==0.11.1`) rather than
+assumed:
+
+- `from skfolio.optimization import MeanRisk, ObjectiveFunction`
+- `from skfolio import RiskMeasure`
+- `MeanRisk(..., solver="CLARABEL", solver_params={})` is accepted; the
+  fitted estimator exposes weights as `weights_`, a `numpy.ndarray` in
+  the SAME column order as the input `pandas.DataFrame`.
+- skfolio's own default prior estimator silently REPAIRS a
+  non-positive-definite sample covariance (nearest-PSD clipping,
+  `UserWarning`) rather than raising -- this module therefore never
+  relies on skfolio to detect a singular/near-singular covariance; the
+  eigenvalue guard below runs on our OWN `np.cov(...)` first and always
+  fails closed before skfolio ever sees the data.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+from skfolio import RiskMeasure
+from skfolio.optimization import MeanRisk, ObjectiveFunction
+
+from rtb.portfolio.models import AlignedReturns, PortfolioAllocation, PortfolioError
+
+__all__ = ["select_portfolio"]
+
+# Design decision "Degenerate fail-closed": `min(eigvalsh(Σ)) <=
+# _MIN_EIGENVALUE_FRACTION * max(1.0, max_eig)` covers singular/
+# zero-variance/duplicated-series/T<=N covariance matrices.
+_MIN_EIGENVALUE_FRACTION = 1e-12
+
+# Design decision "Weights hygiene": fail if any w_i is materially
+# negative or the raw solver sum drifts meaningfully from 1.0; otherwise
+# clip to [0, inf) and renormalize to an exact sum-to-1 allocation.
+_WEIGHT_NEGATIVE_TOLERANCE = -1e-8
+_WEIGHT_SUM_TOLERANCE = 1e-6
+
+
+def select_portfolio(aligned: AlignedReturns) -> PortfolioAllocation:
+    """Deterministic minimum-variance weight selection over `aligned`'s
+    T×N return matrix. Pinned `solver="CLARABEL"`; no seed anywhere in
+    this call -- identical `aligned` input always produces identical
+    output (spec `portfolio-selection`, scenario "Deterministic weights
+    on fixed input").
+
+    Fails closed (`PortfolioError`) on:
+    - fewer than 2 assets or fewer than 2 monthly observations (design
+      decision "Degenerate fail-closed" -- even though skfolio itself
+      would happily return a trivial single-asset weight of `1.0`, this
+      selector refuses the single-asset/single-observation case
+      unconditionally, per that same design decision);
+    - a singular/near-singular covariance matrix, detected via our own
+      `np.linalg.eigvalsh` guard BEFORE skfolio is ever called;
+    - a solver result that is not a valid allocation (materially
+      negative weight, or a weight sum that drifts from `1.0` beyond
+      tolerance);
+    - any exception skfolio/cvxpy raises while fitting (a non-optimal
+      solver status among them) -- wrapped, never propagated raw.
+    """
+    n_assets = len(aligned.asset_ids)
+    n_observations = aligned.matrix.shape[0]
+
+    if n_assets < 2:
+        raise PortfolioError(f"select_portfolio requires at least 2 assets, got {n_assets}")
+    if n_observations < 2:
+        raise PortfolioError(
+            f"select_portfolio requires at least 2 monthly observations, got {n_observations}"
+        )
+
+    covariance = np.cov(aligned.matrix, rowvar=False, ddof=1)
+    eigenvalues = np.linalg.eigvalsh(covariance)
+    max_eigenvalue = float(np.max(eigenvalues))
+    min_eigenvalue = float(np.min(eigenvalues))
+    if min_eigenvalue <= _MIN_EIGENVALUE_FRACTION * max(1.0, max_eigenvalue):
+        raise PortfolioError(
+            "covariance matrix is singular or near-singular "
+            f"(min eigenvalue {min_eigenvalue!r}); refusing to select a portfolio"
+        )
+
+    frame = pd.DataFrame(aligned.matrix, columns=list(aligned.asset_ids))
+    model = MeanRisk(
+        objective_function=ObjectiveFunction.MINIMIZE_RISK,
+        risk_measure=RiskMeasure.VARIANCE,
+        min_weights=0.0,
+        max_weights=1.0,
+        budget=1.0,
+        solver="CLARABEL",
+        solver_params={},
+    )
+    try:
+        model.fit(frame)
+    except Exception as exc:
+        # skfolio/cvxpy raise a variety of exception types (SolverError,
+        # ValueError, ...) for a non-optimal solver status; every one of
+        # them is a fail-closed refusal here, never a partial/garbage
+        # weight vector.
+        raise PortfolioError(f"skfolio MeanRisk solver failed: {exc}") from exc
+
+    weights = np.asarray(model.weights_, dtype=np.float64)
+    if weights.shape != (n_assets,):
+        raise PortfolioError(f"unexpected weights_ shape {weights.shape} for {n_assets} assets")
+
+    if np.any(weights < _WEIGHT_NEGATIVE_TOLERANCE):
+        raise PortfolioError(f"solver produced a materially negative weight: {weights!r}")
+    weight_sum = float(weights.sum())
+    if abs(weight_sum - 1.0) > _WEIGHT_SUM_TOLERANCE:
+        raise PortfolioError(
+            f"solver weights sum to {weight_sum!r}, expected 1.0 within tolerance"
+        )
+
+    weights = np.clip(weights, 0.0, None)
+    weights = weights / weights.sum()
+
+    portfolio_variance = float(weights @ covariance @ weights)
+    volatility = float(np.sqrt(portfolio_variance))
+    sigma_w = covariance @ weights
+    if portfolio_variance > 0.0:
+        risk_contributions = tuple(
+            float(weights[i] * sigma_w[i] / portfolio_variance) for i in range(n_assets)
+        )
+    else:  # pragma: no cover - unreachable: the eigenvalue guard above already
+        # refuses any covariance whose smallest eigenvalue is non-positive, and
+        # a positive-definite Σ with a non-zero weight vector always yields a
+        # strictly positive w^T Σ w. Kept as an explicit, never-`None`
+        # fallback rather than a silent division by zero.
+        risk_contributions = tuple(0.0 for _ in range(n_assets))
+
+    return PortfolioAllocation(
+        asset_ids=aligned.asset_ids,
+        weights=tuple(float(weight) for weight in weights),
+        variance=portfolio_variance,
+        volatility=volatility,
+        risk_contributions=risk_contributions,
+        n_observations=n_observations,
+        months=aligned.months,
+    )
