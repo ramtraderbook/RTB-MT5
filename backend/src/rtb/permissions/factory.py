@@ -78,6 +78,13 @@ class ToolSet:
     def __init__(
         self, terminal_id: str, mode: Mode, capabilities: frozenset[Capability]
     ) -> None:
+        # Coerce to `frozenset` BEFORE the equality check and before
+        # storing: a mutable `set` that merely equals the expected set
+        # would otherwise pass the check and remain mutable on
+        # `.capabilities`, defeating the "no capability can be added
+        # after construction" guarantee. `.capabilities` must always be
+        # immutable regardless of what container the caller passed.
+        capabilities = frozenset(capabilities)
         try:
             expected = MODE_CAPABILITIES[mode]
         except KeyError as exc:

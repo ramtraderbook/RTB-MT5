@@ -69,13 +69,61 @@ _FORBIDDEN_MT5_ATTRIBUTE_PATTERNS = [
     re.compile(r"\.positions_modify\b"),
 ]
 
-_FORBIDDEN_MT5_PATTERNS = _FORBIDDEN_MT5_CALL_PATTERNS + _FORBIDDEN_MT5_ATTRIBUTE_PATTERNS
+# Dynamic-access REACHES to the same trade-mutation symbols via a
+# `getattr(obj, 'order_send')`-style literal. D2 hardening: a call-site
+# and attribute-reference scan alone would miss the primary evasion — a
+# module reaching a trade method by a string literal fed to `getattr`
+# (`getattr(api, 'order_send')(...)`). These flag the literal forms
+# without false-positiving on the legitimate `getattr(self.__wrapped,
+# name)` in `connection.py` (a NAME variable, not a quoted trade
+# literal).
+#
+# R2-3 hardening: the receiver is `[\w.]+`, not `\w+`, so a DOTTED
+# receiver (`getattr(connection.api, 'order_send')`) is also caught, and
+# the `Buy`/`Sell` literals are included alongside the order/positions
+# ones.
+_FORBIDDEN_GETATTR_PATTERNS = [
+    re.compile(r"""getattr\(\s*[\w.]+\s*,\s*['"]order_send['"]"""),
+    re.compile(r"""getattr\(\s*[\w.]+\s*,\s*['"]order_check['"]"""),
+    re.compile(r"""getattr\(\s*[\w.]+\s*,\s*['"]order_calc_\w*['"]"""),
+    re.compile(r"""getattr\(\s*[\w.]+\s*,\s*['"]positions_modify['"]"""),
+    re.compile(r"""getattr\(\s*[\w.]+\s*,\s*['"]Buy['"]"""),
+    re.compile(r"""getattr\(\s*[\w.]+\s*,\s*['"]Sell['"]"""),
+]
+
+_FORBIDDEN_MT5_PATTERNS = (
+    _FORBIDDEN_MT5_CALL_PATTERNS
+    + _FORBIDDEN_MT5_ATTRIBUTE_PATTERNS
+    + _FORBIDDEN_GETATTR_PATTERNS
+)
+
+# D2 hardening: raw `MetaTrader5` module imports must be confined to a
+# tiny reviewed set. A module elsewhere importing the raw module could
+# reach `order_send` through `getattr` before the value is wrapped in
+# `ReadOnlyMT5Proxy`. `rtb.mt5client` itself takes the API by dependency
+# injection and imports nothing; the ONLY legitimate raw import is the
+# lazy factory in `rtb/api/deps.py`, which returns the module
+# immediately wrapped by `ReadOnlyMT5Proxy` and never calls a trade
+# symbol (enforced by the forbidden-symbol scan above). That single
+# reviewed file is the documented exception below.
+_MT5_IMPORT_PATTERN = re.compile(r"^\s*(from|import)\s+MetaTrader5\b", re.MULTILINE)
+_MT5_IMPORT_ALLOWED_DIRS = (_REPO_RTB_SRC / "mt5client",)
+_MT5_IMPORT_ALLOWED_FILES = (_REPO_RTB_SRC / "api" / "deps.py",)
 
 # Capability/tool NAME pattern that would indicate a trade/order/
 # position-mutation capability slipped in (design's testing strategy
 # regex, spec `terminal-permissions`).
+#
+# D1 hardening: the original pattern only caught the `position_(open|
+# close|modify)` word order and missed the reversed `(open|close|
+# modify)_position` forms plus a bare `execute` — all natural spellings
+# for a trade-mutation capability. Broadened to catch both word orders
+# and `execute`. Still case-insensitive; still does NOT match any
+# legitimate capability value (read_account/read_history/read_market/
+# compile/backtest/optimize) or Mode value (research/audit_readonly).
 _FORBIDDEN_NAME_PATTERN = re.compile(
-    r"order|trade|position_(open|close|modify)|buy|sell", re.IGNORECASE
+    r"order|trade|position_(open|close|modify)|(open|close|modify)_position|execute|buy|sell",
+    re.IGNORECASE,
 )
 
 
@@ -223,6 +271,34 @@ class TestNoTradeCapabilityExists:
                     offending.append(f"{py_file}: matches {pattern.pattern!r}")
 
         assert not offending, "\n".join(offending)
+
+    def test_raw_metatrader5_import_is_confined(self) -> None:
+        """D2 hardening: scan every `.py` under `backend/src/rtb` and
+        assert a raw `import MetaTrader5` / `from MetaTrader5` appears
+        ONLY in the reviewed locations — `rtb.mt5client` (which in fact
+        imports nothing, taking the API by injection) plus the single
+        lazy factory in `rtb/api/deps.py`. This closes the main evasion:
+        a module elsewhere importing the raw module and reaching
+        `order_send` via `getattr` before it is wrapped in
+        `ReadOnlyMT5Proxy`."""
+        scanned_files = _scan_target_py_files(_REPO_RTB_SRC)
+
+        offending: list[str] = []
+        for py_file in scanned_files:
+            if not _MT5_IMPORT_PATTERN.search(py_file.read_text(encoding="utf-8")):
+                continue
+            in_allowed_dir = any(
+                allowed_dir in py_file.parents for allowed_dir in _MT5_IMPORT_ALLOWED_DIRS
+            )
+            is_allowed_file = py_file in _MT5_IMPORT_ALLOWED_FILES
+            if not (in_allowed_dir or is_allowed_file):
+                offending.append(str(py_file))
+
+        assert not offending, (
+            "raw `MetaTrader5` imports must be confined to rtb.mt5client and the "
+            "reviewed rtb/api/deps.py lazy factory; found unexpected import(s) in:\n"
+            + "\n".join(offending)
+        )
 
     @pytest.mark.parametrize(
         "terminal_id", ["research_01", "research_02", "darwinex_demo", "darwinex_real"]
@@ -792,3 +868,86 @@ class TestToolSetConstructionValidatesAgainstMode:
             capabilities=MODE_CAPABILITIES[Mode.RESEARCH],
         )
         assert toolset.capabilities == MODE_CAPABILITIES[Mode.RESEARCH]
+
+
+class TestToolSetCoercesCapabilitiesToFrozenset:
+    """D3: `ToolSet` must coerce `capabilities` to a `frozenset` before
+    the equality check and before storing. A mutable `set` equal to the
+    expected set would otherwise pass the content-equality check and stay
+    mutable on `.capabilities`, defeating the "no capability can be added
+    after construction" guarantee."""
+
+    def test_mutable_set_is_stored_as_immutable_frozenset(self) -> None:
+        mutable_caps = set(MODE_CAPABILITIES[Mode.AUDIT_READONLY])  # a plain, mutable set
+        assert isinstance(mutable_caps, set) and not isinstance(mutable_caps, frozenset)
+
+        toolset = ToolSet(
+            terminal_id="darwinex_demo",
+            mode=Mode.AUDIT_READONLY,
+            capabilities=mutable_caps,  # type: ignore[arg-type]
+        )
+
+        assert isinstance(toolset.capabilities, frozenset)
+        with pytest.raises(AttributeError):
+            toolset.capabilities.add(Capability.COMPILE)  # type: ignore[attr-defined]
+        # mutating the caller's original set must NOT affect the toolset
+        mutable_caps.add(Capability.COMPILE)
+        assert toolset.capabilities == MODE_CAPABILITIES[Mode.AUDIT_READONLY]
+
+
+class TestForbiddenGetattrPatternsCoverEvasions:
+    """R2-3: the getattr tripwire must catch a DOTTED receiver
+    (`getattr(connection.api, 'order_send')`) and the `Buy`/`Sell`
+    literals, not only a bare-identifier receiver with order/positions
+    literals. Asserted against the pattern list directly so the coverage
+    is explicit even though no source file contains these forms."""
+
+    @pytest.mark.parametrize(
+        "snippet",
+        [
+            "getattr(connection.api, 'order_send')(request)",
+            'getattr(connection.api, "order_send")',
+            "getattr(api, 'Buy')(symbol)",
+            'getattr(self.api, "Sell")',
+            "getattr(conn.api, 'order_check')",
+            "getattr(mt5.api, 'positions_modify')",
+            "getattr(api, 'order_calc_margin')",
+        ],
+    )
+    def test_dotted_receiver_and_buy_sell_are_flagged(self, snippet: str) -> None:
+        assert any(pattern.search(snippet) for pattern in _FORBIDDEN_GETATTR_PATTERNS), snippet
+
+    def test_legit_dynamic_getattr_is_not_flagged(self) -> None:
+        # The real `getattr(self.__wrapped, name)` in connection.py — a
+        # NAME variable, not a quoted trade literal — must NOT match.
+        legit = "return getattr(self.__wrapped, name)"
+        assert not any(pattern.search(legit) for pattern in _FORBIDDEN_GETATTR_PATTERNS)
+
+
+class TestForbiddenNamePatternCoversTradeSpellings:
+    """D1: the capability-name deny regex must catch the reversed
+    `(open|close|modify)_position` word order and a bare `execute`, on
+    top of the original `order|trade|position_*|buy|sell` forms — while
+    still NOT matching any legitimate capability value name."""
+
+    @pytest.mark.parametrize(
+        "forbidden_name",
+        [
+            "CLOSE_POSITION",
+            "OPEN_POSITION",
+            "MODIFY_POSITION",
+            "EXECUTE_ORDER",
+            "ORDER_SEND",
+            "position_close",
+            "place_trade",
+            "BUY",
+            "sell_market",
+        ],
+    )
+    def test_pattern_matches_forbidden_names(self, forbidden_name: str) -> None:
+        assert _FORBIDDEN_NAME_PATTERN.search(forbidden_name), forbidden_name
+
+    def test_pattern_does_not_match_legit_capability_values(self) -> None:
+        for capability in Capability:
+            assert not _FORBIDDEN_NAME_PATTERN.search(capability.value), capability
+            assert not _FORBIDDEN_NAME_PATTERN.search(capability.name), capability
