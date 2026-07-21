@@ -403,8 +403,8 @@ exploration `openspec/changes/phase-8-frontend/explore.md`):
 |---|---|---|
 | **8a** | Minimal read-only FastAPI backend (`rtb.api`) + fail-closed audit-execution endpoint | **Done** |
 | 8b | React app shell consuming 8a | **Done** |
-| 8c | MLflow experiment tracking | Planned (blocked on cp314 wheel check) |
-| 8d | skfolio portfolio selection | Planned (blocked on cp314 wheel check) |
+| 8c | MLflow experiment tracking | **Done** (cp314 wheels confirmed) |
+| 8d | skfolio portfolio selection | Planned (cp314 wheels confirmed — unblocked) |
 
 ### Phase 8a — Web API  ✅
 
@@ -476,9 +476,38 @@ Vitest tests pass, `npm run lint` clean, and the Python suite is untouched
 OpenAPI type codegen (hand-written mirror accepted), charts/real-time/
 pagination UI.
 
-**Later slices:** 8c MLflow and 8d skfolio (both gated on the
-never-executed cp314 wheel check in `docs/ARCHITECTURE.md` — a missing wheel
-would force a toolchain re-pin to 3.13).
+### Phase 8c — MLflow experiment tracking  ✅
+
+Tracked as SDD change `phase-8c-mlflow-tracking`
+(`openspec/changes/archive/2026-07-20-phase-8c-mlflow-tracking/`). The
+`docs/ARCHITECTURE.md` cp314 wheel gate was executed and PASSES —
+`pip install --only-binary=:all: mlflow` (and `skfolio`) resolves fully on
+the 3.14 venv (cp314 wheels exist for mlflow, scikit-learn, scipy, pyarrow,
+cvxpy, clarabel, …); no re-pin to 3.13. New NON-INVASIVE package
+`rtb.tracking` (store / translate / logger): a pure observer that logs
+ALREADY-COMPUTED candidate + robustness-evidence records to MLflow — one run
+per candidate, one experiment per campaign — reusing `run_hash()` for run
+identity and byte-exact `*_json` artifacts (`log_artifact` with
+`newline=""`, guarding the Windows `\r\n` corruption `log_text` would cause),
+plus `param.*` from `params_json` and a `rtb.candidate_state` tag. Uses an
+explicit `MlflowClient(tracking_uri=…)` (no ambient-global leak) and a
+repo-anchored local file store under gitignored `backend/var/mlruns/`. Makes
+**ZERO edits** to any safety-reviewed engine/gate/schema file — automatically
+covered by the whole-tree source-scan; no `Capability`/migration/golden-hash
+change. Honest scope: a logging LIBRARY + a demonstration driver (chaining the
+real gates to `APPROVED_FOR_DEMO`), NOT live-pipeline auto-instrumentation —
+because no campaign orchestrator exists yet (the gates are only called from
+tests). Cleared **Judgment Day + risk + reliability** (no CRITICAL; 1 fix
+round hardened the store-root anchoring, byte-verbatim artifacts, and test
+quality); verify PASS, 1321 passed / 1 deselected, ruff clean.
+
+**Deferred (non-goals):** idempotency/dedup on re-log; `mlflow` vs
+`mlflow-skinny` dependency weight; auto-instrumentation of a live campaign
+(blocked on the nonexistent orchestrator); MLflow Model Registry; sqlite
+tracking backend.
+
+**Later slice:** 8d skfolio portfolio selection (cp314 wheels confirmed —
+unblocked).
 
 ### Standing follow-ups (all phases)
 
