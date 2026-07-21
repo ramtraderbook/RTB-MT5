@@ -1,0 +1,86 @@
+# Frontend API Client Specification
+
+## Purpose
+
+A typed TypeScript client (`frontend/src/api/`) over the Phase-8a FastAPI
+contract: hand-written interfaces mirroring every pydantic response model,
+routed exclusively through the Vite dev-proxy, mapping the HTTP status
+taxonomy to typed results/errors, with a mockable fetch boundary for tests.
+
+## Requirements
+
+### Requirement: Typed response interfaces
+
+The system MUST define hand-written TypeScript interfaces matching every
+Phase-8a response/request model: `CampaignResponse`, `CandidateResponse`,
+`CandidateDetailResponse` (incl. the 4 nullable evidence blocks),
+`ApprovedPackageResponse`, `AuditResultResponse`, `AuditRunRequest`.
+
+#### Scenario: Interface field parity
+
+- GIVEN a Phase-8a pydantic response model
+- WHEN the corresponding TS interface is authored
+- THEN its field names and optionality (nullable vs required) match the
+  pydantic model exactly
+
+### Requirement: Dev-proxy-only network path
+
+The client MUST issue every API call as a relative `/api/...` request
+resolved by the Vite dev-proxy to `http://127.0.0.1:8000`, and the proxy
+config MUST NOT set `changeOrigin: true`, so the forwarded `Host` header
+stays loopback-compliant for `TrustedHostMiddleware`.
+
+#### Scenario: Proxy forwards same-origin request
+
+- GIVEN the frontend dev server is running with the configured proxy
+- WHEN a client call targets `/api/campaigns`
+- THEN the request is forwarded to `http://127.0.0.1:8000/campaigns` with
+  Host left loopback-compliant
+- AND no direct cross-origin fetch to port 8000 is ever made (no CORS
+  exists on the backend)
+
+### Requirement: HTTP status taxonomy mapping
+
+The client MUST map Phase-8a HTTP responses to typed results/errors: 200
+(including a persisted `BLOCKED` audit verdict) is a successful typed
+result, never an error; 403 maps to a wrong-mode error; 404 maps to a
+not-found error; 422 maps to a validation error; 502/503 and any other 5xx
+map to a generic "backend unavailable" error built ONLY from `status` and
+the handled-exception `error` field — the generic `detail` string MUST
+NEVER be parsed for structured information.
+
+#### Scenario: 200 with BLOCKED verdict is a success result
+
+- GIVEN `POST /audits/run` returns 200 with `verdict: "BLOCKED"`
+- WHEN the client parses the response
+- THEN it returns a successful typed `AuditResultResponse` including
+  `blocked_reason`, not an error
+
+#### Scenario: 5xx detail is never parsed
+
+- GIVEN the backend returns 503 with a generic `detail` string
+- WHEN the client handles the error response
+- THEN it surfaces a fixed "backend unavailable" message derived from
+  `status`/`error` only
+- AND it does not read or display the `detail` field content
+
+#### Scenario: 404 and 422 map to distinct typed errors
+
+- GIVEN `GET /candidates/{id}` returns 404, or `POST /audits/run` returns
+  422 for invalid window bounds
+- WHEN the client handles either response
+- THEN it returns a distinctly typed not-found error, or a validation
+  error carrying field-level detail when present
+
+### Requirement: Mockable fetch boundary
+
+The client MUST expose its network calls through a single fetch
+abstraction that tests can substitute without a live backend or network
+access.
+
+#### Scenario: Test substitutes fetch
+
+- GIVEN a unit test supplies a mock fetch implementation
+- WHEN a client function under test executes
+- THEN it parses the mocked response through the same typed-result path
+  used against a live backend

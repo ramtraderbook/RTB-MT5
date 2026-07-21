@@ -1,0 +1,126 @@
+# Frontend Shell Specification
+
+## Purpose
+
+React views (`frontend/src/pages/`, `frontend/src/components/`) that make
+the Phase-8a read-only contract, plus the on-demand audit trigger, usable
+by a human operator: campaigns, candidates with full robustness evidence,
+approved packages, audit results, and a fail-closed audit-trigger form.
+
+## Requirements
+
+### Requirement: Campaigns list view
+
+The system MUST render the list of campaigns from `GET /campaigns`.
+
+#### Scenario: Populated, empty, and error states
+
+- GIVEN the campaigns fetch is in flight
+- WHEN the view renders
+- THEN it shows a loading state
+- GIVEN the fetch resolves with zero campaigns
+- THEN the view shows an empty state
+- GIVEN the fetch fails with a 5xx status
+- THEN the view shows a "backend unavailable" error state
+
+### Requirement: Campaign detail and candidates view
+
+The system MUST render campaign detail (`GET /campaigns/{id}`) and its
+candidates (`GET /campaigns/{id}/candidates`).
+
+#### Scenario: Unknown campaign
+
+- GIVEN `GET /campaigns/{id}` returns 404
+- WHEN the view renders
+- THEN it shows a "not found" error state and does not render partial
+  candidate data
+
+### Requirement: Candidate detail with 4-block evidence chain
+
+The system MUST render candidate detail (`GET /candidates/{id}`) including
+all four independently-nullable evidence blocks — `oos_result`,
+`walk_forward_result`, `sensitivity_result`, `monte_carlo_result` — as
+tables or JSON, each rendered only when non-null and otherwise clearly
+marked absent.
+
+#### Scenario: Partial evidence chain
+
+- GIVEN a candidate whose `monte_carlo_result` is null and the other three
+  blocks are populated
+- WHEN the detail view renders
+- THEN the three populated blocks render as tables/JSON
+- AND the missing block is marked absent, not shown as an error
+
+### Requirement: Approved packages view
+
+The system MUST render `GET /approved-packages` with loading, error, and
+empty states.
+
+#### Scenario: Empty package list
+
+- GIVEN no approved packages exist
+- WHEN the view renders
+- THEN it shows an empty state, not an error
+
+### Requirement: Audit results views
+
+The system MUST render per-package audit results
+(`GET /approved-packages/{id}/audits`) and global audit results
+(`GET /audit-results`).
+
+#### Scenario: Unknown package
+
+- GIVEN `GET /approved-packages/{id}/audits` returns 404
+- WHEN the per-package view renders
+- THEN it shows a "not found" error state
+
+### Requirement: Audit-trigger form invokes the validated endpoint only
+
+The audit-trigger form MUST submit `terminal_id`, `candidate_id`,
+`window_start_utc`, `window_end_utc` to `POST /audits/run`. Client-side
+validation MUST be limited to required-field presence; the form MUST NOT
+duplicate or bypass server-side window-bound or terminal-mode validation.
+Any 200 response, including a `BLOCKED` verdict with `blocked_reason`,
+MUST display as a valid result, not an error.
+
+#### Scenario: BLOCKED verdict displays as a result
+
+- GIVEN the server evaluates the audit and persists a `BLOCKED` verdict
+- WHEN `POST /audits/run` returns 200
+- THEN the form displays the verdict and `blocked_reason` as a successful
+  result, not an error banner
+
+#### Scenario: Server-side errors surface distinctly
+
+- GIVEN the server returns 403 (wrong mode), 404 (unknown terminal or
+  candidate), 422 (invalid window bounds), or a 5xx
+- WHEN the form submission fails
+- THEN the form surfaces the specific error type without inventing or
+  duplicating window/mode validation client-side
+
+### Requirement: Loading/error/empty state parity
+
+Every fetch-backed view MUST implement all three states: loading
+(in-flight), error (mapped per the status taxonomy — 404 "not found",
+5xx "backend unavailable" via `status`/`error`, never `detail`), and
+empty (a successful response with zero items), wherever an empty result
+is possible.
+
+#### Scenario: Consistent error mapping across views
+
+- GIVEN any read view's fetch fails with 404 or a 5xx status
+- WHEN the view renders its error state
+- THEN the displayed message matches the taxonomy mapping used by the API
+  client, with no view inventing its own error text from `detail`
+
+### Requirement: Backend isolation boundary
+
+Phase 8b MUST NOT modify any file under `backend/src/rtb/`. The Python
+safety scan and test suite remain unaffected by this change.
+
+#### Scenario: No backend files touched
+
+- GIVEN the phase 8b change set
+- WHEN the diff is reviewed
+- THEN no file under `backend/src/rtb/` appears in it
+- AND `pytest` results are unchanged by this change

@@ -402,7 +402,7 @@ exploration `openspec/changes/phase-8-frontend/explore.md`):
 | Slice | Scope | Status |
 |---|---|---|
 | **8a** | Minimal read-only FastAPI backend (`rtb.api`) + fail-closed audit-execution endpoint | **Done** |
-| 8b | React app shell consuming 8a | Planned |
+| 8b | React app shell consuming 8a | **Done** |
 | 8c | MLflow experiment tracking | Planned (blocked on cp314 wheel check) |
 | 8d | skfolio portfolio selection | Planned (blocked on cp314 wheel check) |
 
@@ -447,10 +447,38 @@ into public `rtb.audit.window` (shared by `rtb.audit.runner` and
 (single-user v1 non-goal); IPv6 `[::1]` allow-list entry (bind is
 `127.0.0.1` only); explicit terminal-id attribution in 5xx log lines.
 
-**Later slices:** 8b React shell (greenfield), 8c MLflow and 8d skfolio
-(both gated on the never-executed cp314 wheel check in
-`docs/ARCHITECTURE.md` — a missing wheel would force a toolchain re-pin to
-3.13).
+### Phase 8b — React shell  ✅
+
+Tracked as SDD change `phase-8b-react-shell`
+(`openspec/changes/archive/2026-07-20-phase-8b-react-shell/`). A greenfield
+Vite + React + TypeScript app under `frontend/` consuming the Phase-8a API:
+a typed API client (hand-written TS interfaces mirroring the pydantic
+models), 7 pages (campaigns list → campaign detail + candidates → candidate
+detail with the full 4-block robustness-evidence chain → approved packages
+→ audit results per-package + global → a fail-closed audit-trigger form for
+`POST /audits/run`), with loading/error/empty states throughout. Consumes
+the backend via a MANDATORY Vite dev-proxy (`/api → 127.0.0.1:8000`,
+`changeOrigin:false` + `rewrite` stripping `/api` — the backend routers are
+unprefixed and there is no CORS). The client maps the full HTTP taxonomy
+(200 incl. a BLOCKED verdict as a valid result; 403/404/422/502/503; the
+generic 5xx `detail` is never parsed) to a discriminated `ApiResult` union.
+TypeScript `strict` is on. Tests are **Vitest + React Testing Library**,
+entirely separate from `pytest`. Cleared a full **Judgment Day + 4R** (one
+real CRITICAL — a missing `strict` tsconfig flag — fixed, plus unsafe-cast
+removal, api-client hardening, and test-gap fills; a focused re-judge's two
+further "CRITICAL"s were empirically REFUTED — the oxlint `exhaustive-deps`
+disable provably works and the generic-table type widening is inherent to a
+generic renderer). Verify PASS; `npm run build` green under strict, 61
+Vitest tests pass, `npm run lint` clean, and the Python suite is untouched
+(1304 passed / 1 deselected) — 8b changes no `backend/` file.
+
+**Deferred (non-goals):** production static-hosting / preview-proxy story,
+OpenAPI type codegen (hand-written mirror accepted), charts/real-time/
+pagination UI.
+
+**Later slices:** 8c MLflow and 8d skfolio (both gated on the
+never-executed cp314 wheel check in `docs/ARCHITECTURE.md` — a missing wheel
+would force a toolchain re-pin to 3.13).
 
 ### Standing follow-ups (all phases)
 
