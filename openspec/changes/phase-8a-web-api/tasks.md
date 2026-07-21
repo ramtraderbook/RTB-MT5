@@ -73,18 +73,32 @@ tasks.md itself already defines, rather than one 1,180-line PR1 commit.
 
 ## Phase 5: PR2 — Audit Execution Endpoint
 
-- [ ] 5.1 Create `backend/src/rtb/api/routes/packages.py`: `GET /approved-packages`, `GET /approved-packages/{id}/audits`, `GET /audit-results` (SELECT-only, using `list_approved_packages()`/`list_for_package()`/`list_audit_results()`).
-- [ ] 5.2 RED: `backend/tests/test_api_audit.py` — request naming a terminal whose registry mode is `research`; assert 4xx and that `FakeMT5.initialize` is never called (no connection attempt).
-- [ ] 5.3 RED (same file): request naming an unknown `terminal_id`; assert 4xx and no connection attempt.
-- [ ] 5.4 RED (same file): request missing `candidate_id`, `terminal_id`, or a window bound; assert 422/4xx before any connection attempt, no `audit_results` row inserted.
-- [ ] 5.5 RED (same file): `FakeMT5.initialize_result=False` (simulating `TerminalConnectFailedError`) against a registered `audit_readonly` terminal; assert an HTTP error status (503) and no `audit_results` row inserted.
-- [ ] 5.6 RED (same file): a valid request whose audit persists verdict `BLOCKED` (no active baseline); assert HTTP 200 with the stored `BLOCKED` result body.
-- [ ] 5.7 RED (same file): assert `FakeMT5.shutdown_called` is `True` after every request (success and error paths alike) — connection always released in `finally`.
-- [ ] 5.8 GREEN: create `backend/src/rtb/api/routes/audits.py` — `POST /audits/run`: resolve terminal via `deps.get_registry`, reject non-`audit_readonly`/unknown terminal (403/404) BEFORE connecting, build `MT5Connection(api=mt5_api_factory(), cfg=TerminalConnectionConfig(path=..., installed=..., portable=False))`, `connect()`, call `run_audit(conn, connection, ...)`, `disconnect()` in `finally`; wire into `app.py`.
-- [ ] 5.9 GREEN: map `run_audit()`'s pre-persistence exceptions (`ApprovedPackageNotFoundError` → 404, `AccountInfoUnavailableError` → 502) via the `app.py` exception handlers from task 2.4.
+- [x] 5.1 Create `backend/src/rtb/api/routes/packages.py`: `GET /approved-packages`, `GET /approved-packages/{id}/audits`, `GET /audit-results` (SELECT-only, using `list_approved_packages()`/`list_for_package()`/`list_audit_results()`).
+- [x] 5.2 RED: `backend/tests/test_api_audit.py` — request naming a terminal whose registry mode is `research`; assert 4xx and that `FakeMT5.initialize` is never called (no connection attempt).
+- [x] 5.3 RED (same file): request naming an unknown `terminal_id`; assert 4xx and no connection attempt.
+- [x] 5.4 RED (same file): request missing `candidate_id`, `terminal_id`, or a window bound; assert 422/4xx before any connection attempt, no `audit_results` row inserted.
+- [x] 5.5 RED (same file): `FakeMT5.initialize_result=False` (simulating `TerminalConnectFailedError`) against a registered `audit_readonly` terminal; assert an HTTP error status (503) and no `audit_results` row inserted.
+- [x] 5.6 RED (same file): a valid request whose audit persists verdict `BLOCKED` (no active baseline); assert HTTP 200 with the stored `BLOCKED` result body.
+- [x] 5.7 RED (same file): assert `FakeMT5.shutdown_called` is `True` after every request (success and error paths alike) — connection always released in `finally`.
+- [x] 5.8 GREEN: create `backend/src/rtb/api/routes/audits.py` — `POST /audits/run`: resolve terminal via `deps.get_registry`, reject non-`audit_readonly`/unknown terminal (403/404) BEFORE connecting, build `MT5Connection(api=mt5_api_factory(), cfg=TerminalConnectionConfig(path=..., installed=..., portable=False))`, `connect()`, call `run_audit(conn, connection, ...)`, `disconnect()` in `finally`; wire into `app.py`.
+- [x] 5.9 GREEN: map `run_audit()`'s pre-persistence exceptions (`ApprovedPackageNotFoundError` → 404, `AccountInfoUnavailableError` → 502) via the `app.py` exception handlers from task 2.4.
 
 ## Phase 6: PR2 — Entrypoint + Closing Checklist
 
-- [ ] 6.1 Create `backend/src/rtb/api/__main__.py`: argparse `--db`, `--registry`, `--port` (default 8000); hardcoded `_LOOPBACK_HOST = "127.0.0.1"` constant, not a CLI flag; runs `uvicorn.run(create_app(...), host=_LOOPBACK_HOST, port=args.port)`.
-- [ ] 6.2 Test (in `test_api_audit.py` or a small new test): assert `_LOOPBACK_HOST == "127.0.0.1"` and that no `--host` argparse flag exists on the `__main__` parser.
-- [ ] 6.3 PR2 closing checklist: `./.venv/Scripts/python.exe -m pytest --ignore=backend/tests/test_mcp_server.py -q` green; `./.venv/Scripts/python.exe -m ruff check backend/` clean; confirm changed-line count stays within 400.
+- [x] 6.1 Create `backend/src/rtb/api/__main__.py`: argparse `--db`, `--registry`, `--port` (default 8000); hardcoded `_LOOPBACK_HOST = "127.0.0.1"` constant, not a CLI flag; runs `uvicorn.run(create_app(...), host=_LOOPBACK_HOST, port=args.port)`.
+- [x] 6.2 Test (in `test_api_audit.py` or a small new test): assert `_LOOPBACK_HOST == "127.0.0.1"` and that no `--host` argparse flag exists on the `__main__` parser.
+- [x] 6.3 PR2 closing checklist: `./.venv/Scripts/python.exe -m pytest --ignore=backend/tests/test_mcp_server.py -q` green; `./.venv/Scripts/python.exe -m ruff check backend/` clean; confirm changed-line count stays within 400.
+
+**Deviation (documented, not silent)**: PR2's total diff across all 7
+touched/created files is ~444 changed lines (additions + deletions),
+above the ~230-300 forecast — chiefly `test_api_audit.py` (233 lines)
+covering every fail-closed scenario in the prompt's explicit test list
+(non-`audit_readonly` rejected, unknown terminal rejected, 4 missing-
+field 422 cases, connection-failure 503, BLOCKED-verdict 200, and two
+disconnect-guarantee cases) plus the `python -m rtb.api` entrypoint
+tests. Delivered as 2 stacked commits on `master`, mirroring PR1's
+per-Phase-boundary precedent: one `feat(api)` commit for all Phase 5-6
+production code (~211 lines: `routes/audits.py`, `routes/packages.py`,
+`errors.py`, `__main__.py`, `app.py`/`models.py` wiring), one
+`test(api)` commit for `test_api_audit.py` (233 lines) plus this
+tasks.md update — each independently under the 400-line budget.
