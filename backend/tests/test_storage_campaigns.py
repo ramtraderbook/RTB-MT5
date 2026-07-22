@@ -444,6 +444,45 @@ class TestMissingLimitsRejected:
         count = conn.execute("SELECT COUNT(*) FROM campaigns").fetchone()[0]
         assert count == 0
 
+    @pytest.mark.parametrize("value", [float("inf"), float("nan")])
+    def test_non_finite_limit_value_raises_and_no_row_persisted(
+        self, conn: sqlite3.Connection, value: float
+    ) -> None:
+        limits = dict(_LIMITS)
+        limits["max_campaign_runtime_seconds"] = value
+
+        with pytest.raises(MissingLimitsError):
+            _make_campaign(conn, campaign_id="camp_non_finite", limits=limits)
+
+        count = conn.execute("SELECT COUNT(*) FROM campaigns").fetchone()[0]
+        assert count == 0
+
+    def test_fractional_integer_limit_raises_and_no_row_persisted(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        limits = dict(_LIMITS)
+        limits["max_candidates"] = 2.9
+
+        with pytest.raises(MissingLimitsError):
+            _make_campaign(conn, campaign_id="camp_fractional", limits=limits)
+
+        count = conn.execute("SELECT COUNT(*) FROM campaigns").fetchone()[0]
+        assert count == 0
+
+    def test_large_whole_number_int_above_2_pow_53_is_accepted(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """Precision regression (scoped re-judgment R2-2): a genuinely
+        integral `int` count limit above `2**53` must NOT be
+        false-rejected as "fractional" by `_validate_limits()`."""
+        large = 2**53 + 1
+        limits = dict(_LIMITS)
+        limits["max_candidates"] = large
+
+        campaign = _make_campaign(conn, campaign_id="camp_large_int", limits=limits)
+
+        assert campaign.limits["max_candidates"] == large
+
 
 class TestOOSLockRestartProof:
     """Spec `oos-write-once-lock`, scenario "process restart between

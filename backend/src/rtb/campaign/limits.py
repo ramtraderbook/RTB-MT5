@@ -42,6 +42,7 @@ question", pinned in task 4.4): nothing in `rtb.campaign` computes it.
 
 from __future__ import annotations
 
+import math
 import sqlite3
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -56,6 +57,13 @@ __all__ = [
     "enforce_campaign_limits",
     "first_violated_limit",
 ]
+
+_INTEGER_LIMIT_KEYS: frozenset[str] = frozenset(
+    {"max_candidates", "max_generations", "max_optimization_passes", "max_parameter_count"}
+)
+"""The four `REQUIRED_LIMIT_KEYS` cast with `int()` in `from_mapping()`
+below -- `max_campaign_runtime_seconds` and `max_strategy_complexity_score`
+are float-typed and deliberately excluded."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,6 +103,26 @@ class CampaignLimits:
             raise MissingLimitsError(
                 f"campaign limits must be positive numbers, got non-positive/invalid "
                 f"values for: {sorted(non_positive)}"
+            )
+        non_finite = [key for key in REQUIRED_LIMIT_KEYS if not math.isfinite(limits[key])]
+        if non_finite:
+            raise MissingLimitsError(
+                f"campaign limits must be finite numbers, got inf/nan for: {sorted(non_finite)}"
+            )
+        # An `int` value is integral by definition -- no `int()` truncation
+        # risk -- so only a `float` needs checking here; `float.is_integer()`
+        # is exact and never rounds a large integral value the way
+        # `float(x) != int(x)` would above 2**53 (scoped re-judgment R2-2
+        # precision fix).
+        non_integer = [
+            key
+            for key in _INTEGER_LIMIT_KEYS
+            if isinstance(limits[key], float) and not limits[key].is_integer()
+        ]
+        if non_integer:
+            raise MissingLimitsError(
+                f"campaign count limits must be whole numbers (int() would silently "
+                f"truncate), got fractional values for: {sorted(non_integer)}"
             )
         return cls(
             max_candidates=int(limits["max_candidates"]),

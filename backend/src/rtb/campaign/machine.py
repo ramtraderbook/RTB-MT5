@@ -57,11 +57,25 @@ evaluated in this exact sequence:
      skips, backward moves, and any transition attempted from either
      terminal state (`APPROVED_FOR_DEMO`, `CANDIDATE_REJECTED`), since
      both map to an empty `frozenset`.
+  5. Candidate ownership (Phase 4 multi-agent Judgment Day hardening,
+     finding F1) -- `candidate.campaign_id` must equal `campaign.id` --
+     else `CandidateOwnershipError`. Placed LAST, after the transition-
+     table lookup, mirroring `rtb.campaign.service.record_oos_result()`'s
+     own guard-5 ownership check (added last there for the identical
+     reason: existing guard-order error precedence for every other case
+     stays untouched). `rtb.campaign.pipeline`'s writers delegate to this
+     function, so they are covered automatically.
 
-On success: one `UPDATE candidates SET state = ?` and one
-`transition_log` append, both inside ONE `with transaction(conn):`
-block (change `phase-4b-resilience-hardening`, WU-1) — a failure on the
-log append rolls back the `UPDATE` too, never leaving a torn/partial
+On success: one compare-and-swap `UPDATE candidates SET state = ? WHERE
+id = ? AND state = ?` (Phase 4 multi-agent Judgment Day hardening,
+finding F2) and one `transition_log` append, both inside ONE `with
+transaction(conn):` block (change `phase-4b-resilience-hardening`,
+WU-1). The `WHERE ... AND state = ?` clause re-checks the candidate's
+on-disk state at write time against the snapshot this call was given;
+if a concurrent writer already changed it (`cursor.rowcount != 1`), this
+raises `StaleCandidateStateError` instead of silently overwriting a
+state neither caller observed — a failure here, or on the log append,
+rolls back the whole transaction, never leaving a torn/partial
 transition.
 
 `now_utc` and `reason` are ALWAYS caller-supplied -- this module never
@@ -84,9 +98,11 @@ import sqlite3
 from rtb.campaign.errors import (
     ApprovalFreezeViolationError,
     CampaignClosedError,
+    CandidateOwnershipError,
     IllegalTransitionError,
     OOSWriteOnceViolationError,
     RobustnessGateWriteOnceViolationError,
+    StaleCandidateStateError,
 )
 from rtb.campaign.limits import CampaignUsage, enforce_campaign_limits
 from rtb.campaign.states import CANDIDATE_TRANSITIONS, CampaignState, CandidateState
@@ -172,10 +188,24 @@ def transition(
             f"{sorted(s.value for s in legal_targets) or 'none (terminal state)'})"
         )
 
-    with transaction(conn):
-        conn.execute(
-            "UPDATE candidates SET state = ? WHERE id = ?", (target.value, candidate.id)
+    if candidate.campaign_id != campaign.id:
+        raise CandidateOwnershipError(
+            f"candidate {candidate.candidate_id!r} belongs to campaign row id "
+            f"{candidate.campaign_id!r}, not campaign {campaign.campaign_id!r} "
+            f"(row id {campaign.id!r}): transition refused"
         )
+
+    with transaction(conn):
+        cursor = conn.execute(
+            "UPDATE candidates SET state = ? WHERE id = ? AND state = ?",
+            (target.value, candidate.id, current.value),
+        )
+        if cursor.rowcount != 1:
+            raise StaleCandidateStateError(
+                f"candidate {candidate.candidate_id!r} was not in expected state "
+                f"{current.value!r} at write time (concurrent modification): "
+                "transition refused"
+            )
         TransitionLogRepository(conn).append(
             campaign_id=campaign.id,
             candidate_id=candidate.id,

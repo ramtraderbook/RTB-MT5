@@ -250,6 +250,32 @@ style: a candidate may only enter `OPTIMIZED` if a passed=1
 satisfies this by inserting its own evidence row FIRST, in the same
 transaction, before ever UPDATEing candidate state -- mirroring every
 other gate's insert-before-update discipline exactly.
+
+Migration 011 (`user_version` 10->11, Phase 4 multi-agent Judgment Day
+hardening, findings F3/F4/F5/F5b) is additive on top of migration 010 --
+it does not modify any prior migration script in any way (001-010 remain
+byte-identical, 003's own goldens still pinned). It adds seven new
+triggers, NO new tables or columns: an `oos_results` INSERT-origin guard
+requiring the referenced campaign to be `ACTIVE` at insert time (F3,
+closing a stale-campaign-state gap migration 003 did not cover); a
+`candidates` `campaign_id` immutability guard, unconditional rather than
+only-after-OOS, PLUS (scoped re-judgment completion) a pair of
+append-only guards making `candidates` itself DELETE-proof and
+identity-reinsert-proof -- mirroring the `campaigns`/`oos_results`/
+`transition_log` append-only shape exactly -- so a DELETE+INSERT or
+`INSERT OR REPLACE` reusing a candidate's rowid can no longer inherit its
+surviving `optimization_results` evidence row and re-parent it into
+another campaign under a raw connection (`foreign_keys`/
+`recursive_triggers` OFF) (F4, closing both the UPDATE-side and the raw
+DELETE+INSERT/REPLACE-side re-parenting gaps migration 002 did not
+cover); a `campaigns` no-reinsert-existing-identity guard on INSERT,
+independent of `recursive_triggers` (F5, closing the same
+`INSERT OR REPLACE` DELETE-bypass class migration 002's round-2 fixes
+closed for `oos_results`/`transition_log`, but this time on the INSERT
+half directly rather than the DELETE half); and the `COMPLETED`-state
+mirrors of migration 002's existing `CAMPAIGN_REJECTED` no-reopen/
+no-delete guards (F5b, closing the asymmetry where only
+`CAMPAIGN_REJECTED` was terminal at the DB layer).
 """
 
 from __future__ import annotations
@@ -1035,6 +1061,104 @@ BEGIN SELECT RAISE(ABORT,
     'candidate needs a passed=1 optimization_results row to enter OPTIMIZED'); END;
 """
 
+_MIGRATION_011_STATE_INTEGRITY_HARDENING = """
+-- Phase 4 multi-agent Judgment Day hardening (folds findings F3, F4, F5,
+-- F5b). Additive on top of migrations 001-010; modifies no prior migration
+-- script. Closes DB-layer defense-in-depth gaps around campaign/candidate
+-- state integrity that the row-existence OOS write-once lock did not itself
+-- cover. The four OOS write-once layers are unchanged and remain intact.
+
+-- F3: an oos_results row may only be inserted while its campaign is ACTIVE.
+-- Migration 003 already binds the candidate to the campaign and to OPTIMIZED
+-- at insert time, but never checked campaigns.state -- so a raw INSERT (or a
+-- record_oos_result() call racing a concurrent campaign rejection working
+-- from a stale in-memory snapshot) could record a passed OOS against an
+-- already-CAMPAIGN_REJECTED campaign. The legitimate record_oos_result()
+-- path inserts the row FIRST, while the campaign is still ACTIVE (guard 1),
+-- before it ever rejects the campaign -- so this check passes exactly as
+-- before for the sanctioned path; it only rejects the stale/raw case.
+CREATE TRIGGER oos_results_insert_requires_active_campaign
+BEFORE INSERT ON oos_results
+WHEN NOT EXISTS (
+    SELECT 1 FROM campaigns WHERE id = NEW.campaign_id AND state = 'ACTIVE'
+)
+BEGIN
+    SELECT RAISE(ABORT, 'oos_results insert requires the referenced campaign to be ACTIVE');
+END;
+
+-- F4: a candidate's campaign ownership is immutable. No sanctioned path ever
+-- re-parents a candidate (the repositories expose no campaign_id UPDATE;
+-- machine.transition()/record_oos_result() only ever write `state`). Migration
+-- 002's candidates_freeze_after_campaign_oos blocks campaign_id changes only
+-- AFTER an oos_results row exists for the OLD campaign; before any OOS row
+-- exists, a raw UPDATE could re-parent an OPTIMIZED candidate into another
+-- campaign and seed a fabricated first-look. This makes campaign_id immutable
+-- unconditionally. Ordinary state UPDATEs keep campaign_id unchanged, so this
+-- never fires for them.
+CREATE TRIGGER candidates_campaign_id_immutable
+BEFORE UPDATE ON candidates
+WHEN NEW.campaign_id IS NOT OLD.campaign_id
+BEGIN
+    SELECT RAISE(ABORT, 'candidate campaign ownership is immutable');
+END;
+
+-- F4 (completion, scoped re-judgment): campaign_id immutability on UPDATE is
+-- not enough under a raw sqlite3.connect() (foreign_keys OFF): a DELETE+INSERT
+-- or INSERT OR REPLACE that REUSES a candidate's rowid would inherit the
+-- surviving optimization_results evidence row and re-parent the candidate into
+-- another campaign. Make `candidates` append-only, mirroring oos_results /
+-- transition_log: block DELETE outright, and block re-inserting an existing
+-- identity (fires BEFORE INSERT while the old row is still present, so it also
+-- stops the INSERT-half of INSERT OR REPLACE independently of recursive_triggers).
+-- No sanctioned path ever deletes or re-inserts a candidate (verified: zero
+-- `DELETE FROM candidates` in src/tests; the repository is create-only).
+CREATE TRIGGER candidates_no_delete
+BEFORE DELETE ON candidates
+BEGIN
+    SELECT RAISE(ABORT, 'candidates are append-only: DELETE forbidden');
+END;
+
+CREATE TRIGGER candidates_no_reinsert_existing
+BEFORE INSERT ON candidates
+WHEN EXISTS (SELECT 1 FROM candidates WHERE id = NEW.id OR candidate_id = NEW.candidate_id)
+BEGIN
+    SELECT RAISE(ABORT, 'candidates are append-only: a row with this identity already exists');
+END;
+
+-- F5: campaigns are append-only; a row identity may never be re-inserted.
+-- Migration 002's campaigns_no_delete_when_rejected blocks the DELETE half of
+-- INSERT OR REPLACE only when recursive_triggers is ON (db.connect() sets it,
+-- but a raw sqlite3.connect() defaults it OFF, letting REPLACE silently
+-- reopen a CAMPAIGN_REJECTED row). This BEFORE INSERT guard fires while the
+-- old row still exists, before REPLACE's conflict-resolution DELETE, so it is
+-- independent of recursive_triggers. Legitimate creates use a fresh
+-- id/campaign_id and never match.
+CREATE TRIGGER campaigns_no_reinsert_existing
+BEFORE INSERT ON campaigns
+WHEN EXISTS (SELECT 1 FROM campaigns WHERE campaign_id = NEW.campaign_id OR id = NEW.id)
+BEGIN
+    SELECT RAISE(ABORT, 'campaigns are append-only: a row with this identity already exists');
+END;
+
+-- F5b: COMPLETED is terminal at the DB layer, mirroring the existing
+-- CAMPAIGN_REJECTED no-reopen/no-delete guards (migration 002). Previously
+-- only CAMPAIGN_REJECTED was protected; a COMPLETED campaign could be reopened
+-- or deleted by raw SQL with no DB-layer resistance.
+CREATE TRIGGER campaigns_no_reopen_after_completed
+BEFORE UPDATE ON campaigns
+WHEN OLD.state = 'COMPLETED' AND NEW.state <> 'COMPLETED'
+BEGIN
+    SELECT RAISE(ABORT, 'campaign is COMPLETED: cannot transition out of it');
+END;
+
+CREATE TRIGGER campaigns_no_delete_when_completed
+BEFORE DELETE ON campaigns
+WHEN OLD.state = 'COMPLETED'
+BEGIN
+    SELECT RAISE(ABORT, 'campaign is COMPLETED: cannot be deleted');
+END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -1046,6 +1170,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (8, _MIGRATION_008_ROBUSTNESS_CHAIN_LOCK),
     (9, _MIGRATION_009_AUDIT_RESULTS),
     (10, _MIGRATION_010_OPTIMIZATION_RESULTS),
+    (11, _MIGRATION_011_STATE_INTEGRITY_HARDENING),
 )
 
 

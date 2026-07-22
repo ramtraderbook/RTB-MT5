@@ -158,6 +158,16 @@ a distinct, storage-layer exception type and is never confused with
   shared error type across all three targets (`AggregateMismatchError`
   shared-error precedent), distinguishing them from the OOS/freeze
   refusals while keeping each gate the sole path to its own state.
+- `StaleCandidateStateError`: raised by `rtb.campaign.machine.
+  transition()` and `rtb.campaign.service.record_oos_result()` (Phase 4
+  multi-agent Judgment Day hardening, finding F2) when the candidate
+  row's actual on-disk `state` no longer matches the caller-supplied
+  snapshot at the moment of the compare-and-swap `UPDATE ... WHERE id =
+  ? AND state = ?` -- a concurrent modification / stale snapshot. No
+  mutation is committed: the failed compare-and-swap's `rowcount` is 0,
+  and raising inside the enclosing `with transaction(conn):` block rolls
+  back the whole write, including any earlier statement in the same
+  transaction (e.g. `record_oos_result()`'s `oos_results` INSERT).
 """
 
 from __future__ import annotations
@@ -182,6 +192,7 @@ __all__ = [
     "OptimizationEvidenceError",
     "RobustnessGateWriteOnceViolationError",
     "SensitivityEvidenceError",
+    "StaleCandidateStateError",
 ]
 
 
@@ -300,6 +311,16 @@ class RobustnessGateWriteOnceViolationError(CampaignError):
     `rtb.campaign.montecarlo_gate.evaluate_monte_carlo_gate()`
     respectively -- never through the generic transition function (spec
     `state-machine-structural-hardening`)."""
+
+
+class StaleCandidateStateError(CampaignError):
+    """Raised by `rtb.campaign.machine.transition()` and
+    `rtb.campaign.service.record_oos_result()` (Phase 4 multi-agent
+    Judgment Day hardening, finding F2) when the candidate row's actual
+    on-disk `state` no longer matches the caller-supplied snapshot at the
+    moment of the compare-and-swap `UPDATE ... WHERE id = ? AND state =
+    ?` -- a concurrent modification / stale snapshot. No mutation is
+    committed."""
 
 
 def _aggregate_equal(a: Any, b: Any) -> bool:

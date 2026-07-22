@@ -124,8 +124,13 @@ class TestMigration010Additivity:
     001-009 remain byte-identical, downgrade still rejected."""
 
     def test_fresh_connect_reaches_version_10(self, conn: sqlite3.Connection) -> None:
-        assert schema.current_version(conn) == 10
-        assert schema.latest_version() == 10
+        # Loosened from exact-equality to >= 10 (mirrors
+        # test_storage_schema_migration_003.py's own note) when migration
+        # 011 was appended on top of this one -- migration 010 itself is
+        # untouched; only this test file's "is 010 the LATEST migration"
+        # assumption, true when this file was written, needed updating.
+        assert schema.current_version(conn) >= 10
+        assert schema.latest_version() >= 10
 
     def test_migrations_001_through_009_sql_are_byte_identical_to_golden(self) -> None:
         assert _sha256(schema._MIGRATION_001_INITIAL_SCHEMA) == _MIGRATION_001_GOLDEN_SHA256
@@ -153,8 +158,11 @@ class TestMigration010Additivity:
         )
 
     def test_migrations_tuple_has_exactly_ten_entries_in_order(self) -> None:
+        # Loosened to a prefix check (see the note on
+        # test_fresh_connect_reaches_version_10 above) now that migration
+        # 011 appends an eleventh entry.
         versions = [version for version, _ in schema.MIGRATIONS]
-        assert versions == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        assert versions[:10] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
 
     def test_migration_010_adds_exactly_one_new_table(self, conn: sqlite3.Connection) -> None:
         tables = {
@@ -181,9 +189,10 @@ class TestMigration010Additivity:
         }
 
     def test_downgrade_below_version_10_still_rejected(self, conn: sqlite3.Connection) -> None:
+        version_before = schema.current_version(conn)
         with pytest.raises(SchemaDowngradeError):
             schema.apply_migrations(conn, target_version=9)
-        assert schema.current_version(conn) == 10
+        assert schema.current_version(conn) == version_before
 
     def test_migration_010_applies_on_top_of_existing_version_9_database(
         self, tmp_path: Path
@@ -210,7 +219,10 @@ class TestMigration010Additivity:
         conn.execute("PRAGMA user_version = 9")
         conn.commit()
 
-        result = schema.apply_migrations(conn)
+        # Isolate migration 010's own applicability: target it explicitly
+        # rather than the codebase's current latest version (now 11,
+        # since migration 011 was appended on top of this one).
+        result = schema.apply_migrations(conn, target_version=10)
 
         assert result == 10
         assert schema.current_version(conn) == 10

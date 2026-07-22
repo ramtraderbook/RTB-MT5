@@ -26,9 +26,11 @@ from rtb.campaign import machine
 from rtb.campaign.errors import (
     ApprovalFreezeViolationError,
     CampaignClosedError,
+    CandidateOwnershipError,
     IllegalTransitionError,
     OOSWriteOnceViolationError,
     RobustnessGateWriteOnceViolationError,
+    StaleCandidateStateError,
 )
 from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.states import CANDIDATE_TRANSITIONS, CampaignState, CandidateState
@@ -523,3 +525,76 @@ class TestDeterminism:
         forbidden = ("datetime.now(", "datetime.utcnow(", "time.time(", "import random", "random.")
         for token in forbidden:
             assert token not in source, f"machine.py must not use {token!r}"
+
+
+class TestGuard5CandidateOwnership:
+    """Phase 4 multi-agent Judgment Day hardening, finding F1:
+    `transition()` refuses a mismatched `(candidate, campaign)` pair --
+    `candidate.campaign_id != campaign.id` -- with the typed
+    `CandidateOwnershipError`, no mutation performed."""
+
+    def test_mismatched_pair_raises_ownership_error_with_no_mutation(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign_a = _make_campaign(conn, campaign_id="camp_owner_machine_a")
+        campaign_b = _make_campaign(conn, campaign_id="camp_owner_machine_b")
+        candidate_b = _make_candidate(
+            conn, campaign_b.id, state="IDEA", candidate_id="cand_owner_machine_b"
+        )
+
+        with pytest.raises(CandidateOwnershipError):
+            machine.transition(
+                conn,
+                campaign=campaign_a,
+                candidate=candidate_b,
+                target_state=CandidateState.GENERATED,
+                now_utc="2020-06-01T00:00:00Z",
+                reason="test",
+                usage=_SAFE_USAGE,
+            )
+
+        reloaded = CandidateRepository(conn).get("cand_owner_machine_b")
+        assert reloaded.state == "IDEA"
+        log_count = conn.execute(
+            "SELECT COUNT(*) FROM transition_log WHERE candidate_id = ?", (candidate_b.id,)
+        ).fetchone()[0]
+        assert log_count == 0
+
+
+class TestStaleCandidateStateCompareAndSwap:
+    """Phase 4 multi-agent Judgment Day hardening, finding F2:
+    `transition()` refuses to write when the candidate's actual on-disk
+    `state` no longer matches the caller-supplied snapshot -- a
+    concurrent modification -- raising the typed `StaleCandidateStateError`,
+    no mutation performed."""
+
+    def test_stale_snapshot_raises_and_commits_nothing(self, conn: sqlite3.Connection) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_stale_machine")
+        candidate = _make_candidate(
+            conn, campaign.id, state="IDEA", candidate_id="cand_stale_machine"
+        )
+
+        # A concurrent writer advances the candidate's real DB state --
+        # `candidate` (this test's own snapshot) is now stale.
+        conn.execute(
+            "UPDATE candidates SET state = 'GENERATED' WHERE id = ?", (candidate.id,)
+        )
+        conn.commit()
+
+        with pytest.raises(StaleCandidateStateError):
+            machine.transition(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                target_state=CandidateState.GENERATED,
+                now_utc="2020-06-01T00:00:00Z",
+                reason="test",
+                usage=_SAFE_USAGE,
+            )
+
+        reloaded = CandidateRepository(conn).get("cand_stale_machine")
+        assert reloaded.state == "GENERATED"
+        log_count = conn.execute(
+            "SELECT COUNT(*) FROM transition_log WHERE candidate_id = ?", (candidate.id,)
+        ).fetchone()[0]
+        assert log_count == 0
