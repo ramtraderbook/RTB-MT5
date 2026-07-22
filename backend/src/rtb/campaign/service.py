@@ -111,6 +111,7 @@ from rtb.campaign.errors import (
     CandidateOwnershipError,
     IllegalTransitionError,
     OOSWriteOnceViolationError,
+    StaleCandidateStateError,
 )
 from rtb.campaign.limits import CampaignUsage, enforce_campaign_limits
 from rtb.campaign.states import CampaignState, CandidateState
@@ -227,9 +228,16 @@ def record_oos_result(
             recorded_at_utc=now_utc,
         )
 
-        conn.execute(
-            "UPDATE candidates SET state = ? WHERE id = ?", (target.value, candidate.id)
+        candidate_update = conn.execute(
+            "UPDATE candidates SET state = ? WHERE id = ? AND state = ?",
+            (target.value, candidate.id, current.value),
         )
+        if candidate_update.rowcount != 1:
+            raise StaleCandidateStateError(
+                f"candidate {candidate.candidate_id!r} was not in expected state "
+                f"{current.value!r} at OOS write time (concurrent modification): "
+                "OOS recording refused"
+            )
 
         if passed:
             TransitionLogRepository(conn).append(

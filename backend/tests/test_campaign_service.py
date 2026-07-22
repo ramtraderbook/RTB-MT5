@@ -30,6 +30,7 @@ from rtb.campaign.errors import (
     CandidateOwnershipError,
     IllegalTransitionError,
     OOSWriteOnceViolationError,
+    StaleCandidateStateError,
 )
 from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.service import (
@@ -38,7 +39,7 @@ from rtb.campaign.service import (
     record_oos_result,
 )
 from rtb.campaign.states import CampaignState, CandidateState
-from rtb.storage import db
+from rtb.storage import db, schema
 from rtb.storage.campaigns import CampaignRepository, CandidateRepository, OOSResultRepository
 from rtb.storage.errors import OOSWriteOnceViolationError as StorageOOSWriteOnceViolationError
 
@@ -742,3 +743,157 @@ class TestLegitimateOwnedOptimizedCandidateStillWorksRegression:
             (campaign.id,),
         ).fetchall()
         assert rows == [(CandidateState.OUT_OF_SAMPLE_PASSED.value,)]
+
+
+def _connect_with_race(race_candidate_ids: list[int]) -> sqlite3.Connection:
+    """A connection whose `.execute()` simulates a concurrent writer:
+    immediately after the `oos_results` INSERT this same call issues (the
+    one `record_oos_result()` performs FIRST, in its own transaction),
+    this injects an extra `UPDATE candidates SET state = ...` for the
+    candidate id in `race_candidate_ids` -- BEFORE `record_oos_result()`'s
+    own subsequent compare-and-swap `UPDATE candidates ... WHERE state =
+    ?` runs. `race_candidate_ids` is consumed (emptied) after firing once,
+    so this only races the very next matching INSERT. Built via a
+    `sqlite3.Connection` subclass (rather than monkeypatching `.execute`
+    directly, which `sqlite3.Connection` instances refuse -- the attribute
+    is read-only) with the same pragmas/migration setup as
+    `rtb.storage.db.connect()`."""
+
+    class _RacingConnection(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):  # type: ignore[override]
+            cursor = super().execute(sql, *args, **kwargs)
+            if race_candidate_ids and sql.startswith("INSERT INTO oos_results"):
+                candidate_row_id = race_candidate_ids.pop()
+                super().execute(
+                    "UPDATE candidates SET state = 'CANDIDATE_REJECTED' WHERE id = ?",
+                    (candidate_row_id,),
+                )
+            return cursor
+
+    conn = sqlite3.connect(":memory:", isolation_level=None, factory=_RacingConnection)
+    conn.execute("PRAGMA busy_timeout = 5000")
+    conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA recursive_triggers = ON")
+    schema.apply_migrations(conn)
+    return conn
+
+
+class TestStaleCandidateStateCompareAndSwapOOSPath:
+    """Phase 4 multi-agent Judgment Day hardening, finding F2 (OOS
+    path): `record_oos_result()` refuses to advance the candidate when
+    its actual on-disk `state` no longer matches the caller-supplied
+    `OPTIMIZED` snapshot at the moment of the compare-and-swap `UPDATE`
+    -- raising the typed `StaleCandidateStateError` and rolling back the
+    ENTIRE transaction, including the `oos_results` INSERT that already
+    ran."""
+
+    def test_concurrent_state_change_between_insert_and_update_raises_stale_error(
+        self,
+    ) -> None:
+        race_candidate_ids: list[int] = []
+        conn = _connect_with_race(race_candidate_ids)
+        campaign = _make_campaign(conn, campaign_id="camp_stale_service")
+        candidate = _make_optimized_candidate(conn, campaign.id, candidate_id="cand_stale_service")
+        race_candidate_ids.append(candidate.id)
+
+        with pytest.raises(StaleCandidateStateError):
+            record_oos_result(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                usage=_SAFE_USAGE,
+                passed=True,
+                backtest_id=None,
+                metrics_json="{}",
+                now_utc="2022-02-01T00:00:00Z",
+            )
+
+        # The whole transaction rolled back -- the oos_results row the
+        # racing INSERT created is gone too, and the candidate is back at
+        # OPTIMIZED (the raced CANDIDATE_REJECTED write never survives).
+        count = conn.execute("SELECT COUNT(*) FROM oos_results").fetchone()[0]
+        assert count == 0
+        reloaded = CandidateRepository(conn).get("cand_stale_service")
+        assert reloaded.state == CandidateState.OPTIMIZED.value
+
+
+class TestSecondOOSRecordAlwaysTypedNeverRawIntegrityError:
+    """Regression test (locks F9): a second `record_oos_result()` call
+    for a campaign whose OOS is already locked -- whether via a prior
+    call through this same service, or a pre-existing raw `oos_results`
+    row -- always raises the typed `OOSWriteOnceViolationError`, never a
+    raw `sqlite3.IntegrityError` leaking from the DB layer."""
+
+    def test_second_call_raises_typed_error_not_raw_integrity_error(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_f9_second_call")
+        candidate1 = _make_optimized_candidate(
+            conn, campaign.id, candidate_id="cand_f9_second_call_1"
+        )
+        candidate2 = _make_optimized_candidate(
+            conn, campaign.id, candidate_id="cand_f9_second_call_2"
+        )
+        record_oos_result(
+            conn,
+            campaign=campaign,
+            candidate=candidate1,
+            usage=_SAFE_USAGE,
+            passed=True,
+            backtest_id=None,
+            metrics_json="{}",
+            now_utc="2022-02-01T00:00:00Z",
+        )
+
+        try:
+            record_oos_result(
+                conn,
+                campaign=campaign,
+                candidate=candidate2,
+                usage=_SAFE_USAGE,
+                passed=True,
+                backtest_id=None,
+                metrics_json="{}",
+                now_utc="2022-02-02T00:00:00Z",
+            )
+            pytest.fail("expected OOSWriteOnceViolationError")
+        except sqlite3.IntegrityError:
+            pytest.fail("second OOS record leaked as a raw sqlite3.IntegrityError")
+        except OOSWriteOnceViolationError:
+            pass
+
+    def test_pre_existing_raw_oos_row_also_raises_typed_error(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_f9_pre_existing")
+        candidate1 = _make_optimized_candidate(
+            conn, campaign.id, candidate_id="cand_f9_pre_existing_1"
+        )
+        candidate2 = _make_optimized_candidate(
+            conn, campaign.id, candidate_id="cand_f9_pre_existing_2"
+        )
+        conn.execute(
+            "INSERT INTO oos_results (campaign_id, candidate_id, backtest_id, passed, "
+            "metrics_json, recorded_at_utc) VALUES (?, ?, NULL, 1, '{}', "
+            "'2022-01-01T00:00:00Z')",
+            (campaign.id, candidate1.id),
+        )
+        conn.commit()
+
+        try:
+            record_oos_result(
+                conn,
+                campaign=campaign,
+                candidate=candidate2,
+                usage=_SAFE_USAGE,
+                passed=True,
+                backtest_id=None,
+                metrics_json="{}",
+                now_utc="2022-02-02T00:00:00Z",
+            )
+            pytest.fail("expected OOSWriteOnceViolationError")
+        except sqlite3.IntegrityError:
+            pytest.fail("second OOS record leaked as a raw sqlite3.IntegrityError")
+        except OOSWriteOnceViolationError:
+            pass

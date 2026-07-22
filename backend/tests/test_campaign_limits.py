@@ -92,6 +92,37 @@ class TestCampaignLimitsFromMapping:
         with pytest.raises(MissingLimitsError):
             CampaignLimits.from_mapping(bad)
 
+    @pytest.mark.parametrize("value", [float("inf"), float("nan")])
+    def test_from_mapping_raises_on_non_finite_float_value(self, value: float) -> None:
+        bad = dict(_LIMITS)
+        bad["max_campaign_runtime_seconds"] = value
+        with pytest.raises(MissingLimitsError):
+            CampaignLimits.from_mapping(bad)
+
+    def test_from_mapping_raises_on_fractional_integer_limit(self) -> None:
+        bad = dict(_LIMITS)
+        bad["max_candidates"] = 2.9
+        with pytest.raises(MissingLimitsError):
+            CampaignLimits.from_mapping(bad)
+
+    def test_from_mapping_accepts_whole_number_float_for_integer_limit(self) -> None:
+        good = dict(_LIMITS)
+        good["max_candidates"] = 10.0
+        limits = CampaignLimits.from_mapping(good)
+        assert limits.max_candidates == 10
+
+    def test_from_mapping_accepts_large_whole_number_int_above_2_pow_53(self) -> None:
+        """Precision regression (scoped re-judgment R2-2): a genuinely
+        integral `int` count limit above `2**53` must NOT be
+        false-rejected as "fractional" -- `int` values are integral by
+        definition and never go through the `float()` round-trip that
+        would lose precision at this magnitude."""
+        large = 2**53 + 1
+        good = dict(_LIMITS)
+        good["max_candidates"] = large
+        limits = CampaignLimits.from_mapping(good)
+        assert limits.max_candidates == large
+
 
 class TestFirstViolatedLimitPureFunction:
     """Deterministic, pure boundary check -- no DB access, no clock
