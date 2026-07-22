@@ -276,6 +276,26 @@ half directly rather than the DELETE half); and the `COMPLETED`-state
 mirrors of migration 002's existing `CAMPAIGN_REJECTED` no-reopen/
 no-delete guards (F5b, closing the asymmetry where only
 `CAMPAIGN_REJECTED` was terminal at the DB layer).
+
+Migration 012 (`user_version` 11->12, Phase 4 JD R2 hardening, findings
+G1/G4) is additive on top of migration 011 -- it does not modify any prior
+migration script in any way (001-011 remain byte-identical). It adds six
+new triggers, NO new tables or columns, completing the append-only
+guarantee migration 011 started: `candidates.id`/`candidates.candidate_id`
+and `campaigns.id`/`campaigns.campaign_id` are now immutable on UPDATE
+(G1) -- migration 011 only blocked DELETE and re-INSERT of an existing
+identity, leaving the identity COLUMNS themselves mutable via a raw
+UPDATE (a `foreign_keys = OFF` path could otherwise recycle an identity:
+move a rowid's identity away, orphan its evidence, then re-adopt it);
+`campaigns_no_delete` makes EVERY campaign row (not only `CAMPAIGN_
+REJECTED`/`COMPLETED`) undeletable, subsuming migration 002's/011's
+conditional delete guards (left in place, now redundant but harmless);
+and `candidates_state_change_requires_active_campaign` adds the DB-level
+precondition that a candidate's `state` may only advance while its
+campaign is `ACTIVE` -- mirroring migration 011's `oos_results`
+INSERT-side campaign-ACTIVE guard (F3), but this time for ordinary
+candidate transitions themselves, which F3 did not cover (G4).
+`CANDIDATE_REJECTED` remains reachable unconditionally, by design.
 """
 
 from __future__ import annotations
@@ -1159,6 +1179,53 @@ BEGIN
 END;
 """
 
+_MIGRATION_012_IDENTITY_IMMUTABILITY_HARDENING = """
+-- Phase 4 JD R2 hardening (findings G1, G4). Additive on top of migrations
+-- 001-011; modifies no prior migration. Completes the append-only guarantee:
+-- migration 011 blocked DELETE and re-INSERT of an existing identity, but the
+-- identity COLUMNS themselves (candidates.id/candidate_id, campaigns.id/
+-- campaign_id) remained mutable via raw UPDATE, and an ACTIVE campaign was
+-- still deletable -- leaving raw-SQL/foreign_keys=OFF paths to recycle an
+-- identity (move a rowid away, orphan its evidence, re-adopt it). These make
+-- the identity columns immutable and campaigns fully no-delete, and add the
+-- DB-level campaign-ACTIVE precondition for advancing a candidate's state
+-- (G4) that migration 011 added for oos_results inserts (F3) but not for
+-- ordinary candidate transitions. No sanctioned path ever mutates an identity
+-- column, deletes a campaign, or advances a candidate while its campaign is
+-- not ACTIVE (verified). CANDIDATE_REJECTED stays reachable at any time by
+-- design.
+CREATE TRIGGER candidates_id_immutable
+BEFORE UPDATE ON candidates
+WHEN NEW.id IS NOT OLD.id
+BEGIN SELECT RAISE(ABORT, 'candidate id is immutable'); END;
+
+CREATE TRIGGER candidates_candidate_id_immutable
+BEFORE UPDATE ON candidates
+WHEN NEW.candidate_id IS NOT OLD.candidate_id
+BEGIN SELECT RAISE(ABORT, 'candidate candidate_id is immutable'); END;
+
+CREATE TRIGGER campaigns_id_immutable
+BEFORE UPDATE ON campaigns
+WHEN NEW.id IS NOT OLD.id
+BEGIN SELECT RAISE(ABORT, 'campaign id is immutable'); END;
+
+CREATE TRIGGER campaigns_campaign_id_immutable
+BEFORE UPDATE ON campaigns
+WHEN NEW.campaign_id IS NOT OLD.campaign_id
+BEGIN SELECT RAISE(ABORT, 'campaign campaign_id is immutable'); END;
+
+CREATE TRIGGER campaigns_no_delete
+BEFORE DELETE ON campaigns
+BEGIN SELECT RAISE(ABORT, 'campaigns are append-only: DELETE forbidden'); END;
+
+CREATE TRIGGER candidates_state_change_requires_active_campaign
+BEFORE UPDATE OF state ON candidates
+WHEN NEW.state <> OLD.state
+  AND NEW.state <> 'CANDIDATE_REJECTED'
+  AND NOT EXISTS (SELECT 1 FROM campaigns WHERE id = NEW.campaign_id AND state = 'ACTIVE')
+BEGIN SELECT RAISE(ABORT, 'candidate state may advance only while its campaign is ACTIVE'); END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -1171,6 +1238,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (9, _MIGRATION_009_AUDIT_RESULTS),
     (10, _MIGRATION_010_OPTIMIZATION_RESULTS),
     (11, _MIGRATION_011_STATE_INTEGRITY_HARDENING),
+    (12, _MIGRATION_012_IDENTITY_IMMUTABILITY_HARDENING),
 )
 
 

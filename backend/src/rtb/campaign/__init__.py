@@ -60,6 +60,7 @@ from rtb.campaign.errors import (
     OptimizationEvidenceError,
     RobustnessGateWriteOnceViolationError,
     SensitivityEvidenceError,
+    StaleCandidateStateError,
 )
 from rtb.campaign.limits import (
     CampaignLimits,
@@ -83,7 +84,12 @@ from rtb.campaign.montecarlo_gate import (
     monte_carlo_criterion_with_ruin_ceiling,
 )
 from rtb.campaign.optimization_gate import evaluate_optimization_gate
-from rtb.campaign.pipeline import generate_candidate, record_backtest_result
+from rtb.campaign.pipeline import (
+    generate_candidate,
+    record_backtest_result,
+    record_compile_result,
+    record_smoke_result,
+)
 from rtb.campaign.sensitivity_gate import (
     SensitivityCriterion,
     default_sensitivity_criterion,
@@ -138,6 +144,7 @@ __all__ = [
     "RobustnessGateWriteOnceViolationError",
     "SensitivityCriterion",
     "SensitivityEvidenceError",
+    "StaleCandidateStateError",
     "WalkForwardCriterion",
     "build_manifest",
     "canonical_manifest_json",
@@ -158,7 +165,9 @@ __all__ = [
     "monte_carlo_criterion_with_ruin_ceiling",
     "package_sha256",
     "record_backtest_result",
+    "record_compile_result",
     "record_oos_result",
+    "record_smoke_result",
     "sensitivity_criterion",
     "sensitivity_criterion_from_config",
     "transition",

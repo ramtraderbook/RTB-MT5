@@ -16,6 +16,7 @@ the PR3 OOS service) must be refused.
 
 from __future__ import annotations
 
+import dataclasses
 import itertools
 import sqlite3
 from typing import Any
@@ -594,6 +595,90 @@ class TestStaleCandidateStateCompareAndSwap:
 
         reloaded = CandidateRepository(conn).get("cand_stale_machine")
         assert reloaded.state == "GENERATED"
+        log_count = conn.execute(
+            "SELECT COUNT(*) FROM transition_log WHERE candidate_id = ?", (candidate.id,)
+        ).fetchone()[0]
+        assert log_count == 0
+
+
+class TestG2DBVerifiedOwnershipInCompareAndSwap:
+    """JD R2 finding G2: guard 5 (F1) trusts the caller's `Candidate`
+    dataclass -- a FORGED snapshot whose `campaign_id` field is set to
+    match `campaign.id` while `id` actually belongs to a DIFFERENT
+    campaign's row bypasses guard 5 entirely. The compare-and-swap's
+    `AND campaign_id = ?` clause closes it at the write: the forged
+    snapshot's own `campaign_id` never matches the real row's, so the
+    `UPDATE` matches zero rows and `StaleCandidateStateError` is raised,
+    with no cross-campaign mutation."""
+
+    def test_forged_ownership_candidate_refused_by_cas_no_mutation(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign_a = _make_campaign(conn, campaign_id="camp_g2_forge_a")
+        campaign_b = _make_campaign(conn, campaign_id="camp_g2_forge_b")
+        candidate_b = _make_candidate(
+            conn, campaign_b.id, state="IDEA", candidate_id="cand_g2_forge_b"
+        )
+
+        # Forge a snapshot: real row id/state belong to candidate_b (owned
+        # by campaign_b), but `campaign_id` is overwritten to match
+        # `campaign_a.id` -- exactly what guard 5's Python-level check
+        # alone cannot detect, since it only compares this SAME forged
+        # field against `campaign_a.id`.
+        forged_candidate = dataclasses.replace(candidate_b, campaign_id=campaign_a.id)
+
+        with pytest.raises(StaleCandidateStateError):
+            machine.transition(
+                conn,
+                campaign=campaign_a,
+                candidate=forged_candidate,
+                target_state=CandidateState.GENERATED,
+                now_utc="2020-06-01T00:00:00Z",
+                reason="test",
+                usage=_SAFE_USAGE,
+            )
+
+        reloaded = CandidateRepository(conn).get("cand_g2_forge_b")
+        assert reloaded.state == "IDEA"
+        assert reloaded.campaign_id == campaign_b.id
+        log_count = conn.execute(
+            "SELECT COUNT(*) FROM transition_log WHERE candidate_id = ?", (candidate_b.id,)
+        ).fetchone()[0]
+        assert log_count == 0
+
+    def test_stale_active_campaign_snapshot_raises_campaign_closed_error(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """JD R2 finding G4/G2 race retyping: the caller's own `campaign`
+        snapshot is stale (still `ACTIVE`) because a raw `UPDATE`
+        rejected it directly on `conn` AFTER the snapshot was captured --
+        migration-012's `candidates_state_change_requires_active_campaign`
+        trigger aborts the CAS `UPDATE`, and `transition()` re-types that
+        as `CampaignClosedError` rather than letting a raw
+        `sqlite3.IntegrityError` leak."""
+        campaign = _make_campaign(conn, campaign_id="camp_g2_stale_active")
+        candidate = _make_candidate(
+            conn, campaign.id, state="IDEA", candidate_id="cand_g2_stale_active"
+        )
+
+        conn.execute(
+            "UPDATE campaigns SET state = 'CAMPAIGN_REJECTED' WHERE id = ?", (campaign.id,)
+        )
+        conn.commit()
+
+        with pytest.raises(CampaignClosedError):
+            machine.transition(
+                conn,
+                campaign=campaign,  # stale ACTIVE snapshot -- guard 1 passes
+                candidate=candidate,
+                target_state=CandidateState.GENERATED,
+                now_utc="2020-06-01T00:00:00Z",
+                reason="test",
+                usage=_SAFE_USAGE,
+            )
+
+        reloaded = CandidateRepository(conn).get("cand_g2_stale_active")
+        assert reloaded.state == "IDEA"
         log_count = conn.execute(
             "SELECT COUNT(*) FROM transition_log WHERE candidate_id = ?", (candidate.id,)
         ).fetchone()[0]

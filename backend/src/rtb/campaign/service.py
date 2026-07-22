@@ -214,29 +214,35 @@ def record_oos_result(
                 ),
             )
         except sqlite3.IntegrityError as exc:
-            # Two DB-layer guards can abort this INSERT under a race that
-            # slipped past the Python pre-checks above (both of which work
-            # from a possibly-stale snapshot): a concurrent SECOND OOS insert
-            # (write-once: UNIQUE(campaign_id) + migration-002 triggers), or a
-            # concurrent CAMPAIGN REJECTION (migration-011's
-            # `oos_results_insert_requires_active_campaign`). Re-read the
-            # campaign's live state so the correctly-typed error is raised
-            # rather than mislabelling a campaign-closed race as a write-once
-            # race. The failed INSERT aborted only the statement, not the
-            # transaction, so this SELECT sees the same live state the trigger
-            # evaluated.
-            live_state_row = conn.execute(
+            # The oos_results INSERT can be DB-aborted by several distinct guards
+            # under a race that slipped past the Python pre-checks (all of which read
+            # possibly-stale snapshots). Re-read live state so the correctly-typed
+            # error is raised instead of blanket-labelling everything write-once.
+            live_campaign = conn.execute(
                 "SELECT state FROM campaigns WHERE id = ?", (campaign.id,)
             ).fetchone()
-            if live_state_row is not None and live_state_row[0] != CampaignState.ACTIVE.value:
+            if live_campaign is not None and live_campaign[0] != CampaignState.ACTIVE.value:
                 raise CampaignClosedError(
-                    f"campaign {campaign.campaign_id!r} is {live_state_row[0]!r}, not "
-                    f"ACTIVE (concurrently closed before the OOS insert committed): "
+                    f"campaign {campaign.campaign_id!r} is {live_campaign[0]!r}, not ACTIVE "
+                    f"(concurrently closed before the OOS insert committed): "
                     "no OOS evaluation accepted"
                 ) from exc
-            raise OOSWriteOnceViolationError(
-                f"campaign {campaign.campaign_id!r} refused oos_results insert (race): {exc}"
-            ) from exc
+            if OOSResultRepository(conn).locked(campaign.id):
+                raise OOSWriteOnceViolationError(
+                    f"campaign {campaign.campaign_id!r} already has a recorded oos_results row "
+                    f"(write-once race): {exc}"
+                ) from exc
+            live_candidate = conn.execute(
+                "SELECT state FROM candidates WHERE id = ? AND campaign_id = ?",
+                (candidate.id, campaign.id),
+            ).fetchone()
+            if live_candidate is None or live_candidate[0] != CandidateState.OPTIMIZED.value:
+                raise StaleCandidateStateError(
+                    f"candidate {candidate.candidate_id!r} is no longer OPTIMIZED-and-owned by "
+                    f"campaign {campaign.campaign_id!r} (concurrent modification, migration-003 "
+                    f"insert-origin guard): OOS recording refused"
+                ) from exc
+            raise
 
         oos_result = OOSResult(
             id=cursor.lastrowid,
@@ -249,14 +255,14 @@ def record_oos_result(
         )
 
         candidate_update = conn.execute(
-            "UPDATE candidates SET state = ? WHERE id = ? AND state = ?",
-            (target.value, candidate.id, current.value),
+            "UPDATE candidates SET state = ? WHERE id = ? AND state = ? AND campaign_id = ?",
+            (target.value, candidate.id, current.value, campaign.id),
         )
         if candidate_update.rowcount != 1:
             raise StaleCandidateStateError(
                 f"candidate {candidate.candidate_id!r} was not in expected state "
-                f"{current.value!r} at OOS write time (concurrent modification): "
-                "OOS recording refused"
+                f"{current.value!r} owned by campaign {campaign.campaign_id!r} at OOS "
+                "write time (concurrent modification or ownership mismatch): OOS recording refused"
             )
 
         if passed:
