@@ -314,9 +314,46 @@ class TestWriteEaSetFileRejectsEqualsInKeyAndNonStrKey:
 
         config_gen.write_ea_set_file(inputs, set_path)
 
-        content = process.read_utf16le_log(set_path)
+        content = process.read_utf16le_log(set_path).lstrip("﻿")
         assert "LotSize=0.1" in content.splitlines()
         assert "Comment=hello" in content.splitlines()
+
+
+class TestSetFileByteFormatMatchesRealTerminalRequirement:
+    """F1 real-terminal regression (fix `phase-2-setfile-newlines`): the
+    generated `.set` MUST be byte-for-byte in the shape MT5's tester parser
+    actually honours, or EA inputs are SILENTLY ignored and the backtest
+    runs on the EA's compiled defaults — proven against a real terminal
+    (RtbSmokeTest.ex5: InpHoldBars had NO effect until BOTH a leading
+    UTF-16LE BOM AND clean `\\r\\n` line endings were present). These are
+    byte-level asserts a `FakeBacktestRunner` can never catch, which is
+    exactly why the original F1 wiring passed every fake-based test yet did
+    nothing on a real terminal."""
+
+    def test_set_file_starts_with_utf16le_bom(self, tmp_path: Path) -> None:
+        set_path = tmp_path / "tester.set"
+        config_gen.write_ea_set_file({"InpHoldBars": 10}, set_path)
+        raw = set_path.read_bytes()
+        # UTF-16LE BOM is FF FE; without it MT5 misdetects the encoding and
+        # ignores the whole file.
+        assert raw[:2] == b"\xff\xfe"
+
+    def test_set_file_has_no_doubled_carriage_return(self, tmp_path: Path) -> None:
+        set_path = tmp_path / "tester.set"
+        config_gen.write_ea_set_file({"InpHoldBars": 10, "InpLots": 0.1}, set_path)
+        raw = set_path.read_bytes()
+        # `\r\r\n` in UTF-16LE is b"\r\x00\r\x00\n\x00" — the `write_text()`
+        # newline-translation bug that made MT5 drop every input line.
+        assert b"\r\x00\r\x00\n\x00" not in raw
+        # A clean `\r\n` (b"\r\x00\n\x00") IS present.
+        assert b"\r\x00\n\x00" in raw
+
+    def test_empty_inputs_produce_a_truly_empty_file_no_bom(
+        self, tmp_path: Path
+    ) -> None:
+        set_path = tmp_path / "tester.set"
+        config_gen.write_ea_set_file({}, set_path)
+        assert set_path.read_bytes() == b""
 
 
 class TestCrlfInjectionIsRejectedViaRunBacktest:

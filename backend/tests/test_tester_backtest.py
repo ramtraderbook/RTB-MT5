@@ -253,7 +253,9 @@ class TestSetFileContainsExactlyRequestedInputs:
 
         config_gen.write_ea_set_file(inputs, set_path)
 
-        content = process.read_utf16le_log(set_path)
+        # Strip the leading UTF-16LE BOM MT5's `.set` parser requires
+        # (F1 real-terminal fix) before parsing the input lines.
+        content = process.read_utf16le_log(set_path).lstrip("﻿")
         lines = [line for line in content.splitlines() if line]
         parsed = dict(line.split("=", 1) for line in lines)
 
@@ -1185,7 +1187,7 @@ class TestBooleanInputsRenderLowercase:
             {"UseTrailingStop": True, "UseHedging": False}, set_path
         )
 
-        content = process.read_utf16le_log(set_path)
+        content = process.read_utf16le_log(set_path).lstrip("﻿")
         parsed = dict(line.split("=", 1) for line in content.splitlines() if line)
         assert parsed == {"UseTrailingStop": "true", "UseHedging": "false"}
 
