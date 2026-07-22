@@ -213,7 +213,27 @@ def record_oos_result(
                     now_utc,
                 ),
             )
-        except sqlite3.IntegrityError as exc:  # pragma: no cover - race guarded above
+        except sqlite3.IntegrityError as exc:
+            # Two DB-layer guards can abort this INSERT under a race that
+            # slipped past the Python pre-checks above (both of which work
+            # from a possibly-stale snapshot): a concurrent SECOND OOS insert
+            # (write-once: UNIQUE(campaign_id) + migration-002 triggers), or a
+            # concurrent CAMPAIGN REJECTION (migration-011's
+            # `oos_results_insert_requires_active_campaign`). Re-read the
+            # campaign's live state so the correctly-typed error is raised
+            # rather than mislabelling a campaign-closed race as a write-once
+            # race. The failed INSERT aborted only the statement, not the
+            # transaction, so this SELECT sees the same live state the trigger
+            # evaluated.
+            live_state_row = conn.execute(
+                "SELECT state FROM campaigns WHERE id = ?", (campaign.id,)
+            ).fetchone()
+            if live_state_row is not None and live_state_row[0] != CampaignState.ACTIVE.value:
+                raise CampaignClosedError(
+                    f"campaign {campaign.campaign_id!r} is {live_state_row[0]!r}, not "
+                    f"ACTIVE (concurrently closed before the OOS insert committed): "
+                    "no OOS evaluation accepted"
+                ) from exc
             raise OOSWriteOnceViolationError(
                 f"campaign {campaign.campaign_id!r} refused oos_results insert (race): {exc}"
             ) from exc

@@ -14,6 +14,7 @@ Deterministically Rejects the Campaign".
 
 from __future__ import annotations
 
+import json
 import sqlite3
 
 import pytest
@@ -234,3 +235,76 @@ class TestEachLimitRejectsCampaignAtomically:
         assert reloaded.state == "ACTIVE"
         logs = TransitionLogRepository(conn).list_for_campaign(campaign.id)
         assert len(logs) == 0
+
+
+class TestReadTimeFailClosedOnLegacyInvalidLimits:
+    """Residual A2 (fresh branch `fix/phase-4-jd-residuals`): this is NOT
+    a behavioral backfill -- silently accepting an inf/nan/fractional
+    persisted limit would reintroduce the exact bug F6/F7/F8 fixed.
+    `CampaignLimits.from_mapping()` runs on every READ of a persisted
+    campaign's limits (not only at creation) and deliberately fails
+    closed, with a typed error, on any structurally-invalid value --
+    including one that predates this validation and was never rejected
+    at its own creation time."""
+
+    def test_from_mapping_rejects_simulated_legacy_infinite_runtime(self) -> None:
+        """Directly simulates a limits mapping shaped like a row
+        persisted BEFORE this validation existed (F6): an `inf`
+        `max_campaign_runtime_seconds`."""
+        legacy = dict(_LIMITS)
+        legacy["max_campaign_runtime_seconds"] = float("inf")
+
+        with pytest.raises(MissingLimitsError):
+            CampaignLimits.from_mapping(legacy)
+
+    def test_from_mapping_rejects_int_too_large_for_float_as_typed_error(self) -> None:
+        """An `int` too large to convert to a float (e.g. `10**400`, which
+        the `json` module decodes without bound) must fail closed with the
+        typed `MissingLimitsError`, NOT escape as an untyped `OverflowError`
+        from `math.isfinite()` -- the validator promises a typed error on
+        every structurally-invalid persisted value (scoped re-judgment R3,
+        finding A2 residual)."""
+        legacy = dict(_LIMITS)
+        legacy["max_campaign_runtime_seconds"] = 10**400
+
+        with pytest.raises(MissingLimitsError):
+            CampaignLimits.from_mapping(legacy)
+
+    def test_legacy_persisted_campaign_with_infinite_limit_fails_closed_on_read(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """A raw INSERT bypasses `CampaignRepository.create()`'s own
+        creation-time gate entirely -- the only way to get a
+        structurally-invalid `limits_json` into the table at all, exactly
+        modeling a row that predates this validation. Reading it back via
+        `CampaignRepository.get()` and validating its limits must still
+        fail closed, typed -- never silently accept the legacy value."""
+        legacy_limits = dict(_LIMITS)
+        legacy_limits["max_campaign_runtime_seconds"] = float("inf")
+        # `json.dumps` emits the (non-standard, but Python-`json`-round-
+        # trippable) `Infinity` token for `float("inf")` -- exactly what a
+        # pre-F6 write would have persisted.
+        legacy_limits_json = json.dumps(legacy_limits, sort_keys=True)
+        conn.execute(
+            "INSERT INTO campaigns "
+            "(campaign_id, spec_json, limits_json, train_start_utc, train_end_utc, "
+            "validation_start_utc, validation_end_utc, oos_start_utc, oos_end_utc, "
+            "state, created_at_utc) VALUES "
+            "('camp_legacy_infinite', '{}', ?, '2020-01-01T00:00:00Z', "
+            "'2021-01-01T00:00:00Z', '2021-01-01T00:00:00Z', '2021-06-01T00:00:00Z', "
+            "'2021-06-01T00:00:00Z', '2022-01-01T00:00:00Z', 'ACTIVE', "
+            "'2020-01-01T00:00:00Z')",
+            (legacy_limits_json,),
+        )
+        conn.commit()
+
+        campaign = CampaignRepository(conn).get("camp_legacy_infinite")
+        assert campaign.limits["max_campaign_runtime_seconds"] == float("inf")
+
+        with pytest.raises(MissingLimitsError):
+            CampaignLimits.from_mapping(campaign.limits)
+
+        with pytest.raises(MissingLimitsError):
+            enforce_campaign_limits(
+                conn, campaign=campaign, usage=_SAFE_USAGE, now_utc="2020-06-01T00:00:00Z"
+            )

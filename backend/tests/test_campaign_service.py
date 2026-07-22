@@ -897,3 +897,87 @@ class TestSecondOOSRecordAlwaysTypedNeverRawIntegrityError:
             pytest.fail("second OOS record leaked as a raw sqlite3.IntegrityError")
         except OOSWriteOnceViolationError:
             pass
+
+
+class TestF3RaceCorrectlyTypedAsCampaignClosed:
+    """Residual A3 (fresh branch `fix/phase-4-jd-residuals`): the
+    `except sqlite3.IntegrityError` block inside `record_oos_result()`'s
+    transaction must distinguish which DB-layer guard actually aborted
+    the `oos_results` INSERT -- a concurrent SECOND OOS insert (write-once)
+    versus a concurrent CAMPAIGN REJECTION (migration-011's
+    `oos_results_insert_requires_active_campaign`) -- by re-reading the
+    campaign's live state, rather than mislabelling the latter as a
+    write-once race."""
+
+    def test_campaign_closed_race_raises_campaign_closed_error_not_write_once(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """No monkeypatching: the caller's own `campaign` snapshot is
+        simply stale (still `ACTIVE`) because a raw `UPDATE` rejected the
+        campaign directly on `conn` AFTER the snapshot was captured --
+        exactly what migration-011's guard-1 pre-check (working from that
+        same stale snapshot) cannot itself catch."""
+        campaign = _make_campaign(conn, campaign_id="camp_f3_race_closed")
+        candidate = _make_optimized_candidate(
+            conn, campaign.id, candidate_id="cand_f3_race_closed"
+        )
+
+        # The campaign is concurrently rejected AFTER `campaign` (this
+        # test's own snapshot, still ACTIVE) was captured -- migration-011's
+        # `oos_results_insert_requires_active_campaign` trigger will see
+        # this live CAMPAIGN_REJECTED state when the INSERT below runs.
+        conn.execute(
+            "UPDATE campaigns SET state = 'CAMPAIGN_REJECTED' WHERE id = ?", (campaign.id,)
+        )
+        conn.commit()
+
+        with pytest.raises(CampaignClosedError):
+            record_oos_result(
+                conn,
+                campaign=campaign,  # stale ACTIVE snapshot -- guard 1 passes
+                candidate=candidate,
+                usage=_SAFE_USAGE,
+                passed=True,
+                backtest_id=None,
+                metrics_json="{}",
+                now_utc="2022-02-01T00:00:00Z",
+            )
+
+        count = conn.execute("SELECT COUNT(*) FROM oos_results").fetchone()[0]
+        assert count == 0
+        reloaded_campaign = CampaignRepository(conn).get("camp_f3_race_closed")
+        assert reloaded_campaign.state == "CAMPAIGN_REJECTED"
+
+    def test_campaign_closed_race_never_leaks_raw_integrity_error(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_f3_race_typed")
+        candidate = _make_optimized_candidate(
+            conn, campaign.id, candidate_id="cand_f3_race_typed"
+        )
+        conn.execute(
+            "UPDATE campaigns SET state = 'CAMPAIGN_REJECTED' WHERE id = ?", (campaign.id,)
+        )
+        conn.commit()
+
+        try:
+            record_oos_result(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                usage=_SAFE_USAGE,
+                passed=True,
+                backtest_id=None,
+                metrics_json="{}",
+                now_utc="2022-02-01T00:00:00Z",
+            )
+            pytest.fail("expected CampaignClosedError")
+        except sqlite3.IntegrityError:
+            pytest.fail("campaign-closed race leaked as a raw sqlite3.IntegrityError")
+        except OOSWriteOnceViolationError:
+            pytest.fail(
+                "campaign-closed race mislabelled as OOSWriteOnceViolationError "
+                "(write-once race), not CampaignClosedError"
+            )
+        except CampaignClosedError:
+            pass

@@ -66,6 +66,19 @@ below -- `max_campaign_runtime_seconds` and `max_strategy_complexity_score`
 are float-typed and deliberately excluded."""
 
 
+def _is_finite_number(value: object) -> bool:
+    """True iff `value` is a real number representable as a FINITE float.
+    Guards `math.isfinite()` against a value it cannot convert -- notably an
+    `int` too large for a float (e.g. `10**400`, which JSON decodes without
+    bound), which would otherwise escape as an untyped `OverflowError`
+    instead of the typed `MissingLimitsError` this validator promises. Only
+    reached after the positivity check has confirmed a non-bool int/float."""
+    try:
+        return math.isfinite(value)
+    except (TypeError, OverflowError):
+        return False
+
+
 @dataclass(frozen=True, slots=True)
 class CampaignLimits:
     """The 6 required, positive-only ceiling values for one campaign.
@@ -104,10 +117,21 @@ class CampaignLimits:
                 f"campaign limits must be positive numbers, got non-positive/invalid "
                 f"values for: {sorted(non_positive)}"
             )
-        non_finite = [key for key in REQUIRED_LIMIT_KEYS if not math.isfinite(limits[key])]
+        # `from_mapping()` runs on every READ of a persisted campaign's
+        # limits (`Campaign.limits` is decoded fresh from `limits_json` on
+        # every access), not only at creation -- so these two checks are
+        # ALSO the read-time gate against a legacy row persisted before
+        # this validation existed. This is intentionally NOT a behavioral
+        # backfill: a structurally-invalid persisted value (inf/nan/
+        # fractional count) is deliberately rejected fail-closed with a
+        # typed error here, never silently accepted for backward
+        # compatibility -- silently accepting it would reintroduce the
+        # exact bug these checks exist to close.
+        non_finite = [key for key in REQUIRED_LIMIT_KEYS if not _is_finite_number(limits[key])]
         if non_finite:
             raise MissingLimitsError(
-                f"campaign limits must be finite numbers, got inf/nan for: {sorted(non_finite)}"
+                f"campaign limits must be finite numbers, got inf/nan or a value out of "
+                f"float range for: {sorted(non_finite)}"
             )
         # An `int` value is integral by definition -- no `int()` truncation
         # risk -- so only a `float` needs checking here; `float.is_integer()`
