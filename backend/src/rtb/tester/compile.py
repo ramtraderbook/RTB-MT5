@@ -85,6 +85,33 @@ _COMPILE_LOG_FILENAME = "compile.log"
 _ZERO_ERRORS_PATTERN = re.compile(r"\b0 errors\b", re.IGNORECASE)
 _ERROR_LINE_PATTERN = re.compile(r"\berror\b", re.IGNORECASE)
 
+# R2-1 (apply `phase-2-concurrency-hardening`, round 2, CRITICAL fix):
+# anchors success detection to the REAL summary line MetaEditor writes
+# to the `/log:<file>` this module actually reads via
+# `process.read_utf16le_log()` -- confirmed against genuine captured
+# artifacts (`backend/var/tester_jobs/<job-id>/compile.log`, UTF-16LE):
+#
+#     Result: 0 errors, 0 warnings, 409 ms elapsed, cpu='X64 Regular'
+#
+# The round-1 M1 pass anchored this pattern to
+# "<path> - 0 errors, N warnings, ... elapsed" instead -- that shape
+# belongs to MetaEditor's separate, ROLLING `logs/metaeditor.log`, NOT
+# the per-compile `/log:` file `compile_ea()` reads. Anchored to that
+# wrong shape, the pattern never matched a real clean compile, so
+# `compile_ea()` raised `CompileError` and terminally rejected every
+# single real candidate. `^Result: 0 errors, \d+ warnings?, .*elapsed`
+# with `re.MULTILINE` fixes the correctness bug AND still defeats the
+# pragma-message injection Judge B raised: a `#pragma message` log line
+# is ALWAYS prefixed by MetaEditor with `<file>(<line>,<col>) :
+# information: ...` context, so it can never itself START a log line
+# with the literal text `Result:` -- the `^` anchor rejects it exactly
+# the same way `_ZERO_ERRORS_PATTERN`'s old free substring match let it
+# through.
+_ZERO_ERRORS_SUMMARY_LINE_PATTERN = re.compile(
+    r"^Result: 0 errors, \d+ warnings?, .*elapsed",
+    re.MULTILINE,
+)
+
 
 def _is_realpath_within_research_prefix(real_path: str, research_prefix: str) -> bool:
     """Local duplicate of `process.py`'s own realpath-prefix check.
@@ -309,7 +336,7 @@ def compile_ea(
             f"read: {exc!r}"
         ) from exc
 
-    if not _ZERO_ERRORS_PATTERN.search(log_content):
+    if not _ZERO_ERRORS_SUMMARY_LINE_PATTERN.search(log_content):
         error_lines = _extract_error_lines(log_content)
         raise CompileError(
             f"compile of {mq5_path!r} reported errors:\n"

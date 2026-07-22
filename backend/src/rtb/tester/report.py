@@ -473,8 +473,72 @@ def _extract_metric_pairs(row: list[str]) -> dict[str, str]:
 # failure downstream than a clear, immediate `ReportParseError` here.
 _STRICT_DECIMAL_PATTERN = re.compile(r"^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$")
 
+# P1 (apply `phase-2-concurrency-hardening`): validates the INTEGER
+# portion (before any decimal point) of the ORIGINAL, pre-strip value
+# whenever it contains a thousands-separator character — mirrors
+# `_INTEGER_METRIC_PATTERN`'s own grouping-shape discipline. Only an
+# integer part that is EITHER fully ungrouped OR grouped in exact
+# 3-digit runs is legitimate; anything else (e.g. "1 2 3", "1 23",
+# "12 3") must fail closed rather than have its separators silently
+# stripped into a plausible-looking-but-wrong value.
+_GROUPED_INTEGER_PART_PATTERN = re.compile(
+    r"^[+-]?\d{1,3}(?:["
+    + "".join(re.escape(separator) for separator in _THOUSANDS_SEPARATOR_CHARS)
+    + r"]\d{3})*$"
+)
+
+
+def _reject_mis_grouped_separators(value: str, *, field: str, path: object) -> None:
+    """Fail-closed grouping-shape check on `value` BEFORE any
+    thousands-separator character is stripped (fix for the bug where
+    `_parse_float` stripped separators unconditionally, so a mis-grouped
+    value like `"1 2 3.45"` silently became `"123.45"` instead of being
+    rejected). A no-op when `value` contains no separator character at
+    all -- an ungrouped value never needs this check.
+
+    R2-3 (apply `phase-2-concurrency-hardening`, round 2): a thousands
+    separator is only ever a legitimate MT5-rendered grouping character
+    in the INTEGER part (before the decimal point) — e.g. `"10
+    000.00"`. This check previously validated ONLY that integer part's
+    shape, so a separator smuggled into the FRACTIONAL part instead
+    (`"123.4 5"` -> stripped `"123.45"`, `"0.1 2 3"` -> stripped
+    `"0.123"`) still slipped through silently mis-grouped/mis-parsed.
+    ANY separator character appearing after the first `.` is now
+    unconditionally invalid — MT5 never groups a fractional part — and
+    fails closed here rather than being silently stripped."""
+    if not any(separator in value for separator in _THOUSANDS_SEPARATOR_CHARS):
+        return
+    integer_part, _dot, fractional_part = value.partition(".")
+    integer_part = integer_part.strip()
+    if not _GROUPED_INTEGER_PART_PATTERN.match(integer_part):
+        raise ReportParseError(
+            f"report at {path!r} has an unparseable {field} value {value!r}: "
+            "a thousands-separator character is present but does not form "
+            "exact 3-digit grouping (e.g. '10 000.00') -- refusing to "
+            "silently strip a mis-grouped run of digits into a "
+            "plausible-looking-but-wrong value."
+        )
+    # `.strip()` here mirrors the integer part's own `.strip()` above:
+    # every `_THOUSANDS_SEPARATOR_CHARS` entry is Unicode whitespace
+    # (space, NBSP, narrow NBSP, thin space all satisfy `str.isspace()`
+    # in Python), so ordinary leading/trailing padding on the raw cell
+    # value (e.g. a genuine `"1.00 "` with a trailing space, common in
+    # real HTML table cells) must not itself be misread as an injected
+    # grouping separator — only a separator character INSIDE the
+    # fractional digits (e.g. `"4 5"`, `"1 2 3"`) is ever invalid.
+    if any(separator in fractional_part.strip() for separator in _THOUSANDS_SEPARATOR_CHARS):
+        raise ReportParseError(
+            f"report at {path!r} has an unparseable {field} value {value!r}: "
+            "a thousands-separator character is present in the FRACTIONAL "
+            "part (after the decimal point) -- MT5 never groups a "
+            "fractional part, so this is never a legitimate grouping; "
+            "refusing to silently strip it into a "
+            "plausible-looking-but-wrong value."
+        )
+
 
 def _parse_float(value: str, *, field: str, path: object) -> float:
+    _reject_mis_grouped_separators(value, field=field, path=path)
     normalized = value
     for separator in _THOUSANDS_SEPARATOR_CHARS:
         normalized = normalized.replace(separator, "")

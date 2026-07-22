@@ -361,8 +361,18 @@ class TestValidLaunchInvokesRunner:
             def __init__(self) -> None:
                 constructed.append("constructed")
 
-            def run(self, command, *, cwd: Path, timeout: float) -> process.ProcessResult:
+            def run(
+                self, command, *, cwd: Path, timeout: float, on_spawned=None
+            ) -> process.ProcessResult:
                 invoked.append((command, cwd, timeout))
+                # GROUP 1 redesign (apply `phase-2-concurrency-hardening`):
+                # `launch()`'s default (no `runner` injected) path passes
+                # `on_spawned` so the per-target lock it holds is released
+                # right after spawn+registration — a spy standing in for
+                # the production `SubprocessRunner` must invoke it too, or
+                # `launch()` would leak the lock held.
+                if on_spawned is not None:
+                    on_spawned()
                 return process.ProcessResult(exit_code=0, stdout="", stderr="", timed_out=False)
 
         monkeypatch.setattr(process, "SubprocessRunner", _SpySubprocessRunner)
@@ -1275,6 +1285,37 @@ class TestPowerShellEnumerationFailsClosedOnFailure:
         with pytest.raises(ProcessEnumerationError, match="powershell"):
             lister.list_processes("terminal64.exe")
 
+    def test_generic_oserror_raises_process_enumeration_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """T2 (apply `phase-2-concurrency-hardening`): only
+        `subprocess.TimeoutExpired` and `FileNotFoundError` were mapped
+        to `ProcessEnumerationError` — a generic `OSError` (e.g. a real
+        `PermissionError` spawning `powershell.exe`) previously escaped
+        untyped. An unverifiable enumeration must never be read as
+        'nothing running'."""
+
+        def _permission_denied(*_args, **_kwargs):
+            raise PermissionError("access is denied")
+
+        monkeypatch.setattr(process.subprocess, "run", _permission_denied)
+        lister = _REAL_POWERSHELL_PROCESS_LISTER()
+
+        with pytest.raises(ProcessEnumerationError):
+            lister.list_processes("terminal64.exe")
+
+    def test_generic_oserror_message_is_preserved(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def _oserror(*_args, **_kwargs):
+            raise OSError("some other OS-level spawn fault")
+
+        monkeypatch.setattr(process.subprocess, "run", _oserror)
+        lister = _REAL_POWERSHELL_PROCESS_LISTER()
+
+        with pytest.raises(ProcessEnumerationError, match="some other OS-level spawn fault"):
+            lister.list_processes("terminal64.exe")
+
 
 class TestMalformedEnumerationRowFailsClosed:
     """MANDATORY RED test (fix `phase-2-tester-hardening`, F6; hardened
@@ -1310,12 +1351,18 @@ class TestMalformedEnumerationRowFailsClosed:
         with pytest.raises(ProcessEnumerationError):
             lister.list_processes("terminal64.exe")
 
-    def test_row_with_empty_executable_path_is_skipped_not_raised(
+    def test_row_with_empty_executable_path_is_surfaced_not_dropped(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """R2-F6: an empty `ExecutablePath` is normal WMI behavior for a
-        path-less row (different user/elevated/exiting) — SKIPPED, never
-        raised, since it can never be path-matched to our own target."""
+        """C1 fix (apply `phase-2-concurrency-hardening`, CONFIRMED
+        HIGH): an empty `ExecutablePath` is normal WMI behavior for a
+        path-less row (different user/elevated/exiting) — R2-F6 used to
+        DROP it entirely at this layer, which also made it invisible
+        when it was actually reporting OUR OWN tracked spawn (the C1
+        double-spawn fail-open). It is now SURFACED as `(pid, "")` —
+        classification happens one layer up, in
+        `_preflight_refuse_if_already_running`, which alone knows the
+        specific target being launched."""
 
         def _empty_path_row(command, **_kwargs):
             return subprocess.CompletedProcess(command, 0, stdout="4242|\n", stderr="")
@@ -1323,13 +1370,13 @@ class TestMalformedEnumerationRowFailsClosed:
         monkeypatch.setattr(process.subprocess, "run", _empty_path_row)
         lister = _REAL_POWERSHELL_PROCESS_LISTER()
 
-        assert lister.list_processes("terminal64.exe") == []
+        assert lister.list_processes("terminal64.exe") == [(4242, "")]
 
-    def test_empty_executable_path_row_excluded_among_well_formed_rows(
+    def test_empty_executable_path_row_included_among_well_formed_rows(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A path-less row must be dropped WITHOUT poisoning the rest of
-        an otherwise well-formed result."""
+        """A path-less row is now surfaced alongside a well-formed one,
+        without poisoning the rest of the result (C1 fix)."""
 
         def _mixed(command, **_kwargs):
             return subprocess.CompletedProcess(
@@ -1343,7 +1390,8 @@ class TestMalformedEnumerationRowFailsClosed:
         lister = _REAL_POWERSHELL_PROCESS_LISTER()
 
         assert lister.list_processes("terminal64.exe") == [
-            (7777, "C:/MT5/Research-02/terminal64.exe")
+            (4242, ""),
+            (7777, "C:/MT5/Research-02/terminal64.exe"),
         ]
 
     def test_row_with_non_integer_pid_raises_process_enumeration_error(
@@ -1658,115 +1706,129 @@ class TestReadUtf16LeLog:
         assert content != "0 errors, 0 warnings\n"
 
 
-class TestLaunchLockSerializesPreflightAndSpawn:
-    """MANDATORY tests (fix `phase-2-tester-hardening`, F8): a
-    module-level lock now serializes the already-running-terminal
-    preflight check against the spawn (`Popen`) + PID-registration step
-    that follows it, hardening the check-then-act sequence against a
-    future concurrent caller (the current design is single-caller in
-    production, so this is defense in depth, not a reachable production
-    race today — see `process._LAUNCH_LOCK`'s own docstring). A fully
-    deterministic PROOF of cross-thread mutual exclusion IS feasible
-    here (unlike some other concurrency concerns in this module) because
-    `SubprocessRunner.run()`'s spawn+registration critical section can
-    be genuinely blocked by holding the SAME real `threading.Lock` from
-    another thread — no timing-dependent sleep/poll race needed."""
+class TestPerTargetLockBasics:
+    """GROUP 1 redesign (apply `phase-2-concurrency-hardening`, C2 fix):
+    the single module-wide `_LAUNCH_LOCK` (fix `phase-2-tester-hardening`,
+    F8/R2-F8) is replaced by a PER-TARGET lock registry
+    (`process._lock_for_target()`), closing a CONFIRMED double-spawn
+    TOCTOU (Judgment Day round 2, both judges corroborated, one HIGH)."""
 
-    def test_lock_object_exists_and_is_a_real_threading_lock(self) -> None:
-        assert isinstance(process._LAUNCH_LOCK, type(threading.Lock()))
-
-    def test_subprocess_runner_spawn_blocks_while_lock_is_externally_held(
-        self, tmp_path: Path
-    ) -> None:
-        runner = process.SubprocessRunner()
-        worker_started = threading.Event()
-        worker_finished = threading.Event()
-        results: dict[str, process.ProcessResult] = {}
-
-        def _worker() -> None:
-            worker_started.set()
-            # Blocks here until the main thread below releases
-            # `_LAUNCH_LOCK` — proving `SubprocessRunner.run()` really
-            # does acquire the SAME module-level lock around its own
-            # spawn+registration step.
-            results["result"] = runner.run(
-                [sys.executable, "-c", "print('ok')"], cwd=tmp_path, timeout=10
-            )
-            worker_finished.set()
-
-        process._LAUNCH_LOCK.acquire()
+    def test_lock_for_target_returns_a_real_reentrant_lock(self) -> None:
+        """R2-2 (apply `phase-2-concurrency-hardening`, round 2): per-
+        target locks are `RLock`s (reentrant), not a plain `Lock` — see
+        `process._lock_for_target()`'s own docstring for the latent
+        same-thread deadlock this closes."""
+        lock = process._lock_for_target("C:/MT5/Research-01/terminal64.exe")
+        assert isinstance(lock, type(threading.RLock()))
+        # Genuinely reentrant: the SAME thread can acquire it twice
+        # without blocking, unlike a plain `threading.Lock`.
+        acquired_outer = lock.acquire(blocking=False)
         try:
-            thread = threading.Thread(target=_worker)
-            thread.start()
-            assert worker_started.wait(timeout=5), "worker thread never started"
-            # The worker must NOT have completed (spawned+registered)
-            # while this thread still holds the lock.
-            assert not worker_finished.wait(timeout=0.5), (
-                "SubprocessRunner.run() spawned while _LAUNCH_LOCK was "
-                "externally held — the spawn+registration critical "
-                "section is not actually serialized by the lock."
-            )
+            assert acquired_outer
+            acquired_inner = lock.acquire(blocking=False)
+            assert acquired_inner, "same-thread re-acquire must not block/fail on an RLock"
+            lock.release()
         finally:
-            process._LAUNCH_LOCK.release()
+            if acquired_outer:
+                lock.release()
 
-        thread.join(timeout=5)
-        assert worker_finished.is_set()
-        assert results["result"].exit_code == 0
+    def test_lock_for_target_is_stable_per_target(self) -> None:
+        lock_a = process._lock_for_target("C:/MT5/Research-01/terminal64.exe")
+        # Same path, different case/slash style — same normalized
+        # target, must be the SAME lock object (matches
+        # `_casefold_normalized_path`'s own equality semantics used
+        # everywhere else in this module).
+        lock_a_again = process._lock_for_target("c:\\mt5\\research-01\\terminal64.exe")
+        assert lock_a is lock_a_again
 
-    def test_launch_holds_the_lock_across_the_preflight_check(
+    def test_lock_for_target_is_distinct_across_targets(self) -> None:
+        lock_a = process._lock_for_target("C:/MT5/Research-01/terminal64.exe")
+        lock_b = process._lock_for_target("C:/MT5/Research-02/terminal64.exe")
+        assert lock_a is not lock_b
+
+
+class TestLaunchHoldsPerTargetLockAcrossPreflightAndWait:
+    """C2 fix: `launch()` now holds ONE target's lock, unbroken, across
+    preflight-classify AND the bounded own-pid wait (a deliberate
+    REVERSAL of the old R2-F8 design, which released the lock before
+    the wait specifically to avoid serializing OTHER targets — no
+    longer a concern now that locking is per-target, not global)."""
+
+    def test_launch_holds_the_target_lock_across_the_preflight_check(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """`launch()` itself must hold `_LAUNCH_LOCK` while running the
-        already-running-terminal preflight — proven by having the
-        injected `ProcessLister` assert the lock is already held (i.e.
-        NOT acquirable non-blocking) at the moment it is called."""
+        """R2-2 (apply `phase-2-concurrency-hardening`, round 2):
+        per-target locks are now `RLock`s (reentrant), so a SAME-thread
+        `acquire(blocking=False)` probe (this test's original
+        technique) no longer proves anything — the same thread that
+        already holds an `RLock` can always re-acquire it immediately.
+        Proven instead via a genuinely DIFFERENT thread attempting the
+        non-blocking acquire while `launch()` (on its own worker
+        thread) is blocked inside the preflight callback — cross-thread
+        mutual exclusion is exactly what `RLock` still guarantees,
+        unaffected by the same-thread reentrancy change (mirrors
+        `test_target_lock_is_held_during_the_bounded_own_pid_wait`
+        below)."""
         _identity_realpath(monkeypatch)
         approved = _approved()
-        lock_was_held_during_preflight: list[bool] = []
 
-        class _AssertingLister:
+        entered_preflight = threading.Event()
+        release_preflight = threading.Event()
+
+        class _BlockingDuringPreflightLister:
             def list_processes(self, image_name: str) -> list[tuple[int, str]]:
-                # `Lock.acquire(blocking=False)` returns `False`
-                # immediately if the lock is already held elsewhere —
-                # here, by `launch()` itself, on this SAME thread. A
-                # plain `threading.Lock` is non-reentrant, so this
-                # would deadlock if `launch()` were NOT already holding
-                # it when this callback runs; `acquire(blocking=False)`
-                # avoids that risk while still proving the lock state.
-                acquired = process._LAUNCH_LOCK.acquire(blocking=False)
-                if acquired:
-                    process._LAUNCH_LOCK.release()
-                lock_was_held_during_preflight.append(not acquired)
+                entered_preflight.set()
+                assert release_preflight.wait(timeout=5), "test deadlocked"
                 return []
 
         fake_runner = FakeRunner(
             process.ProcessResult(exit_code=0, stdout="", stderr="", timed_out=False)
         )
+        results: dict[str, process.ProcessResult] = {}
 
-        process.launch(
-            approved,
-            runner=fake_runner,
-            cwd=tmp_path,
-            timeout=5,
-            research_prefix=_RESEARCH_PREFIX,
-            process_lister=_AssertingLister(),
-        )
+        def _worker() -> None:
+            results["result"] = process.launch(
+                approved,
+                runner=fake_runner,
+                cwd=tmp_path,
+                timeout=5,
+                research_prefix=_RESEARCH_PREFIX,
+                process_lister=_BlockingDuringPreflightLister(),
+            )
 
-        assert lock_was_held_during_preflight == [True]
+        thread = threading.Thread(target=_worker)
+        thread.start()
 
-    def test_lock_is_released_before_the_bounded_own_pid_wait_begins(
+        assert entered_preflight.wait(timeout=5), "worker never reached the preflight check"
+
+        target_lock = process._lock_for_target(approved.path)
+        acquired = target_lock.acquire(blocking=False)
+        try:
+            assert not acquired, (
+                "the per-target lock was acquirable from another thread while "
+                "launch() was blocked inside the preflight check -- it must be "
+                "held, unbroken, across preflight-classify."
+            )
+        finally:
+            if acquired:
+                target_lock.release()
+
+        release_preflight.set()
+        thread.join(timeout=5)
+        assert not thread.is_alive(), "worker thread never completed"
+        assert results["result"].exit_code == 0
+
+    def test_target_lock_is_held_during_the_bounded_own_pid_wait(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """MANDATORY regression test (fix `phase-2-tester-hardening`,
-        R2-F8, both judges CONFIRMED — one CRITICAL): `_LAUNCH_LOCK`
-        must NOT be held across the bounded (up to ~30s) own-pid wait
-        that `_preflight_refuse_if_already_running` may trigger —
-        proven by a SECOND thread genuinely acquiring the lock while
-        the FIRST thread's `launch()` call is blocked inside that
-        wait's `lister.list_processes()` callback. Uses a real
-        `threading.Event` for deterministic synchronization — no
-        sleep-polling, and `time.sleep`/`time.monotonic` are faked so
-        the wait's own internal bookkeeping never actually waits real
+        """MANDATORY regression test for the C2 redesign — the exact
+        INVERSE of the old R2-F8 assertion: the per-target lock MUST
+        now be held (NOT acquirable non-blocking from another thread)
+        while `launch()` is blocked inside the bounded own-pid wait,
+        proving preflight+wait+spawn really is one unbroken critical
+        section. Uses real `threading.Event`s for deterministic
+        synchronization — no sleep-polling — and a faked clock so the
+        wait's own internal bookkeeping never actually waits real
         wall-clock time; only the lister callback itself blocks."""
         _identity_realpath(monkeypatch)
         _patch_fake_clock(monkeypatch)
@@ -1782,11 +1844,11 @@ class TestLaunchLockSerializesPreflightAndSpawn:
                 call_count["n"] += 1
                 if call_count["n"] == 1:
                     # The FAST enumerate-and-classify preflight check —
-                    # still under `_LAUNCH_LOCK` at this point.
+                    # still under the per-target lock at this point.
                     return [(6161, approved.path)]
                 # Every subsequent call comes from
-                # `_wait_for_own_pid_to_free`'s bounded poll, which must
-                # run OUTSIDE the lock (R2-F8).
+                # `_wait_for_own_pid_to_free`'s bounded poll, which now
+                # ALSO runs under the per-target lock (C2 redesign).
                 entered_wait_poll.set()
                 assert release_wait_poll.wait(timeout=5), "test deadlocked"
                 return []
@@ -1811,22 +1873,390 @@ class TestLaunchLockSerializesPreflightAndSpawn:
 
         assert entered_wait_poll.wait(timeout=5), "worker never reached the own-pid wait"
 
-        # The lock must be acquirable HERE, from the MAIN thread, while
-        # the worker thread is still blocked inside the own-pid wait —
-        # proving `launch()` already released `_LAUNCH_LOCK` before/for
-        # that wait, rather than holding it across the whole ~30s bound.
-        acquired = process._LAUNCH_LOCK.acquire(blocking=False)
+        target_lock = process._lock_for_target(approved.path)
+        acquired = target_lock.acquire(blocking=False)
         try:
-            assert acquired, (
-                "_LAUNCH_LOCK was still held while the worker thread was "
-                "blocked inside the bounded own-pid wait — the wait must "
-                "run OUTSIDE the lock (R2-F8)."
+            assert not acquired, (
+                "the per-target lock was acquirable from another thread "
+                "while the worker was blocked inside the bounded own-pid "
+                "wait -- the GROUP 1 redesign requires holding it across "
+                "preflight+wait+spawn as ONE critical section (C2 fix)."
             )
         finally:
             if acquired:
-                process._LAUNCH_LOCK.release()
+                target_lock.release()
 
         release_wait_poll.set()
         thread.join(timeout=5)
         assert not thread.is_alive(), "worker thread never completed"
         assert results["result"].exit_code == 0
+
+
+class TestConcurrentLaunchSameTargetIsSerializedAtMostOneSpawn:
+    """C2 fix MANDATORY test — the property the old suite never
+    actually asserted: two concurrent `launch()` calls against the SAME
+    target can never both be mid-spawn at once. Proven deterministically
+    (real `threading.Event`s, no sleep-polling) by having the FIRST
+    call's injected runner block until released, and showing the SECOND
+    call's own runner is never even invoked until the first completes
+    and releases the target lock."""
+
+    def test_second_launch_blocks_until_first_completes_same_target(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _identity_realpath(monkeypatch)
+        approved = _approved()
+
+        first_spawn_started = threading.Event()
+        release_first_spawn = threading.Event()
+        first_calls: list[int] = []
+
+        class _BlockingRunner:
+            def run(self, command, *, cwd: Path, timeout: float) -> process.ProcessResult:
+                first_calls.append(1)
+                first_spawn_started.set()
+                assert release_first_spawn.wait(timeout=5), "test deadlocked"
+                return process.ProcessResult(exit_code=0, stdout="", stderr="", timed_out=False)
+
+        results: dict[str, process.ProcessResult] = {}
+
+        def _worker_first() -> None:
+            results["first"] = process.launch(
+                approved,
+                runner=_BlockingRunner(),
+                timeout=5,
+                cwd=tmp_path / "first",
+                research_prefix=_RESEARCH_PREFIX,
+            )
+
+        thread_first = threading.Thread(target=_worker_first)
+        thread_first.start()
+        assert first_spawn_started.wait(timeout=5), "first launch never reached spawn"
+
+        second_runner = FakeRunner(
+            process.ProcessResult(exit_code=0, stdout="", stderr="", timed_out=False)
+        )
+        second_finished = threading.Event()
+
+        def _worker_second() -> None:
+            results["second"] = process.launch(
+                approved,
+                runner=second_runner,
+                timeout=5,
+                cwd=tmp_path / "second",
+                research_prefix=_RESEARCH_PREFIX,
+            )
+            second_finished.set()
+
+        thread_second = threading.Thread(target=_worker_second)
+        thread_second.start()
+
+        # The SAME-target second launch must NOT have reached its own
+        # spawn while the first is still mid-critical-section — this is
+        # the C2 property itself: at most one spawn in flight per target.
+        assert not second_finished.wait(timeout=0.5), (
+            "a second launch() against the SAME target reached its own "
+            "runner.run() while a first launch() to that same target was "
+            "still mid-spawn — the per-target lock did not serialize them "
+            "(C2 double-spawn TOCTOU)."
+        )
+        assert second_runner.calls == []
+
+        release_first_spawn.set()
+        thread_first.join(timeout=5)
+        thread_second.join(timeout=5)
+
+        assert first_calls == [1]
+        assert len(second_runner.calls) == 1
+        assert results["first"].exit_code == 0
+        assert results["second"].exit_code == 0
+
+
+class TestConcurrentLaunchDifferentTargetsDoNotSerialize:
+    """C2 fix MANDATORY test — proves the redesign is genuinely
+    PER-TARGET, not a reintroduction of the old global lock under a new
+    name: a launch() call against a DIFFERENT target completes normally
+    WHILE a first launch() call (to an unrelated target) is still
+    blocked mid-spawn."""
+
+    def test_different_targets_proceed_independently(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _identity_realpath(monkeypatch)
+        approved_a = _approved(
+            terminal_id="research_01", path="C:/MT5/Research-01/terminal64.exe"
+        )
+        approved_b = _approved(
+            terminal_id="research_02", path="C:/MT5/Research-02/terminal64.exe"
+        )
+
+        a_spawn_started = threading.Event()
+        release_a_spawn = threading.Event()
+
+        class _BlockingRunner:
+            def run(self, command, *, cwd: Path, timeout: float) -> process.ProcessResult:
+                a_spawn_started.set()
+                assert release_a_spawn.wait(timeout=5), "test deadlocked"
+                return process.ProcessResult(exit_code=0, stdout="", stderr="", timed_out=False)
+
+        results: dict[str, process.ProcessResult] = {}
+
+        def _worker_a() -> None:
+            results["a"] = process.launch(
+                approved_a,
+                runner=_BlockingRunner(),
+                timeout=5,
+                cwd=tmp_path / "a",
+                research_prefix=_RESEARCH_PREFIX,
+            )
+
+        thread_a = threading.Thread(target=_worker_a)
+        thread_a.start()
+        assert a_spawn_started.wait(timeout=5), "target A launch never reached spawn"
+
+        # A DIFFERENT target must complete normally, on the MAIN
+        # thread, WHILE target A's launch() is still blocked mid-spawn.
+        fake_runner_b = FakeRunner(
+            process.ProcessResult(exit_code=0, stdout="ok", stderr="", timed_out=False)
+        )
+        results["b"] = process.launch(
+            approved_b,
+            runner=fake_runner_b,
+            timeout=5,
+            cwd=tmp_path / "b",
+            research_prefix=_RESEARCH_PREFIX,
+        )
+
+        assert results["b"].exit_code == 0
+        assert len(fake_runner_b.calls) == 1
+
+        release_a_spawn.set()
+        thread_a.join(timeout=5)
+        assert results["a"].exit_code == 0
+
+
+class TestNullPathRowPidFallbackClassification:
+    """C1 fix (apply `phase-2-concurrency-hardening`, CONFIRMED HIGH,
+    Judgment Day round 2): a null/empty-`ExecutablePath` row is no
+    longer unconditionally skipped by the preflight — its PID is first
+    checked against `_SPAWNED_PIDS` for THIS specific target."""
+
+    def test_null_path_row_matching_own_tracked_pid_is_classified_as_own(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _identity_realpath(monkeypatch)
+        _patch_fake_clock(monkeypatch)
+        approved = _approved()
+        process._register_spawned_pid(approved.path, 8181)
+        null_path_own_lister = _FakeProcessLister(processes=[(8181, "")])
+        fake_runner = FakeRunner(
+            process.ProcessResult(exit_code=0, stdout="", stderr="", timed_out=False)
+        )
+
+        with pytest.raises(ProcessLaunchError, match="8181") as exc_info:
+            process.launch(
+                approved,
+                runner=fake_runner,
+                timeout=5,
+                cwd=tmp_path,
+                research_prefix=_RESEARCH_PREFIX,
+                process_lister=null_path_own_lister,
+            )
+
+        # Own-tracked, not foreign — a plain `ProcessLaunchError`
+        # (bounded-wait-then-refuse), never `ForeignTerminalRunningError`.
+        assert not isinstance(exc_info.value, ForeignTerminalRunningError)
+        assert fake_runner.calls == []
+        # A genuine bounded WAIT occurred (multiple polls), proving the
+        # null-path row was classified as OWN (waited on), not skipped
+        # outright.
+        assert null_path_own_lister.calls.count("terminal64.exe") > 1
+
+    def test_null_path_row_with_untracked_pid_does_not_block_launch(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An untracked, path-less row still cannot be attributed to
+        our target — preserves the R2-F6 availability fix."""
+        _identity_realpath(monkeypatch)
+        approved = _approved()
+        untracked_null_path_lister = _FakeProcessLister(processes=[(9999, "")])
+        fake_runner = FakeRunner(
+            process.ProcessResult(exit_code=0, stdout="ok", stderr="", timed_out=False)
+        )
+
+        result = process.launch(
+            approved,
+            runner=fake_runner,
+            timeout=5,
+            cwd=tmp_path,
+            research_prefix=_RESEARCH_PREFIX,
+            process_lister=untracked_null_path_lister,
+        )
+
+        assert result.exit_code == 0
+        assert len(fake_runner.calls) == 1
+
+
+class TestUnregisterRunsUnderPerTargetLock:
+    """C3 fix (apply `phase-2-concurrency-hardening`): `_unregister_spawned_pid`
+    previously mutated `_SPAWNED_PIDS` completely unlocked. It now
+    acquires `real_executable`'s per-target lock itself, briefly, around
+    the mutation — proven here by having a SECOND thread call it while
+    the SAME lock is externally held on the main thread, and showing it
+    genuinely blocks until released (the same deterministic
+    externally-held-lock pattern used elsewhere in this module)."""
+
+    def test_unregister_blocks_while_target_lock_externally_held(self) -> None:
+        exe_path = "C:/MT5/Research-01/terminal64.exe"
+        process._register_spawned_pid(exe_path, 5252)
+        target_lock = process._lock_for_target(exe_path)
+
+        unregister_started = threading.Event()
+        unregister_finished = threading.Event()
+
+        def _worker() -> None:
+            unregister_started.set()
+            process._unregister_spawned_pid(exe_path, 5252)
+            unregister_finished.set()
+
+        target_lock.acquire()
+        try:
+            thread = threading.Thread(target=_worker)
+            thread.start()
+            assert unregister_started.wait(timeout=5), "worker thread never started"
+            assert not unregister_finished.wait(timeout=0.5), (
+                "_unregister_spawned_pid mutated _SPAWNED_PIDS while the "
+                "target's per-target lock was externally held -- the C3 "
+                "fix requires it to acquire that SAME lock first."
+            )
+        finally:
+            target_lock.release()
+
+        thread.join(timeout=5)
+        assert unregister_finished.is_set()
+        tracked = process._SPAWNED_PIDS.get(process._casefold_normalized_path(exe_path), set())
+        assert 5252 not in tracked
+
+
+class TestFullLaunchRunUnregisterCycleCompletesWithoutDeadlock:
+    """No-deadlock guard for the GROUP 1 redesign: a full `launch()` ->
+    (production `SubprocessRunner`, real spawn) -> unregister cycle
+    completes cleanly, the target lock is genuinely released afterward
+    (immediately re-acquirable — proving no leaked hold and no
+    same-thread double-acquire), and the PID registry is pruned back to
+    empty."""
+
+    def test_default_runner_full_cycle_completes(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(process.os.path, "realpath", lambda path, **_kwargs: sys.executable)
+        approved = _approved()
+
+        result = process.launch(
+            approved,
+            args=["-c", "print('ok')"],
+            cwd=tmp_path,
+            timeout=10,
+            # `real_executable` is monkeypatched to `sys.executable`
+            # above (a real, spawnable interpreter, unlike the fake
+            # `Research-01` test path) -- the research-prefix
+            # re-verification must be widened to match it.
+            research_prefix=str(Path(sys.executable).parent),
+            portable=False,
+        )
+
+        assert result.exit_code == 0
+        assert "ok" in result.stdout
+
+        target_lock = process._lock_for_target(sys.executable)
+        acquired = target_lock.acquire(blocking=False)
+        assert acquired, "the per-target lock leaked held after launch() returned"
+        target_lock.release()
+
+        tracked_key = process._casefold_normalized_path(sys.executable)
+        tracked = process._SPAWNED_PIDS.get(tracked_key, set())
+        assert tracked == set()
+
+
+class TestLaunchWithInjectedRealSubprocessRunnerNeverDeadlocks:
+    """R2-2 (apply `phase-2-concurrency-hardening`, round 2 — A-2
+    CONFIRMED latent deadlock fix): a caller that injects a REAL
+    `SubprocessRunner()` directly into `launch()` (as opposed to a test
+    double, or `launch()`'s own internal default which uses the
+    `on_spawned`-callback release path) takes the `runner is not None`
+    branch, which holds `target_lock` across `runner.run()`'s ENTIRE
+    call — including `run()`'s own `finally`-block
+    `_unregister_spawned_pid()` call, which re-acquires that SAME
+    per-target lock on the SAME thread. Under round 1's plain
+    `threading.Lock` this was an immediate same-thread deadlock (and a
+    permanently leaked lock for that target); this test proves the
+    full cycle now completes cleanly under the R2-2 `RLock` fix, the
+    lock is genuinely released afterward, and the PID registry is
+    pruned back to empty — exactly like the sibling
+    `TestFullLaunchRunUnregisterCycleCompletesWithoutDeadlock` test
+    above, but with a REAL `SubprocessRunner()` instance explicitly
+    passed as `runner=`, the specific path that redesign's own tests
+    never covered."""
+
+    def test_injected_real_subprocess_runner_completes_without_deadlock(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(process.os.path, "realpath", lambda path, **_kwargs: sys.executable)
+        approved = _approved()
+
+        # A bare, real `SubprocessRunner()` -- not a test double --
+        # explicitly injected via `runner=`, exercising the
+        # `if runner is not None:` branch in `launch()` (no
+        # `on_spawned` hook wired in), the exact path the A-2 finding
+        # traced the latent deadlock to.
+        real_runner = process.SubprocessRunner()
+
+        def _run_with_timeout() -> process.ProcessResult:
+            return process.launch(
+                approved,
+                runner=real_runner,
+                args=["-c", "print('ok')"],
+                cwd=tmp_path,
+                timeout=10,
+                research_prefix=str(Path(sys.executable).parent),
+                portable=False,
+            )
+
+        results: dict[str, process.ProcessResult] = {}
+        exceptions: list[BaseException] = []
+
+        def _worker() -> None:
+            try:
+                results["result"] = _run_with_timeout()
+            except BaseException as exc:  # noqa: BLE001 — surfaced on the main thread below
+                exceptions.append(exc)
+
+        # Run on a background thread with a bounded `join()` so a
+        # genuine deadlock FAILS this test (timeout) rather than
+        # hanging the whole suite forever.
+        thread = threading.Thread(target=_worker)
+        thread.start()
+        thread.join(timeout=15)
+
+        assert not thread.is_alive(), (
+            "launch() with an injected real SubprocessRunner() never returned -- "
+            "the per-target lock deadlocked (R2-2 A-2 regression)."
+        )
+        assert exceptions == [], f"launch() raised unexpectedly: {exceptions!r}"
+        assert results["result"].exit_code == 0
+        assert "ok" in results["result"].stdout
+
+        # The lock is genuinely released afterward -- immediately
+        # re-acquirable, proving no leaked hold.
+        target_lock = process._lock_for_target(sys.executable)
+        acquired = target_lock.acquire(blocking=False)
+        assert acquired, "the per-target lock leaked held after launch() returned"
+        target_lock.release()
+
+        # And the PID registry is pruned back to empty -- proving
+        # `_register_spawned_pid()`'s own new per-target locking (R2-2)
+        # and `_unregister_spawned_pid()`'s pre-existing one (C3) both
+        # ran successfully on this path, not just silently skipped.
+        tracked_key = process._casefold_normalized_path(sys.executable)
+        tracked = process._SPAWNED_PIDS.get(tracked_key, set())
+        assert tracked == set()

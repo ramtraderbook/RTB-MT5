@@ -141,6 +141,43 @@ class TestParseFloatRejectsNonFiniteAndUnderscoreLiterals:
         ) == pytest.approx(10000.0)
 
 
+class TestParseFloatRejectsMisGroupedSpaceSeparators:
+    """P1 (apply `phase-2-concurrency-hardening`): `_parse_float`
+    stripped space-thousands separators BEFORE the strict-decimal regex
+    ran, so a mis-grouped value like '1 2 3.45' became '123.45' and was
+    wrongly accepted. Mirrors `_parse_integer_metric`'s own discipline:
+    the ORIGINAL (pre-strip) string's grouping shape is validated —
+    only strip when the separators form exact 3-digit thousands
+    groups."""
+
+    @pytest.mark.parametrize("mis_grouped", ["1 2 3.45", "1 23", "12 3.4"])
+    def test_mis_grouped_value_is_rejected(self, mis_grouped: str) -> None:
+        with pytest.raises(ReportParseError):
+            tester_report._parse_float(mis_grouped, field="Total Net Profit", path="report.xml")
+
+    def test_legitimate_grouped_values_still_parse(self) -> None:
+        assert tester_report._parse_float(
+            "10 000.00", field="Total Net Profit", path="report.xml"
+        ) == pytest.approx(10000.0)
+        assert tester_report._parse_float(
+            "9 994.94", field="Total Net Profit", path="report.xml"
+        ) == pytest.approx(9994.94)
+        assert tester_report._parse_float(
+            "1 234", field="Total Net Profit", path="report.xml"
+        ) == pytest.approx(1234.0)
+        assert tester_report._parse_float(
+            "-1 000.00", field="Total Net Profit", path="report.xml"
+        ) == pytest.approx(-1000.0)
+
+    def test_ungrouped_and_scientific_values_still_parse(self) -> None:
+        assert tester_report._parse_float(
+            "1234", field="Total Net Profit", path="report.xml"
+        ) == pytest.approx(1234.0)
+        assert tester_report._parse_float(
+            "1234.5", field="Total Net Profit", path="report.xml"
+        ) == pytest.approx(1234.5)
+
+
 class TestParseFloatAcceptsShapesBareFloatAccepts:
     """MANDATORY RED tests (fix `phase-2-tester-hardening`, R2-A4): the
     F2 strict-shape regex was TOO strict — it also rejected legitimate
@@ -167,3 +204,40 @@ class TestParseFloatAcceptsShapesBareFloatAccepts:
         assert tester_report._parse_float(
             ".5", field="Total Net Profit", path="report.xml"
         ) == pytest.approx(0.5)
+
+
+class TestParseFloatRejectsMisGroupedFractionalSeparators:
+    """R2-3 (apply `phase-2-concurrency-hardening`, round 2): P1
+    (`TestParseFloatRejectsMisGroupedSpaceSeparators` above) only
+    shape-checked the INTEGER part — a thousands-separator character
+    smuggled into the FRACTIONAL part (after the first `.`) still
+    slipped through the strip-then-parse path silently
+    (`'123.4 5'` -> stripped `'123.45'`, `'0.1 2 3'` -> stripped
+    `'0.123'`). A thousands separator is only ever valid in the
+    INTEGER part, as exact 3-digit grouping; ANY separator character in
+    the fractional part is now unconditionally invalid — MT5 never
+    groups a fractional part."""
+
+    @pytest.mark.parametrize("mis_grouped", ["123.4 5", "0.1 2 3", "1 2 3.45"])
+    def test_fractional_separator_is_rejected(self, mis_grouped: str) -> None:
+        with pytest.raises(ReportParseError):
+            tester_report._parse_float(mis_grouped, field="Total Net Profit", path="report.xml")
+
+    def test_legitimate_grouped_values_with_clean_fraction_still_parse(self) -> None:
+        assert tester_report._parse_float(
+            "10 000.00", field="Total Net Profit", path="report.xml"
+        ) == pytest.approx(10000.0)
+        assert tester_report._parse_float(
+            "1 234.5", field="Total Net Profit", path="report.xml"
+        ) == pytest.approx(1234.5)
+        assert tester_report._parse_float(
+            "-1 000.00", field="Total Net Profit", path="report.xml"
+        ) == pytest.approx(-1000.0)
+
+    def test_plain_and_scientific_values_unaffected(self) -> None:
+        assert tester_report._parse_float(
+            "1234.5", field="Total Net Profit", path="report.xml"
+        ) == pytest.approx(1234.5)
+        assert tester_report._parse_float(
+            "1.5e-05", field="Total Net Profit", path="report.xml"
+        ) == pytest.approx(1.5e-05)

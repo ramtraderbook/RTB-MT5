@@ -144,6 +144,75 @@ class TestCrlfInjectionIsRejectedInEaSetFile:
         assert not set_path.exists()
 
 
+class TestNonStrStringFieldRaisesConfigErrorNotTypeError:
+    """T1 (apply `phase-2-concurrency-hardening`): `_reject_control_characters`
+    called `_CONTROL_CHAR_PATTERN.search(value)` directly, which raises a
+    raw `TypeError` if `value` is not a `str` — the 6 string fields
+    (`expert`, `symbol`, `symbol_suffix`, `period`, `report`, `currency`)
+    are only guarded by this function; numeric/date fields already
+    `isinstance`-check their own values. A non-str value for one of
+    these 6 fields must surface as a typed `ConfigError`, never a raw
+    `TypeError`, so `run_backtest()`'s own `ConfigError`->`BacktestError`
+    mapping can catch it too."""
+
+    @pytest.mark.parametrize(
+        "field",
+        ["expert", "symbol", "symbol_suffix", "period", "report", "currency"],
+    )
+    def test_non_str_field_raises_config_error(self, tmp_path: Path, field: str) -> None:
+        kwargs: dict[str, object] = {
+            "expert": "MyEA",
+            "symbol": "EURUSD",
+            "period": "M15",
+            "from_date": date(2024, 1, 1),
+            "to_date": date(2024, 6, 1),
+            "report": str(tmp_path / "report.xml"),
+        }
+        kwargs[field] = 12345  # a non-str value for a string-only field
+
+        with pytest.raises(ConfigError) as exc_info:
+            config_gen.BacktestConfig(**kwargs)
+
+        assert not isinstance(exc_info.value, TypeError)
+
+    def test_non_str_expert_parameters_raises_config_error(self, tmp_path: Path) -> None:
+        with pytest.raises(ConfigError):
+            config_gen.BacktestConfig(
+                expert="MyEA",
+                symbol="EURUSD",
+                period="M15",
+                from_date=date(2024, 1, 1),
+                to_date=date(2024, 6, 1),
+                report=str(tmp_path / "report.xml"),
+                expert_parameters=12345,  # type: ignore[arg-type]
+            )
+
+    def test_via_run_backtest_surfaces_as_backtest_error_not_type_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """End-to-end: `run_backtest()`'s config-build maps `ConfigError`
+        to its own `BacktestError` — a non-str field must reach that
+        mapping too, not escape as a raw `TypeError` past it."""
+        _identity_realpath(monkeypatch)
+        approved = _approved()
+        job_dir = tmp_path / "job"
+        ex5_path = Path("C:/MT5/Research-01/MQL5/Experts/MyEA.ex5")
+
+        with pytest.raises(BacktestError) as exc_info:
+            tester_backtest.run_backtest(
+                approved,
+                ex5_path,
+                symbol=12345,  # type: ignore[arg-type]
+                period="M15",
+                from_date=date(2024, 1, 1),
+                to_date=date(2024, 6, 1),
+                cwd=job_dir,
+                research_prefix=_RESEARCH_PREFIX,
+            )
+
+        assert isinstance(exc_info.value.__cause__, ConfigError)
+
+
 class TestExpertParametersMustBeBareFilename:
     """P2 (fix `phase-2-tester-hardening`): `expert_parameters` must be
     a BARE `.set` filename — MT5 resolves `ExpertParameters=` relative
@@ -154,7 +223,19 @@ class TestExpertParametersMustBeBareFilename:
 
     @pytest.mark.parametrize(
         "value",
-        ["..\\x.set", "sub/dir.set", "a\\b.set"],
+        [
+            "..\\x.set",
+            "sub/dir.set",
+            "a\\b.set",
+            # I1 (apply `phase-2-concurrency-hardening`): the OLD
+            # blocklist-style check rejected only '/', '\\', '..' — it
+            # ACCEPTED a drive-relative colon ('C:evil.set') and an
+            # NTFS Alternate Data Stream suffix ('name.set:stream').
+            # Both must now be rejected by the positive allowlist.
+            "C:evil.set",
+            "a:b.set",
+            "name.set:stream",
+        ],
     )
     def test_path_or_traversal_value_is_rejected(self, tmp_path: Path, value: str) -> None:
         with pytest.raises(ConfigError, match="expert_parameters"):
@@ -179,6 +260,63 @@ class TestExpertParametersMustBeBareFilename:
             expert_parameters="rtb_deadbeef.set",
         )
         assert config.expert_parameters == "rtb_deadbeef.set"
+
+    def test_legitimate_mt5_profile_name_with_parentheses_still_works(
+        self, tmp_path: Path
+    ) -> None:
+        """R2-4 (apply `phase-2-concurrency-hardening`, round 2,
+        SUGGESTION): the original allowlist over-strictly rejected
+        legitimate MT5 profile names using characters MT5 itself
+        writes/accepts, e.g. a user-saved "Moving Average (2).set" —
+        broadened to also permit '(', ')', '+', '#' while every path/
+        traversal/colon rejection above stays unchanged."""
+        config = config_gen.BacktestConfig(
+            expert="MyEA",
+            symbol="EURUSD",
+            period="M15",
+            from_date=date(2024, 1, 1),
+            to_date=date(2024, 6, 1),
+            report=str(tmp_path / "report.xml"),
+            expert_parameters="Moving Average (2).set",
+        )
+        assert config.expert_parameters == "Moving Average (2).set"
+
+
+class TestWriteEaSetFileRejectsEqualsInKeyAndNonStrKey:
+    """I2 (apply `phase-2-concurrency-hardening`): (a) a key containing
+    '=' shifts the key/value split when the `.set` line is re-parsed,
+    so it must be rejected; (b) a non-str key must be rejected rather
+    than silently accepted by `str.format()`'s own implicit
+    stringification, which could bypass the str(key)-based
+    control-character check used elsewhere."""
+
+    def test_key_with_equals_sign_is_rejected(self, tmp_path: Path) -> None:
+        set_path = tmp_path / "tester.set"
+        inputs = {"Bad=Key": "5"}
+
+        with pytest.raises(ConfigError):
+            config_gen.write_ea_set_file(inputs, set_path)
+
+        assert not set_path.exists()
+
+    def test_non_str_key_is_rejected(self, tmp_path: Path) -> None:
+        set_path = tmp_path / "tester.set"
+        inputs = {12345: "5"}
+
+        with pytest.raises(ConfigError):
+            config_gen.write_ea_set_file(inputs, set_path)  # type: ignore[arg-type]
+
+        assert not set_path.exists()
+
+    def test_normal_key_value_round_trips(self, tmp_path: Path) -> None:
+        set_path = tmp_path / "tester.set"
+        inputs = {"LotSize": 0.1, "Comment": "hello"}
+
+        config_gen.write_ea_set_file(inputs, set_path)
+
+        content = process.read_utf16le_log(set_path)
+        assert "LotSize=0.1" in content.splitlines()
+        assert "Comment=hello" in content.splitlines()
 
 
 class TestCrlfInjectionIsRejectedViaRunBacktest:

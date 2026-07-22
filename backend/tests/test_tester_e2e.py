@@ -29,28 +29,22 @@ runtime (not just the marker) so that even an explicit `-m real_terminal`
 invocation on a machine without one degrades to a clean SKIP, never a
 spurious failure or, far worse, a silent no-op "pass".
 
-## KNOWN pre-existing mismatch (flagged, not fixed by this PR)
+## Previously-known mismatch (RESOLVED)
 
-`config/terminals.yaml` (Phase 1, PR3) declares research terminals as
-`research_01`/`research_02` with paths like
-`C:/MT5/research_01/terminal64.exe` (lowercase, underscore). `guard.py`'s
-`DEFAULT_RESEARCH_PREFIX` is `C:/MT5/Research-` (capitalized, hyphenated
-— design's "Path defense" decision, matching Engram
-`rtb-mt5/phase2-guard-hardening`'s own `Research-01` examples). These do
-NOT match: `approve(registry, "research_01")` against the REAL project
-registry, with the DEFAULT prefix, is refused by the path-prefix
-defense-in-depth check even though the terminal's mode is `research`
-(reproduced and confirmed during this PR's apply pass; see this PR's
-apply-progress notes). This is a genuine configuration inconsistency
-between Phase 1's `config/terminals.yaml` and Phase 2's guard default —
-NOT something this PR fixes (`guard.py` and Phase 1 files are out of
-scope for this apply pass). This test therefore accepts an EXPLICIT
-`research_prefix` override via the `RTB_E2E_RESEARCH_PREFIX` environment
-variable (defaulting to the guard's own default) so a real run against
-the actual project config can still be exercised once that mismatch is
-resolved (or once a locally-adjusted registry/prefix pairing is
-supplied) — it does NOT silently loosen the guard's behavior for any
-other test or any production code path.
+`config/terminals.yaml` (Phase 1, PR3) once declared research terminals
+with lowercase/underscore paths (`C:/MT5/research_01/terminal64.exe`)
+that did not match `guard.py`'s `DEFAULT_RESEARCH_PREFIX`
+(`C:/MT5/Research-`, capitalized/hyphenated — design's "Path defense"
+decision, matching Engram `rtb-mt5/phase2-guard-hardening`'s own
+`Research-01` examples). `config/terminals.yaml` now declares
+`research_01`/`research_02` under `C:/MT5/Research-01`/`Research-02`,
+matching the guard's default prefix — `test_shipped_config_guard.py`
+proves `approve()` passes against the real project registry with the
+default prefix. This test still accepts an EXPLICIT `research_prefix`
+override via the `RTB_E2E_RESEARCH_PREFIX` environment variable
+(defaulting to the guard's own default) for local/alternate registry
+setups — it does NOT silently loosen the guard's behavior for any other
+test or any production code path.
 """
 
 from __future__ import annotations

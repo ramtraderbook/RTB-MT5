@@ -70,7 +70,26 @@ def _reject_control_characters(field: str, value: str) -> None:
     would otherwise inject a forged `[Common]` section carrying
     live-account credential keys). Raising here, at the point each
     field enters the builder, ensures no injected line can ever be
-    written to disk."""
+    written to disk.
+
+    T1 (apply `phase-2-concurrency-hardening`): `value` is type-HINTED
+    as `str`, but Python dataclasses do not enforce type hints at
+    runtime, and this function is the ONLY guard for the 6 string
+    fields (the numeric/date fields already `isinstance`-check
+    themselves). A non-str `value` previously reached
+    `_CONTROL_CHAR_PATTERN.search(value)` directly, which raises a raw
+    `TypeError` -- escaping `run_backtest()`'s own
+    `ConfigError`/`ValueError` -> `BacktestError` mapping untyped.
+    Checked here, first, so every caller-controlled string field fails
+    closed with the same typed `ConfigError` regardless of which
+    invalid shape it takes."""
+    if not isinstance(value, str):
+        raise ConfigError(
+            f"refusing to build tester config: field {field!r} must be a "
+            f"str, got {value!r} ({type(value).__name__}); a non-str "
+            "value could bypass the control-character/injection check "
+            "this module depends on."
+        )
     if _CONTROL_CHAR_PATTERN.search(value):
         raise ConfigError(
             f"refusing to build tester config: field {field!r} contains a "
@@ -170,23 +189,54 @@ def _reject_invalid_date_field(field: str, value: object) -> None:
     _reject_control_characters(field, value.strftime(_DATE_FORMAT))
 
 
+# I1 (apply `phase-2-concurrency-hardening`): a POSITIVE allowlist for
+# a bare `.set` filename — letters/digits/space/`.`/`_`/`-` only,
+# ending in a literal `.set` extension. The prior blocklist-style check
+# (reject '/', '\\', '..') let a drive-relative colon path
+# ('C:evil.set') and an NTFS Alternate Data Stream suffix
+# ('name.set:stream') through — neither contains '/', '\\', or '..',
+# but both are ways to escape the intended bare-filename resolution
+# under MQL5\Profiles\Tester. A positive allowlist closes every such
+# unnamed escape at once, rather than reactively blocking each one.
+#
+# R2-4 (apply `phase-2-concurrency-hardening`, round 2, SUGGESTION):
+# broadened to also permit `(`, `)`, and `+`/`#` — characters MT5 ITSELF
+# commonly uses in real `.set`/profile names (e.g. a user-saved
+# "Moving Average (2).set", or an EA name containing `C++`/`#`-derived
+# tokens) — which the original allowlist rejected outright, an
+# over-strict false positive against legitimate MT5 output. Still no
+# path separator (`/`, `\\`), no `:`, no `..` traversal segment, and no
+# control character can ever reach this pattern — none of the newly
+# allowed characters overlaps with any of those, so every original
+# rejection above (`"..\\x.set"`, `"sub/dir.set"`, `"a\\b.set"`,
+# `"C:evil.set"`, `"a:b.set"`, `"name.set:stream"`) still fails closed
+# unchanged.
+_BARE_SET_FILENAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._()+#-]*\.set$")
+
+
 def _reject_non_bare_expert_parameters(value: str) -> None:
     """Fail-closed defense in depth for `BacktestConfig.expert_parameters`
-    (P2, fix `phase-2-tester-hardening`): this module's docstring
-    ("F1: EA inputs (`.set`) wiring") documents `ExpertParameters=` as a
-    BARE `.set` filename, resolved by MT5 relative to the terminal's
-    own `MQL5\\Profiles\\Tester\\` directory — never a path. Previously
-    only control characters were rejected here, leaving a path
-    separator or `..` traversal segment free to reach the generated
-    `.ini` unchecked. Rejects any value containing a path separator
-    (`/` or `\\`) or a `..` traversal segment, on TOP of the existing
-    control-character check."""
-    if "/" in value or "\\" in value or ".." in value:
+    (P2, fix `phase-2-tester-hardening`; strengthened to a positive
+    allowlist, I1, apply `phase-2-concurrency-hardening`): this
+    module's docstring ("F1: EA inputs (`.set`) wiring") documents
+    `ExpertParameters=` as a BARE `.set` filename, resolved by MT5
+    relative to the terminal's own `MQL5\\Profiles\\Tester\\`
+    directory — never a path. The ORIGINAL blocklist check (reject
+    `/`, `\\`, `..`) ACCEPTED a drive-relative colon path
+    (`C:evil.set`) and an NTFS Alternate Data Stream suffix
+    (`name.set:stream`) — neither contains a rejected substring, but
+    both defeat the bare-filename intent. `value` must fullmatch
+    `_BARE_SET_FILENAME_PATTERN`: a colon, path separator, `..`
+    traversal segment, or anything not ending in a literal `.set`
+    extension is refused."""
+    if not _BARE_SET_FILENAME_PATTERN.fullmatch(value):
         raise ConfigError(
             f"refusing to build tester config: field 'expert_parameters' "
             f"must be a bare .set filename, got {value!r}; an "
-            "ExpertParameters value must be a bare .set filename resolved "
-            "under MQL5\\Profiles\\Tester, never a path/traversal."
+            "ExpertParameters value must be a bare .set filename (letters, "
+            "digits, spaces, '.', '_', '-', '(', ')', '+', '#' only, ending "
+            "in '.set') resolved under MQL5\\Profiles\\Tester — no path "
+            "separator, ':', or '..' traversal segment."
         )
 
 
@@ -342,6 +392,33 @@ def write_ea_set_file(inputs: Mapping[str, object], path: str | Path) -> Path:
     EA inputs"). UTF-16LE encoded, same as the `.ini` writer above."""
     lines: list[str] = []
     for key, value in inputs.items():
+        # I2 (apply `phase-2-concurrency-hardening`), part (b):
+        # `key` is type-HINTED as `str` (via `Mapping[str, object]`),
+        # but that is not runtime-enforced -- a non-str key previously
+        # reached `str(key)` for the control-character check and
+        # `f"{key}={value_text}"` (which calls `format(key)`) for the
+        # emitted line SEPARATELY, so the two could disagree for a
+        # hostile `__format__`/`__str__` override. Reject a non-str key
+        # up front, then use the SAME validated string form for both
+        # the check and the emitted line.
+        if not isinstance(key, str):
+            raise ConfigError(
+                f"refusing to write .set file: key {key!r} must be a str, "
+                f"got {type(key).__name__}; a non-str key could bypass the "
+                "control-character/injection check this module depends on."
+            )
+        # I2, part (a): an '=' inside the key shifts the key/value
+        # split when this line is later re-parsed (MT5's own `.set`
+        # reader, and any code in this codebase that round-trips a
+        # `.set` file, splits on the FIRST '=') -- reject it here
+        # rather than silently writing a line whose key/value boundary
+        # is ambiguous.
+        if "=" in key:
+            raise ConfigError(
+                f"refusing to write .set file: key {key!r} contains '='; "
+                "an '=' inside the key would shift the key/value split "
+                "when this line is re-parsed."
+            )
         if isinstance(value, bool):
             # MUST be checked BEFORE the general `str(value)` fallback
             # (fix `phase-2-tester-hardening`, F9): `bool` is a
@@ -355,7 +432,7 @@ def write_ea_set_file(inputs: Mapping[str, object], path: str | Path) -> Path:
         # `BacktestConfig.__post_init__` above: a `.set` key or value
         # carrying an embedded newline could otherwise inject
         # additional lines into the generated `.set` file.
-        _reject_control_characters(f".set key {key!r}", str(key))
+        _reject_control_characters(f".set key {key!r}", key)
         _reject_control_characters(f".set value for key {key!r}", value_text)
         lines.append(f"{key}={value_text}")
 

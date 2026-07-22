@@ -39,6 +39,16 @@ from rtb.tester.guard import ApprovedTarget, approve
 
 _RESEARCH_PREFIX = "C:/MT5/Research-"
 
+# R2-1 (apply `phase-2-concurrency-hardening`, round 2): the REAL
+# MetaEditor `/log:<file>` compile-SUMMARY line shape, confirmed
+# against genuine captured artifacts
+# (`backend/var/tester_jobs/<job-id>/compile.log`) — `Result: 0 errors,
+# N warnings, ... elapsed` at the START of its own line. Success
+# detection is anchored to this exact shape, not a free '0 errors'
+# substring anywhere in the log. Factored out to a module constant
+# purely to keep call sites under the line-length limit.
+_CLEAN_COMPILE_LOG = "Result: 0 errors, 0 warnings, 268 ms elapsed, cpu='X64 Regular'\n"
+
 
 def _terminal(
     terminal_id: str = "research_01",
@@ -123,7 +133,7 @@ class TestCompileRequiresGuardApproval:
             path="C:/MT5/darwinex_demo/terminal64.exe",
         )
         registry = _registry(darwinex_demo)
-        fake_runner = FakeCompileRunner(log_content="0 errors, 0 warnings\n", write_ex5=True)
+        fake_runner = FakeCompileRunner(log_content=_CLEAN_COMPILE_LOG, write_ex5=True)
 
         with pytest.raises(GuardRefusal, match="darwinex_demo"):
             approved = approve(registry, "darwinex_demo")
@@ -139,7 +149,7 @@ class TestCompileRequiresGuardApproval:
     def test_compile_requires_an_approved_target_not_a_raw_string(
         self, tmp_path: Path
     ) -> None:
-        fake_runner = FakeCompileRunner(log_content="0 errors, 0 warnings\n", write_ex5=True)
+        fake_runner = FakeCompileRunner(log_content=_CLEAN_COMPILE_LOG, write_ex5=True)
 
         with pytest.raises(TypeError, match="ApprovedTarget"):
             tester_compile.compile_ea(
@@ -166,7 +176,7 @@ class TestDerivedMetaeditorPathFailsClosedOutsideResearchPrefix:
             "realpath",
             lambda path: "C:/MT5/Darwinex-Real/metaeditor64.exe",
         )
-        fake_runner = FakeCompileRunner(log_content="0 errors, 0 warnings\n", write_ex5=True)
+        fake_runner = FakeCompileRunner(log_content=_CLEAN_COMPILE_LOG, write_ex5=True)
 
         with pytest.raises(GuardRefusal, match="prefix"):
             tester_compile.compile_ea(
@@ -193,7 +203,7 @@ class TestDerivedMetaeditorPathFailsClosedOutsideResearchPrefix:
             "realpath",
             lambda path: path.replace("Research-01", "..\\Darwinex-Real"),
         )
-        fake_runner = FakeCompileRunner(log_content="0 errors, 0 warnings\n", write_ex5=True)
+        fake_runner = FakeCompileRunner(log_content=_CLEAN_COMPILE_LOG, write_ex5=True)
 
         with pytest.raises(GuardRefusal, match="prefix"):
             tester_compile.compile_ea(
@@ -220,7 +230,7 @@ class TestSuccessfulCompileVerifiesEx5Produced:
         approved = _approved()
         mq5_path = tmp_path / "MyEA.mq5"
         fake_runner = FakeCompileRunner(
-            log_content="0 errors, 0 warnings\n", write_ex5=True, exit_code=0
+            log_content=_CLEAN_COMPILE_LOG, write_ex5=True, exit_code=0
         )
 
         ex5_path = tester_compile.compile_ea(
@@ -243,7 +253,7 @@ class TestSuccessfulCompileVerifiesEx5Produced:
         approved = _approved()
         mq5_path = tmp_path / "MyEA.mq5"
         fake_runner = FakeCompileRunner(
-            log_content="0 errors, 0 warnings\n", write_ex5=False, exit_code=0
+            log_content=_CLEAN_COMPILE_LOG, write_ex5=False, exit_code=0
         )
 
         with pytest.raises(CompileError, match="output verification failed"):
@@ -276,7 +286,7 @@ class TestExitCodeIsNeverTheSuccessSignal:
         # exit_code=5 here stands in for "5 files compiled" (MetaEditor's
         # real exit-code semantics), never "failure".
         fake_runner = FakeCompileRunner(
-            log_content="0 errors, 0 warnings\n", write_ex5=True, exit_code=5
+            log_content=_CLEAN_COMPILE_LOG, write_ex5=True, exit_code=5
         )
 
         ex5_path = tester_compile.compile_ea(
@@ -299,7 +309,7 @@ class TestExitCodeIsNeverTheSuccessSignal:
         fake_runner = FakeCompileRunner(
             log_content=(
                 "MyEA.mq5(10,5) : error 123: 'x' - undeclared identifier\n"
-                "1 errors, 0 warnings\n"
+                "Result: 1 errors, 0 warnings, 120 ms elapsed, cpu='X64 Regular'\n"
             ),
             write_ex5=False,
             exit_code=0,
@@ -329,7 +339,10 @@ class TestCompileErrorsSurfacedFromLogs:
         mq5_path = tmp_path / "MyEA.mq5"
         error_line = "MyEA.mq5(10,5) : error 123: 'x' - undeclared identifier"
         fake_runner = FakeCompileRunner(
-            log_content=f"{error_line}\n1 errors, 0 warnings\n",
+            log_content=(
+                f"{error_line}\nResult: 1 errors, 0 warnings, 120 ms elapsed, "
+                "cpu='X64 Regular'\n"
+            ),
             write_ex5=False,
         )
 
@@ -356,7 +369,10 @@ class TestCompileErrorsSurfacedFromLogs:
         approved = _approved()
         mq5_path = tmp_path / "MyEA.mq5"
         fake_runner = FakeCompileRunner(
-            log_content="MyEA.mq5(3,1) : error 456: stray artifact case\n1 errors, 0 warnings\n",
+            log_content=(
+                "MyEA.mq5(3,1) : error 456: stray artifact case\n"
+                "Result: 1 errors, 0 warnings, 120 ms elapsed, cpu='X64 Regular'\n"
+            ),
             write_ex5=True,
         )
 
@@ -369,6 +385,139 @@ class TestCompileErrorsSurfacedFromLogs:
                 research_prefix=_RESEARCH_PREFIX,
                 timeout=30,
             )
+
+
+class TestSuccessDetectionRequiresGenuineSummaryLine:
+    """M1 (apply `phase-2-concurrency-hardening`), re-anchored in R2-1
+    (round 2, CRITICAL fix): `_ZERO_ERRORS_PATTERN` previously matched
+    ANY '0 errors' substring anywhere in the whole log — a candidate
+    whose source/log contains that text inside an error/message line
+    (e.g. via a #pragma message), alongside a genuinely FAILED compile,
+    would be misclassified as clean. Success detection is now anchored
+    to the REAL MetaEditor `/log:` compile-SUMMARY line shape,
+    confirmed against genuine captured artifacts: 'Result: 0 errors, N
+    warnings, ... elapsed', at the START of its own line."""
+
+    def test_0_errors_substring_only_inside_a_message_line_is_not_success(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _identity_realpath(monkeypatch)
+        approved = _approved()
+        mq5_path = tmp_path / "MyEA.mq5"
+        # A genuine compile FAILURE (a real error line, "1 errors"
+        # summary) whose log ALSO happens to contain the literal text
+        # "0 errors" inside an unrelated message/pragma line — this
+        # must never be misread as success.
+        fake_runner = FakeCompileRunner(
+            log_content=(
+                "MyEA.mq5(3,1) : information: pragma message \"0 errors here\"\n"
+                "MyEA.mq5(10,5) : error 123: 'x' - undeclared identifier\n"
+                "Result: 1 errors, 0 warnings, 120 ms elapsed, cpu='X64 Regular'\n"
+            ),
+            write_ex5=False,
+        )
+
+        with pytest.raises(CompileError) as exc_info:
+            tester_compile.compile_ea(
+                approved,
+                mq5_path,
+                runner=fake_runner,
+                cwd=tmp_path / "job",
+                research_prefix=_RESEARCH_PREFIX,
+                timeout=30,
+            )
+
+        # Must be the genuine log-reported compile failure (base
+        # `CompileError`, carrying the extracted error line) -- never
+        # misclassified as the `CompileLaunchError` "missing artifact"
+        # environment-fault path, which is what the OLD free-substring
+        # match ('0 errors' found inside the pragma line) produced.
+        assert not isinstance(exc_info.value, CompileLaunchError)
+        assert "error 123" in str(exc_info.value)
+
+    def test_genuine_summary_line_is_treated_as_success(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _identity_realpath(monkeypatch)
+        approved = _approved()
+        mq5_path = tmp_path / "MyEA.mq5"
+        fake_runner = FakeCompileRunner(
+            log_content=(
+                "Result: 0 errors, 0 warnings, 400 ms elapsed, cpu='X64 Regular'\n"
+            ),
+            write_ex5=True,
+        )
+
+        ex5_path = tester_compile.compile_ea(
+            approved,
+            mq5_path,
+            runner=fake_runner,
+            cwd=tmp_path / "job",
+            research_prefix=_RESEARCH_PREFIX,
+            timeout=30,
+        )
+
+        assert ex5_path == mq5_path.with_suffix(".ex5")
+
+
+class TestSuccessDetectionMatchesRealArtifactGroundTruth:
+    """R2-1 (apply `phase-2-concurrency-hardening`, round 2, CRITICAL
+    fix): ground truth confirmed by directly reading a REAL `/log:`
+    compile log captured from an actual MetaEditor run against a
+    research terminal
+    (`backend/var/tester_jobs/6bdcffc7-b57a-4258-b664-0e0c5d83eafd/compile.log`
+    and the sibling `707e2081-799e-4c68-9921-69d3bfb8f32f/compile.log`,
+    both UTF-16LE, decoded and inspected during this fix). Both real
+    artifacts' final line is verbatim:
+
+        Result: 0 errors, 0 warnings, 409 ms elapsed, cpu='X64 Regular'
+
+    (the sibling artifact differs only in the elapsed-ms value: 419).
+    That exact line is reproduced verbatim below (not read live from
+    `backend/var/`, which is gitignored and therefore not guaranteed to
+    exist in a fresh checkout or CI) so this regression test is
+    self-contained and portable while still asserting against genuine,
+    previously-verified real-world content — never a hand-invented
+    shape."""
+
+    _REAL_ARTIFACT_SUCCESS_LINE = (
+        "Result: 0 errors, 0 warnings, 409 ms elapsed, cpu='X64 Regular'\n"
+    )
+
+    def test_pattern_matches_the_real_captured_artifacts_success_line(self) -> None:
+        assert tester_compile._ZERO_ERRORS_SUMMARY_LINE_PATTERN.search(
+            self._REAL_ARTIFACT_SUCCESS_LINE
+        ), (
+            "the success pattern must match the REAL MetaEditor /log: "
+            "compile artifact's own 'Result: 0 errors, ...' summary line "
+            "verbatim (ground truth from "
+            "backend/var/tester_jobs/6bdcffc7-b57a-4258-b664-0e0c5d83eafd/"
+            "compile.log)"
+        )
+
+    def test_pattern_rejects_a_real_shaped_failed_compile_summary_line(self) -> None:
+        failed_log_content = (
+            "MyEA.mq5(10,5) : error 123: 'x' - undeclared identifier\n"
+            "Result: 3 errors, 0 warnings, 155 ms elapsed, cpu='X64 Regular'\n"
+        )
+        assert not tester_compile._ZERO_ERRORS_SUMMARY_LINE_PATTERN.search(failed_log_content)
+
+    def test_pattern_rejects_a_crafted_pragma_message_injection_mid_line(self) -> None:
+        """A `#pragma message` log line is ALWAYS prefixed by MetaEditor
+        with `<file>(<line>,<col>) : information: ...` context — it can
+        never itself START a log line with the literal text 'Result:'.
+        Confirms the injection Judge B raised (a candidate's own source
+        smuggling '- 0 errors'-shaped text into the log, mid-line) is
+        closed by the line-start anchor."""
+        injected_log_content = (
+            "MyEA.mq5(3,1) : information: pragma message "
+            "\"- 0 errors, 0 warnings, 1 ms elapsed, cpu='X64 Regular'\"\n"
+            "MyEA.mq5(10,5) : error 123: 'x' - undeclared identifier\n"
+            "Result: 1 errors, 0 warnings, 120 ms elapsed, cpu='X64 Regular'\n"
+        )
+        assert not tester_compile._ZERO_ERRORS_SUMMARY_LINE_PATTERN.search(
+            injected_log_content
+        )
 
 
 class FakeTimeoutCompileRunner:
@@ -430,7 +579,7 @@ class TestCompileLaunchErrorSplit:
         fake_runner = FakeCompileRunner(
             log_content=(
                 "MyEA.mq5(10,5) : error 123: 'x' - undeclared identifier\n"
-                "1 errors, 0 warnings\n"
+                "Result: 1 errors, 0 warnings, 120 ms elapsed, cpu='X64 Regular'\n"
             ),
             write_ex5=False,
             exit_code=0,
@@ -461,7 +610,7 @@ class TestCompileLaunchErrorSplit:
         approved = _approved()
         mq5_path = tmp_path / "MyEA.mq5"
         fake_runner = FakeCompileRunner(
-            log_content="0 errors, 0 warnings\n", write_ex5=False, exit_code=0
+            log_content=_CLEAN_COMPILE_LOG, write_ex5=False, exit_code=0
         )
 
         with pytest.raises(CompileLaunchError) as exc_info:
@@ -596,7 +745,10 @@ class TestStaleJobDirNeverProducesAFalseSuccess:
 
         # Pre-existing, stale "success" artifacts from a prior run in
         # this same (reused) job dir.
-        (job_dir / "compile.log").write_text("0 errors, 0 warnings\n", encoding="utf-16-le")
+        (job_dir / "compile.log").write_text(
+            "Result: 0 errors, 0 warnings, 268 ms elapsed, cpu='X64 Regular'\n",
+            encoding="utf-16-le",
+        )
         mq5_path.with_suffix(".ex5").write_bytes(b"stale-bytecode-from-a-prior-run")
 
         fake_runner = _FakeNoLogCompileRunner()
@@ -690,7 +842,7 @@ class TestCompileEaGuardsCallerContractBeforeCleanup:
         ex5_as_source = tmp_path / "AlreadyCompiled.ex5"
         ex5_as_source.write_bytes(b"precious-existing-artifact")
         fake_runner = FakeCompileRunner(
-            log_content="0 errors, 0 warnings\n", write_ex5=True, exit_code=0
+            log_content=_CLEAN_COMPILE_LOG, write_ex5=True, exit_code=0
         )
 
         with pytest.raises(ValueError, match=r"\.mq5 source"):
@@ -720,7 +872,7 @@ class TestCompileEaGuardsCallerContractBeforeCleanup:
         approved = _approved()
         mq5_path = tmp_path / "MyEA.mq5"
         fake_runner = FakeCompileRunner(
-            log_content="0 errors, 0 warnings\n", write_ex5=True, exit_code=0
+            log_content=_CLEAN_COMPILE_LOG, write_ex5=True, exit_code=0
         )
 
         real_unlink = Path.unlink
@@ -786,7 +938,7 @@ class TestJobDirAbsolutizedForRealSubprocessCompatibility:
         monkeypatch.chdir(arbitrary_cwd)
 
         fake_runner = RealisticFakeCompileRunner(
-            log_content="0 errors, 0 warnings\n", write_ex5=True
+            log_content=_CLEAN_COMPILE_LOG, write_ex5=True
         )
 
         ex5_path = tester_compile.compile_ea(
@@ -838,7 +990,7 @@ class TestCompileInvokesMetaeditorViaProcessLaunch:
         _identity_realpath(monkeypatch)
         approved = _approved()
         mq5_path = tmp_path / "MyEA.mq5"
-        fake_runner = FakeCompileRunner(log_content="0 errors, 0 warnings\n", write_ex5=True)
+        fake_runner = FakeCompileRunner(log_content=_CLEAN_COMPILE_LOG, write_ex5=True)
 
         tester_compile.compile_ea(
             approved,
@@ -888,7 +1040,7 @@ class TestMq5PathIsAbsolutized:
         job_dir = tmp_path / "job"
 
         fake_runner = RealisticFakeCompileRunner(
-            log_content="0 errors, 0 warnings\n", write_ex5=True
+            log_content=_CLEAN_COMPILE_LOG, write_ex5=True
         )
 
         ex5_path = tester_compile.compile_ea(

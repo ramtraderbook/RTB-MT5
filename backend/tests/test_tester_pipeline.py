@@ -32,6 +32,13 @@ from rtb.tester.errors import GuardRefusal
 from rtb.tester.report import BacktestMetrics
 
 _RESEARCH_PREFIX = "C:/MT5/Research-"
+# R2-1 (apply `phase-2-concurrency-hardening`, round 2): the REAL
+# MetaEditor `/log:<file>` compile-SUMMARY line shape, confirmed
+# against genuine captured artifacts
+# (`backend/var/tester_jobs/<job-id>/compile.log`) — 'Result: 0 errors,
+# N warnings, ... elapsed' — factored out to keep call sites under the
+# line-length limit.
+_CLEAN_COMPILE_LOG = "Result: 0 errors, 0 warnings, 268 ms elapsed, cpu='X64 Regular'\n"
 _FIXTURE_REPORT = (
     Path(__file__).parent / "fixtures" / "tester_reports" / "real_backtest_report.htm"
 )
@@ -196,7 +203,7 @@ class TestPipelineComposesApproveCompileBacktestParse:
         _identity_realpath(monkeypatch)
         terminal, experts_dir = _research_terminal_and_experts_dir(tmp_path)
         registry = _registry(terminal)
-        compile_runner = FakeCompileRunner(log_content="0 errors, 0 warnings\n", write_ex5=True)
+        compile_runner = FakeCompileRunner(log_content=_CLEAN_COMPILE_LOG, write_ex5=True)
         backtest_runner = FakeBacktestRunner(write_report=True)
         mq5_path = experts_dir / "MyEA.mq5"
 
@@ -232,7 +239,7 @@ class TestPipelineComposesApproveCompileBacktestParse:
         _identity_realpath(monkeypatch)
         terminal, experts_dir = _research_terminal_and_experts_dir(tmp_path)
         registry = _registry(terminal)
-        compile_runner = FakeCompileRunner(log_content="0 errors, 0 warnings\n", write_ex5=True)
+        compile_runner = FakeCompileRunner(log_content=_CLEAN_COMPILE_LOG, write_ex5=True)
         backtest_runner = FakeBacktestRunner(write_report=True)
         mq5_path = experts_dir / "MyEA.mq5"
         expected_ex5 = mq5_path.with_suffix(".ex5")
@@ -275,7 +282,7 @@ class TestPipelineFailsClosedAtGuardForNonResearchTerminal:
             path="C:/MT5/darwinex_demo/terminal64.exe",
         )
         registry = _registry(darwinex_demo)
-        compile_runner = FakeCompileRunner(log_content="0 errors, 0 warnings\n", write_ex5=True)
+        compile_runner = FakeCompileRunner(log_content=_CLEAN_COMPILE_LOG, write_ex5=True)
         backtest_runner = FakeBacktestRunner(write_report=True)
 
         with pytest.raises(GuardRefusal, match="darwinex_demo"):
@@ -301,7 +308,7 @@ class TestPipelineFailsClosedAtGuardForNonResearchTerminal:
     ) -> None:
         _identity_realpath(monkeypatch)
         registry = _registry(_terminal())
-        compile_runner = FakeCompileRunner(log_content="0 errors, 0 warnings\n", write_ex5=True)
+        compile_runner = FakeCompileRunner(log_content=_CLEAN_COMPILE_LOG, write_ex5=True)
         backtest_runner = FakeBacktestRunner(write_report=True)
 
         with pytest.raises(GuardRefusal, match="unknown"):
