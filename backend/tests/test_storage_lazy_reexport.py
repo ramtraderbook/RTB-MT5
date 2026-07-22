@@ -74,3 +74,55 @@ class TestLazyIngestReexportDir:
 
         assert "connect" in names
         assert "StorageError" in names
+
+
+class TestNewerStorageErrorsAreEagerlyReexported:
+    """Judgment Day forensic R2 fix (change `phase-3-jd-r2-followups`,
+    FIX-3): `BaselineLineageMismatchError`, `StrategyBindingMismatchError`,
+    and `TransactionLockError` were added to `rtb.storage.errors.__all__`
+    but never added to `rtb.storage`'s own eager `from rtb.storage.errors
+    import (...)` block/`__all__` -- unlike every OLDER `StorageError`
+    subclass, which IS re-exported at package level. `from rtb.storage
+    import TransactionLockError` raised `AttributeError`. These three are
+    plain eager errors like their siblings -- NOT routed through the lazy
+    `__getattr__` (which is reserved for the four `rtb.storage.ingest`
+    names only)."""
+
+    def test_from_import_form_succeeds_and_resolves_to_the_same_objects(self) -> None:
+        from rtb.storage import (
+            BaselineLineageMismatchError,
+            StrategyBindingMismatchError,
+            TransactionLockError,
+        )
+        from rtb.storage.errors import (
+            BaselineLineageMismatchError as BaselineLineageMismatchErrorDirect,
+        )
+        from rtb.storage.errors import (
+            StrategyBindingMismatchError as StrategyBindingMismatchErrorDirect,
+        )
+        from rtb.storage.errors import (
+            TransactionLockError as TransactionLockErrorDirect,
+        )
+
+        assert BaselineLineageMismatchError is BaselineLineageMismatchErrorDirect
+        assert StrategyBindingMismatchError is StrategyBindingMismatchErrorDirect
+        assert TransactionLockError is TransactionLockErrorDirect
+
+    def test_module_attribute_access_resolves_to_the_same_objects(self) -> None:
+        import rtb.storage as storage_pkg
+        import rtb.storage.errors as errors_module
+
+        assert (
+            storage_pkg.BaselineLineageMismatchError is errors_module.BaselineLineageMismatchError
+        )
+        assert (
+            storage_pkg.StrategyBindingMismatchError is errors_module.StrategyBindingMismatchError
+        )
+        assert storage_pkg.TransactionLockError is errors_module.TransactionLockError
+
+    def test_names_are_present_in_storage_package_all(self) -> None:
+        import rtb.storage as storage_pkg
+
+        assert "BaselineLineageMismatchError" in storage_pkg.__all__
+        assert "StrategyBindingMismatchError" in storage_pkg.__all__
+        assert "TransactionLockError" in storage_pkg.__all__

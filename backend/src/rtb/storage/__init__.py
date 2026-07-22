@@ -55,6 +55,7 @@ from rtb.storage.campaigns import (
 )
 from rtb.storage.db import connect
 from rtb.storage.errors import (
+    BaselineLineageMismatchError,
     DuplicateMagicNumberError,
     DuplicateStrategyVersionError,
     InvalidCandidateStateError,
@@ -62,6 +63,8 @@ from rtb.storage.errors import (
     OOSWriteOnceViolationError,
     SchemaDowngradeError,
     StorageError,
+    StrategyBindingMismatchError,
+    TransactionLockError,
     UnknownSchemaVersionError,
 )
 from rtb.storage.repositories import (
@@ -87,6 +90,7 @@ __all__ = [
     "Backtest",
     "BacktestRepository",
     "Baseline",
+    "BaselineLineageMismatchError",
     "BaselineRepository",
     "Campaign",
     "CampaignRepository",
@@ -111,8 +115,10 @@ __all__ = [
     "SchemaDowngradeError",
     "Strategy",
     "StrategyBinding",
+    "StrategyBindingMismatchError",
     "StrategyRepository",
     "StorageError",
+    "TransactionLockError",
     "TransitionLog",
     "TransitionLogRepository",
     "UnknownSchemaVersionError",

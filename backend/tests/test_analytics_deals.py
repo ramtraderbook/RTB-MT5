@@ -246,3 +246,47 @@ class TestDegradedFallbackStillComputesPerDealStats:
         assert analytics.net_profit == pytest.approx(41.0)
         assert analytics.trade_count == 1
         assert analytics.win_rate == pytest.approx(1.0)
+
+
+class TestMaxDrawdownPercentNeverNegative:
+    """Judgment Day forensic R2 fix (change `phase-3-jd-r2-followups`,
+    FIX-2): `_max_drawdown()`'s percent guard previously excluded only
+    an EXACT-zero running peak (`peak_at_max_dd != 0.0`); with a
+    NEGATIVE running peak the percent came out negative, which is
+    nonsensical. The guard now requires a strictly POSITIVE peak
+    (`peak_at_max_dd > 0.0`), else `max_drawdown_percent` is `None`."""
+
+    def test_negative_running_peak_yields_none_percent_not_negative(self) -> None:
+        """A balance series that has gone net negative ([-100, -150])
+        has a running peak of -100.0 at the point of maximum drawdown --
+        `max_drawdown` (50.0) is still computed, but
+        `max_drawdown_percent` must be `None`, never a negative percent."""
+        deals = (
+            _deal(
+                seq=0,
+                time_utc="2026-04-01T00:00:00",
+                symbol="",
+                type="balance",
+                direction=None,
+                volume=0.0,
+                price=0.0,
+                profit=-100.0,
+                balance=-100.0,
+            ),
+            _deal(
+                seq=1,
+                time_utc="2026-04-02T00:00:00",
+                symbol="",
+                type="balance",
+                direction=None,
+                volume=0.0,
+                price=0.0,
+                profit=-50.0,
+                balance=-150.0,
+            ),
+        )
+
+        analytics = compute_deal_analytics(deals)
+
+        assert analytics.max_drawdown == pytest.approx(50.0)
+        assert analytics.max_drawdown_percent is None

@@ -3,6 +3,7 @@
 Pairs each `symbol`'s "in" (opening) deals against its later "out"
 (closing) deals, in `seq` order, using a per-`(symbol, side)` FIFO queue
 with partial-close splitting (tolerance `1e-9`). Any ambiguity -- a
+negative-volume deal (invalid data, on either 'in' or 'out'), a
 closing deal with no matching-side open entry to consume, a closing
 deal whose volume cannot be fully matched against that side's open
 entries (residual volume), an unrecognized `direction` value (e.g. an
@@ -12,6 +13,19 @@ entry time (corrupt/out-of-order timestamps) -- sets
 `ambiguous_deal_count`. Pairing NEVER guesses at a match (spec
 `deal-analytics`, requirement "Trade-Level Metrics Require Entry/Exit
 Pairing With a Defined Fallback").
+
+Negative-volume guard (Judgment Day forensic R2 fix, change
+`phase-3-jd-r2-followups`): the round-1 dust-drop fix
+(`_drop_dust_legs()`) accidentally introduced a regression -- its
+`remaining_volume <= _VOLUME_TOLERANCE` pop check also matched a
+NEGATIVE `remaining_volume`, so a negative-volume 'in' entry deal
+(invalid data) was silently dropped from its queue instead of being
+flagged, leaving `pairing_ok=True` for data that pre-R1 correctly
+degraded to `pairing_ok=False`. Both directions are now guarded: any
+deal with `volume < 0.0` is rejected up front, before direction
+handling, in `pair_deals()`'s main loop; `_drop_dust_legs()` itself
+now only pops a remainder in `[0.0, _VOLUME_TOLERANCE]`, defense in
+depth against a negative remainder ever reaching it by some other path.
 
 Side-aware queues (Judgment Day forensic R1 fix, change
 `phase-3-jd-r1-integrity`): under a HEDGING account, a long and a short
@@ -98,6 +112,25 @@ def pair_deals(deals: Sequence[Deal]) -> PairingResult:
     and the module docstring), never whichever leg happens to sit at a
     shared queue's head.
 
+    KNOWN LIMITATION -- FIFO same-side attribution under hedging
+    (Judgment Day forensic R2, change `phase-3-jd-r2-followups`, NOT
+    fixable in this change): MT5 hedging allows a close to target a
+    SPECIFIC same-side position by its position id -- not necessarily
+    the OLDEST one. `rtb.storage.repositories.Deal` (built from
+    `rtb.tester.report.TesterDeal`, which carries only `deal_ticket`/
+    `order_ticket`, no position id) has no way to know which SPECIFIC
+    same-side leg a closing deal actually targeted, so when two or more
+    same-side legs are open at once on the same symbol, a
+    position-targeted close of a NEWER leg is still FIFO-attributed to
+    the OLDER leg -- producing a `Trade` with the wrong entry
+    price/time/ticket/duration, with `pairing_ok` remaining `True`
+    (this is a distinct failure mode from every OTHER ambiguity this
+    function flags: there is no signal to detect it from the data
+    available today). Fixing this requires a position id in the source
+    data, which the current tester report does not provide -- deferred
+    to the scheduled data-model rebuild; no schema/parser change is
+    attempted here.
+
     Returns `PairingResult(trades, pairing_ok, ambiguous_deal_count)`.
     `pairing_ok=False` means at least one deal could not be paired
     unambiguously -- `trades` still contains every slice that WAS
@@ -114,6 +147,19 @@ def pair_deals(deals: Sequence[Deal]) -> PairingResult:
 
     for deal in ordered:
         if deal.type == "balance":
+            continue
+
+        if deal.volume < 0.0:
+            # Invalid data: a negative-volume deal, on EITHER side
+            # ('in' or 'out') (Judgment Day forensic R2 fix -- the
+            # round-1 dust-drop fix in `_drop_dust_legs()` below
+            # accidentally let a negative-volume 'in' leg satisfy its
+            # `remaining_volume <= _VOLUME_TOLERANCE` pop check and be
+            # silently dropped instead of flagged). Never queued, never
+            # paired -- flagged ambiguous like every other anomaly this
+            # module refuses to guess through.
+            pairing_ok = False
+            ambiguous_deal_count += 1
             continue
 
         if deal.direction == "in":
@@ -234,8 +280,17 @@ def _drop_dust_legs(queue: list[_OpenLeg] | None) -> None:
     `_VOLUME_TOLERANCE` (a zero/dust-volume entry) so they never sit at
     the queue's head blocking every later close on this `(symbol,
     side)` (Judgment Day forensic R1 fix, change
-    `phase-3-jd-r1-integrity`). A no-op if `queue` is `None` or empty."""
+    `phase-3-jd-r1-integrity`). A no-op if `queue` is `None` or empty.
+
+    Only pops a NON-NEGATIVE dust remainder (`0.0 <=
+    remaining_volume <= _VOLUME_TOLERANCE`) -- never a negative one
+    (Judgment Day forensic R2 fix: defense in depth alongside the
+    negative-volume guard in `pair_deals()`'s main loop, which already
+    refuses to queue a negative-volume 'in' leg in the first place; this
+    guard only protects against remaining_volume ever going negative by
+    some other path, so a negative remainder is never mistaken for
+    accepted dust)."""
     if not queue:
         return
-    while queue and queue[0].remaining_volume <= _VOLUME_TOLERANCE:
+    while queue and 0.0 <= queue[0].remaining_volume <= _VOLUME_TOLERANCE:
         queue.pop(0)

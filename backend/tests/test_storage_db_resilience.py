@@ -175,7 +175,106 @@ class TestTransactionLockTranslatedToTypedError:
     task FIX-6): `transaction()`'s own `BEGIN IMMEDIATE` previously sat
     OUTSIDE its `try` block, so a lock-timeout escaped as a raw
     `sqlite3.OperationalError` instead of the same typed-error
-    discipline every other `rtb.storage` failure mode follows."""
+    discipline every other `rtb.storage` failure mode follows.
+
+    Detection hardened in Judgment Day forensic R2 (change
+    `phase-3-jd-r2-followups`, FIX-4): primary detection is now
+    `exc.sqlite_errorcode` being `sqlite3.SQLITE_BUSY`/`SQLITE_LOCKED`
+    rather than a fragile `"locked"`/`"busy"` message substring."""
+
+    def test_locked_database_error_carries_the_expected_sqlite_errorcode(
+        self, tmp_path: Path
+    ) -> None:
+        """Pins the assumption `transaction()`'s error-code detection
+        relies on: a genuine lock-timeout `OperationalError` really does
+        carry `sqlite_errorcode in (SQLITE_BUSY, SQLITE_LOCKED)` on this
+        pinned Python/SQLite build."""
+        db_path = tmp_path / "transaction_lock_errorcode_check.sqlite3"
+        holder = db.connect(db_path)
+        waiter = db.connect(db_path)
+        waiter.execute("PRAGMA busy_timeout = 200")
+
+        holder.execute("BEGIN IMMEDIATE")
+        try:
+            with pytest.raises(sqlite3.OperationalError) as excinfo:
+                waiter.execute("BEGIN IMMEDIATE")
+        finally:
+            holder.rollback()
+
+        assert excinfo.value.sqlite_errorcode in (
+            sqlite3.SQLITE_BUSY,
+            sqlite3.SQLITE_LOCKED,
+        )
+
+    def test_non_lock_operational_error_is_not_translated(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """A genuine, non-lock `sqlite3.OperationalError` (e.g. a
+        malformed statement) raised from `BEGIN IMMEDIATE` must propagate
+        unchanged -- never misclassified as `TransactionLockError` just
+        because it happens to be an `OperationalError` at that call site.
+
+        `sqlite3.Connection` is an immutable C type -- neither its
+        `execute` method nor the class itself can be monkeypatched
+        directly. A `Connection` subclass overriding `execute()` only for
+        the exact `"BEGIN IMMEDIATE"` statement (passed to `sqlite3
+        .connect()` as its `factory`) reproduces a non-lock
+        `OperationalError` at that exact call site without disturbing any
+        other statement `db.connect()`/`apply_migrations()` issues."""
+
+        class _BrokenBeginImmediateConnection(sqlite3.Connection):
+            def execute(self, sql: str, *args: object) -> sqlite3.Cursor:
+                if sql == "BEGIN IMMEDIATE":
+                    raise sqlite3.OperationalError('near "IMMEDIATE": syntax error')
+                return super().execute(sql, *args)
+
+        original_connect = db.sqlite3.connect
+
+        def factory_connect(path: str, **kwargs: object) -> sqlite3.Connection:
+            return original_connect(path, factory=_BrokenBeginImmediateConnection, **kwargs)
+
+        monkeypatch.setattr(db.sqlite3, "connect", factory_connect)
+
+        conn = db.connect(tmp_path / "non_lock_operational_error_check.sqlite3")
+
+        with pytest.raises(sqlite3.OperationalError, match="syntax error"):
+            with db.transaction(conn):
+                pass
+
+    def test_non_lock_error_with_a_real_errorcode_is_not_translated(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """Primary-detection branch: an `OperationalError` carrying a
+        genuine, NON-lock `sqlite_errorcode` (e.g. `SQLITE_ERROR`) must
+        propagate unchanged -- it must NOT reach the message-substring
+        fallback (that path runs only when `sqlite_errorcode` is absent),
+        and its non-lock primary code must never be mistaken for a lock."""
+
+        class _NonLockCodeBeginImmediateConnection(sqlite3.Connection):
+            def execute(self, sql: str, *args: object) -> sqlite3.Cursor:
+                if sql == "BEGIN IMMEDIATE":
+                    exc = sqlite3.OperationalError("database is busy locked")  # decoy words
+                    exc.sqlite_errorcode = sqlite3.SQLITE_ERROR  # primary code 1, not a lock
+                    raise exc
+                return super().execute(sql, *args)
+
+        original_connect = db.sqlite3.connect
+
+        def factory_connect(path: str, **kwargs: object) -> sqlite3.Connection:
+            return original_connect(
+                path, factory=_NonLockCodeBeginImmediateConnection, **kwargs
+            )
+
+        monkeypatch.setattr(db.sqlite3, "connect", factory_connect)
+
+        conn = db.connect(tmp_path / "non_lock_errorcode_check.sqlite3")
+
+        # Even though the message contains 'busy'/'locked', the real
+        # non-lock error code wins and the substring fallback is skipped.
+        with pytest.raises(sqlite3.OperationalError) as excinfo:
+            with db.transaction(conn):
+                pass
+        assert not isinstance(excinfo.value, TransactionLockError)
 
     def test_locked_database_surfaces_typed_lock_error(self, tmp_path: Path) -> None:
         db_path = tmp_path / "transaction_lock_check.sqlite3"
