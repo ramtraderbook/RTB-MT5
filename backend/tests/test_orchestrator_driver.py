@@ -31,6 +31,7 @@ from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.montecarlo_gate import evaluate_monte_carlo_gate
 from rtb.campaign.optimization_gate import evaluate_optimization_gate
 from rtb.campaign.pipeline import generate_candidate, record_backtest_result
+from rtb.campaign.robustness_config_store import canonical_config_json, canonical_monte_carlo_json
 from rtb.campaign.sensitivity_gate import evaluate_sensitivity_gate
 from rtb.campaign.service import record_oos_result
 from rtb.campaign.states import CandidateState
@@ -62,6 +63,7 @@ from rtb.storage.campaigns import (
     ApprovedPackageRepository,
     Campaign,
     CampaignRepository,
+    CampaignRobustnessConfigRepository,
     Candidate,
     CandidateRepository,
     MonteCarloResultRepository,
@@ -384,6 +386,31 @@ def _advance_candidate(
             oos_backtest_id = ingest.backtest_id
         elif state is CandidateState.WALK_FORWARD_PASSED:
             wf_config = WalkForwardConfig()
+            sens_config_for_seed = SensitivityConfig(
+                perturbations=(ParameterPerturbation(name="period", step=1, n_steps=2),)
+            )
+            # Judgment Day round-1 "Residual A" closure: seed this
+            # campaign's canonical robustness config row ONCE, right
+            # before the first of the three robustness-gate branches
+            # runs (WALK_FORWARD_PASSED is first in `_ORDER`) -- using
+            # the SAME literal config values `_configs()`'s own DEFAULTS
+            # build (mc_seed=None normalizes away regardless), so a
+            # LATER `_run()`/`run_candidate_pipeline()` call for this
+            # SAME campaign, using `_configs()`'s defaults, is
+            # canonically compatible with what is seeded here (put_once
+            # is idempotent-by-verification, not a second insert). Tests
+            # that override `_configs(walk_forward=...)` all stop
+            # `_advance_candidate()` at OUT_OF_SAMPLE_PASSED or earlier
+            # (never reaching this branch), so this early seed never
+            # conflicts with a later, deliberately-different config.
+            CampaignRobustnessConfigRepository(conn).put_once(
+                campaign.id,
+                walk_forward_json=canonical_config_json(wf_config),
+                sensitivity_json=canonical_config_json(sens_config_for_seed),
+                monte_carlo_json=canonical_monte_carlo_json(MonteCarloConfig(n_simulations=100)),
+                optimization_json=canonical_config_json(opt_config),
+                recorded_at_utc=now(),
+            )
             windows = generate_fold_windows(
                 campaign.train_start_utc, campaign.oos_start_utc, wf_config
             )
@@ -397,8 +424,8 @@ def _advance_candidate(
             )
             result = build_walk_forward_result(windows, fold_results)
             candidate = evaluate_walk_forward_gate(
-                conn, campaign=campaign, candidate=candidate, result=result, usage=_SAFE_USAGE,
-                now_utc=now(),
+                conn, campaign=campaign, candidate=candidate, result=result, config=wf_config,
+                usage=_SAFE_USAGE, now_utc=now(),
             )
         elif state is CandidateState.SENSITIVITY_PASSED:
             # Change `phase-9b-candidate-optimization`: bind the OAT grid
@@ -425,6 +452,7 @@ def _advance_candidate(
             )
             candidate = evaluate_sensitivity_gate(
                 conn, campaign=campaign, candidate=candidate, result=result,
+                config=sens_config,
                 evaluation_from_utc=campaign.train_start_utc[:10],
                 evaluation_to_utc=campaign.train_end_utc[:10],
                 max_neighbor_profit_degradation=sens_config.max_neighbor_profit_degradation,

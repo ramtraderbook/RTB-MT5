@@ -31,6 +31,7 @@ from rtb.campaign.errors import (
     IllegalTransitionError,
 )
 from rtb.campaign.limits import CampaignUsage
+from rtb.campaign.robustness_config_store import canonical_config_json, canonical_monte_carlo_json
 from rtb.campaign.states import CandidateState
 from rtb.campaign.walk_forward_gate import (
     default_walk_forward_criterion,
@@ -38,9 +39,13 @@ from rtb.campaign.walk_forward_gate import (
     walk_forward_criterion,
     walk_forward_criterion_from_config,
 )
+from rtb.optimization.config import OptimizationAxis, OptimizationConfig
+from rtb.robustness.config import MonteCarloConfig
+from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
 from rtb.storage import db
 from rtb.storage.campaigns import (
     CampaignRepository,
+    CampaignRobustnessConfigRepository,
     CandidateRepository,
     TransitionLogRepository,
     WalkForwardResultRepository,
@@ -48,7 +53,12 @@ from rtb.storage.campaigns import (
 from rtb.walkforward.config import WalkForwardConfig
 from rtb.walkforward.errors import WalkForwardError
 from rtb.walkforward.folds import generate_fold_windows
-from rtb.walkforward.models import FoldResult, WalkForwardResult, build_walk_forward_result
+from rtb.walkforward.models import (
+    FoldResult,
+    FoldWindow,
+    WalkForwardResult,
+    build_walk_forward_result,
+)
 
 _LIMITS = {
     "max_candidates": 1000,
@@ -70,6 +80,17 @@ _SAFE_USAGE = CampaignUsage(
 
 _TRAIN_START = "2020-01-01T00:00:00Z"
 _OOS_START = "2020-06-30T00:00:00Z"
+
+_DEFAULT_WF_CONFIG = WalkForwardConfig(n_folds=5, min_fold_days=1)
+"""The `config=` value every `evaluate_walk_forward_gate()` call in this
+file forwards (Judgment Day round-1 "Residual A" closure, config
+binding is now REQUIRED) -- `_make_campaign()` seeds every campaign's
+canonical `walk_forward_json` with this SAME instance, matching the
+`WalkForwardConfig(n_folds=5, min_fold_days=1)` `_windows()`'s own
+DEFAULT `n_folds=5` call uses to generate fold windows (config binding
+is by canonical-JSON identity only -- it is never re-validated against
+the actual fold window count, so a `_windows(n_folds=3)` call elsewhere
+in this file does not need a differently-seeded campaign)."""
 
 
 def _windows(n_folds: int = 5):
@@ -112,6 +133,7 @@ def _make_campaign(
     campaign_id: str = "camp_wf",
     train_start_utc: str = _TRAIN_START,
     oos_start_utc: str = _OOS_START,
+    seed_config: bool = True,
 ):
     """Fix 4: `train_start_utc`/`oos_start_utc` default to the SAME
     `_TRAIN_START`/`_OOS_START` constants `_windows()` generates fold
@@ -124,7 +146,7 @@ def _make_campaign(
     reject on every other test in this file. Overriding `oos_start_utc`
     to something earlier than `_OOS_START` is exactly how
     `TestFoldConfinementGuard` below constructs a genuine violation."""
-    return CampaignRepository(conn).create(
+    campaign = CampaignRepository(conn).create(
         campaign_id=campaign_id,
         spec_json="{}",
         limits=_LIMITS,
@@ -135,6 +157,34 @@ def _make_campaign(
         oos_start_utc=oos_start_utc,
         oos_end_utc="2021-01-01T00:00:00Z",
         created_at_utc="2020-01-01T00:00:00Z",
+    )
+    if seed_config:
+        _seed_robustness_config(conn, campaign)
+    return campaign
+
+
+def _seed_robustness_config(conn: sqlite3.Connection, campaign, *, walk_forward_config=None):
+    """Seeds `campaign`'s canonical robustness config row (Judgment Day
+    round-1 "Residual A" closure) -- every real `evaluate_walk_forward_
+    gate()` call in this file passes `config=_DEFAULT_WF_CONFIG`, so
+    seeding with the SAME instance here makes the gate's new
+    config-binding guard a no-op for every EXISTING test in this file --
+    `TestConfigBindingGuard` below is this fix's own dedicated coverage
+    of a genuinely MISMATCHED config. `sensitivity_json`/`monte_carlo_
+    json`/`optimization_json` use arbitrary but fixed configs -- no test
+    in this file exercises those gates' own (separate) config-binding
+    surfaces."""
+    CampaignRobustnessConfigRepository(conn).put_once(
+        campaign.id,
+        walk_forward_json=canonical_config_json(walk_forward_config or _DEFAULT_WF_CONFIG),
+        sensitivity_json=canonical_config_json(
+            SensitivityConfig(perturbations=(ParameterPerturbation(name="period", step=1),))
+        ),
+        monte_carlo_json=canonical_monte_carlo_json(MonteCarloConfig()),
+        optimization_json=canonical_config_json(
+            OptimizationConfig(axes=(OptimizationAxis(name="period", step=1),))
+        ),
+        recorded_at_utc="2020-01-01T00:00:00Z",
     )
 
 
@@ -370,6 +420,7 @@ class TestOwnershipGuard:
                 campaign=other_campaign,
                 candidate=candidate,
                 result=result,
+                config=_DEFAULT_WF_CONFIG,
                 usage=_SAFE_USAGE,
                 now_utc="2020-06-01T00:00:00Z",
             )
@@ -409,6 +460,7 @@ class TestFoldConfinementGuard:
                 campaign=campaign,
                 candidate=candidate,
                 result=result,
+                config=_DEFAULT_WF_CONFIG,
                 usage=_SAFE_USAGE,
                 now_utc="2020-06-01T00:00:00Z",
             )
@@ -432,6 +484,7 @@ class TestFoldConfinementGuard:
             campaign=campaign,
             candidate=candidate,
             result=result,
+            config=_DEFAULT_WF_CONFIG,
             usage=_SAFE_USAGE,
             now_utc="2020-06-01T00:00:00Z",
         )
@@ -484,6 +537,7 @@ class TestFoldConfinementGuard:
                 campaign=campaign,
                 candidate=candidate,
                 result=crafted_result,
+                config=_DEFAULT_WF_CONFIG,
                 usage=_SAFE_USAGE,
                 now_utc="2020-06-01T00:00:00Z",
             )
@@ -517,6 +571,7 @@ class TestFoldConfinementGuard:
                 campaign=campaign,
                 candidate=candidate,
                 result=result,
+                config=_DEFAULT_WF_CONFIG,
                 usage=_SAFE_USAGE,
                 now_utc="2020-06-01T00:00:00Z",
             )
@@ -527,15 +582,179 @@ class TestFoldConfinementGuard:
         assert conn.in_transaction is False
 
 
+class TestInvertedFoldWindowGuard:
+    """FIX 5b (walk-forward evidence integrity edges): a fold window or
+    fold result whose `from_date > to_date` (inverted) is rejected --
+    symmetric with the sensitivity gate's own `evaluation_from_utc <=
+    evaluation_to_utc` check. Crafted `WalkForwardResult`s constructed
+    directly (bypassing `build_walk_forward_result()`), mirroring
+    `TestFoldConfinementGuard`'s own OOS-crossing coverage."""
+
+    def test_inverted_fold_window_rejected_no_mutation(self, conn: sqlite3.Connection) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_wf_inverted_window")
+        candidate = _make_candidate_at_out_of_sample_passed(
+            conn, campaign.id, candidate_id="cand_wf_inverted_window"
+        )
+        crafted_result = WalkForwardResult(
+            n_folds=1,
+            fold_windows=(
+                FoldWindow(index=0, from_date="2020-02-10", to_date="2020-02-01"),  # inverted
+            ),
+            fold_results=(
+                FoldResult(
+                    index=0,
+                    from_date="2020-02-01",
+                    to_date="2020-02-10",
+                    net_profit=100.0,
+                    profit_factor=1.5,
+                    expected_payoff=10.0,
+                    total_trades=10,
+                    max_drawdown=10.0,
+                    max_drawdown_percent=1.0,
+                ),
+            ),
+            total_net_profit=100.0,
+            profitable_fold_fraction=1.0,
+            max_fold_profit_share=1.0,
+            worst_fold_net_profit=100.0,
+        )
+
+        with pytest.raises(FoldConfinementError):
+            evaluate_walk_forward_gate(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                result=crafted_result,
+                config=_DEFAULT_WF_CONFIG,
+                usage=_SAFE_USAGE,
+                now_utc="2020-06-01T00:00:00Z",
+            )
+
+        reloaded = CandidateRepository(conn).get("cand_wf_inverted_window")
+        assert reloaded.state == CandidateState.OUT_OF_SAMPLE_PASSED.value
+        assert WalkForwardResultRepository(conn).get(candidate.id) is None
+        assert conn.in_transaction is False
+
+    def test_inverted_fold_result_rejected_no_mutation(self, conn: sqlite3.Connection) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_wf_inverted_result")
+        candidate = _make_candidate_at_out_of_sample_passed(
+            conn, campaign.id, candidate_id="cand_wf_inverted_result"
+        )
+        crafted_result = WalkForwardResult(
+            n_folds=1,
+            fold_windows=(FoldWindow(index=0, from_date="2020-02-01", to_date="2020-02-10"),),
+            fold_results=(
+                FoldResult(
+                    index=0,
+                    from_date="2020-02-10",  # inverted relative to to_date below
+                    to_date="2020-02-01",
+                    net_profit=100.0,
+                    profit_factor=1.5,
+                    expected_payoff=10.0,
+                    total_trades=10,
+                    max_drawdown=10.0,
+                    max_drawdown_percent=1.0,
+                ),
+            ),
+            total_net_profit=100.0,
+            profitable_fold_fraction=1.0,
+            max_fold_profit_share=1.0,
+            worst_fold_net_profit=100.0,
+        )
+
+        with pytest.raises(FoldConfinementError):
+            evaluate_walk_forward_gate(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                result=crafted_result,
+                config=_DEFAULT_WF_CONFIG,
+                usage=_SAFE_USAGE,
+                now_utc="2020-06-01T00:00:00Z",
+            )
+
+        reloaded = CandidateRepository(conn).get("cand_wf_inverted_result")
+        assert reloaded.state == CandidateState.OUT_OF_SAMPLE_PASSED.value
+        assert WalkForwardResultRepository(conn).get(candidate.id) is None
+        assert conn.in_transaction is False
+
+
+class TestConfigBindingGuard:
+    """Judgment Day round-1 "Residual A" closure (`rtb.campaign.
+    robustness_config_store`): `evaluate_walk_forward_gate()` now
+    REQUIRES a `config: WalkForwardConfig` argument, bound to the
+    campaign's own persisted canonical robustness config via
+    `_validate_walk_forward_config_binding()`. `_make_campaign()` seeds
+    every campaign's canonical `walk_forward_json` with
+    `_DEFAULT_WF_CONFIG` -- these tests pass a MISMATCHED config or an
+    unseeded campaign directly."""
+
+    def test_mismatched_walk_forward_config_is_rejected(self, conn: sqlite3.Connection) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_wf_config_mismatch")
+        candidate = _make_candidate_at_out_of_sample_passed(
+            conn, campaign.id, candidate_id="cand_wf_config_mismatch"
+        )
+        result = _make_result()
+        mismatched_config = WalkForwardConfig(
+            n_folds=5, min_fold_days=1, min_profitable_fold_fraction=0.9
+        )
+
+        with pytest.raises(FoldConfinementError):
+            evaluate_walk_forward_gate(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                result=result,
+                config=mismatched_config,
+                usage=_SAFE_USAGE,
+                now_utc="2020-06-01T00:00:00Z",
+            )
+
+        reloaded = CandidateRepository(conn).get("cand_wf_config_mismatch")
+        assert reloaded.state == CandidateState.OUT_OF_SAMPLE_PASSED.value
+        assert WalkForwardResultRepository(conn).get(candidate.id) is None
+        assert conn.in_transaction is False
+
+    def test_missing_persisted_config_row_is_rejected(self, conn: sqlite3.Connection) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_wf_config_unseeded", seed_config=False)
+        candidate = _make_candidate_at_out_of_sample_passed(
+            conn, campaign.id, candidate_id="cand_wf_config_unseeded"
+        )
+        result = _make_result()
+
+        with pytest.raises(FoldConfinementError):
+            evaluate_walk_forward_gate(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                result=result,
+                config=_DEFAULT_WF_CONFIG,
+                usage=_SAFE_USAGE,
+                now_utc="2020-06-01T00:00:00Z",
+            )
+
+        reloaded = CandidateRepository(conn).get("cand_wf_config_unseeded")
+        assert reloaded.state == CandidateState.OUT_OF_SAMPLE_PASSED.value
+        assert WalkForwardResultRepository(conn).get(candidate.id) is None
+
+
 class _NoSQLProxy:
-    """Duck-typed proxy that raises `AssertionError` on the FIRST
-    `execute()` call -- used to prove a guard raises before ANY SQL
-    statement runs against `conn` (task 2.4: zero-mutation assertion)."""
+    """Duck-typed proxy that raises `AssertionError` on any `execute()`
+    call OTHER than the config-binding guard's own legitimate read-only
+    `SELECT ... FROM campaign_robustness_configs` -- used to prove the
+    aggregate-consistency guard raises before ANY SQL statement runs
+    against `conn` beyond that one expected read (task 2.4: zero-
+    mutation assertion, extended by the Judgment Day round-1 "Residual
+    A" closure, which adds exactly ONE legitimate read-only lookup
+    ahead of the aggregate guard -- see `_validate_walk_forward_config_
+    binding()`)."""
 
     def __init__(self, real_conn: sqlite3.Connection) -> None:
         self._real = real_conn
 
     def execute(self, sql: str, params: tuple[Any, ...] = ()) -> sqlite3.Cursor:
+        if "campaign_robustness_configs" in sql and sql.strip().upper().startswith("SELECT"):
+            return self._real.execute(sql, params)
         raise AssertionError(
             f"aggregate-consistency guard executed SQL before raising: {sql!r}"
         )
@@ -564,6 +783,7 @@ class TestAggregateConsistencyGuard:
             campaign=campaign,
             candidate=candidate,
             result=result,
+            config=_DEFAULT_WF_CONFIG,
             usage=_SAFE_USAGE,
             now_utc="2020-06-01T00:00:00Z",
         )
@@ -586,6 +806,7 @@ class TestAggregateConsistencyGuard:
                 campaign=campaign,
                 candidate=candidate,
                 result=tampered,
+                config=_DEFAULT_WF_CONFIG,
                 usage=_SAFE_USAGE,
                 now_utc="2020-06-01T00:00:00Z",
             )
@@ -630,6 +851,7 @@ class TestAggregateConsistencyGuard:
                 campaign=campaign,
                 candidate=candidate,
                 result=tampered,
+                config=_DEFAULT_WF_CONFIG,
                 usage=_SAFE_USAGE,
                 now_utc="2020-06-01T00:00:00Z",
             )
@@ -655,6 +877,7 @@ class TestAggregateConsistencyGuard:
                 campaign=campaign,
                 candidate=candidate,
                 result=tampered,
+                config=_DEFAULT_WF_CONFIG,
                 usage=_SAFE_USAGE,
                 now_utc="2020-06-01T00:00:00Z",
             )
@@ -687,6 +910,7 @@ class TestAggregateConsistencyGuard:
                 campaign=campaign,
                 candidate=candidate,
                 result=crafted_result,
+                config=_DEFAULT_WF_CONFIG,
                 usage=_SAFE_USAGE,
                 now_utc="2020-06-01T00:00:00Z",
             )
@@ -724,6 +948,7 @@ class TestAggregateConsistencyGuard:
             campaign=campaign,
             candidate=candidate,
             result=result,
+            config=_DEFAULT_WF_CONFIG,
             usage=_SAFE_USAGE,
             now_utc="2020-06-01T00:00:00Z",
         )
@@ -747,6 +972,7 @@ class TestAggregateConsistencyGuard:
                 campaign=campaign,
                 candidate=candidate,
                 result=tampered,
+                config=_DEFAULT_WF_CONFIG,
                 usage=_SAFE_USAGE,
                 now_utc="2020-06-01T00:00:00Z",
             )
@@ -800,6 +1026,7 @@ class TestFailLoudInsideOpenTransaction:
                     campaign=campaign,
                     candidate=candidate,
                     result=result,
+                    config=_DEFAULT_WF_CONFIG,
                     usage=_SAFE_USAGE,
                     now_utc="2020-06-01T00:00:00Z",
                 )
@@ -828,6 +1055,7 @@ class TestGatePass:
             campaign=campaign,
             candidate=candidate,
             result=result,
+            config=_DEFAULT_WF_CONFIG,
             usage=_SAFE_USAGE,
             now_utc="2020-06-01T00:00:00Z",
         )
@@ -870,6 +1098,7 @@ class TestGateReject:
             campaign=campaign,
             candidate=candidate,
             result=result,
+            config=_DEFAULT_WF_CONFIG,
             usage=_SAFE_USAGE,
             now_utc="2020-06-01T00:00:00Z",
         )
@@ -915,6 +1144,7 @@ class TestGateAtomicity:
                 campaign=campaign,
                 candidate=candidate,
                 result=result,
+                config=_DEFAULT_WF_CONFIG,
                 usage=_SAFE_USAGE,
                 now_utc="2020-06-01T00:00:00Z",
             )
@@ -933,6 +1163,7 @@ class TestGateAtomicity:
             campaign=campaign,
             candidate=reloaded_candidate,
             result=result,
+            config=_DEFAULT_WF_CONFIG,
             usage=_SAFE_USAGE,
             now_utc="2020-06-01T00:00:01Z",
         )
@@ -960,6 +1191,7 @@ class TestGateAtomicity:
                 campaign=campaign,
                 candidate=candidate,
                 result=result,
+                config=_DEFAULT_WF_CONFIG,
                 usage=_SAFE_USAGE,
                 now_utc="2020-06-01T00:00:00Z",
             )
@@ -976,6 +1208,7 @@ class TestGateAtomicity:
             campaign=campaign,
             candidate=reloaded_candidate,
             result=result,
+            config=_DEFAULT_WF_CONFIG,
             usage=_SAFE_USAGE,
             now_utc="2020-06-01T00:00:01Z",
         )
@@ -999,6 +1232,7 @@ class TestOOSLockAndStateBindingPreserved:
             campaign=campaign,
             candidate=candidate,
             result=result,
+            config=_DEFAULT_WF_CONFIG,
             usage=_SAFE_USAGE,
             now_utc="2020-06-01T00:00:00Z",
         )
@@ -1034,6 +1268,7 @@ class TestOOSLockAndStateBindingPreserved:
                 campaign=campaign,
                 candidate=candidate,
                 result=result,
+                config=_DEFAULT_WF_CONFIG,
                 usage=_SAFE_USAGE,
                 now_utc="2020-06-01T00:00:00Z",
             )
@@ -1068,6 +1303,7 @@ class TestGateEnforcesCampaignLimits:
                 campaign=campaign,
                 candidate=candidate,
                 result=result,
+                config=_DEFAULT_WF_CONFIG,
                 usage=over_limit_usage,
                 now_utc="2020-06-01T00:00:00Z",
             )

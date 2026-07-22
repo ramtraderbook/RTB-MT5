@@ -32,6 +32,7 @@ from rtb.campaign.errors import (
     SensitivityEvidenceError,
 )
 from rtb.campaign.limits import CampaignUsage
+from rtb.campaign.robustness_config_store import canonical_config_json, canonical_monte_carlo_json
 from rtb.campaign.sensitivity_gate import (
     _validate_sensitivity_aggregates,
     default_sensitivity_criterion,
@@ -40,7 +41,9 @@ from rtb.campaign.sensitivity_gate import (
     sensitivity_criterion_from_config,
 )
 from rtb.campaign.states import CandidateState
-from rtb.sensitivity.config import SensitivityConfig
+from rtb.optimization.config import OptimizationAxis, OptimizationConfig
+from rtb.robustness.config import MonteCarloConfig
+from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
 from rtb.sensitivity.errors import SensitivityError
 from rtb.sensitivity.grid import generate_perturbation_grid
 from rtb.sensitivity.models import (
@@ -52,11 +55,13 @@ from rtb.sensitivity.models import (
 from rtb.storage import db
 from rtb.storage.campaigns import (
     CampaignRepository,
+    CampaignRobustnessConfigRepository,
     CandidateRepository,
     SensitivityResultRepository,
     TransitionLogRepository,
     WalkForwardResultRepository,
 )
+from rtb.walkforward.config import WalkForwardConfig
 
 _LIMITS = {
     "max_candidates": 1000,
@@ -83,24 +88,34 @@ _EVAL_TO = "2020-06-29"
 
 _BASE_PARAMS = {"period": 14}
 
+_SENS_CONFIG = SensitivityConfig(
+    perturbations=(ParameterPerturbation(name="period", step=1, n_steps=2),)
+)
+"""ONE shared `SensitivityConfig` (FIX 2) -- both `_make_result()`'s own
+grid generation AND `_evaluate()`'s default `config=` forwarded to
+`evaluate_sensitivity_gate()` use this SAME instance, so the gate's new
+regenerate-and-compare evidence guard (`generate_perturbation_grid(
+candidate_params, config)` compared against `result.grid_points`)
+always matches an honestly-built `_make_result()` fixture -- the guard
+would otherwise false-reject every test in this file if the two
+configs silently drifted apart."""
+
 
 def _make_result(
     *,
     base_params: dict | None = None,
     profits: list[float] | None = None,
     max_neighbor_profit_degradation: float = 0.5,
+    config: SensitivityConfig = _SENS_CONFIG,
 ) -> SensitivityResult:
     """A plausible `SensitivityResult` fixture -- baseline=100, 4
     neighbors [90, 95, 110, 120] (all robust under the default
     criterion) unless overridden. `max_neighbor_profit_degradation`
     defaults to `0.5` but is overridable (Fix 1 coverage: a campaign
-    using a NON-default threshold)."""
+    using a NON-default threshold). `config` defaults to `_SENS_CONFIG`
+    -- the SAME config `_evaluate()` forwards to the gate's now-required
+    `config=` argument (FIX 2)."""
     base_params = base_params if base_params is not None else _BASE_PARAMS
-    from rtb.sensitivity.config import ParameterPerturbation
-
-    config = SensitivityConfig(
-        perturbations=(ParameterPerturbation(name="period", step=1, n_steps=2),)
-    )
     grid = generate_perturbation_grid(base_params, config)
     profits = profits if profits is not None else [100.0, 90.0, 95.0, 110.0, 120.0]
     point_results = tuple(
@@ -136,8 +151,9 @@ def _make_campaign(
     campaign_id: str = "camp_sens",
     train_start_utc: str = _TRAIN_START,
     oos_start_utc: str = _OOS_START,
+    seed_config: bool = True,
 ):
-    return CampaignRepository(conn).create(
+    campaign = CampaignRepository(conn).create(
         campaign_id=campaign_id,
         spec_json="{}",
         limits=_LIMITS,
@@ -148,6 +164,32 @@ def _make_campaign(
         oos_start_utc=oos_start_utc,
         oos_end_utc="2021-01-01T00:00:00Z",
         created_at_utc="2020-01-01T00:00:00Z",
+    )
+    if seed_config:
+        _seed_robustness_config(conn, campaign)
+    return campaign
+
+
+def _seed_robustness_config(conn: sqlite3.Connection, campaign, *, sensitivity_config=_SENS_CONFIG):
+    """Seeds `campaign`'s canonical robustness config row (Judgment Day
+    round-1 "Residual A" closure) -- every real `evaluate_sensitivity_
+    gate()` call in this file passes `config=_SENS_CONFIG` (via
+    `_evaluate()`'s own default), so seeding with the SAME `_SENS_CONFIG`
+    here makes the gate's new config-binding guard a no-op for every
+    EXISTING test in this file -- `TestConfigBindingGuard` below is this
+    fix's own dedicated coverage of a genuinely MISMATCHED config.
+    `walk_forward_json`/`monte_carlo_json`/`optimization_json` use
+    arbitrary but fixed configs -- no test in this file exercises those
+    gates' own (separate) config-binding surfaces."""
+    CampaignRobustnessConfigRepository(conn).put_once(
+        campaign.id,
+        walk_forward_json=canonical_config_json(WalkForwardConfig()),
+        sensitivity_json=canonical_config_json(sensitivity_config),
+        monte_carlo_json=canonical_monte_carlo_json(MonteCarloConfig()),
+        optimization_json=canonical_config_json(
+            OptimizationConfig(axes=(OptimizationAxis(name="period", step=1),))
+        ),
+        recorded_at_utc="2020-01-01T00:00:00Z",
     )
 
 
@@ -246,18 +288,21 @@ def _evaluate(
     usage=_SAFE_USAGE,
     now_utc="2020-06-01T00:00:00Z",
     max_neighbor_profit_degradation=0.5,
+    config=_SENS_CONFIG,
     **kwargs,
 ):
     """Fix 1: `max_neighbor_profit_degradation` is now a REQUIRED
     keyword-only parameter of `evaluate_sensitivity_gate()` -- this
     helper defaults it to `0.5`, matching `_make_result()`'s own
     default, so every existing call site keeps working unchanged unless
-    a test explicitly overrides it."""
+    a test explicitly overrides it. `config` (FIX 2) defaults to the
+    SAME `_SENS_CONFIG` `_make_result()` builds its grid from."""
     return evaluate_sensitivity_gate(
         conn,
         campaign=campaign,
         candidate=candidate,
         result=result,
+        config=config,
         evaluation_from_utc=_EVAL_FROM,
         evaluation_to_utc=_EVAL_TO,
         usage=usage,
@@ -663,7 +708,20 @@ class TestEvidenceBindingGuard:
         can produce for an extreme-magnitude base whose ULP exceeds
         `n_steps*step`, e.g. `1e16 + 1.0 == 1e16` -- is a genuine,
         degenerate OAT perturbation, NOT tampering, and must be ACCEPTED
-        by the guard instead of raising `SensitivityEvidenceError`."""
+        by the guard instead of raising `SensitivityEvidenceError`.
+
+        FIX 2 update: the grid MUST now be the REAL
+        `generate_perturbation_grid()` output (never hand-built) -- the
+        gate's new regenerate-and-compare evidence guard rejects any
+        grid that does not equal a fresh regenerate from the candidate's
+        own params_json plus `_SENS_CONFIG`, so a hand-crafted 2-point
+        grid subset would be rejected for that structural reason alone,
+        independent of the ULP edge case this test exists to exercise.
+        `_SENS_CONFIG`'s `n_steps=2, step=1` at `base=1e16` genuinely
+        produces the collapse at offsets -1/+1 (verified: `1e16 + 1.0 ==
+        1e16` and `1e16 - 1.0 == 1e16` in float64) while -2/+2 remain
+        distinct -- so this real grid still exercises the exact
+        degenerate-OAT-point tolerance this test is about."""
         campaign = _make_campaign(conn, campaign_id="camp_sens_zero_key_diff")
         base_params = {"period": 1e16}
         candidate = _make_candidate_at_walk_forward_passed(
@@ -672,24 +730,17 @@ class TestEvidenceBindingGuard:
             candidate_id="cand_sens_zero_key_diff",
             params_json=json.dumps(base_params),
         )
-        grid_points = (
-            GridPoint(index=0, param_name=None, offset=0, params=base_params),
-            # 1e16 + 1.0 == 1e16 in float64 -- the perturbed value
-            # collapses back to base, so 0 keys differ.
-            GridPoint(index=1, param_name="period", offset=1, params={"period": 1e16}),
-        )
-        point_results = (
+        grid_points = generate_perturbation_grid(base_params, _SENS_CONFIG)
+        point_results = tuple(
             GridPointResult(
-                index=0, param_name=None, offset=0, net_profit=100.0, profit_factor=1.5,
-                expected_payoff=10.0, total_trades=15, max_drawdown=10.0, max_drawdown_percent=1.0,
-            ),
-            GridPointResult(
-                index=1, param_name="period", offset=1, net_profit=100.0, profit_factor=1.5,
-                expected_payoff=10.0, total_trades=15, max_drawdown=10.0, max_drawdown_percent=1.0,
-            ),
+                index=point.index, param_name=point.param_name, offset=point.offset,
+                net_profit=100.0, profit_factor=1.5, expected_payoff=10.0, total_trades=15,
+                max_drawdown=10.0, max_drawdown_percent=1.0,
+            )
+            for point in grid_points
         )
         crafted_result = SensitivityResult(
-            n_points=2,
+            n_points=len(grid_points),
             base_params=base_params,
             grid_points=grid_points,
             point_results=point_results,
@@ -776,6 +827,7 @@ class TestEvidenceBindingGuard:
                 campaign=campaign,
                 candidate=candidate,
                 result=result,
+                config=_SENS_CONFIG,
                 evaluation_from_utc=_EVAL_TO,   # swapped: from > to
                 evaluation_to_utc=_EVAL_FROM,
                 max_neighbor_profit_degradation=0.5,
@@ -801,6 +853,7 @@ class TestEvidenceBindingGuard:
                 campaign=campaign,
                 candidate=candidate,
                 result=result,
+                config=_SENS_CONFIG,
                 evaluation_from_utc=_EVAL_FROM,
                 evaluation_to_utc="2020-06-30",  # == campaign.oos_start_utc's date
                 max_neighbor_profit_degradation=0.5,
@@ -828,6 +881,7 @@ class TestEvidenceBindingGuard:
                 campaign=campaign,
                 candidate=candidate,
                 result=result,
+                config=_SENS_CONFIG,
                 evaluation_from_utc="2019-12-31",  # before train_start_utc
                 evaluation_to_utc=_EVAL_TO,
                 max_neighbor_profit_degradation=0.5,
@@ -907,16 +961,81 @@ class TestEvidenceBindingGuard:
         assert conn.in_transaction is False
 
 
+class TestConfigBindingGuard:
+    """Judgment Day round-1 "Residual A" closure (`rtb.campaign.
+    robustness_config_store`): `_validate_sensitivity_evidence()` now
+    ALSO binds `config` to the campaign's own persisted canonical
+    robustness config. `_make_campaign()` seeds every campaign's
+    canonical `sensitivity_json` with `_SENS_CONFIG` -- these tests pass
+    a MISMATCHED config or an unseeded campaign directly."""
+
+    def test_mismatched_sensitivity_config_is_rejected(self, conn: sqlite3.Connection) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_sens_config_mismatch")
+        candidate = _make_candidate_at_walk_forward_passed(
+            conn, campaign.id, candidate_id="cand_sens_config_mismatch"
+        )
+        # A genuinely DIFFERENT SensitivityConfig -- disagrees with the
+        # campaign's own persisted canonical config (a different
+        # min_robust_point_fraction, not merely a different perturbation
+        # set that would also fail the grid-regeneration guard first).
+        mismatched_config = SensitivityConfig(
+            perturbations=(ParameterPerturbation(name="period", step=1, n_steps=2),),
+            min_robust_point_fraction=0.9,
+        )
+        result = _make_result(config=mismatched_config)
+
+        with pytest.raises(SensitivityEvidenceError):
+            evaluate_sensitivity_gate(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                result=result,
+                config=mismatched_config,
+                evaluation_from_utc=_EVAL_FROM,
+                evaluation_to_utc=_EVAL_TO,
+                max_neighbor_profit_degradation=0.5,
+                usage=_SAFE_USAGE,
+                now_utc="2020-06-01T00:00:00Z",
+            )
+
+        reloaded = CandidateRepository(conn).get("cand_sens_config_mismatch")
+        assert reloaded.state == CandidateState.WALK_FORWARD_PASSED.value
+        assert SensitivityResultRepository(conn).get(candidate.id) is None
+        assert conn.in_transaction is False
+
+    def test_missing_persisted_config_row_is_rejected(self, conn: sqlite3.Connection) -> None:
+        campaign = _make_campaign(
+            conn, campaign_id="camp_sens_config_unseeded", seed_config=False
+        )
+        candidate = _make_candidate_at_walk_forward_passed(
+            conn, campaign.id, candidate_id="cand_sens_config_unseeded"
+        )
+        result = _make_result()
+
+        with pytest.raises(SensitivityEvidenceError):
+            _evaluate(conn, campaign=campaign, candidate=candidate, result=result)
+
+        reloaded = CandidateRepository(conn).get("cand_sens_config_unseeded")
+        assert reloaded.state == CandidateState.WALK_FORWARD_PASSED.value
+        assert SensitivityResultRepository(conn).get(candidate.id) is None
+
+
 class _NoSQLProxy:
-    """Duck-typed proxy that raises `AssertionError` on the FIRST
-    `execute()` call -- proves a guard raises before ANY SQL statement
-    runs against `conn` (mirrors `test_walk_forward_gate.py`'s helper
-    of the same shape)."""
+    """Duck-typed proxy that raises `AssertionError` on any `execute()`
+    call OTHER than the config-binding guard's own legitimate read-only
+    `SELECT ... FROM campaign_robustness_configs` -- proves a guard
+    raises before ANY SQL statement runs against `conn` beyond that one
+    expected read (mirrors `test_walk_forward_gate.py`'s helper of the
+    same shape, extended by the Judgment Day round-1 "Residual A"
+    closure -- see `_validate_sensitivity_evidence()`'s own config-
+    binding lookup)."""
 
     def __init__(self, real_conn: sqlite3.Connection) -> None:
         self._real = real_conn
 
     def execute(self, sql: str, params: tuple[Any, ...] = ()) -> sqlite3.Cursor:
+        if "campaign_robustness_configs" in sql and sql.strip().upper().startswith("SELECT"):
+            return self._real.execute(sql, params)
         raise AssertionError(
             f"aggregate-consistency guard executed SQL before raising: {sql!r}"
         )

@@ -142,7 +142,20 @@ def build_walk_forward_result(
     dates via `fold_metrics_json`. Requiring equal length makes that
     malformed shape unconstructable in the first place; the gate's own
     guard still validates `fold_results` dates directly too, as
-    defense-in-depth."""
+    defense-in-depth.
+
+    ALSO raises `FoldWindowError` (FIX 5a, walk-forward evidence
+    integrity edges) if any `fold_windows[i]`/`fold_results[i]` pair
+    disagrees on `index` OR `from_date`/`to_date` -- equal LENGTH alone
+    (the round-2 hardening above) does not guarantee the two tuples
+    correspond POSITIONALLY: a caller could still supply an
+    equal-length `fold_results` tuple that has been silently reordered
+    or re-labeled relative to its own `fold_windows`, which the gate's
+    per-collection confinement check (each collection validated against
+    the campaign's own bounds independently) would not by itself catch
+    if both collections individually stayed confined. Requiring each
+    pair's `index`/`from_date`/`to_date` to agree makes that
+    positional-mismatch shape unconstructable too."""
     if not fold_results:
         raise FoldWindowError(
             "build_walk_forward_result() requires at least one FoldResult; got "
@@ -155,6 +168,20 @@ def build_walk_forward_result(
             f"{len(fold_results)} fold result(s) -- refusing to aggregate a "
             "structurally inconsistent fold set"
         )
+    for window, result in zip(fold_windows, fold_results, strict=True):
+        if (
+            window.index != result.index
+            or window.from_date != result.from_date
+            or window.to_date != result.to_date
+        ):
+            raise FoldWindowError(
+                f"build_walk_forward_result() requires fold_windows[i] and "
+                f"fold_results[i] to agree on index/from_date/to_date at every "
+                f"position; got fold window {window.index} "
+                f"({window.from_date}..{window.to_date}) paired with fold result "
+                f"{result.index} ({result.from_date}..{result.to_date}) -- refusing "
+                "to aggregate a positionally inconsistent fold set (FIX 5a)"
+            )
 
     total_net_profit = sum(result.net_profit for result in fold_results)
     profitable = [result for result in fold_results if result.net_profit > 0]

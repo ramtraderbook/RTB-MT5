@@ -30,11 +30,23 @@ fail partway (or OOM) mid-run.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 from rtb.robustness.errors import RobustnessError
 
 __all__ = ["MonteCarloConfig"]
+
+_KNOWN_METHODS = frozenset({"cost", "reorder", "bootstrap", "dropout"})
+"""The only method names `rtb.robustness.engine.run_monte_carlo()`
+recognizes (FIX 4a) -- `MonteCarloConfig.__post_init__` rejects an
+empty `methods` tuple, an unknown name, or a duplicate at CONSTRUCTION
+time, so the engine's own `else: raise ValueError(...)` branch (kept as
+a defensive assert) is never reached mid-run over a config that should
+have been rejected fail-closed before any simulation started.
+Reordering the four known methods stays ALLOWED (design decision,
+`config.py` module docstring) -- only emptiness/unknown-name/duplicates
+are rejected."""
 
 MAX_N_SIMULATIONS = 100_000
 """Fail-closed OOM ceiling for `n_simulations` (resilience fix). Each
@@ -63,10 +75,14 @@ def _validate(config: MonteCarloConfig) -> None:
             "docstring for the memory reasoning"
         )
     if not (0.0 <= config.dropout_rate <= 1.0):
+        # Also fail-closes NaN/inf (FIX 3): a NaN comparison is always
+        # `False`, so `0.0 <= nan <= 1.0` is `False` and this branch
+        # already raises -- no separate `math.isfinite()` check needed.
         raise RobustnessError(
             f"MonteCarloConfig.dropout_rate must be within [0, 1], got {config.dropout_rate!r}"
         )
     if not (0.0 < config.ruin_threshold_pct < 100.0):
+        # Also fail-closes NaN/inf (FIX 3), same reasoning as above.
         raise RobustnessError(
             "MonteCarloConfig.ruin_threshold_pct must be within (0, 100) exclusive -- "
             "a value <= 0 is meaningless, and a value >= 100 makes risk_of_ruin trivially "
@@ -77,13 +93,35 @@ def _validate(config: MonteCarloConfig) -> None:
         raise RobustnessError(
             f"MonteCarloConfig.min_trades must be >= 1, got {config.min_trades!r}"
         )
-    if config.per_trade_cost < 0.0:
+    if not math.isfinite(config.per_trade_cost) or config.per_trade_cost < 0.0:
         raise RobustnessError(
-            f"MonteCarloConfig.per_trade_cost must be >= 0, got {config.per_trade_cost!r}"
+            f"MonteCarloConfig.per_trade_cost must be finite and >= 0, got "
+            f"{config.per_trade_cost!r}"
         )
-    if config.slippage_max < 0.0:
+    if not math.isfinite(config.slippage_max) or config.slippage_max < 0.0:
         raise RobustnessError(
-            f"MonteCarloConfig.slippage_max must be >= 0, got {config.slippage_max!r}"
+            f"MonteCarloConfig.slippage_max must be finite and >= 0, got "
+            f"{config.slippage_max!r}"
+        )
+    if not math.isfinite(config.starting_balance) or config.starting_balance <= 0.0:
+        raise RobustnessError(
+            f"MonteCarloConfig.starting_balance must be finite and > 0, got "
+            f"{config.starting_balance!r}"
+        )
+    if not config.methods:
+        raise RobustnessError(
+            "MonteCarloConfig.methods must be non-empty -- got an empty tuple (FIX 4a)"
+        )
+    unknown = [method for method in config.methods if method not in _KNOWN_METHODS]
+    if unknown:
+        raise RobustnessError(
+            f"MonteCarloConfig.methods contains unknown method name(s) {unknown!r} -- "
+            f"only {sorted(_KNOWN_METHODS)!r} are recognized (FIX 4a)"
+        )
+    if len(set(config.methods)) != len(config.methods):
+        raise RobustnessError(
+            f"MonteCarloConfig.methods must not contain duplicates, got "
+            f"{config.methods!r} (FIX 4a)"
         )
 
 

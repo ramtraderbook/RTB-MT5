@@ -16,7 +16,13 @@ shifting percentile-interpolation or RNG-stream bytes.
 Method semantics (spec `monte-carlo-robustness`, requirement "Four
 Resampling Methods With Defined Semantics"):
 - `"cost"` -- subtracts `per_trade_cost + Uniform(0, slippage_max)`
-  from every trade, BEFORE any reordering/resampling/dropout.
+  from every trade, BEFORE any reordering/resampling/dropout in the
+  DEFAULT method order. For a REORDERED `config.methods` tuple where
+  "dropout" runs before "cost" (FIX 6), `_apply_cost()` receives the
+  existing `keep_mask` and skips the perturbation at every already-
+  dropped slot, so a dropped trade stays an EXACT flat `0.0` step
+  regardless of where "cost" sits in the declared order -- see
+  `_apply_cost()`'s own docstring.
 - `"reorder"` -- a random permutation per simulation row, preserving
   the exact trade multiset (same sum, same sorted values).
 - `"bootstrap"` -- resample-with-replacement to the SAME length `T`;
@@ -103,7 +109,7 @@ def run_monte_carlo(series: PnLSeries, config: MonteCarloConfig) -> MonteCarloRe
     keep_mask: np.ndarray | None = None
     for method in config.methods:
         if method == "cost":
-            matrix = _apply_cost(matrix, config, rng, n)
+            matrix = _apply_cost(matrix, config, rng, n, keep_mask)
         elif method == "reorder":
             matrix, keep_mask = _apply_reorder(matrix, keep_mask, rng, n)
         elif method == "bootstrap":
@@ -132,14 +138,37 @@ def _ensure_matrix(values: np.ndarray, n: int) -> np.ndarray:
 
 
 def _apply_cost(
-    matrix: np.ndarray, config: MonteCarloConfig, rng: np.random.Generator, n: int
+    matrix: np.ndarray,
+    config: MonteCarloConfig,
+    rng: np.random.Generator,
+    n: int,
+    keep_mask: np.ndarray | None = None,
 ) -> np.ndarray:
     """Additive per-trade cost/slippage perturbation, subtracted
     BEFORE reordering/resampling/dropout (spec requirement "additive
     cost/slippage perturbation ... applied BEFORE reordering/
-    resampling/dropout")."""
+    resampling/dropout").
+
+    `keep_mask` (FIX 6, reorder cost-after-dropout semantic edge):
+    when a `config.methods` tuple is REORDERED so that "dropout" runs
+    BEFORE "cost" (never the default order -- see module docstring),
+    `keep_mask` already exists at this point and marks which slots were
+    already zeroed by that earlier dropout pass. Without this, a
+    dropped (flat `0.0`) slot would be perturbed by cost/slippage here
+    and become a small NONZERO value, silently breaking the documented
+    "a dropped trade is a flat 0.0 step" invariant for reordered method
+    tuples. The perturbation is therefore zeroed at every `~keep_mask`
+    slot, via `np.where`, so an already-dropped slot stays EXACTLY
+    `0.0` after this call too. `keep_mask=None` (the default, and
+    always the case for the DEFAULT method order, where "cost" runs
+    FIRST before any dropout could exist) applies the perturbation to
+    every slot unchanged -- byte-identical to the pre-fix behavior."""
     shape = matrix.shape if matrix.ndim == 2 else (n, matrix.shape[-1])
     perturbation = config.per_trade_cost + rng.uniform(0.0, max(config.slippage_max, 0.0), shape)
+    if keep_mask is not None:
+        tiled = _ensure_matrix(matrix, n)
+        perturbation = np.where(keep_mask, perturbation, 0.0)
+        return tiled - perturbation
     return matrix - perturbation
 
 

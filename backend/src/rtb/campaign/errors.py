@@ -55,25 +55,38 @@ a distinct, storage-layer exception type and is never confused with
   mismatch explicit and fails BEFORE any mutation is attempted.
 - `FoldConfinementError`: raised by
   `rtb.campaign.walk_forward_gate.evaluate_walk_forward_gate()`'s
-  defense-in-depth guard (change `campaign-walk-forward`, Judgment Day
-  hardening round) when a `WalkForwardResult`'s fold windows fall
-  outside the campaign's own persisted `[train_start_utc,
-  oos_start_utc)` bounds -- a wrong `oos_start` at fold-generation time
-  must never be allowed to persist OOS-crossing evidence as a passing
-  walk-forward evaluation. Pure, no DB access, no mutation performed;
+  defense-in-depth guards (change `campaign-walk-forward`, Judgment Day
+  hardening round; extended by the Residual A config-binding fix) when
+  EITHER a `WalkForwardResult`'s fold windows fall outside the
+  campaign's own persisted `[train_start_utc, oos_start_utc)` bounds --
+  a wrong `oos_start` at fold-generation time must never be allowed to
+  persist OOS-crossing evidence as a passing walk-forward evaluation --
+  OR the caller-supplied `config: WalkForwardConfig`'s canonical JSON
+  (`rtb.campaign.robustness_config_store.canonical_config_json()`) does
+  not equal the campaign's own persisted canonical `walk_forward_json`
+  row (`rtb.storage.campaigns.CampaignRobustnessConfigRepository`,
+  migration 013) -- mirroring `MonteCarloEvidenceError`'s and
+  `SensitivityEvidenceError`'s own config-binding checks. Pure, no DB
+  access beyond the read-only config-row lookup, no mutation performed;
   mirrors `CandidateOwnershipError`'s fail-before-any-write shape.
 - `SensitivityEvidenceError`: raised by
   `rtb.campaign.sensitivity_gate.evaluate_sensitivity_gate()`'s
   defense-in-depth guard (change `campaign-sensitivity`, Phase 5 FINAL
-  slice) when a `SensitivityResult`'s `base_params` do not match the
-  candidate's own persisted `params_json`, no baseline grid point is
-  present, `grid_points`/`point_results` do not correspond one-to-one,
-  or the supplied evaluation window falls outside the campaign's own
-  persisted `[train_start_utc, oos_start_utc)` bounds -- a grid computed
-  around a DIFFERENT candidate's optimum, or over a window that touches
-  the locked OOS range, must never be allowed to persist as a passing
-  sensitivity evaluation. Pure, no DB access, no mutation performed;
-  mirrors `FoldConfinementError`'s shape exactly.
+  slice; extended by the Residual A config-binding fix) when a
+  `SensitivityResult`'s `base_params` do not match the candidate's own
+  persisted `params_json`, no baseline grid point is present, `grid_
+  points`/`point_results` do not correspond one-to-one, the supplied
+  evaluation window falls outside the campaign's own persisted
+  `[train_start_utc, oos_start_utc)` bounds, OR the caller-supplied
+  `config: SensitivityConfig`'s canonical JSON does not equal the
+  campaign's own persisted canonical `sensitivity_json` row (`rtb.
+  storage.campaigns.CampaignRobustnessConfigRepository`, migration
+  013) -- a grid computed around a DIFFERENT candidate's optimum, over a
+  window that touches the locked OOS range, or against an unbound
+  (caller-inflated) config must never be allowed to persist as a passing
+  sensitivity evaluation. Pure, no DB access beyond the read-only
+  config-row lookup, no mutation performed; mirrors `FoldConfinementError`'s
+  shape exactly.
 - `OptimizationEvidenceError`: raised by
   `rtb.campaign.optimization_gate.evaluate_optimization_gate()`'s
   evidence guard (change `phase-9b-candidate-optimization`) when an
@@ -168,6 +181,46 @@ a distinct, storage-layer exception type and is never confused with
   and raising inside the enclosing `with transaction(conn):` block rolls
   back the whole write, including any earlier statement in the same
   transaction (e.g. `record_oos_result()`'s `oos_results` INSERT).
+- `MonteCarloEvidenceError`: raised by
+  `rtb.campaign.montecarlo_gate.evaluate_monte_carlo_gate()`'s
+  evidence-binding guard (JD round-1 FIX 1) when the caller-supplied
+  `series`/`real_max_drawdown`/`backtest_id` are not bound to the
+  candidate's own persisted `oos_results` row and its real backtest: no
+  same-candidate `oos_results` row with a non-null `backtest_id` exists,
+  a caller-supplied `backtest_id` disagrees with the persisted OOS
+  `backtest_id`, `real_max_drawdown` does not exactly equal the
+  persisted backtest's own `max_drawdown`, or `series` does not exactly
+  equal `extract_pnl_series()` re-derived from the persisted backtest's
+  own deals -- no mutation performed. Closes the gap where a caller
+  could pass a fabricated `real_max_drawdown=0.0` (trivially `<=` any
+  non-negative `dd_p90`) alongside a self-consistent but fabricated
+  `series` and pass the gate for ANY candidate, regardless of its real
+  OOS outcome -- the only one of the three robustness gates that
+  previously bound none of its numeric evidence to the candidate's own
+  persisted inputs (walk-forward confines fold dates, sensitivity binds
+  base_params + window). Runs AFTER the O(1) ownership + in_transaction
+  guards (cheapest first) and BEFORE the expensive aggregate re-run
+  (cheap-reject a forged input before paying for a full Monte-Carlo
+  re-run), read-only, no mutation, OUTSIDE the transaction.
+- `RobustnessConfigMismatchError`: raised by `rtb.storage.campaigns.
+  CampaignRobustnessConfigRepository.put_once()` (migration 013, closes
+  Judgment Day round-1's documented "Residual A" -- the `config` binding
+  gap `MonteCarloEvidenceError`'s own module-docstring entry above
+  previously left open) when a campaign's canonical robustness config
+  row already exists and the caller's newly-supplied canonical JSON for
+  any of the four configs (`walk_forward`, `sensitivity`, `monte_carlo`,
+  `optimization`) does not exactly equal the ALREADY-PERSISTED canonical
+  JSON for that same config kind -- no mutation performed. The row is
+  write-once per campaign (`rtb.orchestrator.driver.
+  run_candidate_pipeline()` persists it once, before its dispatch loop,
+  idempotently across every candidate the campaign ever drives); this
+  error fires only when a LATER write for the SAME campaign disagrees
+  with the FIRST one, never on the first write itself. See `rtb.campaign.
+  robustness_config_store` for the canonical-JSON serialization each of
+  the three robustness gates (`montecarlo_gate`, `sensitivity_gate`,
+  `walk_forward_gate`) also uses to bind its own caller-supplied
+  `config` against this SAME persisted row -- closing exactly the gap
+  `MonteCarloEvidenceError`'s entry above used to describe as unclosed.
 """
 
 from __future__ import annotations
@@ -188,8 +241,10 @@ __all__ = [
     "IllegalTransitionError",
     "IncompleteApprovalEvidenceError",
     "MissingLimitsError",
+    "MonteCarloEvidenceError",
     "OOSWriteOnceViolationError",
     "OptimizationEvidenceError",
+    "RobustnessConfigMismatchError",
     "RobustnessGateWriteOnceViolationError",
     "SensitivityEvidenceError",
     "StaleCandidateStateError",
@@ -241,7 +296,13 @@ class FoldConfinementError(CampaignError):
     window or fold result in the caller-supplied `WalkForwardResult`
     falls outside the campaign's own persisted `[train_start_utc,
     oos_start_utc)` bounds, or one of those bound/date strings could
-    not be parsed as a contractually-UTC date — no mutation performed."""
+    not be parsed as a contractually-UTC date — no mutation performed.
+    ALSO raised (Judgment Day round-1 "Residual A" closure) when the
+    caller-supplied `config: WalkForwardConfig`'s canonical JSON does
+    not equal the campaign's own persisted canonical `walk_forward_json`
+    row — a walk-forward config-binding mismatch, not a fold-window/date
+    violation — see `walk_forward_gate._validate_walk_forward_config_
+    binding()`."""
 
 
 class SensitivityEvidenceError(CampaignError):
@@ -321,6 +382,26 @@ class StaleCandidateStateError(CampaignError):
     moment of the compare-and-swap `UPDATE ... WHERE id = ? AND state =
     ?` -- a concurrent modification / stale snapshot. No mutation is
     committed."""
+
+
+class MonteCarloEvidenceError(CampaignError):
+    """`evaluate_monte_carlo_gate()`'s evidence-binding guard (JD
+    round-1 FIX 1, extended by the Residual A config-binding fix): the
+    caller-supplied `series`/`real_max_drawdown`/`backtest_id`/`config`
+    are not bound to the candidate's own persisted `oos_results` row and
+    its real backtest, or to the campaign's own persisted canonical
+    Monte-Carlo config -- see this class's own module-docstring entry
+    for the exact conditions checked -- no mutation performed."""
+
+
+class RobustnessConfigMismatchError(CampaignError):
+    """`rtb.storage.campaigns.CampaignRobustnessConfigRepository.
+    put_once()`'s write-once verification: a campaign's persisted
+    canonical robustness config row already exists, and the caller's
+    newly-supplied canonical JSON for one of the four configs disagrees
+    with the already-persisted value for that same config kind -- no
+    mutation performed. See this class's own module-docstring entry for
+    the full write-once/Residual-A context."""
 
 
 def _aggregate_equal(a: Any, b: Any) -> bool:

@@ -106,6 +106,47 @@ class TestFailClosed:
             extract_pnl_series(deals, MonteCarloConfig())
         assert "2" in str(excinfo.value)
 
+    def test_nan_net_pnl_raises_degraded_input_error(self) -> None:
+        """FIX 3: a paired-trade net P&L containing NaN (e.g. a
+        corrupted `profit`/`commission`/`swap` value) fails closed."""
+        deals = list(_round_trip_deals(3))
+        # Corrupt the closing leg of the first pair to a NaN profit.
+        corrupted = deals[1]
+        deals[1] = _deal(
+            seq=corrupted.seq,
+            type=corrupted.type,
+            direction=corrupted.direction,
+            price=corrupted.price,
+            profit=float("nan"),
+        )
+        with pytest.raises(DegradedInputError):
+            extract_pnl_series(tuple(deals), MonteCarloConfig(min_trades=3))
+
+    def test_inf_net_pnl_raises_degraded_input_error(self) -> None:
+        """FIX 3: a paired-trade net P&L containing +/-inf fails closed."""
+        deals = list(_round_trip_deals(3))
+        corrupted = deals[1]
+        deals[1] = _deal(
+            seq=corrupted.seq,
+            type=corrupted.type,
+            direction=corrupted.direction,
+            price=corrupted.price,
+            profit=float("inf"),
+        )
+        with pytest.raises(DegradedInputError):
+            extract_pnl_series(tuple(deals), MonteCarloConfig(min_trades=3))
+
+    def test_nan_leading_balance_deal_raises_degraded_input_error(self) -> None:
+        """FIX 3: a resolved starting_balance that is NaN (e.g. a
+        corrupted leading `type='balance'` deal row) fails closed."""
+        deals = _round_trip_deals(3, with_leading_balance=True)
+        deals = (
+            _deal(seq=0, type="balance", direction=None, profit=float("nan"), balance=float("nan")),
+            *deals[1:],
+        )
+        with pytest.raises(DegradedInputError):
+            extract_pnl_series(deals, MonteCarloConfig(min_trades=3))
+
     def test_fail_closed_paths_never_return_a_partial_series(self) -> None:
         """Every fail-closed path above raises BEFORE any `PnLSeries`
         construction -- no partial/garbage result can leak out."""

@@ -112,6 +112,15 @@ def run_sensitivity(
             "hand-built `grid` that bypasses it -- this re-check fail-closes at "
             "dispatch time too, before any backtest is run."
         )
+    if grid[0].param_name is not None:
+        raise GridSpecError(
+            f"run_sensitivity() requires grid[0] to be the baseline point "
+            f"(param_name is None) -- got param_name={grid[0].param_name!r} at index "
+            f"{grid[0].index!r} -- refusing to treat a non-baseline point as the base "
+            "params for this run (FIX 7, fails fast BEFORE any backtest is dispatched; "
+            "the sensitivity gate's own evidence guard would otherwise only catch this "
+            "downstream, after every point's backtest already ran)"
+        )
 
     shared_cwd = backtest_kwargs.pop("cwd", None)
 
