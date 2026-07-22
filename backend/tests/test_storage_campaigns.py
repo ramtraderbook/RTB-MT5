@@ -444,7 +444,10 @@ class TestMissingLimitsRejected:
         count = conn.execute("SELECT COUNT(*) FROM campaigns").fetchone()[0]
         assert count == 0
 
-    @pytest.mark.parametrize("value", [float("inf"), float("nan")])
+    # `10**400` is a finite int but too large to convert to a float: it must
+    # fail closed as a typed MissingLimitsError, not escape as an untyped
+    # OverflowError from `math.isfinite()` (scoped re-judgment R3, A2 residual).
+    @pytest.mark.parametrize("value", [float("inf"), float("nan"), 10**400])
     def test_non_finite_limit_value_raises_and_no_row_persisted(
         self, conn: sqlite3.Connection, value: float
     ) -> None:

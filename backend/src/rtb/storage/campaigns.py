@@ -128,6 +128,19 @@ truncate it. `max_campaign_runtime_seconds` and
 excluded."""
 
 
+def _is_finite_number(value: object) -> bool:
+    """True iff `value` is a real number representable as a FINITE float.
+    Guards `math.isfinite()` against a value it cannot convert -- notably an
+    `int` too large for a float (e.g. `10**400`, which JSON decodes without
+    bound), which would otherwise escape as an untyped `OverflowError`
+    instead of the typed `MissingLimitsError` this validator promises. Only
+    reached after the positivity check has confirmed a non-bool int/float."""
+    try:
+        return math.isfinite(value)
+    except (TypeError, OverflowError):
+        return False
+
+
 @dataclass(frozen=True, slots=True)
 class Campaign:
     id: int
@@ -437,10 +450,20 @@ def _validate_limits(limits: Mapping[str, float]) -> None:
             f"campaign limits must be positive numbers, got non-positive/invalid "
             f"values for: {sorted(non_positive)}"
         )
-    non_finite = [key for key in REQUIRED_LIMIT_KEYS if not math.isfinite(limits[key])]
+    # This is `CampaignRepository.create()`'s CREATION-time gate.
+    # `rtb.campaign.limits.CampaignLimits.from_mapping()` carries this SAME
+    # non_finite/non_integer logic and is ALSO asserted on every READ of a
+    # persisted campaign's limits (`enforce_campaign_limits()` re-derives
+    # `CampaignLimits` from `Campaign.limits` on every guarded transition) --
+    # deliberately failing closed with a typed error on a legacy-invalid
+    # value (e.g. a row persisted before this check existed) rather than
+    # silently accepting it, which would reintroduce the exact bug this
+    # check exists to close.
+    non_finite = [key for key in REQUIRED_LIMIT_KEYS if not _is_finite_number(limits[key])]
     if non_finite:
         raise MissingLimitsError(
-            f"campaign limits must be finite numbers, got inf/nan for: {sorted(non_finite)}"
+            f"campaign limits must be finite numbers, got inf/nan or a value out of "
+            f"float range for: {sorted(non_finite)}"
         )
     # An `int` value is integral by definition -- no `int()` truncation
     # risk -- so only a `float` needs checking here; `float.is_integer()`

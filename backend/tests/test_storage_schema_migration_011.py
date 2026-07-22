@@ -378,6 +378,22 @@ class TestF5bCompletedIsTerminal:
     def test_replace_reopening_completed_campaign_rejected_with_recursive_triggers_off(
         self, tmp_path: Path
     ) -> None:
+        """B1 honesty note (residual, fresh branch `fix/phase-4-jd-
+        residuals`): this specific `INSERT OR REPLACE` statement is
+        actually aborted by F5's `campaigns_no_reinsert_existing` guard
+        (it fires first, on any re-inserted identity, regardless of the
+        row's `state`) -- NOT by an F5b-specific guard. F5b has no
+        INSERT-side trigger of its own; its two guards
+        (`campaigns_no_reopen_after_completed`,
+        `campaigns_no_delete_when_completed`) are UPDATE/DELETE-only and
+        are independently, exclusively exercised by
+        `test_raw_update_reopening_completed_campaign_is_rejected` and
+        `test_raw_delete_of_completed_campaign_is_rejected` above (F5
+        cannot mask either of those -- it only guards INSERT). This test
+        is kept because it still proves a REAL layered-defense property
+        (a COMPLETED row survives a REPLACE attempt under
+        `recursive_triggers = OFF` too) -- it just does not, by itself,
+        isolate F5b from F5."""
         raw = _raw_conn_recursive_triggers_off(tmp_path, "migration_011_f5b_off.sqlite3")
         campaign = _make_campaign(raw, campaign_id="camp_f5b_off")
         raw.execute("UPDATE campaigns SET state = 'COMPLETED' WHERE id = ?", (campaign.id,))
