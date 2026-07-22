@@ -427,6 +427,130 @@ class TestHedgingSideAwareFifo:
         assert result.trades[0].profit == pytest.approx(100.0)
 
 
+class TestNegativeVolumeNeverSilentlySwallowed:
+    """Judgment Day forensic R2 fix (change `phase-3-jd-r2-followups`,
+    FIX-1): the round-1 dust-drop fix (`_drop_dust_legs()`) accidentally
+    introduced a regression -- its `remaining_volume <=
+    _VOLUME_TOLERANCE` pop check also matched a NEGATIVE
+    `remaining_volume`, so a negative-volume 'in' deal (invalid data)
+    was silently dropped from its queue instead of being flagged,
+    leaving `pairing_ok=True` where pre-R1 the same sequence correctly
+    degraded to `pairing_ok=False`."""
+
+    def test_negative_volume_in_deal_sets_pairing_ok_false_not_true(self) -> None:
+        """The exact regression sequence: a negative-volume 'in' deal,
+        followed by a clean buy/in + sell/out pair on the same
+        symbol+side. Pre-R1 this correctly produced `pairing_ok=False`;
+        the R1 regression silently dropped the negative-volume leg as
+        "dust" and left `pairing_ok=True`."""
+        deals = [
+            _deal(
+                seq=0,
+                time_utc="2026-01-01T00:00:00",
+                type="buy",
+                direction="in",
+                volume=-0.25,
+                price=1.1000,
+            ),
+            _deal(
+                seq=1,
+                time_utc="2026-01-02T00:00:00",
+                type="buy",
+                direction="in",
+                volume=1.0,
+                price=1.1010,
+            ),
+            _deal(
+                seq=2,
+                time_utc="2026-01-03T00:00:00",
+                type="sell",
+                direction="out",
+                volume=1.0,
+                price=1.1050,
+                profit=40.0,
+            ),
+        ]
+
+        result = pair_deals(deals)
+
+        assert result.pairing_ok is False
+        assert result.ambiguous_deal_count == 1  # exactly the one invalid seq0 leg
+        # The clean seq1/seq2 pair still pairs correctly despite the
+        # invalid seq0 leg being flagged rather than silently dropped.
+        assert len(result.trades) == 1
+        assert result.trades[0].entry_price == pytest.approx(1.1010)
+        assert result.trades[0].volume == pytest.approx(1.0)
+
+    def test_negative_volume_out_deal_also_flagged_ambiguous(self) -> None:
+        """A negative-volume 'out' deal is equally invalid data and must
+        never slip through silently either."""
+        deals = [
+            _deal(
+                seq=0,
+                time_utc="2026-01-01T00:00:00",
+                type="buy",
+                direction="in",
+                volume=1.0,
+                price=1.1000,
+            ),
+            _deal(
+                seq=1,
+                time_utc="2026-01-02T00:00:00",
+                type="sell",
+                direction="out",
+                volume=-1.0,
+                price=1.1050,
+                profit=10.0,
+            ),
+        ]
+
+        result = pair_deals(deals)
+
+        assert result.pairing_ok is False
+        assert result.ambiguous_deal_count == 1
+        # The negative-volume 'out' deal never consumes the open 'in' leg.
+        assert result.trades == ()
+
+    def test_zero_and_dust_volume_entry_is_still_dropped_as_before(self) -> None:
+        """Regression guard: the ACCEPTED zero/dust-volume entry case
+        (0 <= remaining_volume <= tolerance) must still be silently
+        dropped exactly as before this fix -- only NEGATIVE remainders
+        are now excluded from the dust-drop."""
+        deals = [
+            _deal(
+                seq=0,
+                time_utc="2026-01-01T00:00:00",
+                type="buy",
+                direction="in",
+                volume=0.0,
+                price=1.1000,
+            ),
+            _deal(
+                seq=1,
+                time_utc="2026-01-02T00:00:00",
+                type="buy",
+                direction="in",
+                volume=1.0,
+                price=1.1010,
+            ),
+            _deal(
+                seq=2,
+                time_utc="2026-01-03T00:00:00",
+                type="sell",
+                direction="out",
+                volume=1.0,
+                price=1.1050,
+                profit=40.0,
+            ),
+        ]
+
+        result = pair_deals(deals)
+
+        assert result.pairing_ok is True
+        assert result.ambiguous_deal_count == 0
+        assert len(result.trades) == 1
+
+
 class TestNegativeDurationFlaggedAmbiguous:
     """Judgment Day forensic R1 fix (change `phase-3-jd-r1-integrity`,
     task FIX-9): a matched slice whose exit time precedes its entry

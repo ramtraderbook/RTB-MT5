@@ -132,25 +132,52 @@ def transaction(conn: sqlite3.Connection) -> Iterator[None]:
     still rolls back earlier ones in the same transaction").
 
     `BEGIN IMMEDIATE` itself (Judgment Day forensic R1 fix, change
-    `phase-3-jd-r1-integrity`) is wrapped in its own `try`, translating
-    a lock-timeout `sqlite3.OperationalError` (its message contains
-    "locked" or "busy") into `TransactionLockError` — a raw
-    `sqlite3.OperationalError` escaping from OUTSIDE the body's own
-    `try` would otherwise break every other `rtb.storage` failure
-    mode's typed-error discipline. No `conn.rollback()` runs on THIS
-    failure path — `BEGIN IMMEDIATE` itself never opened a transaction,
-    so there is nothing to roll back. Any OTHER `sqlite3.OperationalError`
-    at this point (not a lock/busy message) propagates unchanged, never
-    misclassified as a lock timeout. The `yield`/commit/rollback logic
-    for the transaction BODY is otherwise unchanged."""
+    `phase-3-jd-r1-integrity`; detection hardened in forensic R2, change
+    `phase-3-jd-r2-followups`) is wrapped in its own `try`, translating
+    a lock-timeout `sqlite3.OperationalError` into `TransactionLockError`
+    — a raw `sqlite3.OperationalError` escaping from OUTSIDE the body's
+    own `try` would otherwise break every other `rtb.storage` failure
+    mode's typed-error discipline. Detection is primarily by
+    `exc.sqlite_errorcode` (Python 3.14's `sqlite3` module exposes the
+    underlying SQLite result code on `OperationalError` instances) being
+    `sqlite3.SQLITE_BUSY` or `sqlite3.SQLITE_LOCKED` — the R1 fix's
+    original `"locked"`/`"busy"` message-substring check is fragile
+    across SQLite versions/locales and can mis-classify a non-lock
+    `OperationalError` whose message happens to contain either word; the
+    substring check is kept ONLY as a secondary fallback for the rare
+    case `sqlite_errorcode` is unavailable (e.g. an older `sqlite3`
+    build), never as the primary signal. No `conn.rollback()` runs on
+    THIS failure path — `BEGIN IMMEDIATE` itself never opened a
+    transaction, so there is nothing to roll back. Any OTHER
+    `sqlite3.OperationalError` at this point (neither error code matches
+    nor the substring fallback) propagates unchanged, never misclassified
+    as a lock timeout. The `yield`/commit/rollback logic for the
+    transaction BODY is otherwise unchanged."""
     if conn.in_transaction:
         yield
         return
     try:
         conn.execute("BEGIN IMMEDIATE")
     except sqlite3.OperationalError as exc:
-        message = str(exc).lower()
-        if "locked" in message or "busy" in message:
+        error_code = getattr(exc, "sqlite_errorcode", None)
+        if error_code is not None:
+            # Mask off the extended-result-code high bits before comparing
+            # (Judgment Day forensic R2 follow-up): SQLite extended codes
+            # are `primary | (subcode << 8)`, so a WAL-recovery/snapshot
+            # busy (SQLITE_BUSY_RECOVERY 261, SQLITE_BUSY_SNAPSHOT 517) or
+            # a shared-cache lock (SQLITE_LOCKED_SHAREDCACHE 262) all carry
+            # primary code 5/6 in their low byte. Matching the primary code
+            # keeps those genuine lock timeouts translated to
+            # `TransactionLockError` instead of escaping raw when a build
+            # (or a future `setconfig`) enables extended result codes.
+            primary_code = error_code & 0xFF
+            is_lock_error = primary_code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+        else:
+            # Fallback only when this sqlite3 build doesn't expose the
+            # underlying result code at all -- never the primary signal.
+            message = str(exc).lower()
+            is_lock_error = "locked" in message or "busy" in message
+        if is_lock_error:
             raise TransactionLockError(
                 f"could not acquire the write lock (BEGIN IMMEDIATE failed): {exc}"
             ) from exc

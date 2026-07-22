@@ -192,4 +192,9 @@ class TransactionLockError(StorageError):
     otherwise be a raw `sqlite3.OperationalError` into the same typed-
     error discipline every other `rtb.storage` failure mode follows.
     Raised BEFORE any transaction is open — there is nothing to roll
-    back (Judgment Day forensic R1, change `phase-3-jd-r1-integrity`)."""
+    back (Judgment Day forensic R1, change `phase-3-jd-r1-integrity`).
+    Detected primarily via `exc.sqlite_errorcode` being
+    `sqlite3.SQLITE_BUSY`/`SQLITE_LOCKED`, with a message-substring
+    check kept only as a secondary fallback (Judgment Day forensic R2,
+    change `phase-3-jd-r2-followups`) — see `db.transaction()`'s own
+    docstring for the full rationale."""

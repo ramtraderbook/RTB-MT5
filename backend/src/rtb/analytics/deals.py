@@ -17,6 +17,21 @@ require successful FIFO pairing (`rtb.analytics.pairing.pair_deals()`)
 and are `None` when `pairing_ok` is `False` -- the explicit degraded
 fallback, never a silent guess.
 
+Precision on "always available" (Judgment Day forensic R2 fix, change
+`phase-3-jd-r2-followups`): `trade_count`, `win_rate`, and the
+long/short bias counts (`long_count`/`short_count`) are computed ONLY
+from rows whose `direction` is exactly `'in'` or `'out'` -- a row with
+any other or a `NULL` direction (e.g. an "in/out" reversal row) is
+excluded from those specific counts, even though its realized `profit`
+still contributes to `net_profit`/`gross_profit`/`gross_loss` (which
+sum over EVERY non-`'balance'` row, regardless of `direction`). Such a
+row also makes `rtb.analytics.pairing.pair_deals()` set `pairing_ok =
+False` (an unrecognized `direction` is one of that function's own
+ambiguity triggers) -- `pairing_ok=False` is the degradation signal a
+caller should check before trusting `trade_count`/`win_rate`/bias
+counts against the headline `net_profit`/`gross_profit`/`gross_loss`
+totals on the same report.
+
 `type='balance'` deals (deposits/withdrawals) are excluded from every
 trading metric but ARE included in the max-drawdown calculation, which
 reads the running `balance` column across ALL deals (design decision
@@ -97,8 +112,13 @@ def _max_drawdown(balance: pd.Series) -> tuple[float, float | None]:
     ALL deals, including `type='balance'` rows (design decision "max
     DD from balance column"). Returns `(max_drawdown,
     max_drawdown_percent)`; percent is `None` when the running peak at
-    the point of maximum drawdown is zero -- division by zero avoided
-    explicitly, never a silently substituted `0.0`."""
+    the point of maximum drawdown is not strictly positive (`<= 0.0`)
+    -- division by zero avoided explicitly, and a NEGATIVE running peak
+    (e.g. a balance series that has gone net negative) never produces a
+    nonsensical negative percent either (Judgment Day forensic R2 fix:
+    the prior guard only excluded exactly `0.0`, so a negative peak
+    still divided through and yielded a negative "percent drawdown",
+    which is meaningless); never a silently substituted `0.0`."""
     values = balance.dropna().to_numpy(dtype=np.float64)
     if values.size == 0:
         return 0.0, None
@@ -107,7 +127,7 @@ def _max_drawdown(balance: pd.Series) -> tuple[float, float | None]:
     max_dd_index = int(np.argmax(drawdown))
     max_dd = float(drawdown[max_dd_index])
     peak_at_max_dd = float(running_peak[max_dd_index])
-    max_dd_pct = (max_dd / peak_at_max_dd * 100.0) if peak_at_max_dd != 0.0 else None
+    max_dd_pct = (max_dd / peak_at_max_dd * 100.0) if peak_at_max_dd > 0.0 else None
     return max_dd, max_dd_pct
 
 
@@ -121,6 +141,15 @@ def compute_deal_analytics(deals: Sequence[Deal]) -> DealAnalytics:
     stored/loaded deal set (e.g. from
     `DealRepository.list_for_backtest()`); this function issues no SQL
     of its own.
+
+    `trade_count`, `win_rate`, and `long_count`/`short_count` count
+    ONLY rows whose `direction` is exactly `'in'` or `'out'` (Judgment
+    Day forensic R2 fix, change `phase-3-jd-r2-followups`; see module
+    docstring). A row with any other or `NULL` `direction` is excluded
+    from those counts while its `profit` still contributes to
+    `net_profit`/`gross_profit`/`gross_loss` -- such a row also drives
+    `pairing_ok` to `False`, the signal that those specific counts may
+    be understated relative to the headline totals.
     """
     frame = _deals_frame(deals)
     max_dd, max_dd_pct = _max_drawdown(frame["balance"])
