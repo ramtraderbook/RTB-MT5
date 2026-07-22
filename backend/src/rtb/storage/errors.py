@@ -36,11 +36,37 @@ bypasses this repository entirely (round-2 CONFIRMED finding: the
 round-1 state-binding triggers were UPDATE-only, so INSERT-based paths —
 including `INSERT OR REPLACE`, which is DELETE+INSERT — could still
 fabricate a candidate that starts life already passed/approved).
+
+`BaselineLineageMismatchError` (Judgment Day forensic R1 fix, change
+`phase-3-jd-r1-integrity`) is raised by `repositories.BaselineRepository
+.approve()` and `.create()` when the given `backtest_id` belongs to a
+DIFFERENT `strategy_id` lineage than the baseline being written —
+neither the schema's FK on `backtests` nor the partial unique index on
+`baselines` catches a baseline pointing at some OTHER lineage's
+backtest row; this is checked explicitly, in the same transaction as
+the insert.
+
+`StrategyBindingMismatchError` (Judgment Day forensic R1 fix, change
+`phase-3-jd-r1-integrity`) is raised by `rtb.storage.ingest.
+ingest_report()` when the caller-supplied `StrategyBinding`'s
+`magic_number`/`symbol`/`timeframe` contradicts the ALREADY-REGISTERED
+`strategies` row for `(binding.strategy_id, binding.version)` — the
+`backtests` table's own foreign key only checks that the
+`(strategy_id, version)` pair exists, not that the rest of the binding
+agrees with what was actually registered for it.
+
+`TransactionLockError` (Judgment Day forensic R1 fix, change
+`phase-3-jd-r1-integrity`) is raised by `db.transaction()` when its own
+`BEGIN IMMEDIATE` hits a locked/busy database — translating what would
+otherwise be a raw `sqlite3.OperationalError` escaping from OUTSIDE the
+function's `try` block into the same typed-error discipline every other
+`rtb.storage` failure mode already follows.
 """
 
 from __future__ import annotations
 
 __all__ = [
+    "BaselineLineageMismatchError",
     "DuplicateMagicNumberError",
     "DuplicateStrategyVersionError",
     "InvalidCandidateStateError",
@@ -48,6 +74,8 @@ __all__ = [
     "OOSWriteOnceViolationError",
     "SchemaDowngradeError",
     "StorageError",
+    "StrategyBindingMismatchError",
+    "TransactionLockError",
     "UnknownSchemaVersionError",
 ]
 
@@ -135,3 +163,33 @@ class InvalidCandidateStateError(StorageError):
     (including `INSERT OR REPLACE`) that bypasses this repository
     entirely (Judgment Day ROUND-2 fix, change
     `phase-4-campaign-state-machine`)."""
+
+
+class BaselineLineageMismatchError(StorageError):
+    """Raised by `repositories.BaselineRepository.approve()` and
+    `.create()` when `backtest_id` names a row whose OWN `strategy_id`
+    differs from the `strategy_id` the baseline is being written for —
+    i.e. a baseline pointing at a different lineage's backtest.
+    Checked explicitly, inside the same transaction as the insert,
+    before the row is ever written — no baseline row is left pointing
+    cross-lineage (Judgment Day forensic R1, change
+    `phase-3-jd-r1-integrity`)."""
+
+
+class StrategyBindingMismatchError(StorageError):
+    """Raised by `rtb.storage.ingest.ingest_report()` when the caller
+    -supplied `StrategyBinding`'s `magic_number`, `symbol`, or
+    `timeframe` contradicts the ALREADY-REGISTERED `strategies` row for
+    `(binding.strategy_id, binding.version)`. Checked explicitly before
+    any write — an UNREGISTERED binding still falls through to the
+    existing `sqlite3.IntegrityError` FK-violation path unchanged
+    (Judgment Day forensic R1, change `phase-3-jd-r1-integrity`)."""
+
+
+class TransactionLockError(StorageError):
+    """Raised by `db.transaction()` when its own `BEGIN IMMEDIATE` fails
+    because the database is locked/busy — translating what would
+    otherwise be a raw `sqlite3.OperationalError` into the same typed-
+    error discipline every other `rtb.storage` failure mode follows.
+    Raised BEFORE any transaction is open — there is nothing to roll
+    back (Judgment Day forensic R1, change `phase-3-jd-r1-integrity`)."""

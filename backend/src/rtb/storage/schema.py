@@ -1075,6 +1075,14 @@ def apply_migrations(conn: sqlite3.Connection, *, target_version: int | None = N
     `strategy-persistence`, scenario "downgrade attempt raises explicit
     error, no mutation"). Raises `UnknownSchemaVersionError` when
     `target_version` is higher than `latest_version()`.
+
+    Concurrent cold-start migration race (Judgment Day forensic R1 fix,
+    change `phase-3-jd-r1-integrity`): if a single migration's own
+    `executescript()` fails, the version is re-checked before deciding
+    whether that failure is genuine — a CONCURRENT process that already
+    committed this exact migration (or a later one) in the interim
+    makes this call a no-op for the affected migration(s) rather than
+    an error; see the loop body's own comment for the exact reasoning.
     """
     current = current_version(conn)
     target = latest_version() if target_version is None else target_version
@@ -1116,5 +1124,31 @@ def apply_migrations(conn: sqlite3.Connection, *, target_version: int | None = N
                 conn.executescript(script)
             except Exception:
                 conn.rollback()
+                # Judgment Day forensic R1 fix (change
+                # `phase-3-jd-r1-integrity`): two fresh processes can
+                # both read `user_version = 0` and both attempt this
+                # SAME migration -- the loser's `executescript()` fails
+                # (e.g. "table ... already exists") purely because a
+                # CONCURRENT writer already committed it in the window
+                # between our own `current_version()` read above and
+                # this attempt, not because of a genuine failure.
+                # Re-read the version now: if it has advanced to at
+                # least THIS migration's own `version` (or further —
+                # the concurrent writer may have kept going), a
+                # concurrent writer already applied it; no-op this
+                # migration instead of raising, and update the local
+                # `current` so any LATER migration in this same loop
+                # that the concurrent writer also already applied is
+                # skipped too, rather than re-attempted. Only re-raise
+                # when the version did NOT advance — a genuine failure,
+                # not a race.
+                current = current_version(conn)
+                if current >= version:
+                    continue
                 raise
-    return target
+    # Return the ACTUAL on-disk `user_version` (Judgment Day forensic R2
+    # fix): on the concurrent-writer no-op path above the database may have
+    # advanced to (or beyond) `target`, so reporting the real version keeps
+    # the documented "Returns the resulting PRAGMA user_version" contract
+    # exact rather than understating it with a bare `target`.
+    return current_version(conn)

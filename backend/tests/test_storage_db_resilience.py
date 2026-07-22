@@ -28,7 +28,8 @@ from pathlib import Path
 
 import pytest
 
-from rtb.storage import db
+from rtb.storage import db, schema
+from rtb.storage.errors import TransactionLockError
 
 
 class TestBusyTimeoutIsSetOnConnect:
@@ -167,3 +168,134 @@ class TestConnectionClosedOnMigrationFailure:
 
         with pytest.raises(RuntimeError, match="simulated migration failure"):
             db.connect(tmp_path / "migration_fail_propagate_check.sqlite3")
+
+
+class TestTransactionLockTranslatedToTypedError:
+    """Judgment Day forensic R1 fix (change `phase-3-jd-r1-integrity`,
+    task FIX-6): `transaction()`'s own `BEGIN IMMEDIATE` previously sat
+    OUTSIDE its `try` block, so a lock-timeout escaped as a raw
+    `sqlite3.OperationalError` instead of the same typed-error
+    discipline every other `rtb.storage` failure mode follows."""
+
+    def test_locked_database_surfaces_typed_lock_error(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "transaction_lock_check.sqlite3"
+        holder = db.connect(db_path)
+        waiter = db.connect(db_path)
+        waiter.execute("PRAGMA busy_timeout = 200")
+
+        holder.execute("BEGIN IMMEDIATE")
+        try:
+            with pytest.raises(TransactionLockError):
+                with db.transaction(waiter):
+                    pass
+        finally:
+            holder.rollback()
+
+        # BEGIN IMMEDIATE itself never opened a transaction on `waiter` --
+        # nothing left half-open by the failed acquisition.
+        assert waiter.in_transaction is False
+
+    def test_connection_recovers_and_runs_a_normal_transaction_after_lock_clears(
+        self, tmp_path: Path
+    ) -> None:
+        db_path = tmp_path / "transaction_lock_recovery_check.sqlite3"
+        holder = db.connect(db_path)
+        waiter = db.connect(db_path)
+        waiter.execute("PRAGMA busy_timeout = 200")
+
+        holder.execute("BEGIN IMMEDIATE")
+        try:
+            with pytest.raises(TransactionLockError):
+                with db.transaction(waiter):
+                    pass
+        finally:
+            holder.rollback()
+
+        with db.transaction(waiter):
+            waiter.execute(
+                "INSERT INTO strategies (strategy_id, version, magic_number, symbol, "
+                "timeframe, created_at_utc) VALUES (?, ?, ?, ?, ?, ?)",
+                ("ea_after_lock", 1, 700001, "EURUSD", "H1", "2026-01-01T00:00:00Z"),
+            )
+
+        rows = waiter.execute(
+            "SELECT strategy_id FROM strategies WHERE strategy_id = ?", ("ea_after_lock",)
+        ).fetchall()
+        assert rows == [("ea_after_lock",)]
+
+
+class TestConcurrentColdStartMigrationRace:
+    """Judgment Day forensic R1 fix (change `phase-3-jd-r1-integrity`,
+    task FIX-8): two fresh processes both reading `user_version = 0`
+    and both attempting migration 001 -- the LOSER's own
+    `executescript()` fails ("table already exists"), purely because a
+    CONCURRENT writer already committed it in the window between the
+    loser's own `current_version()` read and this attempt. That must
+    no-op to the latest applied version rather than raise.
+
+    A faithful two-PROCESS reproduction is impractical in a unit test;
+    this drives the except-branch re-check logic directly instead:
+    migration 001 is applied OUT-OF-BAND first (simulating exactly what
+    a concurrent winner would have left behind), then
+    `schema.current_version()`'s very FIRST read inside
+    `apply_migrations()` is forced stale (`0`) via monkeypatch --
+    reproducing the loser's exact belief at the moment it decided to
+    attempt migration 001 itself."""
+
+    def test_loser_path_no_ops_to_latest_version_instead_of_raising(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        conn = sqlite3.connect(":memory:", isolation_level=None)
+        conn.execute("PRAGMA foreign_keys = ON")
+
+        # Simulate the CONCURRENT WINNER: apply migration 001's own
+        # script out-of-band, exactly the way apply_migrations() itself
+        # builds and runs it.
+        winner_script = (
+            f"BEGIN IMMEDIATE;\n{schema._MIGRATION_001_INITIAL_SCHEMA}\n"
+            "PRAGMA user_version = 1;\nCOMMIT;"
+        )
+        conn.executescript(winner_script)
+        assert schema.current_version(conn) == 1
+
+        real_current_version = schema.current_version
+        call_count = {"n": 0}
+
+        def stale_first_read(c: sqlite3.Connection) -> int:
+            call_count["n"] += 1
+            if call_count["n"] == 1:
+                # The LOSER's own pre-loop read: stale, believes
+                # nothing has been applied yet.
+                return 0
+            return real_current_version(c)
+
+        monkeypatch.setattr(schema, "current_version", stale_first_read)
+
+        result = schema.apply_migrations(conn, target_version=1)
+
+        assert result == 1
+        assert real_current_version(conn) == 1
+        # No mutation lost or duplicated -- exactly migration 001's own
+        # tables exist, none re-created, none dropped.
+        tables = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' "
+                "AND name NOT LIKE 'sqlite_%'"
+            ).fetchall()
+        }
+        assert tables == {"strategies", "backtests", "deals", "baselines"}
+
+    def test_genuine_failure_still_raises_when_version_does_not_advance(self) -> None:
+        """The re-check only swallows the race case -- a REAL failure
+        (the version genuinely never advanced) still propagates."""
+        conn = sqlite3.connect(":memory:", isolation_level=None)
+        conn.execute("PRAGMA foreign_keys = ON")
+        # Break migration 001 itself so it always fails and NEVER
+        # commits (no concurrent winner exists in this scenario).
+        conn.execute("CREATE TABLE strategies (bogus_pre_existing_table INTEGER)")
+
+        with pytest.raises(sqlite3.OperationalError):
+            schema.apply_migrations(conn, target_version=1)
+
+        assert schema.current_version(conn) == 0
