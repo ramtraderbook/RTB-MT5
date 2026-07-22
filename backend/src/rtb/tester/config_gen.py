@@ -381,7 +381,14 @@ def write_tester_ini(config: BacktestConfig, path: str | Path) -> Path:
 
     path = Path(path)
     content = "\r\n".join(lines) + "\r\n"
-    path.write_text(content, encoding="utf-16-le")
+    # Write BYTES, never `write_text()`: on Windows `write_text()` opens in
+    # text mode and translates every `\n` to `\r\n`, so the already-`\r\n`
+    # `content` would hit disk as `\r\r\n` (double CR). MT5's tester tolerates
+    # that in the `.ini` but its `.set` parser silently rejects a `\r\r\n`
+    # line and falls back to the EA's COMPILED defaults — the real-terminal
+    # bug that made ExpertParameters inputs never take effect (F1). Written as
+    # bytes here too for consistency and to keep both files byte-clean.
+    path.write_bytes(content.encode("utf-16-le"))
     return path
 
 
@@ -439,6 +446,17 @@ def write_ea_set_file(inputs: Mapping[str, object], path: str | Path) -> Path:
     path = Path(path)
     content = "\r\n".join(lines)
     if content:
-        content += "\r\n"
-    path.write_text(content, encoding="utf-16-le")
+        # Two real-terminal requirements MT5's `.set` parser enforces that a
+        # `FakeBacktestRunner` never exercised (F1, proven against a real
+        # terminal with RtbSmokeTest.ex5 — an EA input had NO effect until
+        # BOTH were satisfied):
+        #  1. A leading UTF-16LE BOM (`﻿`). Without it MT5 fails to
+        #     detect the encoding and silently ignores the whole file,
+        #     falling back to the EA's COMPILED defaults.
+        #  2. Clean `\r\n` line endings. `write_text()` on Windows opens in
+        #     text mode and turns each `\r\n` into `\r\r\n`; MT5's `.set`
+        #     parser drops a `\r\r\n`-terminated input line. Writing BYTES
+        #     (below) avoids that translation entirely.
+        content = "﻿" + content + "\r\n"
+    path.write_bytes(content.encode("utf-16-le"))
     return path
