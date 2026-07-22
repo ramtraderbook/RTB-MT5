@@ -227,7 +227,10 @@ def _run_fake_backtest(root: Path, monkeypatch: pytest.MonkeyPatch):
         installed=True,
     )
     registry = TerminalRegistry([terminal])
-    compile_runner = FakeCompileRunner(log_content="0 errors, 0 warnings\n", write_ex5=True)
+    compile_runner = FakeCompileRunner(
+        log_content="Result: 0 errors, 0 warnings, 268 ms elapsed, cpu='X64 Regular'\n",
+        write_ex5=True,
+    )
     backtest_runner = FakeBacktestRunner(write_report=True)
 
     return tester_pipeline.run_research_pipeline(

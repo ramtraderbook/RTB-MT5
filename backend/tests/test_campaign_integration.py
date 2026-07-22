@@ -318,7 +318,10 @@ def _run_fake_backtest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Backt
     _identity_realpath(monkeypatch)
     terminal, experts_dir = _research_terminal_and_experts_dir(tmp_path)
     registry = _registry(terminal)
-    compile_runner = FakeCompileRunner(log_content="0 errors, 0 warnings\n", write_ex5=True)
+    compile_runner = FakeCompileRunner(
+        log_content="Result: 0 errors, 0 warnings, 268 ms elapsed, cpu='X64 Regular'\n",
+        write_ex5=True,
+    )
     backtest_runner = FakeBacktestRunner(write_report=True)
 
     return tester_pipeline.run_research_pipeline(

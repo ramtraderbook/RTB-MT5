@@ -428,59 +428,129 @@ class SubprocessRunner:
         *,
         kill_tree: Callable[[int], None] | None = None,
         drain_timeout: float = DRAIN_TIMEOUT_SECONDS,
-        launch_lock: threading.Lock | None = None,
     ) -> None:
         self._kill_tree: Callable[[int], None] = (
             kill_tree if kill_tree is not None else _DEFAULT_KILL_TREE
         )
         self._drain_timeout = drain_timeout
-        # Fix `phase-2-tester-hardening`, F8 — same DI seam pattern as
-        # `kill_tree` above: defaults to the real module-level
-        # `_LAUNCH_LOCK`, injectable for tests.
-        self._launch_lock: threading.Lock = (
-            launch_lock if launch_lock is not None else _LAUNCH_LOCK
-        )
+        # R2-2 fix (apply `phase-2-concurrency-hardening`, round 2): the
+        # instance-private `self._launch_lock` (and its `launch_lock`
+        # constructor parameter) this class used to have is REMOVED.
+        # Round 1 (C2 fix) used it to scope the standalone
+        # (`on_spawned is None`) spawn+register critical section to
+        # this instance's own calls — but that per-instance lock never
+        # actually serialized `_SPAWNED_PIDS` register/unregister
+        # against a DIFFERENT `SubprocessRunner` instance, or against
+        # `launch()`'s own per-target lock, in the first place (the
+        # false C3 invariant this round's fix closes). The guard is now
+        # provided directly by `_register_spawned_pid()` itself, which
+        # unconditionally acquires `exe_path`'s per-target `RLock`
+        # (`_lock_for_target()`) around its own mutation — the single,
+        # correct serialization point for `_SPAWNED_PIDS`, for every
+        # call site, with no separate per-instance lock needed.
 
-    def run(self, command: Sequence[str], *, cwd: Path, timeout: float) -> ProcessResult:
+    def _spawn_and_register(self, command_list: list[str], cwd: str) -> subprocess.Popen:
+        """`Popen` + `_register_spawned_pid` — `_register_spawned_pid`
+        holds `exe_path`'s per-target `RLock` itself (R2-2 fix, apply
+        `phase-2-concurrency-hardening` round 2) around its own
+        mutation, so this method needs no lock of its own around
+        either step: `Popen` itself requires no synchronization, and
+        the registration is now self-serializing regardless of whether
+        the caller (`launch()`'s externally-held per-target lock via
+        the `on_spawned` callback path, or a bare standalone `run()`
+        call) already holds that same lock on this thread — safe by
+        construction because the per-target lock is reentrant."""
+        try:
+            process = subprocess.Popen(  # noqa: S603 — the guarded choke point itself
+                command_list,
+                cwd=cwd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+        except OSError as exc:
+            # Fix `phase-2-tester-hardening`, F4: a non-existent
+            # executable (or another OS-level spawn fault, e.g. a
+            # WinError-5 access-denied) previously raised a raw
+            # `FileNotFoundError`/`OSError` that escaped the
+            # `ProcessLaunchError`/`CompileLaunchError` typed-error
+            # contract every caller of `compile_ea()`/
+            # `run_backtest()` depends on. Re-raised here, at the
+            # sole `Popen` call site, as a typed, contract-honoring
+            # failure — never swallowed.
+            executable = command_list[0] if command_list else "<empty command>"
+            raise ProcessLaunchError(f"failed to spawn {executable!r}: {exc}") from exc
+
+        if command_list:
+            # PR4: record this PID as OUR OWN spawn against this
+            # exact executable — the ONLY writer of `_SPAWNED_PIDS`,
+            # read later by the already-running-terminal preflight
+            # to tell "our own prior instance" apart from a foreign
+            # process.
+            _register_spawned_pid(command_list[0], process.pid)
+        return process
+
+    def run(
+        self,
+        command: Sequence[str],
+        *,
+        cwd: Path,
+        timeout: float,
+        on_spawned: Callable[[], None] | None = None,
+    ) -> ProcessResult:
+        """`on_spawned` (GROUP 1 redesign, apply
+        `phase-2-concurrency-hardening`, C2 fix): an optional callback
+        invoked EXACTLY ONCE, immediately after spawn+registration
+        (whether it succeeded or `_spawn_and_register` raised), and
+        BEFORE the bounded `communicate()` wait below.
+
+        `launch()`'s own default (no `runner` injected) code path
+        passes its per-target lock's `.release` method here: it
+        already holds that lock across its own preflight-classify +
+        bounded own-pid wait + this spawn step as ONE unbroken
+        critical section (the C2 fix — the previous two-separately-
+        locked-halves design left a TOCTOU gap in which two concurrent
+        `launch()` calls against the SAME target could both pass
+        preflight and both spawn). This callback is how that lock gets
+        released at exactly the right moment — right after
+        registration, never held across the long `communicate()` wait
+        that follows.
+
+        A caller that instead INJECTS a real `SubprocessRunner`
+        directly into `launch()` (`runner=SubprocessRunner()`) takes
+        the OTHER branch of `launch()`'s own `if runner is not None`
+        — no `on_spawned` hook is wired in there, so `on_spawned` is
+        `None` here too, and `target_lock` stays held by `launch()`
+        across THIS ENTIRE `run()` call. `_register_spawned_pid()`
+        (inside `_spawn_and_register()` below) and this same call's own
+        `finally`-block `_unregister_spawned_pid()` therefore both
+        re-acquire that SAME per-target lock, on the SAME thread, while
+        `launch()` still holds it — a latent deadlock under round 1's
+        plain `Lock` (R2-2, CONFIRMED), now safe because
+        `_lock_for_target()` returns an `RLock` (reentrant same-thread
+        re-acquisition, still fully mutually-exclusive cross-thread).
+
+        When `on_spawned` is `None` for the OTHER reason — every DIRECT
+        standalone `run()` call in this module's own test suite, which
+        never goes through `launch()` at all — `run()` needs no lock of
+        its own around `_spawn_and_register()` either (R2-2 fix,
+        removing the previous per-instance `self._launch_lock`):
+        `_register_spawned_pid()` is now unconditionally
+        self-serializing via the same per-target `RLock`."""
         command_list = list(command)
-        # F8: the spawn (`Popen`) + PID registration is the SECOND half
-        # of the check-then-act pair `launch()`'s preflight begins under
-        # the SAME lock (see `_LAUNCH_LOCK`'s own docstring above) —
-        # released again immediately after registration, deliberately
-        # BEFORE the bounded `communicate()` wait below, so a
-        # long-running spawned process never blocks a second, unrelated
-        # `launch()` call's own preflight.
-        with self._launch_lock:
-            try:
-                process = subprocess.Popen(  # noqa: S603 — the guarded choke point itself
-                    command_list,
-                    cwd=str(cwd),
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                )
-            except OSError as exc:
-                # Fix `phase-2-tester-hardening`, F4: a non-existent
-                # executable (or another OS-level spawn fault, e.g. a
-                # WinError-5 access-denied) previously raised a raw
-                # `FileNotFoundError`/`OSError` that escaped the
-                # `ProcessLaunchError`/`CompileLaunchError` typed-error
-                # contract every caller of `compile_ea()`/
-                # `run_backtest()` depends on. Re-raised here, at the
-                # sole `Popen` call site, as a typed, contract-honoring
-                # failure — never swallowed.
-                executable = command_list[0] if command_list else "<empty command>"
-                raise ProcessLaunchError(
-                    f"failed to spawn {executable!r}: {exc}"
-                ) from exc
+        cwd_str = str(cwd)
 
-            if command_list:
-                # PR4: record this PID as OUR OWN spawn against this
-                # exact executable — the ONLY writer of `_SPAWNED_PIDS`,
-                # read later by the already-running-terminal preflight
-                # to tell "our own prior instance" apart from a foreign
-                # process.
-                _register_spawned_pid(command_list[0], process.pid)
+        if on_spawned is not None:
+            try:
+                process = self._spawn_and_register(command_list, cwd_str)
+            finally:
+                # Released exactly once, whether spawn succeeded or
+                # `_spawn_and_register` raised `ProcessLaunchError` —
+                # the caller's per-target lock must never leak held on
+                # a failed spawn.
+                on_spawned()
+        else:
+            process = self._spawn_and_register(command_list, cwd_str)
 
         try:
             try:
@@ -619,6 +689,23 @@ class PowerShellProcessLister:
                 "refusing to proceed with an unverifiable "
                 "already-running-terminal preflight."
             ) from exc
+        except OSError as exc:
+            # T2 (apply `phase-2-concurrency-hardening`): only
+            # `TimeoutExpired` and `FileNotFoundError` were mapped to
+            # `ProcessEnumerationError` -- a generic `OSError` (e.g. a
+            # real `PermissionError` spawning `powershell.exe`)
+            # previously escaped this module's typed-error contract
+            # untyped. Broader than (and, since `FileNotFoundError` IS
+            # an `OSError` subclass, redundant with) the branch above,
+            # kept separately for its own specific message; fails
+            # closed the same way -- an unverifiable enumeration must
+            # never be read as "nothing running".
+            raise ProcessEnumerationError(
+                f"process enumeration for image_name={image_name!r} "
+                f"failed with an OS-level error ({exc}); refusing to "
+                "proceed with an unverifiable already-running-terminal "
+                "preflight."
+            ) from exc
 
         if result.returncode != 0:
             raise ProcessEnumerationError(
@@ -660,28 +747,6 @@ class PowerShellProcessLister:
                 )
             pid_text, _separator, exe_path = line.partition("|")
             exe_path = exe_path.strip()
-            if not exe_path:
-                # R2-F6: an EMPTY/whitespace `ExecutablePath` is NORMAL,
-                # documented WMI behavior for `Win32_Process` (a process
-                # running as a different user, elevated, or exiting
-                # mid-scan) — NOT evidence of query corruption. The CIM
-                # query above filters by BARE image name only, so a
-                # path-less row here frequently belongs to an UNRELATED
-                # `terminal64.exe` install that the preflight (which
-                # matches conflicts by realpath-casefolded PATH, see
-                # `_preflight_refuse_if_already_running`) would have
-                # deliberately ignored anyway. Path-based isolation
-                # cannot attribute a path-less row to OUR target, and for
-                # a same-user research terminal our own target always
-                # exposes its path — so SKIPPING (never raising) this row
-                # does not meaningfully reopen the fail-open concern:
-                # failing closed here would instead hard-block every
-                # `launch()` system-wide whenever an unrelated elevated/
-                # other-user terminal sharing the same image name merely
-                # happens to be running. This is the one row shape that
-                # is legitimately dropped, not a general softening of
-                # this loop's fail-closed discipline.
-                continue
             try:
                 pid = int(pid_text.strip())
             except ValueError as exc:
@@ -691,6 +756,25 @@ class PowerShellProcessLister:
                     f"{exc}; refusing to silently drop a row that proves a "
                     "matching process is running."
                 ) from exc
+            # R2-F6 / C1 fix (apply `phase-2-concurrency-hardening`):
+            # an EMPTY/whitespace `ExecutablePath` is NORMAL, documented
+            # WMI behavior for `Win32_Process` (a process running as a
+            # different user, elevated, or exiting mid-scan) — NOT
+            # evidence of query corruption. R2-F6 originally SKIPPED
+            # (`continue`d) this row entirely here, reasoning that a
+            # path-less row can never be path-matched to our own target
+            # anyway. C1 (CONFIRMED HIGH, Judgment Day round 2):
+            # skipping it here made the row invisible EVEN WHEN it was
+            # actually reporting OUR OWN previously-spawned PID
+            # (transiently null-pathed) — the path-only preflight could
+            # then never see it, letting a second spawn proceed
+            # unchecked. The row is now SURFACED unconditionally, as
+            # `(pid, "")` — classification (own-via-tracked-PID vs.
+            # untracked-and-ignored) now happens one layer up, in
+            # `_preflight_refuse_if_already_running`, which alone knows
+            # the SPECIFIC target being launched (this function only
+            # ever sees the bare `image_name`, which may legitimately
+            # match several different real target paths).
             processes.append((pid, exe_path))
         return processes
 
@@ -706,42 +790,110 @@ class PowerShellProcessLister:
 # something to terminate (PR4, Phase 4c).
 _SPAWNED_PIDS: dict[str, set[int]] = {}
 
-# Module-level lock (fix `phase-2-tester-hardening`, F8; scope narrowed
-# by R2-F8): there is no mutual exclusion between the already-running-
-# terminal preflight check and the spawn+`_SPAWNED_PIDS` registration
-# that follows it — two concurrent `launch()` calls against the SAME
-# target could both pass the preflight (observing "nothing running
-# yet") before either has registered its own spawn, a TOCTOU on the
-# very check the preflight exists to make atomic. `launch()` holds this
-# lock across ONLY the FAST enumerate-and-classify half of
-# `_preflight_refuse_if_already_running()` — R2-F8 (both judges
-# CONFIRMED, one CRITICAL): the lock previously (mis)covered that
-# function's own up-to-`OWN_TERMINAL_WAIT_BOUND_SECONDS` (~30s)
-# own-pid wait too, serializing every OTHER launch()/compile() call for
-# up to that long, contradicting this very docstring's "brief window"
-# framing below. The bounded own-pid wait
-# (`_wait_for_own_match_or_refuse` / `_wait_for_own_pid_to_free`) now
-# runs entirely OUTSIDE the lock. `SubprocessRunner.run()` separately
-# re-acquires the SAME lock across ONLY the `Popen` spawn and
-# `_register_spawned_pid()` call — never across the bounded
-# `communicate()` process wait that follows, so a long-running spawned
-# process can never hold up a second, unrelated `launch()` call's own
-# preflight. The current design is single-caller in production — this
-# is defense in depth against a future concurrent caller, not a
-# reachable production race today (mirrors this module's other
-# belt-and-braces checks, e.g. `_refuse_if_not_own_spawn`).
+# GROUP 1 redesign (apply `phase-2-concurrency-hardening`, C2 fix,
+# Judgment Day round 2 CRITICAL finding): the single, module-wide
+# `_LAUNCH_LOCK` this used to be (fix `phase-2-tester-hardening`, F8;
+# scope narrowed by R2-F8) left a genuine TOCTOU gap — R2-F8 explicitly
+# released the lock BEFORE the bounded own-pid wait, and
+# `SubprocessRunner.run()` separately RE-ACQUIRED it only around its own
+# spawn+registration step. Two concurrent `launch()` calls against the
+# SAME target could both pass the preflight (observing "nothing running
+# yet") and both reach spawn before either had registered — a genuine,
+# CONFIRMED double-spawn, not just an "acknowledged residual" as the
+# old docstring here previously (mis)characterized it.
 #
-# ACKNOWLEDGED RESIDUAL: because a plain (non-reentrant) `Lock` cannot
-# be held continuously by `launch()` across the entire `runner.run()`
-# call without also blocking on the bounded process wait (the thing
-# this lock must NOT do), there is a window — now potentially spanning
-# the own-pid wait too, per R2-F8 above — between `launch()` releasing
-# the lock after the fast preflight check and `SubprocessRunner.run()`
-# re-acquiring it for spawn+registration. This is a deliberately
-# accepted, narrow residual for a single-caller-today design, not a
-# claim of perfect atomicity across that gap; it does not change the
-# no-kill/refuse-only invariant, and no deadlock is introduced.
-_LAUNCH_LOCK = threading.Lock()
+# Replaced with a PER-TARGET lock registry: every distinct executable
+# path gets its OWN lock (an `RLock` — see the R2-2 addendum just below
+# this paragraph), looked up via `_lock_for_target()` below. `launch()`
+# now acquires ONE target's lock at the very start and holds it,
+# unbroken, across preflight-classify + the bounded own-pid
+# wait + the spawn (`Popen`) + `_register_spawned_pid()` — releasing it
+# only once that whole check-then-act sequence has completed, and always
+# BEFORE the long `communicate()` backtest wait (see `SubprocessRunner
+# .run()`'s `on_spawned` parameter, which is how the release is threaded
+# through to the exact right moment). This makes the critical section
+# genuinely atomic per target: a second concurrent `launch()` call
+# against the SAME target cannot even begin its own preflight until the
+# first has fully spawned-and-registered (or refused). A concurrent
+# `launch()` call against a DIFFERENT target uses a DIFFERENT lock
+# object and is never blocked by this one at all — unlike the old single
+# global lock, unrelated targets no longer serialize against each other.
+# R2-2 (apply `phase-2-concurrency-hardening`, round 2 — latent
+# deadlock + false C3 invariant fix): per-target locks are
+# `threading.RLock`, not a plain `threading.Lock`. A plain `Lock` is
+# non-reentrant, and TWO real code paths legitimately re-acquire the
+# SAME target's lock on the SAME thread:
+#
+# 1. A caller that injects a real `SubprocessRunner` into `launch()`
+#    (`runner=SubprocessRunner()`, never a test double) — `launch()`
+#    holds `target_lock` across the ENTIRE `runner.run()` call (the
+#    `runner is not None` branch has no `on_spawned` hook to release it
+#    early), and `run()`'s own `finally` block calls
+#    `_unregister_spawned_pid()`, which itself acquires the SAME
+#    per-target lock. With a plain `Lock` this is an immediate
+#    same-thread deadlock (and a permanently leaked lock for that
+#    target, since `target_lock.release()` is never reached either).
+# 2. `_register_spawned_pid()` (below) now ALSO acquires the per-target
+#    lock around its own mutation, consistently with
+#    `_unregister_spawned_pid()` — but the production `launch()` path
+#    already holds that same lock when `_register_spawned_pid()` runs
+#    (via `SubprocessRunner.run()`'s `on_spawned` callback path), so
+#    that call site re-acquires it on the same thread too.
+#
+# `RLock` permits both same-thread re-acquisitions to proceed
+# immediately (a no-op re-entry, only released once the outermost
+# `release()`/context-manager exit runs) while still preserving the
+# ORIGINAL cross-thread mutual-exclusion guarantee this registry exists
+# for: a DIFFERENT thread attempting to acquire the same target's lock
+# still blocks exactly as before, unaffected by which lock type is
+# used — `RLock` only changes same-thread re-entrant behavior.
+#
+# R2-5 (apply `phase-2-concurrency-hardening`, round 2, SUGGESTION —
+# documentation only, no eviction added): `_TARGET_LOCKS` is
+# INTENTIONALLY UNBOUNDED — entries are created on first use
+# (`_lock_for_target()`) and NEVER removed for the lifetime of the
+# Python process. This is deliberately acceptable, not an oversight:
+# the key space is bounded in practice by the small, STATIC set of
+# distinct research-terminal (and derived MetaEditor) executable paths
+# this codebase ever launches — `config/terminals.yaml`'s `research`
+# terminals, a handful at most, never an unbounded/attacker-controlled
+# or per-request value — so this registry can never grow meaningfully
+# large over a process's lifetime. Do not add eviction/expiry here
+# without a genuine dynamic-target use case to justify the added
+# complexity.
+_TARGET_LOCKS_META_LOCK = threading.Lock()
+_TARGET_LOCKS: dict[str, threading.RLock] = {}
+
+
+def _lock_for_target(real_executable: str) -> threading.RLock:
+    """Return the single `threading.RLock` instance for
+    `real_executable` (keyed by the same `_casefold_normalized_path()`
+    normalization used everywhere else in this module for path
+    equality), creating it on first use.
+
+    `_TARGET_LOCKS_META_LOCK` guards ONLY the dict lookup/insert itself
+    — a brief, uncontended critical section — never the per-target lock
+    it returns, so looking up one target's lock can never be blocked by
+    another target's launch()/spawn() in progress.
+
+    `RLock`, not a plain `Lock` (R2-2 fix, apply
+    `phase-2-concurrency-hardening` round 2) — see this module's
+    `_TARGET_LOCKS` docstring above for the two same-thread
+    re-acquisition paths this closes (a caller-injected real
+    `SubprocessRunner`'s own `_unregister_spawned_pid` call, and
+    `_register_spawned_pid` now also locking, both of which run on a
+    thread that may already hold this exact lock via `launch()`).
+    Cross-thread mutual exclusion — the atomicity guarantee this
+    registry exists for — is completely unaffected: a different thread
+    still blocks on `.acquire()` exactly as it did with a plain
+    `Lock`."""
+    key = _casefold_normalized_path(real_executable)
+    with _TARGET_LOCKS_META_LOCK:
+        lock = _TARGET_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _TARGET_LOCKS[key] = lock
+        return lock
 
 
 def _casefold_normalized_path(path: str) -> str:
@@ -772,10 +924,35 @@ def _casefold_normalized_path(path: str) -> str:
 
 def _register_spawned_pid(exe_path: str, pid: int) -> None:
     """Record that THIS system itself spawned `pid` for `exe_path` —
-    the ONLY writer of `_SPAWNED_PIDS`. Called by
-    `SubprocessRunner.run()` right after `Popen` returns; never called
-    with a caller-supplied or foreign PID."""
-    _SPAWNED_PIDS.setdefault(_casefold_normalized_path(exe_path), set()).add(pid)
+    the ONLY writer of `_SPAWNED_PIDS` other than `_unregister_spawned_pid`
+    below. Called ONLY by `SubprocessRunner._spawn_and_register()`
+    right after `Popen` returns; never called with a caller-supplied
+    or foreign PID.
+
+    R2-2 fix (apply `phase-2-concurrency-hardening`, round 2 — false C3
+    invariant, CONFIRMED): C3 (round 1) claimed every call site was
+    ALREADY running under `real_executable`'s per-target lock and left
+    this function deliberately unlocked — false for the standalone
+    `run()` path (`on_spawned is None`), where the mutation ran under
+    `SubprocessRunner`'s own PER-INSTANCE lock instead, never the
+    per-target one, so a concurrent `launch()` preflight read (or the
+    per-target-locked `_unregister_spawned_pid`) was not actually
+    serialized against it. This function now ACQUIRES
+    `exe_path`'s per-target lock (`_lock_for_target()`) itself, around
+    the mutation, exactly like `_unregister_spawned_pid` below —
+    unconditionally, on every call site, so the stated invariant is now
+    genuinely true: ALL `_SPAWNED_PIDS` mutations/reads for a given
+    target are serialized by that target's single `RLock`, full stop.
+
+    Safe against the production `launch()` path re-acquiring this same
+    lock on the same thread (`SubprocessRunner.run()`'s `on_spawned`
+    callback path, where `launch()` already holds `target_lock` when
+    this runs) ONLY because that lock is now an `RLock`
+    (`_lock_for_target()`'s own docstring) — a plain `Lock` would
+    self-deadlock here."""
+    target_lock = _lock_for_target(exe_path)
+    with target_lock:
+        _SPAWNED_PIDS.setdefault(_casefold_normalized_path(exe_path), set()).add(pid)
 
 
 def _unregister_spawned_pid(exe_path: str, pid: int) -> None:
@@ -795,10 +972,34 @@ def _unregister_spawned_pid(exe_path: str, pid: int) -> None:
     Pruning on exit keeps `_SPAWNED_PIDS` accurate: it only ever
     contains PIDs of processes THIS module still believes may be
     running (bounded by the number of concurrently in-flight spawns,
-    never unboundedly growing)."""
-    tracked = _SPAWNED_PIDS.get(_casefold_normalized_path(exe_path))
-    if tracked is not None:
-        tracked.discard(pid)
+    never unboundedly growing).
+
+    C3 fix (apply `phase-2-concurrency-hardening`): ACQUIRES
+    `exe_path`'s per-target lock itself, briefly, around the
+    mutation — closing the CONFIRMED gap where a prior version of this
+    function mutated `_SPAWNED_PIDS` completely unlocked, so a
+    concurrent preflight for the same target could observe a
+    torn/mid-mutation state of the shared `set`.
+
+    R2-2 fix (round 2, latent A-2 deadlock): by the time this runs, the
+    caller's own held lock (if any) has USUALLY already been released
+    — the production `on_spawned`-callback path releases `launch()`'s
+    per-target lock right after registration, well before the
+    `communicate()` wait this function runs after. But a caller that
+    injects a real `SubprocessRunner` directly into `launch()`
+    (`runner=SubprocessRunner()`, the `runner is not None` branch,
+    which has no `on_spawned` hook) holds `target_lock` across `run()`'s
+    ENTIRE call — so this function's own `_lock_for_target()` acquire
+    HERE happens on a thread that ALREADY holds that exact lock. This
+    is now safe (and correct — same-thread re-entry, not a race)
+    because `_lock_for_target()` returns an `RLock`, not a plain
+    `Lock`; the same-thread re-acquire simply nests rather than
+    deadlocking, and cross-thread callers are unaffected."""
+    target_lock = _lock_for_target(exe_path)
+    with target_lock:
+        tracked = _SPAWNED_PIDS.get(_casefold_normalized_path(exe_path))
+        if tracked is not None:
+            tracked.discard(pid)
 
 
 def _is_own_tracked_pid(exe_path: str, pid: int) -> bool:
@@ -859,10 +1060,31 @@ def _preflight_refuse_if_already_running(
     `rtb-mt5/terminal-isolation-process-kill`).
 
     Queries `lister` (READ-ONLY enumeration) for every currently
-    running `image_name` process, keeps only the ones whose executable
-    path realpath-casefold-matches `real_executable` (a running process
-    for a DIFFERENT install never matches and is ignored entirely,
-    never touched), and then:
+    running `image_name` process and classifies each row:
+
+    - A row whose executable path realpath-casefold-matches
+      `real_executable` is a match for OUR target.
+    - C1 fix (apply `phase-2-concurrency-hardening`, CONFIRMED HIGH):
+      a row with an EMPTY/null executable path (`PowerShellProcessLister`
+      now surfaces these instead of silently dropping them — see its
+      own docstring) can never be path-matched directly. It is still
+      treated as a match for OUR target via a PID-FALLBACK: if its PID
+      is one `_is_own_tracked_pid` recognizes as OUR OWN previously
+      registered spawn for `real_executable` specifically, it IS a
+      match (the row is simply reporting a transient null path for a
+      process we know we started — e.g. exiting mid-scan). Only when
+      the PID is NOT one of our own tracked spawns is the row skipped
+      — an untracked, path-less row cannot be attributed to our
+      target at all (it is most likely an unrelated install sharing
+      the same bare image name), and failing closed on it would
+      hard-block `launch()` system-wide whenever any such unrelated
+      process happens to be running (R2-F6's original availability
+      concern, still honored).
+    - A row whose path is non-empty but does NOT match `real_executable`
+      is a DIFFERENT install entirely — never matches, never even
+      considered, left completely alone.
+
+    Having collected every match:
 
     - If ANY matching PID is FOREIGN (not one `_is_own_tracked_pid`
       recognizes as our own prior spawn), refuse IMMEDIATELY with
@@ -875,29 +1097,42 @@ def _preflight_refuse_if_already_running(
     - Else, if a matching PID IS one we spawned and track ourselves
       (a prior instance against the SAME executable, presumably still
       finishing up), returns `(pid, exe_path)` for it — this function
-      itself performs NO wait. R2-F8: the bounded, up-to-
-      `OWN_TERMINAL_WAIT_BOUND_SECONDS`-long poll-wait for that PID to
-      exit (`_wait_for_own_pid_to_free`) and the resulting refusal
-      (`ProcessLaunchError`, never the foreign subtype, still no kill)
-      are the CALLER's (`launch()`'s) responsibility, run OUTSIDE
-      `_LAUNCH_LOCK` — this function's own enumerate-and-classify work
-      is fast and stays under the lock, but holding the lock across an
-      up-to-30s wait would serialize every other launch()/compile()
-      call for that long, contradicting the lock's own narrow-critical-
-      section intent (see `_LAUNCH_LOCK`'s own docstring).
+      itself performs NO wait; `launch()` (GROUP 1 redesign, C2 fix)
+      calls `_wait_for_own_match_or_refuse()` for it WHILE STILL
+      HOLDING `real_executable`'s per-target lock (`_lock_for_target()`)
+      — unlike the OLD single-global-lock design, this is now correct:
+      it only serializes a concurrent launch() call against the SAME
+      target, never an unrelated one (which uses a different lock
+      object entirely).
     - If there is no match at all, this function returns `None` and
       `launch()` proceeds exactly as it did before PR4."""
     target = _casefold_normalized_path(real_executable)
-    matches = [
-        (pid, exe_path)
-        for pid, exe_path in lister.list_processes(image_name)
-        if _casefold_normalized_path(exe_path) == target
-    ]
+    matches: list[tuple[int, str]] = []
+    for pid, exe_path in lister.list_processes(image_name):
+        if exe_path:
+            if _casefold_normalized_path(exe_path) == target:
+                matches.append((pid, exe_path))
+            # else: a running process for a DIFFERENT install — never
+            # matches, ignored entirely, never touched.
+            continue
+        # C1 fix: an empty/null path row — PID-fallback against THIS
+        # specific target's own tracked spawns (see docstring above).
+        if _is_own_tracked_pid(real_executable, pid):
+            matches.append((pid, exe_path))
+        # else: untracked, path-less row — cannot be attributed to our
+        # target; skipped (preserves the R2-F6 availability fix).
+
     if not matches:
         return None
 
     foreign_matches = [
-        (pid, exe_path) for pid, exe_path in matches if not _is_own_tracked_pid(exe_path, pid)
+        (pid, exe_path)
+        for pid, exe_path in matches
+        # A match with an empty `exe_path` was ALREADY proven own-
+        # tracked (against `real_executable`) by the PID-fallback
+        # above — look ownership up against `real_executable` in that
+        # case, never against the empty string itself.
+        if not _is_own_tracked_pid(exe_path or real_executable, pid)
     ]
     if foreign_matches:
         pid, exe_path = foreign_matches[0]
@@ -916,12 +1151,24 @@ def _preflight_refuse_if_already_running(
 def _wait_for_own_match_or_refuse(
     pid: int, exe_path: str, *, real_executable: str, lister: ProcessLister, image_name: str
 ) -> None:
-    """Bounded-poll-wait (R2-F8: called OUTSIDE `_LAUNCH_LOCK`) for our
-    own previously-tracked `pid` (as returned by
-    `_preflight_refuse_if_already_running`) to exit, and refuse (a
-    plain `ProcessLaunchError`, never the foreign subtype, still no
-    kill) if it is STILL running once `OWN_TERMINAL_WAIT_BOUND_SECONDS`
-    expires."""
+    """Bounded-poll-wait for our own previously-tracked `pid` (as
+    returned by `_preflight_refuse_if_already_running`) to exit, and
+    refuse (a plain `ProcessLaunchError`, never the foreign subtype,
+    still no kill) if it is STILL running once
+    `OWN_TERMINAL_WAIT_BOUND_SECONDS` expires.
+
+    GROUP 1 redesign (apply `phase-2-concurrency-hardening`, C2 fix):
+    `launch()` now calls this WHILE STILL HOLDING `real_executable`'s
+    per-target lock (`_lock_for_target()`) — a deliberate reversal of
+    the prior R2-F8 design, which ran this wait OUTSIDE the (then
+    global, single) lock specifically to avoid serializing every OTHER
+    target's launch()/compile() call for up to
+    `OWN_TERMINAL_WAIT_BOUND_SECONDS`. With PER-TARGET locking that
+    concern no longer applies: holding this target's own lock across
+    its own wait only ever blocks a SECOND concurrent launch() call
+    against this SAME target (which is exactly the atomicity C2
+    requires), and never blocks a launch() call against any OTHER
+    target, which holds a completely different lock object."""
     if not _wait_for_own_pid_to_free(pid, lister=lister, image_name=image_name):
         raise ProcessLaunchError(
             f"our own previously-spawned process (PID {pid}, {exe_path!r}) "
@@ -1011,12 +1258,27 @@ def launch(
     one this system itself spawned and tracks) raises
     `ForeignTerminalRunningError` immediately — never killed, signaled,
     or waited on. Our OWN previously-tracked match is bounded-waited on
-    instead (R2-F8: this wait runs OUTSIDE `_LAUNCH_LOCK` — only the
-    fast enumerate-and-classify step that precedes it is held under the
-    lock), and only refused (plain `ProcessLaunchError`) if it is still
-    running once the bound expires (spec `tester-process-control`,
+    instead, and only refused (plain `ProcessLaunchError`) if it is
+    still running once the bound expires (spec `tester-process-control`,
     requirement "Preflight Detects An Already-Running Terminal And
     Refuses"; incident Engram `rtb-mt5/terminal-isolation-process-kill`).
+
+    GROUP 1 redesign (apply `phase-2-concurrency-hardening`, C2 fix,
+    Judgment Day round 2 CRITICAL finding): the already-running-terminal
+    preflight-classify step, the bounded own-pid wait, and the spawn
+    (`Popen`) + PID-registration step are now ONE unbroken critical
+    section, serialized per TARGET executable (`_lock_for_target()`) —
+    acquired once at the very start of this function, released exactly
+    once, either by `SubprocessRunner.run()`'s `on_spawned` callback
+    (production path — released immediately after registration, still
+    well BEFORE the long `communicate()` backtest wait) or by this
+    function's own `finally` below (every other path: a refusal before
+    spawn, or a caller-injected test `runner`). This closes the prior
+    TOCTOU gap in which two concurrent `launch()` calls against the SAME
+    target could both pass the preflight and both spawn — see
+    `_TARGET_LOCKS`'s own module-level docstring for the full history. A
+    concurrent `launch()` call against a DIFFERENT target acquires a
+    DIFFERENT lock object and is never blocked by this one.
     """
     if not isinstance(approved, ApprovedTarget):
         raise TypeError(
@@ -1039,45 +1301,84 @@ def launch(
         process_lister if process_lister is not None else PowerShellProcessLister()
     )
     image_name = Path(real_executable).name
-    # F8/R2-F8: held across the FAST enumerate-and-classify preflight
-    # step ONLY, never across the bounded (up to
-    # `OWN_TERMINAL_WAIT_BOUND_SECONDS`, ~30s) own-pid wait that may
-    # follow it — `SubprocessRunner.run()` (the production runner)
-    # re-acquires this SAME lock around its own spawn+registration step
-    # below, forming the two halves of one check-then-act critical
-    # section (see `_LAUNCH_LOCK`'s own docstring for the acknowledged
-    # residual gap between the two). R2-F8: the lock was previously
-    # (mis)held across the ENTIRE preflight, including the own-pid wait
-    # — serializing every other launch()/compile() call for up to ~30s,
-    # contradicting this lock's own narrow-critical-section intent. The
-    # lock is released immediately after the fast check below; the wait
-    # (if any) runs unlocked, and only its outcome (refuse or proceed)
-    # determines whether `launch()` continues on to spawn.
-    with _LAUNCH_LOCK:
+
+    # C2 fix: acquired ONCE, on this thread, and held as ONE critical
+    # section across preflight-classify + bounded own-pid wait + spawn
+    # + registration (see this function's own docstring above). Never
+    # re-acquired on this thread — `_release_target_lock_once()` below
+    # is the ONLY release path, guarded by `lock_released` so it is
+    # safe to call more than once (e.g. from both
+    # `SubprocessRunner.run()`'s `on_spawned` callback AND this
+    # function's own outer `finally`).
+    target_lock = _lock_for_target(real_executable)
+    lock_released = False
+
+    def _release_target_lock_once() -> None:
+        nonlocal lock_released
+        if not lock_released:
+            lock_released = True
+            target_lock.release()
+
+    target_lock.acquire()
+    try:
         own_match = _preflight_refuse_if_already_running(
             real_executable,
             lister=effective_lister,
             image_name=image_name,
         )
-    if own_match is not None:
-        pid, exe_path = own_match
-        _wait_for_own_match_or_refuse(
-            pid,
-            exe_path,
-            real_executable=real_executable,
-            lister=effective_lister,
-            image_name=image_name,
-        )
+        if own_match is not None:
+            pid, exe_path = own_match
+            # C2 fix: called WHILE STILL HOLDING `target_lock` — see
+            # `_wait_for_own_match_or_refuse`'s own docstring for why
+            # this is correct (and safe) under per-target locking,
+            # unlike under the old single global lock.
+            _wait_for_own_match_or_refuse(
+                pid,
+                exe_path,
+                real_executable=real_executable,
+                lister=effective_lister,
+                image_name=image_name,
+            )
 
-    job_dir = (Path(cwd) if cwd is not None else Path(jobs_root) / str(uuid.uuid4())).absolute()
-    job_dir.mkdir(parents=True, exist_ok=True)
+        job_dir = (
+            Path(cwd) if cwd is not None else Path(jobs_root) / str(uuid.uuid4())
+        ).absolute()
+        job_dir.mkdir(parents=True, exist_ok=True)
 
-    active_runner: ProcessRunner = runner if runner is not None else SubprocessRunner()
-    command = [real_executable, *args]
-    if portable:
-        command.append("/portable")
+        command = [real_executable, *args]
+        if portable:
+            command.append("/portable")
 
-    result = active_runner.run(command, cwd=job_dir, timeout=timeout)
+        if runner is not None:
+            # Caller-injected runner (every FakeRunner-based test in
+            # this codebase): `run()` is a single, OPAQUE call with no
+            # `on_spawned` hook wired in — `target_lock` is held across
+            # the ENTIRE call and released right after, in a `finally`
+            # so it is never leaked held even if `run()` raises. This
+            # is safe/harmless for every existing caller: a test double
+            # never performs a genuinely long-running wait the way the
+            # real `communicate()` below does.
+            try:
+                result = runner.run(command, cwd=job_dir, timeout=timeout)
+            finally:
+                _release_target_lock_once()
+        else:
+            active_runner = SubprocessRunner()
+            # Production path: `on_spawned` is how `target_lock` gets
+            # released at exactly the right moment — right after
+            # `Popen` + `_register_spawned_pid()`, still inside
+            # `SubprocessRunner.run()`, well BEFORE its own bounded
+            # `communicate()` wait begins.
+            result = active_runner.run(
+                command, cwd=job_dir, timeout=timeout, on_spawned=_release_target_lock_once
+            )
+    finally:
+        # Safety net: releases `target_lock` if it was never released
+        # above at all — e.g. the preflight/own-pid-wait raised before
+        # ever reaching the spawn step. A no-op (via `lock_released`)
+        # on every other path, where the lock was already released by
+        # one of the two branches above.
+        _release_target_lock_once()
 
     if result.timed_out:
         raise ProcessLaunchError(
