@@ -816,6 +816,38 @@ class TestEvidenceTablesAreOnePerCandidateEvenUnderReplace:
         assert count == 1
 
 
+class TestCandidatesCannotBeBornApprovedForDemo:
+    """F3 regression: a raw `INSERT INTO candidates` carrying an
+    already-terminal `state='APPROVED_FOR_DEMO'` is aborted by migration
+    002's `candidates_insert_must_be_initial_state` BEFORE INSERT trigger
+    -- a candidate can never be born straight into the approved state,
+    bypassing the freeze gate and its `approved_packages` structural
+    lock. Mirrors `test_storage_campaigns.py`'s
+    `TestCandidateInsertMustBeInitialState`, pinned here to this specific
+    terminal state."""
+
+    def test_raw_insert_born_approved_for_demo_is_rejected(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_born_approved")
+        conn.commit()
+
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO candidates (campaign_id, candidate_id, state, params_json, "
+                "generation, optimization_passes, parameter_count, complexity_score, "
+                "created_at_utc) VALUES (?, 'cand_born_approved', 'APPROVED_FOR_DEMO', "
+                "'{}', 1, 0, 5, 1.0, '2020-01-01T00:00:00Z')",
+                (campaign.id,),
+            )
+
+        count = conn.execute(
+            "SELECT COUNT(*) FROM candidates WHERE candidate_id = ?",
+            ("cand_born_approved",),
+        ).fetchone()[0]
+        assert count == 0
+
+
 class TestCandidateRejectedIsTerminalAtDbLayer:
     """Full-review residual: `candidates_no_reopen_after_rejected` makes
     CANDIDATE_REJECTED structurally terminal for candidates (mirroring

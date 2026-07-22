@@ -44,7 +44,7 @@ from rtb.storage.campaigns import (
     TransitionLogRepository,
     WalkForwardResultRepository,
 )
-from rtb.storage.repositories import StrategyRepository
+from rtb.storage.repositories import BacktestRepository, Strategy, StrategyRepository
 
 _LIMITS = {
     "max_candidates": 1000,
@@ -111,6 +111,24 @@ def _make_strategy(conn: sqlite3.Connection, *, strategy_id: str, version: int =
     )
 
 
+def _make_backtest(conn: sqlite3.Connection, *, strategy: Strategy, run_hash: str):
+    """Create a real `backtests` row carrying `strategy`'s exact versioned
+    identity -- so an `oos_results` row can be linked to it (F1 tests)."""
+    return BacktestRepository(conn).create(
+        run_hash=run_hash,
+        strategy_id=strategy.strategy_id,
+        strategy_version=strategy.version,
+        magic_number=strategy.magic_number,
+        symbol=strategy.symbol,
+        timeframe=strategy.timeframe,
+        ingested_at_utc="2020-01-05T00:00:00Z",
+        total_net_profit=100.0,
+        gross_profit=200.0,
+        gross_loss=-100.0,
+        total_trades=10,
+    )
+
+
 def _make_campaign(conn: sqlite3.Connection, *, campaign_id: str):
     return CampaignRepository(conn).create(
         campaign_id=campaign_id,
@@ -132,6 +150,7 @@ def _make_candidate_at_monte_carlo_passed(
     *,
     candidate_id: str,
     lineage_strategy_id: str | None,
+    backtest_id: int | None = None,
 ):
     """Correctly-staged raw staircase (change
     `state-machine-structural-hardening`): advance a fresh candidate all
@@ -180,8 +199,8 @@ def _make_candidate_at_monte_carlo_passed(
     conn.execute("UPDATE candidates SET state = 'OPTIMIZED' WHERE id = ?", (candidate.id,))
     conn.execute(
         "INSERT INTO oos_results (campaign_id, candidate_id, backtest_id, passed, "
-        "metrics_json, recorded_at_utc) VALUES (?, ?, NULL, 1, '{}', '2020-01-01T00:00:00Z')",
-        (campaign_row_id, candidate.id),
+        "metrics_json, recorded_at_utc) VALUES (?, ?, ?, 1, '{}', '2020-01-01T00:00:00Z')",
+        (campaign_row_id, candidate.id, backtest_id),
     )
     conn.execute(
         "UPDATE candidates SET state = 'OUT_OF_SAMPLE_PASSED' WHERE id = ?", (candidate.id,)
@@ -463,6 +482,220 @@ class TestIdentityGuard:
 
         reloaded = CandidateRepository(conn).get(candidate.candidate_id)
         assert reloaded.state == CandidateState.MONTE_CARLO_PASSED.value
+
+
+class TestVersionedIdentityGuard:
+    """F1: guard 0.5 pins only the `strategy_id` business key. When the
+    OOS evidence is backtest-linked, `_validate_approval_evidence()`
+    ADDITIONALLY binds the supplied strategy's full versioned identity
+    (version/magic_number/symbol/timeframe) to the backtest the evidence
+    was produced under -- a same-`strategy_id`-but-wrong-VERSION strategy
+    is refused with no mutation; the correct version freezes; a
+    backtest-less OOS row still freezes on the strategy_id business key
+    alone (documented residual limitation)."""
+
+    def test_wrong_version_backtest_linked_oos_rejected_no_mutation(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        strategy_v1 = StrategyRepository(conn).register(
+            strategy_id="strat_ver_guard",
+            version=1,
+            magic_number=next(_next_magic),
+            symbol="EURUSD",
+            timeframe="M15",
+            created_at_utc="2020-01-01T00:00:00Z",
+        )
+        # A DIFFERENT version of the SAME strategy_id -- globally-unique
+        # new magic_number, same business key, divergent versioned
+        # identity. Guard 0.5 (strategy_id-only) passes for this object.
+        strategy_v2 = StrategyRepository(conn).register(
+            strategy_id="strat_ver_guard",
+            version=2,
+            magic_number=next(_next_magic),
+            symbol="EURUSD",
+            timeframe="M15",
+            created_at_utc="2020-01-02T00:00:00Z",
+        )
+        assert strategy_v2.magic_number != strategy_v1.magic_number
+        campaign = _make_campaign(conn, campaign_id="camp_ver_guard")
+        backtest = _make_backtest(conn, strategy=strategy_v1, run_hash="run_ver_guard")
+        candidate = _make_candidate_at_monte_carlo_passed(
+            conn,
+            campaign.id,
+            candidate_id="cand_ver_guard",
+            lineage_strategy_id="strat_ver_guard",
+            backtest_id=backtest.id,
+        )
+
+        with pytest.raises(IncompleteApprovalEvidenceError):
+            freeze_approved_package(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                strategy=strategy_v2,
+                code_sha256=_VALID_CODE_SHA256,
+                usage=_SAFE_USAGE,
+                now_utc="2020-06-01T00:00:00Z",
+            )
+
+        reloaded = CandidateRepository(conn).get(candidate.candidate_id)
+        assert reloaded.state == CandidateState.MONTE_CARLO_PASSED.value
+        assert ApprovedPackageRepository(conn).get(candidate.id) is None
+
+    def test_correct_version_backtest_linked_oos_freezes(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        strategy = StrategyRepository(conn).register(
+            strategy_id="strat_ver_ok",
+            version=1,
+            magic_number=next(_next_magic),
+            symbol="EURUSD",
+            timeframe="M15",
+            created_at_utc="2020-01-01T00:00:00Z",
+        )
+        campaign = _make_campaign(conn, campaign_id="camp_ver_ok")
+        backtest = _make_backtest(conn, strategy=strategy, run_hash="run_ver_ok")
+        candidate = _make_candidate_at_monte_carlo_passed(
+            conn,
+            campaign.id,
+            candidate_id="cand_ver_ok",
+            lineage_strategy_id="strat_ver_ok",
+            backtest_id=backtest.id,
+        )
+
+        updated, package = freeze_approved_package(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            strategy=strategy,
+            code_sha256=_VALID_CODE_SHA256,
+            usage=_SAFE_USAGE,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+
+        assert updated.state == CandidateState.APPROVED_FOR_DEMO.value
+        assert ApprovedPackageRepository(conn).get(candidate.id) is not None
+
+    def test_backtest_less_oos_still_freezes_documented_residual(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        # `_full_setup`'s candidate carries a backtest-less (NULL
+        # backtest_id) OOS row, so the versioned-identity binding does not
+        # apply -- only the strategy_id business key is verified, and the
+        # freeze succeeds (documented residual limitation).
+        strategy, campaign, candidate = _full_setup(conn, suffix="ver_none")
+
+        updated, _package = freeze_approved_package(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            strategy=strategy,
+            code_sha256=_VALID_CODE_SHA256,
+            usage=_SAFE_USAGE,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+
+        assert updated.state == CandidateState.APPROVED_FOR_DEMO.value
+        assert ApprovedPackageRepository(conn).get(candidate.id) is not None
+
+    def test_only_timeframe_divergent_rejected_isolates_field(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        # Field-isolation: build a `strategy` object that matches the
+        # backtest on EVERY identity field EXCEPT `timeframe` (same
+        # strategy_id -> guard 0.5 passes; same magic_number/version/symbol
+        # -> those three do not trip F1), so the rejection is attributable
+        # to `timeframe` ALONE. A regression that dropped only the timeframe
+        # comparison would let this freeze succeed.
+        registered = StrategyRepository(conn).register(
+            strategy_id="strat_iso_tf",
+            version=1,
+            magic_number=next(_next_magic),
+            symbol="EURUSD",
+            timeframe="M15",
+            created_at_utc="2020-01-01T00:00:00Z",
+        )
+        campaign = _make_campaign(conn, campaign_id="camp_iso_tf")
+        backtest = _make_backtest(conn, strategy=registered, run_hash="run_iso_tf")
+        candidate = _make_candidate_at_monte_carlo_passed(
+            conn,
+            campaign.id,
+            candidate_id="cand_iso_tf",
+            lineage_strategy_id="strat_iso_tf",
+            backtest_id=backtest.id,
+        )
+        divergent = Strategy(
+            id=registered.id,
+            strategy_id=registered.strategy_id,
+            version=registered.version,
+            magic_number=registered.magic_number,
+            symbol=registered.symbol,
+            timeframe="H1",  # the ONE divergent field
+            created_at_utc=registered.created_at_utc,
+        )
+
+        with pytest.raises(IncompleteApprovalEvidenceError) as excinfo:
+            freeze_approved_package(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                strategy=divergent,
+                code_sha256=_VALID_CODE_SHA256,
+                usage=_SAFE_USAGE,
+                now_utc="2020-06-01T00:00:00Z",
+            )
+        message = str(excinfo.value)
+        assert "timeframe" in message
+        for other in ("version", "magic_number", "symbol"):
+            assert f"{other} (strategy=" not in message
+        assert ApprovedPackageRepository(conn).get(candidate.id) is None
+
+    def test_only_symbol_divergent_rejected_isolates_field(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        # Same field-isolation shape as above, for `symbol` alone.
+        registered = StrategyRepository(conn).register(
+            strategy_id="strat_iso_sym",
+            version=1,
+            magic_number=next(_next_magic),
+            symbol="EURUSD",
+            timeframe="M15",
+            created_at_utc="2020-01-01T00:00:00Z",
+        )
+        campaign = _make_campaign(conn, campaign_id="camp_iso_sym")
+        backtest = _make_backtest(conn, strategy=registered, run_hash="run_iso_sym")
+        candidate = _make_candidate_at_monte_carlo_passed(
+            conn,
+            campaign.id,
+            candidate_id="cand_iso_sym",
+            lineage_strategy_id="strat_iso_sym",
+            backtest_id=backtest.id,
+        )
+        divergent = Strategy(
+            id=registered.id,
+            strategy_id=registered.strategy_id,
+            version=registered.version,
+            magic_number=registered.magic_number,
+            symbol="GBPUSD",  # the ONE divergent field
+            timeframe=registered.timeframe,
+            created_at_utc=registered.created_at_utc,
+        )
+
+        with pytest.raises(IncompleteApprovalEvidenceError) as excinfo:
+            freeze_approved_package(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                strategy=divergent,
+                code_sha256=_VALID_CODE_SHA256,
+                usage=_SAFE_USAGE,
+                now_utc="2020-06-01T00:00:00Z",
+            )
+        message = str(excinfo.value)
+        assert "symbol" in message
+        for other in ("version", "magic_number", "timeframe"):
+            assert f"{other} (strategy=" not in message
+        assert ApprovedPackageRepository(conn).get(candidate.id) is None
 
 
 class TestCodeSha256FormatGuard:

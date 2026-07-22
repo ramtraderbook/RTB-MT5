@@ -26,15 +26,24 @@ campaign untouched, unlike the three statistical gates' FAIL path.
      -- else `CandidateOwnershipError`, no mutation (mirrors
      `montecarlo_gate`/`sensitivity_gate`'s own guard 0). PURE, no DB
      access.
-  0.5. Identity guard: `candidate.lineage_strategy_id` MUST equal
-     `strategy.strategy_id` (and not be `None`) -- else
+  0.5. Identity guard (business-key layer): `candidate.lineage_strategy_
+     id` MUST equal `strategy.strategy_id` (and not be `None`) -- else
      `IncompleteApprovalEvidenceError`, no mutation. PURE, no DB
-     access. Without this, a package could be frozen binding the WRONG
-     strategy row's identity (magic_number/symbol/timeframe) into the
-     manifest. This is a cheap, fail-fast pre-check on the
-     caller-supplied `candidate` argument only -- it is NOT the
-     authoritative identity check; step 4(c.5) below re-verifies the
-     same condition against the freshly re-read row inside the
+     access. This pins only the strategy_id BUSINESS KEY, not the
+     versioned identity (version/magic_number/symbol/timeframe): on its
+     own it would still let a same-`strategy_id`-but-wrong-VERSION
+     `strategy` bind a divergent identity into the manifest. The
+     versioned identity is pinned separately, in step 2's evidence read
+     (F1): when the OOS evidence is backtest-linked, that guard
+     additionally requires `strategy`'s version/magic_number/symbol/
+     timeframe to match the backtest the evidence was produced under.
+     When the OOS evidence has NO backtest link, only this strategy_id
+     business key is verified (documented residual limitation, same
+     spirit as `hash_ea_source`'s own documented no-archival limitation).
+     This is also a cheap, fail-fast pre-check on the caller-supplied
+     `candidate` argument only -- it is NOT the authoritative
+     strategy_id check; step 4(c.5) below re-verifies the same
+     strategy_id condition against the freshly re-read row inside the
      transaction, immediately before the manifest is built, and it is
      THAT re-check which actually gates the freeze (Judgment Day
      round-2 Fix 2: a stale caller-supplied `candidate` could otherwise
@@ -79,14 +88,18 @@ campaign untouched, unlike the three statistical gates' FAIL path.
        b. Re-reads the candidate's FULL current row (not just `state`)
           fresh from `conn` and requires `state == MONTE_CARLO_PASSED`
           -- else `IllegalTransitionError`, no mutation.
-       b.5. Re-verifies the identity guard (see step 0.5 above) against
-          THIS freshly re-read candidate row -- the same one the
-          manifest is built from in step (d) below -- else
+       b.5. Re-verifies the strategy_id business-key guard (see step 0.5
+          above) against THIS freshly re-read candidate row -- the same
+          one the manifest is built from in step (d) below -- else
           `IncompleteApprovalEvidenceError`, no mutation (Judgment Day
-          round-2 Fix 2). This is the AUTHORITATIVE identity check;
+          round-2 Fix 2). This is the AUTHORITATIVE strategy_id check;
           step 0.5's pre-check on the caller-supplied `candidate`
           argument is only a fail-fast convenience ahead of the
-          transaction and evidence read.
+          transaction and evidence read. It re-checks only the
+          strategy_id business key -- the versioned identity is pinned
+          separately, once, in step 2's backtest-linked evidence read
+          (F1), against the persisted OOS backtest rather than the
+          candidate row.
        c. Looks up `(MONTE_CARLO_PASSED, APPROVED_FOR_DEMO)` in
           `rtb.campaign.states.CANDIDATE_TRANSITIONS` -- else
           `IllegalTransitionError`, no mutation.
@@ -156,6 +169,7 @@ from rtb.campaign.errors import (
     CandidateOwnershipError,
     IllegalTransitionError,
     IncompleteApprovalEvidenceError,
+    StaleCandidateStateError,
 )
 from rtb.campaign.limits import CampaignUsage, enforce_campaign_limits
 from rtb.campaign.manifest import (
@@ -181,7 +195,7 @@ from rtb.storage.campaigns import (
     WalkForwardResultRepository,
 )
 from rtb.storage.db import transaction
-from rtb.storage.repositories import Strategy
+from rtb.storage.repositories import BacktestRepository, Strategy
 
 __all__ = ["freeze_approved_package"]
 
@@ -191,6 +205,7 @@ def _validate_approval_evidence(
     *,
     campaign: Campaign,
     candidate: Candidate,
+    strategy: Strategy,
 ) -> tuple[OOSResult, WalkForwardResultRecord, SensitivityResultRecord, MonteCarloResultRecord]:
     """Read all FOUR upstream evidence rows FRESH from `conn` -- OUTSIDE
     any transaction -- and require each to be present and `passed=1`;
@@ -199,13 +214,64 @@ def _validate_approval_evidence(
     missing/failed/mis-bound row, no mutation performed. PURE reads
     only -- never an INSERT/UPDATE/DELETE against any of these four
     tables (spec requirement "OOS Write-Once Lock and Evidence Tables
-    Preserved")."""
+    Preserved").
+
+    When the OOS evidence is backtest-linked (`oos.backtest_id is not
+    None`), this ALSO verifies the caller-supplied `strategy`'s full
+    versioned identity (version/magic_number/symbol/timeframe) against
+    the backtest the OOS evidence was actually produced under (F1): the
+    strategy_id business-key match checked by
+    `freeze_approved_package()`'s guard 0.5 does NOT pin the version, so
+    a same-`strategy_id`-but-wrong-version `strategy` could otherwise
+    freeze a package whose frozen identity diverges from the version the
+    candidate's evidence was measured under. When the OOS evidence has
+    no backtest link (`oos.backtest_id is None`), only that strategy_id
+    business key is verified upstream (documented residual limitation)."""
     oos = OOSResultRepository(conn).get(campaign.id)
     if oos is None or oos.candidate_id != candidate.id or not oos.passed:
         raise IncompleteApprovalEvidenceError(
             f"candidate {candidate.candidate_id!r} is missing a same-candidate, "
             "passed=1 oos_results row -- approved-package freeze refused"
         )
+
+    if oos.backtest_id is not None:
+        try:
+            backtest = BacktestRepository(conn).get(oos.backtest_id)
+        except KeyError:
+            raise IncompleteApprovalEvidenceError(
+                f"candidate {candidate.candidate_id!r}'s OOS evidence references "
+                f"backtest id {oos.backtest_id!r} which no longer exists -- refusing "
+                "to freeze"
+            ) from None
+        mismatches = [
+            (field, strat_value, bt_value)
+            for field, strat_value, bt_value in (
+                # strategy_id is redundant in practice (magic_number is globally
+                # UNIQUE across strategies and every backtest's identity tuple is
+                # validated against a registered strategy at ingest, so a matching
+                # magic_number already implies a matching strategy_id) -- included
+                # anyway so F1 is a complete, self-contained identity pin that does
+                # not silently depend on that external uniqueness invariant holding.
+                ("strategy_id", strategy.strategy_id, backtest.strategy_id),
+                ("version", strategy.version, backtest.strategy_version),
+                ("magic_number", strategy.magic_number, backtest.magic_number),
+                ("symbol", strategy.symbol, backtest.symbol),
+                ("timeframe", strategy.timeframe, backtest.timeframe),
+            )
+            if strat_value != bt_value
+        ]
+        if mismatches:
+            detail = "; ".join(
+                f"{field} (strategy={strat_value!r}, backtest={bt_value!r})"
+                for field, strat_value, bt_value in mismatches
+            )
+            raise IncompleteApprovalEvidenceError(
+                f"candidate {candidate.candidate_id!r}'s supplied strategy identity "
+                f"does not match backtest id {oos.backtest_id!r}, which the OOS "
+                f"evidence was produced under -- mismatched: {detail}: refusing to "
+                "freeze a package whose strategy identity does not match the version "
+                "the candidate's OOS evidence was produced under"
+            )
 
     walk_forward = WalkForwardResultRepository(conn).get(candidate.id)
     if walk_forward is None or not walk_forward.passed:
@@ -269,8 +335,8 @@ def freeze_approved_package(
         raise IncompleteApprovalEvidenceError(
             f"candidate {candidate.candidate_id!r}'s lineage_strategy_id "
             f"({candidate.lineage_strategy_id!r}) does not match strategy "
-            f"{strategy.strategy_id!r}: refusing to freeze a package bound to the "
-            "wrong strategy identity"
+            f"{strategy.strategy_id!r}: refusing to freeze a package whose strategy_id "
+            "business key does not match the supplied strategy"
         )
 
     validate_code_sha256(code_sha256)
@@ -287,7 +353,7 @@ def freeze_approved_package(
         )
 
     oos, walk_forward, sensitivity, monte_carlo = _validate_approval_evidence(
-        conn, campaign=campaign, candidate=candidate
+        conn, campaign=campaign, candidate=candidate, strategy=strategy
     )
 
     # STANDALONE step, OUTSIDE and BEFORE the atomic block below -- see
@@ -337,16 +403,20 @@ def freeze_approved_package(
         # so it reflects exactly what is committed.
         fresh_candidate = Candidate(*candidate_row)
 
-        # Judgment Day round-2 Fix 2: re-verify the identity guard against
-        # THIS freshly re-read row -- the same one the manifest below is
-        # built from -- not merely the caller-supplied `candidate`
-        # argument checked in guard 0.5 above. A stale caller-supplied
-        # candidate could carry a `lineage_strategy_id` that happens to
-        # pass guard 0.5 while the persisted row's own lineage has since
-        # diverged; failing this re-check closed, with no mutation,
-        # before the manifest is ever built, closes that TOCTOU exactly
-        # like the manifest-source fix above closes it for the rest of
-        # the candidate's fields.
+        # Judgment Day round-2 Fix 2: re-verify the strategy_id business-key
+        # guard against THIS freshly re-read row -- the same one the
+        # manifest below is built from -- not merely the caller-supplied
+        # `candidate` argument checked in guard 0.5 above. A stale
+        # caller-supplied candidate could carry a `lineage_strategy_id`
+        # that happens to pass guard 0.5 while the persisted row's own
+        # lineage has since diverged; failing this re-check closed, with no
+        # mutation, before the manifest is ever built, closes that TOCTOU
+        # exactly like the manifest-source fix above closes it for the rest
+        # of the candidate's fields. This re-check pins only the
+        # strategy_id business key; the versioned identity
+        # (version/magic_number/symbol/timeframe) is pinned separately, in
+        # `_validate_approval_evidence()`'s backtest-linked branch (F1),
+        # against the persisted OOS backtest.
         if fresh_candidate.lineage_strategy_id is None or (
             fresh_candidate.lineage_strategy_id != strategy.strategy_id
         ):
@@ -354,7 +424,8 @@ def freeze_approved_package(
                 f"candidate {fresh_candidate.candidate_id!r}'s freshly re-read "
                 f"lineage_strategy_id ({fresh_candidate.lineage_strategy_id!r}) does "
                 f"not match strategy {strategy.strategy_id!r}: refusing to freeze a "
-                "package bound to the wrong strategy identity"
+                "package whose strategy_id business key does not match the supplied "
+                "strategy"
             )
 
         current = CandidateState.MONTE_CARLO_PASSED
@@ -390,9 +461,22 @@ def freeze_approved_package(
             recorded_at_utc=now_utc,
         )
 
-        conn.execute(
-            "UPDATE candidates SET state = ? WHERE id = ?", (target.value, candidate.id)
+        # F4: compare-and-swap the candidate UPDATE, asserting exactly one
+        # row changed. The fresh in-transaction re-read above already guards
+        # `state`; this CAS makes the WRITE itself atomic against a
+        # concurrent change between that re-read and this UPDATE (belt-and-
+        # suspenders). Raising inside this transaction rolls the
+        # `approved_packages` insert back too.
+        cursor = conn.execute(
+            "UPDATE candidates SET state = ? WHERE id = ? AND state = ? AND campaign_id = ?",
+            (target.value, candidate.id, current.value, campaign.id),
         )
+        if cursor.rowcount != 1:
+            raise StaleCandidateStateError(
+                f"candidate {candidate.candidate_id!r} was not in expected state "
+                f"{current.value!r} owned by campaign {campaign.campaign_id!r} at freeze "
+                "write time (concurrent modification or ownership mismatch): freeze refused"
+            )
         TransitionLogRepository(conn).append(
             campaign_id=campaign.id,
             candidate_id=candidate.id,

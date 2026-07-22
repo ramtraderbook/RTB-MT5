@@ -808,3 +808,78 @@ class TestApprovedPackageRepository:
         candidate = _make_candidate(conn, campaign.id, candidate_id="cand_007_none")
 
         assert ApprovedPackageRepository(conn).get(candidate.id) is None
+
+
+class TestApprovedPackagesOnePerCandidateEvenUnderReplace:
+    """F2 regression: `approved_packages_one_per_candidate` (BEFORE
+    INSERT) blocks an `INSERT OR REPLACE INTO approved_packages`
+    targeting a candidate_id that ALREADY has a package row -- even on an
+    attacker's own connection with `PRAGMA recursive_triggers = OFF`,
+    where REPLACE's implicit DELETE half would NOT fire the migration-007
+    `approved_packages_no_delete` BEFORE DELETE trigger. A BEFORE INSERT
+    trigger fires on REPLACE's insert half regardless of that pragma, so
+    its RAISE(ABORT) backs out the whole statement and the original,
+    write-once package row is left byte-identical (mirrors
+    `TestEvidenceTablesAreOnePerCandidateEvenUnderReplace` in
+    `test_storage_schema_migration_008.py`). This test MUST fail if the
+    `approved_packages_one_per_candidate` trigger were removed: without
+    it, the REPLACE would silently delete-and-reinsert a forged row."""
+
+    def test_insert_or_replace_existing_package_refused_with_recursive_triggers_off(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_replace_pkg")
+        candidate = _make_candidate_at_monte_carlo_passed(
+            conn, campaign.id, candidate_id="cand_replace_pkg"
+        )
+        # A legitimate, write-once package row (full evidence chain seeded
+        # by the staircase above satisfies the insert-side evidence guard),
+        # then drive the candidate to APPROVED_FOR_DEMO via the structural
+        # lock's insert-before-update ordering.
+        original = ApprovedPackageRepository(conn).insert(
+            candidate_id=candidate.id,
+            manifest_json='{"manifest_version":1}',
+            code_sha256=_valid_hex(),
+            package_sha256=_valid_hex("b"),
+            recorded_at_utc="2020-06-01T00:00:00Z",
+        )
+        conn.execute(
+            "UPDATE candidates SET state = 'APPROVED_FOR_DEMO' WHERE id = ?", (candidate.id,)
+        )
+        conn.commit()
+
+        _PKG_COLUMNS = (
+            "id, candidate_id, manifest_json, code_sha256, package_sha256, recorded_at_utc"
+        )
+        before = conn.execute(
+            f"SELECT {_PKG_COLUMNS} FROM approved_packages WHERE candidate_id = ?",
+            (candidate.id,),
+        ).fetchone()
+
+        # Attacker's own connection: recursive_triggers OFF, so REPLACE's
+        # implicit DELETE would NOT fire approved_packages_no_delete.
+        conn.execute("PRAGMA recursive_triggers = OFF")
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT OR REPLACE INTO approved_packages (candidate_id, manifest_json, "
+                "code_sha256, package_sha256, recorded_at_utc) VALUES (?, ?, ?, ?, ?)",
+                (
+                    candidate.id,
+                    '{"forged":true}',
+                    _valid_hex("c"),
+                    _valid_hex("d"),
+                    "2021-01-01T00:00:00Z",
+                ),
+            )
+        conn.rollback()
+
+        after = conn.execute(
+            f"SELECT {_PKG_COLUMNS} FROM approved_packages WHERE candidate_id = ?",
+            (candidate.id,),
+        ).fetchone()
+        assert after == before
+        assert after[0] == original.id
+        count = conn.execute(
+            "SELECT COUNT(*) FROM approved_packages WHERE candidate_id = ?", (candidate.id,)
+        ).fetchone()[0]
+        assert count == 1
