@@ -97,8 +97,14 @@ See `docs/ROADMAP.md` for the authoritative table. Snapshot: **Phases 1-8
 are complete and archived** (Foundation, Strategy Tester, Persistence &
 Analytics, Campaign state machine + OOS lock, Robustness engines,
 Approved-package freezing, System-B audit tooling, and Phase 8 —
-web API + hardening + React shell + MLflow + skfolio). **Phase 9a**
-(the single-candidate System-A research-factory orchestrator driver) is
-also done, closing the input-binding follow-up. Remaining: 9b (candidate
-generation/optimization), 9c (unattended job/queue), and the gated
-real-terminal E2E runs.
+web API + hardening + React shell + MLflow + skfolio). **Phase 9** is
+likewise done and archived: **9a** (single-candidate System-A
+orchestrator driver), **9b** (in-sample candidate-optimization engine +
+`OPTIMIZED` gate, package `rtb.optimization` + migration 010), and
+**9-front** (the `GENERATED -> COMPILED -> SMOKE_TEST_PASSED` compile +
+smoke pipeline front). All Phase 9 work is coded and unit-tested but its
+live-E2E path stays gated (unexecuted). Remaining: candidate GENERATION
+(`IDEA -> GENERATED`, deliberately deferred — no generation orchestrator
+exists yet) and the gated real-terminal E2E runs (a hedging account for
+opposing-position classification, and a real `audit_readonly` demo
+terminal for System B).

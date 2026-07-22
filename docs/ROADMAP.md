@@ -1,6 +1,6 @@
 # Roadmap
 
-Phase-by-phase plan for RTB-MT5. Eight top-level phases; each substantial
+Phase-by-phase plan for RTB-MT5. Nine top-level phases; each substantial
 phase is delivered as its own SDD change (`openspec/changes/…`) and this
 file is updated as each phase's PRs land.
 
