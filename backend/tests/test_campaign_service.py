@@ -981,3 +981,81 @@ class TestF3RaceCorrectlyTypedAsCampaignClosed:
             )
         except CampaignClosedError:
             pass
+
+
+class TestG3RaceCorrectlyTypedAsStaleCandidateState:
+    """JD R2 finding G3: `record_oos_result()`'s `except
+    sqlite3.IntegrityError` handler must distinguish a THIRD cause too --
+    migration 003's `oos_results_insert_requires_owned_optimized_candidate`
+    insert-origin guard aborting the INSERT because the candidate is no
+    longer OPTIMIZED-and-owned by this campaign, even though the campaign
+    itself is still ACTIVE and no write-once row exists -- raising the
+    typed `StaleCandidateStateError`, never mislabelling it as
+    `OOSWriteOnceViolationError` or leaking a raw `sqlite3.IntegrityError`."""
+
+    def test_candidate_moved_out_of_optimized_raises_stale_candidate_state_error(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_g3_stale_candidate")
+        candidate = _make_optimized_candidate(
+            conn, campaign.id, candidate_id="cand_g3_stale_candidate"
+        )
+
+        # A concurrent writer moves the candidate backward out of
+        # OPTIMIZED (campaign stays ACTIVE, no oos_results row exists) --
+        # `candidate` (this test's own snapshot) is now stale.
+        conn.execute(
+            "UPDATE candidates SET state = 'BACKTESTED' WHERE id = ?", (candidate.id,)
+        )
+        conn.commit()
+
+        with pytest.raises(StaleCandidateStateError):
+            record_oos_result(
+                conn,
+                campaign=campaign,
+                candidate=candidate,  # stale OPTIMIZED snapshot -- guard 4 passes
+                usage=_SAFE_USAGE,
+                passed=True,
+                backtest_id=None,
+                metrics_json="{}",
+                now_utc="2022-02-01T00:00:00Z",
+            )
+
+        count = conn.execute("SELECT COUNT(*) FROM oos_results").fetchone()[0]
+        assert count == 0
+        reloaded = CandidateRepository(conn).get("cand_g3_stale_candidate")
+        assert reloaded.state == "BACKTESTED"
+
+    def test_candidate_moved_out_of_optimized_never_leaks_raw_integrity_or_write_once(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_g3_stale_typed")
+        candidate = _make_optimized_candidate(
+            conn, campaign.id, candidate_id="cand_g3_stale_typed"
+        )
+        conn.execute(
+            "UPDATE candidates SET state = 'BACKTESTED' WHERE id = ?", (candidate.id,)
+        )
+        conn.commit()
+
+        try:
+            record_oos_result(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                usage=_SAFE_USAGE,
+                passed=True,
+                backtest_id=None,
+                metrics_json="{}",
+                now_utc="2022-02-01T00:00:00Z",
+            )
+            pytest.fail("expected StaleCandidateStateError")
+        except sqlite3.IntegrityError:
+            pytest.fail("stale-candidate race leaked as a raw sqlite3.IntegrityError")
+        except OOSWriteOnceViolationError:
+            pytest.fail(
+                "stale-candidate race mislabelled as OOSWriteOnceViolationError "
+                "(write-once race), not StaleCandidateStateError"
+            )
+        except StaleCandidateStateError:
+            pass

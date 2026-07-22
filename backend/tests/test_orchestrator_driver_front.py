@@ -308,6 +308,18 @@ def test_smoke_config_rejects_zero_min_smoke_trades() -> None:
         SmokeConfig(window_days=30, min_smoke_trades=0)
 
 
+@pytest.mark.parametrize("bad", [float("nan"), 1.5, True])
+def test_smoke_config_rejects_non_int_min_smoke_trades(bad: object) -> None:
+    # JD R2 G7 follow-up: a bare `< 1` check let a NaN/float/bool threshold
+    # construct here (`float('nan') < 1` is False), deferring the failure to a
+    # mid-pipeline record_smoke_result() TypeError. The config must fail closed
+    # at its own origin on any non-int.
+    from rtb.orchestrator.errors import OrchestratorError
+
+    with pytest.raises(OrchestratorError):
+        SmokeConfig(window_days=30, min_smoke_trades=bad)
+
+
 # --- _step_generated: compile outcomes ----------------------------------
 
 

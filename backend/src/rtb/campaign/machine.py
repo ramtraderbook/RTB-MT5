@@ -67,16 +67,28 @@ evaluated in this exact sequence:
      function, so they are covered automatically.
 
 On success: one compare-and-swap `UPDATE candidates SET state = ? WHERE
-id = ? AND state = ?` (Phase 4 multi-agent Judgment Day hardening,
-finding F2) and one `transition_log` append, both inside ONE `with
+id = ? AND state = ? AND campaign_id = ?` (Phase 4 multi-agent Judgment
+Day hardening, finding F2; `AND campaign_id = ?` added for JD R2 finding
+G2) and one `transition_log` append, both inside ONE `with
 transaction(conn):` block (change `phase-4b-resilience-hardening`,
-WU-1). The `WHERE ... AND state = ?` clause re-checks the candidate's
-on-disk state at write time against the snapshot this call was given;
-if a concurrent writer already changed it (`cursor.rowcount != 1`), this
-raises `StaleCandidateStateError` instead of silently overwriting a
-state neither caller observed — a failure here, or on the log append,
-rolls back the whole transaction, never leaving a torn/partial
-transition.
+WU-1). The `WHERE ... AND state = ? AND campaign_id = ?` clause
+re-checks BOTH the candidate's on-disk state AND its on-disk ownership
+at write time against the snapshot this call was given -- guard 5 above
+trusts the caller's `Candidate` dataclass, so a forged/stale snapshot
+whose `campaign_id` field was set to match `campaign.id` while `id`
+actually belongs to a different campaign's row would otherwise bypass
+guard 5 entirely; the CAS closes that at the write itself. If a
+concurrent writer already changed the candidate's state, or the row's
+real `campaign_id` does not match (`cursor.rowcount != 1`), this raises
+`StaleCandidateStateError` instead of silently overwriting a row neither
+caller observed. Migration-012's `candidates_state_change_requires_
+active_campaign` trigger (JD R2 finding G4) can also abort this same
+UPDATE with `sqlite3.IntegrityError` when the campaign was concurrently
+closed after guard 1 read its (now-stale) `ACTIVE` snapshot; that case is
+re-typed to `CampaignClosedError` by re-reading the campaign's live
+state, mirroring `record_oos_result()`'s own race-retyping. A failure
+here, or on the log append, rolls back the whole transaction, never
+leaving a torn/partial transition.
 
 `now_utc` and `reason` are ALWAYS caller-supplied -- this module never
 reads a wall clock or a random source, so identical inputs always
@@ -196,15 +208,30 @@ def transition(
         )
 
     with transaction(conn):
-        cursor = conn.execute(
-            "UPDATE candidates SET state = ? WHERE id = ? AND state = ?",
-            (target.value, candidate.id, current.value),
-        )
+        try:
+            cursor = conn.execute(
+                "UPDATE candidates SET state = ? WHERE id = ? AND state = ? AND campaign_id = ?",
+                (target.value, candidate.id, current.value, campaign.id),
+            )
+        except sqlite3.IntegrityError as exc:
+            # migration-012 candidates_state_change_requires_active_campaign can abort
+            # this UPDATE when the campaign was concurrently closed after guard 1 read
+            # the caller's (now-stale) ACTIVE snapshot. Type it correctly.
+            live = conn.execute(
+                "SELECT state FROM campaigns WHERE id = ?", (campaign.id,)
+            ).fetchone()
+            if live is not None and live[0] != CampaignState.ACTIVE.value:
+                raise CampaignClosedError(
+                    f"campaign {campaign.campaign_id!r} is {live[0]!r}, not ACTIVE "
+                    f"(concurrently closed before the transition committed): "
+                    "transition refused"
+                ) from exc
+            raise
         if cursor.rowcount != 1:
             raise StaleCandidateStateError(
                 f"candidate {candidate.candidate_id!r} was not in expected state "
-                f"{current.value!r} at write time (concurrent modification): "
-                "transition refused"
+                f"{current.value!r} owned by campaign {campaign.campaign_id!r} at write "
+                "time (concurrent modification or ownership mismatch): transition refused"
             )
         TransitionLogRepository(conn).append(
             campaign_id=campaign.id,

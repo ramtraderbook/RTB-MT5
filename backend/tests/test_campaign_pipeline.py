@@ -300,6 +300,31 @@ class TestRecordSmokeResultRejectsNonPositiveMinSmokeTrades:
         log = TransitionLogRepository(conn).list_for_campaign(campaign.id)
         assert [row.to_state for row in log] == ["GENERATED", "COMPILED"]
 
+    def test_nan_min_smoke_trades_raises_no_mutation(self, conn: sqlite3.Connection) -> None:
+        """G7 (JD R2): `float('nan') < 1` is `False`, so the plain
+        `< 1` check alone would silently accept a NaN threshold and void
+        the dud-rejection path -- `record_smoke_result()` must require a
+        real `int` too."""
+        campaign = _make_campaign(conn, campaign_id="camp_smoke_nan_min")
+        candidate = _make_candidate_at_compiled(
+            conn, campaign=campaign, candidate_id="cand_smoke_nan_min"
+        )
+        report = _make_report(n_trades=0)
+
+        with pytest.raises(TypeError, match="min_smoke_trades"):
+            record_smoke_result(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                usage=_SAFE_USAGE,
+                report=report,
+                min_smoke_trades=float("nan"),  # type: ignore[arg-type]
+                now_utc="2020-01-06T00:00:00Z",
+            )
+
+        log = TransitionLogRepository(conn).list_for_campaign(campaign.id)
+        assert [row.to_state for row in log] == ["GENERATED", "COMPILED"]
+
 
 class TestRecordSmokeResultPassAndReject:
     def test_trades_at_or_above_threshold_passes_to_smoke_test_passed(

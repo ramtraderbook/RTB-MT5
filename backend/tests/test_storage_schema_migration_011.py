@@ -19,6 +19,7 @@ F5b: `COMPLETED` is terminal at the DB layer, mirroring the existing
 from __future__ import annotations
 
 import hashlib
+import re
 import sqlite3
 from pathlib import Path
 
@@ -411,3 +412,14 @@ class TestF5bCompletedIsTerminal:
 
         reloaded = CampaignRepository(raw).get("camp_f5b_off")
         assert reloaded.state == "COMPLETED"
+
+
+class TestRaiseLintScanFindsNoConcatenation:
+    """G8: a RAISE-lint scan over migration 011's own trigger messages
+    finds zero `||` concatenations (single string literal only) --
+    mirrors `test_storage_schema_migration_010.py`'s own scan."""
+
+    def test_no_double_pipe_concatenation_in_migration_011(self) -> None:
+        raise_call_pattern = re.compile(r"raise\s*\(([^)]*)\)", re.IGNORECASE | re.DOTALL)
+        for match in raise_call_pattern.finditer(schema._MIGRATION_011_STATE_INTEGRITY_HARDENING):
+            assert "||" not in match.group(1), match.group(0)

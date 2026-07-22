@@ -996,21 +996,25 @@ class TestCampaignRejectedCannotBeDeleted:
         assert row is not None
         assert row[0] == "CAMPAIGN_REJECTED"
 
-    def test_active_campaign_row_can_still_be_deleted(self, conn: sqlite3.Connection) -> None:
-        """Scope check: the DELETE guard is specific to
-        `CAMPAIGN_REJECTED` -- proves the trigger's `WHEN` clause does
-        not overreach onto non-rejected rows (no legitimate code path
-        deletes any campaign row either way; repositories are
-        append-only/immutable by omission)."""
+    def test_active_campaign_row_delete_is_rejected(self, conn: sqlite3.Connection) -> None:
+        """Migration 012 (JD R2 finding G1) made `campaigns` fully
+        append-only: `campaigns_no_delete` is unconditional, not scoped to
+        `CAMPAIGN_REJECTED`/`COMPLETED` -- an `ACTIVE` row is no longer
+        deletable either. This subsumes migrations 002/011's conditional
+        DELETE guards (`campaigns_no_delete_when_rejected`,
+        `campaigns_no_delete_when_completed`), which stay in place,
+        redundant but harmless (no legitimate code path deletes any
+        campaign row either way; repositories are append-only/immutable
+        by omission)."""
         campaign = _make_campaign(conn, campaign_id="camp_del_active")
 
-        conn.execute("DELETE FROM campaigns WHERE id = ?", (campaign.id,))
-        conn.commit()
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute("DELETE FROM campaigns WHERE id = ?", (campaign.id,))
 
         row = conn.execute(
             "SELECT id FROM campaigns WHERE id = ?", (campaign.id,)
         ).fetchone()
-        assert row is None
+        assert row is not None
 
 
 class TestOOSStateBindIsCampaignScopedAndCoversAllPostOOSStates:

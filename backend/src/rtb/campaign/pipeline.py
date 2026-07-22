@@ -218,18 +218,24 @@ def record_smoke_result(
             f"(got {type(report)!r}) -- the SMOKE_TEST_PASSED transition "
             "may never be driven by an arbitrary caller-supplied flag"
         )
-    if min_smoke_trades < 1:
+    if (
+        not isinstance(min_smoke_trades, int)
+        or isinstance(min_smoke_trades, bool)
+        or min_smoke_trades < 1
+    ):
         # Mirrors `record_compile_result()`/`record_backtest_result()`'s
         # own writer-enforces-its-own-evidence-discipline precedent: a
         # `0` threshold makes `trades >= min_smoke_trades` always true,
         # voiding the dud-rejection path -- fail closed here too, not
         # only in `SmokeConfig.__post_init__`, so a direct caller can't
-        # bypass it.
+        # bypass it. Also fail closed on a non-`int` (JD R2 finding G7):
+        # `float('nan') < 1` is `False`, so the plain `< 1` check above
+        # alone is silently bypassed by a NaN threshold -- requiring a
+        # real `int >= 1` closes that gap.
         raise TypeError(
-            "record_smoke_result() requires min_smoke_trades >= 1 (got "
-            f"{min_smoke_trades!r}) -- a 0 threshold always satisfies "
-            "trades >= min_smoke_trades, silently voiding the "
-            "dud-rejection path"
+            "record_smoke_result() requires min_smoke_trades to be an int >= 1 (got "
+            f"{min_smoke_trades!r}) -- a value < 1, a non-int, or a nan/float threshold "
+            "would void the dud-rejection path"
         )
 
     trades = report.metrics.total_trades

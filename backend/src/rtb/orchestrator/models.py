@@ -214,9 +214,19 @@ class SmokeConfig:
             raise OrchestratorError(
                 f"SmokeConfig.window_days must be >= 1, got {self.window_days!r}"
             )
-        if self.min_smoke_trades < 1:
+        if (
+            not isinstance(self.min_smoke_trades, int)
+            or isinstance(self.min_smoke_trades, bool)
+            or self.min_smoke_trades < 1
+        ):
+            # Fail closed at construction on a non-int / nan / bool too, not
+            # only `< 1` (JD R2 G7 follow-up): `float('nan') < 1` is `False`,
+            # so a bare `< 1` check would let a NaN threshold construct here and
+            # only surface far downstream as a `record_smoke_result()` TypeError
+            # after generation/compile work is already spent. A real `int >= 1`
+            # is required at the config's own origin.
             raise OrchestratorError(
-                "SmokeConfig.min_smoke_trades must be >= 1, got "
+                "SmokeConfig.min_smoke_trades must be an int >= 1, got "
                 f"{self.min_smoke_trades!r}"
             )
 
