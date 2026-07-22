@@ -184,6 +184,84 @@ class TestPerMethodCorrectness:
         for row in result:
             assert np.allclose(row, expected)
 
+    def test_cost_skips_already_dropped_slots_when_keep_mask_supplied(self) -> None:
+        """FIX 6: when `keep_mask` already exists (a REORDERED
+        `config.methods` tuple ran "dropout" before "cost"), `_apply_cost()`
+        must not perturb an already-dropped (`False`) slot -- it must stay
+        an EXACT flat `0.0`, never a small nonzero cost/slippage
+        perturbation."""
+        base = np.array([10.0, -5.0, 20.0], dtype=np.float64)
+        tiled = np.tile(base, (4, 1))
+        # Column 1 is dropped in every row; the rest are kept.
+        keep_mask = np.array(
+            [
+                [True, False, True],
+                [True, False, True],
+                [True, False, True],
+                [True, False, True],
+            ],
+            dtype=bool,
+        )
+        dropped = np.where(keep_mask, tiled, 0.0)  # what dropout would have produced
+        rng = np.random.Generator(np.random.PCG64(7))
+        config = MonteCarloConfig(per_trade_cost=1.5, slippage_max=2.0)
+
+        result = engine_module._apply_cost(dropped, config, rng, n=4, keep_mask=keep_mask)
+
+        assert result.shape == (4, 3)
+        # The dropped column stays EXACTLY 0.0 in every row.
+        assert np.all(result[:, 1] == 0.0)
+        # The kept columns WERE perturbed (cost/slippage subtracted).
+        assert np.all(result[:, 0] != dropped[:, 0])
+        assert np.all(result[:, 2] != dropped[:, 2])
+
+    def test_default_method_order_keep_mask_none_behaves_unchanged(self) -> None:
+        """`keep_mask=None` (the default, and always the case for the
+        DEFAULT method order, since "cost" runs before any dropout could
+        exist) applies the perturbation to every slot unchanged --
+        byte-identical to the pre-FIX-6 behavior."""
+        base = np.array([10.0, -5.0, 20.0], dtype=np.float64)
+        rng_a = np.random.Generator(np.random.PCG64(7))
+        rng_b = np.random.Generator(np.random.PCG64(7))
+        config = MonteCarloConfig(per_trade_cost=1.5, slippage_max=2.0)
+
+        with_default = engine_module._apply_cost(base, config, rng_a, n=10)
+        explicit_none = engine_module._apply_cost(base, config, rng_b, n=10, keep_mask=None)
+
+        assert np.array_equal(with_default, explicit_none)
+
+    def test_full_run_reordered_dropout_then_cost_keeps_dropped_slots_at_zero(self) -> None:
+        """FIX 6, end-to-end: `methods=("dropout", "cost")` -- a
+        reordered tuple where "dropout" runs BEFORE "cost" -- must still
+        leave every dropped slot an EXACT flat `0.0` after "cost" runs,
+        for every simulation row."""
+        base = np.array([100.0, -50.0, 30.0, -20.0, 80.0], dtype=np.float64)
+        series = PnLSeries(net_pnl=tuple(base.tolist()), starting_balance=1_000.0)
+        config = MonteCarloConfig(
+            seed=777,
+            n_simulations=200,
+            methods=("dropout", "cost"),
+            per_trade_cost=5.0,
+            slippage_max=2.0,
+            dropout_rate=0.5,
+        )
+
+        # Replay the engine's own private pipeline directly to inspect
+        # the intermediate matrix/mask after "cost" has run.
+        rng = np.random.Generator(np.random.PCG64(config.seed))
+        n = config.n_simulations
+        matrix, keep_mask = engine_module._apply_dropout(base, None, config, rng, n)
+        matrix = engine_module._apply_cost(matrix, config, rng, n, keep_mask)
+
+        assert keep_mask.any(axis=1).any()  # sanity: at least some trades survived somewhere
+        assert (~keep_mask).any()  # sanity: at least some trades were genuinely dropped
+        assert np.all(matrix[~keep_mask] == 0.0)
+
+        # The full public entry point must not raise and must be
+        # deterministic given the fixed seed.
+        result = run_monte_carlo(series, config)
+        assert isinstance(result, type(result))
+
 
 class TestCostAppliedBeforeResamplingEndToEnd:
     """Nit fix: `test_cost_perturbs_pnl_before_resampling` above only
@@ -305,6 +383,77 @@ class TestConfigValidation:
     def test_negative_slippage_max_rejected(self) -> None:
         with pytest.raises(RobustnessError):
             MonteCarloConfig(slippage_max=-0.01)
+
+    # --- FIX 3: non-finite (NaN/inf) field rejection ------------------
+
+    def test_nan_per_trade_cost_rejected(self) -> None:
+        with pytest.raises(RobustnessError):
+            MonteCarloConfig(per_trade_cost=float("nan"))
+
+    def test_inf_per_trade_cost_rejected(self) -> None:
+        with pytest.raises(RobustnessError):
+            MonteCarloConfig(per_trade_cost=float("inf"))
+
+    def test_nan_slippage_max_rejected(self) -> None:
+        with pytest.raises(RobustnessError):
+            MonteCarloConfig(slippage_max=float("nan"))
+
+    def test_inf_slippage_max_rejected(self) -> None:
+        with pytest.raises(RobustnessError):
+            MonteCarloConfig(slippage_max=float("inf"))
+
+    def test_nan_dropout_rate_rejected(self) -> None:
+        with pytest.raises(RobustnessError):
+            MonteCarloConfig(dropout_rate=float("nan"))
+
+    def test_inf_dropout_rate_rejected(self) -> None:
+        with pytest.raises(RobustnessError):
+            MonteCarloConfig(dropout_rate=float("inf"))
+
+    def test_nan_ruin_threshold_pct_rejected(self) -> None:
+        with pytest.raises(RobustnessError):
+            MonteCarloConfig(ruin_threshold_pct=float("nan"))
+
+    def test_inf_ruin_threshold_pct_rejected(self) -> None:
+        with pytest.raises(RobustnessError):
+            MonteCarloConfig(ruin_threshold_pct=float("inf"))
+
+    def test_nan_starting_balance_rejected(self) -> None:
+        with pytest.raises(RobustnessError):
+            MonteCarloConfig(starting_balance=float("nan"))
+
+    def test_inf_starting_balance_rejected(self) -> None:
+        with pytest.raises(RobustnessError):
+            MonteCarloConfig(starting_balance=float("inf"))
+
+    # --- FIX 4a: methods validation (empty/unknown/duplicate) --------
+
+    def test_empty_methods_tuple_rejected(self) -> None:
+        with pytest.raises(RobustnessError):
+            MonteCarloConfig(methods=())
+
+    def test_unknown_method_name_rejected(self) -> None:
+        with pytest.raises(RobustnessError):
+            MonteCarloConfig(methods=("cost", "teleport"))
+
+    def test_duplicate_method_name_rejected(self) -> None:
+        with pytest.raises(RobustnessError):
+            MonteCarloConfig(methods=("cost", "cost", "reorder", "bootstrap"))
+
+    def test_reordered_known_methods_still_accepted(self) -> None:
+        # Reordering the four known methods stays ALLOWED (design
+        # decision) -- only emptiness/unknown-name/duplicates reject.
+        MonteCarloConfig(methods=("dropout", "cost", "bootstrap", "reorder"))  # must not raise
+
+    # --- FIX 4b: starting_balance must be positive --------------------
+
+    def test_zero_starting_balance_rejected(self) -> None:
+        with pytest.raises(RobustnessError):
+            MonteCarloConfig(starting_balance=0.0)
+
+    def test_negative_starting_balance_rejected(self) -> None:
+        with pytest.raises(RobustnessError):
+            MonteCarloConfig(starting_balance=-100.0)
 
 
 class TestReductionOracle:

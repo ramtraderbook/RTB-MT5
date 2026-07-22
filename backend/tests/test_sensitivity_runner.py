@@ -373,6 +373,42 @@ class TestGridCapReCheckedAtDispatch:
         assert len(fake.run_backtest_calls) == 0
 
 
+class TestBaselineMustBeAtIndexZero:
+    """FIX 7: `run_sensitivity()` asserts `grid[0].param_name is None`
+    (a genuine baseline point) BEFORE using `grid[0].params` as
+    `base_params` -- fails fast at the runner instead of silently
+    dispatching every point's backtest first and only being caught
+    downstream by the sensitivity gate's own evidence guard."""
+
+    def test_non_baseline_grid_zero_raises_grid_spec_error_before_any_dispatch(self) -> None:
+        hand_built_grid = (
+            GridPoint(index=0, param_name="period", offset=1, params={"period": 15}),
+            GridPoint(index=1, param_name="period", offset=2, params={"period": 16}),
+        )
+        config = SensitivityConfig(
+            perturbations=(ParameterPerturbation(name="period", step=1, n_steps=2),)
+        )
+        fake = _FakeTester([])
+
+        with pytest.raises(GridSpecError, match="baseline"):
+            run_sensitivity(
+                _APPROVED,
+                _EX5_PATH,
+                hand_built_grid,
+                config,
+                symbol="EURUSD",
+                period="H1",
+                from_date=_FROM_DATE,
+                to_date=_TO_DATE,
+                run_backtest_fn=fake.run_backtest_fn,
+                parse_report_fn=fake.parse_report_fn,
+            )
+
+        # Fails BEFORE any backtest dispatch -- not merely before
+        # aggregation.
+        assert len(fake.run_backtest_calls) == 0
+
+
 class TestEmptyGridFailsClosed:
     def test_empty_grid_raises_typed_error(self) -> None:
         config = SensitivityConfig(

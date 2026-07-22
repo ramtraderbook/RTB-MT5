@@ -88,6 +88,7 @@ from rtb.campaign.pipeline import (
     record_compile_result,
     record_smoke_result,
 )
+from rtb.campaign.robustness_config_store import canonical_config_json, canonical_monte_carlo_json
 from rtb.campaign.sensitivity_gate import (
     evaluate_sensitivity_gate,
     sensitivity_criterion_from_config,
@@ -118,6 +119,7 @@ from rtb.sensitivity.runner import run_sensitivity
 from rtb.storage.campaigns import (
     Campaign,
     CampaignRepository,
+    CampaignRobustnessConfigRepository,
     Candidate,
     CandidateRepository,
     OOSResultRepository,
@@ -560,6 +562,7 @@ def _step_out_of_sample_passed(
         campaign=campaign,
         candidate=candidate,
         result=result,
+        config=configs.walk_forward,
         usage=usage,
         now_utc=now_fn(),
         criterion=walk_forward_criterion_from_config(configs.walk_forward),
@@ -602,6 +605,7 @@ def _step_walk_forward_passed(
         campaign=campaign,
         candidate=candidate,
         result=result,
+        config=configs.sensitivity,
         evaluation_from_utc=train_start.isoformat(),
         evaluation_to_utc=train_end.isoformat(),
         max_neighbor_profit_degradation=configs.sensitivity.max_neighbor_profit_degradation,
@@ -729,6 +733,34 @@ def run_candidate_pipeline(
     candidate_repo = CandidateRepository(conn)
     campaign_repo = CampaignRepository(conn)
     oos_repo = OOSResultRepository(conn)
+
+    # Judgment Day round-1 "Residual A" closure: persist THIS call's
+    # `configs` as the campaign's own canonical robustness config,
+    # write-once, BEFORE the dispatch loop below and OUTSIDE any
+    # transaction (`CampaignRobustnessConfigRepository.put_once()` opens
+    # its own short transaction only for the first-ever write; every
+    # later call for the SAME campaign -- one per candidate this
+    # campaign ever drives -- is a pure read-only verify-compare). The
+    # three robustness gates (`montecarlo_gate`/`sensitivity_gate`/
+    # `walk_forward_gate`) each bind their own caller-supplied `config`
+    # against this SAME persisted row -- a caller can no longer pass an
+    # inflated `MonteCarloConfig.per_trade_cost`/`slippage_max` (or any
+    # other config field) that disagrees with the campaign's own
+    # declared config and still pass a gate. `canonical_monte_carlo_json()`
+    # normalizes `MonteCarloConfig.seed` to `None` before serializing --
+    # `configs.monte_carlo.seed` is `None` here (not yet resolved to the
+    # per-candidate derived seed `_step_sensitivity_passed()` computes
+    # later), so this is a no-op for THIS field specifically, but the
+    # normalization matters for every OTHER caller of this same helper
+    # (the three gates themselves, fed the per-candidate resolved seed).
+    CampaignRobustnessConfigRepository(conn).put_once(
+        campaign.id,
+        walk_forward_json=canonical_config_json(configs.walk_forward),
+        sensitivity_json=canonical_config_json(configs.sensitivity),
+        monte_carlo_json=canonical_monte_carlo_json(configs.monte_carlo),
+        optimization_json=canonical_config_json(configs.optimization),
+        recorded_at_utc=now_fn(),
+    )
 
     pipeline_start_utc = now_fn()
     oos_backtest_id: int | None = None

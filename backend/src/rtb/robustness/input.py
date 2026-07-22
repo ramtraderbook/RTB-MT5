@@ -28,6 +28,7 @@ being hashed changed.
 from __future__ import annotations
 
 import hashlib
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -104,7 +105,19 @@ def extract_pnl_series(deals: Sequence[Deal], config: MonteCarloConfig) -> PnLSe
         )
 
     net_pnl = tuple(trade.profit + trade.commission + trade.swap for trade in trades)
+    if not all(math.isfinite(value) for value in net_pnl):
+        raise DegradedInputError(
+            "paired-trade net P&L contains a non-finite value (NaN/inf) -- refusing to "
+            "run Monte Carlo over a degraded trade sequence (fail-closed, FIX 3)"
+        )
+
     starting_balance = _resolve_starting_balance(deals, config)
+    if not math.isfinite(starting_balance) or starting_balance <= 0.0:
+        raise DegradedInputError(
+            f"resolved starting_balance {starting_balance!r} is not a finite positive "
+            "value -- refusing to run Monte Carlo over a degraded starting balance "
+            "(fail-closed, FIX 3)"
+        )
     return PnLSeries(net_pnl=net_pnl, starting_balance=starting_balance)
 
 

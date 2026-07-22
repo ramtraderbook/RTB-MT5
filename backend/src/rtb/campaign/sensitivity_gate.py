@@ -26,11 +26,29 @@ half-state" argument; it applies here unchanged).
 
   0. Candidate-ownership guard: `candidate.campaign_id == campaign.id`
      -- else `CandidateOwnershipError`, no mutation.
+  0.4. Fail-loud guard (mirrors `montecarlo_gate`'s/`walk_forward_
+     gate`'s own guard order -- fix, restores the module's
+     originally-documented ordering): raises `RuntimeError` immediately
+     -- before touching `conn` at all -- if `conn` is ALREADY inside an
+     open transaction. Runs BEFORE the evidence guard below (step 0.5),
+     which reads `conn` for its own config-binding lookup, so a
+     mis-nested call is refused before this module ever issues a read
+     against a connection it does not know the transaction state of.
   0.5. Sensitivity-evidence guard (defense-in-depth on the
      evidence-binding + OOS-confinement invariants,
      `_validate_sensitivity_evidence()`): the caller-supplied
      `SensitivityResult`'s `base_params` MUST equal the candidate's own
-     parsed `params_json`, AND grid point 0 MUST be the baseline
+     parsed `params_json`, AND regenerating `rtb.sensitivity.grid.
+     generate_perturbation_grid(candidate_params, config)` from that
+     SAME candidate params plus the TRUSTED `SensitivityConfig` MUST
+     produce a grid EQUAL to `result.grid_points` (FIX 2, mirroring
+     `optimization_gate`'s own regenerate-and-compare guard -- a
+     STRONGER, whole-grid structural bind than the per-point single-key
+     OAT diff check below, which only ever bounds each non-baseline
+     point's own param set, never the grid's declared axes/step/
+     n_steps/order as a whole; see `_validate_sensitivity_evidence()`'s
+     own inline comment for the documented residual trust boundary this
+     does NOT close), AND grid point 0 MUST be the baseline
      (`param_name is None`) with `params == base_params`, AND every
      non-baseline grid point MUST differ from `base_params` in AT MOST
      ONE key -- zero is allowed (a float-precision edge can legitimately
@@ -42,9 +60,12 @@ half-state" argument; it applies here unchanged).
      (`evaluation_from_utc`/`evaluation_to_utc`) MUST be non-inverted
      (`evaluation_from_utc <= evaluation_to_utc`) AND lie within
      `[campaign.train_start_utc, campaign.oos_start_utc)` -- else
-     `SensitivityEvidenceError`, no mutation. Pure, no DB access --
-     reads only the `campaign`/`candidate`/`result` values already in
-     hand. A malformed `campaign.train_start_utc`/`oos_start_utc`,
+     `SensitivityEvidenceError`, no mutation. STALE CLAIM CORRECTED
+     (fix): this guard is no longer "pure, no DB access" -- it now also
+     performs a read-only `campaign_robustness_configs` config-row
+     lookup (Judgment Day round-1 "Residual A" closure, below) alongside
+     reading the `campaign`/`candidate`/`result` values already in hand.
+     A malformed `campaign.train_start_utc`/`oos_start_utc`,
      evaluation-window date string, or `candidate.params_json` is also
      caught here and re-raised as `SensitivityEvidenceError` (never
      leaks `rtb.walkforward.errors.WalkForwardError`,
@@ -87,9 +108,6 @@ half-state" argument; it applies here unchanged).
      Never lets a `rtb.sensitivity.errors.SensitivityError` (covers
      `GridSpecError`) escape this module -- laundered into
      `AggregateMismatchError`.
-  1. Fail-loud guard: raises `RuntimeError` immediately -- before
-     touching `conn` at all -- if `conn` is ALREADY inside an open
-     transaction.
   2. The pass criterion is computed OUTSIDE any transaction -- a pure
      function of `result` alone (a `SensitivityResult`), no DB access,
      no clock/random reads (spec `parameter-sensitivity-robustness`,
@@ -170,15 +188,18 @@ from rtb.campaign.errors import (
     _raise_if_aggregate_mismatch,
 )
 from rtb.campaign.limits import CampaignUsage, enforce_campaign_limits
+from rtb.campaign.robustness_config_store import canonical_config_json
 from rtb.campaign.states import CANDIDATE_TRANSITIONS, CampaignState, CandidateState
 from rtb.sensitivity.config import (
     DEFAULT_MIN_ROBUST_POINT_FRACTION,
     SensitivityConfig,
 )
 from rtb.sensitivity.errors import SensitivityError
+from rtb.sensitivity.grid import generate_perturbation_grid
 from rtb.sensitivity.models import SensitivityResult, build_sensitivity_result
 from rtb.storage.campaigns import (
     Campaign,
+    CampaignRobustnessConfigRepository,
     Candidate,
     SensitivityResultRepository,
     TransitionLogRepository,
@@ -265,20 +286,36 @@ def sensitivity_criterion_from_config(config: SensitivityConfig) -> SensitivityC
 
 
 def _validate_sensitivity_evidence(
+    conn: sqlite3.Connection,
     campaign: Campaign,
     candidate: Candidate,
     result: SensitivityResult,
+    config: SensitivityConfig,
     *,
     evaluation_from_utc: str,
     evaluation_to_utc: str,
 ) -> None:
     """Cross-validate the caller-supplied `SensitivityResult` -- and the
     evaluation window it was computed over -- against `campaign`'s and
-    `candidate`'s OWN persisted state; pure, no DB access, no mutation.
-    Raises `SensitivityEvidenceError` on the first violation (spec
+    `candidate`'s OWN persisted state; read-only (one config-row lookup,
+    change `phase-5-jd-r1` Residual A closure), no mutation. Raises
+    `SensitivityEvidenceError` on the first violation (spec
     `parameter-sensitivity-robustness`, requirement "Result Evidence
     Binds to Candidate Params and Confined Window" -- defense-in-depth:
     this gate must not blindly trust a caller-supplied `result`).
+
+    Also binds `config` itself to the campaign's own persisted canonical
+    robustness config (Judgment Day round-1 "Residual A" closure,
+    `rtb.campaign.robustness_config_store.canonical_config_json()` vs
+    `rtb.storage.campaigns.CampaignRobustnessConfigRepository`,
+    migration 013): requires a persisted row to exist for `campaign` and
+    `config`'s canonical JSON to exactly equal that row's own
+    `sensitivity_json` -- else `SensitivityEvidenceError`, no mutation.
+    Without this, a caller could pass a `SensitivityConfig` looser than
+    the campaign's own declared one (e.g. a wider `max_neighbor_profit_
+    degradation`) and still satisfy every other check here, since those
+    checks only bind `result`'s STRUCTURE to `config`, never `config`
+    itself to anything persisted.
 
     Never lets a `rtb.walkforward.errors.WalkForwardError`,
     `rtb.sensitivity.errors.SensitivityError`, or `json.JSONDecodeError`
@@ -303,6 +340,62 @@ def _validate_sensitivity_evidence(
             f"{candidate.candidate_id!r}'s own params_json -- refusing to persist "
             "this evidence as a sensitivity evaluation for a DIFFERENT candidate's "
             "optimum"
+        )
+
+    # Config-binding guard (Judgment Day round-1 "Residual A" closure):
+    # `config` itself is now bound to the campaign's own persisted
+    # canonical robustness config, not merely caller-supplied -- see this
+    # function's own docstring for the exact gap this closes.
+    persisted_config = CampaignRobustnessConfigRepository(conn).get(campaign.id)
+    if persisted_config is None:
+        raise SensitivityEvidenceError(
+            f"campaign {campaign.campaign_id!r} has no persisted canonical robustness "
+            "config row -- refusing to evaluate sensitivity evidence against an "
+            "unbound config"
+        )
+    if canonical_config_json(config) != persisted_config.sensitivity_json:
+        raise SensitivityEvidenceError(
+            f"candidate {candidate.candidate_id!r}'s caller-supplied SensitivityConfig "
+            f"does not canonically equal campaign {campaign.campaign_id!r}'s own "
+            "persisted canonical sensitivity config -- refusing to evaluate against an "
+            "unbound or altered config"
+        )
+
+    # FIX 2 (grid-shape binding, symmetric with `optimization_gate`'s own
+    # regenerate-and-compare guard): regenerate the OAT grid from the
+    # candidate's OWN params_json plus the TRUSTED `config`, and require
+    # it to equal `result.grid_points` EXACTLY -- a full structural bind,
+    # not merely the weaker per-point single-key OAT diff check below
+    # (which only bounds each NON-baseline point's own param set, never
+    # the grid's declared axes/step/n_steps/order as a whole). Without
+    # this, a caller could omit a declared perturbation axis entirely, or
+    # use different step/n_steps arithmetic than the campaign's own
+    # `SensitivityConfig` declares, and still satisfy every per-point
+    # check below. RESIDUAL TRUST BOUNDARY (documented, not closed by
+    # this fix): this binds the grid's PARAMS only -- `result.
+    # point_results`' own `net_profit`/`profit_factor`/other backtest
+    # metrics remain self-reported by the caller, with no persisted
+    # per-point `backtest_id` linkage to verify them against a REAL
+    # executed backtest (unlike the Monte-Carlo gate's OOS-deals
+    # binding, FIX 1). Closing that residual would require persisting a
+    # `backtest_id` per grid point (a schema migration) and re-deriving
+    # each point's metrics from its own stored deals/report -- explicitly
+    # out of scope here (no schema migration, no re-running backtests).
+    try:
+        regenerated_grid = generate_perturbation_grid(candidate_params, config)
+    except SensitivityError as exc:
+        raise SensitivityEvidenceError(
+            f"regenerating the sensitivity perturbation grid from candidate "
+            f"{candidate.candidate_id!r}'s own params_json and the trusted "
+            f"SensitivityConfig failed: {exc}"
+        ) from exc
+
+    if regenerated_grid != result.grid_points:
+        raise SensitivityEvidenceError(
+            f"SensitivityResult.grid_points for candidate {candidate.candidate_id!r} "
+            "does not equal the grid regenerated from its own params_json and the "
+            "trusted SensitivityConfig -- refusing to persist evidence computed "
+            "around a DIFFERENT parameter grid"
         )
 
     if not result.grid_points:
@@ -456,6 +549,7 @@ def evaluate_sensitivity_gate(
     campaign: Campaign,
     candidate: Candidate,
     result: SensitivityResult,
+    config: SensitivityConfig,
     evaluation_from_utc: str,
     evaluation_to_utc: str,
     max_neighbor_profit_degradation: float,
@@ -469,6 +563,26 @@ def evaluate_sensitivity_gate(
     `default_sensitivity_criterion`), drive the resulting
     `SENSITIVITY_PASSED`/`CANDIDATE_REJECTED` transition, and persist the
     evaluation. Returns the updated `Candidate` on success.
+
+    `config` is REQUIRED (FIX 2, mirroring `optimization_gate`'s own
+    required-config pattern): it is the TRUSTED `SensitivityConfig`
+    `_validate_sensitivity_evidence()` regenerates `result.grid_points`
+    against via `rtb.sensitivity.grid.generate_perturbation_grid()` --
+    a caller MUST forward the campaign's own configured
+    `SensitivityConfig` here, the SAME one `run_sensitivity()` was
+    dispatched with. `config` is now ALSO bound to the campaign's own
+    persisted canonical robustness config (Judgment Day round-1
+    "Residual A" closure, `rtb.campaign.robustness_config_store.
+    canonical_config_json()` vs `rtb.storage.campaigns.
+    CampaignRobustnessConfigRepository`, migration 013) -- a caller can
+    no longer pass a `SensitivityConfig` that regenerates the right grid
+    SHAPE but disagrees with the campaign's own declared config on some
+    other field (e.g. a looser `max_neighbor_profit_degradation`). See
+    that guard's own inline comment for the exact residual trust
+    boundary this closes (grid PARAMS + config identity) versus what it
+    does NOT close (per-point `net_profit`/metrics remain self-reported,
+    not bound to a persisted per-point backtest execution -- Residual B,
+    still deferred, documented below).
 
     `max_neighbor_profit_degradation` is REQUIRED (Fix 1, no default --
     matching the Monte-Carlo gate's required `series`/`config`
@@ -507,16 +621,6 @@ def evaluate_sensitivity_gate(
             f"(row id {campaign.id!r}): sensitivity gate evaluation refused"
         )
 
-    _validate_sensitivity_evidence(
-        campaign,
-        candidate,
-        result,
-        evaluation_from_utc=evaluation_from_utc,
-        evaluation_to_utc=evaluation_to_utc,
-    )
-
-    _validate_sensitivity_aggregates(candidate, result, max_neighbor_profit_degradation)
-
     if conn.in_transaction:
         raise RuntimeError(
             "evaluate_sensitivity_gate() must be called OUTSIDE any transaction "
@@ -527,6 +631,18 @@ def evaluate_sensitivity_gate(
             "transaction it does not own instead of failing loudly, immediately, "
             "here"
         )
+
+    _validate_sensitivity_evidence(
+        conn,
+        campaign,
+        candidate,
+        result,
+        config,
+        evaluation_from_utc=evaluation_from_utc,
+        evaluation_to_utc=evaluation_to_utc,
+    )
+
+    _validate_sensitivity_aggregates(candidate, result, max_neighbor_profit_degradation)
 
     passed = bool(criterion(result))
     target = CandidateState.SENSITIVITY_PASSED if passed else CandidateState.CANDIDATE_REJECTED

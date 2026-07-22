@@ -36,7 +36,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -52,6 +52,7 @@ from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.montecarlo_gate import evaluate_monte_carlo_gate
 from rtb.campaign.optimization_gate import evaluate_optimization_gate
 from rtb.campaign.pipeline import generate_candidate, record_backtest_result
+from rtb.campaign.robustness_config_store import canonical_config_json, canonical_monte_carlo_json
 from rtb.campaign.sensitivity_gate import evaluate_sensitivity_gate
 from rtb.campaign.service import record_oos_result
 from rtb.campaign.states import CandidateState
@@ -64,7 +65,7 @@ from rtb.registry.loader import TerminalRegistry
 from rtb.registry.models import Mode, TerminalConfig
 from rtb.robustness.config import MonteCarloConfig
 from rtb.robustness.engine import run_monte_carlo
-from rtb.robustness.input import PnLSeries
+from rtb.robustness.input import PnLSeries, extract_pnl_series
 from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
 from rtb.sensitivity.grid import generate_perturbation_grid
 from rtb.sensitivity.models import GridPointResult, build_sensitivity_result
@@ -73,15 +74,17 @@ from rtb.storage.campaigns import (
     ApprovedPackageRepository,
     Campaign,
     CampaignRepository,
+    CampaignRobustnessConfigRepository,
     Candidate,
     CandidateRepository,
     TransitionLogRepository,
 )
-from rtb.storage.repositories import StrategyRepository
+from rtb.storage.ingest import StrategyBinding, ingest_report
+from rtb.storage.repositories import BacktestRepository, DealRepository, StrategyRepository
 from rtb.tester import compile as tester_compile
 from rtb.tester import pipeline as tester_pipeline
 from rtb.tester import process
-from rtb.tester.report import BacktestReport
+from rtb.tester.report import BacktestMetrics, BacktestReport, TesterDeal
 from rtb.walkforward.config import WalkForwardConfig
 from rtb.walkforward.folds import generate_fold_windows
 from rtb.walkforward.models import FoldResult, WalkForwardResult, build_walk_forward_result
@@ -122,7 +125,7 @@ def conn() -> sqlite3.Connection:
 def _make_campaign(
     conn: sqlite3.Connection, *, campaign_id: str, limits: dict[str, float] = _GENEROUS_LIMITS
 ) -> Campaign:
-    return CampaignRepository(conn).create(
+    campaign = CampaignRepository(conn).create(
         campaign_id=campaign_id,
         spec_json="{}",
         limits=limits,
@@ -133,6 +136,36 @@ def _make_campaign(
         oos_start_utc="2021-06-01T00:00:00Z",
         oos_end_utc="2022-01-01T00:00:00Z",
         created_at_utc="2020-01-01T00:00:00Z",
+    )
+    _seed_robustness_config(conn, campaign)
+    return campaign
+
+
+def _seed_robustness_config(conn: sqlite3.Connection, campaign: Campaign) -> None:
+    """Seeds `campaign`'s canonical robustness config row (Judgment Day
+    round-1 "Residual A" closure) with the SAME `WalkForwardConfig`/
+    `SensitivityConfig`/`MonteCarloConfig` this file's own
+    `_walk_forward_result()`/`_sensitivity_result()`/
+    `_monte_carlo_series_and_config()` fixtures build below -- the three
+    robustness gates' config-binding guards would otherwise reject every
+    honest evaluation in this file for lacking a persisted canonical
+    config to bind against. `optimization_json` uses an arbitrary but
+    fixed `OptimizationConfig` -- no test in this file exercises the
+    optimization gate's own (separate) config-binding surface, so its
+    exact value is inert here beyond satisfying the NOT NULL column."""
+    wf_config = WalkForwardConfig(n_folds=5, min_fold_days=1)
+    sens_config = SensitivityConfig(
+        perturbations=(ParameterPerturbation(name="period", step=1, n_steps=2),)
+    )
+    _, mc_config = _monte_carlo_series_and_config()
+    opt_config = OptimizationConfig(axes=(OptimizationAxis(name="period", step=1, n_steps=1),))
+    CampaignRobustnessConfigRepository(conn).put_once(
+        campaign.id,
+        walk_forward_json=canonical_config_json(wf_config),
+        sensitivity_json=canonical_config_json(sens_config),
+        monte_carlo_json=canonical_monte_carlo_json(mc_config),
+        optimization_json=canonical_config_json(opt_config),
+        recorded_at_utc="2020-01-01T00:00:00Z",
     )
 
 
@@ -175,7 +208,10 @@ def _sensitivity_result(candidate_params: dict[str, object]) -> tuple:
     """A baseline plus 4 OAT-perturbed neighbors (all robust), matching
     `candidate_params` exactly -- passes the default sensitivity
     criterion. Returns `(SensitivityResult, max_neighbor_profit_
-    degradation)`."""
+    degradation, SensitivityConfig)` -- the `SensitivityConfig` is the
+    SAME trusted config the grid was generated from (FIX 2), so callers
+    can forward it as `evaluate_sensitivity_gate()`'s now-required
+    `config=` argument."""
     config = SensitivityConfig(
         perturbations=(ParameterPerturbation(name="period", step=1, n_steps=2),)
     )
@@ -202,16 +238,85 @@ def _sensitivity_result(candidate_params: dict[str, object]) -> tuple:
         point_results,
         max_neighbor_profit_degradation=max_neighbor_profit_degradation,
     )
-    return result, max_neighbor_profit_degradation
+    return result, max_neighbor_profit_degradation, config
 
 
 def _monte_carlo_series_and_config() -> tuple[PnLSeries, MonteCarloConfig]:
     """30 paired-trade net P&L values, explicit fixed seed -- so the
     gate's own `run_monte_carlo(series, config)` re-run is
-    byte-identical to this fixture's own honest computation."""
+    byte-identical to this fixture's own honest computation. FIX 1
+    (Judgment Day round-1): this exact series is ALSO what
+    `_oos_report_for_mc_series()`'s deals reproduce when paired via
+    `rtb.analytics.pairing.pair_deals()` -- the gate's evidence-binding
+    guard now requires `series` to be re-derivable from the candidate's
+    own persisted OOS backtest deals, not merely self-consistent with
+    `config`/`result`."""
     series = PnLSeries(net_pnl=tuple([-100.0] * 15 + [90.0] * 15), starting_balance=10000.0)
     config = MonteCarloConfig(n_simulations=500, seed=20260720, ruin_threshold_pct=90.0)
     return series, config
+
+
+def _oos_report_for_mc_series() -> BacktestReport:
+    """A real `BacktestReport` whose 30 round-trip deals pair, via
+    `rtb.analytics.pairing.pair_deals()`, into EXACTLY
+    `_monte_carlo_series_and_config()`'s own `net_pnl` sequence (15
+    trades of -100.0, then 15 of +90.0) -- FIX 1 (Judgment Day round-1):
+    `evaluate_monte_carlo_gate()`'s evidence-binding guard now requires
+    `series` to be re-derivable from the candidate's own persisted OOS
+    backtest deals. `max_drawdown=0.0` -- always `<=` any non-negative
+    `dd_p90`, so the honest MC re-derivation always passes the default
+    criterion regardless of the genuine `dd_p90` this series produces."""
+    deals: list[TesterDeal] = []
+    ticket = 1
+    base_time = datetime(2021, 6, 1)
+    for i, profit in enumerate([-100.0] * 15 + [90.0] * 15):
+        deals.append(
+            TesterDeal(
+                time=base_time + timedelta(hours=2 * i),
+                deal=ticket,
+                symbol="EURUSD",
+                type="buy",
+                direction="in",
+                volume=1.0,
+                price=1.1000,
+                order=ticket,
+                commission=0.0,
+                swap=0.0,
+                profit=0.0,
+                balance=None,  # type: ignore[arg-type]
+                comment="",
+            )
+        )
+        ticket += 1
+        deals.append(
+            TesterDeal(
+                time=base_time + timedelta(hours=2 * i + 1),
+                deal=ticket,
+                symbol="EURUSD",
+                type="sell",
+                direction="out",
+                volume=1.0,
+                price=1.1000,
+                order=ticket,
+                commission=0.0,
+                swap=0.0,
+                profit=profit,
+                balance=None,  # type: ignore[arg-type]
+                comment="",
+            )
+        )
+        ticket += 1
+    metrics = BacktestMetrics(
+        total_net_profit=-100.0 * 15 + 90.0 * 15,
+        gross_profit=90.0 * 15,
+        gross_loss=-100.0 * 15,
+        profit_factor=1.0,
+        expected_payoff=(-100.0 * 15 + 90.0 * 15) / 30,
+        total_trades=30,
+        max_drawdown=0.0,
+        max_drawdown_percent=0.0,
+    )
+    return BacktestReport(metrics=metrics, deals=tuple(deals))
 
 
 # --- Tester fakes (duplicated from test_tester_pipeline.py -- same
@@ -462,13 +567,29 @@ class TestFullHappyPathIdeaToApprovedForDemo:
             conn, campaign=campaign, candidate=candidate, tmp_path=tmp_path, monkeypatch=monkeypatch
         )
 
+        # FIX 1 (Judgment Day round-1): the OOS look is now bound to a
+        # REAL ingested backtest -- `evaluate_monte_carlo_gate()`'s
+        # evidence-binding guard requires a same-candidate `oos_results`
+        # row with a non-null `backtest_id`, and the Monte-Carlo `series`
+        # to be re-derivable from that backtest's own persisted deals.
+        binding = StrategyBinding(
+            strategy_id=strategy.strategy_id,
+            version=strategy.version,
+            magic_number=strategy.magic_number,
+            symbol=strategy.symbol,
+            timeframe=strategy.timeframe,
+        )
+        oos_report = _oos_report_for_mc_series()
+        oos_ingest = ingest_report(
+            conn, oos_report, binding, ingested_at_utc="2020-02-05T12:00:00Z"
+        )
         candidate, oos_result = record_oos_result(
             conn,
             campaign=campaign,
             candidate=candidate,
             usage=_SAFE_USAGE,
             passed=True,
-            backtest_id=None,
+            backtest_id=oos_ingest.backtest_id,
             metrics_json="{}",
             now_utc="2020-02-06T00:00:00Z",
         )
@@ -487,6 +608,7 @@ class TestFullHappyPathIdeaToApprovedForDemo:
             campaign=campaign,
             candidate=candidate,
             result=walk_forward_result,
+            config=WalkForwardConfig(n_folds=5, min_fold_days=1),
             usage=_SAFE_USAGE,
             now_utc="2020-02-07T00:00:01Z",
         )
@@ -497,14 +619,15 @@ class TestFullHappyPathIdeaToApprovedForDemo:
         # gate()` updates it to the selected best point, so it may no
         # longer equal the original declared params by this point.
         candidate_params = json.loads(candidate.params_json)
-        sensitivity_result, max_neighbor_profit_degradation = _sensitivity_result(
-            candidate_params
+        sensitivity_result, max_neighbor_profit_degradation, sensitivity_config = (
+            _sensitivity_result(candidate_params)
         )
         candidate = evaluate_sensitivity_gate(
             conn,
             campaign=campaign,
             candidate=candidate,
             result=sensitivity_result,
+            config=sensitivity_config,
             evaluation_from_utc="2020-01-01",
             evaluation_to_utc="2020-05-31",
             max_neighbor_profit_degradation=max_neighbor_profit_degradation,
@@ -513,18 +636,27 @@ class TestFullHappyPathIdeaToApprovedForDemo:
         )
         assert candidate.state == CandidateState.SENSITIVITY_PASSED.value
 
-        series, mc_config = _monte_carlo_series_and_config()
+        # FIX 1: `series` is re-derived from the candidate's own
+        # persisted OOS backtest deals (never the standalone fixture
+        # constant directly) -- the gate's evidence-binding guard
+        # requires exact equality against that re-derivation.
+        _fixture_series, mc_config = _monte_carlo_series_and_config()
+        oos_deals = DealRepository(conn).list_for_backtest(oos_ingest.backtest_id)
+        series = extract_pnl_series(oos_deals, mc_config)
+        assert series == _fixture_series
+        real_backtest = BacktestRepository(conn).get(oos_ingest.backtest_id)
         monte_carlo_result = run_monte_carlo(series, mc_config)
         candidate = evaluate_monte_carlo_gate(
             conn,
             campaign=campaign,
             candidate=candidate,
             result=monte_carlo_result,
-            real_max_drawdown=monte_carlo_result.dd_p90 - 1.0,
+            real_max_drawdown=real_backtest.max_drawdown,
             series=series,
             config=mc_config,
             usage=_SAFE_USAGE,
             now_utc="2020-02-07T00:00:03Z",
+            backtest_id=oos_ingest.backtest_id,
         )
         assert candidate.state == CandidateState.MONTE_CARLO_PASSED.value
 

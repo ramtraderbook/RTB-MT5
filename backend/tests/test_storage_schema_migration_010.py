@@ -186,6 +186,12 @@ class TestMigration010Additivity:
             "approved_packages",
             "audit_results",
             "optimization_results",
+            # change `fix/phase-5-jd-r1` (Residual A closure, migration
+            # 013): additive on top of migration 010 -- this fixture
+            # connection always migrates to `latest_version()`, so this
+            # exact-set assertion must include every table added by any
+            # LATER migration too, not only migration 010's own.
+            "campaign_robustness_configs",
         }
 
     def test_downgrade_below_version_10_still_rejected(self, conn: sqlite3.Connection) -> None:

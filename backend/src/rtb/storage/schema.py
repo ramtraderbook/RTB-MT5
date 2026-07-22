@@ -1226,6 +1226,58 @@ WHEN NEW.state <> OLD.state
 BEGIN SELECT RAISE(ABORT, 'candidate state may advance only while its campaign is ACTIVE'); END;
 """
 
+_MIGRATION_013_CAMPAIGN_ROBUSTNESS_CONFIGS = """
+-- Judgment Day round-1 "Residual A" closure (`fix/phase-5-jd-r1`, package
+-- `rtb.campaign.robustness_config_store`): additive on top of migrations
+-- 001-012; modifies no prior migration. Before this migration, a robustness
+-- gate's caller-supplied `config` (a `WalkForwardConfig`/`SensitivityConfig`/
+-- `MonteCarloConfig`) had no persisted campaign-level canonical value to bind
+-- to -- `rtb.orchestrator.models.PipelineConfigs` was purely in-memory, so a
+-- caller could pass an inflated `MonteCarloConfig.per_trade_cost`/
+-- `slippage_max` (deepening every simulated path, inflating `dd_p90`) and
+-- still satisfy `real_max_drawdown <= dd_p90` for a candidate whose real
+-- drawdown was genuinely too deep. This table persists exactly ONE write-once
+-- row per campaign, holding all four robustness configs' canonical JSON
+-- (`walk_forward_json`/`sensitivity_json`/`monte_carlo_json`/
+-- `optimization_json`) -- `rtb.orchestrator.driver.run_candidate_pipeline()`
+-- persists it once, idempotently, BEFORE its dispatch loop (the same row is
+-- re-verified, never re-inserted, for every later candidate the same
+-- campaign drives); `rtb.campaign.montecarlo_gate`/`sensitivity_gate`/
+-- `walk_forward_gate` each read this row and bind their own caller-supplied
+-- config's canonical JSON against it, refusing to evaluate on a mismatch.
+CREATE TABLE campaign_robustness_configs (
+    id INTEGER PRIMARY KEY,
+    campaign_id INTEGER NOT NULL UNIQUE REFERENCES campaigns (id),
+    walk_forward_json TEXT NOT NULL,
+    sensitivity_json TEXT NOT NULL,
+    monte_carlo_json TEXT NOT NULL,
+    optimization_json TEXT NOT NULL,
+    recorded_at_utc TEXT NOT NULL
+) STRICT;
+
+-- Write-once, mirroring migration 004/005/006's evidence tables (change
+-- `phase-6-approved-package-freezing`'s write-once hardening pattern):
+-- `rtb.storage.campaigns.CampaignRobustnessConfigRepository.put_once()` is
+-- the sole sanctioned writer -- it INSERTs the first row for a campaign and
+-- thereafter only ever READS the existing row to verify-compare, never
+-- UPDATEs it -- so a campaign's canonical robustness config, once recorded,
+-- can never be silently altered underneath an already-evaluated gate.
+CREATE TRIGGER campaign_robustness_configs_no_update
+BEFORE UPDATE ON campaign_robustness_configs
+BEGIN SELECT RAISE(ABORT, 'campaign_robustness_configs is write-once: UPDATE forbidden'); END;
+
+CREATE TRIGGER campaign_robustness_configs_no_delete
+BEFORE DELETE ON campaign_robustness_configs
+BEGIN SELECT RAISE(ABORT, 'campaign_robustness_configs is write-once: DELETE forbidden'); END;
+
+-- second insert already blocked by UNIQUE(campaign_id); explicit trigger adds a clear message
+CREATE TRIGGER campaign_robustness_configs_one_per_campaign
+BEFORE INSERT ON campaign_robustness_configs
+WHEN EXISTS (SELECT 1 FROM campaign_robustness_configs WHERE campaign_id = NEW.campaign_id)
+BEGIN SELECT RAISE(ABORT,
+    'campaign_robustness_configs is write-once: campaign config already recorded'); END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -1239,6 +1291,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (10, _MIGRATION_010_OPTIMIZATION_RESULTS),
     (11, _MIGRATION_011_STATE_INTEGRITY_HARDENING),
     (12, _MIGRATION_012_IDENTITY_IMMUTABILITY_HARDENING),
+    (13, _MIGRATION_013_CAMPAIGN_ROBUSTNESS_CONFIGS),
 )
 
 

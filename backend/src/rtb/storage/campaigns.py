@@ -73,6 +73,8 @@ __all__ = [
     "ApprovedPackageRepository",
     "Campaign",
     "CampaignRepository",
+    "CampaignRobustnessConfigRecord",
+    "CampaignRobustnessConfigRepository",
     "Candidate",
     "CandidateRepository",
     "MonteCarloResultRecord",
@@ -264,6 +266,32 @@ class SensitivityResultRecord:
 
 
 @dataclass(frozen=True, slots=True)
+class CampaignRobustnessConfigRecord:
+    """One persisted row of `campaign_robustness_configs` (migration
+    013, Judgment Day round-1 "Residual A" closure) -- the campaign's
+    OWN canonical robustness config, recorded once (write-once) by
+    `rtb.orchestrator.driver.run_candidate_pipeline()` before its
+    dispatch loop, and read by all three robustness gates
+    (`rtb.campaign.montecarlo_gate`/`sensitivity_gate`/
+    `walk_forward_gate`) to bind their own caller-supplied `config`
+    against it. Each `*_json` field is the canonical serialization
+    (`rtb.campaign.robustness_config_store.canonical_config_json()`/
+    `canonical_monte_carlo_json()`) of the corresponding
+    `rtb.orchestrator.models.PipelineConfigs` field -- never a
+    round-trippable encoding; binding is by canonical-STRING equality,
+    so this module never deserializes these columns back into a
+    dataclass."""
+
+    id: int
+    campaign_id: int
+    walk_forward_json: str
+    sensitivity_json: str
+    monte_carlo_json: str
+    optimization_json: str
+    recorded_at_utc: str
+
+
+@dataclass(frozen=True, slots=True)
 class OptimizationResultRecord:
     """One persisted row of `optimization_results` (migration 010,
     change `phase-9b-candidate-optimization`) -- the storage-layer
@@ -414,6 +442,16 @@ _OPTIMIZATION_RESULT_COLUMNS = (
     "evaluation_from_utc",
     "evaluation_to_utc",
     "passed",
+    "recorded_at_utc",
+)
+
+_CAMPAIGN_ROBUSTNESS_CONFIG_COLUMNS = (
+    "id",
+    "campaign_id",
+    "walk_forward_json",
+    "sensitivity_json",
+    "monte_carlo_json",
+    "optimization_json",
     "recorded_at_utc",
 )
 
@@ -1376,5 +1414,208 @@ class OptimizationResultRepository:
             evaluation_from_utc=evaluation_from_utc,
             evaluation_to_utc=evaluation_to_utc,
             passed=bool(passed),
+            recorded_at_utc=recorded_at_utc,
+        )
+
+
+class CampaignRobustnessConfigRepository:
+    """Repository for the additive, write-once `campaign_robustness_
+    configs` table (migration 013, Judgment Day round-1 "Residual A"
+    closure -- see `CampaignRobustnessConfigRecord`'s own docstring).
+
+    `put_once()` is the sole sanctioned writer, and is deliberately
+    idempotent-by-verification rather than a plain `insert()`: the SAME
+    campaign drives MANY candidates through `rtb.orchestrator.driver.
+    run_candidate_pipeline()`, and every one of those calls persists this
+    row at pipeline start (before the dispatch loop) -- the FIRST call
+    for a campaign inserts the row; every LATER call for the SAME
+    campaign must be a pure no-op VERIFICATION that its own canonical
+    config JSON still matches what is already persisted, never a second
+    INSERT (blocked at the schema layer by `UNIQUE(campaign_id)` and the
+    `campaign_robustness_configs_one_per_campaign` trigger) and never a
+    silent overwrite (blocked by the `campaign_robustness_configs_no_
+    update` trigger). A caller whose own four canonical JSON strings
+    disagree with the persisted row on ANY of them raises `rtb.campaign.
+    errors.RobustnessConfigMismatchError` -- this can only happen if the
+    SAME campaign is driven with a genuinely DIFFERENT `PipelineConfigs`
+    across calls, which this repository refuses rather than silently
+    letting a later, different config win.
+
+    Residual (documented, not closed by this repository): the canonical
+    config is DEFINED by whichever `put_once()` call reaches this row
+    FIRST -- in practice, the campaign's first `run_candidate_pipeline()`
+    drive, at pipeline start. That binds every candidate the campaign
+    ever drives to ONE config, blocks a mid-campaign config swap, and
+    blocks a direct-gate-call forgery once the row exists -- but there is
+    NO campaign-creation-time declared config source yet
+    (`CampaignRepository.create()` persists no robustness config at all
+    today), so a virgin campaign's very first drive self-certifies its
+    own config: whatever it happens to pass in becomes canonical, purely
+    because it arrived first. Closing that fully is deferred to the
+    production campaign-creation path (out of Phase-5 scope here).
+
+    `optimization_json` is persisted for forward use, but no gate binds
+    against it yet: the three ROBUSTNESS gates this migration's config
+    binding actually closes (`montecarlo_gate`, `walk_forward_gate`,
+    `sensitivity_gate`) are the ones that read and verify their own
+    `*_json` column against this row -- the optimization gate
+    (`rtb.campaign.optimization_gate`) does not, and binding it is out of
+    Phase-5 scope (see migration 013's own comment for the schema-side
+    note)."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    def put_once(
+        self,
+        campaign_id: int,
+        *,
+        walk_forward_json: str,
+        sensitivity_json: str,
+        monte_carlo_json: str,
+        optimization_json: str,
+        recorded_at_utc: str,
+    ) -> CampaignRobustnessConfigRecord:
+        """Insert the canonical robustness config row for `campaign_id`
+        (the campaign's INTEGER row id) if none exists yet; otherwise
+        read the EXISTING row and require every one of its four `*_json`
+        columns to exactly equal the corresponding argument here -- else
+        raise `rtb.campaign.errors.RobustnessConfigMismatchError`
+        (imported locally, not at module level: `rtb.campaign` imports
+        this module's own `Campaign`/`Candidate`/repository classes at
+        package-import time, so a module-level `from rtb.campaign.errors
+        import ...` here would be a genuine circular import the first
+        time anything imports `rtb.storage.campaigns` before `rtb.
+        campaign`; `rtb.campaign.errors` itself has no `rtb.storage`
+        dependency, so this import only needs to be deferred until this
+        method is actually CALLED, by which point every module involved
+        is already fully imported). Always returns the (first-inserted
+        or already-persisted) record on success -- never partially
+        written.
+
+        TOCTOU-safe (fix, mirrors `CandidateRepository.create()`'s and
+        `OOSResultRepository._record()`'s own read-then-insert race
+        handling): the initial `self.get(campaign_id) is None` check and
+        the INSERT below are two separate statements, so a concurrent
+        FIRST writer for the SAME `campaign_id` can win the schema-layer
+        `UNIQUE(campaign_id)`/`campaign_robustness_configs_one_per_
+        campaign` race in between them. That INSERT's `sqlite3.
+        IntegrityError` is caught here and never leaked raw: this
+        re-reads the now-persisted row and runs the SAME field-by-field
+        verify-equal comparison the already-existing-row branch below
+        uses -- an honest concurrent writer that persisted an identical
+        config is a silent no-op (returns the persisted record), and a
+        genuinely different concurrent config still raises the typed
+        `RobustnessConfigMismatchError`, exactly as it would have if
+        `self.get()` had observed the row before the INSERT was ever
+        attempted."""
+        existing = self.get(campaign_id)
+        if existing is None:
+            try:
+                with transaction(self._conn):
+                    cursor = self._conn.execute(
+                        "INSERT INTO campaign_robustness_configs "
+                        "(campaign_id, walk_forward_json, sensitivity_json, monte_carlo_json, "
+                        "optimization_json, recorded_at_utc) VALUES (?, ?, ?, ?, ?, ?)",
+                        (
+                            campaign_id,
+                            walk_forward_json,
+                            sensitivity_json,
+                            monte_carlo_json,
+                            optimization_json,
+                            recorded_at_utc,
+                        ),
+                    )
+                return self._get_by_row_id(cursor.lastrowid)
+            except sqlite3.IntegrityError:
+                existing = self.get(campaign_id)
+                if existing is None:
+                    # Not the UNIQUE/one_per_campaign race this branch
+                    # exists to absorb -- some other constraint violation
+                    # entirely; re-raise unchanged rather than swallowing it.
+                    raise
+
+        from rtb.campaign.errors import RobustnessConfigMismatchError
+
+        mismatches = self._mismatched_fields(
+            existing,
+            walk_forward_json=walk_forward_json,
+            sensitivity_json=sensitivity_json,
+            monte_carlo_json=monte_carlo_json,
+            optimization_json=optimization_json,
+        )
+        if mismatches:
+            raise RobustnessConfigMismatchError(
+                f"campaign row id {campaign_id!r} already has a persisted canonical "
+                f"robustness config that disagrees with the newly-supplied one on "
+                f"{mismatches!r} -- refusing to silently accept a different config for "
+                "an already-bound campaign"
+            )
+        return existing
+
+    @staticmethod
+    def _mismatched_fields(
+        existing: CampaignRobustnessConfigRecord,
+        *,
+        walk_forward_json: str,
+        sensitivity_json: str,
+        monte_carlo_json: str,
+        optimization_json: str,
+    ) -> list[str]:
+        """The verify-equal comparison `put_once()` shares between its
+        already-existing-row branch and its `sqlite3.IntegrityError`
+        race-recovery branch (fix): every field name (in declared order)
+        whose supplied value disagrees with `existing`'s own persisted
+        value -- empty if every field agrees."""
+        return [
+            field
+            for field, supplied in (
+                ("walk_forward_json", walk_forward_json),
+                ("sensitivity_json", sensitivity_json),
+                ("monte_carlo_json", monte_carlo_json),
+                ("optimization_json", optimization_json),
+            )
+            if getattr(existing, field) != supplied
+        ]
+
+    def get(self, campaign_id: int) -> CampaignRobustnessConfigRecord | None:
+        """The persisted canonical robustness config for `campaign_id`
+        (the campaign's INTEGER row id), or `None` if none has been
+        recorded yet."""
+        row = self._conn.execute(
+            f"SELECT {', '.join(_CAMPAIGN_ROBUSTNESS_CONFIG_COLUMNS)} "
+            "FROM campaign_robustness_configs WHERE campaign_id = ?",
+            (campaign_id,),
+        ).fetchone()
+        return self._row_to_record(row) if row is not None else None
+
+    def _get_by_row_id(self, row_id: int) -> CampaignRobustnessConfigRecord:
+        row = self._conn.execute(
+            f"SELECT {', '.join(_CAMPAIGN_ROBUSTNESS_CONFIG_COLUMNS)} "
+            "FROM campaign_robustness_configs WHERE id = ?",
+            (row_id,),
+        ).fetchone()
+        if row is None:
+            raise KeyError(row_id)
+        return self._row_to_record(row)
+
+    @staticmethod
+    def _row_to_record(row: tuple[object, ...]) -> CampaignRobustnessConfigRecord:
+        (
+            id_,
+            campaign_id,
+            walk_forward_json,
+            sensitivity_json,
+            monte_carlo_json,
+            optimization_json,
+            recorded_at_utc,
+        ) = row
+        return CampaignRobustnessConfigRecord(
+            id=id_,
+            campaign_id=campaign_id,
+            walk_forward_json=walk_forward_json,
+            sensitivity_json=sensitivity_json,
+            monte_carlo_json=monte_carlo_json,
+            optimization_json=optimization_json,
             recorded_at_utc=recorded_at_utc,
         )

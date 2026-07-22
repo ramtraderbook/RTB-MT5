@@ -26,13 +26,23 @@ argument; it applies here unchanged).
 
   0. Candidate-ownership guard: `candidate.campaign_id == campaign.id`
      -- else `CandidateOwnershipError`, no mutation.
+  0.4. Fail-loud guard (mirrors `montecarlo_gate`'s own guard order --
+     fix, restores the module's originally-documented ordering): raises
+     `RuntimeError` immediately -- before touching `conn` at all -- if
+     `conn` is ALREADY inside an open transaction. Runs BEFORE every
+     guard below that reads `conn` (the config-binding guard, step
+     0.55), so a mis-nested call is refused before this module ever
+     issues a read against a connection it does not know the
+     transaction state of.
   0.5. Fold-confinement guard (defense-in-depth on the OOS-confinement
      invariant): every fold window in `result.fold_windows` AND every
      fold result in `result.fold_results` (the two collections this
      gate actually persists, as `fold_windows_json` and
-     `fold_metrics_json` respectively) MUST lie within
-     `[campaign.train_start_utc, campaign.oos_start_utc)` -- else
-     `FoldConfinementError`, no mutation. Pure, no DB access -- reads
+     `fold_metrics_json` respectively) MUST be non-inverted
+     (`from_date <= to_date`, FIX 5b, symmetric with the sensitivity
+     gate's own `evaluation_from_utc <= evaluation_to_utc` check) AND
+     MUST lie within `[campaign.train_start_utc, campaign.oos_start_utc)`
+     -- else `FoldConfinementError`, no mutation. Pure, no DB access -- reads
      only the `campaign`/`result` values already in hand. A malformed
      `campaign.train_start_utc`/`oos_start_utc` or window/result date
      string is also caught here and re-raised as `FoldConfinementError`
@@ -45,6 +55,17 @@ argument; it applies here unchanged).
      `fold_results` length mismatch, so a caller cannot evade the
      `fold_windows` half of this check with an empty-or-confined
      `fold_windows` alongside an OOS-crossing `fold_results`.
+  0.55. Config-binding guard (Judgment Day round-1 "Residual A"
+     closure, `_validate_walk_forward_config_binding()`): the
+     caller-supplied `config: WalkForwardConfig` MUST canonically equal
+     the campaign's own persisted canonical `walk_forward_json`
+     (`rtb.storage.campaigns.CampaignRobustnessConfigRepository`,
+     migration 013) -- else `FoldConfinementError` (this gate's own
+     defense-in-depth error type, reused rather than adding a new one),
+     no mutation. Read-only (one config-row lookup), no other DB access.
+     Mirrors the Monte-Carlo/sensitivity gates' own config-binding
+     checks -- see `rtb.campaign.robustness_config_store` for the shared
+     canonical-JSON serialization all three gates use.
   0.6. Aggregate-consistency guard (change `gate-aggregate-trust-
      hardening`, `_validate_walk_forward_aggregates()`): recomputes
      `build_walk_forward_result(result.fold_windows, result.fold_results)`
@@ -59,9 +80,6 @@ argument; it applies here unchanged).
      mutation. Never lets a `rtb.walkforward.errors.WalkForwardError`
      escape this module (same claim as the confinement guard above):
      laundered into `AggregateMismatchError`.
-  1. Fail-loud guard: raises `RuntimeError` immediately -- before
-     touching `conn` at all -- if `conn` is ALREADY inside an open
-     transaction.
   2. The pass criterion is computed OUTSIDE any transaction -- a pure
      function of `result` alone (a `WalkForwardResult`), no DB access,
      no clock/random reads (spec `walk-forward-robustness`, requirement
@@ -141,9 +159,11 @@ from rtb.campaign.errors import (
     _raise_if_aggregate_mismatch,
 )
 from rtb.campaign.limits import CampaignUsage, enforce_campaign_limits
+from rtb.campaign.robustness_config_store import canonical_config_json
 from rtb.campaign.states import CANDIDATE_TRANSITIONS, CampaignState, CandidateState
 from rtb.storage.campaigns import (
     Campaign,
+    CampaignRobustnessConfigRepository,
     Candidate,
     TransitionLogRepository,
     WalkForwardResultRepository,
@@ -272,6 +292,13 @@ def _validate_fold_confinement(campaign: Campaign, result: WalkForwardResult) ->
         for window in result.fold_windows:
             from_date = parse_utc_date(window.from_date)
             to_date = parse_utc_date(window.to_date)
+            if from_date > to_date:
+                raise FoldConfinementError(
+                    f"fold {window.index} window is inverted: from_date "
+                    f"({window.from_date!r}) is after to_date ({window.to_date!r}) -- "
+                    "refusing to persist this evidence as a walk-forward evaluation "
+                    "(FIX 5b)"
+                )
             if from_date < train_start or to_date >= oos_start:
                 raise FoldConfinementError(
                     f"fold {window.index} ({window.from_date}..{window.to_date}) falls "
@@ -282,6 +309,13 @@ def _validate_fold_confinement(campaign: Campaign, result: WalkForwardResult) ->
         for fold in result.fold_results:
             from_date = parse_utc_date(fold.from_date)
             to_date = parse_utc_date(fold.to_date)
+            if from_date > to_date:
+                raise FoldConfinementError(
+                    f"fold result {fold.index} window is inverted: from_date "
+                    f"({fold.from_date!r}) is after to_date ({fold.to_date!r}) -- "
+                    "refusing to persist this evidence as a walk-forward evaluation "
+                    "(FIX 5b)"
+                )
             if from_date < train_start or to_date >= oos_start:
                 raise FoldConfinementError(
                     f"fold result {fold.index} ({fold.from_date}..{fold.to_date}) falls "
@@ -295,6 +329,51 @@ def _validate_fold_confinement(campaign: Campaign, result: WalkForwardResult) ->
             "bounds, or a fold window/result date on the supplied WalkForwardResult, "
             f"could not be parsed as a contractually-UTC date: {exc}"
         ) from exc
+
+
+def _validate_walk_forward_config_binding(
+    conn: sqlite3.Connection, campaign: Campaign, config: WalkForwardConfig
+) -> None:
+    """Config-binding guard (Judgment Day round-1 "Residual A" closure,
+    `rtb.campaign.robustness_config_store`): binds the caller-supplied
+    `config` to the campaign's own persisted canonical robustness config
+    (`rtb.storage.campaigns.CampaignRobustnessConfigRepository`,
+    migration 013) -- requires a persisted row to exist for `campaign`
+    and `canonical_config_json(config)` to exactly equal that row's own
+    `walk_forward_json` -- else `FoldConfinementError` (reusing this
+    gate's own defense-in-depth error type, mirroring
+    `MonteCarloEvidenceError`'s and `SensitivityEvidenceError`'s own
+    config-binding checks), no mutation. Read-only (one config-row
+    lookup), no other DB access.
+
+    Without this guard, a caller could pass a `WalkForwardConfig` that
+    disagrees with the campaign's own declared config -- e.g. a looser
+    `min_profitable_fold_fraction`/`max_fold_profit_share` fed to
+    `walk_forward_criterion_from_config()` -- and this gate would have
+    no way to detect it: unlike the sensitivity/optimization gates,
+    `evaluate_walk_forward_gate()` never regenerates fold windows FROM
+    `config` (fold windows are generated once, upstream, by `rtb.
+    walkforward.folds.generate_fold_windows()`), so `config` was
+    previously pure pass-through with no persisted config to bind
+    against at all.
+
+    Never lets a `rtb.storage`/`rtb.campaign` internal escape this
+    module -- `CampaignRobustnessConfigRepository.get()` performs a
+    single parameterized `SELECT`, raising nothing of its own on a
+    missing row (returns `None`, handled explicitly below)."""
+    persisted_config = CampaignRobustnessConfigRepository(conn).get(campaign.id)
+    if persisted_config is None:
+        raise FoldConfinementError(
+            f"campaign {campaign.campaign_id!r} has no persisted canonical robustness "
+            "config row -- refusing to evaluate walk-forward evidence against an "
+            "unbound config"
+        )
+    if canonical_config_json(config) != persisted_config.walk_forward_json:
+        raise FoldConfinementError(
+            f"campaign {campaign.campaign_id!r}'s caller-supplied WalkForwardConfig "
+            "does not canonically equal its own persisted canonical walk_forward "
+            "config -- refusing to evaluate against an unbound or altered config"
+        )
 
 
 def _validate_walk_forward_aggregates(candidate: Candidate, result: WalkForwardResult) -> None:
@@ -331,6 +410,7 @@ def evaluate_walk_forward_gate(
     campaign: Campaign,
     candidate: Candidate,
     result: WalkForwardResult,
+    config: WalkForwardConfig,
     usage: CampaignUsage,
     now_utc: str,
     criterion: WalkForwardCriterion = default_walk_forward_criterion,
@@ -341,6 +421,18 @@ def evaluate_walk_forward_gate(
     `default_walk_forward_criterion`), drive the resulting
     `WALK_FORWARD_PASSED`/`CANDIDATE_REJECTED` transition, and persist
     the evaluation. Returns the updated `Candidate` on success.
+
+    `config` is REQUIRED (Judgment Day round-1 "Residual A" closure,
+    mirroring the sensitivity/Monte-Carlo gates' own required-config
+    pattern): it is bound to the campaign's own persisted canonical
+    robustness config by `_validate_walk_forward_config_binding()` --
+    a caller MUST forward the campaign's own configured
+    `WalkForwardConfig` here, the SAME one `run_walk_forward()` was
+    dispatched with (and the SAME one `criterion`, when built via
+    `walk_forward_criterion_from_config(config)`, was derived from --
+    the caller is responsible for keeping the two consistent; this gate
+    does not itself re-derive `criterion` from `config`). See that
+    guard's own docstring for the exact binding this closes.
 
     `usage` is checked against `campaign`'s six limits via
     `rtb.campaign.limits.enforce_campaign_limits()`, called as a
@@ -359,10 +451,6 @@ def evaluate_walk_forward_gate(
             f"(row id {campaign.id!r}): walk-forward gate evaluation refused"
         )
 
-    _validate_fold_confinement(campaign, result)
-
-    _validate_walk_forward_aggregates(candidate, result)
-
     if conn.in_transaction:
         raise RuntimeError(
             "evaluate_walk_forward_gate() must be called OUTSIDE any transaction "
@@ -373,6 +461,12 @@ def evaluate_walk_forward_gate(
             "transaction it does not own instead of failing loudly, immediately, "
             "here"
         )
+
+    _validate_fold_confinement(campaign, result)
+
+    _validate_walk_forward_config_binding(conn, campaign, config)
+
+    _validate_walk_forward_aggregates(candidate, result)
 
     passed = bool(criterion(result))
     target = CandidateState.WALK_FORWARD_PASSED if passed else CandidateState.CANDIDATE_REJECTED
