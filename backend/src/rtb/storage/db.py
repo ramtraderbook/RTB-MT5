@@ -24,6 +24,7 @@ import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
 
+from rtb.storage.errors import TransactionLockError
 from rtb.storage.schema import apply_migrations
 
 __all__ = ["connect", "transaction"]
@@ -128,11 +129,32 @@ def transaction(conn: sqlite3.Connection) -> Iterator[None]:
     `BaseException` such as `KeyboardInterrupt`), rolls back and
     re-raises the original exception unchanged (spec requirement
     "Rollback leaves no partial state — failure on the LAST statement
-    still rolls back earlier ones in the same transaction")."""
+    still rolls back earlier ones in the same transaction").
+
+    `BEGIN IMMEDIATE` itself (Judgment Day forensic R1 fix, change
+    `phase-3-jd-r1-integrity`) is wrapped in its own `try`, translating
+    a lock-timeout `sqlite3.OperationalError` (its message contains
+    "locked" or "busy") into `TransactionLockError` — a raw
+    `sqlite3.OperationalError` escaping from OUTSIDE the body's own
+    `try` would otherwise break every other `rtb.storage` failure
+    mode's typed-error discipline. No `conn.rollback()` runs on THIS
+    failure path — `BEGIN IMMEDIATE` itself never opened a transaction,
+    so there is nothing to roll back. Any OTHER `sqlite3.OperationalError`
+    at this point (not a lock/busy message) propagates unchanged, never
+    misclassified as a lock timeout. The `yield`/commit/rollback logic
+    for the transaction BODY is otherwise unchanged."""
     if conn.in_transaction:
         yield
         return
-    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+    except sqlite3.OperationalError as exc:
+        message = str(exc).lower()
+        if "locked" in message or "busy" in message:
+            raise TransactionLockError(
+                f"could not acquire the write lock (BEGIN IMMEDIATE failed): {exc}"
+            ) from exc
+        raise
     try:
         yield
     except BaseException:

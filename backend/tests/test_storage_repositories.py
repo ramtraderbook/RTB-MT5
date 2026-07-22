@@ -29,7 +29,11 @@ import sqlite3
 import pytest
 
 from rtb.storage import db
-from rtb.storage.errors import DuplicateMagicNumberError, DuplicateStrategyVersionError
+from rtb.storage.errors import (
+    BaselineLineageMismatchError,
+    DuplicateMagicNumberError,
+    DuplicateStrategyVersionError,
+)
 from rtb.storage.repositories import (
     BacktestRepository,
     BaselineRepository,
@@ -334,6 +338,185 @@ class TestOneActiveBaselinePerStrategy:
         )
 
         assert second.approved is False
+
+
+class TestBaselineLineageMismatchRejected:
+    """Judgment Day forensic R1 fix (change `phase-3-jd-r1-integrity`):
+    a baseline must not be allowed to point at another lineage's
+    backtest -- neither the `backtests (id)` foreign key nor the
+    partial unique index on `approved` catches that on their own."""
+
+    def _seed_two_lineages(self, conn: sqlite3.Connection) -> tuple[str, int, str, int]:
+        strategies = StrategyRepository(conn)
+        backtests = BacktestRepository(conn)
+        strategies.register(
+            strategy_id="ea_alpha_v1",
+            version=1,
+            magic_number=100001,
+            symbol="EURUSD",
+            timeframe="H1",
+            created_at_utc="2026-01-01T00:00:00Z",
+        )
+        strategies.register(
+            strategy_id="ea_beta_v1",
+            version=1,
+            magic_number=200001,
+            symbol="GBPUSD",
+            timeframe="M15",
+            created_at_utc="2026-01-01T00:00:00Z",
+        )
+        alpha_run = backtests.create(
+            run_hash="hash-alpha",
+            strategy_id="ea_alpha_v1",
+            strategy_version=1,
+            magic_number=100001,
+            symbol="EURUSD",
+            timeframe="H1",
+            ingested_at_utc="2026-01-02T00:00:00Z",
+            total_net_profit=100.0,
+            gross_profit=200.0,
+            gross_loss=-100.0,
+            total_trades=10,
+        )
+        beta_run = backtests.create(
+            run_hash="hash-beta",
+            strategy_id="ea_beta_v1",
+            strategy_version=1,
+            magic_number=200001,
+            symbol="GBPUSD",
+            timeframe="M15",
+            ingested_at_utc="2026-01-02T00:00:00Z",
+            total_net_profit=50.0,
+            gross_profit=150.0,
+            gross_loss=-100.0,
+            total_trades=8,
+        )
+        return "ea_alpha_v1", alpha_run.id, "ea_beta_v1", beta_run.id
+
+    def test_create_with_cross_lineage_backtest_raises(self, conn: sqlite3.Connection) -> None:
+        alpha_id, _alpha_backtest_id, _beta_id, beta_backtest_id = self._seed_two_lineages(conn)
+        baselines = BaselineRepository(conn)
+
+        with pytest.raises(BaselineLineageMismatchError):
+            baselines.create(
+                strategy_id=alpha_id,
+                backtest_id=beta_backtest_id,
+                analytics_json="{}",
+                created_at_utc="2026-01-03T00:00:00Z",
+            )
+
+        assert conn.execute("SELECT COUNT(*) FROM baselines").fetchone()[0] == 0
+
+    def test_approve_with_cross_lineage_backtest_raises(self, conn: sqlite3.Connection) -> None:
+        alpha_id, _alpha_backtest_id, _beta_id, beta_backtest_id = self._seed_two_lineages(conn)
+        baselines = BaselineRepository(conn)
+
+        with pytest.raises(BaselineLineageMismatchError):
+            baselines.approve(
+                strategy_id=alpha_id,
+                backtest_id=beta_backtest_id,
+                analytics_json="{}",
+                created_at_utc="2026-01-03T00:00:00Z",
+            )
+
+        assert conn.execute("SELECT COUNT(*) FROM baselines").fetchone()[0] == 0
+
+    def test_approve_cross_lineage_mismatch_does_not_demote_prior_active_baseline(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """The lineage check runs BEFORE the demote UPDATE -- a rejected
+        `approve()` must not silently demote the lineage's real active
+        baseline."""
+        alpha_id, alpha_backtest_id, _beta_id, beta_backtest_id = self._seed_two_lineages(conn)
+        baselines = BaselineRepository(conn)
+        approved = baselines.approve(
+            strategy_id=alpha_id,
+            backtest_id=alpha_backtest_id,
+            analytics_json="{}",
+            created_at_utc="2026-01-03T00:00:00Z",
+        )
+
+        with pytest.raises(BaselineLineageMismatchError):
+            baselines.approve(
+                strategy_id=alpha_id,
+                backtest_id=beta_backtest_id,
+                analytics_json="{}",
+                created_at_utc="2026-01-04T00:00:00Z",
+            )
+
+        still_active = baselines.get_active(alpha_id)
+        assert still_active is not None
+        assert still_active.id == approved.id
+        assert still_active.approved is True
+
+    def test_get_active_for_version_never_returns_cross_lineage_baseline(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """Defense in depth: even a cross-lineage row that bypasses the
+        repository's own lineage check entirely (raw SQL, as if written
+        before this fix existed) is never returned by
+        `get_active_for_version()`'s version-scoped JOIN."""
+        alpha_id, _alpha_backtest_id, _beta_id, beta_backtest_id = self._seed_two_lineages(conn)
+        conn.execute(
+            "INSERT INTO baselines (strategy_id, backtest_id, analytics_json, approved, "
+            "created_at_utc) VALUES (?, ?, ?, 1, ?)",
+            (alpha_id, beta_backtest_id, "{}", "2026-01-03T00:00:00Z"),
+        )
+        conn.commit()
+
+        result = BaselineRepository(conn).get_active_for_version(alpha_id, 1)
+
+        assert result is None
+
+
+class TestApprovePostCommitRaceRemoved:
+    """Judgment Day forensic R1 fix (change `phase-3-jd-r1-integrity`):
+    `approve()`/`create()` construct their returned `Baseline` directly
+    from the values just written, INSIDE the transaction, rather than a
+    post-commit `SELECT` that a concurrent writer could race against."""
+
+    def test_approve_returns_baseline_matching_what_it_just_wrote(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        strategies = StrategyRepository(conn)
+        backtests = BacktestRepository(conn)
+        strategies.register(
+            strategy_id="ea_gamma_v1",
+            version=1,
+            magic_number=300001,
+            symbol="USDJPY",
+            timeframe="H4",
+            created_at_utc="2026-01-01T00:00:00Z",
+        )
+        backtest = backtests.create(
+            run_hash="hash-gamma",
+            strategy_id="ea_gamma_v1",
+            strategy_version=1,
+            magic_number=300001,
+            symbol="USDJPY",
+            timeframe="H4",
+            ingested_at_utc="2026-01-02T00:00:00Z",
+            total_net_profit=42.0,
+            gross_profit=142.0,
+            gross_loss=-100.0,
+            total_trades=5,
+        )
+
+        baseline = BaselineRepository(conn).approve(
+            strategy_id="ea_gamma_v1",
+            backtest_id=backtest.id,
+            analytics_json='{"score": 1}',
+            created_at_utc="2026-01-03T00:00:00Z",
+        )
+
+        assert baseline.approved is True
+        assert baseline.strategy_id == "ea_gamma_v1"
+        assert baseline.backtest_id == backtest.id
+        assert baseline.analytics_json == '{"score": 1}'
+        assert baseline.created_at_utc == "2026-01-03T00:00:00Z"
+        # Matches what's actually persisted, not just the in-memory value.
+        reloaded = BaselineRepository(conn).get(baseline.id)
+        assert reloaded == baseline
 
 
 class TestRoundTripPersistAndLoad:

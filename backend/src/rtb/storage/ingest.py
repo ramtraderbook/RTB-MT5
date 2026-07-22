@@ -39,9 +39,30 @@ repr)"). Re-ingesting a `BacktestReport` whose content hashes to an
 ALREADY-STORED `run_hash` is a zero-write no-op: `ingest_report()`
 returns the EXISTING `backtest_id` with `created=False` and inserts no
 new `deals` rows (spec requirement "Ingestion Is Idempotent Per Run
-Identity"). A report with different content (different params, date
-range, metrics, or deals) always hashes differently and always
-creates a new `backtests` row plus its own full set of `deals` rows.
+Identity").
+
+ACTUAL guarantee (corrected, Judgment Day forensic R1, change
+`phase-3-jd-r1-integrity`; the run_hash covers ONLY the binding,
+`report.metrics`, and the full ordered `report.deals` list): two runs
+whose binding, metrics, AND deals are ALL identical are, by design,
+treated as ONE run identity — this is true even if some other input the
+hash does not cover (e.g. an un-captured tester run window or
+parameter) differed between them. Any difference in binding, metrics,
+or any deal (including deal count/order) always hashes differently and
+always creates a new `backtests` row plus its own full set of `deals`
+rows.
+
+Strategy binding validation
+-----------------------------
+Before any write, `ingest_report()` also checks the caller-supplied
+`binding` against the ALREADY-REGISTERED `strategies` row for
+`(binding.strategy_id, binding.version)`, when one exists — see
+`_validate_binding_against_registered_strategy()`. A binding whose
+`magic_number`/`symbol`/`timeframe` contradicts that registered row
+raises `StrategyBindingMismatchError` (Judgment Day forensic R1, change
+`phase-3-jd-r1-integrity`); an UNREGISTERED binding still falls through
+to the pre-existing `sqlite3.IntegrityError` FK-violation path,
+unchanged.
 
 Per-deal granularity
 ---------------------
@@ -62,7 +83,8 @@ import sqlite3
 from dataclasses import dataclass
 
 from rtb.storage.db import transaction
-from rtb.storage.repositories import BacktestRepository, DealRepository
+from rtb.storage.errors import StrategyBindingMismatchError
+from rtb.storage.repositories import BacktestRepository, DealRepository, StrategyRepository
 from rtb.tester.report import BacktestReport, TesterDeal
 
 __all__ = ["IngestResult", "StrategyBinding", "ingest_report", "run_hash"]
@@ -120,6 +142,44 @@ def _deal_to_jsonable(deal: TesterDeal) -> dict[str, object]:
     }
 
 
+def _validate_binding_against_registered_strategy(
+    strategies: StrategyRepository, binding: StrategyBinding
+) -> None:
+    """Raise `StrategyBindingMismatchError` if the ALREADY-REGISTERED
+    `strategies` row for `(binding.strategy_id, binding.version)`
+    disagrees with `binding`'s own `magic_number`/`symbol`/`timeframe`
+    (Judgment Day forensic R1 fix, change `phase-3-jd-r1-integrity`) —
+    without this, a binding contradicting the registered strategy was
+    silently stored, since the `backtests` table's own composite
+    foreign key only checks that `(strategy_id, version)` EXISTS, never
+    that the rest of the binding agrees with it.
+
+    If NO `strategies` row is registered yet for `(binding.strategy_id,
+    binding.version)` (`StrategyRepository.get()` raises `KeyError`),
+    this is deliberately a no-op — that case is left to the existing
+    `backtests` foreign key, which still rejects the unregistered
+    binding with `sqlite3.IntegrityError` exactly as before this fix."""
+    try:
+        registered = strategies.get(binding.strategy_id, binding.version)
+    except KeyError:
+        return
+
+    mismatched_fields = [
+        field
+        for field, registered_value, binding_value in (
+            ("magic_number", registered.magic_number, binding.magic_number),
+            ("symbol", registered.symbol, binding.symbol),
+            ("timeframe", registered.timeframe, binding.timeframe),
+        )
+        if registered_value != binding_value
+    ]
+    if mismatched_fields:
+        raise StrategyBindingMismatchError(
+            f"binding for (strategy_id={binding.strategy_id!r}, version={binding.version!r}) "
+            f"disagrees with the registered strategy on: {', '.join(mismatched_fields)}"
+        )
+
+
 def run_hash(report: BacktestReport, binding: StrategyBinding) -> str:
     """Deterministic content hash identifying one backtest run: `sha256`
     over a canonical JSON document built from `binding` + `report.metrics`
@@ -128,7 +188,17 @@ def run_hash(report: BacktestReport, binding: StrategyBinding) -> str:
     separators, floats via repr)"). Two calls with equal `report` /
     `binding` content ALWAYS produce the same hash; any difference in
     binding, metrics, or any deal (including deal count/order) ALWAYS
-    produces a different hash."""
+    produces a different hash.
+
+    ACTUAL guarantee (corrected, Judgment Day forensic R1, change
+    `phase-3-jd-r1-integrity`): run identity covers ONLY `binding` +
+    `report.metrics` + the full ordered `report.deals` list. Two runs
+    identical on all three of those are, BY DESIGN, the same run
+    identity — even if some other un-captured input (e.g. the tester's
+    date-range/parameter window) differed between them. This is not an
+    "always different content always different hash" guarantee over the
+    full `BacktestReport`/`StrategyBinding` input space; it is a
+    guarantee over exactly the fields this function reads."""
     metrics = report.metrics
     payload = {
         "binding": {
@@ -197,6 +267,7 @@ def ingest_report(
     """
     backtests = BacktestRepository(conn)
     deals_repo = DealRepository(conn)
+    strategies = StrategyRepository(conn)
 
     hash_value = run_hash(report, binding)
 
@@ -227,6 +298,18 @@ def ingest_report(
 
     try:
         with transaction(conn):
+            # Validate binding provenance INSIDE the `BEGIN IMMEDIATE`
+            # write lock (Judgment Day forensic R2 fix, change
+            # `phase-3-jd-r1-integrity`): reading the `strategies` row here
+            # — not before the transaction — closes the TOCTOU window where
+            # a concurrent `StrategyRepository.register()` of the same
+            # (strategy_id, version) with a DIFFERENT magic/symbol/timeframe
+            # could commit between an outside-the-lock check and this
+            # call's FK-only INSERT, letting a mismatched binding through.
+            # Under the held write lock the check and the INSERT see one
+            # consistent snapshot: an already-registered row is validated;
+            # a still-unregistered one falls through to the composite FK.
+            _validate_binding_against_registered_strategy(strategies, binding)
             backtest = backtests.create(
                 run_hash=hash_value,
                 strategy_id=binding.strategy_id,

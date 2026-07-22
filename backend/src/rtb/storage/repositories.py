@@ -47,7 +47,11 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 from rtb.storage.db import transaction
-from rtb.storage.errors import DuplicateMagicNumberError, DuplicateStrategyVersionError
+from rtb.storage.errors import (
+    BaselineLineageMismatchError,
+    DuplicateMagicNumberError,
+    DuplicateStrategyVersionError,
+)
 
 __all__ = [
     "Backtest",
@@ -499,6 +503,17 @@ class BaselineRepository:
     lineage's `approved = 1` row (still keyed by `strategy_id` alone)
     has not moved (spec requirement "Baseline Does Not Carry Over
     Across Strategy Versions Automatically").
+
+    Both `create()` and `approve()` (Judgment Day forensic R1, change
+    `phase-3-jd-r1-integrity`) check, inside the same transaction as the
+    insert, that `backtest_id` belongs to the SAME `strategy_id` lineage
+    the baseline is being written for — neither the `backtests (id)`
+    foreign key nor the partial unique index otherwise catches a
+    baseline pointing at another lineage's backtest. Both also return
+    their new `Baseline` constructed directly from the values just
+    written rather than a post-commit `SELECT`, closing a race where a
+    concurrent same-lineage `approve()` between commit and a re-read
+    could flip the row this call just wrote.
     """
 
     def __init__(self, conn: sqlite3.Connection) -> None:
@@ -516,17 +531,56 @@ class BaselineRepository:
         """Insert one baseline row. Raises `sqlite3.IntegrityError` if
         `approved` is truthy and `strategy_id` already has another
         `approved = 1` row (partial unique index
-        `idx_baselines_one_active_per_strategy`). Wrapped in
-        `transaction()` (change `phase-4b-resilience-hardening`, WU-1)."""
+        `idx_baselines_one_active_per_strategy`). Raises
+        `BaselineLineageMismatchError` if `backtest_id` names a row that
+        EXISTS but belongs to a DIFFERENT `strategy_id` lineage — checked
+        explicitly, before the insert, inside the same transaction (a
+        truly MISSING `backtest_id` is left to the existing
+        `backtests (id)` foreign key, which still raises
+        `sqlite3.IntegrityError` as before — see
+        `_check_backtest_lineage()`). Wrapped in `transaction()` (change
+        `phase-4b-resilience-hardening`, WU-1).
+
+        Returns a `Baseline` constructed directly from the values just
+        written (change `phase-3-jd-r1-integrity`, Judgment Day forensic
+        R1) rather than a post-commit `SELECT` — a concurrent same
+        -lineage `approve()` landing between commit and a re-read could
+        otherwise flip `approved` out from under this return value."""
         approved_int = int(bool(approved))
         with transaction(self._conn):
+            self._check_backtest_lineage(strategy_id, backtest_id)
             cursor = self._conn.execute(
                 "INSERT INTO baselines "
                 "(strategy_id, backtest_id, analytics_json, approved, created_at_utc) "
                 "VALUES (?, ?, ?, ?, ?)",
                 (strategy_id, backtest_id, analytics_json, approved_int, created_at_utc),
             )
-        return self.get(cursor.lastrowid)
+        return Baseline(
+            id=cursor.lastrowid,
+            strategy_id=strategy_id,
+            backtest_id=backtest_id,
+            analytics_json=analytics_json,
+            approved=bool(approved_int),
+            created_at_utc=created_at_utc,
+        )
+
+    def _check_backtest_lineage(self, strategy_id: str, backtest_id: int) -> None:
+        """Raise `BaselineLineageMismatchError` if `backtest_id` names a
+        `backtests` row that EXISTS but belongs to a DIFFERENT
+        `strategy_id` than the one this baseline is being written for.
+        A MISSING `backtest_id` is deliberately NOT raised here — that
+        case is left to fall through to the existing
+        `baselines.backtest_id REFERENCES backtests (id)` foreign key,
+        which raises `sqlite3.IntegrityError` exactly as before this fix
+        (Judgment Day forensic R1, change `phase-3-jd-r1-integrity`)."""
+        row = self._conn.execute(
+            "SELECT strategy_id FROM backtests WHERE id = ?", (backtest_id,)
+        ).fetchone()
+        if row is not None and row[0] != strategy_id:
+            raise BaselineLineageMismatchError(
+                f"backtest_id {backtest_id!r} belongs to strategy_id {row[0]!r}, "
+                f"not the baseline's strategy_id {strategy_id!r}"
+            )
 
     def get(self, baseline_id: int) -> Baseline:
         """Read one baseline row by id. Raises `KeyError` if unknown."""
@@ -558,12 +612,20 @@ class BaselineRepository:
         `baseline-comparison`, requirement "Baseline Does Not Carry
         Over Across Strategy Versions Automatically") — callers that
         need a version-specific answer MUST use this method, never
-        `get_active()` alone."""
+        `get_active()` alone. The `AND t.strategy_id = b.strategy_id`
+        predicate (Judgment Day forensic R1, change
+        `phase-3-jd-r1-integrity`) is defense in depth: `create()`/
+        `approve()` already refuse to write a cross-lineage baseline
+        via `_check_backtest_lineage()`, but this JOIN never silently
+        trusts that invariant holds for a row written before that
+        check existed, or written by raw SQL bypassing the repository
+        entirely."""
         row = self._conn.execute(
             "SELECT b.id, b.strategy_id, b.backtest_id, b.analytics_json, b.approved, "
             "b.created_at_utc FROM baselines b "
             "JOIN backtests t ON t.id = b.backtest_id "
-            "WHERE b.strategy_id = ? AND b.approved = 1 AND t.strategy_version = ?",
+            "WHERE b.strategy_id = ? AND b.approved = 1 AND t.strategy_version = ? "
+            "AND t.strategy_id = b.strategy_id",
             (strategy_id, version),
         ).fetchone()
         return self._row_to_baseline(row) if row is not None else None
@@ -594,8 +656,22 @@ class BaselineRepository:
         `approved = 1`; nothing in `rtb.storage`/`rtb.analytics`
         auto-promotes a "best" run (spec `baseline-comparison`,
         requirement "Exactly One Active Baseline Per Strategy, Set by
-        Manual Approval Only")."""
+        Manual Approval Only").
+
+        Raises `BaselineLineageMismatchError` if `backtest_id` names a
+        row that EXISTS but belongs to a DIFFERENT `strategy_id` lineage
+        — checked BEFORE the demote `UPDATE` runs, so a mismatched call
+        never demotes the prior active baseline at all (same
+        `_check_backtest_lineage()` used by `create()`, Judgment Day
+        forensic R1, change `phase-3-jd-r1-integrity`).
+
+        Returns a `Baseline` constructed directly from the values just
+        written (change `phase-3-jd-r1-integrity`) rather than a
+        post-commit `SELECT` — a concurrent same-lineage `approve()`
+        landing between commit and a re-read could otherwise return a
+        value that no longer matches what THIS call wrote."""
         with transaction(self._conn):
+            self._check_backtest_lineage(strategy_id, backtest_id)
             self._conn.execute(
                 "UPDATE baselines SET approved = 0 WHERE strategy_id = ? AND approved = 1",
                 (strategy_id,),
@@ -606,7 +682,14 @@ class BaselineRepository:
                 "VALUES (?, ?, ?, 1, ?)",
                 (strategy_id, backtest_id, analytics_json, created_at_utc),
             )
-        return self.get(cursor.lastrowid)
+        return Baseline(
+            id=cursor.lastrowid,
+            strategy_id=strategy_id,
+            backtest_id=backtest_id,
+            analytics_json=analytics_json,
+            approved=True,
+            created_at_utc=created_at_utc,
+        )
 
     @staticmethod
     def _row_to_baseline(row: tuple[object, ...]) -> Baseline:

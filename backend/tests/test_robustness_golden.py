@@ -37,6 +37,8 @@ reduction math.
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
+
 import pytest
 
 from rtb.robustness.config import MonteCarloConfig
@@ -66,7 +68,12 @@ def _deal(
         id=seq + 1,
         backtest_id=1,
         seq=seq,
-        time_utc=f"2026-01-{(seq % 28) + 1:02d}T00:00:00",
+        # Monotonically increasing by `seq` (never wraps like a bare
+        # `seq % 28` day-of-month would) -- pairing's negative-duration
+        # ambiguity guard (Judgment Day forensic R1, change
+        # `phase-3-jd-r1-integrity`, task FIX-9) requires every paired
+        # exit to be chronologically AFTER its own entry.
+        time_utc=(datetime(2026, 1, 1) + timedelta(hours=seq)).isoformat(),
         deal_ticket=1000 + seq,
         symbol="EURUSD",
         type=type,

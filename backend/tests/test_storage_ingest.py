@@ -21,6 +21,7 @@ from datetime import datetime
 import pytest
 
 from rtb.storage import db
+from rtb.storage.errors import StrategyBindingMismatchError
 from rtb.storage.ingest import IngestResult, StrategyBinding, ingest_report
 from rtb.storage.repositories import BacktestRepository, DealRepository, StrategyRepository
 from rtb.tester.report import BacktestMetrics, BacktestReport, TesterDeal
@@ -176,6 +177,74 @@ class TestRoundTripPreservesFullReport:
             assert stored.profit == original.profit
             assert stored.balance == original.balance
             assert stored.comment == original.comment
+
+
+class TestBindingValidatedAgainstRegisteredStrategy:
+    """Judgment Day forensic R1 fix (change `phase-3-jd-r1-integrity`,
+    task FIX-3): a binding that contradicts the ALREADY-REGISTERED
+    `strategies` row for `(strategy_id, version)` must be refused with
+    a typed error, never silently stored via only the loose FK check."""
+
+    def test_binding_with_mismatched_magic_number_raises(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        report = _report()
+        binding = StrategyBinding(
+            strategy_id="ea_alpha",
+            version=1,
+            magic_number=999999,  # registered strategy's magic_number is 100001
+            symbol="EURUSD",
+            timeframe="H1",
+        )
+
+        with pytest.raises(StrategyBindingMismatchError):
+            ingest_report(conn, report, binding, ingested_at_utc="2026-01-02T00:00:00Z")
+
+        assert conn.execute("SELECT COUNT(*) FROM backtests").fetchone()[0] == 0
+
+    def test_binding_with_mismatched_symbol_and_timeframe_raises(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        report = _report()
+        binding = StrategyBinding(
+            strategy_id="ea_alpha",
+            version=1,
+            magic_number=100001,
+            symbol="GBPUSD",  # registered strategy's symbol is EURUSD
+            timeframe="M15",  # registered strategy's timeframe is H1
+        )
+
+        with pytest.raises(StrategyBindingMismatchError):
+            ingest_report(conn, report, binding, ingested_at_utc="2026-01-02T00:00:00Z")
+
+        assert conn.execute("SELECT COUNT(*) FROM backtests").fetchone()[0] == 0
+
+    def test_matching_binding_happy_path_still_ingests(self, conn: sqlite3.Connection) -> None:
+        report = _report()
+        binding = _binding()
+
+        result = ingest_report(conn, report, binding, ingested_at_utc="2026-01-02T00:00:00Z")
+
+        assert result.created is True
+        assert conn.execute("SELECT COUNT(*) FROM backtests").fetchone()[0] == 1
+
+    def test_unregistered_binding_still_raises_plain_integrity_error(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """No pre-emption for a binding naming a strategy that was never
+        registered at all -- that still falls through to the existing
+        `backtests` foreign-key violation, unchanged."""
+        report = _report()
+        binding = StrategyBinding(
+            strategy_id="ea_never_registered",
+            version=1,
+            magic_number=555555,
+            symbol="USDJPY",
+            timeframe="H4",
+        )
+
+        with pytest.raises(sqlite3.IntegrityError):
+            ingest_report(conn, report, binding, ingested_at_utc="2026-01-02T00:00:00Z")
 
 
 class TestExplicitMagicNumberBinding:

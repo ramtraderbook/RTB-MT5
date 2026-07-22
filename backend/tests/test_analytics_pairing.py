@@ -236,6 +236,49 @@ class TestUnpairableSequenceFallback:
         # The clean opening leg alone never got a matching close.
         assert result.trades == ()
 
+    def test_zero_volume_entry_leg_does_not_jam_the_fifo(self) -> None:
+        """Judgment Day forensic R1 fix (change `phase-3-jd-r1-integrity`):
+        a dust/zero-volume 'in' deal sitting at the head of a queue must
+        not block a later, normal in/out pair on the same symbol+side
+        from pairing (task FIX-4)."""
+        deals = [
+            _deal(
+                seq=0,
+                time_utc="2026-01-01T00:00:00",
+                type="buy",
+                direction="in",
+                volume=0.0,
+                price=1.1000,
+            ),
+            _deal(
+                seq=1,
+                time_utc="2026-01-02T00:00:00",
+                type="buy",
+                direction="in",
+                volume=1.0,
+                price=1.1010,
+            ),
+            _deal(
+                seq=2,
+                time_utc="2026-01-03T00:00:00",
+                type="sell",
+                direction="out",
+                volume=1.0,
+                price=1.1050,
+                profit=40.0,
+            ),
+        ]
+
+        result = pair_deals(deals)
+
+        assert result.pairing_ok is True
+        assert result.ambiguous_deal_count == 0
+        assert len(result.trades) == 1
+        trade = result.trades[0]
+        assert trade.entry_price == pytest.approx(1.1010)
+        assert trade.volume == pytest.approx(1.0)
+        assert trade.profit == pytest.approx(40.0)
+
     def test_excludes_balance_deals_from_pairing(self) -> None:
         deals = [
             _deal(
@@ -272,3 +315,240 @@ class TestUnpairableSequenceFallback:
 
         assert result.pairing_ok is True
         assert len(result.trades) == 1
+
+
+class TestHedgingSideAwareFifo:
+    """Judgment Day forensic R1 fix (change `phase-3-jd-r1-integrity`,
+    task FIX-2): under a HEDGING account, a long and a short can be
+    open on the SAME symbol simultaneously. A per-symbol-only FIFO
+    queue would pair an 'out' deal against whichever leg sits at the
+    queue's head, regardless of side -- silently corrupting `Trade.side`
+    and every prorated share derived from it. Pairing must be
+    side-aware: an 'out' deal only ever consumes the queue for the
+    side its OWN `type` closes (MT5 convention: `type == "buy"` closes
+    a SHORT, `type == "sell"` closes a LONG)."""
+
+    def test_hedged_long_and_short_close_against_the_correct_leg(self) -> None:
+        deals = [
+            _deal(
+                seq=0,
+                time_utc="2026-01-01T00:00:00",
+                type="buy",
+                direction="in",
+                volume=1.0,
+                price=1.1000,
+                deal_ticket=9001,
+            ),
+            _deal(
+                seq=1,
+                time_utc="2026-01-01T01:00:00",
+                type="sell",
+                direction="in",
+                volume=1.0,
+                price=1.1010,
+                deal_ticket=9002,
+            ),
+            _deal(
+                seq=2,
+                time_utc="2026-01-02T00:00:00",
+                type="buy",
+                direction="out",
+                volume=1.0,
+                price=1.1020,
+                profit=10.0,
+                deal_ticket=9003,
+            ),
+            _deal(
+                seq=3,
+                time_utc="2026-01-03T00:00:00",
+                type="sell",
+                direction="out",
+                volume=1.0,
+                price=1.1030,
+                profit=30.0,
+                deal_ticket=9004,
+            ),
+        ]
+
+        result = pair_deals(deals)
+
+        assert result.pairing_ok is True
+        assert result.ambiguous_deal_count == 0
+        assert len(result.trades) == 2
+
+        buy_out_trade, sell_out_trade = result.trades
+
+        # seq2 (out/buy) closes the SHORT leg (seq1, the sell/in) --
+        # never the long leg, even though the long leg entered the
+        # queue first (a side-blind FIFO would wrongly match here).
+        assert buy_out_trade.exit_deal_ticket == 9003
+        assert buy_out_trade.side == "short"
+        assert buy_out_trade.entry_deal_ticket == 9002
+        assert buy_out_trade.profit == pytest.approx(10.0)
+        assert buy_out_trade.duration_seconds == pytest.approx(23 * 3600.0)
+
+        # seq3 (out/sell) closes the LONG leg (seq0, the buy/in).
+        assert sell_out_trade.exit_deal_ticket == 9004
+        assert sell_out_trade.side == "long"
+        assert sell_out_trade.entry_deal_ticket == 9001
+        assert sell_out_trade.profit == pytest.approx(30.0)
+        assert sell_out_trade.duration_seconds == pytest.approx(2 * 86400.0)
+
+    def test_netting_mode_single_side_per_symbol_still_pairs_identically(self) -> None:
+        """Regression guard: a report with never more than one side open
+        per symbol (the netting-mode shape) must pair exactly as
+        before this fix -- only one `(symbol, side)` queue is ever
+        non-empty at a time."""
+        deals = [
+            _deal(
+                seq=0,
+                time_utc="2026-01-02T00:00:00",
+                type="buy",
+                direction="in",
+                volume=1.0,
+                price=1.1000,
+            ),
+            _deal(
+                seq=1,
+                time_utc="2026-01-05T00:00:00",
+                type="sell",
+                direction="out",
+                volume=1.0,
+                price=1.1100,
+                profit=100.0,
+            ),
+        ]
+
+        result = pair_deals(deals)
+
+        assert result.pairing_ok is True
+        assert len(result.trades) == 1
+        assert result.trades[0].side == "long"
+        assert result.trades[0].profit == pytest.approx(100.0)
+
+
+class TestNegativeDurationFlaggedAmbiguous:
+    """Judgment Day forensic R1 fix (change `phase-3-jd-r1-integrity`,
+    task FIX-9): a matched slice whose exit time precedes its entry
+    time (corrupt/out-of-order timestamps) must never emit a
+    nonsensical negative-duration `Trade` -- it is flagged ambiguous
+    instead, honoring the module's "never guess / flag degraded"
+    contract."""
+
+    def test_exit_before_entry_sets_pairing_ok_false_and_emits_no_trade(self) -> None:
+        deals = [
+            _deal(
+                seq=0,
+                time_utc="2026-01-05T00:00:00",
+                type="buy",
+                direction="in",
+                volume=1.0,
+                price=1.1000,
+            ),
+            _deal(
+                seq=1,
+                time_utc="2026-01-02T00:00:00",  # earlier than the entry above
+                type="sell",
+                direction="out",
+                volume=1.0,
+                price=1.1050,
+                profit=50.0,
+            ),
+        ]
+
+        result = pair_deals(deals)
+
+        assert result.pairing_ok is False
+        assert result.ambiguous_deal_count == 1
+        assert result.trades == ()
+
+    def test_one_out_deal_spanning_two_negative_legs_counts_one_ambiguous_deal(self) -> None:
+        """Judgment Day forensic R2 fix: `ambiguous_deal_count` counts
+        ambiguous DEALS, not matched legs. One closing deal FIFO-matched
+        across TWO out-of-order entry legs is ONE ambiguous deal (was
+        over-counted once per leg before the fix)."""
+        deals = [
+            _deal(
+                seq=0,
+                time_utc="2026-01-05T00:00:00",
+                type="buy",
+                direction="in",
+                volume=1.0,
+                price=1.1000,
+            ),
+            _deal(
+                seq=1,
+                time_utc="2026-01-06T00:00:00",
+                type="buy",
+                direction="in",
+                volume=1.0,
+                price=1.1005,
+            ),
+            _deal(
+                seq=2,
+                time_utc="2026-01-02T00:00:00",  # earlier than BOTH entries above
+                type="sell",
+                direction="out",
+                volume=2.0,  # spans both 1.0 long legs
+                price=1.1060,
+                profit=120.0,
+            ),
+        ]
+
+        result = pair_deals(deals)
+
+        assert result.pairing_ok is False
+        assert result.ambiguous_deal_count == 1  # one deal, not two legs
+        assert result.trades == ()
+
+    def test_negative_duration_leg_still_consumes_volume_no_infinite_loop(self) -> None:
+        """The ambiguous negative-duration slice still consumes its
+        matched volume so the loop makes progress -- a LATER, correctly
+        -ordered close on the same symbol+side is unaffected."""
+        deals = [
+            _deal(
+                seq=0,
+                time_utc="2026-01-05T00:00:00",
+                type="buy",
+                direction="in",
+                volume=1.0,
+                price=1.1000,
+            ),
+            _deal(
+                seq=1,
+                time_utc="2026-01-02T00:00:00",  # earlier than seq0 -- ambiguous
+                type="sell",
+                direction="out",
+                volume=0.4,
+                price=1.1050,
+                profit=20.0,
+            ),
+            _deal(
+                seq=2,
+                time_utc="2026-01-06T00:00:00",
+                type="buy",
+                direction="in",
+                volume=1.0,
+                price=1.1005,
+            ),
+            _deal(
+                seq=3,
+                time_utc="2026-01-07T00:00:00",
+                type="sell",
+                direction="out",
+                volume=0.6,
+                price=1.1060,
+                profit=36.0,
+            ),
+        ]
+
+        result = pair_deals(deals)
+
+        assert result.pairing_ok is False
+        assert result.ambiguous_deal_count == 1
+        # seq3 (0.6) is fully satisfied: 0.6 remaining from seq0's leg
+        # (after the ambiguous 0.4 slice consumed the rest) -- no trade
+        # from the negative-duration slice, one clean trade from seq3.
+        assert len(result.trades) == 1
+        assert result.trades[0].volume == pytest.approx(0.6)
+        assert result.trades[0].profit == pytest.approx(36.0)
