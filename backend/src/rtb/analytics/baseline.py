@@ -128,8 +128,13 @@ class BaselineComparison:
 
         Hardening this safely requires guarding the CALLER (persist a
         BLOCKED row with `comparison_json=None` under its own
-        `blocked_stage`), not this serializer -- tracked as a follow-up,
-        deliberately not attempted in this round."""
+        `blocked_stage`), not this serializer -- that caller-side guard
+        now EXISTS: `rtb.audit.runner.run_audit()`'s
+        `_non_finite_metric_names()` check, immediately after
+        `evaluate_audit()`, forces a persisted BLOCKED row with
+        `comparison_json=None` and `blocked_stage=
+        "non_finite_comparison"` (`jd-fix-round-10`) -- see that
+        function's own docstring."""
         return json.dumps(self.to_dict(), separators=(",", ":"))
 
     def get(self, name: str) -> MetricDeviation:

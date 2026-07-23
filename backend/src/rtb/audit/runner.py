@@ -29,10 +29,17 @@ the connected account's identity changing BETWEEN those two
 rebase overflowing to a non-finite balance even when the adapter's
 full-history reconstruction stayed finite (`blocked_stage=
 "window_rebase_overflow"`, `_exclude_cash_flow_deals()`, fix
-`jd-fix-round-9`, C1), no active baseline, zero window deals, or a
-below-floor `trade_count` (the last two handled inside
-`evaluate_audit()` itself) -- yields a PERSISTED `BLOCKED` row, never a
-partial write and never `PASS`.
+`jd-fix-round-9`, C1), a comparison payload carrying a non-finite
+(NaN/inf) `baseline`/`current`/`delta_raw`/`delta_pct` on ANY metric --
+gated or not -- that cannot be soundly serialized into
+`comparison_json` (`blocked_stage="non_finite_comparison"`, fix
+`jd-fix-round-10`, checked immediately after `evaluate_audit()` and
+forcing BLOCKED even over an otherwise PASS/FAIL verdict; see
+`_non_finite_metric_names()`'s own docstring), no active baseline, or
+zero window deals (both handled inside `run_audit()` itself, before
+`evaluate_audit()` is ever called), or a below-floor `trade_count`
+(handled inside `evaluate_audit()` itself) -- yields a PERSISTED
+`BLOCKED` row, never a partial write and never `PASS`.
 
 The ONE exception (design constraint, not a choice): `candidate_id` not
 resolving to any `approved_packages` row, or the connected account's
@@ -54,7 +61,7 @@ import sqlite3
 from dataclasses import replace
 from datetime import UTC, datetime
 
-from rtb.analytics.baseline import compare_run_to_active_baseline
+from rtb.analytics.baseline import BaselineComparison, compare_run_to_active_baseline
 from rtb.analytics.deals import compute_deal_analytics
 from rtb.audit.adapter import adapt_live_deals
 from rtb.audit.config import AuditThresholdConfig
@@ -85,6 +92,48 @@ _TRADE_MODE_TO_ACCOUNT_KIND: dict[int, str] = {0: "demo", 2: "real"}
 
 def _render_canonical_utc(instant: datetime) -> str:
     return instant.strftime(_CANONICAL_UTC_FORMAT)
+
+
+def _non_finite_metric_names(comparison: BaselineComparison) -> tuple[str, ...]:
+    """Names of every `comparison.deviations` entry whose `baseline`,
+    `current`, `delta_raw`, or `delta_pct` is non-finite (NaN/inf) --
+    `jd-fix-round-10`. Each offending metric name is reported at most
+    once, in `comparison.deviations` order.
+
+    `evaluate_audit()` (`rtb.audit.criterion`) only inspects GATED
+    metrics -- those named in `config.tolerances`. A non-finite
+    deviation on a NON-gated metric never reaches ITS BLOCKED gate and
+    used to slip through to a persisted PASS/FAIL, serialized via
+    `json.dumps`'s default `allow_nan=True` into a non-standard
+    `NaN`/`Infinity` token that then 500s on every subsequent HTTP read
+    (`Starlette`'s `JSONResponse` renders with `allow_nan=False`) -- a
+    permanently poisoned row. The GATED case is affected too: even when
+    `evaluate_audit()` correctly returns BLOCKED for a non-finite gated
+    metric, the SAME unserializable payload was still being passed to
+    `comparison_json`, poisoning that BLOCKED row as well. This helper
+    walks EVERY deviation, gated or not, so `run_audit()` can force
+    BLOCKED with `comparison_json=None` in both cases -- see the call
+    site below for why this guard lives HERE, in the caller, rather
+    than in `BaselineComparison.to_json()` itself.
+
+    CORRECTNESS DETAIL: `baseline`/`current`/`delta_raw`/`delta_pct` are
+    typed `float | int | None`, and `None` is a LEGITIMATE, documented
+    value (see `MetricDeviation`'s own docstring: a `None`
+    baseline/current, or a zero baseline, yields `None` deltas) -- it
+    must NOT be treated as non-finite. `math.isfinite(None)` raises
+    `TypeError`, so every check below is explicitly
+    `value is not None and not math.isfinite(value)`."""
+    names: list[str] = []
+    for deviation in comparison.deviations:
+        candidates = (
+            deviation.baseline,
+            deviation.current,
+            deviation.delta_raw,
+            deviation.delta_pct,
+        )
+        if any(value is not None and not math.isfinite(value) for value in candidates):
+            names.append(deviation.name)
+    return tuple(names)
 
 
 def _exclude_cash_flow_deals(deals: list[Deal], *, starting_balance: float) -> list[Deal]:
@@ -608,6 +657,56 @@ def run_audit(
     )
 
     evaluation = evaluate_audit(comparison, effective_config)
+
+    # jd-fix-round-10: this guard lives HERE, in the caller, and NOT in
+    # `BaselineComparison.to_json()` (`rtb.analytics.baseline`) -- do
+    # NOT "simplify" it back there. Passing `allow_nan=False` to that
+    # serializer was tried as defense in depth in `jd-fix-round-9` (C9)
+    # and REVERTED after two blind judges confirmed a CRITICAL
+    # regression: `to_json()`'s only production call site is this exact
+    # `_persist(...)` below, evaluated OUTSIDE every `try`/`except` in
+    # this function, so raising there converted a correctly-BLOCKED
+    # verdict into an UNCAUGHT `ValueError` escaping `run_audit()`
+    # AFTER account provenance was already resolved -- breaking this
+    # module's "every post-provenance path yields a PERSISTED BLOCKED
+    # row, never raises" contract, and specifically preventing the very
+    # BLOCKED row a non-finite deviation is supposed to produce (the
+    # payload that triggers BLOCKED is the same payload that fails to
+    # serialize; see `to_json()`'s own docstring for the full history).
+    # `evaluate_audit()` also cannot close this alone: it only inspects
+    # GATED metrics (`config.tolerances`), so a non-finite deviation on
+    # a NON-gated metric never reaches its BLOCKED gate at all and would
+    # otherwise be serialized straight into a persisted PASS/FAIL row
+    # (see `_non_finite_metric_names()`'s own docstring). The runner
+    # owns the fail-closed PERSISTENCE contract -- `evaluate_audit()`
+    # owns audit POLICY, `BaselineComparison.to_json()` stays a pure,
+    # non-raising Phase-3 analytics primitive with no Phase-7 policy
+    # baked in. Fails CLOSED unconditionally: even a PASS/FAIL verdict
+    # is downgraded to BLOCKED here, because if any part of the
+    # comparison payload is unsound the verdict computed FROM it cannot
+    # be trusted either.
+    non_finite_metrics = _non_finite_metric_names(evaluation.comparison)
+    if non_finite_metrics:
+        non_finite_blocked_reason = (
+            "comparison payload cannot be soundly serialized: non-finite "
+            f"(NaN/inf) deviation on metric(s) {non_finite_metrics!r}"
+        )
+        if evaluation.verdict == VERDICT_BLOCKED and evaluation.blocked_reason is not None:
+            non_finite_blocked_reason += (
+                f"; original gated-metric diagnosis: {evaluation.blocked_reason}"
+            )
+        return _persist(
+            verdict=VERDICT_BLOCKED,
+            blocked_reason=non_finite_blocked_reason,
+            comparison_json=None,
+            deals_sha256=deals_sha256,
+            deal_count=len(window_deals),
+            canonical_window_start_utc=canonical_window_start_utc,
+            canonical_window_end_utc=canonical_window_end_utc,
+            active_baseline_identity=str(active_baseline.backtest_id),
+            blocked_stage="non_finite_comparison",
+        )
+
     return _persist(
         verdict=evaluation.verdict,
         blocked_reason=evaluation.blocked_reason,

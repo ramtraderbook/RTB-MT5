@@ -26,6 +26,8 @@ from datetime import UTC, datetime
 
 import pytest
 
+from rtb.analytics.baseline import _METRIC_NAMES, BaselineComparison, MetricDeviation
+from rtb.audit import runner as runner_module
 from rtb.audit.config import AuditThresholdConfig, MetricTolerance
 from rtb.audit.criterion import VERDICT_BLOCKED, VERDICT_FAIL, VERDICT_PASS
 from rtb.audit.errors import ApprovedPackageNotFoundError
@@ -2713,4 +2715,315 @@ class TestFullHistoryReconstructionToNow:
 
         assert second.id == first.id
         assert second.verdict == first.verdict
+        assert len(AuditResultRepository(conn).list_for_package(package.id)) == 1
+
+
+def _comparison(
+    **overrides: tuple[float | int | None, float | int | None],
+) -> BaselineComparison:
+    """Build a `BaselineComparison` over every known metric, neutral
+    finite defaults, overridden per-metric via
+    `overrides={metric_name: (baseline, current)}` -- `jd-fix-round-10`
+    tests only; mirrors `test_audit_criterion.py`'s own `_comparison()`
+    helper so a precise non-finite/`None` deviation can be crafted
+    without engineering arithmetic overflow through the full live
+    analytics pipeline."""
+    deviations = []
+    for name in _METRIC_NAMES:
+        if name in overrides:
+            baseline, current = overrides[name]
+        elif name == "trade_count":
+            baseline, current = (10, 12)
+        else:
+            baseline, current = (100.0, 110.0)
+        if baseline is None or current is None:
+            delta_raw = None
+            delta_pct = None
+        else:
+            delta_raw = float(current) - float(baseline)
+            delta_pct = (delta_raw / float(baseline) * 100.0) if baseline != 0 else None
+        deviations.append(
+            MetricDeviation(
+                name=name,
+                baseline=baseline,
+                current=current,
+                delta_raw=delta_raw,
+                delta_pct=delta_pct,
+            )
+        )
+    return BaselineComparison(deviations=tuple(deviations))
+
+
+def _patch_comparison(monkeypatch: pytest.MonkeyPatch, comparison: BaselineComparison) -> None:
+    """Bypass `compare_run_to_active_baseline()`'s real computation
+    (`jd-fix-round-10` tests only) so `run_audit()` runs end-to-end over
+    the SAME sound `_sound_fake_mt5()` account fixture while the
+    comparison payload itself is a precisely crafted
+    `BaselineComparison` -- patches the name as bound into
+    `rtb.audit.runner`'s own module namespace (`from rtb.analytics.
+    baseline import compare_run_to_active_baseline`), mirroring
+    `TestActiveBaselineResolvedOnce`'s own `monkeypatch.setattr(...)`
+    pattern above."""
+
+    def _fake_compare(**_kwargs: object) -> BaselineComparison:
+        return comparison
+
+    monkeypatch.setattr(runner_module, "compare_run_to_active_baseline", _fake_compare)
+
+
+class TestNonFiniteComparisonBlocks:
+    """`jd-fix-round-10`: a comparison payload containing a non-finite
+    (NaN/inf) deviation -- on a gated OR a non-gated metric -- forces a
+    persisted BLOCKED row with `comparison_json=None`, never a poisoned
+    serialized payload (`json.dumps`'s default `allow_nan=True` would
+    otherwise emit a non-standard `NaN`/`Infinity` token that 500s on
+    every subsequent HTTP read via Starlette's `allow_nan=False`
+    `JSONResponse`). See `rtb.audit.runner`'s inline comment for why
+    this guard lives in the caller and not in
+    `BaselineComparison.to_json()` (the reverted `jd-fix-round-9`, C9
+    attempt)."""
+
+    def test_non_finite_deviation_on_gated_metric_yields_blocked_with_no_comparison_json(
+        self, conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """`net_profit` IS gated by `_NET_PROFIT_ONLY_CONFIG` --
+        `evaluate_audit()` already returns BLOCKED for a non-finite
+        `net_profit` deviation on its own; before this fix, that
+        already-BLOCKED row still carried a poisoned `comparison_json`
+        (a NaN serialized straight through)."""
+        _, candidate, package = _setup_approved_package(conn, suffix="r10_gated_nan")
+        comparison = _comparison(net_profit=(100.0, float("nan")))
+        _patch_comparison(monkeypatch, comparison)
+        fake_mt5 = _sound_fake_mt5(sell_profit=100.0)
+        mt5_conn = _connected(fake_mt5)
+
+        result = run_audit(
+            conn,
+            mt5_conn,
+            candidate_id=candidate.id,
+            terminal_id="darwinex_demo",
+            window_start_utc=_WINDOW_START,
+            window_end_utc=_WINDOW_END,
+            config=_NET_PROFIT_ONLY_CONFIG,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+
+        assert result.verdict == VERDICT_BLOCKED
+        assert result.comparison_json is None
+        assert result.blocked_reason is not None
+        assert "net_profit" in result.blocked_reason
+        # Discriminates the diagnosis-preservation branch specifically
+        # (`runner.py`'s gated `if evaluation.verdict == VERDICT_BLOCKED
+        # and evaluation.blocked_reason is not None` branch): the plain
+        # `"net_profit" in result.blocked_reason` assertion above does
+        # NOT pin this branch on its own, because "net_profit" also
+        # appears in the shared, non-branch-specific prefix (the
+        # `non_finite_metrics!r` tuple repr). Only this assertion proves
+        # `evaluate_audit()`'s own pre-existing ungateable-metric
+        # diagnosis text was concatenated onto the guard's message,
+        # rather than silently dropped.
+        assert "original gated-metric diagnosis" in result.blocked_reason
+        original_diagnosis = result.blocked_reason.split(
+            "original gated-metric diagnosis: ", 1
+        )[1]
+        assert "have an undefined or non-finite deviation" in original_diagnosis
+        assert "cannot soundly gate" in original_diagnosis
+        assert len(AuditResultRepository(conn).list_for_package(package.id)) == 1
+
+    def test_non_finite_deviation_on_non_gated_metric_yields_blocked_with_no_comparison_json(
+        self, conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """`gross_loss` is NOT one of `_NET_PROFIT_ONLY_CONFIG.tolerances`
+        (only `net_profit` is gated) -- `evaluate_audit()` never
+        inspects it, so before this fix a non-finite `gross_loss`
+        deviation slipped straight through to a persisted PASS row with
+        a poisoned `comparison_json`. This is the core regression this
+        round closes."""
+        assert all(t.metric != "gross_loss" for t in _NET_PROFIT_ONLY_CONFIG.tolerances)
+        _, candidate, package = _setup_approved_package(conn, suffix="r10_ungated_inf")
+        comparison = _comparison(gross_loss=(100.0, float("inf")))
+        _patch_comparison(monkeypatch, comparison)
+        fake_mt5 = _sound_fake_mt5(sell_profit=100.0)
+        mt5_conn = _connected(fake_mt5)
+
+        result = run_audit(
+            conn,
+            mt5_conn,
+            candidate_id=candidate.id,
+            terminal_id="darwinex_demo",
+            window_start_utc=_WINDOW_START,
+            window_end_utc=_WINDOW_END,
+            config=_NET_PROFIT_ONLY_CONFIG,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+
+        assert result.verdict == VERDICT_BLOCKED
+        assert result.comparison_json is None
+        assert result.blocked_reason is not None
+        assert "gross_loss" in result.blocked_reason
+        assert len(AuditResultRepository(conn).list_for_package(package.id)) == 1
+
+    def test_identical_reaudit_of_non_finite_comparison_stays_idempotent(
+        self, conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """`blocked_stage="non_finite_comparison"` is idempotent, same
+        as every sibling BLOCKED stage: an identical re-audit returns
+        the SAME row, never a second insert."""
+        _, candidate, package = _setup_approved_package(conn, suffix="r10_idempotent")
+        comparison = _comparison(net_profit=(100.0, float("nan")))
+        _patch_comparison(monkeypatch, comparison)
+        fake_mt5 = _sound_fake_mt5(sell_profit=100.0)
+        mt5_conn = _connected(fake_mt5)
+
+        first = run_audit(
+            conn,
+            mt5_conn,
+            candidate_id=candidate.id,
+            terminal_id="darwinex_demo",
+            window_start_utc=_WINDOW_START,
+            window_end_utc=_WINDOW_END,
+            config=_NET_PROFIT_ONLY_CONFIG,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+        second = run_audit(
+            conn,
+            mt5_conn,
+            candidate_id=candidate.id,
+            terminal_id="darwinex_demo",
+            window_start_utc=_WINDOW_START,
+            window_end_utc=_WINDOW_END,
+            config=_NET_PROFIT_ONLY_CONFIG,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+
+        assert first.verdict == VERDICT_BLOCKED
+        assert second.verdict == VERDICT_BLOCKED
+        assert first.id == second.id
+        assert first.audit_hash == second.audit_hash
+        assert len(AuditResultRepository(conn).list_for_package(package.id)) == 1
+
+
+class TestNonFiniteComparisonGuardIgnoresLegitimateNone:
+    """False-positive guard, as important as the blocking cases above:
+    a comparison whose deviations legitimately contain `None` (a zero
+    baseline, or `profit_factor` with zero losses -- `MetricDeviation`'s
+    own documented behavior) must still reach its normal, pre-existing
+    verdict path. `None` is not non-finite.
+
+    These are coverage tests for the false-positive guard, NOT
+    regression tests: `_non_finite_metric_names()`'s own docstring
+    enumerates several distinct legitimate-`None` shapes (a zero
+    baseline, a `None` baseline, a `None` current, and degraded/unpaired
+    duration metrics under `MetricDeviation`'s own documented
+    behavior); each test below exercises one of those shapes to prove
+    it is not mistakenly flagged -- they do not pin any prior bug."""
+
+    def test_legitimate_none_deltas_from_a_zero_baseline_reach_the_normal_pass_path(
+        self, conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _, candidate, package = _setup_approved_package(conn, suffix="r10_none_ok")
+        # `gross_loss` has a 0.0 baseline -> `delta_pct` is legitimately
+        # `None` (division-by-zero-baseline guard; see
+        # `MetricDeviation`'s own docstring). NOT gated by
+        # `_NET_PROFIT_ONLY_CONFIG` (only `net_profit` is), and
+        # `net_profit` itself moved favorably (+10%, not adverse) --
+        # `evaluate_audit()` should reach a plain PASS, untouched by
+        # this round's guard.
+        comparison = _comparison(gross_loss=(0.0, 50.0), net_profit=(100.0, 110.0))
+        _patch_comparison(monkeypatch, comparison)
+        fake_mt5 = _sound_fake_mt5(sell_profit=100.0)
+        mt5_conn = _connected(fake_mt5)
+
+        result = run_audit(
+            conn,
+            mt5_conn,
+            candidate_id=candidate.id,
+            terminal_id="darwinex_demo",
+            window_start_utc=_WINDOW_START,
+            window_end_utc=_WINDOW_END,
+            config=_NET_PROFIT_ONLY_CONFIG,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+
+        assert result.verdict == VERDICT_PASS
+        assert result.comparison_json is not None
+        parsed = json.loads(result.comparison_json)
+        gross_loss_entry = next(
+            d for d in parsed["deviations"] if d["name"] == "gross_loss"
+        )
+        assert gross_loss_entry["delta_pct"] is None
+        assert len(AuditResultRepository(conn).list_for_package(package.id)) == 1
+
+    def test_legitimate_none_baseline_and_current_with_all_none_deltas_reach_the_normal_pass_path(
+        self, conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Coverage test, not a regression test: a `None`
+        `baseline`/`current` pair -- e.g. a duration metric under a
+        degraded/unpaired run (`MetricDeviation`'s own docstring) --
+        legitimately yields `delta_raw=None` AND `delta_pct=None` (both,
+        not just `delta_pct`, unlike the zero-baseline case above).
+        `_non_finite_metric_names()` must not flag it: `None` is
+        explicitly excluded from every `is not None and not
+        math.isfinite(value)` check. Not gated by
+        `_NET_PROFIT_ONLY_CONFIG` (only `net_profit` is), and
+        `net_profit` itself moved favorably -- `evaluate_audit()` should
+        reach a plain PASS, untouched by this round's guard."""
+        _, candidate, package = _setup_approved_package(conn, suffix="r10_none_baseline_current")
+        comparison = _comparison(
+            avg_trade_duration_seconds=(None, None), net_profit=(100.0, 110.0)
+        )
+        _patch_comparison(monkeypatch, comparison)
+        fake_mt5 = _sound_fake_mt5(sell_profit=100.0)
+        mt5_conn = _connected(fake_mt5)
+
+        result = run_audit(
+            conn,
+            mt5_conn,
+            candidate_id=candidate.id,
+            terminal_id="darwinex_demo",
+            window_start_utc=_WINDOW_START,
+            window_end_utc=_WINDOW_END,
+            config=_NET_PROFIT_ONLY_CONFIG,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+
+        assert result.verdict == VERDICT_PASS
+        assert result.comparison_json is not None
+        parsed = json.loads(result.comparison_json)
+        duration_entry = next(
+            d for d in parsed["deviations"] if d["name"] == "avg_trade_duration_seconds"
+        )
+        assert duration_entry["baseline"] is None
+        assert duration_entry["current"] is None
+        assert duration_entry["delta_raw"] is None
+        assert duration_entry["delta_pct"] is None
+        assert len(AuditResultRepository(conn).list_for_package(package.id)) == 1
+
+
+class TestNormalAuditStillPersistsComparisonJson:
+    """No-regression guard: a normal, all-finite audit still persists a
+    non-`None` `comparison_json` -- this round's fail-closed guard must
+    never fire on sound data."""
+
+    def test_all_finite_audit_persists_non_none_comparison_json(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        _, candidate, package = _setup_approved_package(conn, suffix="r10_no_regression")
+        fake_mt5 = _sound_fake_mt5(sell_profit=100.0)
+        mt5_conn = _connected(fake_mt5)
+
+        result = run_audit(
+            conn,
+            mt5_conn,
+            candidate_id=candidate.id,
+            terminal_id="darwinex_demo",
+            window_start_utc=_WINDOW_START,
+            window_end_utc=_WINDOW_END,
+            config=_NET_PROFIT_ONLY_CONFIG,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+
+        assert result.verdict == VERDICT_PASS
+        assert result.comparison_json is not None
+        assert json.loads(result.comparison_json)["deviations"]
         assert len(AuditResultRepository(conn).list_for_package(package.id)) == 1
