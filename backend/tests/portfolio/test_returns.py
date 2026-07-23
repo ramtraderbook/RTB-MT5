@@ -304,3 +304,62 @@ class TestReturnSeriesFailClosedBoundary:
                 months=("2025-01", "2025-03"),  # 2025-02 missing
                 returns=(0.01, 0.02),
             )
+
+
+class TestReturnSeriesUnparseableMonthsFailClosed:
+    """FIX B2: `ReturnSeries.__post_init__` promises "never a raw
+    `IndexError`, `ValueError`, or `KeyError`", but its `pd.PeriodIndex`
+    call was unguarded, so an unparseable month escaped as a raw pandas
+    `DateParseError` -- a `ValueError` subclass, but not the documented
+    `PortfolioError` any caller is written against."""
+
+    def test_non_month_string_raises_portfolio_error(self) -> None:
+        with pytest.raises(PortfolioError, match="parseable"):
+            ReturnSeries(asset_id="A", months=("not-a-month", "2025-02"), returns=(0.01, 0.02))
+
+    def test_out_of_range_month_number_raises_portfolio_error(self) -> None:
+        with pytest.raises(PortfolioError, match="parseable"):
+            ReturnSeries(asset_id="A", months=("2026-13", "2026-14"), returns=(0.01, 0.02))
+
+
+class TestReturnSeriesMonthCanonicalization:
+    """FIX B1: `__post_init__` validates by comparing parsed `Period`s but
+    used to STORE `months` verbatim, so a Period-EQUIVALENT spelling was
+    accepted at the boundary and then failed downstream --
+    `align_return_matrix()` looks months up by its own canonical
+    `'YYYY-MM'` key and died with a bare `KeyError: '2025-01'`.
+    Canonicalizing on construction removes the mismatch class outright
+    rather than patching the lookup."""
+
+    _DAY_SPELLED_MONTHS = tuple(f"2025-{month:02d}-01" for month in range(1, 13)) + (
+        "2026-01-01",
+    )
+    _CANONICAL_MONTHS = _TWELVE_MONTHS + ("2026-01",)
+
+    def test_period_equivalent_months_are_stored_canonically(self) -> None:
+        series = _series(
+            "A", self._DAY_SPELLED_MONTHS, tuple(0.01 for _ in self._DAY_SPELLED_MONTHS)
+        )
+
+        assert series.months == self._CANONICAL_MONTHS
+        assert series.to_dict()["months"] == list(self._CANONICAL_MONTHS)
+
+    def test_period_equivalent_months_align_without_a_raw_key_error(self) -> None:
+        series_a = _series(
+            "A", self._DAY_SPELLED_MONTHS, tuple(0.01 for _ in self._DAY_SPELLED_MONTHS)
+        )
+        series_b = _series(
+            "B", self._CANONICAL_MONTHS, tuple(0.02 for _ in self._CANONICAL_MONTHS)
+        )
+
+        aligned = align_return_matrix([series_a, series_b], min_overlap=13)
+
+        assert aligned.months == self._CANONICAL_MONTHS
+        assert aligned.matrix.shape == (13, 2)
+        assert aligned.matrix[0, 0] == pytest.approx(0.01)
+        assert aligned.matrix[0, 1] == pytest.approx(0.02)
+
+    def test_already_canonical_months_are_unchanged(self) -> None:
+        series = _series("A", _TWELVE_MONTHS, tuple(0.01 for _ in _TWELVE_MONTHS))
+
+        assert series.months == _TWELVE_MONTHS

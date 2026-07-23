@@ -49,7 +49,7 @@ from rtb.storage.campaigns import (
 )
 from rtb.storage.repositories import Strategy
 from rtb.tracking import translate
-from rtb.tracking.store import DEFAULT_TRACKING_ROOT, tracking_uri
+from rtb.tracking.store import tracking_uri
 
 __all__ = ["log_candidate_run"]
 
@@ -91,9 +91,9 @@ def log_candidate_run(
     walk_forward: WalkForwardResultRecord,
     sensitivity: SensitivityResultRecord,
     monte_carlo: MonteCarloResultRecord,
+    backtest_run_hash: str,
     code_sha256: str | None = None,
-    backtest_run_hash: str | None = None,
-    tracking_root: str | Path = DEFAULT_TRACKING_ROOT,
+    tracking_root: str | Path | None = None,
 ) -> str:
     """Log one candidate's full evidence chain (OOS + walk-forward +
     sensitivity + Monte-Carlo) as exactly one MLflow run, and return its
@@ -108,10 +108,23 @@ def log_candidate_run(
     `canonical_manifest_json()` are PURE -- no DB/clock access, no
     mutation -- so calling them here introduces no new side effect.
 
-    `tracking_root` defaults to `store.DEFAULT_TRACKING_ROOT`; tests
+    FIX-E1: `backtest_run_hash` is REQUIRED (it was previously
+    `str | None = None`), so no run can be logged without the
+    deterministic `rtb.run_hash` identity tag -- see `translate.run_tags()`
+    for the full rationale and for why every legitimate caller can always
+    supply it (`oos_results.backtest_id` -> `backtests.run_hash`, one
+    repository read). This module still never hashes anything itself.
+
+    `tracking_root` defaults to `store.default_tracking_root()`; tests
     MUST pass an explicit `tmp_path`-derived root (cwd guard, spec
     `experiment-tracking` requirement "Local, gitignored tracking
     store").
+
+    `phase-8-consolidated-audit R2`: the default is the `None` sentinel
+    resolved by `store.tracking_uri()` at CALL time, not the former
+    `DEFAULT_TRACKING_ROOT` constant baked in when this `def` executed --
+    so a caller that always passes its own root never pays for (nor is
+    blocked by) the repo-marker walk backing the default.
 
     FIX-5: every MLflow operation below is issued through `client`, an
     `MlflowClient` bound to THIS call's own resolved `tracking_uri` --

@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import { App } from "./App";
+import { AppErrorBoundary } from "./components/AppErrorBoundary";
 
 const rootElement = document.getElementById("root");
 if (rootElement === null) {
@@ -10,8 +11,13 @@ if (rootElement === null) {
 
 createRoot(rootElement).render(
   <StrictMode>
-    <BrowserRouter>
-      <App />
-    </BrowserRouter>
+    {/* The boundary wraps the router, not the other way round, so a throw
+        raised during routing itself is caught too rather than escaping to
+        a blank page. */}
+    <AppErrorBoundary>
+      <BrowserRouter>
+        <App />
+      </BrowserRouter>
+    </AppErrorBoundary>
   </StrictMode>,
 );

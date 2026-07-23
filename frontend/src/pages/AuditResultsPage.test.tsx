@@ -20,8 +20,6 @@ describe("AuditResultsPage", () => {
   it("shows a backend-unavailable error on 5xx", async () => {
     mockFetch(502, { detail: "internal", error: "AccountInfoUnavailableError" });
     render(<AuditResultsPage />);
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Audit account information unavailable",
-    );
+    expect(await screen.findByRole("alert")).toHaveTextContent("Audit data source unavailable");
   });
 });

@@ -6,6 +6,7 @@ import { ApprovedPackagesPage } from "./pages/ApprovedPackagesPage";
 import { PackageAuditsPage } from "./pages/PackageAuditsPage";
 import { AuditResultsPage } from "./pages/AuditResultsPage";
 import { AuditRunPage } from "./pages/AuditRunPage";
+import { NotFoundPage } from "./pages/NotFoundPage";
 
 export function App() {
   return (
@@ -28,6 +29,9 @@ export function App() {
           <Route path="/packages/:approvedPackageId/audits" element={<PackageAuditsPage />} />
           <Route path="/audit-results" element={<AuditResultsPage />} />
           <Route path="/audits/run" element={<AuditRunPage />} />
+          {/* Catch-all: every URL outside the 7 routes above resolves to an
+              explicit not-found screen instead of a blank `<main>`. */}
+          <Route path="*" element={<NotFoundPage />} />
         </Routes>
       </main>
     </div>
