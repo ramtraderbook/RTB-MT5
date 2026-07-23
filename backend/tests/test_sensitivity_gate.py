@@ -472,6 +472,43 @@ class TestOwnershipGuard:
         assert conn.in_transaction is False
 
 
+class TestCampaignIdCASHardening:
+    """Judgment Day Phase-9 consolidated audit, item 11 (mirrors item 9's
+    identical hardening in `rtb.campaign.optimization_gate`, itself
+    mirroring `rtb.campaign.machine.transition()`'s own hardened CAS): a
+    candidate whose REAL, live `campaign_id` differs from the supplied
+    `campaign` must never be mutated by the terminal UPDATE, even when
+    the CALLER-supplied `candidate` snapshot's own `campaign_id` field
+    lies (a forged/stale snapshot that would pass the guard-0 pre-check
+    alone)."""
+
+    def test_forged_candidate_snapshot_campaign_id_does_not_bypass_ownership(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        owning = _make_campaign(conn, campaign_id="camp_sens_cas_owner")
+        other = _make_campaign(conn, campaign_id="camp_sens_cas_other")
+        candidate = _make_candidate_at_walk_forward_passed(
+            conn, owning.id, candidate_id="cand_sens_cas"
+        )
+        # A forged snapshot claiming ownership by `other` -- the guard-0
+        # pre-check (top of `evaluate_sensitivity_gate()`) only compares
+        # THIS caller-supplied field against `campaign.id` and would
+        # pass; only the fresh in-transaction re-read (and the UPDATE's
+        # own WHERE predicate, as defense-in-depth) catches the real
+        # mismatch against the candidate's actual, persisted
+        # `campaign_id`.
+        forged = dataclasses.replace(candidate, campaign_id=other.id)
+        result = _make_result()
+
+        with pytest.raises(CandidateOwnershipError):
+            _evaluate(conn, campaign=other, candidate=forged, result=result)
+
+        reloaded = CandidateRepository(conn).get("cand_sens_cas")
+        assert reloaded.state == CandidateState.WALK_FORWARD_PASSED.value
+        assert SensitivityResultRepository(conn).get(candidate.id) is None
+        assert conn.in_transaction is False
+
+
 class TestFailLoudInsideOpenTransaction:
     """Task 12.4: `conn` already `in_transaction` -> raises immediately
     before any statement."""

@@ -139,14 +139,29 @@ class RetryPolicy:
     `__post_init__` discipline): `max_attempts < 1` would silently mean
     "never even try the step once", which is nonsensical -- rejected
     immediately, before this policy can ever reach
-    `run_candidate_pipeline()`."""
+    `run_candidate_pipeline()`.
+
+    Also rejects a non-`int`/bool `max_attempts` outright (Judgment Day
+    Phase-9 consolidated audit, item 2a): a bare `< 1` check alone lets
+    `float('nan')` silently construct here (`nan < 1` is `False`), and
+    every downstream `attempts >= retry_policy.max_attempts` comparison
+    in `_run_with_retry()` is then ALSO always `False` against a NaN --
+    fail-OPEN into unbounded retries instead of the intended bounded
+    policy. An `int` can never be NaN, so requiring a genuine `int`
+    (never `bool`, which is an `int` subclass but not a real count) is
+    the correct fail-closed guard here, not merely a wider numeric
+    range."""
 
     max_attempts: int = 2
 
     def __post_init__(self) -> None:
-        if self.max_attempts < 1:
+        if (
+            isinstance(self.max_attempts, bool)
+            or not isinstance(self.max_attempts, int)
+            or self.max_attempts < 1
+        ):
             raise OrchestratorError(
-                f"RetryPolicy.max_attempts must be >= 1, got {self.max_attempts!r}"
+                f"RetryPolicy.max_attempts must be an int >= 1, got {self.max_attempts!r}"
             )
 
 
@@ -186,12 +201,20 @@ class CandidateArtifacts:
 class SmokeConfig:
     """Config for the `COMPILED -> SMOKE_TEST_PASSED` mechanical sanity
     backtest (change `phase-9-compile-smoke-front`): a SHORT run over a
-    prefix of the campaign's in-sample training window (clamped to
-    `train_end` -- when `window_days` is >= the train span, the clamp
-    makes `to_date == train_end`, i.e. the full IS window), but NEVER
-    OOS -- just enough to catch a candidate that compiles but produces
-    zero/degenerate trades before the real, full-window backtest at the
-    next step.
+    prefix of the campaign's in-sample training window, clamped to
+    `rtb.orchestrator.driver._in_sample_upper_bound(campaign)` -- STRICTLY
+    BEFORE `oos_start_utc`'s own calendar day, NEVER merely `train_end_utc`
+    (Judgment Day Phase-9 consolidated audit, item 1/R4a; corrected --
+    the prior "clamped to train_end" wording here re-documented the exact
+    1-day OOS-bleed that fix closed: for the standard adjacent-window
+    campaign shape, `train_end_utc`'s calendar day equals `oos_start_utc`'s
+    own, so a clamp merely at `train_end` would still dispatch a
+    day-INCLUSIVE `to_date` that reaches into OOS territory). When
+    `window_days` is >= the CLAMPED in-sample span, the clamp makes
+    `to_date == _in_sample_upper_bound(campaign)`, i.e. the full clamped
+    in-sample window -- still never OOS -- just enough to catch a
+    candidate that compiles but produces zero/degenerate trades before
+    the real, full-window backtest at the next step.
 
     `window_days` is REQUIRED (no default) -- there is no silent
     "smoke window" strategy default; every campaign driving a candidate
@@ -200,21 +223,33 @@ class SmokeConfig:
     least one trade"), injectable but never strategy-encoding.
 
     Fail-closed at construction (mirrors `RetryPolicy.__post_init__`):
-    `window_days < 1` or `min_smoke_trades < 1` would silently mean a
-    degenerate or nonsensical window/threshold, rejected immediately,
-    before this config can ever reach `run_candidate_pipeline()`. A
-    `min_smoke_trades` of `0` is specifically forbidden: the smoke pass
-    condition is `trades >= min_smoke_trades`, so a `0` threshold is
-    always satisfied and would make the dud-rejection path unreachable,
-    silently voiding the sanity check."""
+    a non-`int`/non-finite/non-positive `window_days`, or `min_smoke_
+    trades < 1`, would silently mean a degenerate or nonsensical
+    window/threshold, rejected immediately, before this config can ever
+    reach `run_candidate_pipeline()`. A `min_smoke_trades` of `0` is
+    specifically forbidden: the smoke pass condition is `trades >=
+    min_smoke_trades`, so a `0` threshold is always satisfied and would
+    make the dud-rejection path unreachable, silently voiding the
+    sanity check."""
 
     window_days: int
     min_smoke_trades: int = 1
 
     def __post_init__(self) -> None:
-        if self.window_days <= 0:
+        if (
+            isinstance(self.window_days, bool)
+            or not isinstance(self.window_days, int)
+            or self.window_days <= 0
+        ):
+            # Judgment Day Phase-9 consolidated audit ROUND 2, item R2b:
+            # a bare `<= 0` check alone lets `float('nan')` silently
+            # construct here (`nan <= 0` is `False`) -- `timedelta(days=
+            # nan)` in `_step_compiled()` then crashes with an uncaught
+            # `TypeError` far downstream instead of failing closed at
+            # this config's own origin; a `bool`/non-`int` float also
+            # passes silently otherwise.
             raise OrchestratorError(
-                f"SmokeConfig.window_days must be >= 1, got {self.window_days!r}"
+                f"SmokeConfig.window_days must be an int >= 1, got {self.window_days!r}"
             )
         if (
             not isinstance(self.min_smoke_trades, int)

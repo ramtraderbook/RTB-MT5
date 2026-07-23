@@ -76,6 +76,18 @@ def generate_optimization_grid(
                 f"base_params[{axis.name!r}] = {base_value!r} is not a numeric "
                 "(non-bool) value -- refusing to vary it"
             )
+        if not math.isfinite(base_value):
+            # Judgment Day Phase-9 consolidated audit, item 2e: the
+            # isinstance check above alone lets a NaN/inf base value
+            # through (both are real `float` instances) -- every
+            # generated point's value (`base_value + offset*step`) would
+            # then also be non-finite, silently corrupting the whole
+            # grid instead of failing closed here, before any point is
+            # generated.
+            raise OptimizationGridError(
+                f"base_params[{axis.name!r}] = {base_value!r} is not finite -- "
+                "refusing to vary a NaN/inf base parameter"
+            )
         if isinstance(base_value, int) and isinstance(axis.step, float):
             raise OptimizationGridError(
                 f"base_params[{axis.name!r}] = {base_value!r} is an int but "

@@ -11,7 +11,7 @@ import math
 
 import pytest
 
-from rtb.optimization.errors import NoSelectablePointError
+from rtb.optimization.errors import NoSelectablePointError, OptimizationGridError
 from rtb.optimization.models import (
     OptimizationGridPoint,
     OptimizationPointResult,
@@ -152,3 +152,64 @@ class TestBestSelectablePointWins:
         objective = mar_objective(min_trades_per_point=10)
         result = _point(net_profit=100.0, max_drawdown=25.0)
         assert objective(result) == 4.0
+
+
+class TestPointIdentityCrossCheck:
+    """Judgment Day Phase-9 consolidated audit, item 3: `grid_points`
+    and `point_results` must correspond one-to-one BY IDENTITY
+    (`index`/`offsets`), not merely by length -- selection indexes
+    `grid_points[best_index]` positionally while the SCORE comes from
+    `point_results`, so a permuted `point_results` sequence would
+    otherwise silently select the wrong grid point's params for a given
+    position's score."""
+
+    @staticmethod
+    def _grid() -> tuple[OptimizationGridPoint, ...]:
+        return (
+            OptimizationGridPoint(index=0, offsets={"period": -1}, params={"period": 13.0}),
+            OptimizationGridPoint(index=1, offsets={"period": 0}, params={"period": 14.0}),
+            OptimizationGridPoint(index=2, offsets={"period": 1}, params={"period": 15.0}),
+        )
+
+    @staticmethod
+    def _honest_results() -> tuple[OptimizationPointResult, ...]:
+        # Offsets MUST match `_grid()`'s own per-point offsets (unlike
+        # `_point()`'s fixed `{"period": 0}` default) -- this class
+        # exercises the identity cross-check itself, so the "honest"
+        # fixture must be genuinely position-aligned by identity.
+        return (
+            OptimizationPointResult(
+                index=0, offsets={"period": -1}, net_profit=50.0, max_drawdown=10.0,
+                total_trades=20,
+            ),
+            OptimizationPointResult(
+                index=1, offsets={"period": 0}, net_profit=75.0, max_drawdown=10.0,
+                total_trades=20,
+            ),
+            OptimizationPointResult(
+                index=2, offsets={"period": 1}, net_profit=100.0, max_drawdown=10.0,
+                total_trades=20,
+            ),
+        )
+
+    def test_permuted_point_results_raises(self) -> None:
+        objective = mar_objective(min_trades_per_point=10)
+        grid = self._grid()
+        honest = self._honest_results()
+        permuted = (honest[2], honest[0], honest[1])
+
+        with pytest.raises(OptimizationGridError, match="point_results"):
+            build_optimization_result(
+                {"period": 14.0}, grid, permuted, objective=objective, objective_name="mar"
+            )
+
+    def test_honest_matching_identity_still_succeeds(self) -> None:
+        objective = mar_objective(min_trades_per_point=10)
+        grid = self._grid()
+        honest = self._honest_results()
+
+        result = build_optimization_result(
+            {"period": 14.0}, grid, honest, objective=objective, objective_name="mar"
+        )
+
+        assert result.best_index == 2

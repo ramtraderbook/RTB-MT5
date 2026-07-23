@@ -15,6 +15,7 @@ retry-safe, fresh-snapshot concurrent-pass guard, and multi-pass support.
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 from datetime import date
 from pathlib import Path
@@ -522,3 +523,153 @@ class TestSelfLoopSecondPass:
         rows = OptimizationResultRepository(conn).list_for_candidate(candidate.id)
         assert [row.pass_number for row in rows] == [1, 2]
         assert OptimizationResultRepository(conn).latest_passed(candidate.id).pass_number == 2
+
+
+class TestCampaignIdCASHardening:
+    """Judgment Day Phase-9 consolidated audit, item 9 (pre-existing,
+    LOW, mirrors `rtb.campaign.machine.transition()`'s own hardened
+    CAS): a candidate whose REAL, live `campaign_id` differs from the
+    supplied `campaign` must never be mutated by the terminal UPDATE,
+    even when the CALLER-supplied `candidate` snapshot's own
+    `campaign_id` field lies (a forged/stale snapshot that would pass
+    the guard-0 pre-check alone)."""
+
+    def test_forged_candidate_snapshot_campaign_id_does_not_bypass_ownership(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        import dataclasses
+
+        owning = _make_campaign(conn, campaign_id="camp_opt_cas_owner")
+        other = _make_campaign(conn, campaign_id="camp_opt_cas_other")
+        candidate = _make_candidate_at_backtested(conn, owning.id, candidate_id="cand_opt_cas")
+        # A forged snapshot claiming ownership by `other` -- the guard-0
+        # pre-check (top of `evaluate_optimization_gate()`) only compares
+        # THIS caller-supplied field against `campaign.id` and would pass;
+        # only the fresh in-transaction re-read (and the UPDATE's own
+        # WHERE predicate, as defense-in-depth) catches the real mismatch
+        # against the candidate's actual, persisted `campaign_id`.
+        forged = dataclasses.replace(candidate, campaign_id=other.id)
+        result = _make_result()
+
+        with pytest.raises(CandidateOwnershipError):
+            _evaluate(conn, campaign=other, candidate=forged, result=result)
+
+        reloaded = CandidateRepository(conn).get("cand_opt_cas")
+        assert reloaded.state == "BACKTESTED"
+        assert reloaded.optimization_passes == 0
+        assert OptimizationResultRepository(conn).list_for_candidate(candidate.id) == ()
+
+
+class TestScoresJsonStrictJSON:
+    """Judgment Day Phase-9 consolidated audit, item 8 (+ ROUND 2 item
+    R3, the sibling `grid_metrics_json` serializer): `result.scores`
+    deliberately preserves a non-finite (NaN/inf) score for a
+    non-selectable point RAW (design decision, `build_optimization_
+    result()`'s own docstring), and `point_results`' own `net_profit`/
+    `max_drawdown` are ordinary, never-guaranteed-finite backtest
+    metrics -- BOTH persisted columns must still be strict-valid JSON
+    (no bare `NaN`/`Infinity` token), mapping any non-finite value to
+    `null` instead."""
+
+    def test_non_finite_score_persisted_as_strict_json_null_and_round_trips(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_opt_scores_json")
+        candidate = _make_candidate_at_backtested(
+            conn, campaign.id, candidate_id="cand_opt_scores_json"
+        )
+        config = _config()
+        grid = generate_optimization_grid(_BASE_PARAMS, config)
+
+        def _mixed_objective(result: OptimizationPointResult) -> float | None:
+            # Index 1 reports a NaN score -- excluded from selection but
+            # still preserved raw in `result.scores` for the persisted
+            # evidence record (mirrors `test_optimization_objective.py`'s
+            # own `TestCustomObjectiveNonFiniteScoreNeverSelectable`).
+            if result.index == 1:
+                return float("nan")
+            return float(result.index)
+
+        point_results = tuple(
+            OptimizationPointResult(
+                index=p.index, offsets=p.offsets,
+                # index 0 also carries a non-finite RAW metric (R3):
+                # `_mixed_objective` never reads `net_profit`/
+                # `max_drawdown`, so this survives straight through to
+                # the persisted `grid_metrics_json` unchanged.
+                net_profit=100.0, max_drawdown=(float("inf") if p.index == 0 else 10.0),
+                total_trades=20,
+            )
+            for p in grid
+        )
+        result = build_optimization_result(
+            _BASE_PARAMS, grid, point_results, objective=_mixed_objective,
+            objective_name="mixed_custom",
+        )
+        assert math.isnan(result.scores[1])
+        assert math.isinf(result.point_results[0].max_drawdown)
+
+        _evaluate(
+            conn, campaign=campaign, candidate=candidate, result=result, config=config,
+            objective=_mixed_objective,
+        )
+
+        row = OptimizationResultRepository(conn).list_for_candidate(candidate.id)[0]
+        assert "NaN" not in row.scores_json
+        assert "Infinity" not in row.scores_json
+        parsed_scores = json.loads(row.scores_json)  # raises if not strict-valid JSON
+        assert parsed_scores[1] is None
+        assert parsed_scores[0] == result.scores[0]
+        assert parsed_scores[2] == result.scores[2]
+
+        assert "NaN" not in row.grid_metrics_json
+        assert "Infinity" not in row.grid_metrics_json
+        parsed_metrics = json.loads(row.grid_metrics_json)  # raises if not strict-valid JSON
+        assert parsed_metrics[0]["max_drawdown"] is None
+        assert parsed_metrics[0]["net_profit"] == 100.0
+        assert parsed_metrics[1]["max_drawdown"] == 10.0
+
+        # Sibling serializer (R3): `OptimizationResult.to_json()` itself
+        # (never called by the gate, but a public API surface) applies
+        # the SAME sanitization.
+        result_json = result.to_json()
+        assert "NaN" not in result_json
+        assert "Infinity" not in result_json
+        parsed_result = json.loads(result_json)
+        assert parsed_result["scores"][1] is None
+        assert parsed_result["point_results"][0]["max_drawdown"] is None
+
+    def test_non_finite_best_score_sanitized_in_to_json(self) -> None:
+        """Judgment Day Phase-9 consolidated audit ROUND 3, item P2:
+        `build_optimization_result()`'s own selection logic guarantees a
+        finite `best_score` for any result IT constructs, but
+        `OptimizationResult` is a plain public frozen dataclass, directly
+        constructible (or `dataclasses.replace()`-able) by any caller --
+        a non-finite `best_score` on a directly-constructed/tampered
+        instance must still be sanitized to `null` by `to_json()`,
+        proving `allow_nan=False` is genuinely unreachable there, not
+        merely for the fields this class's OWN construction path already
+        keeps finite."""
+        import dataclasses
+
+        config = _config()
+        grid = generate_optimization_grid(_BASE_PARAMS, config)
+        point_results = tuple(
+            OptimizationPointResult(
+                index=p.index, offsets=p.offsets, net_profit=100.0, max_drawdown=10.0,
+                total_trades=20,
+            )
+            for p in grid
+        )
+        result = build_optimization_result(
+            _BASE_PARAMS, grid, point_results, objective=objective_from_config(config),
+            objective_name="net_profit_over_max_drawdown",
+        )
+        tampered = dataclasses.replace(result, best_score=float("nan"))
+
+        result_json = tampered.to_json()
+
+        assert "NaN" not in result_json
+        assert "Infinity" not in result_json
+        parsed = json.loads(result_json)  # raises if not strict-valid JSON
+        assert parsed["best_score"] is None
