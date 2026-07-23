@@ -77,12 +77,12 @@ describe("AuditRunPage", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Not found");
   });
 
-  it("renders a distinct message for 503 (terminal unavailable)", async () => {
+  it("renders a distinct message for 503 (audit service unavailable)", async () => {
     mockFetch(503, { detail: "leaked", error: "TerminalNotInstalledError" });
     const user = userEvent.setup();
     renderPage();
     await fillAndSubmit(user);
-    expect(await screen.findByRole("alert")).toHaveTextContent("Audit terminal unavailable");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Audit service unavailable");
   });
 
   it("submits the numeric candidate_id from the query-param pre-fill unchanged (no id conflation)", async () => {

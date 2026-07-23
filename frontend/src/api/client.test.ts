@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { apiFetch } from "./client";
+import { apiFetch, isJsonObject, isJsonObjectArray } from "./client";
 import { mockFetch, mockFetchReject } from "../test/mockFetch";
 
 describe("apiFetch", () => {
@@ -59,8 +59,28 @@ describe("apiFetch", () => {
       kind: "backendError",
       status: 503,
       error: "TerminalNotInstalledError",
-      message: "Audit terminal unavailable",
+      message: "Audit service unavailable",
     });
+  });
+
+  // `phase-8-consolidated-audit R2`: the backend has TWO 503 producers —
+  // terminal unavailable, and `routes/audits.py`'s "audit execution busy"
+  // (the MT5 lock could not be acquired). The client may never read the 5xx
+  // `detail`, so the single constant must not name the terminal: a request
+  // that merely queued behind another audit would then be reported as a
+  // dead terminal.
+  it("uses the same 503 message for a busy audit, without claiming the terminal is down", async () => {
+    mockFetch(503, { detail: "audit execution busy" });
+    const result = await apiFetch("/audits/run");
+    expect(result).toEqual({
+      kind: "backendError",
+      status: 503,
+      error: undefined,
+      message: "Audit service unavailable",
+    });
+    if (result.kind === "backendError") {
+      expect(result.message).not.toMatch(/terminal/i);
+    }
   });
 
   it("maps 502 to a fixed client-side message, never reading detail", async () => {
@@ -70,7 +90,31 @@ describe("apiFetch", () => {
       kind: "backendError",
       status: 502,
       error: "AccountInfoUnavailableError",
-      message: "Audit account information unavailable",
+      message: "Audit data source unavailable",
+    });
+  });
+
+  // The backend registers THREE generic 502 bodies (account info, history
+  // data, market data). The client may not read the 5xx detail, so the one
+  // message it shows must be true for all three — not falsely specific to
+  // whichever one happens to be reachable today.
+  it("shows the SAME honest 502 message for history- and market-data failures as for account info", async () => {
+    mockFetch(502, { detail: "leaked internal path", error: "HistoryUnavailableError" });
+    const history = await apiFetch("/audits/run");
+    mockFetch(502, { detail: "leaked internal path", error: "MarketDataUnavailableError" });
+    const marketData = await apiFetch("/audits/run");
+
+    expect(history).toEqual({
+      kind: "backendError",
+      status: 502,
+      error: "HistoryUnavailableError",
+      message: "Audit data source unavailable",
+    });
+    expect(marketData).toEqual({
+      kind: "backendError",
+      status: 502,
+      error: "MarketDataUnavailableError",
+      message: "Audit data source unavailable",
     });
   });
 
@@ -119,5 +163,47 @@ describe("apiFetch", () => {
     );
     const result = await apiFetch("/campaigns");
     expect(result).toEqual({ kind: "backendError", status: 0, message: "Invalid response body" });
+  });
+
+  it("returns ok with the data intact when a guarded 2xx body has the expected array shape", async () => {
+    mockFetch(200, [{ id: 1, campaign_id: "camp-1" }]);
+    const result = await apiFetch<{ id: number }[]>("/campaigns", undefined, isJsonObjectArray);
+    expect(result).toEqual({ kind: "ok", data: [{ id: 1, campaign_id: "camp-1" }] });
+  });
+
+  it("rejects a guarded 2xx body that is an object where a list is expected", async () => {
+    mockFetch(200, { id: 1, campaign_id: "camp-1" });
+    const result = await apiFetch<{ id: number }[]>("/campaigns", undefined, isJsonObjectArray);
+    expect(result).toEqual({ kind: "backendError", status: 0, message: "Invalid response body" });
+  });
+
+  it("rejects a guarded 2xx list whose elements are not objects", async () => {
+    mockFetch(200, ["camp-1", null]);
+    const result = await apiFetch<{ id: number }[]>("/campaigns", undefined, isJsonObjectArray);
+    expect(result).toEqual({ kind: "backendError", status: 0, message: "Invalid response body" });
+  });
+
+  it("accepts a guarded empty list as ok, so an empty result stays an empty state", async () => {
+    mockFetch(200, []);
+    const result = await apiFetch<{ id: number }[]>("/campaigns", undefined, isJsonObjectArray);
+    expect(result).toEqual({ kind: "ok", data: [] });
+  });
+
+  it("returns ok with the data intact when a guarded 2xx body has the expected object shape", async () => {
+    mockFetch(200, { id: 1, campaign_id: "camp-1" });
+    const result = await apiFetch<{ id: number }>("/campaigns/camp-1", undefined, isJsonObject);
+    expect(result).toEqual({ kind: "ok", data: { id: 1, campaign_id: "camp-1" } });
+  });
+
+  it("rejects a guarded 2xx body that is a list where an object is expected", async () => {
+    mockFetch(200, [{ id: 1 }]);
+    const result = await apiFetch<{ id: number }>("/campaigns/camp-1", undefined, isJsonObject);
+    expect(result).toEqual({ kind: "backendError", status: 0, message: "Invalid response body" });
+  });
+
+  it("still returns ok for an unguarded 2xx body, keeping the pre-existing contract", async () => {
+    mockFetch(200, "a bare string");
+    const result = await apiFetch<string>("/campaigns");
+    expect(result).toEqual({ kind: "ok", data: "a bare string" });
   });
 });

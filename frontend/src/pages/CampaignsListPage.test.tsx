@@ -35,6 +35,15 @@ describe("CampaignsListPage", () => {
   it("shows a backend-unavailable error on 5xx", async () => {
     mockFetch(503, { detail: "leaked", error: "TerminalNotInstalledError" });
     renderPage();
-    expect(await screen.findByRole("alert")).toHaveTextContent("Audit terminal unavailable");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Audit service unavailable");
+  });
+
+  // A 200 whose body violates the backend's own `response_model` used to
+  // reach `.map()` and throw, with no error state and no boundary to catch
+  // it. It must surface as an ordinary error banner instead.
+  it("shows an error banner, not a crash, when a 200 body is an object instead of a list", async () => {
+    mockFetch(200, { id: 1, campaign_id: "camp-1", state: "IDEA" });
+    renderPage();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Invalid response body");
   });
 });

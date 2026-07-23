@@ -23,7 +23,7 @@ describe("candidates API", () => {
       kind: "backendError",
       status: 503,
       error: "TerminalNotInstalledError",
-      message: "Audit terminal unavailable",
+      message: "Audit service unavailable",
     });
   });
 });
