@@ -712,7 +712,13 @@ class TestLogCandidateRun:
 
         client = MlflowClient(tracking_uri=tracking_uri(tmp_path))
         experiment = client.get_experiment_by_name(_fixture_campaign().campaign_id)
-        assert experiment is None or not client.search_runs([experiment.experiment_id])
+        # `phase-8-round2` R2-E4: this used to tolerate the weak guarantee
+        # ("no RUN was created"), because `_resolve_experiment_id()` ran
+        # BEFORE the run-hash validation and so a refused call still left an
+        # empty experiment behind. Validation now happens before any store
+        # state is created, so the strong guarantee holds: a rejected call
+        # leaves NOTHING -- not even the experiment.
+        assert experiment is None
 
     def test_logged_json_artifacts_are_byte_equal_to_inputs(self, tmp_path: Path) -> None:
         """Task 3.3/3.4: read-back byte-equality proves `mlflow.log_text`

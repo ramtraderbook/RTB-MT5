@@ -136,12 +136,20 @@ def log_candidate_run(
     process-global piece of state -- it is mlflow>=3's own file-store
     opt-in gate (see `store.configure_tracking()`'s docstring) and
     `setdefault` never clobbers a value a caller already set
-    explicitly."""
-    os.environ.setdefault("MLFLOW_ALLOW_FILE_STORE", "true")
-    resolved_uri = tracking_uri(tracking_root)
-    client = MlflowClient(tracking_uri=resolved_uri)
-    experiment_id = _resolve_experiment_id(client, campaign.campaign_id)
+    explicitly.
 
+    `phase-8-round2` (R2-E4): EVERY value this call can compute or
+    validate locally -- params, metrics, tags (including
+    `translate.run_tags()`'s required-run-hash guard) and the optional
+    canonical manifest -- is produced BEFORE any MLflow store state is
+    touched, and before `MLFLOW_ALLOW_FILE_STORE` is even set. A call
+    rejected by one of those guards therefore leaves NOTHING behind at
+    all. Previously `_resolve_experiment_id()` (a get-OR-CREATE) ran
+    first, so a call the run-hash guard was about to refuse still
+    created the campaign's experiment: the "no half-logged state"
+    guarantee held for runs but not for experiments. This is a pure
+    reordering -- every operation, and the order of the MLflow
+    operations among themselves, is unchanged."""
     params = translate.run_params(strategy, campaign, candidate)
     metrics = translate.run_metrics(
         oos=oos, walk_forward=walk_forward, sensitivity=sensitivity, monte_carlo=monte_carlo
@@ -159,6 +167,30 @@ def log_candidate_run(
         sensitivity=sensitivity,
         monte_carlo=monte_carlo,
     )
+    # `build_manifest()`/`canonical_manifest_json()` are PURE (see this
+    # function's docstring), so computing the manifest here rather than
+    # mid-run costs nothing and keeps a manifest failure on the
+    # "nothing was created" side of the boundary too.
+    manifest_json: str | None = None
+    if code_sha256 is not None:
+        manifest_json = canonical_manifest_json(
+            build_manifest(
+                strategy=strategy,
+                campaign=campaign,
+                candidate=candidate,
+                code_sha256=code_sha256,
+                oos=oos,
+                walk_forward=walk_forward,
+                sensitivity=sensitivity,
+                monte_carlo=monte_carlo,
+            )
+        )
+
+    # Everything below this line creates or mutates store state.
+    os.environ.setdefault("MLFLOW_ALLOW_FILE_STORE", "true")
+    resolved_uri = tracking_uri(tracking_root)
+    client = MlflowClient(tracking_uri=resolved_uri)
+    experiment_id = _resolve_experiment_id(client, campaign.campaign_id)
 
     run = client.create_run(experiment_id, run_name=candidate.candidate_id)
     run_id = run.info.run_id
@@ -172,20 +204,8 @@ def log_candidate_run(
         )
         for artifact_path, content in artifacts.items():
             _log_text_artifact_verbatim(client, run_id, content, artifact_path)
-        if code_sha256 is not None:
-            manifest = build_manifest(
-                strategy=strategy,
-                campaign=campaign,
-                candidate=candidate,
-                code_sha256=code_sha256,
-                oos=oos,
-                walk_forward=walk_forward,
-                sensitivity=sensitivity,
-                monte_carlo=monte_carlo,
-            )
-            _log_text_artifact_verbatim(
-                client, run_id, canonical_manifest_json(manifest), "manifest.json"
-            )
+        if manifest_json is not None:
+            _log_text_artifact_verbatim(client, run_id, manifest_json, "manifest.json")
     except BaseException:
         client.set_terminated(run_id, status="FAILED")
         raise

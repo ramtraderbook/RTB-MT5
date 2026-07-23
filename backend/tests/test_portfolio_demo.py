@@ -26,7 +26,22 @@ the fake-tester-process pipeline `test_campaign_integration.py` drives
 `BACKTESTED` through -- `record_backtest_result()`'s only requirement is
 a genuine `isinstance(report, BacktestReport)` (see
 `rtb.campaign.pipeline.record_backtest_result`'s own docstring), so no
-compile/backtest subprocess simulation is needed here."""
+compile/backtest subprocess simulation is needed here.
+
+`phase-8-round2` (R2-A2): those hand-built deals are now shaped EXACTLY
+as `rtb.tester.report.parse_report()` really emits them -- notably with
+NO leading `type='balance'` deposit row, because `parse_report()`
+validates-and-SKIPS that row (`report.py::_maybe_parse_deal_row`), so a
+parsed report can never contain one. The previous fixture hand-built
+one as its first deal, which meant this end-to-end demo green-lit an
+input class the real pipeline cannot produce -- and that is precisely
+how the `parse_report()`/`build_return_series()` seam defect shipped
+behind a passing end-to-end test. The fixture stays hand-built (the one
+real parsed fixture report carries 2 deals in a single month; this demo
+needs 12 distinct monthly returns across 3 non-collinear assets), but
+`TestDemoFixtureMatchesParserOutput` now pins its deal shape to what
+`parse_report()` can actually emit, so drift fails the test instead of
+hiding inside it."""
 
 from __future__ import annotations
 
@@ -74,7 +89,7 @@ from rtb.storage.campaigns import (
 )
 from rtb.storage.ingest import StrategyBinding, ingest_report
 from rtb.storage.repositories import BacktestRepository, DealRepository, StrategyRepository
-from rtb.tester.report import BacktestMetrics, BacktestReport, TesterDeal
+from rtb.tester.report import BacktestMetrics, BacktestReport, TesterDeal, parse_report
 from rtb.walkforward.config import WalkForwardConfig
 from rtb.walkforward.folds import generate_fold_windows
 from rtb.walkforward.models import FoldResult, build_walk_forward_result
@@ -106,6 +121,24 @@ _SAFE_USAGE = CampaignUsage(
 _PROFITS_A = (200.0, -80.0, 150.0, -60.0, 220.0, -100.0, 180.0, -50.0, 90.0, -70.0, 130.0, -40.0)
 _PROFITS_B = (50.0, 40.0, -30.0, 60.0, 20.0, -10.0, 45.0, 35.0, -25.0, 55.0, 15.0, -5.0)
 _PROFITS_C = (300.0, -200.0, 100.0, -150.0, 250.0, -180.0, 90.0, -60.0, 200.0, -140.0, 60.0, -30.0)
+
+_DEPOSIT = 10_000.0
+"""The initial deposit every hand-built candidate report starts from.
+`phase-8-round2` (R2-A2): it is NOT a deal any more -- it is recoverable
+only from the FIRST trading deal's running `balance` column, exactly as
+it is for a genuinely parsed report."""
+
+# Per-deal costs, mirroring the shape of the real parsed fixture (which
+# charges commission on the entry deal too). Constant per month, so they
+# shift each asset's monthly returns by a fixed offset and leave the
+# covariance -- and therefore the minimum-variance weights -- untouched.
+_ENTRY_COMMISSION = -0.28
+_EXIT_COMMISSION = -1.0
+_EXIT_SWAP = -0.1
+
+_REAL_PARSED_REPORT = (
+    Path(__file__).parent / "fixtures" / "tester_reports" / "real_backtest_report.htm"
+)
 
 
 @pytest.fixture
@@ -224,33 +257,36 @@ def _monte_carlo_series_and_config() -> tuple[PnLSeries, MonteCarloConfig]:
     return series, config
 
 
-def _candidate_report(monthly_profits: Sequence[float], *, deposit: float = 10_000.0):
-    """One `BacktestReport`: a leading `type='balance'` deposit deal
-    (fixed-base convention `rtb.portfolio.returns.build_return_series`
-    requires) plus one open/close trade pair per month in
-    `monthly_profits` (2024-01..2024-12)."""
-    deals: list[TesterDeal] = [
-        TesterDeal(
-            time=datetime(2023, 12, 31, 23, 0, 0),
-            deal=1,
-            symbol="EURUSD",
-            type="balance",
-            direction=None,  # type: ignore[arg-type]
-            volume=0.0,
-            price=0.0,
-            order=0,
-            commission=0.0,
-            swap=0.0,
-            profit=deposit,
-            balance=deposit,
-            comment="deposit",
-        )
-    ]
+def _candidate_report(monthly_profits: Sequence[float], *, deposit: float = _DEPOSIT):
+    """One `BacktestReport`: one open/close trade pair per month in
+    `monthly_profits` (2024-01..2024-12), shaped exactly as
+    `rtb.tester.report.parse_report()` emits deals.
+
+    `phase-8-round2` (R2-A2): there is deliberately NO leading
+    `type='balance'` deposit deal any more. `parse_report()`
+    validates-then-SKIPS that row (`report.py::_maybe_parse_deal_row`,
+    `is_leading=True`), so no report the real pipeline produces has one
+    -- parsing this repo's own `real_backtest_report.htm` fixture yields
+    2 deals of types `['buy', 'sell']` and zero `balance` deals. Hand
+    -building one made this driver certify an input class that cannot
+    exist, which is exactly why the `parse_report()`/
+    `build_return_series()` seam defect shipped green.
+
+    `deposit` therefore survives only where MT5 really leaves it: inside
+    the FIRST deal's running `balance` column, recoverable as
+    `balance - (profit + commission + swap)`. The entry deal carries a
+    non-zero `commission` on purpose, so that recovery is a genuine
+    subtraction rather than the degenerate `balance == deposit` case --
+    matching the real fixture, whose first deal reads
+    `balance=9999.72, commission=-0.28` for a 10 000.00 deposit.
+    `TestDemoFixtureMatchesParserOutput` locks both facts."""
+    deals: list[TesterDeal] = []
     running_balance = deposit
     ticket = 2
     for offset, profit in enumerate(monthly_profits, start=1):
         entry_time = datetime(2024, offset, 5, 9, 0, 0)
         exit_time = datetime(2024, offset, 20, 17, 0, 0)
+        running_balance += _ENTRY_COMMISSION
         deals.append(
             TesterDeal(
                 time=entry_time,
@@ -261,7 +297,7 @@ def _candidate_report(monthly_profits: Sequence[float], *, deposit: float = 10_0
                 volume=0.1,
                 price=1.1000,
                 order=ticket + 1000,
-                commission=0.0,
+                commission=_ENTRY_COMMISSION,
                 swap=0.0,
                 profit=0.0,
                 balance=running_balance,
@@ -269,7 +305,7 @@ def _candidate_report(monthly_profits: Sequence[float], *, deposit: float = 10_0
             )
         )
         ticket += 1
-        running_balance += profit
+        running_balance += profit + _EXIT_COMMISSION + _EXIT_SWAP
         deals.append(
             TesterDeal(
                 time=exit_time,
@@ -280,8 +316,8 @@ def _candidate_report(monthly_profits: Sequence[float], *, deposit: float = 10_0
                 volume=0.1,
                 price=1.1010,
                 order=ticket + 1000,
-                commission=-1.0,
-                swap=-0.1,
+                commission=_EXIT_COMMISSION,
+                swap=_EXIT_SWAP,
                 profit=profit,
                 balance=running_balance,
                 comment="exit",
@@ -559,6 +595,62 @@ def _run_full_demo(conn: sqlite3.Connection) -> PortfolioAllocation:
 
     aligned = align_return_matrix(series, min_overlap=12)
     return run_selector(aligned)
+
+
+def _deal_shape(deal: object) -> tuple[str, object, bool]:
+    """The structural facts the deposit recovery in
+    `rtb.portfolio.returns.build_return_series()` depends on: the deal's
+    `type`, its `direction`, and whether it carries a running `balance`
+    at all. Works for both a `TesterDeal` and a persisted
+    `rtb.storage.repositories.Deal`."""
+    return (deal.type, deal.direction, deal.balance is not None)  # type: ignore[attr-defined]
+
+
+def _recovered_deposit(deal: object) -> float:
+    """The fixed base `build_return_series()` derives from the FIRST
+    deal by `seq` when no leading `type='balance'` row exists: strip that
+    deal's own realized components back out of its running balance."""
+    return deal.balance - (deal.profit + deal.commission + deal.swap)  # type: ignore[attr-defined]
+
+
+class TestDemoFixtureMatchesParserOutput:
+    """`phase-8-round2` (R2-A2): pins this driver's hand-built fixture to
+    the deal shapes `rtb.tester.report.parse_report()` can actually
+    produce, so the demo can never again certify an input class the real
+    pipeline is structurally incapable of emitting.
+
+    Every assertion here is executed against the REAL parsed fixture, not
+    against a restated expectation."""
+
+    def test_parse_report_never_emits_a_leading_balance_deal(self) -> None:
+        parsed = parse_report(_REAL_PARSED_REPORT)
+
+        assert parsed.deals, "fixture must carry deals for this lock to mean anything"
+        assert [deal.type for deal in parsed.deals] == ["buy", "sell"]
+        assert all(deal.type != "balance" for deal in parsed.deals)
+
+    def test_hand_built_deals_use_only_shapes_parse_report_emits(self) -> None:
+        parsed_shapes = {_deal_shape(deal) for deal in parse_report(_REAL_PARSED_REPORT).deals}
+        built_shapes = {_deal_shape(deal) for deal in _candidate_report(_PROFITS_A).deals}
+
+        # Equality, not containment: the fixture must use every shape the
+        # parser emits and invent none. A re-added `('balance', None,
+        # True)` row fails here.
+        assert built_shapes == parsed_shapes
+
+    def test_deposit_is_recoverable_from_the_first_deal_balance(self) -> None:
+        # The real parsed report: 0.1 lot opened at a 10 000.00 deposit,
+        # 0.28 commission already deducted in the running balance column.
+        real_first = parse_report(_REAL_PARSED_REPORT).deals[0]
+        assert real_first.balance == 9999.72
+        assert real_first.commission == -0.28
+        assert _recovered_deposit(real_first) == pytest.approx(10_000.0)
+
+        # The hand-built fixture: same recovery, same non-degenerate
+        # subtraction (the entry commission makes `balance != deposit`).
+        built_first = _candidate_report(_PROFITS_A).deals[0]
+        assert built_first.balance != _DEPOSIT
+        assert _recovered_deposit(built_first) == pytest.approx(_DEPOSIT)
 
 
 class TestPortfolioDemoDriver:
