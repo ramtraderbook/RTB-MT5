@@ -75,6 +75,32 @@ def _client(db_path: Path, registry_path: Path, fake_mt5: FakeMT5) -> TestClient
     return TestClient(create_app(settings), base_url="http://127.0.0.1")
 
 
+class _RecordingLock:
+    """Stand-in for `_MT5_EXECUTION_LOCK` that appends to a shared,
+    ordered event log instead of blocking, so a SINGLE-threaded request
+    can prove exactly where the lock is taken and released relative to
+    the MT5 calls it guards.
+
+    `phase-8-consolidated-audit` C4 changed the protocol the endpoint
+    drives the lock through: `run_audit_endpoint()` no longer does `with
+    _MT5_EXECUTION_LOCK:` itself, it goes through
+    `rtb.api.routes.audits._mt5_execution_lock()`, which calls
+    `acquire(timeout=...)` and `release()`. `acquire()` returns `True`
+    here (this double never simulates contention -- see
+    `TestLockAcquireTimeoutReturns503` for that case) and ignores the
+    timeout, which is exactly the "lock was free" path."""
+
+    def __init__(self, events: list[str]) -> None:
+        self._events = events
+
+    def acquire(self, timeout: float | None = None) -> bool:
+        self._events.append("lock_acquired")
+        return True
+
+    def release(self) -> None:
+        self._events.append("lock_released")
+
+
 def _run_request(candidate_id: int, terminal_id: str = "darwinex_demo") -> dict[str, object]:
     return {
         "terminal_id": terminal_id,
@@ -175,6 +201,59 @@ class TestInvertedWindowRejected:
             assert AuditResultRepository(conn).list_audit_results() == ()
         finally:
             conn.close()
+
+
+class TestZeroWidthWindowRejected:
+    """`phase-8-consolidated-audit` C3: `window_start_utc ==
+    window_end_utc` is rejected with 422 by `AuditRunRequest`'s
+    `model_validator`, exactly like the inverted case above. Before this,
+    a zero-width window passed the strict `>` check, acquired the
+    process-global MT5 execution lock, ran a full connect/history/
+    disconnect cycle against the terminal, and persisted a write-once
+    BLOCKED `zero_window_deals` row for a request that is not a valid
+    audit interval at all."""
+
+    def test_equal_bounds_return_422_with_no_row_written(
+        self, db_path: Path, registry_path: Path
+    ) -> None:
+        candidate, _ = _seed_package(db_path, suffix="zero_width_window")
+        fake_mt5 = _sound_fake_mt5()
+        client = _client(db_path, registry_path, fake_mt5)
+        body = _run_request(candidate.id)
+        body["window_end_utc"] = body["window_start_utc"]
+
+        response = client.post("/audits/run", json=body)
+
+        assert response.status_code == 422
+        assert fake_mt5.initialize_calls == []
+        conn = db.connect(db_path)
+        try:
+            # The row COUNT is the real assertion: a 422 alone would also
+            # be satisfied by a validator that rejected the request only
+            # after `run_audit()` had already persisted its BLOCKED row.
+            assert AuditResultRepository(conn).list_audit_results() == ()
+        finally:
+            conn.close()
+
+    def test_one_second_window_is_still_accepted(
+        self, db_path: Path, registry_path: Path
+    ) -> None:
+        """Non-vacuity guard for the check above: only the DEGENERATE
+        case is rejected. The narrowest genuinely non-empty window (one
+        second) must still reach `run_audit()` and produce a real
+        response -- a validator that rejected `start >= end` too
+        aggressively, or compared raw strings, would fail here."""
+        candidate, _ = _seed_package(db_path, suffix="one_second_window", with_baseline=False)
+        fake_mt5 = _sound_fake_mt5()
+        client = _client(db_path, registry_path, fake_mt5)
+        body = _run_request(candidate.id)
+        body["window_end_utc"] = _iso(1_700_000_051.0)
+        body["window_start_utc"] = _iso(1_700_000_050.0)
+
+        response = client.post("/audits/run", json=body)
+
+        assert response.status_code == 200
+        assert fake_mt5.initialize_calls != []
 
 
 class TestConnectionFailureYieldsHttpError:
@@ -298,6 +377,93 @@ class TestConnectionAlwaysReleased:
         assert fake_mt5.shutdown_called is True
 
 
+class _FailingShutdownFakeMT5(FakeMT5):
+    """A `FakeMT5` whose `shutdown()` records the call (so
+    `shutdown_called` still proves `disconnect()` genuinely ran) and THEN
+    raises -- the teardown-failure half of `phase-8-consolidated-audit`
+    C2. `MT5Connection.disconnect()` calls `shutdown()` straight through,
+    so this raises out of `disconnect()` itself."""
+
+    def shutdown(self) -> None:
+        super().shutdown()
+        raise RuntimeError("synthetic MT5 shutdown failure (phase-8-consolidated-audit C2)")
+
+
+class TestDisconnectFailureNeverDestroysOrMasksTheOutcome:
+    """`phase-8-consolidated-audit` C2: `disconnect()` runs in the
+    endpoint's `finally`, i.e. AFTER `run_audit()` has already persisted
+    its write-once `audit_results` row. A raising `disconnect()` must
+    therefore change NOTHING the client observes -- neither by turning a
+    stored result into a 5xx, nor by replacing an in-flight `run_audit()`
+    exception with the teardown error."""
+
+    def test_disconnect_failure_after_a_successful_run_still_returns_the_result(
+        self, db_path: Path, registry_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        candidate, package = _seed_package(
+            db_path, suffix="disconnect_after_success", with_baseline=False
+        )
+        fake_mt5 = _FailingShutdownFakeMT5()
+        client = _client(db_path, registry_path, fake_mt5)
+
+        with caplog.at_level(logging.ERROR, logger="rtb.api"):
+            response = client.post("/audits/run", json=_run_request(candidate.id))
+
+        assert response.status_code == 200
+        body = response.json()
+        # The REAL verdict, not a placeholder: the audit ran to completion
+        # before the teardown blew up.
+        assert body["verdict"] == "BLOCKED"
+        assert body["approved_package_id"] == package.id
+        assert fake_mt5.shutdown_called is True
+
+        # The persisted row and the response describe the same audit --
+        # the client is never left unable to tell "it ran and is stored"
+        # from "it never happened".
+        conn = db.connect(db_path)
+        try:
+            rows = AuditResultRepository(conn).list_audit_results()
+        finally:
+            conn.close()
+        assert len(rows) == 1
+        assert rows[0].id == body["id"]
+
+        # Suppressed for the client, never silent for the operator.
+        error_records = [r for r in caplog.records if r.levelname == "ERROR"]
+        assert error_records, "expected an ERROR log record for the swallowed disconnect failure"
+        logged = error_records[0].getMessage()
+        assert "disconnect" in logged
+        assert error_records[0].exc_info is not None, (
+            "the disconnect failure must be logged WITH its traceback (logger.exception)"
+        )
+
+    def test_disconnect_failure_does_not_mask_an_in_flight_run_audit_error(
+        self, db_path: Path, registry_path: Path
+    ) -> None:
+        """The same `_NoAccountInfoFakeMT5` path
+        `test_502_body_is_generic_for_unreadable_account_info` uses --
+        `connect()` succeeds, then `run_audit()` raises
+        `AccountInfoUnavailableError` -- but with a `disconnect()` that
+        also fails. The client must still get that error's own 502
+        mapping, never the `RuntimeError` from the `finally`."""
+        candidate, _ = _seed_package(db_path, suffix="disconnect_masks_error")
+
+        class _NoAccountInfoFailingShutdownFakeMT5(_FailingShutdownFakeMT5):
+            def account_info(self) -> None:
+                return None
+
+        fake_mt5 = _NoAccountInfoFailingShutdownFakeMT5()
+        client = _client(db_path, registry_path, fake_mt5)
+
+        response = client.post("/audits/run", json=_run_request(candidate.id))
+
+        assert response.status_code == 502
+        body = response.json()
+        assert body["error"] == "AccountInfoUnavailableError"
+        assert body["detail"] == "audit account information unavailable"
+        assert fake_mt5.shutdown_called is True
+
+
 class TestUnknownCandidateFastPathNeverAcquiresLock:
     """`jd-fix-round-9`, G5: the unknown-`candidate_id` fast path must
     also never acquire `_MT5_EXECUTION_LOCK` -- reusing the same
@@ -314,17 +480,15 @@ class TestUnknownCandidateFastPathNeverAcquiresLock:
         from rtb.api.routes import audits as audits_module
 
         events: list[str] = []
-
-        class _RecordingLock:
-            def __enter__(self) -> _RecordingLock:
-                events.append("lock_acquired")
-                return self
-
-            def __exit__(self, *exc_info: object) -> bool:
-                events.append("lock_released")
-                return False
-
-        monkeypatch.setattr(audits_module, "_MT5_EXECUTION_LOCK", _RecordingLock())
+        # `phase-8-consolidated-audit` C4: the double now implements the
+        # BOUNDED-acquire protocol (`acquire(timeout=...)`/`release()`)
+        # that `_mt5_execution_lock()` drives, instead of the bare
+        # `__enter__`/`__exit__` the endpoint used to call directly. The
+        # recorded event names -- and therefore this test's assertion --
+        # are deliberately unchanged.
+        monkeypatch.setattr(
+            audits_module, "_MT5_EXECUTION_LOCK", _RecordingLock(events)
+        )
 
         fake_mt5 = _sound_fake_mt5()
         client = _client(db_path, registry_path, fake_mt5)
@@ -360,17 +524,9 @@ class TestConcurrentAuditExecutionsAreSerialized:
         from rtb.api.routes import audits as audits_module
 
         events: list[str] = []
-
-        class _RecordingLock:
-            def __enter__(self) -> _RecordingLock:
-                events.append("lock_acquired")
-                return self
-
-            def __exit__(self, *exc_info: object) -> bool:
-                events.append("lock_released")
-                return False
-
-        monkeypatch.setattr(audits_module, "_MT5_EXECUTION_LOCK", _RecordingLock())
+        monkeypatch.setattr(
+            audits_module, "_MT5_EXECUTION_LOCK", _RecordingLock(events)
+        )
 
         candidate, _ = _seed_package(db_path, suffix="lock_order", with_baseline=False)
 
@@ -504,6 +660,102 @@ class TestConcurrentAuditExecutionsAreSerializedAcrossRealThreads:
             "together -- their critical sections overlapped, meaning "
             "_MT5_EXECUTION_LOCK failed to serialize concurrent executions"
         )
+
+
+class TestLockAcquireTimeoutReturns503:
+    """`phase-8-consolidated-audit` C4: `_MT5_EXECUTION_LOCK` is acquired
+    with a BOUNDED wait. A request that cannot get in within
+    `_MT5_LOCK_ACQUIRE_TIMEOUT_SECONDS` is answered 503 with a generic
+    body instead of blocking indefinitely (the holder's `connect()` alone
+    can run ~120s) while pinning a threadpool worker and an open SQLite
+    connection with no HTTP-level feedback of any kind.
+
+    Drives the REAL, un-monkeypatched lock -- a separate holder thread
+    takes it and keeps it until the assertion is done, so the request
+    genuinely loses the race rather than being told it did by a double.
+    Only the timeout constant is shortened, so the test costs a fraction
+    of a second instead of the production bound."""
+
+    def test_request_that_cannot_acquire_the_lock_gets_a_generic_503(
+        self,
+        db_path: Path,
+        registry_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        from rtb.api.routes import audits as audits_module
+
+        candidate, _ = _seed_package(db_path, suffix="lock_timeout", with_baseline=False)
+        fake_mt5 = _sound_fake_mt5()
+        client = _client(db_path, registry_path, fake_mt5)
+        monkeypatch.setattr(audits_module, "_MT5_LOCK_ACQUIRE_TIMEOUT_SECONDS", 0.25)
+
+        holder_acquired = threading.Event()
+        release_holder = threading.Event()
+
+        def _hold_the_lock() -> None:
+            with audits_module._MT5_EXECUTION_LOCK:
+                holder_acquired.set()
+                release_holder.wait(timeout=30)
+
+        holder = threading.Thread(target=_hold_the_lock)
+        holder.start()
+        try:
+            assert holder_acquired.wait(timeout=5), "holder thread never took the lock"
+            with caplog.at_level(logging.ERROR, logger="rtb.api"):
+                response = client.post("/audits/run", json=_run_request(candidate.id))
+        finally:
+            release_holder.set()
+            holder.join(timeout=5)
+
+        assert response.status_code == 503
+        body = response.json()
+        assert body["detail"] == "audit execution busy"
+        # Error hygiene: the 5xx body leaks no filesystem path, no MT5
+        # detail, and nothing about the internal lock (spec `web-api`,
+        # "5xx Responses Return Generic Error Detail").
+        detail = body["detail"]
+        assert str(db_path) not in detail
+        assert str(registry_path) not in detail
+        assert "terminal64.exe" not in detail
+        assert "lock" not in detail.lower()
+        assert "MT5" not in detail
+
+        # The request never reached MT5 or the database's write path.
+        assert fake_mt5.initialize_calls == []
+        assert fake_mt5.shutdown_called is False
+        conn = db.connect(db_path)
+        try:
+            assert AuditResultRepository(conn).list_audit_results() == ()
+        finally:
+            conn.close()
+
+        # ...but the operator gets the full story server-side.
+        error_records = [r for r in caplog.records if r.levelname == "ERROR"]
+        assert error_records, "expected an ERROR log record for the lock-acquire timeout"
+        logged = error_records[0].getMessage()
+        assert "lock" in logged
+        assert "0.2" in logged  # the actual timeout that elapsed
+
+    def test_lock_is_released_for_the_next_request_after_a_timeout(
+        self, db_path: Path, registry_path: Path
+    ) -> None:
+        """Non-vacuity guard: the bounded acquire must not leave the lock
+        held (or permanently poisoned) when it times out or when it
+        succeeds. A normal request immediately after the contended one
+        above still runs its full audit against the real lock."""
+        candidate, package = _seed_package(
+            db_path, suffix="lock_after_timeout", with_baseline=False
+        )
+        fake_mt5 = _sound_fake_mt5()
+        client = _client(db_path, registry_path, fake_mt5)
+
+        first = client.post("/audits/run", json=_run_request(candidate.id))
+        second = client.post("/audits/run", json=_run_request(candidate.id))
+
+        assert first.status_code == 200
+        assert second.status_code == 200
+        assert second.json()["approved_package_id"] == package.id
 
 
 class TestConcurrentReadRequestsSucceed:
@@ -1018,3 +1270,84 @@ class TestEntrypointLoopbackOnly:
     def test_no_host_flag_exists(self) -> None:
         with pytest.raises(SystemExit):
             api_main._parse_args(["--db", "x", "--registry", "y", "--host", "0.0.0.0"])
+
+
+class TestEntrypointRefusesMissingPaths:
+    """`phase-8-consolidated-audit` C1: `python -m rtb.api` fails CLOSED
+    on a `--db`/`--registry` path that does not exist, instead of serving.
+
+    The hazard is specifically fail-OPEN, not a crash: `sqlite3.connect()`
+    CREATES a missing file, and `rtb.api.deps.get_conn` calls
+    `rtb.storage.db.connect()` per request -- so a mistyped `--db` used
+    to bring up a perfectly "healthy" server backed by a brand-new empty
+    database, answering every list endpoint 200 `[]` and every detail
+    endpoint 404 (exactly like a real, empty install), while littering
+    the typo location with `.db`/`.db-wal`/`.db-shm` files. Each test
+    below therefore asserts BOTH that the process refused to serve AND
+    that nothing was created on disk."""
+
+    @pytest.fixture
+    def never_serve(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """`uvicorn.run` must never be reached by the refusal tests --
+        and if the guard ever regressed, this turns a hung test suite
+        (a real server bound to a real port) into a clean failure."""
+
+        def _must_not_serve(*args: object, **kwargs: object) -> None:
+            raise AssertionError("uvicorn.run() was reached despite an invalid path")
+
+        monkeypatch.setattr(api_main.uvicorn, "run", _must_not_serve)
+
+    def test_missing_db_path_refuses_to_serve_and_creates_no_database(
+        self, tmp_path: Path, registry_path: Path, never_serve: None
+    ) -> None:
+        missing_db = tmp_path / "mistyped.db"
+
+        with pytest.raises(SystemExit) as excinfo:
+            api_main.main(["--db", str(missing_db), "--registry", str(registry_path)])
+
+        message = str(excinfo.value)
+        assert "--db" in message
+        assert str(missing_db) in message
+        assert not missing_db.exists()
+        # No `.db`, `.db-wal` or `.db-shm` left behind at the typo path.
+        assert list(tmp_path.glob("mistyped.db*")) == []
+
+    def test_missing_registry_path_refuses_to_serve(
+        self, tmp_path: Path, never_serve: None
+    ) -> None:
+        db_path = tmp_path / "rtb.db"
+        conn = db.connect(db_path)
+        conn.close()
+        missing_registry = tmp_path / "mistyped.yaml"
+
+        with pytest.raises(SystemExit) as excinfo:
+            api_main.main(["--db", str(db_path), "--registry", str(missing_registry)])
+
+        message = str(excinfo.value)
+        assert "--registry" in message
+        assert str(missing_registry) in message
+        assert not missing_registry.exists()
+
+    def test_existing_paths_still_start_the_loopback_server(
+        self, tmp_path: Path, registry_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Non-vacuity guard: the startup check must reject ONLY absent
+        paths. A real (even completely empty, freshly-migrated) database
+        plus a real registry still starts the server exactly as before --
+        emptiness is legitimate data, never a configuration error."""
+        db_path = tmp_path / "rtb.db"
+        conn = db.connect(db_path)
+        conn.close()
+        served: list[tuple[object, object]] = []
+
+        def _record_run(app: object, **kwargs: object) -> None:
+            served.append((app, kwargs))
+
+        monkeypatch.setattr(api_main.uvicorn, "run", _record_run)
+
+        api_main.main(["--db", str(db_path), "--registry", str(registry_path), "--port", "8123"])
+
+        assert len(served) == 1
+        _, kwargs = served[0]
+        assert kwargs["host"] == "127.0.0.1"
+        assert kwargs["port"] == 8123

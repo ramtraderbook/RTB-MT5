@@ -317,7 +317,7 @@ class AuditRunRequest(BaseModel):
         return value
 
     @model_validator(mode="after")
-    def _validate_window_not_inverted(self) -> AuditRunRequest:
+    def _validate_window_is_a_real_interval(self) -> AuditRunRequest:
         """`jd-fix-round-9`, G4: rejects `window_start_utc >
         window_end_utc` at the SAME 422-before-any-persistence layer the
         per-field canonical-UTC check above already enforces -- matching
@@ -329,9 +329,31 @@ class AuditRunRequest(BaseModel):
         an inverted window passed field validation and reached
         `run_audit()`, which persisted a write-once `BLOCKED`
         `zero_window_deals` row that mislabeled the real problem and
-        polluted the audit_results table."""
+        polluted the audit_results table.
+
+        `phase-8-consolidated-audit` C3 extends the same rule to EQUAL
+        bounds. A zero-width window is degenerate rather than merely
+        empty: an audit compares a live window's analytics against an
+        approved baseline, and a single instant is not an interval any
+        such comparison can be computed over. It nonetheless passed the
+        strict `>` check, so it acquired the process-global MT5 execution
+        lock, ran a full connect/history/disconnect cycle against a live
+        terminal, and then persisted a write-once `BLOCKED`
+        `zero_window_deals` row -- expensive, and again mislabeled (the
+        real problem is the request, not the account's deal history).
+        Rejecting it here costs nothing and writes nothing. Note this is
+        NOT justified by "a zero-width window can never match a deal":
+        `run_audit()`'s membership filter is inclusive on BOTH bounds, so
+        a deal whose canonical second equals that instant would in fact
+        match. The justification is that a zero-width interval is not a
+        meaningful audit window in the first place."""
         start = parse_canonical_utc(self.window_start_utc)
         end = parse_canonical_utc(self.window_end_utc)
+        if start == end:
+            raise ValueError(
+                f"window_start_utc and window_end_utc are the same instant "
+                f"({self.window_start_utc!r}) -- a zero-width audit window is never valid"
+            )
         if start > end:
             raise ValueError(
                 f"window_start_utc {self.window_start_utc!r} is after window_end_utc "

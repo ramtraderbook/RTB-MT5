@@ -18,7 +18,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from rtb.api.app import create_app
-from rtb.api.deps import ApiSettings
+from rtb.api.deps import ApiSettings, ApiSettingsPathError
 from rtb.storage import db
 from rtb.storage.audits import AuditResultRepository
 from rtb.storage.campaigns import (
@@ -91,6 +91,68 @@ def db_path(tmp_path: Path) -> Path:
 def client(db_path: Path, tmp_path: Path) -> TestClient:
     settings = ApiSettings(db_path=db_path, registry_path=tmp_path / "terminals.yaml")
     return TestClient(create_app(settings), base_url="http://127.0.0.1")
+
+
+class TestApiSettingsPathValidation:
+    """`phase-8-consolidated-audit` C1, at the `ApiSettings` level (see
+    `TestEntrypointRefusesMissingPaths` in `test_api_read.py`'s sibling
+    `test_api_audit.py` for the `python -m rtb.api` entrypoint that calls
+    this). `validate_paths()` is the explicit STARTUP gate that stops a
+    mistyped `--db` from being silently CREATED by `sqlite3.connect()` on
+    the first request."""
+
+    def test_absent_db_path_is_rejected_and_no_file_is_created(self, tmp_path: Path) -> None:
+        settings = _make_settings(tmp_path)  # neither path exists yet
+
+        with pytest.raises(ApiSettingsPathError) as excinfo:
+            settings.validate_paths()
+
+        assert "db_path" in str(excinfo.value)
+        assert list(tmp_path.glob("rtb.db*")) == []
+
+    def test_absent_registry_path_is_rejected(self, tmp_path: Path) -> None:
+        conn = db.connect(tmp_path / "rtb.db")
+        conn.close()
+        settings = _make_settings(tmp_path)
+
+        with pytest.raises(ApiSettingsPathError) as excinfo:
+            settings.validate_paths()
+
+        assert "registry_path" in str(excinfo.value)
+
+    def test_a_directory_is_not_an_acceptable_path(self, tmp_path: Path) -> None:
+        (tmp_path / "rtb.db").mkdir()
+        (tmp_path / "terminals.yaml").touch()
+        settings = _make_settings(tmp_path)
+
+        with pytest.raises(ApiSettingsPathError) as excinfo:
+            settings.validate_paths()
+
+        assert "not a file" in str(excinfo.value)
+
+    def test_existing_but_empty_database_is_accepted(self, tmp_path: Path) -> None:
+        """Existence, never emptiness: a freshly-migrated database with
+        no campaigns yet is a completely normal thing to serve, and must
+        stay indistinguishable from "no data recorded yet". Only a path
+        that does not exist at all is an operator error."""
+        conn = db.connect(tmp_path / "rtb.db")
+        conn.close()
+        (tmp_path / "terminals.yaml").touch()
+
+        _make_settings(tmp_path).validate_paths()  # must not raise
+
+    def test_construction_alone_never_validates(self, tmp_path: Path) -> None:
+        """The check is deliberately NOT a `__post_init__` invariant:
+        in-process consumers legitimately build `ApiSettings` against
+        paths that do not exist yet -- every read-endpoint client in this
+        module points at a `registry_path` that is never written at all,
+        because no read endpoint loads the registry. Only the long-lived
+        `python -m rtb.api` server, which is the thing that can silently
+        create a phantom database, calls `validate_paths()`."""
+        settings = _make_settings(tmp_path)  # no exception at construction
+
+        assert not Path(settings.db_path).exists()
+        assert not Path(settings.registry_path).exists()
 
 
 class TestListCampaigns:
