@@ -18,10 +18,12 @@ onward -- history unavailable (`HistoryUnavailableError` from
 info unavailable at the balance-crosscheck read (`AccountInfoUnavailableError`
 from the SECOND `mt5client.account.get_account_info()` call, fix
 `jd-fix-round-6`, R2-2 -- NOT the first, pre-provenance read; see below),
-adapter fail-closed error, no active baseline, zero window deals, or a
-below-floor `trade_count` (the last two handled inside
-`evaluate_audit()` itself) -- yields a PERSISTED `BLOCKED` row, never a
-partial write and never `PASS`.
+the connected account's identity changing BETWEEN those two
+`get_account_info()` reads (`login`/`trade_mode` mismatch, fix
+`jd-fix-round-8`), adapter fail-closed error, no active baseline, zero
+window deals, or a below-floor `trade_count` (the last two handled
+inside `evaluate_audit()` itself) -- yields a PERSISTED `BLOCKED` row,
+never a partial write and never `PASS`.
 
 The ONE exception (design constraint, not a choice): `candidate_id` not
 resolving to any `approved_packages` row, or the connected account's
@@ -48,7 +50,7 @@ from rtb.audit.adapter import adapt_live_deals
 from rtb.audit.config import AuditThresholdConfig
 from rtb.audit.criterion import VERDICT_BLOCKED, evaluate_audit
 from rtb.audit.errors import ApprovedPackageNotFoundError, BalanceReconstructionError
-from rtb.audit.identity import compute_audit_hash, compute_deals_sha256
+from rtb.audit.identity import AUDIT_HASH_SCHEMA_VERSION, compute_audit_hash, compute_deals_sha256
 from rtb.audit.window import CANONICAL_UTC_FORMAT as _CANONICAL_UTC_FORMAT
 from rtb.audit.window import InvalidWindowBoundError as _InvalidWindowBoundError
 from rtb.audit.window import parse_canonical_utc as _parse_canonical_utc
@@ -57,7 +59,6 @@ from rtb.mt5client import history as mt5_history
 from rtb.mt5client.account import AccountInfoUnavailableError
 from rtb.mt5client.connection import MT5Connection
 from rtb.mt5client.history import HistoryUnavailableError
-from rtb.storage import schema
 from rtb.storage.audits import AuditResult, AuditResultRepository
 from rtb.storage.campaigns import ApprovedPackageRepository
 from rtb.storage.repositories import BaselineRepository, Deal, DealRepository
@@ -250,9 +251,11 @@ def run_audit(
             window_end_utc=canonical_window_end_utc,
             threshold_config_json=effective_config.to_json(),
             deals_sha256=deals_sha256,
-            schema_version=schema.latest_version(),
+            deal_count=deal_count,
+            schema_version=AUDIT_HASH_SCHEMA_VERSION,
             active_baseline_identity=active_baseline_identity,
             blocked_stage=blocked_stage,
+            blocked_reason=blocked_reason,
         )
         return AuditResultRepository(conn).record(
             approved_package_id=approved_package.id,
@@ -355,7 +358,7 @@ def run_audit(
     # raise `AccountInfoUnavailableError` BEFORE any persistence is
     # attempted; only this SECOND, post-provenance read is guarded here.
     try:
-        crosscheck_balance = mt5_account.get_account_info(connection).balance
+        crosscheck_info = mt5_account.get_account_info(connection)
     except AccountInfoUnavailableError as exc:
         return _persist(
             verdict=VERDICT_BLOCKED,
@@ -366,6 +369,37 @@ def run_audit(
             canonical_window_start_utc=canonical_window_start_utc,
             canonical_window_end_utc=canonical_window_end_utc,
             blocked_stage="account_info_unavailable",
+        )
+    crosscheck_balance = crosscheck_info.balance
+
+    # `jd-fix-round-8` (NaN/idempotency hardening): the two `get_account_info()`
+    # reads above are not atomic -- the connected terminal could, in
+    # principle, be re-pointed at a DIFFERENT account (or its trade_mode
+    # could flip demo<->real) between the FIRST, pre-provenance read and
+    # this SECOND, balance-crosscheck read. Without this guard, the
+    # persisted row's `account_login`/`account_kind` (sourced from the
+    # FIRST read, per `_persist()`) would silently describe a DIFFERENT
+    # account than the one the balance/deal history was actually verified
+    # against, closing the two-read provenance gap fail-closed instead of
+    # ever computing a verdict against a scrambled identity.
+    if (
+        crosscheck_info.login != account_info.login
+        or crosscheck_info.trade_mode != account_info.trade_mode
+    ):
+        return _persist(
+            verdict=VERDICT_BLOCKED,
+            blocked_reason=(
+                "account identity changed between reads: first login="
+                f"{account_info.login!r} trade_mode={account_info.trade_mode!r}, "
+                f"crosscheck login={crosscheck_info.login!r} "
+                f"trade_mode={crosscheck_info.trade_mode!r}"
+            ),
+            comparison_json=None,
+            deals_sha256=_empty_deals_sha256,
+            deal_count=0,
+            canonical_window_start_utc=canonical_window_start_utc,
+            canonical_window_end_utc=canonical_window_end_utc,
+            blocked_stage="account_identity_changed",
         )
     try:
         adapted = adapt_live_deals(

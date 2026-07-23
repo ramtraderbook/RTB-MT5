@@ -204,6 +204,16 @@ class TestPreconditionsFailClosed:
         with pytest.raises(BalanceReconstructionError):
             adapt_live_deals(records, terminal_balance=-10.0)
 
+    def test_anchor_with_zero_profit_rejected(self) -> None:
+        """C6 (`jd-fix-round-8`), boundary case: the anchor precondition
+        is `profit > 0`, strictly -- `profit == 0.0` sits exactly on that
+        boundary and must still be refused, not just a negative profit."""
+        records = [
+            _deal(ticket=1, time=1_000.0, type=_BALANCE, entry=_IN, profit=0.0),
+        ]
+        with pytest.raises(BalanceReconstructionError):
+            adapt_live_deals(records, terminal_balance=0.0)
+
     def test_duplicate_ticket_rejected(self) -> None:
         records = [
             _deal(ticket=1, time=1_000.0, type=_BALANCE, entry=_IN, profit=1_000.0),
@@ -266,6 +276,156 @@ class TestPreconditionsFailClosed:
             assert exc is not None
         else:
             pytest.fail("expected BalanceReconstructionError, got a return value instead")
+
+
+_NON_FINITE_VALUES = [float("nan"), float("inf"), float("-inf")]
+_NON_FINITE_IDS = ["nan", "inf", "neg_inf"]
+
+
+class TestNonFiniteFieldsFailClosed:
+    """`jd-fix-round-8` (NaN/idempotency hardening): every non-finite
+    (NaN/inf) input -- `terminal_balance`, `balance_tolerance`, any
+    per-deal numeric field, or the anchor's `profit` -- is refused
+    fail-closed rather than silently corrupting the reconstructed
+    running balance."""
+
+    @pytest.mark.parametrize("bad_balance", _NON_FINITE_VALUES, ids=_NON_FINITE_IDS)
+    def test_non_finite_terminal_balance_rejected(self, bad_balance: float) -> None:
+        records = _sound_history()
+        with pytest.raises(BalanceReconstructionError):
+            adapt_live_deals(records, terminal_balance=bad_balance)
+
+    @pytest.mark.parametrize("bad_tolerance", _NON_FINITE_VALUES, ids=_NON_FINITE_IDS)
+    def test_non_finite_balance_tolerance_rejected(self, bad_tolerance: float) -> None:
+        """C3 (`jd-fix-round-8`): `balance_tolerance` is `adapt_live_deals()`'s
+        OWN parameter -- a caller passing it directly (bypassing
+        `AuditThresholdConfig`, the only place it is otherwise validated)
+        with a non-finite value would make the final
+        `abs(running_balance - terminal_balance) > balance_tolerance`
+        cross-check `abs(...) > NaN`, always False, silently reconciling
+        ANY mismatch -- the exact defeat pattern this round closes
+        everywhere else."""
+        records = _sound_history()
+        with pytest.raises(BalanceReconstructionError):
+            adapt_live_deals(records, terminal_balance=1_048.9, balance_tolerance=bad_tolerance)
+
+    def test_nan_anchor_profit_rejected(self) -> None:
+        """Anchor deposit path: the sole deal is balance-typed but its
+        `profit` is NaN -- rejected by the same pre-pass every other
+        deal is validated by, not merely by the anchor precondition."""
+        records = [
+            _deal(ticket=1, time=1_000.0, type=_BALANCE, entry=_IN, profit=float("nan")),
+        ]
+        with pytest.raises(BalanceReconstructionError, match="profit"):
+            adapt_live_deals(records, terminal_balance=1_000.0)
+
+    def test_nan_profit_rejected_instead_of_silently_reconciling(self) -> None:
+        """CRITICAL regression: pre-fix, a NaN `profit` deal poisoned
+        `running_balance` to NaN; the final cross-check `abs(running_balance
+        - terminal_balance) > balance_tolerance` is `abs(nan) > tol`, which
+        is ALWAYS False for NaN -- so the old code silently RECONCILED
+        (returned a "matching" adapted history) instead of raising. This
+        history's terminal_balance is set so the old, buggy comparison
+        would have passed silently."""
+        records = [
+            _deal(ticket=1, time=1_000.0, type=_BALANCE, entry=_IN, profit=1_000.0),
+            _deal(
+                ticket=2,
+                time=1_001.0,
+                type=_BUY,
+                entry=_IN,
+                profit=float("nan"),
+                position_id=10,
+            ),
+        ]
+        with pytest.raises(BalanceReconstructionError, match="profit"):
+            adapt_live_deals(records, terminal_balance=123_456.0)
+
+    @pytest.mark.parametrize(
+        "field", ["profit", "commission", "swap", "fee", "time", "volume", "price"]
+    )
+    @pytest.mark.parametrize("bad_value", _NON_FINITE_VALUES, ids=_NON_FINITE_IDS)
+    def test_non_finite_value_in_each_deal_field_rejected(
+        self, bad_value: float, field: str
+    ) -> None:
+        """C4/C6 (`jd-fix-round-8`): every per-deal numeric field --
+        including `volume`/`price` (a NaN `volume` defeats the pairing
+        module's `deal.volume < 0.0` guard, and a NaN `volume`/`price`
+        serializes into the canonical `deals_sha256` JSON via
+        `json.dumps`'s non-standard `NaN` token, breaking canonical-JSON
+        determinism) -- is refused for every non-finite value (NaN,
+        +inf, -inf), not merely NaN."""
+        second_deal_kwargs: dict[str, object] = {
+            "ticket": 2,
+            "time": 1_001.0,
+            "type": _BUY,
+            "entry": _IN,
+            "profit": 0.0,
+            "position_id": 10,
+        }
+        second_deal_kwargs[field] = bad_value
+        records = [
+            _deal(ticket=1, time=1_000.0, type=_BALANCE, entry=_IN, profit=1_000.0),
+            _deal(**second_deal_kwargs),
+        ]
+        with pytest.raises(BalanceReconstructionError, match=field):
+            adapt_live_deals(records, terminal_balance=1_000.0)
+
+    def test_non_finite_time_rejected_before_any_sort_ordering_effect(self) -> None:
+        """FIX (Part A, `jd-fix-round-8`): `time` is part of the sort key
+        `sorted(..., key=lambda r: (r.time, r.ticket))` -- validating it
+        AFTER that sort (the previous round's in-loop check) let a NaN
+        `time` corrupt the sort order first: Python's Timsort leaves a
+        NaN-keyed element roughly where it started (NaN comparisons are
+        always False), so placing the bad record FIRST in the raw,
+        unordered input made it silently become `ordered[0]` -- the
+        anchor -- and the run failed with the WRONG error ("does not
+        start at a verified anchor") instead of naming the real,
+        non-finite `time` field. Validating in a PRE-PASS over the raw,
+        unordered `deal_records` (this round's fix) closes that gap."""
+        records = [
+            _deal(
+                ticket=2,
+                time=float("nan"),
+                type=_BUY,
+                entry=_IN,
+                profit=0.0,
+                position_id=10,
+            ),
+            _deal(ticket=1, time=1_000.0, type=_BALANCE, entry=_IN, profit=1_000.0),
+            _deal(ticket=3, time=1_002.0, type=_SELL, entry=_OUT, profit=5.0, position_id=10),
+        ]
+        with pytest.raises(BalanceReconstructionError, match="time") as exc_info:
+            adapt_live_deals(records, terminal_balance=1_005.0)
+        assert "verified anchor" not in str(exc_info.value)
+
+    def test_out_of_range_finite_time_rejected_as_balance_reconstruction_error(
+        self,
+    ) -> None:
+        """C2 (`jd-fix-round-8`): `math.isfinite(1e18)` is `True`, but
+        `datetime.fromtimestamp(1e18, tz=UTC)` (used by `_to_iso_utc()`)
+        raises `OverflowError`/`OSError`/`ValueError` -- none of which is
+        `BalanceReconstructionError` -- so a FINITE but out-of-range
+        `time` used to escape `run_audit()` uncaught, AFTER account
+        provenance was already resolved. Verifying convertibility in the
+        same pre-pass that already checks `math.isfinite()` closes this:
+        the raised type must be exactly `BalanceReconstructionError`,
+        never one of the raw builtin exceptions `datetime.fromtimestamp()`
+        itself raises."""
+        records = [
+            _deal(ticket=1, time=1_000.0, type=_BALANCE, entry=_IN, profit=1_000.0),
+            _deal(
+                ticket=2,
+                time=1e18,
+                type=_BUY,
+                entry=_IN,
+                profit=0.0,
+                position_id=10,
+            ),
+        ]
+        with pytest.raises(BalanceReconstructionError, match="time") as exc_info:
+            adapt_live_deals(records, terminal_balance=1_000.0)
+        assert not isinstance(exc_info.value, OverflowError | OSError | ValueError)
 
 
 class TestNoNewApiSurface:

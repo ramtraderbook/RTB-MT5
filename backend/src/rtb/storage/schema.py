@@ -921,6 +921,19 @@ WHEN OLD.state = 'CANDIDATE_REJECTED' AND NEW.state <> 'CANDIDATE_REJECTED'
 BEGIN SELECT RAISE(ABORT, 'candidate is CANDIDATE_REJECTED: cannot transition out of it'); END;
 """
 
+# MAINTENANCE NOTE (C9, `jd-fix-round-8`): a Python-level comment, kept
+# OUTSIDE the golden-hash-pinned SQL string below on purpose (the string
+# itself is byte-identical to `_MIGRATION_009_GOLDEN_SHA256` in
+# `test_storage_schema_migration_009.py`; editing it would be an
+# unrelated golden-hash break, not a comment-only change). `rtb.audit.
+# identity.AUDIT_HASH_SCHEMA_VERSION` is a separate Python constant
+# (currently 9) bound to this exact `audit_results` table shape,
+# deliberately decoupled from this module's own `latest_version()` --
+# see that constant's own docstring. Any FUTURE migration that ALTERS
+# `audit_results` (adds/removes/renames a column that changes what
+# `compute_audit_hash()`'s payload logically represents) MUST bump
+# `AUDIT_HASH_SCHEMA_VERSION` in identity.py too -- flagged here, at the
+# edit site, since this schema module has no way to enforce that itself.
 _MIGRATION_009_AUDIT_RESULTS = """
 -- RAISE() messages in this migration (and every other migration) must be
 -- a single string literal, never a `||`-concatenated expression: SQLite

@@ -151,6 +151,43 @@ class TestBuildReturnSeriesDepositRowFailClosed:
         with pytest.raises(PortfolioError, match="empty monthly breakdown"):
             build_return_series("AAA", deals)
 
+    def test_deposit_row_with_nan_profit_raises(self) -> None:
+        deals = (
+            _deposit_deal(profit=float("nan")),
+            _deal(1, "buy", "in", time_utc="2026-01-02T09:00:00"),
+            _deal(2, "sell", "out", time_utc="2026-01-05T17:00:00", profit=10.0),
+        )
+
+        with pytest.raises(PortfolioError, match="finite"):
+            build_return_series("AAA", deals)
+
+    def test_deposit_row_with_inf_profit_raises(self) -> None:
+        deals = (
+            _deposit_deal(profit=float("inf")),
+            _deal(1, "buy", "in", time_utc="2026-01-02T09:00:00"),
+            _deal(2, "sell", "out", time_utc="2026-01-05T17:00:00", profit=10.0),
+        )
+
+        with pytest.raises(PortfolioError, match="finite"):
+            build_return_series("AAA", deals)
+
+
+class TestBuildReturnSeriesNonFiniteMonthlyReturnFailClosed:
+    """`jd-fix-round-8` (NaN/idempotency hardening): a monthly `net_profit /
+    deposit` division that overflows to +/-inf must be rejected rather
+    than silently poisoning the returned series (and, downstream,
+    `select_portfolio`'s covariance)."""
+
+    def test_overflowing_division_produces_non_finite_return_and_raises(self) -> None:
+        deals = (
+            _deposit_deal(profit=1e-300),
+            _deal(1, "buy", "in", time_utc="2026-01-02T09:00:00"),
+            _deal(2, "sell", "out", time_utc="2026-01-05T17:00:00", profit=1e300),
+        )
+
+        with pytest.raises(PortfolioError, match="non-finite"):
+            build_return_series("AAA", deals)
+
 
 class TestBuildReturnSeriesDensifiesGapMonths:
     def test_gap_month_inside_range_is_filled_zero(self) -> None:

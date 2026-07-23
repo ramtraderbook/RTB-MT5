@@ -90,6 +90,53 @@ class TestSelectPortfolioDegenerateFailClosed:
             select_portfolio(_aligned(matrix, ("a", "b")))
 
 
+class TestSelectPortfolioNonFiniteInputFailClosed:
+    """`jd-fix-round-8` (NaN/idempotency hardening): a NaN/inf slipping into
+    `aligned.matrix` (e.g. from an upstream non-finite monthly return)
+    must be refused BEFORE the eigenvalue guard/skfolio ever see it --
+    pre-fix, this NaN passed straight through `np.cov`/`eigvalsh` into
+    skfolio undetected."""
+
+    def test_nan_in_matrix_raises(self) -> None:
+        rng = np.random.default_rng(201)
+        matrix = rng.normal(0.0, 0.02, size=(12, 2))
+        matrix[3, 1] = float("nan")
+
+        with pytest.raises(PortfolioError, match="non-finite"):
+            select_portfolio(_aligned(matrix, ("a", "b")))
+
+    def test_inf_in_matrix_raises(self) -> None:
+        rng = np.random.default_rng(202)
+        matrix = rng.normal(0.0, 0.02, size=(12, 2))
+        matrix[5, 0] = float("inf")
+
+        with pytest.raises(PortfolioError, match="non-finite"):
+            select_portfolio(_aligned(matrix, ("a", "b")))
+
+
+class TestSelectPortfolioCovarianceComputationWrapped:
+    """C5 (`jd-fix-round-8`): huge-but-finite input values pass the
+    `np.isfinite(aligned.matrix)` guard, then can overflow `np.cov()` to
+    inf, and `np.linalg.eigvalsh()` itself can raise
+    `numpy.linalg.LinAlgError` -- either escapes `select_portfolio()`
+    raw, contradicting its documented fail-closed `PortfolioError`
+    contract. Wrapped exactly like the `model.fit()` call below."""
+
+    def test_eigvalsh_exception_is_wrapped_as_portfolio_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        rng = np.random.default_rng(301)
+        matrix = rng.normal(0.0, 0.02, size=(12, 2))
+
+        def _boom(*args: object, **kwargs: object) -> None:
+            raise np.linalg.LinAlgError("synthetic eigvalsh failure")
+
+        monkeypatch.setattr(selector_module.np.linalg, "eigvalsh", _boom)
+
+        with pytest.raises(PortfolioError, match="covariance/eigenvalue"):
+            select_portfolio(_aligned(matrix, ("a", "b")))
+
+
 class TestSelectPortfolioSolverFailureWrapped:
     def test_solver_exception_is_wrapped_as_portfolio_error(
         self, monkeypatch: pytest.MonkeyPatch
@@ -124,6 +171,19 @@ class TestSelectPortfolioWeightHygieneFailClosed:
     a monkeypatched fitted estimator returning a deliberately bad
     `weights_`, rather than relying on skfolio ever actually producing
     one (design decision "Weights hygiene")."""
+
+    def test_non_finite_weight_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """`jd-fix-round-8` (NaN/idempotency hardening): a solver-returned
+        NaN weight is refused BEFORE the negative/sum-drift guards below
+        (both of which are NaN-blind: `NaN < x` and `abs(NaN - 1.0) >
+        tol` are always False, so pre-fix a NaN weight silently passed
+        through both and reached the caller)."""
+        rng = np.random.default_rng(105)
+        matrix = rng.normal(0.0, 0.02, size=(12, 2))
+        _rig_fitted_weights(monkeypatch, np.array([float("nan"), 1.0], dtype=np.float64))
+
+        with pytest.raises(PortfolioError, match="non-finite"):
+            select_portfolio(_aligned(matrix, ("a", "b")))
 
     def test_materially_negative_weight_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         rng = np.random.default_rng(101)

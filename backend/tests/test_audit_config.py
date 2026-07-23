@@ -40,6 +40,18 @@ class TestFailClosedBounds:
         with pytest.raises(AuditError):
             MetricTolerance("net_profit", "below", 0.0)
 
+    def test_nan_max_adverse_pct_rejected(self) -> None:
+        with pytest.raises(AuditError):
+            MetricTolerance("net_profit", "below", float("nan"))
+
+    def test_positive_inf_max_adverse_pct_rejected(self) -> None:
+        with pytest.raises(AuditError):
+            MetricTolerance("net_profit", "below", float("inf"))
+
+    def test_negative_inf_max_adverse_pct_rejected(self) -> None:
+        with pytest.raises(AuditError):
+            MetricTolerance("net_profit", "below", float("-inf"))
+
     def test_min_trades_below_one_rejected(self) -> None:
         with pytest.raises(AuditError):
             AuditThresholdConfig(min_trades=0)
@@ -47,6 +59,14 @@ class TestFailClosedBounds:
     def test_negative_balance_tolerance_rejected(self) -> None:
         with pytest.raises(AuditError):
             AuditThresholdConfig(balance_tolerance=-0.01)
+
+    def test_nan_balance_tolerance_rejected(self) -> None:
+        with pytest.raises(AuditError):
+            AuditThresholdConfig(balance_tolerance=float("nan"))
+
+    def test_inf_balance_tolerance_rejected(self) -> None:
+        with pytest.raises(AuditError):
+            AuditThresholdConfig(balance_tolerance=float("inf"))
 
     def test_valid_defaults_construct_successfully(self) -> None:
         config = AuditThresholdConfig()

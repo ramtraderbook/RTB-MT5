@@ -28,13 +28,14 @@ import pytest
 from rtb.audit.config import AuditThresholdConfig, MetricTolerance
 from rtb.audit.criterion import VERDICT_BLOCKED, VERDICT_FAIL, VERDICT_PASS
 from rtb.audit.errors import ApprovedPackageNotFoundError
+from rtb.audit.identity import AUDIT_HASH_SCHEMA_VERSION, compute_audit_hash
 from rtb.audit.runner import run_audit
 from rtb.campaign.approval_gate import freeze_approved_package
 from rtb.campaign.limits import CampaignUsage
 from rtb.mt5client.account import AccountInfoUnavailableError
 from rtb.mt5client.connection import MT5Connection, TerminalConnectionConfig
 from rtb.mt5client.history import HistoryUnavailableError
-from rtb.storage import db
+from rtb.storage import db, schema
 from rtb.storage.audits import AuditResultRepository
 from rtb.storage.campaigns import (
     CampaignRepository,
@@ -355,6 +356,42 @@ def _with_none_account_info_after_n_calls(fake: FakeMT5, *, calls_before_failure
         if call_count > calls_before_failure:
             return None
         return self._account
+
+    fake.account_info = types.MethodType(_account_info, fake)
+    return fake
+
+
+def _with_changed_account_after_n_calls(
+    fake: FakeMT5,
+    *,
+    calls_before_change: int,
+    login: int | None = None,
+    trade_mode: int | None = None,
+) -> FakeMT5:
+    """Patches `fake.account_info()` (`jd-fix-round-8` account-identity
+    test only) to answer with the ORIGINAL `fake._account` for the
+    first `calls_before_change` calls, then a DIFFERENT `_RawAccount`
+    (only `login`/`trade_mode` overridden, per caller; every other
+    field unchanged) for every call after that -- reproducing a
+    terminal re-pointed at a different account (or its `trade_mode`
+    flipping) BETWEEN `run_audit()`'s two `get_account_info()` reads.
+    Mirrors `_with_none_account_info_after_n_calls()`'s own pattern."""
+    import dataclasses
+
+    call_count = 0
+    original_account = fake._account
+    changed_account = dataclasses.replace(
+        original_account,
+        login=login if login is not None else original_account.login,
+        trade_mode=trade_mode if trade_mode is not None else original_account.trade_mode,
+    )
+
+    def _account_info(self: FakeMT5):
+        nonlocal call_count
+        call_count += 1
+        if call_count > calls_before_change:
+            return changed_account
+        return original_account
 
     fake.account_info = types.MethodType(_account_info, fake)
     return fake
@@ -687,6 +724,261 @@ class TestAccountInfoUnavailableAtCrosscheckBlocks:
         assert len(AuditResultRepository(conn).list_for_package(package.id)) == 0
 
 
+class TestAccountIdentityChangedBetweenReadsBlocks:
+    """`jd-fix-round-8` (NaN/idempotency hardening): the connected terminal's
+    account identity (`login`/`trade_mode`) must be the SAME across
+    both `get_account_info()` reads. A terminal re-pointed at a
+    different account (or its `trade_mode` flipping, e.g. demo<->real)
+    between the FIRST, pre-provenance read and the SECOND, balance-
+    crosscheck read must BLOCK rather than silently persist a row whose
+    `account_login`/`account_kind` (sourced from the FIRST read, per
+    `_persist()`) describes a DIFFERENT account than the one the
+    balance/deal history was actually verified against."""
+
+    def test_login_change_between_reads_blocks_with_first_reads_login_persisted(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        _, candidate, package = _setup_approved_package(conn, suffix="identity_login_change")
+        fake_mt5 = _with_changed_account_after_n_calls(
+            _sound_fake_mt5(), calls_before_change=1, login=999_999
+        )
+        first_login = fake_mt5._account.login
+        mt5_conn = _connected(fake_mt5)
+
+        result = run_audit(
+            conn,
+            mt5_conn,
+            candidate_id=candidate.id,
+            terminal_id="darwinex_demo",
+            window_start_utc=_WINDOW_START,
+            window_end_utc=_WINDOW_END,
+            config=_NET_PROFIT_ONLY_CONFIG,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+
+        assert result.verdict == VERDICT_BLOCKED
+        assert result.blocked_reason is not None
+        assert "account identity changed" in result.blocked_reason
+        assert result.account_login == first_login
+        rows = AuditResultRepository(conn).list_for_package(package.id)
+        assert len(rows) == 1
+        assert rows[0].id == result.id
+
+    def test_trade_mode_change_between_reads_blocks_with_first_reads_login_persisted(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        _, candidate, package = _setup_approved_package(
+            conn, suffix="identity_trade_mode_change"
+        )
+        fake_mt5 = _with_changed_account_after_n_calls(
+            _sound_fake_mt5(trade_mode=0), calls_before_change=1, trade_mode=2
+        )
+        first_login = fake_mt5._account.login
+        mt5_conn = _connected(fake_mt5)
+
+        result = run_audit(
+            conn,
+            mt5_conn,
+            candidate_id=candidate.id,
+            terminal_id="darwinex_demo",
+            window_start_utc=_WINDOW_START,
+            window_end_utc=_WINDOW_END,
+            config=_NET_PROFIT_ONLY_CONFIG,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+
+        assert result.verdict == VERDICT_BLOCKED
+        assert result.blocked_reason is not None
+        assert "account identity changed" in result.blocked_reason
+        assert result.account_login == first_login
+        rows = AuditResultRepository(conn).list_for_package(package.id)
+        assert len(rows) == 1
+        assert rows[0].id == result.id
+
+
+class TestAuditHashRegressionsSecondRound:
+    """`jd-fix-round-8` (NaN/idempotency hardening): FIX-4 (`blocked_reason`
+    now binds into `compute_audit_hash()`) and FIX-5 (`deal_count` now
+    binds into it too) regression coverage, plus a same-input
+    idempotency guard proving neither addition regresses the existing
+    no-op contract `TestIdempotentReRun` already covers."""
+
+    def test_two_distinct_adapter_failure_causes_yield_two_distinct_rows(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """FIX-4: two adapter failures that share the SAME
+        `blocked_stage='adapter_failure'` (no verified anchor vs. a
+        duplicate ticket) -- both pass the SAME empty `deals_sha256`
+        and `deal_count=0` to `compute_audit_hash()` -- must still
+        persist as two DISTINCT rows, each keeping its OWN
+        `blocked_reason`. Pre-fix, `blocked_reason` was not part of the
+        hash: the second call collided on the first call's hash and
+        `AuditResultRepository.record()` silently returned the FIRST
+        row, with its stale (wrong) `blocked_reason`, unchanged."""
+        _, candidate, package = _setup_approved_package(
+            conn, suffix="fix4_two_adapter_causes"
+        )
+
+        no_anchor_mt5 = FakeMT5()
+        no_anchor_mt5._account.trade_mode = 0
+        no_anchor_mt5._account.balance = 999.0
+        no_anchor_mt5._deals = [
+            _raw_deal(
+                no_anchor_mt5,
+                ticket=1,
+                time=1_700_000_100.0,
+                type=0,
+                entry=0,
+                profit=0.0,
+                position_id=10,
+            ),
+        ]
+        first = run_audit(
+            conn,
+            _connected(no_anchor_mt5),
+            candidate_id=candidate.id,
+            terminal_id="darwinex_demo",
+            window_start_utc=_WINDOW_START,
+            window_end_utc=_WINDOW_END,
+            config=_NET_PROFIT_ONLY_CONFIG,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+        assert first.verdict == VERDICT_BLOCKED
+        assert "does not start at a verified anchor" in first.blocked_reason
+
+        duplicate_ticket_mt5 = FakeMT5()
+        duplicate_ticket_mt5._account.trade_mode = 0
+        duplicate_ticket_mt5._account.balance = 1_000.0
+        duplicate_ticket_mt5._deals = [
+            _raw_deal(
+                duplicate_ticket_mt5,
+                ticket=1,
+                time=1_700_000_000.0,
+                type=2,
+                entry=0,
+                profit=1_000.0,
+            ),
+            _raw_deal(
+                duplicate_ticket_mt5,
+                ticket=1,
+                time=1_700_000_100.0,
+                type=0,
+                entry=0,
+                profit=0.0,
+                position_id=10,
+            ),
+        ]
+        second = run_audit(
+            conn,
+            _connected(duplicate_ticket_mt5),
+            candidate_id=candidate.id,
+            terminal_id="darwinex_demo",
+            window_start_utc=_WINDOW_START,
+            window_end_utc=_WINDOW_END,
+            config=_NET_PROFIT_ONLY_CONFIG,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+
+        assert second.verdict == VERDICT_BLOCKED
+        assert "duplicate deal ticket" in second.blocked_reason
+        assert second.id != first.id
+        assert second.blocked_reason != first.blocked_reason
+        assert len(AuditResultRepository(conn).list_for_package(package.id)) == 2
+
+    def test_extra_in_window_cash_flow_deal_yields_distinct_row_despite_same_deals_sha256(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """FIX-5: an extra in-window cash-flow deal, positioned strictly
+        AFTER the window's last trading deal (so the analytics-only
+        trading deals keep their exact same `seq`/content, and
+        `deals_sha256` -- which reflects only the trading-only analytics
+        input, see `_exclude_cash_flow_deals()` -- is therefore byte-
+        identical between the two runs), still changes `deal_count` (the
+        full audited-window deal count). Pre-fix, `deal_count` was not
+        part of the hash, so this second run would have collided on the
+        first run's hash and silently returned its stale row."""
+        _, candidate, package = _setup_approved_package(conn, suffix="fix5_deal_count")
+
+        no_extra_mt5 = _sound_fake_mt5(sell_profit=100.0)
+        no_extra_result = run_audit(
+            conn,
+            _connected(no_extra_mt5),
+            candidate_id=candidate.id,
+            terminal_id="darwinex_demo",
+            window_start_utc=_WINDOW_START,
+            window_end_utc=_WINDOW_END,
+            config=_NET_PROFIT_ONLY_CONFIG,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+        assert no_extra_result.verdict != VERDICT_BLOCKED
+        assert no_extra_result.deal_count == 2
+
+        with_extra_mt5 = _sound_fake_mt5(sell_profit=100.0)
+        # An in-window deposit strictly AFTER the sell (the window's
+        # last trading deal) -- shifts nothing about the buy/sell deals'
+        # own `seq`/content, only adds to the raw window deal count.
+        with_extra_mt5._deals.append(
+            _raw_deal(
+                with_extra_mt5, ticket=4, time=1_700_000_250.0, type=2, entry=0, profit=500.0
+            )
+        )
+        with_extra_mt5._account.balance = 1_000.0 + 100.0 + 500.0
+        with_extra_result = run_audit(
+            conn,
+            _connected(with_extra_mt5),
+            candidate_id=candidate.id,
+            terminal_id="darwinex_demo",
+            window_start_utc=_WINDOW_START,
+            window_end_utc=_WINDOW_END,
+            config=_NET_PROFIT_ONLY_CONFIG,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+
+        assert with_extra_result.verdict != VERDICT_BLOCKED
+        assert with_extra_result.deal_count == 3
+        assert with_extra_result.deals_sha256 == no_extra_result.deals_sha256
+        assert with_extra_result.audit_hash != no_extra_result.audit_hash
+        assert with_extra_result.id != no_extra_result.id
+        assert len(AuditResultRepository(conn).list_for_package(package.id)) == 2
+
+    def test_identical_re_audit_still_returns_same_row_no_regression(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """Keeps the existing idempotency guarantee intact alongside the
+        FIX-4/FIX-5 additions above -- a genuinely identical re-audit is
+        still a no-op (same assertion shape as `TestIdempotentReRun`)."""
+        _, candidate, package = _setup_approved_package(
+            conn, suffix="fix4_fix5_idempotent"
+        )
+        fake_mt5 = _sound_fake_mt5(sell_profit=100.0)
+        mt5_conn = _connected(fake_mt5)
+
+        first = run_audit(
+            conn,
+            mt5_conn,
+            candidate_id=candidate.id,
+            terminal_id="darwinex_demo",
+            window_start_utc=_WINDOW_START,
+            window_end_utc=_WINDOW_END,
+            config=_NET_PROFIT_ONLY_CONFIG,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+        second = run_audit(
+            conn,
+            mt5_conn,
+            candidate_id=candidate.id,
+            terminal_id="darwinex_demo",
+            window_start_utc=_WINDOW_START,
+            window_end_utc=_WINDOW_END,
+            config=_NET_PROFIT_ONLY_CONFIG,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+
+        assert first.id == second.id
+        assert first.audit_hash == second.audit_hash
+        assert len(AuditResultRepository(conn).list_for_package(package.id)) == 1
+
+
 class TestIdempotentReRun:
     """Identical re-audit is a no-op: same row returned, no duplicate
     insert."""
@@ -719,6 +1011,97 @@ class TestIdempotentReRun:
 
         assert first.id == second.id
         assert len(AuditResultRepository(conn).list_for_package(package.id)) == 1
+
+
+class TestAuditHashSchemaVersionBoundToConstant:
+    """C1 (Judgment Day, `jd-fix-round-8`): genuine, failing-capable
+    regression proving `run_audit()` itself binds `compute_audit_hash()`'s
+    `schema_version` to the fixed `AUDIT_HASH_SCHEMA_VERSION` constant
+    (9), never the mutable, ever-growing `rtb.storage.schema.
+    latest_version()`. A prior version of this coverage
+    (`test_audit_identity.py::TestAuditHashSchemaVersionPinned`) called
+    `compute_audit_hash()` directly with an explicit `schema_version`
+    kwarg and asserted two such calls were equal -- a TAUTOLOGY that
+    passes regardless of what `run_audit()` itself passes; it would
+    still pass even if `runner.py`'s `_persist()` were reverted to
+    `schema_version=schema.latest_version()`. This test instead drives a
+    REAL audit through `run_audit()`, then INDEPENDENTLY recomputes the
+    expected `audit_hash` from the SAME inputs the runner used, with
+    `schema_version=AUDIT_HASH_SCHEMA_VERSION` pinned explicitly HERE
+    (never read off the runner) -- so a reversion to
+    `schema.latest_version()` (currently 14, asserted `!=` 9 below so
+    this test itself fails loudly if that ever stops holding) changes
+    the PERSISTED row's `audit_hash` without changing this test's
+    independent recomputation, and the final assertion fails."""
+
+    def test_persisted_audit_hash_matches_recomputation_with_pinned_constant(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        # This inequality is what makes the regression failing-capable:
+        # if AUDIT_HASH_SCHEMA_VERSION and schema.latest_version() were
+        # ever equal, a reversion to the global version would silently
+        # produce the SAME hash and this test could no longer catch it.
+        assert AUDIT_HASH_SCHEMA_VERSION == 9
+        assert schema.latest_version() != AUDIT_HASH_SCHEMA_VERSION
+
+        strategy, candidate, package = _setup_approved_package(
+            conn, suffix="c1_schema_version_regression"
+        )
+        fake_mt5 = _sound_fake_mt5(sell_profit=100.0)
+        mt5_conn = _connected(fake_mt5)
+
+        result = run_audit(
+            conn,
+            mt5_conn,
+            candidate_id=candidate.id,
+            terminal_id="darwinex_demo",
+            window_start_utc=_WINDOW_START,
+            window_end_utc=_WINDOW_END,
+            config=_NET_PROFIT_ONLY_CONFIG,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+        assert result.verdict == VERDICT_PASS
+
+        active_baseline = BaselineRepository(conn).get_active_for_version(
+            strategy.strategy_id, strategy.version
+        )
+        expected_hash = compute_audit_hash(
+            package_sha256=package.package_sha256,
+            terminal_id="darwinex_demo",
+            account_login=result.account_login,
+            account_kind=result.account_kind,
+            window_start_utc=result.window_start_utc,
+            window_end_utc=result.window_end_utc,
+            threshold_config_json=result.threshold_config_json,
+            deals_sha256=result.deals_sha256,
+            deal_count=result.deal_count,
+            schema_version=AUDIT_HASH_SCHEMA_VERSION,
+            active_baseline_identity=str(active_baseline.backtest_id),
+            blocked_stage=None,
+            blocked_reason=None,
+        )
+        assert result.audit_hash == expected_hash
+
+        # Sanity check on the fixture: the SAME inputs but keyed on
+        # schema.latest_version() instead must NOT match -- proving the
+        # assertion above is actually sensitive to which schema_version
+        # is used, not vacuously true regardless of the value.
+        wrong_schema_hash = compute_audit_hash(
+            package_sha256=package.package_sha256,
+            terminal_id="darwinex_demo",
+            account_login=result.account_login,
+            account_kind=result.account_kind,
+            window_start_utc=result.window_start_utc,
+            window_end_utc=result.window_end_utc,
+            threshold_config_json=result.threshold_config_json,
+            deals_sha256=result.deals_sha256,
+            deal_count=result.deal_count,
+            schema_version=schema.latest_version(),
+            active_baseline_identity=str(active_baseline.backtest_id),
+            blocked_stage=None,
+            blocked_reason=None,
+        )
+        assert wrong_schema_hash != result.audit_hash
 
 
 class TestAuditHashKeyedOnActiveBaselineIdentity:

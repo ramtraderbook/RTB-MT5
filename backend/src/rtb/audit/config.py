@@ -17,6 +17,7 @@ config applies to demo and real")."""
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, field
 
 # Design decision "AuditThresholdConfig + criterion": a tolerance's
@@ -53,10 +54,10 @@ def _validate_tolerance(tolerance: MetricTolerance) -> None:
             f"MetricTolerance({tolerance.metric!r}).adverse must be one of "
             f"{_VALID_ADVERSE_DIRECTIONS!r}, got {tolerance.adverse!r}"
         )
-    if tolerance.max_adverse_pct <= 0.0:
+    if not math.isfinite(tolerance.max_adverse_pct) or tolerance.max_adverse_pct <= 0.0:
         raise AuditError(
-            f"MetricTolerance({tolerance.metric!r}).max_adverse_pct must be > 0, "
-            f"got {tolerance.max_adverse_pct!r}"
+            f"MetricTolerance({tolerance.metric!r}).max_adverse_pct must be a finite "
+            f"value > 0, got {tolerance.max_adverse_pct!r}"
         )
 
 
@@ -103,9 +104,9 @@ def _validate_config(config: AuditThresholdConfig) -> None:
         raise AuditError(
             f"AuditThresholdConfig.min_trades must be >= 1, got {config.min_trades!r}"
         )
-    if config.balance_tolerance < 0.0:
+    if not math.isfinite(config.balance_tolerance) or config.balance_tolerance < 0.0:
         raise AuditError(
-            "AuditThresholdConfig.balance_tolerance must be >= 0, got "
+            "AuditThresholdConfig.balance_tolerance must be a finite value >= 0, got "
             f"{config.balance_tolerance!r}"
         )
 
