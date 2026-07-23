@@ -146,6 +146,37 @@ class TestMissingRequiredInput:
             conn.close()
 
 
+class TestInvertedWindowRejected:
+    """`jd-fix-round-9`, G4: `window_start_utc > window_end_utc` is
+    rejected with 422 by `AuditRunRequest`'s `model_validator` BEFORE
+    the request handler ever runs -- no MT5 connect attempt, no
+    persisted `audit_results` row -- matching the existing per-bound
+    canonical-UTC validator's own "fails closed with NO partial state"
+    contract."""
+
+    def test_inverted_window_returns_422_before_connecting_no_row_inserted(
+        self, db_path: Path, registry_path: Path
+    ) -> None:
+        candidate, _ = _seed_package(db_path, suffix="inverted_window")
+        fake_mt5 = _sound_fake_mt5()
+        client = _client(db_path, registry_path, fake_mt5)
+        body = _run_request(candidate.id)
+        body["window_start_utc"], body["window_end_utc"] = (
+            body["window_end_utc"],
+            body["window_start_utc"],
+        )
+
+        response = client.post("/audits/run", json=body)
+
+        assert response.status_code == 422
+        assert fake_mt5.initialize_calls == []
+        conn = db.connect(db_path)
+        try:
+            assert AuditResultRepository(conn).list_audit_results() == ()
+        finally:
+            conn.close()
+
+
 class TestConnectionFailureYieldsHttpError:
     """Spec scenario: Connection failure yields an HTTP error and no
     persisted row."""
@@ -205,24 +236,103 @@ class TestConnectionAlwaysReleased:
         assert response.status_code == 200
         assert fake_mt5.shutdown_called is True
 
-    def test_shutdown_called_after_run_audit_raises(
+    def test_unknown_candidate_returns_404_without_ever_connecting(
         self, db_path: Path, registry_path: Path
     ) -> None:
-        # No approved_packages row for this candidate_id at all --
-        # run_audit() raises ApprovedPackageNotFoundError AFTER connect()
-        # has already succeeded.
+        """`jd-fix-round-9`, G5 (behaviour CHANGED this round -- this
+        test previously asserted the OLD behaviour, that connect()/
+        shutdown() ran for a nonexistent candidate before the 404; see
+        `TestUnknownCandidateFastPathNeverAcquiresLock` below for the
+        lock-specific proof): an unknown `candidate_id` is now resolved
+        via a cheap SQLite read BEFORE any MT5 connection attempt --
+        `run_audit_endpoint()` never even constructs an `MT5Connection`,
+        let alone calls `connect()`/`disconnect()`, for a request that
+        can never succeed."""
+        # No approved_packages row for this candidate_id at all.
         fake_mt5 = _sound_fake_mt5()
         client = _client(db_path, registry_path, fake_mt5)
 
         response = client.post("/audits/run", json=_run_request(999_999))
 
         assert response.status_code == 404
-        assert fake_mt5.shutdown_called is True
+        assert fake_mt5.initialize_calls == []
+        assert fake_mt5.shutdown_called is False
         conn = db.connect(db_path)
         try:
             assert AuditResultRepository(conn).list_audit_results() == ()
         finally:
             conn.close()
+
+    def test_shutdown_called_after_run_audit_raises(
+        self, db_path: Path, registry_path: Path
+    ) -> None:
+        """`jd-fix-round-9`, C2: this class's own docstring above
+        documents "disconnect() runs in finally even when run_audit
+        raises", but the G5 fast-path change silently renamed the ONLY
+        test that used to prove it (`test_shutdown_called_after_run_audit
+        _raises_before_the_fast_path`) into
+        `test_unknown_candidate_returns_404_without_ever_connecting`,
+        whose whole point is the OPPOSITE case -- never connecting at
+        all -- leaving the documented "raises AFTER connect()" contract
+        with no assertion anywhere in the suite. Reuses the same
+        `_NoAccountInfoFakeMT5`/`AccountInfoUnavailableError` -> 502 path
+        `test_502_body_is_generic_for_unreadable_account_info` already
+        exercises: `connect()` succeeds first, THEN `run_audit()` raises
+        (on the FIRST, pre-provenance `get_account_info()` read, which is
+        documented to raise rather than persist a BLOCKED row -- see
+        `rtb.audit.runner`'s own module docstring), so `disconnect()`
+        must still run in the endpoint's `finally`."""
+        candidate, _ = _seed_package(db_path, suffix="shutdown_after_raise")
+
+        class _NoAccountInfoFakeMT5(FakeMT5):
+            def account_info(self) -> None:
+                return None
+
+        fake_mt5 = _NoAccountInfoFakeMT5()
+        client = _client(db_path, registry_path, fake_mt5)
+
+        response = client.post("/audits/run", json=_run_request(candidate.id))
+
+        assert response.status_code == 502
+        assert fake_mt5.initialize_calls != []
+        assert fake_mt5.shutdown_called is True
+
+
+class TestUnknownCandidateFastPathNeverAcquiresLock:
+    """`jd-fix-round-9`, G5: the unknown-`candidate_id` fast path must
+    also never acquire `_MT5_EXECUTION_LOCK` -- reusing the same
+    lock-recording technique `TestConcurrentAuditExecutionsAreSerialized`
+    (below) uses, proving the lock is genuinely never taken rather than
+    merely taken-and-released quickly."""
+
+    def test_lock_never_acquired_for_unknown_candidate(
+        self,
+        db_path: Path,
+        registry_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from rtb.api.routes import audits as audits_module
+
+        events: list[str] = []
+
+        class _RecordingLock:
+            def __enter__(self) -> _RecordingLock:
+                events.append("lock_acquired")
+                return self
+
+            def __exit__(self, *exc_info: object) -> bool:
+                events.append("lock_released")
+                return False
+
+        monkeypatch.setattr(audits_module, "_MT5_EXECUTION_LOCK", _RecordingLock())
+
+        fake_mt5 = _sound_fake_mt5()
+        client = _client(db_path, registry_path, fake_mt5)
+
+        response = client.post("/audits/run", json=_run_request(999_999))
+
+        assert response.status_code == 404
+        assert events == []
 
 
 class TestConcurrentAuditExecutionsAreSerialized:

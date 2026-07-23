@@ -13,17 +13,26 @@ idempotent persistence).
 Fail-closed contract: ANY typed failure from the point the candidate's
 `approved_packages` row and its account provenance (`account_login`/
 `account_kind`, both `NOT NULL` audit_results columns) are resolved
-onward -- history unavailable (`HistoryUnavailableError` from
+onward -- an invalid/unparseable window bound (`blocked_stage=
+"invalid_window_bounds"`, fix `jd-fix-round-1`, FIX-3), an inverted
+window (`window_start_utc` after `window_end_utc`, `blocked_stage=
+"inverted_window_bounds"`, fix `jd-fix-round-9`, G4), history
+unavailable (`HistoryUnavailableError` from
 `mt5client.history.get_deals()`, fix `jd-fix-round-5`, FIX-1), account
 info unavailable at the balance-crosscheck read (`AccountInfoUnavailableError`
 from the SECOND `mt5client.account.get_account_info()` call, fix
 `jd-fix-round-6`, R2-2 -- NOT the first, pre-provenance read; see below),
 the connected account's identity changing BETWEEN those two
 `get_account_info()` reads (`login`/`trade_mode` mismatch, fix
-`jd-fix-round-8`), adapter fail-closed error, no active baseline, zero
-window deals, or a below-floor `trade_count` (the last two handled
-inside `evaluate_audit()` itself) -- yields a PERSISTED `BLOCKED` row,
-never a partial write and never `PASS`.
+`jd-fix-round-8`), the adapter's own fail-closed error
+(`blocked_stage="adapter_failure"`), the cash-flow-excluded window
+rebase overflowing to a non-finite balance even when the adapter's
+full-history reconstruction stayed finite (`blocked_stage=
+"window_rebase_overflow"`, `_exclude_cash_flow_deals()`, fix
+`jd-fix-round-9`, C1), no active baseline, zero window deals, or a
+below-floor `trade_count` (the last two handled inside
+`evaluate_audit()` itself) -- yields a PERSISTED `BLOCKED` row, never a
+partial write and never `PASS`.
 
 The ONE exception (design constraint, not a choice): `candidate_id` not
 resolving to any `approved_packages` row, or the connected account's
@@ -40,6 +49,7 @@ full-history fetch) is past that point and is guarded instead -- see
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -147,11 +157,29 @@ def _exclude_cash_flow_deals(deals: list[Deal], *, starting_balance: float) -> l
     absolute balance level the window opens at -- if the true all-time
     peak is higher than that opening level, this window's drawdown
     calculation still cannot see it."""
+    # jd-fix-round-9, C1: this is a SEPARATE running-balance accumulation
+    # from `rtb.audit.adapter.adapt_live_deals()`'s own guarded one --
+    # it EXCLUDES the cash-flow deals the adapter's accumulation
+    # INCLUDES, so its partial sums follow a DIFFERENT trajectory and
+    # can overflow to a non-finite value even where the adapter's own,
+    # full-history accumulation stayed finite throughout. A future
+    # maintainer must NOT assume the adapter's `math.isfinite()` guard
+    # (round-8/round-9) already covers this loop -- it does not; this
+    # loop needs, and now has, its own.
     trading_deals = [deal for deal in deals if deal.type != "balance"]
     running_balance = starting_balance
     rebased: list[Deal] = []
     for deal in trading_deals:
         running_balance += deal.profit + deal.commission + deal.swap
+        if not math.isfinite(running_balance):
+            raise BalanceReconstructionError(
+                f"deal ticket {deal.deal_ticket!r} drove the cash-flow-excluded "
+                f"window rebase to a non-finite running balance ({running_balance!r}) "
+                "-- the full-history chain stayed finite, but excluding this "
+                "window's cash-flow deals produced a different, overflowing "
+                "partial-sum trajectory; refusing to reconstruct a running "
+                "balance over it"
+            )
         rebased.append(replace(deal, balance=running_balance))
     return rebased
 
@@ -308,6 +336,36 @@ def run_audit(
 
     canonical_window_start_utc = _render_canonical_utc(window_start_instant)
     canonical_window_end_utc = _render_canonical_utc(window_end_instant)
+
+    # `jd-fix-round-9`, G4: `rtb.api.models.AuditRunRequest` rejects an
+    # inverted window (`window_start_utc > window_end_utc`) with a 422
+    # BEFORE this function is ever called -- but `run_audit()` is also
+    # callable directly by non-API callers that never go through that
+    # pydantic validator. Left unguarded here, an inverted window passed
+    # both per-bound checks above (each bound is independently valid,
+    # just in the wrong order) and fell through to the membership filter
+    # below, which then matches ZERO deals for every window -- landing
+    # in the SAME persisted BLOCKED path as a genuinely empty window
+    # (`blocked_stage="zero_window_deals"`), mislabeling the real
+    # problem and polluting the table with a write-once row keyed on the
+    # inverted bounds. Folded into the existing fail-closed persisted-
+    # BLOCKED shape, right after both bounds are parsed and canonicalized
+    # (so the persisted row still carries the canonical, not raw, bounds).
+    if window_start_instant > window_end_instant:
+        return _persist(
+            verdict=VERDICT_BLOCKED,
+            blocked_reason=(
+                f"window_start_utc {canonical_window_start_utc!r} is after "
+                f"window_end_utc {canonical_window_end_utc!r} -- an inverted audit "
+                "window is never valid"
+            ),
+            comparison_json=None,
+            deals_sha256=_empty_deals_sha256,
+            deal_count=0,
+            canonical_window_start_utc=canonical_window_start_utc,
+            canonical_window_end_utc=canonical_window_end_utc,
+            blocked_stage="inverted_window_bounds",
+        )
 
     # bugfix, `jd-fix-round-2`: fetch the FULL account history from
     # epoch to NOW (never bounded at `window_end_instant`) -- the
@@ -475,9 +533,28 @@ def run_audit(
         if first_in_window_trading_index is not None
         else 0.0
     )
-    analytics_deals = _exclude_cash_flow_deals(
-        window_deals, starting_balance=window_start_balance
-    )
+    # jd-fix-round-9, C1: `_exclude_cash_flow_deals()` performs its OWN
+    # independent running-balance recomputation over the window's
+    # cash-flow-excluded deals -- a SEPARATE accumulation from
+    # `adapt_live_deals()`'s above, guarded the same way but folded into
+    # a DISTINCT `blocked_stage` ("window_rebase_overflow") so it can
+    # never collide with `adapter_failure` in the idempotency hash and
+    # an operator can tell the two failure sites apart.
+    try:
+        analytics_deals = _exclude_cash_flow_deals(
+            window_deals, starting_balance=window_start_balance
+        )
+    except BalanceReconstructionError as exc:
+        return _persist(
+            verdict=VERDICT_BLOCKED,
+            blocked_reason=f"cash-flow-excluded window rebase failed: {exc}",
+            comparison_json=None,
+            deals_sha256=_empty_deals_sha256,
+            deal_count=len(window_deals),
+            canonical_window_start_utc=canonical_window_start_utc,
+            canonical_window_end_utc=canonical_window_end_utc,
+            blocked_stage="window_rebase_overflow",
+        )
     deals_sha256 = compute_deals_sha256(analytics_deals)
     current = compute_deal_analytics(analytics_deals)
 

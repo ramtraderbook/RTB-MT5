@@ -19,6 +19,7 @@ persisted row, per spec.
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 import types
 from datetime import UTC, datetime
@@ -538,6 +539,74 @@ class TestBlockedPaths:
         assert "zero deals" in result.blocked_reason
         assert len(AuditResultRepository(conn).list_for_package(package.id)) == 1
 
+    def test_inverted_window_bounds_blocks_before_history_fetch(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """`jd-fix-round-9`, G4: `window_start_utc > window_end_utc` is
+        rejected as its OWN `blocked_stage="inverted_window_bounds"`
+        BLOCKED row, distinct from -- and never falling through to --
+        the generic `zero_window_deals` BLOCKED path a genuinely inverted
+        window would otherwise land in (both bounds are independently
+        valid canonical UTC text, just in the wrong order, so neither
+        per-bound parse alone catches this). `rtb.api.models.
+        AuditRunRequest`'s own `model_validator` catches this earlier, at
+        the API layer (422, no row at all) -- this guard is for direct,
+        non-API callers of `run_audit()`."""
+        _, candidate, package = _setup_approved_package(conn, suffix="inverted_window")
+        fake_mt5 = _sound_fake_mt5()
+        mt5_conn = _connected(fake_mt5)
+
+        result = run_audit(
+            conn,
+            mt5_conn,
+            candidate_id=candidate.id,
+            terminal_id="darwinex_demo",
+            window_start_utc=_WINDOW_END,
+            window_end_utc=_WINDOW_START,
+            config=_NET_PROFIT_ONLY_CONFIG,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+
+        assert result.verdict == VERDICT_BLOCKED
+        assert "inverted" in result.blocked_reason
+        assert len(AuditResultRepository(conn).list_for_package(package.id)) == 1
+
+    def test_inverted_window_bounds_is_idempotent_like_every_other_blocked_path(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """`jd-fix-round-9`, C8: `inverted_window_bounds`, like every
+        other BLOCKED stage, must be write-once -- a second identical
+        audit over the same inverted bounds returns the SAME persisted
+        row, not a second one."""
+        _, candidate, package = _setup_approved_package(conn, suffix="inverted_window_idem")
+
+        first = run_audit(
+            conn,
+            _connected(_sound_fake_mt5()),
+            candidate_id=candidate.id,
+            terminal_id="darwinex_demo",
+            window_start_utc=_WINDOW_END,
+            window_end_utc=_WINDOW_START,
+            config=_NET_PROFIT_ONLY_CONFIG,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+        second = run_audit(
+            conn,
+            _connected(_sound_fake_mt5()),
+            candidate_id=candidate.id,
+            terminal_id="darwinex_demo",
+            window_start_utc=_WINDOW_END,
+            window_end_utc=_WINDOW_START,
+            config=_NET_PROFIT_ONLY_CONFIG,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+
+        assert first.verdict == VERDICT_BLOCKED
+        assert second.id == first.id
+        assert second.audit_hash == first.audit_hash
+        rows = AuditResultRepository(conn).list_for_package(package.id)
+        assert len(rows) == 1
+
     def test_trade_count_below_min_trades_blocks(self, conn: sqlite3.Connection) -> None:
         _, candidate, package = _setup_approved_package(conn, suffix="min_trades")
         fake_mt5 = _sound_fake_mt5()
@@ -560,6 +629,101 @@ class TestBlockedPaths:
         assert result.verdict == VERDICT_BLOCKED
         assert "trade_count" in result.blocked_reason
         assert len(AuditResultRepository(conn).list_for_package(package.id)) == 1
+
+
+class TestWindowRebaseOverflowBlocks:
+    """`jd-fix-round-9`, C1: `_exclude_cash_flow_deals()` performs its
+    OWN, independent running-balance recomputation over the window's
+    cash-flow-EXCLUDED deals -- a SEPARATE accumulation from
+    `rtb.audit.adapter.adapt_live_deals()`'s own guarded one. Because it
+    EXCLUDES the cash-flow deal(s) the adapter's accumulation INCLUDES,
+    its partial sums follow a DIFFERENT trajectory and can overflow to a
+    non-finite value even where the adapter's own full-history chain
+    stayed finite throughout."""
+
+    @staticmethod
+    def _overflowing_deals(fake: FakeMT5) -> list:
+        # Anchor deposit, then a trading deal (+9e307), then a cash-flow
+        # WITHDRAWAL (-9e307) that exactly cancels the trading deal's
+        # contribution in the ADAPTER's full-history running sum
+        # (keeping the adapter's own reconstruction finite: 1000 ->
+        # 9e307 -> 0.0 -> 9e307), then a second trading deal (+9e307).
+        # `_exclude_cash_flow_deals()` drops the withdrawal from ITS OWN
+        # sum, so its trajectory is 1000 -> 1000+9e307 ->
+        # (1000+9e307)+9e307, which overflows to `inf` -- a genuinely
+        # DIFFERENT trajectory from the adapter's, not a re-derivation of
+        # the same overflow the adapter already guards.
+        return [
+            _raw_deal(fake, ticket=1, time=1_700_000_000.0, type=2, entry=0, profit=1_000.0),
+            _raw_deal(
+                fake,
+                ticket=2,
+                time=1_700_000_100.0,
+                type=0,
+                entry=0,
+                profit=9e307,
+                position_id=10,
+            ),
+            _raw_deal(fake, ticket=3, time=1_700_000_150.0, type=2, entry=0, profit=-9e307),
+            _raw_deal(
+                fake,
+                ticket=4,
+                time=1_700_000_200.0,
+                type=1,
+                entry=1,
+                profit=9e307,
+                position_id=11,
+            ),
+        ]
+
+    def test_adapter_itself_accepts_this_exact_history(self) -> None:
+        """Proves the two accumulations genuinely DIVERGE: the adapter's
+        own full-history reconstruction does NOT reject this history --
+        every reconstructed balance along the way stays finite -- so the
+        BLOCKED verdict `run_audit()` yields below (from
+        `_exclude_cash_flow_deals()`) is a SEPARATE guard catching a
+        SEPARATE overflow, not a duplicate of the adapter's own check."""
+        from rtb.audit.adapter import adapt_live_deals
+
+        fake = FakeMT5()
+        fake._account.trade_mode = 0
+        fake._account.balance = 9e307 + 1_000.0
+        deals = self._overflowing_deals(fake)
+
+        adapted = adapt_live_deals(deals, terminal_balance=fake._account.balance)
+
+        assert [d.balance for d in adapted] == [1_000.0, 9e307, 0.0, 9e307]
+        assert all(math.isfinite(d.balance) for d in adapted)
+
+    def test_window_rebase_overflow_yields_persisted_blocked_row(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        _, candidate, package = _setup_approved_package(conn, suffix="window_rebase_overflow")
+        fake = FakeMT5()
+        fake._account.trade_mode = 0
+        fake._account.balance = 9e307 + 1_000.0
+        fake._deals = self._overflowing_deals(fake)
+        mt5_conn = _connected(fake)
+
+        result = run_audit(
+            conn,
+            mt5_conn,
+            candidate_id=candidate.id,
+            terminal_id="darwinex_demo",
+            window_start_utc=_iso(1_700_000_000.0),
+            window_end_utc=_iso(1_700_000_300.0),
+            config=_NET_PROFIT_ONLY_CONFIG,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+
+        assert result.verdict == VERDICT_BLOCKED
+        assert result.blocked_reason is not None
+        assert "non-finite" in result.blocked_reason
+        assert "cash-flow-excluded window rebase" in result.blocked_reason
+        assert result.comparison_json is None
+        rows = AuditResultRepository(conn).list_for_package(package.id)
+        assert len(rows) == 1
+        assert rows[0].id == result.id
 
 
 class TestHistoryUnavailableBlocks:

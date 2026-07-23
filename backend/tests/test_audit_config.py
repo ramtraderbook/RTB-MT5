@@ -41,14 +41,34 @@ class TestFailClosedBounds:
             MetricTolerance("net_profit", "below", 0.0)
 
     def test_nan_max_adverse_pct_rejected(self) -> None:
+        """GENUINE pre-fix regression (`jd-fix-round-9`, G3a): the guard
+        before `math.isfinite()` was added was exactly `max_adverse_pct
+        <= 0.0` -- `float("nan") <= 0.0` is `False` in Python (every NaN
+        comparison is `False`), so the pre-fix guard did NOT raise for
+        NaN. Verified empirically: this test FAILS against a scratch
+        copy of the pre-`isfinite` guard, and PASSES against the current
+        code."""
         with pytest.raises(AuditError):
             MetricTolerance("net_profit", "below", float("nan"))
 
     def test_positive_inf_max_adverse_pct_rejected(self) -> None:
+        """GENUINE pre-fix regression (`jd-fix-round-9`, G3a): `float("inf")
+        <= 0.0` is `False`, so the pre-`isfinite` guard (bare
+        `max_adverse_pct <= 0.0`) did NOT raise for `+inf` either --
+        `math.isfinite()` is the ONLY thing that catches this case."""
         with pytest.raises(AuditError):
             MetricTolerance("net_profit", "below", float("inf"))
 
     def test_negative_inf_max_adverse_pct_rejected(self) -> None:
+        """COVERAGE-ONLY, NOT a regression test (`jd-fix-round-9`, G3a,
+        empirically verified): `float("-inf") <= 0.0` is `True`, so this
+        exact case was ALREADY rejected by the bare `max_adverse_pct <=
+        0.0` bound check that predates `math.isfinite()` being added --
+        this parametrization proves nothing about the `isfinite` guard's
+        own regression power. It is kept purely for coverage symmetry
+        with the `nan`/`+inf` cases above, which ARE genuine regressions
+        (see their own docstrings) and are what actually exercise
+        `math.isfinite()`."""
         with pytest.raises(AuditError):
             MetricTolerance("net_profit", "below", float("-inf"))
 

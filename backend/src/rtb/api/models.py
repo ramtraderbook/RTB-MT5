@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, field_validator, model_validator
 
 from rtb.audit.window import InvalidWindowBoundError, parse_canonical_utc
 from rtb.storage.audits import AuditResult
@@ -315,3 +315,26 @@ class AuditRunRequest(BaseModel):
         except InvalidWindowBoundError as exc:
             raise ValueError(str(exc)) from exc
         return value
+
+    @model_validator(mode="after")
+    def _validate_window_not_inverted(self) -> AuditRunRequest:
+        """`jd-fix-round-9`, G4: rejects `window_start_utc >
+        window_end_utc` at the SAME 422-before-any-persistence layer the
+        per-field canonical-UTC check above already enforces -- matching
+        that validator's documented "fails closed with NO partial state"
+        rationale. Runs AFTER the per-field validators above, so both
+        bounds are already known to be valid canonical UTC text here;
+        comparing the PARSED instants (never the raw strings) is what
+        makes this correct regardless of formatting. Without this check,
+        an inverted window passed field validation and reached
+        `run_audit()`, which persisted a write-once `BLOCKED`
+        `zero_window_deals` row that mislabeled the real problem and
+        polluted the audit_results table."""
+        start = parse_canonical_utc(self.window_start_utc)
+        end = parse_canonical_utc(self.window_end_utc)
+        if start > end:
+            raise ValueError(
+                f"window_start_utc {self.window_start_utc!r} is after window_end_utc "
+                f"{self.window_end_utc!r} -- an inverted audit window is never valid"
+            )
+        return self

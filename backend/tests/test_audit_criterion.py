@@ -161,3 +161,94 @@ class TestAdverseDirectionCorrectForNegativeBaseline:
 
         assert evaluation.verdict == VERDICT_PASS
         assert evaluation.breaches == ()
+
+
+class TestNonFiniteDeviationBlocksNeverSilentlyPasses:
+    """`jd-fix-round-9`, G2 (this round's second core defect): `NaN > x`
+    and `NaN < -x` are both `False` in Python, so a NaN `delta_raw`
+    used to read as "not adverse" -> silent PASS instead of the
+    fail-closed BLOCKED it actually warrants (a non-finite deviation
+    can arise from entirely finite metric inputs via arithmetic
+    overflow -- e.g. from `rtb.audit.adapter.adapt_live_deals()`'s own
+    reconstruction, per G1 above). This exact reproduction chain is
+    from the round's own task description."""
+
+    def test_nan_current_on_gated_metric_blocks_never_passes(self) -> None:
+        """`net_profit` baseline=100.0, current=NaN -> `delta_raw =
+        float(nan) - 100.0 = nan`, `delta_pct = nan / 100.0 * 100.0 =
+        nan` (computed HONESTLY by `rtb.analytics.baseline._deviate()`,
+        the same function `compare_to_baseline()` itself uses -- this is
+        not a hand-crafted `MetricDeviation`). Without the fix: `NaN >
+        threshold_raw` and `NaN < -threshold_raw` are both `False`, so
+        `_is_adverse()` reports "not adverse" -> `default_audit_criterion()`
+        returns `True` (passed) -> `evaluate_audit()`'s only guard was
+        `delta_pct is None`, which a NaN `delta_pct` does NOT satisfy ->
+        silent `VERDICT_PASS`, `breaches=()` -- the exact reproduction
+        from this round's own task description. With the fix:
+        `_is_gateable()` rejects a non-finite `delta_raw`/`delta_pct`/
+        `baseline` outright, so this yields `VERDICT_BLOCKED`, never
+        `PASS`."""
+        comparison = _comparison(net_profit=(100.0, float("nan")))
+        config = AuditThresholdConfig(
+            tolerances=(MetricTolerance("net_profit", "below", 50.0),),
+        )
+
+        evaluation = evaluate_audit(comparison, config)
+
+        assert evaluation.verdict == VERDICT_BLOCKED
+        assert evaluation.verdict != VERDICT_PASS
+        assert evaluation.breaches == ()
+        assert evaluation.blocked_reason is not None
+        assert "net_profit" in evaluation.blocked_reason
+
+    def test_inf_current_reading_as_improvement_still_blocks(self) -> None:
+        """`net_profit` baseline=100.0, current=`+inf` under a "below"
+        adverse direction -- `_is_adverse()` checks `delta_raw <
+        -threshold_raw`; `delta_raw = inf` (a huge, non-adverse
+        "improvement" under this direction), so `inf < -threshold_raw`
+        is `False` -> pre-fix this ALSO silently passed (not merely the
+        `nan` case above) -- an `inf` deviation is exactly as unsound to
+        gate on as a `nan` one, since neither can be soundly compared
+        against a finite threshold at all. With the fix, both are
+        rejected identically by `_is_gateable()`."""
+        comparison = _comparison(net_profit=(100.0, float("inf")))
+        config = AuditThresholdConfig(
+            tolerances=(MetricTolerance("net_profit", "below", 50.0),),
+        )
+
+        evaluation = evaluate_audit(comparison, config)
+
+        assert evaluation.verdict == VERDICT_BLOCKED
+        assert evaluation.verdict != VERDICT_PASS
+
+    def test_nan_trade_count_blocks_never_falls_through_to_pass_or_fail(self) -> None:
+        """`jd-fix-round-9`: `evaluate_audit()`'s trade_count floor check
+        was `effective_trade_count < config.min_trades` -- `nan <
+        config.min_trades` is `False`, so a NaN `trade_count` did NOT
+        trip the pre-fix guard and fell through to the normal criterion
+        evaluation instead of BLOCKED."""
+        comparison = _comparison(trade_count=(50, float("nan")))
+        config = AuditThresholdConfig(min_trades=30)
+
+        evaluation = evaluate_audit(comparison, config)
+
+        assert evaluation.verdict == VERDICT_BLOCKED
+        assert evaluation.verdict != VERDICT_PASS
+        assert evaluation.verdict != VERDICT_FAIL
+        assert evaluation.blocked_reason is not None
+        assert "trade_count" in evaluation.blocked_reason
+
+    def test_non_finite_deviation_criterion_invoked_directly_still_conservative(
+        self,
+    ) -> None:
+        """`_breached_tolerances()` (exercised via `default_audit_criterion()`
+        directly, bypassing `evaluate_audit()`'s own BLOCKED gate) must
+        still answer conservatively -- a breach -- for a non-finite
+        deviation, never a silent pass, matching its own documented
+        contract."""
+        comparison = _comparison(net_profit=(100.0, float("nan")))
+        config = AuditThresholdConfig(
+            tolerances=(MetricTolerance("net_profit", "below", 50.0),),
+        )
+
+        assert default_audit_criterion(comparison, config) is False

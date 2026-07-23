@@ -90,9 +90,17 @@ def adapt_live_deals(
       7. Any deal ticket is duplicated.
       8. Any deal's `type` does not map to `buy`/`sell`/`balance`, or
          any `buy`/`sell` deal's `entry` does not map to `in`/`out`.
-      9. The final reconstructed balance is not within
-         `balance_tolerance` of `terminal_balance` (the live terminal's
-         `AccountInfo.balance`).
+      9. A deal's `commission + fee` sum overflows to a non-finite value
+         (`jd-fix-round-9`) -- finite inputs, non-finite arithmetic
+         result.
+      10. The running-balance accumulation (`profit + commission + swap`,
+          per deal, in order) overflows to a non-finite value at any
+          point during reconstruction (`jd-fix-round-9`) -- checked
+          immediately after each deal's contribution is added, before it
+          can poison anything downstream.
+      11. The final reconstructed balance is not within
+          `balance_tolerance` of `terminal_balance` (the live terminal's
+          `AccountInfo.balance`).
     """
     if not deal_records:
         raise BalanceReconstructionError(
@@ -210,7 +218,31 @@ def adapt_live_deals(
                 )
 
         commission = record.commission + record.fee
+        # jd-fix-round-9: every raw per-deal field was already proven
+        # finite by the pre-pass above (round-8) -- but that only bounds
+        # the INPUTS, not the RESULT of arithmetic performed on them.
+        # Two finite operands can still sum to a non-finite float
+        # (e.g. `1e308 + 1e308` overflows to `inf`; `inf + -inf` is
+        # `nan`), and a `nan`/`inf` running balance then defeats the
+        # tolerance cross-check below (`abs(nan - x) > tol` is always
+        # `False`) -- silently "reconciling" instead of raising.
+        # Validating inputs alone is therefore insufficient; the
+        # COMPUTED sums must be checked too, immediately after each is
+        # produced, before either poisons anything downstream.
+        if not math.isfinite(commission):
+            raise BalanceReconstructionError(
+                f"deal ticket {record.ticket!r} has a commission+fee sum "
+                f"{commission!r} that overflowed to a non-finite value -- "
+                "refusing to reconstruct a running balance over it"
+            )
         running_balance += record.profit + commission + record.swap
+        if not math.isfinite(running_balance):
+            raise BalanceReconstructionError(
+                f"deal ticket {record.ticket!r} drove the running balance "
+                f"accumulation to a non-finite value ({running_balance!r}) -- "
+                "finite inputs overflowed during accumulation; refusing to "
+                "reconstruct a running balance over it"
+            )
 
         adapted.append(
             Deal(
