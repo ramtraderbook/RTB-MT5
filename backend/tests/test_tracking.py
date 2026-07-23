@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import importlib.util
 import json
 import sys
 from dataclasses import replace
@@ -30,8 +31,8 @@ from rtb.storage.campaigns import (
     WalkForwardResultRecord,
 )
 from rtb.storage.repositories import Strategy
-from rtb.tracking import logger, translate
-from rtb.tracking.store import DEFAULT_TRACKING_ROOT, tracking_uri
+from rtb.tracking import logger, store, translate
+from rtb.tracking.store import default_tracking_root, tracking_uri
 
 _TRACKING_SRC = Path(__file__).resolve().parents[2] / "backend" / "src" / "rtb" / "tracking"
 
@@ -168,38 +169,134 @@ def _fixture_monte_carlo() -> MonteCarloResultRecord:
 
 
 class TestTrackingUri:
-    """Task 2.1/2.2: `tracking_uri()` is a pure computation -- no
-    `mlflow` import needed, no directory ever created."""
+    """Task 2.1/2.2: `tracking_uri()` needs no `mlflow` import and never
+    creates a directory. It is a pure computation when given an explicit
+    root; omitting the root resolves `default_tracking_root()`, which
+    probes the filesystem and can fail closed (`phase-8-consolidated-audit
+    R2` -- see that function's own tests)."""
 
     def test_default_root_resolves_to_an_absolute_file_uri_ending_in_backend_var_mlruns(
         self,
     ) -> None:
-        uri = tracking_uri(DEFAULT_TRACKING_ROOT)
+        uri = tracking_uri(default_tracking_root())
 
         assert uri.startswith("file://")
         assert uri.replace("\\", "/").rstrip("/").endswith("backend/var/mlruns")
         assert not (Path.cwd() / "backend" / "var" / "mlruns").exists()
 
+    def test_omitting_the_root_uses_the_repo_anchored_default(self) -> None:
+        """`phase-8-consolidated-audit R2`: the default moved from a
+        module-level constant to a call-time resolution, so the
+        no-argument call must still land on exactly the same place."""
+        assert tracking_uri() == tracking_uri(default_tracking_root())
+
     def test_default_root_is_repo_anchored_not_cwd_dependent(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        """FIX-1: `DEFAULT_TRACKING_ROOT` must resolve to the SAME
-        absolute path regardless of the process's current working
-        directory -- it is anchored to the repo (derived from
-        `__file__`), never to `Path.cwd()`."""
-        expected = DEFAULT_TRACKING_ROOT
+        """FIX-1: the default root must resolve to the SAME absolute
+        path regardless of the process's current working directory -- it
+        is anchored to the repo (derived from `__file__`), never to
+        `Path.cwd()`."""
+        expected = default_tracking_root()
         monkeypatch.chdir(tmp_path)
 
-        import importlib
+        assert default_tracking_root() == expected
+        assert default_tracking_root().is_absolute()
 
-        from rtb.tracking import store as store_module
 
-        importlib.reload(store_module)
-        try:
-            assert store_module.DEFAULT_TRACKING_ROOT == expected
-            assert store_module.DEFAULT_TRACKING_ROOT.is_absolute()
-        finally:
-            importlib.reload(store_module)
+class TestRepoRootAnchoring:
+    """FIX-E2: the default tracking root is anchored by a REPO MARKER
+    walk, not by a hardcoded parent count.
+
+    `_resolve_repo_root()` is exercised directly (it is private) because
+    the failure mode under test -- an install layout in which no repo
+    root exists above the module -- is exercised directly against a copy
+    of the module (see the laziness test below). The public consequence
+    (`default_tracking_root()`) is asserted separately."""
+
+    def test_default_root_is_the_real_repo_backend_var_mlruns(self) -> None:
+        """The editable/source-tree behavior is preserved EXACTLY: the
+        default root is still `<repo>/backend/var/mlruns`, with `<repo>`
+        derived independently here (from this test file's own location,
+        `<repo>/backend/tests/test_tracking.py`) rather than from the
+        module under test."""
+        repo_root = Path(__file__).resolve().parents[2]
+
+        assert default_tracking_root() == repo_root / "backend" / "var" / "mlruns"
+        assert store._resolve_repo_root(Path(store.__file__).resolve()) == repo_root
+
+    def test_repo_root_is_found_by_marker_not_by_parent_count(self, tmp_path: Path) -> None:
+        """A synthetic, correctly-marked repo is resolved from an
+        arbitrary depth below it -- the exact property the previous
+        `parents[4]` arithmetic could not have: at this depth `parents[4]`
+        would land INSIDE the fake repo (`backend/src`), not on its
+        root."""
+        fake_repo = tmp_path / "fake_repo"
+        nested = fake_repo / "backend" / "src" / "rtb" / "tracking" / "deeper" / "store.py"
+        nested.parent.mkdir(parents=True)
+        (fake_repo / "pyproject.toml").write_text("", encoding="utf-8")
+        nested.write_text("", encoding="utf-8")
+
+        assert store._resolve_repo_root(nested) == fake_repo
+        assert nested.parents[4] != fake_repo
+
+    def test_non_editable_install_layout_fails_closed_instead_of_anchoring_in_the_venv(
+        self, tmp_path: Path
+    ) -> None:
+        """FIX-E2's actual defect: for a non-editable install with no
+        repo above it, the old `parents[4]` arithmetic silently anchored
+        the store at `<venv>/backend/var/mlruns`. The marker walk must
+        raise instead -- and the assertion on `parents[4]` pins exactly
+        which wrong location is now refused."""
+        installed = tmp_path / "venv" / "Lib" / "site-packages" / "rtb" / "tracking" / "store.py"
+        installed.parent.mkdir(parents=True)
+        installed.write_text("", encoding="utf-8")
+
+        assert installed.parents[4] == tmp_path / "venv"
+        with pytest.raises(RuntimeError, match="repository marker"):
+            store._resolve_repo_root(installed)
+
+    def test_a_partial_marker_match_is_not_accepted_as_a_repo_root(self, tmp_path: Path) -> None:
+        """A lone `pyproject.toml` (an unrelated Python project up the
+        tree) must NOT satisfy the walk -- both markers are required."""
+        unrelated = tmp_path / "other_project"
+        module = unrelated / "somewhere" / "rtb" / "tracking" / "store.py"
+        module.parent.mkdir(parents=True)
+        (unrelated / "pyproject.toml").write_text("", encoding="utf-8")
+        module.write_text("", encoding="utf-8")
+
+        with pytest.raises(RuntimeError, match="repository marker"):
+            store._resolve_repo_root(module)
+
+    def test_a_rootless_layout_is_still_importable_and_usable_with_an_explicit_root(
+        self, tmp_path: Path
+    ) -> None:
+        """`phase-8-consolidated-audit R2`: the fail-closed marker walk
+        must run LAZILY, never while the module is being imported.
+
+        The module's own source is loaded from a location with no repo
+        root above it -- exactly the non-editable install layout FIX-E2
+        refuses to anchor to. Executing that module must SUCCEED (the
+        previous module-level `_REPO_ROOT = _resolve_repo_root(...)`
+        raised right here, so `import rtb.tracking` itself was
+        impossible, and the error's own advertised remedy -- pass an
+        explicit root -- could never be followed). Only the caller that
+        actually asks for the default gets the RuntimeError."""
+        orphan = tmp_path / "site-packages" / "rtb" / "tracking" / "store.py"
+        orphan.parent.mkdir(parents=True)
+        orphan.write_text(Path(store.__file__).read_text(encoding="utf-8"), encoding="utf-8")
+
+        spec = importlib.util.spec_from_file_location("rtb_tracking_store_orphan", orphan)
+        assert spec is not None and spec.loader is not None
+        orphan_module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(orphan_module)  # must not raise
+
+        explicit_root = tmp_path / "caller_supplied_root"
+        assert orphan_module.tracking_uri(explicit_root) == explicit_root.absolute().as_uri()
+        with pytest.raises(RuntimeError, match="repository marker"):
+            orphan_module.default_tracking_root()
+        with pytest.raises(RuntimeError, match="repository marker"):
+            orphan_module.tracking_uri()
 
 
 class TestRunParams:
@@ -259,6 +356,68 @@ class TestRunParams:
         assert "param.nested" not in params
         assert "param.listy" not in params
         assert "param.too_long" not in params
+
+
+class TestRunTags:
+    """FIX-E1: `rtb.run_hash` is a REQUIRED, always-emitted deterministic
+    identity tag -- it used to default to `None` and be silently omitted,
+    which allowed a successfully logged run to carry no run identity at
+    all."""
+
+    def test_run_tags_always_carries_the_deterministic_run_hash(self) -> None:
+        tags = translate.run_tags(
+            strategy=_fixture_strategy(),
+            candidate=_fixture_candidate(),
+            backtest_run_hash="b" * 64,
+        )
+
+        assert tags["rtb.run_hash"] == "b" * 64
+        assert tags["rtb.strategy_id"] == "strat_track"
+        assert tags["rtb.candidate_state"] == "MONTE_CARLO_PASSED"
+        # `code_sha256` stays legitimately optional -- a candidate only
+        # gets one when it is frozen into an approved package.
+        assert "rtb.code_sha256" not in tags
+
+    def test_run_tags_cannot_be_called_without_a_run_hash(self) -> None:
+        """The no-hash path is a HARD ERROR by design (option chosen for
+        FIX-E1): every candidate reachable by this module went through the
+        Monte-Carlo gate, which guarantees a persisted `backtests` row
+        whose `run_hash` column is `NOT NULL` -- so no legitimate caller
+        can be unable to supply it, and the parameter carries no
+        default."""
+        with pytest.raises(TypeError, match="backtest_run_hash"):
+            translate.run_tags(  # type: ignore[call-arg]
+                strategy=_fixture_strategy(), candidate=_fixture_candidate()
+            )
+
+    @pytest.mark.parametrize("blank", ["", "   ", "\t\n"])
+    def test_run_tags_rejects_a_blank_run_hash(self, blank: str) -> None:
+        """Blank is the one value that would satisfy the signature while
+        still producing an unidentifiable run -- it is refused loudly
+        instead of being tagged."""
+        with pytest.raises(ValueError, match="run_hash"):
+            translate.run_tags(
+                strategy=_fixture_strategy(),
+                candidate=_fixture_candidate(),
+                backtest_run_hash=blank,
+            )
+
+    @pytest.mark.parametrize("not_a_string", [None, 12345, b"b" * 64])
+    def test_run_tags_rejects_a_non_string_run_hash_with_the_same_error(
+        self, not_a_string: object
+    ) -> None:
+        """`phase-8-consolidated-audit R2`: `None` was the VALID default
+        before FIX-E1 made the parameter required, so it is exactly what
+        an out-of-tree caller written against the old signature still
+        passes. It used to reach `.strip()` and surface as a raw
+        `AttributeError: 'NoneType' object has no attribute 'strip'`
+        instead of the ValueError written for the identity-less case."""
+        with pytest.raises(ValueError, match="run_hash"):
+            translate.run_tags(
+                strategy=_fixture_strategy(),
+                candidate=_fixture_candidate(),
+                backtest_run_hash=not_a_string,  # type: ignore[arg-type]
+            )
 
 
 class TestRunMetrics:
@@ -476,6 +635,7 @@ class TestLogCandidateRun:
                 walk_forward=walk_forward,
                 sensitivity=sensitivity,
                 monte_carlo=monte_carlo,
+                backtest_run_hash="b" * 64,
                 tracking_root=tmp_path,
             )
             assert mlflow.get_tracking_uri() == sentinel_uri
@@ -523,6 +683,37 @@ class TestLogCandidateRun:
         assert run.data.params["param.period"] == "14"
         assert run.data.metrics["oos.passed"] == 1.0
 
+    def test_logging_without_a_run_hash_is_refused_before_any_run_exists(
+        self, tmp_path: Path
+    ) -> None:
+        """FIX-E1 at the logger boundary: `backtest_run_hash` has no
+        default (`TypeError`), and a blank one is rejected by
+        `translate.run_tags()` BEFORE `client.create_run()` -- so a
+        rejected call leaves no half-logged, identity-less run behind in
+        the store (not even a `FAILED` one)."""
+        common = {
+            "strategy": _fixture_strategy(),
+            "campaign": _fixture_campaign(),
+            "candidate": _fixture_candidate(),
+            "oos": _fixture_oos(),
+            "walk_forward": _fixture_walk_forward(),
+            "sensitivity": _fixture_sensitivity(),
+            "monte_carlo": _fixture_monte_carlo(),
+        }
+
+        with pytest.raises(TypeError, match="backtest_run_hash"):
+            logger.log_candidate_run(**common, tracking_root=tmp_path)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="run_hash"):
+            logger.log_candidate_run(
+                **common,  # type: ignore[arg-type]
+                backtest_run_hash="   ",
+                tracking_root=tmp_path,
+            )
+
+        client = MlflowClient(tracking_uri=tracking_uri(tmp_path))
+        experiment = client.get_experiment_by_name(_fixture_campaign().campaign_id)
+        assert experiment is None or not client.search_runs([experiment.experiment_id])
+
     def test_logged_json_artifacts_are_byte_equal_to_inputs(self, tmp_path: Path) -> None:
         """Task 3.3/3.4: read-back byte-equality proves `mlflow.log_text`
         was used (never `mlflow.log_dict`, which would re-serialize)."""
@@ -542,6 +733,7 @@ class TestLogCandidateRun:
             walk_forward=walk_forward,
             sensitivity=sensitivity,
             monte_carlo=monte_carlo,
+            backtest_run_hash="b" * 64,
             tracking_root=tmp_path,
         )
 
@@ -578,6 +770,7 @@ class TestLogCandidateRun:
             sensitivity=sensitivity,
             monte_carlo=monte_carlo,
             code_sha256="c" * 64,
+            backtest_run_hash="b" * 64,
             tracking_root=tmp_path,
         )
 
@@ -617,6 +810,7 @@ class TestLogCandidateRun:
             walk_forward=walk_forward,
             sensitivity=sensitivity,
             monte_carlo=monte_carlo,
+            backtest_run_hash="b" * 64,
             tracking_root=tmp_path,
         )
 

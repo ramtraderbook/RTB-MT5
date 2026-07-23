@@ -136,22 +136,65 @@ def run_tags(
     *,
     strategy: Strategy,
     candidate: Candidate,
+    backtest_run_hash: str,
     code_sha256: str | None = None,
-    backtest_run_hash: str | None = None,
 ) -> dict[str, str]:
-    """`rtb.strategy_id` and `rtb.candidate_state` (FIX-8 -- the
-    candidate's terminal state, e.g. `APPROVED_FOR_DEMO`, directly
-    browsable from the run) always; `rtb.run_hash` and `rtb.code_sha256`
-    only when the caller supplies them. `backtest_run_hash` is the
-    caller-supplied, ALREADY-COMPUTED `rtb.storage.ingest.run_hash()`
-    output -- this module never hashes anything itself (design decision
-    "Run identity")."""
+    """`rtb.strategy_id`, `rtb.candidate_state` (FIX-8 -- the candidate's
+    terminal state, e.g. `APPROVED_FOR_DEMO`, directly browsable from the
+    run) and `rtb.run_hash` ALWAYS; `rtb.code_sha256` only when the
+    caller supplies it (a candidate is only frozen into an approved
+    package at the very end of the chain, so its code hash genuinely does
+    not exist yet for earlier states).
+
+    `backtest_run_hash` is the caller-supplied, ALREADY-COMPUTED
+    `rtb.storage.ingest.run_hash()` output -- this module never hashes
+    anything itself (design decision "Run identity").
+
+    FIX-E1: `backtest_run_hash` is REQUIRED (no default) and its tag is
+    emitted unconditionally. It was previously `str | None = None` and
+    the tag was omitted when unset, so a successfully logged run could
+    silently carry NO deterministic identity at all -- drift from the
+    Phase-8c requirement that run identity reuses `run_hash()`, and a
+    store where only SOME runs are addressable by run identity is not a
+    reliable index. Requiring it is honest here because every candidate
+    this module can log is reachable ONLY through the Monte-Carlo gate
+    (`run_metrics()` needs a `MonteCarloResultRecord`), and that gate
+    refuses to persist evidence unless the candidate has a same-candidate
+    `oos_results` row with a non-null `backtest_id` resolving to a real
+    `backtests` row -- whose `run_hash` column is `NOT NULL UNIQUE`. So
+    the value is ALWAYS one repository read away from any legitimate
+    caller; there is no call path that genuinely cannot know it, and
+    therefore no honest reason to accept a run without identity.
+
+    A blank/whitespace-only value is rejected rather than tagged: it is
+    the one substitute a caller could pass to satisfy the signature while
+    still producing an unidentifiable run. The FORMAT is deliberately not
+    validated beyond that -- this module must not encode
+    `ingest.run_hash()`'s digest scheme (design decision "Module layout"
+    -- pure translation, no re-derivation of anything the caller already
+    computed).
+
+    `phase-8-consolidated-audit R2`: a non-`str` value is rejected by
+    the SAME error rather than by a raw
+    `AttributeError: 'NoneType' object has no attribute 'strip'`.
+    `None` was the VALID default before FIX-E1 made the parameter
+    required, so it is precisely the shape an out-of-tree caller written
+    against the old signature still passes; a breaking change owes that
+    caller a diagnosis, not a stack trace from `.strip()`."""
+    if not isinstance(backtest_run_hash, str) or not backtest_run_hash.strip():
+        raise ValueError(
+            "backtest_run_hash must be the candidate's already-computed "
+            "rtb.storage.ingest.run_hash() value (neither None nor a blank string "
+            "is a run identity); "
+            "read it from the candidate's own oos_results.backtest_id -> "
+            "backtests.run_hash -- rtb.tracking is a pure observer and will "
+            "never compute or fabricate one"
+        )
     tags: dict[str, str] = {
         "rtb.strategy_id": strategy.strategy_id,
         "rtb.candidate_state": candidate.state,
+        "rtb.run_hash": backtest_run_hash,
     }
-    if backtest_run_hash is not None:
-        tags["rtb.run_hash"] = backtest_run_hash
     if code_sha256 is not None:
         tags["rtb.code_sha256"] = code_sha256
     return tags

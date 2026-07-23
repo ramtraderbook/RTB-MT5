@@ -12,6 +12,10 @@ demonstration driver, not pipeline auto-instrumentation."""
 from __future__ import annotations
 
 from rtb.tracking.logger import log_candidate_run
-from rtb.tracking.store import DEFAULT_TRACKING_ROOT, configure_tracking, tracking_uri
+from rtb.tracking.store import configure_tracking, default_tracking_root, tracking_uri
 
-__all__ = ["DEFAULT_TRACKING_ROOT", "configure_tracking", "log_candidate_run", "tracking_uri"]
+# `phase-8-consolidated-audit R2`: `default_tracking_root` is a function,
+# not the former `DEFAULT_TRACKING_ROOT` constant -- re-exporting a
+# constant here would have resolved (and, on a rootless layout, failed)
+# the repo-marker walk during THIS package's own import.
+__all__ = ["configure_tracking", "default_tracking_root", "log_candidate_run", "tracking_uri"]
