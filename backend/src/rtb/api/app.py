@@ -52,6 +52,19 @@ detail (exception type, message, request path) is always logged
 server-side via `logging.getLogger("rtb.api")`, regardless of what the
 HTTP body shows.
 
+DELIBERATE, unchanged this round (`jd-fix-round-9`, reviewed and
+confirmed out of scope): `AuditResultResponse.blocked_reason` on a 200
+BLOCKED verdict (`rtb.audit.criterion`/`rtb.audit.runner`) carries far
+richer diagnostics than the genericized 5xx `public_detail` bodies
+above -- e.g. the exact non-finite metric name, the offending deal
+ticket, or the mismatched account identity. This asymmetry is
+INTENTIONAL, not an oversight: a 200-BLOCKED row is the operator's own
+audit RESULT (data the caller explicitly requested), not an
+error-path leak, and it is only ever reachable through this same
+loopback-bound, `TrustedHostMiddleware`-protected listener (see above)
+-- degrading it to a generic string would hurt on-call diagnosability
+for no corresponding security benefit. Response shape is unchanged.
+
 Bugfix, `jd-fix-round-1` FIX-A: the spec's "4xx exception is also
 logged" scenario originally covered only the domain exceptions wired
 through `_json_error_handler` above (`ApprovedPackageNotFoundError` ->

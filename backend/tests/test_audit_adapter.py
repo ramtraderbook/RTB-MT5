@@ -291,6 +291,22 @@ class TestNonFiniteFieldsFailClosed:
 
     @pytest.mark.parametrize("bad_balance", _NON_FINITE_VALUES, ids=_NON_FINITE_IDS)
     def test_non_finite_terminal_balance_rejected(self, bad_balance: float) -> None:
+        """Regression power per parametrization (`jd-fix-round-9`, G3b,
+        verified empirically against the pre-round-8 code, i.e. before
+        `math.isfinite(terminal_balance)` existed at all):
+          - `nan`: GENUINE regression -- `abs(1_048.9 - nan)` is `nan`,
+            and `nan > tolerance` is `False`, so pre-fix this silently
+            reconciled instead of raising.
+          - `inf`/`neg_inf`: COVERAGE-ONLY, NOT regressions -- with the
+            SOUND history this test uses (reconstructs to a FINITE
+            1_048.9), `abs(1_048.9 - (+-)inf)` is already `inf`, and
+            `inf > tolerance` was already `True` pre-fix -- these two
+            parametrizations were already caught by the bare
+            `abs(...) > balance_tolerance` bound check that predates
+            `math.isfinite()` being added. See
+            `test_terminal_balance_positive_inf_with_overflowing_reconstruction_rejected`
+            below for the genuine `+inf`-specific regression case this
+            gap actually needs."""
         records = _sound_history()
         with pytest.raises(BalanceReconstructionError):
             adapt_live_deals(records, terminal_balance=bad_balance)
@@ -304,10 +320,45 @@ class TestNonFiniteFieldsFailClosed:
         `abs(running_balance - terminal_balance) > balance_tolerance`
         cross-check `abs(...) > NaN`, always False, silently reconciling
         ANY mismatch -- the exact defeat pattern this round closes
-        everywhere else."""
+        everywhere else.
+
+        Regression power per parametrization (`jd-fix-round-9`, G3c,
+        verified empirically against the pre-round-8 code): with this
+        test's SOUND history and an EXACT-MATCH `terminal_balance=
+        1_048.9` (`abs(running_balance - terminal_balance) == 0.0`):
+          - `nan`: GENUINE regression -- `0.0 > nan` is `False`.
+          - `inf`: GENUINE regression -- `0.0 > inf` is `False`.
+          - `neg_inf`: COVERAGE-ONLY, NOT a regression -- `0.0 > -inf`
+            is `True`, so this parametrization was already caught by the
+            bare bound check pre-fix; kept for coverage symmetry only."""
         records = _sound_history()
         with pytest.raises(BalanceReconstructionError):
             adapt_live_deals(records, terminal_balance=1_048.9, balance_tolerance=bad_tolerance)
+
+    def test_terminal_balance_positive_inf_with_overflowing_reconstruction_rejected(
+        self,
+    ) -> None:
+        """GENUINE pre-fix regression (`jd-fix-round-9`, G3b), the case
+        `test_non_finite_terminal_balance_rejected[inf]` above does NOT
+        exercise: `terminal_balance=+inf` TOGETHER WITH a history whose
+        reconstruction ALSO overflows to `+inf` (from entirely finite
+        per-deal inputs -- `1e308 + 1e308` overflows to `inf`). Pre the
+        round-8 `math.isfinite(terminal_balance)` guard, the final
+        cross-check would have been `abs(inf - inf) > tolerance`, i.e.
+        `nan > tolerance`, which is `False` -- pre-fix this would NOT
+        have raised, silently reconciling an entirely unverifiable
+        balance. Verified empirically against a scratch copy of the
+        pre-round-8 `adapt_live_deals()`: it returns a (non-raising)
+        adapted list with balances `[1e308, inf]` for this exact input.
+        The round-8 `terminal_balance` guard (and, independently, this
+        round's G1 running-balance overflow guard in the accumulation
+        loop) both now catch it."""
+        records = [
+            _deal(ticket=1, time=1_000.0, type=_BALANCE, entry=_IN, profit=1e308),
+            _deal(ticket=2, time=1_001.0, type=_BUY, entry=_IN, profit=1e308, position_id=10),
+        ]
+        with pytest.raises(BalanceReconstructionError):
+            adapt_live_deals(records, terminal_balance=float("inf"))
 
     def test_nan_anchor_profit_rejected(self) -> None:
         """Anchor deposit path: the sole deal is balance-typed but its
@@ -426,6 +477,142 @@ class TestNonFiniteFieldsFailClosed:
         with pytest.raises(BalanceReconstructionError, match="time") as exc_info:
             adapt_live_deals(records, terminal_balance=1_000.0)
         assert not isinstance(exc_info.value, OverflowError | OSError | ValueError)
+
+
+class TestComputedOverflowFailClosed:
+    """`jd-fix-round-9`, G1 (the round's core defect): `jd-fix-round-8`
+    guarded every raw INPUT field against non-finite values, but not the
+    COMPUTED RESULT of arithmetic performed on them. Two entirely
+    finite per-deal fields can still sum to a non-finite float --
+    `1e308 + 1e308` overflows to `inf`; `inf + -inf` is `nan` -- which
+    then defeats the final tolerance cross-check (`abs(nan - x) >
+    tolerance` is always `False`), silently "reconciling" instead of
+    raising. Every case here uses ONLY finite per-deal inputs (so the
+    round-8 pre-pass does not fire) and proves the round-9 fix instead:
+    the COMPUTED `commission`/`running_balance` are checked immediately
+    after each is produced, in the accumulation loop, before either can
+    poison anything downstream."""
+
+    def test_commission_plus_fee_overflow_rejected(self) -> None:
+        """Both `commission` and `fee` are individually finite, but
+        their SUM overflows to `inf` -- caught right after it is
+        computed, in the accumulation loop, before it is ever added
+        into `running_balance`, and correctly ATTRIBUTED to the
+        overflowing `commission+fee` sum in the raised message.
+
+        COVERAGE/ATTRIBUTION test, NOT a pure non-raising regression
+        (verified empirically): with a SINGLE overflowing deal like this
+        one, `running_balance` itself only reaches `inf` (never `nan` --
+        that requires an OPPOSING overflow to cancel it, see
+        `test_running_balance_accumulation_overflow_rejected` below for
+        that genuine case), so for any FINITE `terminal_balance` the
+        pre-fix final cross-check `abs(running_balance -
+        terminal_balance) > balance_tolerance` already reduces to `abs(inf
+        - finite) > tol`, i.e. `inf > tol`, which is `True` -- pre-fix
+        code already raised for this exact input, just via the WRONG,
+        misleading message (a final-balance mismatch, not a commission
+        overflow). What this test actually proves the round-9 fix adds is
+        CORRECT ATTRIBUTION -- the error now names `commission` -- not
+        that a raise happens at all (it already did)."""
+        records = [
+            _deal(ticket=1, time=1_000.0, type=_BALANCE, entry=_IN, profit=1_000.0),
+            _deal(
+                ticket=2,
+                time=1_001.0,
+                type=_BUY,
+                entry=_IN,
+                profit=0.0,
+                commission=1.7e308,
+                fee=1.7e308,
+                position_id=10,
+            ),
+        ]
+        with pytest.raises(BalanceReconstructionError, match="commission"):
+            adapt_live_deals(records, terminal_balance=1_000.0)
+
+    def test_running_balance_accumulation_overflow_rejected(self) -> None:
+        """The reproduction chain from this round's own task: an anchor
+        deposit plus a buy/sell pair whose `profit`/`commission` are
+        each individually finite (`1e308`) but whose ACCUMULATION
+        overflows first to `inf` then to `nan` -- every raw field passes
+        the round-8 pre-pass untouched, so only a post-computation guard
+        on `running_balance` itself can catch this. Without the fix,
+        this returns balances `[1000.0, inf, nan]` and does NOT raise;
+        with it, it raises `BalanceReconstructionError` before any
+        adapted `Deal` is returned."""
+        records = [
+            _deal(ticket=1, time=1_000.0, type=_BALANCE, entry=_IN, profit=1_000.0),
+            _deal(
+                ticket=2,
+                time=1_001.0,
+                type=_BUY,
+                entry=_IN,
+                profit=1e308,
+                commission=1e308,
+                position_id=10,
+            ),
+            _deal(
+                ticket=3,
+                time=1_002.0,
+                type=_SELL,
+                entry=_OUT,
+                profit=-1e308,
+                commission=-1e308,
+                position_id=10,
+            ),
+        ]
+        with pytest.raises(BalanceReconstructionError):
+            adapt_live_deals(records, terminal_balance=1_234.56)
+
+    def test_no_partial_output_when_running_balance_overflows_mid_history(self) -> None:
+        """The overflow happens on the SECOND deal of a longer history
+        -- proves no adapted list at all is returned, not merely a
+        wrong/partial one silently returned.
+
+        COVERAGE test, NOT a round-9-attributable regression (verified
+        empirically, same caveat as `test_commission_plus_fee_overflow_
+        rejected` above): this input drives `running_balance` to `+inf`
+        (never `NaN` -- there is no OPPOSING overflow here to cancel it,
+        unlike `test_running_balance_accumulation_overflow_rejected`),
+        so the pre-existing final cross-check `abs(running_balance -
+        terminal_balance) > balance_tolerance` already reduces to `abs(inf
+        - 1000.0) > 0.01`, i.e. `inf > 0.01`, which is `True` -- pre-fix
+        code ALREADY raised for this exact input. Separately, the "no
+        partial output" property this test asserts is not something
+        round-9 added either: `adapt_live_deals()` has always built its
+        full `adapted` list across the WHOLE loop before ever checking
+        the final balance or returning, so it was already atomic
+        (raise-or-full-list, never partial) before this round's fix.
+        What this test actually covers is that atomicity holding for a
+        LONGER, multi-deal history with the overflow positioned mid-
+        sequence rather than at the very end -- not a round-9 regression
+        guard."""
+        records = [
+            _deal(ticket=1, time=1_000.0, type=_BALANCE, entry=_IN, profit=1_000.0),
+            _deal(
+                ticket=2,
+                time=1_001.0,
+                type=_BUY,
+                entry=_IN,
+                profit=1e308,
+                commission=1e308,
+                position_id=10,
+            ),
+            _deal(
+                ticket=3,
+                time=1_002.0,
+                type=_SELL,
+                entry=_OUT,
+                profit=5.0,
+                position_id=10,
+            ),
+        ]
+        try:
+            adapt_live_deals(records, terminal_balance=1_000.0)
+        except BalanceReconstructionError as exc:
+            assert exc is not None
+        else:
+            pytest.fail("expected BalanceReconstructionError, got a return value instead")
 
 
 class TestNoNewApiSurface:

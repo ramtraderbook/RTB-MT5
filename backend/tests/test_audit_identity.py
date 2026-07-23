@@ -65,10 +65,54 @@ class TestAuditHashBindsBlockedReasonAndDealCount:
     (FIX-4) and `deal_count` (FIX-5) are both bound into the hash
     payload -- changing either, alone, changes the resulting hash."""
 
-    def test_identical_args_produce_identical_hash(self) -> None:
-        first = compute_audit_hash(**_BASE_KWARGS)
-        second = compute_audit_hash(**{**_BASE_KWARGS})
-        assert first == second
+    def test_blocked_reason_and_deal_count_bind_jointly_not_merely_individually(
+        self,
+    ) -> None:
+        """Replaces a prior tautological self-comparison
+        (`jd-fix-round-9`, G3d): the old `test_identical_args_produce_
+        identical_hash` called `compute_audit_hash(**_BASE_KWARGS)`
+        twice with LITERALLY IDENTICAL arguments and asserted the two
+        results were equal -- true of any deterministic function AT
+        ALL, including a constant one that ignores every argument; it
+        exercised neither FIX-4 (`blocked_reason`) nor FIX-5
+        (`deal_count`) binding this class's name advertises, and could
+        never fail regardless of what `compute_audit_hash()` actually
+        does with those two fields.
+
+        This test instead proves BOTH bind INDEPENDENTLY: three hashes
+        that each change exactly one of {blocked_reason, deal_count}
+        relative to a common baseline (holding the OTHER of the two, and
+        everything else, fixed) are pairwise distinct -- a hash
+        implementation that dropped either field from its payload would
+        fail this."""
+        baseline = compute_audit_hash(
+            **{
+                **_BASE_KWARGS,
+                "blocked_stage": "adapter_failure",
+                "blocked_reason": "reason A",
+                "deal_count": 2,
+            }
+        )
+        changed_reason_only = compute_audit_hash(
+            **{
+                **_BASE_KWARGS,
+                "blocked_stage": "adapter_failure",
+                "blocked_reason": "reason B",
+                "deal_count": 2,
+            }
+        )
+        changed_count_only = compute_audit_hash(
+            **{
+                **_BASE_KWARGS,
+                "blocked_stage": "adapter_failure",
+                "blocked_reason": "reason A",
+                "deal_count": 3,
+            }
+        )
+
+        assert baseline != changed_reason_only
+        assert baseline != changed_count_only
+        assert changed_reason_only != changed_count_only
 
     def test_changing_only_blocked_reason_changes_hash(self) -> None:
         base = compute_audit_hash(**{**_BASE_KWARGS, "blocked_stage": "adapter_failure"})
