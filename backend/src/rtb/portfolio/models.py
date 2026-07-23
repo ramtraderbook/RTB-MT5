@@ -9,6 +9,8 @@ same `dict`, and therefore the same serialized output.
 
 from __future__ import annotations
 
+import math
+import numbers
 from dataclasses import dataclass
 
 import numpy as np
@@ -54,8 +56,9 @@ class ReturnSeries:
         can rely on `PortfolioError` -- never a raw `IndexError`,
         `ValueError`, or `KeyError` -- for a malformed hand-built series
         (empty `months`, a `months`/`returns` length mismatch, an
-        internal month gap/duplicate/out-of-order `months`, or a `months`
-        entry that is not parseable as a calendar month at all).
+        internal month gap/duplicate/out-of-order `months`, a `months`
+        entry that is not parseable as a calendar month at all, or a
+        `returns` entry that is not a finite real number).
 
         Also CANONICALIZES `months` to `'YYYY-MM'` (FIX B1). The
         validation below compares parsed `pandas.Period`s, so a
@@ -75,6 +78,33 @@ class ReturnSeries:
                 f"ReturnSeries for asset_id={self.asset_id!r}: months length "
                 f"({len(self.months)}) != returns length ({len(self.returns)})"
             )
+        # phase-8-round2 FIX B1: the boundary promise above was
+        # implemented for `months` only -- `returns` was never checked at
+        # all. A `str` entry escaped as a RAW `ValueError: could not
+        # convert string to float: 'bad'` from
+        # `align_return_matrix()`'s `matrix[row, column] = lookup[month]`
+        # assignment, and `None`/NaN/inf were accepted outright and
+        # aligned into the matrix. NaN/inf happened to be caught further
+        # downstream by `select_portfolio()`'s `np.isfinite` guard, so no
+        # wrong NUMBER ever escaped -- but a documented boundary that
+        # relies on a guard three modules away is not a boundary. Checked
+        # here, where the object claiming the contract is built, exactly
+        # as `months` already is.
+        #
+        # `bool` is deliberately NOT numeric: `True`/`False` are an
+        # `int` subclass and would silently align as `1.0`/`0.0`, i.e. a
+        # 100%/0% monthly return, which is never what a caller meant.
+        for index, value in enumerate(self.returns):
+            if isinstance(value, bool | np.bool_) or not isinstance(value, numbers.Real):
+                raise PortfolioError(
+                    f"ReturnSeries for asset_id={self.asset_id!r}: returns must all be real "
+                    f"numbers -- found {value!r} ({type(value).__name__}) at index {index}"
+                )
+            if not math.isfinite(value):
+                raise PortfolioError(
+                    f"ReturnSeries for asset_id={self.asset_id!r}: returns must all be "
+                    f"finite -- found {value!r} at index {index}"
+                )
         # FIX B2: `pd.PeriodIndex` raises a RAW `pandas` `DateParseError`
         # (a `ValueError` subclass, but emphatically not this package's
         # documented failure type) on an unparseable month such as

@@ -229,6 +229,75 @@ class TestSelectPortfolioDegenerateStillRefusedAtEveryMagnitude:
             select_portfolio(_aligned(matrix, ("a", "b")))
 
 
+class TestSelectPortfolioUnderflowRefusalIsHonest:
+    """`phase-8-round2` FIX B2: `np.cov` runs on the RAW matrix, before
+    normalization, so a non-zero and perfectly well-conditioned matrix of
+    small enough magnitude has its variances (which go as the SQUARE of
+    the returns) underflow to exactly 0.0 -- and the dispersion guard
+    then blamed "an all-zero return matrix", which is simply false for
+    that input.
+
+    The refusal itself is correct and stays (it fails CLOSED, and the
+    magnitude is ~150 orders below any financial return). What changed is
+    that the message no longer asserts a cause it cannot know, and states
+    the representable limit instead."""
+
+    def test_underflowing_matrix_is_not_blamed_on_being_all_zero(self) -> None:
+        matrix = _fixed_geometry_matrix() * 1e-170
+
+        # The input is emphatically NOT all-zero ...
+        assert np.any(matrix != 0.0)
+        # ... yet its covariance diagonal underflows to exactly zero,
+        # which is what trips the dispersion guard.
+        assert np.all(np.diag(np.cov(matrix, rowvar=False, ddof=1)) == 0.0)
+
+        with pytest.raises(PortfolioError, match="dispersion") as excinfo:
+            select_portfolio(_aligned(matrix, ("a", "b")))
+
+        message = str(excinfo.value)
+        assert "underflow" in message
+        assert "5e-324" in message
+        # The pre-fix message asserted the all-zero diagnosis outright.
+        assert "an all-zero return matrix cannot yield" not in message
+
+    def test_genuinely_all_zero_matrix_hits_the_same_guard(self) -> None:
+        """The all-zero case is still refused -- the corrected message
+        offers it as one of two possible causes rather than the only
+        one."""
+        matrix = np.zeros((24, 2), dtype=np.float64)
+
+        with pytest.raises(PortfolioError, match="genuinely all-zero"):
+            select_portfolio(_aligned(matrix, ("a", "b")))
+
+
+class TestSelectPortfolioRiskContributionsAreDimensionless:
+    """`phase-8-round2` FIX E1: `select_portfolio`'s docstring claimed
+    that `variance`, `volatility` AND `risk_contributions` are all
+    "computed from the ORIGINAL covariance ... so every user-visible
+    number stays in the caller's own units". That is true for the first
+    two and FALSE for the third: each contribution is
+    `w_i (Sigma w)_i / (w Sigma w)`, a ratio in which the input scale
+    cancels identically, so it is a dimensionless share of total variance
+    that sums to 1.0 at every magnitude.
+
+    This test pins the actual behavior the corrected docstring describes,
+    so the two cannot drift apart again."""
+
+    def test_contributions_are_scale_invariant_while_variance_is_not(self) -> None:
+        base = _fixed_geometry_matrix()
+
+        coarse = select_portfolio(_aligned(base * 1e-1, ("a", "b")))
+        fine = select_portfolio(_aligned(base * 1e-2, ("a", "b")))
+
+        # Dimensionless: identical shares at both magnitudes ...
+        assert fine.risk_contributions == pytest.approx(coarse.risk_contributions, rel=1e-9)
+        assert sum(coarse.risk_contributions) == pytest.approx(1.0, abs=1e-12)
+        assert sum(fine.risk_contributions) == pytest.approx(1.0, abs=1e-12)
+        # ... while variance/volatility DO carry the caller's units.
+        assert fine.variance == pytest.approx(coarse.variance * 1e-2, rel=1e-6)
+        assert fine.volatility == pytest.approx(coarse.volatility * 1e-1, rel=1e-6)
+
+
 class TestSelectPortfolioDeterminism:
     def test_double_fit_on_identical_input_is_exactly_equal(self) -> None:
         rng = np.random.default_rng(42)
