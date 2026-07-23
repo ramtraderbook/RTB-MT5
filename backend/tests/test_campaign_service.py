@@ -26,6 +26,7 @@ import pytest
 
 from rtb.campaign import machine
 from rtb.campaign.errors import (
+    BacktestLineageMismatchError,
     CampaignClosedError,
     CandidateOwnershipError,
     IllegalTransitionError,
@@ -1059,3 +1060,87 @@ class TestG3RaceCorrectlyTypedAsStaleCandidateState:
             )
         except StaleCandidateStateError:
             pass
+
+
+class TestBacktestLineageProvenance:
+    """F-B (migration-014 `oos_results_backtest_matches_candidate_lineage`
+    provenance guard): `record_oos_result()` re-raises the trigger's abort
+    as a typed `BacktestLineageMismatchError` -- preserving the service's
+    typed-error discipline -- when the caller-supplied `backtest_id`
+    references a backtest produced under a strategy other than the
+    candidate's own `lineage_strategy_id`. No mutation on refusal."""
+
+    def _seed_strategy_and_backtest(
+        self, conn: sqlite3.Connection, *, strategy_id: str, magic: int
+    ) -> int:
+        conn.execute(
+            "INSERT INTO strategies (strategy_id, version, magic_number, symbol, timeframe, "
+            "created_at_utc) VALUES (?, 1, ?, 'EURUSD', 'M15', '2020-01-01T00:00:00Z')",
+            (strategy_id, magic),
+        )
+        cursor = conn.execute(
+            "INSERT INTO backtests (run_hash, strategy_id, strategy_version, magic_number, "
+            "symbol, timeframe, ingested_at_utc, total_net_profit, gross_profit, gross_loss, "
+            "total_trades) VALUES (?, ?, 1, ?, 'EURUSD', 'M15', '2020-01-02T00:00:00Z', "
+            "100.0, 100.0, 0.0, 10)",
+            (f"run_{strategy_id}", strategy_id, magic),
+        )
+        conn.commit()
+        return cursor.lastrowid
+
+    def _stage_lineage(self, conn: sqlite3.Connection, candidate_id: str, lineage: str) -> None:
+        # Allowed while the candidate is still pre-OOS (no oos_results row
+        # exists yet, so `candidates_freeze_after_campaign_oos` does not fire).
+        conn.execute(
+            "UPDATE candidates SET lineage_strategy_id = ? WHERE candidate_id = ?",
+            (lineage, candidate_id),
+        )
+        conn.commit()
+
+    def test_mismatched_backtest_raises_typed_error_no_mutation(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_prov")
+        _make_optimized_candidate(conn, campaign.id, candidate_id="cand_prov")
+        self._stage_lineage(conn, "cand_prov", "strat_cand")
+        candidate = CandidateRepository(conn).get("cand_prov")
+        backtest_id = self._seed_strategy_and_backtest(conn, strategy_id="strat_bt", magic=7001)
+
+        with pytest.raises(BacktestLineageMismatchError):
+            record_oos_result(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                usage=_SAFE_USAGE,
+                passed=True,
+                backtest_id=backtest_id,
+                metrics_json="{}",
+                now_utc="2022-02-01T00:00:00Z",
+            )
+
+        assert OOSResultRepository(conn).locked(campaign.id) is False
+        assert (
+            CandidateRepository(conn).get("cand_prov").state
+            == CandidateState.OPTIMIZED.value
+        )
+
+    def test_matching_backtest_records_successfully(self, conn: sqlite3.Connection) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_prov_ok")
+        _make_optimized_candidate(conn, campaign.id, candidate_id="cand_prov_ok")
+        self._stage_lineage(conn, "cand_prov_ok", "strat_ok")
+        candidate = CandidateRepository(conn).get("cand_prov_ok")
+        backtest_id = self._seed_strategy_and_backtest(conn, strategy_id="strat_ok", magic=7002)
+
+        updated, oos_result = record_oos_result(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            usage=_SAFE_USAGE,
+            passed=True,
+            backtest_id=backtest_id,
+            metrics_json="{}",
+            now_utc="2022-02-01T00:00:00Z",
+        )
+
+        assert updated.state == CandidateState.OUT_OF_SAMPLE_PASSED.value
+        assert oos_result.backtest_id == backtest_id

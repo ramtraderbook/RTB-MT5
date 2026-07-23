@@ -601,6 +601,51 @@ class TestStaleCandidateStateCompareAndSwap:
         assert log_count == 0
 
 
+class TestFDReturnsPersistedRowNotCallerSnapshot:
+    """F-D (change `phase-6-backtests-immutability`): `transition()`
+    returns a `Candidate` built from the freshly re-read, persisted row
+    the CAS just advanced -- not the caller-supplied snapshot with only
+    `state` swapped. A caller snapshot whose non-state fields diverge from
+    the persisted row (e.g. a stale `params_json`) must NOT be echoed
+    back: the returned object reflects persisted bytes for every non-state
+    field."""
+
+    def test_returned_candidate_reflects_persisted_non_state_fields(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_fd_persisted")
+        candidate = _make_candidate(
+            conn, campaign.id, state="IDEA", candidate_id="cand_fd_persisted"
+        )
+
+        # A forged/divergent caller snapshot: `params_json` differs from
+        # what is actually persisted. `id`/`state`/`campaign_id` are left
+        # intact so the compare-and-swap (keyed on those three) still
+        # matches exactly one row and the transition succeeds.
+        forged_snapshot = dataclasses.replace(
+            candidate, params_json='{"forged": true, "stale": 999}'
+        )
+        assert forged_snapshot.params_json != candidate.params_json
+
+        result = machine.transition(
+            conn,
+            campaign=campaign,
+            candidate=forged_snapshot,
+            target_state=CandidateState.GENERATED,
+            now_utc="2020-06-01T00:00:00Z",
+            reason="test",
+            usage=_SAFE_USAGE,
+        )
+
+        assert result.state == CandidateState.GENERATED.value
+        # The returned object carries the PERSISTED params_json (unchanged
+        # in the database), never the forged caller snapshot's value.
+        persisted = CandidateRepository(conn).get("cand_fd_persisted")
+        assert result.params_json == persisted.params_json
+        assert result.params_json == candidate.params_json
+        assert result.params_json != forged_snapshot.params_json
+
+
 class TestG2DBVerifiedOwnershipInCompareAndSwap:
     """JD R2 finding G2: guard 5 (F1) trusts the caller's `Candidate`
     dataclass -- a FORGED snapshot whose `campaign_id` field is set to
