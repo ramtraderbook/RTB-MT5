@@ -3,6 +3,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 import { PackageAuditsPage } from "./PackageAuditsPage";
 import { mockFetch } from "../test/mockFetch";
+import { auditResultResponse } from "../test/fixtures";
 
 function renderPage(initialEntry = "/packages/3/audits") {
   return render(
@@ -22,9 +23,18 @@ describe("PackageAuditsPage", () => {
   });
 
   it("renders audits once loaded", async () => {
-    mockFetch(200, [{ id: 1, verdict: "OK", terminal_id: "audit-1" }]);
+    mockFetch(200, [auditResultResponse({ id: 1, verdict: "OK", terminal_id: "audit-1" })]);
     renderPage();
     expect(await screen.findByText("audit-1")).toBeInTheDocument();
+  });
+
+  // `phase-8-round2`: an audit row rendered from a body that does not honour
+  // `AuditResultResponse` would show a table of blanks and imply a recorded
+  // verdict that was never validated. It must be an error banner instead.
+  it("shows an error banner when the 200 list contains objects that are not audit results", async () => {
+    mockFetch(200, [{ id: 1, verdict: "OK", terminal_id: "audit-1" }]);
+    renderPage();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Invalid response body");
   });
 
   it("shows a loading state while the fetch is in flight", () => {
@@ -42,7 +52,7 @@ describe("PackageAuditsPage", () => {
   });
 
   it("shows a client-side invalid-id state for a non-numeric route param, without fetching", async () => {
-    mockFetch(200, [{ id: 1, verdict: "OK", terminal_id: "audit-1" }]);
+    mockFetch(200, [auditResultResponse()]);
     renderPage("/packages/not-a-number/audits");
     expect(await screen.findByRole("alert")).toHaveTextContent("Invalid package id");
     expect(globalThis.fetch).not.toHaveBeenCalled();

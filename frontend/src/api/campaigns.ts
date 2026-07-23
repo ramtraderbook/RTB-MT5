@@ -1,15 +1,16 @@
-import { apiFetch, isJsonObject, isJsonObjectArray, type ApiResult } from "./client";
+import { apiFetch, type ApiResult } from "./client";
+import { isArrayOf, isCampaignResponse, isCandidateResponse } from "./guards";
 import type { CampaignResponse, CandidateResponse } from "./types";
 
 export function getCampaigns(): Promise<ApiResult<CampaignResponse[]>> {
-  return apiFetch<CampaignResponse[]>("/campaigns", undefined, isJsonObjectArray);
+  return apiFetch<CampaignResponse[]>("/campaigns", undefined, isArrayOf(isCampaignResponse));
 }
 
 export function getCampaign(campaignId: string): Promise<ApiResult<CampaignResponse>> {
   return apiFetch<CampaignResponse>(
     `/campaigns/${encodeURIComponent(campaignId)}`,
     undefined,
-    isJsonObject,
+    isCampaignResponse,
   );
 }
 
@@ -17,6 +18,6 @@ export function getCampaignCandidates(campaignId: string): Promise<ApiResult<Can
   return apiFetch<CandidateResponse[]>(
     `/campaigns/${encodeURIComponent(campaignId)}/candidates`,
     undefined,
-    isJsonObjectArray,
+    isArrayOf(isCandidateResponse),
   );
 }

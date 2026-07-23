@@ -64,6 +64,29 @@ export interface MonteCarloResultResponse {
   recorded_at_utc: string;
 }
 
+/** `phase-8-round2` R2-F1: mirrors `OptimizationResultResponse` — the
+ * fifth persisted evidence stage (`optimization_results`, migration 010).
+ * `pass_number` is part of the contract because this is the only
+ * MULTI-PASS evidence table; the block carries the pass whose best params
+ * the pipeline actually ran on. */
+export interface OptimizationResultResponse {
+  id: number;
+  candidate_id: number;
+  pass_number: number;
+  base_params: Record<string, unknown>;
+  grid_points: unknown[];
+  grid_metrics: unknown[];
+  scores: unknown[];
+  objective_name: string;
+  best_index: number;
+  best_params: Record<string, unknown>;
+  best_score: number;
+  evaluation_from_utc: string;
+  evaluation_to_utc: string;
+  passed: boolean;
+  recorded_at_utc: string;
+}
+
 export interface CandidateResponse {
   id: number;
   campaign_id: number;
@@ -78,14 +101,19 @@ export interface CandidateResponse {
   created_at_utc: string;
 }
 
-/** `CandidateResponse` plus the 4 independently-nullable robustness
- * evidence blocks, each `null` when the candidate has not reached that
- * gate yet. */
+/** `CandidateResponse` plus the 5 independently-nullable evidence blocks,
+ * each `null` when the candidate has not reached that gate yet.
+ *
+ * `phase-8-round2` R2-F1: `optimization_result` is declared LAST, matching
+ * the backend model's own field order (optimization precedes OOS in the
+ * pipeline, but appending kept the four pre-existing blocks' serialization
+ * order stable). */
 export interface CandidateDetailResponse extends CandidateResponse {
   oos_result: OOSResultResponse | null;
   walk_forward_result: WalkForwardResultResponse | null;
   sensitivity_result: SensitivityResultResponse | null;
   monte_carlo_result: MonteCarloResultResponse | null;
+  optimization_result: OptimizationResultResponse | null;
 }
 
 export interface ApprovedPackageResponse {

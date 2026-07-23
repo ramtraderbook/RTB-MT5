@@ -1,4 +1,5 @@
-import { apiFetch, isJsonObject, type ApiResult } from "./client";
+import { apiFetch, type ApiResult } from "./client";
+import { isCandidateDetailResponse } from "./guards";
 import type { CandidateDetailResponse } from "./types";
 
 /** `candidateId` is the STRING business id (`Candidate.candidate_id`),
@@ -9,6 +10,6 @@ export function getCandidate(candidateId: string): Promise<ApiResult<CandidateDe
   return apiFetch<CandidateDetailResponse>(
     `/candidates/${encodeURIComponent(candidateId)}`,
     undefined,
-    isJsonObject,
+    isCandidateDetailResponse,
   );
 }

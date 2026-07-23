@@ -1,8 +1,13 @@
-import { apiFetch, isJsonObject, isJsonObjectArray, type ApiResult } from "./client";
+import { apiFetch, type ApiResult } from "./client";
+import { isArrayOf, isAuditResultResponse } from "./guards";
 import type { AuditResultResponse, AuditRunRequest } from "./types";
 
 export function getAuditResults(): Promise<ApiResult<AuditResultResponse[]>> {
-  return apiFetch<AuditResultResponse[]>("/audit-results", undefined, isJsonObjectArray);
+  return apiFetch<AuditResultResponse[]>(
+    "/audit-results",
+    undefined,
+    isArrayOf(isAuditResultResponse),
+  );
 }
 
 /** Invokes `POST /audits/run` directly — the form only calls this
@@ -17,6 +22,6 @@ export function runAudit(request: AuditRunRequest): Promise<ApiResult<AuditResul
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(request),
     },
-    isJsonObject,
+    isAuditResultResponse,
   );
 }

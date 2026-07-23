@@ -1,0 +1,173 @@
+/** Hand-written response-CONTRACT guards, one per response interface in
+ * `./types.ts`.
+ *
+ * `phase-8-round2`: the first round of this hardening shipped only
+ * `isJsonObject` / `isJsonObjectArray`, which asserted `value is T` from
+ * nothing but "it is an object". That is a SHAPE check, not a CONTRACT
+ * check, and it let `{}` through as a valid `CandidateDetailResponse` — so
+ * a structurally wrong 200 still reached a view, where reading a missing
+ * field threw a TypeError and the whole tree was unmounted by
+ * `AppErrorBoundary` instead of showing the localized
+ * "Invalid response body" error the guards were added to produce.
+ *
+ * These predicates check every field the corresponding TypeScript
+ * interface declares REQUIRED, with its declared primitive kind. They are
+ * deliberately ONE LEVEL DEEP and this module does not pretend otherwise:
+ *
+ *   - `Record<string, unknown>` fields (`spec`, `params`, `manifest`,
+ *     `comparison`, ...) are checked as "is a JSON object", never
+ *     field-by-field. They mirror `dict[str, Any]` on the backend, which
+ *     has no field-level contract to mirror.
+ *   - `unknown[]` fields (`fold_windows`, `grid_points`, ...) are checked
+ *     as "is an array", never element-by-element, for the same reason.
+ *   - The five nullable evidence blocks on `CandidateDetailResponse` are
+ *     checked as "null or a JSON object". Their fields are NOT validated
+ *     because no code path reads a named field of them: `EvidenceBlock`
+ *     renders whatever `Object.entries` yields. Validating them deeper
+ *     would add contract surface without preventing any defect.
+ *
+ * No schema library and no runtime dependency: the whole contract is 5
+ * response models with fully enumerated fields, exactly like `types.ts`
+ * itself (design decision "Types" — a thin hand-written mirror). */
+
+import type { BodyGuard } from "./client";
+import type {
+  ApprovedPackageResponse,
+  AuditResultResponse,
+  CampaignResponse,
+  CandidateDetailResponse,
+  CandidateResponse,
+} from "./types";
+
+/** True for a JSON object (`{...}`) — explicitly NOT for `null` (whose
+ * `typeof` is also `"object"`) and NOT for an array. */
+export function isJsonObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** A single-field check. Returns `boolean` rather than a type predicate:
+ * the narrowing is asserted once, per response model, by the exported
+ * `is*Response` predicates below. */
+type FieldCheck = (value: unknown) => boolean;
+
+const num: FieldCheck = (value) => typeof value === "number";
+const str: FieldCheck = (value) => typeof value === "string";
+/** `Record<string, unknown>` / `dict[str, Any]` — object-ness only.
+ * (No `boolean` or `unknown[]` check exists here because no TOP-LEVEL
+ * field of the five response models has those kinds; the `passed` /
+ * `fold_windows` fields live inside the evidence blocks, which this module
+ * deliberately does not descend into — see the module comment.) */
+const jsonObject: FieldCheck = (value) => isJsonObject(value);
+/** `X | null` / `X | None`. `undefined` (a MISSING field) still fails —
+ * an absent field is a contract violation, not a null value. */
+const nullable =
+  (check: FieldCheck): FieldCheck =>
+  (value) =>
+    value === null || check(value);
+
+type FieldSpec = Record<string, FieldCheck>;
+
+/** True when `value` is a JSON object and every field in `spec` is present
+ * with the declared kind. Extra fields are ALLOWED on purpose: a backend
+ * that adds a field is not breaking any view, and rejecting it would turn
+ * a forward-compatible deploy into a client-side outage. */
+function matchesSpec(value: unknown, spec: FieldSpec): boolean {
+  if (!isJsonObject(value)) return false;
+  return Object.entries(spec).every(([field, check]) => check(value[field]));
+}
+
+const CAMPAIGN_FIELDS: FieldSpec = {
+  id: num,
+  campaign_id: str,
+  spec: jsonObject,
+  limits: jsonObject,
+  train_start_utc: str,
+  train_end_utc: str,
+  validation_start_utc: str,
+  validation_end_utc: str,
+  oos_start_utc: str,
+  oos_end_utc: str,
+  state: str,
+  created_at_utc: str,
+};
+
+const CANDIDATE_FIELDS: FieldSpec = {
+  id: num,
+  campaign_id: num,
+  candidate_id: str,
+  state: str,
+  params: jsonObject,
+  lineage_strategy_id: nullable(str),
+  generation: num,
+  optimization_passes: num,
+  parameter_count: num,
+  complexity_score: num,
+  created_at_utc: str,
+};
+
+const CANDIDATE_DETAIL_FIELDS: FieldSpec = {
+  ...CANDIDATE_FIELDS,
+  oos_result: nullable(jsonObject),
+  walk_forward_result: nullable(jsonObject),
+  sensitivity_result: nullable(jsonObject),
+  monte_carlo_result: nullable(jsonObject),
+  // `phase-8-round2` R2-F1: the fifth evidence block. Required and
+  // nullable exactly like the four above it — a response that OMITS it is
+  // a contract violation, not a candidate without optimization evidence.
+  optimization_result: nullable(jsonObject),
+};
+
+const APPROVED_PACKAGE_FIELDS: FieldSpec = {
+  id: num,
+  candidate_id: num,
+  manifest: jsonObject,
+  code_sha256: str,
+  package_sha256: str,
+  recorded_at_utc: str,
+};
+
+const AUDIT_RESULT_FIELDS: FieldSpec = {
+  id: num,
+  approved_package_id: num,
+  audit_hash: str,
+  deals_sha256: str,
+  terminal_id: str,
+  account_login: num,
+  account_kind: str,
+  window_start_utc: str,
+  window_end_utc: str,
+  verdict: str,
+  blocked_reason: nullable(str),
+  comparison: nullable(jsonObject),
+  threshold_config: jsonObject,
+  deal_count: num,
+  recorded_at_utc: str,
+};
+
+export function isCampaignResponse(value: unknown): value is CampaignResponse {
+  return matchesSpec(value, CAMPAIGN_FIELDS);
+}
+
+export function isCandidateResponse(value: unknown): value is CandidateResponse {
+  return matchesSpec(value, CANDIDATE_FIELDS);
+}
+
+export function isCandidateDetailResponse(value: unknown): value is CandidateDetailResponse {
+  return matchesSpec(value, CANDIDATE_DETAIL_FIELDS);
+}
+
+export function isApprovedPackageResponse(value: unknown): value is ApprovedPackageResponse {
+  return matchesSpec(value, APPROVED_PACKAGE_FIELDS);
+}
+
+export function isAuditResultResponse(value: unknown): value is AuditResultResponse {
+  return matchesSpec(value, AUDIT_RESULT_FIELDS);
+}
+
+/** Lifts an element guard to a list guard for the list endpoints. An EMPTY
+ * array stays valid — an empty result is a legitimate 200 and must keep
+ * reaching the views' empty state, never an error banner. */
+export function isArrayOf<T>(isElement: BodyGuard<T>): BodyGuard<T[]> {
+  return (value: unknown): value is T[] =>
+    Array.isArray(value) && value.every((item) => isElement(item));
+}
