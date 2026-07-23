@@ -1394,6 +1394,53 @@ class TestManifestBuiltFromFreshCandidateRead:
         assert ApprovedPackageRepository(conn).get(candidate.id) is None
 
 
+class TestFCManifestSealsPersistedCampaignId:
+    """F-C (change `phase-6-backtests-immutability`): the frozen manifest
+    seals the PERSISTED `campaign_id` string, never a forged/divergent
+    caller `campaign.campaign_id`. The gate re-reads `campaign_id` fresh
+    inside its transaction and builds the manifest from that value (the
+    persisted `campaign_id` is immutable via migration 012), so a caller
+    cannot launder a different `campaign_id` string into the immutable,
+    checksummed package -- same spirit as JD-R2's fresh-candidate fix for
+    the rest of the manifest's identity fields."""
+
+    def test_forged_caller_campaign_id_is_not_sealed_into_manifest(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        strategy, campaign, candidate = _full_setup(conn, suffix="fc_seal")
+        # The persisted campaigns row's campaign_id is "camp_fc_seal". A
+        # forged caller object keeps the SAME row `id` (so ownership/state
+        # guards, which key on `.id`, all still pass) but carries a
+        # divergent `campaign_id` STRING.
+        forged_campaign = dataclasses.replace(campaign, campaign_id="FORGED_camp_id")
+        assert forged_campaign.id == campaign.id
+        assert forged_campaign.campaign_id != campaign.campaign_id
+
+        freeze_approved_package(
+            conn,
+            campaign=forged_campaign,
+            candidate=candidate,
+            strategy=strategy,
+            code_sha256=_VALID_CODE_SHA256,
+            usage=_SAFE_USAGE,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+
+        stored = ApprovedPackageRepository(conn).get(candidate.id)
+        assert stored is not None
+        manifest = json.loads(stored.manifest_json)
+        # The sealed campaign_id is the PERSISTED value, never the forged
+        # caller string.
+        assert manifest["candidate"]["campaign_id"] == campaign.campaign_id
+        assert manifest["candidate"]["campaign_id"] != forged_campaign.campaign_id
+        # Self-verification still holds against the persisted-row-derived
+        # manifest.
+        assert (
+            hashlib.sha256(stored.manifest_json.encode("utf-8")).hexdigest()
+            == stored.package_sha256
+        )
+
+
 class TestDoubleFreeze:
     """Judgment Day Fix 5: after a successful freeze, a second
     `freeze_approved_package()` call for the SAME candidate hits the

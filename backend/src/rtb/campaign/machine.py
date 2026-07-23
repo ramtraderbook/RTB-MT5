@@ -105,6 +105,7 @@ transition is this package's job, not the storage layer's.
 
 from __future__ import annotations
 
+import dataclasses
 import sqlite3
 
 from rtb.campaign.errors import (
@@ -242,16 +243,20 @@ def transition(
             occurred_at_utc=now_utc,
         )
 
-    return Candidate(
-        id=candidate.id,
-        campaign_id=candidate.campaign_id,
-        candidate_id=candidate.candidate_id,
-        state=target.value,
-        params_json=candidate.params_json,
-        lineage_strategy_id=candidate.lineage_strategy_id,
-        generation=candidate.generation,
-        optimization_passes=candidate.optimization_passes,
-        parameter_count=candidate.parameter_count,
-        complexity_score=candidate.complexity_score,
-        created_at_utc=candidate.created_at_utc,
-    )
+        # F-D: return a `Candidate` built from the freshly re-read,
+        # persisted row -- the same one the CAS just advanced -- not from
+        # the caller-supplied `candidate` snapshot with only `state`
+        # swapped. Re-reading inside this same transaction (mirroring
+        # `approval_gate.freeze_approved_package()`'s own fresh-row read)
+        # removes the stale-caller-snapshot return shape: the returned
+        # object always reflects persisted bytes for every non-state field,
+        # never a possibly-divergent in-memory copy.
+        candidate_row = conn.execute(
+            "SELECT id, campaign_id, candidate_id, state, params_json, lineage_strategy_id, "
+            "generation, optimization_passes, parameter_count, complexity_score, "
+            "created_at_utc FROM candidates WHERE id = ?",
+            (candidate.id,),
+        ).fetchone()
+        fresh_candidate = Candidate(*candidate_row)
+
+    return dataclasses.replace(fresh_candidate, state=target.value)

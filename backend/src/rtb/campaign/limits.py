@@ -48,6 +48,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from rtb.campaign.errors import CampaignLimitExceededError, MissingLimitsError
+from rtb.campaign.states import CampaignState
 from rtb.storage.campaigns import REQUIRED_LIMIT_KEYS, Campaign, TransitionLogRepository
 from rtb.storage.db import transaction
 
@@ -247,18 +248,34 @@ def enforce_campaign_limits(
         return
 
     with transaction(conn):
-        conn.execute(
-            "UPDATE campaigns SET state = 'CAMPAIGN_REJECTED' WHERE id = ?",
+        # F-E: the UPDATE carries a `state = 'ACTIVE'` predicate so a
+        # concurrent double-reject is a no-op on the second pass -- a
+        # campaign already non-ACTIVE (CAMPAIGN_REJECTED/COMPLETED) is not
+        # re-rejected. The audit `transition_log` row is appended ONLY when
+        # this UPDATE actually changed a row (`cursor.rowcount == 1`),
+        # preventing a duplicate CAMPAIGN_REJECTED audit entry -- one that
+        # would otherwise carry a stale `from_state` -- on the losing
+        # concurrent reject. The limit error is still raised afterward
+        # either way (preserving the existing raise-after-commit semantics).
+        cursor = conn.execute(
+            "UPDATE campaigns SET state = 'CAMPAIGN_REJECTED' WHERE id = ? AND state = 'ACTIVE'",
             (campaign.id,),
         )
-        TransitionLogRepository(conn).append(
-            campaign_id=campaign.id,
-            candidate_id=None,
-            from_state=campaign.state,
-            to_state="CAMPAIGN_REJECTED",
-            reason=f"limit:{violated}",
-            occurred_at_utc=now_utc,
-        )
+        if cursor.rowcount == 1:
+            TransitionLogRepository(conn).append(
+                campaign_id=campaign.id,
+                candidate_id=None,
+                # The `rowcount == 1` CAS above just PROVED the persisted row
+                # was 'ACTIVE', so the audited transition is provably
+                # ACTIVE -> CAMPAIGN_REJECTED. Record the literal proven
+                # `from_state` rather than the caller-supplied `campaign.state`
+                # snapshot, which could be divergent and would otherwise log a
+                # misleading origin (4R reliability lens S1).
+                from_state=CampaignState.ACTIVE.value,
+                to_state="CAMPAIGN_REJECTED",
+                reason=f"limit:{violated}",
+                occurred_at_utc=now_utc,
+            )
     raise CampaignLimitExceededError(
         f"campaign {campaign.campaign_id!r} exceeded limit {violated!r}"
     )

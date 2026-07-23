@@ -233,6 +233,7 @@ from typing import Any
 __all__ = [
     "AggregateMismatchError",
     "ApprovalFreezeViolationError",
+    "BacktestLineageMismatchError",
     "CampaignClosedError",
     "CampaignError",
     "CampaignLimitExceededError",
@@ -402,6 +403,20 @@ class RobustnessConfigMismatchError(CampaignError):
     with the already-persisted value for that same config kind -- no
     mutation performed. See this class's own module-docstring entry for
     the full write-once/Residual-A context."""
+
+
+class BacktestLineageMismatchError(CampaignError):
+    """Raised by `rtb.campaign.service.record_oos_result()` (Phase 6
+    finding F-B, migration-014 `oos_results_backtest_matches_candidate_
+    lineage` provenance guard) when the caller-supplied `backtest_id`
+    references a `backtests` row whose `strategy_id` does not match the
+    candidate's own `lineage_strategy_id` -- i.e. the OOS evidence would
+    be bound to a backtest produced under a DIFFERENT strategy than the
+    candidate's lineage. The migration-014 BEFORE INSERT trigger aborts
+    the write at the DB layer; this typed error is what
+    `record_oos_result()`'s `IntegrityError` handler re-raises for that
+    specific abort, preserving the service's typed-error discipline. No
+    mutation committed."""
 
 
 def _aggregate_equal(a: Any, b: Any) -> bool:

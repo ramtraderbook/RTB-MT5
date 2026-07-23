@@ -237,6 +237,52 @@ class TestEachLimitRejectsCampaignAtomically:
         assert len(logs) == 0
 
 
+class TestConcurrentDoubleRejectNoDuplicateAuditRow:
+    """F-E (change `phase-6-backtests-immutability`): the rejection UPDATE
+    carries a `state = 'ACTIVE'` predicate and the audit `transition_log`
+    row is appended ONLY when that UPDATE actually changed a row
+    (`cursor.rowcount == 1`). A second reject against an already-
+    CAMPAIGN_REJECTED campaign is therefore a no-op UPDATE that appends NO
+    duplicate audit row (which would otherwise carry a stale `from_state`),
+    while still raising `CampaignLimitExceededError`."""
+
+    def test_second_reject_appends_no_duplicate_audit_row(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_double_reject")
+        violating_usage = CampaignUsage(
+            candidate_count=999,  # violates max_candidates
+            generation=1,
+            optimization_passes=1,
+            elapsed_runtime_seconds=1.0,
+            parameter_count=1,
+            complexity_score=1.0,
+        )
+
+        with pytest.raises(CampaignLimitExceededError):
+            enforce_campaign_limits(
+                conn, campaign=campaign, usage=violating_usage, now_utc="2020-06-01T00:00:00Z"
+            )
+
+        reloaded = CampaignRepository(conn).get(campaign.campaign_id)
+        assert reloaded.state == "CAMPAIGN_REJECTED"
+        logs_after_first = TransitionLogRepository(conn).list_for_campaign(campaign.id)
+        assert len(logs_after_first) == 1
+
+        # A second reject reuses the SAME (now stale, still-ACTIVE) campaign
+        # snapshot -- a concurrent double-reject. The UPDATE's ACTIVE
+        # predicate makes it a no-op, and no second audit row is appended,
+        # but the limit error is still raised.
+        with pytest.raises(CampaignLimitExceededError):
+            enforce_campaign_limits(
+                conn, campaign=campaign, usage=violating_usage, now_utc="2020-06-01T00:00:05Z"
+            )
+
+        logs_after_second = TransitionLogRepository(conn).list_for_campaign(campaign.id)
+        assert len(logs_after_second) == 1
+        assert logs_after_second[0].reason == "limit:max_candidates"
+
+
 class TestReadTimeFailClosedOnLegacyInvalidLimits:
     """Residual A2 (fresh branch `fix/phase-4-jd-residuals`): this is NOT
     a behavioral backfill -- silently accepting an inf/nan/fractional

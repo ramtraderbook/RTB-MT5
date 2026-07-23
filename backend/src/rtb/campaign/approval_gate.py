@@ -367,7 +367,7 @@ def freeze_approved_package(
 
     with transaction(conn):
         campaign_row = conn.execute(
-            "SELECT state FROM campaigns WHERE id = ?", (campaign.id,)
+            "SELECT state, campaign_id FROM campaigns WHERE id = ?", (campaign.id,)
         ).fetchone()
         fresh_campaign_state = campaign_row[0] if campaign_row is not None else None
         if fresh_campaign_state is None or (
@@ -377,6 +377,16 @@ def freeze_approved_package(
                 f"campaign {campaign.campaign_id!r} is {fresh_campaign_state!r}, not "
                 "ACTIVE: no approved-package freeze accepted"
             )
+
+        # F-C: seal the PERSISTED campaign_id into the immutable manifest,
+        # never the caller-supplied `campaign.campaign_id` string. The
+        # persisted campaign_id is immutable (migration 012's
+        # `campaigns_campaign_id_immutable`), so binding the manifest to
+        # THIS freshly-read value means a forged/divergent caller
+        # `campaign.campaign_id` can never be frozen into the crown-jewel
+        # package -- same spirit as JD-R2's fresh-candidate fix for the rest
+        # of the manifest's identity fields.
+        fresh_campaign = dataclasses.replace(campaign, campaign_id=campaign_row[1])
 
         candidate_row = conn.execute(
             "SELECT id, campaign_id, candidate_id, state, params_json, lineage_strategy_id, "
@@ -439,7 +449,7 @@ def freeze_approved_package(
 
         manifest = build_manifest(
             strategy=strategy,
-            campaign=campaign,
+            campaign=fresh_campaign,
             candidate=fresh_candidate,
             code_sha256=code_sha256,
             oos=oos,

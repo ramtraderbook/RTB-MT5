@@ -107,6 +107,7 @@ from __future__ import annotations
 import sqlite3
 
 from rtb.campaign.errors import (
+    BacktestLineageMismatchError,
     CampaignClosedError,
     CandidateOwnershipError,
     IllegalTransitionError,
@@ -242,6 +243,34 @@ def record_oos_result(
                     f"campaign {campaign.campaign_id!r} (concurrent modification, migration-003 "
                     f"insert-origin guard): OOS recording refused"
                 ) from exc
+            # F-B (migration-014 provenance guard): the campaign is ACTIVE,
+            # no oos row exists, and the candidate is still OPTIMIZED-and-
+            # owned -- the exact preconditions under which the ONLY remaining
+            # abort source is `oos_results_backtest_matches_candidate_lineage`
+            # (a caller-supplied `backtest_id` whose backtest was produced
+            # under a strategy other than the candidate's own lineage). Re-read
+            # both identities and re-raise as a typed error, so this new abort
+            # path keeps the service's typed-error discipline instead of
+            # leaking a raw sqlite3.IntegrityError.
+            if backtest_id is not None:
+                identity_row = conn.execute(
+                    "SELECT (SELECT strategy_id FROM backtests WHERE id = ?), "
+                    "(SELECT lineage_strategy_id FROM candidates WHERE id = ?)",
+                    (backtest_id, candidate.id),
+                ).fetchone()
+                bt_strategy_id = identity_row[0] if identity_row is not None else None
+                lineage_strategy_id = identity_row[1] if identity_row is not None else None
+                if (
+                    bt_strategy_id is not None
+                    and lineage_strategy_id is not None
+                    and bt_strategy_id != lineage_strategy_id
+                ):
+                    raise BacktestLineageMismatchError(
+                        f"candidate {candidate.candidate_id!r}'s OOS backtest_id {backtest_id!r} "
+                        f"references strategy {bt_strategy_id!r}, not the candidate's lineage "
+                        f"strategy {lineage_strategy_id!r} (migration-014 provenance guard): "
+                        "OOS recording refused"
+                    ) from exc
             raise
 
         oos_result = OOSResult(

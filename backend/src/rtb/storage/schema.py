@@ -296,6 +296,29 @@ campaign is `ACTIVE` -- mirroring migration 011's `oos_results`
 INSERT-side campaign-ACTIVE guard (F3), but this time for ordinary
 candidate transitions themselves, which F3 did not cover (G4).
 `CANDIDATE_REJECTED` remains reachable unconditionally, by design.
+
+Migration 014 (`user_version` 13->14, change
+`phase-6-backtests-immutability`, findings F-A/F-B) is additive on top of
+migration 013 -- it does not modify any prior migration script in any way
+(001-013 remain byte-identical). It adds five new triggers, NO new tables
+or columns. F-A makes `backtests` and `strategies` structurally write-once
+(`backtests_no_update`/`backtests_no_delete`/`strategies_no_update`/
+`strategies_no_delete`, mirroring `oos_results`'s own write-once triggers):
+the freeze gate's F1 identity pin (`rtb.campaign.approval_gate.
+_validate_approval_evidence()`) reads a `backtests` row OUTSIDE the freeze
+transaction as the authoritative source of the strategy version the OOS
+evidence was produced under, but `backtests`/`strategies` previously had NO
+write-once triggers (unlike `oos_results` + the Phase-5 robustness evidence
+tables migration 007 hardened), so a raw-connection UPDATE could
+retro-launder that identity; this closes the DB-layer asymmetry. F-B binds
+`oos_results.backtest_id` provenance (`oos_results_backtest_matches_
+candidate_lineage`, a BEFORE INSERT guard): `record_oos_result()` takes a
+caller-supplied `backtest_id` with no provenance check, so this refuses an
+oos_results row whose backtest's `strategy_id` does not match the
+candidate's `lineage_strategy_id` -- NULL-safe (enforced only when both are
+non-null, mirroring F1's documented residual, since a candidate's lineage
+may be NULL early). Every `RAISE(...)` message here, like every prior
+migration, is a single string literal, never `||`-concatenated.
 """
 
 from __future__ import annotations
@@ -1278,6 +1301,59 @@ BEGIN SELECT RAISE(ABORT,
     'campaign_robustness_configs is write-once: campaign config already recorded'); END;
 """
 
+_MIGRATION_014_EVIDENCE_SOURCE_IMMUTABILITY = """
+-- RAISE() messages in this migration (and every other migration) must be
+-- a single string literal, never a `||`-concatenated expression: SQLite
+-- only accepts an arbitrary expression as RAISE()'s second argument since
+-- 3.47.0, and this project's supported floor is >= 3.45 (see module
+-- docstring above); a concatenated message makes CREATE TRIGGER a parse
+-- error on the supported floor.
+--
+-- Change `phase-6-backtests-immutability` (F-A/F-B): make `backtests` and
+-- `strategies` structurally write-once, and bind `oos_results.backtest_id`
+-- provenance. The freeze gate's F1 identity pin
+-- (`rtb.campaign.approval_gate._validate_approval_evidence()`) reads a
+-- `backtests` row OUTSIDE the freeze transaction as the authoritative
+-- source of the strategy version the candidate's OOS evidence was produced
+-- under; `backtests` and `strategies` previously had NO write-once triggers
+-- (unlike `oos_results` and the Phase-5 robustness evidence tables that
+-- migration 007 hardened), so a raw-connection UPDATE could retro-launder
+-- that identity between the gate's read and its later atomic write. These
+-- four triggers close that DB-layer asymmetry, exactly mirroring
+-- `oos_results`'s own write-once triggers. NOTHING in `backend/src/rtb`
+-- ever UPDATEs or DELETEs a `backtests` or `strategies` row (append-only by
+-- omission), so these break no sanctioned path.
+CREATE TRIGGER backtests_no_update BEFORE UPDATE ON backtests
+BEGIN SELECT RAISE(ABORT, 'backtests is write-once: UPDATE forbidden'); END;
+
+CREATE TRIGGER backtests_no_delete BEFORE DELETE ON backtests
+BEGIN SELECT RAISE(ABORT, 'backtests is write-once: DELETE forbidden'); END;
+
+CREATE TRIGGER strategies_no_update BEFORE UPDATE ON strategies
+BEGIN SELECT RAISE(ABORT, 'strategies is write-once: UPDATE forbidden'); END;
+
+CREATE TRIGGER strategies_no_delete BEFORE DELETE ON strategies
+BEGIN SELECT RAISE(ABORT, 'strategies is write-once: DELETE forbidden'); END;
+
+-- F-B: bind oos_results.backtest_id provenance. `rtb.campaign.service.
+-- record_oos_result()` takes a caller-supplied `backtest_id` with no check
+-- that the referenced backtest was actually produced under the candidate's
+-- own lineage strategy. This INSERT-origin guard refuses an oos_results row
+-- whose backtest's `strategy_id` does not match the candidate's
+-- `lineage_strategy_id`. NULL-safe, mirroring F1's own documented residual:
+-- it enforces ONLY when BOTH NEW.backtest_id IS NOT NULL and the
+-- candidate's lineage_strategy_id IS NOT NULL (a candidate's lineage may be
+-- NULL early, before its strategy is registered; the freeze gate requires
+-- it non-null by freeze time).
+CREATE TRIGGER oos_results_backtest_matches_candidate_lineage BEFORE INSERT ON oos_results
+WHEN NEW.backtest_id IS NOT NULL
+ AND (SELECT lineage_strategy_id FROM candidates WHERE id = NEW.candidate_id) IS NOT NULL
+ AND (SELECT strategy_id FROM backtests WHERE id = NEW.backtest_id)
+     <> (SELECT lineage_strategy_id FROM candidates WHERE id = NEW.candidate_id)
+BEGIN SELECT RAISE(ABORT,
+    'oos_results backtest_id must reference a backtest of the candidate lineage strategy'); END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -1292,6 +1368,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (11, _MIGRATION_011_STATE_INTEGRITY_HARDENING),
     (12, _MIGRATION_012_IDENTITY_IMMUTABILITY_HARDENING),
     (13, _MIGRATION_013_CAMPAIGN_ROBUSTNESS_CONFIGS),
+    (14, _MIGRATION_014_EVIDENCE_SOURCE_IMMUTABILITY),
 )
 
 
