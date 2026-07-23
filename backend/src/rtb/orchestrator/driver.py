@@ -75,6 +75,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 import json
+import logging
 import sqlite3
 from collections.abc import Callable
 from datetime import date, datetime, timedelta
@@ -111,6 +112,7 @@ from rtb.orchestrator.models import (
     PipelineOutcome,
     RetryPolicy,
     TesterDeps,
+    TrackingConfig,
 )
 from rtb.robustness.engine import run_monte_carlo
 from rtb.robustness.input import derive_seed, extract_pnl_series
@@ -122,8 +124,11 @@ from rtb.storage.campaigns import (
     CampaignRobustnessConfigRepository,
     Candidate,
     CandidateRepository,
+    MonteCarloResultRepository,
     OOSResultRepository,
     OptimizationResultRepository,
+    SensitivityResultRepository,
+    WalkForwardResultRepository,
 )
 from rtb.storage.ingest import StrategyBinding, ingest_report
 from rtb.storage.repositories import BacktestRepository, DealRepository, Strategy
@@ -158,6 +163,24 @@ future generation orchestrator's job); `APPROVED_FOR_DEMO`/
 
 _DEFAULT_RETRY_POLICY = RetryPolicy()
 _DEFAULT_TESTER_DEPS = TesterDeps()
+
+_LOG = logging.getLogger(__name__)
+"""feat: orchestrator-tracking-wiring -- the stdlib logger the fail-open
+tracking guard (decision D1) emits its WARNING through when best-effort
+MLflow logging of an APPROVED_FOR_DEMO candidate fails or is skipped. A
+tracking failure is an observability gap, never a pipeline failure."""
+
+
+class _TrackingAnomaly(Exception):
+    """Internal signal only -- never escapes `_step_monte_carlo_passed()`
+    (feat: orchestrator-tracking-wiring). Raised by
+    `_emit_candidate_tracking()` when a persisted evidence record that
+    MUST exist for an `APPROVED_FOR_DEMO` candidate is missing. A
+    candidate cannot reach `APPROVED_FOR_DEMO` without every one of these
+    rows, so this is a real anomaly -- but tracking is a pure observer
+    (decision D1), so the terminal step's guard swallows it as a WARNING
+    and returns the normal approval outcome rather than crashing the
+    pipeline."""
 
 
 class _InconclusiveStop(Exception):
@@ -655,6 +678,69 @@ def _step_sensitivity_passed(
     )
 
 
+def _emit_candidate_tracking(
+    conn: sqlite3.Connection,
+    *,
+    campaign: Campaign,
+    candidate: Candidate,
+    strategy: Strategy,
+    code_sha256: str,
+    tracking: TrackingConfig,
+) -> None:
+    """Gather the just-approved candidate's FULL persisted evidence chain
+    and hand it to `tracking.log_candidate_run_fn` (feat:
+    orchestrator-tracking-wiring). Reads every record back exactly as the
+    reference driver in `backend/tests/test_tracking_demo.py` does -- and,
+    per the R2-A3 recipe, resolves the run identity from
+    `oos_results.backtest_id -> backtests.run_hash` (NEVER by hashing an
+    uningested report).
+
+    `rtb.tracking` is a PURE OBSERVER: this reads already-persisted rows
+    and calls the logger; it writes nothing to any engine/gate/schema
+    table. Any record that MUST exist for an `APPROVED_FOR_DEMO`
+    candidate but is missing raises `_TrackingAnomaly`, which the caller's
+    fail-open guard (decision D1) turns into a swallowed WARNING -- this
+    function never itself decides the pipeline outcome."""
+    oos = OOSResultRepository(conn).get(campaign.id)
+    if oos is None or oos.candidate_id != candidate.id or oos.backtest_id is None:
+        raise _TrackingAnomaly(
+            f"candidate {candidate.candidate_id!r} reached APPROVED_FOR_DEMO but "
+            "has no same-candidate oos_results row with a non-null backtest_id to "
+            "resolve rtb.run_hash from"
+        )
+    # `BacktestRepository.get()` RAISES KeyError for an unknown id -- it never
+    # returns None -- so a dangling `oos_results.backtest_id` must be caught, not
+    # None-checked, to become the designed `_TrackingAnomaly` (warn + skip) rather
+    # than falling through to the generic "tracking failed" traceback branch.
+    try:
+        backtest = BacktestRepository(conn).get(oos.backtest_id)
+    except KeyError as exc:
+        raise _TrackingAnomaly(
+            f"candidate {candidate.candidate_id!r}'s oos_results.backtest_id "
+            f"{oos.backtest_id!r} resolves to no backtests row"
+        ) from exc
+    walk_forward = WalkForwardResultRepository(conn).get(candidate.id)
+    sensitivity = SensitivityResultRepository(conn).get(candidate.id)
+    monte_carlo = MonteCarloResultRepository(conn).get(candidate.id)
+    if walk_forward is None or sensitivity is None or monte_carlo is None:
+        raise _TrackingAnomaly(
+            f"candidate {candidate.candidate_id!r} reached APPROVED_FOR_DEMO but is "
+            "missing a walk-forward/sensitivity/monte-carlo evidence row"
+        )
+    tracking.log_candidate_run_fn(
+        strategy=strategy,
+        campaign=campaign,
+        candidate=candidate,
+        oos=oos,
+        walk_forward=walk_forward,
+        sensitivity=sensitivity,
+        monte_carlo=monte_carlo,
+        backtest_run_hash=backtest.run_hash,
+        code_sha256=code_sha256,
+        tracking_root=tracking.tracking_root,
+    )
+
+
 def _step_monte_carlo_passed(
     conn: sqlite3.Connection,
     *,
@@ -664,6 +750,7 @@ def _step_monte_carlo_passed(
     artifacts: CandidateArtifacts,
     usage: CampaignUsage,
     now_fn: Callable[[], str],
+    tracking: TrackingConfig | None,
 ) -> None:
     freeze_approved_package(
         conn,
@@ -674,6 +761,42 @@ def _step_monte_carlo_passed(
         usage=usage,
         now_utc=now_fn(),
     )
+
+    # feat: orchestrator-tracking-wiring -- the candidate is now
+    # APPROVED_FOR_DEMO and every evidence row exists. Tracking is OFF by
+    # default (decision D2): with no `TrackingConfig` injected the driver
+    # does exactly what it did before -- no MLflow, no record gathering,
+    # no new runtime work on this path. When tracking IS configured, log
+    # AFTER the freeze succeeded (the approval is the source of truth; the
+    # MLflow run is a shadow) and fail OPEN (decision D1): ANY exception
+    # the tracking call raises -- a missing record anomaly, MLflow down,
+    # disk full, a bug in tracking -- is caught, WARNED, and swallowed, so
+    # the pipeline still returns its normal APPROVED_FOR_DEMO outcome.
+    # `rtb.tracking` can never gain authority over a System-A decision.
+    if tracking is None:
+        return
+    try:
+        _emit_candidate_tracking(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            strategy=strategy,
+            code_sha256=artifacts.code_sha256,
+            tracking=tracking,
+        )
+    except _TrackingAnomaly as anomaly:
+        _LOG.warning(
+            "tracking skipped for approved candidate %r: %s",
+            candidate.candidate_id,
+            anomaly,
+        )
+    except Exception:
+        _LOG.warning(
+            "tracking failed for approved candidate %r -- research outcome is "
+            "unaffected (rtb.tracking is a pure observer)",
+            candidate.candidate_id,
+            exc_info=True,
+        )
 
 
 def run_candidate_pipeline(
@@ -689,6 +812,7 @@ def run_candidate_pipeline(
     now_fn: Callable[[], str],
     retry_policy: RetryPolicy = _DEFAULT_RETRY_POLICY,
     deps: TesterDeps = _DEFAULT_TESTER_DEPS,
+    tracking: TrackingConfig | None = None,
 ) -> PipelineOutcome:
     """Drive `candidate` through the full gate chain -- IS/OOS
     backtests, walk-forward, sensitivity, and Monte Carlo gates, and
@@ -711,6 +835,16 @@ def run_candidate_pipeline(
     (from `guard.approve()`) -- this function only forwards it to the
     guarded tester/walk-forward/sensitivity entry points; it never
     mints one itself.
+
+    `tracking` (feat: orchestrator-tracking-wiring) is an OPTIONAL,
+    OFF-by-default (`None`) seam. When `None`, this driver behaves
+    exactly as before -- no MLflow, no `rtb.tracking` import executed on
+    this path (decision D2). When a `TrackingConfig` is supplied, the
+    candidate's full evidence chain is logged best-effort to MLflow AFTER
+    it reaches `APPROVED_FOR_DEMO`; that logging is a pure observer and
+    fails OPEN -- any tracking exception is warned and swallowed, never
+    altering the returned outcome (decision D1). See
+    `_step_monte_carlo_passed()`/`_emit_candidate_tracking()`.
 
     See the module docstring for the full failure/retry model."""
     entry_state = CandidateState(candidate.state)
@@ -960,6 +1094,7 @@ def run_candidate_pipeline(
                         artifacts=artifacts,
                         usage=fresh_usage,
                         now_fn=now_fn,
+                        tracking=tracking,
                     ),
                     retry_policy,
                 )

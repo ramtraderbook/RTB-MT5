@@ -32,6 +32,7 @@ contribution spec `research-orchestrator-driver` exists to prove:
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -47,7 +48,11 @@ from rtb.optimization.config import OptimizationAxis, OptimizationConfig
 from rtb.optimization.grid import generate_optimization_grid
 from rtb.optimization.models import OptimizationPointResult, build_optimization_result
 from rtb.optimization.objective import objective_from_config
-from rtb.orchestrator.driver import run_candidate_pipeline
+from rtb.orchestrator.driver import (
+    _emit_candidate_tracking,
+    _TrackingAnomaly,
+    run_candidate_pipeline,
+)
 from rtb.orchestrator.models import (
     CandidateArtifacts,
     OutcomeKind,
@@ -55,6 +60,7 @@ from rtb.orchestrator.models import (
     RetryPolicy,
     SmokeConfig,
     TesterDeps,
+    TrackingConfig,
 )
 from rtb.registry.loader import TerminalRegistry
 from rtb.registry.models import Mode, TerminalConfig
@@ -71,7 +77,9 @@ from rtb.storage.campaigns import (
     CandidateRepository,
     MonteCarloResultRepository,
     OOSResultRepository,
+    SensitivityResultRepository,
     TransitionLogRepository,
+    WalkForwardResultRepository,
 )
 from rtb.storage.ingest import StrategyBinding, ingest_report, run_hash
 from rtb.storage.repositories import (
@@ -306,6 +314,7 @@ def _run(
     deps: TesterDeps,
     configs: PipelineConfigs | None = None,
     retry_policy: RetryPolicy | None = None,
+    tracking: TrackingConfig | None = None,
 ):
     return run_candidate_pipeline(
         conn,
@@ -319,7 +328,215 @@ def _run(
         now_fn=_now_fn_factory(),
         deps=deps,
         retry_policy=retry_policy or RetryPolicy(),
+        tracking=tracking,
     )
+
+
+class _RecordingLogger:
+    """A fake `log_candidate_run_fn` (feat: orchestrator-tracking-wiring)
+    -- records every keyword payload the driver hands it, with ZERO
+    `mlflow` dependency, so a test can assert exactly which persisted
+    records the driver passed. Optionally raises to exercise the
+    fail-open guard (decision D1)."""
+
+    def __init__(self, *, raises: BaseException | None = None) -> None:
+        self.calls: list[dict[str, object]] = []
+        self._raises = raises
+
+    def __call__(self, **kwargs: object) -> str:
+        self.calls.append(dict(kwargs))
+        if self._raises is not None:
+            raise self._raises
+        return "fake-run-id"
+
+
+def _happy_fake() -> FakeTester:
+    """The SAME happy-path tester script the full-chain test uses -- IS
+    report, the 3-point optimization grid, then the DISTINGUISHABLE OOS
+    report repeated forever -- drives a candidate to APPROVED_FOR_DEMO."""
+    return FakeTester(
+        [_make_profitable_report(n_trades=40)]
+        + [_optimization_probe_report()] * _OPTIMIZATION_GRID_SIZE
+        + [_make_profitable_report(n_trades=55)]
+    )
+
+
+class TestApprovedForDemoEmitsTracking:
+    """feat: orchestrator-tracking-wiring -- when (and ONLY when) a
+    `TrackingConfig` is injected, reaching APPROVED_FOR_DEMO logs the
+    candidate's full persisted evidence chain to `rtb.tracking`, and it
+    does so as a pure observer that fails OPEN."""
+
+    def test_tracking_configured_logs_full_chain_once_with_real_run_hash(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """Decision D2 (opt-in) + the R2-A3 regression lock: with tracking
+        configured, the injected logger is called EXACTLY ONCE, with the
+        candidate's real persisted records, and the `backtest_run_hash`
+        equals `oos_results.backtest_id -> backtests.run_hash` -- resolved
+        end-to-end THROUGH the driver, never re-hashed from an uningested
+        report. Reverting the wiring makes `logger.calls` empty and fails
+        the `== 1` assertion."""
+        campaign = _make_campaign(conn, campaign_id="camp_track_on")
+        strategy = _register_strategy(conn, strategy_id="strat_track_on", magic=940001)
+        candidate = _make_candidate_at_smoke_test_passed(
+            conn, campaign=campaign, candidate_id="cand_track_on", strategy=strategy
+        )
+        logger = _RecordingLogger()
+        tracking = TrackingConfig(tracking_root=tmp_path, log_candidate_run_fn=logger)
+
+        outcome = _run(
+            conn, campaign=campaign, candidate=candidate, strategy=strategy,
+            deps=_happy_fake().deps(), tracking=tracking,
+        )
+
+        assert outcome.kind is OutcomeKind.APPROVED
+        assert len(logger.calls) == 1
+        call = logger.calls[0]
+
+        oos = OOSResultRepository(conn).get(campaign.id)
+        expected_hash = BacktestRepository(conn).get(oos.backtest_id).run_hash
+        # The load-bearing R2-A3 assertion: the identity the driver passed
+        # is the OOS backtest's run_hash, and it resolves to that same real
+        # persisted row -- the recipe honoured end-to-end.
+        assert call["backtest_run_hash"] == expected_hash
+        resolved = BacktestRepository(conn).get_by_run_hash(call["backtest_run_hash"])
+        assert resolved is not None
+        assert resolved.id == oos.backtest_id
+
+        # Every record is the candidate's own real persisted row, read back
+        # exactly as backend/tests/test_tracking_demo.py's reference does.
+        assert call["strategy"] is strategy
+        assert call["campaign"].campaign_id == "camp_track_on"
+        assert call["candidate"].candidate_id == "cand_track_on"
+        assert call["oos"].backtest_id == oos.backtest_id
+        assert call["walk_forward"] == WalkForwardResultRepository(conn).get(candidate.id)
+        assert call["sensitivity"] == SensitivityResultRepository(conn).get(candidate.id)
+        assert call["monte_carlo"] == MonteCarloResultRepository(conn).get(candidate.id)
+        assert call["code_sha256"] == "b" * 64
+        assert call["tracking_root"] == tmp_path
+
+    def test_logger_that_raises_does_not_change_outcome(
+        self, conn: sqlite3.Connection, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Decision D1 (fail OPEN, the SAFETY test): a tracking call that
+        RAISES must NOT flip, block, or undo the research outcome. The
+        pipeline still returns APPROVED_FOR_DEMO, the candidate's persisted
+        state and approved package are unchanged, and a WARNING is emitted.
+        Must fail if the exception is ever allowed to propagate (a bare
+        `RuntimeError` is neither RETRYABLE nor NONRETRYABLE, so it would
+        crash `run_candidate_pipeline()` outright)."""
+        campaign = _make_campaign(conn, campaign_id="camp_track_boom")
+        strategy = _register_strategy(conn, strategy_id="strat_track_boom", magic=940002)
+        candidate = _make_candidate_at_smoke_test_passed(
+            conn, campaign=campaign, candidate_id="cand_track_boom", strategy=strategy
+        )
+        logger = _RecordingLogger(raises=RuntimeError("mlflow store exploded"))
+        tracking = TrackingConfig(tracking_root=tmp_path, log_candidate_run_fn=logger)
+
+        with caplog.at_level(logging.WARNING, logger="rtb.orchestrator.driver"):
+            outcome = _run(
+                conn, campaign=campaign, candidate=candidate, strategy=strategy,
+                deps=_happy_fake().deps(), tracking=tracking,
+            )
+
+        # The logger WAS reached (so this is a real fail-open, not a
+        # silently skipped call) but the outcome is the normal approval.
+        assert len(logger.calls) == 1
+        assert outcome.kind is OutcomeKind.APPROVED
+        assert outcome.final_state == CandidateState.APPROVED_FOR_DEMO.value
+        # Persisted state unchanged: the freeze stands, the exception
+        # undid nothing.
+        reloaded = CandidateRepository(conn).get(candidate.candidate_id)
+        assert reloaded.state == CandidateState.APPROVED_FOR_DEMO.value
+        assert ApprovedPackageRepository(conn).get(candidate.id) is not None
+        # A warning was emitted through the driver's own logger.
+        assert any(
+            record.levelno == logging.WARNING
+            and record.name == "rtb.orchestrator.driver"
+            and "tracking failed" in record.getMessage()
+            for record in caplog.records
+        )
+
+    def test_off_by_default_never_calls_the_real_logger(
+        self, conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Decision D2 (OFF by default): with no `TrackingConfig`, the
+        driver does exactly what it did before -- the real
+        `rtb.tracking.logger.log_candidate_run` is never resolved or
+        called (a boom-monkeypatched real logger stays untouched), yet the
+        candidate still reaches APPROVED_FOR_DEMO. This is the
+        no-regression guard: it fails if the OFF gate ever lets the
+        default logger fire."""
+        import rtb.tracking.logger as tracking_logger
+
+        def _boom(**_kwargs: object) -> str:
+            raise AssertionError(
+                "the real log_candidate_run must NOT be called with tracking OFF"
+            )
+
+        monkeypatch.setattr(tracking_logger, "log_candidate_run", _boom)
+
+        campaign = _make_campaign(conn, campaign_id="camp_track_off")
+        strategy = _register_strategy(conn, strategy_id="strat_track_off", magic=940003)
+        candidate = _make_candidate_at_smoke_test_passed(
+            conn, campaign=campaign, candidate_id="cand_track_off", strategy=strategy
+        )
+
+        outcome = _run(
+            conn, campaign=campaign, candidate=candidate, strategy=strategy,
+            deps=_happy_fake().deps(),
+        )
+
+        assert outcome.kind is OutcomeKind.APPROVED
+        assert outcome.final_state == CandidateState.APPROVED_FOR_DEMO.value
+        assert ApprovedPackageRepository(conn).get(candidate.id) is not None
+
+    def test_a_dangling_backtest_id_is_a_tracking_anomaly_not_a_raw_key_error(
+        self, conn: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """feat: orchestrator-tracking-wiring -- `BacktestRepository.get()`
+        RAISES `KeyError` for an unknown id, it never returns None, so the
+        dangling-`backtest_id` case must be CAUGHT and reclassified as the
+        designed `_TrackingAnomaly` ('tracking skipped'). Before the fix the
+        `if backtest is None` check was dead code and a KeyError fell through
+        to the generic 'tracking failed' traceback branch instead. Reverting
+        to the None-check makes `_emit_candidate_tracking` raise `KeyError`,
+        failing the `pytest.raises(_TrackingAnomaly)`.
+
+        The KeyError is injected via monkeypatch because `oos_results` is
+        write-once at the schema level (a trigger forbids UPDATE), so the row
+        cannot be corrupted to point at a missing backtest -- exercising the
+        real `get()` KeyError contract directly is the honest way to lock the
+        reclassification."""
+        campaign = _make_campaign(conn, campaign_id="camp_track_dangle")
+        strategy = _register_strategy(conn, strategy_id="strat_track_dangle", magic=940004)
+        candidate = _make_candidate_at_smoke_test_passed(
+            conn, campaign=campaign, candidate_id="cand_track_dangle", strategy=strategy
+        )
+        _run(
+            conn, campaign=campaign, candidate=candidate, strategy=strategy,
+            deps=_happy_fake().deps(),
+        )
+        approved_candidate = CandidateRepository(conn).get(candidate.candidate_id)
+
+        def _raise_key_error(self: BacktestRepository, backtest_id: int) -> object:
+            raise KeyError(backtest_id)
+
+        monkeypatch.setattr(BacktestRepository, "get", _raise_key_error)
+        tracking = TrackingConfig(
+            tracking_root=tmp_path, log_candidate_run_fn=_RecordingLogger()
+        )
+
+        with pytest.raises(_TrackingAnomaly, match="resolves to no backtests row"):
+            _emit_candidate_tracking(
+                conn,
+                campaign=campaign,
+                candidate=approved_candidate,
+                strategy=strategy,
+                code_sha256="b" * 64,
+                tracking=tracking,
+            )
 
 
 class TestFullHappyPathRealEvidenceTraces:
