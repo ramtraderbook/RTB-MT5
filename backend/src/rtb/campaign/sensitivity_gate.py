@@ -120,9 +120,16 @@ half-state" argument; it applies here unchanged).
   4. ONE `with transaction(conn):` block does ALL of the following:
        a. Re-reads the campaign's current `state` fresh from `conn` and
           requires `ACTIVE` -- else `CampaignClosedError`, no mutation.
-       b. Re-reads the candidate's current `state` fresh from `conn` and
-          requires `WALK_FORWARD_PASSED` -- else `IllegalTransitionError`,
-          no mutation.
+       b. Re-reads the candidate's current `state` AND `campaign_id`
+          fresh from `conn`: `state` must be `WALK_FORWARD_PASSED` --
+          else `IllegalTransitionError`, no mutation; `campaign_id` must
+          equal `campaign.id` -- else `CandidateOwnershipError`
+          (Judgment Day Phase-9 consolidated audit, item 11, mirroring
+          `rtb.campaign.optimization_gate`'s own item-9 hardening and
+          `rtb.campaign.machine.transition()`'s hardened CAS -- the
+          guard-0 ownership check above only trusts the CALLER-supplied
+          `candidate` snapshot's own `campaign_id` field, not a fresh
+          re-read).
        c. Looks up `(WALK_FORWARD_PASSED, target)` in
           `rtb.campaign.states.CANDIDATE_TRANSITIONS` -- else
           `IllegalTransitionError`, no mutation.
@@ -135,7 +142,12 @@ half-state" argument; it applies here unchanged).
           INSERT trigger, and guarantees the row already exists by the
           time step e's UPDATE runs into the migration-008
           evidence-required BEFORE UPDATE trigger.
-       e. `UPDATE candidates SET state = ?` -- a plain UPDATE, so
+       e. `UPDATE candidates SET state = ? WHERE id = ? AND campaign_id
+          = ?` -- the `AND campaign_id = ?` predicate (Judgment Day
+          Phase-9 consolidated audit, item 11) re-asserts step b's
+          ownership check as the CAS write predicate itself, not merely
+          a pre-check; a 0-row UPDATE raises `CandidateOwnershipError`.
+          Otherwise a plain UPDATE, so
           migration-002's `candidates_oos_passed_requires_passed_result`
           BEFORE UPDATE trigger and migration-008's evidence-required
           trigger both still fire and still require a same-campaign
@@ -673,9 +685,11 @@ def evaluate_sensitivity_gate(
             )
 
         candidate_row = conn.execute(
-            "SELECT state FROM candidates WHERE id = ?", (candidate.id,)
+            "SELECT state, campaign_id FROM candidates WHERE id = ?", (candidate.id,)
         ).fetchone()
-        fresh_candidate_state = candidate_row[0] if candidate_row is not None else None
+        fresh_candidate_state, fresh_campaign_id = (
+            candidate_row if candidate_row is not None else (None, None)
+        )
         if fresh_candidate_state is None or (
             CandidateState(fresh_candidate_state) is not CandidateState.WALK_FORWARD_PASSED
         ):
@@ -685,6 +699,24 @@ def evaluate_sensitivity_gate(
                 "at that state -- without this guard a candidate at almost any other "
                 "non-terminal state could reach CANDIDATE_REJECTED through this "
                 "function too, which is not this gate's job to decide"
+            )
+        if fresh_campaign_id != campaign.id:
+            # Judgment Day Phase-9 consolidated audit, item 11 (mirrors
+            # item 9's identical hardening in `rtb.campaign.
+            # optimization_gate`, itself mirroring `rtb.campaign.machine.
+            # transition()`'s own hardened CAS): the guard-0 ownership
+            # check at the top of this function only trusts the
+            # CALLER-supplied `candidate` snapshot's own `campaign_id`
+            # field, not a fresh re-read -- a stale or forged snapshot
+            # could lie about that field. Re-reading `campaign_id` fresh,
+            # INSIDE this same transaction, closes that gap; the terminal
+            # UPDATE below independently re-asserts the same predicate in
+            # its own WHERE clause as defense-in-depth.
+            raise CandidateOwnershipError(
+                f"candidate {candidate.candidate_id!r}'s campaign_id is "
+                f"{fresh_campaign_id!r}, not {campaign.id!r} (campaign "
+                f"{campaign.campaign_id!r}'s own row id): refusing this stale/forged-"
+                "snapshot sensitivity evaluation"
             )
 
         current = CandidateState.WALK_FORWARD_PASSED
@@ -709,9 +741,23 @@ def evaluate_sensitivity_gate(
             recorded_at_utc=now_utc,
         )
 
-        conn.execute(
-            "UPDATE candidates SET state = ? WHERE id = ?", (target.value, candidate.id)
+        update_cursor = conn.execute(
+            "UPDATE candidates SET state = ? WHERE id = ? AND campaign_id = ?",
+            (target.value, candidate.id, campaign.id),
         )
+        if update_cursor.rowcount != 1:
+            # Defense-in-depth mirror of the fresh-re-read ownership guard
+            # above (item 11): the WHERE clause's own `campaign_id = ?`
+            # predicate is the actual CAS enforcement -- a candidate whose
+            # real, live `campaign_id` differs from `campaign.id` is never
+            # mutated by this UPDATE, regardless of what the pre-checks
+            # above concluded from an earlier read.
+            raise CandidateOwnershipError(
+                f"candidate {candidate.candidate_id!r} (row id {candidate.id!r}) was not "
+                f"updated (0 rows affected) by the sensitivity-gate UPDATE scoped to "
+                f"campaign {campaign.campaign_id!r} (row id {campaign.id!r}): campaign_id "
+                "mismatch or concurrent modification at write time"
+            )
         TransitionLogRepository(conn).append(
             campaign_id=campaign.id,
             candidate_id=candidate.id,

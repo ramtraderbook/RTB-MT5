@@ -76,11 +76,14 @@ import dataclasses
 import functools
 import json
 import logging
+import os
 import sqlite3
 from collections.abc import Callable
 from datetime import date, datetime, timedelta
+from pathlib import Path
 
 from rtb.campaign.approval_gate import freeze_approved_package
+from rtb.campaign.errors import OOSWriteOnceViolationError
 from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.montecarlo_gate import evaluate_monte_carlo_gate
 from rtb.campaign.optimization_gate import evaluate_optimization_gate
@@ -199,6 +202,67 @@ class _InconclusiveStop(Exception):
 
 def _parse_date(text: str) -> date:
     return date.fromisoformat(text[:10])
+
+
+def _in_sample_upper_bound(campaign: Campaign) -> date:
+    """The last calendar day an in-sample dispatch may ever reach,
+    honoring this codebase's HALF-OPEN `[train_start_utc, oos_start_utc)`
+    convention (see `walk_forward_gate`/`sensitivity_gate`/
+    `optimization_gate`'s own confinement bounds) -- the EARLIER of
+    `campaign.train_end_utc`'s own calendar day and the calendar day
+    STRICTLY BEFORE `campaign.oos_start_utc`'s own calendar day
+    (Judgment Day Phase-9 consolidated audit, item 1). FOUR call sites
+    use this SAME helper: `_step_smoke_test_passed()` (the real,
+    full-window in-sample backtest), `_step_backtested()` (the
+    optimization grid dispatch), `_step_compiled()` (the smoke-test
+    clamped prefix), and `_step_walk_forward_passed()` (the sensitivity
+    grid dispatch, item 10 -- the identical sibling shape).
+
+    `_parse_date()` truncates every campaign boundary to a calendar
+    `date` -- for the standard adjacent-window campaign shape
+    (`train_end_utc`'s calendar day == `oos_start_utc`'s calendar day),
+    passing `to_date=train_end`/`evaluation_to_utc=train_end.isoformat()`
+    straight through used to (a) let the optimization backtest's
+    day-INCLUSIVE `to_date` bleed one day into OOS territory, AND (b)
+    get that same evaluation window rejected by `optimization_gate`'s
+    own `eval_to >= oos_start` guard with `OptimizationEvidenceError`,
+    permanently wedging the candidate at `BACKTESTED` (`Optimization
+    EvidenceError` classifies `NONRETRYABLE_INCONCLUSIVE`, so every
+    retry hit the exact same deterministic rejection). Clamping to a
+    real gap before `oos_start` -- never merely `train_end` -- closes
+    both at once.
+
+    Fail-closed floor at `train_start` (Judgment Day Phase-9
+    consolidated audit ROUND 2, item R1 -- a regression this helper's
+    own first pass introduced, confirmed by four independent reviewers):
+    `min(train_end, oos_start - 1 day)` alone can return a date STRICTLY
+    BEFORE `train_start` whenever `oos_start`'s calendar day is <=
+    `train_start`'s (e.g. the degenerate single-day
+    `train_start == train_end == oos_start` shape, never validated at
+    campaign-creation time) -- an INVERTED window (`from_date >
+    to_date`) would then be dispatched straight to `deps.run_backtest_fn`
+    BEFORE any gate's own inversion guard ever sees it (a real terminal
+    dispatch wasted, and `_step_compiled()`'s smoke step could persist a
+    bogus `CANDIDATE_REJECTED` from a nonsensical window instead of
+    failing closed on the caller's own malformed campaign). Raises
+    `InputBindingError` immediately instead -- a campaign whose in-sample
+    window collapses below its own start is a caller/config error that
+    must propagate unchanged, never be silently dispatched (mirrors
+    every other caller-binding refusal in this module)."""
+    train_start = _parse_date(campaign.train_start_utc)
+    train_end = _parse_date(campaign.train_end_utc)
+    oos_start = _parse_date(campaign.oos_start_utc)
+    is_upper = min(train_end, oos_start - timedelta(days=1))
+    if is_upper < train_start:
+        raise InputBindingError(
+            f"campaign {campaign.campaign_id!r}'s in-sample upper bound "
+            f"({is_upper.isoformat()!r}, derived from train_end_utc "
+            f"{campaign.train_end_utc!r} and oos_start_utc "
+            f"{campaign.oos_start_utc!r}) is before its own train_start_utc "
+            f"({campaign.train_start_utc!r}) -- refusing to dispatch an "
+            "inverted in-sample window"
+        )
+    return is_upper
 
 
 def _parse_datetime(text: str) -> datetime:
@@ -328,6 +392,54 @@ def _step_generated(
             "pair"
         )
 
+    # Research-tree confinement (Judgment Day Phase-9 consolidated audit,
+    # item 6 -> ROUND 2 item R5, now implemented): `artifacts.mq5_path`/
+    # `ex5_path` are suffix- and sibling-checked above, but an
+    # OUT-OF-TREE `mq5_path` reaching `deps.compile_ea_fn` has a real
+    # destructive consequence, not merely a confinement gap -- the real
+    # `compile_ea()`'s pre-launch cleanup unconditionally unlinks
+    # `mq5_path.with_suffix(".ex5")` (`ex5_path.unlink(missing_ok=True)`)
+    # BEFORE ever spawning MetaEditor, so an out-of-tree `mq5_path`
+    # would delete an ARBITRARY sibling `.ex5` file outside the research
+    # tree entirely. `approved.path` IS available at this call site (no
+    # new state needed, unlike `ApprovedTarget`'s absent
+    # `research_prefix` attribute) -- both paths must resolve
+    # (`os.path.realpath`, lexical, never requires the file to exist,
+    # mirroring `compile.py`'s own `_derive_metaeditor_target()` pattern)
+    # under `approved.path`'s OWN terminal directory tree, checked via
+    # `Path.is_relative_to` -- never merely a substring-prefix check,
+    # which a `..` segment could walk out of (mirrors `rtb.tester.guard`'s
+    # own lexically-canonicalized-first discipline).
+    #
+    # ROUND 3, item P1 (MUST, confirmed by two independent reviewers): the
+    # research-root side of this comparison must be `os.path.realpath`'d
+    # TOO, symmetrically with the artifact side -- comparing a
+    # realpath'd artifact against a NON-resolved `Path(approved.path)
+    # .parent` wrongly REJECTS a genuinely in-tree artifact whenever the
+    # terminal directory is itself reached through a junction/symlink (a
+    # real MT5 deployment pattern: redirecting the terminal directory to
+    # another drive) -- the artifact resolves to the link TARGET while
+    # the un-resolved root stays at the link's own path, so
+    # `is_relative_to` false-negatives even for a perfectly legitimate
+    # artifact. Both sides are now resolved through the SAME
+    # `os.path.realpath` call, never one resolved and the other raw.
+    research_root = Path(os.path.realpath(str(Path(approved.path).parent)))
+    for artifact_name, artifact_path in (
+        ("mq5_path", artifacts.mq5_path),
+        ("ex5_path", artifacts.ex5_path),
+    ):
+        real_path = Path(os.path.realpath(str(artifact_path)))
+        if not real_path.is_relative_to(research_root):
+            raise InputBindingError(
+                f"candidate {candidate.candidate_id!r}'s artifacts.{artifact_name} "
+                f"{artifact_path!r} (realpath {real_path!r}) does not resolve under "
+                f"approved terminal {approved.terminal_id!r}'s own directory tree "
+                f"{research_root!r} -- refusing to compile a source/artifact path "
+                "outside the research tree `approved` is confined to (compile_ea()'s "
+                "own pre-launch cleanup would otherwise delete an out-of-tree "
+                "artifact)"
+            )
+
     cwd = artifacts.jobs_cwd / "compile" if artifacts.jobs_cwd is not None else None
 
     try:
@@ -372,9 +484,16 @@ def _step_compiled(
     `phase-9-compile-smoke-front`): a SHORT mechanical sanity backtest
     over a CLAMPED PREFIX of the campaign's in-sample training window
     -- `to_date` is `train_start + configs.smoke.window_days`, capped at
-    `train_end` -- pure date arithmetic (no `now_fn`), so this window is
-    ALWAYS a prefix of the in-sample window, NEVER out-of-sample and
-    NEVER the full in-sample window either.
+    `_in_sample_upper_bound(campaign)` (Judgment Day Phase-9
+    consolidated audit, items 1/7 -- the same half-open-convention
+    ceiling `_step_backtested()` uses, strictly BEFORE `oos_start`, not
+    merely `train_end`) -- pure date arithmetic (no `now_fn`), so this
+    window is ALWAYS a prefix of the in-sample window, NEVER
+    out-of-sample. When `window_days` is >= the clamped in-sample span,
+    the clamp makes `to_date == _in_sample_upper_bound(campaign)`, i.e.
+    the FULL clamped in-sample window (`SmokeConfig`'s own documented
+    behavior, models.py) -- this is a legitimate, intended outcome for a
+    short campaign, not a bug.
 
     Deliberately does NOT call `ingest_report()` -- see
     `record_smoke_result()`'s own docstring. Result recorded via
@@ -385,8 +504,10 @@ def _step_compiled(
     `RETRYABLE` (unchanged classification) -> bounded retry ->
     `INCONCLUSIVE`, no new classification needed here."""
     train_start = _parse_date(campaign.train_start_utc)
-    train_end = _parse_date(campaign.train_end_utc)
-    to_date = min(train_start + timedelta(days=configs.smoke.window_days), train_end)
+    to_date = min(
+        train_start + timedelta(days=configs.smoke.window_days),
+        _in_sample_upper_bound(campaign),
+    )
     cwd = artifacts.jobs_cwd / "smoke" if artifacts.jobs_cwd is not None else None
 
     report_path = deps.run_backtest_fn(
@@ -425,6 +546,14 @@ def _step_smoke_test_passed(
     now_fn: Callable[[], str],
     deps: TesterDeps,
 ) -> None:
+    """Drive `SMOKE_TEST_PASSED -> BACKTESTED`: the real, FULL in-sample
+    backtest -- `to_date` is `_in_sample_upper_bound(campaign)` (Judgment
+    Day Phase-9 consolidated audit, item 10 -- the same half-open-
+    convention ceiling `_step_backtested()`/`_step_compiled()` use,
+    strictly BEFORE `oos_start`, not merely `train_end`), so this
+    dispatch's own real backtested trades can never include OOS-window
+    data for the standard adjacent-window campaign shape (`train_end_utc`'s
+    calendar day == `oos_start_utc`'s own calendar day)."""
     cwd = artifacts.jobs_cwd / "insample" if artifacts.jobs_cwd is not None else None
     report_path = deps.run_backtest_fn(
         approved,
@@ -432,7 +561,7 @@ def _step_smoke_test_passed(
         symbol=artifacts.symbol,
         period=artifacts.period,
         from_date=_parse_date(campaign.train_start_utc),
-        to_date=_parse_date(campaign.train_end_utc),
+        to_date=_in_sample_upper_bound(campaign),
         inputs=params,
         cwd=cwd,
         **artifacts.backtest_kwargs,
@@ -463,10 +592,13 @@ def _step_backtested(
     effective params -- always its original `params_json` at this entry
     state, since no optimization pass has been recorded yet),
     dispatch `run_optimization()` bound to the campaign's IN-SAMPLE
-    training window (`train_start_utc`/`train_end_utc`) via the SAME
-    injectable `deps.run_backtest_fn`/`deps.parse_report_fn` seam every
-    other step uses -- NEVER `oos_start_utc`/`oos_end_utc` -- then
-    `evaluate_optimization_gate()`, the sole sanctioned writer of
+    training window (`train_start_utc` .. `_in_sample_upper_bound()`,
+    Judgment Day Phase-9 consolidated audit, item 1 -- strictly BEFORE
+    `oos_start_utc`, never merely `train_end_utc`, honoring this
+    codebase's half-open `[train_start_utc, oos_start_utc)` convention)
+    via the SAME injectable `deps.run_backtest_fn`/`deps.parse_report_fn`
+    seam every other step uses -- NEVER `oos_start_utc`/`oos_end_utc` --
+    then `evaluate_optimization_gate()`, the sole sanctioned writer of
     `OPTIMIZED`.
 
     `base_params=params` is threaded straight into `run_optimization()`
@@ -477,7 +609,7 @@ def _step_backtested(
     reconstruction that could silently disagree for a non-dyadic
     fractional axis (e.g. `base=0.1`, `step=0.7`)."""
     train_start = _parse_date(campaign.train_start_utc)
-    train_end = _parse_date(campaign.train_end_utc)
+    is_upper = _in_sample_upper_bound(campaign)
     grid = generate_optimization_grid(params, configs.optimization)
     cwd = artifacts.jobs_cwd / "optimization" if artifacts.jobs_cwd is not None else None
     result = run_optimization(
@@ -489,7 +621,7 @@ def _step_backtested(
         symbol=artifacts.symbol,
         period=artifacts.period,
         from_date=train_start,
-        to_date=train_end,
+        to_date=is_upper,
         run_backtest_fn=deps.run_backtest_fn,
         parse_report_fn=deps.parse_report_fn,
         cwd=cwd,
@@ -502,7 +634,7 @@ def _step_backtested(
         result=result,
         config=configs.optimization,
         evaluation_from_utc=train_start.isoformat(),
-        evaluation_to_utc=train_end.isoformat(),
+        evaluation_to_utc=is_upper.isoformat(),
         usage=usage,
         now_utc=now_fn(),
     )
@@ -522,6 +654,39 @@ def _step_optimized(
     now_fn: Callable[[], str],
     deps: TesterDeps,
 ) -> int:
+    """Drive `OPTIMIZED -> OUT_OF_SAMPLE_PASSED`: dispatch the ONE
+    locked-OOS backtest, then `record_oos_result()` -- the sole
+    sanctioned writer of that write-once look (`rtb.campaign.service`).
+
+    Pre-checks the campaign's OOS lock BEFORE dispatching/ingesting
+    (Judgment Day Phase-9 consolidated audit, item 5): `record_oos_
+    result()`'s own write-once guard only fires AFTER this function's
+    `deps.run_backtest_fn()`/`ingest_report()` calls have already
+    durably persisted a fresh backtest + deals for a SECOND candidate
+    against a campaign whose one look is already locked by a DIFFERENT
+    candidate -- a research-integrity leak (extra persisted evidence for
+    a look that will never count), even though the candidate's own
+    `state` is correctly left unchanged. Failing closed HERE, before any
+    backtest/ingest happens, refuses with the SAME `OOSWriteOnceViolation
+    Error` `record_oos_result()` itself would raise -- this is a
+    defense-in-depth pre-check, not a replacement for that guard (a
+    concurrent write between this check and the dispatch below is still
+    caught by `record_oos_result()`'s own fresh re-read). The SAME-
+    candidate resume path (a retry re-entering `_step_optimized()` for
+    the candidate that already owns the lock, or one that legitimately
+    has none yet) is untouched: only a DIFFERENT candidate's lock blocks
+    dispatch."""
+    existing_oos = OOSResultRepository(conn).get(campaign.id)
+    if existing_oos is not None and existing_oos.candidate_id != candidate.id:
+        raise OOSWriteOnceViolationError(
+            f"campaign {campaign.campaign_id!r} already has a recorded oos_results "
+            f"row for a DIFFERENT candidate (row candidate id {existing_oos.candidate_id!r}, "
+            f"this candidate {candidate.candidate_id!r} row id {candidate.id!r}): refusing to "
+            "dispatch or ingest a second OOS backtest before the write-once lock would "
+            "refuse it anyway -- the locked out-of-sample window may be evaluated at most "
+            "once per campaign"
+        )
+
     cwd = artifacts.jobs_cwd / "oos" if artifacts.jobs_cwd is not None else None
     report_path = deps.run_backtest_fn(
         approved,
@@ -605,10 +770,24 @@ def _step_walk_forward_passed(
     now_fn: Callable[[], str],
     deps: TesterDeps,
 ) -> None:
+    """Drive `WALK_FORWARD_PASSED -> SENSITIVITY_PASSED`: dispatch the
+    OAT sensitivity grid bound to the campaign's IN-SAMPLE training
+    window (`train_start_utc` .. `_in_sample_upper_bound()`, Judgment
+    Day Phase-9 consolidated audit, item 10 -- the SAME sibling fix as
+    item 1's `_step_backtested()`: this dispatch used `train_end_utc`
+    directly as `to_date`/`evaluation_to_utc`, which -- for the standard
+    adjacent-window campaign shape (`train_end_utc`'s calendar day ==
+    `oos_start_utc`'s own calendar day) -- both bled one day into OOS
+    territory on the backtest dispatch AND got that same evaluation
+    window rejected by `evaluate_sensitivity_gate`'s own `eval_to >=
+    oos_start` confinement guard with `SensitivityEvidenceError`,
+    identically wedging the candidate at `WALK_FORWARD_PASSED` the way
+    the un-clamped optimization dispatch wedged `BACKTESTED`), strictly
+    BEFORE `oos_start`, never merely `train_end`."""
     grid = generate_perturbation_grid(params, configs.sensitivity)
     cwd = artifacts.jobs_cwd / "sens" if artifacts.jobs_cwd is not None else None
     train_start = _parse_date(campaign.train_start_utc)
-    train_end = _parse_date(campaign.train_end_utc)
+    is_upper = _in_sample_upper_bound(campaign)
     result = run_sensitivity(
         approved,
         artifacts.ex5_path,
@@ -617,7 +796,7 @@ def _step_walk_forward_passed(
         symbol=artifacts.symbol,
         period=artifacts.period,
         from_date=train_start,
-        to_date=train_end,
+        to_date=is_upper,
         run_backtest_fn=deps.run_backtest_fn,
         parse_report_fn=deps.parse_report_fn,
         cwd=cwd,
@@ -630,7 +809,7 @@ def _step_walk_forward_passed(
         result=result,
         config=configs.sensitivity,
         evaluation_from_utc=train_start.isoformat(),
-        evaluation_to_utc=train_end.isoformat(),
+        evaluation_to_utc=is_upper.isoformat(),
         max_neighbor_profit_degradation=configs.sensitivity.max_neighbor_profit_degradation,
         usage=usage,
         now_utc=now_fn(),

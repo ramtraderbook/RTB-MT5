@@ -386,6 +386,34 @@ class TestCompileErrorsSurfacedFromLogs:
                 timeout=30,
             )
 
+    def test_incomplete_log_with_no_summary_and_no_error_lines_is_launch_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Judgment Day Phase-9 consolidated audit, item 4: a readable
+        log lacking BOTH the "0 errors" summary line AND any extracted
+        error line (an empty/truncated/mid-write-crashed log) is an
+        ENVIRONMENT fault, not a genuine candidate defect -- a
+        malformed strategy's own source always yields a log WITH error
+        lines. Must raise `CompileLaunchError` (transient, retryable),
+        never the terminal base `CompileError`."""
+        _identity_realpath(monkeypatch)
+        approved = _approved()
+        mq5_path = tmp_path / "MyEA.mq5"
+        fake_runner = FakeCompileRunner(
+            log_content="MetaEditor started...\n",  # neither summary nor error line
+            write_ex5=False,
+        )
+
+        with pytest.raises(CompileLaunchError):
+            tester_compile.compile_ea(
+                approved,
+                mq5_path,
+                runner=fake_runner,
+                cwd=tmp_path / "job",
+                research_prefix=_RESEARCH_PREFIX,
+                timeout=30,
+            )
+
 
 class TestSuccessDetectionRequiresGenuineSummaryLine:
     """M1 (apply `phase-2-concurrency-hardening`), re-anchored in R2-1

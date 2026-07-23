@@ -112,8 +112,55 @@ class OptimizationResult:
 
     def to_json(self) -> str:
         """Compact, deterministic JSON serialization (byte-identical
-        replay across two equal constructions)."""
-        return json.dumps(self.to_dict(), separators=(",", ":"))
+        replay across two equal constructions).
+
+        Sanitizes non-finite (NaN/inf) `net_profit`/`max_drawdown`
+        values inside `point_results`, non-finite `scores` entries, AND
+        a non-finite `best_score`, to JSON `null` BEFORE serializing
+        with `allow_nan=False` (Judgment Day Phase-9 consolidated audit
+        ROUND 2, item R3, sibling of item 8's `_scores_json` treatment
+        in `rtb.campaign.optimization_gate`; `best_score` sanitization
+        added ROUND 3, item P2) -- `point_results` metrics are ordinary
+        `BacktestReport.metrics`-derived floats, never guaranteed finite
+        by any upstream guard, so a corrupted/degenerate metric would
+        otherwise persist a bare `NaN`/`Infinity` token (invalid strict
+        JSON, no RFC 8259 parser accepts it). `build_optimization_
+        result()`'s own selection logic guarantees `best_score` is
+        finite for any result IT constructs -- but `OptimizationResult`
+        is a plain public frozen dataclass, directly constructible (or
+        `dataclasses.replace()`-able) by any caller, so `best_score`
+        alone is NOT universally guaranteed finite the way this
+        method's own docstring claim requires; sanitizing it too closes
+        that gap. Sanitizing FIRST makes `allow_nan=False` UNREACHABLE
+        in normal operation -- a fail-loud tripwire, never a live raise
+        path that could break a caller's own error-handling contract
+        (mirrors the caller-side-guard lesson `rtb.analytics.baseline.
+        BaselineComparison.to_json()`'s own docstring documents: that
+        sibling method deliberately does NOT flip `allow_nan=False` on
+        an UN-sanitized payload, precisely because doing so there
+        converted a correctly-handled outcome into an uncaught crash;
+        sanitizing here first avoids that exact trap)."""
+        payload = self.to_dict()
+        payload["point_results"] = [
+            {
+                **entry,
+                "net_profit": (
+                    entry["net_profit"] if math.isfinite(entry["net_profit"]) else None
+                ),
+                "max_drawdown": (
+                    entry["max_drawdown"] if math.isfinite(entry["max_drawdown"]) else None
+                ),
+            }
+            for entry in payload["point_results"]
+        ]
+        payload["scores"] = [
+            score if (score is None or math.isfinite(score)) else None
+            for score in payload["scores"]
+        ]
+        payload["best_score"] = (
+            payload["best_score"] if math.isfinite(payload["best_score"]) else None
+        )
+        return json.dumps(payload, allow_nan=False, separators=(",", ":"))
 
 
 def build_optimization_result(
@@ -130,9 +177,28 @@ def build_optimization_result(
     calling this.
 
     Raises `OptimizationGridError` -- a typed, fail-closed error -- if
-    `point_results` is empty, or if `grid_points` and `point_results` do
-    not have the same length (mirrors `rtb.sensitivity.models.
-    build_sensitivity_result()`'s length-correspondence hardening).
+    `point_results` is empty, if `grid_points` and `point_results` do not
+    have the same length (mirrors `rtb.sensitivity.models.
+    build_sensitivity_result()`'s length-correspondence hardening), or if
+    any `point_results[i]` does not carry the SAME `index`/`offsets`
+    identity as `grid_points[i]` (Judgment Day Phase-9 consolidated
+    audit, item 3): selection below indexes `grid_points[best_index]`
+    positionally while its SCORE comes from the caller-supplied
+    `point_results` tuple -- a length match alone does not guarantee the
+    two sequences are actually POSITION-aligned to the same points; a
+    permuted or mislabeled `point_results` could otherwise silently
+    select the wrong grid point's params for the right point's score.
+    This guard certifies SELECTION consistency ONLY -- it cannot verify
+    METRIC provenance (that `point_results[i]`'s `net_profit`/
+    `max_drawdown`/`total_trades` genuinely came from backtesting
+    `grid_points[i]`'s own `params`, which would require re-running the
+    backtest itself, not merely comparing already-supplied data). The
+    sole production caller of this function (`rtb.orchestrator.driver.
+    _step_backtested()`, via `rtb.optimization.runner.run_optimization()`)
+    is trusted to construct `point_results` in the SAME order it
+    dispatched `grid_points`; `rtb.campaign.optimization_gate`'s own
+    aggregate-recompute guard independently re-derives this same result
+    from a caller-supplied `OptimizationResult` before ever trusting it.
 
     Raises `NoSelectablePointError` if every point's `objective(result)`
     is `None` -- zero selectable points, no best point can be chosen.
@@ -166,6 +232,22 @@ def build_optimization_result(
             f"{len(point_results)} point result(s) -- refusing to aggregate a "
             "structurally inconsistent grid"
         )
+
+    for position, (grid_point, point_result) in enumerate(
+        zip(grid_points, point_results, strict=True)
+    ):
+        if (
+            point_result.index != grid_point.index
+            or dict(point_result.offsets) != dict(grid_point.offsets)
+        ):
+            raise OptimizationGridError(
+                f"build_optimization_result(): point_results[{position}] "
+                f"(index={point_result.index!r}, offsets={dict(point_result.offsets)!r}) does "
+                f"not match grid_points[{position}] (index={grid_point.index!r}, "
+                f"offsets={dict(grid_point.offsets)!r}) -- refusing to aggregate a "
+                "permuted or mislabeled point_results sequence (this would otherwise "
+                "select a DIFFERENT grid point's params for this position's score)"
+            )
 
     scores: tuple[float | None, ...] = tuple(objective(result) for result in point_results)
     selectable = [

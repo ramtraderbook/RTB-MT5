@@ -59,10 +59,14 @@ A log reporting errors (any line containing "error", excluding the
 "0 errors" summary line itself) raises the base `CompileError`,
 surfacing those lines in the exception message — the one genuine,
 log-reported candidate defect. Every other verification failure here —
-no log produced at all, the log unreadable, or a clean "0 errors" log
-with a missing `.ex5` — is an ENVIRONMENT/infrastructure fault, never
-something the candidate's own source could cause, and raises
-`CompileLaunchError` (transient, retryable) instead (change
+no log produced at all, the log unreadable, a clean "0 errors" log
+with a missing `.ex5`, or a log lacking BOTH the "0 errors" summary AND
+any extracted error line (an empty/truncated/mid-write-crashed log,
+change `phase-9-compile-smoke-front` follow-up, Judgment Day Phase-9
+consolidated audit item 4) — is an ENVIRONMENT/infrastructure fault,
+never something the candidate's own source could cause (a genuinely
+malformed strategy's own source ALWAYS yields a log WITH error lines),
+and raises `CompileLaunchError` (transient, retryable) instead (change
 `phase-9-compile-smoke-front`).
 """
 
@@ -205,15 +209,18 @@ def compile_ea(
     complete cleanly — caught here and re-raised with context, never
     leaked undocumented), MetaEditor produced no log at all, the
     produced log could not be read (corrupt/undecodable, or deleted
-    mid-race), or a clean "0 errors" log with the expected `.ex5`
-    missing (vanished post-clean-compile). Raises the base
-    `CompileError` ONLY when the compile log itself reports errors —
-    the one genuine, log-reported candidate defect; a malformed
-    strategy's own source always yields a log WITH error lines, so
-    every other verification gap above cannot be caused by the
-    candidate itself and is retried instead of rejected (spec
-    `ea-compilation`, requirements "Successful compile verifies .ex5
-    produced" and "Compile errors surfaced from logs"). Raises
+    mid-race), a clean "0 errors" log with the expected `.ex5` missing
+    (vanished post-clean-compile), or a log lacking BOTH the "0 errors"
+    summary AND any extracted error line (an empty/truncated/mid-write-
+    crashed log, Judgment Day Phase-9 consolidated audit item 4). Raises
+    the base `CompileError` ONLY when the compile log itself reports
+    errors (at least one extracted error line) — the one genuine,
+    log-reported candidate defect; a malformed strategy's own source
+    always yields a log WITH error lines, so every other verification
+    gap above cannot be caused by the candidate itself and is retried
+    instead of rejected (spec `ea-compilation`, requirements
+    "Successful compile verifies .ex5 produced" and "Compile errors
+    surfaced from logs"). Raises
     `GuardRefusal` if the derived MetaEditor path fails its
     research-prefix re-check before anything is spawned (`runner.run`
     is never invoked in that case).
@@ -338,9 +345,27 @@ def compile_ea(
 
     if not _ZERO_ERRORS_SUMMARY_LINE_PATTERN.search(log_content):
         error_lines = _extract_error_lines(log_content)
+        if not error_lines:
+            # Change `phase-9-compile-smoke-front` follow-up (Judgment Day
+            # Phase-9 consolidated audit, item 4): a log with NEITHER a
+            # "0 errors" summary NOR any extracted error line is not
+            # trustworthy evidence of a genuine candidate defect -- a
+            # malformed strategy's own source ALWAYS yields a log WITH
+            # error lines (module docstring's "Success detection"
+            # section), so an empty/truncated/mid-write-crashed log here
+            # is an ENVIRONMENT fault, exactly like the missing-log and
+            # missing-.ex5 cases below, and must be retried, never
+            # terminally reject the candidate.
+            raise CompileLaunchError(
+                f"compile log for {mq5_path!r} reported neither a genuine "
+                '"0 errors" summary line nor any extracted error line -- an '
+                "incomplete/untrustworthy log cannot verify the compile "
+                "outcome, and cannot be caused by the candidate's own source "
+                "(which always yields error lines when it genuinely fails to "
+                "compile)"
+            )
         raise CompileError(
-            f"compile of {mq5_path!r} reported errors:\n"
-            + "\n".join(error_lines or [log_content.strip()])
+            f"compile of {mq5_path!r} reported errors:\n" + "\n".join(error_lines)
         )
 
     if not ex5_path.exists():

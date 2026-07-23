@@ -26,7 +26,7 @@ from types import SimpleNamespace
 import pytest
 
 from rtb.campaign import machine
-from rtb.campaign.errors import CampaignClosedError
+from rtb.campaign.errors import CampaignClosedError, OOSWriteOnceViolationError
 from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.montecarlo_gate import evaluate_monte_carlo_gate
 from rtb.campaign.optimization_gate import evaluate_optimization_gate
@@ -41,7 +41,11 @@ from rtb.optimization.grid import generate_optimization_grid
 from rtb.optimization.models import OptimizationPointResult, build_optimization_result
 from rtb.optimization.objective import objective_from_config
 from rtb.orchestrator.driver import run_candidate_pipeline
-from rtb.orchestrator.errors import OrchestratorError, UnsupportedEntryStateError
+from rtb.orchestrator.errors import (
+    InputBindingError,
+    OrchestratorError,
+    UnsupportedEntryStateError,
+)
 from rtb.orchestrator.models import (
     CandidateArtifacts,
     OutcomeKind,
@@ -808,6 +812,61 @@ def test_optimized_step_ingests_oos_and_threads_backtest_id(conn: sqlite3.Connec
     assert fake.calls[0].inputs != _PARAMS
 
 
+def test_oos_pre_check_refuses_second_candidate_before_any_dispatch(
+    conn: sqlite3.Connection,
+) -> None:
+    """Judgment Day Phase-9 consolidated audit, item 5 (MED): a
+    campaign whose ONE OOS look is already locked by a DIFFERENT
+    candidate must be refused BEFORE `_step_optimized()` ever
+    dispatches/ingests a second OOS backtest -- `record_oos_result()`'s
+    own write-once guard alone only fires AFTER that dispatch/ingest
+    already durably persisted a fresh backtest + deals for the second
+    candidate against a look that will never count, a research-
+    integrity leak. `_step_optimized()` must now pre-check the lock and
+    fail closed with the SAME `OOSWriteOnceViolationError`, with ZERO
+    tester calls and no candidate-state mutation."""
+    campaign = _make_campaign(conn, campaign_id="camp_oos_lock")
+    strategy = _register_strategy(conn, strategy_id="strat_oos_lock", magic=930010)
+    candidate_a = _make_candidate(
+        conn, campaign=campaign, candidate_id="cand_oos_lock_a", strategy=strategy
+    )
+    candidate_b = _make_candidate(
+        conn, campaign=campaign, candidate_id="cand_oos_lock_b", strategy=strategy
+    )
+    candidate_a, _ = _advance_candidate(
+        conn, campaign=campaign, candidate=candidate_a, strategy=strategy,
+        target=CandidateState.OPTIMIZED,
+    )
+    candidate_b, _ = _advance_candidate(
+        conn, campaign=campaign, candidate=candidate_b, strategy=strategy,
+        target=CandidateState.OPTIMIZED,
+    )
+
+    # Lock the campaign's ONE OOS look under candidate A alone -- a
+    # real, PASSED ingested backtest, so the campaign stays ACTIVE (a
+    # failed look would reject the campaign, masking the guard this
+    # test targets behind an unrelated CampaignClosedError).
+    now = _now_fn_factory(start="2020-05-01T00:00:00Z")
+    binding = StrategyBinding(
+        strategy_id=strategy.strategy_id, version=strategy.version,
+        magic_number=strategy.magic_number, symbol="EURUSD", timeframe="M15",
+    )
+    ingest = ingest_report(conn, _make_profitable_report(), binding, ingested_at_utc=now())
+    record_oos_result(
+        conn, campaign=campaign, candidate=candidate_a, usage=_SAFE_USAGE, passed=True,
+        backtest_id=ingest.backtest_id, metrics_json="{}", now_utc=now(),
+    )
+
+    fake = FakeTester([_make_profitable_report()])
+
+    with pytest.raises(OOSWriteOnceViolationError):
+        _run(conn, campaign=campaign, candidate=candidate_b, strategy=strategy, deps=fake.deps())
+
+    assert fake.calls == []
+    reloaded_b = CandidateRepository(conn).get(candidate_b.candidate_id)
+    assert reloaded_b.state == CandidateState.OPTIMIZED.value
+
+
 def test_out_of_sample_passed_step_runs_real_walk_forward(conn: sqlite3.Connection) -> None:
     campaign, candidate, strategy, oos_backtest_id = _setup(
         conn, name="oos", entry_state=CandidateState.OUT_OF_SAMPLE_PASSED
@@ -1193,3 +1252,222 @@ def test_stale_campaign_snapshot_does_not_mask_rejection_before_optimized_step(
 def test_retry_policy_rejects_non_positive_max_attempts() -> None:
     with pytest.raises(OrchestratorError):
         RetryPolicy(max_attempts=0)
+
+
+@pytest.mark.parametrize("bad", [float("nan"), 1.5, True])
+def test_retry_policy_rejects_non_int_max_attempts(bad: object) -> None:
+    """Judgment Day Phase-9 consolidated audit, item 2a: a bare `< 1`
+    check lets `float('nan')` silently construct here (`nan < 1` is
+    `False`), which then also disables every downstream `attempts >=
+    retry_policy.max_attempts` comparison in `_run_with_retry()` --
+    fail-open into unbounded retries. Must fail closed on any non-int
+    (including a float that happens to be an integer value, and `bool`,
+    an `int` subclass but not a genuine count) at construction."""
+    with pytest.raises(OrchestratorError):
+        RetryPolicy(max_attempts=bad)  # type: ignore[arg-type]
+
+
+# --- Phase 6: IS/OOS window boundary (Judgment Day Phase-9 consolidated -
+# audit, item 1) -----------------------------------------------------------
+
+
+def _make_campaign_adjacent_is_oos(conn: sqlite3.Connection, *, campaign_id: str) -> Campaign:
+    """A campaign whose `train_end_utc` calendar day equals its
+    `oos_start_utc` calendar day -- the standard adjacent-window shape
+    that previously wedged an honest `_step_backtested()` dispatch."""
+    return CampaignRepository(conn).create(
+        campaign_id=campaign_id,
+        spec_json="{}",
+        limits=_GENEROUS_LIMITS,
+        train_start_utc="2020-01-01T00:00:00Z",
+        train_end_utc="2020-06-30T00:00:00Z",
+        validation_start_utc="2020-06-30T00:00:00Z",
+        validation_end_utc="2020-06-30T00:00:00Z",
+        oos_start_utc="2020-06-30T00:00:00Z",
+        oos_end_utc="2021-01-01T00:00:00Z",
+        created_at_utc="2020-01-01T00:00:00Z",
+    )
+
+
+def test_backtested_step_with_adjacent_is_oos_window_does_not_wedge(
+    conn: sqlite3.Connection,
+) -> None:
+    """Judgment Day Phase-9 consolidated audit, items 1 + 10 (HIGH): a
+    campaign whose `train_end_utc` calendar day equals `oos_start_utc`'s
+    own calendar day (the standard adjacent-window shape, as in
+    `test_optimization_gate.py`'s own fixtures) previously drove BOTH
+    the optimization backtest's `to_date`/`evaluation_to_utc`
+    (`_step_backtested()`, item 1) AND the walk-forward -> sensitivity
+    backtest's `to_date`/`evaluation_to_utc` (`_step_walk_forward_
+    passed()`, item 10, the identical sibling shape) straight through as
+    `train_end` (== `oos_start`) -- 1-day OOS bleed on each backtest
+    dispatch, AND each evaluation window got rejected by its own gate's
+    `eval_to >= oos_start` confinement guard (`OptimizationEvidenceError`
+    / `SensitivityEvidenceError`), classified `NONRETRYABLE_INCONCLUSIVE`
+    -- permanently wedging the candidate at `BACKTESTED` /
+    `WALK_FORWARD_PASSED` respectively on every retry. Both dispatches
+    must now clamp strictly before `oos_start`, so the pipeline drives
+    ALL THE WAY through `OPTIMIZED` -> `OUT_OF_SAMPLE_PASSED` ->
+    `WALK_FORWARD_PASSED` -> `SENSITIVITY_PASSED` -> `MONTE_CARLO_PASSED`
+    -> `APPROVED_FOR_DEMO` cleanly for this adjacent-window campaign,
+    with every in-sample-window dispatch's `to_date` strictly before
+    `oos_start`."""
+    campaign = _make_campaign_adjacent_is_oos(conn, campaign_id="camp_adjacent")
+    strategy = _register_strategy(conn, strategy_id="strat_adjacent", magic=930001)
+    candidate = _make_candidate(
+        conn, campaign=campaign, candidate_id="cand_adjacent", strategy=strategy
+    )
+    candidate, _ = _advance_candidate(
+        conn, campaign=campaign, candidate=candidate, strategy=strategy,
+        target=CandidateState.BACKTESTED,
+    )
+    assert candidate.state == CandidateState.BACKTESTED.value
+    # calls 0..2: the real optimization grid; call 3: OOS; calls
+    # 4..(4+n_folds-1): the real walk-forward folds; everything after:
+    # the real sensitivity grid, then the normal zero-drawdown report,
+    # repeated forever (Monte Carlo / package freeze dispatch no
+    # further backtests).
+    fake = FakeTester(
+        [_optimization_probe_report()] * _OPTIMIZATION_GRID_SIZE + [_make_profitable_report()]
+    )
+
+    outcome = _run(
+        conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps()
+    )
+
+    assert outcome.kind is OutcomeKind.APPROVED
+    rows = OptimizationResultRepository(conn).list_for_candidate(candidate.id)
+    assert len(rows) == 1
+    assert rows[0].passed is True
+    wf = WalkForwardResultRepository(conn).get(candidate.id)
+    assert wf is not None
+    assert wf.passed is True
+    sensitivity = SensitivityResultRepository(conn).get(candidate.id)
+    assert sensitivity is not None
+    assert sensitivity.passed is True
+
+    oos_start = date(2020, 6, 30)
+    grid_calls = fake.calls[:_OPTIMIZATION_GRID_SIZE]
+    assert len(grid_calls) == _OPTIMIZATION_GRID_SIZE
+    assert all(call.to_date < oos_start for call in grid_calls)
+    n_folds = WalkForwardConfig().n_folds
+    sensitivity_grid_start = _OPTIMIZATION_GRID_SIZE + 1 + n_folds  # + 1 OOS call
+    sensitivity_calls = fake.calls[sensitivity_grid_start:]
+    assert sensitivity_calls  # the sensitivity grid genuinely dispatched
+    assert all(call.to_date < oos_start for call in sensitivity_calls)
+
+
+def _make_campaign_degenerate_single_day(conn: sqlite3.Connection, *, campaign_id: str) -> Campaign:
+    """A campaign whose in-sample window has already collapsed to a
+    single day (`train_start_utc == train_end_utc == oos_start_utc`,
+    never validated at campaign-creation time) -- Judgment Day Phase-9
+    consolidated audit ROUND 2, item R1: `_in_sample_upper_bound()`'s
+    own `min(train_end, oos_start - 1 day)` computation, un-floored,
+    returns a date STRICTLY BEFORE `train_start` for this exact shape."""
+    return CampaignRepository(conn).create(
+        campaign_id=campaign_id,
+        spec_json="{}",
+        limits=_GENEROUS_LIMITS,
+        train_start_utc="2020-06-30T00:00:00Z",
+        train_end_utc="2020-06-30T00:00:00Z",
+        validation_start_utc="2020-06-30T00:00:00Z",
+        validation_end_utc="2020-06-30T00:00:00Z",
+        oos_start_utc="2020-06-30T00:00:00Z",
+        oos_end_utc="2021-01-01T00:00:00Z",
+        created_at_utc="2020-01-01T00:00:00Z",
+    )
+
+
+def test_backtested_step_with_degenerate_single_day_window_raises_input_binding_error(
+    conn: sqlite3.Connection,
+) -> None:
+    """Judgment Day Phase-9 consolidated audit ROUND 2, item R1 (MUST):
+    a campaign whose in-sample window has collapsed below its own
+    `train_start` (the degenerate single-day
+    `train_start == train_end == oos_start` shape) must raise
+    `InputBindingError` from `_in_sample_upper_bound()` BEFORE any
+    tester dispatch -- never send an inverted `from_date > to_date`
+    window to `deps.run_backtest_fn`."""
+    campaign = _make_campaign_degenerate_single_day(conn, campaign_id="camp_degenerate")
+    strategy = _register_strategy(conn, strategy_id="strat_degenerate", magic=930030)
+    candidate = _make_candidate(
+        conn, campaign=campaign, candidate_id="cand_degenerate", strategy=strategy
+    )
+    candidate, _ = _advance_candidate(
+        conn, campaign=campaign, candidate=candidate, strategy=strategy,
+        target=CandidateState.BACKTESTED,
+    )
+    assert candidate.state == CandidateState.BACKTESTED.value
+    fake = FakeTester([_optimization_probe_report()])
+
+    with pytest.raises(InputBindingError):
+        _run(conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps())
+
+    assert fake.calls == []
+    reloaded = CandidateRepository(conn).get(candidate.candidate_id)
+    assert reloaded.state == CandidateState.BACKTESTED.value
+
+
+def _make_campaign_legit_single_day(conn: sqlite3.Connection, *, campaign_id: str) -> Campaign:
+    """A GENUINELY LEGITIMATE single-day in-sample window
+    (`train_start_utc == train_end_utc`), with `oos_start_utc` the very
+    NEXT calendar day (a real gap, not degenerate) -- Judgment Day
+    Phase-9 consolidated audit ROUND 3, item P3: `_in_sample_upper_
+    bound()`'s floor-at-`train_start` guard (item R1) must NOT reject
+    this shape -- `is_upper == train_end == train_start` is exactly
+    equal to, never before, `train_start`."""
+    return CampaignRepository(conn).create(
+        campaign_id=campaign_id,
+        spec_json="{}",
+        limits=_GENEROUS_LIMITS,
+        train_start_utc="2020-06-29T00:00:00Z",
+        train_end_utc="2020-06-29T00:00:00Z",
+        validation_start_utc="2020-06-29T00:00:00Z",
+        validation_end_utc="2020-06-29T00:00:00Z",
+        oos_start_utc="2020-06-30T00:00:00Z",
+        oos_end_utc="2021-01-01T00:00:00Z",
+        created_at_utc="2020-01-01T00:00:00Z",
+    )
+
+
+def test_backtested_step_with_legit_single_day_window_does_not_reject_boundary(
+    conn: sqlite3.Connection,
+) -> None:
+    """Judgment Day Phase-9 consolidated audit ROUND 3, item P3
+    (coverage, flagged by both judges as an untested boundary): a
+    campaign whose in-sample window is a genuinely legitimate single day
+    (`train_start_utc == train_end_utc`, with `oos_start_utc` the very
+    NEXT calendar day -- a real gap, not the degenerate `oos_start_utc
+    == train_start_utc` shape item R1 targets) must NOT raise
+    `InputBindingError` -- `_in_sample_upper_bound()` returns exactly
+    `train_end == train_start` (equal to, never before, the floor), and
+    the optimization grid dispatches with `to_date == train_end`."""
+    campaign = _make_campaign_legit_single_day(conn, campaign_id="camp_legit_single_day")
+    strategy = _register_strategy(conn, strategy_id="strat_legit_single_day", magic=930040)
+    candidate = _make_candidate(
+        conn, campaign=campaign, candidate_id="cand_legit_single_day", strategy=strategy
+    )
+    candidate, _ = _advance_candidate(
+        conn, campaign=campaign, candidate=candidate, strategy=strategy,
+        target=CandidateState.BACKTESTED,
+    )
+    assert candidate.state == CandidateState.BACKTESTED.value
+    fake = FakeTester(
+        [_optimization_probe_report()] * _OPTIMIZATION_GRID_SIZE
+        + [BacktestError("stop right after OPTIMIZED for this test's own scope")]
+    )
+
+    outcome = _run(
+        conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps(),
+        retry_policy=RetryPolicy(max_attempts=1),
+    )
+
+    assert outcome.kind is OutcomeKind.INCONCLUSIVE
+    assert outcome.stopped_at == CandidateState.OPTIMIZED.value
+    reloaded = CandidateRepository(conn).get(candidate.candidate_id)
+    assert reloaded.state == CandidateState.OPTIMIZED.value
+    single_day = date(2020, 6, 29)
+    grid_calls = fake.calls[:_OPTIMIZATION_GRID_SIZE]
+    assert len(grid_calls) == _OPTIMIZATION_GRID_SIZE
+    assert all(call.from_date == single_day for call in grid_calls)
+    assert all(call.to_date == single_day for call in grid_calls)  # to_date == train_end exactly

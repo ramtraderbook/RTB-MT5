@@ -139,19 +139,30 @@ def _now_fn_factory(start: str = "2020-03-01T00:00:00Z"):
     return _now
 
 
+_RESEARCH_TREE = "C:/MT5/Research-01"
+"""The fake research terminal's own directory tree -- `_approved_target()`'s
+`approved.path` canonicalizes to `{_RESEARCH_TREE}/terminal64.exe`, so
+`_artifacts()`'s default `mq5_path`/`ex5_path` are placed under this SAME
+tree (Judgment Day Phase-9 consolidated audit, item 6 -> ROUND 2 item R5):
+`_step_generated()`'s research-tree confinement check requires both to
+resolve under `approved.path`'s own parent directory."""
+
+
 def _approved_target():
     terminal = TerminalConfig(
-        id="research_01", path="C:/MT5/Research-01/terminal64.exe", mode=Mode.RESEARCH,
+        id="research_01", path=f"{_RESEARCH_TREE}/terminal64.exe", mode=Mode.RESEARCH,
         installed=True,
     )
     registry = TerminalRegistry([terminal])
     return approve(registry, "research_01")
 
 
-def _artifacts(*, mq5_path: Path | None = Path("fake.mq5")) -> CandidateArtifacts:
+def _artifacts(
+    *, mq5_path: Path | None = Path(f"{_RESEARCH_TREE}/fake.mq5")
+) -> CandidateArtifacts:
     return CandidateArtifacts(
-        ex5_path=Path("fake.ex5"), symbol="EURUSD", period="M15", code_sha256="c" * 64,
-        mq5_path=mq5_path,
+        ex5_path=Path(f"{_RESEARCH_TREE}/fake.ex5"), symbol="EURUSD", period="M15",
+        code_sha256="c" * 64, mq5_path=mq5_path,
     )
 
 
@@ -289,6 +300,19 @@ def test_smoke_config_rejects_non_positive_window_days(window_days: int) -> None
 
     with pytest.raises(OrchestratorError):
         SmokeConfig(window_days=window_days)
+
+
+@pytest.mark.parametrize("bad", [float("nan"), 1.5, True])
+def test_smoke_config_rejects_non_int_window_days(bad: object) -> None:
+    # Judgment Day Phase-9 consolidated audit ROUND 2, item R2b: a bare
+    # `<= 0` check lets `float('nan')` silently construct here
+    # (`nan <= 0` is `False`), which later crashes as an uncaught
+    # `TypeError` from `timedelta(days=nan)` in `_step_compiled()`
+    # instead of failing closed at this config's own origin.
+    from rtb.orchestrator.errors import OrchestratorError
+
+    with pytest.raises(OrchestratorError):
+        SmokeConfig(window_days=bad)  # type: ignore[arg-type]
 
 
 def test_smoke_config_rejects_negative_min_smoke_trades() -> None:
@@ -440,15 +464,114 @@ def test_mq5_path_without_mq5_suffix_raises_input_binding_error(
     with pytest.raises(InputBindingError):
         _run(
             conn, campaign=campaign, candidate=candidate, strategy=strategy,
-            # `Path("fake.ex5")` satisfies the OLD sibling check
-            # (`.with_suffix(".ex5") == ex5_path`) trivially, since it
-            # equals `ex5_path` (the default in `_artifacts()`) -- but
-            # its suffix is `.ex5`, never `.mq5`.
-            artifacts=_artifacts(mq5_path=Path("fake.ex5")),
+            # `Path(f"{_RESEARCH_TREE}/fake.ex5")` satisfies the OLD
+            # sibling check (`.with_suffix(".ex5") == ex5_path`)
+            # trivially, since it equals `ex5_path` (the default in
+            # `_artifacts()`) -- but its suffix is `.ex5`, never `.mq5`.
+            artifacts=_artifacts(mq5_path=Path(f"{_RESEARCH_TREE}/fake.ex5")),
         )
 
     reloaded = CandidateRepository(conn).get(candidate.candidate_id)
     assert reloaded.state == CandidateState.GENERATED.value
+
+
+def test_out_of_tree_mq5_path_raises_input_binding_error_before_any_compile(
+    conn: sqlite3.Connection,
+) -> None:
+    """Judgment Day Phase-9 consolidated audit, item 6 -> ROUND 2 item
+    R5 (now implemented): a `mq5_path` that resolves OUTSIDE `approved.
+    path`'s own research-terminal directory tree must be refused with
+    `InputBindingError` -- BEFORE `deps.compile_ea_fn` is ever called.
+    The real `compile_ea()`'s pre-launch cleanup unconditionally unlinks
+    `mq5_path.with_suffix(".ex5")`, so an out-of-tree `mq5_path` reaching
+    it would delete an ARBITRARY sibling `.ex5` file outside the
+    research tree -- a real destructive consequence, not cosmetic."""
+    campaign = _make_campaign(conn, campaign_id="camp_out_of_tree")
+    strategy = _register_strategy(conn, strategy_id="strat_out_of_tree", magic=920018)
+    candidate = _make_candidate_at_generated(
+        conn, campaign=campaign, candidate_id="cand_out_of_tree"
+    )
+    compiler = FakeCompiler([Path("fake.ex5")])
+    # Both suffix- and sibling-consistent with each other (satisfies
+    # every EARLIER check), but resolves under an entirely DIFFERENT
+    # tree than `approved.path`'s own `C:/MT5/Research-01`.
+    out_of_tree_mq5 = Path("C:/MT5/Darwinex-Demo/EA.mq5")
+    out_of_tree_ex5 = out_of_tree_mq5.with_suffix(".ex5")
+
+    with pytest.raises(InputBindingError):
+        _run(
+            conn, campaign=campaign, candidate=candidate, strategy=strategy, compiler=compiler,
+            artifacts=CandidateArtifacts(
+                ex5_path=out_of_tree_ex5, symbol="EURUSD", period="M15", code_sha256="c" * 64,
+                mq5_path=out_of_tree_mq5,
+            ),
+        )
+
+    assert compiler.calls == []
+    reloaded = CandidateRepository(conn).get(candidate.candidate_id)
+    assert reloaded.state == CandidateState.GENERATED.value
+
+
+def test_confinement_check_is_realpath_symmetric_across_a_junction(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Judgment Day Phase-9 consolidated audit ROUND 3, item P1 (MUST,
+    confirmed by two independent reviewers): the research-tree
+    confinement check must `os.path.realpath`-resolve BOTH sides of the
+    comparison -- `approved.path`'s own directory AND the artifact paths
+    -- symmetrically. Comparing a realpath'd artifact against a
+    NON-resolved terminal directory would wrongly REJECT a genuinely
+    in-tree artifact whenever the terminal directory is itself reached
+    through a junction/symlink (a real MT5 deployment pattern:
+    redirecting the terminal directory to another drive) -- the
+    artifact resolves to the link TARGET while an un-resolved root stays
+    at the link's own path.
+
+    Simulated here via a monkeypatched `driver.os.path.realpath` that
+    maps EVERY path under `C:/MT5/Research-01` (both `approved.path`'s
+    own directory AND the default in-tree `mq5_path`/`ex5_path`
+    fixtures) to a DIFFERENT `D:/ActualResearch/Research-01` tree,
+    consistently -- proving both sides are resolved through the SAME
+    function: if only the artifact side were realpath'd (the pre-fix
+    regression), this would incorrectly raise `InputBindingError` even
+    though the artifact IS genuinely in-tree relative to the (also
+    junctioned) terminal directory."""
+    import rtb.orchestrator.driver as driver_module
+
+    real_realpath = os.path.realpath
+    junction_source = os.path.normpath(_RESEARCH_TREE)
+    junction_target = os.path.normpath("D:/ActualResearch/Research-01")
+
+    def _junction_realpath(path: object) -> str:
+        normalized = os.path.normpath(str(path))
+        if normalized.casefold().startswith(junction_source.casefold()):
+            return junction_target + normalized[len(junction_source) :]
+        return real_realpath(normalized)
+
+    monkeypatch.setattr(driver_module.os.path, "realpath", _junction_realpath)
+
+    campaign = _make_campaign(conn, campaign_id="camp_junction")
+    strategy = _register_strategy(conn, strategy_id="strat_junction", magic=920019)
+    candidate = _make_candidate_at_generated(conn, campaign=campaign, candidate_id="cand_junction")
+    compiler = FakeCompiler([Path("fake.ex5")])
+    tester = FakeTester([BacktestError("smoke hiccup -- test scope stops at compile")])
+
+    outcome = _run(
+        conn, campaign=campaign, candidate=candidate, strategy=strategy, compiler=compiler,
+        tester=tester, retry_policy=RetryPolicy(max_attempts=1),
+        # Defaults: `_artifacts()`'s own default `mq5_path`/`ex5_path`,
+        # already under `_RESEARCH_TREE` -- unchanged from every other
+        # happy-path test in this file.
+    )
+
+    # Reached COMPILED (the confinement check let a genuinely in-tree
+    # artifact through, symmetrically resolved) rather than raising
+    # InputBindingError -- the smoke hiccup afterward is this test's own
+    # deliberate stop point, not the outcome under test.
+    assert outcome.kind is OutcomeKind.INCONCLUSIVE
+    assert len(compiler.calls) == 1
+    reloaded = CandidateRepository(conn).get(candidate.candidate_id)
+    assert reloaded.state == CandidateState.COMPILED.value
 
 
 # --- _step_compiled: smoke outcomes -------------------------------------
@@ -555,6 +678,96 @@ def test_smoke_window_clamps_at_train_end_when_window_exceeds_it(
     smoke_call = tester.calls[0]
     assert smoke_call.from_date == date(2020, 1, 1)
     assert smoke_call.to_date == date(2021, 1, 1)  # clamped to train_end_utc, never past it
+
+
+def _make_campaign_adjacent_is_oos(conn: sqlite3.Connection, *, campaign_id: str) -> Campaign:
+    """A campaign whose `train_end_utc` calendar day equals its
+    `oos_start_utc` calendar day (Judgment Day Phase-9 consolidated
+    audit, item 1) -- mirrors `test_orchestrator_driver.py`'s own
+    helper of the same name/shape."""
+    return CampaignRepository(conn).create(
+        campaign_id=campaign_id,
+        spec_json="{}",
+        limits=_GENEROUS_LIMITS,
+        train_start_utc="2020-01-01T00:00:00Z",
+        train_end_utc="2020-06-30T00:00:00Z",
+        validation_start_utc="2020-06-30T00:00:00Z",
+        validation_end_utc="2020-06-30T00:00:00Z",
+        oos_start_utc="2020-06-30T00:00:00Z",
+        oos_end_utc="2021-01-01T00:00:00Z",
+        created_at_utc="2020-01-01T00:00:00Z",
+    )
+
+
+def test_smoke_window_clamps_strictly_before_oos_start_not_merely_train_end(
+    conn: sqlite3.Connection,
+) -> None:
+    """Judgment Day Phase-9 consolidated audit, item 1: for a campaign
+    whose `train_end_utc` calendar day equals `oos_start_utc`'s own
+    calendar day (the standard adjacent-window shape), an oversized
+    `window_days` must clamp the smoke `to_date` to the day STRICTLY
+    BEFORE `oos_start`, never `train_end` itself (which here equals
+    `oos_start` and would otherwise reproduce the same 1-day OOS bleed
+    `_step_backtested()`'s own regression test targets)."""
+    campaign = _make_campaign_adjacent_is_oos(conn, campaign_id="camp_smoke_adjacent")
+    strategy = _register_strategy(conn, strategy_id="strat_smoke_adjacent", magic=920015)
+    candidate = _make_candidate_at_compiled(
+        conn, campaign=campaign, candidate_id="cand_smoke_adjacent"
+    )
+    tester = FakeTester([_make_report(n_trades=5), BacktestError("next step hiccup")])
+
+    _run(
+        conn, campaign=campaign, candidate=candidate, strategy=strategy, tester=tester,
+        configs=_configs(window_days=10_000), retry_policy=RetryPolicy(max_attempts=1),
+    )
+
+    smoke_call = tester.calls[0]
+    assert smoke_call.from_date == date(2020, 1, 1)
+    assert smoke_call.to_date == date(2020, 6, 29)  # strictly before oos_start, never == it
+
+
+def _make_campaign_degenerate_single_day(conn: sqlite3.Connection, *, campaign_id: str) -> Campaign:
+    """A campaign whose in-sample window has already collapsed to a
+    single day (`train_start_utc == train_end_utc == oos_start_utc`,
+    never validated at campaign-creation time) -- Judgment Day Phase-9
+    consolidated audit ROUND 2, item R1 -- mirrors
+    `test_orchestrator_driver.py`'s own helper of the same name/shape."""
+    return CampaignRepository(conn).create(
+        campaign_id=campaign_id,
+        spec_json="{}",
+        limits=_GENEROUS_LIMITS,
+        train_start_utc="2020-06-30T00:00:00Z",
+        train_end_utc="2020-06-30T00:00:00Z",
+        validation_start_utc="2020-06-30T00:00:00Z",
+        validation_end_utc="2020-06-30T00:00:00Z",
+        oos_start_utc="2020-06-30T00:00:00Z",
+        oos_end_utc="2021-01-01T00:00:00Z",
+        created_at_utc="2020-01-01T00:00:00Z",
+    )
+
+
+def test_smoke_step_with_degenerate_single_day_window_raises_input_binding_error(
+    conn: sqlite3.Connection,
+) -> None:
+    """Judgment Day Phase-9 consolidated audit ROUND 2, item R1 (MUST):
+    same claim as `test_orchestrator_driver.py`'s own regression test,
+    at the `_step_compiled()` (`COMPILED -> SMOKE_TEST_PASSED`) entry
+    point -- a degenerate single-day in-sample window must raise
+    `InputBindingError` BEFORE any tester dispatch, never an inverted
+    `from_date > to_date` window sent to `deps.run_backtest_fn`."""
+    campaign = _make_campaign_degenerate_single_day(conn, campaign_id="camp_smoke_degenerate")
+    strategy = _register_strategy(conn, strategy_id="strat_smoke_degenerate", magic=920017)
+    candidate = _make_candidate_at_compiled(
+        conn, campaign=campaign, candidate_id="cand_smoke_degenerate"
+    )
+    tester = FakeTester([_make_report(n_trades=5)])
+
+    with pytest.raises(InputBindingError):
+        _run(conn, campaign=campaign, candidate=candidate, strategy=strategy, tester=tester)
+
+    assert tester.calls == []
+    reloaded = CandidateRepository(conn).get(candidate.candidate_id)
+    assert reloaded.state == CandidateState.COMPILED.value
 
 
 # --- Full chain integration ----------------------------------------------

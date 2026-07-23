@@ -38,6 +38,28 @@ generate_optimization_grid()` fail-closes the spec's formula total
 against it BEFORE any point is generated or dispatched."""
 
 
+def _validate_bound(axis: OptimizationAxis, *, bound_name: str, bound_value: object) -> None:
+    """Fail closed on a declared `min_value`/`max_value` bound
+    (Judgment Day Phase-9 consolidated audit, item 2d): `None` (no
+    declared bound) is always accepted, but a NON-`None` bound must be a
+    genuinely finite numeric (never `bool`, never NaN/inf) -- a NaN
+    bound would silently compare `False` against every generated value
+    in `rtb.optimization.grid.generate_optimization_grid()`'s own
+    `< axis.min_value`/`> axis.max_value` checks, disabling the declared
+    bound entirely instead of rejecting it at construction."""
+    if bound_value is None:
+        return
+    if (
+        isinstance(bound_value, bool)
+        or not isinstance(bound_value, (int, float))
+        or not math.isfinite(bound_value)
+    ):
+        raise OptimizationError(
+            f"OptimizationAxis({axis.name!r}).{bound_name} must be a finite numeric "
+            f"(non-bool) value or None, got {bound_value!r}"
+        )
+
+
 def _validate_axis(axis: OptimizationAxis) -> None:
     if not axis.name:
         raise OptimizationError("OptimizationAxis.name must be non-empty")
@@ -50,10 +72,20 @@ def _validate_axis(axis: OptimizationAxis) -> None:
             f"OptimizationAxis({axis.name!r}).step must be > 0 and finite, got "
             f"{axis.step!r}"
         )
-    if axis.n_steps < 1:
+    if isinstance(axis.n_steps, bool) or not isinstance(axis.n_steps, int) or axis.n_steps < 1:
+        # Judgment Day Phase-9 consolidated audit ROUND 2, item R2a: a
+        # bare `< 1` check alone lets `float('nan')` silently construct
+        # here (`nan < 1` is `False`) -- `range(-axis.n_steps, ...)` in
+        # `rtb.optimization.grid.generate_optimization_grid()` then
+        # crashes with an uncaught `TypeError` far downstream instead of
+        # failing closed at this config's own origin; a `bool` also
+        # passes silently (an `int` subclass but not a real step count).
         raise OptimizationError(
-            f"OptimizationAxis({axis.name!r}).n_steps must be >= 1, got {axis.n_steps!r}"
+            f"OptimizationAxis({axis.name!r}).n_steps must be an int >= 1, got "
+            f"{axis.n_steps!r}"
         )
+    _validate_bound(axis, bound_name="min_value", bound_value=axis.min_value)
+    _validate_bound(axis, bound_name="max_value", bound_value=axis.max_value)
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,14 +118,36 @@ def _validate_config(config: OptimizationConfig) -> None:
     names = [axis.name for axis in config.axes]
     if len(names) != len(set(names)):
         raise OptimizationError(f"OptimizationConfig.axes must have unique names, got {names!r}")
-    if not (2 <= config.max_grid_points <= MAX_GRID_POINTS):
+    if (
+        isinstance(config.max_grid_points, bool)
+        or not isinstance(config.max_grid_points, int)
+        or not (2 <= config.max_grid_points <= MAX_GRID_POINTS)
+    ):
+        # Bool-/int-type-required in addition to the `[2, MAX_GRID_POINTS]`
+        # range check (Judgment Day Phase-9 consolidated audit, item 2c):
+        # an `int` can never be NaN, so this closes the same NaN-fail-open
+        # class the `min_trades_per_point` guard below closes, even though
+        # a bare `<=` range check alone already rejects `float('nan')`
+        # here (`nan <= x` is always `False`) -- defense-in-depth against
+        # any OTHER non-finite/non-int value slipping through a widened
+        # comparison in the future.
         raise OptimizationError(
-            f"OptimizationConfig.max_grid_points must be within [2, {MAX_GRID_POINTS}], "
-            f"got {config.max_grid_points!r}"
+            f"OptimizationConfig.max_grid_points must be an int within "
+            f"[2, {MAX_GRID_POINTS}], got {config.max_grid_points!r}"
         )
-    if config.min_trades_per_point < 1:
+    if (
+        isinstance(config.min_trades_per_point, bool)
+        or not isinstance(config.min_trades_per_point, int)
+        or config.min_trades_per_point < 1
+    ):
+        # Bool-/int-type-required, not merely `< 1` (Judgment Day Phase-9
+        # consolidated audit, item 2b): `float('nan') < 1` is `False`, so
+        # a bare `< 1` check lets a NaN threshold construct here and only
+        # surface far downstream, in `rtb.optimization.objective`'s
+        # `total_trades < config.min_trades_per_point` comparison, as an
+        # always-`False` (never-excluding) evidence floor -- fail-open.
         raise OptimizationError(
-            f"OptimizationConfig.min_trades_per_point must be >= 1, got "
+            f"OptimizationConfig.min_trades_per_point must be an int >= 1, got "
             f"{config.min_trades_per_point!r}"
         )
 

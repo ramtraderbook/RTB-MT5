@@ -74,6 +74,16 @@ class TestPerAxisPreflightRefusals:
         with pytest.raises(OptimizationGridError, match="numeric"):
             generate_optimization_grid({"period": True}, config)
 
+    @pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+    def test_non_finite_base_value_refused(self, bad: float) -> None:
+        # Judgment Day Phase-9 consolidated audit, item 2e: the
+        # isinstance-numeric check alone lets a NaN/inf base value
+        # through (both are real `float` instances) -- every generated
+        # point's value would then also be non-finite.
+        config = OptimizationConfig(axes=(OptimizationAxis(name="period", step=1.0),))
+        with pytest.raises(OptimizationGridError, match="finite"):
+            generate_optimization_grid({"period": bad}, config)
+
     def test_int_base_with_float_step_refused(self) -> None:
         config = OptimizationConfig(axes=(OptimizationAxis(name="period", step=0.5),))
         with pytest.raises(OptimizationGridError, match="float"):

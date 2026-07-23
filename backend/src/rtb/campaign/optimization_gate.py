@@ -76,14 +76,20 @@ decided from.
   4. ONE `with transaction(conn):` block does ALL of the following:
        a. Re-reads the campaign's current `state` fresh from `conn` and
           requires `ACTIVE` -- else `CampaignClosedError`, no mutation.
-       b. Re-reads the candidate's current `state` AND `optimization_
-          passes` fresh from `conn`: `state` must be `BACKTESTED` or
-          `OPTIMIZED` -- else `IllegalTransitionError`, no mutation;
-          `optimization_passes` must equal the caller-supplied
-          `candidate.optimization_passes` snapshot -- else
-          `IllegalTransitionError` (a concurrent pass slipped in between
-          the caller's read and this call -- fresh-snapshot guard,
-          checked INSIDE the transaction, not merely pre-checked).
+       b. Re-reads the candidate's current `state`, `optimization_
+          passes`, AND `campaign_id` fresh from `conn`: `state` must be
+          `BACKTESTED` or `OPTIMIZED` -- else `IllegalTransitionError`,
+          no mutation; `optimization_passes` must equal the
+          caller-supplied `candidate.optimization_passes` snapshot --
+          else `IllegalTransitionError` (a concurrent pass slipped in
+          between the caller's read and this call -- fresh-snapshot
+          guard, checked INSIDE the transaction, not merely
+          pre-checked); `campaign_id` must equal `campaign.id` -- else
+          `CandidateOwnershipError` (Judgment Day Phase-9 consolidated
+          audit, item 9, mirroring `rtb.campaign.machine.transition()`'s
+          own hardened CAS -- the guard-0 ownership check above only
+          trusts the CALLER-supplied `candidate` snapshot's own
+          `campaign_id` field, not a fresh re-read).
        c. Looks up `(current, OPTIMIZED)` in `rtb.campaign.states.
           CANDIDATE_TRANSITIONS` -- else `IllegalTransitionError`, no
           mutation (satisfied for both `BACKTESTED -> OPTIMIZED` and the
@@ -97,8 +103,12 @@ decided from.
           time step e's UPDATE runs into migration 010's evidence-required
           BEFORE UPDATE trigger.
        e. `UPDATE candidates SET state = 'OPTIMIZED', optimization_passes
-          = ?, params_json = ? WHERE id = ?` -- a plain UPDATE, so
-          migration 010's `candidates_optimized_requires_passed_result`
+          = ?, params_json = ? WHERE id = ? AND campaign_id = ?` -- the
+          `AND campaign_id = ?` predicate (Judgment Day Phase-9
+          consolidated audit, item 9) re-asserts step b's ownership check
+          as the CAS write predicate itself, not merely a pre-check; a 0
+          -row UPDATE raises `CandidateOwnershipError`. Otherwise a plain
+          UPDATE, so migration 010's `candidates_optimized_requires_passed_result`
           BEFORE UPDATE trigger still fires and still requires the
           same-candidate `passed=1` `optimization_results` row this same
           transaction just inserted, exactly as it would if a
@@ -140,6 +150,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import math
 import sqlite3
 
 from rtb.campaign.errors import (
@@ -376,10 +387,11 @@ def evaluate_optimization_gate(
             )
 
         candidate_row = conn.execute(
-            "SELECT state, optimization_passes FROM candidates WHERE id = ?", (candidate.id,)
+            "SELECT state, optimization_passes, campaign_id FROM candidates WHERE id = ?",
+            (candidate.id,),
         ).fetchone()
-        fresh_candidate_state, fresh_optimization_passes = (
-            candidate_row if candidate_row is not None else (None, None)
+        fresh_candidate_state, fresh_optimization_passes, fresh_campaign_id = (
+            candidate_row if candidate_row is not None else (None, None, None)
         )
         if fresh_candidate_state is None or CandidateState(fresh_candidate_state) not in (
             CandidateState.BACKTESTED,
@@ -396,6 +408,23 @@ def evaluate_optimization_gate(
                 f"{candidate.optimization_passes!r} (the caller's snapshot) to "
                 f"{fresh_optimization_passes!r} since it was read -- a concurrent "
                 "optimization pass was recorded; refusing this stale-snapshot write"
+            )
+        if fresh_campaign_id != campaign.id:
+            # Judgment Day Phase-9 consolidated audit, item 9 (pre-existing,
+            # mirrors `rtb.campaign.machine.transition()`'s own hardened
+            # CAS): the guard-0 ownership check at the top of this function
+            # only validates the CALLER-supplied `candidate` snapshot's own
+            # `campaign_id` field against `campaign.id` -- a stale or
+            # forged snapshot could lie about that field. Re-reading
+            # `campaign_id` fresh, INSIDE this same transaction, and
+            # comparing it against the trusted `campaign.id` closes that
+            # gap; the terminal UPDATE below independently re-asserts the
+            # same predicate in its own WHERE clause as defense-in-depth.
+            raise CandidateOwnershipError(
+                f"candidate {candidate.candidate_id!r}'s campaign_id is "
+                f"{fresh_campaign_id!r}, not {campaign.id!r} (campaign "
+                f"{campaign.campaign_id!r}'s own row id): refusing this stale/forged-"
+                "snapshot optimization evaluation"
             )
 
         current = CandidateState(fresh_candidate_state)
@@ -432,11 +461,24 @@ def evaluate_optimization_gate(
             recorded_at_utc=now_utc,
         )
 
-        conn.execute(
+        update_cursor = conn.execute(
             "UPDATE candidates SET state = ?, optimization_passes = ?, params_json = ? "
-            "WHERE id = ?",
-            (target.value, new_pass_number, new_params_json, candidate.id),
+            "WHERE id = ? AND campaign_id = ?",
+            (target.value, new_pass_number, new_params_json, candidate.id, campaign.id),
         )
+        if update_cursor.rowcount != 1:
+            # Defense-in-depth mirror of the fresh-re-read ownership guard
+            # above (item 9): the WHERE clause's own `campaign_id = ?`
+            # predicate is the actual CAS enforcement -- a candidate whose
+            # real, live `campaign_id` differs from `campaign.id` is never
+            # mutated by this UPDATE, regardless of what the pre-checks
+            # above concluded from an earlier read.
+            raise CandidateOwnershipError(
+                f"candidate {candidate.candidate_id!r} (row id {candidate.id!r}) was not "
+                f"updated (0 rows affected) by the optimization-gate UPDATE scoped to "
+                f"campaign {campaign.campaign_id!r} (row id {campaign.id!r}): campaign_id "
+                "mismatch or concurrent modification at write time"
+            )
         TransitionLogRepository(conn).append(
             campaign_id=campaign.id,
             candidate_id=candidate.id,
@@ -470,8 +512,42 @@ def _grid_points_json(result: OptimizationResult) -> str:
 
 
 def _grid_metrics_json(result: OptimizationResult) -> str:
-    return json.dumps([r.to_dict() for r in result.point_results], separators=(",", ":"))
+    # Judgment Day Phase-9 consolidated audit ROUND 2, item R3 (sibling
+    # of item 8's `_scores_json` treatment): `net_profit`/`max_drawdown`
+    # are ordinary `BacktestReport.metrics`-derived floats, never
+    # guaranteed finite by any upstream guard -- a corrupted/degenerate
+    # point metric would otherwise persist a bare `NaN`/`Infinity` token
+    # (invalid strict JSON) with default `allow_nan=True`. Sanitize each
+    # non-finite value to `None` (JSON `null`) FIRST, then serialize
+    # with `allow_nan=False` -- the sanitization makes that flag
+    # UNREACHABLE in normal operation, a fail-loud tripwire only, never
+    # a live raise path (mirrors `rtb.optimization.models.
+    # OptimizationResult.to_json()`'s own identical treatment and its
+    # docstring's caller-side-guard reasoning).
+    sanitized = [
+        {
+            **entry.to_dict(),
+            "net_profit": entry.net_profit if math.isfinite(entry.net_profit) else None,
+            "max_drawdown": entry.max_drawdown if math.isfinite(entry.max_drawdown) else None,
+        }
+        for entry in result.point_results
+    ]
+    return json.dumps(sanitized, allow_nan=False, separators=(",", ":"))
 
 
 def _scores_json(result: OptimizationResult) -> str:
-    return json.dumps(list(result.scores), separators=(",", ":"))
+    # Judgment Day Phase-9 consolidated audit, item 8: `result.scores`
+    # deliberately preserves non-finite (NaN/inf) values raw for a
+    # non-selectable point (see `build_optimization_result()`'s own
+    # docstring) -- serializing those verbatim with default
+    # `allow_nan=True` emits bare `NaN`/`Infinity` tokens, which are
+    # valid Python `json.dumps` output but NOT valid strict JSON (no RFC
+    # 8259 parser accepts them). Map each non-finite score to `None`
+    # (JSON `null`) here, then serialize with `allow_nan=False` so an
+    # accidental future non-finite value can never silently slip through
+    # as an invalid token again -- finite values and the already-`None`
+    # (no-score) entries are untouched.
+    finite_scores = [
+        score if (score is None or math.isfinite(score)) else None for score in result.scores
+    ]
+    return json.dumps(finite_scores, allow_nan=False, separators=(",", ":"))
