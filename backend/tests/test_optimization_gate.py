@@ -31,11 +31,21 @@ from rtb.campaign.errors import (
     OptimizationEvidenceError,
 )
 from rtb.campaign.limits import CampaignUsage
-from rtb.campaign.optimization_gate import evaluate_optimization_gate
+from rtb.campaign.optimization_gate import (
+    _base_params_json,
+    _best_params_json,
+    _grid_points_json,
+    evaluate_optimization_gate,
+)
 from rtb.campaign.states import CandidateState
 from rtb.optimization.config import OptimizationAxis, OptimizationConfig
 from rtb.optimization.grid import generate_optimization_grid
-from rtb.optimization.models import OptimizationPointResult, build_optimization_result
+from rtb.optimization.models import (
+    OptimizationGridPoint,
+    OptimizationPointResult,
+    OptimizationResult,
+    build_optimization_result,
+)
 from rtb.optimization.objective import objective_from_config
 from rtb.optimization.runner import run_optimization
 from rtb.storage import db
@@ -673,3 +683,73 @@ class TestScoresJsonStrictJSON:
         assert "Infinity" not in result_json
         parsed = json.loads(result_json)  # raises if not strict-valid JSON
         assert parsed["best_score"] is None
+
+
+class TestParamsAndGridPointsJsonStrictJSON:
+    """Judgment Day Phase-9 audit round 2, item CF5: `params`/
+    `base_params`/`best_params`/`offsets` dicts carry CALLER-DECLARED
+    axis names as keys, never known ahead of time -- the remaining
+    un-sanitized serializers (`_base_params_json`/`_grid_points_json`/
+    `_best_params_json`, the last one also feeding the LIVE
+    `candidates.params_json` column) must sanitize a non-finite value
+    inside those dicts to strict-valid JSON `null`, exactly like
+    `_scores_json`/`_grid_metrics_json` already do for their own
+    fixed-shape fields.
+
+    In the REAL, gate-validated path this is unreachable (`rtb.
+    optimization.grid.generate_optimization_grid()` already fails
+    closed on a non-finite base value, item 2e, or an overflowed
+    generated value, item CF5's own extreme-value check, and the
+    gate's own regenerate-and-compare evidence guard would reject any
+    caller-supplied `OptimizationResult` whose `grid_points` disagree
+    with the honestly-regenerated grid) -- these serializers are
+    exercised DIRECTLY here (mirrors `test_sensitivity_gate.py`'s own
+    precedent of importing a private `_validate_*` helper for
+    white-box coverage), against a manually-constructed
+    `OptimizationResult`, proving the sanitize-then-`allow_nan=False`
+    discipline holds even for a direct-construction bypass."""
+
+    @staticmethod
+    def _tampered_result() -> OptimizationResult:
+        tampered_params = {"period": float("nan")}
+        grid_points = (
+            OptimizationGridPoint(index=0, offsets={"period": 0}, params=tampered_params),
+        )
+        point_results = (
+            OptimizationPointResult(
+                index=0, offsets={"period": 0}, net_profit=100.0, max_drawdown=10.0,
+                total_trades=20,
+            ),
+        )
+        return OptimizationResult(
+            n_points=1,
+            base_params=tampered_params,
+            grid_points=grid_points,
+            point_results=point_results,
+            scores=(10.0,),
+            best_index=0,
+            best_params=tampered_params,
+            best_score=10.0,
+            objective_name="net_profit_over_max_drawdown",
+        )
+
+    def test_base_params_json_sanitizes_non_finite_value(self) -> None:
+        result_json = _base_params_json(self._tampered_result())
+        assert "NaN" not in result_json
+        parsed = json.loads(result_json)  # raises if not strict-valid JSON
+        assert parsed["period"] is None
+
+    def test_grid_points_json_sanitizes_non_finite_params_value(self) -> None:
+        result_json = _grid_points_json(self._tampered_result())
+        assert "NaN" not in result_json
+        parsed = json.loads(result_json)  # raises if not strict-valid JSON
+        assert parsed[0]["params"]["period"] is None
+
+    def test_best_params_json_sanitizes_non_finite_value(self) -> None:
+        # `_best_params_json()` is the SAME string persisted as BOTH
+        # `optimization_results.best_params_json` AND the LIVE
+        # `candidates.params_json` column.
+        result_json = _best_params_json(self._tampered_result())
+        assert "NaN" not in result_json
+        parsed = json.loads(result_json)  # raises if not strict-valid JSON
+        assert parsed["period"] is None

@@ -33,6 +33,7 @@ from rtb.storage.campaigns import (
     OOSResultRepository,
 )
 from rtb.storage.errors import (
+    InvalidCampaignWindowError,
     InvalidCandidateStateError,
     MissingLimitsError,
     OOSWriteOnceViolationError,
@@ -485,6 +486,202 @@ class TestMissingLimitsRejected:
         campaign = _make_campaign(conn, campaign_id="camp_large_int", limits=limits)
 
         assert campaign.limits["max_candidates"] == large
+
+
+class TestInvalidCampaignWindowRejected:
+    """Judgment Day Phase-9 audit round 2, item CF7: `CampaignRepository
+    .create()` now validates `train_start_utc`/`train_end_utc`/
+    `oos_start_utc`/`oos_end_utc` BEFORE any INSERT --
+    `InvalidCampaignWindowError`, no row persisted, on an inverted/
+    degenerate window or a non-UTC-offset/unparseable timestamp. The
+    adjacent shape (`train_end_utc == oos_start_utc`) remains explicitly
+    allowed. Item RC7 extends the same BEFORE-INSERT validation to
+    `validation_start_utc`/`validation_end_utc` — see
+    `TestInvalidValidationWindowRejected` below."""
+
+    def test_oos_end_at_or_before_oos_start_raises_and_no_row_persisted(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        with pytest.raises(InvalidCampaignWindowError):
+            CampaignRepository(conn).create(
+                campaign_id="camp_inverted_oos",
+                spec_json="{}",
+                limits=_LIMITS,
+                train_start_utc="2020-01-01T00:00:00Z",
+                train_end_utc="2020-06-01T00:00:00Z",
+                validation_start_utc="2020-06-01T00:00:00Z",
+                validation_end_utc="2020-06-01T00:00:00Z",
+                oos_start_utc="2020-06-01T00:00:00Z",
+                oos_end_utc="2020-06-01T00:00:00Z",  # == oos_start; must be strictly after
+                created_at_utc="2020-01-01T00:00:00Z",
+            )
+
+        count = conn.execute("SELECT COUNT(*) FROM campaigns").fetchone()[0]
+        assert count == 0
+
+    def test_oos_start_before_train_end_raises_and_no_row_persisted(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        with pytest.raises(InvalidCampaignWindowError):
+            CampaignRepository(conn).create(
+                campaign_id="camp_inverted_train_end",
+                spec_json="{}",
+                limits=_LIMITS,
+                train_start_utc="2020-01-01T00:00:00Z",
+                train_end_utc="2020-06-01T00:00:00Z",
+                validation_start_utc="2020-01-01T00:00:00Z",
+                validation_end_utc="2020-06-01T00:00:00Z",
+                oos_start_utc="2020-05-01T00:00:00Z",  # BEFORE train_end
+                oos_end_utc="2021-01-01T00:00:00Z",
+                created_at_utc="2020-01-01T00:00:00Z",
+            )
+
+        count = conn.execute("SELECT COUNT(*) FROM campaigns").fetchone()[0]
+        assert count == 0
+
+    def test_non_utc_offset_raises_and_no_row_persisted(self, conn: sqlite3.Connection) -> None:
+        with pytest.raises(InvalidCampaignWindowError):
+            CampaignRepository(conn).create(
+                campaign_id="camp_non_utc",
+                spec_json="{}",
+                limits=_LIMITS,
+                train_start_utc="2020-01-01T00:00:00+05:00",
+                train_end_utc="2020-06-01T00:00:00Z",
+                validation_start_utc="2020-01-01T00:00:00Z",
+                validation_end_utc="2020-06-01T00:00:00Z",
+                oos_start_utc="2020-06-01T00:00:00Z",
+                oos_end_utc="2021-01-01T00:00:00Z",
+                created_at_utc="2020-01-01T00:00:00Z",
+            )
+
+        count = conn.execute("SELECT COUNT(*) FROM campaigns").fetchone()[0]
+        assert count == 0
+
+    def test_unparseable_date_raises_and_no_row_persisted(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        with pytest.raises(InvalidCampaignWindowError):
+            CampaignRepository(conn).create(
+                campaign_id="camp_unparseable",
+                spec_json="{}",
+                limits=_LIMITS,
+                train_start_utc="not-a-valid-date",
+                train_end_utc="2020-06-01T00:00:00Z",
+                validation_start_utc="2020-01-01T00:00:00Z",
+                validation_end_utc="2020-06-01T00:00:00Z",
+                oos_start_utc="2020-06-01T00:00:00Z",
+                oos_end_utc="2021-01-01T00:00:00Z",
+                created_at_utc="2020-01-01T00:00:00Z",
+            )
+
+        count = conn.execute("SELECT COUNT(*) FROM campaigns").fetchone()[0]
+        assert count == 0
+
+    def test_adjacent_train_end_equals_oos_start_is_accepted(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = CampaignRepository(conn).create(
+            campaign_id="camp_adjacent_ok",
+            spec_json="{}",
+            limits=_LIMITS,
+            train_start_utc="2020-01-01T00:00:00Z",
+            train_end_utc="2020-06-30T00:00:00Z",
+            validation_start_utc="2020-01-01T00:00:00Z",
+            validation_end_utc="2020-06-30T00:00:00Z",
+            oos_start_utc="2020-06-30T00:00:00Z",  # == train_end; explicitly allowed
+            oos_end_utc="2021-01-01T00:00:00Z",
+            created_at_utc="2020-01-01T00:00:00Z",
+        )
+        assert campaign.oos_start_utc == campaign.train_end_utc
+
+
+class TestInvalidValidationWindowRejected:
+    """Judgment Day Phase-9 audit round 2, item RC7: CF7's
+    `_validate_window()` validated only train/OOS bounds --
+    `validation_start_utc`/`validation_end_utc` were persisted
+    unvalidated. `CampaignRepository.create()` now also requires
+    `train_start_utc <= validation_start_utc <= validation_end_utc <=
+    oos_start_utc` BEFORE any INSERT -- `InvalidCampaignWindowError`, no
+    row persisted, otherwise. A degenerate (zero-length)
+    `validation_start_utc == validation_end_utc` window is explicitly
+    allowed."""
+
+    def test_validation_end_before_validation_start_raises_and_no_row_persisted(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        with pytest.raises(InvalidCampaignWindowError):
+            CampaignRepository(conn).create(
+                campaign_id="camp_inverted_validation",
+                spec_json="{}",
+                limits=_LIMITS,
+                train_start_utc="2020-01-01T00:00:00Z",
+                train_end_utc="2020-06-01T00:00:00Z",
+                validation_start_utc="2020-06-01T00:00:00Z",
+                validation_end_utc="2020-01-01T00:00:00Z",  # BEFORE validation_start
+                oos_start_utc="2020-06-01T00:00:00Z",
+                oos_end_utc="2021-01-01T00:00:00Z",
+                created_at_utc="2020-01-01T00:00:00Z",
+            )
+
+        count = conn.execute("SELECT COUNT(*) FROM campaigns").fetchone()[0]
+        assert count == 0
+
+    def test_validation_start_before_train_start_raises_and_no_row_persisted(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        with pytest.raises(InvalidCampaignWindowError):
+            CampaignRepository(conn).create(
+                campaign_id="camp_validation_before_train",
+                spec_json="{}",
+                limits=_LIMITS,
+                train_start_utc="2020-01-01T00:00:00Z",
+                train_end_utc="2020-06-01T00:00:00Z",
+                validation_start_utc="2019-01-01T00:00:00Z",  # BEFORE train_start
+                validation_end_utc="2020-06-01T00:00:00Z",
+                oos_start_utc="2020-06-01T00:00:00Z",
+                oos_end_utc="2021-01-01T00:00:00Z",
+                created_at_utc="2020-01-01T00:00:00Z",
+            )
+
+        count = conn.execute("SELECT COUNT(*) FROM campaigns").fetchone()[0]
+        assert count == 0
+
+    def test_validation_end_after_oos_start_raises_and_no_row_persisted(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        with pytest.raises(InvalidCampaignWindowError):
+            CampaignRepository(conn).create(
+                campaign_id="camp_validation_after_oos_start",
+                spec_json="{}",
+                limits=_LIMITS,
+                train_start_utc="2020-01-01T00:00:00Z",
+                train_end_utc="2020-06-01T00:00:00Z",
+                validation_start_utc="2020-06-01T00:00:00Z",
+                validation_end_utc="2020-07-01T00:00:00Z",  # AFTER oos_start
+                oos_start_utc="2020-06-30T00:00:00Z",
+                oos_end_utc="2021-01-01T00:00:00Z",
+                created_at_utc="2020-01-01T00:00:00Z",
+            )
+
+        count = conn.execute("SELECT COUNT(*) FROM campaigns").fetchone()[0]
+        assert count == 0
+
+    def test_degenerate_zero_length_validation_window_is_accepted(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = CampaignRepository(conn).create(
+            campaign_id="camp_degenerate_validation_ok",
+            spec_json="{}",
+            limits=_LIMITS,
+            train_start_utc="2020-01-01T00:00:00Z",
+            train_end_utc="2020-06-01T00:00:00Z",
+            validation_start_utc="2020-06-01T00:00:00Z",
+            validation_end_utc="2020-06-01T00:00:00Z",  # == validation_start; allowed
+            oos_start_utc="2020-06-01T00:00:00Z",
+            oos_end_utc="2021-01-01T00:00:00Z",
+            created_at_utc="2020-01-01T00:00:00Z",
+        )
+        assert campaign.validation_start_utc == campaign.validation_end_utc
 
 
 class TestOOSLockRestartProof:

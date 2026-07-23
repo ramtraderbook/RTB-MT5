@@ -137,7 +137,7 @@ from rtb.storage.ingest import StrategyBinding, ingest_report
 from rtb.storage.repositories import BacktestRepository, DealRepository, Strategy
 from rtb.tester.errors import CompileError, CompileLaunchError
 from rtb.tester.guard import ApprovedTarget
-from rtb.walkforward.folds import generate_fold_windows
+from rtb.walkforward.folds import generate_fold_windows, parse_utc_date
 from rtb.walkforward.runner import run_walk_forward
 
 __all__ = ["run_candidate_pipeline"]
@@ -201,7 +201,24 @@ class _InconclusiveStop(Exception):
 
 
 def _parse_date(text: str) -> date:
-    return date.fromisoformat(text[:10])
+    """UTC-aware campaign-boundary parser (Judgment Day Phase-9 audit
+    round 2, item CF7): delegates to `rtb.walkforward.folds.
+    parse_utc_date()` -- the SAME parser `optimization_gate`/
+    `sensitivity_gate`'s own evidence guards already use for the
+    identical `train_start_utc`/`oos_start_utc` confinement bounds --
+    instead of the previous `date.fromisoformat(text[:10])`, which
+    truncated to the first 10 characters and silently ignored any
+    timezone offset entirely. A non-UTC offset (e.g. `+05:00`) could
+    previously shift this driver's own day-clamp (`_in_sample_upper_
+    bound()`, the smoke/OOS windows, ...) by the offset amount relative
+    to what every gate's own confinement check assumes -- this driver's
+    day-clamp is now TZ-consistent with the gates it dispatches into.
+    Raises `rtb.walkforward.errors.FoldWindowError` (already classified
+    `NONRETRYABLE_INCONCLUSIVE` in this module's own `orchestrator.
+    models` tuple) on an unparseable or non-UTC-offset timestamp -- a
+    malformed campaign date is a deterministic, non-retryable
+    degenerate-config condition, never a candidate defect."""
+    return parse_utc_date(text)
 
 
 def _in_sample_upper_bound(campaign: Campaign) -> date:
@@ -675,7 +692,48 @@ def _step_optimized(
     candidate resume path (a retry re-entering `_step_optimized()` for
     the candidate that already owns the lock, or one that legitimately
     has none yet) is untouched: only a DIFFERENT candidate's lock blocks
-    dispatch."""
+    dispatch.
+
+    KNOWN LIMITATION, documented rather than force-fixed (Judgment Day
+    Phase-9 audit round 2, item CF9): if `record_oos_result()` itself
+    crashes (a `CampaignLimitExceededError`, a `sqlite3` error, a
+    process crash, ...) AFTER `deps.run_backtest_fn()`/`ingest_report()`
+    already succeeded, the candidate's `state` stays `OPTIMIZED`
+    (correct -- no partial mutation) but a REAL `backtests`/`deals` row
+    for this candidate's OOS window is now orphaned in storage, with no
+    `oos_results` row pointing at it. A later resume re-enters this SAME
+    function for the SAME candidate: the pre-check above finds NO
+    `oos_results` row yet (correctly, per the same-candidate-or-none
+    rule) and dispatches ANOTHER full real terminal backtest --
+    `ingest_report()`'s own `run_hash` dedup (binding + report metrics +
+    deals content) prevents a DUPLICATE `backtests`/`deals` row if the
+    re-run is genuinely deterministic and reproduces byte-identical
+    content, but does NOT avoid the wasted RE-EXECUTION of the real
+    backtest itself.
+
+    A safe "detect and reuse the orphaned backtest instead of
+    re-dispatching" guard is NOT implemented here: it would need a
+    reliable way to correlate "the backtest already ingested for THIS
+    candidate's OOS window" BEFORE re-running -- but `backtests` rows
+    are identified ONLY by `run_hash` (a hash of `binding` + the
+    REPORT'S OWN OUTPUT content, `rtb.storage.ingest.run_hash()`), never
+    by candidate id or evaluation window/purpose, and are never even
+    scoped to which window (in-sample vs. OOS) they were dispatched for.
+    A shortcut correlating "same `binding`/magic_number" alone (no
+    schema change) was considered and REJECTED as unsafe: the SAME
+    candidate's magic_number is also used for its OWN earlier in-sample
+    optimization-grid backtests (`_step_backtested()`), which share the
+    identical `binding` but a DIFFERENT date window -- a magic-number-
+    only match could silently reuse an IN-SAMPLE backtest's evidence as
+    if it were the OOS look, a strictly WORSE correctness bug than the
+    wasted-re-run this item describes. A CORRECT fix needs new state
+    this driver does not currently have -- e.g. a `backtests` column (or
+    a small new join table) recording WHICH window/purpose a given
+    ingested backtest was dispatched for, so a resume could query "is
+    there already an ingested OOS-purpose backtest for this exact
+    candidate?" before re-dispatching -- but per this item's own
+    explicit instruction, NO migration/DDL is added here; this is
+    flagged, not force-fixed."""
     existing_oos = OOSResultRepository(conn).get(campaign.id)
     if existing_oos is not None and existing_oos.candidate_id != candidate.id:
         raise OOSWriteOnceViolationError(

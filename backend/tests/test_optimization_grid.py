@@ -84,6 +84,42 @@ class TestPerAxisPreflightRefusals:
         with pytest.raises(OptimizationGridError, match="finite"):
             generate_optimization_grid({"period": bad}, config)
 
+    def test_huge_int_base_value_refused_not_overflow_error(self) -> None:
+        # Judgment Day Phase-9 audit round 2, item RC5 (MUST): an `int`
+        # too large for `math.isfinite()` to convert to `float` must
+        # raise the typed `OptimizationGridError`, never an uncaught
+        # `OverflowError` (confirmed: `math.isfinite(10**400)` itself
+        # raises `OverflowError: int too large to convert to float`).
+        config = OptimizationConfig(axes=(OptimizationAxis(name="period", step=1),))
+        with pytest.raises(OptimizationGridError, match="finite"):
+            generate_optimization_grid({"period": 10**400}, config)
+
+    def test_extreme_offset_overflow_to_non_finite_refused(self) -> None:
+        # Judgment Day Phase-9 audit round 2, item CF5: `base_value` and
+        # `axis.step` are each individually finite, but a ~1e308
+        # `base_value` with NO declared `min_value`/`max_value` bound to
+        # catch the overflow would otherwise silently generate a
+        # non-finite grid point value.
+        config = OptimizationConfig(
+            axes=(OptimizationAxis(name="lots", step=1e308, n_steps=2),)
+        )
+        with pytest.raises(OptimizationGridError, match="non-finite"):
+            generate_optimization_grid({"lots": 1e308}, config)
+
+    def test_extreme_offset_huge_int_overflow_refused_not_overflow_error(self) -> None:
+        # Judgment Day Phase-9 audit round 2, item RC5 (MUST): with an
+        # `int` base AND `int` step (both individually well within
+        # float64 range), the EXTREME offset arithmetic
+        # (`base + n_steps*step`) stays an EXACT, non-overflowing Python
+        # `int` (e.g. `10**308 + 2*10**308 == 3*10**308`) -- unlike the
+        # float-`1e308` sibling test above, this value never naturally
+        # becomes `inf`, so `math.isfinite()` alone raises an uncaught
+        # `OverflowError` on it instead of returning `False`. Must still
+        # raise the typed `OptimizationGridError`.
+        config = OptimizationConfig(axes=(OptimizationAxis(name="lots", step=10**308, n_steps=2),))
+        with pytest.raises(OptimizationGridError, match="non-finite"):
+            generate_optimization_grid({"lots": 10**308}, config)
+
     def test_int_base_with_float_step_refused(self) -> None:
         config = OptimizationConfig(axes=(OptimizationAxis(name="period", step=0.5),))
         with pytest.raises(OptimizationGridError, match="float"):

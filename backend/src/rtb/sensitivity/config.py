@@ -66,6 +66,48 @@ spec's formula total against it BEFORE any point is generated or
 dispatched."""
 
 
+def _is_finite_number(value: object) -> bool:
+    """True iff `value` is a real number representable as a FINITE
+    float (Judgment Day Phase-9 audit round 2, item RC5 follow-up --
+    mirrors `rtb.sensitivity.grid._is_finite_number()`'s own identical
+    helper). Guards `math.isfinite()` against a value it cannot
+    convert -- an `int` too large for a float (e.g. `step=10**400`)
+    raises an UNCAUGHT `OverflowError` instead of the typed
+    `SensitivityError` this module's own docstring promises."""
+    try:
+        return math.isfinite(value)
+    except (TypeError, OverflowError):
+        return False
+
+
+def _validate_bound(
+    perturbation: ParameterPerturbation, *, bound_name: str, bound_value: object
+) -> None:
+    """Fail closed on a declared `min_value`/`max_value` bound
+    (Judgment Day Phase-9 audit round 2, item CF4, sibling of `rtb.
+    optimization.config._validate_bound()`'s identical hardening for
+    `OptimizationAxis` -- `ParameterPerturbation` carries the SAME two
+    fields, read by `rtb.sensitivity.grid.generate_perturbation_grid()`'s
+    own bound checks, but never had this validation until now): `None`
+    (no declared bound) is always accepted, but a NON-`None` bound must
+    be a genuinely finite numeric (never `bool`, never NaN/inf) -- a NaN
+    bound would silently compare `False` against every generated value
+    in `generate_perturbation_grid()`'s own `< perturbation.min_value`/
+    `> perturbation.max_value` checks, disabling the declared bound
+    entirely instead of rejecting it at construction."""
+    if bound_value is None:
+        return
+    if (
+        isinstance(bound_value, bool)
+        or not isinstance(bound_value, (int, float))
+        or not _is_finite_number(bound_value)
+    ):
+        raise SensitivityError(
+            f"ParameterPerturbation({perturbation.name!r}).{bound_name} must be a "
+            f"finite numeric (non-bool) value or None, got {bound_value!r}"
+        )
+
+
 def _validate_perturbation(perturbation: ParameterPerturbation) -> None:
     if not perturbation.name:
         raise SensitivityError("ParameterPerturbation.name must be non-empty")
@@ -74,16 +116,29 @@ def _validate_perturbation(perturbation: ParameterPerturbation) -> None:
             f"ParameterPerturbation({perturbation.name!r}).step must be numeric, "
             f"got {perturbation.step!r}"
         )
-    if not math.isfinite(perturbation.step) or perturbation.step <= 0:
+    if not _is_finite_number(perturbation.step) or perturbation.step <= 0:
         raise SensitivityError(
             f"ParameterPerturbation({perturbation.name!r}).step must be > 0 and "
             f"finite, got {perturbation.step!r}"
         )
-    if perturbation.n_steps < 1:
+    if (
+        isinstance(perturbation.n_steps, bool)
+        or not isinstance(perturbation.n_steps, int)
+        or perturbation.n_steps < 1
+    ):
+        # Judgment Day Phase-9 audit round 2, item CF4 (sibling of the
+        # identical `rtb.optimization.config.OptimizationAxis.n_steps`
+        # hardening): a bare `< 1` check alone lets `float('nan')`
+        # silently construct here (`nan < 1` is `False`), which later
+        # crashes as an uncaught `TypeError` from `range(-n_steps, ...)`
+        # in `generate_perturbation_grid()` instead of failing closed at
+        # this config's own origin; a `bool` also passes silently.
         raise SensitivityError(
-            f"ParameterPerturbation({perturbation.name!r}).n_steps must be >= 1, "
-            f"got {perturbation.n_steps!r}"
+            f"ParameterPerturbation({perturbation.name!r}).n_steps must be an int "
+            f">= 1, got {perturbation.n_steps!r}"
         )
+    _validate_bound(perturbation, bound_name="min_value", bound_value=perturbation.min_value)
+    _validate_bound(perturbation, bound_name="max_value", bound_value=perturbation.max_value)
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,14 +169,36 @@ def _validate_config(config: SensitivityConfig) -> None:
         raise SensitivityError(
             f"SensitivityConfig.perturbations must have unique names, got {names!r}"
         )
-    if not (2 <= config.max_grid_points <= MAX_GRID_POINTS):
+    if (
+        isinstance(config.max_grid_points, bool)
+        or not isinstance(config.max_grid_points, int)
+        or not (2 <= config.max_grid_points <= MAX_GRID_POINTS)
+    ):
+        # Bool-/int-type-required in addition to the [2, MAX_GRID_POINTS]
+        # range check (Judgment Day Phase-9 audit round 2, item CF4,
+        # sibling of `rtb.optimization.config.OptimizationConfig.
+        # max_grid_points`'s identical hardening): an `int` can never be
+        # NaN, so this closes the same NaN-fail-open class, defense-in-
+        # depth against any non-finite/non-int value slipping through a
+        # widened comparison in the future.
         raise SensitivityError(
-            f"SensitivityConfig.max_grid_points must be within [2, {MAX_GRID_POINTS}], "
-            f"got {config.max_grid_points!r}"
+            f"SensitivityConfig.max_grid_points must be an int within "
+            f"[2, {MAX_GRID_POINTS}], got {config.max_grid_points!r}"
         )
-    if config.min_trades_per_point < 1:
+    if (
+        isinstance(config.min_trades_per_point, bool)
+        or not isinstance(config.min_trades_per_point, int)
+        or config.min_trades_per_point < 1
+    ):
+        # Bool-/int-type-required, not merely `< 1` (Judgment Day
+        # Phase-9 audit round 2, item CF4, sibling of `rtb.optimization.
+        # config.OptimizationConfig.min_trades_per_point`'s identical
+        # hardening): `float('nan') < 1` is `False`, so a bare `< 1`
+        # check lets a NaN threshold construct here and only surface far
+        # downstream as an always-`False` (never-excluding) evidence
+        # floor -- fail-open.
         raise SensitivityError(
-            f"SensitivityConfig.min_trades_per_point must be >= 1, got "
+            f"SensitivityConfig.min_trades_per_point must be an int >= 1, got "
             f"{config.min_trades_per_point!r}"
         )
     if not (0.0 < config.min_robust_point_fraction <= 1.0):

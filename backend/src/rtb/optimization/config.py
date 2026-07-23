@@ -38,6 +38,20 @@ generate_optimization_grid()` fail-closes the spec's formula total
 against it BEFORE any point is generated or dispatched."""
 
 
+def _is_finite_number(value: object) -> bool:
+    """True iff `value` is a real number representable as a FINITE
+    float (Judgment Day Phase-9 audit round 2, item RC5 follow-up --
+    mirrors `rtb.optimization.grid._is_finite_number()`'s own identical
+    helper). Guards `math.isfinite()` against a value it cannot
+    convert -- an `int` too large for a float (e.g. `step=10**400`)
+    raises an UNCAUGHT `OverflowError` instead of the typed
+    `OptimizationError` this module's own docstring promises."""
+    try:
+        return math.isfinite(value)
+    except (TypeError, OverflowError):
+        return False
+
+
 def _validate_bound(axis: OptimizationAxis, *, bound_name: str, bound_value: object) -> None:
     """Fail closed on a declared `min_value`/`max_value` bound
     (Judgment Day Phase-9 consolidated audit, item 2d): `None` (no
@@ -52,7 +66,7 @@ def _validate_bound(axis: OptimizationAxis, *, bound_name: str, bound_value: obj
     if (
         isinstance(bound_value, bool)
         or not isinstance(bound_value, (int, float))
-        or not math.isfinite(bound_value)
+        or not _is_finite_number(bound_value)
     ):
         raise OptimizationError(
             f"OptimizationAxis({axis.name!r}).{bound_name} must be a finite numeric "
@@ -67,7 +81,7 @@ def _validate_axis(axis: OptimizationAxis) -> None:
         raise OptimizationError(
             f"OptimizationAxis({axis.name!r}).step must be numeric, got {axis.step!r}"
         )
-    if not math.isfinite(axis.step) or axis.step <= 0:
+    if not _is_finite_number(axis.step) or axis.step <= 0:
         raise OptimizationError(
             f"OptimizationAxis({axis.name!r}).step must be > 0 and finite, got "
             f"{axis.step!r}"

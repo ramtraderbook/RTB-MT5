@@ -140,6 +140,26 @@ class TestCustomObjectiveNonFiniteScoreNeverSelectable:
         assert result.best_index == 2
         assert math.isinf(result.scores[0])
 
+    def test_huge_int_custom_objective_score_excluded_not_overflow_error(self) -> None:
+        """Judgment Day Phase-9 audit round 2, item P2 (last `isfinite`
+        sibling to RC5): a caller-INJECTED custom objective returning a
+        Python `int` outside the float64 range (e.g. `10**400`) must be
+        treated as NOT selectable, never let an uncaught `OverflowError`
+        from bare `math.isfinite()` escape `build_optimization_result()`."""
+        grid, point_results = self._grid_and_results()
+
+        def _huge_int_objective(result: OptimizationPointResult) -> float | None:
+            if result.index == 0:
+                return 10**400
+            return float(result.index)
+
+        result = build_optimization_result(
+            {"period": 14}, grid, point_results,
+            objective=_huge_int_objective, objective_name="huge_int_custom",
+        )
+        assert result.best_index == 2
+        assert result.scores[0] == 10**400
+
 
 class TestBestSelectablePointWins:
     def test_highest_score_wins_among_selectable(self) -> None:

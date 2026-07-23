@@ -59,12 +59,34 @@ def _terminal(
     return TerminalConfig(id=terminal_id, path=path, mode=mode, installed=True)
 
 
-def _approved(**kwargs: object) -> ApprovedTarget:
-    return ApprovedTarget(_terminal(**kwargs), research_prefix=_RESEARCH_PREFIX)
+def _approved(*, research_prefix: str = _RESEARCH_PREFIX, **kwargs: object) -> ApprovedTarget:
+    return ApprovedTarget(_terminal(**kwargs), research_prefix=research_prefix)
 
 
 def _registry(*terminals: TerminalConfig) -> TerminalRegistry:
     return TerminalRegistry(list(terminals))
+
+
+def _research_tree(tmp_path: Path) -> tuple[ApprovedTarget, Path]:
+    """A shared, IN-TREE research terminal + `.mq5` source directory,
+    anchored under `tmp_path` (Judgment Day Phase-9 audit round 2, item
+    RC6): `approved.path` and every `mq5_path` a test constructs from
+    the returned directory share the SAME `tmp_path`-rooted tree, so
+    `compile_ea()`'s own research-tree confinement check (item RC6)
+    sees them as genuinely in-tree -- mirroring how a REAL research
+    terminal's `.mq5` sources live somewhere under that SAME terminal's
+    own directory (e.g. `MQL5/Experts/`). Callers MUST also pass
+    `research_prefix=str(tmp_path)` to `compile_ea()` (never the fixed
+    `_RESEARCH_PREFIX` literal), so `ApprovedTarget.__init__`'s own
+    prefix check and `_derive_metaeditor_target()`'s own re-check both
+    still pass against this `tmp_path`-rooted terminal path."""
+    terminal_dir = tmp_path / "terminal"
+    approved = _approved(
+        path=str(terminal_dir / "terminal64.exe"), research_prefix=str(tmp_path)
+    )
+    experts_dir = terminal_dir / "MQL5" / "Experts"
+    experts_dir.mkdir(parents=True, exist_ok=True)
+    return approved, experts_dir
 
 
 @dataclass
@@ -198,6 +220,12 @@ class TestDerivedMetaeditorPathFailsClosedOutsideResearchPrefix:
         `test_tester_process.py`'s equivalent traversal-simulation
         test for `launch()` itself."""
         approved = _approved()
+        # In-tree relative to `approved.path` (item RC6's own new
+        # confinement check must NOT fire here -- this test targets the
+        # SEPARATE, derived-MetaEditor-path traversal check below, so
+        # `mq5_path` stays lexically under `Research-01`, never touching
+        # real disk (this test never reaches the launch/artifact stage).
+        mq5_path = Path("C:/MT5/Research-01/MQL5/Experts/MyEA.mq5")
         monkeypatch.setattr(
             tester_compile.os.path,
             "realpath",
@@ -208,7 +236,7 @@ class TestDerivedMetaeditorPathFailsClosedOutsideResearchPrefix:
         with pytest.raises(GuardRefusal, match="prefix"):
             tester_compile.compile_ea(
                 approved,
-                tmp_path / "MyEA.mq5",
+                mq5_path,
                 runner=fake_runner,
                 cwd=tmp_path / "job",
                 research_prefix=_RESEARCH_PREFIX,
@@ -227,8 +255,8 @@ class TestSuccessfulCompileVerifiesEx5Produced:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _identity_realpath(monkeypatch)
-        approved = _approved()
-        mq5_path = tmp_path / "MyEA.mq5"
+        approved, mq5_dir = _research_tree(tmp_path)
+        mq5_path = mq5_dir / "MyEA.mq5"
         fake_runner = FakeCompileRunner(
             log_content=_CLEAN_COMPILE_LOG, write_ex5=True, exit_code=0
         )
@@ -238,7 +266,7 @@ class TestSuccessfulCompileVerifiesEx5Produced:
             mq5_path,
             runner=fake_runner,
             cwd=tmp_path / "job",
-            research_prefix=_RESEARCH_PREFIX,
+            research_prefix=str(tmp_path),
             timeout=30,
         )
 
@@ -250,8 +278,8 @@ class TestSuccessfulCompileVerifiesEx5Produced:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _identity_realpath(monkeypatch)
-        approved = _approved()
-        mq5_path = tmp_path / "MyEA.mq5"
+        approved, mq5_dir = _research_tree(tmp_path)
+        mq5_path = mq5_dir / "MyEA.mq5"
         fake_runner = FakeCompileRunner(
             log_content=_CLEAN_COMPILE_LOG, write_ex5=False, exit_code=0
         )
@@ -262,7 +290,7 @@ class TestSuccessfulCompileVerifiesEx5Produced:
                 mq5_path,
                 runner=fake_runner,
                 cwd=tmp_path / "job",
-                research_prefix=_RESEARCH_PREFIX,
+                research_prefix=str(tmp_path),
                 timeout=30,
             )
 
@@ -281,8 +309,8 @@ class TestExitCodeIsNeverTheSuccessSignal:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _identity_realpath(monkeypatch)
-        approved = _approved()
-        mq5_path = tmp_path / "MyEA.mq5"
+        approved, mq5_dir = _research_tree(tmp_path)
+        mq5_path = mq5_dir / "MyEA.mq5"
         # exit_code=5 here stands in for "5 files compiled" (MetaEditor's
         # real exit-code semantics), never "failure".
         fake_runner = FakeCompileRunner(
@@ -294,7 +322,7 @@ class TestExitCodeIsNeverTheSuccessSignal:
             mq5_path,
             runner=fake_runner,
             cwd=tmp_path / "job",
-            research_prefix=_RESEARCH_PREFIX,
+            research_prefix=str(tmp_path),
             timeout=30,
         )
 
@@ -304,8 +332,8 @@ class TestExitCodeIsNeverTheSuccessSignal:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _identity_realpath(monkeypatch)
-        approved = _approved()
-        mq5_path = tmp_path / "MyEA.mq5"
+        approved, mq5_dir = _research_tree(tmp_path)
+        mq5_path = mq5_dir / "MyEA.mq5"
         fake_runner = FakeCompileRunner(
             log_content=(
                 "MyEA.mq5(10,5) : error 123: 'x' - undeclared identifier\n"
@@ -315,15 +343,19 @@ class TestExitCodeIsNeverTheSuccessSignal:
             exit_code=0,
         )
 
-        with pytest.raises(CompileError):
+        with pytest.raises(CompileError) as exc_info:
             tester_compile.compile_ea(
                 approved,
                 mq5_path,
                 runner=fake_runner,
                 cwd=tmp_path / "job",
-                research_prefix=_RESEARCH_PREFIX,
+                research_prefix=str(tmp_path),
                 timeout=30,
             )
+
+        # Item RC1t (round 2, SHOULD): explicit discrimination, not just
+        # the base-class assertion `CompileLaunchError` also satisfies.
+        assert not isinstance(exc_info.value, CompileLaunchError)
 
 
 class TestCompileErrorsSurfacedFromLogs:
@@ -335,8 +367,8 @@ class TestCompileErrorsSurfacedFromLogs:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _identity_realpath(monkeypatch)
-        approved = _approved()
-        mq5_path = tmp_path / "MyEA.mq5"
+        approved, mq5_dir = _research_tree(tmp_path)
+        mq5_path = mq5_dir / "MyEA.mq5"
         error_line = "MyEA.mq5(10,5) : error 123: 'x' - undeclared identifier"
         fake_runner = FakeCompileRunner(
             log_content=(
@@ -352,10 +384,12 @@ class TestCompileErrorsSurfacedFromLogs:
                 mq5_path,
                 runner=fake_runner,
                 cwd=tmp_path / "job",
-                research_prefix=_RESEARCH_PREFIX,
+                research_prefix=str(tmp_path),
                 timeout=30,
             )
 
+        # Item RC1t (round 2, SHOULD): explicit discrimination.
+        assert not isinstance(exc_info.value, CompileLaunchError)
         assert error_line in str(exc_info.value)
 
     def test_error_log_never_reports_silent_success(
@@ -366,8 +400,8 @@ class TestCompileErrorsSurfacedFromLogs:
         raise -- artifact presence never overrides a log reporting
         errors."""
         _identity_realpath(monkeypatch)
-        approved = _approved()
-        mq5_path = tmp_path / "MyEA.mq5"
+        approved, mq5_dir = _research_tree(tmp_path)
+        mq5_path = mq5_dir / "MyEA.mq5"
         fake_runner = FakeCompileRunner(
             log_content=(
                 "MyEA.mq5(3,1) : error 456: stray artifact case\n"
@@ -382,7 +416,7 @@ class TestCompileErrorsSurfacedFromLogs:
                 mq5_path,
                 runner=fake_runner,
                 cwd=tmp_path / "job",
-                research_prefix=_RESEARCH_PREFIX,
+                research_prefix=str(tmp_path),
                 timeout=30,
             )
 
@@ -397,8 +431,8 @@ class TestCompileErrorsSurfacedFromLogs:
         lines. Must raise `CompileLaunchError` (transient, retryable),
         never the terminal base `CompileError`."""
         _identity_realpath(monkeypatch)
-        approved = _approved()
-        mq5_path = tmp_path / "MyEA.mq5"
+        approved, mq5_dir = _research_tree(tmp_path)
+        mq5_path = mq5_dir / "MyEA.mq5"
         fake_runner = FakeCompileRunner(
             log_content="MetaEditor started...\n",  # neither summary nor error line
             write_ex5=False,
@@ -410,9 +444,70 @@ class TestCompileErrorsSurfacedFromLogs:
                 mq5_path,
                 runner=fake_runner,
                 cwd=tmp_path / "job",
-                research_prefix=_RESEARCH_PREFIX,
+                research_prefix=str(tmp_path),
                 timeout=30,
             )
+
+    def test_summary_only_positive_error_count_is_terminal_compile_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Judgment Day Phase-9 audit round 2, item CF1(a) (MEDIUM,
+        reverse regression the item-4 fix introduced): a log whose ONLY
+        signal is a POSITIVE-error-count `Result:` summary line, with
+        NO itemized per-line detail above it, must still raise the
+        terminal `CompileError` -- never the transient `CompileLaunchError`
+        the item-4 empty-extraction branch would otherwise wrongly
+        select (the old `\\berror\\b` pattern never matched the plural
+        "errors" this summary line always uses)."""
+        _identity_realpath(monkeypatch)
+        approved, mq5_dir = _research_tree(tmp_path)
+        mq5_path = mq5_dir / "MyEA.mq5"
+        fake_runner = FakeCompileRunner(
+            log_content="Result: 3 errors, 0 warnings, 120 ms elapsed, cpu='X64 Regular'\n",
+            write_ex5=False,
+        )
+
+        with pytest.raises(CompileError) as exc_info:
+            tester_compile.compile_ea(
+                approved,
+                mq5_path,
+                runner=fake_runner,
+                cwd=tmp_path / "job",
+                research_prefix=str(tmp_path),
+                timeout=30,
+            )
+
+        # Judgment Day Phase-9 audit round 2, item RC1t (SHOULD):
+        # `CompileLaunchError` subclasses `CompileError`, so a bare
+        # `pytest.raises(CompileError)` alone passes on BOTH the pre-fix
+        # (transient) and post-fix (terminal) behavior -- it does not
+        # prove this fix. Assert the EXACT type to genuinely discriminate.
+        assert not isinstance(exc_info.value, CompileLaunchError)
+
+    def test_bom_prefixed_clean_log_still_succeeds(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Judgment Day Phase-9 audit round 2, item CF1: a leading
+        UTF-16 BOM (`U+FEFF`) on the decoded log content must not defeat
+        the `^Result:` `MULTILINE` anchor -- a genuine clean "0 errors"
+        summary as the log's very first line still succeeds."""
+        _identity_realpath(monkeypatch)
+        approved, mq5_dir = _research_tree(tmp_path)
+        mq5_path = mq5_dir / "MyEA.mq5"
+        fake_runner = FakeCompileRunner(
+            log_content="\ufeff" + _CLEAN_COMPILE_LOG, write_ex5=True
+        )
+
+        ex5_path = tester_compile.compile_ea(
+            approved,
+            mq5_path,
+            runner=fake_runner,
+            cwd=tmp_path / "job",
+            research_prefix=str(tmp_path),
+            timeout=30,
+        )
+
+        assert ex5_path == mq5_path.with_suffix(".ex5")
 
 
 class TestSuccessDetectionRequiresGenuineSummaryLine:
@@ -430,8 +525,8 @@ class TestSuccessDetectionRequiresGenuineSummaryLine:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _identity_realpath(monkeypatch)
-        approved = _approved()
-        mq5_path = tmp_path / "MyEA.mq5"
+        approved, mq5_dir = _research_tree(tmp_path)
+        mq5_path = mq5_dir / "MyEA.mq5"
         # A genuine compile FAILURE (a real error line, "1 errors"
         # summary) whose log ALSO happens to contain the literal text
         # "0 errors" inside an unrelated message/pragma line — this
@@ -451,7 +546,7 @@ class TestSuccessDetectionRequiresGenuineSummaryLine:
                 mq5_path,
                 runner=fake_runner,
                 cwd=tmp_path / "job",
-                research_prefix=_RESEARCH_PREFIX,
+                research_prefix=str(tmp_path),
                 timeout=30,
             )
 
@@ -467,8 +562,8 @@ class TestSuccessDetectionRequiresGenuineSummaryLine:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _identity_realpath(monkeypatch)
-        approved = _approved()
-        mq5_path = tmp_path / "MyEA.mq5"
+        approved, mq5_dir = _research_tree(tmp_path)
+        mq5_path = mq5_dir / "MyEA.mq5"
         fake_runner = FakeCompileRunner(
             log_content=(
                 "Result: 0 errors, 0 warnings, 400 ms elapsed, cpu='X64 Regular'\n"
@@ -481,7 +576,7 @@ class TestSuccessDetectionRequiresGenuineSummaryLine:
             mq5_path,
             runner=fake_runner,
             cwd=tmp_path / "job",
-            research_prefix=_RESEARCH_PREFIX,
+            research_prefix=str(tmp_path),
             timeout=30,
         )
 
@@ -575,8 +670,8 @@ class TestCompileLaunchErrorSplit:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _identity_realpath(monkeypatch)
-        approved = _approved()
-        mq5_path = tmp_path / "MyEA.mq5"
+        approved, mq5_dir = _research_tree(tmp_path)
+        mq5_path = mq5_dir / "MyEA.mq5"
         fake_runner = FakeTimeoutCompileRunner()
 
         with pytest.raises(CompileLaunchError) as exc_info:
@@ -585,7 +680,7 @@ class TestCompileLaunchErrorSplit:
                 mq5_path,
                 runner=fake_runner,
                 cwd=tmp_path / "job",
-                research_prefix=_RESEARCH_PREFIX,
+                research_prefix=str(tmp_path),
                 timeout=30,
             )
 
@@ -602,8 +697,8 @@ class TestCompileLaunchErrorSplit:
         `CompileLaunchError` -- only an actual launch/timeout hiccup
         is."""
         _identity_realpath(monkeypatch)
-        approved = _approved()
-        mq5_path = tmp_path / "MyEA.mq5"
+        approved, mq5_dir = _research_tree(tmp_path)
+        mq5_path = mq5_dir / "MyEA.mq5"
         fake_runner = FakeCompileRunner(
             log_content=(
                 "MyEA.mq5(10,5) : error 123: 'x' - undeclared identifier\n"
@@ -619,7 +714,7 @@ class TestCompileLaunchErrorSplit:
                 mq5_path,
                 runner=fake_runner,
                 cwd=tmp_path / "job",
-                research_prefix=_RESEARCH_PREFIX,
+                research_prefix=str(tmp_path),
                 timeout=30,
             )
 
@@ -635,8 +730,8 @@ class TestCompileLaunchErrorSplit:
         `CompileError` (which would permanently reject a possibly-good
         candidate)."""
         _identity_realpath(monkeypatch)
-        approved = _approved()
-        mq5_path = tmp_path / "MyEA.mq5"
+        approved, mq5_dir = _research_tree(tmp_path)
+        mq5_path = mq5_dir / "MyEA.mq5"
         fake_runner = FakeCompileRunner(
             log_content=_CLEAN_COMPILE_LOG, write_ex5=False, exit_code=0
         )
@@ -647,7 +742,7 @@ class TestCompileLaunchErrorSplit:
                 mq5_path,
                 runner=fake_runner,
                 cwd=tmp_path / "job",
-                research_prefix=_RESEARCH_PREFIX,
+                research_prefix=str(tmp_path),
                 timeout=30,
             )
 
@@ -678,8 +773,8 @@ class TestCompileLaunchErrorSplit:
                 )
 
         _identity_realpath(monkeypatch)
-        approved = _approved()
-        mq5_path = tmp_path / "MyEA.mq5"
+        approved, mq5_dir = _research_tree(tmp_path)
+        mq5_path = mq5_dir / "MyEA.mq5"
         fake_runner = _FakeNoLogCompileRunner()
 
         with pytest.raises(CompileLaunchError) as exc_info:
@@ -688,7 +783,7 @@ class TestCompileLaunchErrorSplit:
                 mq5_path,
                 runner=fake_runner,
                 cwd=tmp_path / "job",
-                research_prefix=_RESEARCH_PREFIX,
+                research_prefix=str(tmp_path),
                 timeout=30,
             )
 
@@ -722,8 +817,8 @@ class TestCompileLaunchErrorSplit:
                 )
 
         _identity_realpath(monkeypatch)
-        approved = _approved()
-        mq5_path = tmp_path / "MyEA.mq5"
+        approved, mq5_dir = _research_tree(tmp_path)
+        mq5_path = mq5_dir / "MyEA.mq5"
         fake_runner = _FakeCorruptLogCompileRunner()
 
         with pytest.raises(CompileLaunchError) as exc_info:
@@ -732,7 +827,7 @@ class TestCompileLaunchErrorSplit:
                 mq5_path,
                 runner=fake_runner,
                 cwd=tmp_path / "job",
-                research_prefix=_RESEARCH_PREFIX,
+                research_prefix=str(tmp_path),
                 timeout=30,
             )
 
@@ -766,8 +861,8 @@ class TestStaleJobDirNeverProducesAFalseSuccess:
                 )
 
         _identity_realpath(monkeypatch)
-        approved = _approved()
-        mq5_path = tmp_path / "MyEA.mq5"
+        approved, mq5_dir = _research_tree(tmp_path)
+        mq5_path = mq5_dir / "MyEA.mq5"
         job_dir = tmp_path / "job"
         job_dir.mkdir()
 
@@ -787,7 +882,7 @@ class TestStaleJobDirNeverProducesAFalseSuccess:
                 mq5_path,
                 runner=fake_runner,
                 cwd=job_dir,
-                research_prefix=_RESEARCH_PREFIX,
+                research_prefix=str(tmp_path),
                 timeout=30,
             )
 
@@ -897,8 +992,8 @@ class TestCompileEaGuardsCallerContractBeforeCleanup:
         this environment/IO fault must surface as the transient,
         retryable `CompileLaunchError`, never escape uncaught."""
         _identity_realpath(monkeypatch)
-        approved = _approved()
-        mq5_path = tmp_path / "MyEA.mq5"
+        approved, mq5_dir = _research_tree(tmp_path)
+        mq5_path = mq5_dir / "MyEA.mq5"
         fake_runner = FakeCompileRunner(
             log_content=_CLEAN_COMPILE_LOG, write_ex5=True, exit_code=0
         )
@@ -918,12 +1013,58 @@ class TestCompileEaGuardsCallerContractBeforeCleanup:
                 mq5_path,
                 runner=fake_runner,
                 cwd=tmp_path / "job",
-                research_prefix=_RESEARCH_PREFIX,
+                research_prefix=str(tmp_path),
                 timeout=30,
             )
 
         # The launch never happened -- cleanup fails closed before spawn.
         assert len(fake_runner.calls) == 0
+
+    def test_out_of_tree_mq5_path_raises_before_any_filesystem_mutation(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Judgment Day Phase-9 audit round 2, item RC6 (MUST, correcting
+        item CF6's earlier "skip the unlink" resolution -- confirmed by
+        two independent reviewers as a regression: a PRE-EXISTING
+        out-of-tree stale `.ex5` survived that resolution AND satisfied
+        the post-launch `ex5_path.exists()` check, so `compile_ea()`
+        returned it as a fresh artifact even though this run wrote
+        nothing -- a stale-artifact FALSE SUCCESS). A non-driver caller
+        reaching `compile_ea()` directly with an OUT-OF-TREE `mq5_path`
+        (relative to `approved.path`'s own research terminal directory
+        -- the driver's own `_step_generated()` binding guard, item 6 ->
+        R5 -> P1, lives ONLY in the driver, not inside `compile_ea()`
+        itself) must now be REFUSED with a typed `GuardRefusal`, with
+        ZERO filesystem mutation: no `job_dir` created, no stale
+        artifact deleted (proving it survives untouched), and MetaEditor
+        never launched."""
+        _identity_realpath(monkeypatch)
+        approved, _mq5_dir = _research_tree(tmp_path)
+        # Genuinely OUT-OF-TREE: a sibling directory of `tmp_path`, never
+        # under `approved.path`'s own `tmp_path/terminal` tree.
+        out_of_tree_dir = tmp_path / "unrelated_source"
+        out_of_tree_dir.mkdir()
+        mq5_path = out_of_tree_dir / "MyEA.mq5"
+        stale_ex5 = mq5_path.with_suffix(".ex5")
+        stale_ex5.write_bytes(b"precious-stale-artifact-outside-the-research-tree")
+        job_dir = tmp_path / "job"
+        fake_runner = FakeCompileRunner(log_content=_CLEAN_COMPILE_LOG, write_ex5=False)
+
+        with pytest.raises(GuardRefusal, match="mq5_path"):
+            tester_compile.compile_ea(
+                approved,
+                mq5_path,
+                runner=fake_runner,
+                cwd=job_dir,
+                research_prefix=str(tmp_path),
+                timeout=30,
+            )
+
+        # ZERO filesystem mutation: no job_dir, no unlink, no launch.
+        assert not job_dir.exists()
+        assert stale_ex5.exists()
+        assert stale_ex5.read_bytes() == b"precious-stale-artifact-outside-the-research-tree"
+        assert fake_runner.calls == []
 
 
 class TestJobDirAbsolutizedForRealSubprocessCompatibility:
@@ -951,9 +1092,7 @@ class TestJobDirAbsolutizedForRealSubprocessCompatibility:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _identity_realpath(monkeypatch)
-        approved = _approved()
-        mq5_dir = tmp_path / "ea_source"
-        mq5_dir.mkdir()
+        approved, mq5_dir = _research_tree(tmp_path)
         mq5_path = mq5_dir / "MyEA.mq5"
 
         # An arbitrary process cwd, deliberately DIFFERENT from where
@@ -973,7 +1112,7 @@ class TestJobDirAbsolutizedForRealSubprocessCompatibility:
             approved,
             mq5_path,
             runner=fake_runner,
-            research_prefix=_RESEARCH_PREFIX,
+            research_prefix=str(tmp_path),
             timeout=30,
             # `cwd` intentionally omitted -- exercises the DEFAULT
             # relative `jobs_root` branch, the exact code path
@@ -1016,8 +1155,8 @@ class TestCompileInvokesMetaeditorViaProcessLaunch:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _identity_realpath(monkeypatch)
-        approved = _approved()
-        mq5_path = tmp_path / "MyEA.mq5"
+        approved, mq5_dir = _research_tree(tmp_path)
+        mq5_path = mq5_dir / "MyEA.mq5"
         fake_runner = FakeCompileRunner(log_content=_CLEAN_COMPILE_LOG, write_ex5=True)
 
         tester_compile.compile_ea(
@@ -1025,7 +1164,7 @@ class TestCompileInvokesMetaeditorViaProcessLaunch:
             mq5_path,
             runner=fake_runner,
             cwd=tmp_path / "job",
-            research_prefix=_RESEARCH_PREFIX,
+            research_prefix=str(tmp_path),
             timeout=30,
         )
 
@@ -1055,9 +1194,7 @@ class TestMq5PathIsAbsolutized:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _identity_realpath(monkeypatch)
-        approved = _approved()
-        source_dir = tmp_path / "ea_source"
-        source_dir.mkdir()
+        approved, source_dir = _research_tree(tmp_path)
         (source_dir / "MyEA.mq5").write_text("// ea source", encoding="utf-8")
 
         # A DIFFERENT cwd than `job_dir` -- mirrors a caller invoking
@@ -1076,7 +1213,7 @@ class TestMq5PathIsAbsolutized:
             relative_mq5_path,
             runner=fake_runner,
             cwd=job_dir,
-            research_prefix=_RESEARCH_PREFIX,
+            research_prefix=str(tmp_path),
             timeout=30,
         )
 

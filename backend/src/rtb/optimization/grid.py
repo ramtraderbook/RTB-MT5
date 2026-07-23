@@ -46,6 +46,24 @@ from rtb.optimization.models import OptimizationGridPoint
 __all__ = ["generate_optimization_grid"]
 
 
+def _is_finite_number(value: object) -> bool:
+    """True iff `value` is a real number representable as a FINITE
+    float (Judgment Day Phase-9 audit round 2, item RC5, MUST -- mirrors
+    `rtb.storage.campaigns._is_finite_number()`'s own convention).
+    Guards `math.isfinite()` against a value it cannot convert -- an
+    `int` too large for a float (e.g. `base=10**308`, `step=10**308`,
+    `n_steps>=2` -> `3*10**308` as a Python `int`, still an exact,
+    non-overflowing INTEGER computation) raises an UNCAUGHT
+    `OverflowError` from `math.isfinite()` itself instead of the typed
+    `OptimizationGridError` this module's own docstring promises
+    (confirmed: `math.isfinite(3*10**308)` raises `OverflowError:
+    int too large to convert to float`)."""
+    try:
+        return math.isfinite(value)
+    except (TypeError, OverflowError):
+        return False
+
+
 def generate_optimization_grid(
     base_params: Mapping[str, object], config: OptimizationConfig
 ) -> tuple[OptimizationGridPoint, ...]:
@@ -76,14 +94,18 @@ def generate_optimization_grid(
                 f"base_params[{axis.name!r}] = {base_value!r} is not a numeric "
                 "(non-bool) value -- refusing to vary it"
             )
-        if not math.isfinite(base_value):
+        if not _is_finite_number(base_value):
             # Judgment Day Phase-9 consolidated audit, item 2e: the
             # isinstance check above alone lets a NaN/inf base value
             # through (both are real `float` instances) -- every
             # generated point's value (`base_value + offset*step`) would
             # then also be non-finite, silently corrupting the whole
             # grid instead of failing closed here, before any point is
-            # generated.
+            # generated. `_is_finite_number()` (round 2, item RC5) also
+            # catches a bare `int` too large for `math.isfinite()` to
+            # convert to float (e.g. `base_params[axis.name] = 10**400`),
+            # which would otherwise crash with an uncaught `OverflowError`
+            # here instead of this typed `OptimizationGridError`.
             raise OptimizationGridError(
                 f"base_params[{axis.name!r}] = {base_value!r} is not finite -- "
                 "refusing to vary a NaN/inf base parameter"
@@ -108,6 +130,27 @@ def generate_optimization_grid(
         # `rtb.sensitivity.grid`'s identical reasoning).
         min_extreme_value = base_value + (-axis.n_steps) * axis.step
         max_extreme_value = base_value + axis.n_steps * axis.step
+        if not _is_finite_number(min_extreme_value) or not _is_finite_number(max_extreme_value):
+            # Judgment Day Phase-9 audit round 2, item CF5: `base_value`/
+            # `axis.step` are each individually finite (validated above /
+            # by `_validate_axis()`), but their PRODUCT/SUM here can still
+            # overflow to +/-inf for an extreme combination (e.g. a
+            # ~1e308 `base_value` with no declared `min_value`/
+            # `max_value` bound to catch it) -- checked BEFORE any point
+            # is generated, mirroring this loop's own "fails closed
+            # before generation" discipline for declared-bound
+            # violations immediately below. Item RC5 (round 2, MUST):
+            # `_is_finite_number()` also catches the case where the
+            # extreme value is a huge but exact Python `int` (e.g.
+            # `base=10**308`, `step=10**308`, `n_steps=2` ->
+            # `3*10**308`, itself never overflowing as pure integer
+            # arithmetic) that `math.isfinite()` alone cannot convert to
+            # `float` -- confirmed `OverflowError`, not `False`.
+            raise OptimizationGridError(
+                f"varied value for {axis.name!r} would overflow to a non-finite "
+                f"result (extremes {min_extreme_value!r}..{max_extreme_value!r}) -- "
+                "refusing to generate a non-finite grid point"
+            )
         if axis.min_value is not None and min_extreme_value < axis.min_value:
             raise OptimizationGridError(
                 f"varied value {min_extreme_value!r} for {axis.name!r} (offset "

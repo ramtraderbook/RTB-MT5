@@ -40,6 +40,14 @@ class TestOptimizationAxisValidation:
         with pytest.raises(OptimizationError, match="step"):
             OptimizationAxis(name="period", step=float("inf"))
 
+    def test_huge_int_step_rejected_not_overflow_error(self) -> None:
+        # Judgment Day Phase-9 audit round 2, item RC5 follow-up: an
+        # `int` too large for `math.isfinite()` to convert to `float`
+        # must raise the typed `OptimizationError`, never an uncaught
+        # `OverflowError`.
+        with pytest.raises(OptimizationError, match="step"):
+            OptimizationAxis(name="period", step=10**400)
+
     def test_n_steps_below_one_rejected(self) -> None:
         with pytest.raises(OptimizationError, match="n_steps"):
             OptimizationAxis(name="period", step=1.0, n_steps=0)
@@ -72,6 +80,13 @@ class TestOptimizationAxisValidation:
     def test_infinite_bound_rejected(self, bound_name: str) -> None:
         with pytest.raises(OptimizationError, match=bound_name):
             OptimizationAxis(name="period", step=1.0, **{bound_name: float("inf")})
+
+    @pytest.mark.parametrize("bound_name", ["min_value", "max_value"])
+    def test_huge_int_bound_rejected_not_overflow_error(self, bound_name: str) -> None:
+        # Judgment Day Phase-9 audit round 2, item RC5 follow-up: same
+        # `OverflowError` guard as `step` above, applied to the bound.
+        with pytest.raises(OptimizationError, match=bound_name):
+            OptimizationAxis(name="period", step=1.0, **{bound_name: 10**400})
 
     @pytest.mark.parametrize("bound_name", ["min_value", "max_value"])
     def test_bool_bound_rejected(self, bound_name: str) -> None:

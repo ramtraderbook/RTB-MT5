@@ -55,19 +55,30 @@ ONLY by:
 2. Independently confirming the expected `.ex5` artifact actually
    exists on disk.
 
-A log reporting errors (any line containing "error", excluding the
-"0 errors" summary line itself) raises the base `CompileError`,
+A log reporting errors (any line containing "error"/"errors", excluding
+the "0 errors" summary line itself) raises the base `CompileError`,
 surfacing those lines in the exception message — the one genuine,
-log-reported candidate defect. Every other verification failure here —
-no log produced at all, the log unreadable, a clean "0 errors" log
-with a missing `.ex5`, or a log lacking BOTH the "0 errors" summary AND
-any extracted error line (an empty/truncated/mid-write-crashed log,
-change `phase-9-compile-smoke-front` follow-up, Judgment Day Phase-9
-consolidated audit item 4) — is an ENVIRONMENT/infrastructure fault,
-never something the candidate's own source could cause (a genuinely
-malformed strategy's own source ALWAYS yields a log WITH error lines),
-and raises `CompileLaunchError` (transient, retryable) instead (change
-`phase-9-compile-smoke-front`).
+log-reported candidate defect. A `Result:` summary line reporting a
+POSITIVE error count is ALSO authoritative evidence on its own (Judgment
+Day Phase-9 audit round 2, item CF1) — some MetaEditor failure modes
+report only that aggregate summary line, with no itemized per-error
+detail lines above it; `CompileError` is raised in that case too, even
+with zero extracted detail lines. A log lacking BOTH the "0 errors"
+summary AND a positive-error-count summary AND any extracted error line
+(an empty/truncated/mid-write-crashed log, or one with no `Result:` line
+at all) is an ENVIRONMENT/infrastructure fault, never something the
+candidate's own source could cause (a genuinely malformed strategy's
+own source ALWAYS yields a log WITH error signal), and raises
+`CompileLaunchError` (transient, retryable) instead (change
+`phase-9-compile-smoke-front`, Judgment Day Phase-9 consolidated audit
+item 4). A leading UTF-16 BOM (`U+FEFF`) on the decoded log content is
+stripped before every pattern check, so the `^Result:` `MULTILINE`
+anchor still matches a genuine summary line that happens to be the
+log's very first line (item CF1).
+
+Every other verification failure here — no log produced at all, the log
+unreadable, or a clean "0 errors" log with a missing `.ex5` — is
+likewise an ENVIRONMENT/infrastructure fault, transient/retryable.
 """
 
 from __future__ import annotations
@@ -87,7 +98,17 @@ __all__ = ["compile_ea"]
 _COMPILE_LOG_FILENAME = "compile.log"
 
 _ZERO_ERRORS_PATTERN = re.compile(r"\b0 errors\b", re.IGNORECASE)
-_ERROR_LINE_PATTERN = re.compile(r"\berror\b", re.IGNORECASE)
+# Judgment Day Phase-9 audit round 2, item CF1 (MEDIUM, reverse
+# regression the item-4 fix introduced): `\berror\b` (singular only)
+# never matches the plural "errors" MetaEditor's own summary line
+# always uses ("Result: N errors, ..."), for ANY N including N=0 -- a
+# genuine failure log whose ONLY signal is that summary line, with no
+# itemized per-error detail lines above it, previously extracted ZERO
+# error lines here, wrongly triggering the item-4 transient-
+# `CompileLaunchError` branch instead of a terminal `CompileError`.
+# Widened to `\berrors?\b` so both the singular and plural forms are
+# matched.
+_ERROR_LINE_PATTERN = re.compile(r"\berrors?\b", re.IGNORECASE)
 
 # R2-1 (apply `phase-2-concurrency-hardening`, round 2, CRITICAL fix):
 # anchors success detection to the REAL summary line MetaEditor writes
@@ -113,6 +134,20 @@ _ERROR_LINE_PATTERN = re.compile(r"\berror\b", re.IGNORECASE)
 # through.
 _ZERO_ERRORS_SUMMARY_LINE_PATTERN = re.compile(
     r"^Result: 0 errors, \d+ warnings?, .*elapsed",
+    re.MULTILINE,
+)
+
+# Judgment Day Phase-9 audit round 2, item CF1(a): the SAME anchored
+# summary-line shape as `_ZERO_ERRORS_SUMMARY_LINE_PATTERN` above, but
+# for a POSITIVE error count -- `[1-9]\d*` never matches a leading `0`,
+# so this and the zero-errors pattern are mutually exclusive. A match
+# here is AUTHORITATIVE, explicit evidence of a genuine candidate
+# defect straight from MetaEditor's own reported count, independent of
+# whether `_extract_error_lines()` below found any itemized per-line
+# detail -- some MetaEditor failure modes report only the aggregate
+# summary line with no itemized detail above it.
+_POSITIVE_ERRORS_SUMMARY_LINE_PATTERN = re.compile(
+    r"^Result: [1-9]\d* errors?, \d+ warnings?, .*elapsed",
     re.MULTILINE,
 )
 
@@ -211,19 +246,36 @@ def compile_ea(
     produced log could not be read (corrupt/undecodable, or deleted
     mid-race), a clean "0 errors" log with the expected `.ex5` missing
     (vanished post-clean-compile), or a log lacking BOTH the "0 errors"
-    summary AND any extracted error line (an empty/truncated/mid-write-
-    crashed log, Judgment Day Phase-9 consolidated audit item 4). Raises
-    the base `CompileError` ONLY when the compile log itself reports
-    errors (at least one extracted error line) — the one genuine,
-    log-reported candidate defect; a malformed strategy's own source
-    always yields a log WITH error lines, so every other verification
-    gap above cannot be caused by the candidate itself and is retried
-    instead of rejected (spec `ea-compilation`, requirements
-    "Successful compile verifies .ex5 produced" and "Compile errors
-    surfaced from logs"). Raises
-    `GuardRefusal` if the derived MetaEditor path fails its
+    summary AND a positive-error-count summary AND any extracted error
+    line (an empty/truncated/mid-write-crashed log, or one with no
+    `Result:` line at all, Judgment Day Phase-9 consolidated audit item
+    4 / round 2 item CF1). Raises the base `CompileError` when the
+    compile log itself reports errors -- at least one extracted error
+    line, OR a `Result:` summary reporting a POSITIVE error count on its
+    own (round 2 item CF1(a), authoritative even with zero extracted
+    detail lines) — the one genuine, log-reported candidate defect; a
+    malformed strategy's own source always yields a log WITH error
+    signal, so every other verification gap above cannot be caused by
+    the candidate itself and is retried instead of rejected (spec
+    `ea-compilation`, requirements "Successful compile verifies .ex5
+    produced" and "Compile errors surfaced from logs"). Raises
+    `GuardRefusal` for TWO distinct reasons (item P4: a caller already
+    catching `GuardRefusal` for the derived-target reason below MUST
+    NOT be surprised the SAME exception type now also covers a rejected
+    SOURCE path) -- (1) if the derived MetaEditor path fails its
     research-prefix re-check before anything is spawned (`runner.run`
-    is never invoked in that case).
+    is never invoked in that case), OR (2) if `mq5_path`/its `.ex5`
+    sibling does not resolve under `approved.path`'s own
+    research-terminal directory tree (Judgment Day Phase-9 audit round
+    2, item RC6, correcting item CF6's earlier "skip the unlink"
+    resolution) -- checked FIRST, before `job_dir.mkdir()`/any
+    unlink/`process.launch()`, so an out-of-tree source is refused with
+    ZERO filesystem mutation, never silently deleted (the
+    destructive-unlink concern) and never silently returned as a
+    false-success artifact this run never produced (a pre-existing
+    out-of-tree stale `.ex5` satisfying the post-launch existence check
+    -- the regression item CF6's "skip, don't refuse" resolution
+    introduced).
     """
     if not isinstance(approved, ApprovedTarget):
         raise TypeError(
@@ -231,6 +283,58 @@ def compile_ea(
             f"{type(approved).__name__!r}; obtain one via guard.approve() "
             "first."
         )
+
+    # Absolutized (fix `phase-2-tester-hardening`, F3) BEFORE any
+    # filesystem mutation below, so `mq5_path`/`ex5_path` (and every
+    # check against them) never depend on the Python process's own cwd.
+    mq5_path = Path(mq5_path).absolute()
+    # A non-`.mq5` source is a caller contract violation. Validate it
+    # HERE (not only at the driver's `_step_generated` binding check) so
+    # EVERY caller is protected — otherwise a caller passing an existing
+    # `.ex5` as the source would have `ex5_path == mq5_path`, and the
+    # pre-launch cleanup below would silently DELETE that file before
+    # launch (change `phase-9-compile-smoke-front`; re-judge finding).
+    if mq5_path.suffix.lower() != ".mq5":
+        raise ValueError(
+            f"compile_ea() requires a .mq5 source path, got {mq5_path!r}; "
+            "a non-.mq5 source is a caller contract violation."
+        )
+    ex5_path = mq5_path.with_suffix(".ex5")
+
+    # Research-tree confinement -- FAIL CLOSED, BEFORE any filesystem
+    # mutation (job_dir.mkdir/unlink/launch) (Judgment Day Phase-9 audit
+    # round 2, item RC6, MUST -- confirmed by two independent reviewers
+    # as a regression the item-CF6 "skip the unlink" resolution
+    # introduced): the driver's OWN `_step_generated()` binding guard
+    # (item 6 -> R5 -> P1) confines `mq5_path`/`ex5_path` to `approved`'s
+    # research tree BEFORE ever calling this function -- but that guard
+    # lives ONLY in the driver. A non-driver caller reaching
+    # `compile_ea()` directly with a valid research `ApprovedTarget`
+    # (e.g. `rtb.tester.pipeline.run_research_pipeline()`, a public
+    # exported entry that applies no confinement of its own) and an
+    # OUT-OF-TREE `mq5_path` must be refused OUTRIGHT: the earlier
+    # "skip the unlink, but still let compile proceed" resolution let a
+    # PRE-EXISTING out-of-tree stale `.ex5` survive AND satisfy the
+    # post-launch `ex5_path.exists()` check below, so `compile_ea()`
+    # returned it as a fresh artifact even when THIS run wrote nothing --
+    # a stale-artifact FALSE SUCCESS, strictly worse than the original
+    # destructive-unlink concern. Raising here, before `job_dir.mkdir()`/
+    # any unlink/`process.launch()`, closes both: no destructive delete
+    # of an out-of-tree file, AND no false-success return of a stale
+    # out-of-tree artifact this run never produced. realpath BOTH sides
+    # symmetrically (mirrors the driver's own item-P1 fix) -- never a
+    # substring-prefix check a `..` segment could walk out of.
+    research_root = Path(os.path.realpath(str(Path(approved.path).parent)))
+    for artifact_name, artifact_path in (("mq5_path", mq5_path), ("ex5_path", ex5_path)):
+        real_artifact_path = Path(os.path.realpath(str(artifact_path)))
+        if not real_artifact_path.is_relative_to(research_root):
+            raise GuardRefusal(
+                f"compile_ea()'s {artifact_name} {artifact_path!r} (realpath "
+                f"{real_artifact_path!r}) does not resolve under approved terminal "
+                f"{approved.terminal_id!r}'s own directory tree {research_root!r}; "
+                "refusing to compile -- an out-of-tree source/artifact path is never "
+                "trusted just because `approved` itself is a valid research target."
+            )
 
     metaeditor_approved = _derive_metaeditor_target(approved, research_prefix=research_prefix)
 
@@ -249,27 +353,18 @@ def compile_ea(
     # even though MetaEditor compiled successfully (confirmed against
     # a real terminal, Engram `rtb-mt5/real-terminal-revalidation`).
     job_dir = (Path(cwd) if cwd is not None else Path(jobs_root) / str(uuid.uuid4())).absolute()
-    job_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        job_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        # An undeletable/permission-denied/otherwise-unmakeable job
+        # directory is an environment/IO fault, not a candidate defect
+        # -- transient, retryable (NICE item (c), round 2), mirroring
+        # the identical classification the pre-launch cleanup below
+        # already uses for its own `OSError`.
+        raise CompileLaunchError(
+            f"could not create compile job directory {job_dir!r} for {mq5_path!r}: {exc}"
+        ) from exc
 
-    # Absolutized (fix `phase-2-tester-hardening`, F3), same pattern as
-    # `job_dir` immediately above: otherwise `mq5_path` (and the
-    # derived `ex5_path`/its unlink+exists checks) stay relative to the
-    # Python process's own cwd, while MetaEditor resolves `/compile:`
-    # against `cwd=job_dir` — a relative `mq5_path` then desyncs the
-    # two, checking existence/cleanup against the wrong location.
-    mq5_path = Path(mq5_path).absolute()
-    # A non-`.mq5` source is a caller contract violation. Validate it
-    # HERE (not only at the driver's `_step_generated` binding check) so
-    # EVERY caller is protected — otherwise a caller passing an existing
-    # `.ex5` as the source would have `ex5_path == mq5_path`, and the
-    # pre-launch cleanup below would silently DELETE that file before
-    # launch (change `phase-9-compile-smoke-front`; re-judge finding).
-    if mq5_path.suffix.lower() != ".mq5":
-        raise ValueError(
-            f"compile_ea() requires a .mq5 source path, got {mq5_path!r}; "
-            "a non-.mq5 source is a caller contract violation."
-        )
-    ex5_path = mq5_path.with_suffix(".ex5")
     log_path = job_dir / _COMPILE_LOG_FILENAME
 
     # The driver always passes a FIXED compile `cwd` (job dirs are
@@ -277,12 +372,15 @@ def compile_ea(
     # from a prior run in the same directory. Unlink both BEFORE
     # launching so a failed re-run can never read a prior run's stale
     # "0 errors" log or stale artifact as its own success (change
-    # `phase-9-compile-smoke-front`). A locked/undeletable leftover
-    # (e.g. a prior timed-out MetaEditor whose kill did not release the
-    # handle) is an environment/IO fault, not a candidate defect —
-    # surface it as the same transient `CompileLaunchError` the
-    # post-launch IO guards use, so the driver retries (bounded) instead
-    # of crashing uncaught (re-judge finding).
+    # `phase-9-compile-smoke-front`) -- both are now GUARANTEED
+    # in-tree (the confinement refusal above already rejected an
+    # out-of-tree `mq5_path`/`ex5_path` before this point is ever
+    # reached). A locked/undeletable leftover (e.g. a prior timed-out
+    # MetaEditor whose kill did not release the handle) is an
+    # environment/IO fault, not a candidate defect — surface it as the
+    # same transient `CompileLaunchError` the post-launch IO guards use,
+    # so the driver retries (bounded) instead of crashing uncaught
+    # (re-judge finding).
     try:
         log_path.unlink(missing_ok=True)
         ex5_path.unlink(missing_ok=True)
@@ -343,19 +441,40 @@ def compile_ea(
             f"read: {exc!r}"
         ) from exc
 
+    # Judgment Day Phase-9 audit round 2, item CF1: strip a leading
+    # UTF-16 BOM (U+FEFF) -- `process.read_utf16le_log()` decodes with
+    # the fixed-byte-order "utf-16-le" codec (never the BOM-stripping
+    # generic "utf-16" codec, per design's own "Encodings" decision), so
+    # a REAL MetaEditor log that happens to start with a BOM would
+    # otherwise decode to a string whose first character is U+FEFF,
+    # making the `^Result:` `re.MULTILINE` anchor (which matches only at
+    # the very start of the string or right after a `\n`) never match
+    # the first line even when it IS a genuine `Result:` summary line.
+    log_content = log_content.removeprefix("\ufeff")
+
     if not _ZERO_ERRORS_SUMMARY_LINE_PATTERN.search(log_content):
         error_lines = _extract_error_lines(log_content)
-        if not error_lines:
+        # Judgment Day Phase-9 audit round 2, item CF1(a): an explicit
+        # POSITIVE-error-count `Result:` summary line is authoritative
+        # evidence of a genuine candidate defect straight from
+        # MetaEditor's own reported count -- terminal `CompileError`
+        # even when `error_lines` is empty (some MetaEditor failure
+        # modes report only the aggregate summary, no itemized detail).
+        reports_positive_errors = bool(
+            _POSITIVE_ERRORS_SUMMARY_LINE_PATTERN.search(log_content)
+        )
+        if not error_lines and not reports_positive_errors:
             # Change `phase-9-compile-smoke-front` follow-up (Judgment Day
             # Phase-9 consolidated audit, item 4): a log with NEITHER a
-            # "0 errors" summary NOR any extracted error line is not
-            # trustworthy evidence of a genuine candidate defect -- a
-            # malformed strategy's own source ALWAYS yields a log WITH
-            # error lines (module docstring's "Success detection"
-            # section), so an empty/truncated/mid-write-crashed log here
-            # is an ENVIRONMENT fault, exactly like the missing-log and
-            # missing-.ex5 cases below, and must be retried, never
-            # terminally reject the candidate.
+            # "0 errors" summary, NOR a positive-error-count summary, NOR
+            # any extracted error line (including no `Result:` line at
+            # all) is not trustworthy evidence of a genuine candidate
+            # defect -- a malformed strategy's own source ALWAYS yields a
+            # log WITH error signal (module docstring's "Success
+            # detection" section), so an empty/truncated/mid-write-
+            # crashed log here is an ENVIRONMENT fault, exactly like the
+            # missing-log and missing-.ex5 cases below, and must be
+            # retried, never terminally reject the candidate.
             raise CompileLaunchError(
                 f"compile log for {mq5_path!r} reported neither a genuine "
                 '"0 errors" summary line nor any extracted error line -- an '
@@ -365,7 +484,8 @@ def compile_ea(
                 "compile)"
             )
         raise CompileError(
-            f"compile of {mq5_path!r} reported errors:\n" + "\n".join(error_lines)
+            f"compile of {mq5_path!r} reported errors:\n"
+            + "\n".join(error_lines or [log_content.strip()])
         )
 
     if not ex5_path.exists():

@@ -30,6 +30,7 @@ generated value falls outside a declared `min_value`/`max_value` bound
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 
 from rtb.sensitivity.config import SensitivityConfig
@@ -37,6 +38,24 @@ from rtb.sensitivity.errors import GridSpecError
 from rtb.sensitivity.models import GridPoint
 
 __all__ = ["generate_perturbation_grid"]
+
+
+def _is_finite_number(value: object) -> bool:
+    """True iff `value` is a real number representable as a FINITE
+    float (Judgment Day Phase-9 audit round 2, item RC2, applying item
+    RC5's hardened treatment here too -- mirrors `rtb.optimization.grid.
+    _is_finite_number()`'s own identical helper, itself mirroring `rtb.
+    storage.campaigns._is_finite_number()`'s established convention).
+    Guards `math.isfinite()` against a value it cannot convert -- an
+    `int` too large for a float (e.g. `base=10**308`, `step=10**308`,
+    `n_steps>=2` -> `3*10**308` as a Python `int`, an EXACT,
+    non-overflowing integer computation) raises an UNCAUGHT
+    `OverflowError` from `math.isfinite()` itself instead of the typed
+    `GridSpecError` this module's own docstring promises."""
+    try:
+        return math.isfinite(value)
+    except (TypeError, OverflowError):
+        return False
 
 
 def generate_perturbation_grid(
@@ -69,6 +88,19 @@ def generate_perturbation_grid(
                 f"base_params[{perturbation.name!r}] = {base_value!r} is not a "
                 "numeric (non-bool) value -- refusing to perturb it"
             )
+        if not _is_finite_number(base_value):
+            # Judgment Day Phase-9 audit round 2, item RC2 (applying
+            # item RC5's hardened treatment here too, mirroring `rtb.
+            # optimization.grid`'s identical item-2e guard): the
+            # isinstance check above alone lets a NaN/inf/too-large-int
+            # base value through -- every perturbed point's value would
+            # then also be non-finite, silently corrupting the whole
+            # grid instead of failing closed here, before any point is
+            # generated.
+            raise GridSpecError(
+                f"base_params[{perturbation.name!r}] = {base_value!r} is not "
+                "finite -- refusing to perturb a NaN/inf base parameter"
+            )
         if isinstance(base_value, int) and isinstance(perturbation.step, float):
             raise GridSpecError(
                 f"base_params[{perturbation.name!r}] = {base_value!r} is an int "
@@ -88,6 +120,22 @@ def generate_perturbation_grid(
         # perturbation without generating any intermediate point.
         min_extreme_value = base_value + (-perturbation.n_steps) * perturbation.step
         max_extreme_value = base_value + perturbation.n_steps * perturbation.step
+        if not _is_finite_number(min_extreme_value) or not _is_finite_number(max_extreme_value):
+            # Judgment Day Phase-9 audit round 2, item RC2 (applying item
+            # RC5's hardened treatment here too, mirroring `rtb.
+            # optimization.grid`'s identical overflow guard): `base_value`/
+            # `perturbation.step` are each individually finite, but their
+            # PRODUCT/SUM here can still overflow to a non-finite result
+            # for an extreme combination -- checked BEFORE any point is
+            # generated, mirroring this loop's own "fails closed before
+            # generation" discipline for declared-bound violations
+            # immediately below.
+            raise GridSpecError(
+                f"perturbed value for {perturbation.name!r} would overflow to a "
+                f"non-finite result (extremes {min_extreme_value!r}.."
+                f"{max_extreme_value!r}) -- refusing to generate a non-finite grid "
+                "point"
+            )
         if perturbation.min_value is not None and min_extreme_value < perturbation.min_value:
             raise GridSpecError(
                 f"perturbed value {min_extreme_value!r} for {perturbation.name!r} "

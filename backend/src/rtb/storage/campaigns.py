@@ -59,9 +59,11 @@ import math
 import sqlite3
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import date, datetime, timedelta
 
 from rtb.storage.db import transaction
 from rtb.storage.errors import (
+    InvalidCampaignWindowError,
     InvalidCandidateStateError,
     MissingLimitsError,
     OOSWriteOnceViolationError,
@@ -465,6 +467,98 @@ _APPROVED_PACKAGE_COLUMNS = (
 )
 
 
+def _parse_utc_calendar_date(text: str, *, field_name: str) -> date:
+    """Local duplicate of `rtb.walkforward.folds.parse_utc_date()`'s own
+    UTC-aware calendar-date parsing (Judgment Day Phase-9 audit round 2,
+    item CF7) -- `rtb.storage` is this codebase's LOWEST layer and
+    imports no other `rtb.*` package (confirmed: no other module in this
+    package does either), so this small, already-tested comparison is
+    duplicated locally rather than reaching up into `rtb.walkforward`,
+    mirroring `rtb.tester.compile`'s own stated rationale for duplicating
+    `rtb.tester.guard`'s realpath-prefix check instead of importing it.
+
+    FAILS CLOSED with `InvalidCampaignWindowError` on an unparseable or
+    non-UTC-offset timestamp -- a silently-taken local calendar date
+    could otherwise shift the campaign's own IS/OOS confinement boundary
+    by the offset amount."""
+    normalized = text[:-1] + "+00:00" if text.endswith("Z") else text
+    try:
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError as exc:
+        raise InvalidCampaignWindowError(
+            f"campaign {field_name} {text!r} is not a valid ISO-8601 date or UTC "
+            f"timestamp: {exc}"
+        ) from exc
+    if parsed.tzinfo is not None and parsed.utcoffset() != timedelta(0):
+        raise InvalidCampaignWindowError(
+            f"campaign {field_name} {text!r} has a non-UTC offset "
+            f"({parsed.utcoffset()}); campaign timestamps are contractually UTC -- "
+            "refusing to silently take a local calendar date that could shift the "
+            "window boundary"
+        )
+    return parsed.date()
+
+
+def _validate_window(
+    *,
+    train_start_utc: str,
+    train_end_utc: str,
+    validation_start_utc: str,
+    validation_end_utc: str,
+    oos_start_utc: str,
+    oos_end_utc: str,
+) -> None:
+    """Raise `InvalidCampaignWindowError` -- BEFORE any INSERT -- unless
+    `train_start_utc <= train_end_utc <= oos_start_utc < oos_end_utc`
+    AND `train_start_utc <= validation_start_utc <= validation_end_utc
+    <= oos_start_utc` (Judgment Day Phase-9 audit round 2, items CF7 +
+    RC7): the adjacent shape (`train_end_utc == oos_start_utc`, this
+    codebase's own standard campaign shape, matching the half-open
+    `[train_start, oos_start)` IS/OOS convention every gate/
+    `_in_sample_upper_bound()` confinement check assumes) is explicitly
+    ALLOWED, as is a degenerate (zero-length) `validation_start_utc ==
+    validation_end_utc` window; an inverted or otherwise degenerate
+    window (`oos_end_utc <= oos_start_utc`, `oos_start_utc <
+    train_end_utc`, or a `validation_start_utc`/`validation_end_utc`
+    pair falling outside the campaign's own `[train_start_utc,
+    oos_start_utc]` bound) is refused here, at creation time -- this was
+    previously the ONLY campaign-shape gate absent from
+    `CampaignRepository.create()` (limits were validated, the window
+    never was). `validation_start_utc`/`validation_end_utc` are
+    otherwise UNUSED anywhere downstream today (no gate, the driver, or
+    any confinement check reads them) -- this validates the field
+    VALUES are at least internally consistent with the campaign's own
+    declared IS/OOS bound, never that they are consumed by anything."""
+    train_start = _parse_utc_calendar_date(train_start_utc, field_name="train_start_utc")
+    train_end = _parse_utc_calendar_date(train_end_utc, field_name="train_end_utc")
+    validation_start = _parse_utc_calendar_date(
+        validation_start_utc, field_name="validation_start_utc"
+    )
+    validation_end = _parse_utc_calendar_date(
+        validation_end_utc, field_name="validation_end_utc"
+    )
+    oos_start = _parse_utc_calendar_date(oos_start_utc, field_name="oos_start_utc")
+    oos_end = _parse_utc_calendar_date(oos_end_utc, field_name="oos_end_utc")
+    if not (train_start <= train_end <= oos_start < oos_end):
+        raise InvalidCampaignWindowError(
+            f"campaign window is inverted/degenerate: train_start_utc "
+            f"({train_start_utc!r}) .. train_end_utc ({train_end_utc!r}) .. "
+            f"oos_start_utc ({oos_start_utc!r}) .. oos_end_utc ({oos_end_utc!r}) "
+            "must satisfy train_start <= train_end <= oos_start < oos_end "
+            "(the adjacent train_end == oos_start shape is allowed) -- refusing "
+            "to persist an invalid campaign window"
+        )
+    if not (train_start <= validation_start <= validation_end <= oos_start):
+        raise InvalidCampaignWindowError(
+            f"campaign validation window is inverted/out-of-bound: "
+            f"validation_start_utc ({validation_start_utc!r}) .. validation_end_utc "
+            f"({validation_end_utc!r}) must satisfy train_start_utc "
+            f"({train_start_utc!r}) <= validation_start_utc <= validation_end_utc <= "
+            f"oos_start_utc ({oos_start_utc!r}) -- refusing to persist an invalid "
+            "campaign window"
+        )
+
+
 def _validate_limits(limits: Mapping[str, float]) -> None:
     """Raise `MissingLimitsError` if any of `REQUIRED_LIMIT_KEYS` is
     absent from `limits`, or present but not a positive number — no
@@ -548,8 +642,31 @@ class CampaignRepository:
         validation/OOS windows are fixed here, at creation — there is no
         method anywhere in this repository to change them afterward
         (spec `oos-write-once-lock`, requirement "OOS Window Is Fixed
-        Per-Campaign at Creation")."""
+        Per-Campaign at Creation").
+
+        All six of `train_start_utc`/`train_end_utc`/
+        `validation_start_utc`/`validation_end_utc`/`oos_start_utc`/
+        `oos_end_utc` MUST each parse as a contractually-UTC timestamp
+        and satisfy `train_start <= train_end <= oos_start < oos_end`
+        (the adjacent `train_end_utc == oos_start_utc` shape is allowed)
+        AND `train_start <= validation_start <= validation_end <=
+        oos_start` (a degenerate, zero-length validation window is
+        allowed) -- raises `InvalidCampaignWindowError` BEFORE any
+        INSERT otherwise (Judgment Day Phase-9 audit round 2, items CF7
+        + RC7; see `_validate_window()`'s own docstring for the exact
+        invariant). Note `validation_start_utc`/`validation_end_utc`
+        are validated for internal consistency only -- no gate, driver,
+        or confinement check anywhere in this codebase reads them back
+        today."""
         _validate_limits(limits)
+        _validate_window(
+            train_start_utc=train_start_utc,
+            train_end_utc=train_end_utc,
+            validation_start_utc=validation_start_utc,
+            validation_end_utc=validation_end_utc,
+            oos_start_utc=oos_start_utc,
+            oos_end_utc=oos_end_utc,
+        )
         limits_json = json.dumps(dict(limits), sort_keys=True)
 
         with transaction(self._conn):
