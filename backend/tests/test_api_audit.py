@@ -9,6 +9,7 @@ terminal, over a TMP-FILE SQLite database (never `:memory:`, matching
 from __future__ import annotations
 
 import logging
+import sqlite3
 import threading
 from pathlib import Path
 
@@ -23,6 +24,7 @@ from rtb.api.models import AuditRunRequest as AuditRunRequestModel
 from rtb.storage import db
 from rtb.storage.audits import AuditResultRepository
 from rtb.storage.repositories import BacktestRepository, BaselineRepository, DealRepository
+from rtb.storage.schema import latest_version
 from tests.conftest import FakeMT5, _RawDeal
 from tests.test_audit_runner import _iso, _setup_approved_package, _sound_fake_mt5
 
@@ -1351,3 +1353,271 @@ class TestEntrypointRefusesMissingPaths:
         _, kwargs = served[0]
         assert kwargs["host"] == "127.0.0.1"
         assert kwargs["port"] == 8123
+
+    def test_zero_byte_database_refuses_to_serve_and_is_not_migrated(
+        self, tmp_path: Path, registry_path: Path, never_serve: None
+    ) -> None:
+        """`phase-8-round2` C1 at the ENTRYPOINT level. The previous
+        round closed the missing-file door; a 0-byte file walked straight
+        through the adjacent one and reproduced the identical symptom --
+        an executed probe confirmed `rtb.storage.db.connect()` migrated
+        such a file into a 15-table database, which the server would then
+        have served as if it were the operator's real one."""
+        empty_db = tmp_path / "rtb.db"
+        empty_db.touch()
+
+        with pytest.raises(SystemExit) as excinfo:
+            api_main.main(["--db", str(empty_db), "--registry", str(registry_path)])
+
+        message = str(excinfo.value)
+        assert "--db" in message
+        assert str(empty_db) in message
+        assert "--init-db" in message  # C3: the refusal names its remedy
+        assert empty_db.stat().st_size == 0  # never migrated in place
+
+    def test_corrupt_registry_refuses_to_serve(
+        self, tmp_path: Path, never_serve: None
+    ) -> None:
+        """`phase-8-round2` C2 at the ENTRYPOINT level. A malformed
+        `terminals.yaml` used to start the server and then explode ONCE
+        PER REQUEST inside `get_registry`'s per-request
+        `load_registry()`, so the operator met the corrupt file one
+        failed audit at a time."""
+        db_path = tmp_path / "rtb.db"
+        db.connect(db_path).close()
+        corrupt_registry = tmp_path / "terminals.yaml"
+        corrupt_registry.write_text("terminals: [\n  - id: darwinex_demo\n", encoding="utf-8")
+
+        with pytest.raises(SystemExit) as excinfo:
+            api_main.main(["--db", str(db_path), "--registry", str(corrupt_registry)])
+
+        message = str(excinfo.value)
+        assert "--registry" in message
+        assert str(corrupt_registry) in message
+        assert "could not be loaded" in message
+
+
+class TestEntrypointInitDb:
+    """`phase-8-round2` C3: `--init-db` is the shipped, explicit way to
+    create the initial database.
+
+    It exists because C1 tightened `validate_paths()` (a 0-byte or
+    non-RTB `--db` is now refused rather than migrated in place) while
+    `rtb/api/__main__.py` remained the ONLY CLI entrypoint under
+    `backend/src/rtb` -- leaving a first-time operator with a refusal and
+    no sanctioned command to satisfy it. The flag never weakens the
+    default: it is opt-in, and it is TERMINAL (create, then exit), so no
+    single invocation can both create a database and serve it."""
+
+    @pytest.fixture
+    def never_serve(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def _must_not_serve(*args: object, **kwargs: object) -> None:
+            raise AssertionError("uvicorn.run() was reached during --init-db")
+
+        monkeypatch.setattr(api_main.uvicorn, "run", _must_not_serve)
+
+    def test_creates_a_migrated_database_and_never_serves(
+        self, tmp_path: Path, never_serve: None
+    ) -> None:
+        new_db = tmp_path / "rtb.db"
+
+        api_main.main(["--db", str(new_db), "--init-db"])
+
+        assert new_db.exists()
+        conn = sqlite3.connect(str(new_db))
+        try:
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            tables = {
+                row[0]
+                for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+            }
+        finally:
+            conn.close()
+        assert version == latest_version()
+        assert "strategies" in tables
+
+    def test_the_created_database_is_then_accepted_by_the_startup_gate(
+        self, tmp_path: Path, registry_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The point of the whole flag: what `--init-db` produces is
+        exactly what `validate_paths()` demands. Without this, C1's
+        refusal would point at a command whose output it also refused."""
+        new_db = tmp_path / "rtb.db"
+        served: list[object] = []
+        monkeypatch.setattr(
+            api_main.uvicorn, "run", lambda app, **kwargs: served.append(kwargs)
+        )
+
+        api_main.main(["--db", str(new_db), "--init-db"])
+        api_main.main(["--db", str(new_db), "--registry", str(registry_path)])
+
+        assert len(served) == 1
+
+    def test_migrates_the_zero_byte_file_c1_refuses_to_serve(
+        self, tmp_path: Path, never_serve: None
+    ) -> None:
+        """The operator's way OUT of the C1 refusal. `--init-db` is
+        deliberately willing to adopt a 0-byte file (SQLite treats it as
+        a new database) -- refusing it here too would leave the C1
+        message pointing at a command that also refuses."""
+        empty_db = tmp_path / "rtb.db"
+        empty_db.touch()
+
+        api_main.main(["--db", str(empty_db), "--init-db"])
+
+        conn = sqlite3.connect(str(empty_db))
+        try:
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == latest_version()
+        finally:
+            conn.close()
+
+    def test_refuses_a_file_that_is_not_a_database(
+        self, tmp_path: Path, never_serve: None
+    ) -> None:
+        """Adopting a 0-byte file is one thing; overwriting somebody
+        else's data is another. `sqlite3` raising here is the right
+        outcome, surfaced as a clean operator message."""
+        occupied = tmp_path / "rtb.db"
+        occupied.write_bytes(b"somebody else's file")
+
+        with pytest.raises(SystemExit) as excinfo:
+            api_main.main(["--db", str(occupied), "--init-db"])
+
+        assert str(occupied) in str(excinfo.value)
+        assert occupied.read_bytes() == b"somebody else's file"
+
+    def test_refuses_a_foreign_database_whose_tables_carry_rtb_names(
+        self, tmp_path: Path, never_serve: None
+    ) -> None:
+        """`phase-8-round2` R2: comparing table NAMES alone is not enough.
+
+        A foreign database whose tables happen to be named like RTB's
+        leaves the name difference empty and would sail through. Because
+        `apply_migrations()` commits each migration in its own
+        transaction, the early ones would COMMIT into that file before a
+        later one collided -- leaving RTB tables permanently injected
+        while the refusal message claimed nothing was created.
+        `user_version` closes it: RTB stamps a non-zero version with its
+        first migration, so tables + version 0 means the file was never
+        written by this project."""
+        impostor = tmp_path / "impostor.db"
+        conn = sqlite3.connect(str(impostor))
+        try:
+            conn.execute("CREATE TABLE campaigns (unrelated TEXT)")
+            conn.commit()
+        finally:
+            conn.close()
+        before = impostor.read_bytes()
+
+        with pytest.raises(SystemExit) as excinfo:
+            api_main.main(["--db", str(impostor), "--init-db"])
+
+        message = str(excinfo.value)
+        assert "schema version 0" in message
+        assert "refusing to initialize" in message
+        assert impostor.read_bytes() == before  # byte-identical, nothing injected
+
+    def test_refuses_a_foreign_sqlite_database_and_leaves_it_untouched(
+        self, tmp_path: Path, never_serve: None
+    ) -> None:
+        """`phase-8-round2` R2: a SQLite database belonging to a
+        DIFFERENT application has `user_version = 0`, which is exactly the
+        state `--init-db` adopted -- so it migrated RTB's 15 tables into
+        somebody else's file IN PLACE and exited 0 reporting "initialized
+        at schema version 14". Measured before the fix: the file came back
+        with 16 tables, `invoices` still among them. The refusal must
+        leave the file byte-identical."""
+        foreign = tmp_path / "accounting.db"
+        conn = sqlite3.connect(str(foreign))
+        try:
+            conn.execute("CREATE TABLE invoices (id INTEGER PRIMARY KEY, total REAL)")
+            conn.execute("INSERT INTO invoices (id, total) VALUES (1, 42.0)")
+            conn.commit()
+        finally:
+            conn.close()
+        before = foreign.read_bytes()
+
+        with pytest.raises(SystemExit) as excinfo:
+            api_main.main(["--db", str(foreign), "--init-db"])
+
+        message = str(excinfo.value)
+        assert "invoices" in message
+        assert "refusing to initialize" in message
+        assert foreign.read_bytes() == before  # byte-identical, nothing injected
+        conn = sqlite3.connect(str(foreign))
+        try:
+            tables = {
+                row[0]
+                for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+            }
+        finally:
+            conn.close()
+        assert tables == {"invoices"}
+
+    def test_re_initializing_a_real_rtb_database_stays_idempotent(
+        self, tmp_path: Path, never_serve: None
+    ) -> None:
+        """Non-vacuity boundary for the foreign-database refusal: it must
+        turn away another application's tables WITHOUT turning away this
+        project's own already-initialized database."""
+        db_path = tmp_path / "rtb.db"
+
+        api_main.main(["--db", str(db_path), "--init-db"])
+        api_main.main(["--db", str(db_path), "--init-db"])
+
+        conn = sqlite3.connect(str(db_path))
+        try:
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == latest_version()
+        finally:
+            conn.close()
+
+    def test_refuses_a_database_newer_than_this_build_with_a_clean_message(
+        self, tmp_path: Path, never_serve: None
+    ) -> None:
+        """`phase-8-round2` R2: `db_connect()` -> `apply_migrations()`
+        raises `SchemaDowngradeError` (a `StorageError`, which is neither
+        `sqlite3.Error` nor `OSError`) for a database written by a newer
+        build, so it escaped `_init_db`'s handler as a RAW TRACEBACK --
+        the only refusal in this flag that was not an operator-facing
+        `SystemExit`."""
+        future_db = tmp_path / "rtb.db"
+        conn = sqlite3.connect(str(future_db))
+        try:
+            conn.execute(f"PRAGMA user_version = {latest_version() + 85}")
+            conn.commit()
+        finally:
+            conn.close()
+
+        with pytest.raises(SystemExit) as excinfo:
+            api_main.main(["--db", str(future_db), "--init-db"])
+
+        message = str(excinfo.value)
+        assert "refusing to initialize" in message
+        assert "forward-only" in message
+        assert str(future_db) in message
+
+    def test_refuses_a_directory(self, tmp_path: Path, never_serve: None) -> None:
+        directory = tmp_path / "rtb.db"
+        directory.mkdir()
+
+        with pytest.raises(SystemExit) as excinfo:
+            api_main.main(["--db", str(directory), "--init-db"])
+
+        assert "is a directory" in str(excinfo.value)
+
+    def test_registry_is_not_required_with_init_db(self, tmp_path: Path) -> None:
+        """`--init-db` only touches the database, so demanding a registry
+        for it would be theatre."""
+        args = api_main._parse_args(["--db", str(tmp_path / "rtb.db"), "--init-db"])
+
+        assert args.init_db is True
+        assert args.registry is None
+
+    def test_registry_is_still_required_for_serving(self, tmp_path: Path) -> None:
+        """Non-vacuity guard for the argparse change: dropping
+        `required=True` from `--registry` must NOT let a registry-less
+        server start."""
+        with pytest.raises(SystemExit) as excinfo:
+            api_main._parse_args(["--db", str(tmp_path / "rtb.db")])
+
+        assert excinfo.value.code == 2  # argparse's own usage-error exit code

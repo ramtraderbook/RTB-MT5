@@ -25,9 +25,11 @@ from rtb.storage.campaigns import (
     CampaignRepository,
     CandidateRepository,
     MonteCarloResultRepository,
+    OptimizationResultRepository,
     SensitivityResultRepository,
     WalkForwardResultRepository,
 )
+from rtb.storage.schema import latest_version
 from tests.test_storage_lists import _setup_approved_package
 
 _LIMITS = {
@@ -134,7 +136,13 @@ class TestApiSettingsPathValidation:
         """Existence, never emptiness: a freshly-migrated database with
         no campaigns yet is a completely normal thing to serve, and must
         stay indistinguishable from "no data recorded yet". Only a path
-        that does not exist at all is an operator error."""
+        that does not exist at all is an operator error.
+
+        `phase-8-round2` C1 tightened the `--db` check from "exists" to
+        "exists AND is really an RTB database", and this test is the
+        boundary that tightening must not cross: an already-migrated,
+        data-EMPTY database (and an empty-but-parseable registry) still
+        starts the server."""
         conn = db.connect(tmp_path / "rtb.db")
         conn.close()
         (tmp_path / "terminals.yaml").touch()
@@ -153,6 +161,184 @@ class TestApiSettingsPathValidation:
 
         assert not Path(settings.db_path).exists()
         assert not Path(settings.registry_path).exists()
+
+
+class TestDatabaseContentValidation:
+    """`phase-8-round2` C1: an existing FILE is not the same thing as an
+    existing DATABASE.
+
+    Executed proof of the hole this closes: a 0-byte file at the `--db`
+    path passed the previous existence-only gate (it exists, and it is a
+    file), and `rtb.storage.db.connect()` then silently migrated it -- a
+    probe observed 15 tables created at `user_version` 14. The operator
+    got back exactly the fail-open experience C1 was written to kill: a
+    brand-new empty database presented as the real one, answering 200
+    `[]` from every list endpoint.
+
+    Each test below pins ONE refused condition AND the message that names
+    it, because the conditions call for different operator actions."""
+
+    @pytest.fixture
+    def registry(self, tmp_path: Path) -> Path:
+        """A valid (empty, zero-terminal) registry, so every failure in
+        this class is unambiguously attributable to `--db`."""
+        path = tmp_path / "terminals.yaml"
+        path.write_text("terminals: []\n", encoding="utf-8")
+        return path
+
+    def test_zero_byte_file_is_refused_and_is_not_migrated(
+        self, tmp_path: Path, registry: Path
+    ) -> None:
+        db_file = tmp_path / "rtb.db"
+        db_file.touch()
+
+        with pytest.raises(ApiSettingsPathError) as excinfo:
+            _make_settings(tmp_path).validate_paths()
+
+        message = str(excinfo.value)
+        assert "db_path" in message
+        assert "0 bytes" in message
+        # The gate must not have done what `db.connect()` would have.
+        assert db_file.stat().st_size == 0
+        assert list(tmp_path.glob("rtb.db-*")) == []
+
+    def test_refusal_points_at_the_init_db_command(
+        self, tmp_path: Path, registry: Path
+    ) -> None:
+        """`phase-8-round2` C3: a refusal the operator cannot act on is
+        half a fix. Every `--db` refusal names the shipped remedy."""
+        (tmp_path / "rtb.db").touch()
+
+        with pytest.raises(ApiSettingsPathError) as excinfo:
+            _make_settings(tmp_path).validate_paths()
+
+        assert "--init-db" in str(excinfo.value)
+
+    def test_non_sqlite_file_is_refused(self, tmp_path: Path, registry: Path) -> None:
+        (tmp_path / "rtb.db").write_bytes(b"this is somebody else's file, not a database")
+
+        with pytest.raises(ApiSettingsPathError) as excinfo:
+            _make_settings(tmp_path).validate_paths()
+
+        assert "not a SQLite database file" in str(excinfo.value)
+
+    def test_sqlite_file_without_the_rtb_schema_is_refused(
+        self, tmp_path: Path, registry: Path
+    ) -> None:
+        """A real SQLite database that is not THIS project's. It has a
+        valid header and is perfectly readable, so only a schema check
+        can tell it apart -- and serving it would migrate the RTB schema
+        into somebody else's database on the first request."""
+        conn = sqlite3.connect(str(tmp_path / "rtb.db"))
+        conn.execute("CREATE TABLE somebody_elses_data (id INTEGER)")
+        conn.commit()
+        conn.close()
+
+        with pytest.raises(ApiSettingsPathError) as excinfo:
+            _make_settings(tmp_path).validate_paths()
+
+        message = str(excinfo.value)
+        assert "no RTB schema" in message
+        assert "user_version = 0" in message
+
+    def test_database_from_a_newer_build_is_refused(
+        self, tmp_path: Path, registry: Path
+    ) -> None:
+        """Same failure CLASS as a corrupt registry: migrations are
+        forward-only, so `apply_migrations()` would raise
+        `SchemaDowngradeError` on every single request. Say it once, at
+        startup, instead."""
+        db_file = tmp_path / "rtb.db"
+        conn = db.connect(db_file)
+        conn.execute(f"PRAGMA user_version = {latest_version() + 1}")
+        conn.close()
+
+        with pytest.raises(ApiSettingsPathError) as excinfo:
+            _make_settings(tmp_path).validate_paths()
+
+        message = str(excinfo.value)
+        assert f"schema version {latest_version() + 1}" in message
+        assert "forward-only" in message
+
+    def test_a_real_database_is_still_accepted(self, tmp_path: Path, registry: Path) -> None:
+        """Non-vacuity guard for every test above: the content checks
+        must reject only files that were never an RTB database."""
+        conn = db.connect(tmp_path / "rtb.db")
+        conn.close()
+
+        _make_settings(tmp_path).validate_paths()  # must not raise
+
+
+class TestRegistryLoadValidation:
+    """`phase-8-round2` C2: a startup gate that only checks existence and
+    file-ness defeats its own purpose.
+
+    Executed proof of the hole this closes: a malformed `terminals.yaml`
+    passed the previous gate, and `rtb.api.deps.get_registry`'s
+    per-request `load_registry()` then raised a PyYAML `ParserError`
+    while HANDLING A REQUEST -- so the operator discovered the corrupt
+    file one failed audit at a time instead of once at startup. The check
+    now runs the REAL loader; anything the loader rejects, this rejects."""
+
+    @pytest.fixture
+    def db_file(self, tmp_path: Path) -> Path:
+        """A valid database, so every failure here is unambiguously
+        attributable to `--registry`."""
+        path = tmp_path / "rtb.db"
+        db.connect(path).close()
+        return path
+
+    def test_unparseable_yaml_is_refused_at_startup(
+        self, tmp_path: Path, db_file: Path
+    ) -> None:
+        (tmp_path / "terminals.yaml").write_text(
+            "terminals: [\n  - id: darwinex_demo\n", encoding="utf-8"
+        )
+
+        with pytest.raises(ApiSettingsPathError) as excinfo:
+            _make_settings(tmp_path).validate_paths()
+
+        message = str(excinfo.value)
+        assert "registry_path" in message
+        assert "could not be loaded" in message
+        # The originating loader error is preserved, not swallowed.
+        assert "ParserError" in message
+
+    def test_schema_violation_is_refused_at_startup(
+        self, tmp_path: Path, db_file: Path
+    ) -> None:
+        """Not just unparseable: a file that parses as YAML but that the
+        loader REJECTS (here, an unknown terminal `mode`) fails exactly
+        the same way. The gate delegates the verdict to the loader rather
+        than re-implementing a weaker check that could disagree with it."""
+        (tmp_path / "terminals.yaml").write_text(
+            "terminals:\n  - id: t1\n    path: C:/nope/terminal64.exe\n"
+            "    mode: definitely_not_a_mode\n",
+            encoding="utf-8",
+        )
+
+        with pytest.raises(ApiSettingsPathError) as excinfo:
+            _make_settings(tmp_path).validate_paths()
+
+        message = str(excinfo.value)
+        assert "registry_path" in message
+        assert "ValidationError" in message
+
+    def test_a_loadable_registry_is_still_accepted(
+        self, tmp_path: Path, db_file: Path
+    ) -> None:
+        """Non-vacuity guard: the loader check must reject only registries
+        the loader itself rejects. A terminal whose declared `path` does
+        not exist on this machine is explicitly NOT a load error (it loads
+        with `installed=False`), and must not become a startup refusal."""
+        (tmp_path / "terminals.yaml").write_text(
+            "terminals:\n  - id: darwinex_demo\n"
+            "    path: C:/not/installed/here/terminal64.exe\n"
+            "    mode: audit_readonly\n",
+            encoding="utf-8",
+        )
+
+        _make_settings(tmp_path).validate_paths()  # must not raise
 
 
 class TestListCampaigns:
@@ -233,6 +419,9 @@ class TestGetCandidate:
         assert body["walk_forward_result"] is None
         assert body["sensitivity_result"] is None
         assert body["monte_carlo_result"] is None
+        # `phase-8-round2` R2-F1: the fifth evidence block obeys the same
+        # absent-means-null convention as the four above it.
+        assert body["optimization_result"] is None
 
     def test_unknown_candidate_returns_404(self, client: TestClient) -> None:
         response = client.get("/candidates/does_not_exist")
@@ -318,6 +507,164 @@ class TestGetCandidate:
         assert body["walk_forward_result"]["passed"] is True
         assert body["sensitivity_result"]["passed"] is True
         assert body["monte_carlo_result"]["passed"] is True
+        # `phase-8-round2` R2-F1: this test already seeded an
+        # `optimization_results` row (the OPTIMIZED gate's structural
+        # prerequisite) and then never looked at it -- the whole stage was
+        # invisible in the response.
+        assert body["optimization_result"]["pass_number"] == 1
+        assert body["optimization_result"]["passed"] is True
+
+
+class TestGetCandidateOptimizationEvidence:
+    """`phase-8-round2` R2-F1: `optimization_results` (migration 010) is a
+    FIFTH persisted evidence stage that `GET /candidates/{id}` never
+    projected, so a human auditing an `APPROVED_FOR_DEMO` candidate could
+    see only `optimization_passes`, a bare COUNT. These tests assert
+    against REAL rows written through `OptimizationResultRepository`, not
+    mocks."""
+
+    @staticmethod
+    def _record_pass(
+        conn: sqlite3.Connection,
+        candidate_id: int,
+        *,
+        pass_number: int,
+        best_score: float,
+        passed: bool,
+    ) -> None:
+        # Migration 010's `optimization_results_insert_requires_
+        # backtested_or_optimized_candidate` trigger refuses an insert for
+        # a candidate outside those two states, so stage it first exactly
+        # as the real gate does.
+        conn.execute(
+            "UPDATE candidates SET state = ? WHERE id = ?",
+            ("OPTIMIZED" if pass_number > 1 else "BACKTESTED", candidate_id),
+        )
+        OptimizationResultRepository(conn).insert(
+            candidate_id=candidate_id,
+            pass_number=pass_number,
+            base_params_json=json.dumps({"period": 14}),
+            grid_points_json=json.dumps([{"period": 14}, {"period": 21}]),
+            grid_metrics_json=json.dumps([{"net_profit": 10.0}, {"net_profit": 25.0}]),
+            scores_json=json.dumps([0.5, 2.5]),
+            objective_name="net_profit_over_max_drawdown",
+            best_index=1,
+            best_params_json=json.dumps({"period": 21}),
+            best_score=best_score,
+            evaluation_from_utc="2020-01-01T00:00:00Z",
+            evaluation_to_utc="2020-06-30T00:00:00Z",
+            passed=passed,
+            recorded_at_utc=f"2020-01-0{pass_number}T00:00:00Z",
+        )
+        if passed:
+            conn.execute(
+                "UPDATE candidates SET state = 'OPTIMIZED' WHERE id = ?", (candidate_id,)
+            )
+
+    def test_returns_the_selected_point_score_and_grid_when_a_pass_passed(
+        self, client: TestClient, db_path: Path
+    ) -> None:
+        conn = db.connect(db_path)
+        try:
+            candidate = CandidateRepository(conn).get("cand_one")
+            self._record_pass(conn, candidate.id, pass_number=1, best_score=2.5, passed=True)
+            conn.commit()
+        finally:
+            conn.close()
+
+        response = client.get("/candidates/cand_one")
+
+        assert response.status_code == 200
+        block = response.json()["optimization_result"]
+        assert block is not None
+        assert block["candidate_id"] == candidate.id
+        assert block["pass_number"] == 1
+        assert block["objective_name"] == "net_profit_over_max_drawdown"
+        assert block["best_index"] == 1
+        assert block["best_score"] == 2.5
+        assert block["passed"] is True
+        assert block["evaluation_from_utc"] == "2020-01-01T00:00:00Z"
+        assert block["evaluation_to_utc"] == "2020-06-30T00:00:00Z"
+        assert block["recorded_at_utc"] == "2020-01-01T00:00:00Z"
+        # Stored JSON blobs are DECODED once, exactly like the other four
+        # blocks -- never re-serialized or reshaped.
+        assert block["base_params"] == {"period": 14}
+        assert block["best_params"] == {"period": 21}
+        assert block["grid_points"] == [{"period": 14}, {"period": 21}]
+        assert block["grid_metrics"] == [{"net_profit": 10.0}, {"net_profit": 25.0}]
+        assert block["scores"] == [0.5, 2.5]
+
+    def test_returns_null_for_a_candidate_that_never_reached_optimized(
+        self, client: TestClient
+    ) -> None:
+        response = client.get("/candidates/cand_one")
+
+        assert response.status_code == 200
+        assert response.json()["optimization_result"] is None
+
+    def test_returns_null_when_every_recorded_pass_failed(
+        self, client: TestClient, db_path: Path
+    ) -> None:
+        """A failed pass is persisted evidence but was never gated on, so
+        it must not be presented as the candidate's optimization result --
+        `optimization_passes` stays the honest count of attempts."""
+        conn = db.connect(db_path)
+        try:
+            candidate = CandidateRepository(conn).get("cand_one")
+            self._record_pass(conn, candidate.id, pass_number=1, best_score=0.1, passed=False)
+            conn.commit()
+        finally:
+            conn.close()
+
+        response = client.get("/candidates/cand_one")
+
+        assert response.status_code == 200
+        assert response.json()["optimization_result"] is None
+
+    def test_returns_the_latest_passed_pass_for_a_multi_pass_candidate(
+        self, client: TestClient, db_path: Path
+    ) -> None:
+        """`optimization_results` is the only MULTI-PASS evidence table
+        (`OPTIMIZED -> OPTIMIZED` self-loop). The block must show the pass
+        whose best params the rest of the pipeline actually ran on -- the
+        highest-`pass_number` passed row -- not the first one."""
+        conn = db.connect(db_path)
+        try:
+            candidate = CandidateRepository(conn).get("cand_one")
+            self._record_pass(conn, candidate.id, pass_number=1, best_score=2.5, passed=True)
+            self._record_pass(conn, candidate.id, pass_number=2, best_score=7.5, passed=True)
+            conn.commit()
+        finally:
+            conn.close()
+
+        response = client.get("/candidates/cand_one")
+
+        assert response.status_code == 200
+        block = response.json()["optimization_result"]
+        assert block["pass_number"] == 2
+        assert block["best_score"] == 7.5
+
+    def test_optimization_passes_count_keeps_its_own_meaning(
+        self, client: TestClient, db_path: Path
+    ) -> None:
+        """The new block is ADDITIVE: `optimization_passes` is still the
+        candidates-table counter, untouched by this projection."""
+        conn = db.connect(db_path)
+        try:
+            candidate = CandidateRepository(conn).get("cand_one")
+            self._record_pass(conn, candidate.id, pass_number=1, best_score=2.5, passed=True)
+            conn.execute(
+                "UPDATE candidates SET optimization_passes = 3 WHERE id = ?", (candidate.id,)
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        response = client.get("/candidates/cand_one")
+
+        body = response.json()
+        assert body["optimization_passes"] == 3
+        assert body["optimization_result"]["pass_number"] == 1
 
 
 class TestHostHeaderHardening:

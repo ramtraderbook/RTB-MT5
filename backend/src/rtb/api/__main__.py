@@ -20,21 +20,133 @@ endpoint 404 (indistinguishable from a genuinely empty database), and
 left stray `.db`/`.db-wal`/`.db-shm` files at the typo location. Failing
 here is also strictly better than failing per-request: the operator gets
 one unambiguous message at the only moment they are still looking at the
-terminal, rather than a 5xx buried in a client response."""
+terminal, rather than a 5xx buried in a client response.
+
+Bugfix, `phase-8-round2` C3: `--init-db` is the shipped, explicit way to
+create the initial database. `validate_paths()` grew teeth in this same
+round (a 0-byte or non-RTB `--db` is now refused, not migrated in place),
+and this module is the ONLY CLI entrypoint under `backend/src/rtb` -- so
+without `--init-db` a first-time operator had no sanctioned way to
+produce the file the gate demands, and the only demonstrated remedy was
+an ad-hoc `rtb.storage.db.connect(path)` call copied out of the test
+suite. The flag is deliberately opt-in and terminal: it creates/migrates
+and then EXITS without serving, so the fail-closed default is untouched
+and no invocation can ever both create a database and start serving it
+(which would reopen the very door C1 closed -- a typo would create the
+phantom database and immediately serve it)."""
 
 from __future__ import annotations
 
 import argparse
 import logging
+import sqlite3
+from pathlib import Path
 
 import uvicorn
 
 from rtb.api.app import create_app
 from rtb.api.deps import ApiSettings, ApiSettingsPathError
+from rtb.storage.db import connect as db_connect
+from rtb.storage.errors import SchemaDowngradeError, StorageError
+from rtb.storage.schema import current_version, latest_version
 
 __all__ = ["main"]
 
 _LOOPBACK_HOST = "127.0.0.1"
+
+# User tables only -- SQLite's own internal bookkeeping tables
+# (`sqlite_sequence`, `sqlite_stat*`, ...) are not part of any schema's
+# identity and must never count as "foreign" (`phase-8-round2` R2).
+_TABLE_NAMES_SQL = (
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+)
+
+
+def _rtb_table_names() -> frozenset[str]:
+    """Every table name a fully-migrated RTB database carries, DERIVED by
+    migrating a throwaway in-memory database rather than hardcoded
+    (`phase-8-round2` R2).
+
+    A hardcoded list would silently drift the first time a migration adds
+    a table, and the drift would surface as `--init-db` refusing a
+    perfectly legitimate RTB database."""
+    conn = db_connect(":memory:")
+    try:
+        return frozenset(row[0] for row in conn.execute(_TABLE_NAMES_SQL))
+    finally:
+        conn.close()
+
+
+def _refuse_foreign_database(path: Path) -> None:
+    """Refuse to adopt a SQLite database at `path` that already carries
+    tables this build does not recognise as RTB's (`phase-8-round2` R2),
+    leaving the file byte-identical.
+
+    `--init-db` migrates whatever it is pointed at whose `user_version`
+    is 0 -- which included a database belonging to a COMPLETELY DIFFERENT
+    application: measured before this guard, an `--init-db` against a
+    file holding a single `invoices` table exited 0 reporting "initialized
+    at schema version 14", and the file came back with RTB's 15 tables
+    injected in place alongside `invoices`. Worse, `_validate_db_path()`'s
+    refusal for exactly that file class ends with the hint telling the
+    operator to run `--init-db`, so FOLLOWING the guidance is what caused
+    the damage.
+
+    Deliberately NOT refused here, so the hint keeps pointing somewhere
+    that works: a missing file, a 0-byte file (the state `--db`
+    validation refuses -- see `_init_db`'s docstring), a SQLite database
+    with no user tables at all, and any database whose tables are all
+    RTB's (re-running `--init-db` on a real RTB database stays
+    idempotent). A file that is not a SQLite database at all is left to
+    `db_connect()`, which raises and is reported by `_init_db`'s own
+    handler, exactly as before.
+
+    Reads only -- `PRAGMA user_version` and one `sqlite_master` query, no
+    `apply_migrations()`, no writes -- so a refusal never mutates the file
+    it is refusing. A database NEWER than this build is passed through
+    untouched on purpose: `db_connect()` then raises `SchemaDowngradeError`
+    and `_init_db` reports that specific, accurate refusal instead of
+    mislabelling a future RTB schema as somebody else's data."""
+    if not path.exists() or path.stat().st_size == 0:
+        return
+    try:
+        conn = sqlite3.connect(str(path))
+        try:
+            version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+            tables = frozenset(row[0] for row in conn.execute(_TABLE_NAMES_SQL))
+        finally:
+            conn.close()
+    except sqlite3.DatabaseError:
+        return
+    if version > latest_version():
+        return
+    foreign = sorted(tables - _rtb_table_names())
+    if foreign:
+        raise SystemExit(
+            f"python -m rtb.api: --db '{path}' is an existing SQLite database holding "
+            f"tables this build does not recognise as RTB's ({', '.join(foreign)}) -- "
+            "refusing to initialize. --init-db would otherwise inject RTB's tables "
+            "into another application's database IN PLACE. Nothing was written and the "
+            "file is unchanged; point --db at a new path instead."
+        )
+    # `phase-8-round2 R2`: a NAME-ONLY comparison is not enough on its own. A
+    # foreign database whose tables all happen to carry RTB names (`campaigns`,
+    # `deals`, ...) leaves `foreign` empty and would sail through -- and because
+    # `apply_migrations()` commits each migration in its own transaction, the
+    # early migrations would COMMIT into that file before a later one collided,
+    # leaving RTB tables permanently injected despite the refusal message
+    # claiming nothing was created. `user_version` closes it: RTB stamps a
+    # non-zero version the moment its first migration lands, so a file that
+    # already holds tables while still reporting version 0 was never written by
+    # this project, whatever its tables are called.
+    if tables and version == 0:
+        raise SystemExit(
+            f"python -m rtb.api: --db '{path}' is an existing SQLite database that "
+            f"already holds tables ({', '.join(sorted(tables))}) but reports schema "
+            "version 0, so it was not created by this project -- refusing to "
+            "initialize. Nothing was written and the file is unchanged; point --db "
+            "at a new path instead."
+        )
 
 
 def _configure_logging() -> None:
@@ -54,22 +166,115 @@ def _configure_logging() -> None:
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="python -m rtb.api")
     parser.add_argument("--db", required=True, help="Path to the SQLite database file.")
-    parser.add_argument("--registry", required=True, help="Path to config/terminals.yaml.")
+    # C3: no longer `required=True` at the argparse level, because
+    # `--init-db` genuinely does not need a registry -- it only touches
+    # the database. Serving still requires it, enforced right below so a
+    # bare `python -m rtb.api --db X` keeps failing with argparse's own
+    # exit-code-2 usage error rather than starting a registry-less server.
+    parser.add_argument(
+        "--registry",
+        default=None,
+        help="Path to config/terminals.yaml. Required unless --init-db is given.",
+    )
     parser.add_argument(
         "--port", type=int, default=8000, help="TCP port to listen on (default: 8000)."
     )
-    return parser.parse_args(argv)
+    parser.add_argument(
+        "--init-db",
+        action="store_true",
+        help=(
+            "Create and migrate the --db database, then exit WITHOUT serving. The "
+            "only sanctioned way to produce the initial database; serving never "
+            "creates one."
+        ),
+    )
+    args = parser.parse_args(argv)
+    if not args.init_db and args.registry is None:
+        parser.error("--registry is required (omit it only when passing --init-db)")
+    return args
+
+
+def _init_db(db_path: str) -> None:
+    """Create and migrate the database at `db_path`, then return so
+    `main()` can exit without serving (`phase-8-round2` C3).
+
+    This is the ONE place in the server surface allowed to bring a
+    database into existence, and it only ever runs because the operator
+    typed `--init-db`. Nothing is silent: on success it prints the
+    resulting schema version and the exact path, so an operator who
+    mistyped `--db` sees a new database announced at the wrong location
+    instead of discovering it later as an inexplicably empty API.
+
+    Deliberately idempotent for an ALREADY-valid database (`connect()`'s
+    migrations are idempotent, so re-running just reports the current
+    version) and deliberately willing to migrate a 0-byte file in place:
+    that is precisely the state `validate_paths()` now refuses to serve
+    (`phase-8-round2` C1), and refusing it here too would leave the
+    operator with a refusal that points at a command that also refuses.
+    A file that is NOT a SQLite database is a different matter -- that is
+    someone else's data, and `sqlite3` raising is the right outcome; so is
+    a SQLite database that already holds tables that are not RTB's, which
+    `_refuse_foreign_database()` turns away BEFORE anything is opened for
+    migration (`phase-8-round2` R2).
+
+    Every refusal in this flag is an operator-facing `SystemExit`, never a
+    raw traceback -- including the one raised from INSIDE `db_connect()`
+    when the target's `user_version` is newer than this build knows
+    (`SchemaDowngradeError`, a `StorageError`, which is neither an
+    `sqlite3.Error` nor an `OSError` and used to escape uncaught;
+    `phase-8-round2` R2)."""
+    path = Path(db_path)
+    if path.is_dir():
+        raise SystemExit(
+            f"python -m rtb.api: --db '{path}' is a directory -- refusing to initialize."
+        )
+    _refuse_foreign_database(path)
+    try:
+        conn = db_connect(path)
+    except SchemaDowngradeError as exc:
+        # Raised BEFORE any statement that could mutate the database, so
+        # the file is untouched. Same voice (and same remedy) as the
+        # serving-side refusal in `deps._validate_db_path()`.
+        raise SystemExit(
+            f"python -m rtb.api: --db '{path}' is at a schema version newer than the "
+            f"latest migration this build knows ({latest_version()}) -- refusing to "
+            "initialize. Migrations are forward-only, so nothing was changed; run a "
+            f"build that knows this schema version instead ({type(exc).__name__}: {exc})."
+        ) from exc
+    except (sqlite3.Error, OSError, StorageError) as exc:
+        raise SystemExit(
+            f"python -m rtb.api: could not initialize the database at '{path}' "
+            f"({type(exc).__name__}: {exc}) -- nothing usable was created."
+        ) from exc
+    try:
+        version = current_version(conn)
+    finally:
+        conn.close()
+    print(
+        f"python -m rtb.api: database at '{path}' is initialized at schema version "
+        f"{version}. Start the server with: python -m rtb.api --db '{path}' "
+        "--registry <path to terminals.yaml>"
+    )
 
 
 def main(argv: list[str] | None = None) -> None:
     args = _parse_args(argv)
     _configure_logging()
+    # C3: creating and serving are mutually exclusive by construction --
+    # `--init-db` returns here and never reaches `validate_paths()`,
+    # `create_app()` or `uvicorn.run()`.
+    if args.init_db:
+        _init_db(args.db)
+        return
     settings = ApiSettings(db_path=args.db, registry_path=args.registry)
     # C1: fail closed on a mistyped/absent path BEFORE `create_app()` and
     # before any `sqlite3.connect()` can bring a phantom database into
     # existence. `SystemExit` (not a bare traceback) so the operator sees
     # the same shape argparse itself uses for a bad invocation; the
     # message names the flag and the exact path that failed.
+    # `phase-8-round2` C1+C2 widened what this call checks (db contents,
+    # registry loadability); the entrypoint's handling is unchanged --
+    # one message, at startup, and the server never comes up.
     try:
         settings.validate_paths()
     except ApiSettingsPathError as exc:

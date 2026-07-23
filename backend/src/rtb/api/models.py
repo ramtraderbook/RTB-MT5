@@ -10,8 +10,9 @@ robustness-evidence shapes (metrics, fold data, grid data, manifest,
 comparison) stay untyped (`dict[str, Any]` / `list[Any]`) rather than
 fully re-typed here -- they are canonically owned by their producing
 domain module (`rtb.campaign`, `rtb.walkforward`, `rtb.sensitivity`,
-`rtb.robustness`, `rtb.analytics.baseline`), and retyping them in this
-module would duplicate and drift from that ownership."""
+`rtb.robustness`, `rtb.optimization`, `rtb.analytics.baseline`), and
+retyping them in this module would duplicate and drift from that
+ownership."""
 
 from __future__ import annotations
 
@@ -28,6 +29,7 @@ from rtb.storage.campaigns import (
     Candidate,
     MonteCarloResultRecord,
     OOSResult,
+    OptimizationResultRecord,
     SensitivityResultRecord,
     WalkForwardResultRecord,
 )
@@ -41,6 +43,7 @@ __all__ = [
     "CandidateResponse",
     "MonteCarloResultResponse",
     "OOSResultResponse",
+    "OptimizationResultResponse",
     "SensitivityResultResponse",
     "WalkForwardResultResponse",
 ]
@@ -176,6 +179,60 @@ class MonteCarloResultResponse(BaseModel):
         )
 
 
+class OptimizationResultResponse(BaseModel):
+    """Read-projection of ONE `optimization_results` row (migration 010,
+    change `phase-9b-candidate-optimization`).
+
+    `phase-8-round2` R2-F1: this evidence stage was persisted but had no
+    API projection at all, so `GET /candidates/{id}` advertised a
+    robustness-evidence chain with a hole in it -- a human auditing why a
+    candidate reached `APPROVED_FOR_DEMO` could see only
+    `optimization_passes`, a bare COUNT, and never the selected point,
+    its objective score, or the grid the gate actually evaluated.
+
+    `pass_number` is carried explicitly BECAUSE this table is the only
+    multi-pass evidence table (`OPTIMIZED -> OPTIMIZED` self-loop): the
+    reader must be able to tell WHICH pass this row is, and to reconcile
+    it against `CandidateResponse.optimization_passes`, which stays the
+    unchanged count of passes performed."""
+
+    id: int
+    candidate_id: int
+    pass_number: int
+    base_params: dict[str, Any]
+    grid_points: list[Any]
+    grid_metrics: list[Any]
+    scores: list[Any]
+    objective_name: str
+    best_index: int
+    best_params: dict[str, Any]
+    best_score: float
+    evaluation_from_utc: str
+    evaluation_to_utc: str
+    passed: bool
+    recorded_at_utc: str
+
+    @classmethod
+    def from_record(cls, record: OptimizationResultRecord) -> OptimizationResultResponse:
+        return cls(
+            id=record.id,
+            candidate_id=record.candidate_id,
+            pass_number=record.pass_number,
+            base_params=json.loads(record.base_params_json),
+            grid_points=json.loads(record.grid_points_json),
+            grid_metrics=json.loads(record.grid_metrics_json),
+            scores=json.loads(record.scores_json),
+            objective_name=record.objective_name,
+            best_index=record.best_index,
+            best_params=json.loads(record.best_params_json),
+            best_score=record.best_score,
+            evaluation_from_utc=record.evaluation_from_utc,
+            evaluation_to_utc=record.evaluation_to_utc,
+            passed=record.passed,
+            recorded_at_utc=record.recorded_at_utc,
+        )
+
+
 class CandidateResponse(BaseModel):
     id: int
     campaign_id: int
@@ -207,15 +264,23 @@ class CandidateResponse(BaseModel):
 
 
 class CandidateDetailResponse(CandidateResponse):
-    """`CandidateResponse` plus OOS/walk-forward/sensitivity/Monte Carlo
-    robustness evidence, each `None` when the candidate has not reached
+    """`CandidateResponse` plus OOS/walk-forward/sensitivity/Monte Carlo/
+    optimization evidence, each `None` when the candidate has not reached
     that gate yet (spec `web-api`, scenario "List and detail endpoints
-    return stored data unmodified")."""
+    return stored data unmodified").
+
+    `phase-8-round2` R2-F1: `optimization_result` is the fifth block and
+    obeys exactly the convention of the other four -- `None` means "this
+    candidate has no such persisted evidence", nothing else. It is
+    declared LAST rather than in pipeline order (optimization precedes
+    OOS) purely so the serialization order of the four pre-existing
+    blocks does not shift under existing consumers."""
 
     oos_result: OOSResultResponse | None = None
     walk_forward_result: WalkForwardResultResponse | None = None
     sensitivity_result: SensitivityResultResponse | None = None
     monte_carlo_result: MonteCarloResultResponse | None = None
+    optimization_result: OptimizationResultResponse | None = None
 
 
 class ApprovedPackageResponse(BaseModel):
