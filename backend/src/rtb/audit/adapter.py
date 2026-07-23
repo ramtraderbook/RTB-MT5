@@ -35,6 +35,7 @@ uses.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from datetime import UTC, datetime
 
@@ -73,15 +74,23 @@ def adapt_live_deals(
     `live-deal-adaptation`).
 
     Raises `BalanceReconstructionError` -- and returns no adapted
-    output at all -- if:
+    output at all -- if (list kept exhaustive, `jd-fix-round-8`):
       1. `deal_records` is empty.
-      2. The first deal ordered by `(time, ticket)` is not a
+      2. `terminal_balance` is not finite (NaN/inf).
+      3. `balance_tolerance` is not finite (NaN/inf).
+      4. Any deal's `profit`/`commission`/`swap`/`fee`/`time`/`volume`/
+         `price` is not finite (NaN/inf), checked in a pre-pass over the
+         raw, unordered `deal_records` -- before any sort or anchor
+         check sees them.
+      5. Any deal's (finite) `time` cannot be converted to a UTC instant
+         (out of `datetime`'s representable range).
+      6. The first deal ordered by `(time, ticket)` is not a
          balance-type deposit (`type` maps to `"balance"` AND
          `profit > 0`).
-      3. Any deal ticket is duplicated.
-      4. Any deal's `type` does not map to `buy`/`sell`/`balance`, or
+      7. Any deal ticket is duplicated.
+      8. Any deal's `type` does not map to `buy`/`sell`/`balance`, or
          any `buy`/`sell` deal's `entry` does not map to `in`/`out`.
-      5. The final reconstructed balance is not within
+      9. The final reconstructed balance is not within
          `balance_tolerance` of `terminal_balance` (the live terminal's
          `AccountInfo.balance`).
     """
@@ -90,6 +99,75 @@ def adapt_live_deals(
             "adapt_live_deals() received an empty deal history -- there is no "
             "anchor to reconstruct a running balance from"
         )
+
+    if not math.isfinite(terminal_balance):
+        raise BalanceReconstructionError(
+            f"terminal_balance {terminal_balance!r} is not finite -- refusing to "
+            "cross-check a reconstructed balance against a non-finite AccountInfo.balance"
+        )
+
+    # C3 (jd-fix-round-8): `balance_tolerance` is this function's OWN
+    # parameter -- a caller passing it directly (bypassing
+    # `AuditThresholdConfig`, the only place it is otherwise validated)
+    # with a non-finite value would make the final `abs(...) >
+    # balance_tolerance` cross-check `abs(...) > NaN`, which is ALWAYS
+    # False, silently reconciling ANY mismatch. Guarded here the same
+    # way `terminal_balance` is, closing the same defeat pattern this
+    # round closes everywhere else.
+    if not math.isfinite(balance_tolerance):
+        raise BalanceReconstructionError(
+            f"balance_tolerance {balance_tolerance!r} is not finite -- refusing to "
+            "cross-check a reconstructed balance against a non-finite tolerance"
+        )
+
+    # This pre-pass MUST run BEFORE `sorted(...)` below: `time` is part
+    # of the sort key, and a non-finite `time` would corrupt the sort
+    # order (NaN comparisons are all False, so Python's sort yields an
+    # undefined order) before it is ever rejected -- silently feeding a
+    # wrong `ordered[0]` into the anchor check. Validating every raw
+    # `deal_records` entry here, unordered, closes that gap fail-closed.
+    # C4 (jd-fix-round-8): `volume`/`price` are included too -- a NaN
+    # `volume` defeats the pairing module's `deal.volume < 0.0` guard,
+    # and a NaN `volume`/`price` serializes into the canonical
+    # `deals_sha256` JSON via `json.dumps`'s non-standard `NaN` token,
+    # breaking canonical-JSON determinism -- so "no non-finite value
+    # enters the reconstruction" is now TOTAL, not merely partial.
+    for record in deal_records:
+        non_finite_fields = [
+            name
+            for name, value in (
+                ("profit", record.profit),
+                ("commission", record.commission),
+                ("swap", record.swap),
+                ("fee", record.fee),
+                ("time", record.time),
+                ("volume", record.volume),
+                ("price", record.price),
+            )
+            if not math.isfinite(value)
+        ]
+        if non_finite_fields:
+            raise BalanceReconstructionError(
+                f"deal ticket {record.ticket!r} has non-finite field(s) "
+                f"{non_finite_fields!r} -- refusing to reconstruct a running balance "
+                "over a non-finite value"
+            )
+
+        # C2 (jd-fix-round-8): `math.isfinite(record.time)` above only
+        # refuses NaN/inf -- a FINITE but out-of-range `time` (e.g.
+        # `1e18`) still raises `OverflowError`/`OSError`/`ValueError` out
+        # of `_to_iso_utc()`'s `datetime.fromtimestamp()` call later,
+        # none of which is a `BalanceReconstructionError`, letting it
+        # escape `run_audit()` uncaught AFTER account provenance is
+        # already resolved. Proving convertibility here, in the same
+        # pre-pass, makes `_to_iso_utc()` structurally safe afterwards.
+        try:
+            datetime.fromtimestamp(record.time, tz=UTC)
+        except (OverflowError, OSError, ValueError) as exc:
+            raise BalanceReconstructionError(
+                f"deal ticket {record.ticket!r} has an out-of-range time "
+                f"{record.time!r} that cannot be converted to a UTC instant: {exc}"
+            ) from exc
 
     ordered = sorted(deal_records, key=lambda record: (record.time, record.ticket))
 

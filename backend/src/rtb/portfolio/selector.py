@@ -65,6 +65,10 @@ def select_portfolio(aligned: AlignedReturns) -> PortfolioAllocation:
       unconditionally, per that same design decision);
     - a singular/near-singular covariance matrix, detected via our own
       `np.linalg.eigvalsh` guard BEFORE skfolio is ever called;
+    - any exception `np.cov()`/`np.linalg.eigvalsh()` themselves raise
+      (`jd-fix-round-8` -- e.g. `numpy.linalg.LinAlgError`, or an
+      overflow from huge-but-finite input that still passes the
+      `np.isfinite()` guard above) -- wrapped, never propagated raw;
     - a solver result that is not a valid allocation (materially
       negative weight, or a weight sum that drifts from `1.0` beyond
       tolerance);
@@ -80,9 +84,29 @@ def select_portfolio(aligned: AlignedReturns) -> PortfolioAllocation:
         raise PortfolioError(
             f"select_portfolio requires at least 2 monthly observations, got {n_observations}"
         )
+    if not np.all(np.isfinite(aligned.matrix)):
+        raise PortfolioError(
+            "aligned return matrix contains non-finite values (NaN/inf); refusing to "
+            "select a portfolio"
+        )
 
-    covariance = np.cov(aligned.matrix, rowvar=False, ddof=1)
-    eigenvalues = np.linalg.eigvalsh(covariance)
+    # C5 (`jd-fix-round-8`): huge-but-finite input values pass the
+    # `np.isfinite(aligned.matrix)` guard above, then can overflow
+    # `np.cov()` to inf, and `eigvalsh()` itself can raise
+    # `numpy.linalg.LinAlgError` on a malformed/non-converging input --
+    # either escapes `select_portfolio()` raw, contradicting its
+    # documented fail-closed `PortfolioError` contract. Wrapped the same
+    # way the `model.fit(...)` call below already is.
+    try:
+        covariance = np.cov(aligned.matrix, rowvar=False, ddof=1)
+        eigenvalues = np.linalg.eigvalsh(covariance)
+    except Exception as exc:
+        raise PortfolioError(f"covariance/eigenvalue computation failed: {exc}") from exc
+    if not np.all(np.isfinite(eigenvalues)):
+        raise PortfolioError(
+            "covariance matrix produced non-finite eigenvalues (NaN/inf); refusing to "
+            "select a portfolio"
+        )
     max_eigenvalue = float(np.max(eigenvalues))
     min_eigenvalue = float(np.min(eigenvalues))
     eigenvalue_threshold = max(
@@ -116,6 +140,8 @@ def select_portfolio(aligned: AlignedReturns) -> PortfolioAllocation:
     weights = np.asarray(model.weights_, dtype=np.float64)
     if weights.shape != (n_assets,):
         raise PortfolioError(f"unexpected weights_ shape {weights.shape} for {n_assets} assets")
+    if not np.all(np.isfinite(weights)):
+        raise PortfolioError(f"solver produced non-finite weights: {weights!r}")
 
     if np.any(weights < _WEIGHT_NEGATIVE_TOLERANCE):
         raise PortfolioError(f"solver produced a materially negative weight: {weights!r}")

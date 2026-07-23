@@ -9,6 +9,7 @@ requirement "Non-invasive dependency on analytics and storage")."""
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 
 import numpy as np
@@ -55,10 +56,10 @@ def build_return_series(asset_id: str, deals: Sequence[Deal]) -> ReturnSeries:
         )
 
     deposit = sorted_deals[0].profit
-    if deposit <= 0.0:
+    if not math.isfinite(deposit) or deposit <= 0.0:
         raise PortfolioError(
-            f"asset {asset_id!r}: deposit deal's profit ({deposit!r}) must be strictly "
-            "positive to serve as the fixed base for fractional returns"
+            f"asset {asset_id!r}: deposit deal's profit ({deposit!r}) must be a finite, "
+            "strictly positive value to serve as the fixed base for fractional returns"
         )
 
     analytics = compute_deal_analytics(sorted_deals)
@@ -75,6 +76,11 @@ def build_return_series(asset_id: str, deals: Sequence[Deal]) -> ReturnSeries:
 
     months = tuple(str(period) for period in full_range)
     returns = tuple(net_profit_by_month.get(month, 0.0) / deposit for month in months)
+    if any(not math.isfinite(value) for value in returns):
+        raise PortfolioError(
+            f"asset {asset_id!r}: computed a non-finite (NaN/inf) monthly return -- "
+            "refusing to build a return series that would poison downstream covariance"
+        )
 
     return ReturnSeries(asset_id=asset_id, months=months, returns=returns)
 
