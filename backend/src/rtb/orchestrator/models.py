@@ -72,6 +72,7 @@ __all__ = [
     "RETRYABLE",
     "CandidateArtifacts",
     "CompileFn",
+    "LogCandidateRunFn",
     "OutcomeKind",
     "ParseReportFn",
     "PipelineConfigs",
@@ -80,6 +81,7 @@ __all__ = [
     "RunBacktestFn",
     "SmokeConfig",
     "TesterDeps",
+    "TrackingConfig",
     "default_oos_criterion",
 ]
 
@@ -276,6 +278,57 @@ class TesterDeps:
     run_backtest_fn: RunBacktestFn = run_backtest
     parse_report_fn: ParseReportFn = parse_report
     compile_ea_fn: CompileFn = compile_ea
+
+
+LogCandidateRunFn = Callable[..., str]
+"""The `rtb.tracking.logger.log_candidate_run()` seam (feat:
+orchestrator-tracking-wiring) -- keyword-only, returns the MLflow
+`run_id`. Loosely typed as `Callable[..., str]`, matching this module's
+own `RunBacktestFn`/`ParseReportFn`/`CompileFn` seam-typing convention."""
+
+
+def _default_log_candidate_run_fn() -> LogCandidateRunFn:
+    """Resolve the real `rtb.tracking.logger.log_candidate_run` LAZILY,
+    only when a `TrackingConfig` is actually constructed without an
+    explicit `log_candidate_run_fn` (feat: orchestrator-tracking-wiring,
+    decision D2). `rtb.tracking.logger` imports `mlflow` at module load,
+    so importing `rtb.orchestrator` -- or driving a candidate with
+    tracking OFF -- must never pull `mlflow` in. A `default_factory`
+    runs only at `TrackingConfig(...)` instantiation, i.e. only on the
+    opt-in path, so the OFF path stays `mlflow`-free and byte-identical
+    to today's behaviour."""
+    from rtb.tracking.logger import log_candidate_run
+
+    return log_candidate_run
+
+
+@dataclass(frozen=True, slots=True)
+class TrackingConfig:
+    """Opt-in seam wiring `rtb.orchestrator` to `rtb.tracking` (feat:
+    orchestrator-tracking-wiring). Threading a `TrackingConfig` into
+    `run_candidate_pipeline(tracking=...)` turns on best-effort MLflow
+    logging of the terminal `APPROVED_FOR_DEMO` evidence chain; leaving
+    it `None` (the default) keeps the driver's behaviour exactly as it
+    is today -- no MLflow, no new runtime work on that path (decision
+    D2).
+
+    `tracking_root` is the MLflow store root handed verbatim to
+    `log_candidate_run(tracking_root=...)` (tests MUST pass a
+    `tmp_path`-derived root; cwd guard, spec `experiment-tracking`).
+
+    `log_candidate_run_fn` is the injectable logger function, defaulting
+    to the real `rtb.tracking.logger.log_candidate_run` (resolved lazily,
+    see `_default_log_candidate_run_fn`). A test injects a FAKE here to
+    assert the driver called tracking with exactly the right records,
+    with ZERO `mlflow` dependency. `rtb.tracking` stays a PURE OBSERVER:
+    this seam only READS already-persisted evidence and hands it to the
+    logger AFTER approval -- it can never flip, block, or undo a research
+    outcome (decision D1, enforced by the driver's fail-open guard)."""
+
+    tracking_root: str | Path
+    log_candidate_run_fn: LogCandidateRunFn = field(
+        default_factory=_default_log_candidate_run_fn
+    )
 
 
 RETRYABLE: tuple[type[Exception], ...] = (
