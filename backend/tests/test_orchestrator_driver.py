@@ -812,6 +812,76 @@ def test_optimized_step_ingests_oos_and_threads_backtest_id(conn: sqlite3.Connec
     assert fake.calls[0].inputs != _PARAMS
 
 
+def test_oos_step_crash_after_ingest_leaves_orphaned_backtest_and_resume_redispatches(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Judgment Day Phase-9 audit round 2, item CF9 (documented, KNOWN
+    limitation -- see `_step_optimized()`'s own docstring for why a safe
+    fix needs new state this driver does not currently have): a crash in
+    `record_oos_result()` AFTER `deps.run_backtest_fn()`/
+    `ingest_report()` already succeeded leaves the candidate at
+    `OPTIMIZED` (no partial state mutation), but a REAL `backtests`/
+    `deals` row is now orphaned. A later resume for the SAME candidate
+    re-dispatches ANOTHER real OOS backtest -- this test locks in that
+    CURRENT, documented, ACCEPTED behavior (not a regression) so a
+    future partial/unsafe "fix" attempt is caught by this test breaking."""
+    campaign, candidate, strategy, _ = _setup(
+        conn, name="oos_crash_resume", entry_state=CandidateState.OPTIMIZED
+    )
+
+    import rtb.orchestrator.driver as driver_module
+
+    real_record_oos_result = driver_module.record_oos_result
+    call_count = {"n": 0}
+
+    def _crash_once_then_real(*args, **kwargs):
+        call_count["n"] += 1
+        if call_count["n"] == 1:
+            raise RuntimeError("simulated crash after ingest, before record_oos_result")
+        return real_record_oos_result(*args, **kwargs)
+
+    monkeypatch.setattr(driver_module, "record_oos_result", _crash_once_then_real)
+
+    fake = FakeTester([_make_profitable_report()])
+
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        _run(conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps())
+
+    # No partial mutation: the candidate is still OPTIMIZED and no
+    # oos_results row exists -- but the backtest itself WAS ingested
+    # (orphaned), matching the documented limitation.
+    reloaded = CandidateRepository(conn).get(candidate.candidate_id)
+    assert reloaded.state == CandidateState.OPTIMIZED.value
+    assert OOSResultRepository(conn).get(campaign.id) is None
+    assert conn.execute("SELECT COUNT(*) FROM backtests").fetchone()[0] == 1
+
+    # Resume: the SAME candidate, same params, same OOS report content
+    # -- but a SECOND real tester call still happens (the documented
+    # limitation: no way to detect and reuse the orphaned backtest
+    # without new schema/marker state).
+    outcome = _run(
+        conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps()
+    )
+
+    assert outcome.kind is OutcomeKind.APPROVED
+    # Exactly TWO OOS-window dispatches total (the orphaned first
+    # attempt, call 0, plus the resumed re-dispatch, call 1) -- the
+    # driver's OWN first `_run()` call made exactly ONE tester call
+    # (the OOS backtest itself) before the simulated crash aborted the
+    # whole pipeline; everything from call 2 onward is the SAME resumed
+    # run's own walk-forward/sensitivity dispatches, past OOS.
+    oos_calls = fake.calls[:2]
+    assert len(oos_calls) == 2
+    assert all(call.from_date == date(2021, 6, 1) for call in oos_calls)
+    assert all(call.to_date == date(2022, 1, 1) for call in oos_calls)
+    # `ingest_report()`'s own `run_hash` dedup means the SECOND
+    # (byte-identical) report never created a second `backtests` row.
+    assert conn.execute("SELECT COUNT(*) FROM backtests").fetchone()[0] == 1
+    oos = OOSResultRepository(conn).get(campaign.id)
+    assert oos is not None
+    assert oos.candidate_id == candidate.id
+
+
 def test_oos_pre_check_refuses_second_candidate_before_any_dispatch(
     conn: sqlite3.Connection,
 ) -> None:

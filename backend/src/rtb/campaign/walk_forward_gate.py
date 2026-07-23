@@ -91,9 +91,15 @@ argument; it applies here unchanged).
   4. ONE `with transaction(conn):` block does ALL of the following:
        a. Re-reads the campaign's current `state` fresh from `conn` and
           requires `ACTIVE` -- else `CampaignClosedError`, no mutation.
-       b. Re-reads the candidate's current `state` fresh from `conn` and
-          requires `OUT_OF_SAMPLE_PASSED` -- else `IllegalTransitionError`,
-          no mutation.
+       b. Re-reads the candidate's current `state` AND `campaign_id`
+          fresh from `conn`: `state` must be `OUT_OF_SAMPLE_PASSED` --
+          else `IllegalTransitionError`, no mutation; `campaign_id` must
+          equal `campaign.id` -- else `CandidateOwnershipError`
+          (Judgment Day Phase-9 audit round 2, item CF3, mirroring
+          `rtb.campaign.optimization_gate`/`sensitivity_gate`'s own
+          items 9/11 hardening -- the guard-0 ownership check above only
+          trusts the CALLER-supplied `candidate` snapshot's own
+          `campaign_id` field, not a fresh re-read).
        c. Looks up `(OUT_OF_SAMPLE_PASSED, target)` in
           `rtb.campaign.states.CANDIDATE_TRANSITIONS` -- else
           `IllegalTransitionError`, no mutation.
@@ -106,8 +112,13 @@ argument; it applies here unchanged).
           `walk_forward_results` BEFORE INSERT trigger, and guarantees
           the row already exists by the time step e's UPDATE runs into
           the migration-008 evidence-required BEFORE UPDATE trigger.
-       e. `UPDATE candidates SET state = ?` -- a plain UPDATE, so
-          migration-002's `candidates_oos_passed_requires_passed_result`
+       e. `UPDATE candidates SET state = ? WHERE id = ? AND campaign_id
+          = ?` -- the `AND campaign_id = ?` predicate (Judgment Day
+          Phase-9 audit round 2, item CF3) re-asserts step b's ownership
+          check as the CAS write predicate itself, not merely a
+          pre-check; a 0-row UPDATE raises `CandidateOwnershipError`.
+          Otherwise a plain UPDATE, so migration-002's
+          `candidates_oos_passed_requires_passed_result`
           BEFORE UPDATE trigger and migration-008's evidence-required
           trigger both still fire and still require a same-campaign
           `passed=1` `oos_results` row (resp. `walk_forward_results`
@@ -147,6 +158,7 @@ failures.
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 from collections.abc import Callable
 
@@ -497,9 +509,11 @@ def evaluate_walk_forward_gate(
             )
 
         candidate_row = conn.execute(
-            "SELECT state FROM candidates WHERE id = ?", (candidate.id,)
+            "SELECT state, campaign_id FROM candidates WHERE id = ?", (candidate.id,)
         ).fetchone()
-        fresh_candidate_state = candidate_row[0] if candidate_row is not None else None
+        fresh_candidate_state, fresh_campaign_id = (
+            candidate_row if candidate_row is not None else (None, None)
+        )
         if fresh_candidate_state is None or (
             CandidateState(fresh_candidate_state) is not CandidateState.OUT_OF_SAMPLE_PASSED
         ):
@@ -509,6 +523,24 @@ def evaluate_walk_forward_gate(
                 "at that state -- without this guard a candidate at almost any other "
                 "non-terminal state could reach CANDIDATE_REJECTED through this "
                 "function too, which is not this gate's job to decide"
+            )
+        if fresh_campaign_id != campaign.id:
+            # Judgment Day Phase-9 audit round 2, item CF3 (mirrors items
+            # 9/11's identical hardening in `rtb.campaign.
+            # optimization_gate`/`sensitivity_gate`, itself mirroring
+            # `rtb.campaign.machine.transition()`'s own hardened CAS):
+            # the guard-0 ownership check at the top of this function
+            # only trusts the CALLER-supplied `candidate` snapshot's own
+            # `campaign_id` field, not a fresh re-read. Re-reading
+            # `campaign_id` fresh, INSIDE this same transaction, and
+            # comparing it against the trusted `campaign.id` closes that
+            # gap; the terminal UPDATE below independently re-asserts the
+            # same predicate in its own WHERE clause as defense-in-depth.
+            raise CandidateOwnershipError(
+                f"candidate {candidate.candidate_id!r}'s campaign_id is "
+                f"{fresh_campaign_id!r}, not {campaign.id!r} (campaign "
+                f"{campaign.campaign_id!r}'s own row id): refusing this stale/forged-"
+                "snapshot walk-forward evaluation"
             )
 
         current = CandidateState.OUT_OF_SAMPLE_PASSED
@@ -542,9 +574,24 @@ def evaluate_walk_forward_gate(
             recorded_at_utc=now_utc,
         )
 
-        conn.execute(
-            "UPDATE candidates SET state = ? WHERE id = ?", (target.value, candidate.id)
+        update_cursor = conn.execute(
+            "UPDATE candidates SET state = ? WHERE id = ? AND campaign_id = ?",
+            (target.value, candidate.id, campaign.id),
         )
+        if update_cursor.rowcount != 1:
+            # Defense-in-depth mirror of the fresh-re-read ownership
+            # guard above (item CF3): the WHERE clause's own
+            # `campaign_id = ?` predicate is the actual CAS enforcement
+            # -- a candidate whose real, live `campaign_id` differs from
+            # `campaign.id` is never mutated by this UPDATE, regardless
+            # of what the pre-checks above concluded from an earlier
+            # read.
+            raise CandidateOwnershipError(
+                f"candidate {candidate.candidate_id!r} (row id {candidate.id!r}) was "
+                f"not updated (0 rows affected) by the walk-forward-gate UPDATE scoped "
+                f"to campaign {campaign.campaign_id!r} (row id {campaign.id!r}): "
+                "campaign_id mismatch or concurrent modification at write time"
+            )
         TransitionLogRepository(conn).append(
             campaign_id=campaign.id,
             candidate_id=candidate.id,
@@ -588,9 +635,47 @@ def evaluate_walk_forward_gate(
     )
 
 
+# TODO(Judgment Day Phase-9 audit round 2, item RC2/NICE-optional): this
+# helper is byte-identical across 6 modules (this file, sensitivity_gate.py,
+# optimization_gate.py, optimization/models.py, sensitivity/models.py,
+# robustness/models.py). Left as local per-module duplication, matching
+# this codebase's existing convention of duplicating small helpers across
+# layer boundaries (e.g. compile.py's own copy of guard.py's realpath
+# confinement check) rather than introducing a new shared leaf module at
+# this stage.
+def _sanitize_non_finite(value: object) -> object:
+    """Recursively replace any non-finite (NaN/inf) float, anywhere in a
+    JSON-serializable value (nested dicts/lists), with `None` (Judgment
+    Day Phase-9 audit round 2, item RC2, mirroring the identical helper
+    in `rtb.campaign.optimization_gate`/`sensitivity_gate`) -- used
+    before every `json.dumps(..., allow_nan=False)` call below, so that
+    flag is a fail-loud tripwire that can never actually fire in normal
+    operation."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {key: _sanitize_non_finite(v) for key, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_non_finite(v) for v in value]
+    return value
+
+
 def _fold_windows_json(result: WalkForwardResult) -> str:
-    return json.dumps([window.to_dict() for window in result.fold_windows], separators=(",", ":"))
+    # `FoldWindow.to_dict()` carries no float fields today (`index`/
+    # `from_date`/`to_date` only) -- sanitized anyway for defense-in-
+    # depth consistency with `_fold_metrics_json()` below (item RC2).
+    sanitized = [_sanitize_non_finite(window.to_dict()) for window in result.fold_windows]
+    return json.dumps(sanitized, allow_nan=False, separators=(",", ":"))
 
 
 def _fold_metrics_json(result: WalkForwardResult) -> str:
-    return json.dumps([fold.to_dict() for fold in result.fold_results], separators=(",", ":"))
+    # Judgment Day Phase-9 audit round 2, item RC2 (sibling of item 8's
+    # `_scores_json` treatment in `rtb.campaign.optimization_gate`):
+    # `net_profit`/`profit_factor`/`expected_payoff`/`max_drawdown`/
+    # `max_drawdown_percent` are ordinary `BacktestReport.metrics`-
+    # derived floats, never guaranteed finite by any upstream guard --
+    # a corrupted/degenerate fold metric would otherwise persist a bare
+    # `NaN`/`Infinity` token (invalid strict JSON) with default
+    # `allow_nan=True`.
+    sanitized = [_sanitize_non_finite(fold.to_dict()) for fold in result.fold_results]
+    return json.dumps(sanitized, allow_nan=False, separators=(",", ":"))

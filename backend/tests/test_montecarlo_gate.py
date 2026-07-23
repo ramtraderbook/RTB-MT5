@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import json
 import sqlite3
 from typing import Any
 
@@ -1314,6 +1315,68 @@ class TestGateCandidateOwnership:
         logs = TransitionLogRepository(conn).list_for_campaign(other_campaign.id)
         assert len(logs) == 0
         assert conn.in_transaction is False
+
+
+class TestCampaignIdCASHardening:
+    """Judgment Day Phase-9 audit round 2, item CF3: `evaluate_monte_
+    carlo_gate()`'s fresh in-transaction re-read now ALSO fetches
+    `campaign_id` and the terminal UPDATE gained the SAME `AND
+    campaign_id = ?` + rowcount hardening as items 9/11
+    (`optimization_gate`/`sensitivity_gate`) and this gate's own
+    walk-forward sibling -- applied here for CONSISTENCY across all four
+    gates that share this exact CAS shape.
+
+    NO forged-snapshot/TOCTOU test is added for THIS gate specifically
+    (unlike its three siblings, which all have one): it is genuinely
+    UNREACHABLE here, not merely hard to construct. Two independent,
+    already-existing facts jointly rule it out: (1) `migration 002`'s
+    `candidates_campaign_id_immutable` trigger makes `candidates.
+    campaign_id` UNCONDITIONALLY immutable at the DB layer -- no raw SQL
+    can ever reassign it, so the ONLY way a caller's `candidate.
+    campaign_id` can disagree with the row's true, persisted value is a
+    FORGED in-memory snapshot (`dataclasses.replace()`), never a genuine
+    TOCTOU; (2) THIS gate's own evidence-binding guard
+    (`_validate_monte_carlo_evidence()`) independently resolves
+    `OOSResultRepository(conn).get(campaign.id)` and requires
+    `oos.candidate_id == candidate.id` BEFORE the transaction this fix's
+    check lives in is ever reached -- so ANY `campaign` argument that
+    disagrees with the candidate's true, immutable owning campaign
+    already fails there, with `MonteCarloEvidenceError`, before the
+    fresh re-read this item added is ever reached. `optimization_gate`/
+    `sensitivity_gate`/`walk_forward_gate`'s own evidence-binding guards
+    do NOT share this same campaign-scoped-OOS-lookup coupling, which is
+    exactly why a forged-snapshot bypass IS constructible (and tested)
+    for those three but not this one. The code change is still applied,
+    as genuine defense-in-depth consistency across all four gates, even
+    though it is provably dead code given the other two guards'
+    combined strength for this specific gate today."""
+
+
+class TestResultJsonSanitization:
+    """Judgment Day Phase-9 audit round 2, item P1: `MonteCarloResult
+    .to_json()` -- the one persisted-evidence serializer among the four
+    gates that RC2 did not reach, since it lives in `rtb.robustness`
+    rather than a `rtb.campaign.*_gate` module -- now sanitizes any
+    non-finite (NaN/inf) float to `null` before serializing with
+    `allow_nan=False`, closing the family for consistency. Reachability
+    is theoretical (`rtb.robustness.input` already validates every input
+    is finite before simulation runs), so this tampers a genuine,
+    engine-produced result via `dataclasses.replace()` to prove the
+    sanitizer -- not the engine's own good behavior -- is what makes
+    `allow_nan=False` unreachable."""
+
+    def test_non_finite_field_sanitized_in_to_json(self) -> None:
+        result = _make_result()
+        tampered = dataclasses.replace(result, dd_p90=float("nan"), risk_of_ruin=float("inf"))
+
+        result_json = tampered.to_json()
+
+        assert "NaN" not in result_json
+        assert "Infinity" not in result_json
+        parsed = json.loads(result_json)  # raises if not strict-valid JSON
+        assert parsed["dd_p90"] is None
+        assert parsed["risk_of_ruin"] is None
+        assert parsed["dd_p50"] == result.dd_p50
 
 
 class TestEvidenceBindingGuard:

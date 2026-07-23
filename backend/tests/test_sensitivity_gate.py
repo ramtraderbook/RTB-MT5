@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import math
 import sqlite3
 from typing import Any
 
@@ -34,6 +35,8 @@ from rtb.campaign.errors import (
 from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.robustness_config_store import canonical_config_json, canonical_monte_carlo_json
 from rtb.campaign.sensitivity_gate import (
+    _base_params_json,
+    _grid_points_json,
     _validate_sensitivity_aggregates,
     default_sensitivity_criterion,
     evaluate_sensitivity_gate,
@@ -981,9 +984,21 @@ class TestEvidenceBindingGuard:
     def test_malformed_campaign_bound_is_rejected_as_campaign_typed_error(
         self, conn: sqlite3.Connection
     ) -> None:
-        campaign = _make_campaign(
-            conn, campaign_id="camp_sens_malformed_bound", train_start_utc="not-a-valid-date"
+        campaign = _make_campaign(conn, campaign_id="camp_sens_malformed_bound")
+        # Judgment Day Phase-9 audit round 2, item CF7: `CampaignRepository
+        # .create()` now itself rejects a malformed `train_start_utc` at
+        # creation time (`InvalidCampaignWindowError`), so this test's own
+        # target -- the GATE's own defense-in-depth `parse_utc_date()`
+        # guard -- can no longer be reached via `_make_campaign()` alone.
+        # Simulate a legacy-malformed row already in the DB (e.g. one
+        # persisted before that creation-time guard existed) via a raw
+        # UPDATE, bypassing the repository entirely.
+        conn.execute(
+            "UPDATE campaigns SET train_start_utc = 'not-a-valid-date' WHERE id = ?",
+            (campaign.id,),
         )
+        conn.commit()
+        campaign = CampaignRepository(conn).get(campaign.campaign_id)
         candidate = _make_candidate_at_walk_forward_passed(
             conn, campaign.id, candidate_id="cand_sens_malformed_bound"
         )
@@ -1572,3 +1587,118 @@ class TestGateEnforcesCampaignLimits:
         assert logs[0].candidate_id is None
         assert logs[0].reason == "limit:max_candidates"
         assert conn.in_transaction is False
+
+
+class TestGridMetricsJsonStrictJSON:
+    """Judgment Day Phase-9 audit round 2, item CF2 (sibling of
+    `rtb.campaign.optimization_gate`'s own item-8 `_scores_json`
+    hardening): `point_results`' own `net_profit`/`profit_factor`/
+    `expected_payoff`/`max_drawdown`/`max_drawdown_percent` are
+    ordinary, never-guaranteed-finite backtest metrics -- the PERSISTED
+    `grid_metrics_json` column must still be strict-valid JSON (no bare
+    `NaN`/`Infinity` token), mapping any non-finite value to `null`
+    instead."""
+
+    def test_non_finite_metric_persisted_as_strict_json_null_and_round_trips(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_sens_metrics_json")
+        candidate = _make_candidate_at_walk_forward_passed(
+            conn, campaign.id, candidate_id="cand_sens_metrics_json"
+        )
+        grid = generate_perturbation_grid(_BASE_PARAMS, _SENS_CONFIG)
+        profits = [100.0, 90.0, 95.0, 110.0, 120.0]
+        point_results = tuple(
+            GridPointResult(
+                index=p.index,
+                param_name=p.param_name,
+                offset=p.offset,
+                net_profit=profits[p.index],
+                profit_factor=1.5,
+                expected_payoff=10.0,
+                total_trades=15,
+                # index 1 carries a non-finite RAW metric -- survives
+                # straight through to the persisted grid_metrics_json
+                # unchanged (aggregation only reads net_profit).
+                max_drawdown=(float("inf") if p.index == 1 else 100.0),
+                max_drawdown_percent=5.0,
+            )
+            for p in grid
+        )
+        result = build_sensitivity_result(
+            _BASE_PARAMS, grid, point_results, max_neighbor_profit_degradation=0.5
+        )
+        assert math.isinf(result.point_results[1].max_drawdown)
+
+        _evaluate(conn, campaign=campaign, candidate=candidate, result=result)
+
+        row = SensitivityResultRepository(conn).get(candidate.id)
+        assert "NaN" not in row.grid_metrics_json
+        assert "Infinity" not in row.grid_metrics_json
+        parsed = json.loads(row.grid_metrics_json)  # raises if not strict-valid JSON
+        assert parsed[1]["max_drawdown"] is None
+        assert parsed[0]["max_drawdown"] == 100.0
+
+        # Sibling serializer: SensitivityResult.to_json() itself (never
+        # called by the gate, but a public API surface) applies the SAME
+        # sanitization.
+        result_json = result.to_json()
+        assert "NaN" not in result_json
+        assert "Infinity" not in result_json
+        parsed_result = json.loads(result_json)
+        assert parsed_result["point_results"][1]["max_drawdown"] is None
+
+
+class TestParamsAndGridPointsJsonStrictJSON:
+    """Judgment Day Phase-9 audit round 2, item RC2 (completing item
+    CF2's own sanitization -- `_grid_metrics_json` was the only
+    serializer hardened at the time): `base_params`/`grid_points`'
+    `params` dicts carry CALLER-DECLARED axis names as keys, never
+    known ahead of time -- `_base_params_json`/`_grid_points_json` must
+    sanitize a non-finite value inside those dicts to strict-valid JSON
+    `null`, exactly like `_grid_metrics_json` already does for its own
+    fixed-shape fields.
+
+    In the REAL, gate-validated path this is unreachable (the gate's
+    own evidence-binding guard would reject a caller-supplied
+    `SensitivityResult` whose `base_params`/`grid_points` disagree with
+    the honestly-regenerated grid) -- these serializers are exercised
+    DIRECTLY here (mirrors `test_optimization_gate.py`'s own
+    `TestParamsAndGridPointsJsonStrictJSON` precedent), against a
+    manually-constructed `SensitivityResult`."""
+
+    @staticmethod
+    def _tampered_result() -> SensitivityResult:
+        tampered_params = {"period": float("nan")}
+        grid_points = (
+            GridPoint(index=0, param_name=None, offset=0, params=tampered_params),
+        )
+        point_results = (
+            GridPointResult(
+                index=0, param_name=None, offset=0, net_profit=100.0, profit_factor=1.5,
+                expected_payoff=10.0, total_trades=20, max_drawdown=10.0,
+                max_drawdown_percent=5.0,
+            ),
+        )
+        return SensitivityResult(
+            n_points=1,
+            base_params=tampered_params,
+            grid_points=grid_points,
+            point_results=point_results,
+            baseline_net_profit=100.0,
+            robust_point_fraction=1.0,
+            neighbor_degradation_threshold=0.5,
+            worst_point_net_profit=100.0,
+        )
+
+    def test_base_params_json_sanitizes_non_finite_value(self) -> None:
+        result_json = _base_params_json(self._tampered_result())
+        assert "NaN" not in result_json
+        parsed = json.loads(result_json)  # raises if not strict-valid JSON
+        assert parsed["period"] is None
+
+    def test_grid_points_json_sanitizes_non_finite_params_value(self) -> None:
+        result_json = _grid_points_json(self._tampered_result())
+        assert "NaN" not in result_json
+        parsed = json.loads(result_json)  # raises if not strict-valid JSON
+        assert parsed[0]["params"]["period"] is None

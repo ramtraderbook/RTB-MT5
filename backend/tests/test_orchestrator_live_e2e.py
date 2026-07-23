@@ -4,16 +4,41 @@
 Marked `@pytest.mark.real_terminal` (already registered in
 `pyproject.toml` and excluded via `addopts = "-m 'not mt5live and not
 real_terminal'"`) -- this test is SKIPPED by default and requires a
-real, installed research MT5 terminal plus a genuine, compiled `.ex5`
-candidate to run. It is not exercised in this environment; it exists
-so a future operator with real terminal access can validate the driver
+real, installed research MT5 terminal plus a genuine `.mq5` candidate
+source to run. It is not exercised in this environment; it exists so a
+future operator with real terminal access can validate the driver
 end-to-end against a live research terminal, mirroring the existing
 `test_tester_e2e.py`/`real_terminal` precedent (spec
 `research-orchestrator-driver`, requirement "Tested Against Fakes;
-Live Run Gated")."""
+Live Run Gated").
+
+Judgment Day Phase-9 audit round 2, item CF8 (coverage, this file
+itself CANNOT be executed here -- gated real-terminal path -- so this
+change is conservative and unexecuted, review the diff carefully):
+`test_run_candidate_pipeline_against_a_real_research_terminal()` below
+now enters at `GENERATED` (previously bare-stamped past `GENERATED`/
+`COMPILED`/`SMOKE_TEST_PASSED` via `machine.transition()`, so it never
+actually drove `_step_generated()`/`_step_compiled()` -- the compile +
+smoke-test front, change `phase-9-compile-smoke-front`, was entirely
+untested by this file), and uses a genuinely in-tree `.mq5` source path
+supplied via the `RTB_LIVE_E2E_MQ5_PATH` environment variable (mirrors
+`test_tester_e2e.py`'s own `RTB_E2E_MQ5_PATH` / `test_orchestrator_
+driver_front.py`'s own `RTB_FRONT_LIVE_MQ5_PATH` precedent) -- SKIPPED,
+never a vacuous pass, only when that path is unset or does not exist.
+A path that IS set and exists but does NOT resolve under the approved
+research terminal's own directory tree is never silently skipped: the
+confinement `_step_generated()` itself now enforces (Judgment Day
+Phase-9 consolidated audit item 6 -> round 2 items R5/P1/CF6) FAILS the
+test instead, by letting the driver's own refusal propagate -- a
+placeholder path outside that tree is refused by the driver before
+ever reaching MetaEditor, which this test's own real-terminal purpose
+requires to actually happen, so an out-of-tree path is this test's
+responsibility to avoid supplying, not a condition it tolerates by
+skipping)."""
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -39,19 +64,48 @@ from rtb.walkforward.config import WalkForwardConfig
 
 _REPO_CONFIG_TERMINALS = Path(__file__).resolve().parents[2] / "config" / "terminals.yaml"
 
+_RTB_LIVE_E2E_MQ5_PATH = os.environ.get("RTB_LIVE_E2E_MQ5_PATH")
+"""A genuine `.mq5` Expert Advisor source path, supplied by the operator
+running this gated test explicitly (Judgment Day Phase-9 audit round 2,
+item CF8) -- mirrors `test_tester_e2e.py`'s own `RTB_E2E_MQ5_PATH` /
+`test_orchestrator_driver_front.py`'s own `RTB_FRONT_LIVE_MQ5_PATH`
+precedent. MUST resolve under the approved research terminal's own
+directory tree (`_step_generated()`'s confinement check, item 6 ->
+R5/P1/CF6, refuses an out-of-tree source before ever reaching
+MetaEditor) -- e.g. a real terminal's own `MQL5/Experts/` subtree."""
+
 
 @pytest.mark.real_terminal
 def test_run_candidate_pipeline_against_a_real_research_terminal(tmp_path: Path) -> None:
     """One real, unattended, end-to-end `run_candidate_pipeline()` call
-    against a genuine research terminal.
+    against a genuine research terminal -- entering at `GENERATED`, so
+    this run genuinely drives the compile + smoke-test front
+    (`_step_generated()`/`_step_compiled()`, change `phase-9-compile-
+    smoke-front`) through to walk-forward/sensitivity/Monte-Carlo/
+    approval, never bare-stamping past those first two edges the way an
+    earlier version of this test did (Judgment Day Phase-9 audit round
+    2, item CF8).
 
     Requires: a real, installed `research`-mode terminal registered in
-    `config/terminals.yaml`, and a genuinely compiled `.ex5` candidate
-    on disk at a path this test supplies. This test does NOT run in
+    `config/terminals.yaml`, and a genuine, in-tree `.mq5` source path
+    supplied via the `RTB_LIVE_E2E_MQ5_PATH` environment variable (see
+    that constant's own docstring) -- SKIPPED, never a vacuous pass,
+    when unset or the path does not exist. This test does NOT run in
     default `pytest` collection -- it is excluded via
     `addopts = "-m 'not mt5live and not real_terminal'"` and must be
     invoked explicitly, e.g. `pytest -m real_terminal
     backend/tests/test_orchestrator_live_e2e.py`."""
+    if not _RTB_LIVE_E2E_MQ5_PATH:
+        pytest.skip(
+            "RTB_LIVE_E2E_MQ5_PATH is not set; this genuine end-to-end test "
+            "requires a real .mq5 Expert Advisor source path, in-tree under the "
+            "approved research terminal's own directory, to compile, smoke-test, "
+            "and drive through the full chain against a real terminal."
+        )
+    mq5_path = Path(_RTB_LIVE_E2E_MQ5_PATH)
+    if not mq5_path.exists():
+        pytest.skip(f"RTB_LIVE_E2E_MQ5_PATH {mq5_path!r} does not exist.")
+
     registry = load_registry(_REPO_CONFIG_TERMINALS)
     research_terminals = [cfg for cfg in registry if cfg.mode.value == "research"]
     assert research_terminals, "no research-mode terminal registered in config/terminals.yaml"
@@ -93,22 +147,25 @@ def test_run_candidate_pipeline_against_a_real_research_terminal(tmp_path: Path)
         candidate_count=1, generation=1, optimization_passes=1, elapsed_runtime_seconds=1.0,
         parameter_count=1, complexity_score=1.0,
     )
-    # Generation/compilation/smoke-test truthing is out of this driver's
-    # scope (a later change's generation orchestrator) -- bare-stamped
-    # here so this stub is genuinely runnable once a real operator
-    # supplies a real compiled `.ex5` below.
-    for target_state in (
-        CandidateState.GENERATED, CandidateState.COMPILED, CandidateState.SMOKE_TEST_PASSED,
-    ):
-        candidate = machine.transition(
-            conn, campaign=campaign, candidate=candidate, target_state=target_state,
-            now_utc=now_utc, usage=usage,
-        )
+    # Candidate GENERATION truthing itself is out of this driver's scope
+    # (a later change's generation orchestrator) -- IDEA -> GENERATED is
+    # still bare-stamped via `machine.transition()` (design's own
+    # documented boundary: "IDEA still carries no evidence to
+    # input-bind"). Item CF8: `COMPILED`/`SMOKE_TEST_PASSED` are NO
+    # LONGER bare-stamped past here -- `run_candidate_pipeline()` itself
+    # enters at `GENERATED` below and genuinely drives
+    # `_step_generated()` (real MetaEditor compile) and `_step_compiled()`
+    # (real smoke-test backtest) through the driver's own dispatch loop.
+    candidate = machine.transition(
+        conn, campaign=campaign, candidate=candidate, target_state=CandidateState.GENERATED,
+        now_utc=now_utc, usage=usage,
+    )
 
-    # Real operator supplies a genuinely compiled candidate here -- not
-    # a bare placeholder path (this whole test only runs when a real
-    # terminal, and the operator's own compiled EA, are present).
-    ex5_path = Path("MyCompiledCandidate.ex5")
+    # A genuine, in-tree `.mq5` source, supplied by the operator via
+    # `RTB_LIVE_E2E_MQ5_PATH` (item CF8) -- not a bare placeholder path.
+    # `ex5_path` is `mq5_path`'s own `.ex5` sibling, exactly as
+    # `_step_generated()`'s binding checks require.
+    ex5_path = mq5_path.with_suffix(".ex5")
 
     outcome = run_candidate_pipeline(
         conn,
@@ -118,6 +175,7 @@ def test_run_candidate_pipeline_against_a_real_research_terminal(tmp_path: Path)
         strategy=strategy,
         artifacts=CandidateArtifacts(
             ex5_path=ex5_path, symbol="EURUSD", period="M15", code_sha256="a" * 64,
+            mq5_path=mq5_path,
         ),
         configs=PipelineConfigs(
             walk_forward=WalkForwardConfig(),
@@ -141,9 +199,11 @@ def test_run_candidate_pipeline_against_a_real_research_terminal(tmp_path: Path)
     # cleanup): an APPROVED outcome MUST carry real, persisted evidence
     # -- a non-null `oos_backtest_id` equal to the candidate's own
     # persisted `oos_results.backtest_id`; a non-APPROVED outcome MUST
-    # still record which step it stopped at, since this run entered at
-    # `SMOKE_TEST_PASSED` (never already-terminal), so at least one step
-    # was dispatched before the REJECTED_BY_GATE/INCONCLUSIVE stop.
+    # still record which step it stopped at -- `stopped_at` is set on
+    # every loop iteration before dispatch (item CF8: now potentially as
+    # early as `GENERATED` itself, since this run enters there instead
+    # of a `SMOKE_TEST_PASSED` bare-stamp), so it is never `None` on any
+    # REJECTED_BY_GATE/INCONCLUSIVE stop.
     if outcome.kind is OutcomeKind.APPROVED:
         assert outcome.oos_backtest_id is not None
         persisted_oos = OOSResultRepository(conn).get(campaign.id)

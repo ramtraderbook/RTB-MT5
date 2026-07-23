@@ -34,6 +34,47 @@ __all__ = [
 ]
 
 
+# TODO(Judgment Day Phase-9 audit round 2, item RC2/NICE-optional): this
+# helper is byte-identical across 6 modules (this file, campaign/
+# walk_forward_gate.py, campaign/sensitivity_gate.py, campaign/
+# optimization_gate.py, sensitivity/models.py, robustness/models.py). Left
+# as local per-module duplication, matching this codebase's existing
+# convention of duplicating small helpers across layer boundaries (e.g.
+# compile.py's own copy of guard.py's realpath confinement check) rather
+# than introducing a new shared leaf module at this stage.
+def _sanitize_non_finite(value: object) -> object:
+    """Recursively replace any non-finite (NaN/inf) float, anywhere in a
+    JSON-serializable value (nested dicts/lists), with `None` (Judgment
+    Day Phase-9 consolidated audit ROUND 2 item R3 / ROUND 3 item P2 /
+    round 2 item CF5, mirroring the identical helper in `rtb.campaign.
+    optimization_gate`) -- used before `to_json()`'s own `json.dumps(...,
+    allow_nan=False)` call below, so that flag is a fail-loud tripwire
+    that can never actually fire in normal operation."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {key: _sanitize_non_finite(v) for key, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_non_finite(v) for v in value]
+    return value
+
+
+def _is_finite_number(value: object) -> bool:
+    """True iff `value` is a real number representable as a FINITE
+    float (Judgment Day Phase-9 audit round 2, item P2 -- mirrors
+    `rtb.optimization.grid._is_finite_number()`/`rtb.storage.campaigns
+    ._is_finite_number()`'s own convention). Guards `math.isfinite()`
+    against a value it cannot convert -- a caller-INJECTED custom
+    `objective` returning a Python `int` too large for a float (outside
+    the ~1.8e308 float64 range) raises an UNCAUGHT `OverflowError` from
+    bare `math.isfinite()` instead of `build_optimization_result()`
+    simply treating that point as not selectable."""
+    try:
+        return math.isfinite(value)
+    except (TypeError, OverflowError):
+        return False
+
+
 @dataclass(frozen=True, slots=True)
 class OptimizationGridPoint:
     """One generated cross-product grid point -- pure output of
@@ -114,52 +155,31 @@ class OptimizationResult:
         """Compact, deterministic JSON serialization (byte-identical
         replay across two equal constructions).
 
-        Sanitizes non-finite (NaN/inf) `net_profit`/`max_drawdown`
-        values inside `point_results`, non-finite `scores` entries, AND
-        a non-finite `best_score`, to JSON `null` BEFORE serializing
+        Sanitizes non-finite (NaN/inf) floats -- RECURSIVELY, anywhere
+        in the payload: `point_results`' `net_profit`/`max_drawdown`,
+        `scores` entries, `best_score`, and (item CF5) `grid_points`'/
+        `base_params`'/`best_params`' own `params`/`offsets` dict values
+        (caller-declared axis names, unknown ahead of time, so a
+        field-by-field sanitizer cannot cover them the way it does the
+        other fixed-shape fields) -- to JSON `null` BEFORE serializing
         with `allow_nan=False` (Judgment Day Phase-9 consolidated audit
-        ROUND 2, item R3, sibling of item 8's `_scores_json` treatment
-        in `rtb.campaign.optimization_gate`; `best_score` sanitization
-        added ROUND 3, item P2) -- `point_results` metrics are ordinary
-        `BacktestReport.metrics`-derived floats, never guaranteed finite
-        by any upstream guard, so a corrupted/degenerate metric would
-        otherwise persist a bare `NaN`/`Infinity` token (invalid strict
-        JSON, no RFC 8259 parser accepts it). `build_optimization_
-        result()`'s own selection logic guarantees `best_score` is
-        finite for any result IT constructs -- but `OptimizationResult`
-        is a plain public frozen dataclass, directly constructible (or
-        `dataclasses.replace()`-able) by any caller, so `best_score`
-        alone is NOT universally guaranteed finite the way this
-        method's own docstring claim requires; sanitizing it too closes
-        that gap. Sanitizing FIRST makes `allow_nan=False` UNREACHABLE
-        in normal operation -- a fail-loud tripwire, never a live raise
-        path that could break a caller's own error-handling contract
-        (mirrors the caller-side-guard lesson `rtb.analytics.baseline.
-        BaselineComparison.to_json()`'s own docstring documents: that
-        sibling method deliberately does NOT flip `allow_nan=False` on
-        an UN-sanitized payload, precisely because doing so there
-        converted a correctly-handled outcome into an uncaught crash;
-        sanitizing here first avoids that exact trap)."""
-        payload = self.to_dict()
-        payload["point_results"] = [
-            {
-                **entry,
-                "net_profit": (
-                    entry["net_profit"] if math.isfinite(entry["net_profit"]) else None
-                ),
-                "max_drawdown": (
-                    entry["max_drawdown"] if math.isfinite(entry["max_drawdown"]) else None
-                ),
-            }
-            for entry in payload["point_results"]
-        ]
-        payload["scores"] = [
-            score if (score is None or math.isfinite(score)) else None
-            for score in payload["scores"]
-        ]
-        payload["best_score"] = (
-            payload["best_score"] if math.isfinite(payload["best_score"]) else None
-        )
+        ROUND 2 item R3 / ROUND 3 item P2 / round 2 item CF5, sibling of
+        item 8's `_scores_json` treatment in `rtb.campaign.
+        optimization_gate`) -- these are ordinary, never-guaranteed-
+        finite floats (backtest metrics, or grid values that could
+        overflow for an extreme axis), so a corrupted/degenerate value
+        would otherwise persist a bare `NaN`/`Infinity` token (invalid
+        strict JSON, no RFC 8259 parser accepts it). Sanitizing FIRST
+        makes `allow_nan=False` UNREACHABLE in normal operation -- a
+        fail-loud tripwire, never a live raise path that could break a
+        caller's own error-handling contract (mirrors the caller-side-
+        guard lesson `rtb.analytics.baseline.BaselineComparison.
+        to_json()`'s own docstring documents: that sibling method
+        deliberately does NOT flip `allow_nan=False` on an UN-sanitized
+        payload, precisely because doing so there converted a
+        correctly-handled outcome into an uncaught crash; sanitizing
+        here first avoids that exact trap)."""
+        payload = _sanitize_non_finite(self.to_dict())
         return json.dumps(payload, allow_nan=False, separators=(",", ":"))
 
 
@@ -253,7 +273,7 @@ def build_optimization_result(
     selectable = [
         (index, score)
         for index, score in enumerate(scores)
-        if score is not None and math.isfinite(score)
+        if score is not None and _is_finite_number(score)
     ]
     if not selectable:
         raise NoSelectablePointError(

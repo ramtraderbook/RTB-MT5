@@ -188,6 +188,7 @@ of, and performs no handling for, per-point execution failures.
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 from collections.abc import Callable
 
@@ -801,13 +802,61 @@ def evaluate_sensitivity_gate(
     )
 
 
+# TODO(Judgment Day Phase-9 audit round 2, item RC2/NICE-optional): this
+# helper is byte-identical across 6 modules (this file, walk_forward_gate.py,
+# optimization_gate.py, optimization/models.py, sensitivity/models.py,
+# robustness/models.py). Left as local per-module duplication, matching
+# this codebase's existing convention of duplicating small helpers across
+# layer boundaries (e.g. compile.py's own copy of guard.py's realpath
+# confinement check) rather than introducing a new shared leaf module at
+# this stage.
+def _sanitize_non_finite(value: object) -> object:
+    """Recursively replace any non-finite (NaN/inf) float, anywhere in a
+    JSON-serializable value (nested dicts/lists), with `None` (Judgment
+    Day Phase-9 audit round 2, item CF2, mirroring item 8's `_scores_
+    json` sanitize-then-forbid discipline in `rtb.campaign.
+    optimization_gate`) -- used before every `json.dumps(...,
+    allow_nan=False)` call below, so that flag is a fail-loud tripwire
+    that can never actually fire in normal operation, rather than a bare
+    `allow_nan=False` on an UN-sanitized payload (which would risk
+    converting a correctly-handled outcome into an uncaught crash --
+    see `rtb.analytics.baseline.BaselineComparison.to_json()`'s own
+    docstring for the exact caller-contract trap that reasoning avoids)."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {key: _sanitize_non_finite(v) for key, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_non_finite(v) for v in value]
+    return value
+
+
 def _base_params_json(result: SensitivityResult) -> str:
-    return json.dumps(dict(result.base_params), separators=(",", ":"))
+    # Judgment Day Phase-9 audit round 2, item RC2 (completing item
+    # CF2's own sanitization -- `_grid_metrics_json` below was the only
+    # one hardened at the time): `base_params` carries CALLER-DECLARED
+    # axis names as keys, so a directly-constructed `SensitivityResult`
+    # could carry a non-finite value here too.
+    return json.dumps(
+        _sanitize_non_finite(dict(result.base_params)), allow_nan=False, separators=(",", ":")
+    )
 
 
 def _grid_points_json(result: SensitivityResult) -> str:
-    return json.dumps([point.to_dict() for point in result.grid_points], separators=(",", ":"))
+    # Judgment Day Phase-9 audit round 2, item RC2: `grid_points`' own
+    # `params` dicts carry the SAME caller-declared axis-name keys.
+    sanitized = [_sanitize_non_finite(point.to_dict()) for point in result.grid_points]
+    return json.dumps(sanitized, allow_nan=False, separators=(",", ":"))
 
 
 def _grid_metrics_json(result: SensitivityResult) -> str:
-    return json.dumps([r.to_dict() for r in result.point_results], separators=(",", ":"))
+    # Judgment Day Phase-9 audit round 2, item CF2 (sibling of item 8's
+    # `_scores_json` treatment in `rtb.campaign.optimization_gate`):
+    # `net_profit`/`profit_factor`/`expected_payoff`/`max_drawdown`/
+    # `max_drawdown_percent` are ordinary `BacktestReport.metrics`-
+    # derived floats, never guaranteed finite by any upstream guard --
+    # a corrupted/degenerate point metric would otherwise persist a
+    # bare `NaN`/`Infinity` token (invalid strict JSON) with default
+    # `allow_nan=True`.
+    sanitized = [_sanitize_non_finite(r.to_dict()) for r in result.point_results]
+    return json.dumps(sanitized, allow_nan=False, separators=(",", ":"))

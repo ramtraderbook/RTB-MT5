@@ -148,6 +148,46 @@ class TestTypeAndBoundsFailClosed:
         grid = generate_perturbation_grid({"period": 14.0}, config)
         assert len(grid) == 5
 
+    @pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+    def test_non_finite_base_value_refused(self, bad: float) -> None:
+        # Judgment Day Phase-9 audit round 2, item RC2 (applying item
+        # RC5's hardened treatment here too): the isinstance-numeric
+        # check alone lets a NaN/inf base value through -- every
+        # perturbed point's value would then also be non-finite.
+        config = _config(ParameterPerturbation(name="period", step=1.0, n_steps=1))
+        with pytest.raises(GridSpecError, match="finite"):
+            generate_perturbation_grid({"period": bad}, config)
+
+    def test_huge_int_base_value_refused_not_overflow_error(self) -> None:
+        # Judgment Day Phase-9 audit round 2, item RC2/RC5: an `int` too
+        # large for `math.isfinite()` to convert to `float` must raise
+        # the typed `GridSpecError`, never an uncaught `OverflowError`.
+        config = _config(ParameterPerturbation(name="period", step=1, n_steps=1))
+        with pytest.raises(GridSpecError, match="finite"):
+            generate_perturbation_grid({"period": 10**400}, config)
+
+    def test_extreme_offset_overflow_to_non_finite_refused(self) -> None:
+        # Judgment Day Phase-9 audit round 2, item RC2 (applying item
+        # CF5/RC5's overflow guard here too): `base_value` and `step`
+        # are each individually finite, but a ~1e308 `base_value` with
+        # NO declared `min_value`/`max_value` bound to catch the
+        # overflow would otherwise silently generate a non-finite grid
+        # point value.
+        config = _config(ParameterPerturbation(name="lots", step=1e308, n_steps=2))
+        with pytest.raises(GridSpecError, match="non-finite"):
+            generate_perturbation_grid({"lots": 1e308}, config)
+
+    def test_extreme_offset_huge_int_overflow_refused_not_overflow_error(self) -> None:
+        # Judgment Day Phase-9 audit round 2, item RC2/RC5: with an
+        # `int` base AND `int` step (both individually well within
+        # float64 range), the extreme offset arithmetic stays an EXACT,
+        # non-overflowing Python `int` (e.g. `10**308 + 2*10**308 ==
+        # 3*10**308`) that `math.isfinite()` alone cannot convert to
+        # `float` without an uncaught `OverflowError`.
+        config = _config(ParameterPerturbation(name="lots", step=10**308, n_steps=2))
+        with pytest.raises(GridSpecError, match="non-finite"):
+            generate_perturbation_grid({"lots": 10**308}, config)
+
 
 class TestCapChecksBeforeAnyPoint:
     def test_formula_total_exceeding_cap_raises_zero_dispatchable(self) -> None:

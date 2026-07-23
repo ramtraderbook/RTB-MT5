@@ -27,14 +27,30 @@ from rtb.tester.guard import ApprovedTarget
 _RESEARCH_PREFIX = "C:/MT5/Research-"
 
 
-def _approved() -> ApprovedTarget:
+def _approved(
+    *, research_prefix: str = _RESEARCH_PREFIX, path: str | None = None
+) -> ApprovedTarget:
     terminal = TerminalConfig(
         id="research_01",
-        path="C:/MT5/Research-01/terminal64.exe",
+        path=path if path is not None else "C:/MT5/Research-01/terminal64.exe",
         mode=Mode.RESEARCH,
         installed=True,
     )
-    return ApprovedTarget(terminal, research_prefix=_RESEARCH_PREFIX)
+    return ApprovedTarget(terminal, research_prefix=research_prefix)
+
+
+def _research_tree(tmp_path: Path) -> tuple[ApprovedTarget, Path]:
+    """Anchor both `approved.path` and the returned `mq5_path`'s parent
+    directory under the SAME `tmp_path` subtree, so `compile_ea()`'s
+    research-tree confinement check (Judgment Day Phase-9 audit round 2,
+    item RC6) treats `mq5_path` as in-tree."""
+    terminal_dir = tmp_path / "terminal"
+    approved = _approved(
+        path=str(terminal_dir / "terminal64.exe"), research_prefix=str(tmp_path)
+    )
+    experts_dir = terminal_dir / "MQL5" / "Experts"
+    experts_dir.mkdir(parents=True, exist_ok=True)
+    return approved, experts_dir
 
 
 def _identity_realpath(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -55,8 +71,8 @@ class TestCompileTimeoutSurfacesAsCompileError:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _identity_realpath(monkeypatch)
-        approved = _approved()
-        mq5_path = tmp_path / "MyEA.mq5"
+        approved, mq5_dir = _research_tree(tmp_path)
+        mq5_path = mq5_dir / "MyEA.mq5"
         fake_runner = FakeTimeoutRunner()
 
         with pytest.raises(CompileError):
@@ -65,7 +81,7 @@ class TestCompileTimeoutSurfacesAsCompileError:
                 mq5_path,
                 runner=fake_runner,
                 cwd=tmp_path / "job",
-                research_prefix=_RESEARCH_PREFIX,
+                research_prefix=str(tmp_path),
                 timeout=30,
             )
 
@@ -73,8 +89,8 @@ class TestCompileTimeoutSurfacesAsCompileError:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _identity_realpath(monkeypatch)
-        approved = _approved()
-        mq5_path = tmp_path / "MyEA.mq5"
+        approved, mq5_dir = _research_tree(tmp_path)
+        mq5_path = mq5_dir / "MyEA.mq5"
         fake_runner = FakeTimeoutRunner()
 
         try:
@@ -83,7 +99,7 @@ class TestCompileTimeoutSurfacesAsCompileError:
                 mq5_path,
                 runner=fake_runner,
                 cwd=tmp_path / "job",
-                research_prefix=_RESEARCH_PREFIX,
+                research_prefix=str(tmp_path),
                 timeout=30,
             )
         except ProcessLaunchError:

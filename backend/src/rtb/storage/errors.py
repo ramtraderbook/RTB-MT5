@@ -69,6 +69,7 @@ __all__ = [
     "BaselineLineageMismatchError",
     "DuplicateMagicNumberError",
     "DuplicateStrategyVersionError",
+    "InvalidCampaignWindowError",
     "InvalidCandidateStateError",
     "MissingLimitsError",
     "OOSWriteOnceViolationError",
@@ -152,6 +153,35 @@ class MissingLimitsError(StorageError):
     persisted (spec `campaign-limits`, requirement "Every Campaign MUST
     Declare All Six Limits at Creation" — no "unlimited" sentinel is ever
     accepted)."""
+
+
+class InvalidCampaignWindowError(StorageError):
+    """Raised by `campaigns.CampaignRepository.create()` (Judgment Day
+    Phase-9 audit round 2, items CF7 + RC7) when any of the SIX window
+    fields -- `train_start_utc`/`train_end_utc`/`validation_start_utc`/
+    `validation_end_utc`/`oos_start_utc`/`oos_end_utc` -- cannot each be
+    parsed as a contractually-UTC timestamp (mirrors `rtb.walkforward.
+    folds.parse_utc_date()`'s own non-UTC-offset refusal -- a
+    silently-taken local calendar date could shift the campaign's own
+    IS/OOS confinement boundary), OR when the train/OOS four do not
+    satisfy `train_start <= train_end <= oos_start < oos_end` (item
+    CF7) -- the adjacent shape (`train_end_utc == oos_start_utc`) is
+    explicitly ALLOWED (the standard campaign shape this codebase's own
+    IS/OOS half-open `[train_start, oos_start)` convention expects), but
+    an inverted or otherwise degenerate window (e.g. `oos_end_utc <=
+    oos_start_utc`, or `oos_start_utc < train_end_utc`) is refused
+    BEFORE any row is persisted -- OR when `validation_start_utc`/
+    `validation_end_utc` do not satisfy `train_start <=
+    validation_start <= validation_end <= oos_start` (item RC7; a
+    degenerate, zero-length validation window is explicitly ALLOWED).
+    This repository-layer check was previously the ONLY campaign-shape
+    gate absent from `CampaignRepository.create()` (limits were
+    validated, the window never was), letting a caller construct a
+    campaign whose in-sample window could never honestly produce a
+    valid dispatch downstream. Note `validation_start_utc`/
+    `validation_end_utc` are validated for internal consistency only --
+    no gate, driver, or confinement check anywhere in this codebase
+    reads them back today."""
 
 
 class InvalidCandidateStateError(StorageError):

@@ -61,6 +61,14 @@ class TestMaxGridPointsBounds:
         )
         assert config.max_grid_points == MAX_GRID_POINTS
 
+    @pytest.mark.parametrize("bad", [float("nan"), 1.5, True])
+    def test_non_int_rejected(self, bad: object) -> None:
+        # Judgment Day Phase-9 audit round 2, item CF4: bool-/int-type-
+        # required in addition to the [2, MAX_GRID_POINTS] range check,
+        # sibling of `rtb.optimization.config`'s identical hardening.
+        with pytest.raises(SensitivityError, match="max_grid_points"):
+            SensitivityConfig(perturbations=(_perturbation(),), max_grid_points=bad)
+
 
 class TestMinTradesPerPoint:
     def test_below_one_rejected(self) -> None:
@@ -74,6 +82,15 @@ class TestMinTradesPerPoint:
     def test_at_lower_bound_accepted(self) -> None:
         config = SensitivityConfig(perturbations=(_perturbation(),), min_trades_per_point=1)
         assert config.min_trades_per_point == 1
+
+    @pytest.mark.parametrize("bad", [float("nan"), 1.5, True])
+    def test_non_int_rejected(self, bad: object) -> None:
+        # Judgment Day Phase-9 audit round 2, item CF4: a bare `< 1`
+        # check lets `float('nan')` silently construct here (`nan < 1`
+        # is `False`), disabling the evidence floor entirely -- sibling
+        # of `rtb.optimization.config`'s identical hardening.
+        with pytest.raises(SensitivityError, match="min_trades_per_point"):
+            SensitivityConfig(perturbations=(_perturbation(),), min_trades_per_point=bad)
 
 
 class TestMinRobustPointFraction:
@@ -137,6 +154,15 @@ class TestParameterPerturbationStep:
         with pytest.raises(SensitivityError, match="step"):
             ParameterPerturbation(name="period", step=float("inf"))
 
+    def test_huge_int_step_rejected_not_overflow_error(self) -> None:
+        # Judgment Day Phase-9 audit round 2, item RC5 follow-up
+        # (sibling of `rtb.optimization.config`'s identical hardening):
+        # an `int` too large for `math.isfinite()` to convert to
+        # `float` must raise the typed `SensitivityError`, never an
+        # uncaught `OverflowError`.
+        with pytest.raises(SensitivityError, match="step"):
+            ParameterPerturbation(name="period", step=10**400)
+
     def test_step_non_numeric_rejected(self) -> None:
         with pytest.raises(SensitivityError, match="step"):
             ParameterPerturbation(name="period", step="1")  # type: ignore[arg-type]
@@ -158,6 +184,53 @@ class TestParameterPerturbationNSteps:
     def test_n_steps_at_lower_bound_accepted(self) -> None:
         perturbation = ParameterPerturbation(name="period", step=1, n_steps=1)
         assert perturbation.n_steps == 1
+
+    @pytest.mark.parametrize("bad", [float("nan"), 1.5, True])
+    def test_n_steps_non_int_rejected(self, bad: object) -> None:
+        # Judgment Day Phase-9 audit round 2, item CF4: a bare `< 1`
+        # check lets `float('nan')` silently construct here (`nan < 1`
+        # is `False`), which later crashes as an uncaught `TypeError`
+        # from `range(-n_steps, ...)` in `generate_perturbation_grid()`
+        # -- sibling of `rtb.optimization.config`'s identical hardening.
+        with pytest.raises(SensitivityError, match="n_steps"):
+            ParameterPerturbation(name="period", step=1, n_steps=bad)  # type: ignore[arg-type]
+
+
+class TestParameterPerturbationBounds:
+    """Judgment Day Phase-9 audit round 2, item CF4: `min_value`/
+    `max_value` had NO validation at all before this fix -- sibling of
+    `rtb.optimization.config.OptimizationAxis`'s own `min_value`/
+    `max_value` hardening (item 2d, round 1), never previously applied
+    to `ParameterPerturbation`'s identical pair of fields, even though
+    `rtb.sensitivity.grid.generate_perturbation_grid()` reads them the
+    exact same way `rtb.optimization.grid` reads `OptimizationAxis`'s."""
+
+    @pytest.mark.parametrize("bound_name", ["min_value", "max_value"])
+    def test_non_finite_bound_rejected(self, bound_name: str) -> None:
+        with pytest.raises(SensitivityError, match=bound_name):
+            ParameterPerturbation(name="period", step=1, **{bound_name: float("nan")})
+
+    @pytest.mark.parametrize("bound_name", ["min_value", "max_value"])
+    def test_infinite_bound_rejected(self, bound_name: str) -> None:
+        with pytest.raises(SensitivityError, match=bound_name):
+            ParameterPerturbation(name="period", step=1, **{bound_name: float("inf")})
+
+    @pytest.mark.parametrize("bound_name", ["min_value", "max_value"])
+    def test_huge_int_bound_rejected_not_overflow_error(self, bound_name: str) -> None:
+        # Judgment Day Phase-9 audit round 2, item RC5 follow-up: same
+        # `OverflowError` guard as `step` above, applied to the bound.
+        with pytest.raises(SensitivityError, match=bound_name):
+            ParameterPerturbation(name="period", step=1, **{bound_name: 10**400})
+
+    @pytest.mark.parametrize("bound_name", ["min_value", "max_value"])
+    def test_bool_bound_rejected(self, bound_name: str) -> None:
+        with pytest.raises(SensitivityError, match=bound_name):
+            ParameterPerturbation(name="period", step=1, **{bound_name: True})
+
+    def test_none_bounds_still_accepted(self) -> None:
+        perturbation = ParameterPerturbation(name="period", step=1)
+        assert perturbation.min_value is None
+        assert perturbation.max_value is None
 
 
 class TestDefaults:

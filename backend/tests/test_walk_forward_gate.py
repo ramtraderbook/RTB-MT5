@@ -431,6 +431,51 @@ class TestOwnershipGuard:
         assert conn.in_transaction is False
 
 
+class TestCampaignIdCASHardening:
+    """Judgment Day Phase-9 audit round 2, item CF3 (mirrors items 9/11's
+    identical hardening in `rtb.campaign.optimization_gate`/
+    `sensitivity_gate`, itself mirroring `rtb.campaign.machine.
+    transition()`'s own hardened CAS): a candidate whose REAL, live
+    `campaign_id` differs from the supplied `campaign` must never be
+    mutated by the terminal UPDATE, even when the CALLER-supplied
+    `candidate` snapshot's own `campaign_id` field lies (a forged/stale
+    snapshot that would pass the guard-0 pre-check alone)."""
+
+    def test_forged_candidate_snapshot_campaign_id_does_not_bypass_ownership(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        owning = _make_campaign(conn, campaign_id="camp_wf_cas_owner")
+        other = _make_campaign(conn, campaign_id="camp_wf_cas_other")
+        candidate = _make_candidate_at_out_of_sample_passed(
+            conn, owning.id, candidate_id="cand_wf_cas"
+        )
+        # A forged snapshot claiming ownership by `other` -- the guard-0
+        # pre-check (top of `evaluate_walk_forward_gate()`) only compares
+        # THIS caller-supplied field against `campaign.id` and would
+        # pass; only the fresh in-transaction re-read (and the UPDATE's
+        # own WHERE predicate, as defense-in-depth) catches the real
+        # mismatch against the candidate's actual, persisted
+        # `campaign_id`.
+        forged = dataclasses.replace(candidate, campaign_id=other.id)
+        result = _make_result()
+
+        with pytest.raises(CandidateOwnershipError):
+            evaluate_walk_forward_gate(
+                conn,
+                campaign=other,
+                candidate=forged,
+                result=result,
+                config=_DEFAULT_WF_CONFIG,
+                usage=_SAFE_USAGE,
+                now_utc="2020-06-01T00:00:00Z",
+            )
+
+        reloaded = CandidateRepository(conn).get("cand_wf_cas")
+        assert reloaded.state == CandidateState.OUT_OF_SAMPLE_PASSED.value
+        assert WalkForwardResultRepository(conn).get(candidate.id) is None
+        assert conn.in_transaction is False
+
+
 class TestFoldConfinementGuard:
     """Fix 4 (defense-in-depth on OOS confinement): a fold window
     crossing the campaign's OWN `oos_start_utc` is rejected before any
@@ -557,9 +602,21 @@ class TestFoldConfinementGuard:
         caller catching `CampaignError` for gate refusals catches this
         too, and the module docstring's "FoldWindowError never reaches
         this module" claim stays true."""
-        campaign = _make_campaign(
-            conn, campaign_id="camp_wf_malformed_bound", train_start_utc="not-a-valid-date"
+        campaign = _make_campaign(conn, campaign_id="camp_wf_malformed_bound")
+        # Judgment Day Phase-9 audit round 2, item CF7: `CampaignRepository
+        # .create()` now itself rejects a malformed `train_start_utc` at
+        # creation time (`InvalidCampaignWindowError`), so this test's own
+        # target -- the GATE's own defense-in-depth `parse_utc_date()`
+        # guard -- can no longer be reached via `_make_campaign()` alone.
+        # Simulate a legacy-malformed row already in the DB (e.g. one
+        # persisted before that creation-time guard existed) via a raw
+        # UPDATE, bypassing the repository entirely.
+        conn.execute(
+            "UPDATE campaigns SET train_start_utc = 'not-a-valid-date' WHERE id = ?",
+            (campaign.id,),
         )
+        conn.commit()
+        campaign = CampaignRepository(conn).get(campaign.campaign_id)
         candidate = _make_candidate_at_out_of_sample_passed(
             conn, campaign.id, candidate_id="cand_wf_malformed_bound"
         )

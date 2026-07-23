@@ -441,8 +441,11 @@ def evaluate_optimization_gate(
         # `best_params` string is used for the evidence row's
         # `best_params_json` and the candidate's `new_params_json` --
         # computed once here so the persisted evidence and the
-        # candidate's own params can never silently drift apart.
-        new_params_json = json.dumps(dict(result.best_params), separators=(",", ":"))
+        # candidate's own params can never silently drift apart. Now
+        # routed through `_best_params_json()` (item CF5) for the same
+        # sanitize-then-`allow_nan=False` treatment as every other
+        # serializer in this module.
+        new_params_json = _best_params_json(result)
 
         OptimizationResultRepository(conn).insert(
             candidate_id=candidate.id,
@@ -503,12 +506,50 @@ def evaluate_optimization_gate(
     )
 
 
+# TODO(Judgment Day Phase-9 audit round 2, item RC2/NICE-optional): this
+# helper is byte-identical across 6 modules (this file, walk_forward_gate.py,
+# sensitivity_gate.py, optimization/models.py, sensitivity/models.py,
+# robustness/models.py). Left as local per-module duplication, matching
+# this codebase's existing convention of duplicating small helpers across
+# layer boundaries (e.g. compile.py's own copy of guard.py's realpath
+# confinement check) rather than introducing a new shared leaf module at
+# this stage.
+def _sanitize_non_finite(value: object) -> object:
+    """Recursively replace any non-finite (NaN/inf) float, anywhere in a
+    JSON-serializable value (nested dicts/lists), with `None` (Judgment
+    Day Phase-9 consolidated audit item 8 / ROUND 2 item R3 / ROUND 2
+    item P2 / round 2 item CF5) -- used before EVERY `json.dumps(...,
+    allow_nan=False)` call below, so that flag is a fail-loud tripwire
+    that can never actually fire in normal operation, rather than a bare
+    `allow_nan=False` on an UN-sanitized payload (which would risk
+    converting a correctly-handled outcome into an uncaught crash -- see
+    `rtb.analytics.baseline.BaselineComparison.to_json()`'s own
+    docstring for the exact caller-contract trap that reasoning avoids).
+    `params`/`base_params`/`best_params`/`offsets` dicts carry
+    CALLER-DECLARED axis names as keys, never known ahead of time, so a
+    field-by-field sanitizer (as `_grid_metrics_json`/`_scores_json`
+    originally used) cannot cover them -- this recursive walk does,
+    uniformly, for every serializer in this module (item CF5: `params`/
+    `grid_points`/`best_params`/`base_params` were the remaining
+    un-sanitized serializers)."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {key: _sanitize_non_finite(v) for key, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_non_finite(v) for v in value]
+    return value
+
+
 def _base_params_json(result: OptimizationResult) -> str:
-    return json.dumps(dict(result.base_params), separators=(",", ":"))
+    return json.dumps(
+        _sanitize_non_finite(dict(result.base_params)), allow_nan=False, separators=(",", ":")
+    )
 
 
 def _grid_points_json(result: OptimizationResult) -> str:
-    return json.dumps([point.to_dict() for point in result.grid_points], separators=(",", ":"))
+    sanitized = [_sanitize_non_finite(point.to_dict()) for point in result.grid_points]
+    return json.dumps(sanitized, allow_nan=False, separators=(",", ":"))
 
 
 def _grid_metrics_json(result: OptimizationResult) -> str:
@@ -517,21 +558,8 @@ def _grid_metrics_json(result: OptimizationResult) -> str:
     # are ordinary `BacktestReport.metrics`-derived floats, never
     # guaranteed finite by any upstream guard -- a corrupted/degenerate
     # point metric would otherwise persist a bare `NaN`/`Infinity` token
-    # (invalid strict JSON) with default `allow_nan=True`. Sanitize each
-    # non-finite value to `None` (JSON `null`) FIRST, then serialize
-    # with `allow_nan=False` -- the sanitization makes that flag
-    # UNREACHABLE in normal operation, a fail-loud tripwire only, never
-    # a live raise path (mirrors `rtb.optimization.models.
-    # OptimizationResult.to_json()`'s own identical treatment and its
-    # docstring's caller-side-guard reasoning).
-    sanitized = [
-        {
-            **entry.to_dict(),
-            "net_profit": entry.net_profit if math.isfinite(entry.net_profit) else None,
-            "max_drawdown": entry.max_drawdown if math.isfinite(entry.max_drawdown) else None,
-        }
-        for entry in result.point_results
-    ]
+    # (invalid strict JSON) with default `allow_nan=True`.
+    sanitized = [_sanitize_non_finite(entry.to_dict()) for entry in result.point_results]
     return json.dumps(sanitized, allow_nan=False, separators=(",", ":"))
 
 
@@ -542,12 +570,28 @@ def _scores_json(result: OptimizationResult) -> str:
     # docstring) -- serializing those verbatim with default
     # `allow_nan=True` emits bare `NaN`/`Infinity` tokens, which are
     # valid Python `json.dumps` output but NOT valid strict JSON (no RFC
-    # 8259 parser accepts them). Map each non-finite score to `None`
-    # (JSON `null`) here, then serialize with `allow_nan=False` so an
-    # accidental future non-finite value can never silently slip through
-    # as an invalid token again -- finite values and the already-`None`
-    # (no-score) entries are untouched.
-    finite_scores = [
-        score if (score is None or math.isfinite(score)) else None for score in result.scores
-    ]
-    return json.dumps(finite_scores, allow_nan=False, separators=(",", ":"))
+    # 8259 parser accepts them).
+    sanitized = _sanitize_non_finite(list(result.scores))
+    return json.dumps(sanitized, allow_nan=False, separators=(",", ":"))
+
+
+def _best_params_json(result: OptimizationResult) -> str:
+    # Judgment Day Phase-9 audit round 2, item CF5: `result.best_params`
+    # is guaranteed finite in the REAL, validated path -- selected from
+    # `result.grid_points`, whose own generation (`rtb.optimization.grid.
+    # generate_optimization_grid()`) already fails closed on a non-finite
+    # base value (item 2e) or an overflowed generated value (item CF5's
+    # own `math.isfinite()` extreme-value check) -- but `OptimizationResult`
+    # is a plain public frozen dataclass, directly constructible (or
+    # `dataclasses.replace()`-able) by any caller, so this sanitizes
+    # defensively too, matching every other serializer in this module.
+    # This is the SAME string persisted as BOTH `optimization_results.
+    # best_params_json` AND `candidates.params_json` (Judgment Day
+    # FIX-7's own "ONE local" invariant, unchanged) -- a theoretical
+    # sanitized `null` here fails closed downstream too, the next time
+    # `generate_optimization_grid()` reads that axis (`None` is not
+    # `isinstance(..., (int, float))`), never silently dispatching a
+    # live NaN parameter to a real backtest.
+    return json.dumps(
+        _sanitize_non_finite(dict(result.best_params)), allow_nan=False, separators=(",", ":")
+    )
