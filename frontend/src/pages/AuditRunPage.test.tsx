@@ -1,14 +1,38 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { AuditRunPage } from "./AuditRunPage";
 import { mockFetch } from "../test/mockFetch";
+import { auditResultResponse } from "../test/fixtures";
 
 function renderPage(initialEntry = "/audits/run") {
   return render(
     <MemoryRouter initialEntries={[initialEntry]}>
       <AuditRunPage />
+    </MemoryRouter>,
+  );
+}
+
+/** Renders the page under a real route plus an in-page link, so navigating
+ * changes ONLY the query string. React Router keeps the element mounted in
+ * that case — which is exactly the condition the `?candidate_id=` sync fix
+ * addresses. Re-rendering a `MemoryRouter` with new `initialEntries` would
+ * remount the page and prove nothing. */
+function renderPageWithNavigation(initialEntry: string, target: string) {
+  return render(
+    <MemoryRouter initialEntries={[initialEntry]}>
+      <Routes>
+        <Route
+          path="/audits/run"
+          element={
+            <>
+              <Link to={target}>go to next candidate</Link>
+              <AuditRunPage />
+            </>
+          }
+        />
+      </Routes>
     </MemoryRouter>,
   );
 }
@@ -30,7 +54,7 @@ describe("AuditRunPage", () => {
   });
 
   it("renders an OK verdict result on success", async () => {
-    mockFetch(200, { id: 1, verdict: "OK", blocked_reason: null });
+    mockFetch(200, auditResultResponse({ verdict: "OK", blocked_reason: null }));
     const user = userEvent.setup();
     renderPage();
     await fillAndSubmit(user);
@@ -39,7 +63,7 @@ describe("AuditRunPage", () => {
   });
 
   it("renders a 200 BLOCKED verdict as a normal result, not an error", async () => {
-    mockFetch(200, { id: 1, verdict: "BLOCKED", blocked_reason: "threshold breach" });
+    mockFetch(200, auditResultResponse({ verdict: "BLOCKED", blocked_reason: "threshold breach" }));
     const user = userEvent.setup();
     renderPage();
     await fillAndSubmit(user);
@@ -86,7 +110,7 @@ describe("AuditRunPage", () => {
   });
 
   it("submits the numeric candidate_id from the query-param pre-fill unchanged (no id conflation)", async () => {
-    mockFetch(200, { id: 1, verdict: "OK", blocked_reason: null });
+    mockFetch(200, auditResultResponse({ verdict: "OK" }));
     const user = userEvent.setup();
     renderPage("/audits/run?candidate_id=42");
     await user.type(screen.getByLabelText("Terminal ID"), "audit-1");
@@ -121,5 +145,122 @@ describe("AuditRunPage", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Candidate ID must be a valid number");
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  // `phase-8-round2` (D2): `useState(searchParams.get(...))` only runs on
+  // mount. Navigating between two candidates keeps this component mounted,
+  // so the field used to keep the PREVIOUS candidate and the operator could
+  // persist a write-once audit against the wrong one.
+  it("follows the query string when navigation changes ?candidate_id= on the mounted page", async () => {
+    const user = userEvent.setup();
+    renderPageWithNavigation("/audits/run?candidate_id=1", "/audits/run?candidate_id=2");
+    expect(screen.getByLabelText("Candidate ID")).toHaveValue(1);
+
+    await user.click(screen.getByRole("link", { name: "go to next candidate" }));
+    expect(screen.getByLabelText("Candidate ID")).toHaveValue(2);
+  });
+
+  it("submits the NEW candidate id after such a navigation, never the previous one", async () => {
+    mockFetch(200, auditResultResponse({ verdict: "OK" }));
+    const user = userEvent.setup();
+    renderPageWithNavigation("/audits/run?candidate_id=1", "/audits/run?candidate_id=2");
+
+    await user.click(screen.getByRole("link", { name: "go to next candidate" }));
+    await user.type(screen.getByLabelText("Terminal ID"), "audit-1");
+    await user.type(screen.getByLabelText("Window start (UTC)"), "2026-01-01T00:00:00Z");
+    await user.type(screen.getByLabelText("Window end (UTC)"), "2026-01-02T00:00:00Z");
+    await user.click(screen.getByRole("button", { name: "Run audit" }));
+
+    await screen.findByText("Verdict: OK");
+    const call = vi.mocked(globalThis.fetch).mock.calls[0];
+    const body = JSON.parse(call[1]?.body as string);
+    expect(body.candidate_id).toBe(2);
+  });
+
+  // The reset must be narrow: it fires on a CHANGE of `?candidate_id=`, not
+  // on every render, so a deliberately typed override is not destroyed.
+  it("keeps a typed override while the query string stays the same", async () => {
+    const user = userEvent.setup();
+    renderPageWithNavigation("/audits/run?candidate_id=1", "/audits/run?candidate_id=1&other=x");
+
+    const candidateInput = screen.getByLabelText("Candidate ID");
+    await user.clear(candidateInput);
+    await user.type(candidateInput, "99");
+    expect(candidateInput).toHaveValue(99);
+
+    await user.click(screen.getByRole("link", { name: "go to next candidate" }));
+    expect(screen.getByLabelText("Candidate ID")).toHaveValue(99);
+  });
+
+  // A verdict belongs to the candidate it was run against; leaving it on
+  // screen under a new `?candidate_id=` would attribute it to the new one.
+  it("clears a previous result when the targeted candidate changes", async () => {
+    mockFetch(200, auditResultResponse({ verdict: "OK" }));
+    const user = userEvent.setup();
+    renderPageWithNavigation("/audits/run?candidate_id=1", "/audits/run?candidate_id=2");
+
+    await user.type(screen.getByLabelText("Terminal ID"), "audit-1");
+    await user.type(screen.getByLabelText("Window start (UTC)"), "2026-01-01T00:00:00Z");
+    await user.type(screen.getByLabelText("Window end (UTC)"), "2026-01-02T00:00:00Z");
+    await user.click(screen.getByRole("button", { name: "Run audit" }));
+    expect(await screen.findByText("Verdict: OK")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("link", { name: "go to next candidate" }));
+    expect(screen.queryByText("Verdict: OK")).not.toBeInTheDocument();
+  });
+
+  // `phase-8-round2 R2`: clearing `result` on navigation is not enough on its
+  // own. The test above awaits the verdict BEFORE navigating, so it never
+  // exercises a POST that is still IN FLIGHT when the candidate changes —
+  // and that response used to land afterwards and re-display candidate 1's
+  // verdict under a form pre-filled with candidate 2.
+  it("never displays a verdict that arrives after navigating to another candidate", async () => {
+    let release!: () => void;
+    const inFlight = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        await inFlight;
+        return new Response(JSON.stringify(auditResultResponse({ verdict: "OK" })), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }),
+    );
+    const user = userEvent.setup();
+    renderPageWithNavigation("/audits/run?candidate_id=1", "/audits/run?candidate_id=2");
+
+    await user.type(screen.getByLabelText("Terminal ID"), "audit-1");
+    await user.type(screen.getByLabelText("Window start (UTC)"), "2026-01-01T00:00:00Z");
+    await user.type(screen.getByLabelText("Window end (UTC)"), "2026-01-02T00:00:00Z");
+    await user.click(screen.getByRole("button", { name: "Run audit" }));
+
+    // The POST for candidate 1 has NOT resolved yet — navigate now.
+    await user.click(screen.getByRole("link", { name: "go to next candidate" }));
+    expect(screen.getByLabelText("Candidate ID")).toHaveValue(2);
+
+    release();
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Run audit" })).toBeEnabled();
+    });
+
+    // The request really was made for candidate 1, and its verdict is not
+    // shown under candidate 2.
+    const call = vi.mocked(globalThis.fetch).mock.calls[0];
+    expect(JSON.parse(call[1]?.body as string).candidate_id).toBe(1);
+    expect(screen.queryByText("Verdict: OK")).not.toBeInTheDocument();
+  });
+
+  // `phase-8-round2` (D1): an audit is write-once. A 200 whose body does not
+  // honour `AuditResultResponse` must not be shown as a recorded verdict.
+  it("shows an error banner when a 200 audit body violates its contract", async () => {
+    mockFetch(200, { id: 1, verdict: "OK", blocked_reason: null });
+    const user = userEvent.setup();
+    renderPage();
+    await fillAndSubmit(user);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Invalid response body");
+    expect(screen.queryByText("Verdict: OK")).not.toBeInTheDocument();
   });
 });

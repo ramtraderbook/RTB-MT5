@@ -16,15 +16,54 @@ import { KeyValueTable } from "../components/KeyValueTable";
  * error banner. */
 export function AuditRunPage() {
   const [searchParams] = useSearchParams();
-  const initialCandidateId = searchParams.get("candidate_id") ?? "";
+  const queryCandidateId = searchParams.get("candidate_id") ?? "";
 
   const [terminalId, setTerminalId] = useState("");
-  const [candidateId, setCandidateId] = useState(initialCandidateId);
+  const [candidateId, setCandidateId] = useState(queryCandidateId);
   const [windowStart, setWindowStart] = useState("");
   const [windowEnd, setWindowEnd] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const [result, setResult] = useState<ApiResult<AuditResultResponse> | null>(null);
+  // `phase-8-round2 R2`: the result is stored TOGETHER with the candidate
+  // the URL identified when it was requested, because clearing `result` on
+  // navigation is not enough on its own — a POST already in flight resolves
+  // AFTER the reset and used to re-display candidate 1's verdict under a
+  // form now pre-filled with candidate 2 (measured: navigate mid-submit,
+  // then resolve, and "Verdict: OK" reappeared under `?candidate_id=2`),
+  // which is the exact mis-attribution the reset exists to remove.
+  const [result, setResult] = useState<{
+    requestedFor: string;
+    value: ApiResult<AuditResultResponse>;
+  } | null>(null);
   const [clientValidationError, setClientValidationError] = useState<string | null>(null);
+
+  // `phase-8-round2`: `useState(queryCandidateId)` is an INITIALIZER — it
+  // runs once per mount. React Router keeps this component mounted when only
+  // the query string changes, so navigating from `?candidate_id=1` to
+  // `?candidate_id=2` used to leave the field holding 1, and submitting then
+  // PERSISTED a write-once audit against the previous candidate.
+  //
+  // The chosen behavior: the URL owns the candidate's identity, so a CHANGE
+  // in `?candidate_id=` wins over whatever is in the field. This is not a
+  // "controlled by the URL" input — the operator may still type over the
+  // pre-fill, and that edit survives every re-render (including ones caused
+  // by unrelated query params) because the reset fires only when the param
+  // VALUE itself changes. The alternative (never overriding a dirty field)
+  // was rejected: it keeps the exact silent mis-target this fix exists to
+  // remove, and an audit is write-once, so a wrong submit is unrecoverable.
+  //
+  // The in-render reset is React's documented "adjusting state when a prop
+  // changes" pattern; done in an effect it would render one frame showing
+  // the previous candidate under the new URL.
+  const [syncedQueryCandidateId, setSyncedQueryCandidateId] = useState(queryCandidateId);
+  if (syncedQueryCandidateId !== queryCandidateId) {
+    setSyncedQueryCandidateId(queryCandidateId);
+    setCandidateId(queryCandidateId);
+    // A result and a validation message belong to the candidate that was
+    // targeted when they were produced. Leaving them on screen under a new
+    // `?candidate_id=` would attribute one candidate's verdict to another.
+    setResult(null);
+    setClientValidationError(null);
+  }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -47,6 +86,10 @@ export function AuditRunPage() {
       return;
     }
 
+    // Captured BEFORE the await: this is the candidate the URL identified
+    // at the moment of submission, and the response is tagged with it so a
+    // later render can never show it under a different one.
+    const requestedFor = queryCandidateId;
     setSubmitting(true);
     const response = await runAudit({
       terminal_id: terminalId,
@@ -55,8 +98,18 @@ export function AuditRunPage() {
       window_end_utc: windowEnd,
     });
     setSubmitting(false);
-    setResult(response);
+    setResult({ requestedFor, value: response });
   }
+
+  // The staleness guard itself, declarative rather than a cancellation
+  // flag: a stored response is rendered ONLY while the URL still targets
+  // the candidate it was requested for. A response that lands after the
+  // operator navigated away is simply never displayed (and the in-render
+  // reset above discards it outright on the next `?candidate_id=` change,
+  // so it can never resurface by navigating back). Display-only — the
+  // PERSISTED audit always targeted the candidate it was submitted for.
+  const displayedResult =
+    result !== null && result.requestedFor === queryCandidateId ? result.value : null;
 
   return (
     <div>
@@ -89,17 +142,19 @@ export function AuditRunPage() {
 
       {clientValidationError !== null && <p role="alert">{clientValidationError}</p>}
 
-      {result !== null && result.kind === "ok" && (
+      {displayedResult !== null && displayedResult.kind === "ok" && (
         <section>
           <h3>Result</h3>
-          <p>Verdict: {result.data.verdict}</p>
-          {result.data.blocked_reason !== null && (
-            <p>Blocked reason: {result.data.blocked_reason}</p>
+          <p>Verdict: {displayedResult.data.verdict}</p>
+          {displayedResult.data.blocked_reason !== null && (
+            <p>Blocked reason: {displayedResult.data.blocked_reason}</p>
           )}
-          <KeyValueTable data={result.data} />
+          <KeyValueTable data={displayedResult.data} />
         </section>
       )}
-      {result !== null && result.kind !== "ok" && <ErrorMessage result={result} />}
+      {displayedResult !== null && displayedResult.kind !== "ok" && (
+        <ErrorMessage result={displayedResult} />
+      )}
     </div>
   );
 }

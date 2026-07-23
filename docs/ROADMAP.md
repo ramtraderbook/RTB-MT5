@@ -532,17 +532,38 @@ file; no `Capability`/migration/golden-hash change; auto-covered by the
 source-scan. Honest scope: a computational LIBRARY + a demonstration driver
 that chains the real gates to `APPROVED_FOR_DEMO` and wires the first-ever
 non-`None` `backtest_id` through `record_oos_result()` (new fixture
-territory) — NOT live/large-N portfolio construction (deferred: no orchestrator
-exists, and no stored `approved_package → deals` linkage exists today).
+territory) — NOT live/large-N portfolio construction.
 Cleared **Judgment Day + risk + reliability** (no CRITICAL; 1 fix round —
 fail-closed `ReturnSeries` validation, guard-coverage tests, spec/dep
 reconcile, scale-invariant singular guard); verify PASS, 1356 passed / 1
 deselected, ruff clean.
 
-**Deferred (non-goals):** live/large-N portfolio construction (needs an
-orchestrator + stored `backtest_id` deal linkage); per-asset concentration /
-turnover constraints; walk-forward rebalancing; trade execution of the
-allocation (forbidden — weights are advisory output only).
+**Status correction (`phase-8-round2`).** The two premises this section
+originally used to justify deferring live portfolio construction — "no
+orchestrator exists" and "no stored `approved_package → deals` linkage exists
+today" — are both **false since Phase 9a**: `rtb.orchestrator.driver.
+run_candidate_pipeline()` exists and threads a real ingest `backtest_id` into
+`record_oos_result()`, so `approved_package → candidate → oos_results.
+backtest_id → deals` is a live, persisted path. The premises also hid the
+blocker that actually mattered: `parse_report()` validates-and-**skips** the
+Deals table's leading `type='balance'` row, so a genuinely parsed report never
+carries a deposit deal, while `build_return_series()` **required** one — the
+two ends of the seam could not be connected at all, and the Phase-8d demo
+concealed it by hand-building a deposit row the real pipeline cannot emit.
+That seam is fixed on this branch: `build_return_series()` now derives the
+fixed base from the first trading deal's running `balance`
+(`balance − (profit + commission + swap)`) when no `type='balance'` row is
+present, and the Phase-8d demo fixture is pinned to the deal shapes
+`parse_report()` actually emits.
+
+**Deferred (non-goals):** live/large-N portfolio construction — still
+deliberately deferred, but now for the honest reason: `rtb.portfolio` and
+`rtb.tracking` are **not wired into the orchestrator** (nothing under
+`backend/src/` imports either package; both remain observer libraries driven
+only from demonstration drivers under `backend/tests/`). Also deferred:
+per-asset concentration / turnover constraints; walk-forward rebalancing;
+trade execution of the allocation (forbidden — weights are advisory output
+only).
 
 **Phase 8 is COMPLETE** — 8a (web API) + 8a-hardening + 8b (React shell) +
 8c (MLflow tracking) + 8d (skfolio portfolio) all shipped and archived.

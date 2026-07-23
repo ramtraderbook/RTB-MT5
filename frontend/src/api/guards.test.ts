@@ -1,0 +1,219 @@
+import { describe, expect, it } from "vitest";
+import {
+  isApprovedPackageResponse,
+  isArrayOf,
+  isAuditResultResponse,
+  isCampaignResponse,
+  isCandidateDetailResponse,
+  isCandidateResponse,
+  isJsonObject,
+} from "./guards";
+import {
+  approvedPackageResponse,
+  auditResultResponse,
+  campaignResponse,
+  candidateDetailResponse,
+  candidateResponse,
+} from "../test/fixtures";
+
+/** Drops one key from a contract-complete fixture, producing exactly the
+ * body a backend violating its own `response_model` would send. */
+function without(body: object, field: string): Record<string, unknown> {
+  const copy: Record<string, unknown> = { ...body };
+  delete copy[field];
+  return copy;
+}
+
+const ALL_GUARDS: { name: string; guard: (value: unknown) => boolean }[] = [
+  { name: "isCampaignResponse", guard: isCampaignResponse },
+  { name: "isCandidateResponse", guard: isCandidateResponse },
+  { name: "isCandidateDetailResponse", guard: isCandidateDetailResponse },
+  { name: "isApprovedPackageResponse", guard: isApprovedPackageResponse },
+  { name: "isAuditResultResponse", guard: isAuditResultResponse },
+];
+
+describe("response contract guards", () => {
+  it("accepts the contract-complete body of every response model", () => {
+    expect(isCampaignResponse(campaignResponse())).toBe(true);
+    expect(isCandidateResponse(candidateResponse())).toBe(true);
+    expect(isCandidateDetailResponse(candidateDetailResponse())).toBe(true);
+    expect(isApprovedPackageResponse(approvedPackageResponse())).toBe(true);
+    expect(isAuditResultResponse(auditResultResponse())).toBe(true);
+  });
+
+  // The defect this whole change exists to fix: a SHAPE check (`typeof
+  // value === "object"`) accepts `{}`, so an empty 200 body reached the
+  // views and threw on the first missing field.
+  for (const { name, guard } of ALL_GUARDS) {
+    it(`${name} rejects an empty object, which a shape-only check accepted`, () => {
+      expect(guard({})).toBe(false);
+    });
+
+    it(`${name} rejects arrays, null and primitives`, () => {
+      expect(guard([])).toBe(false);
+      expect(guard(null)).toBe(false);
+      expect(guard("camp-1")).toBe(false);
+      expect(guard(7)).toBe(false);
+    });
+  }
+
+  it("rejects a campaign body missing any single required field", () => {
+    const complete = campaignResponse();
+    for (const field of Object.keys(complete)) {
+      expect(isCampaignResponse(without(complete, field))).toBe(false);
+    }
+  });
+
+  it("rejects a candidate-detail body missing any single required field", () => {
+    const complete = candidateDetailResponse();
+    for (const field of Object.keys(complete)) {
+      expect(isCandidateDetailResponse(without(complete, field))).toBe(false);
+    }
+  });
+
+  it("rejects an audit-result body missing any single required field", () => {
+    const complete = auditResultResponse();
+    for (const field of Object.keys(complete)) {
+      expect(isAuditResultResponse(without(complete, field))).toBe(false);
+    }
+  });
+
+  it("rejects an approved-package body missing any single required field", () => {
+    const complete = approvedPackageResponse();
+    for (const field of Object.keys(complete)) {
+      expect(isApprovedPackageResponse(without(complete, field))).toBe(false);
+    }
+  });
+
+  it("rejects a field carrying the wrong primitive kind", () => {
+    expect(isCampaignResponse({ ...campaignResponse(), id: "1" })).toBe(false);
+    expect(isCampaignResponse({ ...campaignResponse(), campaign_id: 1 })).toBe(false);
+    expect(isCampaignResponse({ ...campaignResponse(), spec: "not an object" })).toBe(false);
+    expect(isCandidateResponse({ ...candidateResponse(), complexity_score: "1.5" })).toBe(false);
+    expect(isAuditResultResponse({ ...auditResultResponse(), deal_count: "0" })).toBe(false);
+  });
+
+  it("rejects null in a field the contract declares non-nullable", () => {
+    expect(isCampaignResponse({ ...campaignResponse(), state: null })).toBe(false);
+    expect(isCandidateResponse({ ...candidateResponse(), params: null })).toBe(false);
+    expect(isAuditResultResponse({ ...auditResultResponse(), threshold_config: null })).toBe(false);
+  });
+
+  it("accepts null in a field the contract declares nullable", () => {
+    expect(isCandidateResponse({ ...candidateResponse(), lineage_strategy_id: null })).toBe(true);
+    expect(isAuditResultResponse({ ...auditResultResponse(), blocked_reason: null })).toBe(true);
+    expect(isAuditResultResponse({ ...auditResultResponse(), comparison: null })).toBe(true);
+  });
+
+  // `X | null` is not `X | undefined`: an ABSENT key is a contract
+  // violation even when the field is nullable, because `undefined` is what
+  // reaches a view and crashes it, not `null`.
+  it("still rejects a nullable field that is absent rather than null", () => {
+    expect(isCandidateResponse(without(candidateResponse(), "lineage_strategy_id"))).toBe(false);
+    expect(isAuditResultResponse(without(auditResultResponse(), "blocked_reason"))).toBe(false);
+    expect(isCandidateDetailResponse(without(candidateDetailResponse(), "oos_result"))).toBe(false);
+  });
+
+  // `phase-8-round2` R2-F1: the optimization block joined the contract, so
+  // the guard has to treat it exactly like the four blocks that preceded
+  // it — populated is fine, `null` is fine, ABSENT is a violation.
+  describe("optimization_result (the fifth evidence block)", () => {
+    it("accepts a contract-complete body carrying a populated block", () => {
+      expect(
+        isCandidateDetailResponse(
+          candidateDetailResponse({
+            optimization_result: {
+              id: 1,
+              candidate_id: 5,
+              pass_number: 2,
+              base_params: { period: 14 },
+              grid_points: [{ period: 14 }],
+              grid_metrics: [{ net_profit: 10 }],
+              scores: [0.5, 2.5],
+              objective_name: "net_profit_over_max_drawdown",
+              best_index: 1,
+              best_params: { period: 21 },
+              best_score: 7.5,
+              evaluation_from_utc: "2026-01-01T00:00:00Z",
+              evaluation_to_utc: "2026-06-30T00:00:00Z",
+              passed: true,
+              recorded_at_utc: "2026-01-01T00:00:00Z",
+            },
+          }),
+        ),
+      ).toBe(true);
+    });
+
+    it("accepts null, the 'never reached OPTIMIZED' value", () => {
+      expect(
+        isCandidateDetailResponse({ ...candidateDetailResponse(), optimization_result: null }),
+      ).toBe(true);
+    });
+
+    it("rejects a body that omits it entirely", () => {
+      expect(
+        isCandidateDetailResponse(without(candidateDetailResponse(), "optimization_result")),
+      ).toBe(false);
+    });
+
+    it("rejects a non-object, non-null value", () => {
+      expect(
+        isCandidateDetailResponse({ ...candidateDetailResponse(), optimization_result: 2 }),
+      ).toBe(false);
+      expect(
+        isCandidateDetailResponse({ ...candidateDetailResponse(), optimization_result: [] }),
+      ).toBe(false);
+    });
+  });
+
+  // Forward compatibility: a backend that ADDS a field is not breaking any
+  // view, so an unknown extra key must not turn a good deploy into a
+  // client-side outage.
+  it("accepts an unknown extra field", () => {
+    expect(isCampaignResponse({ ...campaignResponse(), a_new_backend_field: 1 })).toBe(true);
+  });
+
+  // Documented limitation, asserted so it stays a deliberate choice rather
+  // than an accident: `Record<string, unknown>` fields mirror `dict[str, Any]`
+  // and have no field-level contract, and the four evidence blocks are
+  // rendered generically, so neither is validated below its first level.
+  it("checks Record fields and evidence blocks only one level deep, as documented", () => {
+    expect(isCampaignResponse({ ...campaignResponse(), spec: { anything: [1, 2, 3] } })).toBe(true);
+    expect(
+      isCandidateDetailResponse({
+        ...candidateDetailResponse(),
+        oos_result: { not: "an OOSResultResponse" },
+      }),
+    ).toBe(true);
+  });
+});
+
+describe("isArrayOf", () => {
+  const isCampaignList = isArrayOf(isCampaignResponse);
+
+  it("accepts an empty list, so an empty result stays an empty state", () => {
+    expect(isCampaignList([])).toBe(true);
+  });
+
+  it("accepts a list whose every element satisfies the element contract", () => {
+    expect(isCampaignList([campaignResponse(), campaignResponse({ id: 2 })])).toBe(true);
+  });
+
+  it("rejects a list with a single contract-violating element", () => {
+    expect(isCampaignList([campaignResponse(), { id: 2, campaign_id: "camp-2" }])).toBe(false);
+  });
+
+  it("rejects a non-array", () => {
+    expect(isCampaignList(campaignResponse())).toBe(false);
+    expect(isCampaignList(null)).toBe(false);
+  });
+});
+
+describe("isJsonObject", () => {
+  it("separates JSON objects from null, arrays and primitives", () => {
+    expect(isJsonObject({})).toBe(true);
+    expect(isJsonObject(null)).toBe(false);
+    expect(isJsonObject([])).toBe(false);
+    expect(isJsonObject("x")).toBe(false);
+  });
+});

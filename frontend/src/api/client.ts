@@ -56,32 +56,22 @@ function backendErrorMessage(status: number): string {
   return "Backend error";
 }
 
-/** Structural guard for a 2xx body, supplied by the calling API module
- * that knows the endpoint's expected shape.
+/** Contract guard for a 2xx body, supplied by the calling API module that
+ * knows the endpoint's expected response model.
  *
  * `apiFetch` cannot know whether a well-formed JSON body actually matches
  * `T` — TypeScript's `T` is erased at runtime. Without a guard, a 2xx body
  * of the wrong shape (a backend violating its own `response_model`) would
- * be handed to a view as `kind: "ok"`, where a list page's `.map()` throws
- * with no error state to catch it. A caller-supplied predicate is the
- * lightest honest check: no schema library, no runtime dependency, and the
- * narrowing is expressed in the type system rather than by a cast. */
+ * be handed to a view as `kind: "ok"`, where a list page's `.map()` or a
+ * detail page's field read throws with no localized error state.
+ *
+ * `phase-8-round2`: the concrete predicates live in `./guards.ts` and check
+ * the required FIELDS each response interface declares, not merely
+ * object-ness. The previous shape-only guards accepted `{}`, which is what
+ * still let a wrong 200 crash a view. This type stays here because it is
+ * part of `apiFetch`'s signature; the contract knowledge belongs next to
+ * the types it mirrors. */
 export type BodyGuard<T> = (value: unknown) => value is T;
-
-/** True for a JSON object (`{...}`) — explicitly NOT for `null` (whose
- * `typeof` is also `"object"`) and NOT for an array. */
-export function isJsonObject<T extends object>(value: unknown): value is T {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/** True for a JSON array whose every element is a JSON object — the shape
- * every list endpoint returns. Kept shallow on purpose: it rules out the
- * shapes that actually crash a list view (an object, a string, `[null]`),
- * without duplicating the backend's pydantic field-level contract. An
- * empty array is valid and maps to the views' empty state. */
-export function isJsonObjectArray<T extends object>(value: unknown): value is T[] {
-  return Array.isArray(value) && value.every((item) => isJsonObject(item));
-}
 
 async function safeJson(response: Response): Promise<unknown> {
   try {
@@ -168,15 +158,16 @@ export async function apiFetch<T>(
   if (data === undefined || data === null) {
     return { kind: "backendError", status: 0, message: "Invalid response body" };
   }
-  // Defense in depth: a 2xx body that parses but has the wrong SHAPE (a
-  // backend violating its own pydantic `response_model`) would otherwise
-  // reach a view as `ok` and crash it — a list page calling `.map()` on an
-  // object throws. `phase-8-consolidated-audit R2`: such a throw IS caught,
-  // by `AppErrorBoundary` (mounted in `main.tsx` above `BrowserRouter`), but
-  // that boundary is a last resort which unmounts the entire view tree and
-  // leaves reloading the page as the only way back. Validating the body here,
-  // at the fetch boundary, keeps a bad response a LOCALIZED, recoverable
-  // error state in the one view that asked for it.
+  // Defense in depth: a 2xx body that parses but violates the endpoint's
+  // CONTRACT (a backend not honouring its own pydantic `response_model`)
+  // would otherwise reach a view as `ok` and crash it — a list page calling
+  // `.map()` on an object throws, and a detail page reading a field that is
+  // `undefined` throws one level further in. `phase-8-consolidated-audit R2`:
+  // such a throw IS caught, by `AppErrorBoundary` (mounted in `main.tsx`
+  // above `BrowserRouter`), but that boundary is a last resort which unmounts
+  // the entire view tree and leaves reloading the page as the only way back.
+  // Validating the body here, at the fetch boundary, keeps a bad response a
+  // LOCALIZED, recoverable error state in the one view that asked for it.
   // The guard is optional, so a caller that genuinely accepts any JSON
   // keeps today's behaviour; a caller that supplies one gets narrowing
   // instead of the `as T` assertion below.

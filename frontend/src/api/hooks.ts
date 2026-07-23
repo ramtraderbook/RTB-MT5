@@ -18,8 +18,32 @@ import type {
  * check followed by a `state.kind` switch. */
 export type ApiState<T> = { loading: true } | ({ loading: false } & ApiResult<T>);
 
+/** Element-wise `Object.is`, the same comparison React applies to a
+ * dependency array — so the in-render reset below fires on exactly the
+ * changes that re-run the effect, never on more and never on fewer. */
+function depsChanged(previous: unknown[], next: unknown[]): boolean {
+  if (previous.length !== next.length) return true;
+  return previous.some((value, index) => !Object.is(value, next[index]));
+}
+
 export function useApi<T>(fetcher: () => Promise<ApiResult<T>>, deps: unknown[]): ApiState<T> {
   const [state, setState] = useState<ApiState<T>>({ loading: true });
+
+  // `phase-8-round2`: resetting to `loading` inside the effect was one
+  // render too late. Passive effects run AFTER the commit, so when a caller
+  // changed its input (e.g. `useCandidate("cand-1")` -> `useCandidate("cand-2")`
+  // as the route param changes on a kept-mounted page), React rendered and
+  // could paint a frame holding the PREVIOUS resource's `{ kind: "ok", data }`
+  // under the new id before the effect fired. The cancellation flag does not
+  // help: it only stops a stale setState, it cannot un-display data already
+  // committed. Invalidate in render instead, so the very first render after
+  // an input change is already `loading` and no view ever shows one
+  // resource's data under another's identity.
+  const [syncedDeps, setSyncedDeps] = useState(deps);
+  if (depsChanged(syncedDeps, deps)) {
+    setSyncedDeps(deps);
+    setState({ loading: true });
+  }
 
   // `deps` is the caller-supplied reactive dependency array; `fetcher` is
   // intentionally excluded since callers pass a fresh closure each render.
@@ -28,8 +52,11 @@ export function useApi<T>(fetcher: () => Promise<ApiResult<T>>, deps: unknown[])
   // are expected and suppressed deliberately (not silencing a real bug).
   // oxlint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => {
+    // No `setState({ loading: true })` here: the in-render reset above
+    // already covers every dependency change that re-runs this effect, and
+    // the initial state is `loading` on mount. Re-setting it here would only
+    // add a redundant render pass.
     let cancelled = false;
-    setState({ loading: true });
     fetcher()
       .then((result) => {
         if (!cancelled) {

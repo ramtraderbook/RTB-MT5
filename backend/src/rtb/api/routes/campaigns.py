@@ -24,6 +24,7 @@ from rtb.api.models import (
     CandidateResponse,
     MonteCarloResultResponse,
     OOSResultResponse,
+    OptimizationResultResponse,
     SensitivityResultResponse,
     WalkForwardResultResponse,
 )
@@ -32,6 +33,7 @@ from rtb.storage.campaigns import (
     CandidateRepository,
     MonteCarloResultRepository,
     OOSResultRepository,
+    OptimizationResultRepository,
     SensitivityResultRepository,
     WalkForwardResultRepository,
 )
@@ -95,6 +97,25 @@ def get_candidate(
     sensitivity = SensitivityResultRepository(conn).get(candidate.id)
     monte_carlo = MonteCarloResultRepository(conn).get(candidate.id)
 
+    # `phase-8-round2` R2-F1: optimization evidence is MULTI-PASS
+    # (`optimization_results` is keyed `UNIQUE(candidate_id,
+    # pass_number)`, not by `candidate_id` alone), so unlike the four
+    # blocks above there is no single "the" row to fetch. This surfaces
+    # `latest_passed()` -- the highest-`pass_number` row with `passed=1`,
+    # which is EXACTLY the row `rtb.orchestrator.driver.
+    # _resolve_effective_params()` reads to decide the params the rest of
+    # the pipeline actually ran on. Showing anything else (an arbitrary
+    # pass, or a failed one) would make the detail page disagree with the
+    # evidence the campaign was really gated on. A candidate with only
+    # FAILED passes therefore reads `null` here while
+    # `optimization_passes` stays non-zero -- that pair is the honest
+    # description of "it optimized, nothing passed", and the count field
+    # keeps its existing meaning untouched.
+    #
+    # `list_for_candidate()` remains available for a future per-pass
+    # history view; no new repository accessor was needed for this one.
+    optimization = OptimizationResultRepository(conn).latest_passed(candidate.id)
+
     base = CandidateResponse.from_candidate(candidate)
     return CandidateDetailResponse(
         **base.model_dump(),
@@ -109,5 +130,10 @@ def get_candidate(
         ),
         monte_carlo_result=(
             MonteCarloResultResponse.from_record(monte_carlo) if monte_carlo is not None else None
+        ),
+        optimization_result=(
+            OptimizationResultResponse.from_record(optimization)
+            if optimization is not None
+            else None
         ),
     )

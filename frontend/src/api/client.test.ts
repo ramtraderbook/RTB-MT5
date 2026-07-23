@@ -1,6 +1,24 @@
 import { describe, expect, it, vi } from "vitest";
-import { apiFetch, isJsonObject, isJsonObjectArray } from "./client";
+import { apiFetch } from "./client";
+import { isJsonObject } from "./guards";
 import { mockFetch, mockFetchReject } from "../test/mockFetch";
+
+/** A minimal stand-in contract used only to exercise `apiFetch`'s guard
+ * PLUMBING. `phase-8-round2`: the real per-endpoint contracts moved to
+ * `api/guards.ts` and are tested in `guards.test.ts`; this file must not
+ * re-test them, only that `apiFetch` calls whatever guard it is given and
+ * maps a failure to the documented error result. */
+interface Thing {
+  id: number;
+}
+
+function isThing(value: unknown): value is Thing {
+  return isJsonObject(value) && typeof value.id === "number";
+}
+
+function isThingList(value: unknown): value is Thing[] {
+  return Array.isArray(value) && value.every(isThing);
+}
 
 describe("apiFetch", () => {
   it("maps 2xx to an ok result", async () => {
@@ -165,39 +183,49 @@ describe("apiFetch", () => {
     expect(result).toEqual({ kind: "backendError", status: 0, message: "Invalid response body" });
   });
 
-  it("returns ok with the data intact when a guarded 2xx body has the expected array shape", async () => {
-    mockFetch(200, [{ id: 1, campaign_id: "camp-1" }]);
-    const result = await apiFetch<{ id: number }[]>("/campaigns", undefined, isJsonObjectArray);
-    expect(result).toEqual({ kind: "ok", data: [{ id: 1, campaign_id: "camp-1" }] });
+  it("returns ok with the data intact when a guarded 2xx body satisfies the guard", async () => {
+    mockFetch(200, [{ id: 1, extra: "kept" }]);
+    const result = await apiFetch("/campaigns", undefined, isThingList);
+    expect(result).toEqual({ kind: "ok", data: [{ id: 1, extra: "kept" }] });
   });
 
   it("rejects a guarded 2xx body that is an object where a list is expected", async () => {
-    mockFetch(200, { id: 1, campaign_id: "camp-1" });
-    const result = await apiFetch<{ id: number }[]>("/campaigns", undefined, isJsonObjectArray);
+    mockFetch(200, { id: 1 });
+    const result = await apiFetch("/campaigns", undefined, isThingList);
     expect(result).toEqual({ kind: "backendError", status: 0, message: "Invalid response body" });
   });
 
-  it("rejects a guarded 2xx list whose elements are not objects", async () => {
+  it("rejects a guarded 2xx list whose elements fail the element guard", async () => {
     mockFetch(200, ["camp-1", null]);
-    const result = await apiFetch<{ id: number }[]>("/campaigns", undefined, isJsonObjectArray);
+    const result = await apiFetch("/campaigns", undefined, isThingList);
     expect(result).toEqual({ kind: "backendError", status: 0, message: "Invalid response body" });
   });
 
   it("accepts a guarded empty list as ok, so an empty result stays an empty state", async () => {
     mockFetch(200, []);
-    const result = await apiFetch<{ id: number }[]>("/campaigns", undefined, isJsonObjectArray);
+    const result = await apiFetch("/campaigns", undefined, isThingList);
     expect(result).toEqual({ kind: "ok", data: [] });
   });
 
-  it("returns ok with the data intact when a guarded 2xx body has the expected object shape", async () => {
-    mockFetch(200, { id: 1, campaign_id: "camp-1" });
-    const result = await apiFetch<{ id: number }>("/campaigns/camp-1", undefined, isJsonObject);
-    expect(result).toEqual({ kind: "ok", data: { id: 1, campaign_id: "camp-1" } });
+  it("returns ok with the data intact when a guarded 2xx body satisfies the object guard", async () => {
+    mockFetch(200, { id: 1 });
+    const result = await apiFetch("/campaigns/camp-1", undefined, isThing);
+    expect(result).toEqual({ kind: "ok", data: { id: 1 } });
   });
 
   it("rejects a guarded 2xx body that is a list where an object is expected", async () => {
     mockFetch(200, [{ id: 1 }]);
-    const result = await apiFetch<{ id: number }>("/campaigns/camp-1", undefined, isJsonObject);
+    const result = await apiFetch("/campaigns/camp-1", undefined, isThing);
+    expect(result).toEqual({ kind: "backendError", status: 0, message: "Invalid response body" });
+  });
+
+  // `phase-8-round2`: the guard is applied to the body's CONTENT, not just
+  // its container. An object that is structurally an object but is missing
+  // the field the guard requires must be rejected — that is precisely the
+  // `{}`-passes hole the shape-only guards left open.
+  it("rejects a guarded 2xx object that is missing a field the guard requires", async () => {
+    mockFetch(200, {});
+    const result = await apiFetch("/campaigns/camp-1", undefined, isThing);
     expect(result).toEqual({ kind: "backendError", status: 0, message: "Invalid response body" });
   });
 

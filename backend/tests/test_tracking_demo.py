@@ -232,6 +232,35 @@ class RecordedCall:
     timeout: float
 
 
+@dataclass(frozen=True)
+class DemoRun:
+    """Everything the demo's assertions need about the run
+    `drive_candidate_to_approved()` just logged, WITHOUT re-deriving any
+    of it independently.
+
+    `phase-8-round2` (R2-A3): the driver used to return a bare
+    `(run_id, backtest_run_hash)` tuple whose hash it had computed
+    itself, from the IN-SAMPLE report -- a report that is never ingested.
+    The test then asserted the MLflow tag against that same wrong source
+    and stayed green while `rtb.run_hash` pointed at no `backtests` row
+    at all. Carrying the live `conn` (plus the in-sample hash, as the
+    negative control) lets the test assert what actually matters: the
+    tagged identity RESOLVES to a real persisted row.
+
+    `log_kwargs` is the exact keyword payload handed to
+    `logger.log_candidate_run()` (minus `tracking_root`), so a test can
+    replay the same real records with one field perturbed -- see the
+    rejected-call test for `phase-8-round2` R2-E4.
+    """
+
+    run_id: str
+    backtest_run_hash: str
+    in_sample_run_hash: str
+    oos_backtest_id: int
+    conn: sqlite3.Connection
+    log_kwargs: dict[str, object]
+
+
 class FakeCompileRunner:
     def __init__(self, *, log_content: str, write_ex5: bool, exit_code: int = 0) -> None:
         self.log_content = log_content
@@ -378,20 +407,26 @@ def _advance_to_optimized(
     return candidate, report
 
 
-def drive_candidate_to_approved(root: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, str]:
+def drive_candidate_to_approved(root: Path, monkeypatch: pytest.MonkeyPatch) -> DemoRun:
     """Chains the real gates from a fresh candidate to
     `APPROVED_FOR_DEMO`, then logs the full evidence chain and returns
-    the resulting MLflow `(run_id, backtest_run_hash)`. `root` doubles
-    as both the fake terminal/jobs filesystem root AND the MLflow
-    `tracking_root` -- one self-contained directory for the whole demo
-    run.
+    the resulting `DemoRun`. `root` doubles as both the fake terminal/
+    jobs filesystem root AND the MLflow `tracking_root` -- one
+    self-contained directory for the whole demo run.
 
-    `backtest_run_hash` is a REAL `rtb.storage.ingest.run_hash()`
-    computed from the actual `BacktestReport` the fake backtest runner
-    produced (paired with a `StrategyBinding` built from the registered
-    `strategy`) -- so the run-identity (`rtb.run_hash`) path gets
-    genuine-data coverage here, complementing the fabricated `'b' * 64`
-    used by the plain unit test in `test_tracking.py`."""
+    `phase-8-round2` (R2-A3): `backtest_run_hash` is now READ from the
+    candidate's own persisted `oos_results.backtest_id ->
+    backtests.run_hash`, which is verbatim the recipe
+    `translate.run_tags()`'s own rejection message hands to callers. It
+    used to be re-hashed here, by this driver, from the IN-SAMPLE
+    `BacktestReport` returned by `_advance_to_optimized()` -- a report
+    that is never ingested, while the report actually ingested for this
+    candidate is `_oos_report_for_mc_series()`. So the only end-to-end
+    caller of `log_candidate_run()` violated the very recipe the FIX-E1
+    guard documents, and tagged `rtb.run_hash` with an identity that
+    resolved to no `backtests` row. `in_sample_run_hash` is kept purely
+    as the negative control for that regression (see
+    `test_demo_driver_tags_a_resolvable_run_identity`)."""
     conn = db.connect(":memory:")
     campaign = _make_campaign(conn, campaign_id="camp_tracking_demo")
     strategy = StrategyRepository(conn).register(
@@ -417,7 +452,10 @@ def drive_candidate_to_approved(root: Path, monkeypatch: pytest.MonkeyPatch) -> 
     candidate, backtest_report = _advance_to_optimized(
         conn, campaign=campaign, candidate=candidate, root=root, monkeypatch=monkeypatch
     )
-    backtest_run_hash = run_hash(
+    # `phase-8-round2` (R2-A3): the NEGATIVE control only -- the identity
+    # this driver would get by hashing the in-sample report it holds but
+    # never ingests. It is deliberately NOT what gets tagged.
+    in_sample_run_hash = run_hash(
         backtest_report,
         StrategyBinding(
             strategy_id=strategy.strategy_id,
@@ -453,6 +491,14 @@ def drive_candidate_to_approved(root: Path, monkeypatch: pytest.MonkeyPatch) -> 
         metrics_json="{}",
         now_utc="2020-02-06T00:00:00Z",
     )
+    # `phase-8-round2` (R2-A3): the ONE repository read `translate.
+    # run_tags()` tells every caller to make -- the candidate's own
+    # `oos_results.backtest_id` resolved to its `backtests` row, whose
+    # `run_hash` column is `NOT NULL UNIQUE`. `rtb.tracking` never
+    # computes a run identity; neither does this driver any more.
+    oos_backtest = BacktestRepository(conn).get(oos_result.backtest_id)
+    backtest_run_hash = oos_backtest.run_hash
+
     candidate = evaluate_walk_forward_gate(
         conn,
         campaign=campaign,
@@ -516,40 +562,98 @@ def drive_candidate_to_approved(root: Path, monkeypatch: pytest.MonkeyPatch) -> 
     sensitivity = SensitivityResultRepository(conn).get(candidate.id)
     monte_carlo = MonteCarloResultRepository(conn).get(candidate.id)
 
-    run_id = logger.log_candidate_run(
-        strategy=strategy,
-        campaign=campaign,
-        candidate=candidate,
-        oos=oos_result,
-        walk_forward=walk_forward,
-        sensitivity=sensitivity,
-        monte_carlo=monte_carlo,
-        code_sha256=package.code_sha256,
+    log_kwargs: dict[str, object] = {
+        "strategy": strategy,
+        "campaign": campaign,
+        "candidate": candidate,
+        "oos": oos_result,
+        "walk_forward": walk_forward,
+        "sensitivity": sensitivity,
+        "monte_carlo": monte_carlo,
+        "code_sha256": package.code_sha256,
+        "backtest_run_hash": backtest_run_hash,
+    }
+    run_id = logger.log_candidate_run(**log_kwargs, tracking_root=root)  # type: ignore[arg-type]
+    return DemoRun(
+        run_id=run_id,
         backtest_run_hash=backtest_run_hash,
-        tracking_root=root,
+        in_sample_run_hash=in_sample_run_hash,
+        oos_backtest_id=oos_backtest.id,
+        conn=conn,
+        log_kwargs=log_kwargs,
     )
-    return run_id, backtest_run_hash
 
 
 def test_demo_driver_logs_full_chain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    run_id, backtest_run_hash = drive_candidate_to_approved(tmp_path, monkeypatch)
+    demo = drive_candidate_to_approved(tmp_path, monkeypatch)
 
     client = MlflowClient(tracking_uri=tracking_uri(tmp_path))
     experiment = client.get_experiment_by_name("camp_tracking_demo")
     assert experiment is not None
 
-    run = client.get_run(run_id)
+    run = client.get_run(demo.run_id)
     assert run.info.run_name == "cand_tracking_demo"
     assert run.data.tags["rtb.strategy_id"] == "strat_tracking_demo"
     assert run.data.tags["rtb.code_sha256"] == "d" * 64
-    assert run.data.tags["rtb.run_hash"] == backtest_run_hash
+    assert run.data.tags["rtb.run_hash"] == demo.backtest_run_hash
     assert run.data.params["candidate_id"] == "cand_tracking_demo"
     for key in ("oos.passed", "wf.passed", "sens.passed", "mc.passed"):
         assert run.data.metrics[key] == 1.0
 
-    artifacts = {artifact.path for artifact in client.list_artifacts(run_id)}
+    artifacts = {artifact.path for artifact in client.list_artifacts(demo.run_id)}
     assert "manifest.json" in artifacts
     assert "evidence" in artifacts
+
+
+def test_demo_driver_tags_a_resolvable_run_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`phase-8-round2` (R2-A3) regression lock: the `rtb.run_hash` tag
+    the ONLY end-to-end caller emits must resolve to a REAL persisted
+    `backtests` row -- specifically the one the candidate's own
+    `oos_results.backtest_id` points at.
+
+    The negative half is what makes this non-vacuous: hashing the
+    in-sample report the driver merely holds (what the driver used to
+    tag) yields a DIFFERENT identity, and that identity resolves to
+    nothing. Reverting to it fails both halves."""
+    demo = drive_candidate_to_approved(tmp_path, monkeypatch)
+
+    client = MlflowClient(tracking_uri=tracking_uri(tmp_path))
+    tagged = client.get_run(demo.run_id).data.tags["rtb.run_hash"]
+
+    backtests = BacktestRepository(demo.conn)
+    resolved = backtests.get_by_run_hash(tagged)
+    assert resolved is not None
+    assert resolved.id == demo.oos_backtest_id
+
+    assert demo.in_sample_run_hash != tagged
+    assert backtests.get_by_run_hash(demo.in_sample_run_hash) is None
+
+
+def test_rejected_run_hash_leaves_no_experiment_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`phase-8-round2` (R2-E4): a call the required-run-hash guard
+    rejects must leave NOTHING behind -- not a run, and not the
+    campaign's MLflow experiment either.
+
+    `_resolve_experiment_id()` used to run BEFORE `translate.run_tags()`
+    validated the hash, so a rejected call still created an empty
+    experiment in the store. Asserted against a pristine tracking root,
+    replaying the demo's OWN real records with only
+    `backtest_run_hash` blanked -- so the only difference between this
+    call and the green one above is the rejected field."""
+    demo = drive_candidate_to_approved(tmp_path, monkeypatch)
+    rejected_root = tmp_path / "rejected-call-store"
+
+    kwargs = dict(demo.log_kwargs)
+    kwargs["backtest_run_hash"] = "   "
+    with pytest.raises(ValueError, match="backtest_run_hash"):
+        logger.log_candidate_run(**kwargs, tracking_root=rejected_root)  # type: ignore[arg-type]
+
+    client = MlflowClient(tracking_uri=tracking_uri(rejected_root))
+    assert client.get_experiment_by_name("camp_tracking_demo") is None
 
 
 if __name__ == "__main__":
@@ -560,8 +664,8 @@ if __name__ == "__main__":
     #   mlflow ui --backend-store-uri file:backend/var/mlruns
     _mp = pytest.MonkeyPatch()
     try:
-        _run_id, _run_hash = drive_candidate_to_approved(Path("backend/var/mlruns"), _mp)
+        _demo = drive_candidate_to_approved(Path("backend/var/mlruns"), _mp)
     finally:
         _mp.undo()
-    print(f"Logged demo candidate run: {_run_id} (rtb.run_hash={_run_hash})")
+    print(f"Logged demo candidate run: {_demo.run_id} (rtb.run_hash={_demo.backtest_run_hash})")
     print("Inspect via: mlflow ui --backend-store-uri file:backend/var/mlruns")

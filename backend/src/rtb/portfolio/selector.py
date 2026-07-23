@@ -101,10 +101,27 @@ def select_portfolio(aligned: AlignedReturns) -> PortfolioAllocation:
     The eigenvalue guard and the skfolio solve BOTH run on a
     scale-normalized copy of the matrix, never on the caller's raw
     magnitudes -- see the module-level design note above for why that is
-    load-bearing rather than cosmetic. `variance`, `volatility` and
-    `risk_contributions` are then computed from the ORIGINAL covariance
-    and the returned weights, so every user-visible number stays in the
-    caller's own units.
+    load-bearing rather than cosmetic.
+
+    What the returned numbers MEAN (phase-8-round2 FIX E1 -- the previous
+    wording of this paragraph claimed `variance`, `volatility` AND
+    `risk_contributions` all "stay in the caller's own units", and that
+    was false for the third one):
+
+    - `weights` are dimensionless portfolio shares summing to `1.0`.
+    - `variance` and `volatility` ARE in the caller's own units: both are
+      contracted from the ORIGINAL `covariance` (not the normalized
+      spectrum the guard and solver use), so `variance` scales as the
+      input's `scale**2` and `volatility` as its `scale`.
+    - `risk_contributions` are NOT in the caller's units and cannot be.
+      Each one is `w_i * (Sigma @ w)_i / (w @ Sigma @ w)` -- a RATIO of
+      two quantities that carry the same `scale**2`, so the scale
+      cancels identically. They are dimensionless FRACTIONS of total
+      portfolio variance, sum to `1.0` by construction, and are
+      invariant under a rescaling of the input up to floating-point
+      rounding only (measured agreement ~1e-11 relative): the same
+      geometry at scale 1e-1 and 1e-2 yields the same contributions
+      while `variance` differs by 100x.
 
     Fails closed (`PortfolioError`) on:
     - fewer than 2 assets or fewer than 2 monthly observations (design
@@ -112,8 +129,11 @@ def select_portfolio(aligned: AlignedReturns) -> PortfolioAllocation:
       would happily return a trivial single-asset weight of `1.0`, this
       selector refuses the single-asset/single-observation case
       unconditionally, per that same design decision);
-    - a return matrix with no usable dispersion at all (a non-finite or
-      non-positive normalization scale factor -- the all-zero matrix);
+    - a return matrix with no usable dispersion at all -- a non-finite
+      or non-positive normalization scale factor. That is a genuinely
+      all-zero matrix, OR a non-zero one whose per-asset variances
+      underflowed `float64` (phase-8-round2 FIX B2; see the comment at
+      the guard for the exact representable limit);
     - a singular/near-singular covariance matrix, detected via our own
       `np.linalg.eigvalsh` guard, applied to the SCALE-NORMALIZED
       spectrum, BEFORE skfolio is ever called;
@@ -166,18 +186,53 @@ def select_portfolio(aligned: AlignedReturns) -> PortfolioAllocation:
     # exactly 1.0, which is what makes the relative eigenvalue term below
     # dominate the absolute floor.
     scale_factor = float(np.sqrt(np.mean(np.diag(covariance))))
+    # phase-8-round2 FIX B2: this refusal used to assert "an all-zero
+    # return matrix cannot yield a minimum-variance allocation", which is
+    # a FALSE diagnosis for one real input class. `covariance` is
+    # computed from the RAW matrix, before any normalization, so a
+    # non-zero and perfectly well-conditioned matrix of small enough
+    # magnitude has its variances (which go as the SQUARE of the returns)
+    # underflow to exactly 0.0 in `np.cov` -- and then this guard blames
+    # the user for an all-zero matrix they did not pass. Measured on a
+    # fixed, well-conditioned 24x2 geometry: accepted at scale 1e-160
+    # (diag(Sigma) ~ 1.5e-320, subnormal but non-zero), refused at 1e-162
+    # and below (diag(Sigma) == 0.0 exactly).
+    #
+    # The LIMIT is therefore structural, not a tunable: `float64`'s
+    # smallest positive subnormal is ~5e-324, so a per-asset variance
+    # below that is unrepresentable and any per-asset RMS monthly return
+    # below roughly 1e-162 loses all dispersion here. That magnitude is
+    # ~150 orders of magnitude outside any financial return range, so the
+    # limit is documented and failed CLOSED rather than chased with
+    # pre-scaling gymnastics that would add a second scale-dependent code
+    # path for input that cannot legitimately occur. Only the message is
+    # corrected: it now states both possible causes instead of asserting
+    # the wrong one.
     if not np.isfinite(scale_factor) or scale_factor <= 0.0:
         raise PortfolioError(
             f"aligned return matrix has no usable dispersion (scale factor {scale_factor!r} "
-            "is not finite and strictly positive) -- an all-zero return matrix cannot yield "
-            "a minimum-variance allocation"
+            "is not finite and strictly positive): every per-asset variance is zero or "
+            "non-finite. Either the return matrix is genuinely all-zero, or its variances "
+            "underflowed float64 -- a variance below ~5e-324 (the smallest positive "
+            "subnormal) is not representable, i.e. a per-asset RMS return below ~1e-162. "
+            "Neither case can yield a minimum-variance allocation"
         )
 
-    # Two sequential divisions rather than one by `scale_factor ** 2`:
-    # for a legitimately tiny (but non-zero) dispersion the square can
-    # underflow to 0.0 and manufacture an `inf` spectrum out of a
-    # perfectly well-conditioned covariance -- exactly the class of
-    # scale-dependent bug this whole block exists to remove.
+    # Two sequential divisions rather than one by `scale_factor ** 2`.
+    # phase-8-round2 FIX E2: the previous comment here justified this
+    # form by warning that `scale_factor ** 2` "can underflow to 0.0 and
+    # manufacture an `inf` spectrum". That failure mode is UNREACHABLE.
+    # `scale_factor` is a `sqrt`, and the guard three lines above already
+    # refused everything non-finite or <= 0.0, so the smallest value that
+    # can reach this line is `sqrt(5e-324) == 2.2227587494850775e-162`,
+    # whose square is `5e-324` -- subnormal, but never 0.0. No positive
+    # `float64` survives `sqrt` small enough to square to zero.
+    #
+    # What the two divisions actually buy is PRECISION: `scale_factor **
+    # 2` can land in the subnormal range where the significand is
+    # truncated, and dividing once by that mangled square loses bits that
+    # dividing twice by the well-formed `scale_factor` does not. Keeping
+    # the form for that reason; it is cheap and strictly more accurate.
     normalized_eigenvalues = (eigenvalues / scale_factor) / scale_factor
     normalized_max_eigenvalue = float(np.max(normalized_eigenvalues))
     normalized_min_eigenvalue = float(np.min(normalized_eigenvalues))
