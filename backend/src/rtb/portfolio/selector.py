@@ -31,15 +31,56 @@ from rtb.portfolio.models import AlignedReturns, PortfolioAllocation, PortfolioE
 
 __all__ = ["select_portfolio"]
 
-# Design decision "Degenerate fail-closed": `min(eigvalsh(Σ)) <=
-# max(_MIN_EIGENVALUE_ABSOLUTE_FLOOR, _MIN_EIGENVALUE_RELATIVE_TOLERANCE *
-# max_eig)` covers singular/zero-variance/duplicated-series/T<=N
-# covariance matrices. Scale-invariant (relative to the matrix's own
-# largest eigenvalue) rather than a fixed absolute cutoff -- monthly
-# fractional-return covariances are typically << 1.0 in magnitude, where
-# an absolute-only cutoff would under-detect near-singular conditioning;
-# the tiny absolute floor only guards the degenerate all-zero-matrix case
-# (max_eig == 0).
+# Design decision "Degenerate fail-closed", as REWRITTEN by the
+# phase-8 consolidated audit (fixes A1/A2/A3). The previous version of
+# this comment claimed the guard was "Scale-invariant" and that the
+# absolute floor "only guards the degenerate all-zero-matrix case
+# (max_eig == 0)". BOTH claims were false, and stating them is precisely
+# what let several independent reviews under-rate this code. What
+# follows describes what the code actually does.
+#
+# Two distinct scale defects lived here, with one shared root cause --
+# absolute thresholds applied to a quantity that scales with the input:
+#
+# A1 (silent wrong answer). CLARABEL converges on ABSOLUTE primal/dual
+#   tolerances, while the MINIMIZE_RISK objective (w^T Σ w) scales as the
+#   SQUARE of the return matrix. Shrink the input by 1e-4 and the entire
+#   objective drops by 1e-8, under solver tolerance: every feasible point
+#   then looks optimal and the solve returns a materially WRONG
+#   allocation with no error at all. Measured on a fixed 24x2 geometry
+#   whose cond(Σ) is 2.07 at EVERY magnitude, against the analytic
+#   long-only minimum-variance solution: max abs weight error 8e-6 at
+#   scale 1e-1, 1.0e-2 at 1e-4, 1.1e-1 at 1e-5, and an exact collapse to
+#   equal weights (0.5, 0.5) at 1e-7. Because the covariance stays
+#   perfectly conditioned throughout, NO eigenvalue guard can detect
+#   this -- there is nothing degenerate to detect.
+# A2 (false rejection). `max(1e-15, 1e-9 * max_eig)` is only relative
+#   while `1e-9 * max_eig > 1e-15`, i.e. while `max_eig > 1e-6`. Monthly
+#   fractional-return covariances sit well below that, so the absolute
+#   floor -- not the relative term -- routinely decided the outcome, and
+#   the same cond=2.07 matrix was refused as "singular or near-singular"
+#   at scale 1e-8 purely for being small.
+#
+# The fix for both is to SCALE-NORMALIZE first and apply the guard (and
+# the solve) where the relative criterion genuinely governs. This is
+# exact, not an approximation: minimum-variance weights are invariant
+# under a positive rescaling of all returns, since
+# `argmin_w w^T (c^2 Σ) w == argmin_w w^T Σ w` for any c > 0 over the
+# same budget/bounds simplex, so weights computed on the normalized
+# matrix transfer back to the original units unchanged. Normalization
+# pins `mean(diag(Σ_norm)) == 1.0`, hence `trace(Σ_norm) == N` and
+# `max_eig_norm >= 1.0`, so `1e-9 * max_eig_norm >= 1e-9` always
+# dominates the absolute floor below and the threshold is finally
+# scale-invariant in fact and not just in a comment. Every genuinely
+# degenerate covariance (collinear/duplicated columns, a zero-variance
+# column, T <= N rank deficiency) has `min_eig_norm` at or near 0 by
+# RATIO and is still refused; a fully zero matrix has no positive scale
+# factor at all and is refused one step earlier.
+#
+# Deliberately NOT fixed by relaxing `solver_params` tolerances: that
+# would only slide the magnitude at which the identical silent
+# wrongness reappears, and would leave the reported numbers dependent on
+# how large the caller's returns happen to be.
 _MIN_EIGENVALUE_RELATIVE_TOLERANCE = 1e-9
 _MIN_EIGENVALUE_ABSOLUTE_FLOOR = 1e-15
 
@@ -57,14 +98,25 @@ def select_portfolio(aligned: AlignedReturns) -> PortfolioAllocation:
     output (spec `portfolio-selection`, scenario "Deterministic weights
     on fixed input").
 
+    The eigenvalue guard and the skfolio solve BOTH run on a
+    scale-normalized copy of the matrix, never on the caller's raw
+    magnitudes -- see the module-level design note above for why that is
+    load-bearing rather than cosmetic. `variance`, `volatility` and
+    `risk_contributions` are then computed from the ORIGINAL covariance
+    and the returned weights, so every user-visible number stays in the
+    caller's own units.
+
     Fails closed (`PortfolioError`) on:
     - fewer than 2 assets or fewer than 2 monthly observations (design
       decision "Degenerate fail-closed" -- even though skfolio itself
       would happily return a trivial single-asset weight of `1.0`, this
       selector refuses the single-asset/single-observation case
       unconditionally, per that same design decision);
+    - a return matrix with no usable dispersion at all (a non-finite or
+      non-positive normalization scale factor -- the all-zero matrix);
     - a singular/near-singular covariance matrix, detected via our own
-      `np.linalg.eigvalsh` guard BEFORE skfolio is ever called;
+      `np.linalg.eigvalsh` guard, applied to the SCALE-NORMALIZED
+      spectrum, BEFORE skfolio is ever called;
     - any exception `np.cov()`/`np.linalg.eigvalsh()` themselves raise
       (`jd-fix-round-8` -- e.g. `numpy.linalg.LinAlgError`, or an
       overflow from huge-but-finite input that still passes the
@@ -107,18 +159,45 @@ def select_portfolio(aligned: AlignedReturns) -> PortfolioAllocation:
             "covariance matrix produced non-finite eigenvalues (NaN/inf); refusing to "
             "select a portfolio"
         )
-    max_eigenvalue = float(np.max(eigenvalues))
-    min_eigenvalue = float(np.min(eigenvalues))
-    eigenvalue_threshold = max(
-        _MIN_EIGENVALUE_ABSOLUTE_FLOOR, _MIN_EIGENVALUE_RELATIVE_TOLERANCE * max_eigenvalue
-    )
-    if min_eigenvalue <= eigenvalue_threshold:
+    # FIX A1/A2: the normalization scale factor is the RMS per-asset
+    # volatility -- `sqrt(mean(diag(Σ)))`. Derived deterministically from
+    # the input alone (no constant, no seed, no caller knob), independent
+    # of column order, and it normalizes the MEAN asset variance to
+    # exactly 1.0, which is what makes the relative eigenvalue term below
+    # dominate the absolute floor.
+    scale_factor = float(np.sqrt(np.mean(np.diag(covariance))))
+    if not np.isfinite(scale_factor) or scale_factor <= 0.0:
         raise PortfolioError(
-            "covariance matrix is singular or near-singular "
-            f"(min eigenvalue {min_eigenvalue!r}); refusing to select a portfolio"
+            f"aligned return matrix has no usable dispersion (scale factor {scale_factor!r} "
+            "is not finite and strictly positive) -- an all-zero return matrix cannot yield "
+            "a minimum-variance allocation"
         )
 
-    frame = pd.DataFrame(aligned.matrix, columns=list(aligned.asset_ids))
+    # Two sequential divisions rather than one by `scale_factor ** 2`:
+    # for a legitimately tiny (but non-zero) dispersion the square can
+    # underflow to 0.0 and manufacture an `inf` spectrum out of a
+    # perfectly well-conditioned covariance -- exactly the class of
+    # scale-dependent bug this whole block exists to remove.
+    normalized_eigenvalues = (eigenvalues / scale_factor) / scale_factor
+    normalized_max_eigenvalue = float(np.max(normalized_eigenvalues))
+    normalized_min_eigenvalue = float(np.min(normalized_eigenvalues))
+    eigenvalue_threshold = max(
+        _MIN_EIGENVALUE_ABSOLUTE_FLOOR,
+        _MIN_EIGENVALUE_RELATIVE_TOLERANCE * normalized_max_eigenvalue,
+    )
+    if normalized_min_eigenvalue <= eigenvalue_threshold:
+        raise PortfolioError(
+            "covariance matrix is singular or near-singular (min eigenvalue "
+            f"{float(np.min(eigenvalues))!r}, scale-normalized "
+            f"{normalized_min_eigenvalue!r}); refusing to select a portfolio"
+        )
+
+    # FIX A1: skfolio/CLARABEL only ever see the normalized matrix. The
+    # weights come back in the original problem's units untouched,
+    # because minimum-variance weights are invariant under this rescaling
+    # (module-level design note above).
+    normalized_matrix = np.asarray(aligned.matrix, dtype=np.float64) / scale_factor
+    frame = pd.DataFrame(normalized_matrix, columns=list(aligned.asset_ids))
     model = MeanRisk(
         objective_function=ObjectiveFunction.MINIMIZE_RISK,
         risk_measure=RiskMeasure.VARIANCE,
@@ -154,6 +233,10 @@ def select_portfolio(aligned: AlignedReturns) -> PortfolioAllocation:
     weights = np.clip(weights, 0.0, None)
     weights = weights / weights.sum()
 
+    # FIX A1: reported in the CALLER's original units -- the ORIGINAL
+    # `covariance` (not the normalized spectrum used by the guard/solve
+    # above) contracted with the returned weights. Normalization changes
+    # which numbers the solver sees, never what these numbers mean.
     portfolio_variance = float(weights @ covariance @ weights)
     volatility = float(np.sqrt(portfolio_variance))
     sigma_w = covariance @ weights

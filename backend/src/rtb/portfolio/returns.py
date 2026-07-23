@@ -95,6 +95,10 @@ def align_return_matrix(series: Sequence[ReturnSeries], min_overlap: int = 12) -
     - any `asset_id` repeats across `series`;
     - the series share no overlapping month range;
     - the overlapping window is shorter than `min_overlap` (default 12).
+
+    Never raises a raw `KeyError` from the per-month lookup below (FIX
+    B1) -- see the comment at that lookup for the two invariants that
+    make it unreachable.
     """
     if not series:
         raise PortfolioError("align_return_matrix requires at least one ReturnSeries")
@@ -119,6 +123,17 @@ def align_return_matrix(series: Sequence[ReturnSeries], min_overlap: int = 12) -
 
     months = tuple(str(period) for period in window)
     matrix = np.empty((len(months), len(series)), dtype=np.float64)
+    # FIX B1: `lookup[month]` is total, and therefore cannot raise a raw
+    # `KeyError`, because of two invariants that BOTH now hold:
+    # (1) spelling -- `ReturnSeries.__post_init__` canonicalizes its
+    #     `months` to `str(pd.Period(..., freq='M'))`, which is the exact
+    #     form `months` above is built with. Before that canonicalization
+    #     a Period-equivalent input such as `'2025-01-01'` was accepted
+    #     by the series guard (it compares parsed Periods) but stored
+    #     verbatim, and this line died with `KeyError: '2025-01'`;
+    # (2) coverage -- `window` is the INTERSECTION `[max(starts),
+    #     min(ends)]` and every series' own `months` is contiguous over
+    #     `[start_i, end_i]`, so `window` is a subrange of every series.
     for column, one_series in enumerate(series):
         lookup = dict(zip(one_series.months, one_series.returns, strict=True))
         for row, month in enumerate(months):
