@@ -1,0 +1,420 @@
+"""Typed pydantic v2 contract for `rtb.flow` (change
+`rtb-flow-generation-front`, Slice 1) — `StrategyRequest` (the
+structured-params + free-form-`logic` input a human/LLM authoring
+session submits) and `StrategyDesign` (the auditable design contract
+produced from it), plus every nested value type both reference.
+
+Every model in this module shares ONE discipline (design § "Models"):
+`model_config = ConfigDict(extra="forbid", frozen=True,
+allow_inf_nan=False)` — unknown fields are rejected outright, instances
+are immutable after construction, and non-finite floats (`inf`/`-inf`/
+`nan`) are rejected wherever a `float` is accepted (mirrors
+`rtb.campaign.limits.CampaignLimits.from_mapping()`'s finite-number
+discipline). Enums are `StrEnum` (mirrors `rtb.registry.models.Mode`,
+`rtb.campaign.states.CandidateState`).
+
+This module is SHAPE/TYPE validation only (pydantic's own job); the
+SEMANTIC policy layer (caps, redundancy, capability-tier rejection) is
+`rtb.flow.validator.validate_strategy_design()` — deliberately kept
+separate so pydantic stays a thin, testable shape gate (design decision
+"Pure validator, policy separate from pydantic shape").
+
+NO MQL5 trade-mutation symbol (`order_send`, a `CTrade` buy/sell call,
+...) appears anywhere in this module — the audited kernel that
+legitimately contains those lives OUTSIDE `backend/src/rtb`, under
+`backend/mql5/kernel/` (`backend/tests/test_flow_kernel_layout.py`);
+this package's own placement under `backend/src/rtb/flow` is itself
+covered by the existing whole-tree structural source-scan in
+`backend/tests/test_permissions.py`.
+"""
+
+from __future__ import annotations
+
+import re
+from enum import StrEnum
+from typing import Literal
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
+
+__all__ = [
+    "AcceptanceExample",
+    "CapabilityDefinition",
+    "CapabilityTier",
+    "Direction",
+    "EvaluationTiming",
+    "ExecutionSettings",
+    "MarketSpec",
+    "ParameterDefinition",
+    "ParameterType",
+    "PositionSizing",
+    "PositionSizingMode",
+    "SignalSpec",
+    "StrategyDesign",
+    "StrategyRequest",
+    "TraceabilityEntry",
+]
+
+# The MT5 timeframe token set (`ENUM_TIMEFRAMES` short-form names,
+# `M1`..`MN1`) — the exact vocabulary `StrategyRequest.timeframe` and
+# `MarketSpec.timeframe` are validated against (design § "Models",
+# `StrategyRequest.timeframe`).
+_MT5_TIMEFRAMES: frozenset[str] = frozenset(
+    {
+        "M1", "M2", "M3", "M4", "M5", "M6", "M10", "M12", "M15", "M20", "M30",
+        "H1", "H2", "H3", "H4", "H6", "H8", "H12",
+        "D1", "W1", "MN1",
+    }
+)
+
+# A legal MQL5 `input` identifier: leading letter/underscore, then up to
+# 62 more letters/digits/underscores (63 chars total) — design §
+# "Models", `ParameterDefinition.name`: these names become MQL5 `input`s
+# AND `params_json` keys consumed by `rtb.optimization.grid` / the
+# sensitivity gate.
+_PARAMETER_NAME_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
+
+# `StrategyDesign.strategy_id`'s slug regex (design § "Models") — lower-
+# case alnum/`_`/`-`, 3-64 chars, starting with an alnum.
+_STRATEGY_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{2,63}$")
+
+_MODEL_CONFIG = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+
+
+class Direction(StrEnum):
+    """A trade direction a strategy may take."""
+
+    LONG = "long"
+    SHORT = "short"
+
+
+class ParameterType(StrEnum):
+    """A declared `ParameterDefinition`'s numeric MQL5 `input` type."""
+
+    INT = "int"
+    DOUBLE = "double"
+
+
+class PositionSizingMode(StrEnum):
+    """A `PositionSizing`'s primary sizing method — mutually exclusive
+    with each other (`ContradictionError`/model-validator enforced)."""
+
+    FIXED_LOT = "fixed_lot"
+    FIXED_CASH_RISK = "fixed_cash_risk"
+
+
+class EvaluationTiming(StrEnum):
+    """When `ExecutionSettings.evaluate_on` gates strategy evaluation."""
+
+    CLOSED_BAR = "closed_bar"
+    TICK = "tick"
+
+
+class CapabilityTier(StrEnum):
+    """The verification tier a `CapabilityDefinition` requires. The
+    registry decides WHAT LEVEL of verification a capability needs,
+    never WHETHER it may be used — `sensitive` capabilities are
+    rejected fail-closed by `rtb.flow.validator.validate_strategy_design()`
+    (security policy, not this shape layer)."""
+
+    AUDITED = "audited"
+    NATIVE = "native"
+    CUSTOM = "custom"
+    SENSITIVE = "sensitive"
+
+
+def _validate_timeframe(value: str) -> str:
+    if value not in _MT5_TIMEFRAMES:
+        raise ValueError(
+            f"timeframe must be one of the MT5 timeframe tokens {sorted(_MT5_TIMEFRAMES)!r}, "
+            f"got {value!r}"
+        )
+    return value
+
+
+def _validate_nonempty(value: str, *, field_name: str) -> str:
+    stripped = value.strip()
+    if not stripped:
+        raise ValueError(f"{field_name} must be a non-empty string")
+    return stripped
+
+
+def _reject_bool[T](value: T, *, field_name: str) -> T:
+    """Rejects `bool` for a numeric field (Judgment Day audit finding 1)
+    -- mirrors the `isinstance(x, bool)` guard convention already
+    established by `rtb.optimization.grid`/`config` and
+    `rtb.campaign.limits`: `bool` is a `int` subclass in Python, so an
+    ordinary `isinstance(x, (int, float))` check silently accepts
+    `True`/`False` as `1`/`0` unless explicitly excluded first. Must run
+    as a `mode="before"` field validator -- pydantic's own numeric
+    coercion turns `True`/`False` into `1`/`1.0` before any
+    `mode="after"` validator would see them."""
+    if isinstance(value, bool):
+        raise ValueError(f"{field_name} must not be a bool, got {value!r}")
+    return value
+
+
+class PositionSizing(BaseModel):
+    """Position-sizing declaration: exactly one primary method
+    (`fixed_lot` XOR `fixed_cash_risk`), with `min_lot`/`max_lot`
+    always-permitted clamps (design § "Models")."""
+
+    model_config = _MODEL_CONFIG
+
+    mode: PositionSizingMode
+    risk_per_trade: float | None = None
+    fixed_lot: float | None = None
+    min_lot: float | None = None
+    max_lot: float | None = None
+
+    @field_validator("risk_per_trade", "fixed_lot", "min_lot", "max_lot", mode="before")
+    @classmethod
+    def _reject_bool_numeric(cls, value: object, info: ValidationInfo) -> object:
+        # `mode="before"` -- pydantic's own `int`/`float` coercion
+        # silently turns `True`/`False` into `1`/`1.0` before an
+        # `mode="after"` validator would ever see it, so the bool check
+        # MUST run on the raw, pre-coercion input (Judgment Day audit
+        # finding 1).
+        if value is None:
+            return value
+        return _reject_bool(value, field_name=info.field_name)
+
+    @model_validator(mode="after")
+    def _check_sizing_mode(self) -> PositionSizing:
+        if self.mode is PositionSizingMode.FIXED_CASH_RISK:
+            if self.risk_per_trade is None or self.risk_per_trade <= 0:
+                raise ValueError(
+                    "PositionSizing.mode == fixed_cash_risk requires risk_per_trade > 0"
+                )
+            if self.fixed_lot is not None:
+                raise ValueError(
+                    "PositionSizing.mode == fixed_cash_risk must not also declare fixed_lot"
+                )
+        elif self.mode is PositionSizingMode.FIXED_LOT:
+            if self.fixed_lot is None or self.fixed_lot <= 0:
+                raise ValueError("PositionSizing.mode == fixed_lot requires fixed_lot > 0")
+            if self.risk_per_trade is not None:
+                raise ValueError(
+                    "PositionSizing.mode == fixed_lot must not also declare risk_per_trade"
+                )
+        if self.min_lot is not None and self.min_lot <= 0:
+            raise ValueError(f"PositionSizing.min_lot must be > 0, got {self.min_lot!r}")
+        if self.max_lot is not None and self.max_lot <= 0:
+            raise ValueError(f"PositionSizing.max_lot must be > 0, got {self.max_lot!r}")
+        if (
+            self.min_lot is not None
+            and self.max_lot is not None
+            and self.min_lot > self.max_lot
+        ):
+            raise ValueError(
+                f"PositionSizing.min_lot ({self.min_lot!r}) must be <= max_lot "
+                f"({self.max_lot!r})"
+            )
+        return self
+
+
+class ExecutionSettings(BaseModel):
+    """Evaluation timing + concurrent-position ceiling."""
+
+    model_config = _MODEL_CONFIG
+
+    evaluate_on: EvaluationTiming
+    max_positions: int = Field(ge=1)
+
+    @field_validator("max_positions", mode="before")
+    @classmethod
+    def _max_positions_not_bool(cls, value: object) -> object:
+        return _reject_bool(value, field_name="max_positions")
+
+
+class MarketSpec(BaseModel):
+    """The `symbol` + `timeframe` a `StrategyDesign` targets (design §
+    "Models", `StrategyDesign.market`)."""
+
+    model_config = _MODEL_CONFIG
+
+    symbol: str
+    timeframe: str
+
+    @field_validator("symbol")
+    @classmethod
+    def _symbol_nonempty(cls, value: str) -> str:
+        return _validate_nonempty(value, field_name="symbol")
+
+    @field_validator("timeframe")
+    @classmethod
+    def _timeframe_valid(cls, value: str) -> str:
+        return _validate_timeframe(value)
+
+
+class StrategyRequest(BaseModel):
+    """The structured-params + free-form-`logic` input a human/LLM
+    authoring session submits (design § "Models")."""
+
+    model_config = _MODEL_CONFIG
+
+    symbol: str
+    timeframe: str
+    directions: frozenset[Direction]
+    reference_capital: float = Field(gt=0)
+    position_sizing: PositionSizing
+    execution: ExecutionSettings
+    logic: str
+
+    @field_validator("symbol")
+    @classmethod
+    def _symbol_nonempty(cls, value: str) -> str:
+        return _validate_nonempty(value, field_name="symbol")
+
+    @field_validator("timeframe")
+    @classmethod
+    def _timeframe_valid(cls, value: str) -> str:
+        return _validate_timeframe(value)
+
+    @field_validator("reference_capital", mode="before")
+    @classmethod
+    def _reference_capital_not_bool(cls, value: object) -> object:
+        return _reject_bool(value, field_name="reference_capital")
+
+    @field_validator("logic")
+    @classmethod
+    def _logic_nonempty(cls, value: str) -> str:
+        return _validate_nonempty(value, field_name="logic")
+
+    @field_validator("directions")
+    @classmethod
+    def _directions_nonempty(cls, value: frozenset[Direction]) -> frozenset[Direction]:
+        if not value:
+            raise ValueError("directions must be non-empty")
+        return value
+
+
+class ParameterDefinition(BaseModel):
+    """One declared strategy parameter — becomes an MQL5 `input` (same
+    `name`, `type`, `default`) AND a `params_json` key the existing
+    optimization (9b) and sensitivity (Phase 5) engines can perturb
+    (design § "Models")."""
+
+    model_config = _MODEL_CONFIG
+
+    name: str
+    type: ParameterType
+    default: int | float
+    minimum: int | float
+    maximum: int | float
+    step: int | float
+    optimizable: bool
+
+    @field_validator("name")
+    @classmethod
+    def _name_is_legal_mql5_identifier(cls, value: str) -> str:
+        if not _PARAMETER_NAME_PATTERN.fullmatch(value):
+            raise ValueError(
+                f"name {value!r} is not a legal MQL5 input identifier -- must match "
+                f"{_PARAMETER_NAME_PATTERN.pattern!r}"
+            )
+        return value
+
+    @field_validator("default", "minimum", "maximum", "step", mode="before")
+    @classmethod
+    def _numeric_field_not_bool(cls, value: object, info: ValidationInfo) -> object:
+        return _reject_bool(value, field_name=info.field_name)
+
+    @model_validator(mode="after")
+    def _check_int_integrality(self) -> ParameterDefinition:
+        if self.type is ParameterType.INT:
+            for field_name in ("default", "minimum", "maximum", "step"):
+                value = getattr(self, field_name)
+                if isinstance(value, float):
+                    if not value.is_integer():
+                        raise ValueError(
+                            f"ParameterDefinition({self.name!r}).{field_name} = {value!r} is "
+                            "not integral, but type == int"
+                        )
+                    # Canonicalize an integral float (e.g. `14.0`) to
+                    # `int` (`14`) so the representation consumed by
+                    # `rtb.optimization.grid` / MQL5 `input int` is
+                    # unambiguous (Judgment Day audit finding 3).
+                    object.__setattr__(self, field_name, int(value))
+        return self
+
+
+class CapabilityDefinition(BaseModel):
+    """One required MQL5 capability and the verification tier its
+    registry entry places it in (design § "Models")."""
+
+    model_config = _MODEL_CONFIG
+
+    name: str
+    tier: CapabilityTier
+    rationale: str
+
+
+class AcceptanceExample(BaseModel):
+    """One prose given/expect acceptance example (design § "Models") --
+    Slice 1 keeps these as prose; Slice 3 machine-checks them against
+    diagnostic-mode evidence."""
+
+    model_config = _MODEL_CONFIG
+
+    example_id: str
+    given: str
+    expect: str
+
+
+class TraceabilityEntry(BaseModel):
+    """One requirement -> code-reference -> evidence row (design §
+    "Models") -- schema only in Slice 1; populated by Slice 3."""
+
+    model_config = _MODEL_CONFIG
+
+    requirement: str
+    code_ref: str
+    evidence: str
+
+
+class SignalSpec(BaseModel):
+    """Entry/exit signal prose (design § "Models",
+    `StrategyDesign.signals`)."""
+
+    model_config = _MODEL_CONFIG
+
+    entry_description: str
+    exit_description: str
+
+
+class StrategyDesign(BaseModel):
+    """The auditable design contract produced from a `StrategyRequest`
+    (design § "Models") -- the typed intent contract Slice 2's
+    generate-and-repair loop and this slice's own
+    `rtb.flow.validator.validate_strategy_design()` both consume."""
+
+    model_config = _MODEL_CONFIG
+
+    schema_version: Literal[1]
+    strategy_id: str
+    market: MarketSpec
+    behavior: str
+    signals: SignalSpec
+    risk: PositionSizing
+    execution: ExecutionSettings
+    required_capabilities: tuple[CapabilityDefinition, ...]
+    parameters: tuple[ParameterDefinition, ...]
+    assumptions: tuple[str, ...]
+    acceptance_examples: tuple[AcceptanceExample, ...] = Field(min_length=1)
+
+    @field_validator("strategy_id")
+    @classmethod
+    def _strategy_id_is_legal_slug(cls, value: str) -> str:
+        if not _STRATEGY_ID_PATTERN.fullmatch(value):
+            raise ValueError(
+                f"strategy_id {value!r} is not a legal slug -- must match "
+                f"{_STRATEGY_ID_PATTERN.pattern!r}"
+            )
+        return value
