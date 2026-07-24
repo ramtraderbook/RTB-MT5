@@ -31,6 +31,7 @@ covered by the existing whole-tree structural source-scan in
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from enum import StrEnum
 from typing import Literal
 
@@ -357,26 +358,91 @@ class CapabilityDefinition(BaseModel):
 
 
 class AcceptanceExample(BaseModel):
-    """One prose given/expect acceptance example (design § "Models") --
-    Slice 1 keeps these as prose; Slice 3 machine-checks them against
-    diagnostic-mode evidence."""
+    """One given/expect acceptance example (design § "Models"). Slice 1
+    shipped these as prose-only; Slice 3 (change `rtb-flow-generation-
+    front`, design-slice3.md § "Model extension") ADDITIVELY extends
+    this with three optional fields so an example may ALSO carry a
+    machine-checkable, log-replay-verifiable claim: `conditions` (the
+    indicator readings a matching bar must satisfy) plus
+    `expected_long_signal`/`expected_short_signal` (the direction that
+    match must produce). Every field defaults `None`, so every EXISTING
+    Slice 1 prose-only construction (`example_id`, `given`, `expect`
+    only) remains valid, unchanged, and `is_structured is False`.
+
+    `conditions` set without either expectation, or either expectation
+    set without `conditions`, is a half-specified example -- rejected
+    HERE, at the SHAPE layer, so `rtb.flow.semantics.evaluate_semantics()`
+    never has to reason about that ambiguity itself."""
 
     model_config = _MODEL_CONFIG
 
     example_id: str
     given: str
     expect: str
+    conditions: Mapping[str, float] | None = None
+    expected_long_signal: bool | None = None
+    expected_short_signal: bool | None = None
+
+    @field_validator("conditions")
+    @classmethod
+    def _conditions_nonempty_when_present(
+        cls, value: Mapping[str, float] | None
+    ) -> Mapping[str, float] | None:
+        if value is not None and not value:
+            raise ValueError(
+                "AcceptanceExample.conditions must be None or a non-empty mapping -- an "
+                "empty dict has nothing to match a bar's readings against"
+            )
+        return value
+
+    @model_validator(mode="after")
+    def _check_structured_consistency(self) -> AcceptanceExample:
+        structured_intent = (
+            self.expected_long_signal is not None or self.expected_short_signal is not None
+        )
+        if self.conditions is not None and not structured_intent:
+            raise ValueError(
+                "AcceptanceExample.conditions is set but neither expected_long_signal nor "
+                "expected_short_signal is set -- conditions without an expectation is "
+                "meaningless (nothing to assert once a matching bar is found)"
+            )
+        if structured_intent and self.conditions is None:
+            raise ValueError(
+                "AcceptanceExample declares expected_long_signal/expected_short_signal but "
+                "conditions is None -- an expectation with nothing to locate matching bars by"
+            )
+        return self
+
+    @property
+    def is_structured(self) -> bool:
+        """`True` iff this example carries a machine-checkable claim
+        (`conditions is not None`, which `_check_structured_consistency`
+        guarantees implies at least one expected-signal field is also
+        set). `False` for a Slice 1 prose-only example -- the semantic
+        evaluator (Slice 3) reports `ExampleVerdict.UNCHECKED` for
+        those, never crashes or silently skips them."""
+        return self.conditions is not None
 
 
 class TraceabilityEntry(BaseModel):
     """One requirement -> code-reference -> evidence row (design §
-    "Models") -- schema only in Slice 1; populated by Slice 3."""
+    "Models") -- schema only in Slice 1; Slice 3 (change
+    `rtb-flow-generation-front`, design-slice3.md § "Traceability")
+    ADDITIVELY populates the machine-consumable projection of the same
+    fact via three new optional fields, never a second source of truth
+    that could disagree with the pre-existing REQUIRED `evidence`
+    string. Every EXISTING Slice 1/2 schema-only construction
+    (`requirement`, `code_ref`, `evidence` only) remains valid,
+    unchanged."""
 
     model_config = _MODEL_CONFIG
 
     requirement: str
     code_ref: str
     evidence: str
+    static_check_codes: tuple[str, ...] | None = None
+    semantic_verdict: str | None = None
+    verification_record_ids: tuple[int, ...] | None = None
 
 
 class SignalSpec(BaseModel):

@@ -66,7 +66,22 @@ the loop's OWN configuration/workspace/kernel invariants:
 Loop exhaustion (every stage's repair budget spent) is a RESULT
 (`GenerationResult(kind=GENERATION_FAILED, ...)`), never an exception —
 none of the three errors above is ever raised for that case.
-"""
+
+`DiagnosticParseError` (change `rtb-flow-generation-front`, Slice 3,
+design § "Diagnostic-log parser") is raised by
+`rtb.flow.diagnostics.parse_diagnostic_log()`/`extract_signal_evals()`
+-- a SIBLING of `GenerationError`, not a subclass -- mirroring
+`rtb.tester.report.parse_report()`'s own "never return a partial
+result" fail-closed parsing discipline: an `RTB|`-marked log line that
+does not match the expected shape, a kernel-version mismatch, a
+payload-grammar violation, or an unrecognized/malformed `SIGNAL_EVAL`
+reserved key all raise this immediately rather than silently skipping
+or partially trusting the offending line. `rtb.flow.generation`'s
+SEMANTIC stage catches this INSIDE the loop and converts it to repair
+feedback consuming `GenerationLimits.max_semantic_repairs` -- see that
+module's own docstring for why (a parse failure is about content the
+candidate's own generated code emitted via `Signal_Log`, a candidate
+defect, never an infrastructure fault)."""
 
 from __future__ import annotations
 
@@ -74,6 +89,7 @@ __all__ = [
     "CapabilityPolicyError",
     "ContradictionError",
     "DesignValidationError",
+    "DiagnosticParseError",
     "FlowError",
     "GenerationConfigError",
     "GenerationError",
@@ -158,3 +174,15 @@ class KernelIntegrityError(GenerationError):
     `backend/mql5/kernel/` source of truth — raised by both
     `scaffold_project()` (initial copy) and every `run_generation_loop()`
     iteration's re-verification pass."""
+
+
+class DiagnosticParseError(FlowError):
+    """A raw diagnostic-mode log's text does not match this codebase's
+    own `RTB|<version>|<event>|<payload>` emission contract (change
+    `rtb-flow-generation-front`, Slice 3, `rtb.flow.diagnostics`) --
+    a line carrying the `RTB|` marker but not the 4-field shape, a
+    kernel-version mismatch, a payload-grammar violation (a `;`-segment
+    with no `=`, or a duplicate key within one payload), or a
+    `SIGNAL_EVAL` record missing/malformed one of its six reserved keys
+    or carrying a non-numeric extra key. A SIBLING of `GenerationError`,
+    not a subclass -- see this module's own docstring for why."""

@@ -1,0 +1,253 @@
+"""Traceability (change `rtb-flow-generation-front`, Slice 3, design §
+"Traceability").
+
+Links every design requirement (entry/exit signal description, the
+risk rule, execution timing, each `acceptance_example`) to its
+implementation evidence (which `StaticCheckCode`s passed, which
+`ExampleVerdict`/`SemanticOutcome`, which `SignalEvalRecord.sequence`
+numbers back it) and writes `traceability.json` deterministically -- no
+clock, no randomness -- same discipline as `rtb.flow.generation`'s own
+`manifest.json`.
+
+`evidence` (the pre-existing REQUIRED string field on `TraceabilityEntry`)
+stays a short human-readable one-line summary for every row; the
+additive structured fields (`static_check_codes`/`semantic_verdict`/
+`verification_record_ids`) are the machine-consumable projection of the
+SAME fact -- never a second source of truth that could disagree with
+`evidence`.
+
+See `rtb.flow.semantics`'s own module docstring for why
+`SemanticEvaluation` carries two fields (`records`,
+`example_matched_sequences`) beyond the four the design's code block
+literally shows -- this module reads them directly rather than
+recomputing anything `evaluate_semantics()` already computed."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from rtb.flow.models import PositionSizingMode, StrategyDesign, TraceabilityEntry
+from rtb.flow.semantics import (
+    ANTI_LOOKAHEAD_VIOLATION_PREFIX,
+    RISK_SIZING_VIOLATION_PREFIX,
+    ExampleVerdict,
+    SemanticEvaluation,
+)
+from rtb.flow.staticcheck import StaticCheckReport, StaticSeverity
+
+__all__ = ["build_traceability_entries", "write_traceability"]
+
+# Every STATIC code touching the trade/position/input contract (design
+# § "Traceability", requirement-row table, `signals.entry_description`/
+# `signals.exit_description` rows) -- `static_check_codes` on those two
+# rows is the subset of this set that produced NO `fail`-severity
+# finding (i.e. "every passing STATIC code").
+_TRADE_INPUT_STATIC_CODES: tuple[str, ...] = (
+    "TRADE_BYPASS",
+    "POSITION_BYPASS",
+    "INPUT_MISSING",
+    "INPUT_TYPE_MISMATCH",
+    "INPUT_EXTRA",
+    "RESERVED_INPUT_MISSING",
+)
+
+_NEWBAR_GATE_CODE = "NEWBAR_GATE_MISSING"
+
+# `ANTI_LOOKAHEAD_VIOLATION_PREFIX`/`RISK_SIZING_VIOLATION_PREFIX` --
+# imported above from `rtb.flow.semantics`, the single source of truth
+# for these message-prefix tags (see that module's `_check_*` helpers)
+# -- used here purely to CLASSIFY which structural-check category
+# fired, never to re-derive the violation's own truth (the loop's
+# gating decision already happened via `semantic_evaluation.outcome`;
+# this is forensics/reporting only).
+
+
+def _passing_codes(
+    static_report: StaticCheckReport, relevant_codes: tuple[str, ...]
+) -> tuple[str, ...]:
+    failed = {
+        finding.code.value
+        for finding in static_report.findings
+        if finding.severity is StaticSeverity.FAIL
+    }
+    return tuple(code for code in relevant_codes if code not in failed)
+
+
+def _entry_exit_record_ids(evaluation: SemanticEvaluation) -> tuple[int, ...]:
+    return tuple(
+        record.sequence for record in evaluation.records if record.signal.value != "none"
+    )
+
+
+def _risk_record_ids(evaluation: SemanticEvaluation) -> tuple[int, ...]:
+    return tuple(record.sequence for record in evaluation.records if record.lot > 0.0)
+
+
+def _all_record_ids(evaluation: SemanticEvaluation) -> tuple[int, ...]:
+    return tuple(record.sequence for record in evaluation.records)
+
+
+def _risk_semantic_verdict(design: StrategyDesign, evaluation: SemanticEvaluation) -> str:
+    """"VERIFIED"/"REFUTED"/"NOT_CHECKED" per the risk-sizing structural
+    check SPECIFICALLY (design § "Traceability", risk row) -- not the
+    whole-design `SemanticOutcome`. `NOT_CHECKED` when there is nothing
+    for the check to have evaluated: a `fixed_cash_risk` design with
+    neither `min_lot` nor `max_lot` declared, or zero `lot > 0` records
+    observed."""
+    risk = design.risk
+    if (
+        risk.mode is PositionSizingMode.FIXED_CASH_RISK
+        and risk.min_lot is None
+        and risk.max_lot is None
+    ):
+        return "NOT_CHECKED"
+    if not _risk_record_ids(evaluation):
+        return "NOT_CHECKED"
+    if any(
+        message.startswith(RISK_SIZING_VIOLATION_PREFIX)
+        for message in evaluation.structural_violations
+    ):
+        return "REFUTED"
+    return "VERIFIED"
+
+
+def _anti_lookahead_semantic_verdict(design: StrategyDesign, evaluation: SemanticEvaluation) -> str:
+    """"VERIFIED"/"REFUTED"/"NOT_CHECKED" for the anti-lookahead
+    structural check specifically (design § "Traceability", execution
+    row). `NOT_CHECKED` when `evaluate_on != closed_bar` (documented
+    non-goal) or zero records were observed at all."""
+    if design.execution.evaluate_on.value != "closed_bar":
+        return "NOT_CHECKED"
+    if not evaluation.records:
+        return "NOT_CHECKED"
+    if any(
+        message.startswith(ANTI_LOOKAHEAD_VIOLATION_PREFIX)
+        for message in evaluation.structural_violations
+    ):
+        return "REFUTED"
+    return "VERIFIED"
+
+
+def _example_evidence(verdict: ExampleVerdict, matched_ids: tuple[int, ...]) -> str:
+    if verdict is ExampleVerdict.UNCHECKED:
+        return "no acceptance evidence requested (prose-only example)"
+    if verdict is ExampleVerdict.NOT_OBSERVED:
+        return "0 matching bar(s) observed for this example's declared conditions"
+    if verdict is ExampleVerdict.VERIFIED:
+        return f"{len(matched_ids)}/{len(matched_ids)} matching bar(s) verified the expected signal"
+    return (
+        f"{len(matched_ids)} matching bar(s) observed; at least one contradicted the "
+        "expected signal"
+    )
+
+
+def build_traceability_entries(
+    design: StrategyDesign,
+    *,
+    static_report: StaticCheckReport,
+    semantic_evaluation: SemanticEvaluation,
+) -> tuple[TraceabilityEntry, ...]:
+    """Build one `TraceabilityEntry` per requirement row (design §
+    "Traceability", requirement-row table): `signals.entry_description`,
+    `signals.exit_description`, the risk rule, execution timing, and
+    each `acceptance_examples[i]`. Pure, no IO -- `write_traceability()`
+    is the separate IO step."""
+    entries: list[TraceabilityEntry] = []
+
+    passing_trade_input_codes = _passing_codes(static_report, _TRADE_INPUT_STATIC_CODES)
+    entry_exit_ids = _entry_exit_record_ids(semantic_evaluation)
+    overall_outcome = semantic_evaluation.outcome.value
+
+    entries.append(
+        TraceabilityEntry(
+            requirement=design.signals.entry_description,
+            code_ref="signals.entry",
+            evidence=(
+                f"{overall_outcome}: {len(passing_trade_input_codes)} static check(s) passed "
+                f"for the trade/position/input contract; {len(entry_exit_ids)} SIGNAL_EVAL "
+                "record(s) with a non-none signal observed"
+            ),
+            static_check_codes=passing_trade_input_codes,
+            semantic_verdict=overall_outcome,
+            verification_record_ids=entry_exit_ids,
+        )
+    )
+    entries.append(
+        TraceabilityEntry(
+            requirement=design.signals.exit_description,
+            code_ref="signals.exit",
+            evidence=(
+                f"{overall_outcome}: {len(passing_trade_input_codes)} static check(s) passed "
+                f"for the trade/position/input contract; {len(entry_exit_ids)} SIGNAL_EVAL "
+                "record(s) with a non-none signal observed"
+            ),
+            static_check_codes=passing_trade_input_codes,
+            semantic_verdict=overall_outcome,
+            verification_record_ids=entry_exit_ids,
+        )
+    )
+
+    risk_ids = _risk_record_ids(semantic_evaluation)
+    risk_verdict = _risk_semantic_verdict(design, semantic_evaluation)
+    entries.append(
+        TraceabilityEntry(
+            requirement=f"risk.mode={design.risk.mode.value}",
+            code_ref="risk",
+            evidence=(
+                f"{risk_verdict}: risk.mode={design.risk.mode.value}; {len(risk_ids)} "
+                "SIGNAL_EVAL record(s) with lot > 0 observed"
+            ),
+            static_check_codes=None,
+            semantic_verdict=risk_verdict,
+            verification_record_ids=risk_ids,
+        )
+    )
+
+    all_ids = _all_record_ids(semantic_evaluation)
+    newbar_gate_codes = _passing_codes(static_report, (_NEWBAR_GATE_CODE,))
+    execution_verdict = _anti_lookahead_semantic_verdict(design, semantic_evaluation)
+    entries.append(
+        TraceabilityEntry(
+            requirement=f"execution.evaluate_on={design.execution.evaluate_on.value}",
+            code_ref="execution.evaluate_on",
+            evidence=(
+                f"{execution_verdict}: execution.evaluate_on="
+                f"{design.execution.evaluate_on.value}; {len(all_ids)} SIGNAL_EVAL "
+                "record(s) observed"
+            ),
+            static_check_codes=newbar_gate_codes,
+            semantic_verdict=execution_verdict,
+            verification_record_ids=all_ids,
+        )
+    )
+
+    for example in design.acceptance_examples:
+        verdict = semantic_evaluation.example_verdicts[example.example_id]
+        matched_ids = semantic_evaluation.example_matched_sequences.get(example.example_id, ())
+        entries.append(
+            TraceabilityEntry(
+                requirement=f"{example.given} -> {example.expect}",
+                code_ref=example.example_id,
+                evidence=_example_evidence(verdict, matched_ids),
+                static_check_codes=None,
+                semantic_verdict=verdict.value,
+                verification_record_ids=matched_ids,
+            )
+        )
+
+    return tuple(entries)
+
+
+def write_traceability(project_dir: Path, entries: tuple[TraceabilityEntry, ...]) -> None:
+    """Write `project_dir/traceability.json` as a canonical JSON array
+    (design § "Traceability") -- `json.dumps([...], indent=2,
+    sort_keys=True)` over each entry's own `model_dump(mode="json")`.
+    No wall clock, no randomness -- byte-identical for identical
+    `entries`."""
+    payload = json.dumps(
+        [entry.model_dump(mode="json") for entry in entries],
+        indent=2,
+        sort_keys=True,
+    )
+    (Path(project_dir) / "traceability.json").write_text(payload, encoding="utf-8")

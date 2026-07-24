@@ -29,6 +29,7 @@ from rtb.flow.models import (
     SignalSpec,
     StrategyDesign,
     StrategyRequest,
+    TraceabilityEntry,
 )
 
 
@@ -367,3 +368,109 @@ class TestFieldSpecificValidation:
     def test_strategy_design_rejects_empty_acceptance_examples(self) -> None:
         with pytest.raises(ValidationError):
             _valid_design(acceptance_examples=())
+
+
+class TestAcceptanceExampleAdditiveExtension:
+    """Slice 3 (change `rtb-flow-generation-front`, design-slice3.md §
+    "Model extension") -- `AcceptanceExample` gains three optional
+    fields. Every EXISTING Slice 1 prose-only construction (the fixture
+    used throughout this file) must stay unchanged and green (regression
+    pin); new cases below cover the additive fields."""
+
+    def test_existing_prose_only_construction_is_unchanged(self) -> None:
+        example = AcceptanceExample(example_id="ex1", given="a given", expect="an expect")
+        assert example.example_id == "ex1"
+        assert example.given == "a given"
+        assert example.expect == "an expect"
+        assert example.conditions is None
+        assert example.expected_long_signal is None
+        assert example.expected_short_signal is None
+        assert example.is_structured is False
+
+    def test_structured_example_round_trips_with_all_three_fields_set(self) -> None:
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="RSI drops below 30",
+            expect="opens long",
+            conditions={"rsi": 27.0, "close": 71.2},
+            expected_long_signal=True,
+            expected_short_signal=False,
+        )
+        assert example.conditions == {"rsi": 27.0, "close": 71.2}
+        assert example.expected_long_signal is True
+        assert example.expected_short_signal is False
+        assert example.is_structured is True
+
+    def test_conditions_without_any_expectation_is_rejected(self) -> None:
+        with pytest.raises(ValidationError):
+            AcceptanceExample(
+                example_id="ex1", given="g", expect="e", conditions={"rsi": 27.0}
+            )
+
+    def test_expectation_without_conditions_is_rejected(self) -> None:
+        with pytest.raises(ValidationError):
+            AcceptanceExample(
+                example_id="ex1", given="g", expect="e", expected_long_signal=True
+            )
+
+    def test_empty_dict_conditions_is_rejected(self) -> None:
+        with pytest.raises(ValidationError):
+            AcceptanceExample(
+                example_id="ex1",
+                given="g",
+                expect="e",
+                conditions={},
+                expected_long_signal=True,
+            )
+
+    def test_structured_example_json_round_trip(self) -> None:
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"rsi": 27.0},
+            expected_long_signal=True,
+        )
+        rebuilt = AcceptanceExample.model_validate_json(example.model_dump_json())
+        assert rebuilt == example
+
+
+class TestTraceabilityEntryAdditiveExtension:
+    """Slice 3 -- `TraceabilityEntry` gains three optional fields. Every
+    EXISTING Slice 1/2 schema-only construction stays valid unchanged."""
+
+    def test_existing_schema_only_construction_is_unchanged(self) -> None:
+        entry = TraceabilityEntry(
+            requirement="entry signal", code_ref="signals.entry", evidence="n/a"
+        )
+        assert entry.requirement == "entry signal"
+        assert entry.code_ref == "signals.entry"
+        assert entry.evidence == "n/a"
+        assert entry.static_check_codes is None
+        assert entry.semantic_verdict is None
+        assert entry.verification_record_ids is None
+
+    def test_structured_entry_round_trips_with_all_three_fields_set(self) -> None:
+        entry = TraceabilityEntry(
+            requirement="entry signal",
+            code_ref="signals.entry",
+            evidence="VERIFIED: 2 static check(s) passed",
+            static_check_codes=("TRADE_BYPASS", "POSITION_BYPASS"),
+            semantic_verdict="VERIFIED",
+            verification_record_ids=(1, 2, 3),
+        )
+        assert entry.static_check_codes == ("TRADE_BYPASS", "POSITION_BYPASS")
+        assert entry.semantic_verdict == "VERIFIED"
+        assert entry.verification_record_ids == (1, 2, 3)
+
+    def test_structured_entry_json_round_trip(self) -> None:
+        entry = TraceabilityEntry(
+            requirement="entry signal",
+            code_ref="signals.entry",
+            evidence="n/a",
+            static_check_codes=("TRADE_BYPASS",),
+            semantic_verdict="NOT_APPLICABLE",
+            verification_record_ids=(),
+        )
+        rebuilt = TraceabilityEntry.model_validate_json(entry.model_dump_json())
+        assert rebuilt == entry
