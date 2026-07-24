@@ -1,0 +1,613 @@
+# Design — RTB-Flow generation front, Slice 3 (semantic verification + traceability)
+
+> Scope: Slice 3 ONLY (see proposal.md). Builds on the shipped Slice 1 contract
+> (`rtb.flow.models`/`validator`/`errors`) and the shipped Slice 2 bounded
+> generation loop (`rtb.flow.generation`/`deps`/`staticcheck`/`adapters`).
+> Adds a fifth, terminal loop stage — SEMANTIC — driven by LOG-REPLAY over
+> diagnostic-mode `Signal_Log` evidence (`backend/mql5/kernel/SignalLogger.mqh`,
+> unmodified). No MQL5 authored in this slice; no MCP tools; no
+> `strategy_designs` table; no candidate-machine change; migrations 001-014
+> stay byte-identical.
+
+## Honesty / open tension #1 (proposal.md, "Open tensions") — resolution for this slice
+
+Log-replay semantic verification credibly proves ONE subset: a closed-bar
+indicator-condition assertion the diagnostic log genuinely observed during a
+concrete backtest window (e.g. "when RSI(14)≈27 and close>EMA(14), the emitted
+signal is `long`"). It does **not**, and cannot, prove anything about
+stateful/event-driven/multi-timeframe/`iCustom`-composed logic whose behavior
+depends on history the log-replay comparator has no model of — those designs
+fall back to structural (Slice 2 static) + smoke coverage, and their
+`acceptance_examples` surface honestly as `NOT_OBSERVED` (the condition never
+occurred in the diagnostic window) or `UNCHECKED` (the example carries no
+machine-checkable fields at all — still Slice 1's prose-only shape).
+
+**The verdict lattice below is built so the overall result can never read as
+"verified" unless something was actually, positively observed to match.**
+Absence of counter-evidence is never treated as evidence. See "Verdict
+lattice" below for the exact rule; see "Architecture Decisions" for why
+`NOT_APPLICABLE` (a design that supplied zero structured examples) is kept
+distinct from `INCONCLUSIVE` (a design that supplied structured examples but
+none of them fired in the observed window) — the two look similar but must
+never be reported, logged, or gated identically.
+
+## Technical Approach
+
+Four new pure, offline-testable pieces under `rtb.flow`, plus one additive
+model extension and one new loop stage:
+
+1. **Diagnostic-log parser** (`diagnostics.py`) — turns the raw text a
+   diagnostic-mode backtest printed (via `Signal_Log`) into typed,
+   deterministically-ordered `DiagnosticRecord`s, then a narrower typed view,
+   `SignalEvalRecord`, for the one event type this slice defines a payload
+   contract for (`SIGNAL_EVAL`). Fail-closed on any line that carries the
+   `RTB|` marker but does not fully match the 4-field shape, and on any
+   kernel-version mismatch — mirrors `rtb.tester.report.parse_report()`'s own
+   "never return a partial result" discipline.
+2. **Semantic comparator + verdict lattice** (`semantics.py`) — pure
+   evaluation of a `StrategyDesign`'s `acceptance_examples` and three
+   design-wide structural invariants (anti-lookahead, own-position bound,
+   risk-sizing consistency) against the parsed `SignalEvalRecord`s. Returns
+   DATA (`SemanticEvaluation`), never raises for a "the design failed
+   verification" outcome — mirrors `staticcheck.py`'s own
+   findings-are-data discipline.
+3. **Traceability** (`traceability.py`) — links every design requirement
+   (entry/exit signal description, the risk rule, each `acceptance_example`)
+   to its implementation evidence (which `StaticCheckCode`s passed, which
+   `ExampleVerdict`/`SemanticOutcome`, which `DiagnosticRecord.sequence`
+   numbers back it) and writes `traceability.json` deterministically (no
+   clock, no randomness — same discipline as `generation.py`'s
+   `manifest.json`).
+4. **Model extension** (`models.py`, additive) — `AcceptanceExample` gains
+   three optional fields (`conditions`, `expected_long_signal`,
+   `expected_short_signal`); `TraceabilityEntry` gains three optional fields
+   (`static_check_codes`, `semantic_verdict`, `verification_record_ids`).
+   Both extensions are pure-additive: every existing prose-only
+   `AcceptanceExample`/schema-only `TraceabilityEntry` construction from
+   Slice 1/2 remains valid, unchanged, and green.
+5. **Loop wiring** (`generation.py`/`deps.py`, additive) — a fifth stage,
+   `GenerationStage.SEMANTIC`, runs after SMOKE, driven through a new
+   `diagnostic_backtest_fn` seam on `GenerationDeps` and a new
+   `max_semantic_repairs` cap on `GenerationLimits`. `REFUTED`/`INCONCLUSIVE`
+   feed repair feedback exactly like a STATIC/SMOKE failure; `VERIFIED`/
+   `NOT_APPLICABLE` let the attempt proceed to success.
+
+## File Layout
+
+| File | Action | Description |
+|---|---|---|
+| `backend/src/rtb/flow/diagnostics.py` | Create | `parse_diagnostic_log()`, `extract_signal_evals()`, `DiagnosticRecord`, `SignalEvalRecord`, `SignalDecision` |
+| `backend/src/rtb/flow/semantics.py` | Create | `evaluate_semantics()`, `ExampleVerdict`, `SemanticOutcome`, `SemanticEvaluation`, structural checks |
+| `backend/src/rtb/flow/traceability.py` | Create | `build_traceability_entries()`, `write_traceability()` |
+| `backend/src/rtb/flow/models.py` | Modify | `AcceptanceExample`/`TraceabilityEntry` additive extensions (below) |
+| `backend/src/rtb/flow/errors.py` | Modify | Add `DiagnosticParseError(FlowError)` |
+| `backend/src/rtb/flow/deps.py` | Modify | Add `DiagnosticBacktestFn`, `GenerationDeps.diagnostic_backtest_fn`, `GenerationLimits.max_semantic_repairs` |
+| `backend/src/rtb/flow/generation.py` | Modify | Add `GenerationStage.SEMANTIC`; wire the stage into `run_generation_loop()` |
+| `backend/src/rtb/flow/adapters.py` | Modify | Add `make_real_diagnostic_fn()` (gated, unexecuted; log-location documented as an Open Question) |
+| `backend/src/rtb/flow/__init__.py` | Modify | Re-export new public names |
+| `backend/tests/test_flow_models.py` | Modify | Additive-extension tests; existing prose-only tests untouched and must stay green |
+| `backend/tests/test_flow_diagnostics.py` | Create | Parser contract tests (below) |
+| `backend/tests/test_flow_semantics.py` | Create | Verdict-lattice + structural-check tests |
+| `backend/tests/test_flow_traceability.py` | Create | Deterministic byte-stable output tests |
+| `backend/tests/test_flow_generation.py` | Modify | Update every existing `GenerationDeps`/`GenerationLimits` construction call site (new required fields); add SEMANTIC-stage loop tests |
+| `backend/tests/test_flow_generation_live.py` | Modify | Gated live test also constructs `make_real_diagnostic_fn` (still skipped) |
+| `backend/tests/fixtures/diagnostics/*.log` | Create | Canned raw diagnostic-log text fixtures (good, version-mismatched, malformed, lookahead-violating, ownership-violating, risk-violating) |
+
+No file under `backend/src/rtb/campaign/`, `rtb/storage/` (migrations
+001-014), `rtb/permissions/`, or `rtb/mcp/` is touched. No `.mqh`/`.mq5` is
+authored or modified — `SignalLogger.mqh`'s emission contract
+(`RTB|<version>|<event>|<payload>` via `PrintFormat`, no-op unless
+`ctx.diagnostic`) is consumed exactly as shipped.
+
+## Diagnostic-log parser (`diagnostics.py`)
+
+### Line recognition (tolerant of MT5's own log-line prefix)
+
+A real MT5 Journal/tester log line is not bare — MT5 itself prepends a
+timestamp/thread column before any `Print()`/`PrintFormat()` payload, e.g.
+`2024.01.02 10:00:05.123   Core 1   RTB|1.0.0|SIGNAL_EVAL|...`. The parser
+therefore does not anchor `^RTB\|`; instead, for every line in the raw log
+text:
+
+- If the literal substring `"RTB|"` does **not** appear anywhere in the line,
+  the line is ordinary Journal noise (compiler banners, tester progress,
+  broker messages, …) and is silently skipped — this parser only ever
+  interprets lines this codebase's own kernel wrote.
+- If `"RTB|"` **does** appear, the remainder of the line from that point
+  onward MUST match `RTB\|([^|]*)\|([^|]*)\|(.*)` (version, event, payload —
+  `payload` is greedy-to-end-of-line, so a payload value itself containing a
+  literal `|` is still captured whole, never truncated). A line that carries
+  the marker but does not match — e.g. MT5 wrapped/truncated a very long
+  `Print()` line — raises `DiagnosticParseError` immediately. **Fail-closed,
+  never silently dropped**: the design's own wording ("fail-closed on
+  malformed... lines") is deliberately stronger than "best-effort ignore".
+- The matched `version` group is compared against a caller-supplied
+  `expected_kernel_version` (the loop passes the same value
+  `_read_kernel_version()` already computes for hash-pinning). A mismatch
+  raises `DiagnosticParseError` — a stale/tampered kernel copy must never be
+  silently treated as evidence, and (Slice 2's `_verify_kernel_integrity()`
+  already catches file-content drift, so this is defense-in-depth on the
+  narrower "the emitted marker itself disagrees" case).
+
+### Payload grammar
+
+`key1=value1;key2=value2;...` — segments split on `;`, each split on the
+FIRST `=` (`maxsplit=1`, so a value containing `=` is preserved whole). A
+segment with no `=` at all, or a key repeated within one payload, raises
+`DiagnosticParseError` (ambiguous — never silently keeps the first or last
+occurrence).
+
+```python
+@dataclass(frozen=True, slots=True)
+class DiagnosticRecord:
+    sequence: int                  # 1-based order among RTB-marked lines only
+    event: str                     # e.g. "SIGNAL_EVAL" — caller-defined, unvalidated here
+    fields: Mapping[str, str]      # raw key -> value, insertion order preserved
+
+def parse_diagnostic_log(text: str, *, expected_kernel_version: str) -> tuple[DiagnosticRecord, ...]: ...
+```
+
+Pure, no IO, no clock — `parse_diagnostic_log()` takes already-read text
+(the caller, e.g. the real adapter, does the actual file/log read).
+
+### `SIGNAL_EVAL` — the one payload contract this slice defines
+
+This is the evidence contract generated logic **must** emit for
+log-replay verification to have anything to check — the exact string keys a
+future generator (Slice 4) must call `Signal_Log(ctx, "SIGNAL_EVAL", ...)`
+with. **Not enforced by a new `staticcheck.py` rule in this slice** (the
+proposal explicitly defers that); a candidate that never emits `SIGNAL_EVAL`
+lines simply produces zero `SignalEvalRecord`s, and every structured example
+degrades to `NOT_OBSERVED` (see "Verdict lattice").
+
+Reserved keys (every `SIGNAL_EVAL` payload MUST carry exactly these, plus
+zero or more indicator-reading keys):
+
+| Key | Type | Meaning |
+|---|---|---|
+| `bar_time` | string | The evaluated bar's `TimeToString`-shaped time (opaque to the parser; carried through as-is) |
+| `shift` | int | The buffer shift used to read every indicator value this evaluation reports — the anti-lookahead evidence |
+| `signal` | `none`\|`long`\|`short` | The decision this evaluation reached |
+| `own_count` | int (`>=0`) | `Ownership_CountOwn()`'s result at evaluation time |
+| `max_positions` | int (`>=1`) | The `ctx.max_positions` value actually in effect (cross-checked against `design.execution.max_positions` — see "Structural checks") |
+| `lot` | float (`>=0`) | The computed lot for this evaluation (`0.0` is `RiskSizing.mqh`'s own documented "do not trade" sentinel, not necessarily a defect) |
+
+Every OTHER key in the payload (e.g. `rsi=27.4;close=71.20;ema=70.80`) is
+read as an indicator/condition reading and parsed as `float` — a non-numeric
+extra key is `DiagnosticParseError` (fail-closed: this contract has no
+concept of a free-text extra field on a `SIGNAL_EVAL` line).
+
+```python
+class SignalDecision(StrEnum):
+    NONE = "none"
+    LONG = "long"
+    SHORT = "short"
+
+@dataclass(frozen=True, slots=True)
+class SignalEvalRecord:
+    sequence: int
+    bar_time: str
+    shift: int
+    signal: SignalDecision
+    own_count: int
+    max_positions: int
+    lot: float
+    conditions: Mapping[str, float]   # every non-reserved key, as float
+
+def extract_signal_evals(records: tuple[DiagnosticRecord, ...]) -> tuple[SignalEvalRecord, ...]: ...
+```
+
+`extract_signal_evals()` filters to `event == "SIGNAL_EVAL"`, preserves each
+record's original `sequence` (so a `SignalEvalRecord.sequence` still
+cross-references the full raw log for forensics/traceability), and raises
+`DiagnosticParseError` on any reserved-key missing/malformed or non-numeric
+extra key. Non-`SIGNAL_EVAL` events are silently skipped by this function
+(they exist in the raw `DiagnosticRecord` stream for future extension, e.g. a
+later `POSITION_EVENT`/`ERROR` event type; this slice defines and consumes
+only `SIGNAL_EVAL`).
+
+## Verdict lattice (`semantics.py`)
+
+### Per-example verdict
+
+```python
+class ExampleVerdict(StrEnum):
+    VERIFIED = "VERIFIED"          # every matching bar's signal matched every asserted direction
+    REFUTED = "REFUTED"            # at least one matching bar's signal contradicted an asserted direction
+    NOT_OBSERVED = "NOT_OBSERVED"  # structured, but its conditions never matched any observed bar
+    UNCHECKED = "UNCHECKED"        # prose-only (no conditions/expectation) — Slice 1 shape, not machine-checkable
+```
+
+An example is **structured** iff `conditions is not None` (which the new
+model cross-validator, below, guarantees implies at least one of
+`expected_long_signal`/`expected_short_signal` is also set, and vice versa —
+a half-specified example is rejected at the SHAPE layer, never reaches this
+evaluator ambiguous). For a structured example: a bar "matches" when every
+`conditions` key's value is within tolerance of the bar's own
+`SignalEvalRecord.conditions[key]` (see "Condition matching tolerance"); a
+key the example declares that no observed bar ever carries at all also
+counts as "no match" for that bar (never a crash — `dict.get` with a
+sentinel). Verdict: `NOT_OBSERVED` if zero bars match; else `REFUTED` if ANY
+matching bar contradicts an asserted direction (`(bar.signal == LONG) !=
+expected_long_signal` when `expected_long_signal` is set; symmetrically for
+short); else `VERIFIED`. Fail-closed choice: **one** contradicting matching
+bar refutes the whole example — a design does not get to explain away a
+counter-example by pointing at other bars that happened to agree.
+
+### Structural checks (design-wide, independent of any one example)
+
+Run once over every `SignalEvalRecord`, regardless of whether the design
+declared any structured example at all — these use the log's own reserved
+keys, not `acceptance_examples`:
+
+1. **Anti-lookahead**: only when `design.execution.evaluate_on ==
+   closed_bar`. Any record with `shift < 1` is a violation (the design says
+   "evaluate on the closed bar" but the emitted evidence shows a decision
+   made off the still-forming bar — the exact lookahead bug this check
+   exists to catch). No-op (vacuously fine) when `evaluate_on == tick` —
+   documented non-goal, mirrors Slice 1 validator's own tick non-goal.
+2. **Own-position bound**: any record with `own_count > max_positions`
+   (kernel-reported bound violated) OR `record.max_positions !=
+   design.execution.max_positions` (the emitted telemetry disagrees with the
+   design's own declared cap — evidence `InpMaxPositions` was not correctly
+   wired to `ctx.max_positions`) is a violation.
+3. **Risk-sizing consistency**: only evaluated on records with `lot > 0`
+   (`lot == 0.0` is `RiskSizing.mqh`'s own fail-closed "do not trade"
+   sentinel — never itself a violation). `mode == fixed_lot`: `lot` must
+   equal `design.risk.fixed_lot` within tolerance. `mode ==
+   fixed_cash_risk`: `lot` must satisfy `design.risk.min_lot <= lot <=
+   design.risk.max_lot` wherever those bounds are declared (an undeclared
+   bound is not checked — `PositionSizing.min_lot`/`max_lot` are optional
+   clamps, not implied values).
+
+Any structural violation produces one human-readable message string; the
+messages feed repair feedback exactly like `StaticFinding` messages do.
+
+### Overall verdict — `SemanticOutcome`
+
+```python
+class SemanticOutcome(StrEnum):
+    VERIFIED = "VERIFIED"                # >=1 example VERIFIED, 0 REFUTED, 0 structural violations
+    REFUTED = "REFUTED"                  # >=1 example REFUTED, or any structural violation
+    INCONCLUSIVE = "INCONCLUSIVE"        # >=1 structured example exists; none VERIFIED, none REFUTED
+                                          #   (every structured example is NOT_OBSERVED)
+    NOT_APPLICABLE = "NOT_APPLICABLE"    # zero structured examples anywhere (every example UNCHECKED)
+```
+
+Combination order (first match wins — `REFUTED` always dominates, exactly
+the fail-closed contract the proposal demands):
+
+1. Any structural violation, OR any example verdict `REFUTED` → `REFUTED`.
+2. Else, any example verdict `VERIFIED` → `VERIFIED`.
+3. Else, at least one example is structured (i.e. not every example is
+   `UNCHECKED`) → `INCONCLUSIVE`.
+4. Else (every example `UNCHECKED`) → `NOT_APPLICABLE`.
+
+```python
+@dataclass(frozen=True, slots=True)
+class SemanticEvaluation:
+    outcome: SemanticOutcome
+    example_verdicts: Mapping[str, ExampleVerdict]   # example_id -> verdict
+    structural_violations: tuple[str, ...]
+    records_observed: int
+
+def evaluate_semantics(design: StrategyDesign, records: tuple[SignalEvalRecord, ...]) -> SemanticEvaluation: ...
+```
+
+Pure, deterministic, no IO. `example_verdicts` iterates
+`design.acceptance_examples` in declared order (dict insertion order is
+therefore deterministic too).
+
+### Condition-matching tolerance
+
+Module constants in `semantics.py` (mirrors `validator.py`'s own
+"caps as module constants" precedent):
+
+```python
+_CONDITION_ABSOLUTE_TOLERANCE = 1e-6
+_CONDITION_RELATIVE_TOLERANCE = 0.01   # 1%
+```
+
+A condition key matches iff `abs(actual - expected) <= max
+(_CONDITION_ABSOLUTE_TOLERANCE, _CONDITION_RELATIVE_TOLERANCE *
+abs(expected))`. `acceptance_examples` are hand-authored approximate
+scenario descriptions ("RSI around 27"), not an exact-replay assertion — a
+1% relative band is a deliberately conservative starting point, flagged in
+"Open Questions" as needing real-market validation once the gated live path
+is ever exercised.
+
+## Traceability (`traceability.py`)
+
+```python
+def build_traceability_entries(
+    design: StrategyDesign,
+    *,
+    static_report: StaticCheckReport,
+    semantic_evaluation: SemanticEvaluation,
+) -> tuple[TraceabilityEntry, ...]: ...
+
+def write_traceability(project_dir: Path, entries: tuple[TraceabilityEntry, ...]) -> None: ...
+```
+
+One entry per requirement row, each carrying the NEW additive
+`TraceabilityEntry` fields (below) rather than encoding everything into the
+single `evidence` string:
+
+| Requirement (`requirement`) | `code_ref` | `static_check_codes` | `semantic_verdict` | `verification_record_ids` |
+|---|---|---|---|---|
+| `signals.entry_description` | `"signals.entry"` | every passing STATIC code touching trade/position/input contract (`TRADE_BYPASS`, `POSITION_BYPASS`, `INPUT_*`, …) | `SemanticOutcome` value | every `SignalEvalRecord.sequence` with `signal != none` |
+| `signals.exit_description` | `"signals.exit"` | same static codes | `SemanticOutcome` value | same set |
+| the risk rule (`risk.mode`) | `"risk"` | `None` (no dedicated static code) | `"VERIFIED"`/`"REFUTED"`/`"NOT_CHECKED"` per the risk-sizing structural check specifically (not the whole-design outcome) | every `sequence` with `lot > 0` |
+| execution timing (`execution.evaluate_on`) | `"execution.evaluate_on"` | `NEWBAR_GATE_MISSING` (pass/absence) | anti-lookahead structural-check result | every `sequence` |
+| each `acceptance_examples[i]` | `example_id` | `None` | that example's own `ExampleVerdict` | the matching bars' `sequence`s (empty tuple for `NOT_OBSERVED`/`UNCHECKED`) |
+
+`evidence` (the pre-existing REQUIRED string field) stays a short
+human-readable one-line summary for every row (e.g. `"3/3 matching bars
+verified long signal"`, `"no acceptance evidence requested (prose-only
+example)"`) — the new fields are the machine-consumable projection of the
+same fact, additive, never a second source of truth that could disagree with
+`evidence`.
+
+`write_traceability()` writes `project_dir/traceability.json` as a canonical
+JSON array (`model_dump_json` per entry, joined via
+`json.dumps([...], indent=2, sort_keys=True)` over each entry's own
+`model_dump(mode="json")`) — no wall clock, no randomness, byte-identical for
+identical `(design, static_report, semantic_evaluation)` inputs, same
+determinism bar as `manifest.json`.
+
+## Model extension (`models.py`, additive)
+
+```python
+class AcceptanceExample(BaseModel):
+    model_config = _MODEL_CONFIG
+    example_id: str
+    given: str
+    expect: str
+    conditions: Mapping[str, float] | None = None
+    expected_long_signal: bool | None = None
+    expected_short_signal: bool | None = None
+
+    @field_validator("conditions")
+    @classmethod
+    def _conditions_nonempty_when_present(cls, value): ...   # None OR non-empty dict; empty dict rejected
+
+    @model_validator(mode="after")
+    def _check_structured_consistency(self) -> AcceptanceExample:
+        structured_intent = self.expected_long_signal is not None or self.expected_short_signal is not None
+        if self.conditions is not None and not structured_intent:
+            raise ValueError(...)   # conditions without any expectation is meaningless
+        if structured_intent and self.conditions is None:
+            raise ValueError(...)   # an expectation with nothing to locate matching bars by
+        return self
+
+    @property
+    def is_structured(self) -> bool:
+        return self.conditions is not None
+```
+
+Every existing Slice 1 `AcceptanceExample(example_id=..., given=...,
+expect=...)` construction stays valid unchanged (all three new fields
+default `None`, `is_structured` is `False`, evaluator reports `UNCHECKED`).
+
+```python
+class TraceabilityEntry(BaseModel):
+    model_config = _MODEL_CONFIG
+    requirement: str
+    code_ref: str
+    evidence: str
+    static_check_codes: tuple[str, ...] | None = None
+    semantic_verdict: str | None = None
+    verification_record_ids: tuple[int, ...] | None = None
+```
+
+Same additive discipline — every existing Slice 1 `TraceabilityEntry(...)`
+construction (schema-only, unpopulated in Slice 1/2) stays valid unchanged.
+
+Non-goal, documented (matches the honesty section): the model layer does
+**not** attempt to cross-validate `conditions`' keys against
+`design.parameters`/`signals` prose — that would require NLP the design
+deliberately never does; `conditions` keys are free-form strings the
+comparator matches purely by name against whatever keys a `SignalEvalRecord`
+happens to carry.
+
+## Loop wiring (`deps.py` / `generation.py`)
+
+### `deps.py` — new seam + cap (breaking, deliberate — see "Architecture Decisions")
+
+```python
+# ex5_path -> raw diagnostic-log text (already read; NOT a file path)
+DiagnosticBacktestFn = Callable[[Path], str]
+
+@dataclass(frozen=True, slots=True)
+class GenerationDeps:
+    generate_mq5_fn: GenerateMq5Fn
+    compile_fn: CompileProjectFn
+    smoke_fn: SmokeBacktestFn
+    diagnostic_backtest_fn: DiagnosticBacktestFn   # NEW, required — no default (same discipline as the other three)
+
+@dataclass(frozen=True, slots=True)
+class GenerationLimits:
+    max_code_attempts: int
+    max_compile_repairs: int
+    max_static_repairs: int
+    max_smoke_repairs: int
+    max_semantic_repairs: int   # NEW, required, __post_init__ guard: real int, >= 0
+```
+
+### `generation.py` — the fifth stage
+
+```python
+class GenerationStage(StrEnum):
+    STRUCTURAL = "structural"
+    COMPILE = "compile"
+    STATIC = "static"
+    SMOKE = "smoke"
+    SEMANTIC = "semantic"   # NEW — `dict.fromkeys(GenerationStage, 0)` for `repairs` needs no code change
+```
+
+Stage order, appended after the existing SMOKE branch, before the SUCCESS
+`return`:
+
+```
+SEMANTIC:
+    raw_log = deps.diagnostic_backtest_fn(ex5_path)   # a SEPARATE backtest
+                                                       # run from smoke_fn's —
+                                                       # see Architecture
+                                                       # Decisions for why
+    try:
+        records = parse_diagnostic_log(raw_log, expected_kernel_version=kernel_version)
+        signal_evals = extract_signal_evals(records)
+    except DiagnosticParseError as exc:
+        if repairs[GenerationStage.SEMANTIC] >= limits.max_semantic_repairs:
+            return _fail(GenerationStage.SEMANTIC)
+        _repair(GenerationStage.SEMANTIC, (str(exc),))
+        continue
+
+    evaluation = evaluate_semantics(design, signal_evals)
+    (project_dir / "diagnostic_log.txt").write_text(raw_log, encoding="utf-8")  # forensics, every attempt
+
+    if evaluation.outcome in (SemanticOutcome.REFUTED, SemanticOutcome.INCONCLUSIVE):
+        if repairs[GenerationStage.SEMANTIC] >= limits.max_semantic_repairs:
+            return _fail(GenerationStage.SEMANTIC)
+        messages = evaluation.structural_violations + tuple(
+            f"{example_id}: {verdict.value}"
+            for example_id, verdict in evaluation.example_verdicts.items()
+        )
+        _repair(GenerationStage.SEMANTIC, messages)
+        continue
+
+    # evaluation.outcome in (VERIFIED, NOT_APPLICABLE) -> proceed to SUCCESS
+    entries = build_traceability_entries(design, static_report=static_report, semantic_evaluation=evaluation)
+    write_traceability(project_dir, entries)
+    ex5_sha256 = ...  # unchanged
+    ... SUCCESS, kind=GENERATED, as before ...
+```
+
+`static_report` (already computed by the existing STATIC stage earlier in
+the same attempt) is threaded forward to the traceability builder — no
+re-run of `run_static_checks()`.
+
+`DiagnosticParseError` is caught INSIDE the loop and converted into repair
+feedback (never propagated) — the parser is pure/no-IO, so any parse failure
+is inherently about the CONTENT the candidate's own generated code produced
+via `Signal_Log`, i.e. a candidate defect, exactly like a `StaticFinding` —
+never an environment/infrastructure fault (that class of error, if
+`diagnostic_backtest_fn`'s own internals raise one, is deliberately NOT
+special-cased here, mirroring `smoke_fn`'s own existing behavior: neither
+`CompileError`-shaped nor `CompileLaunchError`-shaped handling exists for
+`smoke_fn`'s internals today, so `diagnostic_backtest_fn` is treated
+consistently, not asymmetrically).
+
+`diagnostic_log.txt` is written on **every** attempt that reaches parseable
+SEMANTIC evidence (success or repair) — same "workspace kept for forensics"
+discipline `manifest.json` already establishes; a failed candidate's last
+diagnostic log is never silently discarded.
+
+## Real adapter seam (`adapters.py`) — gated, unexecuted
+
+```python
+def make_real_diagnostic_fn(approved: ApprovedTarget, *, symbol, period, from_date, to_date) -> DiagnosticBacktestFn: ...
+```
+
+Documented contract only (constructed solely by the gated
+`@pytest.mark.real_terminal` live test, never by default pytest, same
+discipline as `make_real_compile_fn`/`make_real_smoke_fn`): runs a backtest
+with `InpDiagnosticMode` forced `True` via `run_backtest(..., inputs=...)`,
+then must locate and read back whatever text MT5 actually wrote for that
+run's `Print()`/`PrintFormat()` output. **The exact log file location and
+encoding are NOT pinned by this design** — see "Open Questions"; this is
+deliberately the same kind of "adapter-local unknown, confirmed only when
+the gated live test is ever actually run" the Slice 2 design already
+accepted for relative-include resolution.
+
+## Sub-slicing
+
+Anticipated implementation size again exceeds ~800 lines (parser + evaluator
++ traceability + model/loop wiring + the accompanying fixture-driven test
+suites) — split into two commit-bounded units, same discipline as Slice 2:
+
+- **3a** (pure, self-contained, no loop change): `diagnostics.py`,
+  `semantics.py`, `traceability.py`, the `models.py` additive extension,
+  `errors.py`'s `DiagnosticParseError`, and their three dedicated test
+  files + diagnostic-log fixtures.
+- **3b** (depends on 3a): `deps.py`/`generation.py` wiring, `adapters.py`'s
+  `make_real_diagnostic_fn`, the `test_flow_generation.py`/
+  `test_flow_generation_live.py` updates (including updating every existing
+  Slice-2 `GenerationDeps`/`GenerationLimits` construction call site for the
+  two new required fields).
+
+## Architecture Decisions
+
+| Decision | Alternatives | Rationale |
+|---|---|---|
+| `NOT_APPLICABLE` kept distinct from `INCONCLUSIVE` | Collapse "no structured examples" into `INCONCLUSIVE` too | Backward compatibility: every Slice 1/2 design/test supplies only prose `AcceptanceExample`s and must keep passing generation unmodified. `INCONCLUSIVE` for a design that DID opt into structured claims but never observed them is a real, gate-worthy signal; a design that made no structured claim at all has nothing to be inconclusive ABOUT. The two are never displayed/logged as equivalent. |
+| Separate `diagnostic_backtest_fn` (its own backtest run) | Reuse `smoke_fn`'s report/log | Keeps `SmokeReport`'s existing contract (Slice 2, unchanged) honest — smoke never claimed to run in diagnostic mode or return log text. A future slice MAY optimize this into one shared run; this slice keeps the two concerns cleanly separable, at the cost of a second backtest per successful attempt (accepted; the live path is gated/unexecuted anyway). |
+| Parser raises (`DiagnosticParseError`), evaluator returns data | Both raise; both return data | Mirrors two ALREADY-established, different precedents in this codebase: `rtb.tester.report.parse_report()` raises on malformed input (parsing is a shape gate); `staticcheck.run_static_checks()` returns findings as data (evaluation is a judgment gate). The new modules split the same way for the same reason. |
+| `DiagnosticParseError` caught by the loop, consumes `max_semantic_repairs` | Propagate unchanged (like `CompileLaunchError`) | The parser is pure/no-IO — any error it raises is about content the CANDIDATE'S OWN generated code emitted, a candidate defect, not an infrastructure fault (`CompileLaunchError`'s own documented class). |
+| `GenerationDeps`/`GenerationLimits` gain new REQUIRED fields (no default) | Optional field defaulting to a no-op fake | Consistent with the Slice 2 decision "`GenerationDeps` with NO defaults" and `GenerationLimits`' "ALL required, no silent defaults" (`SmokeConfig` discipline) — an optional/defaulted semantic seam would silently let a caller skip verification. Cost: every existing Slice 2 test/caller construction site must be updated (tracked explicitly in "Sub-slicing" 3b and the test plan). |
+| Condition tolerance as `semantics.py` module constants | Add to `GenerationLimits` | Mirrors `validator.py`'s own "caps as module constants... overridable later via an explicit config object without schema change" precedent (Slice 1 Architecture Decisions) — a match-tolerance is a comparator concern, not a repair-budget concern. |
+| `TraceabilityEntry`/`AcceptanceExample` extended additively | New separate `SemanticAcceptanceExample`/`SemanticTraceabilityEntry` types | Slice 1's own docstrings already promise "Slice 3 machine-checks them"/"populated by Slice 3" on the EXISTING types — introducing parallel types would silently orphan that promise and complicate `StrategyDesign.acceptance_examples`' single tuple type. |
+| RTB-marker substring search, not `^`-anchored match | Anchor to line start | A real MT5 Journal/tester log line is always prefixed by MT5's own timestamp/thread columns before the `Print()` payload reaches the page; anchoring to line start would silently match nothing against genuine real-terminal output. |
+
+## Threat Matrix
+
+| Boundary | Applicable? | Handling |
+|---|---|---|
+| Process spawn | N/A — `make_real_diagnostic_fn` reuses `run_backtest()` unchanged; no new spawn path | — |
+| File writes (`traceability.json`, `diagnostic_log.txt`) | Applicable | Both written under the SAME already-validated `project_dir` `scaffold_project()`/`run_generation_loop()` produce (path-traversal guard already enforced at scaffold time, Slice 2) — no new path input, no new traversal surface |
+| Diagnostic-log content | Applicable | Parser is fail-closed on malformed/version-mismatched content (never partially trusts a malformed line); no `eval`/format-string/shell interpretation of any parsed value anywhere |
+| VCS/PR automation, routing | N/A | None in this slice |
+
+## Testing Strategy
+
+| Test file | Proves |
+|---|---|
+| `test_flow_models.py` (additions) | `AcceptanceExample`/`TraceabilityEntry` additive fields round-trip; `_check_structured_consistency` rejects half-specified examples with the right typed shape error; every EXISTING prose-only Slice 1 construction still round-trips unmodified (regression pin) |
+| `test_flow_diagnostics.py` | RTB-marker line recognition tolerant of an MT5-style prefix; non-RTB lines ignored; malformed-shape RTB line raises; version mismatch raises; payload grammar (dup key, missing `=`) raises; `SIGNAL_EVAL` reserved-key extraction + non-numeric extra key raises; `sequence` numbering stable and 1-based |
+| `test_flow_semantics.py` | Every `ExampleVerdict` case (VERIFIED/REFUTED/NOT_OBSERVED/UNCHECKED) individually; every `SemanticOutcome` combination per the lattice's first-match-wins order; anti-lookahead/ownership/risk-sizing structural violations individually; tolerance boundary (just-inside vs. just-outside) |
+| `test_flow_traceability.py` | Byte-identical re-build for identical inputs; every requirement row present; `evidence` string and structured fields never disagree |
+| `test_flow_generation.py` (additions) | SEMANTIC stage success path (VERIFIED and NOT_APPLICABLE both reach GENERATED); SEMANTIC repair-budget exhaustion → `GENERATION_FAILED(failed_stage=SEMANTIC)`; `DiagnosticParseError` from a fake `diagnostic_backtest_fn` consumes semantic repair budget; every PRE-EXISTING Slice 2 loop test still passes once its `GenerationDeps`/`GenerationLimits` construction is updated with the two new required fields (backward-compat regression pin) |
+| `test_flow_generation_live.py` | Gated real diagnostic-mode backtest + parse, present and skipped by default |
+
+## Definition of Green
+
+- `./.venv/Scripts/python.exe -m pytest --ignore=backend/tests/test_mcp_server.py -q`
+  fully green: zero regressions across Slice 1 (`AcceptanceExample`/
+  `TraceabilityEntry` prose-only tests unmodified and passing) and Slice 2
+  (every updated `GenerationDeps`/`GenerationLimits` call site passing),
+  plus every new Slice 3 test; migration 001-014 golden hashes intact;
+  whole-tree source-scan green over `diagnostics.py`/`semantics.py`/
+  `traceability.py` (pure Python, no MQL5 literal anywhere — no
+  fragment-assembly discipline is needed in this slice, since none of these
+  modules searches for a trade-call shape).
+- `ruff check` clean under `target-version = "py314"`.
+- Live test (`test_flow_generation_live.py`) collected and skipped by
+  default (real-terminal marker deselected).
+
+## Open Questions
+
+- [ ] **Real diagnostic-log source location/encoding is unverified.** MT5
+      likely writes tester `Print()` output under `<terminal_dir>/Tester/
+      logs/<yyyymmdd>.log` (or a per-agent subfolder) for a portable
+      install, plausibly UTF-16LE like `report.htm` — none of this is
+      confirmed against a real terminal in this slice; `make_real_
+      diagnostic_fn()`'s exact read logic is deferred to when the gated live
+      test is actually exercised (mirrors Slice 2's own deferred
+      relative-include-resolution question).
+- [ ] `_CONDITION_ABSOLUTE_TOLERANCE`/`_CONDITION_RELATIVE_TOLERANCE` (1e-6 /
+      1%) are reasonable defaults, not empirically validated against real
+      indicator computation drift between the log-replay comparator's
+      expectation and actual MT5 float arithmetic — revisit once real
+      diagnostic logs exist.
+- [ ] Whether `SIGNAL_EVAL`'s payload contract should eventually be enforced
+      by a dedicated `staticcheck.py` rule (the proposal explicitly defers
+      this: "enforced later by a staticcheck rule") — until then, a
+      generator that never calls `Signal_Log` correctly simply degrades
+      every structured example to `NOT_OBSERVED`, which already fails the
+      loop closed (never silently passes) once at least one structured
+      example exists; only a `NOT_APPLICABLE` (zero structured examples)
+      design would be unaffected, which is the intended, honest fallback.
+- [ ] Whether a design with declared `execution.evaluate_on == tick` should
+      get its OWN semantic checks (this slice performs none beyond the
+      generic comparator/ownership/risk checks for that mode) — documented
+      non-goal, mirrors Slice 1 validator's own tick non-goal.
