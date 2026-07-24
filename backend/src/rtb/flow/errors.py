@@ -31,6 +31,41 @@ machine and the storage layer.
 Pydantic's own `ValidationError` remains the SHAPE/type layer's error —
 `validate_strategy_design()` never raises it; it only ever raises one of
 the four typed errors below, in first-violation-wins order.
+
+`GenerationError` (change `rtb-flow-generation-front`, Slice 2, design §
+"Loop State Machine") is a SEPARATE branch off `FlowError` for the
+open-generation + repair loop (`rtb.flow.generation`,
+`rtb.flow.deps`) — deliberately NOT a `DesignValidationError` subclass,
+since it never concerns `StrategyDesign` shape/policy validity, only
+the loop's OWN configuration/workspace/kernel invariants:
+
+- `GenerationConfigError`: a `GenerationDeps`/`GenerationLimits`
+  contract violation (a non-`int`/bool/negative limit field), or a
+  real-adapter construction-time refusal (`rtb.flow.adapters`) -- an
+  out-of-tree `staging_root`, a `candidate_id` whose staged directory
+  name would not resolve under the adapter's own dedicated
+  `rtb-generation` staging root, or a non-positive `min_trades`. NOTE:
+  this error does NOT itself enforce "the scaffold `workspace_root`
+  resolves under `backend/var/`" -- no such check exists in this Slice;
+  `scaffold_project()` only guards the NARROWER `candidate_id`
+  path-traversal case (below). Enforcing that a caller-supplied
+  `workspace_root` itself stays under `backend/var/` is left to the
+  production caller Slice 4 introduces, not to `rtb.flow.generation`
+  itself.
+- `ProjectLayoutError`: a scaffolded project's own on-disk invariant is
+  broken (an expected file/directory missing or malformed after
+  `scaffold_project()` writes it, or a `candidate_id` that is not a
+  safe path segment / would resolve its project directory outside the
+  given `workspace_root` -- the actual guard `scaffold_project()`
+  enforces, defense-in-depth on top of the `candidate_id` shape check).
+- `KernelIntegrityError`: a copied `Include/RTB/*.mqh` file's sha256 no
+  longer matches its `backend/mql5/kernel/` source of truth — raised by
+  both `scaffold_project()` and every `run_generation_loop()` iteration
+  that re-verifies the hash pin.
+
+Loop exhaustion (every stage's repair budget spent) is a RESULT
+(`GenerationResult(kind=GENERATION_FAILED, ...)`), never an exception —
+none of the three errors above is ever raised for that case.
 """
 
 from __future__ import annotations
@@ -40,8 +75,12 @@ __all__ = [
     "ContradictionError",
     "DesignValidationError",
     "FlowError",
+    "GenerationConfigError",
+    "GenerationError",
+    "KernelIntegrityError",
     "ParameterBoundsError",
     "ParameterPolicyError",
+    "ProjectLayoutError",
 ]
 
 
@@ -79,3 +118,43 @@ class CapabilityPolicyError(DesignValidationError):
     """A `sensitive`-tier capability was declared (rejected fail-closed
     by security policy), or `required_capabilities` contains a
     duplicate capability name."""
+
+
+class GenerationError(FlowError):
+    """Base class for every typed error raised by the Slice 2
+    generation scaffolding + bounded repair loop (`rtb.flow.generation`,
+    `rtb.flow.deps`) — see this module's docstring for why this is a
+    sibling of, not a subclass of, `DesignValidationError`."""
+
+
+class GenerationConfigError(GenerationError):
+    """A `GenerationDeps`/`GenerationLimits` construction-time contract
+    violation (fail-closed, mirrors `RetryPolicy`/`SmokeConfig`): a
+    limit field that is not a real `int` (a `bool` or a NaN-shaped
+    value), or a negative limit -- OR a real-adapter (`rtb.flow.
+    adapters`) construction/staging-time refusal: an out-of-tree
+    `staging_root`, a staged candidate directory name that would not
+    resolve under the adapter's own dedicated `rtb-generation` staging
+    root, or a non-positive `min_trades`. This error does NOT enforce
+    "workspace_root resolves under `backend/var/`" -- see this module's
+    docstring for why no such guard exists in this Slice, and
+    `ProjectLayoutError` below for the guard that DOES exist."""
+
+
+class ProjectLayoutError(GenerationError):
+    """A scaffolded generation workspace's own on-disk invariant is
+    broken — an expected file or directory `scaffold_project()` itself
+    is supposed to have written is missing or malformed, OR a
+    `candidate_id` that is not a safe path segment / whose resulting
+    project directory would resolve outside the given `workspace_root`
+    (`scaffold_project()`'s actual path-traversal guard). NOTE this is
+    narrower than "workspace_root itself stays under `backend/var/`" --
+    that broader guard does not exist in `rtb.flow`; it belongs to
+    whatever production caller Slice 4 introduces."""
+
+
+class KernelIntegrityError(GenerationError):
+    """A copied `Include/RTB/*.mqh` file's sha256 no longer matches its
+    `backend/mql5/kernel/` source of truth — raised by both
+    `scaffold_project()` (initial copy) and every `run_generation_loop()`
+    iteration's re-verification pass."""
