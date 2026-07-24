@@ -1,5 +1,7 @@
 """Public re-exports for `rtb.flow` — the strategy-design contract +
-pure semantic validator (change `rtb-flow-generation-front`, Slice 1).
+pure semantic validator (Slice 1) and the open-generation + bounded
+repair loop + static validator, validation B (Slice 2), change
+`rtb-flow-generation-front`.
 
 NO MQL5 trade symbol exists anywhere in this package (STRUCTURALLY
 enforced by `backend/tests/test_permissions.py`'s whole-tree source
@@ -10,13 +12,36 @@ contracts are the counterpart to lives OUTSIDE `src/rtb`, under
 
 from __future__ import annotations
 
+from rtb.flow.adapters import make_real_compile_fn, make_real_smoke_fn
+from rtb.flow.deps import (
+    CompileProjectFn,
+    GenerateMq5Fn,
+    GenerationDeps,
+    GenerationLimits,
+    SmokeBacktestFn,
+    SmokeReport,
+)
 from rtb.flow.errors import (
     CapabilityPolicyError,
     ContradictionError,
     DesignValidationError,
     FlowError,
+    GenerationConfigError,
+    GenerationError,
+    KernelIntegrityError,
     ParameterBoundsError,
     ParameterPolicyError,
+    ProjectLayoutError,
+)
+from rtb.flow.generation import (
+    DEFAULT_KERNEL_ROOT,
+    DEFAULT_WORKSPACE_ROOT,
+    GenerationOutcomeKind,
+    GenerationResult,
+    GenerationStage,
+    StageFeedback,
+    run_generation_loop,
+    scaffold_project,
 )
 from rtb.flow.models import (
     AcceptanceExample,
@@ -35,6 +60,13 @@ from rtb.flow.models import (
     StrategyRequest,
     TraceabilityEntry,
 )
+from rtb.flow.staticcheck import (
+    StaticCheckCode,
+    StaticCheckReport,
+    StaticFinding,
+    StaticSeverity,
+    run_static_checks,
+)
 from rtb.flow.validator import (
     MAX_OPTIMIZABLE_PARAMETERS,
     MAX_PARAMETERS,
@@ -44,6 +76,8 @@ from rtb.flow.validator import (
 )
 
 __all__ = [
+    "DEFAULT_KERNEL_ROOT",
+    "DEFAULT_WORKSPACE_ROOT",
     "MAX_OPTIMIZABLE_PARAMETERS",
     "MAX_PARAMETERS",
     "MAX_TOTAL_GRID_COMBINATIONS",
@@ -52,12 +86,22 @@ __all__ = [
     "CapabilityDefinition",
     "CapabilityPolicyError",
     "CapabilityTier",
+    "CompileProjectFn",
     "ContradictionError",
     "DesignValidationError",
     "Direction",
     "EvaluationTiming",
     "ExecutionSettings",
     "FlowError",
+    "GenerateMq5Fn",
+    "GenerationConfigError",
+    "GenerationDeps",
+    "GenerationError",
+    "GenerationLimits",
+    "GenerationOutcomeKind",
+    "GenerationResult",
+    "GenerationStage",
+    "KernelIntegrityError",
     "MarketSpec",
     "ParameterBoundsError",
     "ParameterDefinition",
@@ -65,9 +109,22 @@ __all__ = [
     "ParameterType",
     "PositionSizing",
     "PositionSizingMode",
+    "ProjectLayoutError",
     "SignalSpec",
+    "SmokeBacktestFn",
+    "SmokeReport",
+    "StageFeedback",
+    "scaffold_project",
+    "StaticCheckCode",
+    "StaticCheckReport",
+    "StaticFinding",
+    "StaticSeverity",
     "StrategyDesign",
     "StrategyRequest",
     "TraceabilityEntry",
+    "make_real_compile_fn",
+    "make_real_smoke_fn",
+    "run_generation_loop",
+    "run_static_checks",
     "validate_strategy_design",
 ]
