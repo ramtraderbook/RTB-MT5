@@ -1,7 +1,8 @@
 """Public re-exports for `rtb.flow` — the strategy-design contract +
-pure semantic validator (Slice 1) and the open-generation + bounded
-repair loop + static validator, validation B (Slice 2), change
-`rtb-flow-generation-front`.
+pure semantic validator (Slice 1), the open-generation + bounded
+repair loop + static validator, validation B (Slice 2), and the
+diagnostic-log parser + semantic verdict lattice + traceability +
+SEMANTIC loop stage (Slice 3), change `rtb-flow-generation-front`.
 
 NO MQL5 trade symbol exists anywhere in this package (STRUCTURALLY
 enforced by `backend/tests/test_permissions.py`'s whole-tree source
@@ -12,19 +13,28 @@ contracts are the counterpart to lives OUTSIDE `src/rtb`, under
 
 from __future__ import annotations
 
-from rtb.flow.adapters import make_real_compile_fn, make_real_smoke_fn
+from rtb.flow.adapters import make_real_compile_fn, make_real_diagnostic_fn, make_real_smoke_fn
 from rtb.flow.deps import (
     CompileProjectFn,
+    DiagnosticBacktestFn,
     GenerateMq5Fn,
     GenerationDeps,
     GenerationLimits,
     SmokeBacktestFn,
     SmokeReport,
 )
+from rtb.flow.diagnostics import (
+    DiagnosticRecord,
+    SignalDecision,
+    SignalEvalRecord,
+    extract_signal_evals,
+    parse_diagnostic_log,
+)
 from rtb.flow.errors import (
     CapabilityPolicyError,
     ContradictionError,
     DesignValidationError,
+    DiagnosticParseError,
     FlowError,
     GenerationConfigError,
     GenerationError,
@@ -60,6 +70,12 @@ from rtb.flow.models import (
     StrategyRequest,
     TraceabilityEntry,
 )
+from rtb.flow.semantics import (
+    ExampleVerdict,
+    SemanticEvaluation,
+    SemanticOutcome,
+    evaluate_semantics,
+)
 from rtb.flow.staticcheck import (
     StaticCheckCode,
     StaticCheckReport,
@@ -67,6 +83,7 @@ from rtb.flow.staticcheck import (
     StaticSeverity,
     run_static_checks,
 )
+from rtb.flow.traceability import build_traceability_entries, write_traceability
 from rtb.flow.validator import (
     MAX_OPTIMIZABLE_PARAMETERS,
     MAX_PARAMETERS,
@@ -89,8 +106,12 @@ __all__ = [
     "CompileProjectFn",
     "ContradictionError",
     "DesignValidationError",
+    "DiagnosticBacktestFn",
+    "DiagnosticParseError",
+    "DiagnosticRecord",
     "Direction",
     "EvaluationTiming",
+    "ExampleVerdict",
     "ExecutionSettings",
     "FlowError",
     "GenerateMq5Fn",
@@ -110,6 +131,10 @@ __all__ = [
     "PositionSizing",
     "PositionSizingMode",
     "ProjectLayoutError",
+    "SemanticEvaluation",
+    "SemanticOutcome",
+    "SignalDecision",
+    "SignalEvalRecord",
     "SignalSpec",
     "SmokeBacktestFn",
     "SmokeReport",
@@ -122,9 +147,15 @@ __all__ = [
     "StrategyDesign",
     "StrategyRequest",
     "TraceabilityEntry",
+    "build_traceability_entries",
+    "evaluate_semantics",
+    "extract_signal_evals",
     "make_real_compile_fn",
+    "make_real_diagnostic_fn",
     "make_real_smoke_fn",
+    "parse_diagnostic_log",
     "run_generation_loop",
     "run_static_checks",
     "validate_strategy_design",
+    "write_traceability",
 ]

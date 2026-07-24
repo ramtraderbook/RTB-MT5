@@ -10,16 +10,37 @@ always produces byte-identical `params.json`/`strategy_design.json`/
 initial `manifest.json` content.
 
 `run_generation_loop()` drives that scaffolded project through
-structural -> compile -> static -> smoke, per attempt, through the
-injectable `rtb.flow.deps.GenerationDeps` seam -- every external effect
-(codegen, MetaEditor compile, smoke backtest) is a `Callable` field;
-default pytest injects fakes; the two real adapters
-(`rtb.flow.adapters`) are exercised only by the one gated
-`@real_terminal` test. Loop exhaustion (any stage's repair budget
-spent) is a RESULT (`GenerationResult(kind=GENERATION_FAILED, ...)`),
-never an exception -- the scaffolded workspace is kept for forensics on
-failure, but the returned `GenerationResult` is the ONLY success signal
-a caller may trust (design § "Loop State Machine").
+structural -> compile -> static -> smoke -> semantic, per attempt,
+through the injectable `rtb.flow.deps.GenerationDeps` seam -- every
+external effect (codegen, MetaEditor compile, smoke backtest,
+diagnostic-mode backtest) is a `Callable` field; default pytest injects
+fakes; the real adapters (`rtb.flow.adapters`) are exercised only by
+the one gated `@real_terminal` test. Loop exhaustion (any stage's
+repair budget spent) is a RESULT (`GenerationResult(kind=
+GENERATION_FAILED, ...)`), never an exception -- the scaffolded
+workspace is kept for forensics on failure, but the returned
+`GenerationResult` is the ONLY success signal a caller may trust
+(design § "Loop State Machine").
+
+The fifth stage, `GenerationStage.SEMANTIC` (change
+`rtb-flow-generation-front`, Slice 3, design-slice3.md § "Loop wiring"),
+runs LOG-REPLAY semantic verification over diagnostic-mode `Signal_Log`
+evidence after SMOKE succeeds: `deps.diagnostic_backtest_fn(ex5_path)`
+runs a SEPARATE backtest, `rtb.flow.diagnostics.parse_diagnostic_log()`/
+`extract_signal_evals()` turn its raw text into typed
+`SignalEvalRecord`s (a `DiagnosticParseError` here is caught INSIDE the
+loop and consumes `limits.max_semantic_repairs`, exactly like a
+`StaticFinding` -- see `rtb.flow.errors`'s own docstring for why), and
+`rtb.flow.semantics.evaluate_semantics()` produces the verdict.
+`REFUTED`/`INCONCLUSIVE` feed repair feedback; `VERIFIED`/
+`NOT_APPLICABLE` proceed to `GENERATED`, writing `traceability.json`
+via `rtb.flow.traceability.build_traceability_entries()`/
+`write_traceability()` using the SAME `static_report` already computed
+earlier in that attempt's STATIC stage (no `run_static_checks()`
+re-run). `project_dir/diagnostic_log.txt` is written on every attempt
+that reaches parseable SEMANTIC evidence (success or repair) -- same
+"workspace kept for forensics" discipline `manifest.json` already
+establishes.
 """
 
 from __future__ import annotations
@@ -33,9 +54,12 @@ from enum import StrEnum
 from pathlib import Path
 
 from rtb.flow.deps import GenerationDeps, GenerationLimits
-from rtb.flow.errors import KernelIntegrityError, ProjectLayoutError
+from rtb.flow.diagnostics import extract_signal_evals, parse_diagnostic_log
+from rtb.flow.errors import DiagnosticParseError, KernelIntegrityError, ProjectLayoutError
 from rtb.flow.models import StrategyDesign
+from rtb.flow.semantics import SemanticOutcome, evaluate_semantics
 from rtb.flow.staticcheck import StaticSeverity, run_static_checks
+from rtb.flow.traceability import build_traceability_entries, write_traceability
 from rtb.flow.validator import RESERVED_INPUT_NAMES
 from rtb.tester.errors import CompileError, CompileLaunchError
 
@@ -88,13 +112,16 @@ DEFAULT_KERNEL_ROOT = _BACKEND_DIR / "mql5" / "kernel"
 
 
 class GenerationStage(StrEnum):
-    """The four stages `run_generation_loop()` drives, in order (design
-    § "Loop State Machine")."""
+    """The five stages `run_generation_loop()` drives, in order (design
+    § "Loop State Machine"; `SEMANTIC` added by Slice 3, design-
+    slice3.md § "Loop wiring" -- `dict.fromkeys(GenerationStage, 0)` for
+    `repairs` needs no other code change)."""
 
     STRUCTURAL = "structural"
     COMPILE = "compile"
     STATIC = "static"
     SMOKE = "smoke"
+    SEMANTIC = "semantic"
 
 
 @dataclass(frozen=True, slots=True)
@@ -463,6 +490,53 @@ def run_generation_loop(
                 return _fail(GenerationStage.SMOKE)
             _repair(GenerationStage.SMOKE, smoke_report.messages)
             continue
+
+        # SEMANTIC (Slice 3, design-slice3.md § "Loop wiring"): a
+        # SEPARATE backtest run from `smoke_fn`'s own -- see design-
+        # slice3.md's "Architecture Decisions" for why `SmokeReport`'s
+        # existing contract stays untouched.
+        raw_log = deps.diagnostic_backtest_fn(ex5_path)
+        try:
+            diagnostic_records = parse_diagnostic_log(
+                raw_log, expected_kernel_version=kernel_version
+            )
+            signal_evals = extract_signal_evals(diagnostic_records)
+        except DiagnosticParseError as exc:
+            # A parse failure is about content the CANDIDATE'S OWN
+            # generated code emitted via Signal_Log -- a candidate
+            # defect, never an infrastructure fault (see `rtb.flow.
+            # errors.DiagnosticParseError`'s own docstring). Caught
+            # INSIDE the loop, never propagated.
+            if repairs[GenerationStage.SEMANTIC] >= limits.max_semantic_repairs:
+                return _fail(GenerationStage.SEMANTIC)
+            _repair(GenerationStage.SEMANTIC, (str(exc),))
+            continue
+
+        evaluation = evaluate_semantics(design, signal_evals)
+        # Forensics discipline (design-slice3.md § "Loop wiring"):
+        # written on EVERY attempt that reaches parseable SEMANTIC
+        # evidence (success or repair) -- a failed candidate's last
+        # diagnostic log is never silently discarded.
+        (project_dir / "diagnostic_log.txt").write_text(raw_log, encoding="utf-8")
+
+        if evaluation.outcome in (SemanticOutcome.REFUTED, SemanticOutcome.INCONCLUSIVE):
+            if repairs[GenerationStage.SEMANTIC] >= limits.max_semantic_repairs:
+                return _fail(GenerationStage.SEMANTIC)
+            semantic_messages = evaluation.structural_violations + tuple(
+                f"{example_id}: {verdict.value}"
+                for example_id, verdict in evaluation.example_verdicts.items()
+            )
+            _repair(GenerationStage.SEMANTIC, semantic_messages)
+            continue
+
+        # evaluation.outcome in (VERIFIED, NOT_APPLICABLE) -- proceed to
+        # SUCCESS. `static_report` (already computed above, this same
+        # attempt) is threaded forward -- no `run_static_checks()`
+        # re-run.
+        entries = build_traceability_entries(
+            design, static_report=static_report, semantic_evaluation=evaluation
+        )
+        write_traceability(project_dir, entries)
 
         ex5_sha256 = hashlib.sha256(Path(ex5_path).read_bytes()).hexdigest()
         _write_manifest(

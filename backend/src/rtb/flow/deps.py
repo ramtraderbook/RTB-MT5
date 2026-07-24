@@ -1,23 +1,27 @@
 """Injectable dependency seam for the Slice 2 open-generation + bounded
 repair loop (change `rtb-flow-generation-front`, Slice 2, design §
-"Interfaces" / "Architecture Decisions").
+"Interfaces" / "Architecture Decisions"), extended by Slice 3 (design-
+slice3.md § "Loop wiring") with a fourth external-effect seam and a
+fifth repair-budget cap for the SEMANTIC stage.
 
 Mirrors `rtb.orchestrator.models.TesterDeps`'s own fake-tester
 dependency-injection pattern -- every external effect (codegen,
-MetaEditor compile, smoke backtest) is a `Callable` field threaded
-through `rtb.flow.generation.run_generation_loop()`, so default pytest
-runs against pure fakes and the two REAL adapters
-(`rtb.flow.adapters.make_real_compile_fn`/`make_real_smoke_fn`) are
-exercised only by the one gated `@real_terminal` test.
+MetaEditor compile, smoke backtest, diagnostic-mode backtest) is a
+`Callable` field threaded through `rtb.flow.generation.run_generation_
+loop()`, so default pytest runs against pure fakes and the real
+adapters (`rtb.flow.adapters`) are exercised only by the one gated
+`@real_terminal` test.
 
 Deliberate deviation from `TesterDeps`: `GenerationDeps` has NO real
 default for any field (design decision "GenerationDeps with NO
-defaults") -- unlike `TesterDeps.run_backtest_fn`/`compile_ea_fn`, which
-default to the REAL `rtb.tester` functions, there is no real codegen
-function yet (Slice 4 builds it) and the real compile/smoke adapters
-each need an `ApprovedTarget` bound at construction time, so neither can
-ever be a sensible zero-argument default. A caller must always supply
-all three fields explicitly.
+defaults", reaffirmed by design-slice3.md's own "`GenerationDeps`/
+`GenerationLimits` gain new REQUIRED fields" decision row) -- unlike
+`TesterDeps.run_backtest_fn`/`compile_ea_fn`, which default to the REAL
+`rtb.tester` functions, there is no real codegen function yet (Slice 4
+builds it) and the real compile/smoke/diagnostic adapters each need an
+`ApprovedTarget` bound at construction time, so none can ever be a
+sensible zero-argument default. A caller must always supply all four
+fields explicitly.
 
 `GenerateMq5Fn` is typed loosely (`Callable[..., str]`), the same
 loose-`Callable` convention `rtb.orchestrator.models.LogCandidateRunFn`
@@ -37,6 +41,7 @@ from rtb.flow.errors import GenerationConfigError
 
 __all__ = [
     "CompileProjectFn",
+    "DiagnosticBacktestFn",
     "GenerateMq5Fn",
     "GenerationDeps",
     "GenerationLimits",
@@ -68,6 +73,13 @@ class SmokeReport:
 # `ex5_path: Path -> SmokeReport`.
 SmokeBacktestFn = Callable[[Path], SmokeReport]
 
+# `ex5_path: Path -> raw diagnostic-log text (already read; NOT a file
+# path)` (change `rtb-flow-generation-front`, Slice 3, design §
+# "Loop wiring"). The SEMANTIC stage runs this as a SEPARATE backtest
+# from `smoke_fn`'s own run -- see design-slice3.md's own "Architecture
+# Decisions" for why `SmokeReport`'s existing contract stays untouched.
+DiagnosticBacktestFn = Callable[[Path], str]
+
 
 def _require_real_int(value: object, *, field_name: str, minimum: int) -> None:
     """Fail-closed field guard mirroring `rtb.orchestrator.models.
@@ -89,31 +101,38 @@ class GenerationLimits:
     `max_code_attempts` is the GLOBAL cap on `deps.generate_mq5_fn(...)`
     invocations across the whole loop (>= 1 -- a loop that may never
     even try once is nonsensical). `max_compile_repairs`/
-    `max_static_repairs`/`max_smoke_repairs` are PER-STAGE repair caps
-    (>= 0 -- `0` means "the first failure at that stage is terminal",
-    never retried)."""
+    `max_static_repairs`/`max_smoke_repairs`/`max_semantic_repairs` are
+    PER-STAGE repair caps (>= 0 -- `0` means "the first failure at that
+    stage is terminal", never retried). `max_semantic_repairs` is the
+    Slice 3 addition (design-slice3.md § "Loop wiring") for the
+    SEMANTIC stage."""
 
     max_code_attempts: int
     max_compile_repairs: int
     max_static_repairs: int
     max_smoke_repairs: int
+    max_semantic_repairs: int
 
     def __post_init__(self) -> None:
         _require_real_int(self.max_code_attempts, field_name="max_code_attempts", minimum=1)
         _require_real_int(self.max_compile_repairs, field_name="max_compile_repairs", minimum=0)
         _require_real_int(self.max_static_repairs, field_name="max_static_repairs", minimum=0)
         _require_real_int(self.max_smoke_repairs, field_name="max_smoke_repairs", minimum=0)
+        _require_real_int(self.max_semantic_repairs, field_name="max_semantic_repairs", minimum=0)
 
 
 @dataclass(frozen=True, slots=True)
 class GenerationDeps:
-    """The three injectable external effects `run_generation_loop()`
+    """The four injectable external effects `run_generation_loop()`
     calls -- NO defaults (design decision table "GenerationDeps with NO
-    defaults"): a caller must always supply all three explicitly.
-    Default pytest injects fakes for every field; the real adapters
-    (`rtb.flow.adapters`) are constructed only by the one gated
-    `@real_terminal` test."""
+    defaults", reaffirmed by design-slice3.md): a caller must always
+    supply all four explicitly. Default pytest injects fakes for every
+    field; the real adapters (`rtb.flow.adapters`) are constructed only
+    by the one gated `@real_terminal` test. `diagnostic_backtest_fn` is
+    the Slice 3 addition (design-slice3.md § "Loop wiring") for the
+    SEMANTIC stage."""
 
     generate_mq5_fn: GenerateMq5Fn
     compile_fn: CompileProjectFn
     smoke_fn: SmokeBacktestFn
+    diagnostic_backtest_fn: DiagnosticBacktestFn

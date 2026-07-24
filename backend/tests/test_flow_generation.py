@@ -44,6 +44,25 @@ from rtb.registry.models import Mode, TerminalConfig
 from rtb.tester.errors import CompileError, CompileLaunchError
 from rtb.tester.guard import approve
 
+# A minimal SIGNAL_EVAL diagnostic log whose semantic evaluation is
+# always NOT_APPLICABLE for `_design()`'s prose-only acceptance example
+# (Slice 3, design-slice3.md § "Verdict lattice") -- the pre-Slice-3
+# expected loop outcome (structural/compile/static/smoke gating only)
+# stays reachable unmodified once the SEMANTIC stage exists: zero
+# structured examples means every example degrades to UNCHECKED, so
+# SemanticOutcome.NOT_APPLICABLE always lets the attempt proceed.
+_DEFAULT_DIAGNOSTIC_LOG = (
+    "RTB|1.0.0|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;signal=none;"
+    "own_count=0;max_positions=1;lot=0.00"
+)
+
+_KERNEL_VERSION = "1.0.0"
+
+
+def _default_diagnostic_fn(ex5_path: Path) -> str:
+    return _DEFAULT_DIAGNOSTIC_LOG
+
+
 _FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures" / "mql5"
 _KERNEL_ROOT = DEFAULT_KERNEL_ROOT
 
@@ -90,6 +109,7 @@ _GENEROUS_LIMITS = GenerationLimits(
     max_compile_repairs=5,
     max_static_repairs=5,
     max_smoke_repairs=5,
+    max_semantic_repairs=5,
 )
 
 
@@ -141,6 +161,81 @@ class _FakeSmoke:
         return self._script[min(call_number, len(self._script) - 1)]
 
 
+class _FakeDiagnostic:
+    """Fakes `GenerationDeps.diagnostic_backtest_fn` (Slice 3). `script`
+    entries are raw diagnostic-log TEXT strings (a deliberately
+    malformed one triggers `DiagnosticParseError` inside the loop,
+    never here -- this fake never raises itself)."""
+
+    def __init__(self, script: list[str]) -> None:
+        self._script = list(script)
+        self.calls: list[Path] = []
+
+    def __call__(self, ex5_path: Path) -> str:
+        self.calls.append(ex5_path)
+        call_number = len(self.calls) - 1
+        return self._script[min(call_number, len(self._script) - 1)]
+
+
+def _make_signal_eval_line(
+    *,
+    shift: int = 1,
+    signal: str = "long",
+    own_count: int = 0,
+    max_positions: int = 1,
+    lot: float = 0.10,
+    conditions: dict[str, float] | None = None,
+) -> str:
+    payload = (
+        f"bar_time=2024.01.02 09:45:00;shift={shift};signal={signal};"
+        f"own_count={own_count};max_positions={max_positions};lot={lot}"
+    )
+    for key, value in (conditions or {}).items():
+        payload += f";{key}={value}"
+    return f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|{payload}"
+
+
+def _structured_design() -> StrategyDesign:
+    """A design carrying one STRUCTURED `acceptance_example` (Slice 3)
+    -- otherwise identical in shape to `_design()`, so SEMANTIC-stage
+    tests can drive `ExampleVerdict.VERIFIED`/`REFUTED`/`NOT_OBSERVED`
+    deterministically via a crafted diagnostic log."""
+    return StrategyDesign(
+        schema_version=1,
+        strategy_id="flow-slice3-semantic-fixture",
+        market=MarketSpec(symbol="EURUSD", timeframe="M15"),
+        behavior="Moving-average crossover fixture used only by SEMANTIC-stage loop tests.",
+        signals=SignalSpec(
+            entry_description="Fast MA crosses above the prior bar's value.",
+            exit_description="Kernel-managed; no explicit exit signal in this fixture.",
+        ),
+        risk=PositionSizing(mode=PositionSizingMode.FIXED_LOT, fixed_lot=0.10),
+        execution=ExecutionSettings(evaluate_on=EvaluationTiming.CLOSED_BAR, max_positions=1),
+        required_capabilities=(),
+        parameters=(
+            ParameterDefinition(
+                name="FastPeriod",
+                type=ParameterType.INT,
+                default=10,
+                minimum=2,
+                maximum=50,
+                step=1,
+                optimizable=True,
+            ),
+        ),
+        assumptions=(),
+        acceptance_examples=(
+            AcceptanceExample(
+                example_id="ex-structured",
+                given="fast MA crosses above the prior bar's value",
+                expect="opens long",
+                conditions={"fast_ma": 1.2345},
+                expected_long_signal=True,
+            ),
+        ),
+    )
+
+
 _GOOD_SOURCE = _read_fixture("good.mq5")
 _STRUCTURAL_BAD_SOURCE = "// missing every kernel include and every reserved input\nvoid OnTick(){}"
 _STATIC_BAD_SOURCE = _read_fixture("bad_newbar_gate.mq5")
@@ -154,6 +249,7 @@ class TestGenerationLimitsFailClosed:
                 max_compile_repairs=0,
                 max_static_repairs=0,
                 max_smoke_repairs=0,
+                max_semantic_repairs=0,
             )
 
     def test_rejects_negative_max_compile_repairs(self) -> None:
@@ -163,6 +259,7 @@ class TestGenerationLimitsFailClosed:
                 max_compile_repairs=-1,
                 max_static_repairs=0,
                 max_smoke_repairs=0,
+                max_semantic_repairs=0,
             )
 
     def test_rejects_nan_shaped_max_static_repairs(self) -> None:
@@ -172,6 +269,7 @@ class TestGenerationLimitsFailClosed:
                 max_compile_repairs=0,
                 max_static_repairs=float("nan"),
                 max_smoke_repairs=0,
+                max_semantic_repairs=0,
             )
 
     def test_rejects_max_code_attempts_below_one(self) -> None:
@@ -181,11 +279,26 @@ class TestGenerationLimitsFailClosed:
                 max_compile_repairs=0,
                 max_static_repairs=0,
                 max_smoke_repairs=0,
+                max_semantic_repairs=0,
+            )
+
+    def test_rejects_bool_max_semantic_repairs(self) -> None:
+        with pytest.raises(GenerationConfigError):
+            GenerationLimits(
+                max_code_attempts=1,
+                max_compile_repairs=0,
+                max_static_repairs=0,
+                max_smoke_repairs=0,
+                max_semantic_repairs=True,
             )
 
     def test_accepts_valid_limits(self) -> None:
         limits = GenerationLimits(
-            max_code_attempts=1, max_compile_repairs=0, max_static_repairs=0, max_smoke_repairs=0
+            max_code_attempts=1,
+            max_compile_repairs=0,
+            max_static_repairs=0,
+            max_smoke_repairs=0,
+            max_semantic_repairs=0,
         )
         assert limits.max_code_attempts == 1
 
@@ -288,7 +401,10 @@ class TestGenerationLoopSuccessPath:
         compiler = _FakeCompiler([True])
         smoke = _FakeSmoke([SmokeReport(passed=True, trades=5)])
         deps = GenerationDeps(
-            generate_mq5_fn=generator, compile_fn=compiler, smoke_fn=smoke
+            generate_mq5_fn=generator,
+            compile_fn=compiler,
+            smoke_fn=smoke,
+            diagnostic_backtest_fn=_default_diagnostic_fn,
         )
 
         result = run_generation_loop(
@@ -316,9 +432,18 @@ class TestGenerationLoopExhaustion:
         generator = _FakeGenerator([_STRUCTURAL_BAD_SOURCE])
         compiler = _FakeCompiler([True])
         smoke = _FakeSmoke([SmokeReport(passed=True, trades=5)])
-        deps = GenerationDeps(generate_mq5_fn=generator, compile_fn=compiler, smoke_fn=smoke)
+        deps = GenerationDeps(
+            generate_mq5_fn=generator,
+            compile_fn=compiler,
+            smoke_fn=smoke,
+            diagnostic_backtest_fn=_default_diagnostic_fn,
+        )
         limits = GenerationLimits(
-            max_code_attempts=3, max_compile_repairs=5, max_static_repairs=5, max_smoke_repairs=5
+            max_code_attempts=3,
+            max_compile_repairs=5,
+            max_static_repairs=5,
+            max_smoke_repairs=5,
+            max_semantic_repairs=5,
         )
 
         result = run_generation_loop(
@@ -339,9 +464,18 @@ class TestGenerationLoopExhaustion:
         generator = _FakeGenerator([_GOOD_SOURCE])
         compiler = _FakeCompiler([CompileError("bad EA"), CompileError("still bad")])
         smoke = _FakeSmoke([SmokeReport(passed=True, trades=5)])
-        deps = GenerationDeps(generate_mq5_fn=generator, compile_fn=compiler, smoke_fn=smoke)
+        deps = GenerationDeps(
+            generate_mq5_fn=generator,
+            compile_fn=compiler,
+            smoke_fn=smoke,
+            diagnostic_backtest_fn=_default_diagnostic_fn,
+        )
         limits = GenerationLimits(
-            max_code_attempts=10, max_compile_repairs=1, max_static_repairs=5, max_smoke_repairs=5
+            max_code_attempts=10,
+            max_compile_repairs=1,
+            max_static_repairs=5,
+            max_smoke_repairs=5,
+            max_semantic_repairs=5,
         )
 
         result = run_generation_loop(
@@ -362,9 +496,18 @@ class TestGenerationLoopExhaustion:
         generator = _FakeGenerator([_STATIC_BAD_SOURCE])
         compiler = _FakeCompiler([True])
         smoke = _FakeSmoke([SmokeReport(passed=True, trades=5)])
-        deps = GenerationDeps(generate_mq5_fn=generator, compile_fn=compiler, smoke_fn=smoke)
+        deps = GenerationDeps(
+            generate_mq5_fn=generator,
+            compile_fn=compiler,
+            smoke_fn=smoke,
+            diagnostic_backtest_fn=_default_diagnostic_fn,
+        )
         limits = GenerationLimits(
-            max_code_attempts=10, max_compile_repairs=5, max_static_repairs=0, max_smoke_repairs=5
+            max_code_attempts=10,
+            max_compile_repairs=5,
+            max_static_repairs=0,
+            max_smoke_repairs=5,
+            max_semantic_repairs=5,
         )
 
         result = run_generation_loop(
@@ -387,9 +530,18 @@ class TestGenerationLoopExhaustion:
         smoke = _FakeSmoke(
             [SmokeReport(passed=False, trades=0), SmokeReport(passed=False, trades=0)]
         )
-        deps = GenerationDeps(generate_mq5_fn=generator, compile_fn=compiler, smoke_fn=smoke)
+        deps = GenerationDeps(
+            generate_mq5_fn=generator,
+            compile_fn=compiler,
+            smoke_fn=smoke,
+            diagnostic_backtest_fn=_default_diagnostic_fn,
+        )
         limits = GenerationLimits(
-            max_code_attempts=10, max_compile_repairs=5, max_static_repairs=5, max_smoke_repairs=1
+            max_code_attempts=10,
+            max_compile_repairs=5,
+            max_static_repairs=5,
+            max_smoke_repairs=1,
+            max_semantic_repairs=5,
         )
 
         result = run_generation_loop(
@@ -412,9 +564,18 @@ class TestFeedbackThreading:
         generator = _FakeGenerator([_GOOD_SOURCE, _GOOD_SOURCE])
         compiler = _FakeCompiler([CompileError("first attempt fails"), True])
         smoke = _FakeSmoke([SmokeReport(passed=True, trades=5)])
-        deps = GenerationDeps(generate_mq5_fn=generator, compile_fn=compiler, smoke_fn=smoke)
+        deps = GenerationDeps(
+            generate_mq5_fn=generator,
+            compile_fn=compiler,
+            smoke_fn=smoke,
+            diagnostic_backtest_fn=_default_diagnostic_fn,
+        )
         limits = GenerationLimits(
-            max_code_attempts=10, max_compile_repairs=5, max_static_repairs=5, max_smoke_repairs=5
+            max_code_attempts=10,
+            max_compile_repairs=5,
+            max_static_repairs=5,
+            max_smoke_repairs=5,
+            max_semantic_repairs=5,
         )
 
         result = run_generation_loop(
@@ -440,7 +601,12 @@ class TestCompileLaunchErrorPropagatesUnchanged:
         generator = _FakeGenerator([_GOOD_SOURCE])
         compiler = _FakeCompiler([CompileLaunchError("MetaEditor never produced a log")])
         smoke = _FakeSmoke([SmokeReport(passed=True, trades=5)])
-        deps = GenerationDeps(generate_mq5_fn=generator, compile_fn=compiler, smoke_fn=smoke)
+        deps = GenerationDeps(
+            generate_mq5_fn=generator,
+            compile_fn=compiler,
+            smoke_fn=smoke,
+            diagnostic_backtest_fn=_default_diagnostic_fn,
+        )
 
         with pytest.raises(CompileLaunchError):
             run_generation_loop(
@@ -467,7 +633,12 @@ class TestKernelIntegrityDrift:
         generator = _FakeGenerator([_GOOD_SOURCE])
         compiler = _FakeCompiler([True])
         smoke = _FakeSmoke([SmokeReport(passed=True, trades=5)])
-        deps = GenerationDeps(generate_mq5_fn=generator, compile_fn=compiler, smoke_fn=smoke)
+        deps = GenerationDeps(
+            generate_mq5_fn=generator,
+            compile_fn=compiler,
+            smoke_fn=smoke,
+            diagnostic_backtest_fn=_default_diagnostic_fn,
+        )
 
         with pytest.raises(KernelIntegrityError):
             run_generation_loop(
@@ -541,9 +712,18 @@ class TestFailedStageTracksActualLastFailure:
         generator = _FakeGenerator([_GOOD_SOURCE])
         compiler = _FakeCompiler([CompileError("bad EA"), CompileError("still bad")])
         smoke = _FakeSmoke([SmokeReport(passed=True, trades=5)])
-        deps = GenerationDeps(generate_mq5_fn=generator, compile_fn=compiler, smoke_fn=smoke)
+        deps = GenerationDeps(
+            generate_mq5_fn=generator,
+            compile_fn=compiler,
+            smoke_fn=smoke,
+            diagnostic_backtest_fn=_default_diagnostic_fn,
+        )
         limits = GenerationLimits(
-            max_code_attempts=2, max_compile_repairs=5, max_static_repairs=5, max_smoke_repairs=5
+            max_code_attempts=2,
+            max_compile_repairs=5,
+            max_static_repairs=5,
+            max_smoke_repairs=5,
+            max_semantic_repairs=5,
         )
 
         result = run_generation_loop(
@@ -569,9 +749,18 @@ class TestNoStaleEx5RemainsAfterFailure:
         generator = _FakeGenerator([_STATIC_BAD_SOURCE])
         compiler = _FakeCompiler([True])
         smoke = _FakeSmoke([SmokeReport(passed=True, trades=5)])
-        deps = GenerationDeps(generate_mq5_fn=generator, compile_fn=compiler, smoke_fn=smoke)
+        deps = GenerationDeps(
+            generate_mq5_fn=generator,
+            compile_fn=compiler,
+            smoke_fn=smoke,
+            diagnostic_backtest_fn=_default_diagnostic_fn,
+        )
         limits = GenerationLimits(
-            max_code_attempts=10, max_compile_repairs=5, max_static_repairs=0, max_smoke_repairs=5
+            max_code_attempts=10,
+            max_compile_repairs=5,
+            max_static_repairs=0,
+            max_smoke_repairs=5,
+            max_semantic_repairs=5,
         )
 
         result = run_generation_loop(
@@ -594,9 +783,18 @@ class TestNoStaleEx5RemainsAfterFailure:
         smoke = _FakeSmoke(
             [SmokeReport(passed=False, trades=0), SmokeReport(passed=False, trades=0)]
         )
-        deps = GenerationDeps(generate_mq5_fn=generator, compile_fn=compiler, smoke_fn=smoke)
+        deps = GenerationDeps(
+            generate_mq5_fn=generator,
+            compile_fn=compiler,
+            smoke_fn=smoke,
+            diagnostic_backtest_fn=_default_diagnostic_fn,
+        )
         limits = GenerationLimits(
-            max_code_attempts=10, max_compile_repairs=5, max_static_repairs=5, max_smoke_repairs=1
+            max_code_attempts=10,
+            max_compile_repairs=5,
+            max_static_repairs=5,
+            max_smoke_repairs=1,
+            max_semantic_repairs=5,
         )
 
         result = run_generation_loop(
@@ -626,9 +824,18 @@ class TestFailedManifestCarriesStageEvidence:
         generator = _FakeGenerator([_STATIC_BAD_SOURCE])
         compiler = _FakeCompiler([True, True])
         smoke = _FakeSmoke([SmokeReport(passed=True, trades=5)])
-        deps = GenerationDeps(generate_mq5_fn=generator, compile_fn=compiler, smoke_fn=smoke)
+        deps = GenerationDeps(
+            generate_mq5_fn=generator,
+            compile_fn=compiler,
+            smoke_fn=smoke,
+            diagnostic_backtest_fn=_default_diagnostic_fn,
+        )
         limits = GenerationLimits(
-            max_code_attempts=10, max_compile_repairs=5, max_static_repairs=1, max_smoke_repairs=5
+            max_code_attempts=10,
+            max_compile_repairs=5,
+            max_static_repairs=1,
+            max_smoke_repairs=5,
+            max_semantic_repairs=5,
         )
 
         result = run_generation_loop(
@@ -647,3 +854,319 @@ class TestFailedManifestCarriesStageEvidence:
         assert len(manifest["feedback"]) == 1
         assert manifest["feedback"][0]["stage"] == "static"
         assert manifest["feedback"][0]["messages"]
+
+
+class TestSemanticStageSuccessPath:
+    """Task 7.1-7.2 -- both `VERIFIED` and `NOT_APPLICABLE` outcomes let
+    the attempt proceed to `GENERATED`, and `traceability.json` is
+    written well-formed on the success path."""
+
+    def test_verified_outcome_reaches_generated_and_writes_traceability(
+        self, tmp_path: Path
+    ) -> None:
+        design = _structured_design()
+        generator = _FakeGenerator([_GOOD_SOURCE])
+        compiler = _FakeCompiler([True])
+        smoke = _FakeSmoke([SmokeReport(passed=True, trades=5)])
+        diagnostic = _FakeDiagnostic([_make_signal_eval_line(conditions={"fast_ma": 1.2345})])
+        deps = GenerationDeps(
+            generate_mq5_fn=generator,
+            compile_fn=compiler,
+            smoke_fn=smoke,
+            diagnostic_backtest_fn=diagnostic,
+        )
+
+        result = run_generation_loop(
+            design,
+            "cand-semantic-verified",
+            deps,
+            _GENEROUS_LIMITS,
+            workspace_root=tmp_path / "generation",
+            kernel_root=_KERNEL_ROOT,
+        )
+
+        assert result.kind is GenerationOutcomeKind.GENERATED
+        traceability_path = result.project_dir / "traceability.json"
+        assert traceability_path.is_file()
+        entries = json.loads(traceability_path.read_text(encoding="utf-8"))
+        assert len(entries) == 5  # 4 fixed rows + 1 structured acceptance example
+        example_row = next(row for row in entries if row["code_ref"] == "ex-structured")
+        assert example_row["semantic_verdict"] == "VERIFIED"
+
+    def test_not_applicable_outcome_reaches_generated_unmodified(self, tmp_path: Path) -> None:
+        # `_design()` -- the Slice 1/2 default shape, prose-only
+        # acceptance example -- must reach GENERATED unmodified now
+        # that the SEMANTIC stage exists.
+        generator = _FakeGenerator([_GOOD_SOURCE])
+        compiler = _FakeCompiler([True])
+        smoke = _FakeSmoke([SmokeReport(passed=True, trades=5)])
+        deps = GenerationDeps(
+            generate_mq5_fn=generator,
+            compile_fn=compiler,
+            smoke_fn=smoke,
+            diagnostic_backtest_fn=_default_diagnostic_fn,
+        )
+
+        result = run_generation_loop(
+            _design(),
+            "cand-semantic-not-applicable",
+            deps,
+            _GENEROUS_LIMITS,
+            workspace_root=tmp_path / "generation",
+            kernel_root=_KERNEL_ROOT,
+        )
+
+        assert result.kind is GenerationOutcomeKind.GENERATED
+        traceability_path = result.project_dir / "traceability.json"
+        assert traceability_path.is_file()
+        entries = json.loads(traceability_path.read_text(encoding="utf-8"))
+        example_row = next(row for row in entries if row["code_ref"] == "ex-1")
+        assert example_row["semantic_verdict"] == "UNCHECKED"
+
+
+class TestSemanticStageRepairLoop:
+    """Task 7.3 -- `REFUTED`/`INCONCLUSIVE` feed repair feedback and
+    consume `max_semantic_repairs`, exhausting to
+    `GENERATION_FAILED(failed_stage=SEMANTIC)`."""
+
+    def test_refuted_outcome_repairs_then_exhausts_to_generation_failed(
+        self, tmp_path: Path
+    ) -> None:
+        design = _structured_design()
+        generator = _FakeGenerator([_GOOD_SOURCE, _GOOD_SOURCE])
+        compiler = _FakeCompiler([True, True])
+        smoke = _FakeSmoke(
+            [SmokeReport(passed=True, trades=5), SmokeReport(passed=True, trades=5)]
+        )
+        refuting_log = _make_signal_eval_line(conditions={"fast_ma": 1.2345}, signal="short")
+        diagnostic = _FakeDiagnostic([refuting_log, refuting_log])
+        deps = GenerationDeps(
+            generate_mq5_fn=generator,
+            compile_fn=compiler,
+            smoke_fn=smoke,
+            diagnostic_backtest_fn=diagnostic,
+        )
+        limits = GenerationLimits(
+            max_code_attempts=10,
+            max_compile_repairs=5,
+            max_static_repairs=5,
+            max_smoke_repairs=5,
+            max_semantic_repairs=1,
+        )
+
+        result = run_generation_loop(
+            design,
+            "cand-semantic-refuted",
+            deps,
+            limits,
+            workspace_root=tmp_path / "generation",
+            kernel_root=_KERNEL_ROOT,
+        )
+
+        assert result.kind is GenerationOutcomeKind.GENERATION_FAILED
+        assert result.failed_stage is GenerationStage.SEMANTIC
+        assert result.repairs[GenerationStage.SEMANTIC] == 1
+        assert generator.received_feedback[1] != ()
+        assert generator.received_feedback[1][0].stage is GenerationStage.SEMANTIC
+        assert any(
+            "ex-structured: REFUTED" in message
+            for message in generator.received_feedback[1][0].messages
+        )
+
+    def test_inconclusive_outcome_repairs_then_exhausts_to_generation_failed(
+        self, tmp_path: Path
+    ) -> None:
+        design = _structured_design()
+        generator = _FakeGenerator([_GOOD_SOURCE])
+        compiler = _FakeCompiler([True])
+        smoke = _FakeSmoke([SmokeReport(passed=True, trades=5)])
+        never_matching_log = _make_signal_eval_line(conditions={"fast_ma": 99.0})
+        diagnostic = _FakeDiagnostic([never_matching_log])
+        deps = GenerationDeps(
+            generate_mq5_fn=generator,
+            compile_fn=compiler,
+            smoke_fn=smoke,
+            diagnostic_backtest_fn=diagnostic,
+        )
+        limits = GenerationLimits(
+            max_code_attempts=10,
+            max_compile_repairs=5,
+            max_static_repairs=5,
+            max_smoke_repairs=5,
+            max_semantic_repairs=0,
+        )
+
+        result = run_generation_loop(
+            design,
+            "cand-semantic-inconclusive",
+            deps,
+            limits,
+            workspace_root=tmp_path / "generation",
+            kernel_root=_KERNEL_ROOT,
+        )
+
+        assert result.kind is GenerationOutcomeKind.GENERATION_FAILED
+        assert result.failed_stage is GenerationStage.SEMANTIC
+
+
+class TestSemanticStageParseErrorConsumesRepairBudget:
+    """Task 7.4 -- a `DiagnosticParseError` is caught inside the loop
+    and consumes `max_semantic_repairs`, exactly like a
+    structural/verdict failure -- never propagated."""
+
+    def test_malformed_diagnostic_log_consumes_semantic_repair_budget(
+        self, tmp_path: Path
+    ) -> None:
+        generator = _FakeGenerator([_GOOD_SOURCE, _GOOD_SOURCE])
+        compiler = _FakeCompiler([True, True])
+        smoke = _FakeSmoke(
+            [SmokeReport(passed=True, trades=5), SmokeReport(passed=True, trades=5)]
+        )
+        malformed_log = f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL"  # no payload -- malformed shape
+        diagnostic = _FakeDiagnostic([malformed_log, _DEFAULT_DIAGNOSTIC_LOG])
+        deps = GenerationDeps(
+            generate_mq5_fn=generator,
+            compile_fn=compiler,
+            smoke_fn=smoke,
+            diagnostic_backtest_fn=diagnostic,
+        )
+        limits = GenerationLimits(
+            max_code_attempts=10,
+            max_compile_repairs=5,
+            max_static_repairs=5,
+            max_smoke_repairs=5,
+            max_semantic_repairs=5,
+        )
+
+        result = run_generation_loop(
+            _design(),
+            "cand-semantic-parse-error",
+            deps,
+            limits,
+            workspace_root=tmp_path / "generation",
+            kernel_root=_KERNEL_ROOT,
+        )
+
+        assert result.kind is GenerationOutcomeKind.GENERATED
+        assert result.repairs[GenerationStage.SEMANTIC] == 1
+        assert generator.received_feedback[1][0].stage is GenerationStage.SEMANTIC
+
+
+class TestDiagnosticLogForensics:
+    """Task 7.5 -- `diagnostic_log.txt` is written under `project_dir`
+    on both a repair attempt and the final successful attempt whenever
+    parseable evidence was reached; absent when the attempt never got
+    past a `DiagnosticParseError`."""
+
+    def test_diagnostic_log_written_on_repair_and_success(self, tmp_path: Path) -> None:
+        design = _structured_design()
+        generator = _FakeGenerator([_GOOD_SOURCE, _GOOD_SOURCE])
+        compiler = _FakeCompiler([True, True])
+        smoke = _FakeSmoke(
+            [SmokeReport(passed=True, trades=5), SmokeReport(passed=True, trades=5)]
+        )
+        refuting_log = _make_signal_eval_line(conditions={"fast_ma": 1.2345}, signal="short")
+        verifying_log = _make_signal_eval_line(conditions={"fast_ma": 1.2345}, signal="long")
+        diagnostic = _FakeDiagnostic([refuting_log, verifying_log])
+        deps = GenerationDeps(
+            generate_mq5_fn=generator,
+            compile_fn=compiler,
+            smoke_fn=smoke,
+            diagnostic_backtest_fn=diagnostic,
+        )
+        limits = GenerationLimits(
+            max_code_attempts=10,
+            max_compile_repairs=5,
+            max_static_repairs=5,
+            max_smoke_repairs=5,
+            max_semantic_repairs=5,
+        )
+
+        result = run_generation_loop(
+            design,
+            "cand-semantic-forensics",
+            deps,
+            limits,
+            workspace_root=tmp_path / "generation",
+            kernel_root=_KERNEL_ROOT,
+        )
+
+        assert result.kind is GenerationOutcomeKind.GENERATED
+        diagnostic_log_path = result.project_dir / "diagnostic_log.txt"
+        assert diagnostic_log_path.is_file()
+        assert diagnostic_log_path.read_text(encoding="utf-8") == verifying_log
+
+    def test_diagnostic_log_absent_when_every_attempt_parse_errors(self, tmp_path: Path) -> None:
+        generator = _FakeGenerator([_GOOD_SOURCE])
+        compiler = _FakeCompiler([True])
+        smoke = _FakeSmoke([SmokeReport(passed=True, trades=5)])
+        malformed_log = f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL"
+        diagnostic = _FakeDiagnostic([malformed_log])
+        deps = GenerationDeps(
+            generate_mq5_fn=generator,
+            compile_fn=compiler,
+            smoke_fn=smoke,
+            diagnostic_backtest_fn=diagnostic,
+        )
+        limits = GenerationLimits(
+            max_code_attempts=10,
+            max_compile_repairs=5,
+            max_static_repairs=5,
+            max_smoke_repairs=5,
+            max_semantic_repairs=0,
+        )
+
+        result = run_generation_loop(
+            _design(),
+            "cand-semantic-parse-error-only",
+            deps,
+            limits,
+            workspace_root=tmp_path / "generation",
+            kernel_root=_KERNEL_ROOT,
+        )
+
+        assert result.kind is GenerationOutcomeKind.GENERATION_FAILED
+        assert result.failed_stage is GenerationStage.SEMANTIC
+        assert not (result.project_dir / "diagnostic_log.txt").exists()
+
+
+class TestTraceabilityReusesStaticReport:
+    """Task 7.6 -- on the SUCCESS path, `build_traceability_entries()`
+    is called with the SAME `static_report` object computed earlier in
+    that attempt's STATIC stage (no `run_static_checks()` re-run)."""
+
+    def test_static_checks_not_rerun_for_traceability(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import rtb.flow.generation as generation_module
+
+        call_count = {"n": 0}
+        original_run_static_checks = generation_module.run_static_checks
+
+        def _counting_run_static_checks(source: str, design: StrategyDesign) -> object:
+            call_count["n"] += 1
+            return original_run_static_checks(source, design)
+
+        monkeypatch.setattr(generation_module, "run_static_checks", _counting_run_static_checks)
+
+        generator = _FakeGenerator([_GOOD_SOURCE])
+        compiler = _FakeCompiler([True])
+        smoke = _FakeSmoke([SmokeReport(passed=True, trades=5)])
+        deps = GenerationDeps(
+            generate_mq5_fn=generator,
+            compile_fn=compiler,
+            smoke_fn=smoke,
+            diagnostic_backtest_fn=_default_diagnostic_fn,
+        )
+
+        result = run_generation_loop(
+            _design(),
+            "cand-semantic-static-reuse",
+            deps,
+            _GENEROUS_LIMITS,
+            workspace_root=tmp_path / "generation",
+            kernel_root=_KERNEL_ROOT,
+        )
+
+        assert result.kind is GenerationOutcomeKind.GENERATED
+        assert call_count["n"] == 1

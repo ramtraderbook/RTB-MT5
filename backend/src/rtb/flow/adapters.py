@@ -1,42 +1,54 @@
-"""Real compile/smoke adapter factories (change
-`rtb-flow-generation-front`, Slice 2, design § "Compile / smoke
-boundary reuse").
+"""Real compile/smoke/diagnostic adapter factories (change
+`rtb-flow-generation-front`, Slice 2 (`make_real_compile_fn`/
+`make_real_smoke_fn`) + Slice 3 (`make_real_diagnostic_fn`), design §
+"Compile / smoke boundary reuse" / design-slice3.md § "Real adapter
+seam").
 
-Neither factory is invoked by any default test in this change: default
-pytest injects plain fakes into `rtb.flow.deps.GenerationDeps`; only the
-single `@pytest.mark.real_terminal` test in `test_flow_generation_live.py`
-constructs either of these, and it stays SKIPPED by default on an
-ordinary `pytest` invocation -- NOT because no research terminal exists
-(one genuinely is provisioned, see that test module's own docstring),
-but because the `real_terminal` marker is deselected by default
-(`addopts = "-m 'not mt5live and not real_terminal'"`) AND this test
-additionally requires the explicit `RTB_FLOW_E2E_OPT_IN=1` runtime
-opt-in even under `-m real_terminal`, mirroring `test_tester_e2e.py`'s
-own marker + runtime-gate discipline.
+No factory in this module is invoked by any default test in this
+change: default pytest injects plain fakes into `rtb.flow.deps.
+GenerationDeps`; only the single `@pytest.mark.real_terminal` test in
+`test_flow_generation_live.py` constructs any of these, and it stays
+SKIPPED by default on an ordinary `pytest` invocation -- NOT because no
+research terminal exists (one genuinely is provisioned, see that test
+module's own docstring), but because the `real_terminal` marker is
+deselected by default (`addopts = "-m 'not mt5live and not
+real_terminal'"`) AND this test additionally requires the explicit
+`RTB_FLOW_E2E_OPT_IN=1` runtime opt-in even under `-m real_terminal`,
+mirroring `test_tester_e2e.py`'s own marker + runtime-gate discipline.
 
-Both adapters reuse `rtb.tester.compile.compile_ea`/
-`rtb.tester.backtest.run_backtest`/`rtb.tester.report.parse_report`
-COMPLETELY UNCHANGED -- this module adds no new spawn path, no new
+Every adapter reuses `rtb.tester.compile.compile_ea`/`rtb.tester.
+backtest.run_backtest`/`rtb.tester.report.parse_report` COMPLETELY
+UNCHANGED -- this module adds no new spawn path, no new
 research-terminal or MetaEditor executable-name literal (the standing
 structural no-unguarded-spawn gate,
 `backend/tests/test_tester_structural_guard.py`, keeps every actual
-process spawn confined to `rtb.tester.process.launch()`)."""
+process spawn confined to `rtb.tester.process.launch()`).
+
+`make_real_diagnostic_fn()` (Slice 3) is DOCUMENTED CONTRACT ONLY,
+same "gated, unexecuted" discipline as `make_real_compile_fn`/
+`make_real_smoke_fn`: the exact diagnostic-mode log file location and
+encoding are NOT pinned by design-slice3.md (see that document's own
+"Open Questions") -- this factory's best-effort read logic (below) is
+confirmed only once the gated live test is ever actually exercised
+against a real terminal, mirroring Slice 2's own deferred
+relative-include-resolution question."""
 
 from __future__ import annotations
 
+import codecs
 import os
 import shutil
 from datetime import date
 from pathlib import Path
 
-from rtb.flow.deps import CompileProjectFn, SmokeBacktestFn, SmokeReport
+from rtb.flow.deps import CompileProjectFn, DiagnosticBacktestFn, SmokeBacktestFn, SmokeReport
 from rtb.flow.errors import GenerationConfigError
 from rtb.tester.backtest import run_backtest
 from rtb.tester.compile import compile_ea
 from rtb.tester.guard import ApprovedTarget
 from rtb.tester.report import parse_report
 
-__all__ = ["make_real_compile_fn", "make_real_smoke_fn"]
+__all__ = ["make_real_compile_fn", "make_real_diagnostic_fn", "make_real_smoke_fn"]
 
 # The DEDICATED subdirectory this adapter owns under `staging_root`
 # (task 11 remediation): staging must NEVER happen directly at
@@ -179,3 +191,85 @@ def make_real_smoke_fn(
         return SmokeReport(passed=passed, trades=trades, messages=messages)
 
     return _smoke
+
+
+# MT5 likely writes tester `Print()`/`PrintFormat()` output under
+# `<terminal_dir>/Tester/logs/<yyyymmdd>.log` (or a per-agent
+# subfolder) for a portable install (design-slice3.md § "Open
+# Questions") -- NOT confirmed against a real terminal in this slice.
+_DIAGNOSTIC_LOG_SUBDIR = ("Tester", "logs")
+_DIAGNOSTIC_LOG_DATE_FORMAT = "%Y%m%d"
+
+
+def _read_diagnostic_log_text(log_path: Path) -> str:
+    """Best-effort text read, mirroring `rtb.tester.report`'s own
+    BOM-first-then-UTF-8-fallback decode discipline (design-slice3.md §
+    "Real adapter seam" -- plausibly UTF-16LE like `report.htm`, per
+    that same "Open Questions" entry, NOT confirmed)."""
+    raw = log_path.read_bytes()
+    if raw.startswith(codecs.BOM_UTF16_LE):
+        return raw.decode("utf-16-le")
+    if raw.startswith(codecs.BOM_UTF16_BE):
+        return raw.decode("utf-16-be")
+    if raw.startswith(codecs.BOM_UTF8):
+        return raw.decode("utf-8-sig")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("utf-16-le")
+
+
+def make_real_diagnostic_fn(
+    approved: ApprovedTarget,
+    *,
+    symbol: str,
+    period: str,
+    from_date: date,
+    to_date: date,
+) -> DiagnosticBacktestFn:
+    """Returns a `DiagnosticBacktestFn` (change `rtb-flow-generation-
+    front`, Slice 3, design-slice3.md § "Real adapter seam") that runs a
+    backtest with `InpDiagnosticMode` forced `True` via `rtb.tester.
+    backtest.run_backtest(..., inputs=...)` UNCHANGED, then locates and
+    reads back whatever text MT5 wrote for that run's `Print()`/
+    `PrintFormat()` output.
+
+    GATED, UNEXECUTED by any default test -- constructed solely by the
+    one `@pytest.mark.real_terminal` test, same discipline as
+    `make_real_compile_fn`/`make_real_smoke_fn`. The exact diagnostic
+    log file location/encoding are NOT pinned by design (see this
+    module's own docstring, "Open Questions") -- `_DIAGNOSTIC_LOG_
+    SUBDIR`'s guessed location is confirmed only once the gated live
+    test is actually exercised against a real terminal."""
+
+    def _diagnostic(ex5_path: Path) -> str:
+        run_backtest(
+            approved,
+            ex5_path,
+            symbol=symbol,
+            period=period,
+            from_date=from_date,
+            to_date=to_date,
+            inputs={"InpDiagnosticMode": True},
+        )
+        terminal_dir = Path(approved.path).parent
+        log_dir = terminal_dir.joinpath(*_DIAGNOSTIC_LOG_SUBDIR)
+        candidate_names = sorted(
+            (
+                current_date.strftime(_DIAGNOSTIC_LOG_DATE_FORMAT) + ".log"
+                for current_date in (from_date, to_date, date.today())
+            ),
+            reverse=True,
+        )
+        for candidate_name in candidate_names:
+            candidate_path = log_dir / candidate_name
+            if candidate_path.is_file():
+                return _read_diagnostic_log_text(candidate_path)
+        raise GenerationConfigError(
+            f"no diagnostic-mode tester log found under {log_dir} for any of "
+            f"{candidate_names!r} -- the real diagnostic-log source location is an "
+            "unverified Open Question (design-slice3.md); this adapter's guess did not "
+            "resolve against this real terminal."
+        )
+
+    return _diagnostic

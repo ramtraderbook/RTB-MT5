@@ -44,7 +44,7 @@ from pathlib import Path
 
 import pytest
 
-from rtb.flow.adapters import make_real_compile_fn, make_real_smoke_fn
+from rtb.flow.adapters import make_real_compile_fn, make_real_diagnostic_fn, make_real_smoke_fn
 from rtb.flow.deps import GenerationDeps, GenerationLimits
 from rtb.flow.generation import DEFAULT_KERNEL_ROOT, GenerationOutcomeKind, run_generation_loop
 from rtb.flow.models import (
@@ -173,9 +173,20 @@ class TestRealGenerationLoopEndToEnd:
                 to_date=date.today(),
                 min_trades=1,
             ),
+            diagnostic_backtest_fn=make_real_diagnostic_fn(
+                approved,
+                symbol="EURUSD",
+                period="M15",
+                from_date=date.today() - timedelta(days=30),
+                to_date=date.today(),
+            ),
         )
         limits = GenerationLimits(
-            max_code_attempts=1, max_compile_repairs=0, max_static_repairs=0, max_smoke_repairs=0
+            max_code_attempts=1,
+            max_compile_repairs=0,
+            max_static_repairs=0,
+            max_smoke_repairs=0,
+            max_semantic_repairs=0,
         )
 
         result = run_generation_loop(
