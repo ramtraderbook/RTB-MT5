@@ -691,6 +691,38 @@ change's. No schema/migration/`Capability` change; `COMPILED`/
 `SMOKE_TEST_PASSED` remain plain, non-gate-locked table edges exactly as
 before.
 
+## Post-phase security-hardening rounds — migrations 011-014  ✅
+
+> **Doc-vs-code reconciliation (2026-07-23).** The phase narratives above
+> document the schema only through **migration 010** (Phase 9b). The
+> shipped `backend/src/rtb/storage/schema.py` is at `user_version` **14**:
+> four additional additive migrations landed as post-hoc audit-hardening
+> **fix branches** (not full SDD changes), so they have NO folder under
+> `openspec/changes/archive/`. They are byte-additive (001-010 remain
+> golden-hash-pinned and byte-identical; each later migration leaves every
+> prior script untouched) and are covered by their own
+> `test_storage_schema_migration_0NN.py` tests. Documented here so the
+> ledger matches the code.
+
+| Mig. | `user_version` | Origin (fix branch) | What it adds |
+|---|---|---|---|
+| **011** | 10→11 | Phase-4 multi-agent Judgment Day (F3/F4/F5/F5b) | 7 triggers, no new tables/columns: an `oos_results` INSERT-origin guard requiring the campaign to be `ACTIVE` at insert time (F3); a `candidates.campaign_id` immutability guard + append-only DELETE/identity-reinsert guards on `candidates` so a raw `DELETE+INSERT`/`INSERT OR REPLACE` can't re-parent a surviving `optimization_results` evidence row (F4); a `campaigns` no-reinsert-existing-identity INSERT guard (F5); and the `COMPLETED`-state mirrors of migration-002's `CAMPAIGN_REJECTED` no-reopen/no-delete guards (F5b). |
+| **012** | 11→12 | Phase-4 Judgment Day R2 (G1/G4) | 6 triggers, no new tables/columns: `candidates.id`/`candidate_id` and `campaigns.id`/`campaign_id` made immutable on UPDATE (G1, closing the raw-`UPDATE` identity-recycle path 011 left open); `campaigns_no_delete` makes EVERY campaign row undeletable (subsumes the conditional 002/011 delete guards); and `candidates_state_change_requires_active_campaign` — a candidate's `state` may only advance while its campaign is `ACTIVE` (G4). `CANDIDATE_REJECTED` stays reachable unconditionally, by design. |
+| **013** | 12→13 | `fix/phase-5-jd-r1` — Judgment Day R1 "Residual A" (`rtb.campaign.robustness_config_store`) | New STRICT write-once table `campaign_robustness_configs` (exactly one row per campaign) holding the four canonical robustness config JSONs (`walk_forward`/`sensitivity`/`monte_carlo`/`optimization`). The driver persists it once, idempotently, BEFORE its dispatch loop; the three robustness gates each bind their caller-supplied config's canonical JSON against it, refusing to evaluate on a mismatch. Closes the "inflate `MonteCarloConfig.per_trade_cost`/`slippage_max` to fake a passing `dd_p90`" gap. |
+| **014** | 13→14 | `phase-6-backtests-immutability` (F-A/F-B) | 5 triggers, no new tables/columns: `backtests`/`strategies` made structurally write-once (`*_no_update`/`*_no_delete`, mirroring `oos_results`) so a raw UPDATE can't retro-launder the strategy version the freeze gate's identity pin reads (F-A); and `oos_results_backtest_matches_candidate_lineage` — a BEFORE INSERT provenance guard refusing an `oos_results` row whose backtest's `strategy_id` ≠ the candidate's `lineage_strategy_id` (F-B, NULL-safe). |
+
+**Net effect:** together with the OOS lock (mig. 002/003), the approval
+lock (007), the robustness-chain lock (008), and the audit write-once
+guard (009), the campaign/evidence graph is now append-only and
+bidirectionally forge-resistant at every edge up to `APPROVED_FOR_DEMO`
+— even against a foreign raw connection with `foreign_keys`/
+`recursive_triggers` OFF.
+
+> **Open item (bookkeeping):** these four rounds shipped as fix branches
+> without retroactive SDD `openspec/changes/` folders. Reconstructing
+> full proposal/spec/design/tasks/verify artifacts for them is optional
+> and deferred — this ROADMAP section is the authoritative record.
+
 ### Standing follow-ups (all phases)
 
 - First real-terminal validation **done (2026-07-20)**: the full

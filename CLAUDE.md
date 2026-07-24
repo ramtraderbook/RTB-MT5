@@ -103,8 +103,12 @@ orchestrator driver), **9b** (in-sample candidate-optimization engine +
 `OPTIMIZED` gate, package `rtb.optimization` + migration 010), and
 **9-front** (the `GENERATED -> COMPILED -> SMOKE_TEST_PASSED` compile +
 smoke pipeline front). All Phase 9 work is coded and unit-tested but its
-live-E2E path stays gated (unexecuted). Remaining: candidate GENERATION
-(`IDEA -> GENERATED`, deliberately deferred — no generation orchestrator
-exists yet) and the gated real-terminal E2E runs (a hedging account for
-opposing-position classification, and a real `audit_readonly` demo
-terminal for System B).
+live-E2E path stays gated (unexecuted). The SQLite schema is at
+`PRAGMA user_version` **14**: beyond Phase 9b's migration 010, four
+post-phase security-hardening migrations (011-014) landed as fix branches
+without their own `openspec/changes/` folders — see the ROADMAP's
+"Post-phase security-hardening rounds" section for the ledger. Remaining:
+candidate GENERATION (`IDEA -> GENERATED`, deliberately deferred — no
+generation orchestrator exists yet) and the gated real-terminal E2E runs
+(a hedging account for opposing-position classification, and a real
+`audit_readonly` demo terminal for System B).

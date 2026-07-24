@@ -10,15 +10,25 @@ never share write access to trading.
 
 Unattended pipeline: `IDEA -> ... -> APPROVED_FOR_DEMO`. Runs strategy
 compilation, backtesting, and optimization against `research`-mode
-terminals. Never touches a demo or real account. Forward phases (not
-built yet) add: Strategy Tester runner, campaign state machine with a
-**structural out-of-sample (OOS) write-once lock** (once OOS results are
-recorded for a campaign, they cannot be silently overwritten/re-run —
-Phase 4), walk-forward/sensitivity/Monte-Carlo analysis, and **tick data
-pinned per campaign** (a campaign's backtests always replay against the
-exact tick dataset it started with, not a moving/latest dataset — no
-tooling built yet, documented as a forward constraint per the Phase 1
-proposal).
+terminals. Never touches a demo or real account. **Built (Phases 2-9):**
+the Strategy Tester runner (`rtb.tester`), the campaign state machine
+with a **structural out-of-sample (OOS) write-once lock** (once OOS
+results are recorded for a campaign, they cannot be silently overwritten/
+re-run — Phase 4), walk-forward/sensitivity/Monte-Carlo robustness
+engines (Phase 5), approved-package freezing (Phase 6), and the
+single-candidate orchestrator driver + in-sample optimization engine +
+compile/smoke front (Phase 9). The driver
+(`rtb.orchestrator.driver.run_candidate_pipeline()`) re-reads a
+candidate's persisted `state` each iteration and drives it through the
+full gate chain, so persisted state *is* the resume marker.
+
+**Still deferred (documented forward constraints):** candidate
+GENERATION (`IDEA -> GENERATED`) — no generation orchestrator exists yet;
+**tick data pinned per campaign** (a campaign's backtests always replay
+against the exact tick dataset it started with, not a moving/latest
+dataset — still no tooling built, documented as a forward constraint per
+the Phase 1 proposal); and the gated real-terminal E2E runs (see
+`docs/ROADMAP.md` "Standing follow-ups").
 
 ### System B — user-controlled demo/real trading
 
@@ -26,18 +36,27 @@ A human reviews strategies that reached `APPROVED_FOR_DEMO` and runs
 them on demo or real accounts. This codebase provides **on-demand
 audits** only (read-only inspection of account/history/market state via
 `audit_readonly`-mode terminals) — it is not an always-on monitoring
-loop and does not auto-deploy or auto-trade. Forward phases add audit
-tooling (Phase 7) and **immutable frozen packages** (a promoted
-strategy's exact code/config is frozen and never mutated in place once
-deployed — Phase 6, not built yet).
+loop and does not auto-deploy or auto-trade. **Built:** the on-demand
+audit tooling (`rtb.audit`, Phase 7) yielding a fail-closed
+PASS/FAIL/BLOCKED verdict against the frozen research envelope, and
+**immutable frozen packages** (a promoted strategy's exact code/config is
+frozen, checksummed, and never mutated in place — `rtb.campaign.manifest`
++ the write-once `approved_packages` table, Phase 6). The audit is
+library-triggered (`run_audit()`) and via the Phase-8a web API
+(`POST /audits/run`); a dedicated MCP audit tool remains deferred.
 
 ### MT5 as single source of truth
 
 Both systems read from MT5 terminals directly (`MetaTrader5` package,
-`mt5.initialize(path)`). There is no separate mirrored database of
-account/market state in Phase 1 — reads go to the terminal itself.
-Persistence for research artifacts (SQLite, deal analytics) is deferred
-to Phase 3.
+`mt5.initialize(path)`). There is no separate mirrored database of live
+account/market state — reads go to the terminal itself. Persistence for
+research artifacts is the SQLite store `rtb.storage` (Phase 3+, stdlib
+`sqlite3` only — WAL, foreign keys, append-only `PRAGMA user_version`
+migrations, currently at `user_version` **14**; see `docs/ROADMAP.md`
+for the per-migration ledger), with deterministic deal analytics in
+`rtb.analytics`. It persists research artifacts (strategies, candidates,
+backtests, robustness evidence, approved packages, audit results), never
+a mirror of live terminal state.
 
 ### Terminal isolation
 
@@ -85,11 +104,21 @@ Enforcement is structural, not a runtime check:
    `Buy(`, `Sell(`) appear nowhere under `backend/src/rtb/`. A
    parametrized test asserts zero trade-tool objects exist across all 4
    registered terminals.
-5. **Forward guardrails, documented now, built later:** structural OOS
+5. **Structural integrity guardrails (built, Phases 4-6):** the OOS
    write-once lock (Phase 4) and immutable frozen packages (Phase 6)
    extend the same "make the unsafe thing impossible to construct"
    principle to research-campaign integrity and to promoted-strategy
-   deployment, respectively.
+   deployment. Both are enforced at the DB layer by `BEFORE UPDATE/INSERT/
+   DELETE` triggers (not by discipline), hardened across migrations
+   002-014 into a bidirectionally forge-resistant robustness chain —
+   every gate-guarded state (`OUT_OF_SAMPLE_PASSED`, the three
+   `*_PASSED` robustness states, `OPTIMIZED`, `APPROVED_FOR_DEMO`) is
+   reachable ONLY via its own sanctioned gate, and the identity/evidence
+   tables are append-only even against a raw connection with
+   `foreign_keys`/`recursive_triggers` OFF. The whole-tree structural
+   source-scan test extends to every package added since (`rtb.audit`,
+   `rtb.api`, `rtb.orchestrator`, `rtb.optimization`, `rtb.portfolio`,
+   `rtb.tracking`).
 
 ## Toolchain verification (PR1 / superseded in PR2)
 
@@ -118,11 +147,20 @@ verified interpreter" preference for "pin to what is actually
 installed and verified-available", since `cp314` wheels exist for every
 Phase 1 runtime dependency (`MetaTrader5`, `mcp`, `pydantic`, `PyYAML`).
 
-**DOCUMENTED PHASE-3 GATE:** before adding the analytics stack
-(`mlflow`, `skfolio`, `quantstats-lumi`, `optuna`, `plotly`) in a later
-phase, re-verify `cp314` wheel availability for each of those packages
-via `pip download <pkg> --no-deps`. If any package lacks a `cp314`
-wheel at that time, provision a Python **3.13** interpreter and re-pin
-`.python-version` / `pyproject.toml` before starting that phase's work
-— do not assume 3.14 coverage carries forward to the analytics
-dependencies.
+**ANALYTICS-STACK cp314 GATE — EXECUTED AND PASSED (Phase 8c).** The gate
+documented here was run before adding the analytics stack:
+`pip install --only-binary=:all: mlflow` (and `skfolio`) resolves fully
+on the 3.14 venv — `cp314` wheels exist for `mlflow`, `scikit-learn`,
+`scipy`, `pyarrow`, `cvxpy`, `clarabel`, and the rest of the transitive
+tree. `pandas`/`numpy` (Phase 3) and `fastapi`/`uvicorn` (Phase 8a) were
+likewise confirmed `--only-binary=:all:`. **No re-pin to 3.13 was
+needed**; the project stays on Python **3.14**. (`quantstats-lumi`/
+`optuna`/`plotly` were not adopted — MLflow + skfolio cover the shipped
+tracking/portfolio scope.) The original pre-gate warning is preserved
+below for the historical decision record.
+
+> _Historical (pre-gate):_ before adding the analytics stack, re-verify
+> `cp314` wheel availability for each package via `pip download <pkg>
+> --no-deps`; if any lacked a `cp314` wheel, provision Python **3.13**
+> and re-pin `.python-version` / `pyproject.toml` before that phase — do
+> not assume 3.14 coverage carries forward to the analytics deps.
