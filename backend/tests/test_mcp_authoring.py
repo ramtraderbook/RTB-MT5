@@ -1,0 +1,400 @@
+"""Tests for the `rtb.mcp.authoring` adapter + the `rtb.mcp.server`
+`authoring_context` seam (change `rtb-flow-generation-front`, Slice
+4b-i-b) -- registration, fail-closed injection, dispatch routing to the
+pure `rtb.flow.authoring` functions, typed-error-to-TextContent mapping,
+and the MT5-connection-untouched proof for the four authoring handlers.
+
+Mirrors `test_mcp_server.py`'s own fixture style (`fake_mt5`,
+`_connected()`, `_CallCountingMT5Spy`) -- duplicated locally rather than
+cross-imported, matching this codebase's established small-per-module-
+fixture convention (`_terminal_config` is likewise duplicated across
+`test_permissions.py`/`test_mcp_server.py`)."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from rtb.flow.authoring import AuthoringWorkspace
+from rtb.flow.generation import DEFAULT_KERNEL_ROOT
+from rtb.mcp.authoring import AuthoringContext
+from rtb.mcp.server import AuthoringContextMissingError, RtbMcpServer
+from rtb.mt5client.connection import MT5Connection
+from rtb.mt5client.types import TerminalConnectionConfig
+from rtb.registry.models import Mode, TerminalConfig
+from rtb.storage import db
+from rtb.storage.campaigns import CampaignRepository
+
+_LIMITS = {
+    "max_candidates": 1000,
+    "max_generations": 1000,
+    "max_optimization_passes": 1000,
+    "max_campaign_runtime_seconds": 1_000_000,
+    "max_parameter_count": 1000,
+    "max_strategy_complexity_score": 1000.0,
+}
+
+_KNOWN_RESEARCH_TOOL_NAMES = frozenset(
+    {
+        "read_account",
+        "read_history",
+        "read_market",
+        "compile",
+        "backtest",
+        "optimize",
+        "register_strategy_design",
+        "list_project_files",
+        "read_project_file",
+        "write_project_file",
+    }
+)
+
+
+def _connected(fake_mt5) -> MT5Connection:
+    conn = MT5Connection(api=fake_mt5, cfg=TerminalConnectionConfig(path=None, installed=True))
+    conn.connect()
+    return conn
+
+
+class _CallCountingMT5Spy:
+    """Wraps a `FakeMT5` double and counts every call actually made
+    through it -- duplicated from `test_mcp_server.py`'s own fixture of
+    the same name/shape (used there to prove the placeholder handlers
+    never touch the underlying MT5 double; used here to prove the same
+    of the four authoring handlers)."""
+
+    def __init__(self, target: object) -> None:
+        self._target = target
+        self.call_count = 0
+
+    def __getattr__(self, name: str) -> object:
+        attr = getattr(self._target, name)
+        if not callable(attr):
+            return attr
+
+        def _counted(*args: object, **kwargs: object) -> object:
+            self.call_count += 1
+            return attr(*args, **kwargs)
+
+        return _counted
+
+
+def _terminal_config(mode: Mode, terminal_id: str) -> TerminalConfig:
+    return TerminalConfig(
+        id=terminal_id, path="C:/MT5/x/terminal64.exe", mode=mode, installed=False
+    )
+
+
+@pytest.fixture
+def conn() -> sqlite3.Connection:
+    return db.connect(":memory:")
+
+
+def _make_campaign(conn: sqlite3.Connection, *, campaign_id: str = "camp_mcp_authoring"):
+    return CampaignRepository(conn).create(
+        campaign_id=campaign_id,
+        spec_json="{}",
+        limits=_LIMITS,
+        train_start_utc="2020-01-01T00:00:00Z",
+        train_end_utc="2021-01-01T00:00:00Z",
+        validation_start_utc="2021-01-01T00:00:00Z",
+        validation_end_utc="2021-06-01T00:00:00Z",
+        oos_start_utc="2021-06-01T00:00:00Z",
+        oos_end_utc="2022-01-01T00:00:00Z",
+        created_at_utc="2020-01-01T00:00:00Z",
+    )
+
+
+def _authoring_context(conn: sqlite3.Connection, tmp_path: Path) -> AuthoringContext:
+    workspace = AuthoringWorkspace(
+        conn=conn, workspace_root=tmp_path / "generation", kernel_root=DEFAULT_KERNEL_ROOT
+    )
+    return AuthoringContext(workspace=workspace, now_fn=lambda: "2020-02-01T00:00:00Z")
+
+
+def _design_payload(strategy_id: str = "mcp-authoring-design-01") -> dict[str, object]:
+    """A plain JSON-shaped dict -- exactly what an MCP client sends as
+    the `design` tool argument, mirroring the realistic `dict`-args
+    dispatch path rather than a pre-constructed `StrategyDesign`."""
+    return {
+        "schema_version": 1,
+        "strategy_id": strategy_id,
+        "market": {"symbol": "EURUSD", "timeframe": "M15"},
+        "behavior": "Buys on RSI oversold cross.",
+        "signals": {"entry_description": "RSI(14) < 30", "exit_description": "RSI(14) > 70"},
+        "risk": {"mode": "fixed_cash_risk", "risk_per_trade": 100.0},
+        "execution": {"evaluate_on": "closed_bar", "max_positions": 1},
+        "required_capabilities": [],
+        "parameters": [
+            {
+                "name": "FastPeriod",
+                "type": "int",
+                "default": 10,
+                "minimum": 2,
+                "maximum": 50,
+                "step": 1,
+                "optimizable": True,
+            }
+        ],
+        "assumptions": ["spread < 2 pips"],
+        "acceptance_examples": [
+            {"example_id": "ex1", "given": "RSI drops below 30", "expect": "opens long"}
+        ],
+    }
+
+
+def _result_payload(result: list) -> dict[str, object]:
+    combined_text = " ".join(item.text for item in result)
+    return json.loads(combined_text)
+
+
+class TestResearchServerRegistersAuthoringTools:
+    def test_research_server_with_authoring_context_registers_exactly_the_ten_tools(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        cfg = _terminal_config(Mode.RESEARCH, "research_authoring_01")
+        ctx = _authoring_context(conn, tmp_path)
+
+        server = RtbMcpServer(cfg, _connected(fake_mt5), authoring_context=ctx)
+
+        assert server.tool_names == _KNOWN_RESEARCH_TOOL_NAMES
+
+
+class TestFailClosedWithoutAuthoringContext:
+    def test_research_server_without_authoring_context_raises_at_construction(
+        self, fake_mt5
+    ) -> None:
+        cfg = _terminal_config(Mode.RESEARCH, "research_authoring_02")
+
+        with pytest.raises(AuthoringContextMissingError, match="research_authoring_02"):
+            RtbMcpServer(cfg, _connected(fake_mt5))
+
+
+class TestAuditReadonlyNeverRegistersAuthoringTools:
+    def test_audit_readonly_server_without_authoring_context_has_no_authoring_tool(
+        self, fake_mt5
+    ) -> None:
+        cfg = _terminal_config(Mode.AUDIT_READONLY, "darwinex_demo")
+
+        server = RtbMcpServer(cfg, _connected(fake_mt5))
+
+        assert server.tool_names == {"read_account", "read_history", "read_market"}
+        assert "register_strategy_design" not in server.tool_names
+
+    def test_audit_readonly_server_with_authoring_context_still_has_no_authoring_tool(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """A supplied `authoring_context` for a mode that does not grant
+        `AUTHOR_STRATEGY` is simply unused -- no authoring tool
+        registered (design-slice4b-i.md § "The context-injection seam")."""
+        cfg = _terminal_config(Mode.AUDIT_READONLY, "darwinex_real")
+        ctx = _authoring_context(conn, tmp_path)
+
+        server = RtbMcpServer(cfg, _connected(fake_mt5), authoring_context=ctx)
+
+        assert server.tool_names == {"read_account", "read_history", "read_market"}
+        for authoring_tool_name in (
+            "register_strategy_design",
+            "list_project_files",
+            "read_project_file",
+            "write_project_file",
+        ):
+            assert authoring_tool_name not in server.tool_names
+
+
+class TestDispatchRoutesToFlowAuthoring:
+    def test_register_then_write_then_read_round_trip_through_dispatch(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        campaign = _make_campaign(conn)
+        cfg = _terminal_config(Mode.RESEARCH, "research_authoring_03")
+        ctx = _authoring_context(conn, tmp_path)
+        server = RtbMcpServer(cfg, _connected(fake_mt5), authoring_context=ctx)
+
+        register_result = _result_payload(
+            server.dispatch(
+                "register_strategy_design",
+                {
+                    "design": _design_payload("mcp-roundtrip-01"),
+                    "design_id": "mcp-roundtrip-01",
+                    "campaign_id": campaign.id,
+                },
+            )
+        )
+        assert register_result["status"] == "DRAFTED"
+
+        write_result = _result_payload(
+            server.dispatch(
+                "write_project_file",
+                {
+                    "design_id": "mcp-roundtrip-01",
+                    "relpath": "MyEA.mq5",
+                    "content": "// entry/exit logic",
+                },
+            )
+        )
+        assert write_result["relpath"] == "MyEA.mq5"
+
+        list_result = _result_payload(
+            server.dispatch("list_project_files", {"design_id": "mcp-roundtrip-01"})
+        )
+        assert "Experts/MyEA.mq5" in list_result["files"]
+
+        read_result = _result_payload(
+            server.dispatch(
+                "read_project_file",
+                {"design_id": "mcp-roundtrip-01", "relpath": "Experts/MyEA.mq5"},
+            )
+        )
+        assert read_result["content"] == "// entry/exit logic"
+
+    def test_traversal_relpath_yields_mapped_error_result_not_a_raw_exception(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        campaign = _make_campaign(conn)
+        cfg = _terminal_config(Mode.RESEARCH, "research_authoring_04")
+        ctx = _authoring_context(conn, tmp_path)
+        server = RtbMcpServer(cfg, _connected(fake_mt5), authoring_context=ctx)
+
+        server.dispatch(
+            "register_strategy_design",
+            {
+                "design": _design_payload("mcp-traversal-01"),
+                "design_id": "mcp-traversal-01",
+                "campaign_id": campaign.id,
+            },
+        )
+
+        result = server.dispatch(
+            "write_project_file",
+            {
+                "design_id": "mcp-traversal-01",
+                "relpath": "../../evil.txt",
+                "content": "// tampered",
+            },
+        )
+
+        payload = _result_payload(result)
+        assert payload["status"] == "error"
+        assert payload["error"] == "WorkspacePathError"
+
+        assert not (tmp_path / "evil.txt").exists()
+        assert not (tmp_path / "generation" / "evil.txt").exists()
+
+    def test_register_with_sensitive_capability_yields_mapped_capability_policy_error(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        campaign = _make_campaign(conn)
+        cfg = _terminal_config(Mode.RESEARCH, "research_authoring_05")
+        ctx = _authoring_context(conn, tmp_path)
+        server = RtbMcpServer(cfg, _connected(fake_mt5), authoring_context=ctx)
+
+        design_payload = _design_payload("mcp-sensitive-01")
+        design_payload["required_capabilities"] = [
+            {"name": "WebRequest", "tier": "sensitive", "rationale": "x"}
+        ]
+
+        result = server.dispatch(
+            "register_strategy_design",
+            {
+                "design": design_payload,
+                "design_id": "mcp-sensitive-01",
+                "campaign_id": campaign.id,
+            },
+        )
+
+        payload = _result_payload(result)
+        assert payload["status"] == "error"
+        assert payload["error"] == "CapabilityPolicyError"
+
+
+class TestNoRawExceptionCrossesTheBoundary:
+    def test_write_project_file_missing_relpath_key_yields_structured_error(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        campaign = _make_campaign(conn)
+        cfg = _terminal_config(Mode.RESEARCH, "research_authoring_07")
+        ctx = _authoring_context(conn, tmp_path)
+        server = RtbMcpServer(cfg, _connected(fake_mt5), authoring_context=ctx)
+
+        server.dispatch(
+            "register_strategy_design",
+            {
+                "design": _design_payload("mcp-missing-key-01"),
+                "design_id": "mcp-missing-key-01",
+                "campaign_id": campaign.id,
+            },
+        )
+
+        result = server.dispatch(
+            "write_project_file",
+            {"design_id": "mcp-missing-key-01", "content": "// entry/exit logic"},
+        )
+
+        payload = _result_payload(result)
+        assert payload["status"] == "error"
+        assert payload["error"] == "MissingArgumentError"
+
+    def test_write_project_file_lone_surrogate_content_yields_structured_error(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        campaign = _make_campaign(conn)
+        cfg = _terminal_config(Mode.RESEARCH, "research_authoring_08")
+        ctx = _authoring_context(conn, tmp_path)
+        server = RtbMcpServer(cfg, _connected(fake_mt5), authoring_context=ctx)
+
+        server.dispatch(
+            "register_strategy_design",
+            {
+                "design": _design_payload("mcp-surrogate-01"),
+                "design_id": "mcp-surrogate-01",
+                "campaign_id": campaign.id,
+            },
+        )
+
+        result = server.dispatch(
+            "write_project_file",
+            {
+                "design_id": "mcp-surrogate-01",
+                "relpath": "MyEA.mq5",
+                "content": "\ud800",
+            },
+        )
+
+        payload = _result_payload(result)
+        assert payload["status"] == "error"
+
+
+class TestAuthoringHandlersNeverTouchMT5Connection:
+    def test_authoring_dispatch_makes_zero_calls_on_the_underlying_mt5_double(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        campaign = _make_campaign(conn)
+        cfg = _terminal_config(Mode.RESEARCH, "research_authoring_06")
+        ctx = _authoring_context(conn, tmp_path)
+        spy = _CallCountingMT5Spy(fake_mt5)
+        server = RtbMcpServer(cfg, _connected(spy), authoring_context=ctx)
+
+        calls_after_connect = spy.call_count
+
+        server.dispatch(
+            "register_strategy_design",
+            {
+                "design": _design_payload("mcp-spy-01"),
+                "design_id": "mcp-spy-01",
+                "campaign_id": campaign.id,
+            },
+        )
+        server.dispatch(
+            "write_project_file",
+            {"design_id": "mcp-spy-01", "relpath": "MyEA.mq5", "content": "// entry/exit logic"},
+        )
+        server.dispatch("list_project_files", {"design_id": "mcp-spy-01"})
+        server.dispatch(
+            "read_project_file", {"design_id": "mcp-spy-01", "relpath": "Experts/MyEA.mq5"}
+        )
+
+        assert spy.call_count == calls_after_connect

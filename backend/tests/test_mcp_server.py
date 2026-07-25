@@ -17,10 +17,14 @@ from pathlib import Path
 
 import pytest
 
+from rtb.flow.authoring import AuthoringWorkspace
+from rtb.flow.generation import DEFAULT_KERNEL_ROOT
+from rtb.mcp.authoring import AuthoringContext
 from rtb.mcp.server import _CAPABILITY_TOOL_DEFINITIONS, RtbMcpServer, ToolNotFoundError
 from rtb.mt5client.connection import MT5Connection
 from rtb.mt5client.types import TerminalConnectionConfig
 from rtb.registry.models import Mode, TerminalConfig
+from rtb.storage import db
 
 _MCP_PACKAGE_DIR = Path(__file__).resolve().parents[2] / "backend" / "src" / "rtb" / "mcp"
 
@@ -127,6 +131,22 @@ def _terminal_config(mode: Mode, terminal_id: str) -> TerminalConfig:
     )
 
 
+@pytest.fixture
+def authoring_context(tmp_path: Path) -> AuthoringContext:
+    """A minimal, unused-unless-invoked `AuthoringContext` -- change
+    `rtb-flow-generation-front`, Slice 4b-i-b: every `research`-mode
+    `RtbMcpServer` construction in this file now requires one, since
+    `Capability.AUTHOR_STRATEGY` is granted to `research` unconditionally
+    and `RtbMcpServer.__init__` fails closed without it. None of the
+    PRE-EXISTING tests below actually dispatch an authoring tool, so a
+    fresh in-memory connection + a `tmp_path` workspace root is enough."""
+    conn = db.connect(":memory:")
+    workspace = AuthoringWorkspace(
+        conn=conn, workspace_root=tmp_path / "generation", kernel_root=DEFAULT_KERNEL_ROOT
+    )
+    return AuthoringContext(workspace=workspace, now_fn=lambda: "2020-01-01T00:00:00Z")
+
+
 class TestAuditReadonlyServerRegistersOnlyReadTools:
     """Spec scenario: Tool registry contains only read tools / No trade
     tool reachable on demo|real."""
@@ -161,7 +181,7 @@ class TestNoGenericDispatchEntryPoint:
     passthrough anywhere in the server module)."""
 
     def test_registered_tool_names_are_subset_of_known_capability_tool_names(
-        self, fake_mt5
+        self, fake_mt5, authoring_context
     ) -> None:
         known_tool_names = {
             "read_account",
@@ -170,13 +190,17 @@ class TestNoGenericDispatchEntryPoint:
             "compile",
             "backtest",
             "optimize",
+            "register_strategy_design",
+            "list_project_files",
+            "read_project_file",
+            "write_project_file",
         }
         for mode, terminal_id in (
             (Mode.RESEARCH, "research_01"),
             (Mode.AUDIT_READONLY, "darwinex_demo"),
         ):
             cfg = _terminal_config(mode, terminal_id)
-            server = RtbMcpServer(cfg, _connected(fake_mt5))
+            server = RtbMcpServer(cfg, _connected(fake_mt5), authoring_context=authoring_context)
             assert server.tool_names.issubset(known_tool_names)
 
     def test_server_module_source_has_no_generic_attribute_passthrough(self) -> None:
@@ -226,9 +250,11 @@ class TestResearchServerRegistersPlaceholdersButNoTrade:
     declared placeholders, not wired to any execution, and no trade tool
     is ever reachable."""
 
-    def test_research_server_registers_read_and_placeholder_tools(self, fake_mt5) -> None:
+    def test_research_server_registers_read_and_placeholder_tools(
+        self, fake_mt5, authoring_context
+    ) -> None:
         cfg = _terminal_config(Mode.RESEARCH, "research_01")
-        server = RtbMcpServer(cfg, _connected(fake_mt5))
+        server = RtbMcpServer(cfg, _connected(fake_mt5), authoring_context=authoring_context)
 
         assert server.tool_names == {
             "read_account",
@@ -237,12 +263,18 @@ class TestResearchServerRegistersPlaceholdersButNoTrade:
             "compile",
             "backtest",
             "optimize",
+            "register_strategy_design",
+            "list_project_files",
+            "read_project_file",
+            "write_project_file",
         }
 
-    def test_placeholder_tools_return_not_implemented_and_do_not_execute(self, fake_mt5) -> None:
+    def test_placeholder_tools_return_not_implemented_and_do_not_execute(
+        self, fake_mt5, authoring_context
+    ) -> None:
         cfg = _terminal_config(Mode.RESEARCH, "research_02")
         spy = _CallCountingMT5Spy(fake_mt5)
-        server = RtbMcpServer(cfg, _connected(spy))
+        server = RtbMcpServer(cfg, _connected(spy), authoring_context=authoring_context)
 
         # `_connected()` already called `initialize()` once during
         # `connect()` — capture that baseline so the per-tool assertion
@@ -259,9 +291,11 @@ class TestResearchServerRegistersPlaceholdersButNoTrade:
             assert spy.call_count == calls_after_connect
 
     @pytest.mark.parametrize("trade_name", _TRADE_LIKE_TOOL_NAMES)
-    def test_research_server_still_cannot_place_a_live_trade(self, fake_mt5, trade_name) -> None:
+    def test_research_server_still_cannot_place_a_live_trade(
+        self, fake_mt5, authoring_context, trade_name
+    ) -> None:
         cfg = _terminal_config(Mode.RESEARCH, "research_01")
-        server = RtbMcpServer(cfg, _connected(fake_mt5))
+        server = RtbMcpServer(cfg, _connected(fake_mt5), authoring_context=authoring_context)
 
         with pytest.raises(ToolNotFoundError):
             server.dispatch(trade_name, {})

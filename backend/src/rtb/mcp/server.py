@@ -39,6 +39,21 @@ Capability Is Structurally Absent, Not Flag-Disabled"):
   line of defense even if this module's registration discipline is ever
   violated: `connection.api` structurally cannot reach a trade/order-
   mutation method regardless of what name a caller requests.
+
+`authoring_context` (change `rtb-flow-generation-front`, Slice 4b-i-b,
+design-slice4b-i.md § "The context-injection seam") is an optional,
+keyword-only, SEPARATE injected context -- disjoint from the MT5
+`connection` -- carrying a DB connection + workspace roots for the four
+`AUTHOR_STRATEGY` authoring tools. `AUTHOR_STRATEGY` is routed to
+`rtb.mcp.authoring.build_authoring_tool_definitions(authoring_context)`
+instead of the static `_CAPABILITY_TOOL_DEFINITIONS` table (one
+capability -> four tools). Fail-closed: a server whose granted
+capabilities include `AUTHOR_STRATEGY` but was constructed with
+`authoring_context=None` raises `AuthoringContextMissingError` at
+`__init__` time rather than silently registering zero authoring tools.
+The authoring handlers ignore `connection` exactly like the placeholder
+handlers -- the MT5 proxy and the authoring context are two disjoint,
+non-crossing capability paths.
 """
 
 from __future__ import annotations
@@ -53,13 +68,14 @@ from typing import NamedTuple
 from mcp import types
 from mcp.server.lowlevel import Server
 
+from rtb.mcp.authoring import AuthoringContext, build_authoring_tool_definitions
 from rtb.mt5client import account, history, market
 from rtb.mt5client.connection import MT5Connection
 from rtb.permissions.capabilities import Capability
 from rtb.permissions.factory import build_toolset
 from rtb.registry.models import TerminalConfig
 
-__all__ = ["RtbMcpServer", "ToolNotFoundError"]
+__all__ = ["AuthoringContextMissingError", "RtbMcpServer", "ToolNotFoundError"]
 
 _ToolHandler = Callable[[MT5Connection, dict[str, object]], list[types.TextContent]]
 
@@ -75,6 +91,16 @@ class ToolNotFoundError(LookupError):
     Structurally Absent, Not Flag-Disabled": "the call fails with 'tool
     not found', proving the tool was never registered, not 'permission
     denied'")."""
+
+
+class AuthoringContextMissingError(RuntimeError):
+    """Raised by `RtbMcpServer.__init__` when the server's granted
+    capabilities include `Capability.AUTHOR_STRATEGY` but no
+    `authoring_context` was supplied -- a dedicated fail-closed error
+    (design-slice4b-i.md § "The context-injection seam", Open Question
+    resolved: a dedicated error, not a reused `factory.ConfigError`), so
+    a research server wired without its authoring context refuses to
+    construct rather than silently registering zero authoring tools."""
 
 
 class _ToolDefinition(NamedTuple):
@@ -255,16 +281,36 @@ class RtbMcpServer:
     so no trade tool can ever be registered for any mode.
     """
 
-    def __init__(self, cfg: TerminalConfig, connection: MT5Connection) -> None:
+    def __init__(
+        self,
+        cfg: TerminalConfig,
+        connection: MT5Connection,
+        *,
+        authoring_context: AuthoringContext | None = None,
+    ) -> None:
         self._cfg = cfg
         self._connection = connection
         toolset = build_toolset(cfg)
-        self._tool_definitions: dict[str, _ToolDefinition] = {
-            _CAPABILITY_TOOL_DEFINITIONS[capability].tool.name: _CAPABILITY_TOOL_DEFINITIONS[
-                capability
-            ]
-            for capability in toolset.capabilities
-        }
+
+        if toolset.has(Capability.AUTHOR_STRATEGY) and authoring_context is None:
+            raise AuthoringContextMissingError(
+                f"terminal {cfg.id!r} (mode {cfg.mode!r}) is granted AUTHOR_STRATEGY, but no "
+                "authoring_context was supplied; refusing to construct a server that would "
+                "silently drop its authoring tools."
+            )
+
+        tool_definitions: dict[str, _ToolDefinition] = {}
+        for capability in toolset.capabilities:
+            if capability is Capability.AUTHOR_STRATEGY:
+                # `authoring_context` is guaranteed not-None here — the
+                # fail-closed check above already raised otherwise.
+                for definition in build_authoring_tool_definitions(authoring_context):  # type: ignore[arg-type]
+                    tool_definitions[definition.tool.name] = definition  # type: ignore[assignment]
+                continue
+            definition = _CAPABILITY_TOOL_DEFINITIONS[capability]
+            tool_definitions[definition.tool.name] = definition
+        self._tool_definitions: dict[str, _ToolDefinition] = tool_definitions
+
         self._mcp_server: Server = Server(name=f"rtb-mcp-{cfg.id}")
         self._register_handlers()
 

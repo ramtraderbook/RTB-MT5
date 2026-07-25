@@ -1,0 +1,279 @@
+"""MCP adapter for the `AUTHOR_STRATEGY` capability (change
+`rtb-flow-generation-front`, Slice 4b-i-b, design-slice4b-i.md § "The
+four authoring tools").
+
+`AuthoringContext` is the ONLY place in this slice a wall clock is
+introduced -- `now_fn` fills `created_at_utc` before delegating to the
+pure `rtb.flow.authoring` functions, which stay clock-free (design-
+slice4b-i.md § "The context-injection seam"). `build_authoring_tool_
+definitions(ctx)` returns the four `register_strategy_design`/
+`list_project_files`/`read_project_file`/`write_project_file` tool
+definitions -- schemas plus handler closures shaped
+`(connection, arguments) -> list[TextContent]` that NEVER reference
+`connection` (explicit attribute access only: `ctx.workspace.conn`,
+`.workspace_root`, `.kernel_root`, `ctx.now_fn()` -- no dynamic-
+attribute-lookup builtin, no callable-object attribute-getter from the
+standard `operator` module), mirroring `rtb.mcp.server`'s own
+placeholder handlers' discipline of ignoring the MT5 connection
+entirely.
+
+Every `FlowError`/`pydantic.ValidationError` the delegated
+`rtb.flow.authoring` call raises is caught here and mapped to a
+structured `{"status": "error", "error": "<ErrorType>", "message":
+"..."}` result -- no raw exception ever crosses the MCP tool boundary,
+and no partial success is ever returned. Two further, non-`FlowError`
+failure shapes are mapped the same way rather than left to cross the
+boundary raw: a missing required `arguments` key (`KeyError`, mapped to
+a clear "missing argument" `MissingArgumentError` result) and an
+`OSError`/`UnicodeError`/`ValueError` a delegated call can still raise
+despite the pure layer's own guards (e.g. a lone-surrogate `content`
+string failing UTF-8 encode).
+
+`write_project_file`'s `content` argument is caller-supplied runtime
+data -- entry/exit logic text an authoring session drafts for a
+candidate's own `Experts/*.mq5` file. Nothing in this module issues an
+MT5 trade-mutation call; the whole-tree structural source scan
+(`backend/tests/test_permissions.py::TestNoTradeCapabilityExists`)
+covers this file like every other file under `backend/src/rtb`."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import NamedTuple
+
+from mcp import types
+from pydantic import ValidationError
+
+from rtb.flow.authoring import (
+    AuthoringWorkspace,
+    list_project_files,
+    read_project_file,
+    register_strategy_design,
+    write_project_file,
+)
+from rtb.flow.errors import FlowError
+from rtb.mt5client.connection import MT5Connection
+
+__all__ = ["AuthoringContext", "build_authoring_tool_definitions"]
+
+_AuthoringToolHandler = Callable[[MT5Connection, dict[str, object]], list[types.TextContent]]
+
+
+class _AuthoringToolDefinition(NamedTuple):
+    """Structurally identical to `rtb.mcp.server._ToolDefinition`
+    (`tool`/`handler` fields) -- duplicated here, not imported, so this
+    ADAPTER module never imports `rtb.mcp.server` (which imports THIS
+    module) -- avoiding an import cycle. `rtb.mcp.server` consumes these
+    by plain attribute access (`.tool`, `.handler`), so the two types
+    are interchangeable at the call site regardless of not sharing a
+    common base class."""
+
+    tool: types.Tool
+    handler: _AuthoringToolHandler
+
+
+@dataclass(frozen=True, slots=True)
+class AuthoringContext:
+    """The MCP composition-root context for the authoring capability:
+    the pure `AuthoringWorkspace` plus an injected wall-clock callable.
+    `now_fn` is the ONLY clock this slice introduces -- a fixed fake in
+    tests, `datetime.now(UTC).isoformat()`-shaped in production."""
+
+    workspace: AuthoringWorkspace
+    now_fn: Callable[[], str]
+
+
+def _text_result(payload: object) -> list[types.TextContent]:
+    return [types.TextContent(type="text", text=json.dumps(payload, default=str))]
+
+
+def _error_result(exc: Exception) -> list[types.TextContent]:
+    return _text_result(
+        {"status": "error", "error": type(exc).__name__, "message": str(exc)}
+    )
+
+
+def _missing_argument_result(exc: KeyError) -> list[types.TextContent]:
+    return _text_result(
+        {
+            "status": "error",
+            "error": "MissingArgumentError",
+            "message": f"missing required argument: {exc.args[0]!r}",
+        }
+    )
+
+
+def _make_register_handler(ctx: AuthoringContext) -> _AuthoringToolHandler:
+    def _handler(
+        connection: MT5Connection, arguments: dict[str, object]
+    ) -> list[types.TextContent]:
+        del connection  # authoring handlers never touch the MT5 connection
+        try:
+            result = register_strategy_design(
+                ctx.workspace,
+                design=arguments["design"],
+                design_id=arguments["design_id"],
+                campaign_id=arguments["campaign_id"],
+                created_at_utc=ctx.now_fn(),
+            )
+        except KeyError as exc:
+            return _missing_argument_result(exc)
+        except (FlowError, ValidationError) as exc:
+            return _error_result(exc)
+        except (OSError, UnicodeError, ValueError) as exc:
+            return _error_result(exc)
+        return _text_result(result)
+
+    return _handler
+
+
+def _make_list_handler(ctx: AuthoringContext) -> _AuthoringToolHandler:
+    def _handler(
+        connection: MT5Connection, arguments: dict[str, object]
+    ) -> list[types.TextContent]:
+        del connection
+        try:
+            result = list_project_files(ctx.workspace, design_id=arguments["design_id"])
+        except KeyError as exc:
+            return _missing_argument_result(exc)
+        except FlowError as exc:
+            return _error_result(exc)
+        except (OSError, UnicodeError, ValueError) as exc:
+            return _error_result(exc)
+        return _text_result(result)
+
+    return _handler
+
+
+def _make_read_handler(ctx: AuthoringContext) -> _AuthoringToolHandler:
+    def _handler(
+        connection: MT5Connection, arguments: dict[str, object]
+    ) -> list[types.TextContent]:
+        del connection
+        try:
+            result = read_project_file(
+                ctx.workspace,
+                design_id=arguments["design_id"],
+                relpath=arguments["relpath"],
+            )
+        except KeyError as exc:
+            return _missing_argument_result(exc)
+        except FlowError as exc:
+            return _error_result(exc)
+        except (OSError, UnicodeError, ValueError) as exc:
+            return _error_result(exc)
+        return _text_result(result)
+
+    return _handler
+
+
+def _make_write_handler(ctx: AuthoringContext) -> _AuthoringToolHandler:
+    def _handler(
+        connection: MT5Connection, arguments: dict[str, object]
+    ) -> list[types.TextContent]:
+        del connection
+        try:
+            result = write_project_file(
+                ctx.workspace,
+                design_id=arguments["design_id"],
+                relpath=arguments["relpath"],
+                content=arguments["content"],
+            )
+        except KeyError as exc:
+            return _missing_argument_result(exc)
+        except FlowError as exc:
+            return _error_result(exc)
+        except (OSError, UnicodeError, ValueError) as exc:
+            return _error_result(exc)
+        return _text_result(result)
+
+    return _handler
+
+
+_REGISTER_TOOL = types.Tool(
+    name="register_strategy_design",
+    description=(
+        "Register a new strategy design's authoring workspace: validates the design's "
+        "structured entry/exit intent, scaffolds a per-design MQL5 project workspace with "
+        "the audited kernel copied and hash-pinned, and drafts the design's durable "
+        "identity row. NON-TRADE: writes are confined to a per-design generation workspace, "
+        "never a terminal/order-mutation surface."
+    ),
+    inputSchema={
+        "type": "object",
+        "properties": {
+            "design": {"type": "object", "description": "A StrategyDesign JSON object."},
+            "design_id": {"type": "string"},
+            "campaign_id": {"type": "integer"},
+        },
+        "required": ["design", "design_id", "campaign_id"],
+    },
+)
+
+_LIST_TOOL = types.Tool(
+    name="list_project_files",
+    description=(
+        "List every file (relative path) under a registered design's own authoring "
+        "workspace -- read-only forensic inspection of the scaffolded kernel copy, "
+        "manifests, and any generated entry/exit logic sources."
+    ),
+    inputSchema={
+        "type": "object",
+        "properties": {"design_id": {"type": "string"}},
+        "required": ["design_id"],
+    },
+)
+
+_READ_TOOL = types.Tool(
+    name="read_project_file",
+    description=(
+        "Read one file's UTF-8 text from a registered design's own authoring workspace "
+        "(read-only), confined to that design's own directory."
+    ),
+    inputSchema={
+        "type": "object",
+        "properties": {
+            "design_id": {"type": "string"},
+            "relpath": {"type": "string"},
+        },
+        "required": ["design_id", "relpath"],
+    },
+)
+
+_WRITE_TOOL = types.Tool(
+    name="write_project_file",
+    description=(
+        "Write entry/exit logic text to a file under a registered design's own "
+        "Experts/ subtree. Confined to the design's own write base by a realpath-"
+        "containment sandbox -- can never escape into a sibling design's workspace or "
+        "tamper the audited kernel copy under Include/. Only allowed while the design's "
+        "own record is still DRAFTED (not yet finalized)."
+    ),
+    inputSchema={
+        "type": "object",
+        "properties": {
+            "design_id": {"type": "string"},
+            "relpath": {"type": "string"},
+            "content": {"type": "string"},
+        },
+        "required": ["design_id", "relpath", "content"],
+    },
+)
+
+
+def build_authoring_tool_definitions(
+    ctx: AuthoringContext,
+) -> tuple[_AuthoringToolDefinition, ...]:
+    """Build the four `AUTHOR_STRATEGY` tool definitions -- schema +
+    handler closure -- for one MCP server's `authoring_context`. Every
+    handler ignores `connection` entirely and reaches state only through
+    `ctx.workspace`/`ctx.now_fn()` (design-slice4b-i.md § "The context-
+    injection seam")."""
+    return (
+        _AuthoringToolDefinition(tool=_REGISTER_TOOL, handler=_make_register_handler(ctx)),
+        _AuthoringToolDefinition(tool=_LIST_TOOL, handler=_make_list_handler(ctx)),
+        _AuthoringToolDefinition(tool=_READ_TOOL, handler=_make_read_handler(ctx)),
+        _AuthoringToolDefinition(tool=_WRITE_TOOL, handler=_make_write_handler(ctx)),
+    )
