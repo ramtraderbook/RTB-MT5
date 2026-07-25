@@ -16,7 +16,8 @@ file is updated as each phase's PRs land.
 | 8 | Frontend (React + FastAPI), MLflow, skfolio portfolio | `phase-8a-web-api` (+ 8b/8c/8d) | **Done** |
 | 9a | Single-candidate research-factory driver (System A orchestrator) | `phase-9a-orchestrator-driver` | **Done** (live E2E gated, unexecuted) |
 | 9b | Candidate optimization engine + gate (in-sample cross-product search) | `phase-9b-candidate-optimization` | **Done** (live E2E gated, unexecuted) |
-| 9-front | Compile + smoke-test pipeline front (`GENERATED -> COMPILED -> SMOKE_TEST_PASSED`) | `phase-9-compile-smoke-front` | **Done** (live E2E gated, unexecuted); candidate generation (`IDEA -> GENERATED`) remains deferred/product-gated |
+| 9-front | Compile + smoke-test pipeline front (`GENERATED -> COMPILED -> SMOKE_TEST_PASSED`) | `phase-9-compile-smoke-front` | **Done** (live E2E gated, unexecuted) |
+| RTB-Flow | Generation front `IDEA -> GENERATED` (contract, MQL5 kernel, verify loop, minting, MCP tools) | `rtb-flow-generation-front` | **Done** (Slices 1-4b-ii; live E2E gated); Slice 5 (generation memory) optional/pending |
 
 > **Review policy** (see Engram `rtb-mt5/review-policy`): intense audit
 > EVERY phase. Before any phase closes it runs a full **Judgment Day**
@@ -722,6 +723,47 @@ bidirectionally forge-resistant at every edge up to `APPROVED_FOR_DEMO`
 > without retroactive SDD `openspec/changes/` folders. Reconstructing
 > full proposal/spec/design/tasks/verify artifacts for them is optional
 > and deferred — this ROADMAP section is the authoritative record.
+
+## RTB-Flow — generation front (`IDEA -> GENERATED`)  ✅
+
+Tracked as SDD change `rtb-flow-generation-front` (package `rtb.flow` +
+`rtb.mcp.authoring`/`rtb.mcp.verification`). Closes the previously-deferred
+first edge of System A: turning a strategy idea into a runnable,
+parameterised, verified MQL5 strategy that mints a `GENERATED` candidate.
+Adapts an external "double-representation" proposal to this codebase's hard
+constraints — the structural source-scan (so all MQL5 lives under
+`backend/mql5/`, never `src/rtb`), the golden-pinned candidate state
+machine (a separate generation lifecycle, never new candidate states), and
+the single-factory permission model. **Codegen = Model A:** Claude Code (a
+`research`-mode MCP client) drives the granular tools; this codebase builds
+the server side, unit-tested with fakes, with the real MetaEditor/backtest
+steps gated `@real_terminal` (unexecuted). Each slice cleared a full
+**Judgment Day (2 blind judges) + 4R** with bounded fix rounds to green.
+
+| Slice | Scope | Status |
+|---|---|---|
+| **1** | Typed strategy contract (`rtb.flow.models`/`validator`/`errors`) + audited MQL5 kernel (`backend/mql5/kernel/*.mqh`, outside `src/rtb`) | **Done** |
+| **2** | Static validator (validation B, `staticcheck`) + project scaffolding + bounded generate→compile→static→smoke loop (`generation`/`deps`/`adapters`) | **Done** |
+| **3** | Semantic verification by diagnostic-log replay (`diagnostics`/`semantics`/`traceability`); 4-way verdict lattice (VERIFIED/REFUTED/INCONCLUSIVE/NOT_APPLICABLE) | **Done** |
+| **4a** | `strategy_designs` table (**migration 015**, additive; 001-014 golden-hash-pinned; write-once + structural mint-on-success CHECK) + sanctioned minting writer `rtb.flow.minting` | **Done** |
+| **4b-i** | Permission model: `Capability.AUTHOR_STRATEGY` (research-only) + the 4 authoring MCP tools (`register`/`list`/`read`/`write_project_file`); first write-capable tool, sandboxed to `Experts/`, kernel sha256 untouchable | **Done** |
+| **4b-ii** | `Capability.VERIFY_STRATEGY` + `MINT_CANDIDATE` + the final 5 tools (`compile_project`/`run_static_checks`/`run_smoke`/`run_semantic`/`freeze_and_mint`); freeze re-validates static+semantic authoritatively, binds `.ex5`↔validated-source, mints via 4a | **Done** |
+| 5 | Generation memory / anti-repetition (`generation_memory` table, migration 016; fingerprint + advisory lookup) | **Pending** (optional/independent; decisions locked) |
+
+End-to-end (with fakes; real path gated): an operator registers a design →
+authors MQL5 (`write_project_file`) → `compile_project` → `run_static_checks`/
+`run_smoke`/`run_semantic` (feedback, iterate) → `freeze_and_mint` → a
+`GENERATED` candidate the existing Phase 2-9 pipeline consumes. The safety
+invariant is unchanged: no trade `Capability` member (the standing scan
+gate stays green), migrations 001-015 golden-hash-pinned, all RTB-Flow
+capabilities NON-TRADE + `research`-only (`audit_readonly` untouched),
+`ReadOnlyMT5Proxy` never weakened.
+
+**Honest limits (documented):** semantic verification credibly covers only
+the closed-bar indicator-condition subset (stateful/multi-timeframe/
+`iCustom` logic falls back to structural + smoke coverage); generation is
+Claude-Code-ASSISTED, not lights-out; RTB-Flow's own MetaEditor/backtest
+E2E is gated and unexecuted, like the rest of the real-terminal paths.
 
 ### Standing follow-ups (all phases)
 

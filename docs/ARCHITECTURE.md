@@ -22,13 +22,27 @@ compile/smoke front (Phase 9). The driver
 candidate's persisted `state` each iteration and drives it through the
 full gate chain, so persisted state *is* the resume marker.
 
-**Still deferred (documented forward constraints):** candidate
-GENERATION (`IDEA -> GENERATED`) — no generation orchestrator exists yet;
-**tick data pinned per campaign** (a campaign's backtests always replay
-against the exact tick dataset it started with, not a moving/latest
-dataset — still no tooling built, documented as a forward constraint per
-the Phase 1 proposal); and the gated real-terminal E2E runs (see
-`docs/ROADMAP.md` "Standing follow-ups").
+The **generation front (`IDEA -> GENERATED`)** is now BUILT too — the
+**RTB-Flow** generation front (SDD change `rtb-flow-generation-front`,
+package `rtb.flow`): a typed strategy contract + validator, an audited
+MQL5 kernel (under `backend/mql5/`, outside `src/rtb`), a scaffolding +
+bounded generate→compile→static→smoke→semantic loop, semantic
+verification by diagnostic-log replay, the `strategy_designs` table
+(migration 015) + a sanctioned minting writer, and a research-mode MCP
+tool surface (`rtb.mcp.authoring`/`rtb.mcp.verification`) an operator
+drives to author MQL5, verify it, and `freeze_and_mint` it into a
+`GENERATED` candidate. Codegen is **Model A** — Claude Code (a research-
+mode MCP client) drives the tools; this codebase is the server side, and
+the real MetaEditor/backtest steps are gated. So a design can now go
+from `IDEA` all the way to `APPROVED_FOR_DEMO`.
+
+**Still deferred (documented forward constraints):** **tick data pinned
+per campaign** (a campaign's backtests always replay against the exact
+tick dataset it started with, not a moving/latest dataset — still no
+tooling built, documented as a forward constraint per the Phase 1
+proposal); RTB-Flow's generation memory / anti-repetition (Slice 5,
+optional); and the gated real-terminal E2E runs (see `docs/ROADMAP.md`
+"Standing follow-ups").
 
 ### System B — user-controlled demo/real trading
 
@@ -92,7 +106,15 @@ Enforcement is structural, not a runtime check:
 2. **No trade capability can even be represented.** The `Capability`
    enum (Phase 4) has no trade/order-mutation member. `MODE_CAPABILITIES`
    maps every mode to a subset of read (and, for `research`, compile/
-   backtest/optimize) capabilities only.
+   backtest/optimize plus the RTB-Flow generation capabilities
+   `author_strategy`/`verify_strategy`/`mint_candidate`) capabilities
+   only. Every RTB-Flow capability is NON-TRADE and `research`-only —
+   `audit_readonly` (demo/real) stays read-only. RTB-Flow's one
+   write-capable tool (`write_project_file`) is sandboxed to the
+   generation workspace (`backend/var/generation/<design>/Experts/`) and
+   can never touch a terminal/order surface or the sha256-pinned audited
+   kernel; a standing test proves the new capability names are not trade
+   symbols and that `rtb.flow`/`rtb.mcp` are trade-literal-free.
 3. **Single factory, no override path.** `build_toolset(cfg)` is the
    only function that registers MCP tools, and it derives the set
    strictly from `MODE_CAPABILITIES[cfg.mode]`. There is no flag,

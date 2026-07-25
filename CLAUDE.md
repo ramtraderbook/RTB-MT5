@@ -103,12 +103,26 @@ orchestrator driver), **9b** (in-sample candidate-optimization engine +
 `OPTIMIZED` gate, package `rtb.optimization` + migration 010), and
 **9-front** (the `GENERATED -> COMPILED -> SMOKE_TEST_PASSED` compile +
 smoke pipeline front). All Phase 9 work is coded and unit-tested but its
-live-E2E path stays gated (unexecuted). The SQLite schema is at
-`PRAGMA user_version` **14**: beyond Phase 9b's migration 010, four
-post-phase security-hardening migrations (011-014) landed as fix branches
-without their own `openspec/changes/` folders — see the ROADMAP's
-"Post-phase security-hardening rounds" section for the ledger. Remaining:
-candidate GENERATION (`IDEA -> GENERATED`, deliberately deferred — no
-generation orchestrator exists yet) and the gated real-terminal E2E runs
-(a hedging account for opposing-position classification, and a real
-`audit_readonly` demo terminal for System B).
+live-E2E path stays gated (unexecuted).
+
+**RTB-Flow generation front — DONE (SDD change `rtb-flow-generation-front`,
+package `rtb.flow`).** The previously-deferred `IDEA -> GENERATED` edge is
+now built and on `main`, delivered as slices 1-4b-ii (contract + validator
++ audited MQL5 kernel; static validator + scaffolding + bounded loop;
+semantic verification + traceability; `strategy_designs` table + minting
+writer; and the research-mode MCP tool surface for authoring +
+verify/`freeze_and_mint`). Codegen is **Model A** (Claude Code drives the
+MCP tools; server side only, real MetaEditor/backtest gated). Added
+migration **015** (`strategy_designs`) and three new NON-TRADE research-
+only capabilities (`AUTHOR_STRATEGY`, `VERIFY_STRATEGY`, `MINT_CANDIDATE`);
+the safety invariant holds (no trade capability, `AUDIT_READONLY`
+unchanged, the write tool is sandboxed to the generation workspace). Only
+RTB-Flow **Slice 5** (generation memory / anti-repetition) remains, and it
+is optional/independent.
+
+The SQLite schema is at `PRAGMA user_version` **15** (001-014 hardening
+ledger — see the ROADMAP's "Post-phase security-hardening rounds" — plus
+migration 015 `strategy_designs`). Remaining across the whole program: the
+gated real-terminal E2E runs (a hedging account for opposing-position
+classification, a real `audit_readonly` demo terminal for System B, and
+RTB-Flow's own gated MetaEditor/backtest E2E) and tick-data pinning.
