@@ -102,13 +102,39 @@ generation loop's own configuration/workspace/kernel invariants.
   campaign.id`, `candidate_id IS NOT NULL`, or `design_json !=
   design.model_dump_json()` (design § "Minting writer", step 2a) -- and
   by `record_generation_failure()` when the fresh row's `status !=
-  'DRAFTED'`. No mutation in either case."""
+  'DRAFTED'`. No mutation in either case.
+
+`AuthoringError` (change `rtb-flow-generation-front`, Slice 4b-i,
+design-slice4b-i.md § "Typed errors") is a FOURTH sibling branch off
+`FlowError` -- alongside `DesignValidationError`,
+`GenerationError`/`DiagnosticParseError`, and `MintingError` -- for
+`rtb.flow.authoring`, the four pure register/list/read/write workspace-
+authoring functions the `AUTHOR_STRATEGY` MCP capability's tools
+delegate to. Deliberately NOT a `MintingError`/`GenerationError`
+subclass: it concerns the workspace-authoring layer's own path-
+confinement and design-lifecycle-coupling invariants, upstream of both
+generation and minting.
+
+- `WorkspacePathError`: a `design_id`/`relpath` shape violation
+  (unsafe slug, absolute/drive-qualified/`..`-containing relpath), or a
+  target resolving outside the design's own workspace (`list`/`read`)
+  or its `Experts/` write base (`write`) -- traversal, absolute path,
+  drive anchor, or symlink escape (design § "write_project_file --
+  the first write-capable MCP tool", the 9-step write-sandbox
+  algorithm).
+- `ProjectFileNotFoundError`: `list`/`read` against a missing
+  workspace directory or a missing `relpath`.
+- `DesignRegistrationError`: `register`'s draft conflict (duplicate
+  `design_id`, inactive campaign -- wrapping `sqlite3.IntegrityError`),
+  or `write` against a non-`DRAFTED`/absent `strategy_designs` row."""
 
 from __future__ import annotations
 
 __all__ = [
+    "AuthoringError",
     "CapabilityPolicyError",
     "ContradictionError",
+    "DesignRegistrationError",
     "DesignValidationError",
     "DiagnosticParseError",
     "FlowError",
@@ -119,8 +145,10 @@ __all__ = [
     "MintingError",
     "ParameterBoundsError",
     "ParameterPolicyError",
+    "ProjectFileNotFoundError",
     "ProjectLayoutError",
     "StrategyDesignBindingError",
+    "WorkspacePathError",
 ]
 
 
@@ -233,3 +261,34 @@ class StrategyDesignBindingError(MintingError):
     candidate()`'s guards), or `status != 'DRAFTED'`
     (`record_generation_failure()`'s own guard) -- no mutation
     performed (design-slice4a.md § "Minting writer")."""
+
+
+class AuthoringError(FlowError):
+    """Base class for every typed error raised by the Slice 4b-i pure
+    workspace-authoring functions (`rtb.flow.authoring`) -- see this
+    module's own docstring for why this is a FOURTH sibling branch,
+    not a subclass of `MintingError`/`GenerationError`/
+    `DesignValidationError`."""
+
+
+class WorkspacePathError(AuthoringError):
+    """A `design_id`/`relpath` shape violation, or a target resolving
+    outside the design's own workspace (`list_project_files`/
+    `read_project_file`) or its `Experts/` write base
+    (`write_project_file`): traversal, an absolute path, a drive
+    anchor, or a symlink escape (design-slice4b-i.md, the 9-step
+    write-sandbox algorithm)."""
+
+
+class ProjectFileNotFoundError(AuthoringError):
+    """`list_project_files`/`read_project_file` against a missing
+    workspace directory, or `read_project_file` against a missing
+    `relpath`."""
+
+
+class DesignRegistrationError(AuthoringError):
+    """`register_strategy_design()`'s draft conflict (a duplicate
+    `design_id`, or an inactive campaign -- wrapping
+    `sqlite3.IntegrityError`), or `write_project_file()` against a
+    design whose `strategy_designs` row is not `DRAFTED` (absent,
+    `GENERATED`, or `GENERATION_FAILED`)."""

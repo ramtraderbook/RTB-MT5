@@ -1180,6 +1180,82 @@ class TestAstBasedGetattrScanCatchesExoticEvasions:
         assert _iter_forbidden_ast_findings(snippet) == []
 
 
+class TestAuthorStrategyCapabilityGrantedResearchOnly:
+    """Change `rtb-flow-generation-front`, Slice 4b-i, task 1.3-1.5:
+    `Capability.AUTHOR_STRATEGY` is granted to `research` only;
+    `audit_readonly` stays exactly the three reads (unchanged); the
+    whole-tree structural source scan already covers `rtb.flow.authoring`
+    and `rtb.mcp.authoring` (via `rglob`, no new exclusion needed)."""
+
+    def test_author_strategy_in_research_capabilities(self) -> None:
+        assert Capability.AUTHOR_STRATEGY in MODE_CAPABILITIES[Mode.RESEARCH]
+
+    def test_author_strategy_not_in_audit_readonly_capabilities(self) -> None:
+        assert Capability.AUTHOR_STRATEGY not in MODE_CAPABILITIES[Mode.AUDIT_READONLY]
+
+    def test_audit_readonly_still_equals_exactly_the_three_reads(self) -> None:
+        assert MODE_CAPABILITIES[Mode.AUDIT_READONLY] == {
+            Capability.READ_ACCOUNT,
+            Capability.READ_HISTORY,
+            Capability.READ_MARKET,
+        }
+
+    def test_research_toolset_has_author_strategy(self) -> None:
+        toolset = build_toolset(_terminal_config(Mode.RESEARCH, "research_01"))
+        assert toolset.has(Capability.AUTHOR_STRATEGY) is True
+
+    def test_audit_readonly_toolset_does_not_have_author_strategy(self) -> None:
+        toolset = build_toolset(_terminal_config(Mode.AUDIT_READONLY, "darwinex_demo"))
+        assert toolset.has(Capability.AUTHOR_STRATEGY) is False
+
+    def test_toolset_integrity_check_still_passes_both_modes(self) -> None:
+        research_toolset = ToolSet(
+            terminal_id="research_01",
+            mode=Mode.RESEARCH,
+            capabilities=MODE_CAPABILITIES[Mode.RESEARCH],
+        )
+        assert research_toolset.has(Capability.AUTHOR_STRATEGY)
+
+        audit_toolset = ToolSet(
+            terminal_id="darwinex_demo",
+            mode=Mode.AUDIT_READONLY,
+            capabilities=MODE_CAPABILITIES[Mode.AUDIT_READONLY],
+        )
+        assert not audit_toolset.has(Capability.AUTHOR_STRATEGY)
+
+
+class TestFlowAuthoringModuleCoveredByStructuralScan:
+    """Change `rtb-flow-generation-front`, Slice 4b-i, task 1.5: mirrors
+    `TestApiModuleCoveredByStructuralScan`/`TestPortfolioModuleCoveredByStructuralScan`
+    for the new `rtb.flow.authoring` + `rtb.mcp.authoring` modules --
+    proves the whole-tree scan's existing `rglob("*.py")` target list
+    already includes them (no exclusion list to update) and that both
+    define no forbidden trade/order-mutation symbol."""
+
+    def test_flow_authoring_and_mcp_authoring_are_included_in_the_scanned_set(self) -> None:
+        scanned_files = _scan_target_py_files(_REPO_RTB_SRC)
+        scanned_set = set(scanned_files)
+
+        assert (_REPO_RTB_SRC / "flow" / "authoring.py") in scanned_set
+        assert (_REPO_RTB_SRC / "mcp" / "authoring.py") in scanned_set
+
+    def test_flow_authoring_and_mcp_authoring_define_no_forbidden_symbol(self) -> None:
+        offending: list[str] = []
+        for relative in ("flow/authoring.py", "mcp/authoring.py"):
+            py_file = _REPO_RTB_SRC / relative
+            if not py_file.is_file():
+                continue
+            text = py_file.read_text(encoding="utf-8")
+            for pattern in _FORBIDDEN_MT5_PATTERNS:
+                if pattern.search(text):
+                    offending.append(f"{py_file}: matches {pattern.pattern!r}")
+        assert not offending, "\n".join(offending)
+
+    def test_author_strategy_capability_name_and_value_are_not_forbidden(self) -> None:
+        assert not _FORBIDDEN_NAME_PATTERN.search(Capability.AUTHOR_STRATEGY.name)
+        assert not _FORBIDDEN_NAME_PATTERN.search(Capability.AUTHOR_STRATEGY.value)
+
+
 class TestForbiddenNamePatternCoversTradeSpellings:
     """D1: the capability-name deny regex must catch the reversed
     `(open|close|modify)_position` word order and a bare `execute`, on

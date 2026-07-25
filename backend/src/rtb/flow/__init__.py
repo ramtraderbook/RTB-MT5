@@ -14,6 +14,13 @@ contracts are the counterpart to lives OUTSIDE `src/rtb`, under
 from __future__ import annotations
 
 from rtb.flow.adapters import make_real_compile_fn, make_real_diagnostic_fn, make_real_smoke_fn
+from rtb.flow.authoring import (
+    AuthoringWorkspace,
+    list_project_files,
+    read_project_file,
+    register_strategy_design,
+    write_project_file,
+)
 from rtb.flow.deps import (
     CompileProjectFn,
     DiagnosticBacktestFn,
@@ -31,8 +38,10 @@ from rtb.flow.diagnostics import (
     parse_diagnostic_log,
 )
 from rtb.flow.errors import (
+    AuthoringError,
     CapabilityPolicyError,
     ContradictionError,
+    DesignRegistrationError,
     DesignValidationError,
     DiagnosticParseError,
     FlowError,
@@ -43,8 +52,10 @@ from rtb.flow.errors import (
     MintingError,
     ParameterBoundsError,
     ParameterPolicyError,
+    ProjectFileNotFoundError,
     ProjectLayoutError,
     StrategyDesignBindingError,
+    WorkspacePathError,
 )
 from rtb.flow.generation import (
     DEFAULT_KERNEL_ROOT,
@@ -104,11 +115,14 @@ __all__ = [
     "MAX_TOTAL_GRID_COMBINATIONS",
     "RESERVED_INPUT_NAMES",
     "AcceptanceExample",
+    "AuthoringError",
+    "AuthoringWorkspace",
     "CapabilityDefinition",
     "CapabilityPolicyError",
     "CapabilityTier",
     "CompileProjectFn",
     "ContradictionError",
+    "DesignRegistrationError",
     "DesignValidationError",
     "DiagnosticBacktestFn",
     "DiagnosticParseError",
@@ -136,6 +150,7 @@ __all__ = [
     "ParameterType",
     "PositionSizing",
     "PositionSizingMode",
+    "ProjectFileNotFoundError",
     "ProjectLayoutError",
     "SemanticEvaluation",
     "SemanticOutcome",
@@ -154,17 +169,22 @@ __all__ = [
     "StrategyDesignBindingError",
     "StrategyRequest",
     "TraceabilityEntry",
+    "WorkspacePathError",
     "build_traceability_entries",
     "evaluate_semantics",
     "extract_signal_evals",
+    "list_project_files",
     "make_real_compile_fn",
     "make_real_diagnostic_fn",
     "make_real_smoke_fn",
     "mint_generated_candidate",
     "parse_diagnostic_log",
+    "read_project_file",
     "record_generation_failure",
+    "register_strategy_design",
     "run_generation_loop",
     "run_static_checks",
     "validate_strategy_design",
+    "write_project_file",
     "write_traceability",
 ]

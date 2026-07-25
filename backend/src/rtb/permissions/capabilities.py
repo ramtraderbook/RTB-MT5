@@ -62,6 +62,20 @@ class Capability(StrEnum):
     BACKTEST = "backtest"
     OPTIMIZE = "optimize"
 
+    # Research-side generation authoring (change `rtb-flow-generation-
+    # front`, Slice 4b-i) — permission for the four workspace-authoring
+    # MCP tools (register_strategy_design/list_project_files/
+    # read_project_file/write_project_file). NON-TRADE: writes are
+    # confined to a per-design generation workspace under
+    # backend/var/generation/, never a terminal/order-mutation surface.
+    # One capability, not four: register/list/read/write are a single
+    # indivisible authoring workflow over one design's own workspace —
+    # a caller that may register a design must be able to list/read/
+    # write it too, so splitting this into four separately-grantable
+    # capabilities would add configuration surface without a real
+    # independent-grant use case.
+    AUTHOR_STRATEGY = "author_strategy"
+
 
 _READ_CAPABILITIES: frozenset[Capability] = frozenset(
     {Capability.READ_ACCOUNT, Capability.READ_HISTORY, Capability.READ_MARKET}
@@ -69,6 +83,10 @@ _READ_CAPABILITIES: frozenset[Capability] = frozenset(
 
 _RESEARCH_ANALYSIS_CAPABILITIES: frozenset[Capability] = frozenset(
     {Capability.COMPILE, Capability.BACKTEST, Capability.OPTIMIZE}
+)
+
+_GENERATION_AUTHORING_CAPABILITIES: frozenset[Capability] = frozenset(
+    {Capability.AUTHOR_STRATEGY}
 )
 
 # Mode -> allowed capability set, derived structurally at construction
@@ -80,7 +98,11 @@ _RESEARCH_ANALYSIS_CAPABILITIES: frozenset[Capability] = frozenset(
 # Derived From Mode via a Single Factory").
 MODE_CAPABILITIES: MappingProxyType[Mode, frozenset[Capability]] = MappingProxyType(
     {
-        Mode.RESEARCH: _RESEARCH_ANALYSIS_CAPABILITIES | _READ_CAPABILITIES,
-        Mode.AUDIT_READONLY: _READ_CAPABILITIES,
+        Mode.RESEARCH: (
+            _RESEARCH_ANALYSIS_CAPABILITIES
+            | _READ_CAPABILITIES
+            | _GENERATION_AUTHORING_CAPABILITIES
+        ),
+        Mode.AUDIT_READONLY: _READ_CAPABILITIES,  # UNCHANGED — stays read-only
     }
 )
