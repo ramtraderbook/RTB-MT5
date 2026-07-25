@@ -81,7 +81,28 @@ SEMANTIC stage catches this INSIDE the loop and converts it to repair
 feedback consuming `GenerationLimits.max_semantic_repairs` -- see that
 module's own docstring for why (a parse failure is about content the
 candidate's own generated code emitted via `Signal_Log`, a candidate
-defect, never an infrastructure fault)."""
+defect, never an infrastructure fault).
+
+`MintingError` (change `rtb-flow-generation-front`, Slice 4a, design-
+slice4a.md § "Typed errors") is a THIRD sibling branch off `FlowError` --
+alongside `DesignValidationError` and `GenerationError`/
+`DiagnosticParseError` -- for `rtb.flow.minting`, the sanctioned writer
+that turns a `GENERATED` `GenerationResult` into a `candidates` row.
+Deliberately NOT a `GenerationError` subclass: it concerns the
+storage-binding/write-sequence layer downstream of generation, not the
+generation loop's own configuration/workspace/kernel invariants.
+
+- `GenerationNotSuccessfulError`: raised by `mint_generated_candidate()`
+  when called with a `generation_result.kind` that is not `GENERATED`
+  (design § "Minting writer", guard 0) -- checked BEFORE any DB access,
+  pure.
+- `StrategyDesignBindingError`: raised by `mint_generated_candidate()`
+  when the freshly re-read `strategy_designs` row does not match the
+  expected binding -- `status != 'DRAFTED'`, `campaign_id !=
+  campaign.id`, `candidate_id IS NOT NULL`, or `design_json !=
+  design.model_dump_json()` (design § "Minting writer", step 2a) -- and
+  by `record_generation_failure()` when the fresh row's `status !=
+  'DRAFTED'`. No mutation in either case."""
 
 from __future__ import annotations
 
@@ -93,10 +114,13 @@ __all__ = [
     "FlowError",
     "GenerationConfigError",
     "GenerationError",
+    "GenerationNotSuccessfulError",
     "KernelIntegrityError",
+    "MintingError",
     "ParameterBoundsError",
     "ParameterPolicyError",
     "ProjectLayoutError",
+    "StrategyDesignBindingError",
 ]
 
 
@@ -186,3 +210,26 @@ class DiagnosticParseError(FlowError):
     `SIGNAL_EVAL` record missing/malformed one of its six reserved keys
     or carrying a non-numeric extra key. A SIBLING of `GenerationError`,
     not a subclass -- see this module's own docstring for why."""
+
+
+class MintingError(FlowError):
+    """Base class for every typed error raised by the Slice 4a minting
+    writer (`rtb.flow.minting`) -- see this module's docstring for why
+    this is a sibling of, not a subclass of, `GenerationError`/
+    `DesignValidationError`."""
+
+
+class GenerationNotSuccessfulError(MintingError):
+    """`mint_generated_candidate()` was called with a
+    `generation_result.kind` that is not `GENERATED` -- checked BEFORE
+    any DB access, pure (design-slice4a.md § "Minting writer", guard
+    0)."""
+
+
+class StrategyDesignBindingError(MintingError):
+    """The freshly re-read `strategy_designs` row does not match the
+    expected binding: `status != 'DRAFTED'`, `campaign_id !=
+    campaign.id`, `candidate_id IS NOT NULL` (`mint_generated_
+    candidate()`'s guards), or `status != 'DRAFTED'`
+    (`record_generation_failure()`'s own guard) -- no mutation
+    performed (design-slice4a.md § "Minting writer")."""

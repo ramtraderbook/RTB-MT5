@@ -1,0 +1,351 @@
+"""The sanctioned minting writer (change `rtb-flow-generation-front`,
+Slice 4a, design-slice4a.md § "Minting writer") -- the flow-side analogue
+of `rtb.campaign.approval_gate`/`optimization_gate`: turns a `GENERATED`
+`rtb.flow.generation.GenerationResult` into a `candidates` row at
+`GENERATED`, or finalizes a `GENERATION_FAILED` result with no candidate
+at all.
+
+Placement rationale (`rtb.flow.minting`, not a `rtb.campaign` module):
+the generation front is UPSTREAM of the campaign pipeline and terminates
+by minting a candidate. `rtb.flow` may depend on `rtb.campaign`/
+`rtb.storage` (downstream); `rtb.campaign` (the hardened, independently
+-testable core) must never learn about the generation front. So this
+writer lives in `rtb.flow` and imports `rtb.campaign.limits.
+enforce_campaign_limits`/`rtb.storage.campaigns.CandidateRepository` --
+there is no circular import (`rtb.campaign` never imports `rtb.flow`;
+task 10.6 confirms this holds in both directions). SQL still lives only
+in the storage layer (`rtb.storage.strategy_designs.
+StrategyDesignRepository`, `rtb.storage.campaigns`) -- this module never
+issues its own `strategy_designs` SQL, only calls into the repositories
+that already own it.
+
+DEVIATION FROM design-slice4a.md's literal prose (documented here,
+prominently, mirroring this codebase's own "DEVIATION NOTE" convention
+in `storage/schema.py`'s migration 007 comment): the design describes
+`mint_generated_candidate()` calling `rtb.campaign.machine.transition()`
+for the `IDEA -> GENERATED` edge FROM INSIDE this writer's own ONE `with
+transaction(conn):` block. That is structurally IMPOSSIBLE in this
+codebase: `transition()` unconditionally calls `rtb.campaign.limits.
+enforce_campaign_limits()`, which itself raises `RuntimeError` if `conn`
+is ALREADY inside an open transaction (`limits.py`'s own docstring: its
+campaign-rejection commit MUST durably survive even though it goes on to
+raise `CampaignLimitExceededError` afterward -- it cannot merely JOIN an
+already-open outer transaction). Empirically verified: calling
+`transition()` from inside an open `with transaction(conn):` block raises
+that exact `RuntimeError` immediately. This is PRECISELY why every
+existing campaign gate in this codebase (`optimization_gate`,
+`sensitivity_gate`, `walk_forward_gate`, `montecarlo_gate`,
+`approval_gate`) never calls `machine.transition()` either -- each calls
+`enforce_campaign_limits()` as a STANDALONE step BEFORE opening its own
+atomic block, then hand-rolls the CAS `UPDATE candidates SET state = ...`
++ `transition_log` append itself, inside that block. This module follows
+the SAME established pattern: `enforce_campaign_limits()` runs standalone
+before `mint_generated_candidate()`'s one atomic block opens; inside that
+block, the `IDEA -> GENERATED` CAS UPDATE + `transition_log` append are
+hand-rolled, using the IDENTICAL SQL shape `rtb.campaign.machine.
+transition()` itself uses (`UPDATE candidates SET state = ? WHERE id = ?
+AND state = ? AND campaign_id = ?`, `rowcount != 1` -> `StaleCandidateStateError`).
+Only two of `machine.transition()`'s guards are relevant on this fixed
+edge and are replicated inline: guard 1 (campaign must be `ACTIVE`,
+checked against the caller-supplied `campaign` snapshot, exactly as
+`transition()` itself does) and guard 3 (`enforce_campaign_limits()`).
+Guards 2/2.5/2.6-2.9 (OOS/approval/robustness write-once locks) never
+apply -- none of those targets is `GENERATED`. Guard 4 (transition-table
+lookup) is statically always-true here: `CandidateRepository.create()`
+only ever creates a candidate at `IDEA`, and `CANDIDATE_TRANSITIONS[IDEA]
+= {GENERATED, CANDIDATE_REJECTED}` always contains `GENERATED` -- so this
+edge can never be illegal, and a redundant dynamic lookup is skipped.
+Guard 5 (candidate ownership) is likewise structurally unreachable: this
+writer creates the candidate itself, under `campaign.id`, so
+`candidate.campaign_id == campaign.id` holds by construction -- there is
+no path to a mismatched snapshot the way an externally-supplied
+`candidate` argument (as `transition()`'s own callers pass) could carry.
+The atomicity guarantee this design most cares about (design § "Retry-
+safety / atomicity") is UNCHANGED by this deviation: the candidate
+create, the state UPDATE, the `transition_log` append, and the
+`strategy_designs` finalize all still land inside ONE `with
+transaction(conn):` block -- exactly what task 9.10's rollback test
+requires -- it is only the CODE PATH producing the UPDATE that differs
+(hand-rolled here, `transition()`'s own internal code there), never the
+SQL shape, the guard semantics, or the atomicity boundary.
+
+Ownership boundary (design § "Draft registration" / task 8.1):
+`validate_strategy_design(design)` is the PRIMARY admission gate at
+`StrategyDesignRepository.draft()`'s CALL SITE -- draft-time, before
+`design_json` becomes write-once immutable. This module does NOT call
+`draft()` itself. `mint_generated_candidate()`'s own `validate_
+strategy_design()` call (guard 0.5 below) is DEFENSIVE re-validation
+over an already-immutable, already-validated `design_json` -- provably
+redundant on the sanctioned path, kept only as defense-in-depth, never
+the primary gate.
+
+Propagated errors (design § "Typed errors", amended per the deviation
+above): `rtb.campaign.errors.CampaignClosedError` (guard 1, and the
+CAS UPDATE's own race re-typing) and `CampaignLimitExceededError`
+(the standalone `enforce_campaign_limits()` call) propagate from THIS
+module's own inline guard logic, not from a nested `machine.transition()`
+call. `StaleCandidateStateError` propagates from the hand-rolled CAS
+UPDATE on a rowcount mismatch. `rtb.storage.errors.
+OOSWriteOnceViolationError`/`InvalidCandidateStateError` still propagate
+UNCHANGED from the nested `CandidateRepository.create()` call, exactly as
+originally documented. `CandidateOwnershipError`/`IllegalTransitionError`
+are documented as UNREACHABLE on this fixed `IDEA -> GENERATED` edge (see
+the deviation note above) -- no test in `test_flow_minting.py` attempts
+to exercise them here (task 9.15)."""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+
+from rtb.campaign.errors import CampaignClosedError, StaleCandidateStateError
+from rtb.campaign.limits import CampaignUsage, enforce_campaign_limits
+from rtb.campaign.states import CampaignState
+from rtb.flow.errors import GenerationNotSuccessfulError, StrategyDesignBindingError
+from rtb.flow.generation import GenerationOutcomeKind, GenerationResult
+from rtb.flow.models import StrategyDesign
+from rtb.flow.validator import validate_strategy_design
+from rtb.storage.campaigns import Campaign, Candidate, CandidateRepository, TransitionLogRepository
+from rtb.storage.db import transaction
+from rtb.storage.strategy_designs import StrategyDesignRecord, StrategyDesignRepository
+
+__all__ = ["mint_generated_candidate", "record_generation_failure"]
+
+_CODE_SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _validate_code_sha256(code_sha256: str) -> None:
+    """Raise `ValueError` unless `code_sha256` is exactly 64 lowercase
+    hex characters -- a caller/config programming error, not an
+    evidence-completeness failure (mirrors `rtb.campaign.manifest.
+    validate_code_sha256()`'s own plain-`ValueError` treatment; design §
+    "Minting writer", guard 0.6)."""
+    if not isinstance(code_sha256, str) or _CODE_SHA256_PATTERN.fullmatch(code_sha256) is None:
+        raise ValueError(
+            f"code_sha256 must be a 64-character lowercase hex sha256 digest, got "
+            f"{code_sha256!r}"
+        )
+
+
+def _selected_params_json(design: StrategyDesign) -> str:
+    """`{p.name: p.default for p in design.parameters}`, sorted-compact
+    JSON -- the SAME selected-param projection `rtb.flow.generation.
+    scaffold_project()` writes to `params.json` (design § "mint_
+    generated_candidate() -- the success path", step b), deterministic."""
+    return json.dumps(
+        {parameter.name: parameter.default for parameter in design.parameters},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+
+def mint_generated_candidate(
+    conn: sqlite3.Connection,
+    *,
+    campaign: Campaign,
+    design: StrategyDesign,
+    design_id: str,
+    candidate_id: str,
+    generation: int,
+    complexity_score: float,
+    code_sha256: str,
+    usage: CampaignUsage,
+    now_utc: str,
+    generation_result: GenerationResult,
+    reason: str = "",
+) -> tuple[Candidate, StrategyDesignRecord]:
+    """Mint `design`'s `DRAFTED` `strategy_designs` row (`design_id`)
+    into a new `candidates` row at `GENERATED`, atomically. Returns
+    `(updated_candidate, finalized_design_record)` on success.
+
+    Guards, in order, BEFORE any mutation (design § "mint_generated_
+    candidate() -- the success path"; see this module's own docstring
+    for the documented deviation in HOW guards 1/3 are enforced):
+
+    0. `generation_result.kind is GenerationOutcomeKind.GENERATED` --
+       else `GenerationNotSuccessfulError`. Pure.
+    0.5. `validate_strategy_design(design)` -- defensive re-check, pure,
+       no DB (see this module's own docstring, "Ownership boundary").
+    0.6. `code_sha256` is a 64-character lowercase hex digest -- else
+       `ValueError`. Pure.
+    1. Fail-loud: `RuntimeError` if `conn` is ALREADY inside an open
+       transaction -- before touching `conn` at all.
+    1.5. Campaign must be `ACTIVE` (checked against the caller-supplied
+       `campaign` snapshot) -- else `CampaignClosedError`.
+    1.6. `enforce_campaign_limits(conn, campaign=campaign, usage=usage,
+       now_utc=now_utc)` -- STANDALONE, before the atomic block opens
+       (mirrors every campaign gate's own step-3 ordering) -- a violated
+       limit rejects the campaign, durably, and raises
+       `CampaignLimitExceededError`; nothing is minted.
+
+    Then ONE `with transaction(conn):` block: re-reads the
+    `strategy_designs` row for `design_id` FRESH and requires
+    `status == 'DRAFTED'`, `campaign_id == campaign.id`, `candidate_id is
+    None`, and `design_json == design.model_dump_json()` (binds the mint
+    to the exact frozen design) -- else `StrategyDesignBindingError`, no
+    mutation; creates the candidate at `IDEA`; CAS-updates it to
+    `GENERATED` + appends the `transition_log` row; finalizes the
+    `strategy_designs` row via `StrategyDesignRepository.
+    finalize_generated()`. `rtb.storage.errors.
+    OOSWriteOnceViolationError`/`InvalidCandidateStateError`/
+    `StrategyDesignStateError` propagate unchanged from the nested calls
+    (see this module's own docstring)."""
+    if generation_result.kind is not GenerationOutcomeKind.GENERATED:
+        raise GenerationNotSuccessfulError(
+            f"mint_generated_candidate() requires a GENERATED result, got "
+            f"{generation_result.kind!r} for design_id {design_id!r}: refusing to mint"
+        )
+
+    validate_strategy_design(design)
+
+    _validate_code_sha256(code_sha256)
+
+    if conn.in_transaction:
+        raise RuntimeError(
+            "mint_generated_candidate() must be called OUTSIDE any transaction already open "
+            "on `conn` -- it opens its own single `with transaction(conn):` block for the "
+            "whole design-binding/candidate-create/transition/finalize write sequence; "
+            "calling this function from inside a caller's own open transaction would "
+            "silently fold this call's writes into a transaction it does not own instead of "
+            "failing loudly, immediately, here"
+        )
+
+    if CampaignState(campaign.state) is not CampaignState.ACTIVE:
+        raise CampaignClosedError(
+            f"campaign {campaign.campaign_id!r} is {campaign.state!r}, not ACTIVE: no "
+            "generation minting accepted"
+        )
+
+    # STANDALONE step, OUTSIDE and BEFORE the atomic block below -- see
+    # this module's own docstring ("DEVIATION FROM design-slice4a.md")
+    # for why `enforce_campaign_limits()` cannot be called from inside
+    # that block, and every campaign gate's own identical step-3
+    # ordering for precedent.
+    enforce_campaign_limits(conn, campaign=campaign, usage=usage, now_utc=now_utc)
+
+    design_json = design.model_dump_json()
+    effective_reason = reason or "generation:minted"
+
+    with transaction(conn):
+        fresh_design = StrategyDesignRepository(conn).get(design_id)
+        if (
+            fresh_design is None
+            or fresh_design.status != "DRAFTED"
+            or fresh_design.campaign_id != campaign.id
+            or fresh_design.candidate_id is not None
+            or fresh_design.design_json != design_json
+        ):
+            raise StrategyDesignBindingError(
+                f"strategy_designs row for design_id {design_id!r} does not match the "
+                f"expected DRAFTED/campaign/design binding (fresh row: {fresh_design!r}): "
+                "refusing to mint"
+            )
+
+        created_candidate = CandidateRepository(conn).create(
+            campaign_id=campaign.id,
+            candidate_id=candidate_id,
+            params_json=_selected_params_json(design),
+            generation=generation,
+            parameter_count=len(design.parameters),
+            complexity_score=complexity_score,
+            created_at_utc=now_utc,
+            state="IDEA",
+            lineage_strategy_id=None,
+        )
+
+        # Hand-rolled IDEA -> GENERATED CAS UPDATE + transition_log
+        # append -- the SAME SQL shape `rtb.campaign.machine.transition()`
+        # itself issues (see this module's own docstring for why
+        # `transition()` cannot be called here directly).
+        try:
+            cas_cursor = conn.execute(
+                "UPDATE candidates SET state = ? WHERE id = ? AND state = ? AND campaign_id = ?",
+                ("GENERATED", created_candidate.id, "IDEA", campaign.id),
+            )
+        except sqlite3.IntegrityError as exc:
+            live_campaign = conn.execute(
+                "SELECT state FROM campaigns WHERE id = ?", (campaign.id,)
+            ).fetchone()
+            if live_campaign is not None and live_campaign[0] != CampaignState.ACTIVE.value:
+                raise CampaignClosedError(
+                    f"campaign {campaign.campaign_id!r} is {live_campaign[0]!r}, not ACTIVE "
+                    "(concurrently closed before the mint committed): minting refused"
+                ) from exc
+            raise
+        if cas_cursor.rowcount != 1:
+            raise StaleCandidateStateError(
+                f"candidate {candidate_id!r} was not IDEA/owned by campaign "
+                f"{campaign.campaign_id!r} at write time (concurrent modification): "
+                "minting refused"
+            )
+        TransitionLogRepository(conn).append(
+            campaign_id=campaign.id,
+            candidate_id=created_candidate.id,
+            from_state="IDEA",
+            to_state="GENERATED",
+            reason=effective_reason,
+            occurred_at_utc=now_utc,
+        )
+        transitioned_candidate = CandidateRepository(conn).get(candidate_id)
+
+        finalized_design = StrategyDesignRepository(conn).finalize_generated(
+            design_id=design_id,
+            candidate_id=transitioned_candidate.id,
+            code_sha256=code_sha256,
+            finalized_at_utc=now_utc,
+        )
+
+    return transitioned_candidate, finalized_design
+
+
+def record_generation_failure(
+    conn: sqlite3.Connection,
+    *,
+    design_id: str,
+    failure_stage: str,
+    now_utc: str,
+    reason: str = "",
+) -> StrategyDesignRecord:
+    """Finalize `design_id`'s `DRAFTED` `strategy_designs` row to
+    `GENERATION_FAILED`, atomically. NO `candidates` write of any kind
+    happens here -- the `(status = 'GENERATED') = (candidate_id IS NOT
+    NULL)` CHECK (migration 015) structurally guarantees the row keeps
+    `candidate_id IS NULL` (design § "record_generation_failure() -- the
+    failure path (no candidate)").
+
+    Fail-loud: `RuntimeError` if `conn` is ALREADY inside an open
+    transaction, before any read. Then ONE `with transaction(conn):`
+    block re-reads the design row FRESH and requires `status ==
+    'DRAFTED'` -- else `StrategyDesignBindingError`, no mutation -- then
+    finalizes it via `StrategyDesignRepository.finalize_failed()`.
+
+    `reason` is accepted for call-site symmetry with `mint_generated_
+    candidate()` even though this path never issues any candidate-state
+    transition -- there is no candidate/campaign audit trail to attach it
+    to on the failure path; it is currently unused beyond documenting
+    caller intent at this call site."""
+    if conn.in_transaction:
+        raise RuntimeError(
+            "record_generation_failure() must be called OUTSIDE any transaction already "
+            "open on `conn` -- it opens its own single `with transaction(conn):` block for "
+            "the design re-read + finalize write sequence; calling this function from "
+            "inside a caller's own open transaction would silently fold this call's writes "
+            "into a transaction it does not own instead of failing loudly, immediately, here"
+        )
+
+    with transaction(conn):
+        fresh_design = StrategyDesignRepository(conn).get(design_id)
+        if fresh_design is None or fresh_design.status != "DRAFTED":
+            raise StrategyDesignBindingError(
+                f"strategy_designs row for design_id {design_id!r} is not DRAFTED (fresh "
+                f"row: {fresh_design!r}): refusing to record a generation failure"
+            )
+
+        finalized_design = StrategyDesignRepository(conn).finalize_failed(
+            design_id=design_id,
+            failure_stage=failure_stage,
+            finalized_at_utc=now_utc,
+        )
+
+    return finalized_design

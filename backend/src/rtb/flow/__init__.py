@@ -38,10 +38,13 @@ from rtb.flow.errors import (
     FlowError,
     GenerationConfigError,
     GenerationError,
+    GenerationNotSuccessfulError,
     KernelIntegrityError,
+    MintingError,
     ParameterBoundsError,
     ParameterPolicyError,
     ProjectLayoutError,
+    StrategyDesignBindingError,
 )
 from rtb.flow.generation import (
     DEFAULT_KERNEL_ROOT,
@@ -53,6 +56,7 @@ from rtb.flow.generation import (
     run_generation_loop,
     scaffold_project,
 )
+from rtb.flow.minting import mint_generated_candidate, record_generation_failure
 from rtb.flow.models import (
     AcceptanceExample,
     CapabilityDefinition,
@@ -119,11 +123,13 @@ __all__ = [
     "GenerationDeps",
     "GenerationError",
     "GenerationLimits",
+    "GenerationNotSuccessfulError",
     "GenerationOutcomeKind",
     "GenerationResult",
     "GenerationStage",
     "KernelIntegrityError",
     "MarketSpec",
+    "MintingError",
     "ParameterBoundsError",
     "ParameterDefinition",
     "ParameterPolicyError",
@@ -145,6 +151,7 @@ __all__ = [
     "StaticFinding",
     "StaticSeverity",
     "StrategyDesign",
+    "StrategyDesignBindingError",
     "StrategyRequest",
     "TraceabilityEntry",
     "build_traceability_entries",
@@ -153,7 +160,9 @@ __all__ = [
     "make_real_compile_fn",
     "make_real_diagnostic_fn",
     "make_real_smoke_fn",
+    "mint_generated_candidate",
     "parse_diagnostic_log",
+    "record_generation_failure",
     "run_generation_loop",
     "run_static_checks",
     "validate_strategy_design",
