@@ -17,10 +17,13 @@ from pathlib import Path
 
 import pytest
 
+from rtb.campaign.limits import CampaignUsage
 from rtb.flow.authoring import AuthoringWorkspace
 from rtb.flow.generation import DEFAULT_KERNEL_ROOT
+from rtb.flow.verification import VerificationDeps, VerificationWorkspace
 from rtb.mcp.authoring import AuthoringContext
 from rtb.mcp.server import _CAPABILITY_TOOL_DEFINITIONS, RtbMcpServer, ToolNotFoundError
+from rtb.mcp.verification import VerificationContext
 from rtb.mt5client.connection import MT5Connection
 from rtb.mt5client.types import TerminalConnectionConfig
 from rtb.registry.models import Mode, TerminalConfig
@@ -147,6 +150,43 @@ def authoring_context(tmp_path: Path) -> AuthoringContext:
     return AuthoringContext(workspace=workspace, now_fn=lambda: "2020-01-01T00:00:00Z")
 
 
+def _unused_verify_fn(*args: object, **kwargs: object) -> object:
+    raise NotImplementedError("not exercised by these pre-existing tests")
+
+
+@pytest.fixture
+def verification_context(tmp_path: Path) -> VerificationContext:
+    """A minimal, unused-unless-invoked `VerificationContext` -- change
+    `rtb-flow-generation-front`, Slice 4b-ii: every `research`-mode
+    `RtbMcpServer` construction in this file now ALSO requires one, since
+    `Capability.VERIFY_STRATEGY`/`Capability.MINT_CANDIDATE` are granted
+    to `research` unconditionally and `RtbMcpServer.__init__` fails
+    closed without it. None of the PRE-EXISTING tests below actually
+    dispatch a verify/mint tool."""
+    conn = db.connect(":memory:")
+    workspace = VerificationWorkspace(
+        conn=conn, workspace_root=tmp_path / "generation", kernel_root=DEFAULT_KERNEL_ROOT
+    )
+    deps = VerificationDeps(
+        compile_fn=_unused_verify_fn,
+        smoke_fn=_unused_verify_fn,
+        diagnostic_backtest_fn=_unused_verify_fn,
+    )
+    return VerificationContext(
+        workspace=workspace,
+        deps=deps,
+        now_fn=lambda: "2020-01-01T00:00:00Z",
+        usage_fn=lambda campaign, design: CampaignUsage(
+            candidate_count=1,
+            generation=1,
+            optimization_passes=0,
+            elapsed_runtime_seconds=1.0,
+            parameter_count=1,
+            complexity_score=1.0,
+        ),
+    )
+
+
 class TestAuditReadonlyServerRegistersOnlyReadTools:
     """Spec scenario: Tool registry contains only read tools / No trade
     tool reachable on demo|real."""
@@ -181,7 +221,7 @@ class TestNoGenericDispatchEntryPoint:
     passthrough anywhere in the server module)."""
 
     def test_registered_tool_names_are_subset_of_known_capability_tool_names(
-        self, fake_mt5, authoring_context
+        self, fake_mt5, authoring_context, verification_context
     ) -> None:
         known_tool_names = {
             "read_account",
@@ -194,13 +234,23 @@ class TestNoGenericDispatchEntryPoint:
             "list_project_files",
             "read_project_file",
             "write_project_file",
+            "compile_project",
+            "run_static_checks",
+            "run_smoke",
+            "run_semantic",
+            "freeze_and_mint",
         }
         for mode, terminal_id in (
             (Mode.RESEARCH, "research_01"),
             (Mode.AUDIT_READONLY, "darwinex_demo"),
         ):
             cfg = _terminal_config(mode, terminal_id)
-            server = RtbMcpServer(cfg, _connected(fake_mt5), authoring_context=authoring_context)
+            server = RtbMcpServer(
+                cfg,
+                _connected(fake_mt5),
+                authoring_context=authoring_context,
+                verification_context=verification_context,
+            )
             assert server.tool_names.issubset(known_tool_names)
 
     def test_server_module_source_has_no_generic_attribute_passthrough(self) -> None:
@@ -251,10 +301,15 @@ class TestResearchServerRegistersPlaceholdersButNoTrade:
     is ever reachable."""
 
     def test_research_server_registers_read_and_placeholder_tools(
-        self, fake_mt5, authoring_context
+        self, fake_mt5, authoring_context, verification_context
     ) -> None:
         cfg = _terminal_config(Mode.RESEARCH, "research_01")
-        server = RtbMcpServer(cfg, _connected(fake_mt5), authoring_context=authoring_context)
+        server = RtbMcpServer(
+            cfg,
+            _connected(fake_mt5),
+            authoring_context=authoring_context,
+            verification_context=verification_context,
+        )
 
         assert server.tool_names == {
             "read_account",
@@ -267,14 +322,24 @@ class TestResearchServerRegistersPlaceholdersButNoTrade:
             "list_project_files",
             "read_project_file",
             "write_project_file",
+            "compile_project",
+            "run_static_checks",
+            "run_smoke",
+            "run_semantic",
+            "freeze_and_mint",
         }
 
     def test_placeholder_tools_return_not_implemented_and_do_not_execute(
-        self, fake_mt5, authoring_context
+        self, fake_mt5, authoring_context, verification_context
     ) -> None:
         cfg = _terminal_config(Mode.RESEARCH, "research_02")
         spy = _CallCountingMT5Spy(fake_mt5)
-        server = RtbMcpServer(cfg, _connected(spy), authoring_context=authoring_context)
+        server = RtbMcpServer(
+            cfg,
+            _connected(spy),
+            authoring_context=authoring_context,
+            verification_context=verification_context,
+        )
 
         # `_connected()` already called `initialize()` once during
         # `connect()` — capture that baseline so the per-tool assertion
@@ -292,10 +357,15 @@ class TestResearchServerRegistersPlaceholdersButNoTrade:
 
     @pytest.mark.parametrize("trade_name", _TRADE_LIKE_TOOL_NAMES)
     def test_research_server_still_cannot_place_a_live_trade(
-        self, fake_mt5, authoring_context, trade_name
+        self, fake_mt5, authoring_context, verification_context, trade_name
     ) -> None:
         cfg = _terminal_config(Mode.RESEARCH, "research_01")
-        server = RtbMcpServer(cfg, _connected(fake_mt5), authoring_context=authoring_context)
+        server = RtbMcpServer(
+            cfg,
+            _connected(fake_mt5),
+            authoring_context=authoring_context,
+            verification_context=verification_context,
+        )
 
         with pytest.raises(ToolNotFoundError):
             server.dispatch(trade_name, {})

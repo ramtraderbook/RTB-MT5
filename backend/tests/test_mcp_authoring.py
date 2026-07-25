@@ -18,10 +18,13 @@ from pathlib import Path
 
 import pytest
 
+from rtb.campaign.limits import CampaignUsage
 from rtb.flow.authoring import AuthoringWorkspace
 from rtb.flow.generation import DEFAULT_KERNEL_ROOT
+from rtb.flow.verification import VerificationDeps, VerificationWorkspace
 from rtb.mcp.authoring import AuthoringContext
 from rtb.mcp.server import AuthoringContextMissingError, RtbMcpServer
+from rtb.mcp.verification import VerificationContext
 from rtb.mt5client.connection import MT5Connection
 from rtb.mt5client.types import TerminalConnectionConfig
 from rtb.registry.models import Mode, TerminalConfig
@@ -49,6 +52,11 @@ _KNOWN_RESEARCH_TOOL_NAMES = frozenset(
         "list_project_files",
         "read_project_file",
         "write_project_file",
+        "compile_project",
+        "run_static_checks",
+        "run_smoke",
+        "run_semantic",
+        "freeze_and_mint",
     }
 )
 
@@ -115,6 +123,41 @@ def _authoring_context(conn: sqlite3.Connection, tmp_path: Path) -> AuthoringCon
     return AuthoringContext(workspace=workspace, now_fn=lambda: "2020-02-01T00:00:00Z")
 
 
+def _unused_verify_fn(*args: object, **kwargs: object) -> object:
+    raise NotImplementedError("not exercised by these authoring-focused tests")
+
+
+def _verification_context(conn: sqlite3.Connection, tmp_path: Path) -> VerificationContext:
+    """A minimal, unused-unless-invoked `VerificationContext` -- change
+    `rtb-flow-generation-front`, Slice 4b-ii: every `research`-mode
+    `RtbMcpServer` construction in this file now ALSO requires one, since
+    `Capability.VERIFY_STRATEGY`/`Capability.MINT_CANDIDATE` are granted
+    to `research` unconditionally and `RtbMcpServer.__init__` fails
+    closed without it. None of the tests below actually dispatch a
+    verify/mint tool."""
+    workspace = VerificationWorkspace(
+        conn=conn, workspace_root=tmp_path / "generation", kernel_root=DEFAULT_KERNEL_ROOT
+    )
+    deps = VerificationDeps(
+        compile_fn=_unused_verify_fn,
+        smoke_fn=_unused_verify_fn,
+        diagnostic_backtest_fn=_unused_verify_fn,
+    )
+    return VerificationContext(
+        workspace=workspace,
+        deps=deps,
+        now_fn=lambda: "2020-02-01T00:00:00Z",
+        usage_fn=lambda campaign, design: CampaignUsage(
+            candidate_count=1,
+            generation=1,
+            optimization_passes=0,
+            elapsed_runtime_seconds=1.0,
+            parameter_count=1,
+            complexity_score=1.0,
+        ),
+    )
+
+
 def _design_payload(strategy_id: str = "mcp-authoring-design-01") -> dict[str, object]:
     """A plain JSON-shaped dict -- exactly what an MCP client sends as
     the `design` tool argument, mirroring the realistic `dict`-args
@@ -157,8 +200,11 @@ class TestResearchServerRegistersAuthoringTools:
     ) -> None:
         cfg = _terminal_config(Mode.RESEARCH, "research_authoring_01")
         ctx = _authoring_context(conn, tmp_path)
+        vctx = _verification_context(conn, tmp_path)
 
-        server = RtbMcpServer(cfg, _connected(fake_mt5), authoring_context=ctx)
+        server = RtbMcpServer(
+            cfg, _connected(fake_mt5), authoring_context=ctx, verification_context=vctx
+        )
 
         assert server.tool_names == _KNOWN_RESEARCH_TOOL_NAMES
 
@@ -212,7 +258,10 @@ class TestDispatchRoutesToFlowAuthoring:
         campaign = _make_campaign(conn)
         cfg = _terminal_config(Mode.RESEARCH, "research_authoring_03")
         ctx = _authoring_context(conn, tmp_path)
-        server = RtbMcpServer(cfg, _connected(fake_mt5), authoring_context=ctx)
+        vctx = _verification_context(conn, tmp_path)
+        server = RtbMcpServer(
+            cfg, _connected(fake_mt5), authoring_context=ctx, verification_context=vctx
+        )
 
         register_result = _result_payload(
             server.dispatch(
@@ -257,7 +306,10 @@ class TestDispatchRoutesToFlowAuthoring:
         campaign = _make_campaign(conn)
         cfg = _terminal_config(Mode.RESEARCH, "research_authoring_04")
         ctx = _authoring_context(conn, tmp_path)
-        server = RtbMcpServer(cfg, _connected(fake_mt5), authoring_context=ctx)
+        vctx = _verification_context(conn, tmp_path)
+        server = RtbMcpServer(
+            cfg, _connected(fake_mt5), authoring_context=ctx, verification_context=vctx
+        )
 
         server.dispatch(
             "register_strategy_design",
@@ -290,7 +342,10 @@ class TestDispatchRoutesToFlowAuthoring:
         campaign = _make_campaign(conn)
         cfg = _terminal_config(Mode.RESEARCH, "research_authoring_05")
         ctx = _authoring_context(conn, tmp_path)
-        server = RtbMcpServer(cfg, _connected(fake_mt5), authoring_context=ctx)
+        vctx = _verification_context(conn, tmp_path)
+        server = RtbMcpServer(
+            cfg, _connected(fake_mt5), authoring_context=ctx, verification_context=vctx
+        )
 
         design_payload = _design_payload("mcp-sensitive-01")
         design_payload["required_capabilities"] = [
@@ -318,7 +373,10 @@ class TestNoRawExceptionCrossesTheBoundary:
         campaign = _make_campaign(conn)
         cfg = _terminal_config(Mode.RESEARCH, "research_authoring_07")
         ctx = _authoring_context(conn, tmp_path)
-        server = RtbMcpServer(cfg, _connected(fake_mt5), authoring_context=ctx)
+        vctx = _verification_context(conn, tmp_path)
+        server = RtbMcpServer(
+            cfg, _connected(fake_mt5), authoring_context=ctx, verification_context=vctx
+        )
 
         server.dispatch(
             "register_strategy_design",
@@ -344,7 +402,10 @@ class TestNoRawExceptionCrossesTheBoundary:
         campaign = _make_campaign(conn)
         cfg = _terminal_config(Mode.RESEARCH, "research_authoring_08")
         ctx = _authoring_context(conn, tmp_path)
-        server = RtbMcpServer(cfg, _connected(fake_mt5), authoring_context=ctx)
+        vctx = _verification_context(conn, tmp_path)
+        server = RtbMcpServer(
+            cfg, _connected(fake_mt5), authoring_context=ctx, verification_context=vctx
+        )
 
         server.dispatch(
             "register_strategy_design",
@@ -375,8 +436,11 @@ class TestAuthoringHandlersNeverTouchMT5Connection:
         campaign = _make_campaign(conn)
         cfg = _terminal_config(Mode.RESEARCH, "research_authoring_06")
         ctx = _authoring_context(conn, tmp_path)
+        vctx = _verification_context(conn, tmp_path)
         spy = _CallCountingMT5Spy(fake_mt5)
-        server = RtbMcpServer(cfg, _connected(spy), authoring_context=ctx)
+        server = RtbMcpServer(
+            cfg, _connected(spy), authoring_context=ctx, verification_context=vctx
+        )
 
         calls_after_connect = spy.call_count
 

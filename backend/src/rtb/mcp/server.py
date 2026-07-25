@@ -54,6 +54,19 @@ capabilities include `AUTHOR_STRATEGY` but was constructed with
 The authoring handlers ignore `connection` exactly like the placeholder
 handlers -- the MT5 proxy and the authoring context are two disjoint,
 non-crossing capability paths.
+
+`verification_context` (change `rtb-flow-generation-front`, Slice 4b-ii,
+design-slice4b-ii.md § "The context-injection seam") is the SAME kind of
+optional, keyword-only, disjoint injected context, for the
+`VERIFY_STRATEGY` (four verify tools) and `MINT_CANDIDATE` (the single
+`freeze_and_mint` tool) capabilities. `VERIFY_STRATEGY` routes to
+`rtb.mcp.verification.build_verify_tool_definitions(verification_context)`;
+`MINT_CANDIDATE` routes to `rtb.mcp.verification.
+build_mint_tool_definitions(verification_context)`. Fail-closed,
+identically to `authoring_context`: a server granted either capability
+but constructed with `verification_context=None` raises
+`VerificationContextMissingError` at `__init__` time. The verify/mint
+handlers likewise ignore `connection` entirely.
 """
 
 from __future__ import annotations
@@ -69,13 +82,23 @@ from mcp import types
 from mcp.server.lowlevel import Server
 
 from rtb.mcp.authoring import AuthoringContext, build_authoring_tool_definitions
+from rtb.mcp.verification import (
+    VerificationContext,
+    build_mint_tool_definitions,
+    build_verify_tool_definitions,
+)
 from rtb.mt5client import account, history, market
 from rtb.mt5client.connection import MT5Connection
 from rtb.permissions.capabilities import Capability
 from rtb.permissions.factory import build_toolset
 from rtb.registry.models import TerminalConfig
 
-__all__ = ["AuthoringContextMissingError", "RtbMcpServer", "ToolNotFoundError"]
+__all__ = [
+    "AuthoringContextMissingError",
+    "RtbMcpServer",
+    "ToolNotFoundError",
+    "VerificationContextMissingError",
+]
 
 _ToolHandler = Callable[[MT5Connection, dict[str, object]], list[types.TextContent]]
 
@@ -101,6 +124,16 @@ class AuthoringContextMissingError(RuntimeError):
     resolved: a dedicated error, not a reused `factory.ConfigError`), so
     a research server wired without its authoring context refuses to
     construct rather than silently registering zero authoring tools."""
+
+
+class VerificationContextMissingError(RuntimeError):
+    """Raised by `RtbMcpServer.__init__` when the server's granted
+    capabilities include `Capability.VERIFY_STRATEGY` or
+    `Capability.MINT_CANDIDATE` but no `verification_context` was
+    supplied -- a dedicated fail-closed error mirroring
+    `AuthoringContextMissingError`, so a research server wired without
+    its verification context refuses to construct rather than silently
+    registering zero verify/mint tools."""
 
 
 class _ToolDefinition(NamedTuple):
@@ -287,6 +320,7 @@ class RtbMcpServer:
         connection: MT5Connection,
         *,
         authoring_context: AuthoringContext | None = None,
+        verification_context: VerificationContext | None = None,
     ) -> None:
         self._cfg = cfg
         self._connection = connection
@@ -299,12 +333,31 @@ class RtbMcpServer:
                 "silently drop its authoring tools."
             )
 
+        if (
+            toolset.has(Capability.VERIFY_STRATEGY) or toolset.has(Capability.MINT_CANDIDATE)
+        ) and verification_context is None:
+            raise VerificationContextMissingError(
+                f"terminal {cfg.id!r} (mode {cfg.mode!r}) is granted VERIFY_STRATEGY and/or "
+                "MINT_CANDIDATE, but no verification_context was supplied; refusing to "
+                "construct a server that would silently drop its verify/mint tools."
+            )
+
         tool_definitions: dict[str, _ToolDefinition] = {}
         for capability in toolset.capabilities:
             if capability is Capability.AUTHOR_STRATEGY:
                 # `authoring_context` is guaranteed not-None here — the
                 # fail-closed check above already raised otherwise.
                 for definition in build_authoring_tool_definitions(authoring_context):  # type: ignore[arg-type]
+                    tool_definitions[definition.tool.name] = definition  # type: ignore[assignment]
+                continue
+            if capability is Capability.VERIFY_STRATEGY:
+                # `verification_context` is guaranteed not-None here —
+                # the fail-closed check above already raised otherwise.
+                for definition in build_verify_tool_definitions(verification_context):  # type: ignore[arg-type]
+                    tool_definitions[definition.tool.name] = definition  # type: ignore[assignment]
+                continue
+            if capability is Capability.MINT_CANDIDATE:
+                for definition in build_mint_tool_definitions(verification_context):  # type: ignore[arg-type]
                     tool_definitions[definition.tool.name] = definition  # type: ignore[assignment]
                 continue
             definition = _CAPABILITY_TOOL_DEFINITIONS[capability]

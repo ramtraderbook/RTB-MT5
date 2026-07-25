@@ -1,0 +1,599 @@
+"""Tests for the `rtb.mcp.verification` adapter + the `rtb.mcp.server`
+`verification_context` seam (change `rtb-flow-generation-front`, Slice
+4b-ii) -- registration, fail-closed injection, dispatch routing to the
+pure `rtb.flow.verification` functions, typed-error-to-TextContent
+mapping, and the MT5-connection-untouched proof for the five verify/mint
+handlers.
+
+Mirrors `test_mcp_authoring.py`'s own fixture style (`fake_mt5`,
+`_connected()`, `_CallCountingMT5Spy`) -- duplicated locally rather than
+cross-imported, matching this codebase's established small-per-module-
+fixture convention."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from rtb.campaign.limits import CampaignUsage
+from rtb.flow.authoring import AuthoringWorkspace, register_strategy_design, write_project_file
+from rtb.flow.deps import SmokeReport
+from rtb.flow.generation import DEFAULT_KERNEL_ROOT
+from rtb.flow.models import (
+    AcceptanceExample,
+    EvaluationTiming,
+    ExecutionSettings,
+    MarketSpec,
+    ParameterDefinition,
+    ParameterType,
+    PositionSizing,
+    PositionSizingMode,
+    SignalSpec,
+    StrategyDesign,
+)
+from rtb.flow.verification import VerificationDeps, VerificationWorkspace
+from rtb.mcp.authoring import AuthoringContext
+from rtb.mcp.server import RtbMcpServer, VerificationContextMissingError
+from rtb.mcp.verification import VerificationContext
+from rtb.mt5client.connection import MT5Connection
+from rtb.mt5client.types import TerminalConnectionConfig
+from rtb.registry.models import Mode, TerminalConfig
+from rtb.storage import db
+from rtb.storage.campaigns import Campaign, CampaignRepository
+from rtb.storage.strategy_designs import StrategyDesignRepository
+
+_LIMITS = {
+    "max_candidates": 1000,
+    "max_generations": 1000,
+    "max_optimization_passes": 1000,
+    "max_campaign_runtime_seconds": 1_000_000,
+    "max_parameter_count": 1000,
+    "max_strategy_complexity_score": 1000.0,
+}
+
+_KERNEL_VERSION = "1.0.0"
+
+_FULL_RESEARCH_TOOL_NAMES = frozenset(
+    {
+        "read_account",
+        "read_history",
+        "read_market",
+        "compile",
+        "backtest",
+        "optimize",
+        "register_strategy_design",
+        "list_project_files",
+        "read_project_file",
+        "write_project_file",
+        "compile_project",
+        "run_static_checks",
+        "run_smoke",
+        "run_semantic",
+        "freeze_and_mint",
+    }
+)
+
+_FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures" / "mql5"
+
+
+def _read_fixture(name: str) -> str:
+    return (_FIXTURES_DIR / name).read_text(encoding="utf-8")
+
+
+_GOOD_SOURCE = _read_fixture("good.mq5")
+
+_DEFAULT_DIAGNOSTIC_LOG = (
+    f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;signal=none;"
+    "own_count=0;max_positions=1;lot=0.00"
+)
+
+
+def _connected(fake_mt5) -> MT5Connection:
+    conn = MT5Connection(api=fake_mt5, cfg=TerminalConnectionConfig(path=None, installed=True))
+    conn.connect()
+    return conn
+
+
+class _CallCountingMT5Spy:
+    """Wraps a `FakeMT5` double and counts every call actually made
+    through it -- duplicated from `test_mcp_server.py`'s own fixture of
+    the same name/shape."""
+
+    def __init__(self, target: object) -> None:
+        self._target = target
+        self.call_count = 0
+
+    def __getattr__(self, name: str) -> object:
+        attr = getattr(self._target, name)
+        if not callable(attr):
+            return attr
+
+        def _counted(*args: object, **kwargs: object) -> object:
+            self.call_count += 1
+            return attr(*args, **kwargs)
+
+        return _counted
+
+
+def _terminal_config(mode: Mode, terminal_id: str) -> TerminalConfig:
+    return TerminalConfig(
+        id=terminal_id, path="C:/MT5/x/terminal64.exe", mode=mode, installed=False
+    )
+
+
+@pytest.fixture
+def conn() -> sqlite3.Connection:
+    return db.connect(":memory:")
+
+
+def _make_campaign(conn: sqlite3.Connection, *, campaign_id: str = "camp_mcp_verify"):
+    return CampaignRepository(conn).create(
+        campaign_id=campaign_id,
+        spec_json="{}",
+        limits=_LIMITS,
+        train_start_utc="2020-01-01T00:00:00Z",
+        train_end_utc="2021-01-01T00:00:00Z",
+        validation_start_utc="2021-01-01T00:00:00Z",
+        validation_end_utc="2021-06-01T00:00:00Z",
+        oos_start_utc="2021-06-01T00:00:00Z",
+        oos_end_utc="2022-01-01T00:00:00Z",
+        created_at_utc="2020-01-01T00:00:00Z",
+    )
+
+
+def _authoring_context(conn: sqlite3.Connection, tmp_path: Path) -> AuthoringContext:
+    workspace = AuthoringWorkspace(
+        conn=conn, workspace_root=tmp_path / "generation", kernel_root=DEFAULT_KERNEL_ROOT
+    )
+    return AuthoringContext(workspace=workspace, now_fn=lambda: "2020-02-01T00:00:00Z")
+
+
+def _usage_fn(campaign: Campaign, design: StrategyDesign) -> CampaignUsage:
+    del campaign, design
+    return CampaignUsage(
+        candidate_count=1,
+        generation=1,
+        optimization_passes=0,
+        elapsed_runtime_seconds=1.0,
+        parameter_count=1,
+        complexity_score=1.0,
+    )
+
+
+def _verification_context(
+    conn: sqlite3.Connection,
+    tmp_path: Path,
+    *,
+    compile_fn=None,
+    smoke_fn=None,
+    diagnostic_fn=None,
+    usage_fn=None,
+) -> VerificationContext:
+    workspace = VerificationWorkspace(
+        conn=conn, workspace_root=tmp_path / "generation", kernel_root=DEFAULT_KERNEL_ROOT
+    )
+
+    def _default_compile_fn(mq5_path: Path) -> Path:
+        ex5_path = mq5_path.with_suffix(".ex5")
+        ex5_path.write_bytes(b"fake-compiled-ex5-bytes")
+        return ex5_path
+
+    deps = VerificationDeps(
+        compile_fn=compile_fn or _default_compile_fn,
+        smoke_fn=smoke_fn or (lambda ex5_path: SmokeReport(passed=True, trades=5)),
+        diagnostic_backtest_fn=diagnostic_fn or (lambda ex5_path: _DEFAULT_DIAGNOSTIC_LOG),
+    )
+    return VerificationContext(
+        workspace=workspace,
+        deps=deps,
+        now_fn=lambda: "2020-02-02T00:00:00Z",
+        usage_fn=usage_fn or _usage_fn,
+    )
+
+
+def _parameter(name: str = "FastPeriod", **overrides: object) -> ParameterDefinition:
+    fields: dict[str, object] = dict(
+        name=name,
+        type=ParameterType.INT,
+        default=10,
+        minimum=2,
+        maximum=50,
+        step=1,
+        optimizable=True,
+    )
+    fields.update(overrides)
+    return ParameterDefinition(**fields)
+
+
+def _design(*, strategy_id: str = "mcp-verify-design-01") -> StrategyDesign:
+    return StrategyDesign(
+        schema_version=1,
+        strategy_id=strategy_id,
+        market=MarketSpec(symbol="EURUSD", timeframe="M15"),
+        behavior="Moving-average crossover fixture used only by MCP verification tests.",
+        signals=SignalSpec(
+            entry_description="Fast MA crosses above/below the prior bar's value.",
+            exit_description="Kernel-managed; no explicit exit signal in this fixture.",
+        ),
+        risk=PositionSizing(mode=PositionSizingMode.FIXED_LOT, fixed_lot=0.10),
+        execution=ExecutionSettings(evaluate_on=EvaluationTiming.CLOSED_BAR, max_positions=1),
+        required_capabilities=(),
+        parameters=(_parameter(),),
+        assumptions=(),
+        acceptance_examples=(
+            AcceptanceExample(
+                example_id="ex-1", given="a fast MA crossover", expect="a market order"
+            ),
+        ),
+    )
+
+
+def _register_and_author(
+    conn: sqlite3.Connection,
+    tmp_path: Path,
+    *,
+    design: StrategyDesign,
+    design_id: str,
+    campaign: Campaign | None = None,
+) -> Campaign:
+    if campaign is None:
+        campaign = _make_campaign(conn)
+    workspace = AuthoringWorkspace(
+        conn=conn, workspace_root=tmp_path / "generation", kernel_root=DEFAULT_KERNEL_ROOT
+    )
+    register_strategy_design(
+        workspace,
+        design=design,
+        design_id=design_id,
+        campaign_id=campaign.id,
+        created_at_utc="2020-02-01T00:00:00Z",
+    )
+    write_project_file(
+        workspace, design_id=design_id, relpath=f"{design.strategy_id}.mq5", content=_GOOD_SOURCE
+    )
+    return campaign
+
+
+def _result_payload(result: list) -> dict[str, object]:
+    combined_text = " ".join(item.text for item in result)
+    return json.loads(combined_text)
+
+
+class TestResearchServerRegistersVerifyAndMintTools:
+    def test_research_server_with_both_contexts_registers_exactly_the_full_tool_set(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        cfg = _terminal_config(Mode.RESEARCH, "research_verify_01")
+        actx = _authoring_context(conn, tmp_path)
+        vctx = _verification_context(conn, tmp_path)
+
+        server = RtbMcpServer(
+            cfg, _connected(fake_mt5), authoring_context=actx, verification_context=vctx
+        )
+
+        assert server.tool_names == _FULL_RESEARCH_TOOL_NAMES
+
+
+class TestFailClosedWithoutVerificationContext:
+    def test_research_server_granted_verify_strategy_without_verification_context_raises(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        cfg = _terminal_config(Mode.RESEARCH, "research_verify_02")
+        actx = _authoring_context(conn, tmp_path)
+
+        with pytest.raises(VerificationContextMissingError, match="research_verify_02"):
+            RtbMcpServer(cfg, _connected(fake_mt5), authoring_context=actx)
+
+
+class TestAuditReadonlyNeverRegistersVerifyOrMintTools:
+    def test_audit_readonly_server_without_any_context_has_no_verify_or_mint_tool(
+        self, fake_mt5
+    ) -> None:
+        cfg = _terminal_config(Mode.AUDIT_READONLY, "darwinex_demo")
+
+        server = RtbMcpServer(cfg, _connected(fake_mt5))
+
+        assert server.tool_names == {"read_account", "read_history", "read_market"}
+
+    def test_audit_readonly_server_with_verification_context_still_has_no_verify_or_mint_tool(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        cfg = _terminal_config(Mode.AUDIT_READONLY, "darwinex_real")
+        vctx = _verification_context(conn, tmp_path)
+
+        server = RtbMcpServer(cfg, _connected(fake_mt5), verification_context=vctx)
+
+        assert server.tool_names == {"read_account", "read_history", "read_market"}
+        for verify_tool_name in (
+            "compile_project",
+            "run_static_checks",
+            "run_smoke",
+            "run_semantic",
+            "freeze_and_mint",
+        ):
+            assert verify_tool_name not in server.tool_names
+
+
+class TestDispatchRoutesToFlowVerification:
+    def test_run_static_checks_routes_to_flow_verification_and_returns_pass(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="mcp-static-happy-01")
+        _register_and_author(
+            conn, tmp_path, design=design, design_id="design-mcp-static-happy-01"
+        )
+        cfg = _terminal_config(Mode.RESEARCH, "research_verify_03")
+        actx = _authoring_context(conn, tmp_path)
+        vctx = _verification_context(conn, tmp_path)
+        server = RtbMcpServer(
+            cfg, _connected(fake_mt5), authoring_context=actx, verification_context=vctx
+        )
+
+        result = _result_payload(
+            server.dispatch("run_static_checks", {"design_id": "design-mcp-static-happy-01"})
+        )
+
+        assert result["passed"] is True
+
+    def test_compile_project_then_run_smoke_round_trip(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="mcp-compile-smoke-01")
+        _register_and_author(
+            conn, tmp_path, design=design, design_id="design-mcp-compile-smoke-01"
+        )
+        cfg = _terminal_config(Mode.RESEARCH, "research_verify_04")
+        actx = _authoring_context(conn, tmp_path)
+        vctx = _verification_context(conn, tmp_path)
+        server = RtbMcpServer(
+            cfg, _connected(fake_mt5), authoring_context=actx, verification_context=vctx
+        )
+
+        compile_result = _result_payload(
+            server.dispatch("compile_project", {"design_id": "design-mcp-compile-smoke-01"})
+        )
+        assert compile_result["ok"] is True
+
+        smoke_result = _result_payload(
+            server.dispatch("run_smoke", {"design_id": "design-mcp-compile-smoke-01"})
+        )
+        assert smoke_result["passed"] is True
+
+    def test_missing_design_id_yields_mapped_error_result_not_a_raw_exception(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        cfg = _terminal_config(Mode.RESEARCH, "research_verify_05")
+        actx = _authoring_context(conn, tmp_path)
+        vctx = _verification_context(conn, tmp_path)
+        server = RtbMcpServer(
+            cfg, _connected(fake_mt5), authoring_context=actx, verification_context=vctx
+        )
+
+        result = server.dispatch(
+            "run_static_checks", {"design_id": "design-never-registered"}
+        )
+
+        payload = _result_payload(result)
+        assert payload["status"] == "error"
+        assert payload["error"] == "DesignNotFoundError"
+
+    def test_dispatch_freeze_and_mint_success_yields_minted_status(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="mcp-freeze-success-01")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="design-mcp-freeze-success-01"
+        )
+        cfg = _terminal_config(Mode.RESEARCH, "research_verify_06")
+        actx = _authoring_context(conn, tmp_path)
+        vctx = _verification_context(conn, tmp_path)
+        server = RtbMcpServer(
+            cfg, _connected(fake_mt5), authoring_context=actx, verification_context=vctx
+        )
+
+        compile_result = _result_payload(
+            server.dispatch("compile_project", {"design_id": "design-mcp-freeze-success-01"})
+        )
+        assert compile_result["ok"] is True
+
+        freeze_result = _result_payload(
+            server.dispatch(
+                "freeze_and_mint",
+                {
+                    "design_id": "design-mcp-freeze-success-01",
+                    "campaign_id": campaign.campaign_id,
+                    "candidate_id": "cand-mcp-freeze-success-01",
+                    "generation": 1,
+                    "complexity_score": 1.0,
+                },
+            )
+        )
+
+        assert freeze_result["status"] == "minted"
+        assert freeze_result["candidate_state"] == "GENERATED"
+
+    def test_dispatch_freeze_and_mint_rejection_yields_structured_result_not_raw_exception(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="mcp-freeze-reject-01")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="design-mcp-freeze-reject-01"
+        )
+        cfg = _terminal_config(Mode.RESEARCH, "research_verify_07")
+        actx = _authoring_context(conn, tmp_path)
+        vctx = _verification_context(conn, tmp_path)
+        server = RtbMcpServer(
+            cfg, _connected(fake_mt5), authoring_context=actx, verification_context=vctx
+        )
+
+        # No compile_project call yet -- the compiled artifact is
+        # missing, mapped to a structured error result, never a raw
+        # exception crossing the tool boundary.
+        result = server.dispatch(
+            "freeze_and_mint",
+            {
+                "design_id": "design-mcp-freeze-reject-01",
+                "campaign_id": campaign.campaign_id,
+                "candidate_id": "cand-mcp-freeze-reject-01",
+                "generation": 1,
+                "complexity_score": 1.0,
+            },
+        )
+
+        payload = _result_payload(result)
+        assert payload["status"] == "error"
+        assert payload["error"] == "CompiledArtifactMissingError"
+
+
+class TestDispatchFreezeAndMintMapsCampaignAndStorageErrors:
+    """CRITICAL 1 (fix round): `freeze_and_mint` -> `mint_generated_
+    candidate` (Slice 4a) can raise `rtb.campaign.errors.CampaignError`/
+    `rtb.storage.errors.StorageError` subclasses -- none of which subclass
+    `FlowError` -- on a reachable path (a closed/rejected campaign, or one
+    already at its limits). The MCP handler must map these to a
+    structured `{"status":"error", ...}` result, never let a raw
+    exception cross the tool boundary."""
+
+    def test_freeze_against_closed_campaign_yields_structured_campaign_closed_error(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="mcp-freeze-campaign-closed-01")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="design-mcp-freeze-campaign-closed-01"
+        )
+        cfg = _terminal_config(Mode.RESEARCH, "research_verify_09")
+        actx = _authoring_context(conn, tmp_path)
+        vctx = _verification_context(conn, tmp_path)
+        server = RtbMcpServer(
+            cfg, _connected(fake_mt5), authoring_context=actx, verification_context=vctx
+        )
+
+        compile_result = _result_payload(
+            server.dispatch(
+                "compile_project", {"design_id": "design-mcp-freeze-campaign-closed-01"}
+            )
+        )
+        assert compile_result["ok"] is True
+
+        conn.execute(
+            "UPDATE campaigns SET state = 'CAMPAIGN_REJECTED' WHERE id = ?", (campaign.id,)
+        )
+        conn.commit()
+        before_candidates = conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
+
+        result = server.dispatch(
+            "freeze_and_mint",
+            {
+                "design_id": "design-mcp-freeze-campaign-closed-01",
+                "campaign_id": campaign.campaign_id,
+                "candidate_id": "cand-mcp-freeze-campaign-closed-01",
+                "generation": 1,
+                "complexity_score": 1.0,
+            },
+        )
+
+        payload = _result_payload(result)
+        assert payload["status"] == "error"
+        assert payload["error"] == "CampaignClosedError"
+
+        design_record = StrategyDesignRepository(conn).get(
+            "design-mcp-freeze-campaign-closed-01"
+        )
+        assert design_record.status == "DRAFTED"
+        after_candidates = conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
+        assert after_candidates == before_candidates
+
+    def test_freeze_over_limit_campaign_yields_structured_campaign_limit_exceeded_error(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        def _over_limit_usage_fn(campaign: Campaign, design: StrategyDesign) -> CampaignUsage:
+            del campaign, design
+            return CampaignUsage(
+                candidate_count=1,
+                generation=99_999,
+                optimization_passes=0,
+                elapsed_runtime_seconds=1.0,
+                parameter_count=1,
+                complexity_score=1.0,
+            )
+
+        design = _design(strategy_id="mcp-freeze-limit-exceeded-01")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="design-mcp-freeze-limit-exceeded-01"
+        )
+        cfg = _terminal_config(Mode.RESEARCH, "research_verify_10")
+        actx = _authoring_context(conn, tmp_path)
+        vctx = _verification_context(conn, tmp_path, usage_fn=_over_limit_usage_fn)
+        server = RtbMcpServer(
+            cfg, _connected(fake_mt5), authoring_context=actx, verification_context=vctx
+        )
+
+        compile_result = _result_payload(
+            server.dispatch(
+                "compile_project", {"design_id": "design-mcp-freeze-limit-exceeded-01"}
+            )
+        )
+        assert compile_result["ok"] is True
+
+        before_candidates = conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
+
+        result = server.dispatch(
+            "freeze_and_mint",
+            {
+                "design_id": "design-mcp-freeze-limit-exceeded-01",
+                "campaign_id": campaign.campaign_id,
+                "candidate_id": "cand-mcp-freeze-limit-exceeded-01",
+                "generation": 1,
+                "complexity_score": 1.0,
+            },
+        )
+
+        payload = _result_payload(result)
+        assert payload["status"] == "error"
+        assert payload["error"] == "CampaignLimitExceededError"
+
+        design_record = StrategyDesignRepository(conn).get(
+            "design-mcp-freeze-limit-exceeded-01"
+        )
+        assert design_record.status == "DRAFTED"
+        after_candidates = conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
+        assert after_candidates == before_candidates
+
+
+class TestVerifyMintHandlersNeverTouchMT5Connection:
+    def test_verify_and_mint_dispatch_make_zero_calls_on_the_underlying_mt5_double(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="mcp-spy-verify-01")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="design-mcp-spy-verify-01"
+        )
+        cfg = _terminal_config(Mode.RESEARCH, "research_verify_08")
+        actx = _authoring_context(conn, tmp_path)
+        vctx = _verification_context(conn, tmp_path)
+        spy = _CallCountingMT5Spy(fake_mt5)
+        server = RtbMcpServer(
+            cfg, _connected(spy), authoring_context=actx, verification_context=vctx
+        )
+
+        calls_after_connect = spy.call_count
+
+        server.dispatch("compile_project", {"design_id": "design-mcp-spy-verify-01"})
+        server.dispatch("run_static_checks", {"design_id": "design-mcp-spy-verify-01"})
+        server.dispatch("run_smoke", {"design_id": "design-mcp-spy-verify-01"})
+        server.dispatch("run_semantic", {"design_id": "design-mcp-spy-verify-01"})
+        server.dispatch(
+            "freeze_and_mint",
+            {
+                "design_id": "design-mcp-spy-verify-01",
+                "campaign_id": campaign.campaign_id,
+                "candidate_id": "cand-mcp-spy-verify-01",
+                "generation": 1,
+                "complexity_score": 1.0,
+            },
+        )
+
+        assert spy.call_count == calls_after_connect
