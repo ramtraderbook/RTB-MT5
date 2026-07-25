@@ -72,7 +72,7 @@ handlers likewise ignore `connection` entirely.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import asdict
 from datetime import datetime, timedelta
 from types import MappingProxyType
@@ -95,12 +95,17 @@ from rtb.registry.models import TerminalConfig
 
 __all__ = [
     "AuthoringContextMissingError",
+    "InvalidArgumentsError",
     "RtbMcpServer",
     "ToolNotFoundError",
     "VerificationContextMissingError",
 ]
 
 _ToolHandler = Callable[[MT5Connection, dict[str, object]], list[types.TextContent]]
+
+
+class InvalidArgumentsError(ValueError):
+    """Direct dispatch received an argument container that is not a mapping."""
 
 
 class ToolNotFoundError(LookupError):
@@ -381,7 +386,7 @@ class RtbMcpServer:
         return self._mcp_server
 
     def dispatch(
-        self, name: str, arguments: dict[str, object] | None = None
+        self, name: str, arguments: Mapping[str, object] | None = None
     ) -> list[types.TextContent]:
         """Explicit, closed dispatch: look up `name` in the tool
         definitions built from THIS server's own toolset and call its
@@ -399,7 +404,14 @@ class RtbMcpServer:
         definition = self._tool_definitions.get(name)
         if definition is None:
             raise ToolNotFoundError(f"tool not found: {name!r}")
-        return definition.handler(self._connection, arguments or {})
+        if arguments is None:
+            arguments = {}
+        if not isinstance(arguments, Mapping):
+            return _text_result({
+                "status": "error", "error": "InvalidArgumentsError",
+                "message": "arguments must be a mapping",
+            })
+        return definition.handler(self._connection, dict(arguments))
 
     def _register_handlers(self) -> None:
         tool_definitions = self._tool_definitions

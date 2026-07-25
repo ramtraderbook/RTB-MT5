@@ -13,6 +13,7 @@ sharing the same `conn`/`workspace_root`/`kernel_root`."""
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from pathlib import Path
 
@@ -32,6 +33,7 @@ from rtb.flow.errors import (
     DiagnosticParseError,
     SourceArtifactMissingError,
     StaleCompiledArtifactError,
+    WorkspacePathError,
 )
 from rtb.flow.generation import DEFAULT_KERNEL_ROOT
 from rtb.flow.models import (
@@ -291,8 +293,12 @@ def _write_fake_ex5(
     ex5_path.write_bytes(content)
     mq5_path = ex5_path.with_suffix(".mq5")
     if mq5_path.is_file():
-        verification_module._sidecar_path(ex5_path).write_text(
-            hash_ea_source(mq5_path), encoding="utf-8"
+        verification_module._write_compile_receipt(
+            ex5_path.parent.parent,
+            design_id,
+            strategy_id,
+            hash_ea_source(mq5_path),
+            verification_module._hash_ex5(ex5_path),
         )
     return ex5_path
 
@@ -461,9 +467,7 @@ class TestVerifyStatic:
 
 
 class TestVerifySmoke:
-    def test_ex5_present_returns_smoke_data(
-        self, conn: sqlite3.Connection, tmp_path: Path
-    ) -> None:
+    def test_ex5_present_returns_smoke_data(self, conn: sqlite3.Connection, tmp_path: Path) -> None:
         design = _design(strategy_id="vsm-happy-01")
         _register_and_author(conn, tmp_path, design=design, design_id="design-vsm-happy-01")
         _write_fake_ex5(tmp_path, "design-vsm-happy-01", design.strategy_id)
@@ -1175,9 +1179,7 @@ class TestFreezeAndMintStaleCompiledArtifact:
     `verify_compile()` on success) is missing or no longer matches the
     CURRENT `.mq5` source."""
 
-    def test_compile_then_freeze_succeeds(
-        self, conn: sqlite3.Connection, tmp_path: Path
-    ) -> None:
+    def test_compile_then_freeze_succeeds(self, conn: sqlite3.Connection, tmp_path: Path) -> None:
         design = _design(strategy_id="freeze-stale-happy-01")
         campaign = _register_and_author(
             conn, tmp_path, design=design, design_id="design-freeze-stale-happy-01"
@@ -1212,9 +1214,7 @@ class TestFreezeAndMintStaleCompiledArtifact:
         workspace = _verification_workspace(conn, tmp_path)
         deps = _make_deps()
 
-        compile_result = verify_compile(
-            workspace, deps, design_id="design-freeze-stale-edited-01"
-        )
+        compile_result = verify_compile(workspace, deps, design_id="design-freeze-stale-edited-01")
         assert compile_result["ok"] is True
 
         # Edit the authored source AFTER compiling, WITHOUT recompiling --
@@ -1258,9 +1258,7 @@ class TestFreezeAndMintStaleCompiledArtifact:
         # process outside `verify_compile()`, or from before this guard
         # existed) -- write the ex5 directly, bypassing `_write_fake_ex5`'s
         # own sidecar-writing step.
-        ex5_path = _ex5_path_for(
-            tmp_path, "design-freeze-stale-nosidecar-01", design.strategy_id
-        )
+        ex5_path = _ex5_path_for(tmp_path, "design-freeze-stale-nosidecar-01", design.strategy_id)
         ex5_path.parent.mkdir(parents=True, exist_ok=True)
         ex5_path.write_bytes(b"fake-ex5-bytes-no-sidecar")
         workspace = _verification_workspace(conn, tmp_path)
@@ -1284,3 +1282,94 @@ class TestFreezeAndMintStaleCompiledArtifact:
         assert record.status == "DRAFTED"
         after_candidates = conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
         assert after_candidates == before_candidates
+
+
+class TestTrustedCompileReceipt:
+    def test_compile_writes_receipt_outside_experts_and_freeze_rejects_forged_sidecar(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="receipt-bind-01")
+        design_id = "design-receipt-bind-01"
+        campaign = _register_and_author(conn, tmp_path, design=design, design_id=design_id)
+        workspace = _verification_workspace(conn, tmp_path)
+        assert verify_compile(workspace, _make_deps(), design_id=design_id)["ok"] is True
+        ex5_path = _ex5_path_for(tmp_path, design_id, design.strategy_id)
+        receipt = tmp_path / "generation" / design_id / ".rtb-verification" / "compile-receipt.json"
+        assert receipt.is_file() and not receipt.is_relative_to(ex5_path.parent)
+        ex5_path.write_bytes(b"forged binary")
+        ex5_path.with_name(ex5_path.name + ".srcsha256").write_text(
+            hash_ea_source(ex5_path.with_suffix(".mq5")), encoding="utf-8"
+        )
+        with pytest.raises(StaleCompiledArtifactError):
+            freeze_and_mint(
+                workspace,
+                _make_deps(),
+                design_id=design_id,
+                campaign_id=campaign.campaign_id,
+                candidate_id="cand-receipt-bind-01",
+                generation=1,
+                complexity_score=1.0,
+                now_utc="2020-02-02T00:00:00Z",
+                usage_fn=_usage_fn,
+            )
+        assert CandidateRepository(conn).list_candidates_for_campaign(campaign.id) == ()
+
+    def test_receipt_directory_replacement_after_lstat_refuses_publication(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        root = tmp_path / "design-receipt-race-01"
+        root.mkdir()
+        receipt_directory = root / ".rtb-verification"
+        original_lstat = verification_module.os.lstat
+        replaced = False
+
+        def replace_after_lstat(path: str | Path, *args: object, **kwargs: object):
+            nonlocal replaced
+            result = original_lstat(path, *args, **kwargs)
+            if Path(path) == receipt_directory and not replaced:
+                replaced = True
+                os.rmdir(str(receipt_directory))
+                with open(receipt_directory, "x", encoding="utf-8") as replacement:
+                    replacement.write("replaced")
+            return result
+
+        monkeypatch.setattr(verification_module.os, "lstat", replace_after_lstat)
+        with pytest.raises(OSError, match="receipt directory"):
+            verification_module._write_compile_receipt(
+                root,
+                "design-receipt-race-01",
+                "receipt-race-01",
+                "a" * 64,
+                "b" * 64,
+            )
+        assert not (receipt_directory / "compile-receipt.json").exists()
+
+
+class TestReceiptSchemaRegression:
+    @pytest.mark.parametrize(
+        "payload",
+        ["not-json", "{}", '{"schema_version":2}', '{"schema_version":1,"extra":true}'],
+    )
+    def test_malformed_or_noncanonical_receipt_is_stale(self, tmp_path: Path, payload: str) -> None:
+        root = tmp_path / "design-receipt-schema-01"
+        receipt = root / ".rtb-verification" / "compile-receipt.json"
+        receipt.parent.mkdir(parents=True)
+        receipt.write_text(payload, encoding="utf-8")
+        with pytest.raises(StaleCompiledArtifactError):
+            verification_module._read_compile_receipt(
+                root, "design-receipt-schema-01", "receipt-schema-01"
+            )
+
+
+class TestVerificationLexicalSymlinkRegression:
+    def test_resolver_refuses_in_tree_design_root_symlink(self, tmp_path: Path) -> None:
+        workspace = tmp_path / "workspace"
+        target = workspace / "real-verify-link-01"
+        target.mkdir(parents=True)
+        link = workspace / "verify-link-01"
+        try:
+            link.symlink_to(target, target_is_directory=True)
+        except OSError as exc:
+            pytest.skip(f"symlink unavailable: {exc}")
+        with pytest.raises(WorkspacePathError):
+            verification_module._resolve_design_root(workspace, "verify-link-01")

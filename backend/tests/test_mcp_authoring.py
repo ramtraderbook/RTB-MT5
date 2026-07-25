@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+import rtb.mcp.authoring as mcp_authoring_module
 from rtb.campaign.limits import CampaignUsage
 from rtb.flow.authoring import AuthoringWorkspace
 from rtb.flow.generation import DEFAULT_KERNEL_ROOT
@@ -395,6 +396,29 @@ class TestNoRawExceptionCrossesTheBoundary:
         payload = _result_payload(result)
         assert payload["status"] == "error"
         assert payload["error"] == "MissingArgumentError"
+
+    def test_database_error_is_sanitized_at_the_mcp_boundary(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ctx = _authoring_context(conn, tmp_path)
+        vctx = _verification_context(conn, tmp_path)
+        server = RtbMcpServer(
+            _terminal_config(Mode.RESEARCH, "research_authoring_database_error"),
+            _connected(fake_mt5),
+            authoring_context=ctx,
+            verification_context=vctx,
+        )
+
+        def raise_database_error(*args: object, **kwargs: object) -> object:
+            raise sqlite3.DatabaseError("internal database detail")
+
+        monkeypatch.setattr(mcp_authoring_module, "list_project_files", raise_database_error)
+        payload = _result_payload(server.dispatch("list_project_files", {"design_id": "any"}))
+        assert payload == {
+            "status": "error",
+            "error": "DatabaseError",
+            "message": "database operation failed",
+        }
 
     def test_write_project_file_lone_surrogate_content_yields_structured_error(
         self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path

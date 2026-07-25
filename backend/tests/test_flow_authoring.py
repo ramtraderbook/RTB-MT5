@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+import rtb.flow.authoring as authoring_module
 from rtb.flow.authoring import (
     AuthoringWorkspace,
     list_project_files,
@@ -178,9 +179,7 @@ class TestRegisterHappyPath:
     def test_register_creates_drafted_row_and_scaffolds_workspace(
         self, conn: sqlite3.Connection, tmp_path: Path
     ) -> None:
-        workspace, campaign, design, result = _register(
-            conn, tmp_path, design_id="design-happy-01"
-        )
+        workspace, campaign, design, result = _register(conn, tmp_path, design_id="design-happy-01")
 
         assert result["design_id"] == "design-happy-01"
         assert result["status"] == "DRAFTED"
@@ -332,9 +331,7 @@ class TestListAndReadHappyPath:
         )
         assert read_result["relpath"] == "params.json"
         project_dir = Path(result["workspace_dir"])
-        assert read_result["content"] == (project_dir / "params.json").read_text(
-            encoding="utf-8"
-        )
+        assert read_result["content"] == (project_dir / "params.json").read_text(encoding="utf-8")
 
     def test_read_missing_relpath_raises_project_file_not_found_error(
         self, conn: sqlite3.Connection, tmp_path: Path
@@ -689,6 +686,26 @@ class TestWriteSandboxRedMatrix:
                 content="// entry/exit logic",
             )
 
+    def test_write_reads_lifecycle_after_acquiring_shared_lock(
+        self, conn: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        workspace, _campaign, _design_obj, _result = _register(
+            conn, tmp_path, design_id="design-write-locked-lifecycle"
+        )
+        original_get = StrategyDesignRepository.get
+
+        def assert_locked_get(repository: StrategyDesignRepository, design_id: str):
+            assert conn.in_transaction
+            return original_get(repository, design_id)
+
+        monkeypatch.setattr(authoring_module.StrategyDesignRepository, "get", assert_locked_get)
+        write_project_file(
+            workspace,
+            design_id="design-write-locked-lifecycle",
+            relpath="locked.mq5",
+            content="// entry/exit logic",
+        )
+
 
 class TestKernelIntegrityPreserved:
     def test_kernel_hashes_unchanged_after_full_escape_write_battery(
@@ -745,3 +762,19 @@ class TestKernelIntegrityPreserved:
 
         after_hashes = _project_kernel_hashes(project_dir)
         assert after_hashes == before_hashes == _kernel_hashes()
+
+
+class TestLexicalDesignRootSymlink:
+    def test_list_refuses_in_tree_design_root_symlink(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        workspace, _campaign, _design, _ = _register(conn, tmp_path, design_id="design-link-01")
+        root = Path(workspace.workspace_root)
+        target = root / "real-design-link-01"
+        (root / "design-link-01").rename(target)
+        try:
+            (root / "design-link-01").symlink_to(target, target_is_directory=True)
+        except OSError as exc:
+            pytest.skip(f"symlink unavailable: {exc}")
+        with pytest.raises(WorkspacePathError):
+            list_project_files(workspace, design_id="design-link-01")

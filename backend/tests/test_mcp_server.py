@@ -13,6 +13,7 @@ trade, and the dispatch mechanism itself has no generic passthrough to
 from __future__ import annotations
 
 import re
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,7 @@ from rtb.flow.generation import DEFAULT_KERNEL_ROOT
 from rtb.flow.verification import VerificationDeps, VerificationWorkspace
 from rtb.mcp.authoring import AuthoringContext
 from rtb.mcp.server import _CAPABILITY_TOOL_DEFINITIONS, RtbMcpServer, ToolNotFoundError
+from rtb.mcp.sqlite_errors import is_expected_sqlite_error
 from rtb.mcp.verification import VerificationContext
 from rtb.mt5client.connection import MT5Connection
 from rtb.mt5client.types import TerminalConnectionConfig
@@ -390,9 +392,7 @@ class TestLiveConnectSkippedByDefault:
         registry = load_registry(registry_path)
         cfg = next((c for c in registry if c.installed), None)
         if cfg is None:
-            pytest.skip(
-                "No installed terminal found in config/terminals.yaml on this machine."
-            )
+            pytest.skip("No installed terminal found in config/terminals.yaml on this machine.")
 
         conn = MT5Connection(
             api=mt5, cfg=TerminalConnectionConfig(path=cfg.path, installed=cfg.installed)
@@ -457,3 +457,37 @@ class TestCapabilityToolDefinitionsAreImmutable:
     def test_item_assignment_raises_type_error(self) -> None:
         with pytest.raises(TypeError):
             _CAPABILITY_TOOL_DEFINITIONS["injected"] = None  # type: ignore[index]
+
+
+class TestDirectDispatchArguments:
+    def test_non_mapping_arguments_return_error_without_handler_and_unknown_tool_wins(
+        self, fake_mt5
+    ) -> None:
+        server = RtbMcpServer(
+            _terminal_config(Mode.AUDIT_READONLY, "args-guard"), _connected(fake_mt5)
+        )
+        result = server.dispatch("read_account", ["not-a-mapping"])
+        assert '"error": "InvalidArgumentsError"' in result[0].text
+        with pytest.raises(ToolNotFoundError):
+            server.dispatch("missing-tool", ["not-a-mapping"])
+
+
+class TestDirectDispatchMappingRegression:
+    def test_none_and_custom_mapping_are_accepted(self, fake_mt5) -> None:
+        from collections import UserDict
+
+        server = RtbMcpServer(
+            _terminal_config(Mode.AUDIT_READONLY, "mapping-guard"), _connected(fake_mt5)
+        )
+        assert "login" in server.dispatch("read_account", None)[0].text
+        assert "login" in server.dispatch("read_account", UserDict())[0].text
+
+
+class TestSqliteEnvelopeRegression:
+    def test_busy_is_allowlisted_and_unknown_operational_error_is_loud(self) -> None:
+        busy = sqlite3.OperationalError("busy")
+        busy.sqlite_errorcode = sqlite3.SQLITE_BUSY
+        malformed = sqlite3.OperationalError("near SQL: syntax error")
+        malformed.sqlite_errorcode = sqlite3.SQLITE_ERROR
+        assert is_expected_sqlite_error(busy)
+        assert not is_expected_sqlite_error(malformed)

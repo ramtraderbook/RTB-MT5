@@ -55,6 +55,8 @@ from rtb.flow.errors import (
 from rtb.flow.generation import scaffold_project
 from rtb.flow.models import StrategyDesign
 from rtb.flow.validator import validate_strategy_design
+from rtb.flow.workspace_paths import reject_symlinked_design_root
+from rtb.storage.db import transaction
 from rtb.storage.strategy_designs import StrategyDesignRepository
 
 __all__ = [
@@ -103,9 +105,7 @@ def _validate_relpath_shape(relpath: str) -> None:
     posix_path = PurePosixPath(relpath)
     windows_path = PureWindowsPath(relpath)
     if posix_path.is_absolute() or windows_path.is_absolute() or windows_path.drive:
-        raise WorkspacePathError(
-            f"relpath {relpath!r} must not be absolute or drive-qualified"
-        )
+        raise WorkspacePathError(f"relpath {relpath!r} must not be absolute or drive-qualified")
     if ".." in posix_path.parts or ".." in windows_path.parts:
         raise WorkspacePathError(f"relpath {relpath!r} must not contain '..' path segments")
 
@@ -128,7 +128,9 @@ def _check_design_id_slug_and_containment(
             f"{_DESIGN_ID_PATTERN.pattern!r}"
         )
     workspace_root = Path(workspace.workspace_root)
-    design_root = workspace_root / design_id
+    design_root = reject_symlinked_design_root(
+        workspace_root, design_id, error_type=WorkspacePathError
+    )
     resolved_workspace_root = Path(os.path.realpath(str(workspace_root)))
     resolved_design_root = Path(os.path.realpath(str(design_root)))
     if not resolved_design_root.is_relative_to(resolved_workspace_root):
@@ -142,9 +144,7 @@ def _check_design_id_slug_and_containment(
 def _resolve_design_root_for_read(
     workspace: AuthoringWorkspace, design_id: str
 ) -> tuple[Path, Path]:
-    design_root, resolved_design_root = _check_design_id_slug_and_containment(
-        workspace, design_id
-    )
+    design_root, resolved_design_root = _check_design_id_slug_and_containment(workspace, design_id)
     if not resolved_design_root.is_dir():
         raise ProjectFileNotFoundError(
             f"no scaffolded workspace directory found for design_id {design_id!r} under "
@@ -156,9 +156,7 @@ def _resolve_design_root_for_read(
 def _resolve_design_root_for_write(
     workspace: AuthoringWorkspace, design_id: str
 ) -> tuple[Path, Path]:
-    design_root, resolved_design_root = _check_design_id_slug_and_containment(
-        workspace, design_id
-    )
+    design_root, resolved_design_root = _check_design_id_slug_and_containment(workspace, design_id)
     if not resolved_design_root.is_dir():
         raise WorkspacePathError(
             f"no scaffolded workspace directory found for design_id {design_id!r} under "
@@ -192,9 +190,7 @@ def _check_no_symlink_ancestor(target: Path, *, base: Path) -> None:
     for part in relative_parts:
         current = current / part
         if current.exists() and os.path.islink(str(current)):
-            raise WorkspacePathError(
-                f"refusing to write through symlink ancestor {current}"
-            )
+            raise WorkspacePathError(f"refusing to write through symlink ancestor {current}")
 
 
 def register_strategy_design(
@@ -264,6 +260,7 @@ def register_strategy_design(
             f"{_DESIGN_ID_PATTERN.pattern!r}"
         )
 
+    reject_symlinked_design_root(workspace.workspace_root, design_id, error_type=WorkspacePathError)
     if StrategyDesignRepository(workspace.conn).get(design_id) is not None:
         raise DesignRegistrationError(
             f"design_id {design_id!r} is already registered -- refusing to re-scaffold "
@@ -285,10 +282,15 @@ def register_strategy_design(
             created_at_utc=created_at_utc,
         )
     except sqlite3.IntegrityError as exc:
-        raise DesignRegistrationError(
-            f"could not draft design_id {design_id!r} for campaign_id {campaign_id!r} -- "
-            f"duplicate design_id, or the campaign is not ACTIVE: {exc}"
-        ) from exc
+        known = (
+            "strategy_designs are append-only: a row with this identity already exists",
+            "strategy_designs insert requires the referenced campaign to be ACTIVE",
+        )
+        if str(exc) in known:
+            raise DesignRegistrationError(
+                f"could not draft design_id {design_id!r}: {exc}"
+            ) from exc
+        raise
 
     return {"design_id": design_id, "workspace_dir": str(project_dir), "status": "DRAFTED"}
 
@@ -418,16 +420,17 @@ def write_project_file(
             "write_project_file requires a file target"
         )
 
-    # step 9 (lifecycle coupling — MUST run before the write)
-    record = StrategyDesignRepository(workspace.conn).get(design_id)
-    if record is None or record.status != "DRAFTED":
-        raise DesignRegistrationError(
-            f"design_id {design_id!r} has no DRAFTED strategy_designs row -- writes are only "
-            "allowed while a design is DRAFTED"
-        )
-
-    target.parent.mkdir(parents=True, exist_ok=True)
     content_bytes = content.encode("utf-8")
-    target.write_bytes(content_bytes)
+    with transaction(workspace.conn):
+        # Re-read while owning the shared write lock: a concurrent finalizer
+        # cannot change DRAFTED status between this validation and the write.
+        record = StrategyDesignRepository(workspace.conn).get(design_id)
+        if record is None or record.status != "DRAFTED":
+            raise DesignRegistrationError(
+                f"design_id {design_id!r} has no DRAFTED strategy_designs row -- writes are only "
+                "allowed while a design is DRAFTED"
+            )
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content_bytes)
 
     return {"relpath": relpath, "bytes_written": len(content_bytes)}

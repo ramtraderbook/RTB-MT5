@@ -704,3 +704,26 @@ class TestEvidenceGateWriteOnceLocksNotApplicable:
             "OPTIMIZED",
         }
         assert "GENERATED" not in transition_gate_target_states
+
+class TestUnknownMintIntegrityRegression:
+    def test_unknown_candidate_integrity_error_propagates_unchanged(
+        self, conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_unknown_integrity")
+        design = _design(strategy_id="unknown-integrity-01")
+        _draft(conn, campaign=campaign, design_id="design_unknown_integrity", design=design)
+        original = sqlite3.IntegrityError("unrelated constraint")
+        def raise_original(*_args, **_kwargs):
+            raise original
+
+        monkeypatch.setattr(CandidateRepository, "create", raise_original)
+        with pytest.raises(sqlite3.IntegrityError) as raised:
+            _mint(
+                conn,
+                campaign=campaign,
+                design=design,
+                design_id="design_unknown_integrity",
+                candidate_id="cand_unknown_integrity",
+            )
+        assert raised.value is original
+        assert conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0] == 0

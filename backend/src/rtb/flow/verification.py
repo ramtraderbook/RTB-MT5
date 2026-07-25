@@ -55,9 +55,12 @@ covers this file like every other file under `backend/src/rtb`."""
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import sqlite3
+import stat
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -86,6 +89,7 @@ from rtb.flow.minting import mint_generated_candidate
 from rtb.flow.models import StrategyDesign
 from rtb.flow.semantics import SemanticOutcome, evaluate_semantics
 from rtb.flow.staticcheck import run_static_checks
+from rtb.flow.workspace_paths import reject_symlinked_design_root
 from rtb.storage.campaigns import Campaign, CampaignRepository
 from rtb.storage.strategy_designs import StrategyDesignRecord, StrategyDesignRepository
 from rtb.tester.errors import CompileError, CompileLaunchError
@@ -171,7 +175,9 @@ def _resolve_design_root(workspace_root: str | Path, design_id: str) -> Path:
             f"{_DESIGN_ID_PATTERN.pattern!r}"
         )
     workspace_root_path = Path(workspace_root)
-    design_root = workspace_root_path / design_id
+    design_root = reject_symlinked_design_root(
+        workspace_root_path, design_id, error_type=WorkspacePathError
+    )
     resolved_workspace_root = Path(os.path.realpath(str(workspace_root_path)))
     resolved_design_root = Path(os.path.realpath(str(design_root)))
     if not resolved_design_root.is_relative_to(resolved_workspace_root):
@@ -199,15 +205,162 @@ def _resolve_artifact_paths(
     return mq5_path, ex5_path, design_root
 
 
-def _sidecar_path(ex5_path: Path) -> Path:
-    """The compiled-source sha256 sidecar path for a compiled `.ex5` --
-    `Experts/<strategy_id>.ex5.srcsha256`, next to the `.ex5` itself.
-    `verify_compile()` writes this file on a successful compile;
-    `freeze_and_mint()` reads it to refuse minting a `.ex5` that no
-    longer corresponds to the currently-authored `.mq5` source (fix
-    round, WARNING 3 -- deterministic source<->binary binding, no
-    mtime)."""
-    return ex5_path.with_name(ex5_path.name + ".srcsha256")
+_RECEIPT_FIELDS = frozenset(
+    {"design_id", "ex5_sha256", "schema_version", "source_sha256", "strategy_id"}
+)
+
+
+def _receipt_path(design_root: Path) -> Path:
+    return design_root / ".rtb-verification" / "compile-receipt.json"
+
+
+def _stale_receipt(message: str) -> StaleCompiledArtifactError:
+    return StaleCompiledArtifactError(
+        f"{message} -- run compile_project again before freeze_and_mint"
+    )
+
+
+def _write_compile_receipt(
+    design_root: Path, design_id: str, strategy_id: str, source_sha256: str, ex5_sha256: str
+) -> None:
+    receipt = _receipt_path(design_root)
+    payload = json.dumps(
+        {
+            "design_id": design_id,
+            "ex5_sha256": ex5_sha256,
+            "schema_version": 1,
+            "source_sha256": source_sha256,
+            "strategy_id": strategy_id,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ) + chr(10)
+    receipt_directory_fd = _open_receipt_directory(receipt.parent)
+    temporary_name = f".{receipt.name}.{uuid.uuid4().hex}.tmp"
+    if receipt_directory_fd is None:
+        _write_compile_receipt_without_dir_fd(receipt, temporary_name, payload)
+        return
+    try:
+        temporary_fd = os.open(
+            temporary_name,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+            0o600,
+            dir_fd=receipt_directory_fd,
+        )
+        with os.fdopen(temporary_fd, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(
+            temporary_name,
+            receipt.name,
+            src_dir_fd=receipt_directory_fd,
+            dst_dir_fd=receipt_directory_fd,
+        )
+    finally:
+        try:
+            os.unlink(temporary_name, dir_fd=receipt_directory_fd)
+        except FileNotFoundError:
+            pass
+        finally:
+            os.close(receipt_directory_fd)
+
+
+def _write_compile_receipt_without_dir_fd(receipt: Path, temporary_name: str, payload: str) -> None:
+    """Windows fallback when CPython lacks descriptor-relative filesystem APIs.
+
+    CPython on Windows does not expose ``dir_fd`` or ``O_NOFOLLOW``. Recheck
+    the directory identity before each pathname operation so a detected swap
+    fails before receipt publication; POSIX uses the stronger descriptor path.
+    """
+    receipt_directory = receipt.parent
+    identity = _receipt_directory_identity(receipt_directory)
+    temporary = receipt_directory / temporary_name
+    try:
+        _assert_receipt_directory_identity(receipt_directory, identity)
+        with open(temporary, "x", encoding="utf-8") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        _assert_receipt_directory_identity(receipt_directory, identity)
+        os.replace(temporary, receipt)
+    finally:
+        if _receipt_directory_identity(receipt_directory, allow_missing=True) == identity:
+            temporary.unlink(missing_ok=True)
+
+
+def _open_receipt_directory(receipt_directory: Path) -> int | None:
+    """Open the receipt directory without following a swapped symlink.
+
+    The descriptor is used for every child operation, so a concurrent
+    replacement after the identity check cannot redirect the receipt write.
+    On POSIX, the descriptor is also the publication authority. Windows lacks
+    those CPython APIs and takes the checked fallback below.
+    """
+    supports_dir_fd = {
+        os.open,
+        os.stat,
+        os.unlink,
+        os.replace,
+    }.issubset(os.supports_dir_fd) and hasattr(os, "O_NOFOLLOW")
+
+    receipt_directory.mkdir(exist_ok=True)
+    before_open = _receipt_directory_identity(receipt_directory)
+    if not supports_dir_fd:
+        return None
+
+    directory_fd = os.open(receipt_directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        opened = os.fstat(directory_fd)
+        if (opened.st_dev, opened.st_ino) != (before_open.st_dev, before_open.st_ino):
+            raise OSError(f"receipt directory {receipt_directory} changed while being opened")
+        return directory_fd
+    except BaseException:
+        os.close(directory_fd)
+        raise
+
+
+def _receipt_directory_identity(
+    receipt_directory: Path, *, allow_missing: bool = False
+) -> tuple[int, int] | None:
+    try:
+        directory_stat = os.lstat(receipt_directory)
+    except FileNotFoundError:
+        if allow_missing:
+            return None
+        raise OSError(f"receipt directory {receipt_directory} disappeared") from None
+    if stat.S_ISLNK(directory_stat.st_mode) or not stat.S_ISDIR(directory_stat.st_mode):
+        raise OSError(f"receipt directory {receipt_directory} is not a regular directory")
+    return directory_stat.st_dev, directory_stat.st_ino
+
+
+def _assert_receipt_directory_identity(
+    receipt_directory: Path, expected_identity: tuple[int, int] | None
+) -> None:
+    if _receipt_directory_identity(receipt_directory) != expected_identity:
+        raise OSError(f"receipt directory {receipt_directory} changed during receipt publication")
+
+
+def _read_compile_receipt(design_root: Path, design_id: str, strategy_id: str) -> dict[str, object]:
+    try:
+        value = json.loads(_receipt_path(design_root).read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise _stale_receipt("trusted compile receipt is missing or malformed") from exc
+    if (
+        not isinstance(value, dict)
+        or set(value) != _RECEIPT_FIELDS
+        or value.get("schema_version") != 1
+        or value.get("design_id") != design_id
+        or value.get("strategy_id") != strategy_id
+        or any(
+            not isinstance(value.get(key), str) or re.fullmatch(r"[0-9a-f]{64}", value[key]) is None
+            for key in ("source_sha256", "ex5_sha256")
+        )
+    ):
+        raise _stale_receipt(
+            "trusted compile receipt does not match the required schema or identity"
+        )
+    return value
 
 
 def _read_kernel_version_from_workspace(design_root: Path) -> str:
@@ -301,6 +454,7 @@ def verify_compile(
     kernel_root_path = Path(workspace.kernel_root)
     kernel_hashes = _kernel_hashes(kernel_root_path)
     _verify_kernel_integrity(design_root, kernel_root_path, kernel_hashes)
+    _receipt_path(design_root).unlink(missing_ok=True)
 
     try:
         produced_ex5_path = deps.compile_fn(mq5_path)
@@ -309,13 +463,13 @@ def verify_compile(
     except CompileError as exc:
         return {"status": "ok_false", "ok": False, "ex5_path": None, "diagnostics": [str(exc)]}
 
-    # WARNING 3 fix (fix round): bind the just-compiled `.ex5` to the
-    # source it was ACTUALLY compiled from -- a sha256 sidecar next to
-    # the artifact, so `freeze_and_mint()` can refuse to mint a `.ex5`
-    # that no longer matches the currently-authored `.mq5` (e.g. a
-    # `write_project_file` edit after this compile, with no recompile).
-    source_sha256 = hash_ea_source(mq5_path)
-    _sidecar_path(ex5_path).write_text(source_sha256, encoding="utf-8")
+    if Path(produced_ex5_path) != ex5_path or ex5_path.is_symlink() or not ex5_path.is_file():
+        raise CompiledArtifactMissingError(
+            f"compiler did not produce expected regular artifact {ex5_path}"
+        )
+    _write_compile_receipt(
+        design_root, design_id, design.strategy_id, hash_ea_source(mq5_path), _hash_ex5(ex5_path)
+    )
 
     return {
         "status": "ok",
@@ -478,25 +632,14 @@ def freeze_and_mint(
             "compile_project must run first"
         )
 
-    # WARNING 3 fix (fix round): refuse to mint a `.ex5` that no longer
-    # corresponds to the CURRENT authored source -- deterministic
-    # source<->binary binding via the sha256 sidecar `verify_compile()`
-    # writes on a successful compile, never mtime.
-    sidecar_path = _sidecar_path(ex5_path)
-    if not sidecar_path.is_file():
-        raise StaleCompiledArtifactError(
-            f"no compiled-source sidecar found at {sidecar_path} for design_id {design_id!r} "
-            "-- compile_project must run (again) before freeze_and_mint; refusing to mint an "
-            "unbound .ex5"
-        )
-    recorded_source_sha256 = sidecar_path.read_text(encoding="utf-8").strip()
+    receipt = _read_compile_receipt(design_root, design_id, design.strategy_id)
     current_source_sha256 = hash_ea_source(mq5_path)
-    if recorded_source_sha256 != current_source_sha256:
-        raise StaleCompiledArtifactError(
-            f"compiled artifact {ex5_path} no longer matches the currently-authored source "
-            f"{mq5_path} for design_id {design_id!r} -- source changed since last compile; "
-            "recompile via compile_project before freezing"
-        )
+    current_ex5_sha256 = _hash_ex5(ex5_path)
+    if (
+        receipt["source_sha256"] != current_source_sha256
+        or receipt["ex5_sha256"] != current_ex5_sha256
+    ):
+        raise _stale_receipt("trusted compile receipt no longer matches current source and binary")
 
     kernel_root_path = Path(workspace.kernel_root)
     kernel_hashes = _kernel_hashes(kernel_root_path)
@@ -540,7 +683,7 @@ def freeze_and_mint(
             "structural_violations": list(evaluation.structural_violations),
         }
 
-    code_sha256 = _hash_ex5(ex5_path)
+    code_sha256 = current_ex5_sha256
 
     generation_result = GenerationResult(
         kind=GenerationOutcomeKind.GENERATED,

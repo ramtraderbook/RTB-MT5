@@ -935,9 +935,7 @@ class TestSemanticStageRepairLoop:
         design = _structured_design()
         generator = _FakeGenerator([_GOOD_SOURCE, _GOOD_SOURCE])
         compiler = _FakeCompiler([True, True])
-        smoke = _FakeSmoke(
-            [SmokeReport(passed=True, trades=5), SmokeReport(passed=True, trades=5)]
-        )
+        smoke = _FakeSmoke([SmokeReport(passed=True, trades=5), SmokeReport(passed=True, trades=5)])
         refuting_log = _make_signal_eval_line(conditions={"fast_ma": 1.2345}, signal="short")
         diagnostic = _FakeDiagnostic([refuting_log, refuting_log])
         deps = GenerationDeps(
@@ -1014,14 +1012,10 @@ class TestSemanticStageParseErrorConsumesRepairBudget:
     and consumes `max_semantic_repairs`, exactly like a
     structural/verdict failure -- never propagated."""
 
-    def test_malformed_diagnostic_log_consumes_semantic_repair_budget(
-        self, tmp_path: Path
-    ) -> None:
+    def test_malformed_diagnostic_log_consumes_semantic_repair_budget(self, tmp_path: Path) -> None:
         generator = _FakeGenerator([_GOOD_SOURCE, _GOOD_SOURCE])
         compiler = _FakeCompiler([True, True])
-        smoke = _FakeSmoke(
-            [SmokeReport(passed=True, trades=5), SmokeReport(passed=True, trades=5)]
-        )
+        smoke = _FakeSmoke([SmokeReport(passed=True, trades=5), SmokeReport(passed=True, trades=5)])
         malformed_log = f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL"  # no payload -- malformed shape
         diagnostic = _FakeDiagnostic([malformed_log, _DEFAULT_DIAGNOSTIC_LOG])
         deps = GenerationDeps(
@@ -1062,9 +1056,7 @@ class TestDiagnosticLogForensics:
         design = _structured_design()
         generator = _FakeGenerator([_GOOD_SOURCE, _GOOD_SOURCE])
         compiler = _FakeCompiler([True, True])
-        smoke = _FakeSmoke(
-            [SmokeReport(passed=True, trades=5), SmokeReport(passed=True, trades=5)]
-        )
+        smoke = _FakeSmoke([SmokeReport(passed=True, trades=5), SmokeReport(passed=True, trades=5)])
         refuting_log = _make_signal_eval_line(conditions={"fast_ma": 1.2345}, signal="short")
         verifying_log = _make_signal_eval_line(conditions={"fast_ma": 1.2345}, signal="long")
         diagnostic = _FakeDiagnostic([refuting_log, verifying_log])
@@ -1170,3 +1162,23 @@ class TestTraceabilityReusesStaticReport:
 
         assert result.kind is GenerationOutcomeKind.GENERATED
         assert call_count["n"] == 1
+
+
+class TestLexicalProjectRootSymlink:
+    def test_scaffold_refuses_in_tree_project_symlink(self, tmp_path: Path) -> None:
+        workspace = tmp_path / "workspace"
+        target = workspace / "real-link-project-01"
+        target.mkdir(parents=True)
+        link = workspace / "link-project-01"
+        try:
+            link.symlink_to(target, target_is_directory=True)
+        except OSError as exc:
+            pytest.skip(f"symlink unavailable: {exc}")
+        with pytest.raises(ProjectLayoutError):
+            scaffold_project(
+                _design(),
+                "link-project-01",
+                workspace_root=workspace,
+                kernel_root=DEFAULT_KERNEL_ROOT,
+            )
+        assert not (target / "Experts").exists()

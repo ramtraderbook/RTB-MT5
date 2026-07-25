@@ -39,6 +39,7 @@ covers this file like every other file under `backend/src/rtb`."""
 from __future__ import annotations
 
 import json
+import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import NamedTuple
@@ -54,6 +55,7 @@ from rtb.flow.authoring import (
     write_project_file,
 )
 from rtb.flow.errors import FlowError
+from rtb.mcp.sqlite_errors import is_expected_sqlite_error
 from rtb.mt5client.connection import MT5Connection
 
 __all__ = ["AuthoringContext", "build_authoring_tool_definitions"]
@@ -90,9 +92,7 @@ def _text_result(payload: object) -> list[types.TextContent]:
 
 
 def _error_result(exc: Exception) -> list[types.TextContent]:
-    return _text_result(
-        {"status": "error", "error": type(exc).__name__, "message": str(exc)}
-    )
+    return _text_result({"status": "error", "error": type(exc).__name__, "message": str(exc)})
 
 
 def _missing_argument_result(exc: KeyError) -> list[types.TextContent]:
@@ -103,6 +103,28 @@ def _missing_argument_result(exc: KeyError) -> list[types.TextContent]:
             "message": f"missing required argument: {exc.args[0]!r}",
         }
     )
+
+
+def _database_error_result(exc: sqlite3.DatabaseError) -> list[types.TextContent]:
+    if is_expected_sqlite_error(exc):
+        return _error_result(exc)
+    return _text_result(
+        {
+            "status": "error",
+            "error": "DatabaseError",
+            "message": "database operation failed",
+        }
+    )
+
+
+def _map_database_error(handler: _AuthoringToolHandler) -> _AuthoringToolHandler:
+    def wrapped(connection: MT5Connection, arguments: dict[str, object]) -> list[types.TextContent]:
+        try:
+            return handler(connection, arguments)
+        except sqlite3.DatabaseError as exc:
+            return _database_error_result(exc)
+
+    return wrapped
 
 
 def _make_register_handler(ctx: AuthoringContext) -> _AuthoringToolHandler:
@@ -272,8 +294,16 @@ def build_authoring_tool_definitions(
     `ctx.workspace`/`ctx.now_fn()` (design-slice4b-i.md § "The context-
     injection seam")."""
     return (
-        _AuthoringToolDefinition(tool=_REGISTER_TOOL, handler=_make_register_handler(ctx)),
-        _AuthoringToolDefinition(tool=_LIST_TOOL, handler=_make_list_handler(ctx)),
-        _AuthoringToolDefinition(tool=_READ_TOOL, handler=_make_read_handler(ctx)),
-        _AuthoringToolDefinition(tool=_WRITE_TOOL, handler=_make_write_handler(ctx)),
+        _AuthoringToolDefinition(
+            tool=_REGISTER_TOOL, handler=_map_database_error(_make_register_handler(ctx))
+        ),
+        _AuthoringToolDefinition(
+            tool=_LIST_TOOL, handler=_map_database_error(_make_list_handler(ctx))
+        ),
+        _AuthoringToolDefinition(
+            tool=_READ_TOOL, handler=_map_database_error(_make_read_handler(ctx))
+        ),
+        _AuthoringToolDefinition(
+            tool=_WRITE_TOOL, handler=_map_database_error(_make_write_handler(ctx))
+        ),
     )

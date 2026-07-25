@@ -123,8 +123,7 @@ def _validate_code_sha256(code_sha256: str) -> None:
     "Minting writer", guard 0.6)."""
     if not isinstance(code_sha256, str) or _CODE_SHA256_PATTERN.fullmatch(code_sha256) is None:
         raise ValueError(
-            f"code_sha256 must be a 64-character lowercase hex sha256 digest, got "
-            f"{code_sha256!r}"
+            f"code_sha256 must be a 64-character lowercase hex sha256 digest, got {code_sha256!r}"
         )
 
 
@@ -242,17 +241,24 @@ def mint_generated_candidate(
                 "refusing to mint"
             )
 
-        created_candidate = CandidateRepository(conn).create(
-            campaign_id=campaign.id,
-            candidate_id=candidate_id,
-            params_json=_selected_params_json(design),
-            generation=generation,
-            parameter_count=len(design.parameters),
-            complexity_score=complexity_score,
-            created_at_utc=now_utc,
-            state="IDEA",
-            lineage_strategy_id=None,
-        )
+        try:
+            created_candidate = CandidateRepository(conn).create(
+                campaign_id=campaign.id,
+                candidate_id=candidate_id,
+                params_json=_selected_params_json(design),
+                generation=generation,
+                parameter_count=len(design.parameters),
+                complexity_score=complexity_score,
+                created_at_utc=now_utc,
+                state="IDEA",
+                lineage_strategy_id=None,
+            )
+        except sqlite3.IntegrityError as exc:
+            if str(exc) == "candidates are append-only: a row with this identity already exists":
+                raise StaleCandidateStateError(
+                    "candidate identity was minted concurrently"
+                ) from exc
+            raise
 
         # Hand-rolled IDEA -> GENERATED CAS UPDATE + transition_log
         # append -- the SAME SQL shape `rtb.campaign.machine.transition()`

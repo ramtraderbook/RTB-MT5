@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+import rtb.mcp.verification as mcp_verification_module
 from rtb.campaign.limits import CampaignUsage
 from rtb.flow.authoring import AuthoringWorkspace, register_strategy_design, write_project_file
 from rtb.flow.deps import SmokeReport
@@ -597,3 +598,28 @@ class TestVerifyMintHandlersNeverTouchMT5Connection:
         )
 
         assert spy.call_count == calls_after_connect
+
+
+class TestDatabaseErrorBoundary:
+    def test_database_error_is_sanitized_at_the_mcp_boundary(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        actx = _authoring_context(conn, tmp_path)
+        vctx = _verification_context(conn, tmp_path)
+        server = RtbMcpServer(
+            _terminal_config(Mode.RESEARCH, "research_verify_database_error"),
+            _connected(fake_mt5),
+            authoring_context=actx,
+            verification_context=vctx,
+        )
+
+        def raise_database_error(*args: object, **kwargs: object) -> object:
+            raise sqlite3.DatabaseError("internal database detail")
+
+        monkeypatch.setattr(mcp_verification_module, "verify_static", raise_database_error)
+        payload = _result_payload(server.dispatch("run_static_checks", {"design_id": "any"}))
+        assert payload == {
+            "status": "error",
+            "error": "DatabaseError",
+            "message": "database operation failed",
+        }

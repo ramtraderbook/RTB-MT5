@@ -141,7 +141,7 @@ def _is_finite_number(value: object) -> bool:
     reached after the positivity check has confirmed a non-bool int/float."""
     try:
         return math.isfinite(value)
-    except (TypeError, OverflowError):
+    except TypeError, OverflowError:
         return False
 
 
@@ -486,8 +486,7 @@ def _parse_utc_calendar_date(text: str, *, field_name: str) -> date:
         parsed = datetime.fromisoformat(normalized)
     except ValueError as exc:
         raise InvalidCampaignWindowError(
-            f"campaign {field_name} {text!r} is not a valid ISO-8601 date or UTC "
-            f"timestamp: {exc}"
+            f"campaign {field_name} {text!r} is not a valid ISO-8601 date or UTC timestamp: {exc}"
         ) from exc
     if parsed.tzinfo is not None and parsed.utcoffset() != timedelta(0):
         raise InvalidCampaignWindowError(
@@ -534,9 +533,7 @@ def _validate_window(
     validation_start = _parse_utc_calendar_date(
         validation_start_utc, field_name="validation_start_utc"
     )
-    validation_end = _parse_utc_calendar_date(
-        validation_end_utc, field_name="validation_end_utc"
-    )
+    validation_end = _parse_utc_calendar_date(validation_end_utc, field_name="validation_end_utc")
     oos_start = _parse_utc_calendar_date(oos_start_utc, field_name="oos_start_utc")
     oos_end = _parse_utc_calendar_date(oos_end_utc, field_name="oos_end_utc")
     if not (train_start <= train_end <= oos_start < oos_end):
@@ -567,9 +564,7 @@ def _validate_limits(limits: Mapping[str, float]) -> None:
     Limits at Creation")."""
     missing = [key for key in REQUIRED_LIMIT_KEYS if key not in limits]
     if missing:
-        raise MissingLimitsError(
-            f"campaign limits missing required keys: {sorted(missing)}"
-        )
+        raise MissingLimitsError(f"campaign limits missing required keys: {sorted(missing)}")
     non_positive = [
         key
         for key in REQUIRED_LIMIT_KEYS
@@ -797,9 +792,14 @@ class CandidateRepository:
                     ),
                 )
             except sqlite3.IntegrityError as exc:
-                raise OOSWriteOnceViolationError(
-                    f"campaign row id {campaign_id!r} refused candidate insert: {exc}"
-                ) from exc
+                if (
+                    self._campaign_has_oos_result(campaign_id)
+                    or str(exc) == "campaign OOS closed: no new candidates"
+                ):
+                    raise OOSWriteOnceViolationError(
+                        f"campaign row id {campaign_id!r} refused candidate insert: {exc}"
+                    ) from exc
+                raise
         return self._get_by_row_id(cursor.lastrowid)
 
     def get(self, candidate_id: str) -> Candidate:
@@ -1366,8 +1366,7 @@ class ApprovedPackageRepository:
         `storage-list-queries`, requirement "ApprovedPackageRepository.
         list_approved_packages() Enumerates All Approved Packages")."""
         rows = self._conn.execute(
-            f"SELECT {', '.join(_APPROVED_PACKAGE_COLUMNS)} FROM approved_packages "
-            "ORDER BY id ASC"
+            f"SELECT {', '.join(_APPROVED_PACKAGE_COLUMNS)} FROM approved_packages ORDER BY id ASC"
         ).fetchall()
         return tuple(self._row_to_record(row) for row in rows)
 

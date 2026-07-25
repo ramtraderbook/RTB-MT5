@@ -61,6 +61,7 @@ from rtb.flow.semantics import SemanticOutcome, evaluate_semantics
 from rtb.flow.staticcheck import StaticSeverity, run_static_checks
 from rtb.flow.traceability import build_traceability_entries, write_traceability
 from rtb.flow.validator import RESERVED_INPUT_NAMES
+from rtb.flow.workspace_paths import reject_symlinked_design_root
 from rtb.tester.errors import CompileError, CompileLaunchError
 
 __all__ = [
@@ -301,7 +302,9 @@ def scaffold_project(
         )
 
     workspace_root_path = Path(workspace_root)
-    project_dir = workspace_root_path / candidate_id
+    project_dir = reject_symlinked_design_root(
+        workspace_root_path, candidate_id, error_type=ProjectLayoutError
+    )
     resolved_workspace_root = workspace_root_path.resolve()
     resolved_project_dir = project_dir.resolve()
     if not resolved_project_dir.is_relative_to(resolved_workspace_root):
@@ -314,6 +317,7 @@ def scaffold_project(
     kernel_hashes = _kernel_hashes(kernel_root_path)
     kernel_version = _read_kernel_version(kernel_root_path)
 
+    (project_dir / ".rtb-verification" / "compile-receipt.json").unlink(missing_ok=True)
     experts_dir = project_dir / "Experts"
     include_dir = project_dir / "Include" / "RTB"
     experts_dir.mkdir(parents=True, exist_ok=True)
