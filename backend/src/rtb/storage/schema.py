@@ -319,6 +319,30 @@ candidate's `lineage_strategy_id` -- NULL-safe (enforced only when both are
 non-null, mirroring F1's documented residual, since a candidate's lineage
 may be NULL early). Every `RAISE(...)` message here, like every prior
 migration, is a single string literal, never `||`-concatenated.
+
+Migration 015 (`user_version` 14->15, change `rtb-flow-generation-front`,
+Slice 4a) is additive on top of migration 014 -- it does not modify any
+prior migration script in any way (001-014 remain byte-identical, 014
+golden-pinned). It adds ONE new STRICT table, `strategy_designs`, the
+upstream registration point for a generation job: a row is registered at
+DRAFTED, carrying its target `campaign_id` and the frozen `StrategyDesign`
+JSON, BEFORE generation ever runs; the sanctioned minting writer
+(`rtb.flow.minting.mint_generated_candidate()`/`record_generation_
+failure()`) finalizes it to `GENERATED` (candidate_id/code_sha256 bound)
+or `GENERATION_FAILED` (failure_stage set), never re-opened afterward.
+`strategy_designs.candidate_id` is a nullable FK to `candidates(id)`, set
+only on mint -- the reverse direction would require ALTERing the
+golden-pinned `candidates` table, forbidden. THE LOAD-BEARING STRUCTURAL
+LOCK is the mint-on-success CHECK, `(status = 'GENERATED') = (candidate_id
+IS NOT NULL)`, mirroring migration 009's `audit_results`
+`(verdict='BLOCKED') = (blocked_reason IS NOT NULL)` CHECK shape; two
+companion CHECKs bind `code_sha256`/`failure_stage` to their respective
+terminal status the same way. Seven new triggers, modeled cell-for-cell on
+migrations 002/007/008/011/012's own write-once/append-only/immutability
+triggers, close the identical INSERT/UPDATE/DELETE bypass classes those
+migrations already closed for `candidates`/`campaigns`/`approved_
+packages`. See `test_storage_schema_migration_015.py` and design-
+slice4a.md for the full trigger-to-mirror table.
 """
 
 from __future__ import annotations
@@ -1367,6 +1391,144 @@ BEGIN SELECT RAISE(ABORT,
     'oos_results backtest_id must reference a backtest of the candidate lineage strategy'); END;
 """
 
+_MIGRATION_015_STRATEGY_DESIGNS = """
+-- RAISE() messages in this migration (and every other migration) must be
+-- a single string literal, never a `||`-concatenated expression: SQLite
+-- only accepts an arbitrary expression as RAISE()'s second argument since
+-- 3.47.0, and this project's supported floor is >= 3.45 (see module
+-- docstring above); a concatenated message makes CREATE TRIGGER a parse
+-- error on the supported floor.
+--
+-- Change `rtb-flow-generation-front`, Slice 4a (design-slice4a.md):
+-- additive on top of migrations 001-014 -- it does not modify any prior
+-- migration script in any way. It adds ONE new STRICT table,
+-- `strategy_designs`, the upstream registration point for a generation
+-- job: a row is registered at DRAFTED, carrying the target campaign_id
+-- and the frozen StrategyDesign JSON, BEFORE generation ever runs; the
+-- row is finalized to GENERATED (with candidate_id/code_sha256 bound) or
+-- GENERATION_FAILED (with failure_stage set) by the sanctioned minting
+-- writer (`rtb.flow.minting`), never re-opened afterward.
+--
+-- FK direction: strategy_designs.candidate_id -> candidates(id),
+-- nullable, set only on mint (design § "strategy_designs <-> candidates
+-- <-> campaigns relationship + FK direction"). The reverse
+-- (candidates.strategy_design_id) would require ALTERing the
+-- golden-pinned `candidates` table (migration 002) -- forbidden; the FK
+-- must live on this new table instead. One design mints at most one
+-- candidate; NULL cleanly models "not yet minted / never minted
+-- (failed)".
+--
+-- THE LOAD-BEARING STRUCTURAL LOCK, mint-on-success:
+-- `(status = 'GENERATED') = (candidate_id IS NOT NULL)` -- a GENERATED
+-- row must carry a candidate; a DRAFTED/GENERATION_FAILED row must not.
+-- Mirrors migration 009's `audit_results` `(verdict='BLOCKED') =
+-- (blocked_reason IS NOT NULL)` CHECK shape exactly. The companion
+-- `(status = 'GENERATED') = (code_sha256 IS NOT NULL)` CHECK ties the
+-- frozen artifact hash to the same mint event, and
+-- `(status = 'GENERATION_FAILED') = (failure_stage IS NOT NULL)` ties
+-- the failure reason to the failure path -- both structural, not merely
+-- writer-layer discipline.
+CREATE TABLE strategy_designs (
+    id INTEGER PRIMARY KEY,
+    design_id TEXT NOT NULL UNIQUE,                 -- public slug, caller-supplied
+    campaign_id INTEGER NOT NULL REFERENCES campaigns (id),  -- target job binding
+    design_json TEXT NOT NULL,                      -- canonical StrategyDesign JSON, verbatim
+    status TEXT NOT NULL DEFAULT 'DRAFTED'
+        CHECK (status IN ('DRAFTED','GENERATED','GENERATION_FAILED')),
+    candidate_id INTEGER REFERENCES candidates (id),-- nullable; set only on GENERATED mint
+    code_sha256 TEXT,                               -- nullable; ex5 hash on success
+    failure_stage TEXT,                             -- nullable; failed_stage on failure
+    created_at_utc TEXT NOT NULL,                   -- DRAFTED time, caller-supplied
+    finalized_at_utc TEXT,                          -- nullable; set on terminal finalize
+    CHECK ((status = 'GENERATED') = (candidate_id IS NOT NULL)),  -- mint-on-success
+    CHECK ((status = 'GENERATED') = (code_sha256 IS NOT NULL)),   -- GENERATED has a frozen artifact
+    CHECK ((status = 'GENERATION_FAILED') = (failure_stage IS NOT NULL))
+) STRICT;
+
+-- Append-only, mirrors `candidates_no_delete` (migration 011).
+CREATE TRIGGER strategy_designs_no_delete BEFORE DELETE ON strategy_designs
+BEGIN SELECT RAISE(ABORT, 'strategy_designs are append-only: DELETE forbidden'); END;
+
+-- Blocks `INSERT OR REPLACE` identity reuse, independent of
+-- recursive_triggers -- mirrors `candidates_no_reinsert_existing`
+-- (migration 011): fires on the INSERT-half of REPLACE while the old
+-- row is still present.
+CREATE TRIGGER strategy_designs_no_reinsert_existing BEFORE INSERT ON strategy_designs
+WHEN EXISTS (SELECT 1 FROM strategy_designs WHERE id = NEW.id OR design_id = NEW.design_id)
+BEGIN SELECT RAISE(ABORT,
+    'strategy_designs are append-only: a row with this identity already exists'); END;
+
+-- A design may only be CREATED at DRAFTED -- mirrors
+-- `candidates_insert_must_be_initial_state` (migration 002): terminal
+-- statuses (GENERATED/GENERATION_FAILED) are reached only by the
+-- sanctioned finalize UPDATE, never by INSERT.
+CREATE TRIGGER strategy_designs_insert_must_be_drafted BEFORE INSERT ON strategy_designs
+WHEN NEW.status <> 'DRAFTED'
+BEGIN SELECT RAISE(ABORT, 'strategy_designs must be created in DRAFTED state'); END;
+
+-- A design may only be registered against an ACTIVE campaign -- mirrors
+-- `oos_results_insert_requires_active_campaign` (migration 011).
+CREATE TRIGGER strategy_designs_insert_requires_active_campaign BEFORE INSERT ON strategy_designs
+WHEN NOT EXISTS (SELECT 1 FROM campaigns WHERE id = NEW.campaign_id AND state = 'ACTIVE')
+BEGIN SELECT RAISE(ABORT,
+    'strategy_designs insert requires the referenced campaign to be ACTIVE'); END;
+
+-- Once finalized (GENERATED or GENERATION_FAILED), a design row accepts
+-- NO further UPDATE at all -- mirrors `candidates_no_reopen_after_
+-- rejected` (migration 008) / `campaigns_no_reopen_after_rejected`
+-- (migration 002), but stronger: those only block REOPENING; this
+-- blocks EVERY update, since the only legitimate UPDATE against a
+-- strategy_designs row is the ONE finalize call that moves it out of
+-- DRAFTED. The sanctioned finalize writers (`StrategyDesignRepository.
+-- finalize_generated()`/`finalize_failed()`) only ever UPDATE a row
+-- still at DRAFTED, so this never fires against them.
+CREATE TRIGGER strategy_designs_terminal_immutable BEFORE UPDATE ON strategy_designs
+WHEN OLD.status IN ('GENERATED', 'GENERATION_FAILED')
+BEGIN SELECT RAISE(ABORT, 'strategy_designs is terminal: no further UPDATE accepted'); END;
+
+-- Identity + job-binding columns immutable on UPDATE -- mirrors
+-- migration 012's `candidates_id_immutable`/`candidates_candidate_id_
+-- immutable`/`campaigns_campaign_id_immutable`.
+CREATE TRIGGER strategy_designs_id_immutable BEFORE UPDATE ON strategy_designs
+WHEN NEW.id IS NOT OLD.id
+BEGIN SELECT RAISE(ABORT, 'strategy_designs id is immutable'); END;
+
+CREATE TRIGGER strategy_designs_design_id_immutable BEFORE UPDATE ON strategy_designs
+WHEN NEW.design_id IS NOT OLD.design_id
+BEGIN SELECT RAISE(ABORT, 'strategy_designs design_id is immutable'); END;
+
+CREATE TRIGGER strategy_designs_campaign_id_immutable BEFORE UPDATE ON strategy_designs
+WHEN NEW.campaign_id IS NOT OLD.campaign_id
+BEGIN SELECT RAISE(ABORT, 'strategy_designs campaign_id is immutable'); END;
+
+-- A mint, once bound, is permanent -- mirrors `candidates_campaign_id_
+-- immutable` (migration 011)'s "once set, unconditional" shape, here
+-- scoped to `candidate_id` specifically: once `finalize_generated()`
+-- has bound a candidate to this design, no further UPDATE may change
+-- it. (The `strategy_designs_terminal_immutable` trigger above already
+-- blocks every OTHER later UPDATE against a GENERATED row too -- this
+-- trigger is defense-in-depth against a hypothetical future write path
+-- that UPDATEs a still-DRAFTED row's candidate_id directly, bypassing
+-- the finalize-to-GENERATED transition.)
+CREATE TRIGGER strategy_designs_candidate_id_immutable_once_set BEFORE UPDATE ON strategy_designs
+WHEN OLD.candidate_id IS NOT NULL AND NEW.candidate_id IS NOT OLD.candidate_id
+BEGIN SELECT RAISE(ABORT, 'strategy_designs candidate_id is immutable once set'); END;
+
+-- Cross-campaign binding forge-resistance: a bound candidate_id must
+-- belong to the SAME campaign as the design, at the raw-connection
+-- level -- mirrors migrations 011/012's forge-resistance discipline.
+-- Without this, raw SQL could bind a design in campaign A to a
+-- candidate that lives in campaign B, since the mint-on-success CHECK
+-- only requires SOME candidate row to exist, not one owned by the
+-- same campaign as the design.
+CREATE TRIGGER strategy_designs_candidate_campaign_match
+BEFORE UPDATE OF candidate_id ON strategy_designs
+WHEN NEW.candidate_id IS NOT NULL
+  AND (SELECT campaign_id FROM candidates WHERE id = NEW.candidate_id) IS NOT NEW.campaign_id
+BEGIN SELECT RAISE(ABORT,
+    'strategy_designs candidate_id must belong to the same campaign as the design'); END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -1382,6 +1544,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (12, _MIGRATION_012_IDENTITY_IMMUTABILITY_HARDENING),
     (13, _MIGRATION_013_CAMPAIGN_ROBUSTNESS_CONFIGS),
     (14, _MIGRATION_014_EVIDENCE_SOURCE_IMMUTABILITY),
+    (15, _MIGRATION_015_STRATEGY_DESIGNS),
 )
 
 

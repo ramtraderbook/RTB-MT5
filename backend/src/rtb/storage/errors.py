@@ -61,6 +61,18 @@ agrees with what was actually registered for it.
 otherwise be a raw `sqlite3.OperationalError` escaping from OUTSIDE the
 function's `try` block into the same typed-error discipline every other
 `rtb.storage` failure mode already follows.
+
+`StrategyDesignStateError` (change `rtb-flow-generation-front`, Slice
+4a, migration 015) is raised by `strategy_designs.
+StrategyDesignRepository.finalize_generated()`/`.finalize_failed()` when
+the CAS `UPDATE strategy_designs SET ... WHERE design_id = ? AND status
+= 'DRAFTED'` affects `rowcount != 1` — the design row is stale
+(concurrently finalized already), already terminal, or does not exist
+at all. Mirrors `OOSWriteOnceViolationError`'s repository-layer refusal
+shape: the underlying migration-015 `strategy_designs_terminal_
+immutable` trigger enforces the identical write-once invariant
+independently, even against raw SQL that bypasses this repository
+entirely.
 """
 
 from __future__ import annotations
@@ -76,6 +88,7 @@ __all__ = [
     "SchemaDowngradeError",
     "StorageError",
     "StrategyBindingMismatchError",
+    "StrategyDesignStateError",
     "TransactionLockError",
     "UnknownSchemaVersionError",
 ]
@@ -228,3 +241,15 @@ class TransactionLockError(StorageError):
     check kept only as a secondary fallback (Judgment Day forensic R2,
     change `phase-3-jd-r2-followups`) — see `db.transaction()`'s own
     docstring for the full rationale."""
+
+
+class StrategyDesignStateError(StorageError):
+    """Raised by `strategy_designs.StrategyDesignRepository.
+    finalize_generated()`/`.finalize_failed()` when the CAS `UPDATE ...
+    WHERE design_id = ? AND status = 'DRAFTED'` affects `rowcount != 1`
+    — the design row is stale (already finalized by a concurrent
+    writer), already terminal, or unknown entirely. Migration 015's
+    `strategy_designs_terminal_immutable` trigger enforces the same
+    write-once invariant independently, even against raw SQL that
+    bypasses this repository entirely (change
+    `rtb-flow-generation-front`, Slice 4a)."""

@@ -192,6 +192,9 @@ class TestMigration010Additivity:
             # exact-set assertion must include every table added by any
             # LATER migration too, not only migration 010's own.
             "campaign_robustness_configs",
+            # change `rtb-flow-generation-front`, Slice 4a (migration
+            # 015): same reasoning as the migration-013 note above.
+            "strategy_designs",
         }
 
     def test_downgrade_below_version_10_still_rejected(self, conn: sqlite3.Connection) -> None:
