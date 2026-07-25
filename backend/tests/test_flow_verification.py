@@ -1,0 +1,1286 @@
+"""Tests for `rtb.flow.verification` (change `rtb-flow-generation-front`,
+Slice 4b-ii) -- the four pure verify functions (`verify_compile`/
+`verify_static`/`verify_smoke`/`verify_semantic`) and `freeze_and_mint`,
+the closing authoritative-revalidate-then-mint gate.
+
+In-memory `sqlite3` connection + `tmp_path` workspace fixtures, mirroring
+`test_flow_authoring.py`'s own fixture style. Designs are registered and
+authored through `rtb.flow.authoring.register_strategy_design`/
+`write_project_file` (the real, already-hardened authoring path) so every
+test exercises the SAME workspace shape a real operator would produce;
+`VerificationWorkspace`/`VerificationDeps` are constructed separately,
+sharing the same `conn`/`workspace_root`/`kernel_root`."""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+import rtb.flow.verification as verification_module
+from rtb.campaign.errors import CampaignClosedError, CampaignLimitExceededError
+from rtb.campaign.limits import CampaignUsage
+from rtb.campaign.manifest import hash_ea_source
+from rtb.flow.authoring import AuthoringWorkspace, register_strategy_design, write_project_file
+from rtb.flow.deps import SmokeReport
+from rtb.flow.errors import (
+    CampaignNotFoundError,
+    CompiledArtifactMissingError,
+    DesignNotDraftedError,
+    DesignNotFoundError,
+    DiagnosticParseError,
+    SourceArtifactMissingError,
+    StaleCompiledArtifactError,
+)
+from rtb.flow.generation import DEFAULT_KERNEL_ROOT
+from rtb.flow.models import (
+    AcceptanceExample,
+    EvaluationTiming,
+    ExecutionSettings,
+    MarketSpec,
+    ParameterDefinition,
+    ParameterType,
+    PositionSizing,
+    PositionSizingMode,
+    SignalSpec,
+    StrategyDesign,
+)
+from rtb.flow.verification import (
+    VerificationDeps,
+    VerificationWorkspace,
+    freeze_and_mint,
+    verify_compile,
+    verify_semantic,
+    verify_smoke,
+    verify_static,
+)
+from rtb.storage import db
+from rtb.storage.campaigns import Campaign, CampaignRepository, CandidateRepository
+from rtb.storage.strategy_designs import StrategyDesignRepository
+from rtb.tester.errors import CompileError, CompileLaunchError
+
+_LIMITS = {
+    "max_candidates": 1000,
+    "max_generations": 1000,
+    "max_optimization_passes": 1000,
+    "max_campaign_runtime_seconds": 1_000_000,
+    "max_parameter_count": 1000,
+    "max_strategy_complexity_score": 1000.0,
+}
+
+_KERNEL_VERSION = "1.0.0"
+
+_FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures" / "mql5"
+
+
+def _read_fixture(name: str) -> str:
+    return (_FIXTURES_DIR / name).read_text(encoding="utf-8")
+
+
+_GOOD_SOURCE = _read_fixture("good.mq5")
+_STATIC_BAD_SOURCE = _read_fixture("bad_newbar_gate.mq5")
+
+_DEFAULT_DIAGNOSTIC_LOG = (
+    f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;signal=none;"
+    "own_count=0;max_positions=1;lot=0.00"
+)
+
+_USAGE = CampaignUsage(
+    candidate_count=1,
+    generation=1,
+    optimization_passes=0,
+    elapsed_runtime_seconds=1.0,
+    parameter_count=1,
+    complexity_score=1.0,
+)
+
+
+def _usage_fn(campaign: Campaign, design: StrategyDesign) -> CampaignUsage:
+    del campaign, design
+    return _USAGE
+
+
+@pytest.fixture
+def conn() -> sqlite3.Connection:
+    return db.connect(":memory:")
+
+
+def _make_campaign(conn: sqlite3.Connection, *, campaign_id: str = "camp_verify", limits=None):
+    return CampaignRepository(conn).create(
+        campaign_id=campaign_id,
+        spec_json="{}",
+        limits=limits if limits is not None else _LIMITS,
+        train_start_utc="2020-01-01T00:00:00Z",
+        train_end_utc="2021-01-01T00:00:00Z",
+        validation_start_utc="2021-01-01T00:00:00Z",
+        validation_end_utc="2021-06-01T00:00:00Z",
+        oos_start_utc="2021-06-01T00:00:00Z",
+        oos_end_utc="2022-01-01T00:00:00Z",
+        created_at_utc="2020-01-01T00:00:00Z",
+    )
+
+
+def _parameter(name: str = "FastPeriod", **overrides: object) -> ParameterDefinition:
+    fields: dict[str, object] = dict(
+        name=name,
+        type=ParameterType.INT,
+        default=10,
+        minimum=2,
+        maximum=50,
+        step=1,
+        optimizable=True,
+    )
+    fields.update(overrides)
+    return ParameterDefinition(**fields)
+
+
+def _design(*, strategy_id: str = "verify-design-01") -> StrategyDesign:
+    """A prose-only-acceptance-example design (mirrors
+    `test_flow_generation.py`'s own `_design()`) -- any parseable
+    diagnostic log always yields `SemanticOutcome.NOT_APPLICABLE`, so
+    tests that only care about compile/static/smoke never have to craft
+    a matching SIGNAL_EVAL log."""
+    return StrategyDesign(
+        schema_version=1,
+        strategy_id=strategy_id,
+        market=MarketSpec(symbol="EURUSD", timeframe="M15"),
+        behavior="Moving-average crossover fixture used only by verification tests.",
+        signals=SignalSpec(
+            entry_description="Fast MA crosses above/below the prior bar's value.",
+            exit_description="Kernel-managed; no explicit exit signal in this fixture.",
+        ),
+        risk=PositionSizing(mode=PositionSizingMode.FIXED_LOT, fixed_lot=0.10),
+        execution=ExecutionSettings(evaluate_on=EvaluationTiming.CLOSED_BAR, max_positions=1),
+        required_capabilities=(),
+        parameters=(_parameter(),),
+        assumptions=(),
+        acceptance_examples=(
+            AcceptanceExample(
+                example_id="ex-1", given="a fast MA crossover", expect="a market order"
+            ),
+        ),
+    )
+
+
+def _structured_design(*, strategy_id: str = "verify-structured-design-01") -> StrategyDesign:
+    """A design carrying one STRUCTURED `acceptance_example` -- mirrors
+    `test_flow_generation.py`'s own `_structured_design()` -- so
+    semantic-outcome-driving tests can force `VERIFIED`/`REFUTED`/
+    `INCONCLUSIVE` deterministically via a crafted diagnostic log."""
+    return StrategyDesign(
+        schema_version=1,
+        strategy_id=strategy_id,
+        market=MarketSpec(symbol="EURUSD", timeframe="M15"),
+        behavior="Moving-average crossover fixture used only by semantic-outcome tests.",
+        signals=SignalSpec(
+            entry_description="Fast MA crosses above the prior bar's value.",
+            exit_description="Kernel-managed; no explicit exit signal in this fixture.",
+        ),
+        risk=PositionSizing(mode=PositionSizingMode.FIXED_LOT, fixed_lot=0.10),
+        execution=ExecutionSettings(evaluate_on=EvaluationTiming.CLOSED_BAR, max_positions=1),
+        required_capabilities=(),
+        parameters=(_parameter(),),
+        assumptions=(),
+        acceptance_examples=(
+            AcceptanceExample(
+                example_id="ex-structured",
+                given="fast MA crosses above the prior bar's value",
+                expect="opens long",
+                conditions={"fast_ma": 1.2345},
+                expected_long_signal=True,
+            ),
+        ),
+    )
+
+
+def _refuting_diagnostic_log() -> str:
+    """A SIGNAL_EVAL record matching `_structured_design()`'s own
+    condition (`fast_ma == 1.2345`) but reporting `signal=short` --
+    contradicts `expected_long_signal=True` -> `ExampleVerdict.REFUTED`
+    -> overall `SemanticOutcome.REFUTED`."""
+    return (
+        f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;signal=short;"
+        "own_count=0;max_positions=1;lot=0.10;fast_ma=1.2345"
+    )
+
+
+def _verifying_diagnostic_log() -> str:
+    """A SIGNAL_EVAL record matching `_structured_design()`'s condition
+    AND reporting `signal=long` -> `ExampleVerdict.VERIFIED` -> overall
+    `SemanticOutcome.VERIFIED`."""
+    return (
+        f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;signal=long;"
+        "own_count=0;max_positions=1;lot=0.10;fast_ma=1.2345"
+    )
+
+
+def _inconclusive_diagnostic_log() -> str:
+    """A SIGNAL_EVAL record that never matches `_structured_design()`'s
+    condition -> `ExampleVerdict.NOT_OBSERVED` -> overall
+    `SemanticOutcome.INCONCLUSIVE`."""
+    return (
+        f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;signal=long;"
+        "own_count=0;max_positions=1;lot=0.10;fast_ma=9.9999"
+    )
+
+
+def _authoring_workspace(
+    conn: sqlite3.Connection, tmp_path: Path, *, kernel_root: Path = DEFAULT_KERNEL_ROOT
+) -> AuthoringWorkspace:
+    return AuthoringWorkspace(
+        conn=conn, workspace_root=tmp_path / "generation", kernel_root=kernel_root
+    )
+
+
+def _verification_workspace(
+    conn: sqlite3.Connection, tmp_path: Path, *, kernel_root: Path = DEFAULT_KERNEL_ROOT
+) -> VerificationWorkspace:
+    return VerificationWorkspace(
+        conn=conn, workspace_root=tmp_path / "generation", kernel_root=kernel_root
+    )
+
+
+def _register_and_author(
+    conn: sqlite3.Connection,
+    tmp_path: Path,
+    *,
+    design: StrategyDesign,
+    design_id: str,
+    campaign: Campaign | None = None,
+    source: str | None = _GOOD_SOURCE,
+):
+    if campaign is None:
+        campaign = _make_campaign(conn)
+    workspace = _authoring_workspace(conn, tmp_path)
+    register_strategy_design(
+        workspace,
+        design=design,
+        design_id=design_id,
+        campaign_id=campaign.id,
+        created_at_utc="2020-02-01T00:00:00Z",
+    )
+    if source is not None:
+        write_project_file(
+            workspace,
+            design_id=design_id,
+            relpath=f"{design.strategy_id}.mq5",
+            content=source,
+        )
+    return campaign
+
+
+def _ex5_path_for(tmp_path: Path, design_id: str, strategy_id: str) -> Path:
+    return tmp_path / "generation" / design_id / "Experts" / f"{strategy_id}.ex5"
+
+
+def _write_fake_ex5(
+    tmp_path: Path, design_id: str, strategy_id: str, *, content: bytes = b"fake-ex5-bytes"
+) -> Path:
+    """Write a fake compiled `.ex5` directly (bypassing `verify_compile`),
+    AND its matching compiled-source sha256 sidecar computed from
+    whatever `.mq5` source is on disk right now -- mirrors what a real
+    `verify_compile()` success would have written, so this fixture keeps
+    representing "compile_project already succeeded for the CURRENTLY
+    authored source" (fix round, WARNING 3: `freeze_and_mint` now refuses
+    to mint without a matching sidecar). A test that mutates the source
+    AFTER calling this helper and still expects a successful stale-
+    artifact check must call this helper again post-mutation."""
+    ex5_path = _ex5_path_for(tmp_path, design_id, strategy_id)
+    ex5_path.parent.mkdir(parents=True, exist_ok=True)
+    ex5_path.write_bytes(content)
+    mq5_path = ex5_path.with_suffix(".mq5")
+    if mq5_path.is_file():
+        verification_module._sidecar_path(ex5_path).write_text(
+            hash_ea_source(mq5_path), encoding="utf-8"
+        )
+    return ex5_path
+
+
+def _default_compile_fn(mq5_path: Path) -> Path:
+    ex5_path = mq5_path.with_suffix(".ex5")
+    ex5_path.write_bytes(b"fake-compiled-ex5-bytes")
+    return ex5_path
+
+
+def _default_smoke_fn(ex5_path: Path) -> SmokeReport:
+    return SmokeReport(passed=True, trades=5)
+
+
+def _default_diagnostic_fn(ex5_path: Path) -> str:
+    return _DEFAULT_DIAGNOSTIC_LOG
+
+
+def _make_deps(*, compile_fn=None, smoke_fn=None, diagnostic_fn=None) -> VerificationDeps:
+    return VerificationDeps(
+        compile_fn=compile_fn or _default_compile_fn,
+        smoke_fn=smoke_fn or _default_smoke_fn,
+        diagnostic_backtest_fn=diagnostic_fn or _default_diagnostic_fn,
+    )
+
+
+def _finalize_generated(conn: sqlite3.Connection, *, campaign: Campaign, design_id: str) -> None:
+    """Move a DRAFTED design row to GENERATED WITHOUT going through
+    `freeze_and_mint` -- for the forensic-re-verification proof (task
+    5.8), which must exercise the verify functions against an already-
+    finalized row independent of this file's own freeze tests."""
+    candidate = CandidateRepository(conn).create(
+        campaign_id=campaign.id,
+        candidate_id=f"cand-{design_id}",
+        params_json="{}",
+        generation=1,
+        parameter_count=1,
+        complexity_score=1.0,
+        created_at_utc="2020-02-02T00:00:00Z",
+    )
+    StrategyDesignRepository(conn).finalize_generated(
+        design_id=design_id,
+        candidate_id=candidate.id,
+        code_sha256="a" * 64,
+        finalized_at_utc="2020-02-02T00:00:00Z",
+    )
+
+
+class TestVerifyCompile:
+    def test_fake_compile_writes_ex5_and_returns_ok_true(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="vc-happy-01")
+        _register_and_author(conn, tmp_path, design=design, design_id="design-vc-happy-01")
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+
+        result = verify_compile(workspace, deps, design_id="design-vc-happy-01")
+
+        assert result["ok"] is True
+        assert result["status"] == "ok"
+        assert result["diagnostics"] == []
+        assert Path(result["ex5_path"]).is_file()
+
+    def test_compile_error_yields_ok_false_with_diagnostics(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="vc-fail-01")
+        _register_and_author(conn, tmp_path, design=design, design_id="design-vc-fail-01")
+        workspace = _verification_workspace(conn, tmp_path)
+
+        def _failing_compile(mq5_path: Path) -> Path:
+            raise CompileError("bad EA")
+
+        deps = _make_deps(compile_fn=_failing_compile)
+
+        result = verify_compile(workspace, deps, design_id="design-vc-fail-01")
+
+        assert result["ok"] is False
+        assert result["status"] == "ok_false"
+        assert result["diagnostics"] == ["bad EA"]
+
+    def test_compile_launch_error_is_re_raised_unchanged(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="vc-launch-01")
+        _register_and_author(conn, tmp_path, design=design, design_id="design-vc-launch-01")
+        workspace = _verification_workspace(conn, tmp_path)
+
+        def _launch_failing_compile(mq5_path: Path) -> Path:
+            raise CompileLaunchError("environment fault")
+
+        deps = _make_deps(compile_fn=_launch_failing_compile)
+
+        with pytest.raises(CompileLaunchError):
+            verify_compile(workspace, deps, design_id="design-vc-launch-01")
+
+    def test_missing_source_raises_source_artifact_missing_error(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="vc-nosrc-01")
+        _register_and_author(
+            conn, tmp_path, design=design, design_id="design-vc-nosrc-01", source=None
+        )
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+
+        with pytest.raises(SourceArtifactMissingError):
+            verify_compile(workspace, deps, design_id="design-vc-nosrc-01")
+
+    def test_missing_design_row_raises_design_not_found_error(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+
+        with pytest.raises(DesignNotFoundError):
+            verify_compile(workspace, deps, design_id="design-never-registered")
+
+
+class TestVerifyStatic:
+    def test_green_source_passes(self, conn: sqlite3.Connection, tmp_path: Path) -> None:
+        design = _design(strategy_id="vs-green-01")
+        _register_and_author(conn, tmp_path, design=design, design_id="design-vs-green-01")
+        workspace = _verification_workspace(conn, tmp_path)
+
+        result = verify_static(workspace, design_id="design-vs-green-01")
+
+        assert result["passed"] is True
+        assert result["findings"] == []
+
+    def test_bad_source_fails_with_expected_findings(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="vs-bad-01")
+        _register_and_author(
+            conn, tmp_path, design=design, design_id="design-vs-bad-01", source=_STATIC_BAD_SOURCE
+        )
+        workspace = _verification_workspace(conn, tmp_path)
+
+        result = verify_static(workspace, design_id="design-vs-bad-01")
+
+        assert result["passed"] is False
+        codes = {finding["code"] for finding in result["findings"]}
+        assert "NEWBAR_GATE_MISSING" in codes
+
+    def test_missing_design_row_raises_design_not_found_error(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        workspace = _verification_workspace(conn, tmp_path)
+
+        with pytest.raises(DesignNotFoundError):
+            verify_static(workspace, design_id="design-never-registered")
+
+    def test_missing_source_raises_source_artifact_missing_error(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="vs-nosrc-01")
+        _register_and_author(
+            conn, tmp_path, design=design, design_id="design-vs-nosrc-01", source=None
+        )
+        workspace = _verification_workspace(conn, tmp_path)
+
+        with pytest.raises(SourceArtifactMissingError):
+            verify_static(workspace, design_id="design-vs-nosrc-01")
+
+
+class TestVerifySmoke:
+    def test_ex5_present_returns_smoke_data(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="vsm-happy-01")
+        _register_and_author(conn, tmp_path, design=design, design_id="design-vsm-happy-01")
+        _write_fake_ex5(tmp_path, "design-vsm-happy-01", design.strategy_id)
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps(smoke_fn=lambda ex5_path: SmokeReport(passed=True, trades=7))
+
+        result = verify_smoke(workspace, deps, design_id="design-vsm-happy-01")
+
+        assert result["passed"] is True
+        assert result["trades"] == 7
+        assert result["messages"] == []
+
+    def test_missing_ex5_raises_compiled_artifact_missing_error(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="vsm-noex5-01")
+        _register_and_author(conn, tmp_path, design=design, design_id="design-vsm-noex5-01")
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+
+        with pytest.raises(CompiledArtifactMissingError):
+            verify_smoke(workspace, deps, design_id="design-vsm-noex5-01")
+
+    def test_missing_design_row_raises_design_not_found_error(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+
+        with pytest.raises(DesignNotFoundError):
+            verify_smoke(workspace, deps, design_id="design-never-registered")
+
+
+class TestVerifySemantic:
+    def test_ex5_present_returns_evaluation_verdict(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _structured_design(strategy_id="vsem-happy-01")
+        _register_and_author(conn, tmp_path, design=design, design_id="design-vsem-happy-01")
+        _write_fake_ex5(tmp_path, "design-vsem-happy-01", design.strategy_id)
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps(diagnostic_fn=lambda ex5_path: _verifying_diagnostic_log())
+
+        result = verify_semantic(workspace, deps, design_id="design-vsem-happy-01")
+
+        assert result["outcome"] == "VERIFIED"
+        assert result["example_verdicts"] == {"ex-structured": "VERIFIED"}
+        assert result["structural_violations"] == []
+        assert result["records_observed"] == 1
+
+    def test_malformed_log_raises_diagnostic_parse_error(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="vsem-malformed-01")
+        _register_and_author(conn, tmp_path, design=design, design_id="design-vsem-malformed-01")
+        _write_fake_ex5(tmp_path, "design-vsem-malformed-01", design.strategy_id)
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps(
+            diagnostic_fn=lambda ex5_path: f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|not_a_valid_payload"
+        )
+
+        with pytest.raises(DiagnosticParseError):
+            verify_semantic(workspace, deps, design_id="design-vsem-malformed-01")
+
+    def test_missing_ex5_raises_compiled_artifact_missing_error(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="vsem-noex5-01")
+        _register_and_author(conn, tmp_path, design=design, design_id="design-vsem-noex5-01")
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+
+        with pytest.raises(CompiledArtifactMissingError):
+            verify_semantic(workspace, deps, design_id="design-vsem-noex5-01")
+
+    def test_missing_design_row_raises_design_not_found_error(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+
+        with pytest.raises(DesignNotFoundError):
+            verify_semantic(workspace, deps, design_id="design-never-registered")
+
+
+class TestForensicReVerificationOnFinalizedDesign:
+    """Task 5.8: verify tools are NOT coupled to `DRAFTED` -- a
+    `GENERATED` design row still succeeds through all four verify
+    functions (non-mutating forensic re-inspection)."""
+
+    def test_all_four_verify_functions_succeed_against_a_generated_design(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="forensic-01")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="design-forensic-01"
+        )
+        _write_fake_ex5(tmp_path, "design-forensic-01", design.strategy_id)
+        _finalize_generated(conn, campaign=campaign, design_id="design-forensic-01")
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+
+        assert verify_compile(workspace, deps, design_id="design-forensic-01")["ok"] is True
+        assert verify_static(workspace, design_id="design-forensic-01")["passed"] is True
+        assert verify_smoke(workspace, deps, design_id="design-forensic-01")["passed"] is True
+        assert (
+            verify_semantic(workspace, deps, design_id="design-forensic-01")["outcome"]
+            == "NOT_APPLICABLE"
+        )
+
+
+class TestFreezeAndMintSuccess:
+    def test_success_mints_generated_candidate_and_finalizes_design(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="freeze-success-01")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="design-freeze-success-01"
+        )
+        _write_fake_ex5(tmp_path, "design-freeze-success-01", design.strategy_id)
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+
+        result = freeze_and_mint(
+            workspace,
+            deps,
+            design_id="design-freeze-success-01",
+            campaign_id=campaign.campaign_id,
+            candidate_id="cand-freeze-success-01",
+            generation=1,
+            complexity_score=1.0,
+            now_utc="2020-02-02T00:00:00Z",
+            usage_fn=_usage_fn,
+        )
+
+        assert result["status"] == "minted"
+        assert result["candidate_id"] == "cand-freeze-success-01"
+        assert result["candidate_state"] == "GENERATED"
+        assert len(result["code_sha256"]) == 64
+
+        record = StrategyDesignRepository(conn).get("design-freeze-success-01")
+        assert record.status == "GENERATED"
+        assert record.candidate_id is not None
+        assert record.code_sha256 == result["code_sha256"]
+
+        log_rows = conn.execute(
+            "SELECT from_state, to_state FROM transition_log WHERE candidate_id = ?",
+            (record.candidate_id,),
+        ).fetchall()
+        assert log_rows == [("IDEA", "GENERATED")]
+
+
+class TestFreezeAndMintFailPathsMintNothing:
+    def test_static_fail_rejects_and_mints_nothing(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="freeze-static-fail-01")
+        campaign = _register_and_author(
+            conn,
+            tmp_path,
+            design=design,
+            design_id="design-freeze-static-fail-01",
+            source=_STATIC_BAD_SOURCE,
+        )
+        _write_fake_ex5(tmp_path, "design-freeze-static-fail-01", design.strategy_id)
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+        before_candidates = conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
+
+        result = freeze_and_mint(
+            workspace,
+            deps,
+            design_id="design-freeze-static-fail-01",
+            campaign_id=campaign.campaign_id,
+            candidate_id="cand-freeze-static-fail-01",
+            generation=1,
+            complexity_score=1.0,
+            now_utc="2020-02-02T00:00:00Z",
+            usage_fn=_usage_fn,
+        )
+
+        assert result["status"] == "rejected"
+        assert result["stage"] == "static"
+        record = StrategyDesignRepository(conn).get("design-freeze-static-fail-01")
+        assert record.status == "DRAFTED"
+        after_candidates = conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
+        assert after_candidates == before_candidates
+
+    def test_semantic_refuted_rejects_and_mints_nothing(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _structured_design(strategy_id="freeze-semantic-refuted-01")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="design-freeze-semantic-refuted-01"
+        )
+        _write_fake_ex5(tmp_path, "design-freeze-semantic-refuted-01", design.strategy_id)
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps(diagnostic_fn=lambda ex5_path: _refuting_diagnostic_log())
+        before_candidates = conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
+
+        result = freeze_and_mint(
+            workspace,
+            deps,
+            design_id="design-freeze-semantic-refuted-01",
+            campaign_id=campaign.campaign_id,
+            candidate_id="cand-freeze-semantic-refuted-01",
+            generation=1,
+            complexity_score=1.0,
+            now_utc="2020-02-02T00:00:00Z",
+            usage_fn=_usage_fn,
+        )
+
+        assert result["status"] == "rejected"
+        assert result["stage"] == "semantic"
+        assert result["outcome"] == "REFUTED"
+        record = StrategyDesignRepository(conn).get("design-freeze-semantic-refuted-01")
+        assert record.status == "DRAFTED"
+        after_candidates = conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
+        assert after_candidates == before_candidates
+
+    def test_semantic_inconclusive_rejects_and_mints_nothing(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _structured_design(strategy_id="freeze-semantic-inconclusive-01")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="design-freeze-semantic-inconclusive-01"
+        )
+        _write_fake_ex5(tmp_path, "design-freeze-semantic-inconclusive-01", design.strategy_id)
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps(diagnostic_fn=lambda ex5_path: _inconclusive_diagnostic_log())
+
+        result = freeze_and_mint(
+            workspace,
+            deps,
+            design_id="design-freeze-semantic-inconclusive-01",
+            campaign_id=campaign.campaign_id,
+            candidate_id="cand-freeze-semantic-inconclusive-01",
+            generation=1,
+            complexity_score=1.0,
+            now_utc="2020-02-02T00:00:00Z",
+            usage_fn=_usage_fn,
+        )
+
+        assert result["status"] == "rejected"
+        assert result["stage"] == "semantic"
+        assert result["outcome"] == "INCONCLUSIVE"
+        record = StrategyDesignRepository(conn).get("design-freeze-semantic-inconclusive-01")
+        assert record.status == "DRAFTED"
+
+    def test_diagnostic_parse_error_propagates_and_mints_nothing(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="freeze-parse-error-01")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="design-freeze-parse-error-01"
+        )
+        _write_fake_ex5(tmp_path, "design-freeze-parse-error-01", design.strategy_id)
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps(
+            diagnostic_fn=lambda ex5_path: f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|not_a_valid_payload"
+        )
+
+        with pytest.raises(DiagnosticParseError):
+            freeze_and_mint(
+                workspace,
+                deps,
+                design_id="design-freeze-parse-error-01",
+                campaign_id=campaign.campaign_id,
+                candidate_id="cand-freeze-parse-error-01",
+                generation=1,
+                complexity_score=1.0,
+                now_utc="2020-02-02T00:00:00Z",
+                usage_fn=_usage_fn,
+            )
+
+        record = StrategyDesignRepository(conn).get("design-freeze-parse-error-01")
+        assert record.status == "DRAFTED"
+
+    def test_missing_ex5_raises_compiled_artifact_missing_error(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="freeze-noex5-01")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="design-freeze-noex5-01"
+        )
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+
+        with pytest.raises(CompiledArtifactMissingError):
+            freeze_and_mint(
+                workspace,
+                deps,
+                design_id="design-freeze-noex5-01",
+                campaign_id=campaign.campaign_id,
+                candidate_id="cand-freeze-noex5-01",
+                generation=1,
+                complexity_score=1.0,
+                now_utc="2020-02-02T00:00:00Z",
+                usage_fn=_usage_fn,
+            )
+
+        record = StrategyDesignRepository(conn).get("design-freeze-noex5-01")
+        assert record.status == "DRAFTED"
+
+    def test_missing_source_raises_source_artifact_missing_error(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="freeze-nosrc-01")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="design-freeze-nosrc-01", source=None
+        )
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+
+        with pytest.raises(SourceArtifactMissingError):
+            freeze_and_mint(
+                workspace,
+                deps,
+                design_id="design-freeze-nosrc-01",
+                campaign_id=campaign.campaign_id,
+                candidate_id="cand-freeze-nosrc-01",
+                generation=1,
+                complexity_score=1.0,
+                now_utc="2020-02-02T00:00:00Z",
+                usage_fn=_usage_fn,
+            )
+
+        record = StrategyDesignRepository(conn).get("design-freeze-nosrc-01")
+        assert record.status == "DRAFTED"
+
+    def test_generated_design_raises_design_not_drafted_error(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="freeze-already-generated-01")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="design-freeze-already-generated-01"
+        )
+        _write_fake_ex5(tmp_path, "design-freeze-already-generated-01", design.strategy_id)
+        _finalize_generated(conn, campaign=campaign, design_id="design-freeze-already-generated-01")
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+
+        with pytest.raises(DesignNotDraftedError):
+            freeze_and_mint(
+                workspace,
+                deps,
+                design_id="design-freeze-already-generated-01",
+                campaign_id=campaign.campaign_id,
+                candidate_id="cand-freeze-already-generated-again-01",
+                generation=1,
+                complexity_score=1.0,
+                now_utc="2020-02-02T00:00:00Z",
+                usage_fn=_usage_fn,
+            )
+
+    def test_generation_failed_design_raises_design_not_drafted_error(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="freeze-already-failed-01")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="design-freeze-already-failed-01"
+        )
+        StrategyDesignRepository(conn).finalize_failed(
+            design_id="design-freeze-already-failed-01",
+            failure_stage="compile",
+            finalized_at_utc="2020-02-02T00:00:00Z",
+        )
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+
+        with pytest.raises(DesignNotDraftedError):
+            freeze_and_mint(
+                workspace,
+                deps,
+                design_id="design-freeze-already-failed-01",
+                campaign_id=campaign.campaign_id,
+                candidate_id="cand-freeze-already-failed-01",
+                generation=1,
+                complexity_score=1.0,
+                now_utc="2020-02-02T00:00:00Z",
+                usage_fn=_usage_fn,
+            )
+
+    def test_absent_design_raises_design_not_drafted_error(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp-freeze-absent")
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+
+        with pytest.raises(DesignNotDraftedError):
+            freeze_and_mint(
+                workspace,
+                deps,
+                design_id="design-never-registered",
+                campaign_id=campaign.campaign_id,
+                candidate_id="cand-freeze-absent-01",
+                generation=1,
+                complexity_score=1.0,
+                now_utc="2020-02-02T00:00:00Z",
+                usage_fn=_usage_fn,
+            )
+
+    def test_campaign_not_active_raises_campaign_closed_error(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="freeze-campaign-closed-01")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="design-freeze-campaign-closed-01"
+        )
+        _write_fake_ex5(tmp_path, "design-freeze-campaign-closed-01", design.strategy_id)
+        conn.execute(
+            "UPDATE campaigns SET state = 'CAMPAIGN_REJECTED' WHERE id = ?", (campaign.id,)
+        )
+        conn.commit()
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+
+        with pytest.raises(CampaignClosedError):
+            freeze_and_mint(
+                workspace,
+                deps,
+                design_id="design-freeze-campaign-closed-01",
+                campaign_id=campaign.campaign_id,
+                candidate_id="cand-freeze-campaign-closed-01",
+                generation=1,
+                complexity_score=1.0,
+                now_utc="2020-02-02T00:00:00Z",
+                usage_fn=_usage_fn,
+            )
+
+        record = StrategyDesignRepository(conn).get("design-freeze-campaign-closed-01")
+        assert record.status == "DRAFTED"
+
+    def test_limit_exceeded_raises_campaign_limit_exceeded_error(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="freeze-limit-exceeded-01")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="design-freeze-limit-exceeded-01"
+        )
+        _write_fake_ex5(tmp_path, "design-freeze-limit-exceeded-01", design.strategy_id)
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+
+        def _over_limit_usage_fn(campaign: Campaign, design: StrategyDesign) -> CampaignUsage:
+            return CampaignUsage(
+                candidate_count=1,
+                generation=99_999,
+                optimization_passes=0,
+                elapsed_runtime_seconds=1.0,
+                parameter_count=1,
+                complexity_score=1.0,
+            )
+
+        with pytest.raises(CampaignLimitExceededError):
+            freeze_and_mint(
+                workspace,
+                deps,
+                design_id="design-freeze-limit-exceeded-01",
+                campaign_id=campaign.campaign_id,
+                candidate_id="cand-freeze-limit-exceeded-01",
+                generation=1,
+                complexity_score=1.0,
+                now_utc="2020-02-02T00:00:00Z",
+                usage_fn=_over_limit_usage_fn,
+            )
+
+        record = StrategyDesignRepository(conn).get("design-freeze-limit-exceeded-01")
+        assert record.status == "DRAFTED"
+
+
+class TestFreezeAuthoritativeRevalidation:
+    """Proves `freeze_and_mint` never trusts a prior verify tool call --
+    it re-derives both the static and semantic verdicts itself."""
+
+    def test_static_revalidation_catches_a_source_mutated_after_verify_static(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="freeze-static-revalidate-01")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="design-freeze-static-revalidate-01"
+        )
+        _write_fake_ex5(tmp_path, "design-freeze-static-revalidate-01", design.strategy_id)
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+
+        # `verify_static` reports green against the currently-authored
+        # (good) source.
+        assert (
+            verify_static(workspace, design_id="design-freeze-static-revalidate-01")["passed"]
+            is True
+        )
+
+        # Mutate the authored source to a failing one, exactly as
+        # `write_project_file` would, WITHOUT calling `verify_static`
+        # again.
+        authoring_workspace = _authoring_workspace(conn, tmp_path)
+        write_project_file(
+            authoring_workspace,
+            design_id="design-freeze-static-revalidate-01",
+            relpath=f"{design.strategy_id}.mq5",
+            content=_STATIC_BAD_SOURCE,
+        )
+        # Simulate a fresh `compile_project` of the mutated (bad) source
+        # -- this test isolates "freeze never trusts a prior
+        # verify_static PASS", not the separate WARNING 3 stale-artifact
+        # guard (covered by its own dedicated test below).
+        _write_fake_ex5(tmp_path, "design-freeze-static-revalidate-01", design.strategy_id)
+
+        result = freeze_and_mint(
+            workspace,
+            deps,
+            design_id="design-freeze-static-revalidate-01",
+            campaign_id=campaign.campaign_id,
+            candidate_id="cand-freeze-static-revalidate-01",
+            generation=1,
+            complexity_score=1.0,
+            now_utc="2020-02-02T00:00:00Z",
+            usage_fn=_usage_fn,
+        )
+
+        assert result["status"] == "rejected"
+        assert result["stage"] == "static"
+        record = StrategyDesignRepository(conn).get("design-freeze-static-revalidate-01")
+        assert record.status == "DRAFTED"
+
+    def test_semantic_revalidation_ignores_a_prior_verify_semantic_result(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _structured_design(strategy_id="freeze-semantic-revalidate-01")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="design-freeze-semantic-revalidate-01"
+        )
+        _write_fake_ex5(tmp_path, "design-freeze-semantic-revalidate-01", design.strategy_id)
+        workspace = _verification_workspace(conn, tmp_path)
+
+        verify_deps = _make_deps(diagnostic_fn=lambda ex5_path: _verifying_diagnostic_log())
+        verify_result = verify_semantic(
+            workspace, verify_deps, design_id="design-freeze-semantic-revalidate-01"
+        )
+        assert verify_result["outcome"] == "VERIFIED"
+
+        # `freeze_and_mint` is handed a DIFFERENT deps object whose
+        # diagnostic log now REFUTES the design -- proving freeze
+        # re-derives the verdict itself rather than trusting the
+        # `verify_semantic` call above.
+        freeze_deps = _make_deps(diagnostic_fn=lambda ex5_path: _refuting_diagnostic_log())
+
+        result = freeze_and_mint(
+            workspace,
+            freeze_deps,
+            design_id="design-freeze-semantic-revalidate-01",
+            campaign_id=campaign.campaign_id,
+            candidate_id="cand-freeze-semantic-revalidate-01",
+            generation=1,
+            complexity_score=1.0,
+            now_utc="2020-02-02T00:00:00Z",
+            usage_fn=_usage_fn,
+        )
+
+        assert result["status"] == "rejected"
+        assert result["stage"] == "semantic"
+        assert result["outcome"] == "REFUTED"
+        record = StrategyDesignRepository(conn).get("design-freeze-semantic-revalidate-01")
+        assert record.status == "DRAFTED"
+
+
+class TestFreezeAndMintDeterminism:
+    def test_identical_ex5_bytes_yield_identical_code_sha256(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp-determinism")
+
+        design_a = _design(strategy_id="determinism-a")
+        _register_and_author(
+            conn, tmp_path, design=design_a, design_id="design-determinism-a", campaign=campaign
+        )
+        _write_fake_ex5(
+            tmp_path, "design-determinism-a", design_a.strategy_id, content=b"fixed-bytes-123"
+        )
+
+        design_b = _design(strategy_id="determinism-b")
+        _register_and_author(
+            conn, tmp_path, design=design_b, design_id="design-determinism-b", campaign=campaign
+        )
+        _write_fake_ex5(
+            tmp_path, "design-determinism-b", design_b.strategy_id, content=b"fixed-bytes-123"
+        )
+
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+
+        result_a = freeze_and_mint(
+            workspace,
+            deps,
+            design_id="design-determinism-a",
+            campaign_id=campaign.campaign_id,
+            candidate_id="cand-determinism-a",
+            generation=1,
+            complexity_score=1.0,
+            now_utc="2020-02-02T00:00:00Z",
+            usage_fn=_usage_fn,
+        )
+        result_b = freeze_and_mint(
+            workspace,
+            deps,
+            design_id="design-determinism-b",
+            campaign_id=campaign.campaign_id,
+            candidate_id="cand-determinism-b",
+            generation=1,
+            complexity_score=1.0,
+            now_utc="2020-02-02T00:00:00Z",
+            usage_fn=_usage_fn,
+        )
+
+        assert result_a["status"] == result_b["status"] == "minted"
+        assert result_a["code_sha256"] == result_b["code_sha256"]
+
+
+class TestHashEx5BoundAndToctouGuard:
+    """Task 14.6: `_hash_ex5`'s stat-before-open size bound and its
+    cumulative-byte TOCTOU guard, mirroring `test_approval_manifest.py`'s
+    own proof for `hash_ea_source`."""
+
+    def test_oversize_file_fails_closed_before_read(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        path = tmp_path / "huge.ex5"
+        path.write_bytes(b"x")
+
+        monkeypatch.setattr(verification_module, "_MAX_EX5_SIZE_BYTES", 0)
+
+        with pytest.raises(ValueError, match="exceeding"):
+            verification_module._hash_ex5(path)
+
+    def test_file_growing_past_bound_during_read_fails_closed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import io
+        from pathlib import Path as PathlibPath
+
+        path = tmp_path / "growing.ex5"
+        path.write_bytes(b"z" * 10)  # stat() observes only 10 bytes -- within bound
+
+        monkeypatch.setattr(verification_module, "_MAX_EX5_SIZE_BYTES", 20)
+
+        real_open = PathlibPath.open
+
+        def fake_open(self: PathlibPath, *args: object, **kwargs: object) -> object:
+            if self == path:
+                return io.BytesIO(b"z" * 100)
+            return real_open(self, *args, **kwargs)
+
+        monkeypatch.setattr(PathlibPath, "open", fake_open)
+
+        with pytest.raises(ValueError, match="grew past"):
+            verification_module._hash_ex5(path)
+
+    def test_empty_file_fails_closed(self, tmp_path: Path) -> None:
+        path = tmp_path / "empty.ex5"
+        path.write_bytes(b"")
+
+        with pytest.raises(ValueError, match="empty"):
+            verification_module._hash_ex5(path)
+
+
+class TestFreezeAndMintUnknownCampaign:
+    """WARNING 2 (fix round): an unknown `campaign_id` must map to a
+    typed `CampaignNotFoundError`, never the bare `KeyError`
+    `CampaignRepository.get()` itself raises (which the MCP adapter would
+    otherwise mislabel a "missing argument" even though `campaign_id` WAS
+    supplied)."""
+
+    def test_unknown_campaign_id_raises_campaign_not_found_error(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="freeze-unknown-campaign-01")
+        _register_and_author(
+            conn, tmp_path, design=design, design_id="design-freeze-unknown-campaign-01"
+        )
+        _write_fake_ex5(tmp_path, "design-freeze-unknown-campaign-01", design.strategy_id)
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+        before_candidates = conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
+
+        with pytest.raises(CampaignNotFoundError):
+            freeze_and_mint(
+                workspace,
+                deps,
+                design_id="design-freeze-unknown-campaign-01",
+                campaign_id="camp-never-registered",
+                candidate_id="cand-freeze-unknown-campaign-01",
+                generation=1,
+                complexity_score=1.0,
+                now_utc="2020-02-02T00:00:00Z",
+                usage_fn=_usage_fn,
+            )
+
+        record = StrategyDesignRepository(conn).get("design-freeze-unknown-campaign-01")
+        assert record.status == "DRAFTED"
+        after_candidates = conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
+        assert after_candidates == before_candidates
+
+
+class TestFreezeAndMintStaleCompiledArtifact:
+    """WARNING 3 (fix round): `freeze_and_mint` must refuse to mint a
+    `.ex5` whose compiled-source sha256 sidecar (written by
+    `verify_compile()` on success) is missing or no longer matches the
+    CURRENT `.mq5` source."""
+
+    def test_compile_then_freeze_succeeds(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="freeze-stale-happy-01")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="design-freeze-stale-happy-01"
+        )
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+
+        compile_result = verify_compile(workspace, deps, design_id="design-freeze-stale-happy-01")
+        assert compile_result["ok"] is True
+
+        result = freeze_and_mint(
+            workspace,
+            deps,
+            design_id="design-freeze-stale-happy-01",
+            campaign_id=campaign.campaign_id,
+            candidate_id="cand-freeze-stale-happy-01",
+            generation=1,
+            complexity_score=1.0,
+            now_utc="2020-02-02T00:00:00Z",
+            usage_fn=_usage_fn,
+        )
+
+        assert result["status"] == "minted"
+
+    def test_compile_then_edit_source_then_freeze_rejects_stale_artifact(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="freeze-stale-edited-01")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="design-freeze-stale-edited-01"
+        )
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+
+        compile_result = verify_compile(
+            workspace, deps, design_id="design-freeze-stale-edited-01"
+        )
+        assert compile_result["ok"] is True
+
+        # Edit the authored source AFTER compiling, WITHOUT recompiling --
+        # still static-passing (a harmless trailing comment), but the
+        # `.ex5` sidecar written above no longer matches this new source.
+        authoring_workspace = _authoring_workspace(conn, tmp_path)
+        write_project_file(
+            authoring_workspace,
+            design_id="design-freeze-stale-edited-01",
+            relpath=f"{design.strategy_id}.mq5",
+            content=_GOOD_SOURCE + "\n// a harmless trailing comment\n",
+        )
+        before_candidates = conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
+
+        with pytest.raises(StaleCompiledArtifactError):
+            freeze_and_mint(
+                workspace,
+                deps,
+                design_id="design-freeze-stale-edited-01",
+                campaign_id=campaign.campaign_id,
+                candidate_id="cand-freeze-stale-edited-01",
+                generation=1,
+                complexity_score=1.0,
+                now_utc="2020-02-02T00:00:00Z",
+                usage_fn=_usage_fn,
+            )
+
+        record = StrategyDesignRepository(conn).get("design-freeze-stale-edited-01")
+        assert record.status == "DRAFTED"
+        after_candidates = conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
+        assert after_candidates == before_candidates
+
+    def test_missing_sidecar_rejects_stale_artifact(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="freeze-stale-nosidecar-01")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="design-freeze-stale-nosidecar-01"
+        )
+        # A `.ex5` present with NO sidecar at all (e.g. written by a
+        # process outside `verify_compile()`, or from before this guard
+        # existed) -- write the ex5 directly, bypassing `_write_fake_ex5`'s
+        # own sidecar-writing step.
+        ex5_path = _ex5_path_for(
+            tmp_path, "design-freeze-stale-nosidecar-01", design.strategy_id
+        )
+        ex5_path.parent.mkdir(parents=True, exist_ok=True)
+        ex5_path.write_bytes(b"fake-ex5-bytes-no-sidecar")
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+        before_candidates = conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
+
+        with pytest.raises(StaleCompiledArtifactError):
+            freeze_and_mint(
+                workspace,
+                deps,
+                design_id="design-freeze-stale-nosidecar-01",
+                campaign_id=campaign.campaign_id,
+                candidate_id="cand-freeze-stale-nosidecar-01",
+                generation=1,
+                complexity_score=1.0,
+                now_utc="2020-02-02T00:00:00Z",
+                usage_fn=_usage_fn,
+            )
+
+        record = StrategyDesignRepository(conn).get("design-freeze-stale-nosidecar-01")
+        assert record.status == "DRAFTED"
+        after_candidates = conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
+        assert after_candidates == before_candidates

@@ -126,14 +126,54 @@ generation and minting.
   workspace directory or a missing `relpath`.
 - `DesignRegistrationError`: `register`'s draft conflict (duplicate
   `design_id`, inactive campaign -- wrapping `sqlite3.IntegrityError`),
-  or `write` against a non-`DRAFTED`/absent `strategy_designs` row."""
+  or `write` against a non-`DRAFTED`/absent `strategy_designs` row.
+
+`VerificationError` (change `rtb-flow-generation-front`, Slice 4b-ii,
+design-slice4b-ii.md § "Typed errors") is a FIFTH sibling branch off
+`FlowError` -- alongside `DesignValidationError`,
+`GenerationError`/`DiagnosticParseError`, `MintingError`, and
+`AuthoringError` -- for `rtb.flow.verification`, the pure verify/mint
+functions the `VERIFY_STRATEGY`/`MINT_CANDIDATE` MCP capabilities'
+tools delegate to. Deliberately NOT an `AuthoringError`/`MintingError`/
+`GenerationError` subclass: it concerns the verify/mint surface's own
+design-lookup and artifact-presence invariants, downstream of authoring
+and upstream of (but distinct from) minting itself.
+
+- `DesignNotFoundError`: no `strategy_designs` row exists for
+  `design_id` (every verify tool + `freeze_and_mint`).
+- `DesignNotDraftedError`: `freeze_and_mint` against a non-`DRAFTED`
+  (absent/`GENERATED`/`GENERATION_FAILED`) design.
+- `SourceArtifactMissingError`: the authored `Experts/<strategy_id>.mq5`
+  is absent (`verify_compile`/`verify_static`/`freeze_and_mint`).
+- `CompiledArtifactMissingError`: the `.ex5` is absent
+  (`verify_smoke`/`verify_semantic`/`freeze_and_mint`).
+- `CampaignNotFoundError`: `freeze_and_mint` was called with a
+  `campaign_id` that has no `campaigns` row (fix round, WARNING 2 --
+  previously `CampaignRepository.get()`'s bare `KeyError` was caught by
+  the MCP adapter's `except KeyError` and mislabeled "missing required
+  argument", even though `campaign_id` WAS supplied; this typed error
+  maps correctly via the adapter's `except FlowError` path instead).
+- `StaleCompiledArtifactError`: `freeze_and_mint` was about to mint the
+  pre-existing `.ex5` artifact, but its recorded compiled-source sha256
+  sidecar (`Experts/<strategy_id>.ex5.srcsha256`, written by
+  `verify_compile()` on a successful compile) is missing or no longer
+  matches the CURRENT authored `.mq5` source's sha256 -- i.e. the source
+  was edited (`write_project_file`) after the last successful compile
+  without recompiling. Refusing to mint here prevents freeze from
+  binding a candidate's `code_sha256` to a `.ex5` that does not
+  correspond to the source that was just re-validated (fix round,
+  WARNING 3)."""
 
 from __future__ import annotations
 
 __all__ = [
     "AuthoringError",
+    "CampaignNotFoundError",
     "CapabilityPolicyError",
+    "CompiledArtifactMissingError",
     "ContradictionError",
+    "DesignNotDraftedError",
+    "DesignNotFoundError",
     "DesignRegistrationError",
     "DesignValidationError",
     "DiagnosticParseError",
@@ -147,7 +187,10 @@ __all__ = [
     "ParameterPolicyError",
     "ProjectFileNotFoundError",
     "ProjectLayoutError",
+    "SourceArtifactMissingError",
+    "StaleCompiledArtifactError",
     "StrategyDesignBindingError",
+    "VerificationError",
     "WorkspacePathError",
 ]
 
@@ -292,3 +335,52 @@ class DesignRegistrationError(AuthoringError):
     `sqlite3.IntegrityError`), or `write_project_file()` against a
     design whose `strategy_designs` row is not `DRAFTED` (absent,
     `GENERATED`, or `GENERATION_FAILED`)."""
+
+
+class VerificationError(FlowError):
+    """Base class for every typed error raised by the Slice 4b-ii pure
+    verify/mint functions (`rtb.flow.verification`) -- see this module's
+    own docstring for why this is a FIFTH sibling branch, not a subclass
+    of `AuthoringError`/`MintingError`/`GenerationError`/
+    `DesignValidationError`."""
+
+
+class DesignNotFoundError(VerificationError):
+    """No `strategy_designs` row exists for `design_id` -- raised by
+    every verify function and by `freeze_and_mint`."""
+
+
+class DesignNotDraftedError(VerificationError):
+    """`freeze_and_mint()` was called against a `strategy_designs` row
+    that is absent or not `DRAFTED` (`GENERATED`/`GENERATION_FAILED`) --
+    checked BEFORE any artifact resolution; mints nothing."""
+
+
+class SourceArtifactMissingError(VerificationError):
+    """The authored `Experts/<strategy_id>.mq5` does not exist under a
+    design's own workspace -- `verify_compile`/`verify_static`/
+    `freeze_and_mint` all require it; `write_project_file` must run
+    first."""
+
+
+class CompiledArtifactMissingError(VerificationError):
+    """The compiled `Experts/<strategy_id>.ex5` does not exist under a
+    design's own workspace -- `verify_smoke`/`verify_semantic`/
+    `freeze_and_mint` all require it; `compile_project` must run
+    first."""
+
+
+class CampaignNotFoundError(VerificationError):
+    """`freeze_and_mint()` was called with a `campaign_id` that has no
+    `campaigns` row -- raised by wrapping `CampaignRepository.get()`'s
+    bare `KeyError` so the MCP adapter maps it via its `except FlowError`
+    path instead of misreporting it as a missing argument (fix round,
+    WARNING 2)."""
+
+
+class StaleCompiledArtifactError(VerificationError):
+    """`freeze_and_mint()` refuses to mint: the pre-existing `.ex5`'s
+    recorded compiled-source sha256 sidecar is missing, or no longer
+    matches the CURRENT authored `.mq5` source's sha256 -- the source
+    was edited after the last successful `compile_project` call without
+    recompiling (fix round, WARNING 3)."""

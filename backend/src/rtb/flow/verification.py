@@ -1,0 +1,591 @@
+"""Pure verify/mint domain for `rtb.flow` (change
+`rtb-flow-generation-front`, Slice 4b-ii, design-slice4b-ii.md §§ "The
+five tools" / "The context-injection seam").
+
+Mirrors `rtb.flow.authoring`'s pure-domain / thin-adapter split:
+`VerificationWorkspace` bundles the `sqlite3.Connection` + the two
+filesystem roots every verify/mint function needs, and `VerificationDeps`
+carries the terminal-backed effects (compile/smoke/diagnostic-backtest)
+as injected `Callable` fields -- NO `mcp` import, NO wall clock, NO
+randomness anywhere in this module. `verify_compile`/`verify_static`/
+`verify_smoke`/`verify_semantic` each resolve a registered design's
+frozen row + its own scaffolded workspace artifacts, run one verification
+step, and return feedback DATA -- never raising for "the candidate
+failed verification", only for a structural precondition (a missing
+design row, a missing authored source, a missing compiled artifact, or
+an infrastructure fault).
+
+`freeze_and_mint` is the closing tool: it NEVER trusts a prior
+`verify_static`/`verify_semantic` call -- it re-reads the CURRENT
+authored source and re-derives both verdicts itself (the AUTHORITATIVE
+re-run), then mints via `rtb.flow.minting.mint_generated_candidate` (the
+SOLE sanctioned candidate writer) inside that writer's own atomic
+transaction. Every fail branch -- a non-`DRAFTED` design, a missing
+source/compiled artifact, an authoritative static FAIL, or an
+authoritative semantic `REFUTED`/`INCONCLUSIVE` -- returns a structured
+`{"status": "rejected", ...}` result and mints NOTHING; the design stays
+`DRAFTED` so the operator can keep editing it (via `write_project_file`)
+and re-freeze. Two further guards RAISE typed errors rather than
+returning a `rejected` result (fix round): `StaleCompiledArtifactError`
+(WARNING 3) when the pre-existing `.ex5`'s compiled-source sha256
+sidecar -- written by `verify_compile()` on a successful compile -- is
+missing or no longer matches the CURRENT `.mq5` source (an edit since
+the last compile with no recompile), and `CampaignNotFoundError`
+(WARNING 2) for an unknown `campaign_id`; neither mints anything. This
+module issues no `candidates`/`transition_log`/`strategy_designs` SQL of
+its own anywhere -- `mint_generated_candidate` is the only write path a
+mint can ever take.
+
+Every function in this module resolves a design's workspace artifacts
+via the SAME slug + `os.path.realpath` + `is_relative_to` containment
+discipline `rtb.flow.authoring` established: `design_id` is re-checked
+against the safe-slug shape, and the resulting `design_root` must
+resolve under `workspace_root`. `WorkspacePathError` (reused from
+`rtb.flow.errors`, the same type `rtb.flow.authoring` raises) covers
+that escape case here too.
+
+Nothing in this module issues an MT5 trade-mutation call itself --
+every operation described here is research compile/backtest computation
+over an already-authored workspace, or a `candidates` row write via the
+golden-hardened state machine, never an order/position surface. The
+whole-tree structural source scan
+(`backend/tests/test_permissions.py::TestNoTradeCapabilityExists`)
+covers this file like every other file under `backend/src/rtb`."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import sqlite3
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+from rtb.campaign.limits import CampaignUsage
+from rtb.campaign.manifest import hash_ea_source, validate_code_sha256
+from rtb.flow.deps import CompileProjectFn, DiagnosticBacktestFn, SmokeBacktestFn
+from rtb.flow.diagnostics import extract_signal_evals, parse_diagnostic_log
+from rtb.flow.errors import (
+    CampaignNotFoundError,
+    CompiledArtifactMissingError,
+    DesignNotDraftedError,
+    DesignNotFoundError,
+    KernelIntegrityError,
+    SourceArtifactMissingError,
+    StaleCompiledArtifactError,
+    WorkspacePathError,
+)
+from rtb.flow.generation import (
+    GenerationOutcomeKind,
+    GenerationResult,
+    _kernel_hashes,
+    _verify_kernel_integrity,
+)
+from rtb.flow.minting import mint_generated_candidate
+from rtb.flow.models import StrategyDesign
+from rtb.flow.semantics import SemanticOutcome, evaluate_semantics
+from rtb.flow.staticcheck import run_static_checks
+from rtb.storage.campaigns import Campaign, CampaignRepository
+from rtb.storage.strategy_designs import StrategyDesignRecord, StrategyDesignRepository
+from rtb.tester.errors import CompileError, CompileLaunchError
+
+__all__ = [
+    "VerificationDeps",
+    "VerificationWorkspace",
+    "freeze_and_mint",
+    "verify_compile",
+    "verify_semantic",
+    "verify_smoke",
+    "verify_static",
+]
+
+# IDENTICAL shape to `rtb.flow.authoring._DESIGN_ID_PATTERN` -- a safe
+# path segment (lowercase alnum/`_`/`-`, 3-64 chars, starting with an
+# alnum). Duplicated here rather than imported, mirroring this
+# codebase's established per-module local-pattern convention.
+_DESIGN_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{2,63}$")
+
+_KERNEL_VERSION_PATTERN = re.compile(r'#define\s+RTB_KERNEL_VERSION\s+"([^"]+)"')
+
+# `.ex5` streamed-hash discipline (task 12.1) -- a thin, dedicated
+# sibling of `rtb.campaign.manifest.hash_ea_source()`, mirroring (not
+# calling) its stat-before-open + streamed 64 KiB chunk + cumulative-byte
+# TOCTOU-guard discipline, with a bound sized for a compiled binary
+# artifact rather than that function's source-text-file sizing.
+_HASH_CHUNK_SIZE_BYTES = 64 * 1024
+_MAX_EX5_SIZE_BYTES = 10 * 1024 * 1024
+
+
+@dataclass(frozen=True, slots=True)
+class VerificationWorkspace:
+    """The pure-layer verify/mint context: a DB connection + the two
+    filesystem roots every verify/mint function needs. No `mcp` import,
+    no clock, no randomness (mirrors `rtb.flow.authoring.
+    AuthoringWorkspace`)."""
+
+    conn: sqlite3.Connection
+    workspace_root: Path
+    kernel_root: Path
+
+
+@dataclass(frozen=True, slots=True)
+class VerificationDeps:
+    """The terminal-backed effects `verify_compile`/`verify_smoke`/
+    `verify_semantic`/`freeze_and_mint` call -- INJECTED (fakes in tests;
+    `rtb.flow.adapters.make_real_*` in the one gated e2e). The SAME three
+    `Callable` fields `rtb.flow.deps.GenerationDeps` carries, minus
+    `generate_mq5_fn` (no codegen in this slice's verify surface). No
+    defaults -- a caller must always supply all three explicitly."""
+
+    compile_fn: CompileProjectFn
+    smoke_fn: SmokeBacktestFn
+    diagnostic_backtest_fn: DiagnosticBacktestFn
+
+
+def _load_design(
+    conn: sqlite3.Connection, design_id: str
+) -> tuple[StrategyDesignRecord, StrategyDesign]:
+    """Load `design_id`'s frozen `strategy_designs` row and reconstruct
+    its `StrategyDesign` -- raises `DesignNotFoundError` when no row
+    exists."""
+    record = StrategyDesignRepository(conn).get(design_id)
+    if record is None:
+        raise DesignNotFoundError(
+            f"no strategy_designs row exists for design_id {design_id!r} -- "
+            "register_strategy_design must run first"
+        )
+    design = StrategyDesign.model_validate_json(record.design_json)
+    return record, design
+
+
+def _resolve_design_root(workspace_root: str | Path, design_id: str) -> Path:
+    """Shared slug + realpath-containment check, IDENTICAL discipline to
+    `rtb.flow.authoring._check_design_id_slug_and_containment` -- returns
+    the resolved `design_root`; raises `WorkspacePathError` on an unsafe
+    `design_id` or a `design_root` that would resolve outside
+    `workspace_root`."""
+    if not _DESIGN_ID_PATTERN.fullmatch(design_id):
+        raise WorkspacePathError(
+            f"design_id {design_id!r} is not a safe path segment -- must match "
+            f"{_DESIGN_ID_PATTERN.pattern!r}"
+        )
+    workspace_root_path = Path(workspace_root)
+    design_root = workspace_root_path / design_id
+    resolved_workspace_root = Path(os.path.realpath(str(workspace_root_path)))
+    resolved_design_root = Path(os.path.realpath(str(design_root)))
+    if not resolved_design_root.is_relative_to(resolved_workspace_root):
+        raise WorkspacePathError(
+            f"design workspace {resolved_design_root} would resolve outside workspace_root "
+            f"{resolved_workspace_root}; refusing"
+        )
+    return resolved_design_root
+
+
+def _resolve_artifact_paths(
+    workspace_root: str | Path, design_id: str, strategy_id: str
+) -> tuple[Path, Path, Path]:
+    """`(mq5_path, ex5_path, design_root)` under `design_root/Experts/
+    <strategy_id>.{mq5,ex5}`, `design_root` resolved + realpath-contained
+    via `_resolve_design_root()`. Reused unchanged by every verify
+    function and by `freeze_and_mint` -- `design_root` is returned as a
+    first-class value (mirroring `rtb.flow.authoring.
+    _check_design_id_slug_and_containment`) so every call site uses it
+    directly instead of re-deriving it lexically via `mq5_path.parent.
+    parent`."""
+    design_root = _resolve_design_root(workspace_root, design_id)
+    mq5_path = design_root / "Experts" / f"{strategy_id}.mq5"
+    ex5_path = mq5_path.with_suffix(".ex5")
+    return mq5_path, ex5_path, design_root
+
+
+def _sidecar_path(ex5_path: Path) -> Path:
+    """The compiled-source sha256 sidecar path for a compiled `.ex5` --
+    `Experts/<strategy_id>.ex5.srcsha256`, next to the `.ex5` itself.
+    `verify_compile()` writes this file on a successful compile;
+    `freeze_and_mint()` reads it to refuse minting a `.ex5` that no
+    longer corresponds to the currently-authored `.mq5` source (fix
+    round, WARNING 3 -- deterministic source<->binary binding, no
+    mtime)."""
+    return ex5_path.with_name(ex5_path.name + ".srcsha256")
+
+
+def _read_kernel_version_from_workspace(design_root: Path) -> str:
+    """Read `RTB_KERNEL_VERSION` from the WORKSPACE'S OWN copied
+    `Include/RTB/StrategyContext.mqh` -- what the compiled `.ex5` was
+    actually built against -- not `kernel_root`'s source of truth (task
+    8's resolved Open Question). The kernel-hash re-verify each verify/
+    mint function already runs guarantees the two agree."""
+    context_path = design_root / "Include" / "RTB" / "StrategyContext.mqh"
+    text = context_path.read_text(encoding="utf-8")
+    match = _KERNEL_VERSION_PATTERN.search(text)
+    if match is None:
+        raise KernelIntegrityError(
+            f"{context_path} does not declare RTB_KERNEL_VERSION -- cannot version this "
+            "kernel copy."
+        )
+    return match.group(1)
+
+
+def _hash_ex5(path: str | Path) -> str:
+    """Read-only sha256 of the compiled `.ex5` at `path` -- stat-before-
+    open, streamed 64 KiB chunks, size-bounded with a cumulative-byte
+    TOCTOU guard (mirrors, does not call, `rtb.campaign.manifest.
+    hash_ea_source()`'s own discipline; task 12.1). Never loads the whole
+    binary into memory at once. The resulting digest is validated with
+    `rtb.campaign.manifest.validate_code_sha256()`, reused directly."""
+    ex5_path = Path(path)
+    try:
+        size = ex5_path.stat().st_size
+    except OSError as exc:
+        raise ValueError(f"compiled .ex5 at {ex5_path!r} could not be stat()'d: {exc}") from exc
+
+    if size == 0:
+        raise ValueError(f"compiled .ex5 at {ex5_path!r} is empty; refusing to hash an empty file")
+    if size > _MAX_EX5_SIZE_BYTES:
+        raise ValueError(
+            f"compiled .ex5 at {ex5_path!r} is {size} bytes, exceeding the "
+            f"{_MAX_EX5_SIZE_BYTES}-byte size bound for a genuine compiled artifact; refusing "
+            "to read the whole file into memory"
+        )
+
+    digest = hashlib.sha256()
+    total_read = 0
+    try:
+        with ex5_path.open("rb") as handle:
+            while True:
+                chunk = handle.read(_HASH_CHUNK_SIZE_BYTES)
+                if not chunk:
+                    break
+                total_read += len(chunk)
+                if total_read > _MAX_EX5_SIZE_BYTES:
+                    raise ValueError(
+                        f"compiled .ex5 at {ex5_path!r} grew past the {_MAX_EX5_SIZE_BYTES}-byte "
+                        "size bound while being read (exceeded after stat()'s own pre-read "
+                        "check); refusing to hash it"
+                    )
+                digest.update(chunk)
+    except OSError as exc:
+        raise ValueError(f"compiled .ex5 at {ex5_path!r} could not be read: {exc}") from exc
+
+    code_sha256 = digest.hexdigest()
+    validate_code_sha256(code_sha256)
+    return code_sha256
+
+
+def verify_compile(
+    workspace: VerificationWorkspace, deps: VerificationDeps, *, design_id: str
+) -> dict[str, object]:
+    """Compile the design's currently-authored source (terminal-backed,
+    faked in default tests). Missing authored `.mq5` -> `Source
+    ArtifactMissingError`. Re-verifies the workspace's copied kernel-hash
+    pins before compiling. On `CompileError` -> `{status:"ok_false",
+    ok:false, diagnostics:[...]}` (findings as data). `CompileLaunchError`
+    (an infrastructure fault, never a candidate defect) is RE-RAISED
+    unchanged. On success -> `{status:"ok", ok:true, ex5_path:<path>,
+    diagnostics:[]}` -- the `.ex5` now sits in the workspace for
+    `verify_smoke`/`verify_semantic`/`freeze_and_mint`, alongside a
+    compiled-source sha256 sidecar (fix round, WARNING 3) `freeze_and_
+    mint()` uses to refuse minting a `.ex5` that no longer matches the
+    currently-authored source."""
+    _record, design = _load_design(workspace.conn, design_id)
+    mq5_path, ex5_path, design_root = _resolve_artifact_paths(
+        workspace.workspace_root, design_id, design.strategy_id
+    )
+    if not mq5_path.is_file():
+        raise SourceArtifactMissingError(
+            f"authored source {mq5_path} does not exist for design_id {design_id!r} -- "
+            "write_project_file must run first"
+        )
+
+    kernel_root_path = Path(workspace.kernel_root)
+    kernel_hashes = _kernel_hashes(kernel_root_path)
+    _verify_kernel_integrity(design_root, kernel_root_path, kernel_hashes)
+
+    try:
+        produced_ex5_path = deps.compile_fn(mq5_path)
+    except CompileLaunchError:
+        raise
+    except CompileError as exc:
+        return {"status": "ok_false", "ok": False, "ex5_path": None, "diagnostics": [str(exc)]}
+
+    # WARNING 3 fix (fix round): bind the just-compiled `.ex5` to the
+    # source it was ACTUALLY compiled from -- a sha256 sidecar next to
+    # the artifact, so `freeze_and_mint()` can refuse to mint a `.ex5`
+    # that no longer matches the currently-authored `.mq5` (e.g. a
+    # `write_project_file` edit after this compile, with no recompile).
+    source_sha256 = hash_ea_source(mq5_path)
+    _sidecar_path(ex5_path).write_text(source_sha256, encoding="utf-8")
+
+    return {
+        "status": "ok",
+        "ok": True,
+        "ex5_path": str(produced_ex5_path),
+        "diagnostics": [],
+    }
+
+
+def verify_static(workspace: VerificationWorkspace, *, design_id: str) -> dict[str, object]:
+    """Pure static analysis of the design's currently-authored source --
+    no `VerificationDeps` effect. Runs the Slice-2 `rtb.flow.staticcheck.
+    run_static_checks(source, design)` module function; returns the
+    `StaticCheckReport` as data -- never raises for "the source failed",
+    only for a missing design row/authored source."""
+    _record, design = _load_design(workspace.conn, design_id)
+    mq5_path, _ex5_path, _design_root = _resolve_artifact_paths(
+        workspace.workspace_root, design_id, design.strategy_id
+    )
+    if not mq5_path.is_file():
+        raise SourceArtifactMissingError(
+            f"authored source {mq5_path} does not exist for design_id {design_id!r} -- "
+            "write_project_file must run first"
+        )
+
+    source = mq5_path.read_text(encoding="utf-8")
+    report = run_static_checks(source, design)
+    return {
+        "status": "ok",
+        "passed": report.passed,
+        "findings": [
+            {
+                "code": finding.code.value,
+                "severity": finding.severity.value,
+                "message": finding.message,
+                "line": finding.line,
+            }
+            for finding in report.findings
+        ],
+    }
+
+
+def verify_smoke(
+    workspace: VerificationWorkspace, deps: VerificationDeps, *, design_id: str
+) -> dict[str, object]:
+    """Run one sanity smoke backtest over the design's compiled `.ex5`
+    (terminal-backed, faked in default tests). Requires the `.ex5`
+    present (`verify_compile` must have run) -- missing ->
+    `CompiledArtifactMissingError`. Returns `{passed, trades, messages}`
+    as data."""
+    _record, design = _load_design(workspace.conn, design_id)
+    _mq5_path, ex5_path, _design_root = _resolve_artifact_paths(
+        workspace.workspace_root, design_id, design.strategy_id
+    )
+    if not ex5_path.is_file():
+        raise CompiledArtifactMissingError(
+            f"compiled artifact {ex5_path} does not exist for design_id {design_id!r} -- "
+            "compile_project must run first"
+        )
+
+    report = deps.smoke_fn(ex5_path)
+    return {
+        "status": "ok",
+        "passed": report.passed,
+        "trades": report.trades,
+        "messages": list(report.messages),
+    }
+
+
+def verify_semantic(
+    workspace: VerificationWorkspace, deps: VerificationDeps, *, design_id: str
+) -> dict[str, object]:
+    """Run one diagnostic-mode backtest over the design's compiled `.ex5`
+    and evaluate the SIGNAL_EVAL evidence against `design.
+    acceptance_examples` (terminal-backed, faked in default tests).
+    Requires the `.ex5` present -- missing -> `CompiledArtifactMissingError`.
+    `expected_kernel_version` is read from the workspace's OWN copied
+    `Include/RTB/StrategyContext.mqh`. A `DiagnosticParseError` (a
+    candidate defect -- the generated code emitted malformed `Signal_Log`
+    evidence) propagates unchanged; the MCP adapter maps it to a
+    structured error result. Returns the `SemanticEvaluation` verdict as
+    data."""
+    _record, design = _load_design(workspace.conn, design_id)
+    _mq5_path, ex5_path, design_root = _resolve_artifact_paths(
+        workspace.workspace_root, design_id, design.strategy_id
+    )
+    if not ex5_path.is_file():
+        raise CompiledArtifactMissingError(
+            f"compiled artifact {ex5_path} does not exist for design_id {design_id!r} -- "
+            "compile_project must run first"
+        )
+
+    expected_kernel_version = _read_kernel_version_from_workspace(design_root)
+
+    raw_log = deps.diagnostic_backtest_fn(ex5_path)
+    records = parse_diagnostic_log(raw_log, expected_kernel_version=expected_kernel_version)
+    signal_evals = extract_signal_evals(records)
+    evaluation = evaluate_semantics(design, signal_evals)
+
+    return {
+        "status": "ok",
+        "outcome": evaluation.outcome.value,
+        "example_verdicts": {
+            example_id: verdict.value for example_id, verdict in evaluation.example_verdicts.items()
+        },
+        "structural_violations": list(evaluation.structural_violations),
+        "records_observed": evaluation.records_observed,
+    }
+
+
+def freeze_and_mint(
+    workspace: VerificationWorkspace,
+    deps: VerificationDeps,
+    *,
+    design_id: str,
+    campaign_id: str,
+    candidate_id: str,
+    generation: int,
+    complexity_score: float,
+    now_utc: str,
+    usage_fn: Callable[[Campaign, StrategyDesign], CampaignUsage],
+) -> dict[str, object]:
+    """THE closing gate -- re-validates the design's currently-authored
+    source AUTHORITATIVELY (never trusting a prior `verify_static`/
+    `verify_semantic` tool call), then mints via `rtb.flow.minting.
+    mint_generated_candidate()` (the sole sanctioned candidate writer)
+    inside that writer's own atomic transaction. Every fail branch below
+    returns a structured `{"status":"rejected", ...}` result and mints
+    NOTHING -- the design stays `DRAFTED`, re-authorable via
+    `write_project_file`. Does NOT re-compile (the `.ex5`'s presence is
+    the compile evidence) and does NOT gate on `verify_smoke` (smoke
+    stays advisory triage; only static + semantic are authoritative).
+
+    Raises `StaleCompiledArtifactError` (fix round, WARNING 3) if the
+    pre-existing `.ex5`'s compiled-source sha256 sidecar is missing or no
+    longer matches the CURRENT `.mq5` source's sha256 -- i.e. the source
+    was edited since the last successful `compile_project` call, so the
+    `.ex5` about to be minted would no longer correspond to the source
+    just re-validated above; mints nothing. Raises `CampaignNotFoundError`
+    (fix round, WARNING 2) if `campaign_id` names no `campaigns` row."""
+    record = StrategyDesignRepository(workspace.conn).get(design_id)
+    if record is None or record.status != "DRAFTED":
+        raise DesignNotDraftedError(
+            f"strategy_designs row for design_id {design_id!r} is not DRAFTED (row: "
+            f"{record!r}); freeze_and_mint refuses to mint"
+        )
+    design = StrategyDesign.model_validate_json(record.design_json)
+
+    mq5_path, ex5_path, design_root = _resolve_artifact_paths(
+        workspace.workspace_root, design_id, design.strategy_id
+    )
+    if not mq5_path.is_file():
+        raise SourceArtifactMissingError(
+            f"authored source {mq5_path} does not exist for design_id {design_id!r} -- "
+            "write_project_file must run first"
+        )
+    if not ex5_path.is_file():
+        raise CompiledArtifactMissingError(
+            f"compiled artifact {ex5_path} does not exist for design_id {design_id!r} -- "
+            "compile_project must run first"
+        )
+
+    # WARNING 3 fix (fix round): refuse to mint a `.ex5` that no longer
+    # corresponds to the CURRENT authored source -- deterministic
+    # source<->binary binding via the sha256 sidecar `verify_compile()`
+    # writes on a successful compile, never mtime.
+    sidecar_path = _sidecar_path(ex5_path)
+    if not sidecar_path.is_file():
+        raise StaleCompiledArtifactError(
+            f"no compiled-source sidecar found at {sidecar_path} for design_id {design_id!r} "
+            "-- compile_project must run (again) before freeze_and_mint; refusing to mint an "
+            "unbound .ex5"
+        )
+    recorded_source_sha256 = sidecar_path.read_text(encoding="utf-8").strip()
+    current_source_sha256 = hash_ea_source(mq5_path)
+    if recorded_source_sha256 != current_source_sha256:
+        raise StaleCompiledArtifactError(
+            f"compiled artifact {ex5_path} no longer matches the currently-authored source "
+            f"{mq5_path} for design_id {design_id!r} -- source changed since last compile; "
+            "recompile via compile_project before freezing"
+        )
+
+    kernel_root_path = Path(workspace.kernel_root)
+    kernel_hashes = _kernel_hashes(kernel_root_path)
+    _verify_kernel_integrity(design_root, kernel_root_path, kernel_hashes)
+
+    # Authoritative STATIC re-run -- re-reads the CURRENT authored
+    # source, never trusts a prior `verify_static` tool call.
+    source = mq5_path.read_text(encoding="utf-8")
+    static_report = run_static_checks(source, design)
+    if not static_report.passed:
+        return {
+            "status": "rejected",
+            "stage": "static",
+            "findings": [
+                {
+                    "code": finding.code.value,
+                    "severity": finding.severity.value,
+                    "message": finding.message,
+                    "line": finding.line,
+                }
+                for finding in static_report.findings
+            ],
+        }
+
+    # Authoritative SEMANTIC re-run -- a FRESH diagnostic-mode backtest,
+    # never trusts a prior `verify_semantic` tool call.
+    expected_kernel_version = _read_kernel_version_from_workspace(design_root)
+    raw_log = deps.diagnostic_backtest_fn(ex5_path)
+    records = parse_diagnostic_log(raw_log, expected_kernel_version=expected_kernel_version)
+    signal_evals = extract_signal_evals(records)
+    evaluation = evaluate_semantics(design, signal_evals)
+    if evaluation.outcome in (SemanticOutcome.REFUTED, SemanticOutcome.INCONCLUSIVE):
+        return {
+            "status": "rejected",
+            "stage": "semantic",
+            "outcome": evaluation.outcome.value,
+            "example_verdicts": {
+                example_id: verdict.value
+                for example_id, verdict in evaluation.example_verdicts.items()
+            },
+            "structural_violations": list(evaluation.structural_violations),
+        }
+
+    code_sha256 = _hash_ex5(ex5_path)
+
+    generation_result = GenerationResult(
+        kind=GenerationOutcomeKind.GENERATED,
+        project_dir=design_root,
+        attempts=1,
+        repairs={},
+        ex5_path=ex5_path,
+        failed_stage=None,
+        feedback_history=(),
+    )
+
+    # WARNING 2 fix (fix round): `CampaignRepository.get()` raises a bare
+    # `KeyError(campaign_id)` for an unknown campaign, which the MCP
+    # adapter's `except KeyError` would otherwise mislabel "missing
+    # required argument" even though `campaign_id` WAS supplied -- wrap
+    # it into a typed `CampaignNotFoundError` so it maps correctly via
+    # the adapter's `except FlowError` path instead.
+    try:
+        campaign = CampaignRepository(workspace.conn).get(campaign_id)
+    except KeyError as exc:
+        raise CampaignNotFoundError(
+            f"no campaigns row exists for campaign_id {campaign_id!r}; freeze_and_mint refuses "
+            "to mint"
+        ) from exc
+    usage = usage_fn(campaign, design)
+
+    candidate, _finalized_design = mint_generated_candidate(
+        workspace.conn,
+        campaign=campaign,
+        design=design,
+        design_id=design_id,
+        candidate_id=candidate_id,
+        generation=generation,
+        complexity_score=complexity_score,
+        code_sha256=code_sha256,
+        usage=usage,
+        now_utc=now_utc,
+        generation_result=generation_result,
+        reason="generation:minted",
+    )
+
+    return {
+        "status": "minted",
+        "design_id": design_id,
+        "candidate_id": candidate.candidate_id,
+        "code_sha256": code_sha256,
+        "candidate_state": candidate.state,
+    }

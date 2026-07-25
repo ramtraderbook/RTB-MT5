@@ -76,6 +76,20 @@ class Capability(StrEnum):
     # independent-grant use case.
     AUTHOR_STRATEGY = "author_strategy"
 
+    # Research-side generation VERIFICATION (change rtb-flow-generation-
+    # front, Slice 4b-ii) — permission for the four verify tools
+    # (compile_project/run_static_checks/run_smoke/run_semantic) over
+    # one design's already-authored workspace. NON-TRADE: compile/
+    # backtest research computation on a research-mode terminal only;
+    # produces feedback data, never an order/position surface.
+    VERIFY_STRATEGY = "verify_strategy"
+    # Research-side candidate MINTING (Slice 4b-ii) — permission for the
+    # single freeze_and_mint tool, which re-validates authoritatively
+    # then calls 4a's sanctioned mint writer to create a GENERATED
+    # candidate. NON-TRADE: writes a candidates row via the golden-
+    # hardened state machine; never a terminal/order surface.
+    MINT_CANDIDATE = "mint_candidate"
+
 
 _READ_CAPABILITIES: frozenset[Capability] = frozenset(
     {Capability.READ_ACCOUNT, Capability.READ_HISTORY, Capability.READ_MARKET}
@@ -87,6 +101,15 @@ _RESEARCH_ANALYSIS_CAPABILITIES: frozenset[Capability] = frozenset(
 
 _GENERATION_AUTHORING_CAPABILITIES: frozenset[Capability] = frozenset(
     {Capability.AUTHOR_STRATEGY}
+)
+
+# The verify/mint surface (change rtb-flow-generation-front, Slice
+# 4b-ii): two capabilities, not one — verify (four tools, a read/
+# compute/compile-only unit) is split from mint (the single tool that
+# WRITES durable candidate state) on the read-vs-write trust boundary
+# (design-slice4b-ii.md § "Permission-model extension").
+_GENERATION_VERIFICATION_CAPABILITIES: frozenset[Capability] = frozenset(
+    {Capability.VERIFY_STRATEGY, Capability.MINT_CANDIDATE}
 )
 
 # Mode -> allowed capability set, derived structurally at construction
@@ -102,6 +125,7 @@ MODE_CAPABILITIES: MappingProxyType[Mode, frozenset[Capability]] = MappingProxyT
             _RESEARCH_ANALYSIS_CAPABILITIES
             | _READ_CAPABILITIES
             | _GENERATION_AUTHORING_CAPABILITIES
+            | _GENERATION_VERIFICATION_CAPABILITIES
         ),
         Mode.AUDIT_READONLY: _READ_CAPABILITIES,  # UNCHANGED — stays read-only
     }

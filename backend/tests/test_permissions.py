@@ -1283,3 +1283,94 @@ class TestForbiddenNamePatternCoversTradeSpellings:
         for capability in Capability:
             assert not _FORBIDDEN_NAME_PATTERN.search(capability.value), capability
             assert not _FORBIDDEN_NAME_PATTERN.search(capability.name), capability
+
+
+class TestVerificationAndMintCapabilitiesGrantedResearchOnly:
+    """Change `rtb-flow-generation-front`, Slice 4b-ii, tasks 1.3-1.5 +
+    10.3-10.5: `Capability.VERIFY_STRATEGY`/`Capability.MINT_CANDIDATE`
+    are granted to `research` only; `audit_readonly` stays exactly the
+    three reads (unchanged); the whole-tree structural source scan
+    already covers `rtb.flow.verification` and `rtb.mcp.verification`
+    (via `rglob`, no new file exclusion needed)."""
+
+    def test_verify_strategy_in_research_capabilities(self) -> None:
+        assert Capability.VERIFY_STRATEGY in MODE_CAPABILITIES[Mode.RESEARCH]
+
+    def test_verify_strategy_not_in_audit_readonly_capabilities(self) -> None:
+        assert Capability.VERIFY_STRATEGY not in MODE_CAPABILITIES[Mode.AUDIT_READONLY]
+
+    def test_mint_candidate_in_research_capabilities(self) -> None:
+        assert Capability.MINT_CANDIDATE in MODE_CAPABILITIES[Mode.RESEARCH]
+
+    def test_mint_candidate_not_in_audit_readonly_capabilities(self) -> None:
+        assert Capability.MINT_CANDIDATE not in MODE_CAPABILITIES[Mode.AUDIT_READONLY]
+
+    def test_audit_readonly_still_equals_exactly_the_three_reads(self) -> None:
+        assert MODE_CAPABILITIES[Mode.AUDIT_READONLY] == {
+            Capability.READ_ACCOUNT,
+            Capability.READ_HISTORY,
+            Capability.READ_MARKET,
+        }
+
+    def test_research_toolset_has_both_verify_and_mint(self) -> None:
+        toolset = build_toolset(_terminal_config(Mode.RESEARCH, "research_01"))
+        assert toolset.has(Capability.VERIFY_STRATEGY) is True
+        assert toolset.has(Capability.MINT_CANDIDATE) is True
+
+    def test_audit_readonly_toolset_does_not_have_verify_or_mint(self) -> None:
+        toolset = build_toolset(_terminal_config(Mode.AUDIT_READONLY, "darwinex_demo"))
+        assert toolset.has(Capability.VERIFY_STRATEGY) is False
+        assert toolset.has(Capability.MINT_CANDIDATE) is False
+
+    def test_toolset_integrity_check_still_passes_both_modes(self) -> None:
+        research_toolset = ToolSet(
+            terminal_id="research_01",
+            mode=Mode.RESEARCH,
+            capabilities=MODE_CAPABILITIES[Mode.RESEARCH],
+        )
+        assert research_toolset.has(Capability.VERIFY_STRATEGY)
+        assert research_toolset.has(Capability.MINT_CANDIDATE)
+
+        audit_toolset = ToolSet(
+            terminal_id="darwinex_demo",
+            mode=Mode.AUDIT_READONLY,
+            capabilities=MODE_CAPABILITIES[Mode.AUDIT_READONLY],
+        )
+        assert not audit_toolset.has(Capability.VERIFY_STRATEGY)
+        assert not audit_toolset.has(Capability.MINT_CANDIDATE)
+
+    def test_verify_strategy_and_mint_candidate_names_are_not_forbidden(self) -> None:
+        assert not _FORBIDDEN_NAME_PATTERN.search(Capability.VERIFY_STRATEGY.name)
+        assert not _FORBIDDEN_NAME_PATTERN.search(Capability.VERIFY_STRATEGY.value)
+        assert not _FORBIDDEN_NAME_PATTERN.search(Capability.MINT_CANDIDATE.name)
+        assert not _FORBIDDEN_NAME_PATTERN.search(Capability.MINT_CANDIDATE.value)
+
+
+class TestFlowVerificationModuleCoveredByStructuralScan:
+    """Change `rtb-flow-generation-front`, Slice 4b-ii, task 1.5: mirrors
+    `TestFlowAuthoringModuleCoveredByStructuralScan` for the new
+    `rtb.flow.verification` + `rtb.mcp.verification` modules -- proves
+    the whole-tree scan's existing `rglob("*.py")` target list already
+    includes them (no exclusion list to update) and that both define no
+    forbidden trade/order-mutation symbol."""
+
+    def test_flow_verification_and_mcp_verification_are_included_in_the_scanned_set(
+        self,
+    ) -> None:
+        scanned_files = _scan_target_py_files(_REPO_RTB_SRC)
+        scanned_set = set(scanned_files)
+
+        assert (_REPO_RTB_SRC / "flow" / "verification.py") in scanned_set
+        assert (_REPO_RTB_SRC / "mcp" / "verification.py") in scanned_set
+
+    def test_flow_verification_and_mcp_verification_define_no_forbidden_symbol(self) -> None:
+        offending: list[str] = []
+        for relative in ("flow/verification.py", "mcp/verification.py"):
+            py_file = _REPO_RTB_SRC / relative
+            if not py_file.is_file():
+                continue
+            text = py_file.read_text(encoding="utf-8")
+            for pattern in _FORBIDDEN_MT5_PATTERNS:
+                if pattern.search(text):
+                    offending.append(f"{py_file}: matches {pattern.pattern!r}")
+        assert not offending, "\n".join(offending)
