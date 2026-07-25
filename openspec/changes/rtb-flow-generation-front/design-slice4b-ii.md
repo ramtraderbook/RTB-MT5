@@ -216,9 +216,10 @@ Terminal-backed (gated real; faked). Reads the authored `Experts/<strategy_id>.m
 `ctx.deps.compile_fn(mq5_path)` → the produced `.ex5` (the real adapter stages under the
 research tree, compiles via `rtb.tester.compile.compile_ea` UNCHANGED, copies the `.ex5` back,
 and always cleans staging). On `CompileError` → `{status:"ok_false", ok:false, diagnostics:[...]}`
-(findings as data — feedback for the operator). `CompileLaunchError` (environment/infrastructure
-fault) is RE-RAISED unchanged, exactly as `run_generation_loop` treats it — it is not a
-candidate defect. On success → `{status:"ok", ok:true, ex5_path:<path>, diagnostics:[]}`; the
+(findings as data — feedback for the operator). `CompileLaunchError` (environment/infrastructure fault) is RE-RAISED unchanged by the
+pure verification flow, exactly as `run_generation_loop` treats it — it is not a candidate
+defect. The MCP adapter, not this pure layer, converts it to the standard structured error
+envelope. On success → `{status:"ok", ok:true, ex5_path:<path>, diagnostics:[]}`; the
 `.ex5` now sits in the workspace for `run_smoke`/`run_semantic`/`freeze_and_mint`.
 
 ### 2. `run_static_checks(design_id) -> {status, passed, findings}`

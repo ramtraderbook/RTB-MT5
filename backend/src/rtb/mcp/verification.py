@@ -26,11 +26,10 @@ structured `{"status": "error", "error": "<ErrorType>", "message":
 and no partial success is ever returned. A missing required `arguments`
 key (`KeyError`) and an `OSError`/`UnicodeError`/`ValueError` a delegated
 call can still raise are mapped the same way. `CompileLaunchError` (an
-ENVIRONMENT/infrastructure fault, never a candidate defect) is
-deliberately NOT mapped here -- it propagates unchanged, exactly as
-`rtb.flow.verification.verify_compile` itself re-raises it, so an
-infrastructure fault is never disguised as an ordinary structured tool
-result.
+ENVIRONMENT/infrastructure fault, never a candidate defect) is mapped
+by the cross-cutting wrapper to the same structured MCP error envelope,
+preserving its concrete type for callers without disguising it as a
+candidate verdict.
 
 `_make_freeze_and_mint_handler`'s handler ALSO catches
 `rtb.campaign.errors.CampaignError` and `rtb.storage.errors.StorageError`
@@ -174,7 +173,7 @@ def _make_compile_handler(ctx: VerificationContext) -> _VerificationToolHandler:
             return _missing_argument_result(exc)
         except (FlowError, ValidationError) as exc:
             return _error_result(exc)
-        except (OSError, UnicodeError, ValueError) as exc:
+        except (OSError, UnicodeError, ValueError, TypeError, AttributeError) as exc:
             return _error_result(exc)
         return _text_result(result)
 
@@ -192,7 +191,7 @@ def _make_static_handler(ctx: VerificationContext) -> _VerificationToolHandler:
             return _missing_argument_result(exc)
         except (FlowError, ValidationError) as exc:
             return _error_result(exc)
-        except (OSError, UnicodeError, ValueError) as exc:
+        except (OSError, UnicodeError, ValueError, TypeError, AttributeError) as exc:
             return _error_result(exc)
         return _text_result(result)
 
@@ -210,7 +209,7 @@ def _make_smoke_handler(ctx: VerificationContext) -> _VerificationToolHandler:
             return _missing_argument_result(exc)
         except (FlowError, ValidationError) as exc:
             return _error_result(exc)
-        except (OSError, UnicodeError, ValueError) as exc:
+        except (OSError, UnicodeError, ValueError, TypeError, AttributeError) as exc:
             return _error_result(exc)
         return _text_result(result)
 
@@ -228,7 +227,7 @@ def _make_semantic_handler(ctx: VerificationContext) -> _VerificationToolHandler
             return _missing_argument_result(exc)
         except (FlowError, ValidationError) as exc:
             return _error_result(exc)
-        except (OSError, UnicodeError, ValueError) as exc:
+        except (OSError, UnicodeError, ValueError, TypeError, AttributeError) as exc:
             return _error_result(exc)
         return _text_result(result)
 
@@ -258,7 +257,7 @@ def _make_freeze_and_mint_handler(ctx: VerificationContext) -> _VerificationTool
             return _error_result(exc)
         except (CampaignError, StorageError) as exc:
             return _error_result(exc)
-        except (OSError, UnicodeError, ValueError) as exc:
+        except (OSError, UnicodeError, ValueError, TypeError, AttributeError) as exc:
             return _error_result(exc)
         return _text_result(result)
 

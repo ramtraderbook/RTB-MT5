@@ -31,6 +31,7 @@ from rtb.mt5client.types import TerminalConnectionConfig
 from rtb.registry.models import Mode, TerminalConfig
 from rtb.storage import db
 from rtb.storage.campaigns import CampaignRepository
+from rtb.storage.errors import StorageError, StrategyDesignStateError, TransactionLockError
 
 _LIMITS = {
     "max_candidates": 1000,
@@ -193,6 +194,17 @@ def _design_payload(strategy_id: str = "mcp-authoring-design-01") -> dict[str, o
 def _result_payload(result: list) -> dict[str, object]:
     combined_text = " ".join(item.text for item in result)
     return json.loads(combined_text)
+
+
+def _research_server(
+    fake_mt5, conn: sqlite3.Connection, tmp_path: Path, *, terminal_id: str
+) -> RtbMcpServer:
+    return RtbMcpServer(
+        _terminal_config(Mode.RESEARCH, terminal_id),
+        _connected(fake_mt5),
+        authoring_context=_authoring_context(conn, tmp_path),
+        verification_context=_verification_context(conn, tmp_path),
+    )
 
 
 class TestResearchServerRegistersAuthoringTools:
@@ -451,6 +463,125 @@ class TestNoRawExceptionCrossesTheBoundary:
 
         payload = _result_payload(result)
         assert payload["status"] == "error"
+
+
+class TestAuthoringBoundaryFailureNormalization:
+    @pytest.mark.parametrize(
+        ("function_name", "tool_name", "arguments"),
+        [
+            (
+                "register_strategy_design",
+                "register_strategy_design",
+                {"design": {}, "design_id": "x", "campaign_id": "y"},
+            ),
+            ("list_project_files", "list_project_files", {"design_id": "x"}),
+            ("read_project_file", "read_project_file", {"design_id": "x", "relpath": "x"}),
+            (
+                "write_project_file",
+                "write_project_file",
+                {"design_id": "x", "relpath": "x", "content": "x"},
+            ),
+        ],
+    )
+    @pytest.mark.parametrize("error_type", [TypeError, AttributeError])
+    def test_malformed_direct_dispatch_failures_are_structured_for_every_handler(
+        self,
+        fake_mt5,
+        conn: sqlite3.Connection,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        function_name: str,
+        tool_name: str,
+        arguments: dict[str, object],
+        error_type: type[Exception],
+    ) -> None:
+        def raise_malformed(*args: object, **kwargs: object) -> object:
+            raise error_type("malformed nested value")
+
+        monkeypatch.setattr(mcp_authoring_module, function_name, raise_malformed)
+        payload = _result_payload(
+            _research_server(fake_mt5, conn, tmp_path, terminal_id="authoring-malformed").dispatch(
+                tool_name, arguments
+            )
+        )
+        assert payload == {
+            "status": "error",
+            "error": error_type.__name__,
+            "message": "malformed nested value",
+        }
+
+    @pytest.mark.parametrize(
+        "error", [TransactionLockError("locked"), StorageError("storage failed")]
+    )
+    def test_storage_errors_are_structured_without_partial_result(
+        self,
+        fake_mt5,
+        conn: sqlite3.Connection,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        error: StorageError,
+    ) -> None:
+        def raise_storage(*args: object, **kwargs: object) -> object:
+            raise error
+
+        monkeypatch.setattr(mcp_authoring_module, "list_project_files", raise_storage)
+        payload = _result_payload(
+            _research_server(fake_mt5, conn, tmp_path, terminal_id="authoring-storage").dispatch(
+                "list_project_files", {"design_id": "x"}
+            )
+        )
+        assert payload == {
+            "status": "error",
+            "error": type(error).__name__,
+            "message": str(error),
+        }
+
+    def test_register_strategy_design_storage_error_is_not_missing_argument(
+        self,
+        fake_mt5,
+        conn: sqlite3.Connection,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        def raise_reload_loss(*args: object, **kwargs: object) -> object:
+            raise StrategyDesignStateError("post-commit reload lost draft row")
+
+        monkeypatch.setattr(mcp_authoring_module, "register_strategy_design", raise_reload_loss)
+        payload = _result_payload(
+            _research_server(
+                fake_mt5, conn, tmp_path, terminal_id="authoring-reload-loss"
+            ).dispatch(
+                "register_strategy_design",
+                {
+                    "design": _design_payload("authoring-reload-loss"),
+                    "design_id": "authoring-reload-loss",
+                    "campaign_id": 1,
+                },
+            )
+        )
+        assert payload == {
+            "status": "error",
+            "error": "StrategyDesignStateError",
+            "message": "post-commit reload lost draft row",
+        }
+
+    @pytest.mark.parametrize("error", [AssertionError("assertion"), RuntimeError("runtime")])
+    def test_unlisted_programmer_failures_propagate(
+        self,
+        fake_mt5,
+        conn: sqlite3.Connection,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        error: Exception,
+    ) -> None:
+        def raise_unlisted(*args: object, **kwargs: object) -> object:
+            raise error
+
+        monkeypatch.setattr(mcp_authoring_module, "read_project_file", raise_unlisted)
+        with pytest.raises(type(error), match=str(error)):
+            _research_server(fake_mt5, conn, tmp_path, terminal_id="authoring-unlisted").dispatch(
+                "read_project_file", {"design_id": "x", "relpath": "x"}
+            )
 
 
 class TestAuthoringHandlersNeverTouchMT5Connection:

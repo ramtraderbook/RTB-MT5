@@ -57,3 +57,9 @@ frontend/build/
 
 # --- Misc ---
 *.log
+
+# Canonical deterministic parser fixtures are source-controlled despite the
+# general runtime-log exclusion above.
+!backend/tests/fixtures/
+!backend/tests/fixtures/diagnostics/
+!backend/tests/fixtures/diagnostics/*.log

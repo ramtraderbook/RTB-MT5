@@ -44,7 +44,9 @@ from rtb.mt5client.types import TerminalConnectionConfig
 from rtb.registry.models import Mode, TerminalConfig
 from rtb.storage import db
 from rtb.storage.campaigns import Campaign, CampaignRepository
+from rtb.storage.errors import StrategyDesignStateError
 from rtb.storage.strategy_designs import StrategyDesignRepository
+from rtb.tester.errors import CompileLaunchError, ConfigError
 
 _LIMITS = {
     "max_candidates": 1000,
@@ -263,6 +265,17 @@ def _result_payload(result: list) -> dict[str, object]:
     return json.loads(combined_text)
 
 
+def _research_server(
+    fake_mt5, conn: sqlite3.Connection, tmp_path: Path, *, terminal_id: str
+) -> RtbMcpServer:
+    return RtbMcpServer(
+        _terminal_config(Mode.RESEARCH, terminal_id),
+        _connected(fake_mt5),
+        authoring_context=_authoring_context(conn, tmp_path),
+        verification_context=_verification_context(conn, tmp_path),
+    )
+
+
 class TestResearchServerRegistersVerifyAndMintTools:
     def test_research_server_with_both_contexts_registers_exactly_the_full_tool_set(
         self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
@@ -323,9 +336,7 @@ class TestDispatchRoutesToFlowVerification:
         self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
     ) -> None:
         design = _design(strategy_id="mcp-static-happy-01")
-        _register_and_author(
-            conn, tmp_path, design=design, design_id="design-mcp-static-happy-01"
-        )
+        _register_and_author(conn, tmp_path, design=design, design_id="design-mcp-static-happy-01")
         cfg = _terminal_config(Mode.RESEARCH, "research_verify_03")
         actx = _authoring_context(conn, tmp_path)
         vctx = _verification_context(conn, tmp_path)
@@ -343,9 +354,7 @@ class TestDispatchRoutesToFlowVerification:
         self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
     ) -> None:
         design = _design(strategy_id="mcp-compile-smoke-01")
-        _register_and_author(
-            conn, tmp_path, design=design, design_id="design-mcp-compile-smoke-01"
-        )
+        _register_and_author(conn, tmp_path, design=design, design_id="design-mcp-compile-smoke-01")
         cfg = _terminal_config(Mode.RESEARCH, "research_verify_04")
         actx = _authoring_context(conn, tmp_path)
         vctx = _verification_context(conn, tmp_path)
@@ -373,9 +382,7 @@ class TestDispatchRoutesToFlowVerification:
             cfg, _connected(fake_mt5), authoring_context=actx, verification_context=vctx
         )
 
-        result = server.dispatch(
-            "run_static_checks", {"design_id": "design-never-registered"}
-        )
+        result = server.dispatch("run_static_checks", {"design_id": "design-never-registered"})
 
         payload = _result_payload(result)
         assert payload["status"] == "error"
@@ -500,9 +507,7 @@ class TestDispatchFreezeAndMintMapsCampaignAndStorageErrors:
         assert payload["status"] == "error"
         assert payload["error"] == "CampaignClosedError"
 
-        design_record = StrategyDesignRepository(conn).get(
-            "design-mcp-freeze-campaign-closed-01"
-        )
+        design_record = StrategyDesignRepository(conn).get("design-mcp-freeze-campaign-closed-01")
         assert design_record.status == "DRAFTED"
         after_candidates = conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
         assert after_candidates == before_candidates
@@ -533,9 +538,7 @@ class TestDispatchFreezeAndMintMapsCampaignAndStorageErrors:
         )
 
         compile_result = _result_payload(
-            server.dispatch(
-                "compile_project", {"design_id": "design-mcp-freeze-limit-exceeded-01"}
-            )
+            server.dispatch("compile_project", {"design_id": "design-mcp-freeze-limit-exceeded-01"})
         )
         assert compile_result["ok"] is True
 
@@ -556,12 +559,39 @@ class TestDispatchFreezeAndMintMapsCampaignAndStorageErrors:
         assert payload["status"] == "error"
         assert payload["error"] == "CampaignLimitExceededError"
 
-        design_record = StrategyDesignRepository(conn).get(
-            "design-mcp-freeze-limit-exceeded-01"
-        )
+        design_record = StrategyDesignRepository(conn).get("design-mcp-freeze-limit-exceeded-01")
         assert design_record.status == "DRAFTED"
         after_candidates = conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
         assert after_candidates == before_candidates
+
+    def test_post_commit_reload_loss_yields_structured_storage_error_not_missing_argument(
+        self,
+        fake_mt5,
+        conn: sqlite3.Connection,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        def raise_reload_loss(*args: object, **kwargs: object) -> object:
+            raise StrategyDesignStateError("post-commit reload lost strategy design row")
+
+        monkeypatch.setattr(mcp_verification_module, "freeze_and_mint", raise_reload_loss)
+        payload = _result_payload(
+            _research_server(fake_mt5, conn, tmp_path, terminal_id="reload-loss").dispatch(
+                "freeze_and_mint",
+                {
+                    "design_id": "design-reload-lost",
+                    "campaign_id": "campaign-reload-lost",
+                    "candidate_id": "candidate-reload-lost",
+                    "generation": 1,
+                    "complexity_score": 1.0,
+                },
+            )
+        )
+        assert payload == {
+            "status": "error",
+            "error": "StrategyDesignStateError",
+            "message": "post-commit reload lost strategy design row",
+        }
 
 
 class TestVerifyMintHandlersNeverTouchMT5Connection:
@@ -622,4 +652,100 @@ class TestDatabaseErrorBoundary:
             "status": "error",
             "error": "DatabaseError",
             "message": "database operation failed",
+        }
+
+
+class TestVerificationBoundaryFailureNormalization:
+    @pytest.mark.parametrize(
+        ("function_name", "tool_name", "arguments"),
+        [
+            ("verify_compile", "compile_project", {"design_id": "x"}),
+            ("verify_static", "run_static_checks", {"design_id": "x"}),
+            ("verify_smoke", "run_smoke", {"design_id": "x"}),
+            ("verify_semantic", "run_semantic", {"design_id": "x"}),
+            (
+                "freeze_and_mint",
+                "freeze_and_mint",
+                {
+                    "design_id": "x",
+                    "campaign_id": "x",
+                    "candidate_id": "x",
+                    "generation": 1,
+                    "complexity_score": 1.0,
+                },
+            ),
+        ],
+    )
+    @pytest.mark.parametrize("error_type", [TypeError, AttributeError])
+    def test_malformed_direct_dispatch_failures_are_structured_for_every_handler(
+        self,
+        fake_mt5,
+        conn: sqlite3.Connection,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        function_name: str,
+        tool_name: str,
+        arguments: dict[str, object],
+        error_type: type[Exception],
+    ) -> None:
+        def raise_malformed(*args: object, **kwargs: object) -> object:
+            raise error_type("malformed nested value")
+
+        monkeypatch.setattr(mcp_verification_module, function_name, raise_malformed)
+        payload = _result_payload(
+            _research_server(
+                fake_mt5, conn, tmp_path, terminal_id="verification-malformed"
+            ).dispatch(tool_name, arguments)
+        )
+        assert payload == {
+            "status": "error",
+            "error": error_type.__name__,
+            "message": "malformed nested value",
+        }
+
+    @pytest.mark.parametrize(
+        "error", [AssertionError("assertion"), RuntimeError("runtime"), ConfigError("tester")]
+    )
+    def test_unlisted_failures_propagate(
+        self,
+        fake_mt5,
+        conn: sqlite3.Connection,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        error: Exception,
+    ) -> None:
+        def raise_unlisted(*args: object, **kwargs: object) -> object:
+            raise error
+
+        monkeypatch.setattr(mcp_verification_module, "verify_static", raise_unlisted)
+        with pytest.raises(type(error), match=str(error)):
+            _research_server(
+                fake_mt5, conn, tmp_path, terminal_id="verification-unlisted"
+            ).dispatch("run_static_checks", {"design_id": "x"})
+
+    def test_documented_compile_launch_error_is_structured(
+        self,
+        fake_mt5,
+        conn: sqlite3.Connection,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        documentation = mcp_verification_module.__doc__
+        assert documentation is not None
+        assert "CompileLaunchError" in documentation
+        assert "structured MCP error envelope" in documentation
+
+        def raise_compile_launch(*args: object, **kwargs: object) -> object:
+            raise CompileLaunchError("compiler unavailable")
+
+        monkeypatch.setattr(mcp_verification_module, "verify_compile", raise_compile_launch)
+        payload = _result_payload(
+            _research_server(
+                fake_mt5, conn, tmp_path, terminal_id="verification-compile-launch"
+            ).dispatch("compile_project", {"design_id": "x"})
+        )
+        assert payload == {
+            "status": "error",
+            "error": "CompileLaunchError",
+            "message": "compiler unavailable",
         }

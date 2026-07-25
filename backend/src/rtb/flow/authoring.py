@@ -183,7 +183,7 @@ def _check_no_symlink_ancestor(target: Path, *, base: Path) -> None:
     -- a local process able to race a filesystem component swap already
     has local write access to this machine and is not the threat this
     sandbox defends against (design-slice4b-i.md § "Threat Matrix")."""
-    if base.exists() and os.path.islink(str(base)):
+    if os.path.islink(str(base)):
         raise WorkspacePathError(f"refusing to write under symlinked write base {base}")
     relative_parts = target.relative_to(base).parts[:-1]
     current = base

@@ -13,7 +13,9 @@ frozen row + its own scaffolded workspace artifacts, run one verification
 step, and return feedback DATA -- never raising for "the candidate
 failed verification", only for a structural precondition (a missing
 design row, a missing authored source, a missing compiled artifact, or
-an infrastructure fault).
+an infrastructure fault). In particular, this pure layer re-raises
+`CompileLaunchError` unchanged; only the MCP adapter converts that
+infrastructure error to the standard structured error envelope.
 
 `freeze_and_mint` is the closing tool: it NEVER trusts a prior
 `verify_static`/`verify_semantic` call -- it re-reads the CURRENT

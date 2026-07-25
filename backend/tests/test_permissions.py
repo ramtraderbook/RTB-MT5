@@ -93,9 +93,7 @@ _FORBIDDEN_GETATTR_PATTERNS = [
 ]
 
 _FORBIDDEN_MT5_PATTERNS = (
-    _FORBIDDEN_MT5_CALL_PATTERNS
-    + _FORBIDDEN_MT5_ATTRIBUTE_PATTERNS
-    + _FORBIDDEN_GETATTR_PATTERNS
+    _FORBIDDEN_MT5_CALL_PATTERNS + _FORBIDDEN_MT5_ATTRIBUTE_PATTERNS + _FORBIDDEN_GETATTR_PATTERNS
 )
 
 # D2 hardening: raw `MetaTrader5` module imports must be confined to a
@@ -118,12 +116,13 @@ _MT5_IMPORT_ALLOWED_FILES = (_REPO_RTB_SRC / "api" / "deps.py",)
 # D1 hardening: the original pattern only caught the `position_(open|
 # close|modify)` word order and missed the reversed `(open|close|
 # modify)_position` forms plus a bare `execute` — all natural spellings
-# for a trade-mutation capability. Broadened to catch both word orders
-# and `execute`. Still case-insensitive; still does NOT match any
+# for a trade-mutation capability. Broadened to catch both word orders,
+# bare `position`, `hedge`, `close_all`, and `execute`. Still
+# case-insensitive; still does NOT match any
 # legitimate capability value (read_account/read_history/read_market/
 # compile/backtest/optimize) or Mode value (research/audit_readonly).
 _FORBIDDEN_NAME_PATTERN = re.compile(
-    r"order|trade|position_(open|close|modify)|(open|close|modify)_position|execute|buy|sell",
+    r"order|trade|position|hedge|close_all|execute|buy|sell",
     re.IGNORECASE,
 )
 
@@ -435,8 +434,7 @@ class TestNoTradeCapabilityExists:
             for finding in _iter_forbidden_ast_findings(text, filename=str(py_file)):
                 if finding.startswith("dynamic import of"):
                     in_allowed_dir = any(
-                        allowed_dir in py_file.parents
-                        for allowed_dir in _MT5_IMPORT_ALLOWED_DIRS
+                        allowed_dir in py_file.parents for allowed_dir in _MT5_IMPORT_ALLOWED_DIRS
                     )
                     is_allowed_file = py_file in _MT5_IMPORT_ALLOWED_FILES
                     if in_allowed_dir or is_allowed_file:
@@ -575,10 +573,7 @@ class TestApiModuleCoveredByStructuralScan:
             f"expected the structural scan over {_REPO_RTB_SRC} to include files under "
             f"{api_dir}, but found none -- the scan target list no longer covers rtb.api"
         )
-        expected = {
-            api_dir / name
-            for name in ("__init__.py", "app.py", "deps.py", "models.py")
-        }
+        expected = {api_dir / name for name in ("__init__.py", "app.py", "deps.py", "models.py")}
         assert expected <= api_files
 
     def test_rtb_api_defines_no_forbidden_symbol(self) -> None:
@@ -818,9 +813,7 @@ class TestOrchestratorModuleCoveredByStructuralScan:
         `rtb.tester.process` directly, which would be an alternate,
         unguarded spawn path."""
         orchestrator_dir = _REPO_RTB_SRC / "orchestrator"
-        forbidden_imports = re.compile(
-            r"^\s*(from|import)\s+rtb\.tester\.process\b", re.MULTILINE
-        )
+        forbidden_imports = re.compile(r"^\s*(from|import)\s+rtb\.tester\.process\b", re.MULTILINE)
         offending: list[str] = []
         for py_file in orchestrator_dir.rglob("*.py"):
             text = py_file.read_text(encoding="utf-8")
@@ -907,9 +900,7 @@ class TestOptimizationModuleCoveredByStructuralScan:
         `run_backtest_fn` seam) -- it never imports `rtb.tester.process`
         directly, which would be an alternate, unguarded spawn path."""
         optimization_dir = _REPO_RTB_SRC / "optimization"
-        forbidden_imports = re.compile(
-            r"^\s*(from|import)\s+rtb\.tester\.process\b", re.MULTILINE
-        )
+        forbidden_imports = re.compile(r"^\s*(from|import)\s+rtb\.tester\.process\b", re.MULTILINE)
         offending: list[str] = []
         for py_file in optimization_dir.rglob("*.py"):
             text = py_file.read_text(encoding="utf-8")
@@ -956,8 +947,7 @@ class TestUnmappedModeFailsClosed:
             pass
         else:
             pytest.fail(
-                "build_toolset must raise ConfigError for an unmapped mode, "
-                "never return a toolset"
+                "build_toolset must raise ConfigError for an unmapped mode, never return a toolset"
             )
 
     def test_mode_capabilities_mapping_itself_fails_closed_on_unknown_key(self) -> None:
@@ -1156,9 +1146,7 @@ class TestAstBasedGetattrScanCatchesExoticEvasions:
             "importlib.import_module(name='MetaTrader5')",
         ],
     )
-    def test_ast_layer_catches_dynamic_mt5_import_via_keyword_argument(
-        self, snippet: str
-    ) -> None:
+    def test_ast_layer_catches_dynamic_mt5_import_via_keyword_argument(self, snippet: str) -> None:
         """`jd-fix-round-6`, R2-3: the original dynamic-import check only
         inspected `node.args`, missing the `name=`-keyword-argument
         form of either call entirely."""
@@ -1272,6 +1260,11 @@ class TestForbiddenNamePatternCoversTradeSpellings:
             "ORDER_SEND",
             "position_close",
             "place_trade",
+            "position",
+            "delete_position",
+            "place_position",
+            "hedge",
+            "close_all",
             "BUY",
             "sell_market",
         ],

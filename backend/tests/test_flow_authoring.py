@@ -486,6 +486,30 @@ class TestWriteSandboxRedMatrix:
 
         assert not (outside_dir / "evil.mq5").exists()
 
+    def test_dangling_experts_symlink_raises_before_any_write(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        workspace, _campaign, _design_obj, result = _register(
+            conn, tmp_path, design_id="design-write-dangling-experts"
+        )
+        experts_dir = Path(result["workspace_dir"]) / "Experts"
+        dangling_target = tmp_path / "missing-experts-target"
+        experts_dir.rmdir()
+        try:
+            experts_dir.symlink_to(dangling_target, target_is_directory=True)
+        except OSError as exc:
+            pytest.skip(f"symlink unavailable: {exc}")
+
+        with pytest.raises(WorkspacePathError, match="symlinked write base"):
+            write_project_file(
+                workspace,
+                design_id="design-write-dangling-experts",
+                relpath="MyEA.mq5",
+                content="// must not be written",
+            )
+
+        assert not dangling_target.exists()
+
     def test_happy_write_creates_file_observable_by_read_and_list(
         self, conn: sqlite3.Connection, tmp_path: Path
     ) -> None:

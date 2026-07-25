@@ -104,6 +104,14 @@ class TestDraft:
 
         assert fetched == created
 
+    def test_draft_post_commit_reload_loss_raises_typed_state_error(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        repo = StrategyDesignRepository(conn)
+
+        with pytest.raises(StrategyDesignStateError, match="post-commit reload"):
+            repo._get_by_row_id(2_147_483_647)
+
     def test_draft_against_non_active_campaign_propagates_integrity_error(
         self, conn: sqlite3.Connection
     ) -> None:
@@ -185,6 +193,28 @@ class TestFinalizeGenerated:
                 finalized_at_utc="2020-02-02T00:00:00Z",
             )
 
+    def test_post_commit_reload_loss_raises_typed_state_error(
+        self, conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        campaign = _make_campaign(conn)
+        candidate = _make_candidate(conn, campaign.id, candidate_id="cand_reload_lost")
+        repo = StrategyDesignRepository(conn)
+        repo.draft(
+            campaign_id=campaign.id,
+            design_id="design_reload_lost",
+            design_json="{}",
+            created_at_utc="2020-02-01T00:00:00Z",
+        )
+        monkeypatch.setattr(repo, "get", lambda design_id: None)
+
+        with pytest.raises(StrategyDesignStateError, match="post-commit reload"):
+            repo.finalize_generated(
+                design_id="design_reload_lost",
+                candidate_id=candidate.id,
+                code_sha256="d" * 64,
+                finalized_at_utc="2020-02-02T00:00:00Z",
+            )
+
 
 class TestFinalizeFailed:
     def test_finalize_failed_sets_exact_fields_and_leaves_candidate_fields_null(
@@ -211,9 +241,7 @@ class TestFinalizeFailed:
         assert finalized.candidate_id is None
         assert finalized.code_sha256 is None
 
-    def test_second_finalize_failed_call_raises_typed_error(
-        self, conn: sqlite3.Connection
-    ) -> None:
+    def test_second_finalize_failed_call_raises_typed_error(self, conn: sqlite3.Connection) -> None:
         campaign = _make_campaign(conn)
         repo = StrategyDesignRepository(conn)
         repo.draft(
@@ -243,6 +271,26 @@ class TestFinalizeFailed:
         with pytest.raises(StrategyDesignStateError):
             repo.finalize_failed(
                 design_id="design_never_drafted_2",
+                failure_stage="compile",
+                finalized_at_utc="2020-02-02T00:00:00Z",
+            )
+
+    def test_post_commit_reload_loss_raises_typed_state_error(
+        self, conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        campaign = _make_campaign(conn)
+        repo = StrategyDesignRepository(conn)
+        repo.draft(
+            campaign_id=campaign.id,
+            design_id="design_failed_reload_lost",
+            design_json="{}",
+            created_at_utc="2020-02-01T00:00:00Z",
+        )
+        monkeypatch.setattr(repo, "get", lambda design_id: None)
+
+        with pytest.raises(StrategyDesignStateError, match="post-commit reload"):
+            repo.finalize_failed(
+                design_id="design_failed_reload_lost",
                 failure_stage="compile",
                 finalized_at_utc="2020-02-02T00:00:00Z",
             )

@@ -57,6 +57,7 @@ from rtb.flow.authoring import (
 from rtb.flow.errors import FlowError
 from rtb.mcp.sqlite_errors import is_expected_sqlite_error
 from rtb.mt5client.connection import MT5Connection
+from rtb.storage.errors import StorageError
 
 __all__ = ["AuthoringContext", "build_authoring_tool_definitions"]
 
@@ -121,6 +122,8 @@ def _map_database_error(handler: _AuthoringToolHandler) -> _AuthoringToolHandler
     def wrapped(connection: MT5Connection, arguments: dict[str, object]) -> list[types.TextContent]:
         try:
             return handler(connection, arguments)
+        except StorageError as exc:
+            return _error_result(exc)
         except sqlite3.DatabaseError as exc:
             return _database_error_result(exc)
 
@@ -144,7 +147,7 @@ def _make_register_handler(ctx: AuthoringContext) -> _AuthoringToolHandler:
             return _missing_argument_result(exc)
         except (FlowError, ValidationError) as exc:
             return _error_result(exc)
-        except (OSError, UnicodeError, ValueError) as exc:
+        except (OSError, UnicodeError, ValueError, TypeError, AttributeError) as exc:
             return _error_result(exc)
         return _text_result(result)
 
@@ -162,7 +165,7 @@ def _make_list_handler(ctx: AuthoringContext) -> _AuthoringToolHandler:
             return _missing_argument_result(exc)
         except FlowError as exc:
             return _error_result(exc)
-        except (OSError, UnicodeError, ValueError) as exc:
+        except (OSError, UnicodeError, ValueError, TypeError, AttributeError) as exc:
             return _error_result(exc)
         return _text_result(result)
 
@@ -184,7 +187,7 @@ def _make_read_handler(ctx: AuthoringContext) -> _AuthoringToolHandler:
             return _missing_argument_result(exc)
         except FlowError as exc:
             return _error_result(exc)
-        except (OSError, UnicodeError, ValueError) as exc:
+        except (OSError, UnicodeError, ValueError, TypeError, AttributeError) as exc:
             return _error_result(exc)
         return _text_result(result)
 
@@ -207,7 +210,7 @@ def _make_write_handler(ctx: AuthoringContext) -> _AuthoringToolHandler:
             return _missing_argument_result(exc)
         except FlowError as exc:
             return _error_result(exc)
-        except (OSError, UnicodeError, ValueError) as exc:
+        except (OSError, UnicodeError, ValueError, TypeError, AttributeError) as exc:
             return _error_result(exc)
         return _text_result(result)
 

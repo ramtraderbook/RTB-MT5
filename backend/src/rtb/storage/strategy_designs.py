@@ -125,7 +125,10 @@ class StrategyDesignRepository:
                 )
         record = self.get(design_id)
         if record is None:
-            raise KeyError(design_id)  # unreachable: the CAS UPDATE above just succeeded
+            raise StrategyDesignStateError(
+                f"strategy_designs row for design_id {design_id!r} vanished during post-commit "
+                "reload after finalize-generated"
+            )
         return record
 
     def finalize_failed(
@@ -154,7 +157,10 @@ class StrategyDesignRepository:
                 )
         record = self.get(design_id)
         if record is None:
-            raise KeyError(design_id)  # unreachable: the CAS UPDATE above just succeeded
+            raise StrategyDesignStateError(
+                f"strategy_designs row for design_id {design_id!r} vanished during post-commit "
+                "reload after finalize-failed"
+            )
         return record
 
     def get(self, design_id: str) -> StrategyDesignRecord | None:
@@ -174,5 +180,7 @@ class StrategyDesignRepository:
             (row_id,),
         ).fetchone()
         if row is None:
-            raise KeyError(row_id)
+            raise StrategyDesignStateError(
+                f"strategy_designs row id {row_id} vanished during post-commit reload after draft"
+            )
         return StrategyDesignRecord(*row)
