@@ -20,7 +20,11 @@ import pytest
 
 from rtb.campaign.errors import CampaignClosedError, CampaignLimitExceededError
 from rtb.campaign.limits import CampaignUsage
-from rtb.flow.errors import GenerationNotSuccessfulError, StrategyDesignBindingError
+from rtb.flow.errors import (
+    CampaignUsageMismatchError,
+    GenerationNotSuccessfulError,
+    StrategyDesignBindingError,
+)
 from rtb.flow.generation import GenerationOutcomeKind, GenerationResult, GenerationStage
 from rtb.flow.minting import mint_generated_candidate, record_generation_failure
 from rtb.flow.models import (
@@ -727,3 +731,52 @@ class TestUnknownMintIntegrityRegression:
             )
         assert raised.value is original
         assert conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0] == 0
+
+
+class TestUsageMustDescribeTheCandidateBeingPersisted:
+    """`usage` is built by an injected `usage_fn` that never sees the
+    `generation`/`complexity_score` arguments, so nothing tied the
+    numbers the campaign ceilings are checked against to the numbers
+    written to the candidates row. A candidate could be persisted at
+    generation 999 while the cap was validated against a compliant 1."""
+
+    def test_generation_mismatch_raises_and_mints_nothing(self, conn: sqlite3.Connection) -> None:
+        campaign = _make_campaign(conn)
+        design = _design()
+        _draft(conn, campaign=campaign, design_id="design_usage_gen", design=design)
+
+        with pytest.raises(CampaignUsageMismatchError, match="generation"):
+            _mint(
+                conn, campaign=campaign, design=design, design_id="design_usage_gen",
+                candidate_id="cand_usage_gen", generation=999,
+            )
+
+        with pytest.raises(KeyError):
+            CandidateRepository(conn).get("cand_usage_gen")
+        assert StrategyDesignRepository(conn).get("design_usage_gen").status == "DRAFTED"
+
+    def test_complexity_mismatch_raises_and_mints_nothing(self, conn: sqlite3.Connection) -> None:
+        campaign = _make_campaign(conn)
+        design = _design()
+        _draft(conn, campaign=campaign, design_id="design_usage_cx", design=design)
+
+        with pytest.raises(CampaignUsageMismatchError, match="complexity_score"):
+            _mint(
+                conn, campaign=campaign, design=design, design_id="design_usage_cx",
+                candidate_id="cand_usage_cx", complexity_score=999.0,
+            )
+
+        with pytest.raises(KeyError):
+            CandidateRepository(conn).get("cand_usage_cx")
+
+    def test_matching_usage_still_mints(self, conn: sqlite3.Connection) -> None:
+        campaign = _make_campaign(conn)
+        design = _design()
+        _draft(conn, campaign=campaign, design_id="design_usage_ok", design=design)
+
+        candidate, _ = _mint(
+            conn, campaign=campaign, design=design, design_id="design_usage_ok",
+            candidate_id="cand_usage_ok",
+        )
+
+        assert candidate.state == "GENERATED"

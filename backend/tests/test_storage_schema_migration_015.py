@@ -17,6 +17,7 @@ Migration 015's OWN SQL text is also golden hash-pinned
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import re
 import sqlite3
@@ -137,8 +138,14 @@ def _make_campaign(
     return campaign
 
 
-def _make_candidate(conn: sqlite3.Connection, campaign_row_id: int, *, candidate_id: str):
-    return CandidateRepository(conn).create(
+def _make_candidate(
+    conn: sqlite3.Connection, campaign_row_id: int, *, candidate_id: str, state: str = "GENERATED"
+):
+    """Seeded as `GENERATED` by default: that is the state a candidate is
+    in by the time a design binds to it (the mint creates the row as
+    `IDEA`, advances it with its own CAS, then finalizes the design).
+    Migration 016 refuses a binding to a still-`IDEA` candidate."""
+    candidate = CandidateRepository(conn).create(
         campaign_id=campaign_row_id,
         candidate_id=candidate_id,
         params_json="{}",
@@ -147,6 +154,11 @@ def _make_candidate(conn: sqlite3.Connection, campaign_row_id: int, *, candidate
         complexity_score=1.0,
         created_at_utc="2020-01-01T00:00:00Z",
     )
+    if state != "IDEA":
+        conn.execute("UPDATE candidates SET state = ? WHERE id = ?", (state, candidate.id))
+        conn.commit()
+        candidate = dataclasses.replace(candidate, state=state)
+    return candidate
 
 
 def _insert_design(
@@ -180,9 +192,14 @@ class TestMigration015Additivity:
     """Migration 015 is additive: `user_version` reaches 15, migrations
     001-014 remain byte-identical, downgrade still rejected."""
 
-    def test_fresh_connect_reaches_version_15(self, conn: sqlite3.Connection) -> None:
-        assert schema.current_version(conn) == 15
-        assert schema.latest_version() == 15
+    def test_migration_015_is_present_in_the_ledger(self, conn: sqlite3.Connection) -> None:
+        """Migration 015's own presence and ordering. The ledger HEAD
+        moves with every later migration, so the current-version pin
+        lives in that migration's own test file, not here -- otherwise
+        every future migration would have to edit this one."""
+        assert (15, schema._MIGRATION_015_STRATEGY_DESIGNS) in schema.MIGRATIONS
+        assert schema.current_version(conn) >= 15
+        assert schema.latest_version() >= 15
 
     def test_migrations_001_through_014_sql_are_byte_identical_to_golden(self) -> None:
         for attr, golden in _PRIOR_GOLDENS.items():
@@ -193,9 +210,10 @@ class TestMigration015Additivity:
             _sha256(schema._MIGRATION_015_STRATEGY_DESIGNS) == _MIGRATION_015_GOLDEN_SHA256
         )
 
-    def test_migrations_tuple_has_exactly_fifteen_entries_in_order(self) -> None:
+    def test_migrations_tuple_is_gapless_and_ordered_through_015(self) -> None:
         versions = [version for version, _ in schema.MIGRATIONS]
-        assert versions == list(range(1, 16))
+        assert versions[:15] == list(range(1, 16))
+        assert versions == sorted(set(versions))
 
     def test_migration_015_adds_exactly_one_new_table(self, conn: sqlite3.Connection) -> None:
         tables = {

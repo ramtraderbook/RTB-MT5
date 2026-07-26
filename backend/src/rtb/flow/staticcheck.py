@@ -117,6 +117,7 @@ class StaticCheckCode(StrEnum):
 
     KERNEL_INCLUDE_MISSING = "KERNEL_INCLUDE_MISSING"
     EXTRA_INCLUDE = "EXTRA_INCLUDE"
+    CONDITIONAL_COMPILATION = "CONDITIONAL_COMPILATION"
     LINE_CONTINUATION = "LINE_CONTINUATION"
     MACRO_UNSAFE_REPLACEMENT = "MACRO_UNSAFE_REPLACEMENT"
     RESERVED_INPUT_MISSING = "RESERVED_INPUT_MISSING"
@@ -234,6 +235,30 @@ _ANGLE_INCLUDE_DIRECTIVE_PATTERN = re.compile(r"#[ \t]*include[ \t]*<([^>]+)>")
 # caller three functions away having normalized first is not a property
 # worth betting this check on.
 _LINE_CONTINUATION_PATTERN = re.compile(r"\\[ \t]*\r?\n")
+
+# Conditional compilation splits the file this module reads from the
+# file the compiler actually builds. Every check here answers "does this
+# TEXT contain X", but the preprocessor answers "is this text ACTIVE",
+# and the two diverge the moment an `#if` appears. The concrete failure
+# that motivated the ban: wrapping the five kernel `#include`s in
+# `#if 0 ... #endif` left `_check_kernel_includes` seeing all five and
+# reporting a clean bill, while the compiler saw none of them -- the
+# generated strategy was not bound to the audited kernel at all, and
+# the check that exists to guarantee that binding said nothing.
+#
+# The mirror-image failure is just as bad: a real bypass sitting inside
+# an inactive branch is reported as a finding it is not, and a repair
+# loop can spend its whole budget "fixing" dead code.
+#
+# Resolving this properly means evaluating preprocessor conditions --
+# macro expansion, defined(), arithmetic -- which is writing a
+# preprocessor. So the vector is banned outright, the same answer this
+# module gives to function-like macros and line-splices: a generated
+# strategy is one design compiled one way, and has no need to describe
+# two programs in one file.
+_CONDITIONAL_COMPILATION_PATTERN = re.compile(
+    r"^[ \t]*#[ \t]*(if|ifdef|ifndef|elif|else|endif)\b", re.MULTILINE
+)
 
 _INPUT_DECL_PATTERN = re.compile(r"^[ \t]*input\s+(\w+)\s+(\w+)\s*=", re.MULTILINE)
 
@@ -524,8 +549,23 @@ _FUNCTION_MACRO_DEFINE_PATTERN = re.compile(r"^[ \t]*#[ \t]*define[ \t]+\w+\(", 
 # ordinary, harmless constant, and rejecting it would fail a legitimate
 # strategy for no security gain. A single character between quotes
 # cannot assemble a call site any more than a numeric literal can.
+#
+# So is the OPTIONAL surrounding pair of parentheses. `#define MAX_LOTS
+# (10.0)` is not merely legal, it is the recommended C idiom -- the
+# parentheses are what stop the replacement from re-associating at its
+# use site. The first version of this rule rejected it, which punished
+# precisely the careful spelling and would have failed legitimate
+# generated code. One balanced pair around a constant or a single
+# identifier cannot form a call: a call needs the parenthesis to FOLLOW
+# a name, and here it encloses one.
+_SAFE_MACRO_CONSTANT = (
+    r"(?:[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|\w+|\"[^\"]*\"|'[^']*')"
+)
+# Either a bare constant or exactly ONE balanced pair around it -- never
+# a stray `(` or `)`, which is the syntax fragment this rule exists to
+# refuse in the first place.
 _SAFE_MACRO_REPLACEMENT_PATTERN = re.compile(
-    r"^(?:[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|\w+|\"[^\"]*\"|'[^']*')$",
+    rf"^(?:{_SAFE_MACRO_CONSTANT}|\({_SAFE_MACRO_CONSTANT}\))$",
     re.ASCII,
 )
 
@@ -728,6 +768,26 @@ def _check_kernel_includes(comment_free_view: str) -> list[StaticFinding]:
         )
 
     return findings
+
+
+def _check_conditional_compilation(comment_free_view: str) -> list[StaticFinding]:
+    """Any preprocessor conditional (see
+    `_CONDITIONAL_COMPILATION_PATTERN` for why this is a ban rather than
+    an evaluation)."""
+    return [
+        StaticFinding(
+            code=StaticCheckCode.CONDITIONAL_COMPILATION,
+            severity=StaticSeverity.FAIL,
+            message=(
+                f"conditional compilation ({match.group(0).strip()!r}) is never permitted in "
+                "generated code: it splits the text this validator reads from the text the "
+                "compiler builds, so an inactive branch can satisfy a check it never really "
+                "satisfies -- kernel #includes wrapped in '#if 0' being the concrete case"
+            ),
+            line=_line_of(comment_free_view, match.start()),
+        )
+        for match in _CONDITIONAL_COMPILATION_PATTERN.finditer(comment_free_view)
+    ]
 
 
 def _check_line_continuation(code_view: str) -> list[StaticFinding]:
@@ -1152,6 +1212,7 @@ def run_static_checks(source: str, design: StrategyDesign) -> StaticCheckReport:
 
     findings: list[StaticFinding] = []
     findings.extend(_check_kernel_includes(comment_free_view))
+    findings.extend(_check_conditional_compilation(comment_free_view))
     findings.extend(_check_line_continuation(code_view))
     findings.extend(_check_input_contract(decls, design))
     findings.extend(_check_trade_bypass(code_view))

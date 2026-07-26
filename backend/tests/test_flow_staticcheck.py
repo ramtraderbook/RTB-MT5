@@ -18,6 +18,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 from rtb.flow.models import (
     AcceptanceExample,
     EvaluationTiming,
@@ -664,6 +666,96 @@ class TestCrlfSourcesAreCheckedIdenticallyToLf:
         crlf_codes = {finding.code for finding in crlf_report.findings}
         assert StaticCheckCode.LINE_CONTINUATION in crlf_codes
         assert StaticCheckCode.EXTRA_INCLUDE in crlf_codes
+
+
+class TestConditionalCompilationIsBanned:
+    """Round-3 finding: the text this validator reads and the text the
+    compiler builds are the same file only while no `#if` appears.
+    Wrapping the five kernel includes in `#if 0` left the include
+    contract reporting a clean bill while the compiler saw none of
+    them -- the strategy was not bound to the audited kernel at all."""
+
+    def test_kernel_includes_inside_if_zero_do_not_satisfy_the_contract(self) -> None:
+        source = _read_fixture("good.mq5").replace(
+            '#include "../Include/RTB/StrategyContext.mqh"',
+            '#if 0\n#include "../Include/RTB/StrategyContext.mqh"',
+        ).replace(
+            '#include "../Include/RTB/SignalLogger.mqh"',
+            '#include "../Include/RTB/SignalLogger.mqh"\n#endif',
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.CONDITIONAL_COMPILATION in codes
+        assert report.passed is False
+
+    @pytest.mark.parametrize(
+        "directive", ["#if 1", "#ifdef FOO", "#ifndef FOO", "#else", "#elif 1", "#endif"]
+    )
+    def test_every_conditional_directive_form_is_rejected(self, directive: str) -> None:
+        source = _read_fixture("good.mq5").replace(
+            "SStrategyContext g_ctx;", f"{directive}\n\nSStrategyContext g_ctx;"
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.CONDITIONAL_COMPILATION in codes
+
+    def test_spaced_conditional_directive_is_still_seen(self) -> None:
+        source = _read_fixture("good.mq5").replace(
+            "SStrategyContext g_ctx;", "#  if 0\n#  endif\n\nSStrategyContext g_ctx;"
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.CONDITIONAL_COMPILATION in codes
+
+    def test_good_fixture_carries_no_conditional_and_still_passes(self) -> None:
+        report = run_static_checks(_read_fixture("good.mq5"), _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.CONDITIONAL_COMPILATION not in codes
+        assert report.passed is True
+
+
+class TestParenthesizedConstantMacrosArePermitted:
+    """Round-3 regression: `#define MAX_LOTS (10.0)` is the recommended
+    C idiom -- the parentheses stop the replacement re-associating at
+    its use site -- and the first version of the replacement-shape rule
+    rejected it, punishing the careful spelling."""
+
+    @pytest.mark.parametrize(
+        "replacement", ["(10.0)", "(3)", "(-2.5)", "(FastPeriod)", '("rtb")']
+    )
+    def test_balanced_parentheses_around_a_constant_are_clean(self, replacement: str) -> None:
+        source = _read_fixture("good.mq5").replace(
+            "SStrategyContext g_ctx;",
+            f"#define MAX_LOTS {replacement}\n\nSStrategyContext g_ctx;",
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.MACRO_UNSAFE_REPLACEMENT not in codes
+        assert report.passed is True
+
+    @pytest.mark.parametrize("replacement", ["(", ")", "(10.0", "10.0)", "(a)(b)", "(1+2)"])
+    def test_unbalanced_or_compound_replacements_are_still_rejected(
+        self, replacement: str
+    ) -> None:
+        """The syntax-fragment vector the rule exists for: a stray
+        parenthesis is exactly what reassembles a call site."""
+        source = _read_fixture("good.mq5").replace(
+            "SStrategyContext g_ctx;", f"#define LP {replacement}\n\nSStrategyContext g_ctx;"
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.MACRO_UNSAFE_REPLACEMENT in codes
 
 
 class TestDenyListCoversRemainingTradeMethods:

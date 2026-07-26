@@ -696,7 +696,7 @@ before.
 
 > **Doc-vs-code reconciliation (2026-07-23).** The phase narratives above
 > document the schema only through **migration 010** (Phase 9b). The
-> shipped `backend/src/rtb/storage/schema.py` is at `user_version` **14**:
+> shipped `backend/src/rtb/storage/schema.py` is at `user_version` **16**:
 > four additional additive migrations landed as post-hoc audit-hardening
 > **fix branches** (not full SDD changes), so they have NO folder under
 > `openspec/changes/archive/`. They are byte-additive (001-010 remain

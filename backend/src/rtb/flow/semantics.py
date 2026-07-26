@@ -71,10 +71,20 @@ _CONDITION_RELATIVE_TOLERANCE = 0.01  # 1%
 # Hard ceiling on the RELATIVE term. Without it the tolerance grows
 # without bound with the magnitude of the expected value, which is fine
 # for the oscillator readings this tolerance was designed around but
-# absurd for a price: 1% of an EURUSD level (1.0850) is 108 pips, and 1%
-# of a BTCUSD level (60000) is 600 dollars -- windows wide enough to
-# turn a genuinely WRONG condition into a match, which is exactly the
-# failure mode the verdict lattice exists to prevent.
+# absurd once a condition carries a large-magnitude reading: 1% of a
+# BTCUSD level (60000) is a 600-dollar match window, wide enough to turn
+# a genuinely WRONG condition into a match, which is exactly the failure
+# mode the verdict lattice exists to prevent.
+#
+# PRECISELY WHERE THIS BITES (an earlier version of this comment got it
+# wrong, and the error is worth recording): the ceiling changes nothing
+# below |expected| == 100, because only there does the 1% term reach
+# 1.0. A quoted FX level is NOT affected -- 1% of 1.0850 is 0.0109, far
+# under the ceiling, so an EURUSD condition keeps exactly the tolerance
+# it always had. Citing EURUSD as the motivating case was simply
+# incorrect arithmetic. The cases actually clamped are index, metal and
+# crypto-scale readings, and any indicator whose natural range runs into
+# the hundreds or beyond.
 #
 # The ceiling is expressed in the units the tolerance was conceived for:
 # the bounded oscillators (RSI, Stochastic, MFI, Williams %R) all live

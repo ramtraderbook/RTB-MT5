@@ -316,10 +316,16 @@ hand-authored approximate scenario descriptions ("RSI around 27"), not an
 exact-replay assertion.
 
 **The ceiling is not optional.** Without it the relative term grows without
-bound with the magnitude of the expected value: 1% of an EURUSD level
-(1.0850) is 108 pips, and 1% of a BTCUSD level (60000) is 600 dollars —
-windows wide enough to read a genuinely WRONG condition as a match, which is
-exactly what this lattice exists to prevent. The ceiling is expressed in the
+bound with the magnitude of the expected value: 1% of a BTCUSD level (60000)
+is a 600-dollar match window — wide enough to read a genuinely WRONG
+condition as a match, which is exactly what this lattice exists to prevent.
+
+**Where it actually bites.** The ceiling changes nothing below
+`|expected| == 100`, since only there does the 1% term reach 1.0. A quoted FX
+level is unaffected: 1% of 1.0850 is 0.0109, well under the ceiling. (An
+earlier revision of this section cited EURUSD as the motivating case; that was
+an arithmetic error.) The readings actually clamped are index, metal and
+crypto-scale prices, and indicators whose natural range runs into the hundreds. The ceiling is expressed in the
 units the tolerance was conceived for: the bounded oscillators (RSI,
 Stochastic, MFI, Williams %R) all live on a 0-100 scale, where the intended
 1% allowance is one whole unit. Clamping can only ever make matching

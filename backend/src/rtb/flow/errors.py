@@ -189,6 +189,7 @@ __all__ = [
     "ProjectLayoutError",
     "SourceArtifactMissingError",
     "StaleCompiledArtifactError",
+    "CampaignUsageMismatchError",
     "StrategyDesignBindingError",
     "VerificationError",
     "WorkspacePathError",
@@ -304,6 +305,16 @@ class StrategyDesignBindingError(MintingError):
     candidate()`'s guards), or `status != 'DRAFTED'`
     (`record_generation_failure()`'s own guard) -- no mutation
     performed (design-slice4a.md § "Minting writer")."""
+
+
+class CampaignUsageMismatchError(MintingError):
+    """The `CampaignUsage` a caller supplied for the campaign-limit
+    check does not describe the candidate that same call would persist
+    (`usage.generation`/`usage.complexity_score` disagree with the
+    `generation`/`complexity_score` arguments). `usage` is produced by
+    an injected `usage_fn` that never sees those arguments, so nothing
+    else ties the numbers the ceilings are checked against to the
+    numbers written to the row -- no mutation performed."""
 
 
 class AuthoringError(FlowError):

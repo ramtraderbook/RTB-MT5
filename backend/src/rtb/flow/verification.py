@@ -458,6 +458,15 @@ def verify_compile(
     _verify_kernel_integrity(design_root, kernel_root_path, kernel_hashes)
     _receipt_path(design_root).unlink(missing_ok=True)
 
+    # Hashed BEFORE the compiler runs, and re-hashed after, so the
+    # receipt records the bytes that were actually COMPILED. Hashing
+    # only afterwards recorded whatever happened to be on disk when the
+    # compiler finished: a source edited mid-compile would produce a
+    # receipt pairing the new digest with a binary built from the old
+    # text, and `freeze_and_mint` -- which only checks receipt-matches-
+    # current -- would accept that pairing as sound.
+    pre_compile_source_sha256 = hash_ea_source(mq5_path)
+
     try:
         produced_ex5_path = deps.compile_fn(mq5_path)
     except CompileLaunchError:
@@ -469,8 +478,16 @@ def verify_compile(
         raise CompiledArtifactMissingError(
             f"compiler did not produce expected regular artifact {ex5_path}"
         )
+    post_compile_source_sha256 = hash_ea_source(mq5_path)
+    if post_compile_source_sha256 != pre_compile_source_sha256:
+        raise StaleCompiledArtifactError(
+            f"authored source {mq5_path} changed while it was being compiled "
+            f"({pre_compile_source_sha256!r} -> {post_compile_source_sha256!r}); the produced "
+            "artifact corresponds to neither state with certainty -- refusing to write a "
+            "compile receipt. Run compile_project again."
+        )
     _write_compile_receipt(
-        design_root, design_id, design.strategy_id, hash_ea_source(mq5_path), _hash_ex5(ex5_path)
+        design_root, design_id, design.strategy_id, pre_compile_source_sha256, _hash_ex5(ex5_path)
     )
 
     return {
@@ -685,7 +702,24 @@ def freeze_and_mint(
             "structural_violations": list(evaluation.structural_violations),
         }
 
-    code_sha256 = current_ex5_sha256
+    # Final re-hash, immediately before the mint. Everything above --
+    # the receipt match, the static re-run, a full diagnostic-mode
+    # backtest -- happened over a window long enough for the artifacts
+    # to have been replaced underneath, and `code_sha256` is the value
+    # that will be bound to the candidate FOREVER as the provenance of
+    # what was verified. Re-reading both digests here is what makes that
+    # binding a statement about the bytes that were actually validated,
+    # rather than about bytes that merely used to be there.
+    final_source_sha256 = hash_ea_source(mq5_path)
+    final_ex5_sha256 = _hash_ex5(ex5_path)
+    if final_source_sha256 != current_source_sha256 or final_ex5_sha256 != current_ex5_sha256:
+        raise _stale_receipt(
+            "source and/or compiled binary changed while this design was being verified "
+            f"(source {current_source_sha256!r} -> {final_source_sha256!r}, ex5 "
+            f"{current_ex5_sha256!r} -> {final_ex5_sha256!r}); nothing minted"
+        )
+
+    code_sha256 = final_ex5_sha256
 
     generation_result = GenerationResult(
         kind=GenerationOutcomeKind.GENERATED,

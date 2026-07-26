@@ -102,7 +102,11 @@ import sqlite3
 from rtb.campaign.errors import CampaignClosedError, StaleCandidateStateError
 from rtb.campaign.limits import CampaignUsage, enforce_campaign_limits
 from rtb.campaign.states import CampaignState
-from rtb.flow.errors import GenerationNotSuccessfulError, StrategyDesignBindingError
+from rtb.flow.errors import (
+    CampaignUsageMismatchError,
+    GenerationNotSuccessfulError,
+    StrategyDesignBindingError,
+)
 from rtb.flow.generation import GenerationOutcomeKind, GenerationResult
 from rtb.flow.models import StrategyDesign
 from rtb.flow.validator import validate_strategy_design
@@ -222,6 +226,22 @@ def mint_generated_candidate(
     # that block, and every campaign gate's own identical step-3
     # ordering for precedent.
     enforce_campaign_limits(conn, campaign=campaign, usage=usage, now_utc=now_utc)
+
+    # The limit check and the persisted row must describe the SAME
+    # candidate. `usage` is built by an injected `usage_fn` that never
+    # sees these two arguments, so nothing previously stopped a caller
+    # from having the caps validated against one pair of numbers while a
+    # different pair was written to the candidates row -- a candidate
+    # could be persisted at generation 999 while the ceiling was checked
+    # against a compliant 1. Both values are cheap to compare and the
+    # mismatch is always a wiring bug, never a legitimate state.
+    if usage.generation != generation or usage.complexity_score != complexity_score:
+        raise CampaignUsageMismatchError(
+            f"usage reports generation={usage.generation!r}/complexity_score="
+            f"{usage.complexity_score!r} but this mint would persist generation="
+            f"{generation!r}/complexity_score={complexity_score!r}; the campaign limits "
+            "would be checked against values the candidate does not carry"
+        )
 
     design_json = design.model_dump_json()
     effective_reason = reason or "generation:minted"

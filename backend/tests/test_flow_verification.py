@@ -340,6 +340,11 @@ def _finalize_generated(conn: sqlite3.Connection, *, campaign: Campaign, design_
         complexity_score=1.0,
         created_at_utc="2020-02-02T00:00:00Z",
     )
+    # Advance out of IDEA first: the real mint does this before binding
+    # the design, and migration 016 refuses a design bound to a
+    # still-IDEA candidate.
+    conn.execute("UPDATE candidates SET state = 'GENERATED' WHERE id = ?", (candidate.id,))
+    conn.commit()
     StrategyDesignRepository(conn).finalize_generated(
         design_id=design_id,
         candidate_id=candidate.id,
@@ -1374,3 +1379,93 @@ class TestVerificationLexicalSymlinkRegression:
             pytest.skip(f"symlink unavailable: {exc}")
         with pytest.raises(WorkspacePathError):
             verification_module._resolve_design_root(workspace, "verify-link-01")
+
+
+class TestArtifactsAreRehashedAtEveryBoundary:
+    """Round-3 findings: the digests that end up bound to a candidate
+    must describe the bytes that were actually compiled and actually
+    verified, not bytes that merely used to be there. Both windows below
+    span an external, long-running process (the compiler, the diagnostic
+    backtest), which is exactly when a file has time to move."""
+
+    def test_source_edited_during_compile_is_refused(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """`verify_compile` hashed the source only AFTER the compiler
+        returned, so a source edited mid-compile produced a receipt
+        pairing the NEW digest with a binary built from the OLD text --
+        and `freeze_and_mint`, which only checks receipt-matches-current,
+        accepted that pairing as sound."""
+        design = _design(strategy_id="compile-race-01")
+        _register_and_author(
+            conn, tmp_path, design=design, design_id="design-compile-race-01"
+        )
+        workspace = _verification_workspace(conn, tmp_path)
+        mq5_path = (
+            tmp_path / "generation" / "design-compile-race-01" / "Experts"
+            / f"{design.strategy_id}.mq5"
+        )
+
+        def _compile_that_edits_the_source(path: Path) -> Path:
+            ex5_path = path.with_suffix(".ex5")
+            ex5_path.write_bytes(b"fake-compiled-ex5-bytes")
+            # The compiler "takes a while", and the source moves under it.
+            path.write_text(
+                path.read_text(encoding="utf-8") + "\n// edited mid-compile\n",
+                encoding="utf-8",
+            )
+            return ex5_path
+
+        with pytest.raises(StaleCompiledArtifactError, match="while it was being compiled"):
+            verify_compile(
+                workspace,
+                _make_deps(compile_fn=_compile_that_edits_the_source),
+                design_id="design-compile-race-01",
+            )
+
+        assert not _receipt_exists(mq5_path)
+
+    def test_binary_replaced_during_the_diagnostic_backtest_is_refused(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """`freeze_and_mint` hashed the artifacts once, then ran a full
+        diagnostic backtest, then minted the digest captured BEFORE that
+        backtest -- so the value bound to the candidate forever could
+        describe bytes that no longer existed."""
+        design = _design(strategy_id="mint-race-01")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="design-mint-race-01"
+        )
+        workspace = _verification_workspace(conn, tmp_path)
+        ex5_path = (
+            tmp_path / "generation" / "design-mint-race-01" / "Experts"
+            / f"{design.strategy_id}.ex5"
+        )
+
+        assert verify_compile(workspace, _make_deps(), design_id="design-mint-race-01")["ok"]
+
+        def _backtest_that_swaps_the_binary(path: Path) -> str:
+            path.write_bytes(b"different-bytes-entirely")
+            return _DEFAULT_DIAGNOSTIC_LOG
+
+        before_candidates = conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
+
+        with pytest.raises(StaleCompiledArtifactError):
+            freeze_and_mint(
+                workspace,
+                _make_deps(diagnostic_fn=_backtest_that_swaps_the_binary),
+                design_id="design-mint-race-01",
+                campaign_id=campaign.campaign_id,
+                candidate_id="cand-mint-race-01",
+                generation=1,
+                complexity_score=1.0,
+                now_utc="2020-02-02T00:00:00Z",
+                usage_fn=_usage_fn,
+            )
+
+        assert conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0] == before_candidates
+        assert ex5_path.read_bytes() == b"different-bytes-entirely"
+
+
+def _receipt_exists(mq5_path: Path) -> bool:
+    return (mq5_path.parent.parent / ".rtb-verification" / "compile-receipt.json").is_file()
