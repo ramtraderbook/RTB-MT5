@@ -372,10 +372,11 @@ class TestFieldSpecificValidation:
 
 class TestAcceptanceExampleAdditiveExtension:
     """Slice 3 (change `rtb-flow-generation-front`, design-slice3.md §
-    "Model extension") -- `AcceptanceExample` gains three optional
-    fields. Every EXISTING Slice 1 prose-only construction (the fixture
-    used throughout this file) must stay unchanged and green (regression
-    pin); new cases below cover the additive fields."""
+    "Model extension") -- `AcceptanceExample` gains four optional
+    fields (the fourth, `condition_tolerances`, added by the fix round,
+    audit finding G2.4). Every EXISTING Slice 1 prose-only construction
+    (the fixture used throughout this file) must stay unchanged and
+    green (regression pin); new cases below cover the additive fields."""
 
     def test_existing_prose_only_construction_is_unchanged(self) -> None:
         example = AcceptanceExample(example_id="ex1", given="a given", expect="an expect")
@@ -385,6 +386,7 @@ class TestAcceptanceExampleAdditiveExtension:
         assert example.conditions is None
         assert example.expected_long_signal is None
         assert example.expected_short_signal is None
+        assert example.condition_tolerances is None
         assert example.is_structured is False
 
     def test_structured_example_round_trips_with_all_three_fields_set(self) -> None:
@@ -433,6 +435,161 @@ class TestAcceptanceExampleAdditiveExtension:
         )
         rebuilt = AcceptanceExample.model_validate_json(example.model_dump_json())
         assert rebuilt == example
+
+
+class TestAcceptanceExampleConditionTolerancesExtension:
+    """Audit finding G2.4: `AcceptanceExample.condition_tolerances`
+    (design-slice3.md § "Condition-matching tolerance") -- an optional,
+    per-condition-key explicit match-tolerance override, additive and
+    keyed identically to `conditions`."""
+
+    def test_round_trips_with_conditions(self) -> None:
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"rsi": 27.0, "close": 1.085},
+            expected_long_signal=True,
+            condition_tolerances={"close": 0.0005},
+        )
+        assert example.condition_tolerances == {"close": 0.0005}
+
+    def test_json_round_trip(self) -> None:
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"close": 1.085},
+            expected_long_signal=True,
+            condition_tolerances={"close": 0.0005},
+        )
+        rebuilt = AcceptanceExample.model_validate_json(example.model_dump_json())
+        assert rebuilt == example
+
+    def test_set_without_conditions_is_rejected(self) -> None:
+        with pytest.raises(ValidationError):
+            AcceptanceExample(
+                example_id="ex1",
+                given="g",
+                expect="e",
+                condition_tolerances={"close": 0.0005},
+            )
+
+    def test_key_not_present_in_conditions_is_rejected(self) -> None:
+        with pytest.raises(ValidationError):
+            AcceptanceExample(
+                example_id="ex1",
+                given="g",
+                expect="e",
+                conditions={"rsi": 27.0},
+                expected_long_signal=True,
+                condition_tolerances={"close": 0.0005},
+            )
+
+    def test_empty_dict_is_rejected(self) -> None:
+        with pytest.raises(ValidationError):
+            AcceptanceExample(
+                example_id="ex1",
+                given="g",
+                expect="e",
+                conditions={"rsi": 27.0},
+                expected_long_signal=True,
+                condition_tolerances={},
+            )
+
+    def test_non_positive_value_is_rejected(self) -> None:
+        with pytest.raises(ValidationError):
+            AcceptanceExample(
+                example_id="ex1",
+                given="g",
+                expect="e",
+                conditions={"rsi": 27.0},
+                expected_long_signal=True,
+                condition_tolerances={"rsi": 0.0},
+            )
+
+    def test_negative_value_is_rejected(self) -> None:
+        with pytest.raises(ValidationError):
+            AcceptanceExample(
+                example_id="ex1",
+                given="g",
+                expect="e",
+                conditions={"rsi": 27.0},
+                expected_long_signal=True,
+                condition_tolerances={"rsi": -0.5},
+            )
+
+    def test_bool_value_is_rejected(self) -> None:
+        with pytest.raises(ValidationError):
+            AcceptanceExample(
+                example_id="ex1",
+                given="g",
+                expect="e",
+                conditions={"rsi": 27.0},
+                expected_long_signal=True,
+                condition_tolerances={"rsi": True},
+            )
+
+    def test_none_stays_valid_alongside_structured_conditions(self) -> None:
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"rsi": 27.0},
+            expected_long_signal=True,
+        )
+        assert example.condition_tolerances is None
+
+
+class TestAcceptanceExampleConditionToleranceCeiling:
+    """Audit finding F6 (Judgment Day round 2): an explicit
+    `condition_tolerances` value used to have NO upper bound at all --
+    `condition_tolerances={"rsi": 1000.0}` matched literally any
+    observed reading, reopening the exact "a wrong reading reads as a
+    match" hole `rtb.flow.semantics`'s own default-tolerance ceiling
+    (`_CONDITION_MAXIMUM_TOLERANCE`, 1.0) exists to close. This shape
+    gate rejects a value that would loosen matching beyond that ceiling
+    at construction time -- the abusive design in the audit finding can
+    no longer even be REGISTERED."""
+
+    def test_value_exceeding_the_ceiling_is_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="must not exceed"):
+            AcceptanceExample(
+                example_id="ex1",
+                given="g",
+                expect="e",
+                conditions={"rsi": 27.0},
+                expected_long_signal=True,
+                condition_tolerances={"rsi": 1000.0},
+            )
+
+    def test_value_exactly_at_the_ceiling_is_accepted(self) -> None:
+        """Boundary control: the ceiling itself (1.0) is a legal value --
+        only values ABOVE it are rejected."""
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"rsi": 27.0},
+            expected_long_signal=True,
+            condition_tolerances={"rsi": 1.0},
+        )
+        assert example.condition_tolerances == {"rsi": 1.0}
+
+    def test_legitimate_tightening_value_below_the_ceiling_is_still_accepted(self) -> None:
+        """Control: the legitimate use case (a design stating it needs
+        TIGHTER precision than the default provides) must keep working
+        unmodified -- only an abusive WIDENING past the ceiling is newly
+        rejected."""
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"rsi": 70.0},
+            expected_long_signal=True,
+            condition_tolerances={"rsi": 0.01},
+        )
+        assert example.condition_tolerances == {"rsi": 0.01}
 
 
 class TestTraceabilityEntryAdditiveExtension:

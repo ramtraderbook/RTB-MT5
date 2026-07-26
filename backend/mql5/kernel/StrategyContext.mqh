@@ -19,7 +19,13 @@
 // log()` refuses evidence emitted by a kernel copy whose version does
 // not match the one pinned in the workspace, which is exactly how a
 // stale copy is prevented from being trusted.
-#define RTB_KERNEL_VERSION "1.1.0"
+// 1.2.0 -- audit finding G2.2: SignalLogger.mqh's `Signal_Log()` now
+// appends a fixed `end=1` sentinel as the LAST segment of every emitted
+// payload, and `rtb.flow.diagnostics.parse_diagnostic_log()` requires
+// it -- the diagnostic-log WIRE FORMAT changed (a truncated line that
+// used to shape-match is now rejected), so the version moves with it
+// for the same reason 1.1.0 did.
+#define RTB_KERNEL_VERSION "1.2.0"
 
 //+------------------------------------------------------------------+
 //| SStrategyContext -- one instance per generated EA, built once in  |

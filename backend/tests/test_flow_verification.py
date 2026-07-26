@@ -31,6 +31,7 @@ from rtb.flow.errors import (
     DesignNotDraftedError,
     DesignNotFoundError,
     DiagnosticParseError,
+    KernelIntegrityError,
     SourceArtifactMissingError,
     StaleCompiledArtifactError,
     WorkspacePathError,
@@ -86,7 +87,7 @@ _STATIC_BAD_SOURCE = _read_fixture("bad_newbar_gate.mq5")
 
 _DEFAULT_DIAGNOSTIC_LOG = (
     f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;signal=none;"
-    "own_count=0;max_positions=1;lot=0.00"
+    "own_count=0;max_positions=1;lot=0.00;end=1"
 )
 
 _USAGE = CampaignUsage(
@@ -204,7 +205,7 @@ def _refuting_diagnostic_log() -> str:
     -> overall `SemanticOutcome.REFUTED`."""
     return (
         f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;signal=short;"
-        "own_count=0;max_positions=1;lot=0.10;fast_ma=1.2345"
+        "own_count=0;max_positions=1;lot=0.10;fast_ma=1.2345;end=1"
     )
 
 
@@ -214,7 +215,7 @@ def _verifying_diagnostic_log() -> str:
     `SemanticOutcome.VERIFIED`."""
     return (
         f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;signal=long;"
-        "own_count=0;max_positions=1;lot=0.10;fast_ma=1.2345"
+        "own_count=0;max_positions=1;lot=0.10;fast_ma=1.2345;end=1"
     )
 
 
@@ -224,7 +225,7 @@ def _inconclusive_diagnostic_log() -> str:
     `SemanticOutcome.INCONCLUSIVE`."""
     return (
         f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;signal=long;"
-        "own_count=0;max_positions=1;lot=0.10;fast_ma=9.9999"
+        "own_count=0;max_positions=1;lot=0.10;fast_ma=9.9999;end=1"
     )
 
 
@@ -589,13 +590,19 @@ class TestFreezeAndMintSuccess:
     def test_success_mints_generated_candidate_and_finalizes_design(
         self, conn: sqlite3.Connection, tmp_path: Path
     ) -> None:
-        design = _design(strategy_id="freeze-success-01")
+        # G2.3: `freeze_and_mint` now REJECTS `SemanticOutcome.
+        # NOT_APPLICABLE` (a prose-only design has zero behavioral
+        # evidence), so a genuine minting-success test must use a
+        # STRUCTURED design plus a diagnostic log that actually VERIFIES
+        # it -- a prose-only `_design()` + the default log can no longer
+        # reach `status == "minted"`.
+        design = _structured_design(strategy_id="freeze-success-01")
         campaign = _register_and_author(
             conn, tmp_path, design=design, design_id="design-freeze-success-01"
         )
         _write_fake_ex5(tmp_path, "design-freeze-success-01", design.strategy_id)
         workspace = _verification_workspace(conn, tmp_path)
-        deps = _make_deps()
+        deps = _make_deps(diagnostic_fn=lambda ex5_path: _verifying_diagnostic_log())
 
         result = freeze_and_mint(
             workspace,
@@ -880,7 +887,12 @@ class TestFreezeAndMintFailPathsMintNothing:
     def test_campaign_not_active_raises_campaign_closed_error(
         self, conn: sqlite3.Connection, tmp_path: Path
     ) -> None:
-        design = _design(strategy_id="freeze-campaign-closed-01")
+        # G2.3: the semantic gate now runs (and must PASS, via a
+        # structured/verifying design+log) before `freeze_and_mint` ever
+        # reaches the campaign-state check this test exercises -- a
+        # prose-only design's `NOT_APPLICABLE` result would otherwise be
+        # rejected at the semantic stage first, never reaching here.
+        design = _structured_design(strategy_id="freeze-campaign-closed-01")
         campaign = _register_and_author(
             conn, tmp_path, design=design, design_id="design-freeze-campaign-closed-01"
         )
@@ -890,7 +902,7 @@ class TestFreezeAndMintFailPathsMintNothing:
         )
         conn.commit()
         workspace = _verification_workspace(conn, tmp_path)
-        deps = _make_deps()
+        deps = _make_deps(diagnostic_fn=lambda ex5_path: _verifying_diagnostic_log())
 
         with pytest.raises(CampaignClosedError):
             freeze_and_mint(
@@ -911,13 +923,17 @@ class TestFreezeAndMintFailPathsMintNothing:
     def test_limit_exceeded_raises_campaign_limit_exceeded_error(
         self, conn: sqlite3.Connection, tmp_path: Path
     ) -> None:
-        design = _design(strategy_id="freeze-limit-exceeded-01")
+        # G2.3: same reasoning as `test_campaign_not_active_raises_
+        # campaign_closed_error` above -- the semantic gate must PASS
+        # (structured design + verifying log) to reach the usage/limit
+        # check this test exercises.
+        design = _structured_design(strategy_id="freeze-limit-exceeded-01")
         campaign = _register_and_author(
             conn, tmp_path, design=design, design_id="design-freeze-limit-exceeded-01"
         )
         _write_fake_ex5(tmp_path, "design-freeze-limit-exceeded-01", design.strategy_id)
         workspace = _verification_workspace(conn, tmp_path)
-        deps = _make_deps()
+        deps = _make_deps(diagnostic_fn=lambda ex5_path: _verifying_diagnostic_log())
 
         def _over_limit_usage_fn(campaign: Campaign, design: StrategyDesign) -> CampaignUsage:
             return CampaignUsage(
@@ -1053,9 +1069,11 @@ class TestFreezeAndMintDeterminism:
     def test_identical_ex5_bytes_yield_identical_code_sha256(
         self, conn: sqlite3.Connection, tmp_path: Path
     ) -> None:
+        # G2.3: both designs must reach `status == "minted"`, which now
+        # requires a structured design plus a verifying diagnostic log.
         campaign = _make_campaign(conn, campaign_id="camp-determinism")
 
-        design_a = _design(strategy_id="determinism-a")
+        design_a = _structured_design(strategy_id="determinism-a")
         _register_and_author(
             conn, tmp_path, design=design_a, design_id="design-determinism-a", campaign=campaign
         )
@@ -1063,7 +1081,7 @@ class TestFreezeAndMintDeterminism:
             tmp_path, "design-determinism-a", design_a.strategy_id, content=b"fixed-bytes-123"
         )
 
-        design_b = _design(strategy_id="determinism-b")
+        design_b = _structured_design(strategy_id="determinism-b")
         _register_and_author(
             conn, tmp_path, design=design_b, design_id="design-determinism-b", campaign=campaign
         )
@@ -1072,7 +1090,7 @@ class TestFreezeAndMintDeterminism:
         )
 
         workspace = _verification_workspace(conn, tmp_path)
-        deps = _make_deps()
+        deps = _make_deps(diagnostic_fn=lambda ex5_path: _verifying_diagnostic_log())
 
         result_a = freeze_and_mint(
             workspace,
@@ -1158,13 +1176,15 @@ class TestFreezeAndMintUnknownCampaign:
     def test_unknown_campaign_id_raises_campaign_not_found_error(
         self, conn: sqlite3.Connection, tmp_path: Path
     ) -> None:
-        design = _design(strategy_id="freeze-unknown-campaign-01")
+        # G2.3: the semantic gate must PASS to reach the campaign-lookup
+        # this test exercises -- structured design + verifying log.
+        design = _structured_design(strategy_id="freeze-unknown-campaign-01")
         _register_and_author(
             conn, tmp_path, design=design, design_id="design-freeze-unknown-campaign-01"
         )
         _write_fake_ex5(tmp_path, "design-freeze-unknown-campaign-01", design.strategy_id)
         workspace = _verification_workspace(conn, tmp_path)
-        deps = _make_deps()
+        deps = _make_deps(diagnostic_fn=lambda ex5_path: _verifying_diagnostic_log())
         before_candidates = conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
 
         with pytest.raises(CampaignNotFoundError):
@@ -1193,12 +1213,14 @@ class TestFreezeAndMintStaleCompiledArtifact:
     CURRENT `.mq5` source."""
 
     def test_compile_then_freeze_succeeds(self, conn: sqlite3.Connection, tmp_path: Path) -> None:
-        design = _design(strategy_id="freeze-stale-happy-01")
+        # G2.3: `status == "minted"` now requires a structured design
+        # plus a verifying diagnostic log.
+        design = _structured_design(strategy_id="freeze-stale-happy-01")
         campaign = _register_and_author(
             conn, tmp_path, design=design, design_id="design-freeze-stale-happy-01"
         )
         workspace = _verification_workspace(conn, tmp_path)
-        deps = _make_deps()
+        deps = _make_deps(diagnostic_fn=lambda ex5_path: _verifying_diagnostic_log())
 
         compile_result = verify_compile(workspace, deps, design_id="design-freeze-stale-happy-01")
         assert compile_result["ok"] is True
@@ -1438,8 +1460,14 @@ class TestArtifactsAreRehashedAtEveryBoundary:
         """`freeze_and_mint` hashed the artifacts once, then ran a full
         diagnostic backtest, then minted the digest captured BEFORE that
         backtest -- so the value bound to the candidate forever could
-        describe bytes that no longer existed."""
-        design = _design(strategy_id="mint-race-01")
+        describe bytes that no longer existed.
+
+        G2.3: uses a STRUCTURED design + a genuinely VERIFYING log so the
+        semantic gate passes and this race is reached at all -- a
+        prose-only design's `NOT_APPLICABLE` result would otherwise be
+        rejected at the semantic stage, before ever reaching the final
+        rehash check this test is actually about."""
+        design = _structured_design(strategy_id="mint-race-01")
         campaign = _register_and_author(
             conn, tmp_path, design=design, design_id="design-mint-race-01"
         )
@@ -1453,7 +1481,7 @@ class TestArtifactsAreRehashedAtEveryBoundary:
 
         def _backtest_that_swaps_the_binary(path: Path) -> str:
             path.write_bytes(b"different-bytes-entirely")
-            return _DEFAULT_DIAGNOSTIC_LOG
+            return _verifying_diagnostic_log()
 
         before_candidates = conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
 
@@ -1476,3 +1504,309 @@ class TestArtifactsAreRehashedAtEveryBoundary:
 
 def _receipt_exists(mq5_path: Path) -> bool:
     return (mq5_path.parent.parent / ".rtb-verification" / "compile-receipt.json").is_file()
+
+
+class TestFreezeAndMintRejectsNotApplicable:
+    """Audit finding G2.3: `freeze_and_mint` used to reject only
+    `REFUTED`/`INCONCLUSIVE`, so a design whose acceptance examples were
+    ALL prose-only (`SemanticOutcome.NOT_APPLICABLE` -- zero structured
+    examples, hence zero behavioral evidence ever observed) minted
+    freely. The lattice in `rtb.flow.semantics` and `verify_semantic`'s
+    own advisory reporting are BOTH unchanged -- only this mint gate now
+    additionally refuses."""
+
+    def test_prose_only_design_with_zero_records_is_rejected_at_the_mint_gate(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="freeze-not-applicable-01")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="design-freeze-not-applicable-01"
+        )
+        _write_fake_ex5(tmp_path, "design-freeze-not-applicable-01", design.strategy_id)
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+        before_candidates = conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
+
+        result = freeze_and_mint(
+            workspace,
+            deps,
+            design_id="design-freeze-not-applicable-01",
+            campaign_id=campaign.campaign_id,
+            candidate_id="cand-freeze-not-applicable-01",
+            generation=1,
+            complexity_score=1.0,
+            now_utc="2020-02-02T00:00:00Z",
+            usage_fn=_usage_fn,
+        )
+
+        assert result["status"] == "rejected"
+        assert result["stage"] == "semantic"
+        assert result["outcome"] == "NOT_APPLICABLE"
+        assert "message" in result
+        assert "machine-checkable acceptance example" in result["message"]
+        record = StrategyDesignRepository(conn).get("design-freeze-not-applicable-01")
+        assert record.status == "DRAFTED"
+        after_candidates = conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
+        assert after_candidates == before_candidates
+
+    def test_verify_semantic_still_reports_not_applicable_honestly(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """Control: `verify_semantic`, called on its own as the ADVISORY
+        tool, keeps reporting `NOT_APPLICABLE` unchanged -- the lattice
+        in `rtb.flow.semantics` was NOT touched by this fix; only the
+        mint gate above was."""
+        design = _design(strategy_id="verify-semantic-not-applicable-01")
+        _register_and_author(
+            conn, tmp_path, design=design, design_id="design-verify-semantic-not-applicable-01"
+        )
+        _write_fake_ex5(
+            tmp_path, "design-verify-semantic-not-applicable-01", design.strategy_id
+        )
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+
+        result = verify_semantic(
+            workspace, deps, design_id="design-verify-semantic-not-applicable-01"
+        )
+
+        assert result["outcome"] == "NOT_APPLICABLE"
+
+    def test_structured_design_that_verifies_still_mints(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """Control: a structured design with at least one VERIFIED
+        example still mints -- this fix rejects `NOT_APPLICABLE`
+        specifically, never a genuine `VERIFIED` outcome."""
+        design = _structured_design(strategy_id="freeze-not-applicable-control-01")
+        campaign = _register_and_author(
+            conn,
+            tmp_path,
+            design=design,
+            design_id="design-freeze-not-applicable-control-01",
+        )
+        _write_fake_ex5(
+            tmp_path, "design-freeze-not-applicable-control-01", design.strategy_id
+        )
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps(diagnostic_fn=lambda ex5_path: _verifying_diagnostic_log())
+
+        result = freeze_and_mint(
+            workspace,
+            deps,
+            design_id="design-freeze-not-applicable-control-01",
+            campaign_id=campaign.campaign_id,
+            candidate_id="cand-freeze-not-applicable-control-01",
+            generation=1,
+            complexity_score=1.0,
+            now_utc="2020-02-02T00:00:00Z",
+            usage_fn=_usage_fn,
+        )
+
+        assert result["status"] == "minted"
+
+
+class TestKernelIntegrityReVerifiedByEveryVerifyFunction:
+    """Audit finding G3.1: `verify_semantic` read `RTB_KERNEL_VERSION`
+    from the workspace's own copied `Include/RTB/StrategyContext.mqh`
+    and evaluated SIGNAL_EVAL evidence against it WITHOUT ever proving
+    that copy matched `kernel_root`'s source of truth -- only
+    `verify_compile`/`freeze_and_mint` called `_verify_kernel_integrity`.
+    Every verify function must now re-verify BEFORE doing its own work."""
+
+    def _tamper_with_copied_kernel_file(
+        self, tmp_path: Path, design_id: str, *, filename: str = "RiskSizing.mqh"
+    ) -> None:
+        copied_path = tmp_path / "generation" / design_id / "Include" / "RTB" / filename
+        copied_path.write_text(
+            copied_path.read_text(encoding="utf-8") + "\n// tampered\n", encoding="utf-8"
+        )
+
+    def test_verify_semantic_raises_on_a_tampered_kernel_copy(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="vsem-kernel-tamper-01")
+        _register_and_author(
+            conn, tmp_path, design=design, design_id="design-vsem-kernel-tamper-01"
+        )
+        _write_fake_ex5(tmp_path, "design-vsem-kernel-tamper-01", design.strategy_id)
+        self._tamper_with_copied_kernel_file(tmp_path, "design-vsem-kernel-tamper-01")
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+
+        with pytest.raises(KernelIntegrityError):
+            verify_semantic(workspace, deps, design_id="design-vsem-kernel-tamper-01")
+
+    def test_verify_static_raises_on_a_tampered_kernel_copy(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="vs-kernel-tamper-01")
+        _register_and_author(conn, tmp_path, design=design, design_id="design-vs-kernel-tamper-01")
+        self._tamper_with_copied_kernel_file(tmp_path, "design-vs-kernel-tamper-01")
+        workspace = _verification_workspace(conn, tmp_path)
+
+        with pytest.raises(KernelIntegrityError):
+            verify_static(workspace, design_id="design-vs-kernel-tamper-01")
+
+    def test_verify_smoke_raises_on_a_tampered_kernel_copy(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="vsm-kernel-tamper-01")
+        _register_and_author(conn, tmp_path, design=design, design_id="design-vsm-kernel-tamper-01")
+        _write_fake_ex5(tmp_path, "design-vsm-kernel-tamper-01", design.strategy_id)
+        self._tamper_with_copied_kernel_file(tmp_path, "design-vsm-kernel-tamper-01")
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+
+        with pytest.raises(KernelIntegrityError):
+            verify_smoke(workspace, deps, design_id="design-vsm-kernel-tamper-01")
+
+    def test_untampered_kernel_copy_still_lets_every_verify_function_succeed(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """Control: an untampered kernel copy (the ordinary case every
+        other test in this file exercises) must keep every verify
+        function working unchanged."""
+        design = _structured_design(strategy_id="kernel-untampered-01")
+        _register_and_author(
+            conn, tmp_path, design=design, design_id="design-kernel-untampered-01"
+        )
+        _write_fake_ex5(tmp_path, "design-kernel-untampered-01", design.strategy_id)
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps(diagnostic_fn=lambda ex5_path: _verifying_diagnostic_log())
+
+        static_result = verify_static(workspace, design_id="design-kernel-untampered-01")
+        smoke_result = verify_smoke(workspace, deps, design_id="design-kernel-untampered-01")
+        assert static_result["passed"] is True
+        assert smoke_result["passed"] is True
+        assert (
+            verify_semantic(workspace, deps, design_id="design-kernel-untampered-01")["outcome"]
+            == "VERIFIED"
+        )
+
+
+class TestSourceSymlinkRefusedByStaticAndFreeze:
+    """Audit finding G5.2: `verify_compile` already refuses a symlinked
+    `.ex5`, but `verify_static`/`freeze_and_mint` only called `is_file()`
+    on the `.mq5`, which FOLLOWS a symlink -- so the statically analysed
+    text and the receipt-bound source digest could come from outside the
+    containment boundary this module's docstring claims to enforce."""
+
+    def _replace_source_with_symlink(
+        self, tmp_path: Path, design_id: str, strategy_id: str
+    ) -> Path:
+        mq5_path = tmp_path / "generation" / design_id / "Experts" / f"{strategy_id}.mq5"
+        target = tmp_path / "outside-containment.mq5"
+        target.write_text(_GOOD_SOURCE, encoding="utf-8")
+        mq5_path.unlink()
+        try:
+            mq5_path.symlink_to(target)
+        except OSError as exc:
+            pytest.skip(f"symlink unavailable: {exc}")
+        return mq5_path
+
+    def test_verify_static_refuses_a_symlinked_mq5(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="vs-symlink-01")
+        _register_and_author(conn, tmp_path, design=design, design_id="design-vs-symlink-01")
+        self._replace_source_with_symlink(tmp_path, "design-vs-symlink-01", design.strategy_id)
+        workspace = _verification_workspace(conn, tmp_path)
+
+        with pytest.raises(SourceArtifactMissingError):
+            verify_static(workspace, design_id="design-vs-symlink-01")
+
+    def test_freeze_and_mint_refuses_a_symlinked_mq5(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="freeze-symlink-01")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="design-freeze-symlink-01"
+        )
+        _write_fake_ex5(tmp_path, "design-freeze-symlink-01", design.strategy_id)
+        self._replace_source_with_symlink(tmp_path, "design-freeze-symlink-01", design.strategy_id)
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+
+        with pytest.raises(SourceArtifactMissingError):
+            freeze_and_mint(
+                workspace,
+                deps,
+                design_id="design-freeze-symlink-01",
+                campaign_id=campaign.campaign_id,
+                candidate_id="cand-freeze-symlink-01",
+                generation=1,
+                complexity_score=1.0,
+                now_utc="2020-02-02T00:00:00Z",
+                usage_fn=_usage_fn,
+            )
+
+
+class TestSymlinkRefusedByCompileSmokeAndSemantic:
+    """Audit finding F7 (Judgment Day round 2): `verify_static`/
+    `freeze_and_mint` already refused a symlinked `.mq5` (audit finding
+    G5.2), and `verify_compile` already refused a symlinked `.ex5`
+    OUTPUT -- but `verify_compile`'s own `.mq5` INPUT check, and
+    `verify_smoke`/`verify_semantic`'s `.ex5` INPUT checks, were all a
+    bare `is_file()`, which FOLLOWS a symlink. This closes all three."""
+
+    def _replace_source_with_symlink(
+        self, tmp_path: Path, design_id: str, strategy_id: str
+    ) -> Path:
+        mq5_path = tmp_path / "generation" / design_id / "Experts" / f"{strategy_id}.mq5"
+        target = tmp_path / "outside-containment-compile.mq5"
+        target.write_text(_GOOD_SOURCE, encoding="utf-8")
+        mq5_path.unlink()
+        try:
+            mq5_path.symlink_to(target)
+        except OSError as exc:
+            pytest.skip(f"symlink unavailable: {exc}")
+        return mq5_path
+
+    def _replace_ex5_with_symlink(self, tmp_path: Path, design_id: str, strategy_id: str) -> Path:
+        ex5_path = _ex5_path_for(tmp_path, design_id, strategy_id)
+        target = tmp_path / "outside-containment.ex5"
+        target.write_bytes(b"outside-containment-ex5-bytes")
+        if ex5_path.is_file():
+            ex5_path.unlink()
+        try:
+            ex5_path.symlink_to(target)
+        except OSError as exc:
+            pytest.skip(f"symlink unavailable: {exc}")
+        return ex5_path
+
+    def test_verify_compile_refuses_a_symlinked_mq5(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="vc-symlink-01")
+        _register_and_author(conn, tmp_path, design=design, design_id="design-vc-symlink-01")
+        self._replace_source_with_symlink(tmp_path, "design-vc-symlink-01", design.strategy_id)
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+
+        with pytest.raises(SourceArtifactMissingError):
+            verify_compile(workspace, deps, design_id="design-vc-symlink-01")
+
+    def test_verify_smoke_refuses_a_symlinked_ex5(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="vsmoke-symlink-01")
+        _register_and_author(conn, tmp_path, design=design, design_id="design-vsmoke-symlink-01")
+        self._replace_ex5_with_symlink(tmp_path, "design-vsmoke-symlink-01", design.strategy_id)
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+
+        with pytest.raises(CompiledArtifactMissingError):
+            verify_smoke(workspace, deps, design_id="design-vsmoke-symlink-01")
+
+    def test_verify_semantic_refuses_a_symlinked_ex5(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="vsem-symlink-01")
+        _register_and_author(conn, tmp_path, design=design, design_id="design-vsem-symlink-01")
+        self._replace_ex5_with_symlink(tmp_path, "design-vsem-symlink-01", design.strategy_id)
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+
+        with pytest.raises(CompiledArtifactMissingError):
+            verify_semantic(workspace, deps, design_id="design-vsem-symlink-01")

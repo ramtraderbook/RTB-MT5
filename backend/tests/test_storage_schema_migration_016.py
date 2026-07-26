@@ -34,7 +34,19 @@ _LIMITS = {
 # together under any edit, so the test can never fail and pins nothing.
 # A security-hardening migration is exactly the text that most needs a
 # real pin against silent mutation.
-_MIGRATION_016_GOLDEN_SHA256 = "92a5888639ffea85e5847d7f1dc71dd001670bb232c8122035cee5166c00343a"
+#
+# Deliberately re-pinned (Judgment Day round 2, audit finding F9): the
+# trigger comment justifying `strategy_designs_design_json_immutable`
+# claimed weakening `acceptance_examples` to prose-only "turns the
+# semantic verdict into NOT_APPLICABLE, which the mint gate accepts" --
+# no longer true after audit finding F8 closed that gate (both
+# `freeze_and_mint` and `run_generation_loop`'s own SEMANTIC stage now
+# refuse `NOT_APPLICABLE`). This is the one sanctioned exception to "pin
+# against silent mutation": a DELIBERATE, reviewed correction of a
+# comment that had become factually wrong, not a silent drift -- the
+# trigger's own SQL (`CREATE TRIGGER ... BEGIN SELECT RAISE(ABORT, ...)
+# END;`) is UNCHANGED, only the prose above it was corrected.
+_MIGRATION_016_GOLDEN_SHA256 = "e8e5205264b82d10a499f046cec922708464ff99080de6795be6439031f521c3"
 
 
 @pytest.fixture

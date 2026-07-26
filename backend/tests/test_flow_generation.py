@@ -48,16 +48,21 @@ from tests.conftest import read_kernel_version
 
 # A minimal SIGNAL_EVAL diagnostic log whose semantic evaluation is
 # always NOT_APPLICABLE for `_design()`'s prose-only acceptance example
-# (Slice 3, design-slice3.md § "Verdict lattice") -- the pre-Slice-3
-# expected loop outcome (structural/compile/static/smoke gating only)
-# stays reachable unmodified once the SEMANTIC stage exists: zero
-# structured examples means every example degrades to UNCHECKED, so
-# SemanticOutcome.NOT_APPLICABLE always lets the attempt proceed.
+# (Slice 3, design-slice3.md § "Verdict lattice") -- zero structured
+# examples means every example degrades to UNCHECKED, so
+# `SemanticOutcome.NOT_APPLICABLE` is always the result. USE ONLY where a
+# test never reaches the SEMANTIC stage (a STRUCTURAL/COMPILE/STATIC/
+# SMOKE-stage failure returns before SEMANTIC ever runs): since audit
+# finding F8 (Judgment Day round 2), `NOT_APPLICABLE` is now
+# repair-worthy exactly like `REFUTED`/`INCONCLUSIVE` (it no longer lets
+# an attempt reach `GENERATED`) -- a test proving a genuine SEMANTIC-stage
+# success must use `_structured_design()` plus a diagnostic log that
+# actually VERIFIES instead of this fixture.
 _KERNEL_VERSION = read_kernel_version()
 
 _DEFAULT_DIAGNOSTIC_LOG = (
     f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;signal=none;"
-    "own_count=0;max_positions=1;lot=0.00"
+    "own_count=0;max_positions=1;lot=0.00;end=1"
 )
 
 
@@ -194,6 +199,13 @@ def _make_signal_eval_line(
     )
     for key, value in (conditions or {}).items():
         payload += f";{key}={value}"
+    # G2.2 (`rtb.flow.diagnostics` wire-format bump, `RTB_KERNEL_VERSION`
+    # 1.1.0 -> 1.2.0): every emitted line now MUST carry the trailing
+    # `end=1` sentinel as its last `;`-delimited segment, or
+    # `parse_diagnostic_log()` raises `DiagnosticParseError` -- this fake
+    # line-builder mirrors what the real `Signal_Log()` kernel helper
+    # appends to every line it emits.
+    payload += ";end=1"
     return f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|{payload}"
 
 
@@ -399,18 +411,28 @@ class TestScaffoldRemovesStaleExpertsArtifacts:
 
 class TestGenerationLoopSuccessPath:
     def test_first_attempt_success(self, tmp_path: Path) -> None:
+        # Audit finding F8 (Judgment Day round 2): `_design()`'s prose-
+        # only acceptance example always evaluates to `NOT_APPLICABLE`,
+        # which the SEMANTIC gate no longer treats as success (see
+        # `TestSemanticStageNotApplicableNowGatesLikeMint` below) -- a
+        # genuine "first attempt reaches GENERATED" proof now needs a
+        # design/diagnostic pair that actually reaches `VERIFIED`.
+        design = _structured_design()
         generator = _FakeGenerator([_GOOD_SOURCE])
         compiler = _FakeCompiler([True])
         smoke = _FakeSmoke([SmokeReport(passed=True, trades=5)])
+        diagnostic = _FakeDiagnostic(
+            [_make_signal_eval_line(conditions={"fast_ma": 1.2345}, signal="long")]
+        )
         deps = GenerationDeps(
             generate_mq5_fn=generator,
             compile_fn=compiler,
             smoke_fn=smoke,
-            diagnostic_backtest_fn=_default_diagnostic_fn,
+            diagnostic_backtest_fn=diagnostic,
         )
 
         result = run_generation_loop(
-            _design(),
+            design,
             "cand-success",
             deps,
             _GENEROUS_LIMITS,
@@ -563,14 +585,25 @@ class TestGenerationLoopExhaustion:
 
 class TestFeedbackThreading:
     def test_second_attempt_receives_first_attempts_feedback(self, tmp_path: Path) -> None:
+        # Audit finding F8 (Judgment Day round 2): `_design()`'s prose-
+        # only acceptance example always evaluates to `NOT_APPLICABLE`,
+        # which would now ALSO consume a SEMANTIC repair on attempt 2,
+        # breaking this test's own "exactly one feedback entry, from
+        # COMPILE" assertion below for reasons unrelated to what this
+        # test actually covers -- a structured design whose diagnostic
+        # log VERIFIES keeps the SEMANTIC stage out of the picture.
+        design = _structured_design()
         generator = _FakeGenerator([_GOOD_SOURCE, _GOOD_SOURCE])
         compiler = _FakeCompiler([CompileError("first attempt fails"), True])
         smoke = _FakeSmoke([SmokeReport(passed=True, trades=5)])
+        diagnostic = _FakeDiagnostic(
+            [_make_signal_eval_line(conditions={"fast_ma": 1.2345}, signal="long")]
+        )
         deps = GenerationDeps(
             generate_mq5_fn=generator,
             compile_fn=compiler,
             smoke_fn=smoke,
-            diagnostic_backtest_fn=_default_diagnostic_fn,
+            diagnostic_backtest_fn=diagnostic,
         )
         limits = GenerationLimits(
             max_code_attempts=10,
@@ -581,7 +614,7 @@ class TestFeedbackThreading:
         )
 
         result = run_generation_loop(
-            _design(),
+            design,
             "cand-feedback",
             deps,
             limits,
@@ -869,9 +902,12 @@ class TestFailedManifestCarriesStageEvidence:
 
 
 class TestSemanticStageSuccessPath:
-    """Task 7.1-7.2 -- both `VERIFIED` and `NOT_APPLICABLE` outcomes let
-    the attempt proceed to `GENERATED`, and `traceability.json` is
-    written well-formed on the success path."""
+    """Task 7.1-7.2 -- `VERIFIED` lets the attempt proceed to `GENERATED`,
+    and `traceability.json` is written well-formed on the success path.
+    (Originally `VERIFIED` AND `NOT_APPLICABLE` both proceeded to
+    success; audit finding F8, Judgment Day round 2, moved
+    `NOT_APPLICABLE` to `TestSemanticStageNotApplicableNowGatesLikeMint`
+    below -- see that class's docstring for why.)"""
 
     def test_verified_outcome_reaches_generated_and_writes_traceability(
         self, tmp_path: Path
@@ -905,10 +941,34 @@ class TestSemanticStageSuccessPath:
         example_row = next(row for row in entries if row["code_ref"] == "ex-structured")
         assert example_row["semantic_verdict"] == "VERIFIED"
 
-    def test_not_applicable_outcome_reaches_generated_unmodified(self, tmp_path: Path) -> None:
+
+class TestSemanticStageNotApplicableNowGatesLikeMint:
+    """Audit finding F8 (Judgment Day round 2): `freeze_and_mint`
+    (`rtb.flow.verification`, audit finding G2.3) refuses to mint a
+    `SemanticOutcome.NOT_APPLICABLE` design, but this loop's own SEMANTIC
+    gate used to let `NOT_APPLICABLE` proceed straight to `GENERATED` --
+    so a design with only prose-only acceptance examples could "succeed"
+    generation and then be PERMANENTLY unmintable (`acceptance_examples`
+    is write-once after `register_strategy_design`, migration 016, and
+    `write_project_file` only ever rewrites `.mq5` source -- no repair
+    path existed at all). The two gates now agree: `NOT_APPLICABLE`
+    feeds repair feedback exactly like `REFUTED`/`INCONCLUSIVE`."""
+
+    def test_not_applicable_outcome_now_exhausts_to_generation_failed_with_actionable_message(
+        self, tmp_path: Path
+    ) -> None:
         # `_design()` -- the Slice 1/2 default shape, prose-only
-        # acceptance example -- must reach GENERATED unmodified now
-        # that the SEMANTIC stage exists.
+        # acceptance example -- can NEVER produce a structured verdict no
+        # matter how many attempts run (the outcome is purely a function
+        # of `design.acceptance_examples`, invariant across attempts), so
+        # this exhausts deterministically once `max_semantic_repairs` is
+        # spent, not by chance. `max_semantic_repairs=1` (rather than 0)
+        # so the FIRST attempt is repaired (recording an actionable
+        # feedback entry, mirrors `TestSemanticStageRepairLoop`'s own
+        # `max_semantic_repairs=1` pattern for REFUTED) and the SECOND is
+        # terminal -- proving the message is actually attached to the
+        # failure, not merely that a failure with an empty feedback
+        # trail occurred.
         generator = _FakeGenerator([_GOOD_SOURCE])
         compiler = _FakeCompiler([True])
         smoke = _FakeSmoke([SmokeReport(passed=True, trades=5)])
@@ -918,22 +978,70 @@ class TestSemanticStageSuccessPath:
             smoke_fn=smoke,
             diagnostic_backtest_fn=_default_diagnostic_fn,
         )
+        limits = GenerationLimits(
+            max_code_attempts=10,
+            max_compile_repairs=5,
+            max_static_repairs=5,
+            max_smoke_repairs=5,
+            max_semantic_repairs=1,
+        )
 
         result = run_generation_loop(
             _design(),
             "cand-semantic-not-applicable",
             deps,
-            _GENEROUS_LIMITS,
+            limits,
             workspace_root=tmp_path / "generation",
             kernel_root=_KERNEL_ROOT,
         )
 
-        assert result.kind is GenerationOutcomeKind.GENERATED
-        traceability_path = result.project_dir / "traceability.json"
-        assert traceability_path.is_file()
-        entries = json.loads(traceability_path.read_text(encoding="utf-8"))
-        example_row = next(row for row in entries if row["code_ref"] == "ex-1")
-        assert example_row["semantic_verdict"] == "UNCHECKED"
+        assert result.kind is GenerationOutcomeKind.GENERATION_FAILED
+        assert result.failed_stage is GenerationStage.SEMANTIC
+        assert result.attempts == 2
+        assert result.ex5_path is None
+        assert result.feedback_history
+        assert result.feedback_history[-1].stage is GenerationStage.SEMANTIC
+        assert any(
+            "machine-checkable acceptance example" in message
+            for message in result.feedback_history[-1].messages
+        )
+
+    def test_not_applicable_outcome_consumes_semantic_repair_budget_before_failing(
+        self, tmp_path: Path
+    ) -> None:
+        """Control: with repair budget available, `NOT_APPLICABLE`
+        behaves exactly like `REFUTED`/`INCONCLUSIVE` -- it is repaired
+        (not immediately terminal) until the budget is exhausted."""
+        generator = _FakeGenerator([_GOOD_SOURCE])
+        compiler = _FakeCompiler([True])
+        smoke = _FakeSmoke([SmokeReport(passed=True, trades=5)])
+        deps = GenerationDeps(
+            generate_mq5_fn=generator,
+            compile_fn=compiler,
+            smoke_fn=smoke,
+            diagnostic_backtest_fn=_default_diagnostic_fn,
+        )
+        limits = GenerationLimits(
+            max_code_attempts=10,
+            max_compile_repairs=5,
+            max_static_repairs=5,
+            max_smoke_repairs=5,
+            max_semantic_repairs=2,
+        )
+
+        result = run_generation_loop(
+            _design(),
+            "cand-semantic-not-applicable-budget",
+            deps,
+            limits,
+            workspace_root=tmp_path / "generation",
+            kernel_root=_KERNEL_ROOT,
+        )
+
+        assert result.kind is GenerationOutcomeKind.GENERATION_FAILED
+        assert result.failed_stage is GenerationStage.SEMANTIC
+        assert result.repairs[GenerationStage.SEMANTIC] == 2
+        assert result.attempts == 3
 
 
 class TestSemanticStageRepairLoop:
@@ -1025,11 +1133,20 @@ class TestSemanticStageParseErrorConsumesRepairBudget:
     structural/verdict failure -- never propagated."""
 
     def test_malformed_diagnostic_log_consumes_semantic_repair_budget(self, tmp_path: Path) -> None:
+        # Audit finding F8 (Judgment Day round 2): the SECOND log used to
+        # be `_DEFAULT_DIAGNOSTIC_LOG`, which evaluates against `_design()`'s
+        # prose-only acceptance example to `NOT_APPLICABLE` -- no longer a
+        # success outcome. This test's own purpose (a `DiagnosticParseError`
+        # consumes repair budget exactly like a verdict failure, then a
+        # LATER attempt still reaches GENERATED) needs the second attempt
+        # to reach a genuine `VERIFIED` instead, via a structured design.
+        design = _structured_design()
         generator = _FakeGenerator([_GOOD_SOURCE, _GOOD_SOURCE])
         compiler = _FakeCompiler([True, True])
         smoke = _FakeSmoke([SmokeReport(passed=True, trades=5), SmokeReport(passed=True, trades=5)])
         malformed_log = f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL"  # no payload -- malformed shape
-        diagnostic = _FakeDiagnostic([malformed_log, _DEFAULT_DIAGNOSTIC_LOG])
+        verifying_log = _make_signal_eval_line(conditions={"fast_ma": 1.2345}, signal="long")
+        diagnostic = _FakeDiagnostic([malformed_log, verifying_log])
         deps = GenerationDeps(
             generate_mq5_fn=generator,
             compile_fn=compiler,
@@ -1045,7 +1162,7 @@ class TestSemanticStageParseErrorConsumesRepairBudget:
         )
 
         result = run_generation_loop(
-            _design(),
+            design,
             "cand-semantic-parse-error",
             deps,
             limits,
@@ -1153,18 +1270,29 @@ class TestTraceabilityReusesStaticReport:
 
         monkeypatch.setattr(generation_module, "run_static_checks", _counting_run_static_checks)
 
+        # Audit finding F8 (Judgment Day round 2): `_design()`'s prose-
+        # only acceptance example now no longer reaches GENERATED (it
+        # evaluates to `NOT_APPLICABLE`, which is repair-worthy) -- a
+        # structured design whose diagnostic log VERIFIES on the first
+        # attempt is needed so `call_count["n"] == 1` still proves what
+        # this test is actually about (a single-attempt success calls
+        # `run_static_checks()` exactly once).
+        design = _structured_design()
         generator = _FakeGenerator([_GOOD_SOURCE])
         compiler = _FakeCompiler([True])
         smoke = _FakeSmoke([SmokeReport(passed=True, trades=5)])
+        diagnostic = _FakeDiagnostic(
+            [_make_signal_eval_line(conditions={"fast_ma": 1.2345}, signal="long")]
+        )
         deps = GenerationDeps(
             generate_mq5_fn=generator,
             compile_fn=compiler,
             smoke_fn=smoke,
-            diagnostic_backtest_fn=_default_diagnostic_fn,
+            diagnostic_backtest_fn=diagnostic,
         )
 
         result = run_generation_loop(
-            _design(),
+            design,
             "cand-semantic-static-reuse",
             deps,
             _GENEROUS_LIMITS,

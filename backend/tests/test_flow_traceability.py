@@ -44,6 +44,8 @@ from rtb.flow.traceability import build_traceability_entries, write_traceability
 def _design(
     *,
     acceptance_examples: tuple[AcceptanceExample, ...] | None = None,
+    risk: PositionSizing | None = None,
+    evaluate_on: EvaluationTiming = EvaluationTiming.CLOSED_BAR,
 ) -> StrategyDesign:
     return StrategyDesign(
         schema_version=1,
@@ -51,8 +53,8 @@ def _design(
         market=MarketSpec(symbol="EURUSD", timeframe="M15"),
         behavior="Fixture design for rtb.flow.traceability tests.",
         signals=SignalSpec(entry_description="RSI(14) < 30", exit_description="RSI(14) > 70"),
-        risk=PositionSizing(mode=PositionSizingMode.FIXED_LOT, fixed_lot=0.10),
-        execution=ExecutionSettings(evaluate_on=EvaluationTiming.CLOSED_BAR, max_positions=1),
+        risk=risk or PositionSizing(mode=PositionSizingMode.FIXED_LOT, fixed_lot=0.10),
+        execution=ExecutionSettings(evaluate_on=evaluate_on, max_positions=1),
         required_capabilities=(
             CapabilityDefinition(name="iRSI", tier=CapabilityTier.NATIVE, rationale="indicator"),
         ),
@@ -282,3 +284,113 @@ class TestStructuralViolationPrefixSingleSource:
         )
         assert risk_row.semantic_verdict == "REFUTED"
         assert execution_row.semantic_verdict == "REFUTED"
+
+
+class TestRiskRecordIdsAgreeWithEvaluator:
+    """Audit finding G3.2: `_risk_record_ids()` filtered `lot > 0.0`
+    while `semantics._check_risk_sizing()` evaluates every `lot != 0.0`
+    -- a run whose only non-zero lots were NEGATIVE was `REFUTED` by the
+    evaluator (G2.5: a negative lot is always a violation) yet this row
+    reported `NOT_CHECKED` with an empty `verification_record_ids`,
+    claiming the check never ran when it in fact ran and refuted the
+    design. The two predicates must always agree."""
+
+    def test_negative_only_lots_are_refuted_not_not_checked(self) -> None:
+        design = _design(
+            risk=PositionSizing(mode=PositionSizingMode.FIXED_CASH_RISK, risk_per_trade=100.0)
+        )
+        record = SignalEvalRecord(
+            sequence=7,
+            bar_time="2024.01.02 09:45:00",
+            shift=1,
+            signal=SignalDecision.LONG,
+            own_count=0,
+            max_positions=1,
+            lot=-0.5,
+            conditions={},
+        )
+        evaluation = evaluate_semantics(design, (record,))
+        assert evaluation.outcome is SemanticOutcome.REFUTED
+
+        entries = build_traceability_entries(
+            design, static_report=_EMPTY_STATIC_REPORT, semantic_evaluation=evaluation
+        )
+        risk_row = next(entry for entry in entries if entry.code_ref == "risk")
+
+        assert risk_row.semantic_verdict == "REFUTED"
+        assert risk_row.verification_record_ids == (7,)
+        assert "REFUTED" in risk_row.evidence
+
+    def test_positive_lots_still_agree_regression(self) -> None:
+        """Control: the pre-existing positive-lot path must keep
+        behaving identically (the predicate widened from `lot > 0.0` to
+        `lot != 0.0`, which changes nothing for a positive value)."""
+        design = _design()
+        record = SignalEvalRecord(
+            sequence=3,
+            bar_time="2024.01.02 09:45:00",
+            shift=1,
+            signal=SignalDecision.LONG,
+            own_count=0,
+            max_positions=1,
+            lot=0.10,
+            conditions={},
+        )
+        evaluation = evaluate_semantics(design, (record,))
+        entries = build_traceability_entries(
+            design, static_report=_EMPTY_STATIC_REPORT, semantic_evaluation=evaluation
+        )
+        risk_row = next(entry for entry in entries if entry.code_ref == "risk")
+
+        assert risk_row.semantic_verdict == "VERIFIED"
+        assert risk_row.verification_record_ids == (3,)
+
+
+class TestNewbarGateNeverRunIsNeverReportedAsPassing:
+    """Audit finding G3.3: `_check_newbar_gate()` (`rtb.flow.staticcheck`)
+    returns immediately, WITHOUT evaluating anything, whenever
+    `design.execution.evaluate_on != closed_bar` -- it therefore never
+    emits a `NEWBAR_GATE_MISSING` FAIL finding for a `tick` design, but
+    NOT because the design passed the check; the check never ran.
+    `_passing_codes()` alone cannot distinguish "ran and passed" from
+    "never ran" (both look like "no FAIL finding"), so reporting
+    `NEWBAR_GATE_MISSING` as a passing static code here contradicted
+    both `semantics.py`'s own "absence of counter-evidence is never
+    evidence" discipline and this SAME row's own `semantic_verdict`
+    (`NOT_CHECKED`)."""
+
+    def test_tick_design_execution_row_reports_no_static_codes_at_all(self) -> None:
+        design = _design(evaluate_on=EvaluationTiming.TICK)
+        # A real `StaticCheckReport` over a tick design emits NO
+        # NEWBAR_GATE_MISSING finding at all (`_check_newbar_gate()`
+        # returns `[]` immediately) -- the empty fixture report below
+        # models exactly that real shape.
+        evaluation = evaluate_semantics(design, ())
+        entries = build_traceability_entries(
+            design, static_report=_EMPTY_STATIC_REPORT, semantic_evaluation=evaluation
+        )
+        execution_row = next(
+            entry for entry in entries if entry.code_ref == "execution.evaluate_on"
+        )
+
+        assert execution_row.semantic_verdict == "NOT_CHECKED"
+        # The check never ran -- it must never be reported as a passing
+        # static code (previously `static_check_codes ==
+        # ("NEWBAR_GATE_MISSING",)`, contradicting `semantic_verdict`
+        # above).
+        assert execution_row.static_check_codes is None
+
+    def test_closed_bar_design_still_reports_the_passing_code(self) -> None:
+        """Control: a `closed_bar` design where the gate genuinely ran
+        and passed must keep reporting `NEWBAR_GATE_MISSING` as a
+        passing static code, unchanged."""
+        design = _design(evaluate_on=EvaluationTiming.CLOSED_BAR)
+        evaluation = evaluate_semantics(design, ())
+        entries = build_traceability_entries(
+            design, static_report=_EMPTY_STATIC_REPORT, semantic_evaluation=evaluation
+        )
+        execution_row = next(
+            entry for entry in entries if entry.code_ref == "execution.evaluate_on"
+        )
+
+        assert execution_row.static_check_codes == ("NEWBAR_GATE_MISSING",)

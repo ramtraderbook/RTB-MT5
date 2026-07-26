@@ -92,7 +92,7 @@ _GOOD_SOURCE = _read_fixture("good.mq5")
 
 _DEFAULT_DIAGNOSTIC_LOG = (
     f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;signal=none;"
-    "own_count=0;max_positions=1;lot=0.00"
+    "own_count=0;max_positions=1;lot=0.00;end=1"
 )
 
 
@@ -233,6 +233,49 @@ def _design(*, strategy_id: str = "mcp-verify-design-01") -> StrategyDesign:
                 example_id="ex-1", given="a fast MA crossover", expect="a market order"
             ),
         ),
+    )
+
+
+def _structured_design(*, strategy_id: str = "mcp-verify-structured-01") -> StrategyDesign:
+    """A design carrying one STRUCTURED `acceptance_example` -- mirrors
+    `test_flow_verification.py`'s own `_structured_design()` -- needed
+    now that `freeze_and_mint` rejects `SemanticOutcome.NOT_APPLICABLE`
+    (audit finding G2.3): a prose-only design's diagnostic evidence can
+    never reach `status == "minted"` or any check gated behind a
+    successful semantic pass."""
+    return StrategyDesign(
+        schema_version=1,
+        strategy_id=strategy_id,
+        market=MarketSpec(symbol="EURUSD", timeframe="M15"),
+        behavior="Moving-average crossover fixture used only by MCP verification tests.",
+        signals=SignalSpec(
+            entry_description="Fast MA crosses above the prior bar's value.",
+            exit_description="Kernel-managed; no explicit exit signal in this fixture.",
+        ),
+        risk=PositionSizing(mode=PositionSizingMode.FIXED_LOT, fixed_lot=0.10),
+        execution=ExecutionSettings(evaluate_on=EvaluationTiming.CLOSED_BAR, max_positions=1),
+        required_capabilities=(),
+        parameters=(_parameter(),),
+        assumptions=(),
+        acceptance_examples=(
+            AcceptanceExample(
+                example_id="ex-structured",
+                given="fast MA crosses above the prior bar's value",
+                expect="opens long",
+                conditions={"fast_ma": 1.2345},
+                expected_long_signal=True,
+            ),
+        ),
+    )
+
+
+def _verifying_diagnostic_log() -> str:
+    """A SIGNAL_EVAL record matching `_structured_design()`'s own
+    condition (`fast_ma == 1.2345`) AND reporting `signal=long` ->
+    `SemanticOutcome.VERIFIED`."""
+    return (
+        f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;signal=long;"
+        "own_count=0;max_positions=1;lot=0.10;fast_ma=1.2345;end=1"
     )
 
 
@@ -393,13 +436,19 @@ class TestDispatchRoutesToFlowVerification:
     def test_dispatch_freeze_and_mint_success_yields_minted_status(
         self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
     ) -> None:
-        design = _design(strategy_id="mcp-freeze-success-01")
+        # G2.3: `freeze_and_mint` now REJECTS `SemanticOutcome.
+        # NOT_APPLICABLE`, so a genuine minting-success test needs a
+        # STRUCTURED design plus a diagnostic log that actually VERIFIES
+        # it.
+        design = _structured_design(strategy_id="mcp-freeze-success-01")
         campaign = _register_and_author(
             conn, tmp_path, design=design, design_id="design-mcp-freeze-success-01"
         )
         cfg = _terminal_config(Mode.RESEARCH, "research_verify_06")
         actx = _authoring_context(conn, tmp_path)
-        vctx = _verification_context(conn, tmp_path)
+        vctx = _verification_context(
+            conn, tmp_path, diagnostic_fn=lambda ex5_path: _verifying_diagnostic_log()
+        )
         server = RtbMcpServer(
             cfg, _connected(fake_mt5), authoring_context=actx, verification_context=vctx
         )
@@ -470,13 +519,19 @@ class TestDispatchFreezeAndMintMapsCampaignAndStorageErrors:
     def test_freeze_against_closed_campaign_yields_structured_campaign_closed_error(
         self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
     ) -> None:
-        design = _design(strategy_id="mcp-freeze-campaign-closed-01")
+        # G2.3: the semantic gate must PASS (structured design +
+        # verifying log) to reach the campaign-state check under test --
+        # a prose-only design's `NOT_APPLICABLE` result is now rejected
+        # at the semantic stage first.
+        design = _structured_design(strategy_id="mcp-freeze-campaign-closed-01")
         campaign = _register_and_author(
             conn, tmp_path, design=design, design_id="design-mcp-freeze-campaign-closed-01"
         )
         cfg = _terminal_config(Mode.RESEARCH, "research_verify_09")
         actx = _authoring_context(conn, tmp_path)
-        vctx = _verification_context(conn, tmp_path)
+        vctx = _verification_context(
+            conn, tmp_path, diagnostic_fn=lambda ex5_path: _verifying_diagnostic_log()
+        )
         server = RtbMcpServer(
             cfg, _connected(fake_mt5), authoring_context=actx, verification_context=vctx
         )
@@ -528,13 +583,21 @@ class TestDispatchFreezeAndMintMapsCampaignAndStorageErrors:
                 complexity_score=1.0,
             )
 
-        design = _design(strategy_id="mcp-freeze-limit-exceeded-01")
+        # G2.3: same reasoning as `test_freeze_against_closed_campaign_
+        # yields_structured_campaign_closed_error` above -- the semantic
+        # gate must PASS to reach the usage/limit check under test.
+        design = _structured_design(strategy_id="mcp-freeze-limit-exceeded-01")
         campaign = _register_and_author(
             conn, tmp_path, design=design, design_id="design-mcp-freeze-limit-exceeded-01"
         )
         cfg = _terminal_config(Mode.RESEARCH, "research_verify_10")
         actx = _authoring_context(conn, tmp_path)
-        vctx = _verification_context(conn, tmp_path, usage_fn=_over_limit_usage_fn)
+        vctx = _verification_context(
+            conn,
+            tmp_path,
+            usage_fn=_over_limit_usage_fn,
+            diagnostic_fn=lambda ex5_path: _verifying_diagnostic_log(),
+        )
         server = RtbMcpServer(
             cfg, _connected(fake_mt5), authoring_context=actx, verification_context=vctx
         )

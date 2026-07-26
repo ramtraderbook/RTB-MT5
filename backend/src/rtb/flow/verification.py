@@ -369,8 +369,22 @@ def _read_kernel_version_from_workspace(design_root: Path) -> str:
     """Read `RTB_KERNEL_VERSION` from the WORKSPACE'S OWN copied
     `Include/RTB/StrategyContext.mqh` -- what the compiled `.ex5` was
     actually built against -- not `kernel_root`'s source of truth (task
-    8's resolved Open Question). The kernel-hash re-verify each verify/
-    mint function already runs guarantees the two agree."""
+    8's resolved Open Question).
+
+    Audit finding G3.1: this docstring used to claim "the kernel-hash
+    re-verify each verify/mint function already runs guarantees the two
+    agree" -- FALSE at the time it was written: only `verify_compile`
+    and `freeze_and_mint` called `_verify_kernel_integrity`, so
+    `verify_semantic` called THIS function and evaluated evidence from a
+    kernel copy it never proved was the audited one. This function is
+    only ever called from `verify_semantic` and `freeze_and_mint`
+    (`verify_compile` never reads the kernel version at all); as of this
+    fix BOTH of those callers call `_verify_kernel_integrity` immediately
+    before calling this function (`verify_static`/`verify_smoke` also
+    now call `_verify_kernel_integrity`, though neither of them calls
+    this particular function). That is what now actually guarantees the
+    version read here matches `kernel_root`'s source of truth; do not let
+    this docstring drift out of sync with that fact again."""
     context_path = design_root / "Include" / "RTB" / "StrategyContext.mqh"
     text = context_path.read_text(encoding="utf-8")
     match = _KERNEL_VERSION_PATTERN.search(text)
@@ -432,9 +446,10 @@ def verify_compile(
     workspace: VerificationWorkspace, deps: VerificationDeps, *, design_id: str
 ) -> dict[str, object]:
     """Compile the design's currently-authored source (terminal-backed,
-    faked in default tests). Missing authored `.mq5` -> `Source
-    ArtifactMissingError`. Re-verifies the workspace's copied kernel-hash
-    pins before compiling. On `CompileError` -> `{status:"ok_false",
+    faked in default tests). Missing OR symlinked (refused, audit finding
+    F7, Judgment Day round 2) authored `.mq5` -> `SourceArtifactMissingError`.
+    Re-verifies the workspace's copied kernel-hash pins before compiling.
+    On `CompileError` -> `{status:"ok_false",
     ok:false, diagnostics:[...]}` (findings as data). `CompileLaunchError`
     (an infrastructure fault, never a candidate defect) is RE-RAISED
     unchanged. On success -> `{status:"ok", ok:true, ex5_path:<path>,
@@ -447,10 +462,18 @@ def verify_compile(
     mq5_path, ex5_path, design_root = _resolve_artifact_paths(
         workspace.workspace_root, design_id, design.strategy_id
     )
-    if not mq5_path.is_file():
+    # Audit finding F7 (Judgment Day round 2): `is_file()` alone FOLLOWS a
+    # symlink, so without the `is_symlink()` check the source hashed
+    # below (and bound into the trusted compile receipt) could come from
+    # outside the containment boundary this module's docstring claims to
+    # enforce. `verify_static`/`freeze_and_mint` already refuse a
+    # symlinked `.mq5` this same way (this function's own `.ex5` output
+    # check just below already refused a symlinked `.ex5`); this closes
+    # the one remaining bare `is_file()` on the `.mq5` INPUT side.
+    if mq5_path.is_symlink() or not mq5_path.is_file():
         raise SourceArtifactMissingError(
-            f"authored source {mq5_path} does not exist for design_id {design_id!r} -- "
-            "write_project_file must run first"
+            f"authored source {mq5_path} does not exist, or is a symlink (refused), for "
+            f"design_id {design_id!r} -- write_project_file must run first"
         )
 
     kernel_root_path = Path(workspace.kernel_root)
@@ -500,19 +523,32 @@ def verify_compile(
 
 def verify_static(workspace: VerificationWorkspace, *, design_id: str) -> dict[str, object]:
     """Pure static analysis of the design's currently-authored source --
-    no `VerificationDeps` effect. Runs the Slice-2 `rtb.flow.staticcheck.
-    run_static_checks(source, design)` module function; returns the
-    `StaticCheckReport` as data -- never raises for "the source failed",
-    only for a missing design row/authored source."""
+    no `VerificationDeps` effect. Re-verifies the workspace's copied
+    kernel-hash pins (audit finding G3.1) before analysing the source --
+    this function used to run over whatever `Include/RTB` copy happened
+    to sit on disk, never proving it was the audited one. Also refuses a
+    `.mq5` that is itself a symlink (audit finding G5.2): `is_file()`
+    alone FOLLOWS a symlink, so without this the statically analysed
+    text could come from outside the containment boundary this module's
+    docstring claims to enforce (`verify_compile` already refuses a
+    symlinked `.ex5` the same way). Runs the Slice-2 `rtb.flow.
+    staticcheck.run_static_checks(source, design)` module function;
+    returns the `StaticCheckReport` as data -- never raises for "the
+    source failed", only for a missing design row/authored source, an
+    unsafe symlinked source, or a kernel-integrity violation."""
     _record, design = _load_design(workspace.conn, design_id)
-    mq5_path, _ex5_path, _design_root = _resolve_artifact_paths(
+    mq5_path, _ex5_path, design_root = _resolve_artifact_paths(
         workspace.workspace_root, design_id, design.strategy_id
     )
-    if not mq5_path.is_file():
+    if mq5_path.is_symlink() or not mq5_path.is_file():
         raise SourceArtifactMissingError(
-            f"authored source {mq5_path} does not exist for design_id {design_id!r} -- "
-            "write_project_file must run first"
+            f"authored source {mq5_path} does not exist, or is a symlink (refused), for "
+            f"design_id {design_id!r} -- write_project_file must run first"
         )
+
+    kernel_root_path = Path(workspace.kernel_root)
+    kernel_hashes = _kernel_hashes(kernel_root_path)
+    _verify_kernel_integrity(design_root, kernel_root_path, kernel_hashes)
 
     source = mq5_path.read_text(encoding="utf-8")
     report = run_static_checks(source, design)
@@ -536,18 +572,30 @@ def verify_smoke(
 ) -> dict[str, object]:
     """Run one sanity smoke backtest over the design's compiled `.ex5`
     (terminal-backed, faked in default tests). Requires the `.ex5`
-    present (`verify_compile` must have run) -- missing ->
-    `CompiledArtifactMissingError`. Returns `{passed, trades, messages}`
-    as data."""
+    present (`verify_compile` must have run) and refuses a symlinked
+    `.ex5` (audit finding F7, Judgment Day round 2 -- `is_file()` alone
+    FOLLOWS a symlink) -- either case -> `CompiledArtifactMissingError`.
+    Re-verifies the workspace's copied kernel-hash pins before running
+    the backtest (audit finding G3.1 -- previously only `verify_compile`/
+    `freeze_and_mint` did). Returns `{passed, trades, messages}` as
+    data."""
     _record, design = _load_design(workspace.conn, design_id)
-    _mq5_path, ex5_path, _design_root = _resolve_artifact_paths(
+    _mq5_path, ex5_path, design_root = _resolve_artifact_paths(
         workspace.workspace_root, design_id, design.strategy_id
     )
-    if not ex5_path.is_file():
+    # Audit finding F7 (Judgment Day round 2): `is_file()` alone FOLLOWS a
+    # symlink -- `verify_compile` already refuses a symlinked `.ex5`
+    # output the same way; this closes the same gap on the `.ex5` INPUT
+    # side here.
+    if ex5_path.is_symlink() or not ex5_path.is_file():
         raise CompiledArtifactMissingError(
-            f"compiled artifact {ex5_path} does not exist for design_id {design_id!r} -- "
-            "compile_project must run first"
+            f"compiled artifact {ex5_path} does not exist, or is a symlink (refused), for "
+            f"design_id {design_id!r} -- compile_project must run first"
         )
+
+    kernel_root_path = Path(workspace.kernel_root)
+    kernel_hashes = _kernel_hashes(kernel_root_path)
+    _verify_kernel_integrity(design_root, kernel_root_path, kernel_hashes)
 
     report = deps.smoke_fn(ex5_path)
     return {
@@ -564,22 +612,39 @@ def verify_semantic(
     """Run one diagnostic-mode backtest over the design's compiled `.ex5`
     and evaluate the SIGNAL_EVAL evidence against `design.
     acceptance_examples` (terminal-backed, faked in default tests).
-    Requires the `.ex5` present -- missing -> `CompiledArtifactMissingError`.
-    `expected_kernel_version` is read from the workspace's OWN copied
-    `Include/RTB/StrategyContext.mqh`. A `DiagnosticParseError` (a
-    candidate defect -- the generated code emitted malformed `Signal_Log`
-    evidence) propagates unchanged; the MCP adapter maps it to a
-    structured error result. Returns the `SemanticEvaluation` verdict as
-    data."""
+    Requires the `.ex5` present and refuses a symlinked `.ex5` (audit
+    finding F7, Judgment Day round 2 -- `is_file()` alone FOLLOWS a
+    symlink) -- either case -> `CompiledArtifactMissingError`.
+    Re-verifies the workspace's copied kernel-hash pins BEFORE reading
+    `expected_kernel_version` (audit finding G3.1): this function used to
+    read `RTB_KERNEL_VERSION` from the workspace's OWN copied `Include/
+    RTB/StrategyContext.mqh` and evaluate SIGNAL_EVAL evidence against it
+    WITHOUT ever proving that copy was the audited one -- only
+    `verify_compile`/`freeze_and_mint` did that. `expected_kernel_version`
+    is still read from the workspace's own copy (what the compiled `.ex5`
+    was actually built against, not `kernel_root`'s source of truth), but
+    only after `_verify_kernel_integrity` has confirmed that copy matches
+    `kernel_root` byte-for-byte. A `DiagnosticParseError` (a candidate
+    defect -- the generated code emitted malformed `Signal_Log` evidence)
+    propagates unchanged; the MCP adapter maps it to a structured error
+    result. Returns the `SemanticEvaluation` verdict as data."""
     _record, design = _load_design(workspace.conn, design_id)
     _mq5_path, ex5_path, design_root = _resolve_artifact_paths(
         workspace.workspace_root, design_id, design.strategy_id
     )
-    if not ex5_path.is_file():
+    # Audit finding F7 (Judgment Day round 2): `is_file()` alone FOLLOWS a
+    # symlink -- `verify_compile` already refuses a symlinked `.ex5`
+    # output the same way; this closes the same gap on the `.ex5` INPUT
+    # side here.
+    if ex5_path.is_symlink() or not ex5_path.is_file():
         raise CompiledArtifactMissingError(
-            f"compiled artifact {ex5_path} does not exist for design_id {design_id!r} -- "
-            "compile_project must run first"
+            f"compiled artifact {ex5_path} does not exist, or is a symlink (refused), for "
+            f"design_id {design_id!r} -- compile_project must run first"
         )
+
+    kernel_root_path = Path(workspace.kernel_root)
+    kernel_hashes = _kernel_hashes(kernel_root_path)
+    _verify_kernel_integrity(design_root, kernel_root_path, kernel_hashes)
 
     expected_kernel_version = _read_kernel_version_from_workspace(design_root)
 
@@ -628,7 +693,17 @@ def freeze_and_mint(
     was edited since the last successful `compile_project` call, so the
     `.ex5` about to be minted would no longer correspond to the source
     just re-validated above; mints nothing. Raises `CampaignNotFoundError`
-    (fix round, WARNING 2) if `campaign_id` names no `campaigns` row."""
+    (fix round, WARNING 2) if `campaign_id` names no `campaigns` row.
+
+    The semantic stage rejects `SemanticOutcome.REFUTED`,
+    `.INCONCLUSIVE`, AND `.NOT_APPLICABLE` (audit finding G2.3, added to
+    the previous REFUTED/INCONCLUSIVE-only gate): a design whose
+    acceptance examples are all prose-only never has any machine-
+    checkable behavioral evidence for `verify_semantic` to have observed
+    at all, and minting is the one place this module claims "verified"
+    as fact rather than reports it as advisory triage -- `verify_semantic`
+    itself, called on its own as an advisory tool, keeps reporting
+    `NOT_APPLICABLE` honestly, unchanged."""
     record = StrategyDesignRepository(workspace.conn).get(design_id)
     if record is None or record.status != "DRAFTED":
         raise DesignNotDraftedError(
@@ -640,15 +715,26 @@ def freeze_and_mint(
     mq5_path, ex5_path, design_root = _resolve_artifact_paths(
         workspace.workspace_root, design_id, design.strategy_id
     )
-    if not mq5_path.is_file():
+    # Audit finding G5.2: `is_file()` alone FOLLOWS a symlink, so without
+    # this the receipt-bound source digest computed below, and the
+    # authoritative static re-run's analysed text, could both come from
+    # outside the containment boundary this module's docstring claims to
+    # enforce (`verify_compile` already refuses a symlinked `.ex5` the
+    # same way).
+    if mq5_path.is_symlink() or not mq5_path.is_file():
         raise SourceArtifactMissingError(
-            f"authored source {mq5_path} does not exist for design_id {design_id!r} -- "
-            "write_project_file must run first"
+            f"authored source {mq5_path} does not exist, or is a symlink (refused), for "
+            f"design_id {design_id!r} -- write_project_file must run first"
         )
-    if not ex5_path.is_file():
+    # Audit finding G5.2/F7: the SAME symlink refusal the `.mq5` check
+    # above and every other verify entry point applies. This is the mint
+    # boundary -- the one place a digest becomes a minted candidate's
+    # provenance -- so a symlinked `.ex5` pointing outside the workspace
+    # must never reach `hash_ea_source`/the receipt comparison here.
+    if ex5_path.is_symlink() or not ex5_path.is_file():
         raise CompiledArtifactMissingError(
-            f"compiled artifact {ex5_path} does not exist for design_id {design_id!r} -- "
-            "compile_project must run first"
+            f"compiled artifact {ex5_path} does not exist, or is a symlink (refused), for "
+            f"design_id {design_id!r} -- compile_project must run first"
         )
 
     receipt = _read_compile_receipt(design_root, design_id, design.strategy_id)
@@ -690,8 +776,23 @@ def freeze_and_mint(
     records = parse_diagnostic_log(raw_log, expected_kernel_version=expected_kernel_version)
     signal_evals = extract_signal_evals(records)
     evaluation = evaluate_semantics(design, signal_evals)
-    if evaluation.outcome in (SemanticOutcome.REFUTED, SemanticOutcome.INCONCLUSIVE):
-        return {
+    # Audit finding G2.3: this gate used to reject only `REFUTED`/
+    # `INCONCLUSIVE`, so a design whose acceptance examples were ALL
+    # prose-only (zero `is_structured` examples -- see `semantics.py`'s
+    # own verdict-lattice comment) minted with `NOT_APPLICABLE`, i.e.
+    # with ZERO behavioral evidence that any observed bar ever agreed
+    # with the design's claims. `verify_semantic`, the ADVISORY tool,
+    # still reports `NOT_APPLICABLE` honestly -- unchanged, and the
+    # lattice in `semantics.py` is unchanged -- this MINT GATE alone now
+    # additionally refuses to mint on it, because minting is the one
+    # place "verified" is claimed as fact rather than reported as
+    # advisory triage.
+    if evaluation.outcome in (
+        SemanticOutcome.REFUTED,
+        SemanticOutcome.INCONCLUSIVE,
+        SemanticOutcome.NOT_APPLICABLE,
+    ):
+        result: dict[str, object] = {
             "status": "rejected",
             "stage": "semantic",
             "outcome": evaluation.outcome.value,
@@ -701,6 +802,15 @@ def freeze_and_mint(
             },
             "structural_violations": list(evaluation.structural_violations),
         }
+        if evaluation.outcome is SemanticOutcome.NOT_APPLICABLE:
+            result["message"] = (
+                "minting requires at least one machine-checkable acceptance example "
+                "(AcceptanceExample.conditions + expected_long_signal/expected_short_signal) "
+                "that was actually OBSERVED to verify the design's behavior; every declared "
+                "acceptance_example here is prose-only, so nothing was ever behaviorally "
+                "checked against the diagnostic-mode backtest's evidence"
+            )
+        return result
 
     generation_result = GenerationResult(
         kind=GenerationOutcomeKind.GENERATED,

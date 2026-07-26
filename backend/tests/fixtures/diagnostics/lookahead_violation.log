@@ -1,1 +1,1 @@
-2024.01.02 10:00:00.100   Core 1   RTB|1.0.0|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=0;signal=long;own_count=0;max_positions=1;lot=0.10
+2024.01.02 10:00:00.100   Core 1   RTB|1.0.0|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=0;signal=long;own_count=0;max_positions=1;lot=0.10;end=1

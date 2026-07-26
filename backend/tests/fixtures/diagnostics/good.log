@@ -1,5 +1,5 @@
-2024.01.02 10:00:00.100   Core 1   RTB|1.0.0|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;signal=long;own_count=0;max_positions=1;lot=0.10;rsi=27.4;close=71.20;ema=70.80
+2024.01.02 10:00:00.100   Core 1   RTB|1.0.0|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;signal=long;own_count=0;max_positions=1;lot=0.10;rsi=27.4;close=71.20;ema=70.80;end=1
 2024.01.02 10:00:01.200   Core 1   generic tester journal noise, no marker here
-2024.01.02 10:00:02.300   Core 1   RTB|1.0.0|SIGNAL_EVAL|bar_time=2024.01.02 10:00:00;shift=1;signal=none;own_count=0;max_positions=1;lot=0.00;rsi=55.0;close=71.50;ema=70.90
+2024.01.02 10:00:02.300   Core 1   RTB|1.0.0|SIGNAL_EVAL|bar_time=2024.01.02 10:00:00;shift=1;signal=none;own_count=0;max_positions=1;lot=0.00;rsi=55.0;close=71.50;ema=70.90;end=1
 2024.01.02 10:00:03.400   Core 1   another journal line, e.g. compiler banner
-2024.01.02 10:00:04.500   Core 1   RTB|1.0.0|SIGNAL_EVAL|bar_time=2024.01.02 10:15:00;shift=1;signal=short;own_count=0;max_positions=1;lot=0.10;rsi=72.1;close=70.10;ema=70.85
+2024.01.02 10:00:04.500   Core 1   RTB|1.0.0|SIGNAL_EVAL|bar_time=2024.01.02 10:15:00;shift=1;signal=short;own_count=0;max_positions=1;lot=0.10;rsi=72.1;close=70.10;ema=70.85;end=1

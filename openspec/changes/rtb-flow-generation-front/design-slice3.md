@@ -59,8 +59,10 @@ model extension and one new loop stage:
    clock, no randomness — same discipline as `generation.py`'s
    `manifest.json`).
 4. **Model extension** (`models.py`, additive) — `AcceptanceExample` gains
-   three optional fields (`conditions`, `expected_long_signal`,
-   `expected_short_signal`); `TraceabilityEntry` gains three optional fields
+   four optional fields (`conditions`, `expected_long_signal`,
+   `expected_short_signal`, and — fix round, audit finding G2.4 —
+   `condition_tolerances`, an explicit per-condition-key match-tolerance
+   override); `TraceabilityEntry` gains three optional fields
    (`static_check_codes`, `semantic_verdict`, `verification_record_ids`).
    Both extensions are pure-additive: every existing prose-only
    `AcceptanceExample`/schema-only `TraceabilityEntry` construction from
@@ -70,7 +72,15 @@ model extension and one new loop stage:
    `diagnostic_backtest_fn` seam on `GenerationDeps` and a new
    `max_semantic_repairs` cap on `GenerationLimits`. `REFUTED`/`INCONCLUSIVE`
    feed repair feedback exactly like a STATIC/SMOKE failure; `VERIFIED`/
-   `NOT_APPLICABLE` let the attempt proceed to success.
+   `NOT_APPLICABLE` let the attempt proceed to success. **Amended, audit
+   finding F8 (Judgment Day round 2):** `NOT_APPLICABLE` no longer proceeds
+   to success here — `freeze_and_mint` (Slice 4b-ii, audit finding G2.3)
+   later refuses to mint a `NOT_APPLICABLE` design, and `acceptance_examples`
+   is write-once after registration (migration 016), so letting this gate
+   report success first was a dead end with no repair path. `NOT_APPLICABLE`
+   now feeds repair feedback exactly like `REFUTED`/`INCONCLUSIVE`; only
+   `VERIFIED` lets the attempt proceed. See "Loop wiring" below for the
+   updated pseudocode.
 
 ## File Layout
 
@@ -128,6 +138,16 @@ text:
   silently treated as evidence, and (Slice 2's `_verify_kernel_integrity()`
   already catches file-content drift, so this is defense-in-depth on the
   narrower "the emitted marker itself disagrees" case).
+- Raw log text is split into lines on `\r\n`, lone `\r`, or lone `\n` ONLY —
+  **never** `str.splitlines()`, which additionally treats `\v`, `\f`,
+  `\x1c`-`\x1e`, `\x85`, U+2028 (LINE SEPARATOR) and U+2029 (PARAGRAPH
+  SEPARATOR) as line boundaries. One of those code points appearing inside a
+  payload value (e.g. copy-pasted broker/symbol text) would otherwise
+  silently split one emitted record into two Python "lines": the first
+  half still shape-matches as a plausible-looking truncated record, and the
+  second half — carrying no `RTB|` marker — is discarded as ordinary
+  Journal noise, with no signal the record's tail was ever lost (audit
+  finding G2.2).
 
 ### Payload grammar
 
@@ -136,6 +156,37 @@ FIRST `=` (`maxsplit=1`, so a value containing `=` is preserved whole). A
 segment with no `=` at all, or a key repeated within one payload, raises
 `DiagnosticParseError` (ambiguous — never silently keeps the first or last
 occurrence).
+
+### Truncation detection — the trailing `end=1` sentinel (audit finding G2.2,
+### `RTB_KERNEL_VERSION` 1.1.0 → 1.2.0)
+
+`_RTB_LINE_PATTERN`'s trailing `(.*)` payload capture is greedy-to-end-of-
+line by design (so a payload value containing a literal `|` is still
+captured whole), but that same greediness means a line truncated ANYWHERE
+after the third `|` still matches the 4-field shape — a record with its
+tail cut off (log rotation, a wrapped/cut `Print()` line, a partial read)
+was previously accepted as complete, silently trusting whatever text
+survived the cut.
+
+The fix is a POSITIVE end-of-record signal, not a regex tweak (greediness
+is not itself the defect). `SignalLogger.mqh`'s `Signal_Log()` now appends
+a fixed terminal payload segment, `end=1`, as the LAST `;`-delimited
+segment of every line it emits — for every event type, not only
+`SIGNAL_EVAL`, since `Signal_Log` is the one and only legitimate producer
+of an `RTB|` line (see finding G2.1). `parse_diagnostic_log()` requires the
+LAST segment of every RTB-marked line's payload to equal `end=1` exactly; a
+line missing it, or carrying anything else in that position — including a
+sentinel corrupted by truncation (e.g. `end=` or `en`) — raises
+`DiagnosticParseError` immediately. The sentinel is a transport-layer
+artifact, stripped from the returned `fields` mapping before it ever
+reaches `extract_signal_evals()`; it never surfaces as a reserved or
+`conditions` key.
+
+Because the wire format itself changed (a line that used to shape-match
+now requires this trailing segment to parse at all), `RTB_KERNEL_VERSION`
+moves from `1.1.0` to `1.2.0` — the same discipline the `1.1.0` bump
+already established: a stale kernel copy that never learned to append the
+sentinel is refused, not silently trusted.
 
 ```python
 @dataclass(frozen=True, slots=True)
@@ -176,6 +227,18 @@ Every OTHER key in the payload (e.g. `rsi=27.4;close=71.20;ema=70.80`) is
 read as an indicator/condition reading and parsed as `float` — a non-numeric
 extra key is `DiagnosticParseError` (fail-closed: this contract has no
 concept of a free-text extra field on a `SIGNAL_EVAL` line).
+
+**Range validation (audit finding G2.6).** The declared ranges above
+(`own_count >= 0`, `max_positions >= 1`, `lot >= 0`) are enforced by
+`extract_signal_evals()`, not merely implied by the table — a value
+outside its range raises `DiagnosticParseError` (`lot == 0.0` stays legal:
+it is `RiskSizing.mqh`'s own documented do-not-trade sentinel, never
+itself a violation; only a NEGATIVE lot is refused). Reserved integers
+(`shift`, `own_count`, `max_positions`) are parsed with a plain-ASCII-
+decimal-only pattern rather than bare `int()`, which additionally accepts
+`_`-grouped literals (`"1_0"` → `10`, silently changing the value by an
+order of magnitude) and non-ASCII decimal-digit scripts (e.g. Arabic-Indic)
+— both refused here as malformed.
 
 ```python
 class SignalDecision(StrEnum):
@@ -305,33 +368,81 @@ Module constants in `semantics.py` (mirrors `validator.py`'s own
 
 ```python
 _CONDITION_ABSOLUTE_TOLERANCE = 1e-6
-_CONDITION_RELATIVE_TOLERANCE = 0.01   # 1%
+_CONDITION_RELATIVE_TOLERANCE = 0.005  # 0.5% (fix round, audit finding G2.4 -- was 1%)
 _CONDITION_MAXIMUM_TOLERANCE  = 1.0    # ceiling on the relative term
 ```
 
 A condition key matches iff `abs(actual - expected) <= max
 (_CONDITION_ABSOLUTE_TOLERANCE, min(_CONDITION_RELATIVE_TOLERANCE *
-abs(expected), _CONDITION_MAXIMUM_TOLERANCE))`. `acceptance_examples` are
-hand-authored approximate scenario descriptions ("RSI around 27"), not an
-exact-replay assertion.
+abs(expected), _CONDITION_MAXIMUM_TOLERANCE))`, UNLESS the example declares an
+explicit `condition_tolerances[key]` (below), in which case that value
+replaces the whole `min(...)` computation for that key (still floored at
+`_CONDITION_ABSOLUTE_TOLERANCE`). `acceptance_examples` are hand-authored
+approximate scenario descriptions ("RSI around 27"), not an exact-replay
+assertion.
 
-**The ceiling is not optional.** Without it the relative term grows without
-bound with the magnitude of the expected value: 1% of a BTCUSD level (60000)
-is a 600-dollar match window — wide enough to read a genuinely WRONG
-condition as a match, which is exactly what this lattice exists to prevent.
+**Audit finding G2.4 — the 1% default matched a plainly wrong price
+condition.** A single magnitude-derived percentage cannot distinguish "an FX
+price near 1.085" from "an oscillator near 70": both live in the SAME numeric
+neighbourhood a magnitude-only heuristic can see, yet the precision a design
+actually needs at those two scales differs by orders of magnitude. At the OLD
+1% default, an EURUSD condition of `1.085` matched ANY reading within
+`0.01085` — a roughly 100-pip window wide enough that a genuinely WRONG price
+condition (`1.095`, a full "big figure" away) was still read as a match, which
+is exactly what this lattice exists to prevent. The default relative term is
+now 0.5%: `0.005 * 1.085 = 0.005425`, comfortably under the 0.01 gap in the
+vector above, while `0.005 * 70 = 0.35` still comfortably covers the
+oscillator-scale readings ("about one unit") the default was designed around.
 
-**Where it actually bites.** The ceiling changes nothing below
-`|expected| == 100`, since only there does the 1% term reach 1.0. A quoted FX
-level is unaffected: 1% of 1.0850 is 0.0109, well under the ceiling. (An
-earlier revision of this section cited EURUSD as the motivating case; that was
-an arithmetic error.) The readings actually clamped are index, metal and
-crypto-scale prices, and indicators whose natural range runs into the hundreds. The ceiling is expressed in the
-units the tolerance was conceived for: the bounded oscillators (RSI,
-Stochastic, MFI, Williams %R) all live on a 0-100 scale, where the intended
-1% allowance is one whole unit. Clamping can only ever make matching
-STRICTER — it can never let something match that would not have matched
-before. The 1% band itself remains flagged in "Open Questions" as needing
-real-market validation once the gated live path is ever exercised.
+**The per-example override (`AcceptanceExample.condition_tolerances`, models.py,
+additive).** Because no single default percentage can be provably safe at
+every scale a design might declare, a design MAY instead state the precision
+its own claim carries explicitly, keyed identically to `conditions` (a subset
+of its keys — every `condition_tolerances` key must also be a `conditions`
+key). This is the mechanism intended for a design author who needs tighter or
+looser precision than the default provides, rather than depending on this
+module's own guess being right for their instrument. Every value must be
+strictly positive, finite, non-bool; the module still floors the effective
+tolerance at `_CONDITION_ABSOLUTE_TOLERANCE`, so a design cannot request a
+strictly-zero-width comparison (float non-determinism across a real backtest
+run would turn that into a spurious refutation on every replay). Every
+pre-existing prose-only/structured `AcceptanceExample` construction from
+Slice 1/3 remains valid unchanged — `condition_tolerances` defaults `None`.
+
+**Audit finding F6 (Judgment Day round 2) — the ceiling binds the explicit
+override too.** An explicit `condition_tolerances` value is stated by the
+SAME design author (an LLM driving the MCP tools, per `CLAUDE.md`) whose
+claim it is meant to describe, and a stated precision is exactly as capable
+of being wrong — or of being gamed to force a match — as a guessed one. The
+explicit branch is therefore bound by `_CONDITION_MAXIMUM_TOLERANCE` (1.0)
+just like the default branch: `models.py` rejects an out-of-bounds value at
+construction time, and `rtb.flow.semantics._condition_matches()` clamps to
+the same ceiling independently (it is a pure function any caller may feed
+directly). A design may still TIGHTEN matching below this ceiling to
+whatever precision it needs; it may never LOOSEN it beyond what the default
+would have granted for the same reading.
+
+**The ceiling is not optional — for either branch.** Without it the relative
+term grows without bound with the magnitude of the expected value: 0.5% of a
+BTCUSD level (60000) is a 300-dollar match window — wide enough to read a
+genuinely WRONG condition as a match, which is exactly what this lattice
+exists to prevent. The same is true of an unclamped EXPLICIT value: stating
+`condition_tolerances={"rsi": 1000.0}` against an expected RSI reading of
+`27.0` used to match literally any observed reading (including `85.0`,
+clearly the opposite signal zone) before this fix.
+
+**Where it actually bites.** With the 0.5% default above, the ceiling changes
+nothing below `|expected| == 200`, since only there does the relative term
+reach 1.0. A quoted FX level is unaffected: 0.5% of 1.0850 is 0.0054, well
+under the ceiling. The readings actually clamped are index, metal and
+crypto-scale prices, and indicators whose natural range runs into the
+hundreds. The ceiling is expressed in the units the tolerance was conceived
+for: the bounded oscillators (RSI, Stochastic, MFI, Williams %R) all live on a
+0-100 scale, where even the full ceiling (1.0) is "one whole unit". Clamping
+can only ever make matching STRICTER — it can never let something match that
+would not have matched before. The 0.5% band itself remains flagged in "Open
+Questions" as needing real-market validation once the gated live path is ever
+exercised.
 
 ## Traceability (`traceability.py`)
 
@@ -354,8 +465,8 @@ single `evidence` string:
 |---|---|---|---|---|
 | `signals.entry_description` | `"signals.entry"` | every passing STATIC code touching trade/position/input contract (`TRADE_BYPASS`, `POSITION_BYPASS`, `INPUT_*`, …) | `SemanticOutcome` value | every `SignalEvalRecord.sequence` with `signal != none` |
 | `signals.exit_description` | `"signals.exit"` | same static codes | `SemanticOutcome` value | same set |
-| the risk rule (`risk.mode`) | `"risk"` | `None` (no dedicated static code) | `"VERIFIED"`/`"REFUTED"`/`"NOT_CHECKED"` per the risk-sizing structural check specifically (not the whole-design outcome) | every `sequence` with `lot > 0` |
-| execution timing (`execution.evaluate_on`) | `"execution.evaluate_on"` | `NEWBAR_GATE_MISSING` (pass/absence) | anti-lookahead structural-check result | every `sequence` |
+| the risk rule (`risk.mode`) | `"risk"` | `None` (no dedicated static code) | `"VERIFIED"`/`"REFUTED"`/`"NOT_CHECKED"` per the risk-sizing structural check specifically (not the whole-design outcome) | every `sequence` with `lot != 0` (fix round, audit finding G3.2 — was `lot > 0`, disagreeing with `semantics._check_risk_sizing()`'s own `lot != 0` gating predicate; a run whose only non-zero lots were negative could be `REFUTED` by the evaluator yet `NOT_CHECKED` here) |
+| execution timing (`execution.evaluate_on`) | `"execution.evaluate_on"` | `NEWBAR_GATE_MISSING`, present only when `evaluate_on == closed_bar` (the only case `_check_newbar_gate()` actually evaluates anything); `None` when `evaluate_on == tick` (fix round, audit finding G3.3 — a check that never ran must never be reported as passing) | anti-lookahead structural-check result | every `sequence` |
 | each `acceptance_examples[i]` | `example_id` | `None` | that example's own `ExampleVerdict` | the matching bars' `sequence`s (empty tuple for `NOT_OBSERVED`/`UNCHECKED`) |
 
 `evidence` (the pre-existing REQUIRED string field) stays a short
@@ -483,17 +594,25 @@ SEMANTIC:
     evaluation = evaluate_semantics(design, signal_evals)
     (project_dir / "diagnostic_log.txt").write_text(raw_log, encoding="utf-8")  # forensics, every attempt
 
-    if evaluation.outcome in (SemanticOutcome.REFUTED, SemanticOutcome.INCONCLUSIVE):
+    # Amended, audit finding F8 (Judgment Day round 2): `NOT_APPLICABLE`
+    # joined this branch -- it used to fall through to the success branch
+    # below, disagreeing with `freeze_and_mint`'s own refusal to mint it.
+    if evaluation.outcome in (
+        SemanticOutcome.REFUTED, SemanticOutcome.INCONCLUSIVE, SemanticOutcome.NOT_APPLICABLE,
+    ):
         if repairs[GenerationStage.SEMANTIC] >= limits.max_semantic_repairs:
             return _fail(GenerationStage.SEMANTIC)
-        messages = evaluation.structural_violations + tuple(
-            f"{example_id}: {verdict.value}"
-            for example_id, verdict in evaluation.example_verdicts.items()
+        messages = (
+            ACTIONABLE_NOT_APPLICABLE_MESSAGE if evaluation.outcome is SemanticOutcome.NOT_APPLICABLE
+            else evaluation.structural_violations + tuple(
+                f"{example_id}: {verdict.value}"
+                for example_id, verdict in evaluation.example_verdicts.items()
+            )
         )
         _repair(GenerationStage.SEMANTIC, messages)
         continue
 
-    # evaluation.outcome in (VERIFIED, NOT_APPLICABLE) -> proceed to SUCCESS
+    # evaluation.outcome is VERIFIED -> proceed to SUCCESS
     entries = build_traceability_entries(design, static_report=static_report, semantic_evaluation=evaluation)
     write_traceability(project_dir, entries)
     ex5_sha256 = ...  # unchanged
@@ -583,7 +702,7 @@ suites) — split into two commit-bounded units, same discipline as Slice 2:
 | `test_flow_diagnostics.py` | RTB-marker line recognition tolerant of an MT5-style prefix; non-RTB lines ignored; malformed-shape RTB line raises; version mismatch raises; payload grammar (dup key, missing `=`) raises; `SIGNAL_EVAL` reserved-key extraction + non-numeric extra key raises; `sequence` numbering stable and 1-based |
 | `test_flow_semantics.py` | Every `ExampleVerdict` case (VERIFIED/REFUTED/NOT_OBSERVED/UNCHECKED) individually; every `SemanticOutcome` combination per the lattice's first-match-wins order; anti-lookahead/ownership/risk-sizing structural violations individually; tolerance boundary (just-inside vs. just-outside) |
 | `test_flow_traceability.py` | Byte-identical re-build for identical inputs; every requirement row present; `evidence` string and structured fields never disagree |
-| `test_flow_generation.py` (additions) | SEMANTIC stage success path (VERIFIED and NOT_APPLICABLE both reach GENERATED); SEMANTIC repair-budget exhaustion → `GENERATION_FAILED(failed_stage=SEMANTIC)`; `DiagnosticParseError` from a fake `diagnostic_backtest_fn` consumes semantic repair budget; every PRE-EXISTING Slice 2 loop test still passes once its `GenerationDeps`/`GenerationLimits` construction is updated with the two new required fields (backward-compat regression pin) |
+| `test_flow_generation.py` (additions) | SEMANTIC stage success path (VERIFIED reaches GENERATED); SEMANTIC repair-budget exhaustion → `GENERATION_FAILED(failed_stage=SEMANTIC)`; `DiagnosticParseError` from a fake `diagnostic_backtest_fn` consumes semantic repair budget; every PRE-EXISTING Slice 2 loop test still passes once its `GenerationDeps`/`GenerationLimits` construction is updated with the two new required fields (backward-compat regression pin). **Amended, audit finding F8 (Judgment Day round 2):** `NOT_APPLICABLE` no longer reaches `GENERATED` — it now feeds repair feedback exactly like `REFUTED`/`INCONCLUSIVE` and exhausts to `GENERATION_FAILED(failed_stage=SEMANTIC)` with an actionable message, agreeing with `freeze_and_mint`'s own `NOT_APPLICABLE` refusal (audit finding G2.3) |
 | `test_flow_generation_live.py` | Gated real diagnostic-mode backtest + parse, present and skipped by default |
 
 ## Definition of Green
