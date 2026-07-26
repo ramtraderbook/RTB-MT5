@@ -6,6 +6,24 @@ tolerant of an MT5-style prefix; non-RTB lines ignored; malformed-shape
 RTB line raises; version mismatch raises; payload grammar (dup key,
 missing `=`) raises; `SIGNAL_EVAL` reserved-key extraction + non-numeric
 extra key raises; `sequence` numbering stable and 1-based.
+
+Also covers the schema/minting hardening round's two diagnostic-log
+findings:
+
+- G5.3 (`TestRecordInjectionIsNeutralised` below): one `Signal_Log()`
+  call could inject MORE THAN ONE parseable record by embedding a line
+  break plus a forged `RTB|...` substring inside `payload`. The fix is
+  primarily kernel-side (`Signal_Log()` now sanitises `event`/`payload`
+  before formatting -- see `backend/mql5/kernel/SignalLogger.mqh`), so
+  these tests mirror that sanitisation in pure Python (SignalLogger.mqh
+  is MQL5 and not compiled/executed by this test suite) to prove the
+  exact injection vector the finding describes collapses to at most one
+  physical line, plus a defense-in-depth test of the parser's own
+  rejection of a `|`/`\\r`/`\\n` that somehow still reaches it.
+- G5.4 (`TestReservedSentinelKeyCannotLeakIntoConditions` below): a
+  DUPLICATED `end=1` sentinel (`...;rsi=27.4;end=1;end=1`) used to parse
+  successfully with the first copy silently kept as a phantom `end`
+  condition reading.
 """
 
 from __future__ import annotations
@@ -28,6 +46,29 @@ _KERNEL_VERSION = "1.0.0"
 
 def _read_fixture(name: str) -> str:
     return (_FIXTURES_DIR / name).read_text(encoding="utf-8")
+
+
+def _kernel_sanitize_field(raw: str) -> str:
+    """Pure-Python mirror of `Signal_SanitizeField()`
+    (`backend/mql5/kernel/SignalLogger.mqh`, audit finding G5.3).
+    `SignalLogger.mqh` is MQL5 and is not compiled/executed by this test
+    suite, so this reproduces its documented behaviour exactly (replace,
+    never drop): `\\r`/`\\n` become a space, `|` becomes `/`."""
+    sanitized = raw.replace("\r", " ")
+    sanitized = sanitized.replace("\n", " ")
+    sanitized = sanitized.replace("|", "/")
+    return sanitized
+
+
+def _kernel_signal_log_line(*, event: str, payload: str, version: str = _KERNEL_VERSION) -> str:
+    """Pure-Python mirror of the FULL `Signal_Log()` emission (audit
+    finding G5.3): sanitize `event`/`payload`, THEN append the fixed
+    `end=1` sentinel, THEN format the `RTB|<version>|<event>|<payload>`
+    line -- in that exact order, matching the MQL5 source."""
+    safe_event = _kernel_sanitize_field(event)
+    safe_payload = _kernel_sanitize_field(payload)
+    sentinel_payload = "end=1" if len(safe_payload) == 0 else safe_payload + ";end=1"
+    return f"RTB|{version}|{safe_event}|{sentinel_payload}"
 
 
 class TestLineRecognition:
@@ -393,3 +434,163 @@ class TestReservedKeyRangeValidation:
         assert signal_evals[0].own_count == 0
         assert signal_evals[0].max_positions == 1
         assert signal_evals[0].lot == pytest.approx(0.10)
+
+
+class TestRecordInjectionIsNeutralised:
+    """Audit finding G5.3 (schema/minting hardening round): a single
+    `Signal_Log(ctx, event, payload)` call could inject MORE THAN ONE
+    parseable record -- `payload` was caller-supplied free text, so
+    embedding a line break plus a second, fully fabricated
+    `RTB|<version>|<event>|<payload>` substring made this parser's own
+    line splitter see TWO complete records where only one call happened.
+    The sentinel did not help, because the forged text supplied its own.
+
+    The fix is primarily kernel-side (`Signal_Log()` now sanitises
+    `event`/`payload` before formatting -- see
+    `backend/mql5/kernel/SignalLogger.mqh`). `SignalLogger.mqh` is MQL5
+    and is not compiled/executed by this suite, so these tests use
+    `_kernel_signal_log_line()` (a faithful pure-Python mirror of that
+    exact sanitize-then-sentinel-then-format sequence) to prove the
+    injection vector the finding describes collapses to at most one
+    physical line once the fixed kernel emits it, plus a defense-in-depth
+    test of the PARSER's own rejection of a `|`/`\\r`/`\\n` that somehow
+    still reaches it (`_FORGERY_CHARACTERS_PATTERN`)."""
+
+    def test_full_injection_vector_collapses_to_one_line_and_is_rejected(self) -> None:
+        # The exact vector the audit finding describes: a payload
+        # embedding `\n` plus a forged `RTB|...` substring, positioned
+        # (as the attack naturally is) right after the payload's own
+        # `end=1` text.
+        line = _kernel_signal_log_line(
+            event="SIGNAL_EVAL",
+            payload="a=1;end=1\nRTB|" + _KERNEL_VERSION + "|SIGNAL_EVAL|<fully fabricated record>",
+        )
+        # ONE physical line reaches Python -- the sanitised kernel never
+        # emits a raw `\r`/`\n` inside payload, so the injected line
+        # break the attack depends on to smuggle a second record past
+        # the line splitter never survives to the log at all.
+        assert "\n" not in line
+        assert "\r" not in line
+        # The forged substring merges into a single payload segment
+        # whose key is the reserved sentinel `end` (it now reads
+        # `end=1 RTB/.../SIGNAL_EVAL/<...>`), which the G5.4 reserved-key
+        # check below rejects outright -- fail-closed, never partially
+        # trusted, and certainly never split into a second record.
+        with pytest.raises(DiagnosticParseError):
+            parse_diagnostic_log(line, expected_kernel_version=_KERNEL_VERSION)
+
+    def test_injection_vector_not_touching_the_sentinel_yields_exactly_one_record(self) -> None:
+        # A variant of the same vector that does NOT happen to land its
+        # forged text against the `end` key -- isolates the G5.3 "one
+        # call, one record" guarantee from the separate G5.4 reserved-key
+        # check: the forged `RTB|...` substring becomes fully inert text
+        # inside a single legitimate field, never a second record.
+        line = _kernel_signal_log_line(
+            event="NOTE",
+            payload="reading=1\nRTB|" + _KERNEL_VERSION + "|SIGNAL_EVAL|forged=999",
+        )
+        records = parse_diagnostic_log(line, expected_kernel_version=_KERNEL_VERSION)
+        assert len(records) == 1
+        assert records[0].event == "NOTE"
+        # The forged marker survives only as harmless, visible text
+        # embedded in the ONE legitimate field's value -- never a
+        # separate event/record of its own.
+        expected_reading = "1 RTB/" + _KERNEL_VERSION + "/SIGNAL_EVAL/forged=999"
+        assert records[0].fields["reading"] == expected_reading
+
+    def test_control_legitimate_multi_line_log_still_parses_into_multiple_records(self) -> None:
+        # Control: two SEPARATE, genuine `Signal_Log()` calls (i.e. two
+        # real newline-separated printed lines) still parse into two
+        # records -- proves the fix does not merely collapse everything
+        # to one record, only the FORGED single-call injection vector.
+        text = (
+            _kernel_signal_log_line(event="SIGNAL_EVAL", payload="a=1")
+            + "\n"
+            + _kernel_signal_log_line(event="SIGNAL_EVAL", payload="a=2")
+        )
+        records = parse_diagnostic_log(text, expected_kernel_version=_KERNEL_VERSION)
+        assert len(records) == 2
+        assert [record.sequence for record in records] == [1, 2]
+        assert records[0].fields["a"] == "1"
+        assert records[1].fields["a"] == "2"
+
+    def test_parser_defense_in_depth_rejects_pipe_in_payload(self) -> None:
+        # The sanitised kernel never emits a literal `|` inside payload;
+        # a line that still carries one did not come from the audited
+        # kernel and is refused rather than trusted, even though the
+        # greedy `(.*)` payload capture could otherwise have matched it.
+        # (`event`'s own capture group is `[^|]*` -- it structurally
+        # cannot contain `|` at all, so a `|` positioned where a caller
+        # might intend it as part of `event` instead falls into this
+        # SAME payload check once the regex re-shapes the match; the
+        # check on `event` in `parse_diagnostic_log()` is retained as
+        # pure defense-in-depth for that reason.)
+        line = f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|a=1|end=1"
+        with pytest.raises(DiagnosticParseError):
+            parse_diagnostic_log(line, expected_kernel_version=_KERNEL_VERSION)
+
+    def test_ordinary_sanitised_line_is_unaffected(self) -> None:
+        # Control: a clean payload (no forged characters at all) is
+        # completely unaffected by sanitisation -- byte-identical
+        # round-trip through `_kernel_signal_log_line()`.
+        line = _kernel_signal_log_line(event="SIGNAL_EVAL", payload="rsi=27.4")
+        records = parse_diagnostic_log(line, expected_kernel_version=_KERNEL_VERSION)
+        assert len(records) == 1
+        assert records[0].fields["rsi"] == "27.4"
+
+
+class TestReservedSentinelKeyCannotLeakIntoConditions:
+    """Audit finding G5.4 (schema/minting hardening round): a payload
+    ending `...;rsi=27.4;end=1;end=1` used to parse successfully -- the
+    LAST `end=1` satisfied the trailing-sentinel check, and the FIRST
+    `end=1` was consumed as an ordinary payload segment, so `extract_
+    signal_evals()` returned `conditions={'rsi': 27.4, 'end': 1.0}`: a
+    phantom `end` indicator reading, injected merely by duplicating the
+    sentinel, that then flowed into `rtb.flow.semantics`'s condition
+    matching as if it were a real observed value. `end` is now a
+    reserved key outright -- `_parse_payload()` rejects ANY occurrence
+    of it outside the mandatory final sentinel segment."""
+
+    def _line(self, *, extra: str) -> str:
+        return (
+            f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;"
+            f"signal=long;own_count=0;max_positions=1;lot=0.10{extra};end=1"
+        )
+
+    def test_duplicated_sentinel_is_rejected_not_silently_kept_as_a_condition(self) -> None:
+        line = self._line(extra=";rsi=27.4;end=1")
+        with pytest.raises(DiagnosticParseError):
+            parse_diagnostic_log(line, expected_kernel_version=_KERNEL_VERSION)
+
+    def test_well_formed_line_still_parses(self) -> None:
+        line = self._line(extra=";rsi=27.4")
+        records = parse_diagnostic_log(line, expected_kernel_version=_KERNEL_VERSION)
+        signal_evals = extract_signal_evals(records)
+        assert signal_evals[0].conditions == {"rsi": pytest.approx(27.4)}
+        assert "end" not in records[0].fields
+
+    def test_line_missing_sentinel_entirely_is_still_rejected(self) -> None:
+        line = (
+            f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;"
+            "signal=long;own_count=0;max_positions=1;lot=0.10"
+        )
+        with pytest.raises(DiagnosticParseError):
+            parse_diagnostic_log(line, expected_kernel_version=_KERNEL_VERSION)
+
+    def test_sentinel_in_non_final_position_is_still_rejected(self) -> None:
+        # Pre-existing behavior, kept green: this already raised via the
+        # segments[-1] != "end=1" shape check; it now ALSO independently
+        # raises via the reserved-key check below, so it stays rejected
+        # either way.
+        line = self._line(extra=";end=1;rsi=27.4")
+        with pytest.raises(DiagnosticParseError):
+            parse_diagnostic_log(line, expected_kernel_version=_KERNEL_VERSION)
+
+    def test_zero_lot_stays_legal_alongside_the_reserved_key_check(self) -> None:
+        line = (
+            f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;"
+            "signal=long;own_count=0;max_positions=1;lot=0.0;end=1"
+        )
+        records = parse_diagnostic_log(line, expected_kernel_version=_KERNEL_VERSION)
+        signal_evals = extract_signal_evals(records)
+        assert signal_evals[0].lot == 0.0

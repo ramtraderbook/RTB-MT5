@@ -119,12 +119,45 @@ __all__ = ["mint_generated_candidate", "record_generation_failure"]
 _CODE_SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 
 
-def _validate_code_sha256(code_sha256: str) -> None:
-    """Raise `ValueError` unless `code_sha256` is exactly 64 lowercase
-    hex characters -- a caller/config programming error, not an
-    evidence-completeness failure (mirrors `rtb.campaign.manifest.
-    validate_code_sha256()`'s own plain-`ValueError` treatment; design §
-    "Minting writer", guard 0.6)."""
+def _require_code_sha256_shape(code_sha256: str) -> None:
+    """SHAPE CHECK ONLY -- raises `ValueError` unless `code_sha256` is
+    exactly 64 lowercase hex characters. This function does NOT hash,
+    read, or in any way inspect an artifact's bytes, and it never
+    receives one: its one parameter is a `str`, nothing else. It happily
+    accepts a well-formed digest that corresponds to no real artifact at
+    all -- e.g. `'a' * 64` -- because a string that merely LOOKS like a
+    sha256 digest is indistinguishable, by shape alone, from one that is
+    genuinely bound to a compiled `.ex5`.
+
+    THE BINDING GUARANTEE (i.e. "this digest really is this artifact's
+    sha256") is NOT provided here and never has been -- it is provided
+    entirely by the ONE sanctioned caller that ever produces a real
+    `code_sha256` for a live mint: `rtb.flow.verification.
+    freeze_and_mint()`, whose own docstring documents computing
+    `final_ex5_sha256` (via `_hash_ex5()`) from the real, freshly-stat'd
+    `.ex5` bytes "with NOTHING between it and the mint" and passing that
+    exact value through as `code_sha256` -- so the binding is real on
+    the sanctioned path, but that is a property of `freeze_and_mint()`'s
+    own call sequence, not of this function. A caller that invokes
+    `mint_generated_candidate()` DIRECTLY, bypassing `freeze_and_mint()`,
+    gets ONLY this shape check -- a syntactically well-formed but
+    content-arbitrary digest is accepted, and no error is raised.
+
+    Naming/docstring correction (change
+    `rtb-flow-schema-minting-hardening`, DEFECT 2): this function was
+    previously named `_validate_code_sha256`, with a docstring that
+    described only its shape check but never said so explicitly enough
+    to preclude the opposite reading -- one auditor's report claimed,
+    citing this function's docstring as its own evidence, that
+    `mint_generated_candidate()` "verifies the sha256 digest against the
+    artifact's UTF-8 bytes and rejects any divergent digest". That
+    claim was never true of this function (it takes no bytes argument to
+    compare against) and mirrors `rtb.campaign.manifest.
+    validate_code_sha256()`'s own identical, deliberately shape-only,
+    one-`str`-parameter design (design § "Minting writer", guard 0.6) --
+    kept that way here rather than strengthened at this boundary; see
+    this function's call site in `mint_generated_candidate()`'s own
+    docstring for why file IO does not belong in this module."""
     if not isinstance(code_sha256, str) or _CODE_SHA256_PATTERN.fullmatch(code_sha256) is None:
         raise ValueError(
             f"code_sha256 must be a 64-character lowercase hex sha256 digest, got {code_sha256!r}"
@@ -171,7 +204,23 @@ def mint_generated_candidate(
     0.5. `validate_strategy_design(design)` -- defensive re-check, pure,
        no DB (see this module's own docstring, "Ownership boundary").
     0.6. `code_sha256` is a 64-character lowercase hex digest -- else
-       `ValueError`. Pure.
+       `ValueError`. Pure, and SHAPE-ONLY (`_require_code_sha256_shape()`,
+       renamed from `_validate_code_sha256` -- change
+       `rtb-flow-schema-minting-hardening`, DEFECT 2, see that function's
+       own docstring for the full finding): this guard never reads or
+       hashes any artifact and cannot detect a well-formed digest that
+       corresponds to no real `.ex5` at all. The BINDING guarantee (that
+       `code_sha256` really is the minted artifact's own digest) is
+       supplied entirely by `rtb.flow.verification.freeze_and_mint()`,
+       the one sanctioned caller of this function for a live mint, which
+       re-hashes the real `.ex5` bytes immediately before calling this
+       function and passes that exact value through -- NOT by this
+       function or this module, which never performs file IO at all (by
+       design; see the module docstring above, "SQL still lives only in
+       the storage layer" -- file IO belongs to `rtb.flow.verification`
+       alone). A caller that invokes `mint_generated_candidate()`
+       directly, bypassing `freeze_and_mint()`, gets only this shape
+       check.
     1. Fail-loud: `RuntimeError` if `conn` is ALREADY inside an open
        transaction -- before touching `conn` at all.
     1.5. Campaign must be `ACTIVE` (checked against the caller-supplied
@@ -202,7 +251,7 @@ def mint_generated_candidate(
 
     validate_strategy_design(design)
 
-    _validate_code_sha256(code_sha256)
+    _require_code_sha256_shape(code_sha256)
 
     if conn.in_transaction:
         raise RuntimeError(

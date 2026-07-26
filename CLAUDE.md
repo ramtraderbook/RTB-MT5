@@ -125,10 +125,15 @@ field on `register_strategy_design`; it never blocks. Two post-slice
 verification-pipeline bypasses; round 2: schema/minting integrity, adding
 migration 016's `design_json`/`created_at` write-once triggers).
 
-The SQLite schema is at `PRAGMA user_version` **17** (001-014 hardening
+The SQLite schema is at `PRAGMA user_version` **18** (001-014 hardening
 ledger — see the ROADMAP's "Post-phase security-hardening rounds" — plus
 migration 015 `strategy_designs`, migration 016 minting/schema-integrity
-hardening, and migration 017 the generation-memory fingerprint column). Remaining across the whole program: the
-gated real-terminal E2E runs (a hedging account for opposing-position
-classification, a real `audit_readonly` demo terminal for System B, and
-RTB-Flow's own gated MetaEditor/backtest E2E) and tick-data pinning.
+hardening, migration 017 the generation-memory fingerprint column, and
+migration 018 (change `rtb-flow-schema-minting-hardening`) a dedicated
+write-once trigger for `strategy_designs.fingerprint`, closing a gap
+where migration 017's own comment claimed a protection the column did
+not actually have during the DRAFTED window). Remaining across the whole
+program: the gated real-terminal E2E runs (a hedging account for
+opposing-position classification, a real `audit_readonly` demo terminal
+for System B, and RTB-Flow's own gated MetaEditor/backtest E2E) and
+tick-data pinning.

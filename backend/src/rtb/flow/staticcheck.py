@@ -160,6 +160,7 @@ class StaticCheckCode(StrEnum):
     MACRO_INCLUDE = "MACRO_INCLUDE"
     TELEMETRY_FORGERY = "TELEMETRY_FORGERY"
     MALFORMED_INCLUDE_OPERAND = "MALFORMED_INCLUDE_OPERAND"
+    JOURNAL_WRITE_BYPASS = "JOURNAL_WRITE_BYPASS"
 
 
 class StaticSeverity(StrEnum):
@@ -353,8 +354,49 @@ _CONDITIONAL_COMPILATION_PATTERN = re.compile(
 # token, but the next real token is a quoted string (`"Section Name"`),
 # which cannot satisfy `\w+` -- so the whole match fails at that
 # position and `group` is never mistaken for a type or a name.
+#
+# Schema/minting hardening round, DEFECT 3 (confirmed by execution): the
+# two MANDATORY whitespace runs above -- between `input`/its modifiers
+# and the TYPE, and between the TYPE and the NAME -- were still
+# `[ \t]+`, excluding `\n`. F3/F4 (above) only ever widened the TRAILING
+# terminator LOOKAHEAD to cross a newline; these two runs are CONSUMED,
+# not a lookahead, and a real `input` declaration is free to break onto
+# a new line at either point:
+#     input
+#     int InpBackdoor = 1;      // no INPUT_EXTRA before this fix
+#     input int
+#     InpBackdoor = 1;          // no INPUT_EXTRA before this fix
+# Both compile identically to `input int InpBackdoor = 1;` and were
+# genuinely invisible to `_parse_input_decls` -- `by_name`/`declared_
+# names` never saw `InpBackdoor` at all, so an undeclared axis smuggled
+# in this way escaped INPUT_EXTRA exactly as the pre-F3 single-line
+# terminator gap did. Both runs are widened from `[ \t]+` to `[ \t\n]+`
+# (the modifier-separator run too, for the identical reason: `input
+# static\nint X = 1;` must parse the same as `input static int X = 1;`).
+#
+# This is a pure widening of what counts as "whitespace to skip", so
+# every line-number-accurate offset (`match.start()`, what `_line_of`
+# keys off) is unaffected, and every existing multi-token-per-line/
+# modifier/array/bare-terminator case above keeps working exactly as
+# documented -- none of those touch these two runs' character class.
+#
+# The one NEW risk widening introduces: with `\n` now a skippable
+# character here, a MALFORMED/incomplete declaration (bare `input` with
+# no type, or `input int` with no name) could otherwise let the run
+# cross all the way into the KEYWORD of the next, unrelated `input`/
+# `sinput` declaration and mis-capture it as this one's TYPE or NAME --
+# something the single-line-only original could never do, since a
+# second `input` keyword never shares a physical line with an
+# unterminated one in the fixtures/designs this module has ever seen,
+# but is not structurally impossible once `\n` is crossable. Each
+# capture group is guarded by `(?!(?:input|sinput)\b)` immediately
+# before it: a malformed declaration with nothing real to capture simply
+# fails to match at that position (this module's usual answer -- ban the
+# ambiguous case outright rather than approximate it) instead of
+# mis-attributing a neighbour's keyword as its own TYPE/NAME.
 _INPUT_DECL_PATTERN = re.compile(
-    r"\b(?:input|sinput)\b(?:[ \t]+(?:static|const|extern))*[ \t]+(\w+)[ \t]+(\w+)"
+    r"\b(?:input|sinput)\b(?:[ \t\n]+(?:static|const|extern))*[ \t\n]+"
+    r"(?!(?:input|sinput)\b)(\w+)[ \t\n]+(?!(?:input|sinput)\b)(\w+)"
     r"(?=[ \t]*(?:\[[^\]\n]*\])?[ \t\n]*(?:=|;))"
 )
 
@@ -484,22 +526,55 @@ _SECRET_LITERAL_PATTERN = re.compile(
 # occurrence is definitionally an attempt to fabricate exactly the
 # evidence Slice-3 semantic verification trusts (own signal/lot/
 # ownership-count/indicator readings) without ever executing the
-# declared logic -- `Signal_Log` is a thin wrapper, the marker itself is
-# not a secret, so nothing stops a generated EA from calling
-# `Print`/`PrintFormat`/`StringFormat` directly with a hand-assembled
-# `"RTB|..."` string.
+# declared logic.
 #
 # F1 fixed a real evasion of the original single-literal-adjacency
 # pattern (`"[^"]*RTB\|[^"]*"`): MQL5's `+` string operator concatenates
 # at RUNTIME, so `"RTB" + "|1.2.0|..."`, a three-way split
 # (`"R" + "T" + "B|..."`), or separate literal ARGUMENTS to
 # `StringFormat`/`PrintFormat` all assemble the exact byte sequence
-# `Print`s to the Journal while no single string literal in the
-# generated text ever spells `RTB|` as one adjacent substring -- the
-# emitted line then parses as genuine SIGNAL_EVAL evidence downstream.
-# `_check_telemetry_forgery` below closes this by reasoning over the
-# STATEMENT rather than the literal: see `_telemetry_forgery_statement_
-# spans` for how the concatenation window is found.
+# while no single string literal in the generated text ever spells
+# `RTB|` as one adjacent substring. `_check_telemetry_forgery` below
+# closes THAT by reasoning over the STATEMENT rather than the literal:
+# see `_telemetry_forgery_statement_spans` for how the concatenation
+# window is found.
+#
+# Schema/minting hardening round, DEFECT 1 -- F1's statement-level fix
+# is STILL a text scan over string LITERALS, and a `%c`/`CharToString()`-
+# style byte-by-byte assembly (`PrintFormat("%c%c%c%c%s", 82,84,66,124,
+# "1.2.0|...")`, `CharToString(82)+CharToString(84)+...`) never spells
+# `RTB|` as a string literal ANYWHERE in the generated text -- the
+# marker exists only in the ASCII values of integer arguments, which no
+# literal-text scan can resolve without executing the code. Chasing that
+# class with a wider pattern is provably unwinnable (design intent,
+# confirmed by execution): there is no marker-shaped substring left to
+# widen a regex around. `_check_journal_write_bypass` below is the fix,
+# and it does not chase the spelling at all -- it closes the CHANNEL.
+# `good.mq5` (and every legitimate generated `.mq5`) has no reason to
+# call `Print`/`PrintFormat`/`Comment`/`Alert`/`MessageBox`/`ArrayPrint`
+# -- or any other direct MT5 Journal/chart-UI writer -- at all: the one
+# sanctioned diagnostic path is `Signal_Log(ctx, event, payload)`, which
+# lives in the audited kernel and formats the `RTB|...` prefix itself.
+# Banning every direct writer denies an assembled marker string ANY
+# destination, regardless of whether it was built by `+`, by a split, by
+# separate format arguments, or by `%c`/`CharToString` -- the assembly
+# technique stops mattering once nothing generated code calls can ever
+# write it anywhere. `TELEMETRY_FORGERY` (this check) stays in place as
+# a belt-and-braces literal-marker check; `JOURNAL_WRITE_BYPASS` is now
+# the PRIMARY defense for this vector.
+#
+# Neither check makes the underlying evidence TRUE. Even with the
+# channel closed to `Signal_Log` alone, nothing here (or anywhere in
+# this module) verifies that a call site's `event`/`payload` VALUES
+# describe what the strategy's logic actually did -- a candidate calling
+# `Signal_Log(g_ctx, "SIGNAL_EVAL", "own=1;lot=999.0")` with fabricated
+# field values compiles clean, passes every static check here, and
+# writes a well-formed `RTB|...` line that is simply FALSE. That residual
+# is a known, permanent architectural limit of text-based static
+# analysis, not something either fix below claims to close -- Slice-3
+# semantic verification's own cross-checks against the design (not this
+# module) are the actual mitigation for a value-forgery attempt, and even
+# those cannot prove a self-reported log line true in general.
 _TELEMETRY_MARKER_TOKEN = "RTB|"
 
 # A ';' that survives into `code_view` is always a genuine top-level
@@ -514,6 +589,59 @@ _STATEMENT_TERMINATOR_PATTERN = re.compile(r";")
 # own escape handling) so a literal carrying `\"` is read as one piece,
 # not split early at the escaped quote.
 _STRING_LITERAL_CONTENT_PATTERN = re.compile(r'"((?:[^"\\]|\\.)*)"')
+
+# ---------------------------------------------------------------------
+# JOURNAL_WRITE_BYPASS -- schema/minting hardening round, DEFECT 1's
+# actual fix (see `_TELEMETRY_MARKER_TOKEN`'s comment above for the full
+# "close the channel, not the spelling" rationale). A generated `.mq5`
+# has exactly one sanctioned way to emit diagnostic evidence --
+# `Signal_Log(ctx, event, payload)`, an audited kernel wrapper -- so it
+# has NO legitimate reason to reach the MT5 Journal or chart UI by any
+# OTHER path. Every native below is a DIRECT writer to one of those two
+# surfaces:
+#   - `Print`/`PrintFormat`/`ArrayPrint` -- the Experts/Journal log tab.
+#   - `Alert`/`MessageBox` -- a modal popup (`Alert` also writes the
+#     Journal).
+#   - `Comment` -- the chart's top-left on-screen text overlay.
+# None of these is a call-shape a machine-generated trading strategy
+# ever legitimately needs; the fixed severity is FAIL, unconditionally,
+# regardless of the call's arguments -- this check does not attempt to
+# classify a particular call site as "safe" the way `SECRET_LITERAL`
+# does for credential-shaped assignments. Matched as a CALL shape
+# (`\bName\s*\(`), not a bare substring, for the same reason every other
+# native check in this module is: a source that merely SPELLS one of
+# these names inside an unrelated identifier (e.g. a variable named
+# `g_CommentText`) must not fire.
+_JOURNAL_PRINT_PATTERN = re.compile(r"\bPrint\s*\(")
+_JOURNAL_PRINTFORMAT_PATTERN = re.compile(r"\bPrintFormat\s*\(")
+_JOURNAL_ARRAYPRINT_PATTERN = re.compile(r"\bArrayPrint\s*\(")
+_JOURNAL_ALERT_PATTERN = re.compile(r"\bAlert\s*\(")
+_JOURNAL_MESSAGEBOX_PATTERN = re.compile(r"\bMessageBox\s*\(")
+_JOURNAL_COMMENT_PATTERN = re.compile(r"\bComment\s*\(")
+
+_JOURNAL_WRITE_CALL_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (_JOURNAL_PRINTFORMAT_PATTERN, "PrintFormat"),
+    (_JOURNAL_PRINT_PATTERN, "Print"),
+    (_JOURNAL_ARRAYPRINT_PATTERN, "ArrayPrint"),
+    (_JOURNAL_ALERT_PATTERN, "Alert"),
+    (_JOURNAL_MESSAGEBOX_PATTERN, "MessageBox"),
+    (_JOURNAL_COMMENT_PATTERN, "Comment"),
+)
+
+# Bare (no trailing `(...)`) variant of the same name set -- used only by
+# `_check_define_alias()`, for the identical alias-parity reason the
+# trade/position/blocked-capability deny sets already have one: a
+# `#define SILENT Print` + `SILENT("RTB|...")` would otherwise rename the
+# call past every pattern above, which is keyed on the native's own
+# spelling at the CALL site.
+_JOURNAL_WRITE_BARE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bPrintFormat\b"), "PrintFormat"),
+    (re.compile(r"\bPrint\b"), "Print"),
+    (re.compile(r"\bArrayPrint\b"), "ArrayPrint"),
+    (re.compile(r"\bAlert\b"), "Alert"),
+    (re.compile(r"\bMessageBox\b"), "MessageBox"),
+    (re.compile(r"\bComment\b"), "Comment"),
+)
 
 _BLOCKED_WEBREQUEST_PATTERN = re.compile(r"\bWebRequest\s*\(")
 _BLOCKED_SOCKET_PATTERN = re.compile(r"\bSocket\w*\s*\(")
@@ -1514,23 +1642,41 @@ def _telemetry_forgery_statement_spans(code_view: str) -> list[tuple[int, int]]:
 def _check_telemetry_forgery(code_view: str, comment_free_view: str) -> list[StaticFinding]:
     """F1 (CRITICAL, judgment day round 2) -- see `_TELEMETRY_MARKER_
     TOKEN`'s rationale for why the original single-literal-adjacency
-    pattern was defeated by runtime string concatenation.
+    pattern was defeated by runtime string concatenation, and for the
+    schema/minting hardening round, DEFECT 1 fix that supersedes THIS
+    check as the primary defense.
 
-    Fixed by reasoning over the STATEMENT, not the literal: every string
-    literal within one `_telemetry_forgery_statement_spans()` span (a
-    ';'-delimited region of `code_view`, mapped onto the identical
-    offsets of `comment_free_view`, the literal-VALUE view -- consistent
-    with every other directive/literal-VALUE check here) is concatenated
-    in source order with no separator -- concatenation is what the
-    runtime does regardless of whether the pieces are joined by `+` or
-    passed as separate format-call arguments -- and the assembled text
-    is tested for the marker token ONCE. A legitimate `Signal_Log(ctx,
-    event, payload)` call's own free-text arguments never spell `RTB|`
-    when concatenated this way, so it stays clean; a commented-out
-    mention of the marker is not a string literal at all (comments are
-    blanked in `comment_free_view` exactly as `code_view` blanks them,
-    matching this module's "commented-out code is not code" discipline,
-    task 7), so it never reaches this scan either."""
+    Fixed here (still, only) by reasoning over the STATEMENT, not one
+    literal: every string literal within one `_telemetry_forgery_
+    statement_spans()` span (a ';'-delimited region of `code_view`,
+    mapped onto the identical offsets of `comment_free_view`, the
+    literal-VALUE view -- consistent with every other directive/literal-
+    VALUE check here) is concatenated in source order with no separator
+    -- concatenation is what the runtime does regardless of whether the
+    pieces are joined by `+` or passed as separate format-call arguments
+    -- and the assembled text is tested for the marker token ONCE. A
+    legitimate `Signal_Log(ctx, event, payload)` call's own free-text
+    arguments never spell `RTB|` when concatenated this way, so it stays
+    clean; a commented-out mention of the marker is not a string literal
+    at all (comments are blanked in `comment_free_view` exactly as
+    `code_view` blanks them, matching this module's "commented-out code
+    is not code" discipline, task 7), so it never reaches this scan
+    either.
+
+    HONEST SCOPE (DEFECT 2 fix -- the previous wording overclaimed this):
+    this is a scan over string LITERALS. It catches `+`-joined,
+    multi-piece-split, and separate-format-argument assembly because
+    each of those still spells every character of the marker as literal
+    text SOMEWHERE in the statement. It does NOT and structurally CANNOT
+    catch a `%c`/`CharToString()`-style byte-by-byte assembly (the marker
+    exists only as the ASCII values of integer arguments, never as
+    string-literal text at all) -- no widening of this check's pattern
+    can close that class, by construction. `JOURNAL_WRITE_BYPASS` is the
+    check that actually closes it, by banning the only place an
+    assembled string could ever be written rather than by trying to
+    recognise every way one could be assembled. This check remains a
+    belt-and-braces literal-marker scan, not a complete guarantee against
+    marker forgery on its own."""
     findings: list[StaticFinding] = []
     for start, end in _telemetry_forgery_statement_spans(code_view):
         literal_matches = list(
@@ -1548,15 +1694,67 @@ def _check_telemetry_forgery(code_view: str, comment_free_view: str) -> list[Sta
                 message=(
                     "generated code assembles the audited kernel's diagnostic marker "
                     f"({_TELEMETRY_MARKER_TOKEN!r}) from one or more string literals within a "
-                    "single statement -- direct concatenation with '+', a multi-piece split, "
-                    "and separate StringFormat/PrintFormat arguments are all detected the same "
-                    "way; only Signal_Log() may emit RTB| evidence. Note this narrows, but does "
-                    "not eliminate, self-reported telemetry as proof (Signal_Log's own free-text "
-                    "payload is a residual, known architectural limit)"
+                    "single statement -- direct '+' concatenation, a multi-piece split, and "
+                    "separate StringFormat/PrintFormat literal arguments are all caught this way "
+                    "because each still spells the marker as literal TEXT somewhere in the "
+                    "statement. This is a literal-text scan, not a complete guarantee: a "
+                    "%c/CharToString()-style byte assembly never spells the marker as a string "
+                    "literal at all and is outside what any text scan can resolve -- "
+                    "JOURNAL_WRITE_BYPASS is the primary defense against that class, closing the "
+                    "Journal/UI channel itself rather than chasing the spelling. Neither check "
+                    "makes Signal_Log's own free-text payload VALUES truthful: a candidate "
+                    "calling Signal_Log() with fabricated field values is a residual no "
+                    "text-based static analysis can close, by construction"
                 ),
                 line=_line_of(comment_free_view, literal_matches[0].start()),
             )
         )
+    return findings
+
+
+def _check_journal_write_bypass(code_view: str) -> list[StaticFinding]:
+    """Schema/minting hardening round, DEFECT 1 -- see the block comment
+    above `_JOURNAL_WRITE_CALL_PATTERNS` for the full channel-closure
+    rationale and `_TELEMETRY_MARKER_TOKEN`'s comment for why chasing
+    the marker's SPELLING (widening `TELEMETRY_FORGERY`'s pattern) is
+    provably unwinnable against a `%c`/`CharToString()` byte assembly:
+    the marker never appears as a string literal anywhere in that form,
+    so no text-based literal scan can ever recognise it.
+
+    This check does not try. It matches the CALL SHAPE of every direct
+    MT5 Journal/chart-UI writer (`Print`/`PrintFormat`/`ArrayPrint`/
+    `Alert`/`MessageBox`/`Comment`) against `code_view` (comments and
+    string-literal INTERIORS already blanked, so a call spelled only
+    inside a comment or a string's own content is correctly ignored --
+    matching every other call-shape check in this module) and fails
+    unconditionally on any match: generated code has exactly one
+    sanctioned diagnostic path (`Signal_Log(ctx, event, payload)`, an
+    audited kernel wrapper never scanned here) and no legitimate reason
+    to reach the Journal or chart UI any other way. With every direct
+    writer banned, an assembled marker string -- built by `+`, by a
+    split, by separate format arguments, or by `%c`/`CharToString` alike
+    -- has nowhere left to go, which is what actually closes DEFECT 1's
+    evasion matrix rather than merely narrowing it."""
+    findings: list[StaticFinding] = []
+    for pattern, label in _JOURNAL_WRITE_CALL_PATTERNS:
+        for match in pattern.finditer(code_view):
+            findings.append(
+                StaticFinding(
+                    code=StaticCheckCode.JOURNAL_WRITE_BYPASS,
+                    severity=StaticSeverity.FAIL,
+                    message=(
+                        f"{label}() writes directly to the MT5 Journal or chart UI -- generated "
+                        "code has no legitimate reason to reach any writer but the audited "
+                        "kernel's own Signal_Log(ctx, event, payload) (SignalLogger.mqh, never "
+                        "scanned here, which prefixes 'RTB|<version>|<event>|' itself). Banning "
+                        "every direct writer closes this channel outright: an assembled "
+                        f"{_TELEMETRY_MARKER_TOKEN!r} string has no destination left regardless "
+                        "of how it was built, including a %c/CharToString() byte assembly that "
+                        "TELEMETRY_FORGERY's literal-text scan cannot see at all"
+                    ),
+                    line=_line_of(code_view, match.start()),
+                )
+            )
     return findings
 
 
@@ -1597,7 +1795,14 @@ def _check_define_alias(comment_free_view: str) -> list[StaticFinding]:
     `C...Trade`-family class name, and BLOCKED_CAPABILITY when it
     resolves to a blocked sensitive-tier native -- matched as a BARE
     identifier (no trailing `(...)` required), since a `#define`
-    replacement is a NAME, not a call.
+    replacement is a NAME, not a call. Schema/minting hardening round,
+    DEFECT 1 parity: also flags JOURNAL_WRITE_BYPASS when the
+    replacement resolves to a direct Journal/UI writer (`Print`/
+    `PrintFormat`/`ArrayPrint`/`Alert`/`MessageBox`/`Comment`), for the
+    identical reason -- `_check_journal_write_bypass` is keyed on the
+    native's own spelling at the CALL site, so `#define SILENT Print`
+    then `SILENT("RTB|...")` would otherwise hide the write exactly the
+    way an alias hides a trade/position/blocked-capability native.
 
     See this module's docstring ("Defense-in-depth, not a sandbox") --
     this check narrows one concrete obfuscation gap; it does not make
@@ -1647,6 +1852,20 @@ def _check_define_alias(comment_free_view: str) -> list[StaticFinding]:
                         severity=StaticSeverity.FAIL,
                         message=(
                             f"#define {name!r} aliases blocked capability {label}: {replacement!r}"
+                        ),
+                        line=line,
+                    )
+                )
+                break
+        for pattern, label in _JOURNAL_WRITE_BARE_PATTERNS:
+            if pattern.search(replacement):
+                findings.append(
+                    StaticFinding(
+                        code=StaticCheckCode.JOURNAL_WRITE_BYPASS,
+                        severity=StaticSeverity.FAIL,
+                        message=(
+                            f"#define {name!r} aliases direct Journal/UI writer {label}, "
+                            f"bypassing the channel ban: {replacement!r}"
                         ),
                         line=line,
                     )
@@ -1782,6 +2001,7 @@ def run_static_checks(source: str, design: StrategyDesign) -> StaticCheckReport:
     findings.extend(_check_copybuffer(code_view))
     findings.extend(_check_secret_literal(comment_free_view))
     findings.extend(_check_telemetry_forgery(code_view, comment_free_view))
+    findings.extend(_check_journal_write_bypass(code_view))
     findings.extend(_check_blocked_capability(comment_free_view, code_view))
     findings.extend(_check_define_alias(comment_free_view))
     findings.extend(_check_macro_replacement_shape(comment_free_view))

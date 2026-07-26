@@ -696,9 +696,17 @@ before.
 
 > **Doc-vs-code reconciliation (2026-07-23).** The phase narratives above
 > document the schema only through **migration 010** (Phase 9b). The
-> shipped `backend/src/rtb/storage/schema.py` is at `user_version` **16**:
-> four additional additive migrations landed as post-hoc audit-hardening
-> **fix branches** (not full SDD changes), so they have NO folder under
+> shipped `backend/src/rtb/storage/schema.py` is at `user_version` **18**:
+> four additional additive migrations (011-014) landed as post-hoc
+> audit-hardening **fix branches**, then RTB-Flow added **015**
+> (`strategy_designs`, SDD change `rtb-flow-generation-front`), **016**
+> (minting-integrity hardening) and **017** (`strategy_designs.fingerprint`,
+> Slice 5), and a further audit round added **018** — a dedicated
+> `strategy_designs_fingerprint_immutable` write-once trigger, closing the
+> DRAFTED-window gap where migration 017's own comment wrongly claimed the
+> column already inherited `design_json`'s protection profile. The
+> hardening ones are fix branches (not full SDD changes), so they have NO
+> folder under
 > `openspec/changes/archive/`. They are byte-additive (001-010 remain
 > golden-hash-pinned and byte-identical; each later migration leaves every
 > prior script untouched) and are covered by their own

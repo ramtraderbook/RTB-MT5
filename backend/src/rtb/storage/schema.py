@@ -374,6 +374,30 @@ advisory: nothing in this slice ever blocks a registration or a lookup
 on the basis of a fingerprint match. See
 `test_storage_schema_migration_017.py` and design-slice5.md for the
 full reasoning.
+
+CORRECTION (change `rtb-flow-schema-minting-hardening`, a schema/minting
+hardening round, confirmed independently by four auditors and by
+executed SQL): the claim two sentences above -- that `fingerprint`
+"inherits `design_json`'s exact write-once/terminal-immutable protection
+profile" -- was FALSE. `design_json` has carried its own dedicated
+write-once trigger since migration 016
+(`strategy_designs_design_json_immutable`), which fires on ANY status,
+including DRAFTED; migration 017 added no analogous trigger for
+`fingerprint` at all, only the terminal-wide
+`strategy_designs_terminal_immutable` (migration 015) applied, and that
+one fires ONLY once a row is already terminal. So, against a DRAFTED
+row, `UPDATE strategy_designs SET fingerprint = 'deadbeef'` committed
+cleanly while the identical statement naming `design_json` was refused
+-- verified by execution, not merely read from the comment. Impact was
+bounded (fingerprint is purely advisory; no gate anywhere consumes it),
+but a raw-SQL actor could still rewrite or NULL a DRAFTED design's
+fingerprint so `prior_attempts_for()` never matched it, silently
+defeating anti-repetition. Migration 018 (below) adds the missing
+dedicated trigger, `strategy_designs_fingerprint_immutable`, symmetric
+with `strategy_designs_design_json_immutable` in every respect, making
+the sentence above true rather than editing migration 017's own text
+(001-017 remain byte-identical, 017 golden-pinned) -- see migration
+018's own comment for the full finding.
 """
 
 from __future__ import annotations
@@ -1757,6 +1781,73 @@ CREATE INDEX idx_strategy_designs_fingerprint
     WHERE fingerprint IS NOT NULL;
 """
 
+_MIGRATION_018_STRATEGY_DESIGNS_FINGERPRINT_WRITE_ONCE = """
+-- RAISE() messages in this migration (and every other migration) must be
+-- a single string literal, never a `||`-concatenated expression: SQLite
+-- only accepts an arbitrary expression as RAISE()'s second argument since
+-- 3.47.0, and this project's supported floor is >= 3.45 (see module
+-- docstring above); a concatenated message makes CREATE TRIGGER a parse
+-- error on the supported floor.
+--
+-- Change `rtb-flow-schema-minting-hardening`: additive on top of
+-- migrations 001-017 -- does NOT modify any prior migration script in
+-- any way (001-017 remain byte-identical; 017 golden-pinned).
+--
+-- Closes a schema/minting hardening-round finding, confirmed
+-- independently by four auditors and by executed SQL: migration 017's
+-- own comment claims `fingerprint` "inherits design_json's exact
+-- write-once/terminal-immutable protection profile rather than a
+-- column-specific guard of its own" -- that claim was FALSE for the
+-- DRAFTED window, the entire window in which a design is actually
+-- authored, compiled, statically checked, semantically verified, and
+-- minted. `design_json` has carried its own dedicated write-once
+-- trigger since migration 016 (`strategy_designs_design_json_
+-- immutable`), which fires on ANY status, including DRAFTED;
+-- `fingerprint` had no column-specific trigger of its own at all --
+-- only `strategy_designs_terminal_immutable` (migration 015) applied,
+-- and that one fires ONLY once a row is ALREADY terminal. Executed
+-- reproduction, against a DRAFTED row:
+--   UPDATE strategy_designs SET fingerprint='deadbeef'
+--     WHERE design_id = ?        -- COMMITS; fingerprint becomes 'deadbeef'
+--   UPDATE strategy_designs SET design_json='{}'
+--     WHERE design_id = ?        -- refused: "strategy_designs design_json is write-once"
+--   UPDATE strategy_designs SET fingerprint='deadbeef'
+--     WHERE design_id = ? AND <that same row is now terminal>
+--                                -- refused: "strategy_designs is terminal:
+--                                --           no further UPDATE accepted"
+-- So the protection this column was documented to have existed only
+-- from the moment a row became terminal onward -- exactly the moment
+-- `fingerprint` stops mattering for `prior_attempts_for()`'s purposes,
+-- since every legitimate lookup is a comparison against a DRAFTED (or
+-- later) row's value, not a post-hoc audit of a frozen one. A raw-SQL
+-- actor with DRAFTED-window access could rewrite or NULL a design's
+-- fingerprint so `rtb.storage.strategy_designs.prior_attempts_for()`
+-- never matched it again, silently defeating anti-repetition. Impact is
+-- bounded -- `fingerprint` is purely advisory; no gate anywhere in this
+-- codebase blocks or conditions on it -- but this codebase holds every
+-- other write-once-claimed column to a database-layer guarantee, not
+-- merely a comment's word, and a false claim in an integrity comment is
+-- exactly what a later reader or auditor relies on.
+--
+-- This trigger is the missing column-specific guard, modeled
+-- cell-for-cell on `strategy_designs_design_json_immutable` (migration
+-- 016): it fires on ANY UPDATE that changes `fingerprint`, at ANY
+-- status, not only once a row is already terminal -- symmetric with
+-- `design_json`'s own protection in every respect. The sole sanctioned
+-- writer, `StrategyDesignRepository.draft()`, sets `fingerprint`
+-- exactly once, at INSERT; neither `finalize_generated()` nor
+-- `finalize_failed()` ever names this column in their own UPDATE
+-- statements, so its value carries over untouched on every legitimate
+-- finalize call -- this trigger never fires against the sanctioned
+-- path. `strategy_designs_terminal_immutable` (migration 015) continues
+-- to refuse every OTHER column change once a row is terminal; this
+-- trigger only closes the DRAFTED-window gap that trigger structurally
+-- cannot cover.
+CREATE TRIGGER strategy_designs_fingerprint_immutable BEFORE UPDATE ON strategy_designs
+WHEN NEW.fingerprint IS NOT OLD.fingerprint
+BEGIN SELECT RAISE(ABORT, 'strategy_designs fingerprint is write-once'); END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -1775,6 +1866,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (15, _MIGRATION_015_STRATEGY_DESIGNS),
     (16, _MIGRATION_016_MINTING_INTEGRITY_HARDENING),
     (17, _MIGRATION_017_STRATEGY_DESIGNS_FINGERPRINT),
+    (18, _MIGRATION_018_STRATEGY_DESIGNS_FINGERPRINT_WRITE_ONCE),
 )
 
 

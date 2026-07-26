@@ -239,6 +239,30 @@ and a larger golden for zero real gain (the repository is the sole writer and
 never rewrites a drafted row). So: **no trigger; migration 016 is a pure
 ALTER + partial index.**
 
+> **⚠ CORRECTION (2026-07-26, change `rtb-flow-schema-minting-hardening`,
+> migration 018):** the premise above — "`design_json` ... stays raw-SQL-mutable
+> while DRAFTED" — was true when this section was written (schema HEAD =
+> migration 015) but went stale the moment migration 016 shipped
+> `strategy_designs_design_json_immutable`, which fires on ANY status,
+> including DRAFTED. By the time migration 017 (this slice's fingerprint
+> column) actually shipped, `design_json` was ALREADY write-once from INSERT
+> onward, not merely "raw-SQL-mutable while DRAFTED" — so the asymmetry this
+> section warned about never existed at ship time, and the "no trigger"
+> decision above executed on a false premise: `fingerprint` was left strictly
+> WEAKER than `design_json`, not merely no-stricter, exactly reproducing the
+> asymmetry this section thought it was avoiding. Confirmed by execution: a
+> raw `UPDATE strategy_designs SET fingerprint='deadbeef'` against a DRAFTED
+> row committed cleanly; the identical statement naming `design_json` was
+> refused. Four independent auditors (change `rtb-flow-schema-minting-
+> hardening`) confirmed this. Migration 018 adds the previously-rejected
+> `strategy_designs_fingerprint_immutable` trigger after all, now symmetric
+> WITH `design_json`'s actual (post-016) protection rather than asymmetric
+> against it — see `schema.py`'s migration 018 comment and
+> `test_storage_schema_migration_018.py` for the closure. Read the
+> "Immutability decision" above as historical rationale for the ORIGINAL
+> (pre-016) schema state, not as a description of the schema this slice
+> actually shipped against.
+
 ### 4.3 Golden-pin plan
 
 - Add `_MIGRATION_016_STRATEGY_DESIGNS_FINGERPRINT` string constant + append

@@ -145,9 +145,16 @@ class TestMigration017Additivity:
     001-016 remain byte-identical, downgrade still rejected."""
 
     def test_migration_017_is_present_in_the_ledger(self, conn: sqlite3.Connection) -> None:
+        # `>=`, not `==`: mirrors `test_storage_schema_migration_016.py`'s own
+        # forward-compatible pattern -- a fresh connection always migrates to
+        # `latest_version()`, which keeps advancing as later migrations
+        # (018's fingerprint write-once trigger, change
+        # `rtb-flow-schema-minting-hardening`) are appended. This assertion's
+        # expectation legitimately changed when migration 018 was appended
+        # (was `== 17`); the ledger membership check below is unaffected.
         assert (17, schema._MIGRATION_017_STRATEGY_DESIGNS_FINGERPRINT) in schema.MIGRATIONS
-        assert schema.current_version(conn) == 17
-        assert schema.latest_version() == 17
+        assert schema.current_version(conn) >= 17
+        assert schema.latest_version() >= 17
 
     def test_migrations_001_through_016_sql_are_byte_identical_to_golden(self) -> None:
         for attr, golden in _PRIOR_GOLDENS.items():
@@ -160,8 +167,13 @@ class TestMigration017Additivity:
         )
 
     def test_migrations_tuple_is_gapless_and_ordered_through_017(self) -> None:
+        # Slice, not exact-equality: mirrors `test_storage_schema_migration_
+        # 016.py`'s own `versions[:16] == list(range(1, 17))` pattern -- this
+        # expectation legitimately changed when migration 018 was appended
+        # (was `versions == list(range(1, 18))`), the same way 016's own
+        # equivalent assertion changed when 017 was appended.
         versions = [version for version, _ in schema.MIGRATIONS]
-        assert versions == list(range(1, 18))
+        assert versions[:17] == list(range(1, 18))
 
     def test_migration_017_adds_no_new_table(self, conn: sqlite3.Connection) -> None:
         tables = {

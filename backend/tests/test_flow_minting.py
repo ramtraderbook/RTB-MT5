@@ -254,6 +254,39 @@ class TestMintGuards:
         assert design_row.status == "DRAFTED"
         assert conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0] == 0
 
+    def test_well_formed_but_content_arbitrary_code_sha256_still_mints(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """Defect regression (`rtb-flow-schema-minting-hardening` DEFECT
+        2): `_require_code_sha256_shape()` (renamed from
+        `_validate_code_sha256`) is a SHAPE check only -- it never reads
+        or hashes any artifact, so a syntactically well-formed digest
+        with no relationship whatsoever to any real `.ex5` (here, a
+        digest of the literal string `"not-a-real-artifact"`, not of
+        `generation_result.ex5_path`'s nonexistent file) is accepted and
+        the mint proceeds to completion. This is the exact
+        misunderstanding an earlier audit report was corrected on --
+        the binding guarantee that `code_sha256` really is the minted
+        artifact's own digest is `rtb.flow.verification.
+        freeze_and_mint()`'s responsibility (its own final re-hash
+        immediately before calling this function), never this
+        function's. Documents the guarantee's true boundary; does not
+        weaken any existing check."""
+        import hashlib
+
+        campaign = _make_campaign(conn)
+        design = _design(strategy_id="rsi-cross-04b")
+        _draft(conn, campaign=campaign, design_id="design_arbitrary_hash", design=design)
+        arbitrary_but_well_formed = hashlib.sha256(b"not-a-real-artifact").hexdigest()
+
+        candidate, design_record = _mint(
+            conn, campaign=campaign, design=design, design_id="design_arbitrary_hash",
+            candidate_id="cand_arbitrary_hash", code_sha256=arbitrary_but_well_formed,
+        )
+
+        assert candidate.state == "GENERATED"
+        assert design_record.code_sha256 == arbitrary_but_well_formed
+
     def test_design_json_mismatch_raises_binding_error(self, conn: sqlite3.Connection) -> None:
         campaign = _make_campaign(conn)
         design = _design(strategy_id="rsi-cross-05")
