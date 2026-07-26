@@ -72,7 +72,15 @@ model extension and one new loop stage:
    `diagnostic_backtest_fn` seam on `GenerationDeps` and a new
    `max_semantic_repairs` cap on `GenerationLimits`. `REFUTED`/`INCONCLUSIVE`
    feed repair feedback exactly like a STATIC/SMOKE failure; `VERIFIED`/
-   `NOT_APPLICABLE` let the attempt proceed to success.
+   `NOT_APPLICABLE` let the attempt proceed to success. **Amended, audit
+   finding F8 (Judgment Day round 2):** `NOT_APPLICABLE` no longer proceeds
+   to success here — `freeze_and_mint` (Slice 4b-ii, audit finding G2.3)
+   later refuses to mint a `NOT_APPLICABLE` design, and `acceptance_examples`
+   is write-once after registration (migration 016), so letting this gate
+   report success first was a dead end with no repair path. `NOT_APPLICABLE`
+   now feeds repair feedback exactly like `REFUTED`/`INCONCLUSIVE`; only
+   `VERIFIED` lets the attempt proceed. See "Loop wiring" below for the
+   updated pseudocode.
 
 ## File Layout
 
@@ -401,10 +409,27 @@ run would turn that into a spurious refutation on every replay). Every
 pre-existing prose-only/structured `AcceptanceExample` construction from
 Slice 1/3 remains valid unchanged — `condition_tolerances` defaults `None`.
 
-**The ceiling is not optional.** Without it the relative term grows without
-bound with the magnitude of the expected value: 0.5% of a BTCUSD level (60000)
-is a 300-dollar match window — wide enough to read a genuinely WRONG
-condition as a match, which is exactly what this lattice exists to prevent.
+**Audit finding F6 (Judgment Day round 2) — the ceiling binds the explicit
+override too.** An explicit `condition_tolerances` value is stated by the
+SAME design author (an LLM driving the MCP tools, per `CLAUDE.md`) whose
+claim it is meant to describe, and a stated precision is exactly as capable
+of being wrong — or of being gamed to force a match — as a guessed one. The
+explicit branch is therefore bound by `_CONDITION_MAXIMUM_TOLERANCE` (1.0)
+just like the default branch: `models.py` rejects an out-of-bounds value at
+construction time, and `rtb.flow.semantics._condition_matches()` clamps to
+the same ceiling independently (it is a pure function any caller may feed
+directly). A design may still TIGHTEN matching below this ceiling to
+whatever precision it needs; it may never LOOSEN it beyond what the default
+would have granted for the same reading.
+
+**The ceiling is not optional — for either branch.** Without it the relative
+term grows without bound with the magnitude of the expected value: 0.5% of a
+BTCUSD level (60000) is a 300-dollar match window — wide enough to read a
+genuinely WRONG condition as a match, which is exactly what this lattice
+exists to prevent. The same is true of an unclamped EXPLICIT value: stating
+`condition_tolerances={"rsi": 1000.0}` against an expected RSI reading of
+`27.0` used to match literally any observed reading (including `85.0`,
+clearly the opposite signal zone) before this fix.
 
 **Where it actually bites.** With the 0.5% default above, the ceiling changes
 nothing below `|expected| == 200`, since only there does the relative term
@@ -569,17 +594,25 @@ SEMANTIC:
     evaluation = evaluate_semantics(design, signal_evals)
     (project_dir / "diagnostic_log.txt").write_text(raw_log, encoding="utf-8")  # forensics, every attempt
 
-    if evaluation.outcome in (SemanticOutcome.REFUTED, SemanticOutcome.INCONCLUSIVE):
+    # Amended, audit finding F8 (Judgment Day round 2): `NOT_APPLICABLE`
+    # joined this branch -- it used to fall through to the success branch
+    # below, disagreeing with `freeze_and_mint`'s own refusal to mint it.
+    if evaluation.outcome in (
+        SemanticOutcome.REFUTED, SemanticOutcome.INCONCLUSIVE, SemanticOutcome.NOT_APPLICABLE,
+    ):
         if repairs[GenerationStage.SEMANTIC] >= limits.max_semantic_repairs:
             return _fail(GenerationStage.SEMANTIC)
-        messages = evaluation.structural_violations + tuple(
-            f"{example_id}: {verdict.value}"
-            for example_id, verdict in evaluation.example_verdicts.items()
+        messages = (
+            ACTIONABLE_NOT_APPLICABLE_MESSAGE if evaluation.outcome is SemanticOutcome.NOT_APPLICABLE
+            else evaluation.structural_violations + tuple(
+                f"{example_id}: {verdict.value}"
+                for example_id, verdict in evaluation.example_verdicts.items()
+            )
         )
         _repair(GenerationStage.SEMANTIC, messages)
         continue
 
-    # evaluation.outcome in (VERIFIED, NOT_APPLICABLE) -> proceed to SUCCESS
+    # evaluation.outcome is VERIFIED -> proceed to SUCCESS
     entries = build_traceability_entries(design, static_report=static_report, semantic_evaluation=evaluation)
     write_traceability(project_dir, entries)
     ex5_sha256 = ...  # unchanged
@@ -669,7 +702,7 @@ suites) — split into two commit-bounded units, same discipline as Slice 2:
 | `test_flow_diagnostics.py` | RTB-marker line recognition tolerant of an MT5-style prefix; non-RTB lines ignored; malformed-shape RTB line raises; version mismatch raises; payload grammar (dup key, missing `=`) raises; `SIGNAL_EVAL` reserved-key extraction + non-numeric extra key raises; `sequence` numbering stable and 1-based |
 | `test_flow_semantics.py` | Every `ExampleVerdict` case (VERIFIED/REFUTED/NOT_OBSERVED/UNCHECKED) individually; every `SemanticOutcome` combination per the lattice's first-match-wins order; anti-lookahead/ownership/risk-sizing structural violations individually; tolerance boundary (just-inside vs. just-outside) |
 | `test_flow_traceability.py` | Byte-identical re-build for identical inputs; every requirement row present; `evidence` string and structured fields never disagree |
-| `test_flow_generation.py` (additions) | SEMANTIC stage success path (VERIFIED and NOT_APPLICABLE both reach GENERATED); SEMANTIC repair-budget exhaustion → `GENERATION_FAILED(failed_stage=SEMANTIC)`; `DiagnosticParseError` from a fake `diagnostic_backtest_fn` consumes semantic repair budget; every PRE-EXISTING Slice 2 loop test still passes once its `GenerationDeps`/`GenerationLimits` construction is updated with the two new required fields (backward-compat regression pin) |
+| `test_flow_generation.py` (additions) | SEMANTIC stage success path (VERIFIED reaches GENERATED); SEMANTIC repair-budget exhaustion → `GENERATION_FAILED(failed_stage=SEMANTIC)`; `DiagnosticParseError` from a fake `diagnostic_backtest_fn` consumes semantic repair budget; every PRE-EXISTING Slice 2 loop test still passes once its `GenerationDeps`/`GenerationLimits` construction is updated with the two new required fields (backward-compat regression pin). **Amended, audit finding F8 (Judgment Day round 2):** `NOT_APPLICABLE` no longer reaches `GENERATED` — it now feeds repair feedback exactly like `REFUTED`/`INCONCLUSIVE` and exhausts to `GENERATION_FAILED(failed_stage=SEMANTIC)` with an actionable message, agreeing with `freeze_and_mint`'s own `NOT_APPLICABLE` refusal (audit finding G2.3) |
 | `test_flow_generation_live.py` | Gated real diagnostic-mode backtest + parse, present and skipped by default |
 
 ## Definition of Green

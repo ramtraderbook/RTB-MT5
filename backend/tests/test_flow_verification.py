@@ -1740,3 +1740,73 @@ class TestSourceSymlinkRefusedByStaticAndFreeze:
                 now_utc="2020-02-02T00:00:00Z",
                 usage_fn=_usage_fn,
             )
+
+
+class TestSymlinkRefusedByCompileSmokeAndSemantic:
+    """Audit finding F7 (Judgment Day round 2): `verify_static`/
+    `freeze_and_mint` already refused a symlinked `.mq5` (audit finding
+    G5.2), and `verify_compile` already refused a symlinked `.ex5`
+    OUTPUT -- but `verify_compile`'s own `.mq5` INPUT check, and
+    `verify_smoke`/`verify_semantic`'s `.ex5` INPUT checks, were all a
+    bare `is_file()`, which FOLLOWS a symlink. This closes all three."""
+
+    def _replace_source_with_symlink(
+        self, tmp_path: Path, design_id: str, strategy_id: str
+    ) -> Path:
+        mq5_path = tmp_path / "generation" / design_id / "Experts" / f"{strategy_id}.mq5"
+        target = tmp_path / "outside-containment-compile.mq5"
+        target.write_text(_GOOD_SOURCE, encoding="utf-8")
+        mq5_path.unlink()
+        try:
+            mq5_path.symlink_to(target)
+        except OSError as exc:
+            pytest.skip(f"symlink unavailable: {exc}")
+        return mq5_path
+
+    def _replace_ex5_with_symlink(self, tmp_path: Path, design_id: str, strategy_id: str) -> Path:
+        ex5_path = _ex5_path_for(tmp_path, design_id, strategy_id)
+        target = tmp_path / "outside-containment.ex5"
+        target.write_bytes(b"outside-containment-ex5-bytes")
+        if ex5_path.is_file():
+            ex5_path.unlink()
+        try:
+            ex5_path.symlink_to(target)
+        except OSError as exc:
+            pytest.skip(f"symlink unavailable: {exc}")
+        return ex5_path
+
+    def test_verify_compile_refuses_a_symlinked_mq5(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="vc-symlink-01")
+        _register_and_author(conn, tmp_path, design=design, design_id="design-vc-symlink-01")
+        self._replace_source_with_symlink(tmp_path, "design-vc-symlink-01", design.strategy_id)
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+
+        with pytest.raises(SourceArtifactMissingError):
+            verify_compile(workspace, deps, design_id="design-vc-symlink-01")
+
+    def test_verify_smoke_refuses_a_symlinked_ex5(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="vsmoke-symlink-01")
+        _register_and_author(conn, tmp_path, design=design, design_id="design-vsmoke-symlink-01")
+        self._replace_ex5_with_symlink(tmp_path, "design-vsmoke-symlink-01", design.strategy_id)
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+
+        with pytest.raises(CompiledArtifactMissingError):
+            verify_smoke(workspace, deps, design_id="design-vsmoke-symlink-01")
+
+    def test_verify_semantic_refuses_a_symlinked_ex5(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="vsem-symlink-01")
+        _register_and_author(conn, tmp_path, design=design, design_id="design-vsem-symlink-01")
+        self._replace_ex5_with_symlink(tmp_path, "design-vsem-symlink-01", design.strategy_id)
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+
+        with pytest.raises(CompiledArtifactMissingError):
+            verify_semantic(workspace, deps, design_id="design-vsem-symlink-01")

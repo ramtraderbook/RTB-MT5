@@ -446,9 +446,10 @@ def verify_compile(
     workspace: VerificationWorkspace, deps: VerificationDeps, *, design_id: str
 ) -> dict[str, object]:
     """Compile the design's currently-authored source (terminal-backed,
-    faked in default tests). Missing authored `.mq5` -> `Source
-    ArtifactMissingError`. Re-verifies the workspace's copied kernel-hash
-    pins before compiling. On `CompileError` -> `{status:"ok_false",
+    faked in default tests). Missing OR symlinked (refused, audit finding
+    F7, Judgment Day round 2) authored `.mq5` -> `SourceArtifactMissingError`.
+    Re-verifies the workspace's copied kernel-hash pins before compiling.
+    On `CompileError` -> `{status:"ok_false",
     ok:false, diagnostics:[...]}` (findings as data). `CompileLaunchError`
     (an infrastructure fault, never a candidate defect) is RE-RAISED
     unchanged. On success -> `{status:"ok", ok:true, ex5_path:<path>,
@@ -461,10 +462,18 @@ def verify_compile(
     mq5_path, ex5_path, design_root = _resolve_artifact_paths(
         workspace.workspace_root, design_id, design.strategy_id
     )
-    if not mq5_path.is_file():
+    # Audit finding F7 (Judgment Day round 2): `is_file()` alone FOLLOWS a
+    # symlink, so without the `is_symlink()` check the source hashed
+    # below (and bound into the trusted compile receipt) could come from
+    # outside the containment boundary this module's docstring claims to
+    # enforce. `verify_static`/`freeze_and_mint` already refuse a
+    # symlinked `.mq5` this same way (this function's own `.ex5` output
+    # check just below already refused a symlinked `.ex5`); this closes
+    # the one remaining bare `is_file()` on the `.mq5` INPUT side.
+    if mq5_path.is_symlink() or not mq5_path.is_file():
         raise SourceArtifactMissingError(
-            f"authored source {mq5_path} does not exist for design_id {design_id!r} -- "
-            "write_project_file must run first"
+            f"authored source {mq5_path} does not exist, or is a symlink (refused), for "
+            f"design_id {design_id!r} -- write_project_file must run first"
         )
 
     kernel_root_path = Path(workspace.kernel_root)
@@ -563,19 +572,25 @@ def verify_smoke(
 ) -> dict[str, object]:
     """Run one sanity smoke backtest over the design's compiled `.ex5`
     (terminal-backed, faked in default tests). Requires the `.ex5`
-    present (`verify_compile` must have run) -- missing ->
-    `CompiledArtifactMissingError`. Re-verifies the workspace's copied
-    kernel-hash pins before running the backtest (audit finding G3.1 --
-    previously only `verify_compile`/`freeze_and_mint` did). Returns
-    `{passed, trades, messages}` as data."""
+    present (`verify_compile` must have run) and refuses a symlinked
+    `.ex5` (audit finding F7, Judgment Day round 2 -- `is_file()` alone
+    FOLLOWS a symlink) -- either case -> `CompiledArtifactMissingError`.
+    Re-verifies the workspace's copied kernel-hash pins before running
+    the backtest (audit finding G3.1 -- previously only `verify_compile`/
+    `freeze_and_mint` did). Returns `{passed, trades, messages}` as
+    data."""
     _record, design = _load_design(workspace.conn, design_id)
     _mq5_path, ex5_path, design_root = _resolve_artifact_paths(
         workspace.workspace_root, design_id, design.strategy_id
     )
-    if not ex5_path.is_file():
+    # Audit finding F7 (Judgment Day round 2): `is_file()` alone FOLLOWS a
+    # symlink -- `verify_compile` already refuses a symlinked `.ex5`
+    # output the same way; this closes the same gap on the `.ex5` INPUT
+    # side here.
+    if ex5_path.is_symlink() or not ex5_path.is_file():
         raise CompiledArtifactMissingError(
-            f"compiled artifact {ex5_path} does not exist for design_id {design_id!r} -- "
-            "compile_project must run first"
+            f"compiled artifact {ex5_path} does not exist, or is a symlink (refused), for "
+            f"design_id {design_id!r} -- compile_project must run first"
         )
 
     kernel_root_path = Path(workspace.kernel_root)
@@ -597,7 +612,9 @@ def verify_semantic(
     """Run one diagnostic-mode backtest over the design's compiled `.ex5`
     and evaluate the SIGNAL_EVAL evidence against `design.
     acceptance_examples` (terminal-backed, faked in default tests).
-    Requires the `.ex5` present -- missing -> `CompiledArtifactMissingError`.
+    Requires the `.ex5` present and refuses a symlinked `.ex5` (audit
+    finding F7, Judgment Day round 2 -- `is_file()` alone FOLLOWS a
+    symlink) -- either case -> `CompiledArtifactMissingError`.
     Re-verifies the workspace's copied kernel-hash pins BEFORE reading
     `expected_kernel_version` (audit finding G3.1): this function used to
     read `RTB_KERNEL_VERSION` from the workspace's OWN copied `Include/
@@ -615,10 +632,14 @@ def verify_semantic(
     _mq5_path, ex5_path, design_root = _resolve_artifact_paths(
         workspace.workspace_root, design_id, design.strategy_id
     )
-    if not ex5_path.is_file():
+    # Audit finding F7 (Judgment Day round 2): `is_file()` alone FOLLOWS a
+    # symlink -- `verify_compile` already refuses a symlinked `.ex5`
+    # output the same way; this closes the same gap on the `.ex5` INPUT
+    # side here.
+    if ex5_path.is_symlink() or not ex5_path.is_file():
         raise CompiledArtifactMissingError(
-            f"compiled artifact {ex5_path} does not exist for design_id {design_id!r} -- "
-            "compile_project must run first"
+            f"compiled artifact {ex5_path} does not exist, or is a symlink (refused), for "
+            f"design_id {design_id!r} -- compile_project must run first"
         )
 
     kernel_root_path = Path(workspace.kernel_root)
@@ -705,10 +726,15 @@ def freeze_and_mint(
             f"authored source {mq5_path} does not exist, or is a symlink (refused), for "
             f"design_id {design_id!r} -- write_project_file must run first"
         )
-    if not ex5_path.is_file():
+    # Audit finding G5.2/F7: the SAME symlink refusal the `.mq5` check
+    # above and every other verify entry point applies. This is the mint
+    # boundary -- the one place a digest becomes a minted candidate's
+    # provenance -- so a symlinked `.ex5` pointing outside the workspace
+    # must never reach `hash_ea_source`/the receipt comparison here.
+    if ex5_path.is_symlink() or not ex5_path.is_file():
         raise CompiledArtifactMissingError(
-            f"compiled artifact {ex5_path} does not exist for design_id {design_id!r} -- "
-            "compile_project must run first"
+            f"compiled artifact {ex5_path} does not exist, or is a symlink (refused), for "
+            f"design_id {design_id!r} -- compile_project must run first"
         )
 
     receipt = _read_compile_receipt(design_root, design_id, design.strategy_id)

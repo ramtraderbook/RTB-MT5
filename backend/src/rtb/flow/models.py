@@ -85,6 +85,30 @@ _PARAMETER_NAME_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
 # case alnum/`_`/`-`, 3-64 chars, starting with an alnum.
 _STRATEGY_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{2,63}$")
 
+# Audit finding F6 (Judgment Day round 2): IDENTICAL value to
+# `rtb.flow.semantics._CONDITION_MAXIMUM_TOLERANCE`, duplicated here per
+# this codebase's own established per-module local-constant convention
+# (mirrors e.g. `verification.py`'s own copy of `_DESIGN_ID_PATTERN`
+# rather than importing it from `authoring.py`) -- `models.py` is the
+# shape layer and must never import from `semantics.py` (which already
+# imports FROM `models.py`; a reverse import would be circular).
+# `AcceptanceExample.condition_tolerances` lets a design STATE the
+# precision its own claim carries instead of `semantics.py` guessing it
+# from `expected`'s bare magnitude -- but stated precision is exactly as
+# capable of being WRONG as a guessed one, and an explicit value used to
+# have NO ceiling at all: `condition_tolerances={"rsi": 1000.0}` matched
+# any reading whatsoever, silently reopening the "a 100-pip-wrong price
+# reads as a match" hole `_CONDITION_RELATIVE_TOLERANCE`'s own default-
+# branch ceiling exists to close (design-slice3.md § "Condition-matching
+# tolerance": "The ceiling is not optional... Clamping can only ever make
+# matching STRICTER"). Rejecting an out-of-bounds value HERE, at
+# construction time, stops a design from ever being registered with a
+# tolerance wide enough to loosen matching beyond what the module's own
+# default ever permits; `rtb.flow.semantics._condition_matches()` clamps
+# to the SAME ceiling independently, since that function is pure and any
+# caller may feed it a value that bypassed this shape gate.
+_MAX_CONDITION_TOLERANCE = 1.0
+
 _MODEL_CONFIG = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
 
 
@@ -389,10 +413,17 @@ class AcceptanceExample(BaseModel):
     safe for every other. Every key present here MUST also be a key of
     `conditions` -- a tolerance for a condition the example never
     declares is meaningless. Every value MUST be a strictly positive,
-    finite, non-bool number -- `rtb.flow.semantics` still floors it at
-    the module's own absolute tolerance (never a strictly-zero-width
-    comparison, which float non-determinism across a real backtest run
-    would turn into a spurious `NOT_OBSERVED` on every replay)."""
+    finite, non-bool number, AND must not exceed `_MAX_CONDITION_
+    TOLERANCE` (1.0, audit finding F6, Judgment Day round 2) --
+    `rtb.flow.semantics`'s own default-branch ceiling a design must never
+    be able to loosen matching beyond, no matter how it states its own
+    claim. `rtb.flow.semantics` still floors it at the module's own
+    absolute tolerance (never a strictly-zero-width comparison, which
+    float non-determinism across a real backtest run would turn into a
+    spurious `NOT_OBSERVED` on every replay), and independently clamps to
+    the SAME ceiling this validator enforces here, since that function is
+    pure and any caller may feed it a value that bypassed this shape
+    gate."""
 
     model_config = _MODEL_CONFIG
 
@@ -449,6 +480,26 @@ class AcceptanceExample(BaseModel):
             raise ValueError(
                 f"AcceptanceExample.condition_tolerances values must all be > 0, got "
                 f"{non_positive!r} -- a non-positive tolerance can never widen a match window"
+            )
+        # Audit finding F6 (Judgment Day round 2): an explicit tolerance
+        # must never be able to LOOSEN matching beyond what
+        # `rtb.flow.semantics`'s own default-branch ceiling
+        # (`_CONDITION_MAXIMUM_TOLERANCE`) ever permits -- without this,
+        # a design (authored by the LLM driving the MCP tools, per
+        # `CLAUDE.md`) could hand itself an arbitrarily wide match
+        # window (e.g. `1000.0` against an RSI reading of `27.0`
+        # matching an actual of `85.0`) and mint on evidence that never
+        # supported the claim. A design that needs TIGHTER precision
+        # than the default provides is unaffected -- only values ABOVE
+        # the ceiling are rejected.
+        too_wide = {key: v for key, v in value.items() if v > _MAX_CONDITION_TOLERANCE}
+        if too_wide:
+            raise ValueError(
+                f"AcceptanceExample.condition_tolerances values must not exceed "
+                f"{_MAX_CONDITION_TOLERANCE!r} (rtb.flow.semantics's own default-tolerance "
+                f"ceiling), got {too_wide!r} -- an explicit tolerance may TIGHTEN matching "
+                "below this ceiling but must never loosen it beyond what the module-wide "
+                "default ever permits for any condition scale (audit finding F6)"
             )
         return value
 

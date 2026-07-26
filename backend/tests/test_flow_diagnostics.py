@@ -233,12 +233,22 @@ class TestTruncationSentinel:
             parse_diagnostic_log(line, expected_kernel_version=_KERNEL_VERSION)
 
     def test_sentinel_present_but_not_last_segment_raises(self) -> None:
-        # A sentinel-shaped segment appearing mid-payload does not
-        # satisfy the contract -- the REAL sentinel must be last,
-        # exactly where `Signal_Log()` places it.
+        # Judgment-Day round 2, audit finding F12: the earlier version of
+        # this test built a line with NO trailing sentinel at all (its
+        # last segment was `lot=0.10`), so it raised for the same
+        # trivial reason as `test_line_missing_sentinel_entirely_raises`
+        # above -- it would still have passed against a weaker
+        # implementation that merely searched the payload for an `end=1`
+        # segment anywhere, never checking POSITION. This line instead
+        # carries a genuine `end=1` sentinel followed by one more
+        # real segment (`rsi=27.4`), so the last segment is `rsi=27.4`,
+        # not `end=1` -- the only way this can raise is if the parser
+        # actually enforces "the sentinel must be the LAST segment",
+        # exactly the positional requirement the test name claims to
+        # pin.
         line = (
-            "RTB|1.0.0|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;end=1;signal=long;"
-            "own_count=0;max_positions=1;lot=0.10"
+            "RTB|1.0.0|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;signal=long;"
+            "own_count=0;max_positions=1;lot=0.10;end=1;rsi=27.4"
         )
         with pytest.raises(DiagnosticParseError):
             parse_diagnostic_log(line, expected_kernel_version=_KERNEL_VERSION)

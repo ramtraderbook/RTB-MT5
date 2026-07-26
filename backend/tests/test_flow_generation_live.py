@@ -103,9 +103,27 @@ def _minimal_design() -> StrategyDesign:
             ),
         ),
         assumptions=(),
+        # Audit finding F8: the SEMANTIC stage now gates `NOT_APPLICABLE`
+        # exactly like `freeze_and_mint` does, so a design whose
+        # acceptance examples are ALL prose-only can no longer reach
+        # `GENERATED` -- it has no machine-checkable claim for the
+        # diagnostic run to have observed. This fixture therefore carries
+        # a STRUCTURED example.
+        #
+        # WHOEVER FIRST OPENS THIS GATE: `conditions` below must name a
+        # key the generated EA actually emits in its `Signal_Log` payload,
+        # at the value its declared logic produces. It is a placeholder
+        # pinned to the fixture's own `FastPeriod` axis, never yet
+        # executed against a real terminal -- expect to re-tune it on the
+        # first real run rather than to trust it as-is.
         acceptance_examples=(
             AcceptanceExample(
-                example_id="ex-1", given="a fast MA crossover", expect="a market order"
+                example_id="ex-1",
+                given="a fast MA crossover",
+                expect="a market order",
+                conditions={"fast_ma_delta": 0.0},
+                expected_long_signal=True,
+                expected_short_signal=False,
             ),
         ),
     )

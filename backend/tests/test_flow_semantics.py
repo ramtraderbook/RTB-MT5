@@ -617,6 +617,64 @@ class TestFxScaleTolerancePlausibilityFixRound:
         assert evaluation.example_verdicts["ex1"] is ExampleVerdict.VERIFIED
 
 
+class TestExplicitConditionToleranceIsClampedToTheCeiling:
+    """Audit finding F6 (Judgment Day round 2): the explicit-tolerance
+    branch of `_condition_matches()` used to have NO ceiling at all --
+    `condition_tolerances={"rsi": 1000.0}` matched literally any observed
+    reading. `rtb.flow.models.AcceptanceExample` now rejects an
+    out-of-bounds value at construction time (see `test_flow_models.py`'s
+    `TestAcceptanceExampleConditionToleranceCeiling`), but this module's
+    `_condition_matches()` is a PURE function any caller may feed
+    directly, so it independently clamps to the same ceiling
+    (`_CONDITION_MAXIMUM_TOLERANCE`, 1.0) rather than trusting that shape
+    gate alone. These vectors construct the `SignalEvalRecord`/evaluation
+    call directly (bypassing `AcceptanceExample`'s own tolerance-value
+    validation is not possible here since `_example()` goes through the
+    real model -- these tests exercise the CLAMP itself via a value at/
+    below the ceiling that models.py already allows through)."""
+
+    def test_widening_tolerance_at_the_ceiling_does_not_let_a_wrong_reading_match(self) -> None:
+        """Concrete audit vector (adapted to respect `models.py`'s new
+        ceiling so the example still constructs): `condition_tolerances`
+        set to exactly the ceiling (1.0) against an RSI expectation of
+        27.0 must NOT match an actual reading of 85.0 (58 away, far
+        outside even the full ceiling) -- before the F6 fix, an
+        unclamped explicit value (e.g. 1000.0) matched this vector and
+        the design would reach `VERIFIED`/mint on evidence that never
+        supported the claim."""
+        example = _example(
+            conditions={"rsi": 27.0},
+            expected_long_signal=True,
+            condition_tolerances={"rsi": 1.0},
+        )
+        design = _design(acceptance_examples=(example,))
+        records = (_record(conditions={"rsi": 85.0}, signal=SignalDecision.LONG),)
+
+        evaluation = evaluate_semantics(design, records)
+
+        assert evaluation.example_verdicts["ex1"] is ExampleVerdict.NOT_OBSERVED
+        assert evaluation.outcome is SemanticOutcome.INCONCLUSIVE
+
+    def test_legitimate_tightening_tolerance_still_works(self) -> None:
+        """Control: a design that explicitly TIGHTENS matching (a legal,
+        intended use of `condition_tolerances`) must be unaffected by the
+        new ceiling clamp -- the clamp only ever caps values ABOVE the
+        ceiling, it never widens or otherwise changes a value already at
+        or below it."""
+        example = _example(
+            conditions={"rsi": 70.0},
+            expected_long_signal=True,
+            condition_tolerances={"rsi": 0.01},
+        )
+        design = _design(acceptance_examples=(example,))
+        records = (_record(conditions={"rsi": 70.1}, signal=SignalDecision.LONG),)
+
+        evaluation = evaluate_semantics(design, records)
+
+        assert evaluation.example_verdicts["ex1"] is ExampleVerdict.NOT_OBSERVED
+        assert evaluation.outcome is SemanticOutcome.INCONCLUSIVE
+
+
 class TestNonFiniteLotIsAStructuralViolation:
     """Judgment-Day round 1, HIGH group: every bound test in the
     risk-sizing check is a `<`/`>` comparison, all of which are FALSE

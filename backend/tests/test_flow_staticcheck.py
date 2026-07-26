@@ -835,10 +835,20 @@ class TestInvisibleWhitespaceNormalization:
         assert report.passed is False
 
     def test_leading_bom_before_a_define_directive_now_lets_it_fire(self) -> None:
+        """F2 (WARNING, judgment day round 2) rescoping note: this test
+        used to prepend the BOM to the WHOLE FILE (before the header
+        `//` comment, not before any directive at all) -- under the
+        original whole-source normalization that still tripped
+        SUSPICIOUS_WHITESPACE, since every invisible-whitespace
+        character anywhere failed regardless of adjacency to a
+        directive. Now that the check is scoped to directive position
+        only (a BOM before a COMMENT hides nothing), the BOM is placed
+        directly before the injected `#define`, mirroring the `\\f`/`\\v`
+        siblings above -- this is what the test always meant to prove."""
         native = "Order" + "Send"
-        source = "﻿" + _read_fixture("good.mq5").replace(
+        source = _read_fixture("good.mq5").replace(
             "SStrategyContext g_ctx;",
-            f"#define Fire {native}\n\nSStrategyContext g_ctx;",
+            f"﻿#define Fire {native}\n\nSStrategyContext g_ctx;",
         )
 
         report = run_static_checks(source, _ONE_PARAM_DESIGN)
@@ -895,6 +905,63 @@ class TestInvisibleWhitespaceNormalization:
         codes = {finding.code for finding in report.findings}
         assert StaticCheckCode.SUSPICIOUS_WHITESPACE not in codes
         assert report.passed is True
+
+
+class TestInvisibleWhitespaceIsScopedToDirectivePosition:
+    """F2 (WARNING, judgment day round 2): the check used to treat every
+    Unicode `Zs`/`Cf` codepoint as suspicious ANYWHERE in the file, which
+    (a) failed a generated EA whose `Print()` text or a comment
+    legitimately carried a decorative non-ASCII space, and (b) -- since
+    normalization ran BEFORE tokenizing -- rewrote that string/comment's
+    own bytes before `_check_secret_literal`/`_check_telemetry_forgery`
+    ever analysed its real content. Both are fixed by running the
+    normalization AFTER `_tokenize` and restricting it to lines whose
+    real (already-resolved) first token is a `#`-directive prefix."""
+
+    def test_non_breaking_space_inside_a_print_string_literal_is_not_suspicious(self) -> None:
+        source = _read_fixture("good.mq5").replace(
+            "   const double lot = InpFixedLot;",
+            '   const double lot = InpFixedLot;\n   Print("caf latte");',
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.SUSPICIOUS_WHITESPACE not in codes
+        assert report.passed is True
+
+    def test_non_breaking_space_inside_a_comment_is_not_suspicious(self) -> None:
+        source = _read_fixture("good.mq5").replace(
+            "SStrategyContext g_ctx;",
+            "// a note with a purely decorative non-breaking space here\n"
+            "SStrategyContext g_ctx;",
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.SUSPICIOUS_WHITESPACE not in codes
+        assert report.passed is True
+
+    def test_secret_literal_content_containing_invisible_whitespace_is_read_unaltered(
+        self,
+    ) -> None:
+        """Concern (b): the credential-shaped literal's OWN content
+        (including its embedded non-breaking space) must reach
+        `_check_secret_literal` exactly as authored, not as a
+        pre-normalized substitute -- SECRET_LITERAL must still fire on
+        it, and it must fire WITHOUT SUSPICIOUS_WHITESPACE alongside it
+        (this is ordinary code, not a directive line)."""
+        source = _read_fixture("good.mq5").replace(
+            "   const double lot = InpFixedLot;",
+            '   const double lot = InpFixedLot;\n   string api_key = "sk live1234";',
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.SECRET_LITERAL in codes
+        assert StaticCheckCode.SUSPICIOUS_WHITESPACE not in codes
 
 
 class TestUnterminatedLiteralNoLongerBlanksTheRestOfTheFile:
@@ -1012,6 +1079,65 @@ class TestMacroIndirectedIncludeIsBanned:
         assert StaticCheckCode.MACRO_INCLUDE in codes
 
 
+class TestMalformedIncludeOperandBranchesUseTheirOwnCode:
+    """F5 (WARNING, review-readability, judgment day round 2): the two
+    unterminated-operand branches inside `_check_kernel_includes`
+    reported `MACRO_INCLUDE`, but design-slice2.md defines that code
+    only for an operand that is neither a quoted path nor an
+    angle-bracket path -- an unterminated operand IS one of those
+    shapes, just malformed, so the code misdescribed the defect. Neither
+    branch had any dedicated test coverage before this fix."""
+
+    def test_unterminated_quoted_operand_reports_unterminated_literal_not_macro_include(
+        self,
+    ) -> None:
+        """Provably redundant with UNTERMINATED_LITERAL: `_tokenize` can
+        only fail to find this quote's closer when no `"` exists
+        anywhere later in the file, which means it is still in
+        `state == "string"` at EOF -- exactly what UNTERMINATED_LITERAL
+        already reports. No separate finding is raised for this branch."""
+        source = '#include "unterminated\n'
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.UNTERMINATED_LITERAL in codes
+        assert StaticCheckCode.MACRO_INCLUDE not in codes
+        assert StaticCheckCode.MALFORMED_INCLUDE_OPERAND not in codes
+
+    def test_unterminated_angle_bracket_operand_gets_its_own_code(self) -> None:
+        """NOT redundant with UNTERMINATED_LITERAL: `<`/`>` are ordinary
+        code characters to `_tokenize` (never a string/comment state
+        trigger), so a missing closing `>` is a genuinely distinct
+        defect and gets its own code."""
+        source = "#include <unterminated\n"
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.MALFORMED_INCLUDE_OPERAND in codes
+        assert StaticCheckCode.MACRO_INCLUDE not in codes
+        assert StaticCheckCode.UNTERMINATED_LITERAL not in codes
+        assert report.passed is False
+
+    def test_control_macro_indirected_include_still_uses_macro_include(self) -> None:
+        """The one shape MACRO_INCLUDE genuinely describes -- an operand
+        that is neither quoted nor angle-bracket -- must be unaffected
+        by narrowing the other two branches away from it."""
+        report = run_static_checks(
+            _read_fixture("good.mq5").replace(
+                "SStrategyContext g_ctx;",
+                '#define HELPER "../Include/RTB/Evil.mqh"\n#include HELPER\n\n'
+                "SStrategyContext g_ctx;",
+            ),
+            _ONE_PARAM_DESIGN,
+        )
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.MACRO_INCLUDE in codes
+        assert StaticCheckCode.MALFORMED_INCLUDE_OPERAND not in codes
+
+
 class TestInputDeclarationParsingHardening:
     """Fix-contract G1.4/G4.1: every `input`/`sinput` declaration on a
     physical line must be parsed, not just the first one, and not just
@@ -1101,6 +1227,77 @@ class TestInputDeclarationParsingHardening:
         assert StaticCheckCode.INPUT_MISSING not in codes
         assert report.passed is True
 
+    def test_multiline_input_declaration_terminator_is_no_longer_invisible(self) -> None:
+        """F3 (WARNING, judgment day round 2): the terminator lookahead
+        used to require `=`/`;` on the SAME physical line as the name,
+        so splitting the declaration across two lines smuggled an
+        undeclared axis past INPUT_EXTRA entirely."""
+        source = _read_fixture("good.mq5").replace(
+            "input int FastPeriod = 10;",
+            "input int FastPeriod = 10;\ninput double InpSecretAxis\n   = 2.0;",
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.INPUT_EXTRA in codes
+        assert report.passed is False
+
+    def test_multiline_declaration_does_not_swallow_the_next_declaration(self) -> None:
+        """The multi-line lookahead is zero-width and can only cross
+        PURE whitespace: it must not reach past an adjacent `input`
+        keyword to find some LATER declaration's terminator, which
+        would misattribute that terminator to the wrong declaration."""
+        source = _read_fixture("good.mq5").replace(
+            "input int FastPeriod = 10;",
+            "input int FastPeriod = 10;\ninput double InpSecretAxis\ninput bool InpOther = true;",
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        # `InpOther` is a genuine, well-formed declaration on its own
+        # line and must still be visible (INPUT_EXTRA fires for IT, not
+        # because it was mistaken for InpSecretAxis's terminator).
+        assert StaticCheckCode.INPUT_EXTRA in codes
+        input_extra_lines = {
+            finding.line
+            for finding in report.findings
+            if finding.code == StaticCheckCode.INPUT_EXTRA
+        }
+        # InpSecretAxis (no reachable terminator -- next real token is
+        # another `input` keyword, not whitespace) never matches at all,
+        # so only InpOther's own line is reported.
+        assert len(input_extra_lines) == 1
+
+    def test_array_typed_input_declaration_is_no_longer_invisible(self) -> None:
+        """F4 (WARNING, judgment day round 2): the lookahead demanded
+        `=`/`;` immediately after the name, so an array-typed input
+        (`Levels[5];`) never matched at all -- invisible to both
+        INPUT_MISSING and INPUT_EXTRA."""
+        source = _read_fixture("good.mq5").replace(
+            "input int FastPeriod = 10;",
+            "input int FastPeriod = 10;\ninput double Levels[5];",
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.INPUT_EXTRA in codes
+        assert report.passed is False
+
+    def test_array_typed_input_declaration_with_initializer_is_parsed(self) -> None:
+        source = _read_fixture("good.mq5").replace(
+            "input int FastPeriod = 10;",
+            "input int FastPeriod = 10;\ninput double Levels[5] = {1.0, 2.0, 3.0, 4.0, 5.0};",
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.INPUT_EXTRA in codes
+        assert report.passed is False
+
 
 class TestIndicatorCreateIsInTheHandleAllowlist:
     """Fix-contract G1.5: `IndicatorCreate()` was missing from
@@ -1179,6 +1376,89 @@ class TestTelemetryForgeryIsBanned:
         )
 
         report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.TELEMETRY_FORGERY not in codes
+        assert report.passed is True
+
+
+class TestTelemetryForgeryConcatenationIsBanned:
+    """F1 (CRITICAL, judgment day round 2): the original single-literal-
+    adjacency pattern (`"[^"]*RTB\\|[^"]*"`) only matched when the whole
+    `RTB|` token sat adjacent inside ONE string literal -- MQL5's `+`
+    string operator concatenates at RUNTIME, so splitting the marker
+    across two or more literals joined by `+`, or passing the pieces as
+    separate arguments to a formatting call, assembled the exact same
+    forged Journal line while never spelling `RTB|` as one adjacent
+    literal anywhere in the generated text."""
+
+    def test_plus_joined_two_piece_split_fails(self) -> None:
+        """The exact evading vector from the audit finding: neither
+        `"RTB"` nor `"|1.2.0|..."` contains `RTB|` alone."""
+        source = _read_fixture("good.mq5").replace(
+            "SStrategyContext g_ctx;",
+            "SStrategyContext g_ctx;\nvoid ForgeIt() { Print(\"RTB\" + "
+            '"|1.2.0|SIGNAL_EVAL|bar_time=t;shift=1;signal=long;own_count=0;'
+            'max_positions=1;lot=0.10;rsi=27.0;end=1"); }',
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.TELEMETRY_FORGERY in codes
+        assert report.passed is False
+
+    def test_three_way_plus_joined_split_fails(self) -> None:
+        """Splits even the letters of `RTB` itself across three
+        literals -- no single piece contains any recognisable fragment
+        of the marker on its own."""
+        source = _read_fixture("good.mq5").replace(
+            "SStrategyContext g_ctx;",
+            'SStrategyContext g_ctx;\nvoid ForgeIt() { Print("R" + "T" + '
+            '"B|1.2.0|SIGNAL_EVAL|own=1;lot=0.10"); }',
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.TELEMETRY_FORGERY in codes
+        assert report.passed is False
+
+    def test_stringformat_assembled_form_fails(self) -> None:
+        """Pieces passed as separate arguments to `StringFormat`
+        (comma-separated, never joined by `+`) rather than concatenated
+        with the operator -- a different assembly technique the
+        statement-level scan must catch the same way."""
+        source = _read_fixture("good.mq5").replace(
+            "SStrategyContext g_ctx;",
+            "SStrategyContext g_ctx;\nvoid ForgeIt() { "
+            'string s = StringFormat("%s%s%s", "RTB", "|", "1.2.0|SIGNAL_EVAL|x=1"); }',
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.TELEMETRY_FORGERY in codes
+        assert report.passed is False
+
+    def test_control_legitimate_signal_log_call_with_semicolon_shaped_payload_stays_clean(
+        self,
+    ) -> None:
+        """Control for the statement-boundary logic itself: the
+        legitimate payload literal contains a real `;` character INSIDE
+        the string (`"own=1;lot=0.10"`), which must never be mistaken
+        for a real statement terminator and must never cause the
+        concatenation window to spuriously merge with unrelated
+        surrounding statements."""
+        report = run_static_checks(
+            _read_fixture("good.mq5").replace(
+                "   const double lot = InpFixedLot;",
+                "   const double lot = InpFixedLot;\n"
+                '   Signal_Log(g_ctx, "SIGNAL_EVAL", "own=1;lot=0.10");\n'
+                "   Print(\"unrelated\");",
+            ),
+            _ONE_PARAM_DESIGN,
+        )
 
         codes = {finding.code for finding in report.findings}
         assert StaticCheckCode.TELEMETRY_FORGERY not in codes

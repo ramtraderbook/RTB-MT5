@@ -541,6 +541,57 @@ class TestAcceptanceExampleConditionTolerancesExtension:
         assert example.condition_tolerances is None
 
 
+class TestAcceptanceExampleConditionToleranceCeiling:
+    """Audit finding F6 (Judgment Day round 2): an explicit
+    `condition_tolerances` value used to have NO upper bound at all --
+    `condition_tolerances={"rsi": 1000.0}` matched literally any
+    observed reading, reopening the exact "a wrong reading reads as a
+    match" hole `rtb.flow.semantics`'s own default-tolerance ceiling
+    (`_CONDITION_MAXIMUM_TOLERANCE`, 1.0) exists to close. This shape
+    gate rejects a value that would loosen matching beyond that ceiling
+    at construction time -- the abusive design in the audit finding can
+    no longer even be REGISTERED."""
+
+    def test_value_exceeding_the_ceiling_is_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="must not exceed"):
+            AcceptanceExample(
+                example_id="ex1",
+                given="g",
+                expect="e",
+                conditions={"rsi": 27.0},
+                expected_long_signal=True,
+                condition_tolerances={"rsi": 1000.0},
+            )
+
+    def test_value_exactly_at_the_ceiling_is_accepted(self) -> None:
+        """Boundary control: the ceiling itself (1.0) is a legal value --
+        only values ABOVE it are rejected."""
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"rsi": 27.0},
+            expected_long_signal=True,
+            condition_tolerances={"rsi": 1.0},
+        )
+        assert example.condition_tolerances == {"rsi": 1.0}
+
+    def test_legitimate_tightening_value_below_the_ceiling_is_still_accepted(self) -> None:
+        """Control: the legitimate use case (a design stating it needs
+        TIGHTER precision than the default provides) must keep working
+        unmodified -- only an abusive WIDENING past the ceiling is newly
+        rejected."""
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"rsi": 70.0},
+            expected_long_signal=True,
+            condition_tolerances={"rsi": 0.01},
+        )
+        assert example.condition_tolerances == {"rsi": 0.01}
+
+
 class TestTraceabilityEntryAdditiveExtension:
     """Slice 3 -- `TraceabilityEntry` gains three optional fields. Every
     EXISTING Slice 1/2 schema-only construction stays valid unchanged."""

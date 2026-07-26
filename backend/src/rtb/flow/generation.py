@@ -32,9 +32,15 @@ runs a SEPARATE backtest, `rtb.flow.diagnostics.parse_diagnostic_log()`/
 loop and consumes `limits.max_semantic_repairs`, exactly like a
 `StaticFinding` -- see `rtb.flow.errors`'s own docstring for why), and
 `rtb.flow.semantics.evaluate_semantics()` produces the verdict.
-`REFUTED`/`INCONCLUSIVE` feed repair feedback; `VERIFIED`/
-`NOT_APPLICABLE` proceed to `GENERATED`, writing `traceability.json`
-via `rtb.flow.traceability.build_traceability_entries()`/
+`REFUTED`/`INCONCLUSIVE`/`NOT_APPLICABLE` feed repair feedback (audit
+finding F8, Judgment Day round 2: `NOT_APPLICABLE` used to proceed
+straight to `GENERATED` here, disagreeing with `rtb.flow.verification.
+freeze_and_mint`'s own refusal to mint `NOT_APPLICABLE` -- a design
+could "succeed" generation and then be permanently unmintable, since
+`acceptance_examples` is write-once after registration; the two gates
+now agree, and exhaustion carries an actionable message naming what to
+change); only `VERIFIED` proceeds to `GENERATED`, writing
+`traceability.json` via `rtb.flow.traceability.build_traceability_entries()`/
 `write_traceability()` using the SAME `static_report` already computed
 earlier in that attempt's STATIC stage (no `run_static_checks()`
 re-run). `project_dir/diagnostic_log.txt` is written on every attempt
@@ -546,20 +552,61 @@ def run_generation_loop(
         # diagnostic log is never silently discarded.
         (project_dir / "diagnostic_log.txt").write_text(raw_log, encoding="utf-8")
 
-        if evaluation.outcome in (SemanticOutcome.REFUTED, SemanticOutcome.INCONCLUSIVE):
+        # Audit finding F8 (Judgment Day round 2): `freeze_and_mint`
+        # (`rtb.flow.verification`, audit finding G2.3) refuses to mint a
+        # `SemanticOutcome.NOT_APPLICABLE` design -- zero structured
+        # acceptance examples means zero behavioral evidence was ever
+        # observed to support the design's claims. This gate used to
+        # disagree: it let `NOT_APPLICABLE` proceed straight to
+        # `GENERATED`, so a design could "succeed" generation and only
+        # discover it was PERMANENTLY unmintable once `freeze_and_mint`
+        # ran -- `acceptance_examples` is write-once after
+        # `register_strategy_design` (migration 016), and
+        # `write_project_file` only ever rewrites `.mq5` source, so there
+        # was no repair path at all; the only recovery was abandoning the
+        # `design_id`. `NOT_APPLICABLE` now feeds repair feedback exactly
+        # like `REFUTED`/`INCONCLUSIVE`, so the two gates agree, and the
+        # loop fails with an ACTIONABLE message (what to change) instead
+        # of reporting false success. Regenerating `.mq5` source can
+        # never turn `NOT_APPLICABLE` into anything else -- the outcome
+        # is entirely a function of `design.acceptance_examples`, which
+        # is invariant across attempts -- so this always exhausts
+        # `limits.max_semantic_repairs` deterministically; it is still
+        # routed through the SAME per-stage repair/exhaustion machinery
+        # as every other SEMANTIC verdict rather than special-cased, so
+        # the feedback trail (`feedback_history`, the failed manifest)
+        # stays uniform. `verify_semantic`, the advisory tool, is
+        # UNCHANGED and keeps reporting `NOT_APPLICABLE` honestly on its
+        # own.
+        if evaluation.outcome in (
+            SemanticOutcome.REFUTED,
+            SemanticOutcome.INCONCLUSIVE,
+            SemanticOutcome.NOT_APPLICABLE,
+        ):
             if repairs[GenerationStage.SEMANTIC] >= limits.max_semantic_repairs:
                 return _fail(GenerationStage.SEMANTIC)
-            semantic_messages = evaluation.structural_violations + tuple(
-                f"{example_id}: {verdict.value}"
-                for example_id, verdict in evaluation.example_verdicts.items()
-            )
+            if evaluation.outcome is SemanticOutcome.NOT_APPLICABLE:
+                semantic_messages = (
+                    "minting requires at least one machine-checkable acceptance example "
+                    "(AcceptanceExample.conditions + expected_long_signal/"
+                    "expected_short_signal) that is actually OBSERVED to verify the design's "
+                    "behavior; every declared acceptance_example on this design is prose-only, "
+                    "so nothing was ever behaviorally checked against the diagnostic-mode "
+                    "backtest's evidence -- register a NEW design_id with at least one "
+                    "structured acceptance example (F8: this loop gate now agrees with "
+                    "freeze_and_mint's mint gate, which also refuses NOT_APPLICABLE)",
+                )
+            else:
+                semantic_messages = evaluation.structural_violations + tuple(
+                    f"{example_id}: {verdict.value}"
+                    for example_id, verdict in evaluation.example_verdicts.items()
+                )
             _repair(GenerationStage.SEMANTIC, semantic_messages)
             continue
 
-        # evaluation.outcome in (VERIFIED, NOT_APPLICABLE) -- proceed to
-        # SUCCESS. `static_report` (already computed above, this same
-        # attempt) is threaded forward -- no `run_static_checks()`
-        # re-run.
+        # evaluation.outcome is VERIFIED -- proceed to SUCCESS.
+        # `static_report` (already computed above, this same attempt) is
+        # threaded forward -- no `run_static_checks()` re-run.
         entries = build_traceability_entries(
             design, static_report=static_report, semantic_evaluation=evaluation
         )

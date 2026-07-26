@@ -106,6 +106,15 @@ _CONDITION_RELATIVE_TOLERANCE = 0.005  # 0.5%
 # on a 0-100 scale, where even the full ceiling is "one whole unit".
 # Clamping to it can only ever make matching STRICTER -- it can never
 # let something match that would not have matched before.
+#
+# Audit finding F6 (Judgment Day round 2): "the ceiling is not optional"
+# (design-slice3.md § "Condition-matching tolerance") applies to BOTH
+# branches of `_condition_matches()` below, not only the default
+# (relative-term) one -- an explicit `AcceptanceExample.condition_
+# tolerances` value is clamped to this SAME constant, so a design can
+# never state a tolerance wide enough to loosen matching beyond what the
+# default ever permits for any condition scale. `models.py` independently
+# rejects an out-of-bounds explicit value at construction time.
 _CONDITION_MAXIMUM_TOLERANCE = 1.0
 
 _MISSING = object()
@@ -167,7 +176,24 @@ def _condition_matches(
         # cannot request a strictly-zero-width comparison, which float
         # non-determinism across a real backtest run would turn into a
         # spurious refutation on every replay.
-        tolerance = max(_CONDITION_ABSOLUTE_TOLERANCE, explicit_tolerance)
+        #
+        # Audit finding F6 (Judgment Day round 2): this branch used to
+        # have NO ceiling at all -- `condition_tolerances={"rsi": 1000.0}`
+        # matched literally any reading, reopening the exact "a wrong
+        # reading gets read as a match" hole the default branch's own
+        # `_CONDITION_MAXIMUM_TOLERANCE` clamp below exists to close.
+        # `models.py` now also rejects an out-of-bounds value at
+        # construction time (the design-facing shape gate), but this is a
+        # PURE function any caller may feed directly, so it clamps to the
+        # SAME ceiling independently rather than trusting that gate alone
+        # (design-slice3.md § "Condition-matching tolerance": "The
+        # ceiling is not optional... Clamping can only ever make matching
+        # STRICTER" -- that guarantee must hold for BOTH branches, not
+        # just the default one).
+        tolerance = max(
+            _CONDITION_ABSOLUTE_TOLERANCE,
+            min(explicit_tolerance, _CONDITION_MAXIMUM_TOLERANCE),
+        )
     else:
         tolerance = max(
             _CONDITION_ABSOLUTE_TOLERANCE,

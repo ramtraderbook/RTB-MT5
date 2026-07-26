@@ -59,7 +59,11 @@ _MIGRATION_012_GOLDEN_SHA256 = "427d7b6d0ffad82ffbaab92d4249c7dcd8b4a79f0305daa9
 _MIGRATION_013_GOLDEN_SHA256 = "126dda6c32d67e2d56069cf39d2460e5585a9e8074731f6be03ffa1fee7d07b9"
 _MIGRATION_014_GOLDEN_SHA256 = "920188dec2b0652d803ab9ff499f9c91f450f6407b8ec9ad84b6799bf063ca8e"
 _MIGRATION_015_GOLDEN_SHA256 = "cf24cb3f26f6cca7a95ee6e551563c55282e7044cb32f9dd73930fa388ef7547"
-_MIGRATION_016_GOLDEN_SHA256 = "92a5888639ffea85e5847d7f1dc71dd001670bb232c8122035cee5166c00343a"
+# Deliberately re-pinned (Judgment Day round 2, audit finding F9) --
+# see `test_storage_schema_migration_016.py`'s own comment on this same
+# constant for why: a factually-stale trigger-justification comment was
+# corrected; migration 016's actual trigger SQL is unchanged.
+_MIGRATION_016_GOLDEN_SHA256 = "e8e5205264b82d10a499f046cec922708464ff99080de6795be6439031f521c3"
 
 # Golden hash of migration 017's OWN SQL text -- computed from the
 # ACTUAL `schema._MIGRATION_017_STRATEGY_DESIGNS_FINGERPRINT` string once

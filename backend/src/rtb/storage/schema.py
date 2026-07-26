@@ -1581,10 +1581,16 @@ _MIGRATION_016_MINTING_INTEGRITY_HARDENING = """
 -- BETWEEN freeze_and_mint's read and the mint; a mutation applied
 -- BEFORE freeze_and_mint reads the row is verified against, and minted
 -- from, the mutated design. Weakening `acceptance_examples` to
--- prose-only that way turns the semantic verdict into NOT_APPLICABLE,
--- which the mint gate accepts -- i.e. it silently disarms semantic
--- verification. The column is caller-supplied at INSERT and never
--- legitimately rewritten afterwards, so UPDATE is refused outright.
+-- prose-only that way turns the semantic verdict into NOT_APPLICABLE --
+-- audit finding F8 (Judgment Day round 2) closed the gate that used to
+-- accept that: `freeze_and_mint` (audit finding G2.3) and
+-- `run_generation_loop`'s own SEMANTIC stage both now refuse
+-- NOT_APPLICABLE outright, so this mutation path can no longer silently
+-- disarm semantic verification via either gate; this trigger remains
+-- the defense against the mutation itself (a raw-SQL bypass of both
+-- gates), which is a distinct concern from what either gate accepts.
+-- The column is caller-supplied at INSERT and never legitimately
+-- rewritten afterwards, so UPDATE is refused outright.
 CREATE TRIGGER strategy_designs_design_json_immutable BEFORE UPDATE ON strategy_designs
 WHEN NEW.design_json IS NOT OLD.design_json
 BEGIN SELECT RAISE(ABORT, 'strategy_designs design_json is write-once'); END;
