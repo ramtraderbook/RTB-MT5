@@ -544,3 +544,95 @@ class TestRefutedClaimsStayRefuted:
         the SAME name is not exempt -- it still fires."""
         source = _inject_after_gate("   PositionSelectByTicket(0);\n")
         assert StaticCheckCode.POSITION_BYPASS in _codes(source)
+
+
+class TestJD2RegressionRound4:
+    """Round 4 (design-round4.md, Judgment Day round 2): `_call_is_in_
+    statement_position` has now failed in THREE consecutive rounds --
+    every shape below is a probe-confirmed EVASION or FALSE POSITIVE the
+    user verified directly against `main`/this branch before round 4."""
+
+    def test_ordinary_label_evades_before_the_fix(self) -> None:
+        """JD2-1 (REGRESSION vs `main`): an ordinary `goto` label is a
+        statement boundary exactly like `case`/`default`; before this
+        round its `:` survived into the tail and read as a ternary,
+        misclassifying the discarded call as consumed."""
+        source = _GOOD_SOURCE.replace(
+            _COPYBUFFER_CHECKED_BLOCK,
+            "lbl:\n   CopyBuffer(g_ma_handle, 0, 0, 3, ma_buffer);\n",
+            1,
+        )
+        assert StaticCheckCode.COPYBUFFER_UNCHECKED in _codes(source)
+
+    def test_newbar_gate_comma_after_call_evades_before_the_fix(self) -> None:
+        """JD2-2 (EVASION): `if(Context_IsNewBar(g_ctx), false) return;`
+        -- a comma operator INSIDE `if`'s own parens discards the gate's
+        result AFTER the call, invisible to a purely backward-looking
+        comma check."""
+        source = _GOOD_SOURCE.replace(
+            _GATE_BLOCK, "   if(Context_IsNewBar(g_ctx), false) return;\n", 1
+        )
+        assert StaticCheckCode.NEWBAR_GATE_MISSING in _codes(source)
+
+    def test_copybuffer_comma_after_call_evades_before_the_fix(self) -> None:
+        """JD2-2 (EVASION), the `COPYBUFFER_UNCHECKED` counterpart of the
+        probe immediately above."""
+        source = _GOOD_SOURCE.replace(
+            _COPYBUFFER_CHECKED_BLOCK,
+            "   if(CopyBuffer(g_ma_handle, 0, 0, 3, ma_buffer), false) return;\n",
+            1,
+        )
+        assert StaticCheckCode.COPYBUFFER_UNCHECKED in _codes(source)
+
+    def test_bracketed_array_index_left_operand_false_positive(self) -> None:
+        """JD2-3 (FALSE POSITIVE): `ma_buffer[0] - CopyBuffer(...)` --
+        the left operand ends in a balanced `]` group, which `_strip_
+        trailing_simple_operand()` did not know how to consume."""
+        source = _GOOD_SOURCE.replace(
+            _COPYBUFFER_CHECKED_BLOCK,
+            "   int zz = ma_buffer[0] - CopyBuffer(g_ma_handle, 0, 0, 3, ma_buffer);\n",
+            1,
+        )
+        assert StaticCheckCode.COPYBUFFER_UNCHECKED not in _codes(source)
+
+    def test_call_left_operand_false_positive(self) -> None:
+        """JD2-3 (FALSE POSITIVE): `MathMax(1,2) + CopyBuffer(...)` -- the
+        left operand ends in a balanced `)` group (a call, however
+        complex internally)."""
+        source = _GOOD_SOURCE.replace(
+            _COPYBUFFER_CHECKED_BLOCK,
+            "   int zz = MathMax(1,2) + CopyBuffer(g_ma_handle, 0, 0, 3, ma_buffer);\n",
+            1,
+        )
+        assert StaticCheckCode.COPYBUFFER_UNCHECKED not in _codes(source)
+
+    def test_grouping_paren_left_operand_false_positive(self) -> None:
+        """JD2-3 (FALSE POSITIVE): `(1+2) - CopyBuffer(...)` -- a bare
+        grouping paren, not a call, must be consumed as one operand too."""
+        source = _GOOD_SOURCE.replace(
+            _COPYBUFFER_CHECKED_BLOCK,
+            "   int zz = (1+2) - CopyBuffer(g_ma_handle, 0, 0, 3, ma_buffer);\n",
+            1,
+        )
+        assert StaticCheckCode.COPYBUFFER_UNCHECKED not in _codes(source)
+
+    def test_member_access_left_operand_false_positive(self) -> None:
+        """JD2-3 (FALSE POSITIVE): `g_ctx.magic + CopyBuffer(...)` -- the
+        left operand is a `.`-qualified member-access chain."""
+        source = _GOOD_SOURCE.replace(
+            _COPYBUFFER_CHECKED_BLOCK,
+            "   int zz = g_ctx.magic + CopyBuffer(g_ma_handle, 0, 0, 3, ma_buffer);\n",
+            1,
+        )
+        assert StaticCheckCode.COPYBUFFER_UNCHECKED not in _codes(source)
+
+    def test_named_call_left_operand_false_positive(self) -> None:
+        """JD2-3 (FALSE POSITIVE): `ArraySize(ma_buffer) + CopyBuffer(...)`
+        -- the fifth reproduced false positive, another balanced `)`
+        group left operand."""
+        source = _GOOD_SOURCE.replace(
+            _COPYBUFFER_CHECKED_BLOCK,
+            "   int zz = ArraySize(ma_buffer) + CopyBuffer(g_ma_handle, 0, 0, 3, ma_buffer);\n",
+            1,
+        )
+        assert StaticCheckCode.COPYBUFFER_UNCHECKED not in _codes(source)

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -1433,6 +1434,44 @@ class TestTrustedCompileReceipt:
                 "b" * 64,
             )
         assert not (receipt_directory / "compile-receipt.json").exists()
+
+    def test_receipt_directory_junction_is_refused(self, tmp_path: Path) -> None:
+        """JD2-5 (MINOR, design-round4.md § JD2-5): `_receipt_directory_
+        identity()` now routes through the shared `_is_symlink_or_
+        junction()` helper, exactly like R2-D's five other leaf checks in
+        this module -- a Windows junction sitting AT the receipt
+        directory itself must be refused the same way a symlink already
+        was, not silently accepted because `stat.S_ISLNK` alone is blind
+        to it. Deliberately NOT skipped on Windows (the project's actual
+        deployment platform); only skipped where junction creation
+        genuinely fails."""
+        if os.name != "nt":
+            pytest.skip("directory junctions are a Windows-only construct")
+
+        root = tmp_path / "design-receipt-junction-01"
+        root.mkdir()
+        receipt_directory = root / ".rtb-verification"
+        outside_dir = tmp_path / "outside_receipt_junction_target"
+        outside_dir.mkdir()
+
+        completed = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(receipt_directory), str(outside_dir)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if completed.returncode != 0:
+            pytest.skip(f"junction creation unavailable: {completed.stderr or completed.stdout}")
+
+        with pytest.raises(OSError, match="receipt directory"):
+            verification_module._write_compile_receipt(
+                root,
+                "design-receipt-junction-01",
+                "receipt-junction-01",
+                "a" * 64,
+                "b" * 64,
+            )
+        assert not (outside_dir / "compile-receipt.json").exists()
 
 
 class TestReceiptSchemaRegression:

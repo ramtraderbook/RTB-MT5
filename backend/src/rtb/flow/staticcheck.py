@@ -622,6 +622,52 @@ def _case_or_default_label_end(segment: str, keyword_end: int) -> int | None:
     return None
 
 
+_GENERAL_LABEL_IDENTIFIER_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+"""JD2-1 (REGRESSION vs `main`, design-round4.md § JD2-1): the identifier
+shape `_general_label_end()` below requires at the FRONT of a statement
+for an ORDINARY (non-`case`/`default`) statement label, e.g. `lbl:`."""
+
+
+def _general_label_end(segment: str, index: int) -> int | None:
+    """JD2-1: the end offset (exclusive) of the `:` terminating an
+    ordinary statement label -- a bare identifier immediately (optionally
+    separated only by whitespace) followed by a SINGLE `:` -- when one
+    starts exactly at `segment[index]`, or `None` otherwise.
+
+    Callers only ever invoke this at a position `_statement_span_start()`
+    has already established as the start of a new statement (nothing but
+    whitespace, or a boundary this module already recognises, precedes
+    `index` within the statement being scanned) -- that positional
+    constraint is what makes this sound: a label can only legally appear
+    where a statement may begin, so checking "is this an identifier
+    directly followed by `:`" is safe to do ONLY there, never at an
+    arbitrary position within the segment. That rules out the two
+    over-reaches design-round4.md names explicitly:
+
+    - `x ? a : b;` -- `a`'s own `:` is a ternary's second-branch
+      separator, not a label, but `a` never SITS at a statement-start
+      position in the first place (it is the operand of `?`, reached only
+      from partway through the already-started `x ? ...` expression), so
+      this function is simply never asked about `a` at all.
+    - `Ns::f(CALL());` -- `Ns` DOES sit at a statement-start position, so
+      this function IS asked about it; the scope-resolution operator is
+      excluded explicitly (`segment[j:j+2] == "::"` below), which is what
+      distinguishes a genuine label's single `:` from a qualified name's
+      `::`.
+    """
+    match = _GENERAL_LABEL_IDENTIFIER_PATTERN.match(segment, index)
+    if match is None:
+        return None
+    j = match.end()
+    while j < len(segment) and segment[j] in " \t\n\r":
+        j += 1
+    if j >= len(segment) or segment[j] != ":":
+        return None
+    if segment[j : j + 2] == "::":
+        return None
+    return j + 1
+
+
 _UNCONDITIONAL_UNARY_PREFIX_CHARS = "!~"
 """R3-3 (FALSE POSITIVE, design-round3.md § R3-3): `!`/`~` are ALWAYS
 unary in C-family expression grammar (logical/bitwise NOT never take a
@@ -734,6 +780,25 @@ def _find_matching_open_paren(text: str, close_index: int) -> int | None:
     return None
 
 
+def _find_matching_open_bracket(text: str, close_index: int) -> int | None:
+    """JD2-3 (FALSE POSITIVE, design-round4.md § JD2-3): the `[`/`]`
+    sibling of `_find_matching_open_paren()` above, reused (not a third
+    scanner) so `_strip_trailing_simple_operand()` below can strip a
+    balanced trailing `]` group -- an array index/subscript -- the exact
+    same way it already strips a balanced `)` group."""
+    depth = 0
+    i = close_index
+    while i >= 0:
+        if text[i] == "]":
+            depth += 1
+        elif text[i] == "[":
+            depth -= 1
+            if depth == 0:
+                return i
+        i -= 1
+    return None
+
+
 def _is_cast_close_paren(text: str, close_index: int) -> bool:
     """R3-2: `True` when `text[close_index] == ')'` closes a CAST group
     (a parenthesised bare type name sitting at an operand boundary),
@@ -753,37 +818,102 @@ def _is_cast_close_paren(text: str, close_index: int) -> bool:
 
 
 _TRAILING_SIMPLE_OPERAND_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*$|[0-9][0-9.]*$")
-"""R3-3: matches the trailing simple operand (a bare identifier or a
-plain numeric literal) `_strip_trailing_simple_operand()` removes when a
-binary `+`/`-` is found to have a genuine left operand. `re.search`
-against an END-anchored, uniform character class naturally finds the
-LONGEST such run at the string's end (any earlier start position within
-the run also satisfies the class up to `$`, and `re.search` tries
-positions left-to-right), so this correctly locates the operand's own
-start rather than merely its last character."""
+"""R3-3: matches the trailing SIMPLE token (a bare identifier or a plain
+numeric literal) at the end of whatever remains once
+`_strip_trailing_simple_operand()` (JD2-3, below) has already stripped
+away any balanced `]`/`)` groups and `.`/`->` member-access operators
+from the true end of the operand. `re.search` against an END-anchored,
+uniform character class naturally finds the LONGEST such run at the
+string's end (any earlier start position within the run also satisfies
+the class up to `$`, and `re.search` tries positions left-to-right), so
+this correctly locates the token's own start rather than merely its last
+character."""
 
 
 def _strip_trailing_simple_operand(text: str) -> str | None:
-    """R3-3 (FALSE POSITIVE, design-round3.md § R3-3): strip ONE trailing
-    simple operand -- an identifier or a bare numeric literal -- so the
-    binary `+`/`-` branch of `_strip_trailing_noise()` below can look
-    PAST the ENTIRE left-hand operand, not merely past the operator
-    itself. `int t = a + CALL();` must be classified by what precedes
-    the WHOLE `a + ` expression (the `=`), because the operator alone is
-    indistinguishable from the DISCARDED shape `a + CALL();` (there, too,
-    an operand -- `a` -- sits immediately left of the `+`; the two shapes
-    differ only in what comes BEFORE `a`). Returns `None`, leaving the
-    operator itself as the tail (fail-closed to DISCARDED, per this
-    function's own module-level design.md § A1/A2 discipline), when the
-    left-hand operand is not this simple shape -- a CONTAINED fix, not a
-    general expression parser (design-round3.md § R3-RESIDUALS records
-    that a real parser is what would be needed to go further, and that
-    this program deliberately does not build one)."""
+    """R3-3 (FALSE POSITIVE, design-round3.md § R3-3), extended by JD2-3
+    (FALSE POSITIVE, design-round4.md § JD2-3): strip ONE trailing
+    COMPLETE operand -- not merely a bare identifier/numeric-literal
+    token -- so the binary `+`/`-` branch of `_strip_trailing_noise()`
+    below can look PAST the ENTIRE left-hand operand, not merely past a
+    single trailing token of it. `int t = a + CALL();` must be classified
+    by what precedes the WHOLE `a + ` expression (the `=`), because the
+    operator alone is indistinguishable from the DISCARDED shape `a +
+    CALL();` (there, too, an operand -- `a` -- sits immediately left of
+    the `+`; the two shapes differ only in what comes BEFORE `a`).
+
+    JD2-3's root cause: R3-3 only ever recognised a BARE token -- `a`,
+    `1` -- as the operand. `ma_buffer[0]`, `MathMax(1,2)`, `(1+2)`, and
+    `g_ctx.magic` all end in `]`, `)`, or a member name reached through
+    `.`/`->`, none of which the old bare-token pattern alone matched;
+    `_strip_trailing_simple_operand()` returned `None`, the strip loop in
+    `_strip_trailing_noise()` broke with `+`/`-` still as the tail's last
+    character, and `_CONSUMING_TAIL_CHARS` does not include `+`/`-` --
+    the correctly-checked code below fell through to the fail-closed
+    "discarded" default and produced a FALSE POSITIVE on both FAIL-
+    severity checks: `int zz = ma_buffer[0] - CopyBuffer(...);`,
+    `int zz = MathMax(1,2) + CopyBuffer(...);`, `int zz = (1+2) -
+    CopyBuffer(...);`, `int zz = g_ctx.magic + CopyBuffer(...);`,
+    `int zz = ArraySize(buf) + CopyBuffer(...);`.
+
+    The fix walks backward from the end, repeatedly consuming whichever
+    of these an operand may legally end in, so a full member/call/index
+    chain (`a[0].b(1)[2]`) is stripped as ONE operand:
+
+    - a balanced `]` group (`_find_matching_open_bracket()`, JD2-3's
+      bracket sibling of `_find_matching_open_paren()`) -- an array
+      index/subscript;
+    - a balanced `)` group (`_find_matching_open_paren()`, reused
+      unchanged) -- a call's own argument list, however complex
+      internally (`MathMax(1,2)`), or a bare grouping paren
+      (`(1+2)`/`((1))`);
+    - a bare identifier/numeric-literal TOKEN
+      (`_TRAILING_SIMPLE_OPERAND_PATTERN`) -- a variable/member name, a
+      call's own NAME immediately before its argument list, or a numeric
+      literal;
+    - immediately after consuming a token, one `.` or `->` member-access
+      operator, which re-enters the loop so the chain continues leftward
+      (`g_ctx.magic`, `s.m[0]`, `s.f(1)`).
+
+    Returns `None`, leaving the operator itself as the tail (fail-closed
+    to DISCARDED, per this function's own module-level design.md §
+    A1/A2 discipline), only when NOTHING of this shape is found at all --
+    a CONTAINED fix, not a general expression parser (design-round3.md
+    § R3-RESIDUALS records that a real parser is what would be needed to
+    go further, and that this program deliberately does not build one)."""
     stripped = text.rstrip(" \t\n\r")
-    match = _TRAILING_SIMPLE_OPERAND_PATTERN.search(stripped)
-    if match is None:
+    start = len(stripped)
+    consumed = False
+    while True:
+        if start > 0 and stripped[start - 1] == "]":
+            open_index = _find_matching_open_bracket(stripped, start - 1)
+            if open_index is None:
+                break
+            start = open_index
+            consumed = True
+            continue
+        if start > 0 and stripped[start - 1] == ")":
+            open_index = _find_matching_open_paren(stripped, start - 1)
+            if open_index is None:
+                break
+            start = open_index
+            consumed = True
+            continue
+        match = _TRAILING_SIMPLE_OPERAND_PATTERN.search(stripped[:start])
+        if match is None:
+            break
+        start = match.start()
+        consumed = True
+        if start >= 1 and stripped[start - 1] == ".":
+            start -= 1
+            continue
+        if start >= 2 and stripped[start - 2 : start] == "->":
+            start -= 2
+            continue
+        break
+    if not consumed:
         return None
-    return stripped[: match.start()]
+    return stripped[:start]
 
 
 def _strip_trailing_noise(text: str) -> str:
@@ -870,7 +1000,22 @@ def _statement_span_start(code_view: str, call_start: int) -> int:
     function's own depth-tracking now counts an initializer `{` the
     same way it counts an open `(`/`[`). A `}` still advances past
     unconditionally: it always closes SOME block or initializer that
-    is irrelevant to a call appearing strictly after it."""
+    is irrelevant to a call appearing strictly after it.
+
+    JD2-1 (REGRESSION vs `main`, design-round4.md § JD2-1): an ORDINARY
+    `goto` label (`lbl:`) is ALSO a statement boundary, exactly like a
+    `case`/`default` label, but was not recognised -- its `:` survived
+    into the returned text and `_CONSUMING_TAIL_CHARS` read it as a
+    ternary, misclassifying a discarded call as consumed. Unlike the
+    `case`/`default` scan above (self-verifying anywhere in `segment`,
+    since a genuine `case <expr>:`/`default:` shape can only ever BE a
+    label), a bare `identifier:` is syntactically ambiguous almost
+    everywhere else (a ternary's `cond ? a : b` also has an identifier
+    immediately followed, eventually, by a `:`) -- so it is only ever
+    checked AT the position the scans above (and any label already
+    consumed by this very loop) have established as the current
+    statement-start, via `_general_label_end()`, and looped to advance
+    past a chain of such labels (`lbl1: lbl2: CopyBuffer(...);`)."""
     span_start = 0
     for start, end in _telemetry_forgery_statement_spans(code_view):
         if start <= call_start < end:
@@ -887,7 +1032,137 @@ def _statement_span_start(code_view: str, call_start: int) -> int:
     for index, ch in enumerate(segment):
         if ch == "}" or (ch == "{" and _is_block_brace(segment, index)):
             local_start = max(local_start, span_start + index + 1)
+    while True:
+        index = local_start - span_start
+        while index < len(segment) and segment[index] in " \t\n\r":
+            index += 1
+        label_end = _general_label_end(segment, index)
+        if label_end is None:
+            break
+        local_start = span_start + label_end
     return local_start
+
+
+_ARGUMENT_LIST_OPENING_EXCLUDED_KEYWORDS = frozenset(
+    {"if", "while", "for", "switch", "return", "case"}
+)
+"""JD2-2: words that may precede a `(` whose contents are a SINGLE
+expression (a control-flow condition, or a `return`/`case`'s own
+parenthesised expression) rather than a genuine function-call ARGUMENT
+LIST. A top-level comma inside one of these IS the C comma operator; a
+top-level comma inside a real call's argument list is merely an argument
+SEPARATOR. Deliberately the same shape as `_CAST_PRECEDING_KEYWORDS` plus
+the three control-flow keywords a cast can never follow (a cast is never
+glued onto `if`/`while`/`for`/`switch`'s own `(`, but THIS check needs
+those four kept apart from a real call precisely because their `(` is
+never an argument list either)."""
+
+
+def _is_call_argument_list_open_paren(text: str, open_index: int) -> bool:
+    """JD2-2 (EVASION, design-round4.md § JD2-2): `True` when
+    `text[open_index] == '('` opens a genuine function-CALL argument
+    list -- `f(`, `MathMax(` -- as opposed to a control-flow keyword's
+    condition group, a `return`/`case`'s own parenthesised expression, or
+    a bare grouping paren. Mirrors `_is_operand_boundary()`'s own word-
+    extraction below the position, but answers a different question: not
+    "is there an operand here" but "is this SPECIFIC `(` a call's own",
+    which is what determines whether a top-level comma inside it
+    separates ARGUMENTS (never discards anything) or is the comma
+    OPERATOR (discards its left operand) -- see `_call_is_discarded_
+    inside_open_group()` for where this distinction is spent."""
+    i = open_index - 1
+    while i >= 0 and text[i] in " \t\n\r":
+        i -= 1
+    if i < 0:
+        return False
+    ch = text[i]
+    if not (ch.isalnum() or ch == "_"):
+        return False
+    word_end = i + 1
+    word_start = word_end
+    while word_start > 0 and (text[word_start - 1].isalnum() or text[word_start - 1] == "_"):
+        word_start -= 1
+    return text[word_start:word_end] not in _ARGUMENT_LIST_OPENING_EXCLUDED_KEYWORDS
+
+
+def _find_matching_close_paren(text: str, open_index: int) -> int | None:
+    """Forward-scanning sibling of `_find_matching_open_paren()`: from
+    `text[open_index] == '('`, tracking depth, returns the index of its
+    matching `)`, or `None` if unbalanced."""
+    depth = 0
+    i = open_index
+    length = len(text)
+    while i < length:
+        if text[i] == "(":
+            depth += 1
+        elif text[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return None
+
+
+def _call_own_close_paren(code_view: str, call_start: int) -> int | None:
+    """The index of the `)` that closes THIS call's own argument list.
+    `call_start` names the call's IDENTIFIER; every call-shape pattern in
+    this module matches `name\\s*\\(`, so the call's own opening `(` is
+    simply the first `(` at or after `call_start` (no earlier `(` can
+    belong to the name itself)."""
+    open_index = code_view.find("(", call_start)
+    if open_index == -1:
+        return None
+    return _find_matching_close_paren(code_view, open_index)
+
+
+def _call_is_discarded_inside_open_group(
+    code_view: str, call_start: int, enclosing_open: int
+) -> bool:
+    """JD2-2 (EVASION, design-round4.md § JD2-2): a call sitting inside an
+    unclosed bracket group (`enclosing_open` is that group's own opening
+    `(`/`[`/`{`, the innermost one still unclosed at `call_start`) is not
+    unconditionally CONSUMED -- a comma OPERATOR inside that SAME group,
+    positioned AFTER the call's own closing `)`, discards the call's
+    value before the group ever closes: `if(CopyBuffer(...), false)
+    return;` evades `NEWBAR_GATE_MISSING`/`COPYBUFFER_UNCHECKED` this
+    way. Round 2's comma fix (`tail[-1] == ","` in `_call_is_in_
+    statement_position()`) only ever looks BACKWARD from a call for an
+    ALREADY-consumed trailing comma; a comma positioned AFTER the call
+    was structurally invisible to it.
+
+    The forward scan below is only attempted when `enclosing_open` is a
+    `(` that is NOT a genuine function-call's own argument-list paren
+    (`_is_call_argument_list_open_paren()`) -- verified against the base
+    (`b0cafefc`): the base misses this evasion too, so closing it here is
+    not a regression, but leaving it unswept was itself the gap this
+    round closes. An argument list's own top-level commas are ARGUMENT
+    SEPARATORS, never the comma operator -- `f(CALL(), x)` must stay
+    CONSUMED, not discarded, which is why this scan is skipped entirely
+    for a real call's own parens, and, for the identical reason, for a
+    `[` index/subscript group or a `{` initializer-list group, whose own
+    top-level commas are likewise separators, not the comma operator."""
+    if code_view[enclosing_open] != "(" or _is_call_argument_list_open_paren(
+        code_view, enclosing_open
+    ):
+        return False
+    close_paren = _call_own_close_paren(code_view, call_start)
+    if close_paren is None:
+        return False
+    depth = 0
+    index = close_paren + 1
+    length = len(code_view)
+    while index < length:
+        ch = code_view[index]
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            if depth == 0:
+                return False
+            depth -= 1
+        elif depth == 0 and ch == ",":
+            return True
+        index += 1
+    return False
 
 
 def _call_is_in_statement_position(code_view: str, call_start: int) -> bool:
@@ -928,18 +1203,32 @@ def _call_is_in_statement_position(code_view: str, call_start: int) -> bool:
 
     Returns `True` when the call's result is discarded (dead/statement
     position -- what `NEWBAR_GATE_MISSING`/`COPYBUFFER_UNCHECKED`
-    name), `False` when it is consumed."""
+    name), `False` when it is consumed.
+
+    JD2-2 (EVASION, design-round4.md § JD2-2): step 2's "unclosed bracket
+    -> unconditionally CONSUMED" used to be the WHOLE story. But a comma
+    OPERATOR positioned AFTER the call, still inside that same unclosed
+    group, discards the call's value before the group ever closes --
+    `if(CopyBuffer(...), false) return;` -- which step 2's purely
+    BACKWARD-looking depth count can never see (round 2's own comma fix,
+    `tail[-1] == ","` above, only ever looks backward too). Before
+    returning CONSUMED for an unclosed group, `_call_is_discarded_
+    inside_open_group()` now scans FORWARD from the call's own closing
+    `)`, within that SAME group, for exactly such a comma -- see that
+    function's own docstring for why this is skipped entirely for a
+    real function call's own argument list (`f(CALL(), x)` must stay
+    CONSUMED) and for a `[`/`{` group."""
     local_start = _statement_span_start(code_view, call_start)
     text = code_view[local_start:call_start]
 
-    depth = 0
-    for ch in text:
+    open_stack: list[int] = []
+    for offset, ch in enumerate(text):
         if ch in "([{":
-            depth += 1
-        elif ch in ")]}":
-            depth -= 1
-    if depth > 0:
-        return False
+            open_stack.append(local_start + offset)
+        elif ch in ")]}" and open_stack:
+            open_stack.pop()
+    if open_stack:
+        return _call_is_discarded_inside_open_group(code_view, call_start, open_stack[-1])
 
     tail = _strip_trailing_noise(text)
     if not tail:
