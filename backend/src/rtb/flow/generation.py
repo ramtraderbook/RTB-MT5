@@ -216,10 +216,12 @@ def _copy_or_verify_kernel(
     """Idempotent kernel materialization for `scaffold_project()`: a
     kernel file not yet present in `include_dir` is copied fresh; one
     already present is HASH-VERIFIED against `kernel_hashes`, never
-    silently overwritten -- a mismatch here means the copy was tampered
-    with (or drifted) since an earlier scaffold, and MUST raise
+    silently overwritten -- the copy no longer matching its source means
+    either the kernel was revised since this workspace was scaffolded
+    (the ordinary case) or the copy was altered, and both MUST raise
     `KernelIntegrityError` rather than quietly re-copying over the
-    evidence of that drift."""
+    evidence. Re-copying would destroy the only record of which kernel
+    the existing artifacts were actually built against."""
     for filename, expected_hash in kernel_hashes.items():
         destination = include_dir / filename
         if destination.is_file():
@@ -228,7 +230,12 @@ def _copy_or_verify_kernel(
                 raise KernelIntegrityError(
                     f"copied kernel file {destination} sha256 {actual_hash!r} no longer "
                     f"matches its kernel_root ({kernel_root}) source of truth "
-                    f"({expected_hash!r}) -- possible drift or tamper."
+                    f"({expected_hash!r}). Either this workspace was scaffolded against an "
+                    "older kernel and the kernel has since been revised (the ordinary case "
+                    "after a kernel version bump -- register a fresh design_id to scaffold "
+                    "against the current kernel; this workspace cannot be refreshed in "
+                    "place), or the copy was altered. Both are refused identically: a "
+                    "candidate is only ever verified against the kernel it will actually run."
                 )
             continue
         destination.write_bytes((kernel_root / filename).read_bytes())

@@ -641,7 +641,16 @@ class TestCrlfSourcesAreCheckedIdenticallyToLf:
         assert report.passed is True
 
     def test_crlf_and_lf_produce_identical_findings(self) -> None:
+        """Carries a `#define` and a splice deliberately: those are the
+        constructs whose patterns are line-anchored and therefore the
+        ones a stray CR could actually shift. An extra `#include` alone
+        would not discriminate, since its own pattern never depended on
+        the line ending."""
+        native = "Order" + "Send"
         source = _read_fixture("good.mq5").replace(
+            "SStrategyContext g_ctx;",
+            f"#define ALIAS_SEND \\\n   {native}\n#define WINDOW 14\n\nSStrategyContext g_ctx;",
+        ).replace(
             '#include "../Include/RTB/SignalLogger.mqh"',
             '#include "../Include/RTB/SignalLogger.mqh"\n#include "evil.mqh"',
         )
@@ -652,6 +661,9 @@ class TestCrlfSourcesAreCheckedIdenticallyToLf:
         assert [(f.code, f.line) for f in lf_report.findings] == [
             (f.code, f.line) for f in crlf_report.findings
         ]
+        crlf_codes = {finding.code for finding in crlf_report.findings}
+        assert StaticCheckCode.LINE_CONTINUATION in crlf_codes
+        assert StaticCheckCode.EXTRA_INCLUDE in crlf_codes
 
 
 class TestDenyListCoversRemainingTradeMethods:

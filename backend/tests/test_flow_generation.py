@@ -12,6 +12,7 @@ out-of-tree `staging_root` is refused before anything is staged)."""
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -855,6 +856,16 @@ class TestFailedManifestCarriesStageEvidence:
         assert len(manifest["feedback"]) == 1
         assert manifest["feedback"][0]["stage"] == "static"
         assert manifest["feedback"][0]["messages"]
+        # Every STATIC repair message must LOCATE its finding. Some codes
+        # name the offending text (EXTRA_INCLUDE carries the include
+        # path), but others are purely positional -- LINE_CONTINUATION
+        # says only that a splice exists somewhere -- so without the line
+        # the generator guesses which line to repair and each wrong guess
+        # costs one of `max_static_repairs`.
+        assert all(
+            re.search(r"^\w+ \(line \d+\): ", message)
+            for message in manifest["feedback"][0]["messages"]
+        )
 
 
 class TestSemanticStageSuccessPath:
