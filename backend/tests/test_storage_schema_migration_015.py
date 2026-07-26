@@ -243,6 +243,13 @@ class TestMigration015Additivity:
         }
 
     def test_strategy_designs_column_set(self, conn: sqlite3.Connection) -> None:
+        # A fresh connection migrates to `latest_version()`, which now
+        # ALSO includes migration 017's additive `fingerprint` column
+        # (change `rtb-flow-generation-front`, Slice 5) -- migration
+        # 015's own SQL text (golden-pinned above) never gains that
+        # column itself; this assertion reflects the fully-migrated
+        # table shape a real connection actually sees, not migration
+        # 015 in isolation.
         columns = {row[1] for row in conn.execute("PRAGMA table_info(strategy_designs)")}
         assert columns == {
             "id",
@@ -255,6 +262,7 @@ class TestMigration015Additivity:
             "failure_stage",
             "created_at_utc",
             "finalized_at_utc",
+            "fingerprint",
         }
 
     def test_downgrade_below_version_15_still_rejected(self, conn: sqlite3.Connection) -> None:

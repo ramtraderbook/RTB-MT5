@@ -317,3 +317,180 @@ class TestGet:
     def test_get_unknown_design_id_returns_none(self, conn: sqlite3.Connection) -> None:
         repo = StrategyDesignRepository(conn)
         assert repo.get("does_not_exist") is None
+
+
+class TestDraftFingerprint:
+    """`draft(fingerprint=...)` (migration 017, change
+    `rtb-flow-generation-front`, Slice 5) -- round-trips via `get()`;
+    omitting it stores `NULL`, byte-for-byte the same row a pre-017
+    `draft()` call produced (backward-compat)."""
+
+    def test_draft_with_fingerprint_round_trips_via_get(self, conn: sqlite3.Connection) -> None:
+        campaign = _make_campaign(conn)
+        repo = StrategyDesignRepository(conn)
+
+        created = repo.draft(
+            campaign_id=campaign.id,
+            design_id="design_fp_1",
+            design_json="{}",
+            created_at_utc="2020-02-01T00:00:00Z",
+            fingerprint="a" * 64,
+        )
+        fetched = repo.get("design_fp_1")
+
+        assert created.fingerprint == "a" * 64
+        assert fetched == created
+
+    def test_draft_without_fingerprint_stores_null(self, conn: sqlite3.Connection) -> None:
+        campaign = _make_campaign(conn)
+        repo = StrategyDesignRepository(conn)
+
+        record = repo.draft(
+            campaign_id=campaign.id,
+            design_id="design_fp_null",
+            design_json="{}",
+            created_at_utc="2020-02-01T00:00:00Z",
+        )
+
+        assert record.fingerprint is None
+        assert repo.get("design_fp_null").fingerprint is None
+
+
+class TestPriorAttemptsFor:
+    """`prior_attempts_for()` (migration 017, design-slice5.md § 5.3) --
+    read-only, NULL-safe, global (not campaign-scoped), `ORDER BY sd.id`."""
+
+    def test_none_fingerprint_returns_empty_list_without_querying(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        repo = StrategyDesignRepository(conn)
+        assert repo.prior_attempts_for(None) == []
+
+    def test_non_matching_fingerprint_returns_empty_list(self, conn: sqlite3.Connection) -> None:
+        campaign = _make_campaign(conn)
+        repo = StrategyDesignRepository(conn)
+        repo.draft(
+            campaign_id=campaign.id,
+            design_id="design_fp_other",
+            design_json="{}",
+            created_at_utc="2020-02-01T00:00:00Z",
+            fingerprint="b" * 64,
+        )
+
+        assert repo.prior_attempts_for("c" * 64) == []
+
+    def test_stored_null_fingerprint_row_never_matches(self, conn: sqlite3.Connection) -> None:
+        campaign = _make_campaign(conn)
+        repo = StrategyDesignRepository(conn)
+        repo.draft(
+            campaign_id=campaign.id,
+            design_id="design_fp_stored_null",
+            design_json="{}",
+            created_at_utc="2020-02-01T00:00:00Z",
+        )
+
+        assert repo.prior_attempts_for(None) == []
+
+    def test_drafted_row_surfaces_null_candidate_fields(self, conn: sqlite3.Connection) -> None:
+        campaign = _make_campaign(conn)
+        repo = StrategyDesignRepository(conn)
+        fingerprint = "d" * 64
+        repo.draft(
+            campaign_id=campaign.id,
+            design_id="design_fp_drafted",
+            design_json="{}",
+            created_at_utc="2020-02-01T00:00:00Z",
+            fingerprint=fingerprint,
+        )
+
+        results = repo.prior_attempts_for(fingerprint)
+
+        assert len(results) == 1
+        result = results[0]
+        assert result.design_id == "design_fp_drafted"
+        assert result.generation_outcome == "DRAFTED"
+        assert result.failure_stage is None
+        assert result.candidate_id is None
+        assert result.candidate_state is None
+        assert result.recorded_at == "2020-02-01T00:00:00Z"
+
+    def test_generation_failed_row_surfaces_failure_stage_and_null_candidate(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn)
+        repo = StrategyDesignRepository(conn)
+        fingerprint = "e" * 64
+        repo.draft(
+            campaign_id=campaign.id,
+            design_id="design_fp_failed",
+            design_json="{}",
+            created_at_utc="2020-02-01T00:00:00Z",
+            fingerprint=fingerprint,
+        )
+        repo.finalize_failed(
+            design_id="design_fp_failed",
+            failure_stage="compile",
+            finalized_at_utc="2020-02-02T00:00:00Z",
+        )
+
+        results = repo.prior_attempts_for(fingerprint)
+
+        assert len(results) == 1
+        assert results[0].generation_outcome == "GENERATION_FAILED"
+        assert results[0].failure_stage == "compile"
+        assert results[0].candidate_id is None
+        assert results[0].candidate_state is None
+
+    def test_generated_row_surfaces_public_candidate_id_and_state_via_join(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn)
+        candidate = _make_candidate(conn, campaign.id, candidate_id="cand_fp_generated")
+        repo = StrategyDesignRepository(conn)
+        fingerprint = "f" * 64
+        repo.draft(
+            campaign_id=campaign.id,
+            design_id="design_fp_generated",
+            design_json="{}",
+            created_at_utc="2020-02-01T00:00:00Z",
+            fingerprint=fingerprint,
+        )
+        repo.finalize_generated(
+            design_id="design_fp_generated",
+            candidate_id=candidate.id,
+            code_sha256="a" * 64,
+            finalized_at_utc="2020-02-02T00:00:00Z",
+        )
+
+        results = repo.prior_attempts_for(fingerprint)
+
+        assert len(results) == 1
+        assert results[0].generation_outcome == "GENERATED"
+        assert results[0].candidate_id == "cand_fp_generated"
+        assert results[0].candidate_state == "GENERATED"
+
+    def test_matches_are_ordered_by_id_and_span_multiple_campaigns(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign_a = _make_campaign(conn, campaign_id="camp_fp_a")
+        campaign_b = _make_campaign(conn, campaign_id="camp_fp_b")
+        repo = StrategyDesignRepository(conn)
+        fingerprint = "1" * 64
+        repo.draft(
+            campaign_id=campaign_a.id,
+            design_id="design_fp_order_1",
+            design_json="{}",
+            created_at_utc="2020-02-01T00:00:00Z",
+            fingerprint=fingerprint,
+        )
+        repo.draft(
+            campaign_id=campaign_b.id,
+            design_id="design_fp_order_2",
+            design_json="{}",
+            created_at_utc="2020-02-02T00:00:00Z",
+            fingerprint=fingerprint,
+        )
+
+        results = repo.prior_attempts_for(fingerprint)
+
+        assert [r.design_id for r in results] == ["design_fp_order_1", "design_fp_order_2"]

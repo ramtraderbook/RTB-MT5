@@ -343,6 +343,37 @@ triggers, close the identical INSERT/UPDATE/DELETE bypass classes those
 migrations already closed for `candidates`/`campaigns`/`approved_
 packages`. See `test_storage_schema_migration_015.py` and design-
 slice4a.md for the full trigger-to-mirror table.
+
+Migration 016 (`user_version` 15->16, minting-integrity hardening) is
+additive on top of migration 015 -- it does not modify any prior
+migration script in any way (001-015 remain byte-identical, 015
+golden-pinned). It closes a Judgment Day round-2 schema/minting audit:
+`strategy_designs.design_json`/`created_at_utc` become write-once (not
+merely terminal-immutable), `strategy_designs.candidate_id` gains a
+partial `UNIQUE` index (one candidate binds at most one design), a bound
+candidate must actually be in state `GENERATED` at bind time (INSERT and
+UPDATE), a `candidates` row may only be INSERTed while its campaign is
+`ACTIVE`, the `max_candidates` cap is enforced by counting in the same
+INSERT statement (fail-closed on a missing/malformed cap), and a
+campaign's `limits_json` becomes immutable once the campaign exists. See
+`test_storage_schema_migration_016.py` for the full behavioral coverage.
+
+Migration 017 (`user_version` 16->17, change `rtb-flow-generation-front`,
+Slice 5, design-slice5.md) is additive on top of migration 016 -- it does
+not modify any prior migration script in any way (001-016 remain
+byte-identical, 016 golden-pinned). It adds ONE nullable `TEXT` column,
+`strategy_designs.fingerprint`, carrying the design's advisory STRUCTURAL
+fingerprint (`rtb.flow.fingerprint.strategy_fingerprint()` computes it;
+`StrategyDesignRepository.draft()` merely persists the caller-supplied
+value), plus ONE partial index (`WHERE fingerprint IS NOT NULL`) for the
+prior-attempt lookup (`rtb.storage.strategy_designs.prior_attempts_for()`).
+No trigger, no CHECK, no FK -- `fingerprint` inherits `design_json`'s
+exact write-once/terminal-immutable protection profile rather than a
+column-specific guard of its own (design-slice5.md § 4.2). Purely
+advisory: nothing in this slice ever blocks a registration or a lookup
+on the basis of a fingerprint match. See
+`test_storage_schema_migration_017.py` and design-slice5.md for the
+full reasoning.
 """
 
 from __future__ import annotations
@@ -1680,6 +1711,46 @@ BEGIN SELECT RAISE(ABORT, 'campaigns limits_json is immutable once the campaign 
 -- migration 011's `candidates_insert_must_be_initial_state`.
 """
 
+_MIGRATION_017_STRATEGY_DESIGNS_FINGERPRINT = """
+-- Change `rtb-flow-generation-front`, Slice 5 (design-slice5.md):
+-- additive on top of migrations 001-016 -- does NOT modify any prior
+-- migration script (001-016 remain byte-identical; 016 golden-pinned).
+-- Adds ONE nullable column carrying the design's advisory STRUCTURAL
+-- fingerprint (computed once at draft/register time from the design's
+-- structural identity via `rtb.flow.fingerprint.strategy_fingerprint()`),
+-- plus ONE partial index for O(1)-ish prior-attempt lookup. Purely
+-- advisory anti-repetition -- no CHECK, no trigger, no FK.
+--
+-- STRICT-table legality: `ADD COLUMN` on a STRICT table is permitted
+-- when the new column's type is a STRICT type (`TEXT`) and the column
+-- is nullable with no non-constant default -- satisfied here. Existing
+-- (pre-017) rows get `fingerprint = NULL`.
+--
+-- Immutability decision (no new trigger, design-slice5.md § 4.2):
+-- `fingerprint` is written exactly once, by `StrategyDesignRepository.
+-- draft()`'s INSERT. The only legitimate UPDATE against a
+-- `strategy_designs` row (`finalize_generated()`/`finalize_failed()`,
+-- which fire only while `OLD.status = 'DRAFTED'`) never names this
+-- column, so it carries over untouched, and `strategy_designs_terminal_
+-- immutable` (migration 015) already refuses every further UPDATE once
+-- the row is terminal -- `fingerprint` inherits `design_json`'s exact
+-- protection profile rather than gaining a stricter, asymmetric guard
+-- of its own.
+--
+-- Partial index (`WHERE fingerprint IS NOT NULL`): every lookup
+-- (`rtb.storage.strategy_designs.prior_attempts_for()`) queries `WHERE
+-- fingerprint = ?` with a concrete non-null argument, so the partial
+-- index fully covers every real lookup while excluding every NULL
+-- (every pre-017 row, and every row drafted without a fingerprint) --
+-- smaller, and semantically aligned with "a NULL fingerprint never
+-- matches" (SQL `NULL = ?` is never true).
+ALTER TABLE strategy_designs ADD COLUMN fingerprint TEXT;
+
+CREATE INDEX idx_strategy_designs_fingerprint
+    ON strategy_designs (fingerprint)
+    WHERE fingerprint IS NOT NULL;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -1697,6 +1768,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (14, _MIGRATION_014_EVIDENCE_SOURCE_IMMUTABILITY),
     (15, _MIGRATION_015_STRATEGY_DESIGNS),
     (16, _MIGRATION_016_MINTING_INTEGRITY_HARDENING),
+    (17, _MIGRATION_017_STRATEGY_DESIGNS_FINGERPRINT),
 )
 
 

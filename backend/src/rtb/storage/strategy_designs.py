@@ -23,6 +23,17 @@ row) — mirrors `rtb.campaign.machine.transition()`'s own CAS discipline.
 sibling `OOSResultRepository.get()` not-found contract (NOT
 `CandidateRepository.get()`'s own `KeyError` contract — `draft()`'s
 caller never needs a `get()`-or-404 shape here, only an existence check).
+
+`fingerprint` (migration 017, change `rtb-flow-generation-front`, Slice
+5, design-slice5.md § 5) is a keyword-only, `None`-defaulting `draft()`
+argument this repository merely PERSISTS — it never computes one itself
+(this module stays free of any `rtb.flow` import, per its own module
+contract). `prior_attempts_for()` is the read-only, NULL-safe,
+parameterized advisory lookup `rtb.flow.authoring.
+register_strategy_design()`/`check_prior_attempts()` both call BEFORE a
+new design's own row is drafted (self-exclusion by ordering, not a
+post-filter). It is purely ADVISORY: nothing here ever raises or blocks
+on the basis of a fingerprint match — a match is only ever data.
 """
 
 from __future__ import annotations
@@ -33,7 +44,7 @@ from dataclasses import dataclass
 from rtb.storage.db import transaction
 from rtb.storage.errors import StrategyDesignStateError
 
-__all__ = ["StrategyDesignRecord", "StrategyDesignRepository"]
+__all__ = ["PriorAttemptRecord", "StrategyDesignRecord", "StrategyDesignRepository"]
 
 _STRATEGY_DESIGN_COLUMNS = (
     "id",
@@ -46,12 +57,14 @@ _STRATEGY_DESIGN_COLUMNS = (
     "failure_stage",
     "created_at_utc",
     "finalized_at_utc",
+    "fingerprint",
 )
 
 
 @dataclass(frozen=True, slots=True)
 class StrategyDesignRecord:
-    """One persisted row of `strategy_designs` (migration 015)."""
+    """One persisted row of `strategy_designs` (migration 015, `fingerprint`
+    added by migration 017)."""
 
     id: int
     design_id: str
@@ -63,6 +76,26 @@ class StrategyDesignRecord:
     failure_stage: str | None
     created_at_utc: str
     finalized_at_utc: str | None
+    fingerprint: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class PriorAttemptRecord:
+    """One prior design row sharing a queried fingerprint (migration 017,
+    design-slice5.md § 5.3) — `generation_outcome` is the prior design's
+    own `strategy_designs.status` (`DRAFTED`/`GENERATED`/
+    `GENERATION_FAILED`); `failure_stage` accompanies a
+    `GENERATION_FAILED` outcome; `candidate_id`/`candidate_state` surface
+    the minted candidate's own PUBLIC `candidate_id` text and its
+    CURRENT `candidates.state` (both `None` for a `DRAFTED`/
+    `GENERATION_FAILED` prior attempt, via the `LEFT JOIN`)."""
+
+    design_id: str
+    generation_outcome: str
+    failure_stage: str | None
+    candidate_id: str | None
+    candidate_state: str | None
+    recorded_at: str
 
 
 class StrategyDesignRepository:
@@ -78,6 +111,7 @@ class StrategyDesignRepository:
         design_id: str,
         design_json: str,
         created_at_utc: str,
+        fingerprint: str | None = None,
     ) -> StrategyDesignRecord:
         """Insert one `DRAFTED` row for `campaign_id` (the campaign's
         INTEGER row id, not its public `campaign_id` text).
@@ -88,14 +122,24 @@ class StrategyDesignRepository:
         performs no semantic-policy validation itself; the insert-origin
         triggers (`strategy_designs_insert_must_be_drafted`,
         `strategy_designs_insert_requires_active_campaign`) enforce
-        shape/campaign-liveness independently, even against raw SQL."""
+        shape/campaign-liveness independently, even against raw SQL.
+
+        `fingerprint` (migration 017, design-slice5.md § 5.2) is
+        keyword-only, defaulting to `None` — this repository never
+        computes it (that stays `rtb.flow.fingerprint.
+        strategy_fingerprint()`'s job, at the CALL SITE, mirroring
+        `validate_strategy_design`'s own call-site placement); a caller
+        that omits it stores `NULL`, byte-for-byte the same row a
+        pre-017 `draft()` call produces — `NULL` never matches any
+        `prior_attempts_for()` lookup, so every EXISTING call site stays
+        behaviorally unchanged."""
         with transaction(self._conn):
             cursor = self._conn.execute(
                 "INSERT INTO strategy_designs "
                 "(design_id, campaign_id, design_json, status, candidate_id, code_sha256, "
-                "failure_stage, created_at_utc, finalized_at_utc) "
-                "VALUES (?, ?, ?, 'DRAFTED', NULL, NULL, NULL, ?, NULL)",
-                (design_id, campaign_id, design_json, created_at_utc),
+                "failure_stage, created_at_utc, finalized_at_utc, fingerprint) "
+                "VALUES (?, ?, ?, 'DRAFTED', NULL, NULL, NULL, ?, NULL, ?)",
+                (design_id, campaign_id, design_json, created_at_utc, fingerprint),
             )
         return self._get_by_row_id(cursor.lastrowid)
 
@@ -173,6 +217,41 @@ class StrategyDesignRepository:
             (design_id,),
         ).fetchone()
         return StrategyDesignRecord(*row) if row is not None else None
+
+    def prior_attempts_for(self, fingerprint: str | None) -> list[PriorAttemptRecord]:
+        """ADVISORY, read-only prior-attempt lookup (migration 017,
+        design-slice5.md § 5.3) — every `strategy_designs` row (across
+        EVERY campaign, not scoped to one) sharing `fingerprint`, oldest
+        first (`ORDER BY sd.id`). Never raises or blocks on a match; a
+        match is only ever data.
+
+        `fingerprint is None` short-circuits to `[]` WITHOUT querying —
+        belt-and-braces on top of plain SQL `NULL` semantics
+        (`x = ?` is never true for a `NULL` column `x`, so even the
+        query below could never match a stored `NULL` row on its own).
+        Both guarantees together mean a pre-017 row, or any row drafted
+        without a fingerprint, is invisible to this lookup by
+        construction.
+
+        `LEFT JOIN candidates`: a `DRAFTED`/`GENERATION_FAILED` prior
+        attempt (`candidate_id IS NULL`) still returns, with
+        `candidate_id`/`candidate_state` as `None`; a `GENERATED` prior
+        attempt surfaces the candidate's own PUBLIC `candidate_id` text
+        (portable across a database restore, mirroring
+        `rtb.campaign.manifest`'s own public-identifier-over-integer-key
+        discipline) and its CURRENT `candidates.state`."""
+        if fingerprint is None:
+            return []
+        rows = self._conn.execute(
+            "SELECT sd.design_id, sd.status, sd.failure_stage, c.candidate_id, c.state, "
+            "       sd.created_at_utc "
+            "FROM strategy_designs AS sd "
+            "LEFT JOIN candidates AS c ON sd.candidate_id = c.id "
+            "WHERE sd.fingerprint = ? "
+            "ORDER BY sd.id",
+            (fingerprint,),
+        ).fetchall()
+        return [PriorAttemptRecord(*row) for row in rows]
 
     def _get_by_row_id(self, row_id: int) -> StrategyDesignRecord:
         row = self._conn.execute(

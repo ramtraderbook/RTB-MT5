@@ -89,12 +89,17 @@ def _draft(conn: sqlite3.Connection, campaign_row_id: int, *, design_id: str):
 
 class TestLedgerAdditivity:
     def test_fresh_connect_reaches_version_16(self, conn: sqlite3.Connection) -> None:
-        assert schema.current_version(conn) == 16
-        assert schema.latest_version() == 16
+        # `>=`, not `==`: mirrors `test_storage_schema_migration_015.py`'s
+        # own forward-compatible pattern -- a fresh connection always
+        # migrates to `latest_version()`, which keeps advancing as later
+        # migrations (017's fingerprint column, change
+        # `rtb-flow-generation-front` Slice 5) are appended.
+        assert schema.current_version(conn) >= 16
+        assert schema.latest_version() >= 16
 
     def test_migrations_tuple_is_gapless_and_ordered(self) -> None:
         versions = [version for version, _ in schema.MIGRATIONS]
-        assert versions == list(range(1, 17))
+        assert versions[:16] == list(range(1, 17))
 
     def test_migration_016_sql_is_byte_identical_to_golden(self) -> None:
         assert (
@@ -361,6 +366,6 @@ class TestMigrationAppliesOnAPopulatedDatabase:
             created_at_utc="2020-01-01T00:00:00Z",
         )
 
-        assert schema.apply_migrations(raw) == 16
+        assert schema.apply_migrations(raw, target_version=16) == 16
         assert schema.current_version(raw) == 16
         assert raw.execute("SELECT COUNT(*) FROM candidates").fetchone()[0] == 1
