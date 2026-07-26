@@ -406,3 +406,57 @@ class TestViolationFixturesEndToEnd:
         assert any(
             "risk-sizing consistency" in message for message in evaluation.structural_violations
         )
+
+
+class TestConditionToleranceIsBounded:
+    """Judgment-Day round 1, MEDIUM group: the relative term grew
+    without limit with the magnitude of the expected value, so the
+    window that decides "this bar matches the example" widened to
+    absurdity on price-scale readings -- 1% of an EURUSD level is 108
+    pips, 1% of a BTCUSD level is 600 dollars. A wrong condition could
+    therefore be read as a match, which is precisely what the verdict
+    lattice exists to prevent."""
+
+    def test_price_scale_reading_outside_the_ceiling_does_not_match(self) -> None:
+        example = _example(conditions={"close": 60000.0}, expected_long_signal=True)
+        design = _design(acceptance_examples=(example,))
+        # 500.0 away: inside the old unbounded 1% window (600.0), well
+        # outside the ceiling.
+        records = (_record(conditions={"close": 60500.0}, signal=SignalDecision.LONG),)
+
+        evaluation = evaluate_semantics(design, records)
+
+        assert evaluation.example_verdicts["ex1"] is ExampleVerdict.NOT_OBSERVED
+
+    def test_oscillator_scale_reading_inside_the_ceiling_still_matches(self) -> None:
+        """The ceiling is expressed in the units the tolerance was
+        designed for -- one whole unit of a 0-100 oscillator -- so the
+        readings it was built to accept keep matching."""
+        example = _example(conditions={"rsi": 100.0}, expected_long_signal=True)
+        design = _design(acceptance_examples=(example,))
+        records = (_record(conditions={"rsi": 100.9}, signal=SignalDecision.LONG),)
+
+        evaluation = evaluate_semantics(design, records)
+
+        assert evaluation.example_verdicts["ex1"] is ExampleVerdict.VERIFIED
+
+
+class TestNonFiniteLotIsAStructuralViolation:
+    """Judgment-Day round 1, HIGH group: every bound test in the
+    risk-sizing check is a `<`/`>` comparison, all of which are FALSE
+    for NaN. `rtb.flow.diagnostics` now refuses to parse a non-finite
+    reading at all, but this module is a pure function over records any
+    caller may construct, so it carries its own guard."""
+
+    def test_nan_lot_with_no_declared_bounds_is_recorded_as_a_violation(self) -> None:
+        design = _design(
+            risk=PositionSizing(mode=PositionSizingMode.FIXED_CASH_RISK, risk_per_trade=50.0)
+        )
+        records = (_record(lot=float("nan")),)
+
+        evaluation = evaluate_semantics(design, records)
+
+        assert evaluation.outcome is SemanticOutcome.REFUTED
+        assert any(
+            "risk-sizing consistency" in message for message in evaluation.structural_violations
+        )

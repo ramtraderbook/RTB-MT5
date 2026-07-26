@@ -47,6 +47,7 @@ from rtb.storage.campaigns import Campaign, CampaignRepository
 from rtb.storage.errors import StrategyDesignStateError
 from rtb.storage.strategy_designs import StrategyDesignRepository
 from rtb.tester.errors import CompileLaunchError, ConfigError
+from tests.conftest import read_kernel_version
 
 _LIMITS = {
     "max_candidates": 1000,
@@ -57,7 +58,7 @@ _LIMITS = {
     "max_strategy_complexity_score": 1000.0,
 }
 
-_KERNEL_VERSION = "1.0.0"
+_KERNEL_VERSION = read_kernel_version()
 
 _FULL_RESEARCH_TOOL_NAMES = frozenset(
     {

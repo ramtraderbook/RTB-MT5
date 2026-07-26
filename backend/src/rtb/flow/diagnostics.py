@@ -42,6 +42,7 @@ last occurrence).
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -119,6 +120,25 @@ class SignalEvalRecord:
     max_positions: int
     lot: float
     conditions: Mapping[str, float]
+
+
+def _parse_finite_float(raw: str) -> float:
+    """`float()` that refuses every non-finite result.
+
+    Python's builtin accepts `"nan"`, `"inf"`, `"-infinity"` (all
+    case-insensitively) and silently overflows an oversized literal such
+    as `"1e400"` to infinity -- none of which raises `ValueError`. Every
+    one of those is a MALFORMED reading for this contract, and letting
+    them through defeats the fail-closed guarantee downstream: NaN in
+    particular compares false against EVERY bound, so a NaN `lot` slips
+    past `rtb.flow.semantics`'s min/max risk-sizing checks without ever
+    being recorded as a violation. Raises `ValueError` so both call
+    sites' existing `except ValueError` handlers map it to a
+    `DiagnosticParseError` unchanged."""
+    value = float(raw)
+    if not math.isfinite(value):
+        raise ValueError(f"{raw!r} is not a finite number")
+    return value
 
 
 def _parse_payload(payload: str, *, line: str) -> dict[str, str]:
@@ -221,11 +241,11 @@ def extract_signal_evals(records: tuple[DiagnosticRecord, ...]) -> tuple[SignalE
             ) from exc
 
         try:
-            lot = float(record.fields["lot"])
+            lot = _parse_finite_float(record.fields["lot"])
         except ValueError as exc:
             raise DiagnosticParseError(
                 f"SIGNAL_EVAL record (sequence={record.sequence}) has a malformed 'lot' "
-                f"value {record.fields['lot']!r}: expected a float"
+                f"value {record.fields['lot']!r}: expected a finite float"
             ) from exc
 
         conditions: dict[str, float] = {}
@@ -233,12 +253,12 @@ def extract_signal_evals(records: tuple[DiagnosticRecord, ...]) -> tuple[SignalE
             if key in _RESERVED_SIGNAL_EVAL_KEYS:
                 continue
             try:
-                conditions[key] = float(value)
+                conditions[key] = _parse_finite_float(value)
             except ValueError as exc:
                 raise DiagnosticParseError(
-                    f"SIGNAL_EVAL record (sequence={record.sequence}) has a non-numeric "
-                    f"extra key {key!r} value {value!r}: this contract has no concept of a "
-                    "free-text extra field on a SIGNAL_EVAL line"
+                    f"SIGNAL_EVAL record (sequence={record.sequence}) has a non-numeric or "
+                    f"non-finite extra key {key!r} value {value!r}: this contract has no "
+                    "concept of a free-text extra field on a SIGNAL_EVAL line"
                 ) from exc
 
         signal_evals.append(

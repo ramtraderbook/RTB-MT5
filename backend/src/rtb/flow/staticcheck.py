@@ -50,19 +50,41 @@ Two mechanisms, both mandatory (design § "CRITICAL"):
 This module is TEXT-BASED static analysis over one generated `.mq5`
 file. It cannot be, and does not claim to be, a COMPLETE adversarial
 guarantee against every possible obfuscation a sufficiently adversarial
-generator might attempt (see `_check_define_alias` for the concrete
-`#define`-alias case this module DOES catch). A regex cannot safely
-EXPAND a function-like macro (`#define NAME(...) ...`) the way a real
-C preprocessor would, so that whole obfuscation class is closed a
-different way: `_check_function_macro_define` BANS the vector outright
--- any function-like `#define` is an unconditional FAIL finding, never
-expanded and re-scanned for a bypass hiding inside its replacement
-text. It is one layer among
-several: MetaEditor compile, THIS static check, the smoke backtest, and
-— the actual structural backstop — the fact that generated code only
-ever runs against a `research`-mode terminal (never `audit_readonly` or
-a real account), per this codebase's root safety invariant. None of
-those other layers is optional just because this one exists.
+generator might attempt. It is one layer among several: MetaEditor
+compile, THIS static check, the smoke backtest, and — the actual
+structural backstop — the fact that generated code only ever runs
+against a `research`-mode terminal (never `audit_readonly` or a real
+account), per this codebase's root safety invariant. None of those
+other layers is optional just because this one exists.
+
+Where a construct cannot be RESOLVED soundly by text analysis, this
+module's consistent answer is to BAN the construct rather than to
+approximate a preprocessor and hope. Four such bans exist, each closing
+a vector that was demonstrated to pass every other check:
+
+- `_check_function_macro_define` — a function-like `#define NAME(...)`
+  can wrap any call shape behind a call site that never spells it. A
+  regex cannot expand one the way a real C preprocessor would.
+- `_check_macro_replacement_shape` — an object-like `#define` whose
+  replacement is not a constant or a single identifier. A replacement
+  carrying punctuation (`#define LP (`) is pasted back into a real call
+  site that the call-shape patterns, which require the parenthesis to
+  follow the name directly, never match.
+- `_check_line_continuation` — a backslash line-splice, which joins two
+  physical lines before any line-oriented pattern here reads them. It
+  can split a forbidden identifier in half or carry a `#define`
+  replacement onto a line the directive scan never sees.
+- `_check_kernel_includes` — any `#include` beyond the five audited
+  kernel headers, at the exact canonical path. A generated project is
+  ONE statically-analysed translation unit; a second file would reach
+  the compiler unexamined, and a same-NAMED file at a different path
+  would shadow the hash-pinned kernel (MQL5 resolves a quoted include
+  against the including file's own directory first).
+
+The last of those is reinforced structurally rather than only textually:
+`rtb.flow.authoring.write_project_file()` refuses to author anything but
+a `.mq5`, so the second file a smuggled `#include` would need cannot be
+written into the workspace in the first place.
 
 `backend/tests/test_flow_staticcheck.py` carries the required
 regression proof: this module's own source is scan-clean, AND the
@@ -94,6 +116,9 @@ class StaticCheckCode(StrEnum):
     "Static Validator", check-list table)."""
 
     KERNEL_INCLUDE_MISSING = "KERNEL_INCLUDE_MISSING"
+    EXTRA_INCLUDE = "EXTRA_INCLUDE"
+    LINE_CONTINUATION = "LINE_CONTINUATION"
+    MACRO_UNSAFE_REPLACEMENT = "MACRO_UNSAFE_REPLACEMENT"
     RESERVED_INPUT_MISSING = "RESERVED_INPUT_MISSING"
     INPUT_MISSING = "INPUT_MISSING"
     INPUT_TYPE_MISMATCH = "INPUT_TYPE_MISMATCH"
@@ -157,7 +182,58 @@ _KERNEL_INCLUDE_FILENAMES: tuple[str, ...] = (
     "SignalLogger.mqh",
 )
 
-_INCLUDE_DIRECTIVE_PATTERN = re.compile(r'#include\s+"([^"]+)"')
+# The EXACT, canonical quoted path each kernel `#include` must use.
+# Matching on the basename alone (the pre-hardening behaviour) let a
+# generated project satisfy this contract with an identically-NAMED file
+# living anywhere else in its own workspace -- MQL5 resolves a quoted
+# `#include` against the including file's OWN directory first, so an
+# `Experts/TradeManagement.mqh` would shadow the hash-pinned kernel copy
+# under `Include/RTB/` while every check here still read green. The
+# kernel-integrity hash pin (`rtb.flow.generation._verify_kernel_
+# integrity`) covers only `Include/RTB/`, so it could not see the
+# substitution either. Requiring the exact path is what binds the
+# generated source to the AUDITED kernel rather than to any file that
+# merely shares its name.
+_KERNEL_INCLUDE_PATHS: tuple[str, ...] = tuple(
+    f"../Include/RTB/{filename}" for filename in _KERNEL_INCLUDE_FILENAMES
+)
+
+# Directive spelling (all `#...` patterns below share it): the C/MQL5
+# preprocessor allows whitespace BETWEEN the `#` and the directive name
+# (`#  include`), and requires none at all between the name and a
+# delimiter that cannot start an identifier (`#include"foo.mqh"`,
+# `#include<foo.mqh>`). Both spellings compile; both were invisible to
+# the stricter `#include\s+` shape these patterns used at first, which
+# silently reopened the very hole `_check_kernel_includes` exists to
+# close. Only spaces/tabs are allowed in the gap -- never `\s`, which
+# would match a newline and let a `#` on one line bind to a directive
+# name on the next.
+_INCLUDE_DIRECTIVE_PATTERN = re.compile(r'#[ \t]*include[ \t]*"([^"]+)"')
+
+# Angle-bracket form (`#include <Foo.mqh>`) -- resolved against the
+# terminal's own shared Include tree, entirely outside this workspace
+# and therefore outside every integrity pin. Never permitted in
+# generated code; detected separately so the finding message can say so.
+_ANGLE_INCLUDE_DIRECTIVE_PATTERN = re.compile(r"#[ \t]*include[ \t]*<([^>]+)>")
+
+# A backslash immediately before a newline is a C/MQL5 line-splice: the
+# preprocessor joins the two physical lines BEFORE any of this module's
+# line-oriented patterns ever see them. That single mechanism defeats
+# text-based analysis in at least two ways -- it can split a forbidden
+# identifier across lines, and it can carry a `#define` replacement onto
+# a line the directive regex never reads. Generated code has no
+# legitimate need for it (the macro forms that traditionally justify it
+# are themselves banned here), so the vector is closed the same way
+# function-like macros are: banned outright rather than emulated.
+#
+# `run_static_checks()` normalizes CRLF/CR to LF before tokenizing, so
+# this pattern only ever sees LF -- but it stays CRLF-tolerant anyway:
+# it is the single check standing between a line-splice and every
+# line-oriented pattern in this module, and CRLF is the DEFAULT line
+# ending on the platform that produces these files. Depending on a
+# caller three functions away having normalized first is not a property
+# worth betting this check on.
+_LINE_CONTINUATION_PATTERN = re.compile(r"\\[ \t]*\r?\n")
 
 _INPUT_DECL_PATTERN = re.compile(r"^[ \t]*input\s+(\w+)\s+(\w+)\s*=", re.MULTILINE)
 
@@ -166,10 +242,28 @@ _MQL5_TYPE_BY_PARAMETER_TYPE = {
     ParameterType.DOUBLE: "double",
 }
 
-_POSITION_BYPASS_PATTERN = re.compile(
-    r"\b(PositionsTotal|PositionSelectByTicket|PositionSelect|PositionGetInteger|"
-    r"PositionGetDouble|PositionGetString|PositionGetTicket|PositionGetSymbol)\s*\("
+_POSITION_BYPASS_NAMES: tuple[str, ...] = (
+    "PositionsTotal",
+    "PositionSelectByTicket",
+    "PositionSelect",
+    "PositionGetInteger",
+    "PositionGetDouble",
+    "PositionGetString",
+    "PositionGetTicket",
+    "PositionGetSymbol",
 )
+
+_POSITION_BYPASS_PATTERN = re.compile(
+    r"\b(?:" + "|".join(_POSITION_BYPASS_NAMES) + r")\s*\("
+)
+
+# Bare (no trailing `(...)`) variant, used only by
+# `_check_define_alias()` -- the trade-bypass side has had a bare
+# counterpart since the alias check was introduced, but the position
+# side did not, so `#define COUNT PositionsTotal` + `COUNT()` aliased
+# its way past BOTH the alias check (which never compared against these
+# names) and the call-shape check (which never sees the real name).
+_POSITION_BYPASS_BARE_PATTERN = re.compile(r"\b(?:" + "|".join(_POSITION_BYPASS_NAMES) + r")\b")
 
 # NEWBAR_GATE_MISSING is a CALL-SHAPE regex, not a bare substring check
 # (task 7): a bare `"Context_IsNewBar" in code_view` would false-pass a
@@ -259,7 +353,7 @@ _BLOCKED_CAPABILITY_CALL_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 # `#import` BLOCKED_CAPABILITY detection now runs on the COMMENT-FREE
 # view (task 7): anchored to (non-comment) start-of-line so a commented-
 # out `// #import "kernel32.dll"` -- inert code -- never counts.
-_IMPORT_DIRECTIVE_PATTERN = re.compile(r"^[ \t]*#import\b", re.MULTILINE)
+_IMPORT_DIRECTIVE_PATTERN = re.compile(r"^[ \t]*#[ \t]*import\b", re.MULTILINE)
 
 # ---------------------------------------------------------------------
 # TRADE_BYPASS -- fragment-assembled deny patterns (design § "CRITICAL",
@@ -288,6 +382,7 @@ _FRAG_STOP = "Stop"
 _FRAG_ASYNC = "Async"
 _FRAG_PARTIAL = "Partial"
 _FRAG_DELETE = "Delete"
+_FRAG_BY = "By"
 
 _ASSEMBLED_BUY = _FRAG_B + _FRAG_UY
 _ASSEMBLED_SELL = _FRAG_S + _FRAG_ELL
@@ -310,6 +405,15 @@ _ASSEMBLED_ORDER_OPEN = _FRAG_ORDER + _FRAG_OPEN
 _ASSEMBLED_POSITION_CLOSE_PARTIAL = _ASSEMBLED_POSITION_CLOSE + _FRAG_PARTIAL
 _ASSEMBLED_ORDER_MODIFY = _FRAG_ORDER + _FRAG_MODIFY
 _ASSEMBLED_ORDER_DELETE = _FRAG_ORDER + _FRAG_DELETE
+# Remaining CTrade-family members the original deny set omitted: the
+# opposing-position close and the two stop-limit pending orders. Each is
+# a real trade-mutation entry point, so each belongs here regardless of
+# the fact that reaching one still requires a trade object (which
+# `_CTRADE_CONSTRUCTION_PATTERN` catches on its own) -- defense in depth
+# means neither layer is load-bearing alone.
+_ASSEMBLED_POSITION_CLOSE_BY = _ASSEMBLED_POSITION_CLOSE + _FRAG_BY
+_ASSEMBLED_BUY_STOP_LIMIT = _ASSEMBLED_BUY_STOP + _FRAG_LIMIT
+_ASSEMBLED_SELL_STOP_LIMIT = _ASSEMBLED_SELL_STOP + _FRAG_LIMIT
 
 _TRADE_BYPASS_NAMES: tuple[str, ...] = (
     _ASSEMBLED_BUY,
@@ -330,6 +434,9 @@ _TRADE_BYPASS_NAMES: tuple[str, ...] = (
     _ASSEMBLED_POSITION_CLOSE_PARTIAL,
     _ASSEMBLED_ORDER_MODIFY,
     _ASSEMBLED_ORDER_DELETE,
+    _ASSEMBLED_POSITION_CLOSE_BY,
+    _ASSEMBLED_BUY_STOP_LIMIT,
+    _ASSEMBLED_SELL_STOP_LIMIT,
 )
 
 _TRADE_BYPASS_PATTERN = re.compile(
@@ -356,9 +463,22 @@ _BLOCKED_CAPABILITY_BARE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 # subclass) -- allowlist inversion (the kernel's four `Trade_*`
 # wrappers) stays the PRIMARY defense; this is a secondary, broader net
 # over direct trade-object construction.
+# Matches a `C...Trade` identifier -- one ENDING in `Trade`, which is
+# the std-lib naming shape (`CTrade`, `CExpertTrade`). It deliberately
+# does NOT match `CTradeManager`/`CMyTradeHelper`, and that gap is
+# accepted rather than closed: widening the tail to `\w*` would also
+# flag ordinary generated identifiers like `CurrentTradeCount`, turning
+# a secondary net into a source of false FAILs on legitimate
+# strategies. The PRIMARY defense does not depend on the class name at
+# all -- `_TRADE_BYPASS_PATTERN` matches the trade-mutation METHOD call
+# (`.PositionOpen(`, the buy/sell methods, ...) whatever the object is
+# called, so a differently-named wrapper class still cannot actually
+# touch a position without being caught.
 _CTRADE_CONSTRUCTION_PATTERN = re.compile(r"\bC\w*Trade\b")
 
-_DEFINE_DIRECTIVE_PATTERN = re.compile(r"^[ \t]*#define\s+(\w+)\s+(.+?)\s*$", re.MULTILINE)
+_DEFINE_DIRECTIVE_PATTERN = re.compile(
+    r"^[ \t]*#[ \t]*define[ \t]+(\w+)[ \t]+(.+?)[ \t]*$", re.MULTILINE
+)
 
 # Function-like macro obfuscation class (CRITICAL remediation, round 2):
 # a `#define NAME(...) replacement` -- the macro NAME immediately
@@ -375,7 +495,39 @@ _DEFINE_DIRECTIVE_PATTERN = re.compile(r"^[ \t]*#define\s+(\w+)\s+(.+?)\s*$", re
 # above (the object-like alias check) requires whitespace between the
 # macro name and its replacement, so it never matches a function-like
 # `#define` at all -- this pattern is the dedicated catch for that case.
-_FUNCTION_MACRO_DEFINE_PATTERN = re.compile(r"^[ \t]*#define\s+\w+\(", re.MULTILINE)
+_FUNCTION_MACRO_DEFINE_PATTERN = re.compile(r"^[ \t]*#[ \t]*define[ \t]+\w+\(", re.MULTILINE)
+
+# The ONLY replacement shapes an object-like `#define` may carry: a
+# numeric literal, a single bare identifier, or a quoted string.
+#
+# Banning everything else closes the residual class `_check_define_
+# alias` cannot reason about -- a replacement that is not a NAME at all
+# but a fragment of SYNTAX. The concrete case that motivated this:
+# `#define LP (` turns `<forbidden> LP 1,2)` into a real call after
+# preprocessing, while the call-shape patterns (which all require the
+# opening parenthesis to follow the name directly) see nothing, and the
+# alias check sees a replacement containing no forbidden name. The same
+# trick generalises to any punctuation the preprocessor will happily
+# paste back into a call site.
+#
+# An identifier replacement is still permitted because that is the one
+# shape `_check_define_alias` CAN resolve and deny; a numeric or string
+# constant cannot form a call site at all.
+#
+# `re.ASCII` matters here: Python's `\d`/`\w` are Unicode-aware by
+# default, so an Arabic-Indic digit or a homoglyph identifier would be
+# classified "safe" while being no such thing to a C preprocessor. This
+# pattern's whole job is to decide what this module is willing to
+# reason about, so it must recognise only the tokens MQL5 itself does.
+#
+# The char-literal branch is deliberate: `#define CSV_SEP ','` is an
+# ordinary, harmless constant, and rejecting it would fail a legitimate
+# strategy for no security gain. A single character between quotes
+# cannot assemble a call site any more than a numeric literal can.
+_SAFE_MACRO_REPLACEMENT_PATTERN = re.compile(
+    r"^(?:[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|\w+|\"[^\"]*\"|'[^']*')$",
+    re.ASCII,
+)
 
 
 def _tokenize(source: str) -> tuple[str, str]:
@@ -503,25 +655,98 @@ def _line_of(text: str, position: int) -> int:
 
 
 def _check_kernel_includes(comment_free_view: str) -> list[StaticFinding]:
-    """Runs against the COMMENT-FREE view (task 7): a commented-out
+    """The `#include` set is an exact ALLOWLIST, not a presence check.
+
+    Runs against the COMMENT-FREE view (task 7): a commented-out
     `// #include "../Include/RTB/SignalLogger.mqh"` is inert code and
-    must NOT count as satisfying the kernel-include contract."""
-    included = {
-        match.group(1).rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
-        for match in _INCLUDE_DIRECTIVE_PATTERN.finditer(comment_free_view)
-    }
+    must NOT count as satisfying the kernel-include contract.
+
+    Two rules, both required (see `_KERNEL_INCLUDE_PATHS` for why the
+    first one compares whole paths rather than basenames):
+
+    1. Every one of the five kernel paths must appear VERBATIM.
+    2. NO other `#include` may appear at all -- quoted or angle-bracket.
+       `run_static_checks()` analyses exactly one `.mq5` TEXT, so any
+       additional translation unit it pulls in is code that reaches the
+       compiler while never passing through a single check in this
+       module. Whatever such a file contains -- a trade-mutation call, a
+       blocked capability, a shadowing redefinition of a kernel wrapper
+       -- would be invisible here. Banning the directive is the only
+       sound answer available to a single-file text analyser.
+    """
     findings: list[StaticFinding] = []
-    for filename in _KERNEL_INCLUDE_FILENAMES:
-        if filename not in included:
+
+    quoted = [
+        (match.group(1), _line_of(comment_free_view, match.start()))
+        for match in _INCLUDE_DIRECTIVE_PATTERN.finditer(comment_free_view)
+    ]
+    included_paths = {path for path, _line in quoted}
+
+    for canonical_path in _KERNEL_INCLUDE_PATHS:
+        if canonical_path not in included_paths:
             findings.append(
                 StaticFinding(
                     code=StaticCheckCode.KERNEL_INCLUDE_MISSING,
                     severity=StaticSeverity.FAIL,
-                    message=f"missing required kernel #include for {filename!r}",
+                    message=(
+                        f"missing required kernel #include {canonical_path!r} -- the exact "
+                        "path is required; a same-named file at any other path is not the "
+                        "audited kernel"
+                    ),
                     line=1,
                 )
             )
+
+    for path, line in quoted:
+        if path in _KERNEL_INCLUDE_PATHS:
+            continue
+        findings.append(
+            StaticFinding(
+                code=StaticCheckCode.EXTRA_INCLUDE,
+                severity=StaticSeverity.FAIL,
+                message=(
+                    f"#include {path!r} is not one of the five audited kernel includes; "
+                    "generated code is one single translation unit and may not pull in any "
+                    "other file (its contents would never be statically analysed)"
+                ),
+                line=line,
+            )
+        )
+
+    for match in _ANGLE_INCLUDE_DIRECTIVE_PATTERN.finditer(comment_free_view):
+        findings.append(
+            StaticFinding(
+                code=StaticCheckCode.EXTRA_INCLUDE,
+                severity=StaticSeverity.FAIL,
+                message=(
+                    f"#include <{match.group(1)}> resolves outside this workspace entirely "
+                    "(the terminal's shared Include tree) and is never permitted in "
+                    "generated code"
+                ),
+                line=_line_of(comment_free_view, match.start()),
+            )
+        )
+
     return findings
+
+
+def _check_line_continuation(code_view: str) -> list[StaticFinding]:
+    """A backslash line-splice outside a string/comment (see
+    `_LINE_CONTINUATION_PATTERN` for the full rationale)."""
+    return [
+        StaticFinding(
+            code=StaticCheckCode.LINE_CONTINUATION,
+            severity=StaticSeverity.FAIL,
+            message=(
+                "backslash line-continuation is never permitted in generated code: the "
+                "preprocessor splices the joined lines before any text-based check reads "
+                "them, which can split a forbidden identifier across two lines or carry a "
+                "#define replacement onto a line the directive scan never sees"
+            ),
+            line=_line_of(code_view, match.start()),
+        )
+        for match in _LINE_CONTINUATION_PATTERN.finditer(code_view)
+    ]
 
 
 @dataclass(frozen=True, slots=True)
@@ -789,6 +1014,23 @@ def _check_define_alias(comment_free_view: str) -> list[StaticFinding]:
                 )
             )
             continue
+        # Position-query aliases (parity with the trade-bypass arm
+        # above): `_check_position_bypass` is keyed on the native's own
+        # spelling at the CALL site, so an alias hides it exactly the
+        # same way it hides a trade native.
+        if _POSITION_BYPASS_BARE_PATTERN.search(replacement):
+            findings.append(
+                StaticFinding(
+                    code=StaticCheckCode.POSITION_BYPASS,
+                    severity=StaticSeverity.FAIL,
+                    message=(
+                        f"#define {name!r} aliases a direct position query, bypassing "
+                        f"Ownership_IsOwn/Ownership_CountOwn: {replacement!r}"
+                    ),
+                    line=line,
+                )
+            )
+            continue
         for pattern, label in _BLOCKED_CAPABILITY_BARE_PATTERNS:
             if pattern.search(replacement):
                 findings.append(
@@ -803,6 +1045,32 @@ def _check_define_alias(comment_free_view: str) -> list[StaticFinding]:
                     )
                 )
                 break
+    return findings
+
+
+def _check_macro_replacement_shape(comment_free_view: str) -> list[StaticFinding]:
+    """An object-like `#define` whose replacement is not a plain
+    constant or a single identifier (see
+    `_SAFE_MACRO_REPLACEMENT_PATTERN` for the rationale and the concrete
+    syntax-fragment attack this closes)."""
+    findings: list[StaticFinding] = []
+    for match in _DEFINE_DIRECTIVE_PATTERN.finditer(comment_free_view):
+        replacement = match.group(2)
+        if _SAFE_MACRO_REPLACEMENT_PATTERN.match(replacement):
+            continue
+        findings.append(
+            StaticFinding(
+                code=StaticCheckCode.MACRO_UNSAFE_REPLACEMENT,
+                severity=StaticSeverity.FAIL,
+                message=(
+                    f"#define {match.group(1)!r} replacement {replacement!r} is neither a "
+                    "numeric/string constant nor a single identifier: a replacement carrying "
+                    "punctuation can be pasted back into a call site that no text-based "
+                    "check can resolve"
+                ),
+                line=_line_of(comment_free_view, match.start()),
+            )
+        )
     return findings
 
 
@@ -868,12 +1136,23 @@ def run_static_checks(source: str, design: StrategyDesign) -> StaticCheckReport:
     `design` — every check row in this module's docstring / design §
     "Static Validator". Deterministic finding order: source line
     ascending, then code (design § "Static Validator", `run_static_
-    checks()`)."""
+    checks()`).
+
+    `source` is newline-normalized to LF first. Every line-oriented
+    pattern below is written against LF, and CRLF is the DEFAULT line
+    ending on the platform that produces these files -- `run_generation_
+    loop()` passes the generator's in-memory string here directly, with
+    no file round-trip to normalize it on the way. Normalizing once, at
+    the single entry point, keeps every check below reading the same
+    text regardless of who produced it. Line NUMBERS are unaffected:
+    each source line still ends in exactly one `\\n`."""
+    source = source.replace("\r\n", "\n").replace("\r", "\n")
     code_view, comment_free_view = _tokenize(source)
     decls = _parse_input_decls(code_view)
 
     findings: list[StaticFinding] = []
     findings.extend(_check_kernel_includes(comment_free_view))
+    findings.extend(_check_line_continuation(code_view))
     findings.extend(_check_input_contract(decls, design))
     findings.extend(_check_trade_bypass(code_view))
     findings.extend(_check_position_bypass(code_view))
@@ -883,6 +1162,7 @@ def run_static_checks(source: str, design: StrategyDesign) -> StaticCheckReport:
     findings.extend(_check_secret_literal(comment_free_view))
     findings.extend(_check_blocked_capability(comment_free_view, code_view))
     findings.extend(_check_define_alias(comment_free_view))
+    findings.extend(_check_macro_replacement_shape(comment_free_view))
     findings.extend(_check_function_macro_define(comment_free_view))
     findings.extend(_check_param_unreferenced(code_view, decls, design))
 

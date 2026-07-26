@@ -135,3 +135,45 @@ class TestSignalEvalExtraction:
         records = parse_diagnostic_log(line, expected_kernel_version=_KERNEL_VERSION)
         with pytest.raises(DiagnosticParseError):
             extract_signal_evals(records)
+
+
+class TestNonFiniteNumbersAreRejected:
+    """Judgment-Day round 1, HIGH group: `float()` accepts `"nan"`,
+    `"inf"` and an overflowing literal like `"1e400"` without raising,
+    so none of them was treated as malformed here.
+
+    That mattered most for NaN, which compares FALSE against every
+    bound: a NaN `lot` therefore passed `rtb.flow.semantics`'s
+    min/max risk-sizing checks without being recorded as a violation,
+    letting a design whose sizing was demonstrably broken still reach a
+    VERIFIED outcome."""
+
+    def _line(self, *, lot: str = "0.10", extra: str = "") -> str:
+        return (
+            f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;"
+            f"signal=long;own_count=0;max_positions=1;lot={lot}{extra}"
+        )
+
+    @pytest.mark.parametrize("raw", ["nan", "NaN", "inf", "-inf", "Infinity", "1e400"])
+    def test_non_finite_lot_raises(self, raw: str) -> None:
+        records = parse_diagnostic_log(self._line(lot=raw), expected_kernel_version=_KERNEL_VERSION)
+        with pytest.raises(DiagnosticParseError):
+            extract_signal_evals(records)
+
+    @pytest.mark.parametrize("raw", ["nan", "inf", "1e400"])
+    def test_non_finite_condition_reading_raises(self, raw: str) -> None:
+        records = parse_diagnostic_log(
+            self._line(extra=f";rsi={raw}"), expected_kernel_version=_KERNEL_VERSION
+        )
+        with pytest.raises(DiagnosticParseError):
+            extract_signal_evals(records)
+
+    def test_ordinary_finite_values_still_parse(self) -> None:
+        records = parse_diagnostic_log(
+            self._line(lot="0.10", extra=";rsi=27.5;atr=0.0"),
+            expected_kernel_version=_KERNEL_VERSION,
+        )
+        signal_evals = extract_signal_evals(records)
+        assert len(signal_evals) == 1
+        assert signal_evals[0].lot == 0.10
+        assert signal_evals[0].conditions == {"rsi": 27.5, "atr": 0.0}

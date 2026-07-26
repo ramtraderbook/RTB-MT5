@@ -12,6 +12,7 @@ out-of-tree `staging_root` is refused before anything is staged)."""
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -43,6 +44,7 @@ from rtb.registry.loader import TerminalRegistry
 from rtb.registry.models import Mode, TerminalConfig
 from rtb.tester.errors import CompileError, CompileLaunchError
 from rtb.tester.guard import approve
+from tests.conftest import read_kernel_version
 
 # A minimal SIGNAL_EVAL diagnostic log whose semantic evaluation is
 # always NOT_APPLICABLE for `_design()`'s prose-only acceptance example
@@ -51,12 +53,12 @@ from rtb.tester.guard import approve
 # stays reachable unmodified once the SEMANTIC stage exists: zero
 # structured examples means every example degrades to UNCHECKED, so
 # SemanticOutcome.NOT_APPLICABLE always lets the attempt proceed.
+_KERNEL_VERSION = read_kernel_version()
+
 _DEFAULT_DIAGNOSTIC_LOG = (
-    "RTB|1.0.0|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;signal=none;"
+    f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;signal=none;"
     "own_count=0;max_positions=1;lot=0.00"
 )
-
-_KERNEL_VERSION = "1.0.0"
 
 
 def _default_diagnostic_fn(ex5_path: Path) -> str:
@@ -854,6 +856,16 @@ class TestFailedManifestCarriesStageEvidence:
         assert len(manifest["feedback"]) == 1
         assert manifest["feedback"][0]["stage"] == "static"
         assert manifest["feedback"][0]["messages"]
+        # Every STATIC repair message must LOCATE its finding. Some codes
+        # name the offending text (EXTRA_INCLUDE carries the include
+        # path), but others are purely positional -- LINE_CONTINUATION
+        # says only that a splice exists somewhere -- so without the line
+        # the generator guesses which line to repair and each wrong guess
+        # costs one of `max_static_repairs`.
+        assert all(
+            re.search(r"^\w+ \(line \d+\): ", message)
+            for message in manifest["feedback"][0]["messages"]
+        )
 
 
 class TestSemanticStageSuccessPath:

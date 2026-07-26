@@ -11,10 +11,38 @@ absence of trade capability.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import pytest
+
+# Deliberately a local copy of the same shape `rtb.flow.verification.
+# _KERNEL_VERSION_PATTERN` uses, following this codebase's established
+# per-module local-pattern convention (see that module's own note on
+# `_DESIGN_ID_PATTERN`). Tests must not import production internals to
+# assert on production behaviour -- if the two ever disagree about what
+# a version declaration looks like, that disagreement is itself the bug
+# these tests should surface rather than hide.
+_KERNEL_VERSION_PATTERN = re.compile(r'#define\s+RTB_KERNEL_VERSION\s+"([^"]+)"')
+_KERNEL_CONTEXT_PATH = (
+    Path(__file__).resolve().parents[1] / "mql5" / "kernel" / "StrategyContext.mqh"
+)
+
+
+def read_kernel_version() -> str:
+    """The audited kernel's own `RTB_KERNEL_VERSION`.
+
+    Tests that fake a diagnostic-mode backtest log must stamp their fake
+    `RTB|<version>|...` lines with the version the REAL kernel declares:
+    `parse_diagnostic_log()` rejects any mismatch by design, so a
+    hard-coded literal rots into a wall of unrelated failures the moment
+    the kernel is versioned. Deriving it keeps the pin honest without
+    writing the number down twice."""
+    match = _KERNEL_VERSION_PATTERN.search(_KERNEL_CONTEXT_PATH.read_text(encoding="utf-8"))
+    assert match is not None, "kernel StrategyContext.mqh declares no RTB_KERNEL_VERSION"
+    return match.group(1)
 
 
 @dataclass

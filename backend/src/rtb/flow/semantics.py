@@ -38,6 +38,7 @@ unchanged."""
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -66,6 +67,23 @@ __all__ = [
 # not an exact-replay assertion.
 _CONDITION_ABSOLUTE_TOLERANCE = 1e-6
 _CONDITION_RELATIVE_TOLERANCE = 0.01  # 1%
+
+# Hard ceiling on the RELATIVE term. Without it the tolerance grows
+# without bound with the magnitude of the expected value, which is fine
+# for the oscillator readings this tolerance was designed around but
+# absurd for a price: 1% of an EURUSD level (1.0850) is 108 pips, and 1%
+# of a BTCUSD level (60000) is 600 dollars -- windows wide enough to
+# turn a genuinely WRONG condition into a match, which is exactly the
+# failure mode the verdict lattice exists to prevent.
+#
+# The ceiling is expressed in the units the tolerance was conceived for:
+# the bounded oscillators (RSI, Stochastic, MFI, Williams %R) all live
+# on a 0-100 scale, where the intended 1% allowance is one whole unit.
+# "At most one unit of an oscillator" is therefore the widest window any
+# hand-authored approximate reading needs, and clamping to it can only
+# ever make matching STRICTER -- it can never let something match that
+# would not have matched before.
+_CONDITION_MAXIMUM_TOLERANCE = 1.0
 
 _MISSING = object()
 
@@ -116,7 +134,10 @@ class SemanticEvaluation:
 
 
 def _condition_matches(actual: float, expected: float) -> bool:
-    tolerance = max(_CONDITION_ABSOLUTE_TOLERANCE, _CONDITION_RELATIVE_TOLERANCE * abs(expected))
+    tolerance = max(
+        _CONDITION_ABSOLUTE_TOLERANCE,
+        min(_CONDITION_RELATIVE_TOLERANCE * abs(expected), _CONDITION_MAXIMUM_TOLERANCE),
+    )
     return abs(actual - expected) <= tolerance
 
 
@@ -230,6 +251,17 @@ def _check_risk_sizing(
     violating: list[int] = []
     for record in records:
         if record.lot == 0.0:
+            continue
+        # Defense in depth against a non-finite lot. `rtb.flow.
+        # diagnostics` now refuses to parse one at all, but this module
+        # is a PURE function over records that any caller may construct,
+        # and every bound test below is a `<`/`>` comparison -- all of
+        # which are FALSE for NaN. Without this guard a NaN lot would be
+        # silently accepted as consistent with any declared risk policy,
+        # which is the opposite of the fail-closed reading intended
+        # here.
+        if not math.isfinite(record.lot):
+            violating.append(record.sequence)
             continue
         if risk.mode is PositionSizingMode.FIXED_LOT:
             assert risk.fixed_lot is not None

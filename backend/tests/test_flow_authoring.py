@@ -802,3 +802,71 @@ class TestLexicalDesignRootSymlink:
             pytest.skip(f"symlink unavailable: {exc}")
         with pytest.raises(WorkspacePathError):
             list_project_files(workspace, design_id="design-link-01")
+
+
+class TestWriteExtensionAllowlist:
+    """Judgment-Day round 1, CRITICAL group: the static validator reads
+    exactly ONE `.mq5` text, so any other source file authored here
+    would reach the compiler having passed no check at all. Two proven
+    consequences while any extension was accepted: a `.mqh` helper could
+    carry a trade-mutation call the scanner never saw, and a file named
+    after an audited kernel header could shadow it (MQL5 resolves a
+    quoted `#include` against the including file's own directory first).
+    The compiled `.ex5` is a sibling inside this same write base, so it
+    was overwritable too."""
+
+    def test_mqh_helper_is_refused_and_writes_nothing(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        workspace, _campaign, _design, _ = _register(conn, tmp_path, design_id="design-ext-01")
+        before = list_project_files(workspace, design_id="design-ext-01")["files"]
+
+        with pytest.raises(WorkspacePathError):
+            write_project_file(
+                workspace,
+                design_id="design-ext-01",
+                relpath="helper.mqh",
+                content="// smuggled",
+            )
+
+        assert list_project_files(workspace, design_id="design-ext-01")["files"] == before
+
+    def test_kernel_named_shadow_header_is_refused(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        workspace, _campaign, _design, _ = _register(conn, tmp_path, design_id="design-ext-02")
+
+        with pytest.raises(WorkspacePathError):
+            write_project_file(
+                workspace,
+                design_id="design-ext-02",
+                relpath="TradeManagement.mqh",
+                content="// shadow",
+            )
+
+    def test_compiled_artifact_extension_is_refused(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        workspace, _campaign, _design, _ = _register(conn, tmp_path, design_id="design-ext-03")
+
+        with pytest.raises(WorkspacePathError):
+            write_project_file(
+                workspace,
+                design_id="design-ext-03",
+                relpath="anything.ex5",
+                content="not a compiled binary",
+            )
+
+    def test_mq5_source_is_still_writable(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        workspace, _campaign, _design, _ = _register(conn, tmp_path, design_id="design-ext-04")
+
+        result = write_project_file(
+            workspace,
+            design_id="design-ext-04",
+            relpath="design-ext-04.mq5",
+            content="// ok",
+        )
+
+        assert result["bytes_written"] == len(b"// ok")

@@ -306,15 +306,26 @@ Module constants in `semantics.py` (mirrors `validator.py`'s own
 ```python
 _CONDITION_ABSOLUTE_TOLERANCE = 1e-6
 _CONDITION_RELATIVE_TOLERANCE = 0.01   # 1%
+_CONDITION_MAXIMUM_TOLERANCE  = 1.0    # ceiling on the relative term
 ```
 
 A condition key matches iff `abs(actual - expected) <= max
-(_CONDITION_ABSOLUTE_TOLERANCE, _CONDITION_RELATIVE_TOLERANCE *
-abs(expected))`. `acceptance_examples` are hand-authored approximate
-scenario descriptions ("RSI around 27"), not an exact-replay assertion — a
-1% relative band is a deliberately conservative starting point, flagged in
-"Open Questions" as needing real-market validation once the gated live path
-is ever exercised.
+(_CONDITION_ABSOLUTE_TOLERANCE, min(_CONDITION_RELATIVE_TOLERANCE *
+abs(expected), _CONDITION_MAXIMUM_TOLERANCE))`. `acceptance_examples` are
+hand-authored approximate scenario descriptions ("RSI around 27"), not an
+exact-replay assertion.
+
+**The ceiling is not optional.** Without it the relative term grows without
+bound with the magnitude of the expected value: 1% of an EURUSD level
+(1.0850) is 108 pips, and 1% of a BTCUSD level (60000) is 600 dollars —
+windows wide enough to read a genuinely WRONG condition as a match, which is
+exactly what this lattice exists to prevent. The ceiling is expressed in the
+units the tolerance was conceived for: the bounded oscillators (RSI,
+Stochastic, MFI, Williams %R) all live on a 0-100 scale, where the intended
+1% allowance is one whole unit. Clamping can only ever make matching
+STRICTER — it can never let something match that would not have matched
+before. The 1% band itself remains flagged in "Open Questions" as needing
+real-market validation once the gated live path is ever exercised.
 
 ## Traceability (`traceability.py`)
 

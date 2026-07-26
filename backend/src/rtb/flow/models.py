@@ -484,3 +484,30 @@ class StrategyDesign(BaseModel):
                 f"{_STRATEGY_ID_PATTERN.pattern!r}"
             )
         return value
+
+    @field_validator("acceptance_examples")
+    @classmethod
+    def _example_ids_are_unique(
+        cls, value: tuple[AcceptanceExample, ...]
+    ) -> tuple[AcceptanceExample, ...]:
+        """`example_id` is the KEY the semantic verdict map is built on
+        (`rtb.flow.semantics.evaluate_semantics()` writes
+        `example_verdicts[example.example_id]`). A repeated id therefore
+        makes the later example silently overwrite the earlier one's
+        verdict -- and because the overall outcome is computed from that
+        map's VALUES, a `REFUTED` example could be erased by a
+        later-declared duplicate that happened to verify, flipping the
+        whole design to `VERIFIED`. Rejecting duplicates here is what
+        makes that map faithful to the declared examples."""
+        seen: set[str] = set()
+        duplicates: list[str] = []
+        for example in value:
+            if example.example_id in seen:
+                duplicates.append(example.example_id)
+            seen.add(example.example_id)
+        if duplicates:
+            raise ValueError(
+                f"acceptance_examples declares duplicate example_id(s) {sorted(set(duplicates))!r}"
+                " -- each example_id keys its own verdict and must be unique"
+            )
+        return value
