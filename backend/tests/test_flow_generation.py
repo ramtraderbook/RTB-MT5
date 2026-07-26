@@ -12,14 +12,21 @@ out-of-tree `staging_root` is refused before anything is staged)."""
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
 
+import rtb.flow.generation as generation_module
 from rtb.flow.adapters import _safe_rmtree, make_real_compile_fn
 from rtb.flow.deps import GenerationDeps, GenerationLimits, SmokeReport
 from rtb.flow.errors import GenerationConfigError, KernelIntegrityError, ProjectLayoutError
+from rtb.flow.generation import (
+    _CANDIDATE_ID_PATTERN as _CANDIDATE_ID_PATTERN_FOR_TEST,
+)
 from rtb.flow.generation import (
     DEFAULT_KERNEL_ROOT,
     DEFAULT_WORKSPACE_ROOT,
@@ -854,8 +861,20 @@ class TestFailedManifestCarriesStageEvidence:
     def test_failed_manifest_has_failed_stage_repairs_and_feedback(self, tmp_path: Path) -> None:
         # `max_static_repairs=1` -- the first STATIC failure is repaired
         # (recorded as feedback), the second (repairs[STATIC] == 1 >= 1)
-        # is terminal, so the manifest carries exactly one feedback
-        # entry and a non-zero `repairs.static` count.
+        # is terminal.
+        #
+        # M2a (design.md ledger, cross-agent Judgment Day round 1): this
+        # test used to assert `len(manifest["feedback"]) == 1` -- that
+        # encoded the very bug M2a closes. `_fail(stage)` used to return
+        # straight from the repair-cap check WITHOUT ever recording the
+        # terminal attempt's own feedback, so the SECOND (terminal)
+        # STATIC failure's message never reached `feedback_history`/the
+        # failed manifest's own "feedback" list -- only the FIRST
+        # (repaired) attempt's message ever showed up, even though TWO
+        # attempts genuinely failed at STATIC. The fix records the
+        # terminal failure's own feedback before writing the manifest, so
+        # the manifest now correctly carries BOTH entries: the repaired
+        # first attempt and the terminal second attempt.
         generator = _FakeGenerator([_STATIC_BAD_SOURCE])
         compiler = _FakeCompiler([True, True])
         smoke = _FakeSmoke([SmokeReport(passed=True, trades=5)])
@@ -886,9 +905,13 @@ class TestFailedManifestCarriesStageEvidence:
         manifest = json.loads((result.project_dir / "manifest.json").read_text(encoding="utf-8"))
         assert manifest["failed_stage"] == "static"
         assert manifest["repairs"]["static"] == 1
-        assert len(manifest["feedback"]) == 1
+        assert len(manifest["feedback"]) == 2
         assert manifest["feedback"][0]["stage"] == "static"
         assert manifest["feedback"][0]["messages"]
+        # M2a: the SECOND (terminal) attempt's own feedback is now also
+        # recorded -- proving the fix, not just the pre-existing repair.
+        assert manifest["feedback"][1]["stage"] == "static"
+        assert manifest["feedback"][1]["messages"]
         # Every STATIC repair message must LOCATE its finding. Some codes
         # name the offending text (EXTRA_INCLUDE carries the include
         # path), but others are purely positional -- LINE_CONTINUATION
@@ -897,7 +920,8 @@ class TestFailedManifestCarriesStageEvidence:
         # costs one of `max_static_repairs`.
         assert all(
             re.search(r"^\w+ \(line \d+\): ", message)
-            for message in manifest["feedback"][0]["messages"]
+            for entry in manifest["feedback"]
+            for message in entry["messages"]
         )
 
 
@@ -1322,3 +1346,893 @@ class TestLexicalProjectRootSymlink:
                 kernel_root=DEFAULT_KERNEL_ROOT,
             )
         assert not (target / "Experts").exists()
+
+
+class TestSymlinkedWorkspaceRootRejected:
+    """C3 (design.md ledger, cross-agent Judgment Day round 1) -- the
+    `workspace_root`-level case specifically: `reject_symlinked_design_
+    root()` alone only ever inspects the LEAF `workspace_root/
+    candidate_id` -- `workspace_root` ITSELF being a symlink/junction was
+    never checked, so a junction'd `workspace_root` gave a normal-looking
+    `candidate_id` an arbitrary-write-and-delete primitive with no error
+    signal. D4 closes this via the shared `rtb.flow.workspace_paths.
+    _check_no_symlink_ancestor()` ancestor walk, which (for a
+    single-segment `candidate_id`) reduces to checking `base`
+    (`workspace_root`) itself.
+
+    This is DELIBERATELY NOT the same case as
+    `TestJunctionBelowProjectDirRejected` below (parent-verification
+    follow-up): `base=workspace_root_path`/`target=project_dir` has ZERO
+    intermediate path components to walk (`candidate_id` is one path
+    segment), so THIS guard can only ever catch a link ON `workspace_
+    root`/`project_dir` -- never a junction planted BELOW `project_dir`,
+    on `Experts`/`Include`, which is the actually-reported C3 attack
+    surface. Both cases are real and both are now guarded, by two
+    SEPARATE `_check_no_symlink_ancestor()` calls with different
+    `base`/`target` pairs."""
+
+    def test_scaffold_refuses_a_symlinked_workspace_root(self, tmp_path: Path) -> None:
+        real_target = tmp_path / "outside-workspace-root"
+        real_target.mkdir()
+        workspace_root = tmp_path / "generation"
+        try:
+            workspace_root.symlink_to(real_target, target_is_directory=True)
+        except OSError as exc:
+            pytest.skip(f"symlink unavailable: {exc}")
+
+        with pytest.raises(ProjectLayoutError):
+            scaffold_project(
+                _design(),
+                "cand-c3-workspace-root",
+                workspace_root=workspace_root,
+                kernel_root=_KERNEL_ROOT,
+            )
+
+        # Nothing was ever written through the symlinked workspace_root
+        # into the real, outside-the-nominal-tree target.
+        assert not (real_target / "cand-c3-workspace-root").exists()
+
+
+class TestJunctionBelowProjectDirRejected:
+    """C3 (design.md ledger, cross-agent Judgment Day round 1,
+    parent-verification follow-up): the reported defect is a junction
+    BELOW `project_dir` -- at `<candidate>/Experts` or `<candidate>/
+    Include` -- on the directories `scaffold_project()`/
+    `run_generation_loop()` actually write into and delete from. The
+    five audited kernel files (and, in the loop, `Experts/<strategy_id>.
+    {mq5,ex5}`) were still reachable/writable/deletable THROUGH such a
+    junction with no error at all before this fix. Deliberately NOT
+    skipped on non-Windows-junction-capable platforms only -- junctions
+    are a genuinely Windows-only construct (this project's actual
+    deployment platform) and need no elevated privilege to create here,
+    mirroring `test_flow_authoring.py::TestWriteSandboxRedMatrix.
+    test_junction_ancestor_raises_before_any_write`'s own discipline."""
+
+    def _mklink_junction(self, junction_path: Path, target_dir: Path) -> None:
+        completed = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(junction_path), str(target_dir)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if completed.returncode != 0:
+            pytest.skip(f"junction creation unavailable: {completed.stderr or completed.stdout}")
+
+    def test_scaffold_refuses_a_junction_at_experts(self, tmp_path: Path) -> None:
+        if os.name != "nt":
+            pytest.skip("directory junctions are a Windows-only construct")
+
+        workspace_root = tmp_path / "generation"
+        workspace_root.mkdir()
+        project_dir = workspace_root / "cand-c3-experts-junction"
+        project_dir.mkdir()
+        outside_dir = tmp_path / "outside-experts-target"
+        outside_dir.mkdir()
+        self._mklink_junction(project_dir / "Experts", outside_dir)
+
+        with pytest.raises(ProjectLayoutError):
+            scaffold_project(
+                _design(),
+                "cand-c3-experts-junction",
+                workspace_root=workspace_root,
+                kernel_root=_KERNEL_ROOT,
+            )
+
+        # Nothing was ever written through the junction into the real,
+        # outside-the-nominal-tree target.
+        assert list(outside_dir.iterdir()) == []
+
+    def test_scaffold_refuses_a_junction_at_include(self, tmp_path: Path) -> None:
+        if os.name != "nt":
+            pytest.skip("directory junctions are a Windows-only construct")
+
+        workspace_root = tmp_path / "generation"
+        workspace_root.mkdir()
+        project_dir = workspace_root / "cand-c3-include-junction"
+        project_dir.mkdir()
+        outside_dir = tmp_path / "outside-include-target"
+        outside_dir.mkdir()
+        self._mklink_junction(project_dir / "Include", outside_dir)
+
+        with pytest.raises(ProjectLayoutError):
+            scaffold_project(
+                _design(),
+                "cand-c3-include-junction",
+                workspace_root=workspace_root,
+                kernel_root=_KERNEL_ROOT,
+            )
+
+        # None of the five audited kernel files ever landed under the
+        # junction's real target -- not even inside a `RTB/` subdirectory
+        # the (refused) copy would otherwise have created there.
+        assert not any(outside_dir.rglob("*.mqh"))
+        for kernel_filename in (
+            "StrategyContext.mqh",
+            "PositionOwnership.mqh",
+            "RiskSizing.mqh",
+            "TradeManagement.mqh",
+            "SignalLogger.mqh",
+        ):
+            assert not (outside_dir / "RTB" / kernel_filename).exists()
+
+    def test_loop_reaches_generation_failed_without_deleting_victim_through_experts_junction(
+        self, tmp_path: Path
+    ) -> None:
+        """The arbitrary-DELETE half of the defect: a junction introduced
+        AFTER `scaffold_project()` already ran cleanly (so scaffold's own
+        guard above never saw it -- e.g. a TOCTOU race, or something else
+        touching this same workspace between attempts) must never let
+        `_fail()`'s "clean up any ghost `.ex5`" step delete a file
+        OUTSIDE `workspace_root`, while the loop still reaches a normal
+        `GENERATION_FAILED` -- the tampering must not ALSO take down the
+        whole loop, only the delete it would have caused."""
+        if os.name != "nt":
+            pytest.skip("directory junctions are a Windows-only construct")
+
+        design = _design()
+        workspace_root = tmp_path / "generation"
+        outside_dir = tmp_path / "outside-experts-loop-target"
+        outside_dir.mkdir()
+        victim_path = outside_dir / f"{design.strategy_id}.ex5"
+        victim_path.write_bytes(b"VICTIM FILE MUST SURVIVE")
+
+        mklink = self._mklink_junction
+
+        class _JunctionInjectingGenerator:
+            """Fakes `GenerationDeps.generate_mq5_fn`: on its FIRST call,
+            AFTER `run_generation_loop()`'s own internal `scaffold_
+            project()` call has already completed successfully (so
+            `Experts` is still a normal directory at that point), removes
+            the real (empty) `Experts` directory and replaces it with a
+            junction to `outside_dir` -- simulating tampering introduced
+            mid-run, between attempts. Every call returns structurally
+            bad source, so the loop never reaches `mq5_path.write_bytes`/
+            `compile_fn` at all -- isolating this test to `_fail()`'s own
+            unlink path, the ONLY place the injected junction matters
+            here."""
+
+            def __init__(self, experts_dir: Path) -> None:
+                self._experts_dir = experts_dir
+                self._junctioned = False
+
+            def __call__(self, design: StrategyDesign, feedback: tuple) -> str:
+                if not self._junctioned:
+                    shutil.rmtree(self._experts_dir)
+                    mklink(self._experts_dir, outside_dir)
+                    self._junctioned = True
+                return _STRUCTURAL_BAD_SOURCE
+
+        # Scaffold FIRST, normally -- `Experts` is a real directory when
+        # `run_generation_loop()`'s own internal re-scaffold runs.
+        project_dir = scaffold_project(
+            design, "cand-c3-loop-victim", workspace_root=workspace_root, kernel_root=_KERNEL_ROOT
+        )
+        generator = _JunctionInjectingGenerator(project_dir / "Experts")
+        compiler = _FakeCompiler([True])  # never reached -- structural fails every attempt
+        smoke = _FakeSmoke([SmokeReport(passed=True, trades=5)])
+        deps = GenerationDeps(
+            generate_mq5_fn=generator,
+            compile_fn=compiler,
+            smoke_fn=smoke,
+            diagnostic_backtest_fn=_default_diagnostic_fn,
+        )
+        limits = GenerationLimits(
+            max_code_attempts=3,
+            max_compile_repairs=5,
+            max_static_repairs=5,
+            max_smoke_repairs=5,
+            max_semantic_repairs=5,
+        )
+
+        result = run_generation_loop(
+            design,
+            "cand-c3-loop-victim",
+            deps,
+            limits,
+            workspace_root=workspace_root,
+            kernel_root=_KERNEL_ROOT,
+        )
+
+        assert result.kind is GenerationOutcomeKind.GENERATION_FAILED
+        assert result.failed_stage is GenerationStage.STRUCTURAL
+        assert victim_path.is_file()
+        assert victim_path.read_bytes() == b"VICTIM FILE MUST SURVIVE"
+
+
+class TestReservedWindowsDeviceNameRejected:
+    """D6 (design.md ledger): a Windows reserved device name (`con`,
+    `nul`, `com1`, ...) satisfies `_CANDIDATE_ID_PATTERN` (3-64 lowercase
+    alnum/`_`/`-` characters) but crashes `Path.mkdir()` with a raw,
+    untyped `NotADirectoryError` instead of this module's own documented
+    `ProjectLayoutError`."""
+
+    @pytest.mark.parametrize("candidate_id", ["con", "nul", "aux", "prn", "com1", "lpt9"])
+    def test_scaffold_refuses_reserved_device_name(
+        self, tmp_path: Path, candidate_id: str
+    ) -> None:
+        assert _CANDIDATE_ID_PATTERN_FOR_TEST.fullmatch(candidate_id), (
+            "fixture assumption: the reserved name must shape-pass the ordinary "
+            "candidate_id pattern for this to be a genuine regression test"
+        )
+        with pytest.raises(ProjectLayoutError):
+            scaffold_project(
+                _design(),
+                candidate_id,
+                workspace_root=tmp_path / "generation",
+                kernel_root=_KERNEL_ROOT,
+            )
+
+
+class TestKernelReVerifiedBeforeGeneratedSuccess:
+    """M2b (design.md ledger): the ONLY kernel re-verification an attempt
+    used to run happened BEFORE `compile_fn()`; nothing re-checked the
+    kernel copy again before writing the `GENERATED` manifest. A kernel
+    file mutated (e.g. by something else touching the same workspace)
+    between that first check and the final manifest write could freeze a
+    `kernel_hashes` value matching no file actually left in the
+    workspace, with no error at all."""
+
+    def test_kernel_tampered_after_compile_raises_before_generated_manifest(
+        self, tmp_path: Path
+    ) -> None:
+        design = _structured_design()
+
+        def _tampering_diagnostic_fn(ex5_path: Path) -> str:
+            # Simulates the kernel copy being mutated AFTER `compile_fn`
+            # already ran (the only pre-existing re-verify point) but
+            # BEFORE this attempt would otherwise reach the GENERATED
+            # manifest write.
+            project_dir = ex5_path.parent.parent
+            tampered_path = project_dir / "Include" / "RTB" / "RiskSizing.mqh"
+            tampered_path.write_bytes(tampered_path.read_bytes() + b"\n// tampered post-compile\n")
+            return _make_signal_eval_line(conditions={"fast_ma": 1.2345}, signal="long")
+
+        generator = _FakeGenerator([_GOOD_SOURCE])
+        compiler = _FakeCompiler([True])
+        smoke = _FakeSmoke([SmokeReport(passed=True, trades=5)])
+        deps = GenerationDeps(
+            generate_mq5_fn=generator,
+            compile_fn=compiler,
+            smoke_fn=smoke,
+            diagnostic_backtest_fn=_tampering_diagnostic_fn,
+        )
+
+        with pytest.raises(KernelIntegrityError):
+            run_generation_loop(
+                design,
+                "cand-m2b-post-compile-tamper",
+                deps,
+                _GENEROUS_LIMITS,
+                workspace_root=tmp_path / "generation",
+                kernel_root=_KERNEL_ROOT,
+            )
+
+
+class TestStaleSemanticEvidencePurgedOnRescaffold:
+    """M2c (design.md ledger): `traceability.json`/`diagnostic_log.txt`
+    are SEMANTIC-stage evidence written only on a successful/repaired
+    SEMANTIC attempt -- left on disk across a re-scaffold, either file
+    could survive alongside a workspace that subsequently re-scaffolds
+    for a different attempt sequence and never reaches SEMANTIC again,
+    still asserting stale `VERIFIED` evidence that no longer corresponds
+    to anything actually re-checked."""
+
+    def test_rescaffold_purges_stale_traceability_and_diagnostic_log(
+        self, tmp_path: Path
+    ) -> None:
+        design = _design()
+        workspace_root = tmp_path / "generation"
+
+        project_dir = scaffold_project(
+            design,
+            "cand-m2c-stale-evidence",
+            workspace_root=workspace_root,
+            kernel_root=_KERNEL_ROOT,
+        )
+        stale_traceability = project_dir / "traceability.json"
+        stale_diagnostic_log = project_dir / "diagnostic_log.txt"
+        stale_traceability.write_text('[{"stale": true}]', encoding="utf-8")
+        stale_diagnostic_log.write_text("stale diagnostic evidence\n", encoding="utf-8")
+        assert stale_traceability.is_file()
+        assert stale_diagnostic_log.is_file()
+
+        rescaffolded_dir = scaffold_project(
+            design,
+            "cand-m2c-stale-evidence",
+            workspace_root=workspace_root,
+            kernel_root=_KERNEL_ROOT,
+        )
+
+        assert rescaffolded_dir == project_dir
+        assert not stale_traceability.exists()
+        assert not stale_diagnostic_log.exists()
+
+
+class TestStaleExpertsArtifactsPurgedAcrossStrategyIds:
+    """W3 (design.md ledger): the task-9 stale-artifact purge keyed only
+    on `design.strategy_id` -- the CURRENT invocation's own design. A
+    `.mq5`/`.ex5` pair left behind under `Experts/` for a DIFFERENT
+    strategy_id (e.g. this `candidate_id` was previously scaffolded/run
+    against an earlier design revision with a different `strategy_id`)
+    was never touched by a re-scaffold, so it survives silently in a
+    workspace that has since moved on to a different design."""
+
+    def test_rescaffold_removes_orphaned_artifacts_from_a_different_strategy_id(
+        self, tmp_path: Path
+    ) -> None:
+        design_a = _design()
+        assert design_a.strategy_id == "flow-slice2-fixture"
+        workspace_root = tmp_path / "generation"
+
+        project_dir = scaffold_project(
+            design_a, "cand-w3-orphan", workspace_root=workspace_root, kernel_root=_KERNEL_ROOT
+        )
+        experts_dir = project_dir / "Experts"
+        orphan_mq5 = experts_dir / "some-other-strategy-id.mq5"
+        orphan_ex5 = experts_dir / "some-other-strategy-id.ex5"
+        orphan_mq5.write_text("// orphaned source from a prior strategy_id\n", encoding="utf-8")
+        orphan_ex5.write_bytes(b"orphaned-compiled-bytes")
+        assert orphan_mq5.is_file()
+        assert orphan_ex5.is_file()
+
+        design_b = _structured_design()
+        assert design_b.strategy_id != design_a.strategy_id
+        rescaffolded_dir = scaffold_project(
+            design_b, "cand-w3-orphan", workspace_root=workspace_root, kernel_root=_KERNEL_ROOT
+        )
+
+        assert rescaffolded_dir == project_dir
+        assert not orphan_mq5.exists()
+        assert not orphan_ex5.exists()
+
+
+class TestGeneratedSourceWrittenByteExact:
+    """D5/M3 (design.md ledger): `generation.py`'s `write_text()` calls
+    inherited Python's universal-newline TRANSLATION on write, so the
+    bytes actually written to disk (and therefore handed to MetaEditor)
+    differed from the bytes `run_static_checks()` had just analysed in
+    memory, and a source already carrying CRLF line endings was written
+    with every `\\r` doubled. Fixed by writing raw UTF-8 bytes via
+    `write_bytes()`, matching `rtb.flow.authoring.write_project_file`'s
+    own established discipline."""
+
+    def test_crlf_source_is_written_without_doubling(self, tmp_path: Path) -> None:
+        design = _structured_design()
+        crlf_source = _GOOD_SOURCE.replace("\n", "\r\n")
+        assert "\r\n" in crlf_source
+
+        generator = _FakeGenerator([crlf_source])
+        compiler = _FakeCompiler([True])
+        smoke = _FakeSmoke([SmokeReport(passed=True, trades=5)])
+        diagnostic = _FakeDiagnostic(
+            [_make_signal_eval_line(conditions={"fast_ma": 1.2345}, signal="long")]
+        )
+        deps = GenerationDeps(
+            generate_mq5_fn=generator,
+            compile_fn=compiler,
+            smoke_fn=smoke,
+            diagnostic_backtest_fn=diagnostic,
+        )
+
+        result = run_generation_loop(
+            design,
+            "cand-m3-crlf-source",
+            deps,
+            _GENEROUS_LIMITS,
+            workspace_root=tmp_path / "generation",
+            kernel_root=_KERNEL_ROOT,
+        )
+
+        assert result.kind is GenerationOutcomeKind.GENERATED
+        mq5_path = result.project_dir / "Experts" / f"{design.strategy_id}.mq5"
+        # Byte-exact: no `\r` was ever doubled, and the on-disk bytes are
+        # EXACTLY what `run_static_checks()` analysed in memory -- not a
+        # platform-dependent re-translation of it.
+        assert mq5_path.read_bytes() == crlf_source.encode("utf-8")
+
+    def test_diagnostic_log_is_written_byte_exact(self, tmp_path: Path) -> None:
+        design = _design()
+        crlf_log = _DEFAULT_DIAGNOSTIC_LOG + "\r\n// trailing CRLF-carrying comment-like content"
+
+        def _crlf_diagnostic_fn(ex5_path: Path) -> str:
+            return crlf_log
+
+        generator = _FakeGenerator([_GOOD_SOURCE])
+        compiler = _FakeCompiler([True])
+        smoke = _FakeSmoke([SmokeReport(passed=True, trades=5)])
+        deps = GenerationDeps(
+            generate_mq5_fn=generator,
+            compile_fn=compiler,
+            smoke_fn=smoke,
+            diagnostic_backtest_fn=_crlf_diagnostic_fn,
+        )
+        # `_design()`'s prose-only acceptance example always evaluates to
+        # NOT_APPLICABLE, which still reaches the `diagnostic_log.txt`
+        # write (it happens before the outcome-gating branch) -- no need
+        # for a structured/VERIFIED design just to prove this byte-exact
+        # write.
+        limits = GenerationLimits(
+            max_code_attempts=1,
+            max_compile_repairs=0,
+            max_static_repairs=0,
+            max_smoke_repairs=0,
+            max_semantic_repairs=0,
+        )
+
+        result = run_generation_loop(
+            design,
+            "cand-m3-crlf-diagnostic-log",
+            deps,
+            limits,
+            workspace_root=tmp_path / "generation",
+            kernel_root=_KERNEL_ROOT,
+        )
+
+        assert result.kind is GenerationOutcomeKind.GENERATION_FAILED
+        log_path = result.project_dir / "diagnostic_log.txt"
+        assert log_path.read_bytes() == crlf_log.encode("utf-8")
+
+
+class TestAbortedManifestOnEscapingException:
+    """C2 (design.md ledger, cross-agent Judgment Day round 1): `_fail()`
+    used to be the ONLY path that unlinked a ghost `.ex5` and wrote a
+    terminal manifest -- reachable ONLY on repair-budget exhaustion.
+    Every OTHER exception exit (the documented `CompileLaunchError`
+    re-raise, a `KernelIntegrityError`, an infrastructure exception from
+    `smoke_fn`/`diagnostic_backtest_fn`, or an adapter-raised
+    `shutil.Error`/`GenerationConfigError`/`FileExistsError`) bypassed it
+    entirely, leaving a CONSUMABLE `.ex5` next to a manifest still
+    reading `"scaffolded"`."""
+
+    def test_infrastructure_exception_from_smoke_fn_quarantines_the_workspace(
+        self, tmp_path: Path
+    ) -> None:
+        generator = _FakeGenerator([_GOOD_SOURCE])
+        compiler = _FakeCompiler([True])
+
+        def _exploding_smoke_fn(ex5_path: Path) -> SmokeReport:
+            raise RuntimeError("infrastructure fault unrelated to the candidate itself")
+
+        deps = GenerationDeps(
+            generate_mq5_fn=generator,
+            compile_fn=compiler,
+            smoke_fn=_exploding_smoke_fn,
+            diagnostic_backtest_fn=_default_diagnostic_fn,
+        )
+
+        with pytest.raises(RuntimeError):
+            run_generation_loop(
+                _design(),
+                "cand-c2-smoke-infra-fault",
+                deps,
+                _GENEROUS_LIMITS,
+                workspace_root=tmp_path / "generation",
+                kernel_root=_KERNEL_ROOT,
+            )
+
+        project_dir = tmp_path / "generation" / "cand-c2-smoke-infra-fault"
+        manifest = json.loads((project_dir / "manifest.json").read_text(encoding="utf-8"))
+        assert manifest["status"] == "aborted"
+        assert manifest["error_type"] == "RuntimeError"
+        assert "infrastructure fault" in manifest["error_message"]
+        ex5_path = project_dir / "Experts" / "flow-slice2-fixture.ex5"
+        assert not ex5_path.exists()
+
+    def test_compile_launch_error_also_quarantines_the_workspace(self, tmp_path: Path) -> None:
+        """Control: the ALREADY-documented `CompileLaunchError` re-raise
+        used to be exactly the kind of exit C2 closes -- re-raised
+        unchanged (task/design contract preserved), but now ALSO
+        quarantines the workspace on its way out."""
+        generator = _FakeGenerator([_GOOD_SOURCE])
+        compiler = _FakeCompiler([CompileLaunchError("MetaEditor never produced a log")])
+        smoke = _FakeSmoke([SmokeReport(passed=True, trades=5)])
+        deps = GenerationDeps(
+            generate_mq5_fn=generator,
+            compile_fn=compiler,
+            smoke_fn=smoke,
+            diagnostic_backtest_fn=_default_diagnostic_fn,
+        )
+
+        with pytest.raises(CompileLaunchError):
+            run_generation_loop(
+                _design(),
+                "cand-c2-compile-launch-error",
+                deps,
+                _GENEROUS_LIMITS,
+                workspace_root=tmp_path / "generation",
+                kernel_root=_KERNEL_ROOT,
+            )
+
+        project_dir = tmp_path / "generation" / "cand-c2-compile-launch-error"
+        manifest = json.loads((project_dir / "manifest.json").read_text(encoding="utf-8"))
+        assert manifest["status"] == "aborted"
+        assert manifest["error_type"] == "CompileLaunchError"
+
+
+class TestFeedbackThreadsFullHistoryAcrossStages:
+    """W4 (design.md ledger): `feedback` used to carry only the LAST
+    stage's own `StageFeedback`, contradicting `GenerateMq5Fn`'s own
+    documented `tuple[StageFeedback, ...]` contract -- a generator
+    repairing its third mistake in a row only ever saw the MOST RECENT
+    one, with no way to notice it was re-introducing a defect an earlier
+    attempt's feedback already named."""
+
+    def test_third_attempt_receives_both_prior_stage_feedbacks(self, tmp_path: Path) -> None:
+        generator = _FakeGenerator([_GOOD_SOURCE, _STATIC_BAD_SOURCE, _GOOD_SOURCE])
+        compiler = _FakeCompiler([CompileError("first attempt fails"), True, True])
+        smoke = _FakeSmoke([SmokeReport(passed=True, trades=5)])
+        deps = GenerationDeps(
+            generate_mq5_fn=generator,
+            compile_fn=compiler,
+            smoke_fn=smoke,
+            diagnostic_backtest_fn=_default_diagnostic_fn,
+        )
+
+        run_generation_loop(
+            _design(),
+            "cand-w4-full-history",
+            deps,
+            _GENEROUS_LIMITS,
+            workspace_root=tmp_path / "generation",
+            kernel_root=_KERNEL_ROOT,
+        )
+
+        # By the time the THIRD `generate_mq5_fn` call happens, TWO
+        # different stages have already failed-and-been-repaired (COMPILE
+        # on attempt 1, STATIC on attempt 2) -- the fed-back history must
+        # carry BOTH, not just the most recent one.
+        third_call_feedback = generator.received_feedback[2]
+        assert len(third_call_feedback) == 2
+        assert third_call_feedback[0].stage is GenerationStage.COMPILE
+        assert third_call_feedback[1].stage is GenerationStage.STATIC
+
+
+class TestKernelHashesReReadEveryIteration:
+    """W5 (design.md ledger): `kernel_hashes`/`kernel_version` used to be
+    computed ONCE before the loop started -- a `kernel_root` revised MID-
+    LOOP (a kernel version bump landing between two attempts of the SAME
+    run) went undetected even though the design's own "Loop State
+    Machine" section already promises every iteration re-verifies
+    against the kernel."""
+
+    def test_kernel_revision_between_attempts_is_detected_on_the_next_one(
+        self, tmp_path: Path
+    ) -> None:
+        mutable_kernel_root = tmp_path / "mutable-kernel"
+        mutable_kernel_root.mkdir()
+        for filename in (
+            "StrategyContext.mqh",
+            "PositionOwnership.mqh",
+            "RiskSizing.mqh",
+            "TradeManagement.mqh",
+            "SignalLogger.mqh",
+        ):
+            (mutable_kernel_root / filename).write_bytes((_KERNEL_ROOT / filename).read_bytes())
+
+        class _TamperingCompiler:
+            """Fails the FIRST compile attempt (forcing a second
+            iteration), and as a side effect of that first call, revises
+            `mutable_kernel_root` -- simulating a kernel bump landing
+            between two attempts of the SAME run."""
+
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def __call__(self, mq5_path: Path) -> Path:
+                self.calls += 1
+                if self.calls == 1:
+                    revised = mutable_kernel_root / "RiskSizing.mqh"
+                    revised.write_bytes(revised.read_bytes() + b"\n// revised mid-loop (W5)\n")
+                    raise CompileError("first attempt fails, deliberately")
+                ex5_path = mq5_path.with_suffix(".ex5")
+                ex5_path.write_bytes(b"fake-compiled-ex5-bytes")
+                return ex5_path
+
+        generator = _FakeGenerator([_GOOD_SOURCE])
+        compiler = _TamperingCompiler()
+        smoke = _FakeSmoke([SmokeReport(passed=True, trades=5)])
+        deps = GenerationDeps(
+            generate_mq5_fn=generator,
+            compile_fn=compiler,
+            smoke_fn=smoke,
+            diagnostic_backtest_fn=_default_diagnostic_fn,
+        )
+        limits = GenerationLimits(
+            max_code_attempts=5,
+            max_compile_repairs=5,
+            max_static_repairs=5,
+            max_smoke_repairs=5,
+            max_semantic_repairs=5,
+        )
+
+        # Attempt 2's OWN scaffolded `Include/RTB/RiskSizing.mqh` copy is
+        # still the ORIGINAL bytes (nothing re-scaffolded it) -- if
+        # `kernel_hashes` is re-read fresh every iteration (W5 fix), the
+        # freshly-read hash for the just-revised `RiskSizing.mqh` no
+        # longer matches that unchanged workspace copy, and
+        # `_verify_kernel_integrity()` raises. Before the fix,
+        # `kernel_hashes` stayed pinned to what `kernel_root` looked like
+        # BEFORE the revision, so this mismatch was invisible and the
+        # loop would proceed to attempt 2's `compile_fn()` call normally.
+        with pytest.raises(KernelIntegrityError):
+            run_generation_loop(
+                _design(),
+                "cand-w5-kernel-revision",
+                deps,
+                limits,
+                workspace_root=tmp_path / "generation",
+                kernel_root=mutable_kernel_root,
+            )
+
+
+class TestAbortCatchesEveryEscapingException:
+    """#1 (round 3, cross-agent Judgment Day, parent-verification
+    follow-up): the C2 wrapper caught `Exception`, not `BaseException` --
+    a `KeyboardInterrupt` (Ctrl+C during a real multi-minute backtest,
+    the most likely way a real run genuinely ends early) bypassed
+    `_abort()` entirely, leaving the exact ghost-`.ex5` +
+    `manifest.status="scaffolded"` shape C2 exists to close."""
+
+    def test_keyboard_interrupt_during_smoke_still_quarantines_the_workspace(
+        self, tmp_path: Path
+    ) -> None:
+        generator = _FakeGenerator([_GOOD_SOURCE])
+        compiler = _FakeCompiler([True])  # leaves a real `.ex5` in the workspace
+
+        def _interrupting_smoke_fn(ex5_path: Path) -> SmokeReport:
+            raise KeyboardInterrupt()
+
+        deps = GenerationDeps(
+            generate_mq5_fn=generator,
+            compile_fn=compiler,
+            smoke_fn=_interrupting_smoke_fn,
+            diagnostic_backtest_fn=_default_diagnostic_fn,
+        )
+
+        with pytest.raises(KeyboardInterrupt):
+            run_generation_loop(
+                _design(),
+                "cand-r3-1-keyboard-interrupt",
+                deps,
+                _GENEROUS_LIMITS,
+                workspace_root=tmp_path / "generation",
+                kernel_root=_KERNEL_ROOT,
+            )
+
+        project_dir = tmp_path / "generation" / "cand-r3-1-keyboard-interrupt"
+        manifest = json.loads((project_dir / "manifest.json").read_text(encoding="utf-8"))
+        assert manifest["status"] == "aborted"
+        ex5_path = project_dir / "Experts" / "flow-slice2-fixture.ex5"
+        assert not ex5_path.exists()
+
+
+class TestAbortNeverReplacesTheOriginalException:
+    """#2 (round 3, cross-agent Judgment Day, parent-verification
+    follow-up): `_abort()` ran `_unlink_ex5_if_safe()`/`_write_manifest()`
+    unguarded -- any failure of its OWN quarantine attempt REPLACED the
+    exception the caller actually saw; the original survived only as
+    `__context__`. `rtb.orchestrator.driver` dispatches on
+    `CompileLaunchError` BY TYPE, so an infra fault masked behind e.g. a
+    `PermissionError` from a failing manifest write would be
+    misclassified entirely."""
+
+    def test_manifest_write_failure_during_abort_does_not_replace_compile_launch_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        generator = _FakeGenerator([_GOOD_SOURCE])
+
+        def _launch_failing_compile(mq5_path: Path) -> Path:
+            raise CompileLaunchError("environment fault")
+
+        deps = GenerationDeps(
+            generate_mq5_fn=generator,
+            compile_fn=_launch_failing_compile,
+            smoke_fn=lambda ex5_path: SmokeReport(passed=True, trades=5),
+            diagnostic_backtest_fn=_default_diagnostic_fn,
+        )
+
+        real_write_manifest = generation_module._write_manifest
+
+        def _write_manifest_fails_for_aborted(*args: object, **kwargs: object) -> None:
+            if kwargs.get("status") == "aborted":
+                raise PermissionError("manifest file locked (simulated)")
+            return real_write_manifest(*args, **kwargs)
+
+        monkeypatch.setattr(generation_module, "_write_manifest", _write_manifest_fails_for_aborted)
+
+        with pytest.raises(CompileLaunchError) as excinfo:
+            run_generation_loop(
+                _design(),
+                "cand-r3-2-abort-manifest-fails",
+                deps,
+                _GENEROUS_LIMITS,
+                workspace_root=tmp_path / "generation",
+                kernel_root=_KERNEL_ROOT,
+            )
+        assert isinstance(excinfo.value, CompileLaunchError)
+
+
+class TestUnlinkEx5SwallowsAnyOSError:
+    """#3 (round 3, cross-agent Judgment Day, parent-verification
+    follow-up): `_unlink_ex5_if_safe()` only caught `ProjectLayoutError`
+    -- any OTHER `OSError` (a read-only or locked `.ex5`: routine on
+    Windows -- antivirus mid-scan, a lingering MetaEditor file handle, an
+    inherited read-only attribute) still propagated raw. This is a
+    BEST-EFFORT cleanup helper; it must never be the reason `_fail()`/
+    `_abort()` themselves fail to complete."""
+
+    def test_locked_ex5_during_an_infrastructure_fault_still_completes_the_abort(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        generator = _FakeGenerator([_GOOD_SOURCE])
+        compiler = _FakeCompiler([True])  # leaves a real `.ex5` in the workspace
+
+        def _exploding_smoke_fn(ex5_path: Path) -> SmokeReport:
+            raise RuntimeError("infrastructure fault unrelated to the candidate itself")
+
+        deps = GenerationDeps(
+            generate_mq5_fn=generator,
+            compile_fn=compiler,
+            smoke_fn=_exploding_smoke_fn,
+            diagnostic_backtest_fn=_default_diagnostic_fn,
+        )
+
+        real_unlink = Path.unlink
+
+        def _locked_unlink(self: Path, *args: object, **kwargs: object) -> None:
+            if self.suffix == ".ex5":
+                raise PermissionError("file is locked (simulated antivirus/handle)")
+            return real_unlink(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "unlink", _locked_unlink)
+
+        with pytest.raises(RuntimeError):
+            run_generation_loop(
+                _design(),
+                "cand-r3-3-locked-ex5-abort",
+                deps,
+                _GENEROUS_LIMITS,
+                workspace_root=tmp_path / "generation",
+                kernel_root=_KERNEL_ROOT,
+            )
+
+        project_dir = tmp_path / "generation" / "cand-r3-3-locked-ex5-abort"
+        manifest = json.loads((project_dir / "manifest.json").read_text(encoding="utf-8"))
+        assert manifest["status"] == "aborted"
+
+
+class TestLockedEx5DuringBudgetExhaustionMatchesMainBehavior:
+    """#4 (round 3, cross-agent Judgment Day, parent-verification
+    follow-up -- REGRESSION control): before fixing #2/#3, this branch
+    was WORSE than `main` here: a locked `.ex5` during the ORDINARY
+    budget-exhaustion path (`_fail()`) raised from the unlink, got caught
+    by C2's `except BaseException`, re-entered `_abort()`, retried the
+    SAME doomed unlink, and failed again. On `main` (no unlink-safety
+    concept at all) a locked-file `OSError` from `Path.unlink()` simply
+    propagated ONCE and stopped. Fixing #2 and #3 correctly restores (and
+    improves on) the clean `GENERATION_FAILED` outcome."""
+
+    def test_locked_ex5_during_static_exhaustion_still_reaches_generation_failed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        generator = _FakeGenerator([_STATIC_BAD_SOURCE])
+        compiler = _FakeCompiler([True])  # leaves a real `.ex5` in the workspace
+        smoke = _FakeSmoke([SmokeReport(passed=True, trades=5)])
+        deps = GenerationDeps(
+            generate_mq5_fn=generator,
+            compile_fn=compiler,
+            smoke_fn=smoke,
+            diagnostic_backtest_fn=_default_diagnostic_fn,
+        )
+        limits = GenerationLimits(
+            max_code_attempts=10,
+            max_compile_repairs=5,
+            max_static_repairs=0,
+            max_smoke_repairs=5,
+            max_semantic_repairs=5,
+        )
+
+        real_unlink = Path.unlink
+
+        def _locked_unlink(self: Path, *args: object, **kwargs: object) -> None:
+            if self.suffix == ".ex5":
+                raise PermissionError("file is locked (simulated)")
+            return real_unlink(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "unlink", _locked_unlink)
+
+        # No `pytest.raises` -- the whole point is that this must NOT
+        # raise at all, matching `main`'s own clean outcome.
+        result = run_generation_loop(
+            _design(),
+            "cand-r3-4-locked-budget-exhaustion",
+            deps,
+            limits,
+            workspace_root=tmp_path / "generation",
+            kernel_root=_KERNEL_ROOT,
+        )
+
+        assert result.kind is GenerationOutcomeKind.GENERATION_FAILED
+        assert result.failed_stage is GenerationStage.STATIC
+        manifest = json.loads((result.project_dir / "manifest.json").read_text(encoding="utf-8"))
+        assert manifest["status"] == "failed"
+        assert manifest["feedback"]  # terminal feedback recorded, not discarded
+
+
+class TestAbortedManifestCarriesEvidence:
+    """#9 (round 3, cross-agent Judgment Day, parent-verification
+    follow-up): `_write_manifest()` emitted `failed_stage`/`repairs`/
+    `feedback` only under `if failed_stage is not None:`, and `_abort()`
+    passed no `failed_stage` (aborts have no "stage" concept) -- so an
+    aborted manifest carried ZERO of the evidence accumulated before the
+    escaping exception, making it STRICTLY LESS useful than the failed
+    manifest it exists to be distinguished from, destroying D2's own
+    justification for a separate status."""
+
+    def test_aborted_manifest_carries_repairs_and_feedback_from_before_the_fault(
+        self, tmp_path: Path
+    ) -> None:
+        generator = _FakeGenerator([_GOOD_SOURCE, _GOOD_SOURCE])
+        compiler = _FakeCompiler([True, True])
+
+        calls = {"n": 0}
+
+        def _smoke_repairs_once_then_faults(ex5_path: Path) -> SmokeReport:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return SmokeReport(passed=False, trades=0, messages=("no trades produced",))
+            raise RuntimeError("infrastructure fault on the second smoke attempt")
+
+        deps = GenerationDeps(
+            generate_mq5_fn=generator,
+            compile_fn=compiler,
+            smoke_fn=_smoke_repairs_once_then_faults,
+            diagnostic_backtest_fn=_default_diagnostic_fn,
+        )
+        limits = GenerationLimits(
+            max_code_attempts=10,
+            max_compile_repairs=5,
+            max_static_repairs=5,
+            max_smoke_repairs=5,
+            max_semantic_repairs=5,
+        )
+
+        with pytest.raises(RuntimeError):
+            run_generation_loop(
+                _design(),
+                "cand-r3-9-abort-evidence",
+                deps,
+                limits,
+                workspace_root=tmp_path / "generation",
+                kernel_root=_KERNEL_ROOT,
+            )
+
+        project_dir = tmp_path / "generation" / "cand-r3-9-abort-evidence"
+        manifest = json.loads((project_dir / "manifest.json").read_text(encoding="utf-8"))
+        assert manifest["status"] == "aborted"
+        assert manifest["attempts"] == 2
+        assert "repairs" in manifest
+        assert "feedback" in manifest
+        assert manifest["repairs"]["smoke"] == 1
+        assert len(manifest["feedback"]) == 1
+        assert manifest["feedback"][0]["stage"] == "smoke"

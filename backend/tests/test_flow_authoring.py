@@ -34,6 +34,7 @@ from rtb.flow.errors import (
     DesignRegistrationError,
     KernelIntegrityError,
     ProjectFileNotFoundError,
+    ProjectLayoutError,
     WorkspacePathError,
 )
 from rtb.flow.fingerprint import strategy_fingerprint
@@ -628,7 +629,14 @@ class TestWriteSandboxRedMatrix:
         except OSError as exc:
             pytest.skip(f"symlink unavailable: {exc}")
 
-        with pytest.raises(WorkspacePathError, match="symlinked write base"):
+        # D4 (design.md § "C3 reuses the existing shared helper"):
+        # `_check_no_symlink_ancestor()` moved from `rtb.flow.authoring`
+        # into the shared `rtb.flow.workspace_paths` module so
+        # `rtb.flow.generation`'s own C3 fix can reuse the SAME
+        # implementation -- its refusal message is now generic across
+        # every caller (write/read/scaffold), not phrased "write"-only.
+        # The raised type and the refusal itself are UNCHANGED.
+        with pytest.raises(WorkspacePathError, match="refusing to traverse symlinked base"):
             write_project_file(
                 workspace,
                 design_id="design-write-dangling-experts",
@@ -1014,6 +1022,59 @@ class TestLexicalDesignRootSymlink:
             pytest.skip(f"symlink unavailable: {exc}")
         with pytest.raises(WorkspacePathError):
             list_project_files(workspace, design_id="design-link-01")
+
+
+class TestRegisterSurfacesProjectLayoutErrorForJunctionedWorkspaceRoot:
+    """Round 3, cross-agent Judgment Day, parent-verification follow-up
+    (design.md § D4 correction): `register_strategy_design()` delegates
+    to `scaffold_project()` (step 5 of its own docstring), which now
+    refuses a junctioned `workspace_root` (C3) -- a request that used to
+    SUCCEED against `main` now fails closed, intentionally. This proves
+    the boundary stays COHERENT: `ProjectLayoutError` propagates (the
+    SAME type this exact call path already documented raising for an
+    unsafe `candidate_id`/missing kernel file, before this round), never
+    a raw, untyped OS exception, and never silently rewrapped as
+    `WorkspacePathError`."""
+
+    def test_junctioned_workspace_root_raises_project_layout_error(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        if os.name != "nt":
+            pytest.skip("directory junctions are a Windows-only construct")
+
+        real_target = tmp_path / "outside-workspace-root"
+        real_target.mkdir()
+        workspace_root = tmp_path / "generation"
+        completed = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(workspace_root), str(real_target)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if completed.returncode != 0:
+            pytest.skip(f"junction creation unavailable: {completed.stderr or completed.stdout}")
+
+        workspace = AuthoringWorkspace(
+            conn=conn, workspace_root=workspace_root, kernel_root=DEFAULT_KERNEL_ROOT
+        )
+        campaign = _make_campaign(conn)
+        design = _design(strategy_id="design-junctioned-root-01")
+
+        with pytest.raises(ProjectLayoutError):
+            register_strategy_design(
+                workspace,
+                design=design,
+                design_id="design-junctioned-root-01",
+                campaign_id=campaign.id,
+                created_at_utc="2020-02-01T00:00:00Z",
+            )
+
+        # Nothing was ever written through the junctioned workspace_root
+        # into the real, outside-the-nominal-tree target.
+        assert not (real_target / "design-junctioned-root-01").exists()
+        # And no row was drafted -- scaffold failing BEFORE the draft
+        # insert (step 5, before step 7) leaves no orphaned identity claim.
+        assert StrategyDesignRepository(conn).get("design-junctioned-root-01") is None
 
 
 class TestWriteExtensionAllowlist:

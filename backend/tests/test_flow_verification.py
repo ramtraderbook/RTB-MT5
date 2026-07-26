@@ -561,6 +561,94 @@ class TestVerifySemantic:
             verify_semantic(workspace, deps, design_id="design-never-registered")
 
 
+class TestVerifyToolsReceiptGated:
+    """D3 (design.md § "close the channel: receipt-gate the verify
+    tools", scope extension): `verify_smoke`/`verify_semantic` used to
+    gate only on the `.ex5` artifact's presence and symlink-ness, with NO
+    compile-receipt check -- unlike `freeze_and_mint`, which is already
+    receipt-bound. A `.ex5` with no receipt binding it to the `.mq5`
+    beside it is not verifiable evidence, whatever produced it (this is
+    the SAME channel C2's `generation.py` ghost-`.ex5` quarantine closes
+    at the loop's own exit paths -- D3 closes it at the verify-tool
+    boundary too, "close the channel, not the spelling")."""
+
+    def test_verify_smoke_refuses_an_ex5_with_no_compile_receipt(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="vsm-noreceipt-01")
+        _register_and_author(conn, tmp_path, design=design, design_id="design-vsm-noreceipt-01")
+        # Write the `.ex5` DIRECTLY -- bypassing `_write_fake_ex5()`'s own
+        # matching-receipt write, and bypassing `verify_compile` too --
+        # simulating exactly the shape of a C2 ghost artifact (or any
+        # other out-of-band `.ex5` never bound to a receipted compile).
+        ex5_path = _ex5_path_for(tmp_path, "design-vsm-noreceipt-01", design.strategy_id)
+        ex5_path.parent.mkdir(parents=True, exist_ok=True)
+        ex5_path.write_bytes(b"never-compiled-through-verify_compile")
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+
+        with pytest.raises(StaleCompiledArtifactError):
+            verify_smoke(workspace, deps, design_id="design-vsm-noreceipt-01")
+
+    def test_verify_semantic_refuses_an_ex5_with_no_compile_receipt(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="vsem-noreceipt-01")
+        _register_and_author(conn, tmp_path, design=design, design_id="design-vsem-noreceipt-01")
+        ex5_path = _ex5_path_for(tmp_path, "design-vsem-noreceipt-01", design.strategy_id)
+        ex5_path.parent.mkdir(parents=True, exist_ok=True)
+        ex5_path.write_bytes(b"never-compiled-through-verify_compile")
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+
+        with pytest.raises(StaleCompiledArtifactError):
+            verify_semantic(workspace, deps, design_id="design-vsem-noreceipt-01")
+
+    def test_verify_smoke_refuses_a_receipt_stale_after_source_edit(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="vsm-stalereceipt-01")
+        _register_and_author(conn, tmp_path, design=design, design_id="design-vsm-stalereceipt-01")
+        # A genuine matching receipt exists at first (mirrors a real
+        # `verify_compile()` success)...
+        _write_fake_ex5(tmp_path, "design-vsm-stalereceipt-01", design.strategy_id)
+        # ...but the source is edited AFTERWARD, without recompiling --
+        # the receipt now binds a source digest that no longer matches
+        # what is on disk.
+        mq5_path = (
+            tmp_path
+            / "generation"
+            / "design-vsm-stalereceipt-01"
+            / "Experts"
+            / f"{design.strategy_id}.mq5"
+        )
+        mq5_path.write_text(
+            _GOOD_SOURCE + "\n// edited after compile, never recompiled\n", encoding="utf-8"
+        )
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+
+        with pytest.raises(StaleCompiledArtifactError):
+            verify_smoke(workspace, deps, design_id="design-vsm-stalereceipt-01")
+
+    def test_verify_smoke_and_semantic_succeed_with_a_genuine_matching_receipt(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """Control: the ordinary case (a `.ex5` produced by, or faked as,
+        a receipted `compile_project` run) keeps working unchanged."""
+        design = _design(strategy_id="vsm-goodreceipt-01")
+        _register_and_author(conn, tmp_path, design=design, design_id="design-vsm-goodreceipt-01")
+        _write_fake_ex5(tmp_path, "design-vsm-goodreceipt-01", design.strategy_id)
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+
+        smoke_result = verify_smoke(workspace, deps, design_id="design-vsm-goodreceipt-01")
+        semantic_result = verify_semantic(workspace, deps, design_id="design-vsm-goodreceipt-01")
+
+        assert smoke_result["status"] == "ok"
+        assert semantic_result["status"] == "ok"
+
+
 class TestForensicReVerificationOnFinalizedDesign:
     """Task 5.8: verify tools are NOT coupled to `DRAFTED` -- a
     `GENERATED` design row still succeeds through all four verify

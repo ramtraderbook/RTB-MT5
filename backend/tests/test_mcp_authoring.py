@@ -13,8 +13,10 @@ fixture convention (`_terminal_config` is likewise duplicated across
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -416,6 +418,57 @@ class TestNoRawExceptionCrossesTheBoundary:
         payload = _result_payload(result)
         assert payload["status"] == "error"
         assert payload["error"] == "MissingArgumentError"
+
+    def test_junctioned_workspace_root_yields_structured_error_not_a_crash(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """Round 3, cross-agent Judgment Day, parent-verification
+        follow-up (design.md § D4 correction): `scaffold_project()`'s new
+        C3 guard raises `ProjectLayoutError` -- not `WorkspacePathError`
+        -- through `register_strategy_design`'s own delegated call. The
+        MCP boundary catches the broad `FlowError` ancestor both share,
+        so this maps to a structured error result exactly like every
+        other refusal, never a raw crash, regardless of which specific
+        `FlowError` subtype fired."""
+        if os.name != "nt":
+            pytest.skip("directory junctions are a Windows-only construct")
+
+        real_target = tmp_path / "outside-workspace-root"
+        real_target.mkdir()
+        workspace_root = tmp_path / "generation"
+        completed = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(workspace_root), str(real_target)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if completed.returncode != 0:
+            pytest.skip(f"junction creation unavailable: {completed.stderr or completed.stdout}")
+
+        workspace = AuthoringWorkspace(
+            conn=conn, workspace_root=workspace_root, kernel_root=DEFAULT_KERNEL_ROOT
+        )
+        ctx = AuthoringContext(workspace=workspace, now_fn=lambda: "2020-02-01T00:00:00Z")
+        vctx = _verification_context(conn, tmp_path)
+        cfg = _terminal_config(Mode.RESEARCH, "research_authoring_junction_01")
+        server = RtbMcpServer(
+            cfg, _connected(fake_mt5), authoring_context=ctx, verification_context=vctx
+        )
+        campaign = _make_campaign(conn)
+
+        result = server.dispatch(
+            "register_strategy_design",
+            {
+                "design": _design_payload("mcp-junction-01"),
+                "design_id": "mcp-junction-01",
+                "campaign_id": campaign.id,
+            },
+        )
+
+        payload = _result_payload(result)
+        assert payload["status"] == "error"
+        assert payload["error"] == "ProjectLayoutError"
+        assert not (real_target / "mcp-junction-01").exists()
 
     def test_database_error_is_sanitized_at_the_mcp_boundary(
         self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
