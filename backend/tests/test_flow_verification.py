@@ -929,6 +929,13 @@ class TestFreezeAndMintFailPathsMintNothing:
                 complexity_score=1.0,
             )
 
+        # `generation` matches the usage the fake reports: an
+        # over-limit mint is a legitimate rejection, and the usage must
+        # describe the candidate it is rejecting. Passing a compliant
+        # `generation=1` alongside an over-limit usage would instead be
+        # a wiring bug, which `mint_generated_candidate` now refuses
+        # BEFORE the limit check so a bogus usage can never reject a
+        # campaign.
         with pytest.raises(CampaignLimitExceededError):
             freeze_and_mint(
                 workspace,
@@ -936,7 +943,7 @@ class TestFreezeAndMintFailPathsMintNothing:
                 design_id="design-freeze-limit-exceeded-01",
                 campaign_id=campaign.campaign_id,
                 candidate_id="cand-freeze-limit-exceeded-01",
-                generation=1,
+                generation=99_999,
                 complexity_score=1.0,
                 now_utc="2020-02-02T00:00:00Z",
                 usage_fn=_over_limit_usage_fn,

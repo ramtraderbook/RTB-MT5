@@ -1577,23 +1577,32 @@ ON strategy_designs (candidate_id) WHERE candidate_id IS NOT NULL;
 -- candidate owned by a DIFFERENT campaign, but said nothing about its
 -- STATE, so a still-IDEA candidate of the same campaign could be
 -- presented as the frozen artifact of a GENERATED design.
+-- `state = 'GENERATED'`, not `state <> 'IDEA'`. The weaker form admits
+-- every one of the ten other lifecycle states, so a design could be
+-- bound to a candidate that is already CANDIDATE_REJECTED or
+-- APPROVED_FOR_DEMO -- unrelated work presented as this design's
+-- output. The binding is only ever written by the mint, at the instant
+-- the candidate reaches GENERATED, so the exact state is what the
+-- sanctioned path produces and anything else is a forgery.
 CREATE TRIGGER strategy_designs_candidate_must_be_generated_insert
 BEFORE INSERT ON strategy_designs
 WHEN NEW.candidate_id IS NOT NULL
   AND NOT EXISTS (
     SELECT 1 FROM candidates
-    WHERE id = NEW.candidate_id AND state <> 'IDEA'
+    WHERE id = NEW.candidate_id AND state = 'GENERATED'
   )
-BEGIN SELECT RAISE(ABORT, 'strategy_designs candidate_id must reference a minted candidate'); END;
+BEGIN SELECT RAISE(ABORT,
+  'strategy_designs candidate_id must reference a GENERATED candidate'); END;
 
 CREATE TRIGGER strategy_designs_candidate_must_be_generated_update
 BEFORE UPDATE OF candidate_id ON strategy_designs
 WHEN NEW.candidate_id IS NOT NULL
   AND NOT EXISTS (
     SELECT 1 FROM candidates
-    WHERE id = NEW.candidate_id AND state <> 'IDEA'
+    WHERE id = NEW.candidate_id AND state = 'GENERATED'
   )
-BEGIN SELECT RAISE(ABORT, 'strategy_designs candidate_id must reference a minted candidate'); END;
+BEGIN SELECT RAISE(ABORT,
+  'strategy_designs candidate_id must reference a GENERATED candidate'); END;
 
 -- (4) A candidate may only be created while its campaign is ACTIVE.
 -- Migration 011 added `candidates_no_insert_after_campaign_oos` (which
@@ -1615,11 +1624,32 @@ BEGIN SELECT RAISE(ABORT, 'candidates may be created only while their campaign i
 -- application-layer check stays: it produces the typed, explanatory
 -- CampaignLimitExceededError and rejects the campaign, which a bare
 -- RAISE(ABORT) cannot.
+-- FAIL-CLOSED ON A MISSING CAP. `json_extract` returns NULL for an
+-- absent key, `COUNT(*) >= NULL` is NULL, and SQLite treats a NULL WHEN
+-- clause as false -- so the obvious spelling of this trigger silently
+-- does NOT fire for a campaign whose `limits_json` omits
+-- `max_candidates`, leaving that campaign with NO cap at all. Since
+-- `limits_json` carries no DB-level shape guard (its 6 required keys are
+-- an application-layer promise), a raw-SQL-authored campaign row could
+-- opt itself out of the cap entirely -- through exactly the hole this
+-- trigger exists to close. `IS NULL OR` makes the missing-cap case
+-- abort instead.
 CREATE TRIGGER candidates_respect_max_candidates BEFORE INSERT ON candidates
-WHEN (SELECT COUNT(*) FROM candidates WHERE campaign_id = NEW.campaign_id)
+WHEN (SELECT json_extract(limits_json, '$.max_candidates') FROM campaigns
+      WHERE id = NEW.campaign_id) IS NULL
+  OR (SELECT COUNT(*) FROM candidates WHERE campaign_id = NEW.campaign_id)
      >= (SELECT json_extract(limits_json, '$.max_candidates') FROM campaigns
          WHERE id = NEW.campaign_id)
-BEGIN SELECT RAISE(ABORT, 'campaign max_candidates reached: no further candidates'); END;
+BEGIN SELECT RAISE(ABORT,
+  'campaign max_candidates reached or undeclared: no further candidates'); END;
+
+-- (5b) The cap itself is immutable. Counting at insert is worthless if
+-- the number being counted against can be rewritten: `UPDATE campaigns
+-- SET limits_json = '{"max_candidates": 999999}'` would lift every
+-- ceiling at once, and nothing guarded that column.
+CREATE TRIGGER campaigns_limits_json_immutable BEFORE UPDATE ON campaigns
+WHEN NEW.limits_json IS NOT OLD.limits_json
+BEGIN SELECT RAISE(ABORT, 'campaigns limits_json is immutable once the campaign exists'); END;
 
 -- (6) NOT CLOSED -- accepted residual, recorded here so the next audit
 -- does not re-derive it as new.
@@ -1632,10 +1662,14 @@ BEGIN SELECT RAISE(ABORT, 'campaign max_candidates reached: no further candidate
 --
 --   * A BEFORE UPDATE trigger cannot see a row a LATER statement writes,
 --     so every sanctioned writer would have to invert its order to
---     log-then-advance. There are four of them (`machine.transition()`
---     plus the hand-rolled CAS in `rtb.flow.minting`, `rtb.campaign.
---     approval_gate` and `rtb.campaign.optimization_gate`), and the
---     inversion changes the failure semantics of each.
+--     log-then-advance. There are EIGHT of them: `machine.transition()`,
+--     `rtb.campaign.service.record_oos_result()`, and the hand-rolled
+--     CAS in `rtb.flow.minting` plus all five campaign gates
+--     (`approval_gate`, `optimization_gate`, `walk_forward_gate`,
+--     `sensitivity_gate`, `montecarlo_gate`). Inverting the write order
+--     changes the failure semantics of each one independently. (An
+--     earlier revision of this note said "four"; the undercount was
+--     wrong and, if anything, understated the cost.)
 --   * It buys little. The attacker this trigger contemplates already
 --     holds raw write access to the database, and `transition_log` has
 --     no INSERT guard -- forging the log row alongside the state jump

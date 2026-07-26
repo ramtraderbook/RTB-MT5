@@ -220,21 +220,22 @@ def mint_generated_candidate(
             "generation minting accepted"
         )
 
-    # STANDALONE step, OUTSIDE and BEFORE the atomic block below -- see
-    # this module's own docstring ("DEVIATION FROM design-slice4a.md")
-    # for why `enforce_campaign_limits()` cannot be called from inside
-    # that block, and every campaign gate's own identical step-3
-    # ordering for precedent.
-    enforce_campaign_limits(conn, campaign=campaign, usage=usage, now_utc=now_utc)
-
-    # The limit check and the persisted row must describe the SAME
-    # candidate. `usage` is built by an injected `usage_fn` that never
-    # sees these two arguments, so nothing previously stopped a caller
-    # from having the caps validated against one pair of numbers while a
-    # different pair was written to the candidates row -- a candidate
-    # could be persisted at generation 999 while the ceiling was checked
-    # against a compliant 1. Both values are cheap to compare and the
-    # mismatch is always a wiring bug, never a legitimate state.
+    # BEFORE `enforce_campaign_limits()`, and the ordering is the whole
+    # point. The limit check and the persisted row must describe the SAME
+    # candidate: `usage` is built by an injected `usage_fn` that never
+    # sees these two arguments, so nothing otherwise stops the caps being
+    # validated against one pair of numbers while a different pair is
+    # written to the candidates row -- a candidate persisted at
+    # generation 999 while the ceiling was checked against a compliant 1.
+    #
+    # Running this check second would leave the WORSE half of that same
+    # wiring bug open: `enforce_campaign_limits()` does not merely raise
+    # on a violation, it durably commits `CAMPAIGN_REJECTED` first. So a
+    # `usage` that both mismatches AND exceeds a cap would irreversibly
+    # close an ACTIVE research campaign on numbers that describe nothing
+    # real, before this guard ever ran. A mismatch is always a wiring
+    # bug, never a legitimate state, so it must be refused before
+    # anything can be written on its behalf.
     if usage.generation != generation or usage.complexity_score != complexity_score:
         raise CampaignUsageMismatchError(
             f"usage reports generation={usage.generation!r}/complexity_score="
@@ -242,6 +243,13 @@ def mint_generated_candidate(
             f"{generation!r}/complexity_score={complexity_score!r}; the campaign limits "
             "would be checked against values the candidate does not carry"
         )
+
+    # STANDALONE step, OUTSIDE and BEFORE the atomic block below -- see
+    # this module's own docstring ("DEVIATION FROM design-slice4a.md")
+    # for why `enforce_campaign_limits()` cannot be called from inside
+    # that block, and every campaign gate's own identical step-3
+    # ordering for precedent.
+    enforce_campaign_limits(conn, campaign=campaign, usage=usage, now_utc=now_utc)
 
     design_json = design.model_dump_json()
     effective_reason = reason or "generation:minted"

@@ -720,6 +720,29 @@ class TestConditionalCompilationIsBanned:
         assert StaticCheckCode.CONDITIONAL_COMPILATION not in codes
         assert report.passed is True
 
+    @pytest.mark.parametrize(
+        "directive",
+        [
+            '#property copyright "RTB"',
+            "#property version   \"1.00\"",
+            "#property strict",
+            '#resource "\\\\Files\\\\data.bin"',
+        ],
+    )
+    def test_ordinary_mql5_directives_are_not_flagged(self, directive: str) -> None:
+        """`#property` is on essentially every real MQL5 expert, and
+        `#resource` is ordinary too. Banning conditionals must not sweep
+        up the rest of the preprocessor -- the good fixture alone cannot
+        prove this, since it carries only `#include`."""
+        source = _read_fixture("good.mq5").replace(
+            "SStrategyContext g_ctx;", f"{directive}\n\nSStrategyContext g_ctx;"
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.CONDITIONAL_COMPILATION not in codes
+
 
 class TestParenthesizedConstantMacrosArePermitted:
     """Round-3 regression: `#define MAX_LOTS (10.0)` is the recommended

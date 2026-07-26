@@ -9,6 +9,7 @@ point is what happens when a writer bypasses them.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import sqlite3
 
@@ -27,9 +28,13 @@ _LIMITS = {
     "max_strategy_complexity_score": 100.0,
 }
 
-_MIGRATION_016_GOLDEN_SHA256 = hashlib.sha256(
-    schema._MIGRATION_016_MINTING_INTEGRITY_HARDENING.encode("utf-8")
-).hexdigest()
+# A hardcoded literal, matching migrations 001-015's own pins. Deriving
+# it from the module under test -- as the first version of this file did
+# -- makes the assertion compare a value to itself: both sides move
+# together under any edit, so the test can never fail and pins nothing.
+# A security-hardening migration is exactly the text that most needs a
+# real pin against silent mutation.
+_MIGRATION_016_GOLDEN_SHA256 = "92a5888639ffea85e5847d7f1dc71dd001670bb232c8122035cee5166c00343a"
 
 
 @pytest.fixture
@@ -65,6 +70,11 @@ def _candidate(conn: sqlite3.Connection, campaign_row_id: int, *, candidate_id: 
     if state != "IDEA":
         conn.execute("UPDATE candidates SET state = ? WHERE id = ?", (state, candidate.id))
         conn.commit()
+        # Keep the returned object consistent with the row -- the two
+        # sibling helpers in test_storage_schema_migration_015.py and
+        # test_storage_strategy_designs.py do the same, and a `.state`
+        # that silently lies is a trap for the next test written here.
+        candidate = dataclasses.replace(candidate, state=state)
     return candidate
 
 
@@ -95,14 +105,53 @@ class TestLedgerAdditivity:
         )
 
     def test_migration_016_adds_no_new_table(self, conn: sqlite3.Connection) -> None:
-        """Purely a constraint migration -- triggers and one index."""
+        """Purely a constraint migration -- triggers and one index.
+
+        Asserts the COMPLETE table set, not mere membership: a
+        membership check cannot detect the very thing this test claims
+        to rule out, a table this migration added by accident."""
         tables = {
             row[0]
             for row in conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
             ).fetchall()
         }
-        assert "strategy_designs" in tables
+        assert tables == {
+            "approved_packages",
+            "audit_results",
+            "backtests",
+            "baselines",
+            "campaign_robustness_configs",
+            "campaigns",
+            "candidates",
+            "deals",
+            "monte_carlo_results",
+            "oos_results",
+            "optimization_results",
+            "sensitivity_results",
+            "strategies",
+            "strategy_designs",
+            "transition_log",
+            "walk_forward_results",
+        }
+
+    def test_migration_016_adds_its_triggers_and_index(self, conn: sqlite3.Connection) -> None:
+        names = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type IN ('trigger', 'index')"
+            ).fetchall()
+        }
+        assert {
+            "strategy_designs_design_json_immutable",
+            "strategy_designs_created_at_immutable",
+            "strategy_designs_candidate_id_unique",
+            "strategy_designs_candidate_must_be_generated_insert",
+            "strategy_designs_candidate_must_be_generated_update",
+            "candidates_insert_requires_active_campaign",
+            "candidates_respect_max_candidates",
+            "campaigns_limits_json_immutable",
+        } <= names
 
 
 class TestDesignContentIsWriteOnce:
@@ -176,7 +225,7 @@ class TestCandidateBindingIntegrity:
         candidate = _candidate(conn, campaign.id, candidate_id="cand_idea")
         _draft(conn, campaign.id, design_id="design_bind_idea")
 
-        with pytest.raises(sqlite3.IntegrityError, match="must reference a minted candidate"):
+        with pytest.raises(sqlite3.IntegrityError, match="must reference a GENERATED candidate"):
             StrategyDesignRepository(conn).finalize_generated(
                 design_id="design_bind_idea",
                 candidate_id=candidate.id,
@@ -226,3 +275,92 @@ class TestCandidateInsertGuards:
         first = _candidate(conn, campaign.id, candidate_id="cand_under_1")
 
         assert first.state == "IDEA"
+
+
+class TestFailClosedAndImmutableCaps:
+    """The cap is only as strong as the number it counts against."""
+
+    def test_a_campaign_without_a_declared_cap_refuses_candidates(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """`json_extract` returns NULL for a missing key, and SQLite
+        treats a NULL WHEN clause as false -- so the obvious spelling of
+        the cap trigger silently does NOT fire, leaving that campaign
+        uncapped. It must abort instead."""
+        # Inserted by RAW SQL, which is the only way to produce a
+        # campaign whose limits_json omits a required key -- the
+        # repository validates all six, and limits_json is now immutable
+        # after creation.
+        conn.execute(
+            "INSERT INTO campaigns (campaign_id, spec_json, limits_json, train_start_utc, "
+            "train_end_utc, validation_start_utc, validation_end_utc, oos_start_utc, "
+            "oos_end_utc, state, created_at_utc) VALUES ('camp_no_cap', '{}', '{}', "
+            "'2020-01-01T00:00:00Z', '2021-01-01T00:00:00Z', '2021-01-01T00:00:00Z', "
+            "'2021-06-01T00:00:00Z', '2021-06-01T00:00:00Z', '2022-01-01T00:00:00Z', "
+            "'ACTIVE', '2020-01-01T00:00:00Z')"
+        )
+        conn.commit()
+        row_id = conn.execute(
+            "SELECT id FROM campaigns WHERE campaign_id = 'camp_no_cap'"
+        ).fetchone()[0]
+
+        with pytest.raises(sqlite3.IntegrityError, match="reached or undeclared"):
+            _candidate(conn, row_id, candidate_id="cand_no_cap")
+
+    def test_limits_json_cannot_be_rewritten(self, conn: sqlite3.Connection) -> None:
+        """Counting at insert is worthless if the ceiling can be raised
+        afterwards."""
+        campaign = _campaign(conn, campaign_id="camp_limits_frozen")
+
+        with pytest.raises(sqlite3.IntegrityError, match="limits_json is immutable"):
+            conn.execute(
+                "UPDATE campaigns SET limits_json = ? WHERE id = ?",
+                ('{"max_candidates": 999999}', campaign.id),
+            )
+
+
+class TestMigrationAppliesOnAPopulatedDatabase:
+    """Every other test here fresh-installs straight to v16. This one
+    proves 016 can also be applied ON TOP of a v15 database that already
+    holds rows -- the only shape a real upgrade ever has."""
+
+    def test_upgrade_from_populated_v15_succeeds(self, tmp_path) -> None:
+        import sqlite3 as _sqlite3
+
+        db_path = tmp_path / "v15.db"
+        raw = _sqlite3.connect(str(db_path), isolation_level=None)
+        raw.execute("PRAGMA foreign_keys = ON")
+        # Stop at 15, then seed rows through the v15 schema.
+        for version, script in schema.MIGRATIONS:
+            if version > 15:
+                break
+            raw.executescript(
+                f"BEGIN IMMEDIATE;\n{script}\nPRAGMA user_version = {version};\nCOMMIT;"
+            )
+        assert schema.current_version(raw) == 15
+
+        campaign = CampaignRepository(raw).create(
+            campaign_id="camp_upgrade",
+            spec_json="{}",
+            limits=_LIMITS,
+            train_start_utc="2020-01-01T00:00:00Z",
+            train_end_utc="2021-01-01T00:00:00Z",
+            validation_start_utc="2021-01-01T00:00:00Z",
+            validation_end_utc="2021-06-01T00:00:00Z",
+            oos_start_utc="2021-06-01T00:00:00Z",
+            oos_end_utc="2022-01-01T00:00:00Z",
+            created_at_utc="2020-01-01T00:00:00Z",
+        )
+        CandidateRepository(raw).create(
+            campaign_id=campaign.id,
+            candidate_id="cand_upgrade",
+            params_json="{}",
+            generation=1,
+            parameter_count=1,
+            complexity_score=1.0,
+            created_at_utc="2020-01-01T00:00:00Z",
+        )
+
+        assert schema.apply_migrations(raw) == 16
+        assert schema.current_version(raw) == 16
+        assert raw.execute("SELECT COUNT(*) FROM candidates").fetchone()[0] == 1

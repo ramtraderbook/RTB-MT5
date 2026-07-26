@@ -551,7 +551,12 @@ class TestDispatchFreezeAndMintMapsCampaignAndStorageErrors:
                 "design_id": "design-mcp-freeze-limit-exceeded-01",
                 "campaign_id": campaign.campaign_id,
                 "candidate_id": "cand-mcp-freeze-limit-exceeded-01",
-                "generation": 1,
+                # Matches the over-limit usage the fake reports: the mint
+                # now refuses a usage that does not describe the
+                # candidate BEFORE the limit check, so an inconsistent
+                # pair would surface as CampaignUsageMismatchError
+                # instead of the limit rejection under test here.
+                "generation": 99_999,
                 "complexity_score": 1.0,
             },
         )
