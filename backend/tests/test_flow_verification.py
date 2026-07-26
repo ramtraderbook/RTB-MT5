@@ -61,6 +61,7 @@ from rtb.storage import db
 from rtb.storage.campaigns import Campaign, CampaignRepository, CandidateRepository
 from rtb.storage.strategy_designs import StrategyDesignRepository
 from rtb.tester.errors import CompileError, CompileLaunchError
+from tests.conftest import read_kernel_version
 
 _LIMITS = {
     "max_candidates": 1000,
@@ -71,7 +72,7 @@ _LIMITS = {
     "max_strategy_complexity_score": 1000.0,
 }
 
-_KERNEL_VERSION = "1.0.0"
+_KERNEL_VERSION = read_kernel_version()
 
 _FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures" / "mql5"
 

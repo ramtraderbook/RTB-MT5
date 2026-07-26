@@ -88,6 +88,11 @@ class AuthoringWorkspace:
     kernel_root: Path
 
 
+# The ONLY file extension `write_project_file()` may author -- see its
+# own step 8b for why a generated project is exactly one file.
+_WRITABLE_SUFFIX = ".mq5"
+
+
 def _validate_relpath_shape(relpath: str) -> None:
     """Cheap shape layer (design-slice4b-i.md § write-sandbox step 4):
     reject an absolute POSIX path, a drive-qualified or absolute Windows
@@ -418,6 +423,21 @@ def write_project_file(
         raise WorkspacePathError(
             f"relpath {relpath!r} resolves to a directory ({resolved_target}); "
             "write_project_file requires a file target"
+        )
+
+    # Step 8b: extension allowlist. The static validator
+    # (`rtb.flow.staticcheck.run_static_checks`) analyses exactly ONE
+    # `.mq5` text, so any OTHER source file written here would reach the
+    # compiler having passed through no check at all -- a `.mqh` helper
+    # holding a trade-mutation call, or a file shadowing an audited
+    # kernel header by name, were both reachable while this tool
+    # accepted any extension. This also stops the compiled `.ex5`
+    # (a sibling of the `.mq5` inside this very write base) from being
+    # overwritten with bytes no compiler produced.
+    if PurePosixPath(relpath).suffix != _WRITABLE_SUFFIX:
+        raise WorkspacePathError(
+            f"relpath {relpath!r} must name a {_WRITABLE_SUFFIX} file: generated projects are "
+            "one single statically-analysed translation unit, so no other file may be authored"
         )
 
     content_bytes = content.encode("utf-8")

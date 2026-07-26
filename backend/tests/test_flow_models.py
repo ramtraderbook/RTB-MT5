@@ -474,3 +474,42 @@ class TestTraceabilityEntryAdditiveExtension:
         )
         rebuilt = TraceabilityEntry.model_validate_json(entry.model_dump_json())
         assert rebuilt == entry
+
+
+class TestAcceptanceExampleIdUniqueness:
+    """Judgment-Day round 1, MEDIUM group: `example_id` keys the verdict
+    map `rtb.flow.semantics` builds, so a repeated id made the later
+    example silently overwrite the earlier one's verdict. Since the
+    overall outcome is computed from that map's VALUES, a REFUTED
+    example could be erased by a later duplicate that happened to
+    verify, flipping the whole design to VERIFIED."""
+
+    def test_duplicate_example_id_is_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="duplicate example_id"):
+            _valid_design(
+                acceptance_examples=(
+                    AcceptanceExample(
+                        example_id="ex1",
+                        given="RSI drops below 30",
+                        expect="opens long",
+                        conditions={"rsi": 27.0},
+                        expected_long_signal=True,
+                    ),
+                    AcceptanceExample(
+                        example_id="ex1",
+                        given="RSI drops below 30 again",
+                        expect="opens long again",
+                        conditions={"rsi": 28.0},
+                        expected_long_signal=True,
+                    ),
+                )
+            )
+
+    def test_distinct_example_ids_are_accepted(self) -> None:
+        design = _valid_design(
+            acceptance_examples=(
+                AcceptanceExample(example_id="ex1", given="a", expect="b"),
+                AcceptanceExample(example_id="ex2", given="c", expect="d"),
+            )
+        )
+        assert [example.example_id for example in design.acceptance_examples] == ["ex1", "ex2"]

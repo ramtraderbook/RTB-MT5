@@ -22,37 +22,57 @@
 //| particular design-level clamp, broker limits always apply).        |
 //|                                                                     |
 //| Fail-closed: returns 0.0 -- which the caller MUST treat as "do     |
-//| not trade" -- on ANY invalid/degenerate input: non-positive        |
-//| cash_risk, non-positive sl_distance_points, a tick value/size the  |
-//| terminal cannot resolve for ctx.symbol, or a computed volume that   |
+//| not trade" -- on ANY invalid/degenerate input: a non-finite        |
+//| (NaN/Inf) argument or intermediate, non-positive cash_risk,        |
+//| non-positive sl_distance_points, a tick value/size the terminal    |
+//| cannot resolve for ctx.symbol, or a computed volume that           |
 //| normalizes to <= 0 after step-rounding. ALSO fail-closed when the  |
 //| cash-risk-derived volume is below effective_min (the minimum       |
 //| tradeable lot would risk MORE than cash_risk) -- returns 0.0        |
 //| rather than silently upsizing beyond the declared risk.            |
+//|                                                                     |
+//| NaN NOTE (why MathIsValidNumber() and not just `<= 0.0`): under     |
+//| IEEE-754 EVERY comparison against NaN is false, so a NaN argument   |
+//| passes `<= 0.0`, `< effective_min` and `> effective_max` alike and  |
+//| would be returned as a "valid" volume, defeating every guard in     |
+//| this function at once. A NaN reaches here easily from ordinary      |
+//| generated arithmetic (0.0/0.0, an uninitialised buffer read), so    |
+//| the check is explicit at each boundary rather than assumed.         |
 //+------------------------------------------------------------------+
 double Risk_LotForCashRisk(const SStrategyContext &ctx, const double cash_risk,
                            const double sl_distance_points, const double design_min_lot = 0.0,
                            const double design_max_lot = 0.0)
   {
+   if(!MathIsValidNumber(cash_risk) || !MathIsValidNumber(sl_distance_points)
+      || !MathIsValidNumber(design_min_lot) || !MathIsValidNumber(design_max_lot))
+      return 0.0;
    if(cash_risk <= 0.0 || sl_distance_points <= 0.0)
       return 0.0;
 
    const double tick_value = SymbolInfoDouble(ctx.symbol, SYMBOL_TRADE_TICK_VALUE);
    const double tick_size = SymbolInfoDouble(ctx.symbol, SYMBOL_TRADE_TICK_SIZE);
    const double point = SymbolInfoDouble(ctx.symbol, SYMBOL_POINT);
+   if(!MathIsValidNumber(tick_value) || !MathIsValidNumber(tick_size)
+      || !MathIsValidNumber(point))
+      return 0.0;
    if(tick_value <= 0.0 || tick_size <= 0.0 || point <= 0.0)
       return 0.0;
 
    const double sl_distance_price = sl_distance_points * point;
    const double value_per_lot = (sl_distance_price / tick_size) * tick_value;
-   if(value_per_lot <= 0.0)
+   if(!MathIsValidNumber(value_per_lot) || value_per_lot <= 0.0)
       return 0.0;
 
    double volume = cash_risk / value_per_lot;
+   if(!MathIsValidNumber(volume))
+      return 0.0;
 
    const double volume_step = SymbolInfoDouble(ctx.symbol, SYMBOL_VOLUME_STEP);
    const double volume_min = SymbolInfoDouble(ctx.symbol, SYMBOL_VOLUME_MIN);
    const double volume_max = SymbolInfoDouble(ctx.symbol, SYMBOL_VOLUME_MAX);
+   if(!MathIsValidNumber(volume_step) || !MathIsValidNumber(volume_min)
+      || !MathIsValidNumber(volume_max))
+      return 0.0;
    if(volume_step <= 0.0 || volume_min <= 0.0 || volume_max <= 0.0)
       return 0.0;
 
@@ -60,7 +80,7 @@ double Risk_LotForCashRisk(const SStrategyContext &ctx, const double cash_risk,
    // guards against float-precision drift truncating an exact multiple
    // (e.g. 0.3 / 0.1) down by one whole step.
    volume = MathFloor(volume / volume_step + 1e-8) * volume_step;
-   if(volume <= 0.0)
+   if(!MathIsValidNumber(volume) || volume <= 0.0)
       return 0.0;
 
    double effective_min = volume_min;
@@ -90,11 +110,11 @@ double Risk_LotForCashRisk(const SStrategyContext &ctx, const double cash_risk,
       // above). If the ceil-aligned value now exceeds effective_max,
       // refuse fail-closed rather than return an over-budget volume.
       volume = MathCeil((volume - 1e-8) / volume_step) * volume_step;
-      if(volume > effective_max)
+      if(!MathIsValidNumber(volume) || volume > effective_max)
          return 0.0;
      }
 
-   if(volume <= 0.0)
+   if(!MathIsValidNumber(volume) || volume <= 0.0)
       return 0.0;
 
    return volume;

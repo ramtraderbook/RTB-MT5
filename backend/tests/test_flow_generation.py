@@ -43,6 +43,7 @@ from rtb.registry.loader import TerminalRegistry
 from rtb.registry.models import Mode, TerminalConfig
 from rtb.tester.errors import CompileError, CompileLaunchError
 from rtb.tester.guard import approve
+from tests.conftest import read_kernel_version
 
 # A minimal SIGNAL_EVAL diagnostic log whose semantic evaluation is
 # always NOT_APPLICABLE for `_design()`'s prose-only acceptance example
@@ -51,12 +52,12 @@ from rtb.tester.guard import approve
 # stays reachable unmodified once the SEMANTIC stage exists: zero
 # structured examples means every example degrades to UNCHECKED, so
 # SemanticOutcome.NOT_APPLICABLE always lets the attempt proceed.
+_KERNEL_VERSION = read_kernel_version()
+
 _DEFAULT_DIAGNOSTIC_LOG = (
-    "RTB|1.0.0|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;signal=none;"
+    f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;signal=none;"
     "own_count=0;max_positions=1;lot=0.00"
 )
-
-_KERNEL_VERSION = "1.0.0"
 
 
 def _default_diagnostic_fn(ex5_path: Path) -> str:

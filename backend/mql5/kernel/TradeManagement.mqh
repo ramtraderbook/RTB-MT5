@@ -47,6 +47,14 @@ bool Trade_ResultIsSuccess(const uint retcode)
 bool Trade_OpenLong(const SStrategyContext &ctx, const double lot, const double sl,
                     const double tp)
   {
+   // Non-finite guard BEFORE the `<= 0.0` test: every comparison
+   // against NaN is false under IEEE-754, so a NaN lot would sail past
+   // `lot <= 0.0` and be handed straight to the trade object as a
+   // volume. See RiskSizing.mqh's own NaN NOTE -- that function is this
+   // one's usual source of `lot`, and the two guards are deliberately
+   // independent so neither is load-bearing alone.
+   if(!MathIsValidNumber(lot) || !MathIsValidNumber(sl) || !MathIsValidNumber(tp))
+      return false;
    if(lot <= 0.0)
       return false;
    if(Ownership_CountOwn(ctx) >= ctx.max_positions)
@@ -70,6 +78,10 @@ bool Trade_OpenLong(const SStrategyContext &ctx, const double lot, const double 
 bool Trade_OpenShort(const SStrategyContext &ctx, const double lot, const double sl,
                      const double tp)
   {
+   // See Trade_OpenLong() above for why the non-finite guard precedes
+   // the `<= 0.0` test.
+   if(!MathIsValidNumber(lot) || !MathIsValidNumber(sl) || !MathIsValidNumber(tp))
+      return false;
    if(lot <= 0.0)
       return false;
    if(Ownership_CountOwn(ctx) >= ctx.max_positions)

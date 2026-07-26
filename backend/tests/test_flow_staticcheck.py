@@ -123,10 +123,16 @@ class TestBadFixturesFireExactCodes:
         assert codes == {StaticCheckCode.INPUT_EXTRA}
 
     def test_trade_bypass(self) -> None:
+        """EXTRA_INCLUDE fires alongside TRADE_BYPASS because this
+        fixture reaches its trade object the way real bypassing code
+        does -- by pulling in the terminal's own `<Trade\\Trade.mqh>`.
+        That directive is now a finding in its own right (generated code
+        is one single statically-analysed translation unit), so both
+        codes are expected here."""
         report = run_static_checks(_read_fixture("bad_trade_bypass.mq5"), _ONE_PARAM_DESIGN)
 
         codes = {finding.code for finding in report.findings}
-        assert codes == {StaticCheckCode.TRADE_BYPASS}
+        assert codes == {StaticCheckCode.TRADE_BYPASS, StaticCheckCode.EXTRA_INCLUDE}
 
     def test_position_bypass(self) -> None:
         report = run_static_checks(_read_fixture("bad_position_bypass.mq5"), _ONE_PARAM_DESIGN)
@@ -180,7 +186,7 @@ class TestBadFixturesFireExactCodes:
         )
 
         codes = {finding.code for finding in report.findings}
-        assert codes == {StaticCheckCode.TRADE_BYPASS}
+        assert codes == {StaticCheckCode.TRADE_BYPASS, StaticCheckCode.EXTRA_INCLUDE}
 
     def test_define_alias_bypass(self) -> None:
         """task 3 remediation: a `#define` macro aliasing a real
@@ -290,7 +296,12 @@ class TestBadFixturesFireExactCodes:
 class TestTokenizerHandlesEscapesAndCommentLikeStrings:
     """task 1 remediation: the single-pass tokenizer must not be
     fooled by an escaped quote inside a string, or by string CONTENT
-    that merely looks like a block comment delimiter."""
+    that merely looks like a block comment delimiter.
+
+    Both fixtures also carry the terminal's own `<Trade\\Trade.mqh>`,
+    which now raises EXTRA_INCLUDE in its own right -- the assertions
+    below still pin TRADE_BYPASS, which is what these cases exist to
+    prove survives the tokenizer."""
 
     def test_trade_bypass_survives_escaped_quote_string(self) -> None:
         report = run_static_checks(
@@ -298,7 +309,7 @@ class TestTokenizerHandlesEscapesAndCommentLikeStrings:
         )
 
         codes = {finding.code for finding in report.findings}
-        assert codes == {StaticCheckCode.TRADE_BYPASS}
+        assert codes == {StaticCheckCode.TRADE_BYPASS, StaticCheckCode.EXTRA_INCLUDE}
 
     def test_trade_bypass_survives_comment_like_string_literal(self) -> None:
         report = run_static_checks(
@@ -306,7 +317,7 @@ class TestTokenizerHandlesEscapesAndCommentLikeStrings:
         )
 
         codes = {finding.code for finding in report.findings}
-        assert codes == {StaticCheckCode.TRADE_BYPASS}
+        assert codes == {StaticCheckCode.TRADE_BYPASS, StaticCheckCode.EXTRA_INCLUDE}
 
 
 class TestFindingOrderIsDeterministic:
@@ -386,3 +397,184 @@ class TestAssembledPatternsAreNonVacuous:
         codes = {finding.code for finding in report.findings}
         assert StaticCheckCode.HANDLE_RELEASE_UNMATCHED in codes
         assert StaticCheckCode.HANDLE_NOT_RELEASED not in codes
+
+
+class TestSingleTranslationUnitContract:
+    """Judgment-Day round 1, CRITICAL group: `run_static_checks()`
+    analyses exactly ONE `.mq5` text, so anything it `#include`s beyond
+    the five audited kernel headers is code that reaches the compiler
+    without passing a single check here.
+
+    Before this contract existed the check merely asserted the five
+    kernel BASENAMES appeared somewhere, which left two proven holes: an
+    attacker-authored helper header could be pulled in freely, and a
+    same-named file at any other path satisfied the kernel requirement
+    while MQL5's quoted-include resolution bound the EA to it instead of
+    to the hash-pinned copy."""
+
+    def test_extra_quoted_include_fails(self) -> None:
+        source = _read_fixture("good.mq5").replace(
+            '#include "../Include/RTB/SignalLogger.mqh"',
+            '#include "../Include/RTB/SignalLogger.mqh"\n#include "helper.mqh"',
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.EXTRA_INCLUDE in codes
+        assert report.passed is False
+
+    def test_angle_bracket_include_fails(self) -> None:
+        source = _read_fixture("good.mq5").replace(
+            '#include "../Include/RTB/StrategyContext.mqh"',
+            '#include <Arrays\\ArrayObj.mqh>\n#include "../Include/RTB/StrategyContext.mqh"',
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.EXTRA_INCLUDE in codes
+        assert report.passed is False
+
+    def test_kernel_include_by_basename_alone_does_not_satisfy_the_contract(self) -> None:
+        """The shadowing vector: five includes naming the right FILES at
+        the wrong PATH. Every kernel requirement must still report
+        missing, and each shadow path must itself be rejected."""
+        source = _read_fixture("good.mq5")
+        for filename in (
+            "StrategyContext.mqh",
+            "PositionOwnership.mqh",
+            "RiskSizing.mqh",
+            "TradeManagement.mqh",
+            "SignalLogger.mqh",
+        ):
+            source = source.replace(
+                f'#include "../Include/RTB/{filename}"', f'#include "{filename}"'
+            )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        missing = [
+            finding
+            for finding in report.findings
+            if finding.code is StaticCheckCode.KERNEL_INCLUDE_MISSING
+        ]
+        extra = [
+            finding for finding in report.findings if finding.code is StaticCheckCode.EXTRA_INCLUDE
+        ]
+        assert len(missing) == 5
+        assert len(extra) == 5
+        assert report.passed is False
+
+    def test_good_fixture_still_passes_the_tightened_include_contract(self) -> None:
+        report = run_static_checks(_read_fixture("good.mq5"), _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.EXTRA_INCLUDE not in codes
+        assert StaticCheckCode.KERNEL_INCLUDE_MISSING not in codes
+        assert report.passed is True
+
+
+class TestPreprocessorObfuscationVectors:
+    """Judgment-Day round 1, HIGH group: proven ways to hide a forbidden
+    call from a line-oriented text scanner."""
+
+    def test_define_split_across_lines_by_continuation_fails(self) -> None:
+        """`#define NAME \\` + newline + the real native. The directive
+        regex reads one PHYSICAL line, so the replacement it captured was
+        the lone backslash and the alias check saw nothing forbidden --
+        while the preprocessor spliced the two lines into a working
+        alias."""
+        native = "Order" + "Send"
+        source = _read_fixture("good.mq5").replace(
+            "SStrategyContext g_ctx;",
+            f"#define SAFE_SEND \\\n   {native}\n\nSStrategyContext g_ctx;",
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.LINE_CONTINUATION in codes
+        assert report.passed is False
+
+    def test_identifier_split_across_lines_by_continuation_fails(self) -> None:
+        """The same splice used mid-identifier: one token after
+        preprocessing, two unrelated fragments to every pattern here."""
+        source = _read_fixture("good.mq5").replace(
+            "   const double lot = InpFixedLot;",
+            "   const double lot = InpFixedLot;\n   Ord\\\ner" + "Send(1);",
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.LINE_CONTINUATION in codes
+        assert report.passed is False
+
+    def test_define_aliasing_an_open_parenthesis_fails(self) -> None:
+        """`#define LP (` carries no forbidden NAME, so the alias check
+        cleared it; the call-shape patterns require the parenthesis to
+        follow the native directly, so they never fired either. The
+        preprocessor pastes it back into a real call site."""
+        source = _read_fixture("good.mq5").replace(
+            "SStrategyContext g_ctx;", "#define LP (\n\nSStrategyContext g_ctx;"
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.MACRO_UNSAFE_REPLACEMENT in codes
+        assert report.passed is False
+
+    def test_define_aliasing_a_position_query_fails(self) -> None:
+        """Parity gap: the alias check compared replacements against the
+        trade and blocked-capability name sets but never against the
+        position-query set, so a position bypass could be renamed past
+        both the alias check and the call-shape check."""
+        source = _read_fixture("good.mq5").replace(
+            "SStrategyContext g_ctx;",
+            "#define OPEN_COUNT PositionsTotal\n\nSStrategyContext g_ctx;",
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.POSITION_BYPASS in codes
+        assert report.passed is False
+
+    def test_plain_constant_defines_remain_permitted(self) -> None:
+        """The replacement-shape rule must not ban ordinary constants --
+        a numeric, a string and a bare identifier all stay legal."""
+        source = _read_fixture("good.mq5").replace(
+            "SStrategyContext g_ctx;",
+            '#define MAX_SLIPPAGE 3\n#define EPSILON 0.0001\n#define TAG "rtb"\n'
+            "#define ALIAS_PERIOD FastPeriod\n\nSStrategyContext g_ctx;",
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.MACRO_UNSAFE_REPLACEMENT not in codes
+        assert report.passed is True
+
+
+class TestDenyListCoversRemainingTradeMethods:
+    """Judgment-Day round 1, MEDIUM group: three CTrade-family
+    trade-mutation methods were absent from the assembled deny set."""
+
+    def test_previously_missing_ctrade_methods_are_denied(self) -> None:
+        names = (
+            "Position" + "Close" + "By",
+            "Buy" + "Stop" + "Limit",
+            "Sell" + "Stop" + "Limit",
+        )
+        for name in names:
+            source = _read_fixture("good.mq5").replace(
+                "   const double lot = InpFixedLot;",
+                f"   const double lot = InpFixedLot;\n   g_helper.{name}(1);",
+            )
+
+            report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+            codes = {finding.code for finding in report.findings}
+            assert StaticCheckCode.TRADE_BYPASS in codes, f"{name} was not denied"

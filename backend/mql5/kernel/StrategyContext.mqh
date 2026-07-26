@@ -13,7 +13,13 @@
 //|  and the fail-closed initializer / closed-bar gate every          |
 //|  generated EA calls before evaluating any signal.                 |
 //+------------------------------------------------------------------+
-#define RTB_KERNEL_VERSION "1.0.0"
+// 1.1.0 -- RiskSizing.mqh / TradeManagement.mqh gained explicit
+// non-finite (NaN/Inf) guards. Behaviour of the audited kernel changed,
+// so the version moves with it: `rtb.flow.diagnostics.parse_diagnostic_
+// log()` refuses evidence emitted by a kernel copy whose version does
+// not match the one pinned in the workspace, which is exactly how a
+// stale copy is prevented from being trusted.
+#define RTB_KERNEL_VERSION "1.1.0"
 
 //+------------------------------------------------------------------+
 //| SStrategyContext -- one instance per generated EA, built once in  |
