@@ -13,6 +13,7 @@ fixture convention (`_terminal_config` is likewise duplicated across
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from pathlib import Path
 
@@ -54,6 +55,7 @@ _KNOWN_RESEARCH_TOOL_NAMES = frozenset(
         "list_project_files",
         "read_project_file",
         "write_project_file",
+        "check_prior_attempts",
         "compile_project",
         "run_static_checks",
         "run_smoke",
@@ -260,6 +262,7 @@ class TestAuditReadonlyNeverRegistersAuthoringTools:
             "list_project_files",
             "read_project_file",
             "write_project_file",
+            "check_prior_attempts",
         ):
             assert authoring_tool_name not in server.tool_names
 
@@ -584,6 +587,125 @@ class TestAuthoringBoundaryFailureNormalization:
             )
 
 
+class TestCheckPriorAttemptsTool:
+    """`check_prior_attempts` -- the 5th `AUTHOR_STRATEGY` tool (change
+    `rtb-flow-generation-front`, Slice 5)."""
+
+    def test_build_authoring_tool_definitions_returns_five_defs(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        ctx = _authoring_context(conn, tmp_path)
+        from rtb.mcp.authoring import build_authoring_tool_definitions
+
+        defs = build_authoring_tool_definitions(ctx)
+
+        assert len(defs) == 5
+        assert {d.tool.name for d in defs} == {
+            "register_strategy_design",
+            "list_project_files",
+            "read_project_file",
+            "write_project_file",
+            "check_prior_attempts",
+        }
+
+    def test_check_prior_attempts_no_match_returns_empty_list(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        server = _research_server(fake_mt5, conn, tmp_path, terminal_id="check-no-match")
+
+        result = server.dispatch(
+            "check_prior_attempts", {"design": _design_payload("check-no-match-design")}
+        )
+
+        payload = _result_payload(result)
+        assert re.fullmatch(r"[0-9a-f]{64}", payload["fingerprint"])
+        assert payload["prior_attempts"] == []
+
+    def test_check_prior_attempts_surfaces_a_prior_registration_and_never_raises(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        campaign = _make_campaign(conn)
+        server = _research_server(fake_mt5, conn, tmp_path, terminal_id="check-match")
+
+        server.dispatch(
+            "register_strategy_design",
+            {
+                "design": _design_payload("check-match-first"),
+                "design_id": "check-match-first",
+                "campaign_id": campaign.id,
+            },
+        )
+
+        result = server.dispatch(
+            "check_prior_attempts",
+            # A different design_id/strategy_id but IDENTICAL structural
+            # fields -- same fingerprint, matches the first registration.
+            {"design": _design_payload("check-match-first")},
+        )
+
+        payload = _result_payload(result)
+        assert len(payload["prior_attempts"]) == 1
+        assert payload["prior_attempts"][0]["design_id"] == "check-match-first"
+        assert payload["prior_attempts"][0]["generation_outcome"] == "DRAFTED"
+        # Advisory only -- no error/exception shape, registration is untouched.
+        assert "status" not in payload or payload.get("status") != "error"
+
+    def test_check_prior_attempts_never_writes_a_new_row(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        server = _research_server(fake_mt5, conn, tmp_path, terminal_id="check-no-write")
+
+        before = conn.execute("SELECT COUNT(*) FROM strategy_designs").fetchone()[0]
+        server.dispatch(
+            "check_prior_attempts", {"design": _design_payload("check-no-write-design")}
+        )
+        after = conn.execute("SELECT COUNT(*) FROM strategy_designs").fetchone()[0]
+
+        assert before == after == 0
+
+    def test_check_prior_attempts_missing_design_key_yields_structured_error(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        server = _research_server(fake_mt5, conn, tmp_path, terminal_id="check-missing")
+
+        result = server.dispatch("check_prior_attempts", {})
+
+        payload = _result_payload(result)
+        assert payload["status"] == "error"
+        assert payload["error"] == "MissingArgumentError"
+
+    def test_check_prior_attempts_shape_invalid_design_yields_structured_error(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        server = _research_server(fake_mt5, conn, tmp_path, terminal_id="check-shape-invalid")
+
+        result = server.dispatch("check_prior_attempts", {"design": {}})
+
+        payload = _result_payload(result)
+        assert payload["status"] == "error"
+
+    def test_check_prior_attempts_shape_only_accepts_policy_invalid_design(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """Shape-only validation (design-slice5.md § 6.2, decision D7):
+        a `sensitive`-tier capability fails `validate_strategy_design()`'s
+        semantic policy but is still a SHAPE-valid `StrategyDesign`, so
+        `check_prior_attempts` must accept it (never raise) -- this is
+        exactly when anti-repetition is most useful (before the design
+        is made policy-clean)."""
+        server = _research_server(fake_mt5, conn, tmp_path, terminal_id="check-shape-only")
+        design_payload = _design_payload("check-shape-only-design")
+        design_payload["required_capabilities"] = [
+            {"name": "WebRequest", "tier": "sensitive", "rationale": "x"}
+        ]
+
+        result = server.dispatch("check_prior_attempts", {"design": design_payload})
+
+        payload = _result_payload(result)
+        assert re.fullmatch(r"[0-9a-f]{64}", payload["fingerprint"])
+        assert payload["prior_attempts"] == []
+
+
 class TestAuthoringHandlersNeverTouchMT5Connection:
     def test_authoring_dispatch_makes_zero_calls_on_the_underlying_mt5_double(
         self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
@@ -615,5 +737,6 @@ class TestAuthoringHandlersNeverTouchMT5Connection:
         server.dispatch(
             "read_project_file", {"design_id": "mcp-spy-01", "relpath": "Experts/MyEA.mq5"}
         )
+        server.dispatch("check_prior_attempts", {"design": _design_payload("mcp-spy-01")})
 
         assert spy.call_count == calls_after_connect

@@ -52,15 +52,17 @@ from rtb.flow.errors import (
     ProjectFileNotFoundError,
     WorkspacePathError,
 )
+from rtb.flow.fingerprint import strategy_fingerprint
 from rtb.flow.generation import scaffold_project
 from rtb.flow.models import StrategyDesign
 from rtb.flow.validator import validate_strategy_design
 from rtb.flow.workspace_paths import reject_symlinked_design_root
 from rtb.storage.db import transaction
-from rtb.storage.strategy_designs import StrategyDesignRepository
+from rtb.storage.strategy_designs import PriorAttemptRecord, StrategyDesignRepository
 
 __all__ = [
     "AuthoringWorkspace",
+    "check_prior_attempts",
     "list_project_files",
     "read_project_file",
     "register_strategy_design",
@@ -198,6 +200,20 @@ def _check_no_symlink_ancestor(target: Path, *, base: Path) -> None:
             raise WorkspacePathError(f"refusing to write through symlink ancestor {current}")
 
 
+def _prior_attempt_payload(record: PriorAttemptRecord) -> dict[str, object]:
+    """Shared pure formatter for one `PriorAttemptRecord` -> the JSON-
+    shaped advisory dict `register_strategy_design()`/
+    `check_prior_attempts()` both return (design-slice5.md § 6.1)."""
+    return {
+        "design_id": record.design_id,
+        "generation_outcome": record.generation_outcome,
+        "failure_stage": record.failure_stage,
+        "candidate_id": record.candidate_id,
+        "candidate_state": record.candidate_state,
+        "recorded_at": record.recorded_at,
+    }
+
+
 def register_strategy_design(
     workspace: AuthoringWorkspace,
     *,
@@ -210,6 +226,20 @@ def register_strategy_design(
     precheck -> scaffold (filesystem, idempotent) -> draft (DB, the
     write-once commit point) -- strictly in that order (design-
     slice4b-i.md § "Ordering + cleanup").
+
+    Change `rtb-flow-generation-front`, Slice 5 (design-slice5.md § 6.1):
+    right after `validate_strategy_design()` (where `strategy_design` is
+    known shape-and-policy-valid), this also computes the design's
+    advisory STRUCTURAL fingerprint (`rtb.flow.fingerprint.
+    strategy_fingerprint()`) and, BEFORE this design's own row is
+    drafted, looks up any PRIOR `strategy_designs` rows sharing that
+    fingerprint (`StrategyDesignRepository.prior_attempts_for()`) --
+    querying before drafting means the just-registered design can never
+    appear in its own `prior_attempts` (self-exclusion by ordering, not
+    a post-filter). This is PURELY ADVISORY: a match never blocks, never
+    raises, and never changes registration's own outcome -- it is
+    surfaced as data in the returned `prior_attempts` list, which is
+    `[]` when there is no prior match.
 
     1. Parse+shape-validate `design` into a `StrategyDesign` (pydantic;
        a shape error raises `pydantic.ValidationError` UNCHANGED -- the
@@ -235,16 +265,23 @@ def register_strategy_design(
     5. `scaffold_project()` -- idempotent, byte-deterministic. Raises
        `KernelIntegrityError`/`ProjectLayoutError` fail-closed; nothing
        is drafted if this step fails.
-    6. `StrategyDesignRepository(conn).draft(...)` -- the DRAFTED row,
-       the durable identity claim. A duplicate `design_id` or an
-       inactive campaign raises `sqlite3.IntegrityError` (the migration-
-       015 insert-origin triggers), wrapped here as
-       `DesignRegistrationError`. (The get-precheck in step 4 already
-       catches the ordinary duplicate-retry case before scaffold runs;
-       this remaining catch is for a genuine TOCTOU/race between the
-       precheck and the draft insert.)
+    6. `StrategyDesignRepository(conn).prior_attempts_for(fingerprint)` --
+       read-only, BEFORE the draft insert below (Slice 5, self-exclusion
+       by ordering).
+    7. `StrategyDesignRepository(conn).draft(..., fingerprint=
+       fingerprint)` -- the DRAFTED row, the durable identity claim. A
+       duplicate `design_id` or an inactive campaign raises
+       `sqlite3.IntegrityError` (the migration-015 insert-origin
+       triggers), wrapped here as `DesignRegistrationError`. (The
+       get-precheck in step 4 already catches the ordinary
+       duplicate-retry case before scaffold runs; this remaining catch
+       is for a genuine TOCTOU/race between the precheck and the draft
+       insert.)
 
-    Returns `{"design_id", "workspace_dir", "status": "DRAFTED"}`.
+    Returns `{"design_id", "workspace_dir", "status": "DRAFTED",
+    "prior_attempts": [...]}` -- `prior_attempts` is `[]` when no prior
+    same-fingerprint design exists; registration proceeds regardless of
+    its contents (advisory, never blocks).
 
     Rationale for this exact order (design-slice4b-i.md § "Ordering +
     cleanup"): the DB DRAFTED row is the authoritative, write-once
@@ -258,6 +295,7 @@ def register_strategy_design(
     workspace content."""
     strategy_design = StrategyDesign.model_validate(design)
     validate_strategy_design(strategy_design)
+    fingerprint = strategy_fingerprint(strategy_design)
 
     if not _DESIGN_ID_PATTERN.fullmatch(design_id):
         raise WorkspacePathError(
@@ -279,12 +317,15 @@ def register_strategy_design(
         kernel_root=workspace.kernel_root,
     )
 
+    prior_attempts = StrategyDesignRepository(workspace.conn).prior_attempts_for(fingerprint)
+
     try:
         StrategyDesignRepository(workspace.conn).draft(
             campaign_id=campaign_id,
             design_id=design_id,
             design_json=strategy_design.model_dump_json(),
             created_at_utc=created_at_utc,
+            fingerprint=fingerprint,
         )
     except sqlite3.IntegrityError as exc:
         known = (
@@ -297,7 +338,41 @@ def register_strategy_design(
             ) from exc
         raise
 
-    return {"design_id": design_id, "workspace_dir": str(project_dir), "status": "DRAFTED"}
+    return {
+        "design_id": design_id,
+        "workspace_dir": str(project_dir),
+        "status": "DRAFTED",
+        "prior_attempts": [_prior_attempt_payload(record) for record in prior_attempts],
+    }
+
+
+def check_prior_attempts(
+    workspace: AuthoringWorkspace, *, design: StrategyDesign | Mapping[str, object]
+) -> dict[str, object]:
+    """PURELY ADVISORY, read-only anti-repetition check (change
+    `rtb-flow-generation-front`, Slice 5, design-slice5.md § 6.2): parse
+    `design` into a `StrategyDesign` (SHAPE only -- `pydantic.
+    model_validate`, deliberately NOT `validate_strategy_design()`'s
+    semantic policy layer, so an operator can check a rough/early design
+    BEFORE investing in making it policy-clean, which is exactly when
+    anti-repetition is most valuable), compute its structural
+    fingerprint, and look up any PRIOR `strategy_designs` rows sharing
+    it.
+
+    Never registers, never drafts, never writes to the filesystem or the
+    database -- a pure read. Never raises on a match; a match is only
+    ever data in the returned `prior_attempts` list. Clock-free: unlike
+    `register_strategy_design()`, this writes nothing, so it takes no
+    `created_at_utc`.
+
+    Returns `{"fingerprint": "<64-char hex>", "prior_attempts": [...]}`."""
+    strategy_design = StrategyDesign.model_validate(design)
+    fingerprint = strategy_fingerprint(strategy_design)
+    prior_attempts = StrategyDesignRepository(workspace.conn).prior_attempts_for(fingerprint)
+    return {
+        "fingerprint": fingerprint,
+        "prior_attempts": [_prior_attempt_payload(record) for record in prior_attempts],
+    }
 
 
 def list_project_files(workspace: AuthoringWorkspace, *, design_id: str) -> dict[str, object]:

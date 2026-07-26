@@ -6,9 +6,12 @@ four authoring tools").
 introduced -- `now_fn` fills `created_at_utc` before delegating to the
 pure `rtb.flow.authoring` functions, which stay clock-free (design-
 slice4b-i.md § "The context-injection seam"). `build_authoring_tool_
-definitions(ctx)` returns the four `register_strategy_design`/
-`list_project_files`/`read_project_file`/`write_project_file` tool
-definitions -- schemas plus handler closures shaped
+definitions(ctx)` returns the five `register_strategy_design`/
+`list_project_files`/`read_project_file`/`write_project_file`/
+`check_prior_attempts` tool definitions (the fifth added by change
+`rtb-flow-generation-front`, Slice 5, design-slice5.md § 6.3 -- still
+under this SAME `AUTHOR_STRATEGY` capability, no new `Capability`
+member) -- schemas plus handler closures shaped
 `(connection, arguments) -> list[TextContent]` that NEVER reference
 `connection` (explicit attribute access only: `ctx.workspace.conn`,
 `.workspace_root`, `.kernel_root`, `ctx.now_fn()` -- no dynamic-
@@ -49,6 +52,7 @@ from pydantic import ValidationError
 
 from rtb.flow.authoring import (
     AuthoringWorkspace,
+    check_prior_attempts,
     list_project_files,
     read_project_file,
     register_strategy_design,
@@ -217,6 +221,24 @@ def _make_write_handler(ctx: AuthoringContext) -> _AuthoringToolHandler:
     return _handler
 
 
+def _make_check_handler(ctx: AuthoringContext) -> _AuthoringToolHandler:
+    def _handler(
+        connection: MT5Connection, arguments: dict[str, object]
+    ) -> list[types.TextContent]:
+        del connection  # authoring handlers never touch the MT5 connection
+        try:
+            result = check_prior_attempts(ctx.workspace, design=arguments["design"])
+        except KeyError as exc:
+            return _missing_argument_result(exc)
+        except (FlowError, ValidationError) as exc:
+            return _error_result(exc)
+        except (OSError, UnicodeError, ValueError, TypeError, AttributeError) as exc:
+            return _error_result(exc)
+        return _text_result(result)
+
+    return _handler
+
+
 _REGISTER_TOOL = types.Tool(
     name="register_strategy_design",
     description=(
@@ -287,15 +309,37 @@ _WRITE_TOOL = types.Tool(
     },
 )
 
+_CHECK_TOOL = types.Tool(
+    name="check_prior_attempts",
+    description=(
+        "ADVISORY anti-repetition: given a StrategyDesign, compute its structural "
+        "fingerprint and return any PRIOR designs with the same structural identity "
+        "and how each ended (drafted / generated / generation-failed, and the minted "
+        "candidate's current research state). Read-only; NEVER blocks or rejects -- a "
+        "match is information, not a veto. NON-TRADE."
+    ),
+    inputSchema={
+        "type": "object",
+        "properties": {
+            "design": {"type": "object", "description": "A StrategyDesign JSON object."}
+        },
+        "required": ["design"],
+    },
+)
+
 
 def build_authoring_tool_definitions(
     ctx: AuthoringContext,
 ) -> tuple[_AuthoringToolDefinition, ...]:
-    """Build the four `AUTHOR_STRATEGY` tool definitions -- schema +
+    """Build the five `AUTHOR_STRATEGY` tool definitions -- schema +
     handler closure -- for one MCP server's `authoring_context`. Every
     handler ignores `connection` entirely and reaches state only through
     `ctx.workspace`/`ctx.now_fn()` (design-slice4b-i.md § "The context-
-    injection seam")."""
+    injection seam"). `check_prior_attempts` (change
+    `rtb-flow-generation-front`, Slice 5) is the fifth -- it stays under
+    this SAME `AUTHOR_STRATEGY` capability; no new `Capability` member is
+    introduced (`rtb.permissions.capabilities`/`rtb.permissions.factory`
+    are untouched)."""
     return (
         _AuthoringToolDefinition(
             tool=_REGISTER_TOOL, handler=_map_database_error(_make_register_handler(ctx))
@@ -308,5 +352,8 @@ def build_authoring_tool_definitions(
         ),
         _AuthoringToolDefinition(
             tool=_WRITE_TOOL, handler=_map_database_error(_make_write_handler(ctx))
+        ),
+        _AuthoringToolDefinition(
+            tool=_CHECK_TOOL, handler=_map_database_error(_make_check_handler(ctx))
         ),
     )

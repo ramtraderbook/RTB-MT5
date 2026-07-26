@@ -16,6 +16,7 @@ from __future__ import annotations
 from rtb.flow.adapters import make_real_compile_fn, make_real_diagnostic_fn, make_real_smoke_fn
 from rtb.flow.authoring import (
     AuthoringWorkspace,
+    check_prior_attempts,
     list_project_files,
     read_project_file,
     register_strategy_design,
@@ -64,6 +65,7 @@ from rtb.flow.errors import (
     VerificationError,
     WorkspacePathError,
 )
+from rtb.flow.fingerprint import strategy_fingerprint
 from rtb.flow.generation import (
     DEFAULT_KERNEL_ROOT,
     DEFAULT_WORKSPACE_ROOT,
@@ -196,6 +198,7 @@ __all__ = [
     "VerificationWorkspace",
     "WorkspacePathError",
     "build_traceability_entries",
+    "check_prior_attempts",
     "evaluate_semantics",
     "extract_signal_evals",
     "freeze_and_mint",
@@ -210,6 +213,7 @@ __all__ = [
     "register_strategy_design",
     "run_generation_loop",
     "run_static_checks",
+    "strategy_fingerprint",
     "validate_strategy_design",
     "verify_compile",
     "verify_semantic",

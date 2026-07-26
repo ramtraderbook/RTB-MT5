@@ -22,6 +22,7 @@ import pytest
 import rtb.flow.authoring as authoring_module
 from rtb.flow.authoring import (
     AuthoringWorkspace,
+    check_prior_attempts,
     list_project_files,
     read_project_file,
     register_strategy_design,
@@ -34,6 +35,7 @@ from rtb.flow.errors import (
     ProjectFileNotFoundError,
     WorkspacePathError,
 )
+from rtb.flow.fingerprint import strategy_fingerprint
 from rtb.flow.generation import DEFAULT_KERNEL_ROOT
 from rtb.flow.models import (
     AcceptanceExample,
@@ -310,6 +312,124 @@ class TestRegisterOrderingAndCleanup:
             )
 
         assert StrategyDesignRepository(conn).get("design-inactive-01") is None
+
+
+class TestRegisterPriorAttempts:
+    """`register_strategy_design`'s `prior_attempts` (change
+    `rtb-flow-generation-front`, Slice 5, design-slice5.md § 6.1) --
+    advisory only; registration succeeds regardless of matches."""
+
+    def test_first_registration_has_no_prior_attempts(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        _workspace_obj, _campaign, _design_obj, result = _register(
+            conn, tmp_path, design_id="design-prior-first"
+        )
+
+        assert result["prior_attempts"] == []
+
+    def test_repeat_fingerprint_registration_surfaces_the_prior_attempt(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        # Same structural shape (market/execution/risk/capabilities/
+        # parameters), different design_id/strategy_id -- same
+        # fingerprint (structural, not textual).
+        workspace, campaign, _design_obj, first_result = _register(
+            conn, tmp_path, design_id="design-prior-a"
+        )
+
+        second_result = register_strategy_design(
+            workspace,
+            design=_design(strategy_id="design-prior-b"),
+            design_id="design-prior-b",
+            campaign_id=campaign.id,
+            created_at_utc="2020-02-02T00:00:00Z",
+        )
+
+        assert first_result["prior_attempts"] == []
+        assert len(second_result["prior_attempts"]) == 1
+        assert second_result["prior_attempts"][0]["design_id"] == "design-prior-a"
+        assert second_result["prior_attempts"][0]["generation_outcome"] == "DRAFTED"
+
+    def test_own_row_never_appears_in_its_own_prior_attempts(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        _workspace_obj, _campaign, _design_obj, result = _register(
+            conn, tmp_path, design_id="design-prior-self"
+        )
+
+        assert result["prior_attempts"] == []
+
+    def test_registration_succeeds_regardless_of_prior_matches(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        workspace, campaign, _design_obj, _first = _register(
+            conn, tmp_path, design_id="design-prior-succeed-a"
+        )
+
+        second_result = register_strategy_design(
+            workspace,
+            design=_design(strategy_id="design-prior-succeed-b"),
+            design_id="design-prior-succeed-b",
+            campaign_id=campaign.id,
+            created_at_utc="2020-02-02T00:00:00Z",
+        )
+
+        assert second_result["status"] == "DRAFTED"
+        assert len(second_result["prior_attempts"]) == 1
+
+
+class TestCheckPriorAttempts:
+    """Pure `check_prior_attempts()` (design-slice5.md § 6.2) -- never
+    writes, never raises on a match, shape-only (accepts a
+    policy-invalid design)."""
+
+    def test_returns_fingerprint_and_empty_prior_attempts_when_no_match(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        workspace = _workspace(conn, tmp_path)
+        design = _design(strategy_id="design-check-no-match")
+
+        result = check_prior_attempts(workspace, design=design)
+
+        assert result["fingerprint"] == strategy_fingerprint(design)
+        assert result["prior_attempts"] == []
+
+    def test_never_writes_to_the_database_or_filesystem(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        workspace = _workspace(conn, tmp_path)
+        design = _design(strategy_id="design-check-no-write")
+
+        check_prior_attempts(workspace, design=design)
+
+        assert conn.execute("SELECT COUNT(*) FROM strategy_designs").fetchone()[0] == 0
+        assert not (tmp_path / "generation" / "design-check-no-write").exists()
+
+    def test_surfaces_a_prior_registration_without_registering_a_new_one(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        workspace, _campaign, design, _result = _register(
+            conn, tmp_path, design_id="design-check-match"
+        )
+
+        result = check_prior_attempts(workspace, design=design)
+
+        assert len(result["prior_attempts"]) == 1
+        assert result["prior_attempts"][0]["design_id"] == "design-check-match"
+        row_count = conn.execute("SELECT COUNT(*) FROM strategy_designs").fetchone()[0]
+        assert row_count == 1
+
+    def test_accepts_a_shape_valid_but_policy_invalid_design(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        workspace = _workspace(conn, tmp_path)
+        design = _design(strategy_id="design-check-policy-invalid", sensitive=True)
+
+        result = check_prior_attempts(workspace, design=design)
+
+        assert result["fingerprint"] == strategy_fingerprint(design)
+        assert result["prior_attempts"] == []
 
 
 class TestListAndReadHappyPath:

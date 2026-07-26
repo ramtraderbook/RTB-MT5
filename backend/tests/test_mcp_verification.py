@@ -72,6 +72,7 @@ _FULL_RESEARCH_TOOL_NAMES = frozenset(
         "list_project_files",
         "read_project_file",
         "write_project_file",
+        "check_prior_attempts",
         "compile_project",
         "run_static_checks",
         "run_smoke",
