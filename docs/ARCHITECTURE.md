@@ -40,9 +40,9 @@ from `IDEA` all the way to `APPROVED_FOR_DEMO`.
 per campaign** (a campaign's backtests always replay against the exact
 tick dataset it started with, not a moving/latest dataset — still no
 tooling built, documented as a forward constraint per the Phase 1
-proposal); RTB-Flow's generation memory / anti-repetition (Slice 5,
-optional); and the gated real-terminal E2E runs (see `docs/ROADMAP.md`
-"Standing follow-ups").
+proposal); and the gated real-terminal E2E runs (see `docs/ROADMAP.md`
+"Standing follow-ups"). RTB-Flow is otherwise COMPLETE (Slices 1-5,
+including the generation-memory anti-repetition fingerprint).
 
 ### System B — user-controlled demo/real trading
 
@@ -66,7 +66,7 @@ Both systems read from MT5 terminals directly (`MetaTrader5` package,
 account/market state — reads go to the terminal itself. Persistence for
 research artifacts is the SQLite store `rtb.storage` (Phase 3+, stdlib
 `sqlite3` only — WAL, foreign keys, append-only `PRAGMA user_version`
-migrations, currently at `user_version` **16**; see `docs/ROADMAP.md`
+migrations, currently at `user_version` **17**; see `docs/ROADMAP.md`
 for the per-migration ledger), with deterministic deal analytics in
 `rtb.analytics`. It persists research artifacts (strategies, candidates,
 backtests, robustness evidence, approved packages, audit results), never

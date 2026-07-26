@@ -17,7 +17,7 @@ file is updated as each phase's PRs land.
 | 9a | Single-candidate research-factory driver (System A orchestrator) | `phase-9a-orchestrator-driver` | **Done** (live E2E gated, unexecuted) |
 | 9b | Candidate optimization engine + gate (in-sample cross-product search) | `phase-9b-candidate-optimization` | **Done** (live E2E gated, unexecuted) |
 | 9-front | Compile + smoke-test pipeline front (`GENERATED -> COMPILED -> SMOKE_TEST_PASSED`) | `phase-9-compile-smoke-front` | **Done** (live E2E gated, unexecuted) |
-| RTB-Flow | Generation front `IDEA -> GENERATED` (contract, MQL5 kernel, verify loop, minting, MCP tools) | `rtb-flow-generation-front` | **Done** (Slices 1-4b-ii; live E2E gated); Slice 5 (generation memory) optional/pending |
+| RTB-Flow | Generation front `IDEA -> GENERATED` (contract, MQL5 kernel, verify loop, minting, MCP tools, generation memory) | `rtb-flow-generation-front` | **Done** (Slices 1-5; live E2E gated) |
 
 > **Review policy** (see Engram `rtb-mt5/review-policy`): intense audit
 > EVERY phase. Before any phase closes it runs a full **Judgment Day**
@@ -748,7 +748,16 @@ steps gated `@real_terminal` (unexecuted). Each slice cleared a full
 | **4a** | `strategy_designs` table (**migration 015**, additive; 001-014 golden-hash-pinned; write-once + structural mint-on-success CHECK) + sanctioned minting writer `rtb.flow.minting` | **Done** |
 | **4b-i** | Permission model: `Capability.AUTHOR_STRATEGY` (research-only) + the 4 authoring MCP tools (`register`/`list`/`read`/`write_project_file`); first write-capable tool, sandboxed to `Experts/`, kernel sha256 untouchable | **Done** |
 | **4b-ii** | `Capability.VERIFY_STRATEGY` + `MINT_CANDIDATE` + the final 5 tools (`compile_project`/`run_static_checks`/`run_smoke`/`run_semantic`/`freeze_and_mint`); freeze re-validates static+semantic authoritatively, binds `.ex5`↔validated-source, mints via 4a | **Done** |
-| 5 | Generation memory / anti-repetition (`generation_memory` table, migration 016; fingerprint + advisory lookup) | **Pending** (optional/independent; decisions locked) |
+| 5 | Generation memory / anti-repetition (advisory structural `fingerprint` column on `strategy_designs`, migration 017; prior-attempts lookup) | **Done** |
+
+**Forensic-audit hardened.** After the slices landed, two **Judgment Day**
+forensic-audit passes swept the whole RTB-Flow surface: round 1 hardened
+the verification pipeline (static/semantic/MCP-boundary bypasses), and
+round 2 hardened schema/minting integrity — adding **migration 016**
+(`strategy_designs.design_json`/`created_at` made write-once at the DB
+layer, closing a real attack where mutating a DRAFTED design *before*
+`freeze_and_mint` reads it could silently disarm semantic verification).
+All findings were fixed to green before Slice 5 built on top.
 
 End-to-end (with fakes; real path gated): an operator registers a design →
 authors MQL5 (`write_project_file`) → `compile_project` → `run_static_checks`/

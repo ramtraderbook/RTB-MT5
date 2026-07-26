@@ -116,13 +116,19 @@ MCP tools; server side only, real MetaEditor/backtest gated). Added
 migration **015** (`strategy_designs`) and three new NON-TRADE research-
 only capabilities (`AUTHOR_STRATEGY`, `VERIFY_STRATEGY`, `MINT_CANDIDATE`);
 the safety invariant holds (no trade capability, `AUDIT_READONLY`
-unchanged, the write tool is sandboxed to the generation workspace). Only
-RTB-Flow **Slice 5** (generation memory / anti-repetition) remains, and it
-is optional/independent.
+unchanged, the write tool is sandboxed to the generation workspace).
+**RTB-Flow is now COMPLETE (Slices 1-5).** Slice 5 adds an ADVISORY
+structural `fingerprint` on `strategy_designs` (migration 017) for
+anti-repetition — surfaced via `check_prior_attempts` + a `prior_attempts`
+field on `register_strategy_design`; it never blocks. Two post-slice
+**Judgment Day** forensic audits then hardened the whole front (round 1:
+verification-pipeline bypasses; round 2: schema/minting integrity, adding
+migration 016's `design_json`/`created_at` write-once triggers).
 
-The SQLite schema is at `PRAGMA user_version` **16** (001-014 hardening
+The SQLite schema is at `PRAGMA user_version` **17** (001-014 hardening
 ledger — see the ROADMAP's "Post-phase security-hardening rounds" — plus
-migration 015 `strategy_designs`). Remaining across the whole program: the
+migration 015 `strategy_designs`, migration 016 minting/schema-integrity
+hardening, and migration 017 the generation-memory fingerprint column). Remaining across the whole program: the
 gated real-terminal E2E runs (a hedging account for opposing-position
 classification, a real `audit_readonly` demo terminal for System B, and
 RTB-Flow's own gated MetaEditor/backtest E2E) and tick-data pinning.
