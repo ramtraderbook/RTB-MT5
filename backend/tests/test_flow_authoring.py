@@ -555,6 +555,11 @@ class TestWriteSandboxRedMatrix:
             complexity_score=1.0,
             created_at_utc="2020-02-02T00:00:00Z",
         )
+        # Advance out of IDEA first: migration 016 refuses a design bound
+        # to a still-IDEA candidate, and the real mint advances before
+        # binding.
+        conn.execute("UPDATE candidates SET state = 'GENERATED' WHERE id = ?", (candidate.id,))
+        conn.commit()
         StrategyDesignRepository(conn).finalize_generated(
             design_id="design-write-generated",
             candidate_id=candidate.id,

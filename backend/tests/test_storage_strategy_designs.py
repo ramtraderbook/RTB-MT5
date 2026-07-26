@@ -9,6 +9,7 @@ helper pattern as `test_storage_schema_migration_010.py`/
 
 from __future__ import annotations
 
+import dataclasses
 import sqlite3
 
 import pytest
@@ -55,8 +56,19 @@ def _make_campaign(
     return campaign
 
 
-def _make_candidate(conn: sqlite3.Connection, campaign_row_id: int, *, candidate_id: str):
-    return CandidateRepository(conn).create(
+def _make_candidate(
+    conn: sqlite3.Connection, campaign_row_id: int, *, candidate_id: str, state: str = "GENERATED"
+):
+    """Seed one candidate for the design-binding tests.
+
+    Defaults to `GENERATED` because that is the state a candidate is
+    actually in by the time a design binds to it: `rtb.flow.minting.
+    mint_generated_candidate()` creates the row as `IDEA`, advances it
+    with its own CAS, and only then calls `finalize_generated()`.
+    Migration 016's `strategy_designs_candidate_must_be_generated_*`
+    triggers refuse a binding to a still-`IDEA` candidate, so seeding
+    one here would test a shape the sanctioned writer never produces."""
+    candidate = CandidateRepository(conn).create(
         campaign_id=campaign_row_id,
         candidate_id=candidate_id,
         params_json="{}",
@@ -65,6 +77,11 @@ def _make_candidate(conn: sqlite3.Connection, campaign_row_id: int, *, candidate
         complexity_score=1.0,
         created_at_utc="2020-01-01T00:00:00Z",
     )
+    if state != "IDEA":
+        conn.execute("UPDATE candidates SET state = ? WHERE id = ?", (state, candidate.id))
+        conn.commit()
+        candidate = dataclasses.replace(candidate, state=state)
+    return candidate
 
 
 class TestDraft:

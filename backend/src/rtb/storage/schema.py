@@ -1529,6 +1529,157 @@ BEGIN SELECT RAISE(ABORT,
     'strategy_designs candidate_id must belong to the same campaign as the design'); END;
 """
 
+_MIGRATION_016_MINTING_INTEGRITY_HARDENING = """
+-- Judgment Day round-2 closure for the schema/minting audit. Additive on
+-- top of migrations 001-015; modifies no prior migration.
+--
+-- Every trigger below closes a gap where the DB layer was trusting the
+-- application layer for an invariant the schema itself claims to hold
+-- "even against raw SQL". Each one has a sibling in an earlier migration
+-- protecting an analogous column or table; the gaps were asymmetries,
+-- not deliberate omissions.
+
+-- (1) A DRAFTED design's CONTENT is write-once, exactly like its
+-- identity columns (migration 015's id/design_id/campaign_id triggers).
+-- Previously only `strategy_designs_terminal_immutable` guarded these,
+-- and it fires only once status has ALREADY left DRAFTED -- so the
+-- entire window in which a design is actually used (authored, compiled,
+-- statically checked, semantically verified, minted) was unguarded.
+-- `mint_generated_candidate()` re-reads and byte-compares design_json
+-- inside its own transaction, but that only catches a mutation landing
+-- BETWEEN freeze_and_mint's read and the mint; a mutation applied
+-- BEFORE freeze_and_mint reads the row is verified against, and minted
+-- from, the mutated design. Weakening `acceptance_examples` to
+-- prose-only that way turns the semantic verdict into NOT_APPLICABLE,
+-- which the mint gate accepts -- i.e. it silently disarms semantic
+-- verification. The column is caller-supplied at INSERT and never
+-- legitimately rewritten afterwards, so UPDATE is refused outright.
+CREATE TRIGGER strategy_designs_design_json_immutable BEFORE UPDATE ON strategy_designs
+WHEN NEW.design_json IS NOT OLD.design_json
+BEGIN SELECT RAISE(ABORT, 'strategy_designs design_json is write-once'); END;
+
+CREATE TRIGGER strategy_designs_created_at_immutable BEFORE UPDATE ON strategy_designs
+WHEN NEW.created_at_utc IS NOT OLD.created_at_utc
+BEGIN SELECT RAISE(ABORT, 'strategy_designs created_at_utc is write-once'); END;
+
+-- (2) One candidate belongs to at most ONE design. `candidates.
+-- candidate_id` has been UNIQUE since migration 011, but the FK on
+-- `strategy_designs.candidate_id` had no uniqueness of its own, so raw
+-- SQL could point two GENERATED designs at the same minted candidate --
+-- two different sources of truth for one artifact's provenance. Partial
+-- index (WHERE NOT NULL) because the column is legitimately NULL for
+-- every DRAFTED and GENERATION_FAILED row.
+CREATE UNIQUE INDEX strategy_designs_candidate_id_unique
+ON strategy_designs (candidate_id) WHERE candidate_id IS NOT NULL;
+
+-- (3) A bound candidate must actually be a GENERATED one. Migration
+-- 015's `strategy_designs_candidate_campaign_match` already refuses a
+-- candidate owned by a DIFFERENT campaign, but said nothing about its
+-- STATE, so a still-IDEA candidate of the same campaign could be
+-- presented as the frozen artifact of a GENERATED design.
+-- `state = 'GENERATED'`, not `state <> 'IDEA'`. The weaker form admits
+-- every one of the ten other lifecycle states, so a design could be
+-- bound to a candidate that is already CANDIDATE_REJECTED or
+-- APPROVED_FOR_DEMO -- unrelated work presented as this design's
+-- output. The binding is only ever written by the mint, at the instant
+-- the candidate reaches GENERATED, so the exact state is what the
+-- sanctioned path produces and anything else is a forgery.
+CREATE TRIGGER strategy_designs_candidate_must_be_generated_insert
+BEFORE INSERT ON strategy_designs
+WHEN NEW.candidate_id IS NOT NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM candidates
+    WHERE id = NEW.candidate_id AND state = 'GENERATED'
+  )
+BEGIN SELECT RAISE(ABORT,
+  'strategy_designs candidate_id must reference a GENERATED candidate'); END;
+
+CREATE TRIGGER strategy_designs_candidate_must_be_generated_update
+BEFORE UPDATE OF candidate_id ON strategy_designs
+WHEN NEW.candidate_id IS NOT NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM candidates
+    WHERE id = NEW.candidate_id AND state = 'GENERATED'
+  )
+BEGIN SELECT RAISE(ABORT,
+  'strategy_designs candidate_id must reference a GENERATED candidate'); END;
+
+-- (4) A candidate may only be created while its campaign is ACTIVE.
+-- Migration 011 added `candidates_no_insert_after_campaign_oos` (which
+-- covers only the post-OOS case) and migration 012 added
+-- `candidates_state_change_requires_active_campaign` (UPDATE only), so
+-- a raw INSERT against a COMPLETED or CAMPAIGN_REJECTED campaign was
+-- still accepted -- new work attached to a job that is already closed.
+CREATE TRIGGER candidates_insert_requires_active_campaign BEFORE INSERT ON candidates
+WHEN NOT EXISTS (SELECT 1 FROM campaigns WHERE id = NEW.campaign_id AND state = 'ACTIVE')
+BEGIN SELECT RAISE(ABORT, 'candidates may be created only while their campaign is ACTIVE'); END;
+
+-- (5) The candidate cap is enforced by COUNTING, in the same statement
+-- that inserts. `enforce_campaign_limits()` runs as a standalone step
+-- BEFORE the minting transaction opens, against a CampaignUsage the
+-- caller supplies and that this module never verifies against the
+-- database -- so two writers that both read the same pre-write count
+-- both pass, and both insert. Counting here is the only place the
+-- check and the write are guaranteed to be the same atomic unit. The
+-- application-layer check stays: it produces the typed, explanatory
+-- CampaignLimitExceededError and rejects the campaign, which a bare
+-- RAISE(ABORT) cannot.
+-- FAIL-CLOSED ON A MISSING CAP. `json_extract` returns NULL for an
+-- absent key, `COUNT(*) >= NULL` is NULL, and SQLite treats a NULL WHEN
+-- clause as false -- so the obvious spelling of this trigger silently
+-- does NOT fire for a campaign whose `limits_json` omits
+-- `max_candidates`, leaving that campaign with NO cap at all. Since
+-- `limits_json` carries no DB-level shape guard (its 6 required keys are
+-- an application-layer promise), a raw-SQL-authored campaign row could
+-- opt itself out of the cap entirely -- through exactly the hole this
+-- trigger exists to close. `IS NULL OR` makes the missing-cap case
+-- abort instead.
+CREATE TRIGGER candidates_respect_max_candidates BEFORE INSERT ON candidates
+WHEN (SELECT json_extract(limits_json, '$.max_candidates') FROM campaigns
+      WHERE id = NEW.campaign_id) IS NULL
+  OR (SELECT COUNT(*) FROM candidates WHERE campaign_id = NEW.campaign_id)
+     >= (SELECT json_extract(limits_json, '$.max_candidates') FROM campaigns
+         WHERE id = NEW.campaign_id)
+BEGIN SELECT RAISE(ABORT,
+  'campaign max_candidates reached or undeclared: no further candidates'); END;
+
+-- (5b) The cap itself is immutable. Counting at insert is worthless if
+-- the number being counted against can be rewritten: `UPDATE campaigns
+-- SET limits_json = '{"max_candidates": 999999}'` would lift every
+-- ceiling at once, and nothing guarded that column.
+CREATE TRIGGER campaigns_limits_json_immutable BEFORE UPDATE ON campaigns
+WHEN NEW.limits_json IS NOT OLD.limits_json
+BEGIN SELECT RAISE(ABORT, 'campaigns limits_json is immutable once the campaign exists'); END;
+
+-- (6) NOT CLOSED -- accepted residual, recorded here so the next audit
+-- does not re-derive it as new.
+--
+-- A raw `UPDATE candidates SET state = ...` can still walk a candidate
+-- through states while leaving `transition_log` empty, so an audit that
+-- reads only the log would report a clean history. The obvious guard --
+-- a BEFORE UPDATE trigger requiring a matching log row -- was built and
+-- rejected for two reasons:
+--
+--   * A BEFORE UPDATE trigger cannot see a row a LATER statement writes,
+--     so every sanctioned writer would have to invert its order to
+--     log-then-advance. There are EIGHT of them: `machine.transition()`,
+--     `rtb.campaign.service.record_oos_result()`, and the hand-rolled
+--     CAS in `rtb.flow.minting` plus all five campaign gates
+--     (`approval_gate`, `optimization_gate`, `walk_forward_gate`,
+--     `sensitivity_gate`, `montecarlo_gate`). Inverting the write order
+--     changes the failure semantics of each one independently. (An
+--     earlier revision of this note said "four"; the undercount was
+--     wrong and, if anything, understated the cost.)
+--   * It buys little. The attacker this trigger contemplates already
+--     holds raw write access to the database, and `transition_log` has
+--     no INSERT guard -- forging the log row alongside the state jump
+--     costs one extra statement.
+--
+-- The invariant that actually matters -- that a candidate cannot ENTER
+-- an advanced state at creation time -- is already enforced by
+-- migration 011's `candidates_insert_must_be_initial_state`.
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -1545,6 +1696,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (13, _MIGRATION_013_CAMPAIGN_ROBUSTNESS_CONFIGS),
     (14, _MIGRATION_014_EVIDENCE_SOURCE_IMMUTABILITY),
     (15, _MIGRATION_015_STRATEGY_DESIGNS),
+    (16, _MIGRATION_016_MINTING_INTEGRITY_HARDENING),
 )
 
 

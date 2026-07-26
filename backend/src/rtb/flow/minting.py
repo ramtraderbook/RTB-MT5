@@ -102,7 +102,11 @@ import sqlite3
 from rtb.campaign.errors import CampaignClosedError, StaleCandidateStateError
 from rtb.campaign.limits import CampaignUsage, enforce_campaign_limits
 from rtb.campaign.states import CampaignState
-from rtb.flow.errors import GenerationNotSuccessfulError, StrategyDesignBindingError
+from rtb.flow.errors import (
+    CampaignUsageMismatchError,
+    GenerationNotSuccessfulError,
+    StrategyDesignBindingError,
+)
 from rtb.flow.generation import GenerationOutcomeKind, GenerationResult
 from rtb.flow.models import StrategyDesign
 from rtb.flow.validator import validate_strategy_design
@@ -214,6 +218,30 @@ def mint_generated_candidate(
         raise CampaignClosedError(
             f"campaign {campaign.campaign_id!r} is {campaign.state!r}, not ACTIVE: no "
             "generation minting accepted"
+        )
+
+    # BEFORE `enforce_campaign_limits()`, and the ordering is the whole
+    # point. The limit check and the persisted row must describe the SAME
+    # candidate: `usage` is built by an injected `usage_fn` that never
+    # sees these two arguments, so nothing otherwise stops the caps being
+    # validated against one pair of numbers while a different pair is
+    # written to the candidates row -- a candidate persisted at
+    # generation 999 while the ceiling was checked against a compliant 1.
+    #
+    # Running this check second would leave the WORSE half of that same
+    # wiring bug open: `enforce_campaign_limits()` does not merely raise
+    # on a violation, it durably commits `CAMPAIGN_REJECTED` first. So a
+    # `usage` that both mismatches AND exceeds a cap would irreversibly
+    # close an ACTIVE research campaign on numbers that describe nothing
+    # real, before this guard ever ran. A mismatch is always a wiring
+    # bug, never a legitimate state, so it must be refused before
+    # anything can be written on its behalf.
+    if usage.generation != generation or usage.complexity_score != complexity_score:
+        raise CampaignUsageMismatchError(
+            f"usage reports generation={usage.generation!r}/complexity_score="
+            f"{usage.complexity_score!r} but this mint would persist generation="
+            f"{generation!r}/complexity_score={complexity_score!r}; the campaign limits "
+            "would be checked against values the candidate does not carry"
         )
 
     # STANDALONE step, OUTSIDE and BEFORE the atomic block below -- see

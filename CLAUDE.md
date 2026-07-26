@@ -120,7 +120,7 @@ unchanged, the write tool is sandboxed to the generation workspace). Only
 RTB-Flow **Slice 5** (generation memory / anti-repetition) remains, and it
 is optional/independent.
 
-The SQLite schema is at `PRAGMA user_version` **15** (001-014 hardening
+The SQLite schema is at `PRAGMA user_version` **16** (001-014 hardening
 ledger — see the ROADMAP's "Post-phase security-hardening rounds" — plus
 migration 015 `strategy_designs`). Remaining across the whole program: the
 gated real-terminal E2E runs (a hedging account for opposing-position
