@@ -56,7 +56,12 @@ from rtb.flow.fingerprint import strategy_fingerprint
 from rtb.flow.generation import scaffold_project
 from rtb.flow.models import StrategyDesign
 from rtb.flow.validator import validate_strategy_design_for_registration
-from rtb.flow.workspace_paths import _is_symlink_or_junction, reject_symlinked_design_root
+from rtb.flow.workspace_paths import (
+    _check_no_symlink_ancestor,
+    _is_symlink_or_junction,
+    reject_reserved_windows_device_name,
+    reject_symlinked_design_root,
+)
 from rtb.storage.db import transaction
 from rtb.storage.strategy_designs import PriorAttemptRecord, StrategyDesignRepository
 
@@ -134,6 +139,13 @@ def _check_design_id_slug_and_containment(
             f"design_id {design_id!r} is not a safe path segment -- must match "
             f"{_DESIGN_ID_PATTERN.pattern!r}"
         )
+    # D6 (design.md § "the reserved-name guard lives with the other path
+    # guards"): `_DESIGN_ID_PATTERN` is the IDENTICAL regex to `rtb.flow.
+    # generation._CANDIDATE_ID_PATTERN`, so a reserved Windows device
+    # name (e.g. `con`, `nul`) shape-passes here exactly like it does
+    # there, and would otherwise crash `mkdir()` untyped instead of
+    # raising this module's own documented `WorkspacePathError`.
+    reject_reserved_windows_device_name(design_id, error_type=WorkspacePathError)
     workspace_root = Path(workspace.workspace_root)
     design_root = reject_symlinked_design_root(
         workspace_root, design_id, error_type=WorkspacePathError
@@ -170,52 +182,6 @@ def _resolve_design_root_for_write(
             f"{resolved_design_root} -- register_strategy_design must run first"
         )
     return design_root, resolved_design_root
-
-
-def _check_no_symlink_ancestor(target: Path, *, base: Path) -> None:
-    """Write-sandbox step 6 (design-slice4b-i.md): refuse to write
-    through any EXISTING directory component between `base` (the write
-    base, `Experts/`) and `target`'s own parent -- INCLUDING `base`
-    itself -- defense in depth over step 5's realpath-containment
-    check, which already catches a symlink that currently resolves
-    OUTSIDE `base`. This closes the complementary case: a symlink that
-    (as of this check) resolves INSIDE `base` is still refused, since
-    its target could be swapped out from under a later write (TOCTOU).
-
-    R2-D (WARNING, design-round2.md § R2-D), two fixes in this one
-    helper:
-
-    1. `_is_symlink_or_junction()` (`rtb.flow.workspace_paths`) replaces
-       a bare `os.path.islink()` at both call sites below -- a Windows
-       junction is blind to `islink()` and needs no elevated privilege
-       to create on this project's actual deployment platform.
-    2. The ancestor-loop's link test used to run ONLY when `current.
-       exists()` -- but `Path.exists()` FOLLOWS a symlink/junction, so a
-       DANGLING one (its target does not currently exist) made `exists()`
-       return `False` and short-circuited the link test entirely,
-       silently passing through the EXACT TOCTOU case this loop exists
-       to catch (a link that could be swapped to point somewhere
-       dangerous later, after this check runs). The link test now runs
-       UNCONDITIONALLY, first -- `_is_symlink_or_junction()` handles a
-       nonexistent/dangling path safely (it returns `False` for a path
-       that is neither, existent or not).
-
-    Residual TOCTOU, explicitly OUT of this tool's threat model: a
-    concurrent local-filesystem actor could still swap a path component
-    between THIS inspection and the later write. This tool takes plain
-    path strings, not open file descriptors, so a full O_NOFOLLOW
-    atomic-write rewrite is deliberately not attempted here -- a local
-    process able to race a filesystem component swap already has local
-    write access to this machine and is not the threat this sandbox
-    defends against (design-slice4b-i.md § "Threat Matrix")."""
-    if _is_symlink_or_junction(base):
-        raise WorkspacePathError(f"refusing to write under symlinked write base {base}")
-    relative_parts = target.relative_to(base).parts[:-1]
-    current = base
-    for part in relative_parts:
-        current = current / part
-        if _is_symlink_or_junction(current):
-            raise WorkspacePathError(f"refusing to write through symlink ancestor {current}")
 
 
 def _prior_attempt_payload(record: PriorAttemptRecord) -> dict[str, object]:
@@ -287,7 +253,20 @@ def register_strategy_design(
        so no authored content could exist to destroy.
     5. `scaffold_project()` -- idempotent, byte-deterministic. Raises
        `KernelIntegrityError`/`ProjectLayoutError` fail-closed; nothing
-       is drafted if this step fails.
+       is drafted if this step fails. `ProjectLayoutError` here is
+       DELIBERATELY NOT rewrapped as this module's own `WorkspacePathError`
+       (round 3, cross-agent Judgment Day, parent-verification follow-up,
+       design.md § D4 correction) even though every OTHER path-shape
+       refusal in this module raises `WorkspacePathError` -- this was
+       already the documented contract before that round (an unsafe
+       `candidate_id` shape or a missing kernel file already raised
+       `ProjectLayoutError` through this exact call path); the C3 fix
+       (a junctioned `workspace_root`) only adds ONE MORE trigger for
+       the SAME pre-existing, already-propagating exception type, never a
+       new undocumented one. The MCP boundary (`rtb.mcp.authoring`)
+       already catches the broad `FlowError` ancestor both error types
+       share, not `WorkspacePathError` specifically, so no raw exception
+       ever crosses regardless of which of the two types fires.
     6. `StrategyDesignRepository(conn).prior_attempts_for(fingerprint)` --
        read-only, BEFORE the draft insert below (Slice 5, self-exclusion
        by ordering).
@@ -495,7 +474,7 @@ def write_project_file(
 
     if _is_symlink_or_junction(target):
         raise WorkspacePathError(f"refusing to write through symlink target {target}")
-    _check_no_symlink_ancestor(target, base=write_base)
+    _check_no_symlink_ancestor(target, base=write_base, error_type=WorkspacePathError)
 
     # Kernel-integrity guard (belt-and-braces, step 7): structurally
     # unreachable already since write_base is Experts/ (a sibling of

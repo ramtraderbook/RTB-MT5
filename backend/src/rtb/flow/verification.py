@@ -69,7 +69,6 @@ from pathlib import Path
 
 from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.manifest import hash_ea_source, validate_code_sha256
-from rtb.flow.authoring import _check_no_symlink_ancestor
 from rtb.flow.deps import CompileProjectFn, DiagnosticBacktestFn, SmokeBacktestFn
 from rtb.flow.diagnostics import extract_signal_evals, parse_diagnostic_log
 from rtb.flow.errors import (
@@ -92,7 +91,11 @@ from rtb.flow.minting import mint_generated_candidate
 from rtb.flow.models import StrategyDesign
 from rtb.flow.semantics import SemanticOutcome, evaluate_semantics
 from rtb.flow.staticcheck import run_static_checks
-from rtb.flow.workspace_paths import _is_symlink_or_junction, reject_symlinked_design_root
+from rtb.flow.workspace_paths import (
+    _check_no_symlink_ancestor,
+    _is_symlink_or_junction,
+    reject_symlinked_design_root,
+)
 from rtb.storage.campaigns import Campaign, CampaignRepository
 from rtb.storage.strategy_designs import StrategyDesignRecord, StrategyDesignRepository
 from rtb.tester.errors import CompileError, CompileLaunchError
@@ -376,6 +379,40 @@ def _read_compile_receipt(design_root: Path, design_id: str, strategy_id: str) -
     return value
 
 
+def _require_fresh_receipt(
+    design_root: Path, design_id: str, strategy_id: str, mq5_path: Path, ex5_path: Path
+) -> None:
+    """D3 (design.md § "close the channel: receipt-gate the verify
+    tools", scope extension): `verify_smoke`/`verify_semantic` used to
+    gate ONLY on the `.ex5` artifact's presence and symlink-ness, with no
+    compile-receipt check at all -- unlike `freeze_and_mint`, which is
+    already receipt-bound and therefore safe. C2's own fix (`rtb.flow.
+    generation`) quarantines a ghost `.ex5` left behind by an aborted
+    generation attempt, but that closes today's KNOWN exits; a `.ex5`
+    with no receipt binding it to the `.mq5` sitting beside it is not
+    verifiable evidence, whatever produced it -- receipt-gating closes
+    the whole CLASS instead ("close the channel, not the spelling", the
+    same lesson the `JOURNAL_WRITE_BYPASS` round already established).
+
+    Reuses the SAME receipt-read + current-hash comparison `freeze_and_
+    mint` already performs, deliberately not a second check shape --
+    raises `StaleCompiledArtifactError` (via `_stale_receipt`) when the
+    receipt is missing/malformed/mismatched, exactly like `freeze_and_
+    mint`'s own guard."""
+    receipt = _read_compile_receipt(design_root, design_id, strategy_id)
+    current_source_sha256 = hash_ea_source(mq5_path)
+    current_ex5_sha256 = _hash_ex5(ex5_path)
+    if (
+        receipt["source_sha256"] != current_source_sha256
+        or receipt["ex5_sha256"] != current_ex5_sha256
+    ):
+        raise _stale_receipt(
+            "trusted compile receipt does not match the current source and binary -- this "
+            "compiled artifact was never bound to a receipted compile_project run, or the "
+            "source/binary changed since"
+        )
+
+
 def _read_kernel_version_from_workspace(design_root: Path) -> str:
     """Read `RTB_KERNEL_VERSION` from the WORKSPACE'S OWN copied
     `Include/RTB/StrategyContext.mqh` -- what the compiled `.ex5` was
@@ -534,16 +571,19 @@ def verify_compile(
     # could redirect every read below to arbitrary content outside the
     # containment boundary this module's docstring claims to enforce,
     # with every leaf-only check still reading green (the leaf NAME it
-    # resolves to is not itself a symlink). Reuses `rtb.flow.authoring.
-    # _check_no_symlink_ancestor()` rather than a second implementation
-    # (its `(target, *, base)` signature already fits this exact need,
+    # resolves to is not itself a symlink). Reuses `rtb.flow.
+    # workspace_paths._check_no_symlink_ancestor()` (D4: moved there from
+    # `rtb.flow.authoring`, its original home, so `rtb.flow.generation`
+    # can share the SAME implementation too) rather than a second
+    # implementation (its `(target, *, base, error_type)` signature already
+    # fits this exact need,
     # and it already raises the SAME `WorkspacePathError` this module's
     # own containment checks use elsewhere -- see this module's own
     # docstring, "WorkspacePathError ... covers that escape case here
     # too") -- walks every directory component from `design_root` down
     # to `mq5_path`'s own parent, refusing if any of them (including
     # `design_root` itself) is a symlink.
-    _check_no_symlink_ancestor(mq5_path, base=design_root)
+    _check_no_symlink_ancestor(mq5_path, base=design_root, error_type=WorkspacePathError)
 
     kernel_root_path = Path(workspace.kernel_root)
     kernel_hashes = _kernel_hashes(kernel_root_path)
@@ -578,7 +618,7 @@ def verify_compile(
     # `ex5_path` shares the SAME `design_root / "Experts"` parent, so the
     # identical ancestor-symlink vector applies to the just-compiled
     # output.
-    _check_no_symlink_ancestor(ex5_path, base=design_root)
+    _check_no_symlink_ancestor(ex5_path, base=design_root, error_type=WorkspacePathError)
     post_compile_source_sha256 = hash_ea_source(mq5_path)
     if post_compile_source_sha256 != pre_compile_source_sha256:
         raise StaleCompiledArtifactError(
@@ -625,7 +665,7 @@ def verify_static(workspace: VerificationWorkspace, *, design_id: str) -> dict[s
         )
     # D2 -- see `verify_compile`'s identical check for the full
     # rationale.
-    _check_no_symlink_ancestor(mq5_path, base=design_root)
+    _check_no_symlink_ancestor(mq5_path, base=design_root, error_type=WorkspacePathError)
 
     kernel_root_path = Path(workspace.kernel_root)
     kernel_hashes = _kernel_hashes(kernel_root_path)
@@ -661,7 +701,7 @@ def verify_smoke(
     `freeze_and_mint` did). Returns `{passed, trades, messages}` as
     data."""
     _record, design = _load_design(workspace.conn, design_id)
-    _mq5_path, ex5_path, design_root = _resolve_artifact_paths(
+    mq5_path, ex5_path, design_root = _resolve_artifact_paths(
         workspace.workspace_root, design_id, design.strategy_id
     )
     # Audit finding F7 (Judgment Day round 2): `is_file()` alone FOLLOWS a
@@ -675,7 +715,10 @@ def verify_smoke(
         )
     # D2 -- see `verify_compile`'s identical check for the full
     # rationale.
-    _check_no_symlink_ancestor(ex5_path, base=design_root)
+    _check_no_symlink_ancestor(ex5_path, base=design_root, error_type=WorkspacePathError)
+    # D3 (design.md § "close the channel: receipt-gate the verify
+    # tools") -- see `_require_fresh_receipt`'s own docstring.
+    _require_fresh_receipt(design_root, design_id, design.strategy_id, mq5_path, ex5_path)
 
     kernel_root_path = Path(workspace.kernel_root)
     kernel_hashes = _kernel_hashes(kernel_root_path)
@@ -713,7 +756,7 @@ def verify_semantic(
     propagates unchanged; the MCP adapter maps it to a structured error
     result. Returns the `SemanticEvaluation` verdict as data."""
     _record, design = _load_design(workspace.conn, design_id)
-    _mq5_path, ex5_path, design_root = _resolve_artifact_paths(
+    mq5_path, ex5_path, design_root = _resolve_artifact_paths(
         workspace.workspace_root, design_id, design.strategy_id
     )
     # Audit finding F7 (Judgment Day round 2): `is_file()` alone FOLLOWS a
@@ -727,7 +770,10 @@ def verify_semantic(
         )
     # D2 -- see `verify_compile`'s identical check for the full
     # rationale.
-    _check_no_symlink_ancestor(ex5_path, base=design_root)
+    _check_no_symlink_ancestor(ex5_path, base=design_root, error_type=WorkspacePathError)
+    # D3 (design.md § "close the channel: receipt-gate the verify
+    # tools") -- see `_require_fresh_receipt`'s own docstring.
+    _require_fresh_receipt(design_root, design_id, design.strategy_id, mq5_path, ex5_path)
 
     kernel_root_path = Path(workspace.kernel_root)
     kernel_hashes = _kernel_hashes(kernel_root_path)
@@ -817,7 +863,7 @@ def freeze_and_mint(
     # rationale. This is the MINT boundary -- the one place a digest
     # becomes a minted candidate's provenance -- so the ancestor check
     # applies here before either path is ever hashed.
-    _check_no_symlink_ancestor(mq5_path, base=design_root)
+    _check_no_symlink_ancestor(mq5_path, base=design_root, error_type=WorkspacePathError)
     # Audit finding G5.2/F7: the SAME symlink refusal the `.mq5` check
     # above and every other verify entry point applies. This is the mint
     # boundary -- the one place a digest becomes a minted candidate's
@@ -828,7 +874,7 @@ def freeze_and_mint(
             f"compiled artifact {ex5_path} does not exist, or is a symlink (refused), for "
             f"design_id {design_id!r} -- compile_project must run first"
         )
-    _check_no_symlink_ancestor(ex5_path, base=design_root)
+    _check_no_symlink_ancestor(ex5_path, base=design_root, error_type=WorkspacePathError)
 
     receipt = _read_compile_receipt(design_root, design_id, design.strategy_id)
     current_source_sha256 = hash_ea_source(mq5_path)
