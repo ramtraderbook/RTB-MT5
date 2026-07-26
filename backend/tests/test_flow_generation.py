@@ -57,7 +57,7 @@ _KERNEL_VERSION = read_kernel_version()
 
 _DEFAULT_DIAGNOSTIC_LOG = (
     f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;signal=none;"
-    "own_count=0;max_positions=1;lot=0.00"
+    "own_count=0;max_positions=1;lot=0.00;end=1"
 )
 
 
@@ -194,6 +194,13 @@ def _make_signal_eval_line(
     )
     for key, value in (conditions or {}).items():
         payload += f";{key}={value}"
+    # G2.2 (`rtb.flow.diagnostics` wire-format bump, `RTB_KERNEL_VERSION`
+    # 1.1.0 -> 1.2.0): every emitted line now MUST carry the trailing
+    # `end=1` sentinel as its last `;`-delimited segment, or
+    # `parse_diagnostic_log()` raises `DiagnosticParseError` -- this fake
+    # line-builder mirrors what the real `Signal_Log()` kernel helper
+    # appends to every line it emits.
+    payload += ";end=1"
     return f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|{payload}"
 
 

@@ -27,7 +27,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from rtb.flow.models import PositionSizingMode, StrategyDesign, TraceabilityEntry
+from rtb.flow.models import EvaluationTiming, PositionSizingMode, StrategyDesign, TraceabilityEntry
 from rtb.flow.semantics import (
     ANTI_LOOKAHEAD_VIOLATION_PREFIX,
     RISK_SIZING_VIOLATION_PREFIX,
@@ -81,7 +81,16 @@ def _entry_exit_record_ids(evaluation: SemanticEvaluation) -> tuple[int, ...]:
 
 
 def _risk_record_ids(evaluation: SemanticEvaluation) -> tuple[int, ...]:
-    return tuple(record.sequence for record in evaluation.records if record.lot > 0.0)
+    # Audit finding G3.2: MUST agree with `rtb.flow.semantics.
+    # _check_risk_sizing()`'s own gating predicate (`lot == 0.0` is
+    # skipped, every other lot -- including a NEGATIVE one -- is
+    # evaluated). This filtered on `lot > 0.0` until this fix, so a run
+    # whose only non-zero lots were negative was `REFUTED` by the
+    # evaluator (G2.5: a negative lot is always a structural violation)
+    # while this row's `verification_record_ids` stayed empty and its
+    # `semantic_verdict` read `NOT_CHECKED` -- claiming the check never
+    # ran when it in fact ran and refuted the design.
+    return tuple(record.sequence for record in evaluation.records if record.lot != 0.0)
 
 
 def _all_record_ids(evaluation: SemanticEvaluation) -> tuple[int, ...]:
@@ -93,9 +102,23 @@ def _risk_semantic_verdict(design: StrategyDesign, evaluation: SemanticEvaluatio
     check SPECIFICALLY (design § "Traceability", risk row) -- not the
     whole-design `SemanticOutcome`. `NOT_CHECKED` when there is nothing
     for the check to have evaluated: a `fixed_cash_risk` design with
-    neither `min_lot` nor `max_lot` declared, or zero `lot > 0` records
-    observed."""
+    neither `min_lot` nor `max_lot` declared, or zero `lot != 0` records
+    observed.
+
+    The REFUTED check runs FIRST, before either `NOT_CHECKED` short-
+    circuit (fix accompanying G3.2/G2.5): `rtb.flow.semantics.
+    _check_risk_sizing()` flags a NEGATIVE lot as a violation
+    UNCONDITIONALLY, even for a `fixed_cash_risk` design with neither
+    bound declared (G2.5) -- so "no bounds declared" can no longer be
+    trusted to mean "the evaluator found nothing to flag here". Checking
+    REFUTED first keeps this row from claiming `NOT_CHECKED` on exactly
+    the case G2.5 exists to catch."""
     risk = design.risk
+    if any(
+        message.startswith(RISK_SIZING_VIOLATION_PREFIX)
+        for message in evaluation.structural_violations
+    ):
+        return "REFUTED"
     if (
         risk.mode is PositionSizingMode.FIXED_CASH_RISK
         and risk.min_lot is None
@@ -104,11 +127,6 @@ def _risk_semantic_verdict(design: StrategyDesign, evaluation: SemanticEvaluatio
         return "NOT_CHECKED"
     if not _risk_record_ids(evaluation):
         return "NOT_CHECKED"
-    if any(
-        message.startswith(RISK_SIZING_VIOLATION_PREFIX)
-        for message in evaluation.structural_violations
-    ):
-        return "REFUTED"
     return "VERIFIED"
 
 
@@ -196,7 +214,7 @@ def build_traceability_entries(
             code_ref="risk",
             evidence=(
                 f"{risk_verdict}: risk.mode={design.risk.mode.value}; {len(risk_ids)} "
-                "SIGNAL_EVAL record(s) with lot > 0 observed"
+                "SIGNAL_EVAL record(s) with lot != 0 observed"
             ),
             static_check_codes=None,
             semantic_verdict=risk_verdict,
@@ -205,7 +223,23 @@ def build_traceability_entries(
     )
 
     all_ids = _all_record_ids(semantic_evaluation)
-    newbar_gate_codes = _passing_codes(static_report, (_NEWBAR_GATE_CODE,))
+    # Audit finding G3.3: `staticcheck._check_newbar_gate()` returns
+    # immediately, WITHOUT evaluating anything, whenever
+    # `design.execution.evaluate_on != closed_bar` -- it never emits a
+    # FAIL finding in that case, but not because the design passed the
+    # check; the check never ran at all. `_passing_codes()` alone cannot
+    # tell "ran and passed" apart from "never ran" (both look like "no
+    # FAIL finding present"), so reporting `NEWBAR_GATE_MISSING` as
+    # passing here unconditionally would contradict `semantics.py`'s own
+    # "absence of counter-evidence is never treated as evidence"
+    # discipline, AND would disagree with `execution_verdict` below,
+    # which already correctly reports `NOT_CHECKED` for exactly this
+    # case. `None` (never "passing empty") mirrors the risk row's own
+    # "nothing to report" convention a few lines above.
+    newbar_gate_applicable = design.execution.evaluate_on is EvaluationTiming.CLOSED_BAR
+    newbar_gate_codes = (
+        _passing_codes(static_report, (_NEWBAR_GATE_CODE,)) if newbar_gate_applicable else None
+    )
     execution_verdict = _anti_lookahead_semantic_verdict(design, semantic_evaluation)
     entries.append(
         TraceabilityEntry(

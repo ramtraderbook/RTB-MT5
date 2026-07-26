@@ -318,6 +318,60 @@ class TestRiskSizingStructuralCheck:
             "risk-sizing consistency" in message for message in evaluation.structural_violations
         )
 
+    def test_negative_lot_with_no_declared_bounds_is_still_a_violation(self) -> None:
+        """Vector (audit finding G2.5): a `fixed_cash_risk` design with
+        NEITHER `min_lot` NOR `max_lot` declared previously let
+        `lot=-0.5` through with no violation at all -- the check skipped
+        only `lot == 0.0`, and neither declared bound existed to catch a
+        negative value. A negative trade volume is never executable
+        regardless of what bounds a design happened to declare, so this
+        must now be `REFUTED` independent of the (absent) bounds."""
+        design = _design(
+            risk=PositionSizing(mode=PositionSizingMode.FIXED_CASH_RISK, risk_per_trade=100.0)
+        )
+        records = (_record(lot=-0.5),)
+
+        evaluation = evaluate_semantics(design, records)
+
+        assert evaluation.outcome is SemanticOutcome.REFUTED
+        assert any(
+            "risk-sizing consistency" in message for message in evaluation.structural_violations
+        )
+
+    def test_negative_lot_with_declared_bounds_is_still_a_violation(self) -> None:
+        """Control: the same negative lot WITH bounds declared was
+        already `REFUTED` before this fix (it fails the `min_lot`
+        comparison) -- must keep behaving identically now that the
+        explicit negative-lot guard also runs."""
+        design = _design(
+            risk=PositionSizing(
+                mode=PositionSizingMode.FIXED_CASH_RISK, risk_per_trade=100.0, min_lot=0.05
+            )
+        )
+        records = (_record(lot=-0.5),)
+
+        evaluation = evaluate_semantics(design, records)
+
+        assert evaluation.outcome is SemanticOutcome.REFUTED
+        assert any(
+            "risk-sizing consistency" in message for message in evaluation.structural_violations
+        )
+
+    def test_lot_zero_stays_legal_even_though_negative_lot_is_not(self) -> None:
+        """Control: `lot == 0.0` (the kernel's do-not-trade sentinel)
+        must stay legal -- the new negative-lot guard must not
+        accidentally widen to also flag zero."""
+        design = _design(
+            risk=PositionSizing(mode=PositionSizingMode.FIXED_CASH_RISK, risk_per_trade=100.0)
+        )
+        records = (_record(lot=0.0),)
+
+        evaluation = evaluate_semantics(design, records)
+
+        assert not any(
+            "risk-sizing consistency" in message for message in evaluation.structural_violations
+        )
+
 
 class TestConditionToleranceBoundary:
     def test_just_inside_absolute_tolerance_matches(self) -> None:
@@ -335,16 +389,22 @@ class TestConditionToleranceBoundary:
         assert evaluation.example_verdicts["ex1"] is ExampleVerdict.NOT_OBSERVED
 
     def test_just_inside_relative_tolerance_matches(self) -> None:
+        # Audit finding G2.4 recalibration: `_CONDITION_RELATIVE_TOLERANCE`
+        # is now 0.5% (was 1%), so at `expected=100.0` the (pre-ceiling)
+        # relative term is `0.5`, not `1.0` -- these boundary values move
+        # with it. `100.0` stays well under the ceiling's new `200.0`
+        # engagement point (see `TestConditionToleranceIsBounded` below),
+        # so this exercises the plain relative term, unclamped.
         example = _example(conditions={"rsi": 100.0}, expected_long_signal=True)
         design = _design(acceptance_examples=(example,))
-        records = (_record(conditions={"rsi": 100.9}, signal=SignalDecision.LONG),)
+        records = (_record(conditions={"rsi": 100.49}, signal=SignalDecision.LONG),)
         evaluation = evaluate_semantics(design, records)
         assert evaluation.example_verdicts["ex1"] is ExampleVerdict.VERIFIED
 
     def test_just_outside_relative_tolerance_does_not_match(self) -> None:
         example = _example(conditions={"rsi": 100.0}, expected_long_signal=True)
         design = _design(acceptance_examples=(example,))
-        records = (_record(conditions={"rsi": 101.5}, signal=SignalDecision.SHORT),)
+        records = (_record(conditions={"rsi": 100.51}, signal=SignalDecision.SHORT),)
         evaluation = evaluate_semantics(design, records)
         assert evaluation.example_verdicts["ex1"] is ExampleVerdict.NOT_OBSERVED
 
@@ -428,13 +488,129 @@ class TestConditionToleranceIsBounded:
 
         assert evaluation.example_verdicts["ex1"] is ExampleVerdict.NOT_OBSERVED
 
-    def test_oscillator_scale_reading_inside_the_ceiling_still_matches(self) -> None:
+    def test_large_scale_reading_at_the_ceiling_engagement_point_still_matches(self) -> None:
         """The ceiling is expressed in the units the tolerance was
-        designed for -- one whole unit of a 0-100 oscillator -- so the
-        readings it was built to accept keep matching."""
-        example = _example(conditions={"rsi": 100.0}, expected_long_signal=True)
+        designed for -- one whole unit -- so a reading right at the
+        point the ceiling first engages still matches. Recalibrated for
+        audit finding G2.4: with `_CONDITION_RELATIVE_TOLERANCE` at 0.5%
+        (was 1%), the ceiling now first engages at `expected == 200`
+        (`0.005 * 200 == 1.0`), not `100` -- a bounded 0-100 oscillator
+        (RSI/Stochastic/MFI/Williams %R) never reaches this point at all
+        any more (see `TestOscillatorScaleStaysUsableAfterTightening`
+        below); this test demonstrates the ceiling itself still exists
+        for a larger-scale reading (e.g. an index level)."""
+        example = _example(conditions={"index_level": 200.0}, expected_long_signal=True)
         design = _design(acceptance_examples=(example,))
-        records = (_record(conditions={"rsi": 100.9}, signal=SignalDecision.LONG),)
+        records = (_record(conditions={"index_level": 200.9}, signal=SignalDecision.LONG),)
+
+        evaluation = evaluate_semantics(design, records)
+
+        assert evaluation.example_verdicts["ex1"] is ExampleVerdict.VERIFIED
+
+
+class TestFxScaleTolerancePlausibilityFixRound:
+    """Audit finding G2.4: at the OLD 1% default, an FX-scale price
+    condition matched ANY reading within roughly 100 pips of it -- wide
+    enough that a genuinely WRONG condition (a full "big figure" away)
+    was read as a match. Fixed by tightening the DEFAULT relative term
+    to 0.5% and, separately, letting a design state an EXPLICIT
+    per-condition-key tolerance (`AcceptanceExample.condition_tolerances`)
+    when it needs a precision the default cannot safely guess."""
+
+    def test_vector_hundred_pip_miss_no_longer_matches_at_the_default_tolerance(self) -> None:
+        """Vector: `expected=1.085`, `actual=1.095` -- today (pre-fix)
+        this returned `True` (old tolerance 0.01085 > the 0.01 gap); with
+        the tightened 0.5% default (tolerance 0.005425) it must not."""
+        example = _example(conditions={"close": 1.085}, expected_long_signal=True)
+        design = _design(acceptance_examples=(example,))
+        records = (_record(conditions={"close": 1.095}, signal=SignalDecision.LONG),)
+
+        evaluation = evaluate_semantics(design, records)
+
+        assert evaluation.example_verdicts["ex1"] is ExampleVerdict.NOT_OBSERVED
+
+    def test_control_oscillator_scale_claim_still_usable_at_the_tightened_default(self) -> None:
+        """Control: `expected=70`, `actual=70.1` (about one tenth of an
+        oscillator unit away) must keep matching at the new 0.5%
+        default -- tightening the FX-scale default must never make a
+        legitimate oscillator-scale claim unusable."""
+        example = _example(conditions={"rsi": 70.0}, expected_long_signal=True)
+        design = _design(acceptance_examples=(example,))
+        records = (_record(conditions={"rsi": 70.1}, signal=SignalDecision.LONG),)
+
+        evaluation = evaluate_semantics(design, records)
+
+        assert evaluation.example_verdicts["ex1"] is ExampleVerdict.VERIFIED
+
+    def test_control_expected_zero_stays_strict(self) -> None:
+        """Control: `expected == 0` must stay strict (the relative term
+        is itself `0` there -- only the absolute floor governs, tested
+        directly in `TestConditionToleranceBoundary` above; this pins
+        the same guarantee through a `condition_tolerances`-free
+        acceptance example, the ordinary/default path)."""
+        example = _example(conditions={"macd_hist": 0.0}, expected_long_signal=True)
+        design = _design(acceptance_examples=(example,))
+        records = (_record(conditions={"macd_hist": 0.5}, signal=SignalDecision.LONG),)
+
+        evaluation = evaluate_semantics(design, records)
+
+        assert evaluation.example_verdicts["ex1"] is ExampleVerdict.NOT_OBSERVED
+
+    def test_explicit_condition_tolerance_overrides_the_default_to_permit_a_wider_match(
+        self,
+    ) -> None:
+        """A design that KNOWS its own claim carries a wider precision
+        than the 0.5% default states so explicitly, rather than the
+        module guessing wrong in either direction."""
+        example = _example(
+            conditions={"close": 1.085},
+            expected_long_signal=True,
+            condition_tolerances={"close": 0.02},
+        )
+        design = _design(acceptance_examples=(example,))
+        # 0.01 away -- would NOT match at the tightened 0.5% default
+        # (see the vector test above), but DOES match once the design
+        # explicitly states it means +/-0.02 by "around 1.085".
+        records = (_record(conditions={"close": 1.095}, signal=SignalDecision.LONG),)
+
+        evaluation = evaluate_semantics(design, records)
+
+        assert evaluation.example_verdicts["ex1"] is ExampleVerdict.VERIFIED
+
+    def test_explicit_condition_tolerance_overrides_the_default_to_require_tighter_precision(
+        self,
+    ) -> None:
+        """The reverse: a design can also state it needs TIGHTER
+        precision than the default would grant."""
+        example = _example(
+            conditions={"rsi": 70.0},
+            expected_long_signal=True,
+            condition_tolerances={"rsi": 0.01},
+        )
+        design = _design(acceptance_examples=(example,))
+        # 0.1 away -- MATCHES at the ordinary 0.5% default (see the
+        # control test above), but must NOT once this example demands
+        # +/-0.01 precision explicitly.
+        records = (_record(conditions={"rsi": 70.1}, signal=SignalDecision.LONG),)
+
+        evaluation = evaluate_semantics(design, records)
+
+        assert evaluation.example_verdicts["ex1"] is ExampleVerdict.NOT_OBSERVED
+
+    def test_explicit_condition_tolerance_still_floored_at_the_absolute_tolerance(self) -> None:
+        """A design cannot request a strictly-zero-width comparison --
+        `rtb.flow.semantics` still floors an explicit tolerance at
+        `_CONDITION_ABSOLUTE_TOLERANCE` (1e-6), because float
+        non-determinism across a real backtest run would otherwise turn
+        an exact-equality request into a spurious refutation on every
+        replay."""
+        example = _example(
+            conditions={"rsi": 70.0},
+            expected_long_signal=True,
+            condition_tolerances={"rsi": 0.0000001},  # narrower than the 1e-6 floor
+        )
+        design = _design(acceptance_examples=(example,))
+        records = (_record(conditions={"rsi": 70.0000005}, signal=SignalDecision.LONG),)
 
         evaluation = evaluate_semantics(design, records)
 

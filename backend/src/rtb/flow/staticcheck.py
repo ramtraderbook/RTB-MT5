@@ -59,8 +59,8 @@ other layers is optional just because this one exists.
 
 Where a construct cannot be RESOLVED soundly by text analysis, this
 module's consistent answer is to BAN the construct rather than to
-approximate a preprocessor and hope. Four such bans exist, each closing
-a vector that was demonstrated to pass every other check:
+approximate a preprocessor and hope. Several such bans exist, each
+closing a vector that was demonstrated to pass every other check:
 
 - `_check_function_macro_define` — a function-like `#define NAME(...)`
   can wrap any call shape behind a call site that never spells it. A
@@ -73,13 +73,31 @@ a vector that was demonstrated to pass every other check:
 - `_check_line_continuation` — a backslash line-splice, which joins two
   physical lines before any line-oriented pattern here reads them. It
   can split a forbidden identifier in half or carry a `#define`
-  replacement onto a line the directive scan never sees.
+  replacement onto a line the directive scan never sees. The same ban
+  also catches a splice hiding INSIDE a `//` line comment (audit finding
+  G4.3): the preprocessor still joins the lines before it recognises
+  `//` at all, so `_tokenize` preserves that one backslash instead of
+  blanking it, letting this same check catch it too.
 - `_check_kernel_includes` — any `#include` beyond the five audited
   kernel headers, at the exact canonical path. A generated project is
   ONE statically-analysed translation unit; a second file would reach
   the compiler unexamined, and a same-NAMED file at a different path
   would shadow the hash-pinned kernel (MQL5 resolves a quoted include
-  against the including file's own directory first).
+  against the including file's own directory first). Extended (audit
+  finding G1.3) to ban a macro-indirected `#include HELPER` outright too
+  — a text scanner cannot resolve what `HELPER` will expand to.
+- `_normalize_invisible_whitespace` (audit finding G1.1) — a directive
+  preceded by `\f`/`\v`/a BOM/another Unicode space-or-format character
+  is REAL whitespace to a C-family preprocessor and was invisible to
+  every anchored `^[ \t]*#...` pattern here. Rather than enumerate every
+  character a real lexer might treat as insignificant, this pass
+  normalizes every such character to a plain space (one-for-one, so no
+  offset shifts) and reports having done so as a FAIL finding.
+- `_check_unterminated_literal` (audit finding G1.2) — `_tokenize`
+  ending the file still inside a string/char literal or a block comment
+  blanks everything from the opening delimiter to EOF, hiding the whole
+  remainder of the file from every call-shape check; this is reported
+  rather than silently accepted.
 
 The last of those is reinforced structurally rather than only textually:
 `rtb.flow.authoring.write_project_file()` refuses to author anything but
@@ -96,6 +114,7 @@ correct, not vacuous).
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -134,6 +153,10 @@ class StaticCheckCode(StrEnum):
     BLOCKED_CAPABILITY = "BLOCKED_CAPABILITY"
     PARAM_UNREFERENCED = "PARAM_UNREFERENCED"
     MACRO_FUNCTION_DEFINE = "MACRO_FUNCTION_DEFINE"
+    SUSPICIOUS_WHITESPACE = "SUSPICIOUS_WHITESPACE"
+    UNTERMINATED_LITERAL = "UNTERMINATED_LITERAL"
+    MACRO_INCLUDE = "MACRO_INCLUDE"
+    TELEMETRY_FORGERY = "TELEMETRY_FORGERY"
 
 
 class StaticSeverity(StrEnum):
@@ -209,13 +232,14 @@ _KERNEL_INCLUDE_PATHS: tuple[str, ...] = tuple(
 # close. Only spaces/tabs are allowed in the gap -- never `\s`, which
 # would match a newline and let a `#` on one line bind to a directive
 # name on the next.
-_INCLUDE_DIRECTIVE_PATTERN = re.compile(r'#[ \t]*include[ \t]*"([^"]+)"')
-
-# Angle-bracket form (`#include <Foo.mqh>`) -- resolved against the
-# terminal's own shared Include tree, entirely outside this workspace
-# and therefore outside every integrity pin. Never permitted in
-# generated code; detected separately so the finding message can say so.
-_ANGLE_INCLUDE_DIRECTIVE_PATTERN = re.compile(r"#[ \t]*include[ \t]*<([^>]+)>")
+#
+# Only the DIRECTIVE HEAD is a compiled pattern now (G4.2/G1.3):
+# `_check_kernel_includes` matches this against `code_view` to find each
+# `#include`'s POSITION, then reads the operand's first character
+# directly to classify it as quoted/angle-bracket/neither -- see that
+# function's docstring for why the operand text itself is read back out
+# of `comment_free_view` rather than captured by this pattern.
+_INCLUDE_DIRECTIVE_HEAD_PATTERN = re.compile(r"#[ \t]*include\b[ \t]*")
 
 # A backslash immediately before a newline is a C/MQL5 line-splice: the
 # preprocessor joins the two physical lines BEFORE any of this module's
@@ -260,7 +284,45 @@ _CONDITIONAL_COMPILATION_PATTERN = re.compile(
     r"^[ \t]*#[ \t]*(if|ifdef|ifndef|elif|else|endif)\b", re.MULTILINE
 )
 
-_INPUT_DECL_PATTERN = re.compile(r"^[ \t]*input\s+(\w+)\s+(\w+)\s*=", re.MULTILINE)
+# G1.4/G4.1: every `input`/`sinput` declaration, wherever it sits on a
+# PHYSICAL line -- not just the first one, and not just at column 0.
+#
+# The original pattern was `^`-anchored under `re.MULTILINE`, so
+# `input int A = 1; input double B = 2.0;` on one line only ever yielded
+# `A` -- the second declaration was structurally invisible to every
+# downstream check keyed on `by_name`/`declared_names`, including
+# INPUT_EXTRA (an undeclared axis smuggled in this way never triggered
+# it). Dropping the `^` anchor in favour of `\binput\b`/`\bsinput\b` lets
+# `finditer` find every occurrence regardless of position on the line;
+# `finditer` never needs to consume through to a terminator to keep
+# scanning for the next one, so this is a pure widening, not a rewrite of
+# what "one declaration" means.
+#
+# `(?:static|const|extern)` (G4.1): MQL5 permits these modifiers between
+# `input`/`sinput` and the type (`input static int X = 5;`). The old
+# two-capture-group pattern read the FIRST word after `input` as the
+# type unconditionally, so a modifier was mis-read as the type and the
+# real type/name pair was missed entirely -- producing a spurious
+# INPUT_MISSING for a parameter that really was declared. Zero-or-more
+# repetition (`(?:...)*`) accepts any number of modifiers in any of the
+# three names, in whatever order/repetition the compiler itself accepts.
+#
+# The trailing lookahead `(?=[ \t]*(?:=|;))` (not a captured/consumed
+# terminator) requires the next non-blank token to be `=` or `;` without
+# actually consuming it -- this is what makes BOTH forms G1.4 documents
+# work: `input double InpBackdoor;` (bare `;`, no initializer, previously
+# invisible because the old pattern REQUIRED an `=`) and
+# `input int X = 10;` (initializer). It also naturally SKIPS the
+# `input group "Section Name";` pseudo-declaration without any special
+# case: `group` would have to be captured as the TYPE, then the pattern
+# demands a second `\w+` NAME token, but the next real token is a quoted
+# string (`"Section Name"`), which cannot satisfy `\w+` -- so the whole
+# match fails at that position and `group` is never mistaken for a type
+# or a name.
+_INPUT_DECL_PATTERN = re.compile(
+    r"\b(?:input|sinput)\b(?:[ \t]+(?:static|const|extern))*[ \t]+(\w+)[ \t]+(\w+)"
+    r"(?=[ \t]*(?:=|;))"
+)
 
 _MQL5_TYPE_BY_PARAMETER_TYPE = {
     ParameterType.INT: "int",
@@ -278,9 +340,7 @@ _POSITION_BYPASS_NAMES: tuple[str, ...] = (
     "PositionGetSymbol",
 )
 
-_POSITION_BYPASS_PATTERN = re.compile(
-    r"\b(?:" + "|".join(_POSITION_BYPASS_NAMES) + r")\s*\("
-)
+_POSITION_BYPASS_PATTERN = re.compile(r"\b(?:" + "|".join(_POSITION_BYPASS_NAMES) + r")\s*\(")
 
 # Bare (no trailing `(...)`) variant, used only by
 # `_check_define_alias()` -- the trade-bypass side has had a bare
@@ -303,6 +363,14 @@ _NEWBAR_GATE_PATTERN = re.compile(r"\bContext_IsNewBar\s*\(")
 # native (`iClose`/`iOpen`/`iHigh`/`iLow`/`iTime`/`iVolume`/`iBars`/
 # `iBarShift`/`iHighest`/`iLowest`/`iVolumeReal`/...) -- none of those
 # ever creates or needs an `IndicatorRelease()`-managed handle.
+#
+# `IndicatorCreate` (G1.5 hardening): the generic handle-returning
+# constructor was missing from this allowlist entirely, so
+# `_check_handle_release`'s `creation_count` stayed 0 for a design that
+# only ever used `IndicatorCreate(...)`, and the leak passed silently
+# (`creation_count == 0` short-circuits the whole check). There is no
+# `...OnArray` MQL4-style variant to add alongside it -- MQL5 has no such
+# functions at all; a prior audit pass claimed otherwise and was wrong.
 _INDICATOR_HANDLE_FUNCTIONS: tuple[str, ...] = (
     "iAC",
     "iAD",
@@ -326,6 +394,7 @@ _INDICATOR_HANDLE_FUNCTIONS: tuple[str, ...] = (
     "iFrAMA",
     "iGator",
     "iIchimoku",
+    "IndicatorCreate",
     "iBWMFI",
     "iMomentum",
     "iMFI",
@@ -349,11 +418,45 @@ _INDICATOR_HANDLE_CREATE_PATTERN = re.compile(
 )
 _INDICATOR_RELEASE_PATTERN = re.compile(r"\bIndicatorRelease\s*\(")
 
-_COPYBUFFER_STATEMENT_PATTERN = re.compile(r"^[ \t]*CopyBuffer\s*\(.*\)\s*;\s*$", re.MULTILINE)
+# G4.4: the argument list is matched with a scoped `(?s:...)` group so
+# `.` spans newlines ONLY inside the parentheses -- a bare `CopyBuffer(`
+# call whose argument list is wrapped onto a second physical line (a
+# purely cosmetic choice a generator or repair pass might make) used to
+# escape this check entirely, since `.` never matches `\n` by default
+# and the un-scoped pattern demanded the whole statement fit on one
+# line. The lazy `(?s:.*?)` stops at the FIRST `)` that is itself
+# followed by `;` and end-of-line, which is the call's own closing
+# parenthesis for every fixture and every real generated statement here
+# (argument expressions never contain a bare `;`); `^[ \t]*CopyBuffer`
+# still anchors to a line whose first token is the call itself, so a
+# CHECKED form (`if(CopyBuffer(...) < 0)`, `CopyBuffer` never being the
+# line's first token) keeps passing exactly as before, single-line or
+# multi-line.
+_COPYBUFFER_STATEMENT_PATTERN = re.compile(
+    r"^[ \t]*CopyBuffer\s*\((?s:.*?)\)\s*;\s*$", re.MULTILINE
+)
 
 _SECRET_LITERAL_PATTERN = re.compile(
     r"(?i)\b\w*(?:password|token|api[_-]?key|secret)\w*\s*=\s*\"[^\"]*\""
 )
+
+# G2.1: the `RTB|<version>|<event>|<payload>` diagnostic marker
+# (`SignalLogger.mqh`'s `Signal_Log`) is PRODUCED by the audited kernel
+# alone -- `Signal_Log(ctx, event, payload)` takes free-text `event`/
+# `payload` arguments and the kernel itself formats the `RTB|...` prefix
+# via `PrintFormat` (kernel text, never scanned here). A generated
+# `.mq5` therefore has NO legitimate reason to ever spell the marker
+# literally inside its own text: any occurrence inside a string literal
+# is definitionally an attempt to fabricate exactly the evidence Slice-3
+# semantic verification trusts (own signal/lot/ownership-count/indicator
+# readings) without ever executing the declared logic -- `Signal_Log` is
+# a thin wrapper, the marker itself is not a secret, so nothing stops a
+# generated EA from calling `Print`/`PrintFormat` directly with a
+# hand-written `"RTB|..."` string. Banned outright (this module's usual
+# answer) rather than attempting to distinguish a "legitimate" call site
+# from a forged one -- there is no legitimate one, since the real marker
+# never needs to appear as a literal in generated text at all.
+_TELEMETRY_MARKER_PATTERN = re.compile(r'"[^"]*RTB\|[^"]*"')
 
 _BLOCKED_WEBREQUEST_PATTERN = re.compile(r"\bWebRequest\s*\(")
 _BLOCKED_SOCKET_PATTERN = re.compile(r"\bSocket\w*\s*\(")
@@ -464,9 +567,7 @@ _TRADE_BYPASS_NAMES: tuple[str, ...] = (
     _ASSEMBLED_SELL_STOP_LIMIT,
 )
 
-_TRADE_BYPASS_PATTERN = re.compile(
-    r"(?:\.|\b)(?:" + "|".join(_TRADE_BYPASS_NAMES) + r")\s*\("
-)
+_TRADE_BYPASS_PATTERN = re.compile(r"(?:\.|\b)(?:" + "|".join(_TRADE_BYPASS_NAMES) + r")\s*\(")
 
 # Bare (no trailing `(...)`) variant of the same assembled name set --
 # used only by `_check_define_alias()`, since a `#define` replacement
@@ -558,9 +659,7 @@ _FUNCTION_MACRO_DEFINE_PATTERN = re.compile(r"^[ \t]*#[ \t]*define[ \t]+\w+\(", 
 # generated code. One balanced pair around a constant or a single
 # identifier cannot form a call: a call needs the parenthesis to FOLLOW
 # a name, and here it encloses one.
-_SAFE_MACRO_CONSTANT = (
-    r"(?:[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|\w+|\"[^\"]*\"|'[^']*')"
-)
+_SAFE_MACRO_CONSTANT = r"(?:[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|\w+|\"[^\"]*\"|'[^']*')"
 # Either a bare constant or exactly ONE balanced pair around it -- never
 # a stray `(` or `)`, which is the syntax fragment this rule exists to
 # refuse in the first place.
@@ -569,8 +668,107 @@ _SAFE_MACRO_REPLACEMENT_PATTERN = re.compile(
     re.ASCII,
 )
 
+# ---------------------------------------------------------------------
+# G1.1 -- invisible-whitespace normalization (runs BEFORE `_tokenize`).
+#
+# Every directive pattern in this module is anchored `^[ \t]*#`, which
+# only ever recognises the plain ASCII space and tab as "whitespace
+# before the directive". A C-style preprocessor recognises more: `\f`
+# (form feed, U+000C) and `\v` (vertical tab, U+000B) are ordinary
+# white-space characters to the compiler, and a leading BOM (U+FEFF,
+# `verification.py` reads the workspace copy with `encoding="utf-8"`,
+# not `utf-8-sig`, so the byte sequence survives into the text this
+# module analyses) is likewise skipped by a real preprocessor before the
+# first token. None of `^[ \t]*#`, `_CONDITIONAL_COMPILATION_PATTERN`,
+# `_IMPORT_DIRECTIVE_PATTERN`, or `_FUNCTION_MACRO_DEFINE_PATTERN` ever
+# recognised these -- a directive prefixed by one of them was a REAL
+# directive to the compiler and completely invisible to every anchored
+# check here (the concrete case that motivated this: `\f#if 0` /
+# `\f#endif` wrapping the five kernel includes reported a clean bill
+# while the compiler saw none of them).
+#
+# Resolving this soundly means enumerating every character a real
+# preprocessor treats as insignificant whitespace, which this module has
+# no authoritative source for beyond the ASCII forms and the BOM -- so,
+# consistent with the "ban outright rather than try to resolve"
+# discipline used for line continuations and function-like macros, this
+# pass NORMALIZES rather than silently accepts: every such character
+# (plus, defensively, any other Unicode "space separator" (`Zs`) or
+# "format" (`Cf`) character -- categories a real lexer could plausibly
+# treat as insignificant even though this module has no proof MQL5's
+# does) is replaced with a single plain space, ONE CHARACTER FOR ONE
+# CHARACTER so no line number or byte offset downstream ever shifts, and
+# a FAIL-severity finding is emitted naming the character and its line
+# so the substitution is never silent. `\n`/`\r` are excluded (handled
+# by `run_static_checks`'s own CRLF normalization and never whitespace
+# THIS pass needs to touch), and the plain ASCII space/tab are excluded
+# (they were never the problem -- `"  #define Fire OrderSend"` must
+# keep working exactly as it does today).
+_BOM = "\N{ZERO WIDTH NO-BREAK SPACE}"  # U+FEFF, the byte-order-mark codepoint
+_INVISIBLE_WHITESPACE_LITERALS: frozenset[str] = frozenset({"\x0b", "\x0c", _BOM})
 
-def _tokenize(source: str) -> tuple[str, str]:
+
+def _is_invisible_whitespace(ch: str) -> bool:
+    if ch in (" ", "\t", "\n", "\r"):
+        return False
+    if ch in _INVISIBLE_WHITESPACE_LITERALS:
+        return True
+    return unicodedata.category(ch) in ("Zs", "Cf")
+
+
+def _describe_whitespace_char(ch: str) -> str:
+    try:
+        name = unicodedata.name(ch)
+    except ValueError:
+        name = "UNNAMED CONTROL CHARACTER"
+    return f"{name} (U+{ord(ch):04X})"
+
+
+def _normalize_invisible_whitespace(source: str) -> tuple[str, tuple[tuple[int, str], ...]]:
+    """Replace every invisible-whitespace character in `source` with a
+    single plain space, one-for-one, and return the normalized text
+    alongside every `(line, character)` hit so the caller can raise
+    `SUSPICIOUS_WHITESPACE` findings. Must run BEFORE `_tokenize` (design
+    § "Static Validator" / G1.1): every downstream pattern is written
+    against plain ASCII space/tab, so a directive hidden behind one of
+    these characters must already read as ordinary whitespace by the
+    time `_tokenize` sees it."""
+    out: list[str] = []
+    hits: list[tuple[int, str]] = []
+    line = 1
+    for ch in source:
+        if ch == "\n":
+            out.append(ch)
+            line += 1
+            continue
+        if _is_invisible_whitespace(ch):
+            out.append(" ")
+            hits.append((line, ch))
+            continue
+        out.append(ch)
+    return "".join(out), tuple(hits)
+
+
+def _check_suspicious_whitespace(
+    whitespace_hits: tuple[tuple[int, str], ...],
+) -> list[StaticFinding]:
+    return [
+        StaticFinding(
+            code=StaticCheckCode.SUSPICIOUS_WHITESPACE,
+            severity=StaticSeverity.FAIL,
+            message=(
+                f"invisible whitespace character {_describe_whitespace_char(ch)} was "
+                "normalized to a plain space before analysis -- it is legal preprocessor "
+                "whitespace and can precede a directive '#' invisibly to every anchored "
+                "check in this module (design § G1.1)"
+            ),
+            line=line,
+        )
+        for line, ch in whitespace_hits
+    ]
+
+
+def _tokenize(source: str) -> tuple[str, str, str]:
     """ONE single-pass tokenizer (task 1) walking `source` exactly once,
     tracking exactly one of five states at a time -- `code`,
     `line_comment` (`//`), `block_comment` (`/* */`), `string`
@@ -585,6 +783,16 @@ def _tokenize(source: str) -> tuple[str, str]:
       VALUE (`_check_secret_literal`) or a directive's quoted/replacement
       text (`_check_kernel_includes`, the `#import` check inside
       `_check_blocked_capability`, `_check_define_alias`).
+    - `final_state` (G1.2): the state the tokenizer ended in. `run_static_
+      checks()` raises `UNTERMINATED_LITERAL` when this is `"string"`,
+      `"char"` or `"block_comment"` -- each means the source ran out
+      before a literal/comment closed, and every character from the
+      opening delimiter to EOF was blanked into `code_view` as a result,
+      making the whole remainder of the file invisible to every
+      call-shape check. `"line_comment"` is deliberately NOT one of
+      these: a trailing `//` comment with no final newline is ordinary,
+      well-formed MQL5 (a line comment is terminated by EOF exactly as
+      validly as by a newline), so ending there is not a defect.
 
     Critically, a `/*` or `//` seen WHILE `state == "string"` or
     `state == "char"` never opens a comment (a string like `"/*"` no
@@ -595,7 +803,23 @@ def _tokenize(source: str) -> tuple[str, str]:
     that literal early -- the two bugs the old two-pass
     `_strip_block_comments` + `_strip_line` implementation had, which
     let a generated `.mq5` hide a real trade-bypass call site behind a
-    comment-shaped string literal."""
+    comment-shaped string literal.
+
+    G4.3: a backslash immediately followed by a newline WHILE
+    `state == "line_comment"` is preserved literally in both views
+    (instead of being blanked like the rest of the comment's content).
+    The C/MQL5 preprocessor splices a backslash-terminated physical line
+    onto the next one BEFORE it ever recognizes `//` at all, so a line
+    comment ending in a trailing backslash does not really end at that
+    newline as far as the compiler is concerned -- but emulating true
+    splicing would mean treating the NEXT physical line as still-
+    commented code, which every other check in this module would then
+    need to special-case. Instead (this module's usual answer to a
+    construct it cannot soundly resolve) the construct is banned
+    outright: preserving the backslash is what lets
+    `_LINE_CONTINUATION_PATTERN` -- which already bans the same shape in
+    `state == "code"` -- catch this one too, with no new pattern or code
+    needed."""
     n = len(source)
     code_out: list[str] = []
     comment_free_out: list[str] = []
@@ -646,6 +870,15 @@ def _tokenize(source: str) -> tuple[str, str]:
             continue
 
         if state == "line_comment":
+            if ch == "\\" and i + 1 < n and source[i + 1] == "\n":
+                # G4.3 -- see this function's docstring: preserve the
+                # splice literally so `_LINE_CONTINUATION_PATTERN` sees
+                # it, instead of blanking it like the rest of the
+                # comment.
+                code_out.append("\\")
+                comment_free_out.append("\\")
+                i += 1
+                continue
             code_out.append(" ")
             comment_free_out.append(" ")
             i += 1
@@ -687,24 +920,76 @@ def _tokenize(source: str) -> tuple[str, str]:
         # Unreachable -- every state above is handled.
         i += 1
 
-    return "".join(code_out), "".join(comment_free_out)
+    return "".join(code_out), "".join(comment_free_out), state
 
 
 def _line_of(text: str, position: int) -> int:
     return text.count("\n", 0, position) + 1
 
 
-def _check_kernel_includes(comment_free_view: str) -> list[StaticFinding]:
+# G1.2: which terminal tokenizer states mean "ran off the end of the
+# file without closing" -- see `_tokenize`'s docstring for why
+# `"line_comment"` is excluded (EOF is a perfectly valid way to end one).
+_UNTERMINATED_STATES: frozenset[str] = frozenset({"string", "char", "block_comment"})
+
+_UNTERMINATED_STATE_LABELS: dict[str, str] = {
+    "string": 'a string literal (")',
+    "char": "a char literal (')",
+    "block_comment": "a block comment (/* */)",
+}
+
+
+def _check_unterminated_literal(final_state: str, source: str) -> list[StaticFinding]:
+    """G1.2: `_tokenize` entering `state == "string"` (or `"char"`/
+    `"block_comment"`) on an opening delimiter and never finding a
+    matching close means every character from that delimiter to EOF was
+    blanked into `code_view` -- the whole remainder of the generated
+    file becomes invisible to every call-shape check this module runs
+    (TRADE_BYPASS and POSITION_BYPASS included), letting a trailing
+    trade-mutation or position-query call sail through unseen. Reported
+    against the LAST line of the (already CRLF-normalized) source, since
+    that is where the unterminated construct's absence-of-a-close is
+    discovered."""
+    if final_state not in _UNTERMINATED_STATES:
+        return []
+    return [
+        StaticFinding(
+            code=StaticCheckCode.UNTERMINATED_LITERAL,
+            severity=StaticSeverity.FAIL,
+            message=(
+                f"source ends while still inside {_UNTERMINATED_STATE_LABELS[final_state]} -- "
+                "everything from its opening delimiter to end-of-file is invisible to every "
+                "other check in this module"
+            ),
+            line=_line_of(source, len(source)),
+        )
+    ]
+
+
+def _check_kernel_includes(code_view: str, comment_free_view: str) -> list[StaticFinding]:
     """The `#include` set is an exact ALLOWLIST, not a presence check.
 
-    Runs against the COMMENT-FREE view (task 7): a commented-out
+    Every `#include` DIRECTIVE POSITION is located in `code_view` (task 7,
+    reinforced G4.2), never `comment_free_view`: a commented-out
     `// #include "../Include/RTB/SignalLogger.mqh"` is inert code and
-    must NOT count as satisfying the kernel-include contract.
+    must NOT count as satisfying the kernel-include contract, AND (G4.2)
+    two ADJACENT string literals whose CONTENT happens to spell
+    `#include "..."` at the seam -- e.g. `Print("#include " "../x.mqh");`
+    -- must not be mistaken for a real directive either. `code_view`
+    blanks every string/char-literal's INTERIOR content to spaces while
+    keeping delimiters, so a `#include` sequence that is really just
+    string CONTENT is blanked to spaces there too and this scan's own
+    `#[ \\t]*include\\b` head pattern cannot match it at all -- only a
+    directive that is genuinely CODE (never string content, never inside
+    a comment) keeps its `#include` text intact in `code_view`. The
+    actual quoted/angle-bracket OPERAND text is then read back out of
+    `comment_free_view` at the identical offsets `_tokenize` guarantees
+    both views share.
 
-    Two rules, both required (see `_KERNEL_INCLUDE_PATHS` for why the
+    Three rules, all required (see `_KERNEL_INCLUDE_PATHS` for why the
     first one compares whole paths rather than basenames):
 
-    1. Every one of the five kernel paths must appear VERBATIM.
+    1. Every one of the five kernel paths must appear VERBATIM, quoted.
     2. NO other `#include` may appear at all -- quoted or angle-bracket.
        `run_static_checks()` analyses exactly one `.mq5` TEXT, so any
        additional translation unit it pulls in is code that reaches the
@@ -713,13 +998,77 @@ def _check_kernel_includes(comment_free_view: str) -> list[StaticFinding]:
        blocked capability, a shadowing redefinition of a kernel wrapper
        -- would be invisible here. Banning the directive is the only
        sound answer available to a single-file text analyser.
+    3. (G1.3) An `#include` whose operand is NEITHER a quoted path NOR
+       an angle-bracket path -- `#include HELPER`, where `HELPER` is
+       itself `#define`d to a quoted string elsewhere -- is `MACRO_
+       INCLUDE`: a text scanner cannot resolve what the preprocessor
+       will substitute there (the same "ban outright" answer this module
+       gives to function-like macros and line-splices), so the form is
+       refused unconditionally rather than partially resolved.
     """
     findings: list[StaticFinding] = []
+    quoted: list[tuple[str, int]] = []
 
-    quoted = [
-        (match.group(1), _line_of(comment_free_view, match.start()))
-        for match in _INCLUDE_DIRECTIVE_PATTERN.finditer(comment_free_view)
-    ]
+    for head in _INCLUDE_DIRECTIVE_HEAD_PATTERN.finditer(code_view):
+        line = _line_of(code_view, head.start())
+        operand_start = head.end()
+        lead_char = code_view[operand_start] if operand_start < len(code_view) else ""
+
+        if lead_char == '"':
+            close = code_view.find('"', operand_start + 1)
+            if close == -1:
+                findings.append(
+                    StaticFinding(
+                        code=StaticCheckCode.MACRO_INCLUDE,
+                        severity=StaticSeverity.FAIL,
+                        message="#include has an unterminated quoted operand",
+                        line=line,
+                    )
+                )
+                continue
+            quoted.append((comment_free_view[operand_start + 1 : close], line))
+            continue
+
+        if lead_char == "<":
+            close = code_view.find(">", operand_start + 1)
+            if close == -1:
+                findings.append(
+                    StaticFinding(
+                        code=StaticCheckCode.MACRO_INCLUDE,
+                        severity=StaticSeverity.FAIL,
+                        message="#include has an unterminated angle-bracket operand",
+                        line=line,
+                    )
+                )
+                continue
+            angle_path = code_view[operand_start + 1 : close]
+            findings.append(
+                StaticFinding(
+                    code=StaticCheckCode.EXTRA_INCLUDE,
+                    severity=StaticSeverity.FAIL,
+                    message=(
+                        f"#include <{angle_path}> resolves outside this workspace entirely "
+                        "(the terminal's shared Include tree) and is never permitted in "
+                        "generated code"
+                    ),
+                    line=line,
+                )
+            )
+            continue
+
+        findings.append(
+            StaticFinding(
+                code=StaticCheckCode.MACRO_INCLUDE,
+                severity=StaticSeverity.FAIL,
+                message=(
+                    "#include operand is neither a quoted path nor an angle-bracket path -- "
+                    "a macro-indirected #include cannot be resolved by text analysis and is "
+                    "never permitted in generated code"
+                ),
+                line=line,
+            )
+        )
+
     included_paths = {path for path, _line in quoted}
 
     for canonical_path in _KERNEL_INCLUDE_PATHS:
@@ -750,20 +1099,6 @@ def _check_kernel_includes(comment_free_view: str) -> list[StaticFinding]:
                     "other file (its contents would never be statically analysed)"
                 ),
                 line=line,
-            )
-        )
-
-    for match in _ANGLE_INCLUDE_DIRECTIVE_PATTERN.finditer(comment_free_view):
-        findings.append(
-            StaticFinding(
-                code=StaticCheckCode.EXTRA_INCLUDE,
-                severity=StaticSeverity.FAIL,
-                message=(
-                    f"#include <{match.group(1)}> resolves outside this workspace entirely "
-                    "(the terminal's shared Include tree) and is never permitted in "
-                    "generated code"
-                ),
-                line=_line_of(comment_free_view, match.start()),
             )
         )
 
@@ -940,8 +1275,7 @@ def _check_newbar_gate(code_view: str, design: StrategyDesign) -> list[StaticFin
             code=StaticCheckCode.NEWBAR_GATE_MISSING,
             severity=StaticSeverity.FAIL,
             message=(
-                "design.execution.evaluate_on == closed_bar but Context_IsNewBar() "
-                "is never called"
+                "design.execution.evaluate_on == closed_bar but Context_IsNewBar() is never called"
             ),
             line=1,
         )
@@ -1009,6 +1343,29 @@ def _check_secret_literal(comment_free_view: str) -> list[StaticFinding]:
             line=_line_of(comment_free_view, match.start()),
         )
         for match in _SECRET_LITERAL_PATTERN.finditer(comment_free_view)
+    ]
+
+
+def _check_telemetry_forgery(comment_free_view: str) -> list[StaticFinding]:
+    """G2.1 -- see `_TELEMETRY_MARKER_PATTERN` for the full rationale.
+    Runs against the COMMENT-FREE view (consistent with every other
+    directive/literal-VALUE check here) so a commented-out mention of
+    the marker stays inert, matching this module's existing "commented-
+    out code is not code" discipline (task 7)."""
+    return [
+        StaticFinding(
+            code=StaticCheckCode.TELEMETRY_FORGERY,
+            severity=StaticSeverity.FAIL,
+            message=(
+                f"generated code spells the audited kernel's diagnostic marker "
+                f"({match.group(0)!r}) inside a string literal -- only Signal_Log() may "
+                "emit RTB| evidence; note this narrows, but does not eliminate, "
+                "self-reported telemetry as proof (Signal_Log's own free-text payload is a "
+                "residual, known architectural limit)"
+            ),
+            line=_line_of(comment_free_view, match.start()),
+        )
+        for match in _TELEMETRY_MARKER_PATTERN.finditer(comment_free_view)
     ]
 
 
@@ -1098,8 +1455,7 @@ def _check_define_alias(comment_free_view: str) -> list[StaticFinding]:
                         code=StaticCheckCode.BLOCKED_CAPABILITY,
                         severity=StaticSeverity.FAIL,
                         message=(
-                            f"#define {name!r} aliases blocked capability {label}: "
-                            f"{replacement!r}"
+                            f"#define {name!r} aliases blocked capability {label}: {replacement!r}"
                         ),
                         line=line,
                     )
@@ -1198,20 +1554,27 @@ def run_static_checks(source: str, design: StrategyDesign) -> StaticCheckReport:
     ascending, then code (design § "Static Validator", `run_static_
     checks()`).
 
-    `source` is newline-normalized to LF first. Every line-oriented
-    pattern below is written against LF, and CRLF is the DEFAULT line
-    ending on the platform that produces these files -- `run_generation_
-    loop()` passes the generator's in-memory string here directly, with
-    no file round-trip to normalize it on the way. Normalizing once, at
-    the single entry point, keeps every check below reading the same
-    text regardless of who produced it. Line NUMBERS are unaffected:
-    each source line still ends in exactly one `\\n`."""
+    `source` is newline-normalized to LF first, THEN passed through the
+    G1.1 invisible-whitespace normalization pass (`\\f`/`\\v`/BOM/other
+    Unicode space-or-format characters -> plain space, one-for-one) --
+    every line-oriented pattern below is written against LF and plain
+    ASCII space/tab, and CRLF is the DEFAULT line ending on the platform
+    that produces these files -- `run_generation_loop()` passes the
+    generator's in-memory string here directly, with no file round-trip
+    to normalize it on the way. Normalizing once, at the single entry
+    point, keeps every check below reading the same text regardless of
+    who produced it. Line NUMBERS are unaffected by either normalization:
+    each source line still ends in exactly one `\\n`, and every
+    character-for-character substitution never shifts a byte offset."""
     source = source.replace("\r\n", "\n").replace("\r", "\n")
-    code_view, comment_free_view = _tokenize(source)
+    source, whitespace_hits = _normalize_invisible_whitespace(source)
+    code_view, comment_free_view, final_state = _tokenize(source)
     decls = _parse_input_decls(code_view)
 
     findings: list[StaticFinding] = []
-    findings.extend(_check_kernel_includes(comment_free_view))
+    findings.extend(_check_suspicious_whitespace(whitespace_hits))
+    findings.extend(_check_unterminated_literal(final_state, source))
+    findings.extend(_check_kernel_includes(code_view, comment_free_view))
     findings.extend(_check_conditional_compilation(comment_free_view))
     findings.extend(_check_line_continuation(code_view))
     findings.extend(_check_input_contract(decls, design))
@@ -1221,6 +1584,7 @@ def run_static_checks(source: str, design: StrategyDesign) -> StaticCheckReport:
     findings.extend(_check_handle_release(code_view))
     findings.extend(_check_copybuffer(code_view))
     findings.extend(_check_secret_literal(comment_free_view))
+    findings.extend(_check_telemetry_forgery(comment_free_view))
     findings.extend(_check_blocked_capability(comment_free_view, code_view))
     findings.extend(_check_define_alias(comment_free_view))
     findings.extend(_check_macro_replacement_shape(comment_free_view))

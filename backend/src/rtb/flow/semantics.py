@@ -66,33 +66,46 @@ __all__ = [
 # hand-authored approximate scenario descriptions ("RSI around 27"),
 # not an exact-replay assertion.
 _CONDITION_ABSOLUTE_TOLERANCE = 1e-6
-_CONDITION_RELATIVE_TOLERANCE = 0.01  # 1%
+
+# Audit finding G2.4: this was 1% (0.01) until this fix. A single
+# magnitude-derived relative percentage cannot distinguish "an FX price
+# near 1.085" from "an oscillator near 70" -- both live in the SAME
+# numeric neighbourhood (well under the ceiling below) a magnitude-only
+# heuristic can see, yet the precision a design actually needs at those
+# two scales differs by orders of magnitude. At the OLD 1% default, an
+# EURUSD condition of `1.085` matched ANY reading within 0.01085 --
+# roughly 100 pips, wide enough that a genuinely WRONG price condition
+# (e.g. `1.095`, a full "big figure" away) was still accepted as a
+# match. Tightened to 0.5% here so a price-scale claim like that no
+# longer survives a 100-pip miss (0.5% of 1.085 is 0.005425, well under
+# the 0.01 gap), while an oscillator-scale claim (0.5% of 70 is 0.35)
+# keeps comfortably matching the same "about one unit" readings the
+# tolerance was designed around. A design that needs a DIFFERENT
+# precision than this default provides -- tighter OR looser -- states it
+# explicitly via `AcceptanceExample.condition_tolerances` (models.py)
+# instead of relying on this module trying to guess it.
+_CONDITION_RELATIVE_TOLERANCE = 0.005  # 0.5%
 
 # Hard ceiling on the RELATIVE term. Without it the tolerance grows
 # without bound with the magnitude of the expected value, which is fine
 # for the oscillator readings this tolerance was designed around but
-# absurd once a condition carries a large-magnitude reading: 1% of a
-# BTCUSD level (60000) is a 600-dollar match window, wide enough to turn
+# absurd once a condition carries a large-magnitude reading: 0.5% of a
+# BTCUSD level (60000) is a 300-dollar match window, wide enough to turn
 # a genuinely WRONG condition into a match, which is exactly the failure
 # mode the verdict lattice exists to prevent.
 #
-# PRECISELY WHERE THIS BITES (an earlier version of this comment got it
-# wrong, and the error is worth recording): the ceiling changes nothing
-# below |expected| == 100, because only there does the 1% term reach
-# 1.0. A quoted FX level is NOT affected -- 1% of 1.0850 is 0.0109, far
-# under the ceiling, so an EURUSD condition keeps exactly the tolerance
-# it always had. Citing EURUSD as the motivating case was simply
-# incorrect arithmetic. The cases actually clamped are index, metal and
-# crypto-scale readings, and any indicator whose natural range runs into
-# the hundreds or beyond.
+# PRECISELY WHERE THIS BITES: with the 0.5% default above, the ceiling
+# changes nothing below |expected| == 200, because only there does the
+# relative term reach 1.0. A quoted FX level is NOT affected -- 0.5% of
+# 1.0850 is 0.0054, far under the ceiling. The cases actually clamped
+# are index, metal and crypto-scale readings, and any indicator whose
+# natural range runs into the hundreds or beyond.
 #
 # The ceiling is expressed in the units the tolerance was conceived for:
 # the bounded oscillators (RSI, Stochastic, MFI, Williams %R) all live
-# on a 0-100 scale, where the intended 1% allowance is one whole unit.
-# "At most one unit of an oscillator" is therefore the widest window any
-# hand-authored approximate reading needs, and clamping to it can only
-# ever make matching STRICTER -- it can never let something match that
-# would not have matched before.
+# on a 0-100 scale, where even the full ceiling is "one whole unit".
+# Clamping to it can only ever make matching STRICTER -- it can never
+# let something match that would not have matched before.
 _CONDITION_MAXIMUM_TOLERANCE = 1.0
 
 _MISSING = object()
@@ -143,15 +156,31 @@ class SemanticEvaluation:
     example_matched_sequences: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
 
 
-def _condition_matches(actual: float, expected: float) -> bool:
-    tolerance = max(
-        _CONDITION_ABSOLUTE_TOLERANCE,
-        min(_CONDITION_RELATIVE_TOLERANCE * abs(expected), _CONDITION_MAXIMUM_TOLERANCE),
-    )
+def _condition_matches(
+    actual: float, expected: float, *, explicit_tolerance: float | None = None
+) -> bool:
+    if explicit_tolerance is not None:
+        # G2.4: `AcceptanceExample.condition_tolerances` -- the design
+        # itself states the precision this key's claim carries, so this
+        # module never has to guess it from `expected`'s bare magnitude.
+        # Still floored at the module's own absolute tolerance: a design
+        # cannot request a strictly-zero-width comparison, which float
+        # non-determinism across a real backtest run would turn into a
+        # spurious refutation on every replay.
+        tolerance = max(_CONDITION_ABSOLUTE_TOLERANCE, explicit_tolerance)
+    else:
+        tolerance = max(
+            _CONDITION_ABSOLUTE_TOLERANCE,
+            min(_CONDITION_RELATIVE_TOLERANCE * abs(expected), _CONDITION_MAXIMUM_TOLERANCE),
+        )
     return abs(actual - expected) <= tolerance
 
 
-def _bar_matches(record: SignalEvalRecord, conditions: Mapping[str, float]) -> bool:
+def _bar_matches(
+    record: SignalEvalRecord,
+    conditions: Mapping[str, float],
+    tolerances: Mapping[str, float] | None,
+) -> bool:
     for key, expected in conditions.items():
         actual = record.conditions.get(key, _MISSING)
         if actual is _MISSING:
@@ -159,7 +188,8 @@ def _bar_matches(record: SignalEvalRecord, conditions: Mapping[str, float]) -> b
             # ever carries at all counts as "no match" for that bar --
             # never a crash (design § "Per-example verdict").
             return False
-        if not _condition_matches(actual, expected):  # type: ignore[arg-type]
+        explicit_tolerance = None if tolerances is None else tolerances.get(key)
+        if not _condition_matches(actual, expected, explicit_tolerance=explicit_tolerance):  # type: ignore[arg-type]
             return False
     return True
 
@@ -170,7 +200,11 @@ def _matching_bars(
     if not example.is_structured:
         return ()
     assert example.conditions is not None  # `is_structured` guarantees this
-    return tuple(record for record in records if _bar_matches(record, example.conditions))
+    return tuple(
+        record
+        for record in records
+        if _bar_matches(record, example.conditions, example.condition_tolerances)
+    )
 
 
 def _verdict_for_matches(
@@ -251,12 +285,18 @@ def _check_risk_sizing(
     design: StrategyDesign, records: tuple[SignalEvalRecord, ...]
 ) -> str | None:
     """Structural check 3 (design § "Structural checks"): only
-    evaluated on records with `lot > 0` (`lot == 0.0` is `RiskSizing.
+    evaluated on records with `lot != 0` (`lot == 0.0` is `RiskSizing.
     mqh`'s own fail-closed "do not trade" sentinel, never itself a
     violation). `fixed_lot` mode: `lot` must equal `design.risk.
     fixed_lot` within tolerance. `fixed_cash_risk` mode: `lot` must
     satisfy declared `min_lot`/`max_lot` bounds wherever present --
-    an undeclared bound is not checked."""
+    an undeclared bound is not checked EXCEPT that a negative lot is
+    always a violation regardless of declared bounds (audit finding
+    G2.5): a negative trade volume is never an executable order, so it
+    cannot be "within policy" just because a design never bothered to
+    declare a `min_lot`/`max_lot` floor to catch it. Previously, a
+    `fixed_cash_risk` design with neither bound declared let `lot=-0.5`
+    through with no violation at all."""
     risk = design.risk
     violating: list[int] = []
     for record in records:
@@ -271,6 +311,18 @@ def _check_risk_sizing(
         # which is the opposite of the fail-closed reading intended
         # here.
         if not math.isfinite(record.lot):
+            violating.append(record.sequence)
+            continue
+        # G2.5: a negative volume is never executable, independent of
+        # whatever bounds (or lack thereof) the design declared -- this
+        # runs BEFORE the mode-specific bound checks below so a
+        # `fixed_cash_risk` design with no declared `min_lot`/`max_lot`
+        # can no longer let a negative lot through unflagged. `rtb.flow.
+        # diagnostics.extract_signal_evals()` now also refuses to parse
+        # a negative `lot` at all (see that module's own docstring), but
+        # this module is a PURE function over records any caller may
+        # construct and keeps this defense independently.
+        if record.lot < 0.0:
             violating.append(record.sequence)
             continue
         if risk.mode is PositionSizingMode.FIXED_LOT:

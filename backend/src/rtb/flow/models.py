@@ -372,7 +372,27 @@ class AcceptanceExample(BaseModel):
     `conditions` set without either expectation, or either expectation
     set without `conditions`, is a half-specified example -- rejected
     HERE, at the SHAPE layer, so `rtb.flow.semantics.evaluate_semantics()`
-    never has to reason about that ambiguity itself."""
+    never has to reason about that ambiguity itself.
+
+    `condition_tolerances` (audit finding G2.4, design-slice3.md §
+    "Condition-matching tolerance") ADDITIVELY extends this with a
+    fourth optional field: an explicit, per-condition-key absolute
+    match tolerance. `rtb.flow.semantics._condition_matches()` can only
+    GUESS a match window from `expected`'s bare magnitude, and that
+    guess cannot, by construction, distinguish "an FX price near 1.085"
+    (needs a sub-pip window) from "an oscillator near 70" (needs about
+    one whole unit) -- both live in the SAME numeric neighbourhood a
+    magnitude-only heuristic can see. A design that knows the precision
+    its own claim carries can say so explicitly here, keyed identically
+    to `conditions` (mirrors that field's own shape), rather than
+    depending on a module-wide default tuned for one scale to also be
+    safe for every other. Every key present here MUST also be a key of
+    `conditions` -- a tolerance for a condition the example never
+    declares is meaningless. Every value MUST be a strictly positive,
+    finite, non-bool number -- `rtb.flow.semantics` still floors it at
+    the module's own absolute tolerance (never a strictly-zero-width
+    comparison, which float non-determinism across a real backtest run
+    would turn into a spurious `NOT_OBSERVED` on every replay)."""
 
     model_config = _MODEL_CONFIG
 
@@ -382,6 +402,7 @@ class AcceptanceExample(BaseModel):
     conditions: Mapping[str, float] | None = None
     expected_long_signal: bool | None = None
     expected_short_signal: bool | None = None
+    condition_tolerances: Mapping[str, float] | None = None
 
     @field_validator("conditions")
     @classmethod
@@ -392,6 +413,42 @@ class AcceptanceExample(BaseModel):
             raise ValueError(
                 "AcceptanceExample.conditions must be None or a non-empty mapping -- an "
                 "empty dict has nothing to match a bar's readings against"
+            )
+        return value
+
+    @field_validator("condition_tolerances", mode="before")
+    @classmethod
+    def _condition_tolerances_values_not_bool(cls, value: object) -> object:
+        # `mode="before"` -- pydantic's own numeric coercion turns
+        # `True`/`False` into `1`/`1.0` before an `mode="after"`
+        # validator would ever see them (mirrors `_reject_bool_numeric`
+        # on `PositionSizing` above).
+        if isinstance(value, Mapping):
+            for key, raw in value.items():
+                if isinstance(raw, bool):
+                    raise ValueError(
+                        f"AcceptanceExample.condition_tolerances[{key!r}] must not be a bool, "
+                        f"got {raw!r}"
+                    )
+        return value
+
+    @field_validator("condition_tolerances")
+    @classmethod
+    def _condition_tolerances_nonempty_and_positive(
+        cls, value: Mapping[str, float] | None
+    ) -> Mapping[str, float] | None:
+        if value is None:
+            return value
+        if not value:
+            raise ValueError(
+                "AcceptanceExample.condition_tolerances must be None or a non-empty mapping -- "
+                "an empty dict declares precision for nothing"
+            )
+        non_positive = {key: v for key, v in value.items() if not v > 0}
+        if non_positive:
+            raise ValueError(
+                f"AcceptanceExample.condition_tolerances values must all be > 0, got "
+                f"{non_positive!r} -- a non-positive tolerance can never widen a match window"
             )
         return value
 
@@ -411,6 +468,20 @@ class AcceptanceExample(BaseModel):
                 "AcceptanceExample declares expected_long_signal/expected_short_signal but "
                 "conditions is None -- an expectation with nothing to locate matching bars by"
             )
+        if self.condition_tolerances is not None:
+            if self.conditions is None:
+                raise ValueError(
+                    "AcceptanceExample.condition_tolerances is set but conditions is None -- "
+                    "a tolerance has nothing to attach precision to"
+                )
+            unknown_keys = set(self.condition_tolerances) - set(self.conditions)
+            if unknown_keys:
+                raise ValueError(
+                    f"AcceptanceExample.condition_tolerances declares key(s) "
+                    f"{sorted(unknown_keys)!r} that are not also in conditions "
+                    f"{sorted(self.conditions)!r} -- a tolerance for a condition the example "
+                    "never declares is meaningless"
+                )
         return self
 
     @property

@@ -38,6 +38,61 @@ the FIRST `=` (so a value containing `=` is preserved whole). A segment
 with no `=` at all, or a key repeated within one payload, raises
 `DiagnosticParseError` (ambiguous -- never silently keeps the first or
 last occurrence).
+
+## Truncation detection -- the trailing `end=1` sentinel (audit finding
+## G2.2, wire format bumped `RTB_KERNEL_VERSION` 1.1.0 -> 1.2.0)
+
+Before this bump, `_RTB_LINE_PATTERN`'s trailing `(.*)` payload capture is
+greedy-to-end-of-line, so a line truncated ANYWHERE after the third `|`
+still matches the 4-field shape -- a well-formed record with its tail cut
+off silently parsed as if it were complete, and any reserved/condition
+value whose text happened to survive the cut was trusted whole. Fixing
+the regex cannot help: greediness is not the defect, the absence of a
+positive "this is where the record actually ends" signal is. So
+`backend/mql5/kernel/SignalLogger.mqh`'s `Signal_Log()` now appends a
+fixed terminal payload segment, `end=1`, as the LAST `;`-delimited
+segment of every line it emits (any event, not just `SIGNAL_EVAL` --
+`Signal_Log` is the one and only legitimate producer of an `RTB|` line,
+see finding G2.1). `parse_diagnostic_log()` requires the LAST segment of
+every RTB-marked line's payload to be exactly `end=1`; a line missing it,
+or carrying anything else in that last-segment position (including a
+sentinel corrupted by truncation, e.g. `end=` or `en`), raises
+`DiagnosticParseError` immediately -- truncation of any length landing on
+or before the sentinel is now positively detected, not merely
+"still shape-matches so must be fine". The sentinel itself is a
+transport-layer artifact, not a domain field: it is stripped from the
+returned `fields` mapping and never surfaces as a reserved or
+`conditions` key.
+
+Line splitting also changed for the same reason: `text.splitlines()`
+(the previous implementation) additionally treats `\v`, `\f`,
+`\x1c`-`\x1e`, `\x85`, U+2028 (LINE SEPARATOR) and U+2029
+(PARAGRAPH SEPARATOR) as line boundaries. A stray occurrence of one of
+those characters embedded in a payload value (e.g. from copy-pasted
+broker/symbol text) silently split ONE emitted record into
+two Python "lines": the first still shape-matches (parses as a
+truncated-but-plausible record, its trailing field's value cut short
+exactly like a byte-truncation would do), and the second has no `RTB|`
+marker and is discarded as ordinary Journal noise -- the record's tail is
+gone with no signal it was ever dropped. `parse_diagnostic_log()` now
+splits ONLY on `\r\n`, lone `\r`, or lone `\n` -- the actual MT5/Windows
+line-ending forms this real log text can contain -- never on any other
+Unicode line-boundary code point.
+
+## Reserved-key range validation (audit finding G2.6)
+
+`design-slice3.md`'s "SIGNAL_EVAL" table pins `own_count >= 0`,
+`max_positions >= 1` and `lot >= 0` (`lot == 0.0` is legal -- the
+kernel's own documented do-not-trade sentinel; only a NEGATIVE lot is a
+contract violation). Previously only type coercion ran, not range
+validation, so e.g. `own_count=-5` or `max_positions=0` parsed cleanly.
+`extract_signal_evals()` now rejects any value outside its declared
+range with `DiagnosticParseError`. Reserved integers are also parsed with
+a plain-ASCII-decimal-only pattern rather than bare `int()`: `int()`
+additionally accepts `_`-grouped literals (`"1_0"` -> `10`, silently
+changing the value by an order of magnitude) and non-ASCII decimal digit
+scripts (e.g. Arabic-Indic) -- both are refused here as malformed rather
+than silently coerced.
 """
 
 from __future__ import annotations
@@ -66,6 +121,29 @@ __all__ = [
 _RTB_LINE_PATTERN = re.compile(r"RTB\|([^|]*)\|([^|]*)\|(.*)")
 
 _RTB_MARKER = "RTB|"
+
+# Splits raw log text into lines on `\r\n`, lone `\r`, or lone `\n` ONLY
+# (audit finding G2.2) -- deliberately NOT `str.splitlines()`, which also
+# treats `\v`, `\f`, `\x1c`-`\x1e`, `\x85`, U+2028 and U+2029 as line
+# boundaries and would silently split one emitted record's payload in
+# two wherever one of those code points happened to appear in a value.
+_LINE_SPLIT_PATTERN = re.compile(r"\r\n|\r|\n")
+
+# The fixed terminal payload segment `Signal_Log()` appends to EVERY
+# line it emits (audit finding G2.2 -- see module docstring
+# "Truncation detection"). Required as the LAST `;`-delimited segment;
+# a line missing it, or a payload truncated so this segment is
+# incomplete/absent, is a `DiagnosticParseError`. Stripped from the
+# returned `fields` mapping -- it is a transport artifact, never a
+# domain key.
+_END_SENTINEL_SEGMENT = "end=1"
+
+# Reserved integer fields (`shift`, `own_count`, `max_positions`) are
+# restricted to a plain ASCII decimal literal, optionally signed --
+# audit finding G2.6. Bare `int()` additionally accepts `_`-grouped
+# literals (`"1_0"` -> `10`) and non-ASCII decimal-digit scripts, both of
+# which would silently coerce a malformed value into a plausible one.
+_ASCII_INTEGER_PATTERN = re.compile(r"[+-]?[0-9]+")
 
 # The exact reserved key set every `SIGNAL_EVAL` payload MUST carry
 # (design § "SIGNAL_EVAL -- the one payload contract this slice
@@ -142,8 +220,21 @@ def _parse_finite_float(raw: str) -> float:
 
 
 def _parse_payload(payload: str, *, line: str) -> dict[str, str]:
+    segments = payload.split(";")
+    # G2.2: the LAST segment MUST be the literal `end=1` sentinel
+    # `Signal_Log()` appends to every emitted line. A truncated line
+    # either drops this segment entirely or corrupts it into something
+    # else -- both are indistinguishable from "not present" and both
+    # must fail closed rather than fall through to shape-only checks
+    # that a truncated-but-still-4-field line would otherwise pass.
+    if segments[-1] != _END_SENTINEL_SEGMENT:
+        raise DiagnosticParseError(
+            f"payload is missing the required trailing {_END_SENTINEL_SEGMENT!r} sentinel "
+            f"segment -- a truncated or otherwise incomplete line is never accepted as "
+            f"complete: {line!r}"
+        )
     fields: dict[str, str] = {}
-    for segment in payload.split(";"):
+    for segment in segments[:-1]:
         if "=" not in segment:
             raise DiagnosticParseError(
                 f"payload segment {segment!r} has no '=' -- ambiguous key/value shape: {line!r}"
@@ -170,7 +261,9 @@ def parse_diagnostic_log(
     ordinary Journal noise."""
     records: list[DiagnosticRecord] = []
     sequence = 0
-    for line in text.splitlines():
+    # G2.2: split on `\r\n`/`\r`/`\n` ONLY -- see module docstring
+    # "Truncation detection" for why `str.splitlines()` is refused here.
+    for line in _LINE_SPLIT_PATTERN.split(text):
         if _RTB_MARKER not in line:
             continue
         match = _RTB_LINE_PATTERN.search(line)
@@ -193,13 +286,19 @@ def parse_diagnostic_log(
 
 
 def _parse_reserved_int(fields: Mapping[str, str], key: str, *, sequence: int) -> int:
-    try:
-        return int(fields[key])
-    except ValueError as exc:
+    raw = fields[key]
+    # G2.6: plain ASCII decimal only -- bare `int()` also accepts
+    # `_`-grouped literals (`"1_0"` -> `10`) and non-ASCII decimal-digit
+    # scripts, both silently coercing a malformed value into a plausible
+    # one instead of raising. See module docstring "Reserved-key range
+    # validation".
+    if not _ASCII_INTEGER_PATTERN.fullmatch(raw):
         raise DiagnosticParseError(
             f"SIGNAL_EVAL record (sequence={sequence}) has a malformed {key!r} value "
-            f"{fields[key]!r}: expected an integer"
-        ) from exc
+            f"{raw!r}: expected a plain ASCII decimal integer (no digit grouping, no "
+            "non-ASCII digit script)"
+        )
+    return int(raw)
 
 
 def extract_signal_evals(records: tuple[DiagnosticRecord, ...]) -> tuple[SignalEvalRecord, ...]:
@@ -229,6 +328,21 @@ def extract_signal_evals(records: tuple[DiagnosticRecord, ...]) -> tuple[SignalE
         max_positions = _parse_reserved_int(
             record.fields, "max_positions", sequence=record.sequence
         )
+        # G2.6: `design-slice3.md`'s "SIGNAL_EVAL" table pins these
+        # ranges; type coercion alone let e.g. `own_count=-5` or
+        # `max_positions=0` through unchecked.
+        if own_count < 0:
+            raise DiagnosticParseError(
+                f"SIGNAL_EVAL record (sequence={record.sequence}) has an out-of-range "
+                f"'own_count' value {own_count}: the reserved-key contract requires "
+                "own_count >= 0"
+            )
+        if max_positions < 1:
+            raise DiagnosticParseError(
+                f"SIGNAL_EVAL record (sequence={record.sequence}) has an out-of-range "
+                f"'max_positions' value {max_positions}: the reserved-key contract requires "
+                "max_positions >= 1"
+            )
 
         signal_raw = record.fields["signal"]
         try:
@@ -247,6 +361,15 @@ def extract_signal_evals(records: tuple[DiagnosticRecord, ...]) -> tuple[SignalE
                 f"SIGNAL_EVAL record (sequence={record.sequence}) has a malformed 'lot' "
                 f"value {record.fields['lot']!r}: expected a finite float"
             ) from exc
+        # G2.6: `lot >= 0` -- `lot == 0.0` stays LEGAL (RiskSizing.mqh's
+        # own documented do-not-trade sentinel); only a negative lot,
+        # which is never an executable volume, is a contract violation.
+        if lot < 0.0:
+            raise DiagnosticParseError(
+                f"SIGNAL_EVAL record (sequence={record.sequence}) has an out-of-range 'lot' "
+                f"value {lot}: the reserved-key contract requires lot >= 0 (lot == 0.0 "
+                "remains the kernel's legal do-not-trade sentinel)"
+            )
 
         conditions: dict[str, float] = {}
         for key, value in record.fields.items():

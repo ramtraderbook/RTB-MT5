@@ -150,10 +150,16 @@ input bool   InpDiagnosticMode;   // SignalLogger gate, default false
   `POSITION_SYMBOL == ctx.symbol`. Generated logic MUST count/inspect
   positions only through these.
 - `RiskSizing.mqh`: `double Risk_LotForCashRisk(const SStrategyContext &ctx,
-  double cash_risk, double sl_distance_points)` — converts cash risk to
-  volume via tick value, normalizes to `SYMBOL_VOLUME_STEP`, clamps to
-  broker min/max AND design `min_lot`/`max_lot`; returns `0.0` fail-closed
-  on any invalid/degenerate input (caller must treat 0.0 as "do not trade").
+  double cash_risk, double sl_distance_points, double design_min_lot = 0.0,
+  double design_max_lot = 0.0)` — converts cash risk to volume via tick
+  value, normalizes to `SYMBOL_VOLUME_STEP`, clamps to broker min/max AND
+  the caller-supplied `design_min_lot`/`design_max_lot` (0.0 for either
+  disables that particular design-level clamp; broker limits always
+  apply); returns `0.0` fail-closed on any invalid/degenerate input, on a
+  cash-risk-derived volume below the effective minimum, or when no
+  step-aligned volume exists inside the effective bounds after clamping
+  down to the effective maximum (caller must treat 0.0 as "do not
+  trade").
 - `TradeManagement.mqh`: `bool Trade_OpenLong/Trade_OpenShort(const
   SStrategyContext &ctx, double lot, double sl, double tp)`,
   `bool Trade_CloseOwn(const SStrategyContext &ctx, ulong ticket)` — the
