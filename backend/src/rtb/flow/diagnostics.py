@@ -101,7 +101,28 @@ matched `event` or `payload` group STILL carries `|`, `\r`, or `\n` is
 rejected outright -- the sanitised kernel can never produce one, so its
 presence means the line did not come from the audited kernel (a stale
 or tampered copy, or content assembled some other way), and is refused
-rather than trusted. This closes the STRUCTURAL forgery vector only: it
+rather than trusted.
+
+Honesty about what is actually reachable (H4, Judgment Day fix round --
+blind judge A): of this check's two matched groups and three characters,
+only ONE combination is currently live given this module's OWN upstream
+invariants, not a broader "we catch all three characters in both
+groups" guarantee. `payload`'s own capture group is `(.*)`, greedy to
+end of line, so it is the only one of the two groups that can actually
+carry a literal `|` at all -- `event`'s capture group is `[^|]*`, which
+structurally excludes `|` by construction, so `_FORGERY_CHARACTERS_
+PATTERN.search(event)` can never match on `|`. And `\r`/`\n` can never
+reach EITHER matched group in the first place: `_LINE_SPLIT_PATTERN`
+above already consumed every `\r`/`\n` as a line boundary before
+`_RTB_LINE_PATTERN` ever runs against the resulting single-line `line`.
+So the one path this check actually exercises today is a literal `|`
+inside `payload`; the `event`-group arm and the `\r`/`\n` alternatives
+are belt-and-braces against a future change to the line splitter or to
+`event`'s own capture shape, not currently-exercised defenses -- kept
+rather than deleted because removing them would silently reopen the gap
+the moment either upstream invariant ever changed, with no test able to
+catch the regression before a real forged line did. This closes the
+STRUCTURAL forgery vector only: it
 says nothing about whether the payload VALUES a candidate emits are
 themselves truthful -- a candidate calling `Signal_Log` with fabricated
 numbers remains a residual no static or kernel-side measure can close,

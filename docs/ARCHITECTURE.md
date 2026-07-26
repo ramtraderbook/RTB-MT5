@@ -66,7 +66,7 @@ Both systems read from MT5 terminals directly (`MetaTrader5` package,
 account/market state — reads go to the terminal itself. Persistence for
 research artifacts is the SQLite store `rtb.storage` (Phase 3+, stdlib
 `sqlite3` only — WAL, foreign keys, append-only `PRAGMA user_version`
-migrations, currently at `user_version` **17**; see `docs/ROADMAP.md`
+migrations, currently at `user_version` **18**; see `docs/ROADMAP.md`
 for the per-migration ledger), with deterministic deal analytics in
 `rtb.analytics`. It persists research artifacts (strategies, candidates,
 backtests, robustness evidence, approved packages, audit results), never

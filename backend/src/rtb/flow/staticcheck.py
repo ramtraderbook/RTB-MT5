@@ -643,6 +643,29 @@ _JOURNAL_WRITE_BARE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bComment\b"), "Comment"),
 )
 
+# H2 (Judgment Day fix round, schema/minting hardening -- blind judge A):
+# the journal-writer alias arm of `_check_define_alias()` used to
+# `.search()` these bare patterns over the WHOLE replacement text
+# (`comment_free_view` preserves a string literal's interior content --
+# see `_tokenize`'s docstring), including INSIDE a quoted string
+# constant that `_SAFE_MACRO_REPLACEMENT_PATTERN` explicitly permits as
+# harmless (`#define NOTE "No Comment"`, `#define BANNER "Print run
+# summary"`). `Print`/`Comment`/etc. are ordinary English words, so a
+# perfectly legal, non-executable string constant failed a clean
+# strategy for no security reason. An alias only matters when the
+# ENTIRE replacement resolves to a bare IDENTIFIER -- the one shape a
+# `#define` can actually rename a call THROUGH -- optionally wrapped in
+# the same single balanced-parens pair `_SAFE_MACRO_REPLACEMENT_PATTERN`
+# already allows (`#define WRAPPED (Print)`); a quoted string, numeric
+# literal, or any other syntax fragment can never be pasted into a call
+# position, so it is inert text, not a name, and yields no match here.
+# Scoped to ONLY the journal-writer arm for this fix -- the pre-existing
+# trade/position/blocked-capability alias arms below run the identical
+# unrestricted `.search()` over `replacement` and may share this exact
+# false-positive shape (e.g. `#define NOTE "Buy the dip"`); that is a
+# separate, pre-existing surface this fix deliberately does not touch.
+_ALIAS_BARE_IDENTIFIER_PATTERN = re.compile(r"^\(?\s*([A-Za-z_]\w*)\s*\)?$", re.ASCII)
+
 _BLOCKED_WEBREQUEST_PATTERN = re.compile(r"\bWebRequest\s*\(")
 _BLOCKED_SOCKET_PATTERN = re.compile(r"\bSocket\w*\s*\(")
 _BLOCKED_FILE_IO_PATTERN = re.compile(r"\bFile\w*\s*\(")
@@ -1802,7 +1825,14 @@ def _check_define_alias(comment_free_view: str) -> list[StaticFinding]:
     identical reason -- `_check_journal_write_bypass` is keyed on the
     native's own spelling at the CALL site, so `#define SILENT Print`
     then `SILENT("RTB|...")` would otherwise hide the write exactly the
-    way an alias hides a trade/position/blocked-capability native.
+    way an alias hides a trade/position/blocked-capability native. The
+    journal-writer arm (only) additionally requires the replacement to
+    resolve ENTIRELY to a bare identifier before treating it as an alias
+    at all (Judgment Day fix round finding H2, see
+    `_ALIAS_BARE_IDENTIFIER_PATTERN`'s comment) -- otherwise an ordinary
+    English word sitting inertly inside a quoted string constant (e.g.
+    `#define NOTE "No Comment"`) false-positived a perfectly legal,
+    non-executable strategy.
 
     See this module's docstring ("Defense-in-depth, not a sandbox") --
     this check narrows one concrete obfuscation gap; it does not make
@@ -1812,8 +1842,30 @@ def _check_define_alias(comment_free_view: str) -> list[StaticFinding]:
         name = match.group(1)
         replacement = match.group(2)
         line = _line_of(comment_free_view, match.start())
-        if _TRADE_BYPASS_BARE_PATTERN.search(replacement) or _CTRADE_CONSTRUCTION_PATTERN.search(
-            replacement
+        # H2 (extended to EVERY alias arm, Judgment Day fix round): a
+        # `#define` can only ALIAS something when its replacement
+        # resolves entirely to a bare identifier (optionally
+        # single-parens-wrapped) -- that is the only shape a later call
+        # site can resolve THROUGH. A quoted string or numeric constant
+        # that merely CONTAINS one of these words is inert text: it can
+        # never be pasted into a call position, so matching inside it is
+        # a pure false positive. That mattered the moment the journal
+        # ban added ordinary English words (`Print`, `Comment`) to the
+        # deny sets -- `#define NOTE "No Comment"` failed a clean
+        # strategy -- but the trade/position/blocked-capability arms
+        # below always had the same flaw with words like `Buy`
+        # (`#define NOTE "Buy the dip"` -> spurious TRADE_BYPASS), so
+        # the gate is applied ONCE here for all of them rather than
+        # per-arm. A replacement that is neither a bare identifier nor a
+        # plain constant is separately, and unconditionally, FAILed by
+        # `_check_macro_replacement_shape` -- so skipping it here loses
+        # no coverage.
+        identifier_match = _ALIAS_BARE_IDENTIFIER_PATTERN.match(replacement)
+        if identifier_match is None:
+            continue
+        identifier = identifier_match.group(1)
+        if _TRADE_BYPASS_BARE_PATTERN.search(identifier) or _CTRADE_CONSTRUCTION_PATTERN.search(
+            identifier
         ):
             findings.append(
                 StaticFinding(
@@ -1831,7 +1883,7 @@ def _check_define_alias(comment_free_view: str) -> list[StaticFinding]:
         # above): `_check_position_bypass` is keyed on the native's own
         # spelling at the CALL site, so an alias hides it exactly the
         # same way it hides a trade native.
-        if _POSITION_BYPASS_BARE_PATTERN.search(replacement):
+        if _POSITION_BYPASS_BARE_PATTERN.search(identifier):
             findings.append(
                 StaticFinding(
                     code=StaticCheckCode.POSITION_BYPASS,
@@ -1845,7 +1897,7 @@ def _check_define_alias(comment_free_view: str) -> list[StaticFinding]:
             )
             continue
         for pattern, label in _BLOCKED_CAPABILITY_BARE_PATTERNS:
-            if pattern.search(replacement):
+            if pattern.search(identifier):
                 findings.append(
                     StaticFinding(
                         code=StaticCheckCode.BLOCKED_CAPABILITY,
@@ -1857,8 +1909,11 @@ def _check_define_alias(comment_free_view: str) -> list[StaticFinding]:
                     )
                 )
                 break
+        # The journal-writer arm. `identifier` was already extracted and
+        # gated at the top of the loop (see the H2 comment there), so
+        # this arm needs no bare-identifier check of its own.
         for pattern, label in _JOURNAL_WRITE_BARE_PATTERNS:
-            if pattern.search(replacement):
+            if pattern.fullmatch(identifier):
                 findings.append(
                     StaticFinding(
                         code=StaticCheckCode.JOURNAL_WRITE_BYPASS,

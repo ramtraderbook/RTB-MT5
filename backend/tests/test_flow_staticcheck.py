@@ -942,8 +942,7 @@ class TestInvisibleWhitespaceIsScopedToDirectivePosition:
     def test_non_breaking_space_inside_a_comment_is_not_suspicious(self) -> None:
         source = _read_fixture("good.mq5").replace(
             "SStrategyContext g_ctx;",
-            "// a note with a purely decorative non-breaking space here\n"
-            "SStrategyContext g_ctx;",
+            "// a note with a purely decorative non-breaking space here\nSStrategyContext g_ctx;",
         )
 
         report = run_static_checks(source, _ONE_PARAM_DESIGN)
@@ -1406,7 +1405,7 @@ class TestTelemetryForgeryConcatenationIsBanned:
         `"RTB"` nor `"|1.2.0|..."` contains `RTB|` alone."""
         source = _read_fixture("good.mq5").replace(
             "SStrategyContext g_ctx;",
-            "SStrategyContext g_ctx;\nvoid ForgeIt() { Print(\"RTB\" + "
+            'SStrategyContext g_ctx;\nvoid ForgeIt() { Print("RTB" + '
             '"|1.2.0|SIGNAL_EVAL|bar_time=t;shift=1;signal=long;own_count=0;'
             'max_positions=1;lot=0.10;rsi=27.0;end=1"); }',
         )
@@ -1693,8 +1692,7 @@ class TestJournalWriteBypassClosesTheChannel:
         string literals, so `_STRING_LITERAL_CONTENT_PATTERN` (double-
         quote only) never reads them as literal content at all."""
         source = self._inject(
-            "Print(StringFormat(\"%c%c%c%c%s\", 'R','T','B','|', "
-            '"1.2.0|SIGNAL_EVAL|end=1"))'
+            "Print(StringFormat(\"%c%c%c%c%s\", 'R','T','B','|', \"1.2.0|SIGNAL_EVAL|end=1\"))"
         )
 
         report = run_static_checks(source, _ONE_PARAM_DESIGN)
@@ -1821,12 +1819,116 @@ class TestJournalWriteBypassClosesTheChannel:
         assert StaticCheckCode.JOURNAL_WRITE_BYPASS in codes
         assert report.passed is False
 
+    def test_journal_write_bypass_alias_ignores_word_inside_quoted_string(self) -> None:
+        """H2 (Judgment Day fix round, blind judge A, confirmed by
+        execution): the journal-writer alias arm used to scan the
+        replacement text with a bare `\\bComment\\b`/`\\bPrint\\b` word
+        pattern, including INSIDE a quoted string constant --
+        `_SAFE_MACRO_REPLACEMENT_PATTERN` explicitly permits
+        `#define NOTE "No Comment"`/`#define BANNER "Print run summary"`
+        as harmless string constants, yet both used to false-positive as
+        JOURNAL_WRITE_BYPASS merely because the word sits inertly inside
+        the quotes. A quoted string can never be pasted into a call
+        position, so it must stay clean."""
+        for macro, replacement in (
+            ("NOTE", '"No Comment"'),
+            ("BANNER", '"Print run summary"'),
+        ):
+            source = _read_fixture("good.mq5").replace(
+                "SStrategyContext g_ctx;",
+                f"#define {macro} {replacement}\n\nSStrategyContext g_ctx;",
+            )
+
+            report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+            codes = {finding.code for finding in report.findings}
+            assert StaticCheckCode.JOURNAL_WRITE_BYPASS not in codes, (
+                f"#define {macro} {replacement} false-positived as JOURNAL_WRITE_BYPASS"
+            )
+            assert report.passed is True
+
+    def test_journal_write_bypass_alias_control_genuine_forms_still_denied(self) -> None:
+        """H2 control: a replacement that resolves ENTIRELY to a bare
+        banned identifier -- with or without the one balanced-parens
+        wrapping `_SAFE_MACRO_REPLACEMENT_PATTERN` permits -- must keep
+        failing exactly as before; only the quoted-string false positive
+        is fixed."""
+        for macro, replacement in (
+            ("SILENT", "Print"),
+            ("HIDDEN", "Comment"),
+            ("WRAPPED", "(Print)"),
+        ):
+            source = _read_fixture("good.mq5").replace(
+                "SStrategyContext g_ctx;",
+                f"#define {macro} {replacement}\n\nSStrategyContext g_ctx;",
+            )
+
+            report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+            codes = {finding.code for finding in report.findings}
+            assert StaticCheckCode.JOURNAL_WRITE_BYPASS in codes, (
+                f"#define {macro} {replacement} no longer denied"
+            )
+            assert report.passed is False
+
     def test_good_fixture_carries_no_journal_writer_and_still_passes(self) -> None:
         report = run_static_checks(_read_fixture("good.mq5"), _ONE_PARAM_DESIGN)
 
         codes = {finding.code for finding in report.findings}
         assert StaticCheckCode.JOURNAL_WRITE_BYPASS not in codes
         assert report.passed is True
+
+    def test_every_alias_arm_ignores_a_word_inside_a_quoted_string(self) -> None:
+        """H2 extended to EVERY alias arm. The journal-writer arm was
+        only where the flaw became VISIBLE (`Print`/`Comment` are
+        ordinary English words), but the trade/position/blocked-
+        capability arms always shared it -- `#define NOTE "Buy the dip"`
+        false-positived as TRADE_BYPASS, and
+        `#define TIP "OrderSend is banned"` -- a comment-shaped constant
+        an author might plausibly write -- did too. A `#define` can only
+        ALIAS something when its replacement resolves entirely to a bare
+        identifier; a quoted constant is inert text no call site can
+        resolve through. Anything that is neither is separately FAILed by
+        `_check_macro_replacement_shape`, so nothing is lost."""
+        for macro, replacement in (
+            ("NOTE", '"Buy the dip"'),
+            ("TIP", '"OrderSend is banned"'),
+            ("HINT", '"count PositionsTotal yourself"'),
+            ("DOC", '"WebRequest is blocked"'),
+        ):
+            source = _read_fixture("good.mq5").replace(
+                "SStrategyContext g_ctx;",
+                f"#define {macro} {replacement}\n\nSStrategyContext g_ctx;",
+            )
+
+            report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+            assert report.passed is True, (
+                f"#define {macro} {replacement} false-positived as "
+                f"{sorted(f.code.value for f in report.findings)}"
+            )
+
+    def test_control_every_alias_arm_still_denies_a_genuine_bare_alias(self) -> None:
+        """H2 control: the same four arms must keep denying a
+        replacement that IS a bare banned identifier. Without this, the
+        H2 fix could silently have disarmed the alias check entirely."""
+        for macro, replacement, expected in (
+            ("FIRE", "OrderSend", StaticCheckCode.TRADE_BYPASS),
+            ("KLASS", "CTrade", StaticCheckCode.TRADE_BYPASS),
+            ("CNT", "PositionsTotal", StaticCheckCode.POSITION_BYPASS),
+            ("NET", "WebRequest", StaticCheckCode.BLOCKED_CAPABILITY),
+            ("SILENT", "Print", StaticCheckCode.JOURNAL_WRITE_BYPASS),
+        ):
+            source = _read_fixture("good.mq5").replace(
+                "SStrategyContext g_ctx;",
+                f"#define {macro} {replacement}\n\nSStrategyContext g_ctx;",
+            )
+
+            report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+            codes = {finding.code for finding in report.findings}
+            assert expected in codes, f"#define {macro} {replacement} no longer denied"
+            assert report.passed is False
 
 
 class TestTelemetryForgeryMessageIsHonestAboutScope:

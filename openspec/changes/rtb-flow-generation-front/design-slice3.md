@@ -588,6 +588,45 @@ Every existing Slice 1 `AcceptanceExample(example_id=..., given=...,
 expect=...)` construction stays valid unchanged (all three new fields
 default `None`, `is_structured` is `False`, evaluator reports `UNCHECKED`).
 
+### Reserved sentinel key rejected at the shape layer (Judgment Day fix
+### round finding H1)
+
+**The gap.** The reserved-sentinel-key check documented above (audit
+finding G5.4, "Reserved sentinel key" §) lives entirely in
+`rtb.flow.diagnostics._parse_payload()` — the PARSER, not the
+authoring/shape layer. Nothing stopped a design from being authored,
+validated, and minted with an acceptance-example condition literally
+named `end`: `AcceptanceExample.conditions` was (and stays) a free-form
+`Mapping[str, float]` whose only check was non-emptiness, and
+`rtb.flow.validator` reserves MQL5 `input` identifiers
+(`RESERVED_INPUT_NAMES`), never diagnostic payload keys. Such a design
+validated cleanly at authoring time, then failed EVERY diagnostic-log
+parse forever — `_parse_payload()` rejects the key `end` anywhere
+outside its own mandatory trailing `end=1` sentinel segment, so a
+condition named `end` can never be observed by
+`rtb.flow.semantics.evaluate_semantics()`. The design is structurally
+unverifiable from the moment it is minted, silently burning the
+semantic repair budget on feedback the generator has no lever to act
+on: the condition NAME is a design fact, and the generator's only
+repair path, `write_project_file`, rewrites `.mq5` source, never the
+design's own `conditions` keys.
+
+**The fix.** `AcceptanceExample.conditions` now additionally rejects the
+key `end` outright, at construction time, with a message naming the
+sentinel and explaining why. The constant is a duplicated LOCAL literal
+in `models.py` (`_RESERVED_DIAGNOSTIC_SENTINEL_KEY`), not an import from
+`rtb.flow.diagnostics` — the same "shape layer never imports from a
+downstream consumer of its own shapes" discipline this file's own
+`_MAX_CONDITION_TOLERANCE` constant already established, since
+`models.py` must stay importable without pulling in the parser module
+that consumes its shapes. The two modules' copies are kept honest by a
+dedicated cross-module equality test
+(`test_flow_diagnostics.py::TestReservedSentinelKeyStaysInSyncWithModelsShapeGate`),
+so an edit to either literal alone without the other fails loudly. The
+parser-side check is unchanged and remains as defense-in-depth: any
+caller that constructs a `DiagnosticRecord`/payload some other way,
+bypassing this shape gate, is still refused at parse time.
+
 ```python
 class TraceabilityEntry(BaseModel):
     model_config = _MODEL_CONFIG
