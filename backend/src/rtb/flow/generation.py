@@ -200,8 +200,13 @@ def _verify_kernel_integrity(
         if actual_hash != expected_hash:
             raise KernelIntegrityError(
                 f"copied kernel file {copied_path} sha256 {actual_hash!r} no longer matches "
-                f"its kernel_root ({kernel_root}) source of truth ({expected_hash!r}) -- "
-                "possible drift or tamper."
+                f"its kernel_root ({kernel_root}) source of truth ({expected_hash!r}). "
+                "Either this workspace was scaffolded against an older kernel and the kernel "
+                "has since been revised (the ordinary case after a kernel version bump -- "
+                "register a fresh design_id to scaffold against the current kernel; this "
+                "workspace cannot be refreshed in place), or the copy was tampered with. "
+                "Both are refused identically: a candidate is only ever verified against the "
+                "kernel it will actually run."
             )
 
 
@@ -480,8 +485,19 @@ def run_generation_loop(
         if not static_report.passed:
             if repairs[GenerationStage.STATIC] >= limits.max_static_repairs:
                 return _fail(GenerationStage.STATIC)
+            # `line` is included so repair feedback can LOCATE the
+            # defect. Some findings name the offending text in their
+            # message (EXTRA_INCLUDE carries the include path,
+            # MACRO_UNSAFE_REPLACEMENT the macro and its replacement),
+            # but others are inherently positional -- LINE_CONTINUATION
+            # says only that a backslash splice exists somewhere. Without
+            # the line the generator must guess which line of a
+            # several-hundred-line file to repair, and each wrong guess
+            # burns a repair from `limits.max_static_repairs`. The
+            # interactive `verify_static` tool has always reported
+            # `line`; the automated path simply dropped it.
             fail_messages = tuple(
-                f"{finding.code.value}: {finding.message}"
+                f"{finding.code.value} (line {finding.line}): {finding.message}"
                 for finding in static_report.findings
                 if finding.severity is StaticSeverity.FAIL
             )

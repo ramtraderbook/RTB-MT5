@@ -198,13 +198,23 @@ _KERNEL_INCLUDE_PATHS: tuple[str, ...] = tuple(
     f"../Include/RTB/{filename}" for filename in _KERNEL_INCLUDE_FILENAMES
 )
 
-_INCLUDE_DIRECTIVE_PATTERN = re.compile(r'#include\s+"([^"]+)"')
+# Directive spelling (all `#...` patterns below share it): the C/MQL5
+# preprocessor allows whitespace BETWEEN the `#` and the directive name
+# (`#  include`), and requires none at all between the name and a
+# delimiter that cannot start an identifier (`#include"foo.mqh"`,
+# `#include<foo.mqh>`). Both spellings compile; both were invisible to
+# the stricter `#include\s+` shape these patterns used at first, which
+# silently reopened the very hole `_check_kernel_includes` exists to
+# close. Only spaces/tabs are allowed in the gap -- never `\s`, which
+# would match a newline and let a `#` on one line bind to a directive
+# name on the next.
+_INCLUDE_DIRECTIVE_PATTERN = re.compile(r'#[ \t]*include[ \t]*"([^"]+)"')
 
 # Angle-bracket form (`#include <Foo.mqh>`) -- resolved against the
 # terminal's own shared Include tree, entirely outside this workspace
 # and therefore outside every integrity pin. Never permitted in
 # generated code; detected separately so the finding message can say so.
-_ANGLE_INCLUDE_DIRECTIVE_PATTERN = re.compile(r"#include\s+<([^>]+)>")
+_ANGLE_INCLUDE_DIRECTIVE_PATTERN = re.compile(r"#[ \t]*include[ \t]*<([^>]+)>")
 
 # A backslash immediately before a newline is a C/MQL5 line-splice: the
 # preprocessor joins the two physical lines BEFORE any of this module's
@@ -215,7 +225,15 @@ _ANGLE_INCLUDE_DIRECTIVE_PATTERN = re.compile(r"#include\s+<([^>]+)>")
 # legitimate need for it (the macro forms that traditionally justify it
 # are themselves banned here), so the vector is closed the same way
 # function-like macros are: banned outright rather than emulated.
-_LINE_CONTINUATION_PATTERN = re.compile(r"\\[ \t]*\n")
+#
+# `run_static_checks()` normalizes CRLF/CR to LF before tokenizing, so
+# this pattern only ever sees LF -- but it stays CRLF-tolerant anyway:
+# it is the single check standing between a line-splice and every
+# line-oriented pattern in this module, and CRLF is the DEFAULT line
+# ending on the platform that produces these files. Depending on a
+# caller three functions away having normalized first is not a property
+# worth betting this check on.
+_LINE_CONTINUATION_PATTERN = re.compile(r"\\[ \t]*\r?\n")
 
 _INPUT_DECL_PATTERN = re.compile(r"^[ \t]*input\s+(\w+)\s+(\w+)\s*=", re.MULTILINE)
 
@@ -335,7 +353,7 @@ _BLOCKED_CAPABILITY_CALL_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 # `#import` BLOCKED_CAPABILITY detection now runs on the COMMENT-FREE
 # view (task 7): anchored to (non-comment) start-of-line so a commented-
 # out `// #import "kernel32.dll"` -- inert code -- never counts.
-_IMPORT_DIRECTIVE_PATTERN = re.compile(r"^[ \t]*#import\b", re.MULTILINE)
+_IMPORT_DIRECTIVE_PATTERN = re.compile(r"^[ \t]*#[ \t]*import\b", re.MULTILINE)
 
 # ---------------------------------------------------------------------
 # TRADE_BYPASS -- fragment-assembled deny patterns (design § "CRITICAL",
@@ -445,9 +463,22 @@ _BLOCKED_CAPABILITY_BARE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 # subclass) -- allowlist inversion (the kernel's four `Trade_*`
 # wrappers) stays the PRIMARY defense; this is a secondary, broader net
 # over direct trade-object construction.
+# Matches a `C...Trade` identifier -- one ENDING in `Trade`, which is
+# the std-lib naming shape (`CTrade`, `CExpertTrade`). It deliberately
+# does NOT match `CTradeManager`/`CMyTradeHelper`, and that gap is
+# accepted rather than closed: widening the tail to `\w*` would also
+# flag ordinary generated identifiers like `CurrentTradeCount`, turning
+# a secondary net into a source of false FAILs on legitimate
+# strategies. The PRIMARY defense does not depend on the class name at
+# all -- `_TRADE_BYPASS_PATTERN` matches the trade-mutation METHOD call
+# (`.PositionOpen(`, the buy/sell methods, ...) whatever the object is
+# called, so a differently-named wrapper class still cannot actually
+# touch a position without being caught.
 _CTRADE_CONSTRUCTION_PATTERN = re.compile(r"\bC\w*Trade\b")
 
-_DEFINE_DIRECTIVE_PATTERN = re.compile(r"^[ \t]*#define\s+(\w+)\s+(.+?)\s*$", re.MULTILINE)
+_DEFINE_DIRECTIVE_PATTERN = re.compile(
+    r"^[ \t]*#[ \t]*define[ \t]+(\w+)[ \t]+(.+?)[ \t]*$", re.MULTILINE
+)
 
 # Function-like macro obfuscation class (CRITICAL remediation, round 2):
 # a `#define NAME(...) replacement` -- the macro NAME immediately
@@ -464,7 +495,7 @@ _DEFINE_DIRECTIVE_PATTERN = re.compile(r"^[ \t]*#define\s+(\w+)\s+(.+?)\s*$", re
 # above (the object-like alias check) requires whitespace between the
 # macro name and its replacement, so it never matches a function-like
 # `#define` at all -- this pattern is the dedicated catch for that case.
-_FUNCTION_MACRO_DEFINE_PATTERN = re.compile(r"^[ \t]*#define\s+\w+\(", re.MULTILINE)
+_FUNCTION_MACRO_DEFINE_PATTERN = re.compile(r"^[ \t]*#[ \t]*define[ \t]+\w+\(", re.MULTILINE)
 
 # The ONLY replacement shapes an object-like `#define` may carry: a
 # numeric literal, a single bare identifier, or a quoted string.
@@ -482,8 +513,20 @@ _FUNCTION_MACRO_DEFINE_PATTERN = re.compile(r"^[ \t]*#define\s+\w+\(", re.MULTIL
 # An identifier replacement is still permitted because that is the one
 # shape `_check_define_alias` CAN resolve and deny; a numeric or string
 # constant cannot form a call site at all.
+#
+# `re.ASCII` matters here: Python's `\d`/`\w` are Unicode-aware by
+# default, so an Arabic-Indic digit or a homoglyph identifier would be
+# classified "safe" while being no such thing to a C preprocessor. This
+# pattern's whole job is to decide what this module is willing to
+# reason about, so it must recognise only the tokens MQL5 itself does.
+#
+# The char-literal branch is deliberate: `#define CSV_SEP ','` is an
+# ordinary, harmless constant, and rejecting it would fail a legitimate
+# strategy for no security gain. A single character between quotes
+# cannot assemble a call site any more than a numeric literal can.
 _SAFE_MACRO_REPLACEMENT_PATTERN = re.compile(
-    r'^(?:[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|\w+|"[^"]*")$'
+    r"^(?:[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|\w+|\"[^\"]*\"|'[^']*')$",
+    re.ASCII,
 )
 
 
@@ -1093,7 +1136,17 @@ def run_static_checks(source: str, design: StrategyDesign) -> StaticCheckReport:
     `design` — every check row in this module's docstring / design §
     "Static Validator". Deterministic finding order: source line
     ascending, then code (design § "Static Validator", `run_static_
-    checks()`)."""
+    checks()`).
+
+    `source` is newline-normalized to LF first. Every line-oriented
+    pattern below is written against LF, and CRLF is the DEFAULT line
+    ending on the platform that produces these files -- `run_generation_
+    loop()` passes the generator's in-memory string here directly, with
+    no file round-trip to normalize it on the way. Normalizing once, at
+    the single entry point, keeps every check below reading the same
+    text regardless of who produced it. Line NUMBERS are unaffected:
+    each source line still ends in exactly one `\\n`."""
+    source = source.replace("\r\n", "\n").replace("\r", "\n")
     code_view, comment_free_view = _tokenize(source)
     decls = _parse_input_decls(code_view)
 

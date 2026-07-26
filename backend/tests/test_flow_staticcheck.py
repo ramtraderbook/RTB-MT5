@@ -548,7 +548,7 @@ class TestPreprocessorObfuscationVectors:
         source = _read_fixture("good.mq5").replace(
             "SStrategyContext g_ctx;",
             '#define MAX_SLIPPAGE 3\n#define EPSILON 0.0001\n#define TAG "rtb"\n'
-            "#define ALIAS_PERIOD FastPeriod\n\nSStrategyContext g_ctx;",
+            "#define CSV_SEP ','\n#define ALIAS_PERIOD FastPeriod\n\nSStrategyContext g_ctx;",
         )
 
         report = run_static_checks(source, _ONE_PARAM_DESIGN)
@@ -556,6 +556,102 @@ class TestPreprocessorObfuscationVectors:
         codes = {finding.code for finding in report.findings}
         assert StaticCheckCode.MACRO_UNSAFE_REPLACEMENT not in codes
         assert report.passed is True
+
+
+class TestDirectiveSpellingVariants:
+    """Judgment-Day round 2: the first hardening pass matched directives
+    as `#include\\s+"..."`, which accepts exactly ONE of the spellings the
+    preprocessor does. Both variants below compile identically and were
+    invisible to every directive check, silently reopening the
+    single-translation-unit hole the round-1 fix had just closed."""
+
+    def test_whitespace_between_hash_and_directive_name_is_still_seen(self) -> None:
+        source = _read_fixture("good.mq5").replace(
+            '#include "../Include/RTB/SignalLogger.mqh"',
+            '#include "../Include/RTB/SignalLogger.mqh"\n#  include "evil.mqh"',
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.EXTRA_INCLUDE in codes
+        assert report.passed is False
+
+    def test_no_whitespace_before_delimiter_is_still_seen(self) -> None:
+        source = _read_fixture("good.mq5").replace(
+            '#include "../Include/RTB/SignalLogger.mqh"',
+            '#include "../Include/RTB/SignalLogger.mqh"\n#include"evil.mqh"',
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.EXTRA_INCLUDE in codes
+        assert report.passed is False
+
+    def test_spaced_define_is_still_seen(self) -> None:
+        source = _read_fixture("good.mq5").replace(
+            "SStrategyContext g_ctx;",
+            "#  define OPEN_COUNT PositionsTotal\n\nSStrategyContext g_ctx;",
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.POSITION_BYPASS in codes
+
+    def test_spaced_import_is_still_seen(self) -> None:
+        source = _read_fixture("good.mq5").replace(
+            "SStrategyContext g_ctx;", '#  import "kernel32.dll"\n\nSStrategyContext g_ctx;'
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.BLOCKED_CAPABILITY in codes
+
+
+class TestCrlfSourcesAreCheckedIdenticallyToLf:
+    """Judgment-Day round 2, the dual-confirmed finding: the round-1
+    line-continuation ban matched `\\` followed by LF only, so on CRLF
+    -- the DEFAULT line ending on the platform that produces these files
+    -- the splice went undetected. `run_generation_loop()` hands the
+    generator's in-memory string straight to `run_static_checks()`, with
+    no file round-trip to normalize it."""
+
+    def _crlf(self, source: str) -> str:
+        return source.replace("\n", "\r\n")
+
+    def test_line_continuation_is_detected_with_crlf_endings(self) -> None:
+        native = "Order" + "Send"
+        source = _read_fixture("good.mq5").replace(
+            "SStrategyContext g_ctx;",
+            f"#define SAFE_SEND \\\n   {native}\n\nSStrategyContext g_ctx;",
+        )
+
+        report = run_static_checks(self._crlf(source), _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.LINE_CONTINUATION in codes
+        assert report.passed is False
+
+    def test_crlf_good_fixture_still_passes(self) -> None:
+        report = run_static_checks(self._crlf(_read_fixture("good.mq5")), _ONE_PARAM_DESIGN)
+
+        assert report.passed is True
+
+    def test_crlf_and_lf_produce_identical_findings(self) -> None:
+        source = _read_fixture("good.mq5").replace(
+            '#include "../Include/RTB/SignalLogger.mqh"',
+            '#include "../Include/RTB/SignalLogger.mqh"\n#include "evil.mqh"',
+        )
+
+        lf_report = run_static_checks(source, _ONE_PARAM_DESIGN)
+        crlf_report = run_static_checks(self._crlf(source), _ONE_PARAM_DESIGN)
+
+        assert [(f.code, f.line) for f in lf_report.findings] == [
+            (f.code, f.line) for f in crlf_report.findings
+        ]
 
 
 class TestDenyListCoversRemainingTradeMethods:

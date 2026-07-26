@@ -152,13 +152,17 @@ excluded). Comment/string stripping runs first so findings key off code.
 
 | Code | Severity | Check |
 |---|---|---|
-| `KERNEL_INCLUDE_MISSING` | fail | All five kernel `#include`s present |
+| `KERNEL_INCLUDE_MISSING` | fail | All five kernel `#include`s present, each at its EXACT canonical path (`../Include/RTB/<Name>.mqh`). A same-named file at any other path is not the audited kernel: MQL5 resolves a quoted include against the including file's own directory first, so a basename match would let a shadow copy satisfy this row while the hash pin (which covers only `Include/RTB/`) saw nothing |
 | `RESERVED_INPUT_MISSING` / `INPUT_MISSING` / `INPUT_TYPE_MISMATCH` | fail | The 5 reserved `Inp*` inputs + one `input` per `ParameterDefinition`, exact names, `int`/`double` per `type` |
 | `INPUT_EXTRA` | fail | Any `input` not in design ∪ reserved set (an undeclared axis escapes the optimization contract) |
 | `TRADE_BYPASS` | fail | Any trade-like call site not in the kernel allowlist (`Trade_OpenLong`/`Trade_OpenShort`/`Trade_CloseOwn`/`Trade_ResultIsSuccess`): CTrade construction/method calls, `OrderSend`-family natives, position-mutation natives |
 | `POSITION_BYPASS` | fail | Direct `PositionsTotal`/`PositionSelect*`/`PositionGet*` — own-position handling must use `Ownership_IsOwn`/`Ownership_CountOwn` |
 | `NEWBAR_GATE_MISSING` | fail | `Context_IsNewBar` called when `design.execution.evaluate_on == closed_bar` |
-| `HANDLE_NOT_RELEASED` | fail | Indicator-handle creation (`i[A-Z]\w+(` family) with zero `IndicatorRelease(` |
+| `EXTRA_INCLUDE` | fail | Any `#include` beyond the five kernel paths, quoted or angle-bracket. A generated project is ONE statically-analysed translation unit; a second file would reach the compiler unexamined. Reinforced structurally by `write_project_file`, which authors only `.mq5` |
+| `LINE_CONTINUATION` | fail | A backslash line-splice outside a string/comment. The preprocessor joins the lines before any line-oriented check reads them, which can split a forbidden identifier in half or carry a `#define` replacement onto an unread line |
+| `MACRO_UNSAFE_REPLACEMENT` | fail | An object-like `#define` whose replacement is not a numeric/string/char constant or a single identifier. A replacement carrying punctuation (`#define LP (`) is pasted back into a call site no call-shape pattern can match |
+| `MACRO_FUNCTION_DEFINE` | fail | Any function-like `#define NAME(...)`. A regex cannot soundly expand one, so the vector is banned rather than approximated |
+| `HANDLE_NOT_RELEASED` | fail | Indicator-handle creation with zero `IndicatorRelease(`. Keyed on a curated allowlist of handle-RETURNING constructors, not the generic `i[A-Z]\w+(` shape, which false-positived on every series-access native (`iClose`/`iTime`/...) |
 | `HANDLE_RELEASE_UNMATCHED` | warn | Creation/release COUNTS differ (per-handle pairing is heuristic at text level) |
 | `COPYBUFFER_UNCHECKED` | fail | Statement-position bare `CopyBuffer(` (return value unused) |
 | `SECRET_LITERAL` | fail | Credential-shaped assignments (password/token/api[_-]?key/secret string literals) |

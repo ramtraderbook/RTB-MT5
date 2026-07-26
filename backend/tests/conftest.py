@@ -18,6 +18,13 @@ from typing import Any
 
 import pytest
 
+# Deliberately a local copy of the same shape `rtb.flow.verification.
+# _KERNEL_VERSION_PATTERN` uses, following this codebase's established
+# per-module local-pattern convention (see that module's own note on
+# `_DESIGN_ID_PATTERN`). Tests must not import production internals to
+# assert on production behaviour -- if the two ever disagree about what
+# a version declaration looks like, that disagreement is itself the bug
+# these tests should surface rather than hide.
 _KERNEL_VERSION_PATTERN = re.compile(r'#define\s+RTB_KERNEL_VERSION\s+"([^"]+)"')
 _KERNEL_CONTEXT_PATH = (
     Path(__file__).resolve().parents[1] / "mql5" / "kernel" / "StrategyContext.mqh"
