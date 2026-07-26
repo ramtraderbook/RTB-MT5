@@ -326,13 +326,23 @@ def _open_receipt_directory(receipt_directory: Path) -> int | None:
 def _receipt_directory_identity(
     receipt_directory: Path, *, allow_missing: bool = False
 ) -> tuple[int, int] | None:
+    """JD2-5 (MINOR, design-round4.md § JD2-5): this was the one leaf
+    check R2-D's own sweep (design-round2.md § R2-D, "the ancestor walk
+    and every leaf check") missed -- it tested `stat.S_ISLNK` directly
+    instead of the shared `_is_symlink_or_junction()` helper every other
+    leaf check in this module already uses, so a Windows junction sitting
+    at the receipt directory itself was invisible to it exactly like the
+    five other leaf checks were before R2-D (junctions need no elevated
+    privilege on this project's actual deployment platform, and neither
+    `Path.is_symlink()` nor `os.path.islink()`, nor a bare `stat.S_ISLNK`
+    test on an `lstat()` result, can see one)."""
     try:
         directory_stat = os.lstat(receipt_directory)
     except FileNotFoundError:
         if allow_missing:
             return None
         raise OSError(f"receipt directory {receipt_directory} disappeared") from None
-    if stat.S_ISLNK(directory_stat.st_mode) or not stat.S_ISDIR(directory_stat.st_mode):
+    if _is_symlink_or_junction(receipt_directory) or not stat.S_ISDIR(directory_stat.st_mode):
         raise OSError(f"receipt directory {receipt_directory} is not a regular directory")
     return directory_stat.st_dev, directory_stat.st_ino
 

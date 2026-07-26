@@ -321,6 +321,31 @@ you declared". Surfacing that signal is a contract change to the semantic-
 evaluation result, not an implementation detail, and needs its own design —
 deliberately deferred, not overlooked.**
 
+**Open question, NOT fixed (round 4, JD2-4, design-round4.md § JD2-4) — the
+near-zero fallback (`_ZERO_SCALE_THRESHOLD = 1e-3`, `validator.py` and
+`semantics.py`) introduces a 5000x cliff at that exact boundary:
+`expected = 0.0009` gets the near-zero ceiling (`0.1`), while `expected =
+0.0010` — one part in a thousand larger — gets the ordinary proportional
+ceiling (`MAX_REL * 0.0010 = 0.00002`). A `macd_diff` reading of exactly
+`0.0` therefore accepts a declared tolerance of `0.05`, while the same
+indicator reading `0.002` rejects it. Reproduced by Judgment Day round 2.
+
+This is a DESIGN defect in the B1+B2 model above, not a bug in its
+implementation: near zero, `expected` alone carries no scale information —
+for a reading of `0.002` the model cannot tell a MACD histogram (natural
+scale ~1e-3, wants ~5% slack) from a genuinely tiny price (wants ~1e-5).
+Any continuous formula built on `expected` alone is either too loose at FX
+scale or too tight at MACD/oscillator-near-zero scale; smoothing the cliff
+only relocates the wrongness, it does not remove it. The honest fixes are
+both contract changes — either let a design declare its condition's SCALE
+explicitly alongside its tolerance, or accept the cliff and document that a
+zero-centred condition must be declared at exactly `0.0` to receive the
+near-zero ceiling — and both need their own design round rather than a
+fourth re-tuned constant. The behaviour is fail-closed in the meantime (it
+REJECTS legitimate tolerances rather than accepting wrong ones), so nothing
+dishonest can be minted through it while this stays open. Also recorded as
+item 7 of design-round3.md's § R3-RESIDUALS.**
+
 ---
 
 ## B3 — `fixed_cash_risk` must declare its own risk envelope

@@ -178,6 +178,17 @@ The following therefore evade it, and every one of them ALSO evaded `main`:
 5. **A consumed-but-never-read assignment** — `bool b = CALL();` with `b` unused.
    Dead-store analysis is a distinct class of check.
 6. **A clamped explicit tolerance is not surfaced** in any result payload (R3-7).
+7. **The near-zero tolerance cliff at `_ZERO_SCALE_THRESHOLD`** (round 4, JD2-4,
+   design-round4.md § JD2-4) — the B1+B2 proportional model's near-zero
+   fallback creates a 5000x ceiling discontinuity exactly at `expected = 1e-3`
+   (`0.0009` gets ceiling `0.1`; `0.0010` gets ceiling `0.00002`), because
+   `expected` alone carries no scale information near zero and cannot
+   distinguish a MACD histogram from a genuinely tiny price. Reproduced,
+   deliberately NOT fixed — see design.md § B1+B2's own "Open question"
+   paragraph for the full analysis. This residual belongs to the tolerance
+   model (B1+B2), not to `_call_is_in_statement_position`; it is listed here
+   because this is this program's one standing register of accepted,
+   deliberately-open gaps.
 
 Bounds on the residual: the semantic layer's `_check_anti_lookahead` independently
 refutes a design whose SIGNAL_EVAL records carry `shift < 1`, so a strategy that

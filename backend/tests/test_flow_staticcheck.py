@@ -2409,3 +2409,151 @@ class TestCallIsInStatementPositionDirectUnitTests:
         by the `do` keyword, same control."""
         source = "void f(){ do { CopyBuffer(g,0,0,3,b); } while(x); }"
         assert self._is_discarded(source, "CopyBuffer") is True
+
+
+class TestJD2SystematicSweeps:
+    """Round 4 (design-round4.md): `_call_is_in_statement_position` has
+    now shipped a broken shape in THREE consecutive rounds, each time
+    passing its own hand-picked vectors while opening others. Round 4's
+    acceptance bar is therefore a SYSTEMATIC SWEEP, not example vectors
+    (design-round4.md's own module comment: "Judge A found JD2-3 by
+    running 16 left operands x 5 operators; that is the standard now").
+    JD2-1 (REGRESSION vs `main`), JD2-2 (EVASION), and JD2-3 (FALSE
+    POSITIVE) each get one here."""
+
+    def _is_discarded(self, source: str, call_name: str) -> bool:
+        code_view = _code_view_for(source)
+        assert code_view.count(call_name) == 1, "probe must contain exactly one call site"
+        return staticcheck_module._call_is_in_statement_position(
+            code_view, code_view.index(call_name)
+        )
+
+    # -- JD2-1 (REGRESSION vs `main`): an ordinary statement label is ----
+    # -- a boundary, but a ternary/`::` must not be misread as one -------
+
+    def test_ordinary_label_bare_call_is_discarded(self) -> None:
+        source = "void f(){ lbl: CopyBuffer(g,0,0,3,b); }"
+        assert self._is_discarded(source, "CopyBuffer") is True
+
+    def test_stacked_ordinary_labels_bare_call_is_discarded(self) -> None:
+        source = "void f(){ lbl1: lbl2: CopyBuffer(g,0,0,3,b); }"
+        assert self._is_discarded(source, "CopyBuffer") is True
+
+    def test_label_after_case_label_bare_call_is_discarded(self) -> None:
+        source = "void f(){ switch(1){ case 1: lbl: CopyBuffer(g,0,0,3,b); } }"
+        assert self._is_discarded(source, "CopyBuffer") is True
+
+    def test_label_first_statement_of_a_block_is_discarded(self) -> None:
+        source = "void f(){ if(true){ lbl: CopyBuffer(g,0,0,3,b); } }"
+        assert self._is_discarded(source, "CopyBuffer") is True
+
+    def test_ternary_second_branch_is_not_read_as_a_label(self) -> None:
+        """`x ? a : b;` must NOT be read as a label. This is the
+        documented "operator-statement discard" residual (design.md §
+        A1's residual list, item 5 / design-round3.md § R3-RESIDUALS item
+        3): the call reads as CONSUMED (the tail ends in the ternary's
+        own `?`, a `_CONSUMING_TAIL_CHARS` member) even though the whole
+        statement's value is in fact discarded. Asserted here as its
+        OWN, unchanged behaviour -- design-round4.md is explicit that
+        this must be asserted, not silently altered."""
+        source = "void f(){ int x; x ? CopyBuffer(g,0,0,3,b) : 0; }"
+        assert self._is_discarded(source, "CopyBuffer") is False
+
+    def test_scope_resolution_qualified_name_is_not_read_as_a_label(self) -> None:
+        source = "void f(){ Ns::f(CopyBuffer(g,0,0,3,b)); }"
+        assert self._is_discarded(source, "CopyBuffer") is False
+
+    # -- JD2-2 (EVASION): a comma AFTER the call, still inside the SAME --
+    # -- bracket group, discards -- but an argument-list comma must not --
+
+    def test_if_condition_leading_call_then_comma_is_discarded(self) -> None:
+        source = "void f(){ if(CopyBuffer(g,0,0,3,b), false) return; }"
+        assert self._is_discarded(source, "CopyBuffer") is True
+
+    def test_if_condition_trailing_call_after_comma_is_consumed(self) -> None:
+        source = "void f(){ if(true, CopyBuffer(g,0,0,3,b)) return; }"
+        assert self._is_discarded(source, "CopyBuffer") is False
+
+    def test_while_condition_leading_call_then_comma_is_discarded(self) -> None:
+        source = "void f(){ while(CopyBuffer(g,0,0,3,b), false){ break; } }"
+        assert self._is_discarded(source, "CopyBuffer") is True
+
+    def test_grouping_paren_leading_call_then_comma_is_discarded(self) -> None:
+        """A bare grouping paren (no preceding identifier at all) holds a
+        single expression, exactly like a control keyword's condition --
+        its own top-level comma is the comma operator too."""
+        source = "void f(){ if(true || (CopyBuffer(g,0,0,3,b), false)) return; }"
+        assert self._is_discarded(source, "CopyBuffer") is True
+
+    def test_argument_list_leading_call_then_comma_stays_consumed(self) -> None:
+        """`f(CALL(), x)` -- the exact over-reach design-round4.md warns
+        against: an argument-list comma SEPARATES arguments, it is not
+        the comma operator, and must not discard anything."""
+        source = "void f(){ Log(CopyBuffer(g,0,0,3,b), 1); }"
+        assert self._is_discarded(source, "CopyBuffer") is False
+
+    def test_argument_list_trailing_call_after_comma_stays_consumed(self) -> None:
+        source = "void f(){ Log(1, CopyBuffer(g,0,0,3,b)); }"
+        assert self._is_discarded(source, "CopyBuffer") is False
+
+    # -- JD2-3 (FALSE POSITIVE): the required systematic 14 x 5 sweep ----
+
+    _OPERANDS = (
+        "a",
+        "1",
+        "1.5",
+        "a[0]",
+        "a[0][1]",
+        "f(1)",
+        "f(1,2)",
+        "(1+2)",
+        "((1))",
+        "s.m",
+        "s.m[0]",
+        "s.f(1)",
+        "g_ctx.magic",
+        "ArraySize(buf)",
+    )
+    _OPERATORS = ("+", "-", "*", "/", "%")
+
+    @pytest.mark.parametrize("operand", _OPERANDS)
+    @pytest.mark.parametrize("operator", _OPERATORS)
+    def test_operand_operator_cross_product_assignment_rhs_is_consumed(
+        self, operand: str, operator: str
+    ) -> None:
+        """design-round4.md § JD2-3's required sweep, direction 1: every
+        one of the 14 left operands, with every one of the 5 operators,
+        as an assignment RHS, must be CONSUMED -- no finding."""
+        source = f"void f(){{ int t = {operand} {operator} CopyBuffer(g,0,0,3,b); }}"
+        assert self._is_discarded(source, "CopyBuffer") is False
+
+    @pytest.mark.parametrize("operand", _OPERANDS)
+    def test_operand_plus_or_minus_bare_statement_is_discarded(self, operand: str) -> None:
+        """design-round4.md § JD2-3's required sweep, direction 2, for
+        the two operators this fix actually changes: `_strip_trailing_
+        simple_operand()`'s false positive was specific to `+`/`-`'s
+        binary/unary ambiguity (`*`/`/`/`%` never had it -- see the
+        sibling test below). As a bare, wholly discarded statement, both
+        directions must fire."""
+        for operator in ("+", "-"):
+            source = f"void f(){{ {operand} {operator} CopyBuffer(g,0,0,3,b); }}"
+            assert self._is_discarded(source, "CopyBuffer") is True, (operand, operator)
+
+    @pytest.mark.parametrize("operand", _OPERANDS)
+    def test_operand_star_slash_percent_bare_statement_stays_the_documented_residual(
+        self, operand: str
+    ) -> None:
+        """`*`/`/`/`%` are UNCONDITIONALLY consuming tail characters
+        (`_CONSUMING_TAIL_CHARS`) -- design-round4.md § JD2-3's own root-
+        cause analysis states this plainly: "* / % are unaffected...
+        which is why only +/- misbehave". A bare `a * CALL();` statement
+        is therefore, exactly like `0 < CopyBuffer(...);` and `cond ?
+        CALL() : 0;`, the documented "operator-statement discard"
+        residual (design.md § A1's residual list, item 5 / design-
+        round3.md § R3-RESIDUALS item 3) -- NOT something JD2-3 touches.
+        Pinned here, explicitly, so a later round does not mistake this
+        for an oversight and "fix" it as a fourth special case without
+        its own design round."""
+        for operator in ("*", "/", "%"):
+            source = f"void f(){{ {operand} {operator} CopyBuffer(g,0,0,3,b); }}"
+            assert self._is_discarded(source, "CopyBuffer") is False, (operand, operator)
