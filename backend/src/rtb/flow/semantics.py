@@ -67,55 +67,115 @@ __all__ = [
 # not an exact-replay assertion.
 _CONDITION_ABSOLUTE_TOLERANCE = 1e-6
 
-# Audit finding G2.4: this was 1% (0.01) until this fix. A single
-# magnitude-derived relative percentage cannot distinguish "an FX price
-# near 1.085" from "an oscillator near 70" -- both live in the SAME
-# numeric neighbourhood (well under the ceiling below) a magnitude-only
-# heuristic can see, yet the precision a design actually needs at those
-# two scales differs by orders of magnitude. At the OLD 1% default, an
-# EURUSD condition of `1.085` matched ANY reading within 0.01085 --
-# roughly 100 pips, wide enough that a genuinely WRONG price condition
-# (e.g. `1.095`, a full "big figure" away) was still accepted as a
-# match. Tightened to 0.5% here so a price-scale claim like that no
-# longer survives a 100-pip miss (0.5% of 1.085 is 0.005425, well under
-# the 0.01 gap), while an oscillator-scale claim (0.5% of 70 is 0.35)
-# keeps comfortably matching the same "about one unit" readings the
+# Audit finding G2.4: this was 1% (0.01) until the prior hardening
+# round, then 0.5% (0.005). Cross-agent Judgment Day round 1, findings
+# B1+B2 (design.md § "B1 + B2"): 0.5% was STILL too loose at price
+# scale -- 0.5% of an EURUSD reading of 1.085 is 0.005425 (roughly 50
+# pips), so a claim of `1.085` matched an actual of `1.090`, a genuinely
+# wrong price, with NO explicit tolerance involved at all. Tightened
+# here to 0.1% (0.001): 0.1% of 1.085 is 0.001085 (~11 pips), so that
+# same 50-pip miss no longer matches by default, while an
+# oscillator-scale claim (0.1% of 70 is 0.07) still comfortably matches
+# ordinary float noise around the same "about one unit" readings the
 # tolerance was designed around. A design that needs a DIFFERENT
-# precision than this default provides -- tighter OR looser -- states it
-# explicitly via `AcceptanceExample.condition_tolerances` (models.py)
-# instead of relying on this module trying to guess it.
-_CONDITION_RELATIVE_TOLERANCE = 0.005  # 0.5%
+# precision than this default provides -- tighter OR (within the
+# proportional ceiling below) looser -- states it explicitly via
+# `AcceptanceExample.condition_tolerances` (models.py) instead of
+# relying on this module trying to guess it.
+_CONDITION_RELATIVE_TOLERANCE = 0.001  # 0.1%
 
-# Hard ceiling on the RELATIVE term. Without it the tolerance grows
-# without bound with the magnitude of the expected value, which is fine
-# for the oscillator readings this tolerance was designed around but
-# absurd once a condition carries a large-magnitude reading: 0.5% of a
-# BTCUSD level (60000) is a 300-dollar match window, wide enough to turn
-# a genuinely WRONG condition into a match, which is exactly the failure
-# mode the verdict lattice exists to prevent.
-#
-# PRECISELY WHERE THIS BITES: with the 0.5% default above, the ceiling
-# changes nothing below |expected| == 200, because only there does the
-# relative term reach 1.0. A quoted FX level is NOT affected -- 0.5% of
-# 1.0850 is 0.0054, far under the ceiling. The cases actually clamped
-# are index, metal and crypto-scale readings, and any indicator whose
-# natural range runs into the hundreds or beyond.
+# Hard ceiling on the DEFAULT branch's relative term (unchanged role
+# from before this round -- see `_CONDITION_MAX_RELATIVE_TOLERANCE`
+# below for the SEPARATE ceiling the EXPLICIT branch now uses instead of
+# sharing this one). Without it the default tolerance grows without
+# bound with the magnitude of the expected value, which is fine for the
+# oscillator readings this tolerance was designed around but absurd once
+# a condition carries a large-magnitude reading: 0.1% of a BTCUSD level
+# (60000) is a 60-dollar match window, wide enough to turn a genuinely
+# WRONG condition into a match, which is exactly the failure mode the
+# verdict lattice exists to prevent.
 #
 # The ceiling is expressed in the units the tolerance was conceived for:
 # the bounded oscillators (RSI, Stochastic, MFI, Williams %R) all live
 # on a 0-100 scale, where even the full ceiling is "one whole unit".
-# Clamping to it can only ever make matching STRICTER -- it can never
-# let something match that would not have matched before.
+# Clamping the DEFAULT branch to it can only ever make matching
+# STRICTER than an unbounded relative term would -- it can never let
+# something match that would not have matched before.
 #
-# Audit finding F6 (Judgment Day round 2): "the ceiling is not optional"
-# (design-slice3.md § "Condition-matching tolerance") applies to BOTH
-# branches of `_condition_matches()` below, not only the default
-# (relative-term) one -- an explicit `AcceptanceExample.condition_
-# tolerances` value is clamped to this SAME constant, so a design can
-# never state a tolerance wide enough to loosen matching beyond what the
-# default ever permits for any condition scale. `models.py` independently
-# rejects an out-of-bounds explicit value at construction time.
+# Cross-agent Judgment Day round 1, findings B1+B2 (design.md § "B1 +
+# B2") AMEND `design-slice3.md`'s prior wording ("the ceiling is not
+# optional... clamping can only ever make matching STRICTER" applies to
+# BOTH branches) -- see the `AMENDED` note above `_condition_matches()`
+# below for why that guarantee no longer holds, by design, for the
+# EXPLICIT branch. This constant is now documented as the large-
+# magnitude BACKSTOP for the default branch (and the outer clamp for the
+# explicit branch's OWN proportional ceiling, `_CONDITION_MAX_RELATIVE_
+# TOLERANCE` below) -- it is no longer, on its own, the explicit
+# branch's ceiling.
 _CONDITION_MAXIMUM_TOLERANCE = 1.0
+
+# Cross-agent Judgment Day round 1, finding B1 (design.md § "B1 + B2"):
+# the EXPLICIT branch of `_condition_matches()` used to clamp directly
+# to `_CONDITION_MAXIMUM_TOLERANCE` (a FLAT 1.0 ceiling with no
+# relationship to the reading it bounds), so `condition_tolerances=
+# {"close": 1.0}` against `conditions={"close": 1.085}` matched ANY
+# reading in `[0.085, 2.085]` -- nearly two full "big figures" wide,
+# where the default branch would have granted only ~0.001085 for the
+# same reading. `condition_tolerances` exists because the magnitude
+# heuristic cannot distinguish an FX price from an oscillator reading --
+# a design that legitimately needs about one RSI unit must be able to
+# say so -- so forbidding any loosening beyond the default would make
+# the field useless for its one purpose. The fix instead bounds the
+# explicit branch PROPORTIONALLY, using the SAME "relative-to-the-
+# reading" shape the default branch already uses, just with a wider
+# relative factor (2% vs the default branch's 0.1%): at FX scale the
+# widest window a design can hand itself is now ~22 pips (2% of 1.085)
+# instead of a full ~10 000-pip flat ceiling. `rtb.flow.validator.
+# validate_strategy_design_for_registration()` independently rejects an
+# out-of-scale explicit value at REGISTRATION time using this SAME
+# formula (design.md § B1+B2, "Where it is enforced -- both layers,
+# independently"; R2-B, CRITICAL, design-round2.md § R2-B, moved that
+# check OUT of `models.py`'s construction-time validators and into the
+# authoring/registration boundary specifically so it stops re-firing
+# against an already-registered design on every read-back); this module
+# clamps to it again here because `_condition_matches()` is a pure
+# function any caller may feed a value that bypassed that gate.
+_CONDITION_MAX_RELATIVE_TOLERANCE = 0.02  # 2%
+
+# R2-C (WARNING, design-round2.md § R2-C): the plain proportional
+# formula (`clamp(_CONDITION_MAX_RELATIVE_TOLERANCE * |expected|,
+# _CONDITION_ABSOLUTE_TOLERANCE, _CONDITION_MAXIMUM_TOLERANCE)`) is
+# undefined AT zero -- a zero-centred reading (a MACD histogram, a
+# momentum oscillator, any difference series) carries no scale
+# information in `expected`, so the relative term collapses to `0` and
+# the ceiling floors out at `_CONDITION_ABSOLUTE_TOLERANCE` (1e-6)
+# regardless of what an author explicitly declared. Reproduced:
+# `_condition_matches(0.01, 0.0, explicit_tolerance=0.05)` -- a
+# `condition_tolerances={"macd_diff": 0.05}` an author explicitly
+# declared, legal before this round -- returned `False`, because the
+# 1e-6 ceiling silently overrode the declared `0.05` down to nothing.
+# Below `_ZERO_SCALE_THRESHOLD`, proportionality has nothing to be
+# proportional to, so a bounded, EXPLICIT fallback ceiling applies
+# instead. Mirrored EXACTLY in `rtb.flow.validator` (both layers must
+# agree on what an explicit tolerance is allowed to mean); at FX scale
+# (1.085) the ceiling is untouched (0.0217, well above the threshold),
+# so R2-C does not reopen B1.
+_ZERO_SCALE_THRESHOLD = 1e-3
+_ZERO_SCALE_CEILING = 0.1
+
+# R2-E (WARNING, design-round2.md § R2-E): `_check_risk_sizing` below
+# reuses `_condition_matches()` for its `fixed_lot` comparison, so B1+B2
+# tightening the CONDITION default (`_CONDITION_RELATIVE_TOLERANCE`,
+# 0.5% -> 0.1%) silently tightened LOT comparison 5x too -- a caller
+# B1+B2's own scoping never considered. Reproduced: `lot=0.2995` against
+# a declared `fixed_lot=0.30` (a 0.167% deviation of exactly the kind
+# broker volume-step normalisation produces) went from matching (0.5%
+# window, 0.0015 wide) to REFUTING the whole design (0.1% window, 0.0003
+# wide). This constant restores the PRE-round-1 window for this ONE
+# caller, passed explicitly via `_condition_matches(..., relative_
+# tolerance=_LOT_RELATIVE_TOLERANCE)` rather than left to silently share
+# whatever the condition-matching default happens to be tuned to.
+_LOT_RELATIVE_TOLERANCE = 0.005  # 0.5% -- the pre-round-1 default
 
 _MISSING = object()
 
@@ -165,39 +225,80 @@ class SemanticEvaluation:
     example_matched_sequences: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
 
 
+def _explicit_condition_tolerance_ceiling(expected: float) -> float:
+    """R2-C (WARNING, design-round2.md § R2-C): the proportional ceiling
+    an explicit `condition_tolerances` value may approach but never
+    exceed, for the reading `expected` it bounds. Mirrors `rtb.flow.
+    validator._explicit_condition_tolerance_ceiling()` EXACTLY -- see
+    this module's own top-of-file R2-C comment (above `_ZERO_SCALE_
+    THRESHOLD`) for the full near-zero rationale."""
+    if abs(expected) < _ZERO_SCALE_THRESHOLD:
+        return _ZERO_SCALE_CEILING
+    return max(
+        _CONDITION_ABSOLUTE_TOLERANCE,
+        min(_CONDITION_MAX_RELATIVE_TOLERANCE * abs(expected), _CONDITION_MAXIMUM_TOLERANCE),
+    )
+
+
 def _condition_matches(
-    actual: float, expected: float, *, explicit_tolerance: float | None = None
+    actual: float,
+    expected: float,
+    *,
+    explicit_tolerance: float | None = None,
+    relative_tolerance: float | None = None,
 ) -> bool:
+    """AMENDED (cross-agent Judgment Day round 1, findings B1+B2,
+    design.md § "B1 + B2"): `design-slice3.md`'s prior wording for the
+    explicit branch -- "it may never LOOSEN it beyond what the default
+    would have granted for the same reading" -- is corrected here rather
+    than merely re-satisfied. That guarantee was never actually
+    deliverable: forbidding ANY loosening makes `condition_tolerances`
+    useless for its one legitimate purpose (a design that needs about
+    one RSI unit of slack, wider than the tiny default an oscillator
+    reading gets, has no other way to say so). The delivered guarantee
+    instead is "explicit is bounded PROPORTIONALLY to the reading it
+    bounds, so no magnitude gets an absurd window" -- both branches now
+    share the identical `clamp(relative_factor * |expected|, ABS_FLOOR,
+    MAX_ABS)` shape (below `_ZERO_SCALE_THRESHOLD`, R2-C's bounded
+    fallback ceiling applies to the EXPLICIT branch instead -- see
+    `_explicit_condition_tolerance_ceiling()`), differing only in which
+    relative factor applies: `_CONDITION_RELATIVE_TOLERANCE` (0.1%) for
+    the unstated default, `_CONDITION_MAX_RELATIVE_TOLERANCE` (2%) as
+    the ceiling an explicit value may approach but never exceed.
+
+    `relative_tolerance` (R2-E, WARNING, design-round2.md § R2-E) lets a
+    caller OTHER than an `AcceptanceExample`'s own condition matching
+    (`rtb.flow.semantics._check_risk_sizing`, comparing an observed lot
+    against a declared `fixed_lot`) use this same proportional-default
+    shape with ITS OWN relative factor instead of `_CONDITION_RELATIVE_
+    TOLERANCE` -- see `_LOT_RELATIVE_TOLERANCE`'s own comment for why
+    that caller must not share the module-wide default."""
     if explicit_tolerance is not None:
-        # G2.4: `AcceptanceExample.condition_tolerances` -- the design
-        # itself states the precision this key's claim carries, so this
-        # module never has to guess it from `expected`'s bare magnitude.
+        # B1: the per-reading proportional ceiling the explicit branch is
+        # now bounded by -- see `_CONDITION_MAX_RELATIVE_TOLERANCE`'s own
+        # comment above for the full before/after rationale. `rtb.flow.
+        # validator.validate_strategy_design_for_registration()`
+        # independently rejects an out-of-scale explicit value at
+        # REGISTRATION time using this SAME formula, but this is a PURE
+        # function any caller may feed a value that bypassed that gate,
+        # so it clamps to the ceiling again here rather than trusting
+        # that gate alone.
+        explicit_ceiling = _explicit_condition_tolerance_ceiling(expected)
         # Still floored at the module's own absolute tolerance: a design
         # cannot request a strictly-zero-width comparison, which float
         # non-determinism across a real backtest run would turn into a
         # spurious refutation on every replay.
-        #
-        # Audit finding F6 (Judgment Day round 2): this branch used to
-        # have NO ceiling at all -- `condition_tolerances={"rsi": 1000.0}`
-        # matched literally any reading, reopening the exact "a wrong
-        # reading gets read as a match" hole the default branch's own
-        # `_CONDITION_MAXIMUM_TOLERANCE` clamp below exists to close.
-        # `models.py` now also rejects an out-of-bounds value at
-        # construction time (the design-facing shape gate), but this is a
-        # PURE function any caller may feed directly, so it clamps to the
-        # SAME ceiling independently rather than trusting that gate alone
-        # (design-slice3.md § "Condition-matching tolerance": "The
-        # ceiling is not optional... Clamping can only ever make matching
-        # STRICTER" -- that guarantee must hold for BOTH branches, not
-        # just the default one).
         tolerance = max(
             _CONDITION_ABSOLUTE_TOLERANCE,
-            min(explicit_tolerance, _CONDITION_MAXIMUM_TOLERANCE),
+            min(explicit_tolerance, explicit_ceiling),
         )
     else:
+        relative_factor = (
+            _CONDITION_RELATIVE_TOLERANCE if relative_tolerance is None else relative_tolerance
+        )
         tolerance = max(
             _CONDITION_ABSOLUTE_TOLERANCE,
-            min(_CONDITION_RELATIVE_TOLERANCE * abs(expected), _CONDITION_MAXIMUM_TOLERANCE),
+            min(relative_factor * abs(expected), _CONDITION_MAXIMUM_TOLERANCE),
         )
     return abs(actual - expected) <= tolerance
 
@@ -353,7 +454,12 @@ def _check_risk_sizing(
             continue
         if risk.mode is PositionSizingMode.FIXED_LOT:
             assert risk.fixed_lot is not None
-            if not _condition_matches(record.lot, risk.fixed_lot):
+            # R2-E: this caller's OWN relative tolerance
+            # (`_LOT_RELATIVE_TOLERANCE`), not the condition-matching
+            # module default -- see that constant's own comment.
+            if not _condition_matches(
+                record.lot, risk.fixed_lot, relative_tolerance=_LOT_RELATIVE_TOLERANCE
+            ):
                 violating.append(record.sequence)
         elif risk.mode is PositionSizingMode.FIXED_CASH_RISK:
             if risk.min_lot is not None and record.lot < risk.min_lot:

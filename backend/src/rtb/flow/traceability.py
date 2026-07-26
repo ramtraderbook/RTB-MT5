@@ -278,10 +278,33 @@ def write_traceability(project_dir: Path, entries: tuple[TraceabilityEntry, ...]
     (design § "Traceability") -- `json.dumps([...], indent=2,
     sort_keys=True)` over each entry's own `model_dump(mode="json")`.
     No wall clock, no randomness -- byte-identical for identical
-    `entries`."""
-    payload = json.dumps(
-        [entry.model_dump(mode="json") for entry in entries],
-        indent=2,
-        sort_keys=True,
-    )
-    (Path(project_dir) / "traceability.json").write_text(payload, encoding="utf-8")
+    `entries` ACROSS PLATFORMS (cross-agent Judgment Day round 1,
+    finding D3, tasks.md 3.4).
+
+    `json.dumps()` always emits plain `\\n` between lines, but the
+    original `Path.write_text(payload, encoding="utf-8")` opened its
+    file in TEXT mode with the default `newline=None`, which enables
+    Python's universal-newline TRANSLATION on write: every `\\n` in
+    `payload` is rewritten to `os.linesep` -- `\\r\\n` on Windows, the
+    platform `run_generation_loop()` actually runs on (see `CLAUDE.md`'s
+    own Windows-hosted toolchain). The prior docstring's "byte-identical
+    for identical `entries`" claim was therefore FALSE on Windows: the
+    written bytes depended on the writing platform, not just on
+    `entries`, contradicting the claim outright. Fixed exactly like
+    `rtb/tracking/logger.py`'s own `_log_text_artifact_verbatim()`
+    (`backend/src/rtb/tracking/logger.py:74-80`, that module's own
+    established convention for this identical problem): open with
+    `newline=""` (disables ALL newline translation, on both read and
+    write) and `.write()` the payload directly, so the bytes on disk are
+    `payload.encode("utf-8")` exactly, containing only the `\\n` `json.
+    dumps()` itself ever emits -- never a `\\r`."""
+    with open(
+        Path(project_dir) / "traceability.json", "w", encoding="utf-8", newline=""
+    ) as handle:
+        handle.write(
+            json.dumps(
+                [entry.model_dump(mode="json") for entry in entries],
+                indent=2,
+                sort_keys=True,
+            )
+        )

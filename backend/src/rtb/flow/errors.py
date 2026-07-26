@@ -27,10 +27,20 @@ machine and the storage layer.
   (fail-closed security policy — DLLs/WebRequest/external
   processes/credentials) or a duplicate capability name (design §
   "Validator", rule 5).
+- `AcceptanceExamplePolicyError` (change `rtb-flow-verification-
+  hardening-r1`, round 2, design-round2.md § R2-B): raised ONLY by
+  `validate_strategy_design_for_registration()` (never by the
+  structural `validate_strategy_design()`) for an `acceptance_examples`
+  ADMISSION-policy violation that must gate FIRST registration but
+  never re-fire against an already-registered design read back from
+  storage — an explicit `condition_tolerances` value exceeding its own
+  reading's scale-proportional ceiling (finding B1), or mutually
+  contradictory/discrimination-free `expected_long_signal`/`expected_
+  short_signal` values (finding B5).
 
 Pydantic's own `ValidationError` remains the SHAPE/type layer's error —
 `validate_strategy_design()` never raises it; it only ever raises one of
-the four typed errors below, in first-violation-wins order.
+the typed errors below, in first-violation-wins order.
 
 `GenerationError` (change `rtb-flow-generation-front`, Slice 2, design §
 "Loop State Machine") is a SEPARATE branch off `FlowError` for the
@@ -167,6 +177,7 @@ and upstream of (but distinct from) minting itself.
 from __future__ import annotations
 
 __all__ = [
+    "AcceptanceExamplePolicyError",
     "AuthoringError",
     "CampaignNotFoundError",
     "CapabilityPolicyError",
@@ -230,6 +241,19 @@ class CapabilityPolicyError(DesignValidationError):
     """A `sensitive`-tier capability was declared (rejected fail-closed
     by security policy), or `required_capabilities` contains a
     duplicate capability name."""
+
+
+class AcceptanceExamplePolicyError(DesignValidationError):
+    """An `acceptance_examples` ADMISSION-policy violation, raised ONLY
+    by `validate_strategy_design_for_registration()` (change
+    `rtb-flow-verification-hardening-r1`, round 2, design-round2.md
+    § R2-B) -- an explicit `condition_tolerances` value exceeding its
+    own reading's scale-proportional ceiling (finding B1), or mutually
+    contradictory/discrimination-free `expected_long_signal`/`expected_
+    short_signal` values (finding B5). Deliberately never raised by the
+    structural `validate_strategy_design()`, since both rules could
+    otherwise re-fire against an already-registered design read back
+    from storage."""
 
 
 class GenerationError(FlowError):

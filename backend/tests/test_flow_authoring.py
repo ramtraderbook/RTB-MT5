@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import os
 import sqlite3
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -119,7 +120,14 @@ def _design(*, strategy_id: str = "authoring-design-01", sensitive: bool = False
         market=MarketSpec(symbol="EURUSD", timeframe="M15"),
         behavior="Buys on RSI oversold cross.",
         signals=SignalSpec(entry_description="RSI(14) < 30", exit_description="RSI(14) > 70"),
-        risk=PositionSizing(mode=PositionSizingMode.FIXED_CASH_RISK, risk_per_trade=100.0),
+        # B3 (cross-agent Judgment Day round 1, design.md § "B3",
+        # tasks.md 2.2): a `fixed_cash_risk` design must declare at
+        # least one of `min_lot`/`max_lot` -- UPDATED here (this helper
+        # used to declare neither) so this module's tests keep
+        # constructing a genuinely VALID design.
+        risk=PositionSizing(
+            mode=PositionSizingMode.FIXED_CASH_RISK, risk_per_trade=100.0, max_lot=1.0
+        ),
         execution=ExecutionSettings(evaluate_on=EvaluationTiming.CLOSED_BAR, max_positions=1),
         required_capabilities=capabilities,
         parameters=(_parameter(),),
@@ -629,6 +637,85 @@ class TestWriteSandboxRedMatrix:
             )
 
         assert not dangling_target.exists()
+
+    def test_dangling_ancestor_symlink_raises_before_any_write(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """R2-D (WARNING, design-round2.md § R2-D): `_check_no_symlink_
+        ancestor()`'s loop used to test `current.exists()` BEFORE
+        `islink()` -- but `Path.exists()` FOLLOWS a symlink, so a
+        DANGLING intermediate ancestor (its target does not currently
+        exist) made `exists()` return `False` and short-circuited the
+        link test entirely, silently passing through the exact TOCTOU
+        case `_check_no_symlink_ancestor` exists to catch: a symlink
+        that currently resolves to a NONEXISTENT path INSIDE the write
+        base (so the realpath-containment check does not object either)
+        could be swapped, after this check ran, to point somewhere
+        dangerous. Reproduced here with an ancestor COMPONENT (not the
+        write base itself, which `test_dangling_experts_symlink_raises_
+        before_any_write` above already covers via a DIFFERENT, always-
+        correct check)."""
+        workspace, _campaign, _design_obj, result = _register(
+            conn, tmp_path, design_id="design-write-dangling-ancestor"
+        )
+        experts_dir = Path(result["workspace_dir"]) / "Experts"
+        dangling_target = experts_dir / "not-yet-created"
+        link_path = experts_dir / "linked_subdir"
+        try:
+            link_path.symlink_to(dangling_target, target_is_directory=True)
+        except OSError as exc:
+            pytest.skip(f"symlink unavailable: {exc}")
+
+        with pytest.raises(WorkspacePathError, match="symlink ancestor"):
+            write_project_file(
+                workspace,
+                design_id="design-write-dangling-ancestor",
+                relpath="linked_subdir/evil.mq5",
+                content="// must not be written",
+            )
+
+        assert not dangling_target.exists()
+
+    def test_junction_ancestor_raises_before_any_write(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """R2-D (WARNING, design-round2.md § R2-D): a Windows junction
+        redirects a directory exactly like a symlink but is blind to
+        `Path.is_symlink()`/`os.path.islink()` -- `os.path.isjunction()`
+        is the correct API. Deliberately NOT skipped on Windows (the
+        project's actual deployment platform, where this matters, and
+        where `mklink /J` needs no elevated privilege); only skipped
+        where the platform genuinely has no junction concept at all."""
+        if os.name != "nt":
+            pytest.skip("directory junctions are a Windows-only construct")
+
+        workspace, _campaign, _design_obj, result = _register(
+            conn, tmp_path, design_id="design-write-junction"
+        )
+        project_dir = Path(result["workspace_dir"])
+        experts_dir = project_dir / "Experts"
+        outside_dir = tmp_path / "outside_junction_target"
+        outside_dir.mkdir()
+        junction_path = experts_dir / "junction_link"
+
+        completed = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(junction_path), str(outside_dir)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if completed.returncode != 0:
+            pytest.skip(f"junction creation unavailable: {completed.stderr or completed.stdout}")
+
+        with pytest.raises(WorkspacePathError):
+            write_project_file(
+                workspace,
+                design_id="design-write-junction",
+                relpath="junction_link/evil.mq5",
+                content="// must not be written",
+            )
+
+        assert not (outside_dir / "evil.mq5").exists()
 
     def test_happy_write_creates_file_observable_by_read_and_list(
         self, conn: sqlite3.Connection, tmp_path: Path

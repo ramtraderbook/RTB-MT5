@@ -12,6 +12,7 @@ from __future__ import annotations
 import pytest
 
 from rtb.flow.errors import (
+    AcceptanceExamplePolicyError,
     CapabilityPolicyError,
     ContradictionError,
     ParameterBoundsError,
@@ -38,6 +39,7 @@ from rtb.flow.validator import (
     RESERVED_INPUT_NAMES,
     _axis_value_count,
     validate_strategy_design,
+    validate_strategy_design_for_registration,
 )
 
 
@@ -75,9 +77,23 @@ def _design(
         market=MarketSpec(symbol="EURUSD", timeframe="M15"),
         behavior="Buys on RSI oversold cross.",
         signals=SignalSpec(entry_description="RSI(14) < 30", exit_description="RSI(14) > 70"),
+        # B3 (cross-agent Judgment Day round 1, design.md § "B3",
+        # tasks.md 2.2; R2-B, CRITICAL, design-round2.md § R2-B, moved
+        # this rule OUT of the structural `validate_strategy_design()`
+        # and into the admission-only `validate_strategy_design_for_
+        # registration()` -- see `TestRiskEnvelopeDeclaredIsAdmissionOnly`
+        # below): a `fixed_cash_risk` design registered fresh must
+        # declare at least one of `min_lot`/`max_lot` -- this default
+        # fallback keeps declaring one so every test in this module that
+        # exercises the FULL registration path via `validate_strategy_
+        # design_for_registration()` constructs a genuinely admissible
+        # design rather than tripping B3 before the rule under test ever
+        # gets a chance to run.
         risk=risk
         if risk is not None
-        else PositionSizing(mode=PositionSizingMode.FIXED_CASH_RISK, risk_per_trade=100.0),
+        else PositionSizing(
+            mode=PositionSizingMode.FIXED_CASH_RISK, risk_per_trade=100.0, max_lot=1.0
+        ),
         execution=ExecutionSettings(evaluate_on=EvaluationTiming.CLOSED_BAR, max_positions=1),
         required_capabilities=required_capabilities
         or (CapabilityDefinition(name="iRSI", tier=CapabilityTier.NATIVE, rationale="indicator"),),
@@ -214,8 +230,87 @@ class TestRule1Contradiction:
         assert validate_strategy_design(_design(risk=risk)) is None
 
     def test_valid_risk_passes(self) -> None:
-        risk = PositionSizing(mode=PositionSizingMode.FIXED_CASH_RISK, risk_per_trade=100.0)
+        # UPDATED for B3 (cross-agent Judgment Day round 1, design.md §
+        # "B3", tasks.md 2.2): a `fixed_cash_risk` design must now
+        # declare at least one of `min_lot`/`max_lot` -- this probe used
+        # to omit both, which the new rule now (correctly) rejects; see
+        # `TestRule1FixedCashRiskMustDeclareARiskEnvelope` below for the
+        # dedicated coverage of that new rejection.
+        risk = PositionSizing(
+            mode=PositionSizingMode.FIXED_CASH_RISK, risk_per_trade=100.0, max_lot=1.0
+        )
         assert validate_strategy_design(_design_with_raw_risk(risk)) is None
+
+
+class TestFixedCashRiskMustDeclareARiskEnvelope:
+    """B3 (cross-agent Judgment Day round 1, design.md § "B3", tasks.md
+    2.2): `rtb.flow.semantics._check_risk_sizing` evaluates a
+    `fixed_cash_risk` design's observed lots against `min_lot`/`max_lot`
+    "wherever present". With NEITHER declared, the only rejection left
+    is a negative lot -- ANY positive lot is then consistent with the
+    declared policy, so the risk requirement is structurally
+    unverifiable. `validate_strategy_design_for_registration()` rejects
+    this at REGISTRATION time, naming the reason, rather than minting a
+    candidate whose risk rule was never checked against anything.
+
+    R2-B (CRITICAL, design-round2.md § R2-B) moved this rule OUT of
+    `_check_contradiction()` (part of the shared, STRUCTURAL
+    `validate_strategy_design()`) and into `validate_strategy_design_
+    for_registration()` -- see `TestRiskEnvelopeDeclaredIsAdmissionOnly`
+    below for the proof that the structural function alone no longer
+    rejects this (the read-back-bricking bug this fixes)."""
+
+    def test_neither_bound_declared_raises(self) -> None:
+        risk = PositionSizing(mode=PositionSizingMode.FIXED_CASH_RISK, risk_per_trade=100.0)
+        with pytest.raises(ContradictionError, match="must declare min_lot, max_lot, or both"):
+            validate_strategy_design_for_registration(_design(risk=risk))
+
+    def test_min_lot_alone_is_accepted(self) -> None:
+        risk = PositionSizing(
+            mode=PositionSizingMode.FIXED_CASH_RISK, risk_per_trade=100.0, min_lot=0.01
+        )
+        assert validate_strategy_design_for_registration(_design(risk=risk)) is None
+
+    def test_max_lot_alone_is_accepted(self) -> None:
+        risk = PositionSizing(
+            mode=PositionSizingMode.FIXED_CASH_RISK, risk_per_trade=100.0, max_lot=1.0
+        )
+        assert validate_strategy_design_for_registration(_design(risk=risk)) is None
+
+    def test_both_bounds_declared_is_accepted(self) -> None:
+        risk = PositionSizing(
+            mode=PositionSizingMode.FIXED_CASH_RISK,
+            risk_per_trade=100.0,
+            min_lot=0.01,
+            max_lot=1.0,
+        )
+        assert validate_strategy_design_for_registration(_design(risk=risk)) is None
+
+    def test_fixed_lot_mode_is_unaffected(self) -> None:
+        """B3 is scoped to `fixed_cash_risk` only -- `fixed_lot` mode
+        never relied on `min_lot`/`max_lot` to be verifiable (the
+        declared `fixed_lot` value itself is what `_check_risk_sizing`
+        checks against), so it must not be newly rejected for omitting
+        them."""
+        risk = PositionSizing(mode=PositionSizingMode.FIXED_LOT, fixed_lot=0.10)
+        assert validate_strategy_design_for_registration(_design(risk=risk)) is None
+
+
+class TestRiskEnvelopeDeclaredIsAdmissionOnly:
+    """R2-B (CRITICAL, design-round2.md § R2-B): the structural
+    `validate_strategy_design()` -- the one `minting.py` calls
+    DEFENSIVELY against a design freshly re-read from an already-
+    registered, write-once `design_json` -- must NOT reject a
+    `fixed_cash_risk` design with no declared `min_lot`/`max_lot`.
+    Reproduced (round 1's actual defect): a grandfathered design of this
+    exact shape survived compile/static/smoke, then failed at the very
+    END of `freeze_and_mint()`, after a full diagnostic backtest had
+    already been spent, because `minting.py`'s defensive re-check ran
+    B3 too."""
+
+    def test_structural_validate_does_not_reject_missing_risk_envelope(self) -> None:
+        risk = PositionSizing(mode=PositionSizingMode.FIXED_CASH_RISK, risk_per_trade=100.0)
+        assert validate_strategy_design(_design(risk=risk)) is None
 
 
 class TestRule2Bounds:
@@ -509,3 +604,207 @@ class TestFirstViolationWinsOrder:
         )
         with pytest.raises(ParameterPolicyError, match="MAX_PARAMETERS"):
             validate_strategy_design(design)
+
+
+def _design_with_acceptance_examples(
+    examples: tuple[AcceptanceExample, ...], **overrides: object
+) -> StrategyDesign:
+    """Splices `examples` into an otherwise-valid `_design()` via
+    `model_copy(update=...)` -- unlike ordinary construction, this never
+    re-runs `StrategyDesign`'s own validators, which is irrelevant here
+    (R2-B moved B1/B5 out of the shape layer entirely, so ordinary
+    construction of an out-of-scale/contradictory example no longer
+    raises), but mirrors this module's own `_design_with_raw_risk()`
+    convention for splicing a field in after construction."""
+    design = _design(**overrides)
+    return design.model_copy(update={"acceptance_examples": examples})
+
+
+class TestConditionToleranceCeiling:
+    """B1 (cross-agent Judgment Day round 1, design.md § "B1 + B2") --
+    ADMISSION policy, R2-B (CRITICAL, design-round2.md § R2-B): an
+    explicit `condition_tolerances` value must not exceed a PROPORTIONAL
+    ceiling computed from that key's own `conditions[key]` reading.
+    Moved here from `models.py` (`test_flow_models.py`'s
+    `TestAcceptanceExampleConditionToleranceCeiling` now PINS that the
+    shape layer no longer rejects any of this) so it gates FIRST
+    registration only, never a read-back re-validation."""
+
+    def test_value_exceeding_the_ceiling_raises(self) -> None:
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"rsi": 27.0},
+            expected_long_signal=True,
+            condition_tolerances={"rsi": 1000.0},
+        )
+        design = _design_with_acceptance_examples((example,))
+        with pytest.raises(AcceptanceExamplePolicyError, match="must not exceed"):
+            validate_strategy_design_for_registration(design)
+
+    def test_value_exactly_at_the_ceiling_is_accepted(self) -> None:
+        # ceiling for conditions={"rsi": 27.0} is clamp(0.02 * 27.0, ...)
+        # == 0.54.
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"rsi": 27.0},
+            expected_long_signal=True,
+            condition_tolerances={"rsi": 0.54},
+        )
+        design = _design_with_acceptance_examples((example,))
+        assert validate_strategy_design_for_registration(design) is None
+
+    def test_close_scale_tolerance_above_the_proportional_ceiling_raises(self) -> None:
+        """tasks.md 2.1 / cross-agent Judgment Day round 1, finding B1's
+        own reproducer: `condition_tolerances={"close": 1.0}` against
+        `conditions={"close": 1.085}` is the exact abusive vector the
+        audit finding reproduced (ceiling ~= 0.0217, nowhere near 1.0)."""
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"close": 1.085},
+            expected_long_signal=True,
+            condition_tolerances={"close": 1.0},
+        )
+        design = _design_with_acceptance_examples((example,))
+        with pytest.raises(AcceptanceExamplePolicyError, match="must not exceed"):
+            validate_strategy_design_for_registration(design)
+
+    def test_close_scale_tolerance_within_the_proportional_ceiling_is_accepted(self) -> None:
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"close": 1.085},
+            expected_long_signal=True,
+            condition_tolerances={"close": 0.02},
+        )
+        design = _design_with_acceptance_examples((example,))
+        assert validate_strategy_design_for_registration(design) is None
+
+    def test_legitimate_tightening_value_below_the_ceiling_is_accepted(self) -> None:
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"rsi": 70.0},
+            expected_long_signal=True,
+            condition_tolerances={"rsi": 0.01},
+        )
+        design = _design_with_acceptance_examples((example,))
+        assert validate_strategy_design_for_registration(design) is None
+
+    def test_rejection_message_names_the_computed_ceiling(self) -> None:
+        """R3-7 (design-round3.md § R3-7): the rejection message must
+        name the computed per-key ceiling, not just the offending value
+        -- `_check_condition_tolerance_ceiling` already computes it
+        (`_explicit_condition_tolerance_ceiling`) and previously
+        discarded it, leaving an operator to reverse-engineer the
+        formula. `conditions={"rsi": 27.0}` -> ceiling
+        `clamp(0.02 * 27.0, ...) == 0.54`."""
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"rsi": 27.0},
+            expected_long_signal=True,
+            condition_tolerances={"rsi": 1000.0},
+        )
+        design = _design_with_acceptance_examples((example,))
+        with pytest.raises(AcceptanceExamplePolicyError, match=r"ceiling 0\.54"):
+            validate_strategy_design_for_registration(design)
+
+
+class TestConditionToleranceCeilingStructuralIsUnaffected:
+    """R2-B: the structural `validate_strategy_design()` -- the one
+    `minting.py` calls defensively against an already-registered
+    design's read-back -- must NOT reject an out-of-scale
+    `condition_tolerances` value. This is the exact bricking scenario
+    the prompt asks to be proven: a design carrying `condition_
+    tolerances={"close": 0.5}` against `conditions={"close": 1.085}`
+    (legal under the PRE-round-1 flat-1.0 ceiling, illegal under round
+    1's own tightened proportional ceiling of ~0.0217) must still pass
+    the structural check."""
+
+    def test_structural_validate_does_not_reject_out_of_scale_tolerance(self) -> None:
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"close": 1.085},
+            expected_long_signal=True,
+            condition_tolerances={"close": 0.5},
+        )
+        design = _design_with_acceptance_examples((example,))
+        assert validate_strategy_design(design) is None
+
+
+class TestStructuredExpectationContradiction:
+    """B5 (cross-agent Judgment Day round 1, tasks.md 2.4) -- ADMISSION
+    policy, R2-B (CRITICAL, design-round2.md § R2-B): both `expected_
+    long_signal`/`expected_short_signal` set to the SAME value is
+    rejected. Moved here from `models.py` (`test_flow_models.py`'s
+    `TestAcceptanceExampleMutuallyContradictoryExpectations` now PINS
+    that the shape layer no longer rejects either shape) so it gates
+    FIRST registration only, never a read-back re-validation."""
+
+    def test_both_true_raises(self) -> None:
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"rsi": 27.0},
+            expected_long_signal=True,
+            expected_short_signal=True,
+        )
+        design = _design_with_acceptance_examples((example,))
+        with pytest.raises(AcceptanceExamplePolicyError, match="never reach VERIFIED"):
+            validate_strategy_design_for_registration(design)
+
+    def test_both_false_raises(self) -> None:
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"rsi": 27.0},
+            expected_long_signal=False,
+            expected_short_signal=False,
+        )
+        design = _design_with_acceptance_examples((example,))
+        with pytest.raises(AcceptanceExamplePolicyError, match="no discriminating evidence"):
+            validate_strategy_design_for_registration(design)
+
+    def test_mixed_true_false_is_accepted(self) -> None:
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"rsi": 27.0},
+            expected_long_signal=True,
+            expected_short_signal=False,
+        )
+        design = _design_with_acceptance_examples((example,))
+        assert validate_strategy_design_for_registration(design) is None
+
+
+class TestStructuredExpectationContradictionStructuralIsUnaffected:
+    """R2-B: the structural `validate_strategy_design()` must NOT reject
+    a design carrying `expected_long_signal=False, expected_short_
+    signal=False` -- legal under the pre-round-1 contract, and exactly
+    the shape the prompt asks to be proven safe on read-back."""
+
+    def test_structural_validate_does_not_reject_contradictory_expectations(self) -> None:
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"rsi": 27.0},
+            expected_long_signal=False,
+            expected_short_signal=False,
+        )
+        design = _design_with_acceptance_examples((example,))
+        assert validate_strategy_design(design) is None

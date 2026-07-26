@@ -34,6 +34,46 @@ Rule order (design § "Validator (`validator.py`) — rules and caps"):
 Non-goal (Slice 1, documented): `evaluate_on == tick` combined with
 prose acceptance examples that reference closed-bar semantics is NOT
 detected here — that requires Slice 3's semantic-evidence layer.
+
+## STRUCTURAL vs ADMISSION policy (R2-B, CRITICAL, design-round2.md § R2-B)
+
+`validate_strategy_design()` above is the STRUCTURAL function: every
+rule in it is safe to re-run against an ALREADY-REGISTERED design,
+because `minting.py` calls it DEFENSIVELY against a design freshly
+re-read from a write-once `strategy_designs.design_json` column
+(`verification.py`'s `_load_design`, called by every `verify_*`/
+`freeze_and_mint`). Read-back IS construction/re-validation — a rule
+added here that a previously-legal design could fail permanently
+BRICKS that design the moment it is next verified or minted, with no
+repair path once migration 016 made `design_json` write-once.
+
+Round 1 got this wrong for THREE new rules (design.md § "B1 + B2", § "B3"):
+B1's tolerance-ceiling check lived in `models.py` (a `model_validator`,
+running on every construction); B3's risk-envelope requirement lived
+INSIDE `_check_contradiction()` below, part of the shared structural
+`validate_strategy_design()`; B5's contradictory-expectation rule was
+added alongside B1 in `models.py`. All three are ADMISSION policy --
+rules that should gate a design's FIRST registration, never its later
+re-validation. `validate_strategy_design_for_registration()` is the
+fix: it calls the structural function first, then applies B1, B3, and
+B5 -- called ONLY from the authoring/registration boundary
+(`rtb.flow.authoring.register_strategy_design()`). `minting.py`'s
+defensive re-check stays on the STRUCTURAL function, unchanged.
+
+CORRECTED (round 3, design-round3.md § R3-6, item 6) -- this paragraph
+used to also name B4's bool-rejection among the rules that "lived in
+`models.py`" here, alongside B1, which was true of its LOCATION but
+wrongly implied it shared B1/B3/B5's read-back-bricking failure mode.
+B4 (below) explains why it correctly stayed in `models.py` instead of
+moving here; the opening is now consistent with that explanation rather
+than contradicting it thirteen lines later.
+
+B4 (bool rejected in `AcceptanceExample.conditions`) stays in
+`models.py`, NOT moved here, despite design-round2.md § R2-B initially
+grouping it with B1/B3/B5 -- see `models.py`'s own `_conditions_values_
+not_bool` docstring for why B4 does not share the read-back-bricking
+failure mode those three do, and why moving it would silently disable
+it instead of merely relocating it.
 """
 
 from __future__ import annotations
@@ -41,6 +81,7 @@ from __future__ import annotations
 from fractions import Fraction
 
 from rtb.flow.errors import (
+    AcceptanceExamplePolicyError,
     CapabilityPolicyError,
     ContradictionError,
     ParameterBoundsError,
@@ -59,7 +100,56 @@ __all__ = [
     "MAX_TOTAL_GRID_COMBINATIONS",
     "RESERVED_INPUT_NAMES",
     "validate_strategy_design",
+    "validate_strategy_design_for_registration",
 ]
+
+# R2-C (WARNING, design-round2.md § R2-C) mirrors `rtb.flow.semantics`'s
+# own copies of these three constants EXACTLY, per the SAME per-module
+# local-constant convention `models.py` used to document for the SAME
+# three values before R2-B relocated the check that needed them here
+# (`validator.py` is a downstream consumer of `models.py`'s SHAPES and
+# must never import from `semantics.py`, which is a sibling module, not
+# an ancestor -- importing from it would not be circular, but the
+# module-local-constant convention is kept anyway so a drift-guard test
+# can assert both copies stay numerically identical, mirroring the
+# existing `end`-sentinel drift test).
+_CONDITION_ABSOLUTE_TOLERANCE = 1e-6
+_CONDITION_MAX_RELATIVE_TOLERANCE = 0.02  # 2%
+_CONDITION_MAXIMUM_TOLERANCE = 1.0
+
+# R2-C (WARNING, design-round2.md § R2-C): the plain proportional
+# formula (`clamp(_CONDITION_MAX_RELATIVE_TOLERANCE * |expected|,
+# _CONDITION_ABSOLUTE_TOLERANCE, _CONDITION_MAXIMUM_TOLERANCE)`) is
+# undefined AT zero -- a zero-centred reading (a MACD histogram, a
+# momentum oscillator, any difference series) carries no scale
+# information in `expected`, so `_CONDITION_MAX_RELATIVE_TOLERANCE *
+# 0 == 0` collapses the ceiling to the `_CONDITION_ABSOLUTE_TOLERANCE`
+# floor regardless of what an author explicitly declared. Reproduced:
+# `conditions={"macd_diff": 0.0}` with `condition_tolerances=
+# {"macd_diff": 0.05}` -- legal before this round -- was rejected here,
+# and the identical formula in `rtb.flow.semantics._condition_matches()`
+# silently collapsed the SAME explicit `0.05` down to `1e-6` at match
+# time. Below this threshold, proportionality has nothing to be
+# proportional to, so a bounded, explicit fallback ceiling applies
+# instead -- mirrored EXACTLY in `rtb.flow.semantics` (both layers must
+# agree, or an admission-time rejection here could disagree with what
+# match time would actually have accepted, or vice versa).
+_ZERO_SCALE_THRESHOLD = 1e-3
+_ZERO_SCALE_CEILING = 0.1
+
+
+def _explicit_condition_tolerance_ceiling(expected: float) -> float:
+    """R2-C: the proportional ceiling an explicit `condition_tolerances`
+    value may approach but never exceed, for the reading `expected` it
+    bounds. Mirrors `rtb.flow.semantics._explicit_condition_tolerance_
+    ceiling()` EXACTLY -- see that function's own docstring, and this
+    module's own top-of-file R2-C comment, for the full rationale."""
+    if abs(expected) < _ZERO_SCALE_THRESHOLD:
+        return _ZERO_SCALE_CEILING
+    return max(
+        _CONDITION_ABSOLUTE_TOLERANCE,
+        min(_CONDITION_MAX_RELATIVE_TOLERANCE * abs(expected), _CONDITION_MAXIMUM_TOLERANCE),
+    )
 
 MAX_PARAMETERS = 16
 """Total declared-parameter ceiling (design § "Validator", cap 4a) --
@@ -118,6 +208,9 @@ def _check_contradiction(design: StrategyDesign) -> None:
             raise ContradictionError(
                 "risk.mode == fixed_cash_risk must not also declare fixed_lot"
             )
+        # B3 used to be enforced HERE -- see `_check_risk_envelope_
+        # declared()` below for why R2-B (CRITICAL, design-round2.md
+        # § R2-B) moved it OUT of this shared structural function.
     elif sizing.mode is PositionSizingMode.FIXED_LOT:
         if sizing.fixed_lot is None or sizing.fixed_lot <= 0:
             raise ContradictionError("risk.mode == fixed_lot requires fixed_lot > 0")
@@ -249,10 +342,152 @@ def validate_strategy_design(design: StrategyDesign) -> None:
     first-violation-wins order (rules 1-5, this module's own
     docstring). Pure: no IO, no clock, no randomness. Returns `None` if
     every rule passes; raises the first violated rule's typed error
-    otherwise."""
+    otherwise.
+
+    STRUCTURAL only (this module's own top-of-file "STRUCTURAL vs
+    ADMISSION policy" section, R2-B): safe to re-run against an
+    ALREADY-REGISTERED design read back from storage. Never gains a
+    rule a previously-legal stored design could newly fail -- that is
+    what `validate_strategy_design_for_registration()` below is for."""
     _check_contradiction(design)
     for parameter in design.parameters:
         _check_bounds(parameter)
     _check_redundancy(design.parameters)
     _check_caps(design.parameters)
     _check_capabilities(design)
+
+
+def _check_risk_envelope_declared(design: StrategyDesign) -> None:
+    """B3 (cross-agent Judgment Day round 1, design.md § "B3") -- ADMISSION
+    policy, R2-B (CRITICAL, design-round2.md § R2-B): `rtb.flow.semantics.
+    _check_risk_sizing` evaluates a `fixed_cash_risk` design's observed
+    lots against `min_lot`/`max_lot` "wherever present". With NEITHER
+    declared, the only rejection left is a negative lot (audit finding
+    G2.5) -- ANY positive lot whatsoever is then consistent with the
+    declared policy, so the risk requirement is structurally
+    unverifiable. `build_traceability_entries()` reports this honestly
+    (`NOT_CHECKED`, `rtb.flow.traceability._risk_semantic_verdict()`) --
+    the pipeline never LIES about it -- but a candidate would still mint
+    with its risk rule never checked against anything at all.
+
+    Originally enforced INSIDE `_check_contradiction()` (part of the
+    shared STRUCTURAL `validate_strategy_design()`), which meant
+    `minting.py`'s defensive re-validation of an ALREADY-REGISTERED
+    `fixed_cash_risk` design with no declared bounds -- legal under the
+    contract in force when it was registered -- refuted it at the very
+    END of `freeze_and_mint()`, after a full diagnostic backtest had
+    already been spent. Moved here, called ONLY from `validate_strategy_
+    design_for_registration()`, so it gates FIRST registration and never
+    re-fires against a design already past that gate."""
+    sizing = design.risk
+    if (
+        sizing.mode is PositionSizingMode.FIXED_CASH_RISK
+        and sizing.min_lot is None
+        and sizing.max_lot is None
+    ):
+        raise ContradictionError(
+            "risk.mode == fixed_cash_risk must declare min_lot, max_lot, or both -- with "
+            "neither bound declared, any positive lot is consistent with the policy, "
+            "making the risk rule structurally unverifiable against observed evidence "
+            "(cross-agent Judgment Day round 1, finding B3)"
+        )
+
+
+def _check_condition_tolerance_ceiling(design: StrategyDesign) -> None:
+    """B1 (cross-agent Judgment Day round 1, design.md § "B1 + B2") --
+    ADMISSION policy, R2-B (CRITICAL, design-round2.md § R2-B): every
+    `AcceptanceExample.condition_tolerances` value must not exceed a
+    PROPORTIONAL ceiling computed from that KEY's own `conditions[key]`
+    reading (`_explicit_condition_tolerance_ceiling()` above -- the SAME
+    formula `rtb.flow.semantics._condition_matches()` clamps to
+    independently at match time).
+
+    Originally a `model_validator` on `AcceptanceExample` (`models.py`),
+    which ran on EVERY construction including `StrategyDesign.model_
+    validate_json(record.design_json)` at read-back -- permanently
+    bricking a previously-registered design whose stored tolerance was
+    legal under an OLDER (or absent) ceiling. Moved here, called ONLY
+    from `validate_strategy_design_for_registration()`. A grandfathered
+    design that predates this ceiling is never rejected on read-back;
+    `_condition_matches()`'s own independent clamp still closes the
+    dishonest-verdict hole at match time regardless.
+
+    R3-7 (design-round3.md § R3-7): the rejection message now names the
+    computed per-key CEILING alongside the offending value -- this
+    function already computes it and previously discarded it, leaving an
+    operator (or the LLM driving the bounded authoring loop) to reverse-
+    engineer `_explicit_condition_tolerance_ceiling()`'s formula just to
+    produce a compliant value."""
+    too_wide: dict[str, str] = {}
+    for example in design.acceptance_examples:
+        if example.condition_tolerances is None:
+            continue
+        assert example.conditions is not None  # AcceptanceExample's own shape guarantee
+        for key, tolerance in example.condition_tolerances.items():
+            ceiling = _explicit_condition_tolerance_ceiling(example.conditions[key])
+            if tolerance > ceiling:
+                too_wide[f"{example.example_id}.{key}"] = (
+                    f"{tolerance!r} exceeds ceiling {ceiling!r}"
+                )
+    if too_wide:
+        raise AcceptanceExamplePolicyError(
+            "acceptance_examples declare condition_tolerances value(s) that must not exceed "
+            f"their own reading's scale-proportional ceiling, got {too_wide!r} -- an explicit "
+            "tolerance may TIGHTEN matching below this ceiling but must never loosen it beyond "
+            "what is proportional to the reading it bounds (cross-agent Judgment Day round 1, "
+            "finding B1; R3-7, design-round3.md § R3-7, added the ceiling itself to this "
+            "message so producing a compliant value does not require reverse-engineering "
+            "the formula)"
+        )
+
+
+def _check_structured_expectation_contradiction(design: StrategyDesign) -> None:
+    """B5 (cross-agent Judgment Day round 1, tasks.md 2.4) -- ADMISSION
+    policy, R2-B (CRITICAL, design-round2.md § R2-B): both
+    `expected_long_signal`/`expected_short_signal` set to the SAME value
+    is a mutually contradictory (or discrimination-free) expectation --
+    BOTH `True` can never reach `VERIFIED` (`SignalEvalRecord.signal` is
+    a single enum value, never both `long` and `short` at once); BOTH
+    `False` provides zero discriminating evidence (satisfiable by any
+    design, including a completely broken one that never signals at
+    all).
+
+    Originally a `model_validator` on `AcceptanceExample` (`models.py`),
+    which -- unlike B4's bool-coercion check -- round-trips LOSSLESSLY
+    through JSON (a `bool` field never gets silently coerced the way a
+    `float` field does), so it ran on every read-back and permanently
+    bricked a previously-registered design carrying this exact shape
+    under the pre-round-1 contract. Moved here, called ONLY from
+    `validate_strategy_design_for_registration()`."""
+    contradictory: list[str] = []
+    for example in design.acceptance_examples:
+        if example.expected_long_signal is None or example.expected_short_signal is None:
+            continue
+        if example.expected_long_signal is example.expected_short_signal:
+            contradictory.append(example.example_id)
+    if contradictory:
+        raise AcceptanceExamplePolicyError(
+            f"acceptance_example(s) {sorted(contradictory)!r} declare expected_long_signal "
+            "and expected_short_signal set to the SAME value -- BOTH True can never reach "
+            "VERIFIED (a single matching bar's signal can never be both long and short at "
+            "once) and BOTH False provides no discriminating evidence at all (any design, "
+            "including one that never signals under any condition, would trivially satisfy "
+            "it) (cross-agent Judgment Day round 1, finding B5)"
+        )
+
+
+def validate_strategy_design_for_registration(design: StrategyDesign) -> None:
+    """R2-B (CRITICAL, design-round2.md § R2-B): the FULL admission gate
+    for a design's FIRST registration -- `validate_strategy_design()`'s
+    structural rules, THEN the three admission-only rules that must
+    never re-fire against an already-registered design (B3's risk
+    envelope, B1's tolerance ceiling, B5's contradictory expectations;
+    see this module's own top-of-file "STRUCTURAL vs ADMISSION policy"
+    section for B4's deliberate exclusion). Called ONLY from `rtb.flow.
+    authoring.register_strategy_design()` -- the authoring/registration
+    boundary, never from `minting.py`'s defensive re-check, which stays
+    on the structural `validate_strategy_design()` alone."""
+    validate_strategy_design(design)
+    _check_risk_envelope_declared(design)
+    _check_condition_tolerance_ceiling(design)
+    _check_structured_expectation_contradiction(design)

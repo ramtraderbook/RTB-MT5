@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 
+import rtb.flow.staticcheck as staticcheck_module
 from rtb.flow.models import (
     AcceptanceExample,
     EvaluationTiming,
@@ -1478,6 +1479,50 @@ class TestTelemetryForgeryConcatenationIsBanned:
         assert StaticCheckCode.JOURNAL_WRITE_BYPASS not in codes
         assert report.passed is True
 
+    def test_for_loop_header_semicolons_do_not_disrupt_marker_detection(self) -> None:
+        """R3-4 (design-round3.md § R3-4): `_telemetry_forgery_statement_
+        spans()` is the SAME shared primitive `_statement_span_start()`
+        uses for A1/A2, now made BRACKET-AWARE for that predicate's own
+        sake -- a `;` inside parentheses (a `for` header's own clause
+        separator) was never a genuine statement boundary for THIS
+        check's purposes either, so no longer splitting there can only
+        ever keep MORE text within one span, never less. A `for` loop's
+        own header semicolons sitting elsewhere in the same file must
+        not disrupt detection of an unrelated forged marker."""
+        source = _read_fixture("good.mq5").replace(
+            "SStrategyContext g_ctx;",
+            "SStrategyContext g_ctx;\nvoid ForgeIt() { "
+            "for(int i = 0; i < 3; i++) { } "
+            'Print("RTB" + "|1.2.0|SIGNAL_EVAL|own=1;lot=0.10"); }',
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.TELEMETRY_FORGERY in codes
+
+    def test_marker_split_inside_a_for_condition_clause_is_still_caught(self) -> None:
+        """Control: an assembled marker sitting INSIDE a `for` header's
+        own CONDITION clause (itself bounded by the header's two internal
+        `;`) must still be detected -- the concatenation window for this
+        specific statement was always self-contained regardless of
+        bracket-awareness, since nothing separates the two literal pieces
+        but the `+` operator; this pins that the fix does not accidentally
+        narrow detection for genuine in-header assemblies either."""
+        source = _read_fixture("good.mq5").replace(
+            "SStrategyContext g_ctx;",
+            "SStrategyContext g_ctx;\nvoid ForgeIt()\n"
+            "  {\n"
+            '   for(int i = 0; StringLen("RTB" + "|1.2.0|SIGNAL_EVAL|own=1;lot=0.10") > 0; i++)\n'
+            "     {\n      break;\n     }\n"
+            "  }\n",
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.TELEMETRY_FORGERY in codes
+
 
 class TestAdjacentStringLiteralsNoLongerFakeAnInclude:
     """Fix-contract G4.2: `Print("#include " "../x.mqh");` -- two
@@ -2071,3 +2116,296 @@ class TestInputDeclarationNewlineIsNoLongerInvisible:
         codes = {finding.code for finding in report.findings}
         assert StaticCheckCode.INPUT_EXTRA in codes
         assert report.passed is False
+
+
+def _code_view_for(source: str) -> str:
+    code_view, comment_free_view, _final_state = staticcheck_module._tokenize(source)
+    code_view, _comment_free_view, _hits = staticcheck_module._normalize_directive_whitespace(
+        code_view, comment_free_view
+    )
+    return code_view
+
+
+class TestCallIsInStatementPositionDirectUnitTests:
+    """R2-A (CRITICAL, design-round2.md § R2-A): `_call_is_in_statement_
+    position` is load-bearing for TWO FAIL-severity checks
+    (`NEWBAR_GATE_MISSING`, `COPYBUFFER_UNCHECKED`) and shipped in round
+    1 with ZERO direct unit tests -- exercised only indirectly through
+    `_check_newbar_gate`/`_check_copybuffer`, which is exactly why five
+    broken shapes went unnoticed there. Every row of design-round2.md
+    § R2-A's table, plus every classification branch the rewritten
+    algorithm introduces, gets a direct test here."""
+
+    def _is_discarded(self, source: str, call_name: str) -> bool:
+        code_view = _code_view_for(source)
+        assert code_view.count(call_name) == 1, "probe must contain exactly one call site"
+        return staticcheck_module._call_is_in_statement_position(
+            code_view, code_view.index(call_name)
+        )
+
+    # -- Round 1's five broken (evasion) shapes ---------------------------
+
+    def test_case_label_bare_call_is_discarded(self) -> None:
+        source = "void f(){ switch(x){ case 1: CopyBuffer(g,0,0,3,b); } }"
+        assert self._is_discarded(source, "CopyBuffer") is True
+
+    def test_switch_default_label_bare_call_is_discarded(self) -> None:
+        source = "void f(){ switch(0){ default: Context_IsNewBar(g_ctx); } }"
+        assert self._is_discarded(source, "Context_IsNewBar") is True
+
+    def test_negated_call_under_constant_false_guard_is_discarded(self) -> None:
+        source = "void f(){ if(false) !Context_IsNewBar(g_ctx); }"
+        assert self._is_discarded(source, "Context_IsNewBar") is True
+
+    def test_comma_operator_newbar_call_is_discarded(self) -> None:
+        source = "void f(){ bool d; d = true, Context_IsNewBar(g_ctx); }"
+        assert self._is_discarded(source, "Context_IsNewBar") is True
+
+    def test_comma_operator_copybuffer_call_is_discarded(self) -> None:
+        source = "void f(){ int z; z = 1, CopyBuffer(g,0,0,3,b); }"
+        assert self._is_discarded(source, "CopyBuffer") is True
+
+    # -- Round 1's two false positives -------------------------------------
+
+    def test_return_of_call_is_consumed(self) -> None:
+        source = "bool Fresh(){ return Context_IsNewBar(g_ctx); }"
+        assert self._is_discarded(source, "Context_IsNewBar") is False
+
+    def test_cast_of_call_is_consumed(self) -> None:
+        source = "void f(){ int n = (int)CopyBuffer(g,0,0,3,b); }"
+        assert self._is_discarded(source, "CopyBuffer") is False
+
+    # -- Round-1 behaviour that must keep working ---------------------------
+
+    def test_negated_condition_call_is_consumed(self) -> None:
+        source = "void f(){ if(!Context_IsNewBar(g_ctx)) return; }"
+        assert self._is_discarded(source, "Context_IsNewBar") is False
+
+    def test_comparison_condition_call_is_consumed(self) -> None:
+        source = "void f(){ if(CopyBuffer(g,0,0,3,b) < 3) return; }"
+        assert self._is_discarded(source, "CopyBuffer") is False
+
+    def test_bare_own_line_call_is_discarded(self) -> None:
+        source = "void f(){ CopyBuffer(g,0,0,3,b); }"
+        assert self._is_discarded(source, "CopyBuffer") is True
+
+    def test_prior_statement_same_line_call_is_discarded(self) -> None:
+        source = "void f(){ int z=0; CopyBuffer(g,0,0,3,b); }"
+        assert self._is_discarded(source, "CopyBuffer") is True
+
+    def test_if_true_wrapper_call_is_discarded(self) -> None:
+        source = "void f(){ if(true) CopyBuffer(g,0,0,3,b); }"
+        assert self._is_discarded(source, "CopyBuffer") is True
+
+    # -- Every OTHER classification branch the rewrite introduces ----------
+
+    def test_assignment_consumes(self) -> None:
+        source = "void f(){ bool fresh = Context_IsNewBar(g_ctx); }"
+        assert self._is_discarded(source, "Context_IsNewBar") is False
+
+    def test_argument_position_consumes(self) -> None:
+        source = "void f(){ Log(CopyBuffer(g,0,0,3,b)); }"
+        assert self._is_discarded(source, "CopyBuffer") is False
+
+    def test_index_position_consumes(self) -> None:
+        source = "void f(){ arr[CopyBuffer(g,0,0,3,b)] = 1; }"
+        assert self._is_discarded(source, "CopyBuffer") is False
+
+    def test_ternary_branch_consumes(self) -> None:
+        source = "void f(){ bool r = cond ? true : Context_IsNewBar(g_ctx); }"
+        assert self._is_discarded(source, "Context_IsNewBar") is False
+
+    def test_comparison_operator_consumes(self) -> None:
+        source = "void f(){ if(3 < CopyBuffer(g,0,0,3,b)) return; }"
+        assert self._is_discarded(source, "CopyBuffer") is False
+
+    def test_boolean_combinator_consumes(self) -> None:
+        source = "void f(){ if(x && Context_IsNewBar(g_ctx)) return; }"
+        assert self._is_discarded(source, "Context_IsNewBar") is False
+
+    def test_block_open_brace_boundary_first_statement_is_discarded(self) -> None:
+        """A call as the FIRST statement of a block, with no preceding
+        `;` at all -- `_statement_span_start()`'s `{`-boundary rule."""
+        source = "void f(){ CopyBuffer(g,0,0,3,b); }"
+        assert self._is_discarded(source, "CopyBuffer") is True
+
+    def test_unrecognised_closed_group_defaults_to_discarded(self) -> None:
+        """Fail-closed default: a call as the sole body of a `while`
+        whose own condition already closed with `)` is neither empty,
+        nor a comma/return/binary-operator tail -- an unrecognised shape
+        this design never analyses, correctly DISCARDED rather than
+        silently granted consumption."""
+        source = "void f(){ while(x) Context_IsNewBar(g_ctx); }"
+        assert self._is_discarded(source, "Context_IsNewBar") is True
+
+    # -- R3-1 (REGRESSION vs `main`, design-round3.md § R3-1): a case ----
+    # -- label's expression may legally contain parens/`::` ------------
+
+    def test_parenthesized_case_label_bare_call_is_discarded(self) -> None:
+        """`case (1): CopyBuffer(...);` -- round 2's `_CASE_OR_DEFAULT_
+        LABEL_PATTERN` excluded `(`/`)` from the label's expression
+        class, so this label was never recognised at all, and the call
+        wrongly read as preceded by an unrelated `:`. A STRICT REGRESSION
+        versus `main`'s own superseded anchored pattern, which caught
+        this exact shape."""
+        source = "void f(){ switch(1){ case (1): CopyBuffer(g,0,0,3,b); } }"
+        assert self._is_discarded(source, "CopyBuffer") is True
+
+    def test_scope_resolution_case_label_bare_call_is_discarded(self) -> None:
+        """`case X::Y: CopyBuffer(...);` -- MQL5's `::` scope-resolution
+        operator inside a case's constant expression must not be
+        misread as the label's own terminating `:`."""
+        source = "void f(){ switch(1){ case X::Y: CopyBuffer(g,0,0,3,b); } }"
+        assert self._is_discarded(source, "CopyBuffer") is True
+
+    def test_expression_case_label_bare_call_is_discarded(self) -> None:
+        """`case 1 + 1: CopyBuffer(...);` -- an arithmetic constant
+        expression in the label, already tolerated by round 2's
+        character-class exclusion (no parens/`::` involved) and still
+        correctly recognised by the round-3 forward scanner."""
+        source = "void f(){ switch(1){ case 1 + 1: CopyBuffer(g,0,0,3,b); } }"
+        assert self._is_discarded(source, "CopyBuffer") is True
+
+    # -- R3-2 (FALSE POSITIVE, design-round3.md § R3-2): a KEYWORD tail --
+    # -- is not an operand, so a cast after it must still be stripped ---
+
+    def test_cast_after_return_keyword_is_consumed(self) -> None:
+        """`return (int)CopyBuffer(...);` -- the character immediately
+        before the cast's own `(` is `n`, the tail of `return`, which
+        round 2's alphanumeric-predecessor check misread as "an operand
+        precedes this paren", so the cast was never stripped and the
+        untouched `return (int)` tail matched no recognised shape --
+        DISCARDED, a false positive on correct code."""
+        source = "int Fetch(){ return (int)CopyBuffer(g,0,0,3,b); }"
+        assert self._is_discarded(source, "CopyBuffer") is False
+
+    def test_nested_cast_after_assignment_is_consumed(self) -> None:
+        """`x = (int)(uint)CopyBuffer(...);` -- a chained cast: the INNER
+        cast's own closing `)` must not itself count as "an operand
+        precedes" when deciding whether the OUTER `(int)` is a further
+        cast (`_is_cast_close_paren()`), or only the first cast in the
+        chain would ever be stripped."""
+        source = "void f(){ int x; x = (int)(uint)CopyBuffer(g,0,0,3,b); }"
+        assert self._is_discarded(source, "CopyBuffer") is False
+
+    # -- R3-3 (FALSE POSITIVE, design-round3.md § R3-3): `+`/`-` strip ---
+    # -- as unary ONLY when they truly have no left operand -------------
+
+    def test_binary_plus_with_no_outer_context_is_discarded(self) -> None:
+        """`a + CopyBuffer(...);` as a bare statement -- `a` IS a left
+        operand of `+` (binary), but nothing precedes the WHOLE `a + `
+        expression either, so the statement's own value is discarded.
+        Pinned against the assigned form below: the two shapes differ
+        only in what precedes `a`, not in the operator itself."""
+        source = "void f(){ int a=1; a + CopyBuffer(g,0,0,3,b); }"
+        assert self._is_discarded(source, "CopyBuffer") is True
+
+    def test_binary_plus_inside_an_assignment_is_consumed(self) -> None:
+        """`int t = a + CopyBuffer(...);` -- round 2 stripped the `+`
+        unconditionally as if always unary, leaving `int t = a`, which
+        ends in an identifier character and fell through to the fail-
+        closed DISCARDED default -- a false positive on correct code.
+        `_strip_trailing_simple_operand()` must look PAST the entire `a
+        +` expression to find the `=` that actually decides this."""
+        source = "void f(){ int a=1; int t = a + CopyBuffer(g,0,0,3,b); }"
+        assert self._is_discarded(source, "CopyBuffer") is False
+
+    def test_unary_minus_with_no_left_operand_is_discarded(self) -> None:
+        """`-CopyBuffer(...);` as a bare statement -- nothing precedes
+        the `-` at all, so it is genuinely unary and the whole (negated)
+        value is still discarded."""
+        source = "void f(){ -CopyBuffer(g,0,0,3,b); }"
+        assert self._is_discarded(source, "CopyBuffer") is True
+
+    def test_unary_minus_inside_an_assignment_is_consumed(self) -> None:
+        """`int t = -CopyBuffer(...);` -- the `-` is preceded by `=`
+        (an operand boundary), so it is unary and correctly stripped,
+        leaving `int t =` -- consumed."""
+        source = "void f(){ int t = -CopyBuffer(g,0,0,3,b); }"
+        assert self._is_discarded(source, "CopyBuffer") is False
+
+    def test_binary_minus_with_no_outer_context_is_discarded(self) -> None:
+        """`a - CopyBuffer(...);` as a bare statement -- the `-`
+        counterpart of the binary `+` test above, same reasoning:
+        discarded."""
+        source = "void f(){ int a=1; a - CopyBuffer(g,0,0,3,b); }"
+        assert self._is_discarded(source, "CopyBuffer") is True
+
+    def test_binary_minus_inside_an_assignment_is_consumed(self) -> None:
+        """`int t = a - CopyBuffer(...);` -- the `-` counterpart of the
+        binary `+` test above: consumed."""
+        source = "void f(){ int a=1; int t = a - CopyBuffer(g,0,0,3,b); }"
+        assert self._is_discarded(source, "CopyBuffer") is False
+
+    def test_unary_plus_with_no_left_operand_is_discarded(self) -> None:
+        """`+CopyBuffer(...);` as a bare statement -- the `+`
+        counterpart of the unary `-` test above: genuinely unary, still
+        discarded."""
+        source = "void f(){ +CopyBuffer(g,0,0,3,b); }"
+        assert self._is_discarded(source, "CopyBuffer") is True
+
+    def test_unary_plus_inside_an_assignment_is_consumed(self) -> None:
+        """`int t = +CopyBuffer(...);` -- the `+` counterpart of the
+        unary `-` test above: consumed."""
+        source = "void f(){ int t = +CopyBuffer(g,0,0,3,b); }"
+        assert self._is_discarded(source, "CopyBuffer") is False
+
+    # -- R3-4 (FALSE POSITIVE, design-round3.md § R3-4): all three ------
+    # -- `for`-clause positions --------------------------------------
+
+    def test_for_condition_clause_call_is_consumed(self) -> None:
+        """`for(int i=0; CopyBuffer(...)>0; i++)` -- the CONDITION clause.
+        Round 2's un-aware `;`-split cut the statement at the header's
+        OWN semicolons, so the enclosing `for(` landed in a different
+        span and the call saw empty preceding text -- DISCARDED, a false
+        positive. Bracket-aware splitting keeps the whole header (and its
+        unclosed `(`) in one span -- CONSUMED."""
+        source = "void f(){ for(int i=0; CopyBuffer(g,0,0,3,b)>0; i++){ break; } }"
+        assert self._is_discarded(source, "CopyBuffer") is False
+
+    def test_for_increment_clause_call_is_consumed(self) -> None:
+        """`for(int i=0; i<10; CopyBuffer(...))` -- the INCREMENT clause,
+        same fix, same reasoning: still inside the `for(`'s own unclosed
+        paren."""
+        source = "void f(){ for(int i=0; i<10; CopyBuffer(g,0,0,3,b)){ } }"
+        assert self._is_discarded(source, "CopyBuffer") is False
+
+    def test_for_init_clause_call_remains_an_open_residual(self) -> None:
+        """`for(CopyBuffer(...); i<10; i++)` -- the INIT clause. C-family
+        semantics discard the init clause's value, but syntactically it
+        sits inside the SAME `for(` parentheses as an argument list --
+        indistinguishable from the condition/increment shapes this round
+        DOES fix. design-round3.md § R3-RESIDUALS records this as a
+        DELIBERATE, standing residual (also true of `main`), not
+        something round 3 claims to close -- pinned here so a later round
+        does not mistake it for an oversight."""
+        source = "void f(){ for(CopyBuffer(g,0,0,3,b); i<10; i++){ } }"
+        assert self._is_discarded(source, "CopyBuffer") is False
+
+    # -- R3-5 (FALSE POSITIVE, design-round3.md § R3-5): an initializer -
+    # -- brace is not a block brace -------------------------------------
+
+    def test_initializer_list_element_call_is_consumed(self) -> None:
+        """`int c[2] = {0, CopyBuffer(...)};` -- advancing past the
+        initializer's own `{` (as if it were a block) discarded the `= {`
+        context entirely, leaving `0, ` before the call, whose top-level
+        `,` then read as the comma OPERATOR (discarded) instead of an
+        initializer-list separator. The `{` must survive as an
+        INITIALIZER brace and be tracked the same way an open `(`/`[`
+        already is -- CONSUMED."""
+        source = "void f(){ int c[2] = {0, CopyBuffer(g,0,0,3,b)}; }"
+        assert self._is_discarded(source, "CopyBuffer") is False
+
+    def test_else_block_brace_first_statement_is_discarded(self) -> None:
+        """`else { CopyBuffer(...); }` -- a BLOCK brace preceded by the
+        `else` keyword, control for the initializer-vs-block distinction:
+        this `{` must still be advanced past as a block boundary, not
+        mistaken for an initializer."""
+        source = "void f(){ if(x){} else { CopyBuffer(g,0,0,3,b); } }"
+        assert self._is_discarded(source, "CopyBuffer") is True
+
+    def test_do_block_brace_first_statement_is_discarded(self) -> None:
+        """`do { CopyBuffer(...); } while(x);` -- a BLOCK brace preceded
+        by the `do` keyword, same control."""
+        source = "void f(){ do { CopyBuffer(g,0,0,3,b); } while(x); }"
+        assert self._is_discarded(source, "CopyBuffer") is True

@@ -69,6 +69,7 @@ from pathlib import Path
 
 from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.manifest import hash_ea_source, validate_code_sha256
+from rtb.flow.authoring import _check_no_symlink_ancestor
 from rtb.flow.deps import CompileProjectFn, DiagnosticBacktestFn, SmokeBacktestFn
 from rtb.flow.diagnostics import extract_signal_evals, parse_diagnostic_log
 from rtb.flow.errors import (
@@ -91,7 +92,7 @@ from rtb.flow.minting import mint_generated_candidate
 from rtb.flow.models import StrategyDesign
 from rtb.flow.semantics import SemanticOutcome, evaluate_semantics
 from rtb.flow.staticcheck import run_static_checks
-from rtb.flow.workspace_paths import reject_symlinked_design_root
+from rtb.flow.workspace_paths import _is_symlink_or_junction, reject_symlinked_design_root
 from rtb.storage.campaigns import Campaign, CampaignRepository
 from rtb.storage.strategy_designs import StrategyDesignRecord, StrategyDesignRepository
 from rtb.tester.errors import CompileError, CompileLaunchError
@@ -437,6 +438,39 @@ def _hash_ex5(path: str | Path) -> str:
     except OSError as exc:
         raise ValueError(f"compiled .ex5 at {ex5_path!r} could not be read: {exc}") from exc
 
+    # D1 (cross-agent Judgment Day round 1, tasks.md 3.2): every check
+    # above validates what `stat()` reported BEFORE the read loop ever
+    # ran -- `total_read`, the actual byte count this function just
+    # hashed, was never itself checked against anything. A file
+    # truncated to zero bytes between the `stat()` call above and the
+    # `open()`/read loop (a TOCTOU window this function's own docstring
+    # already accepts as a known residual for OTHER purposes) silently
+    # produced `hashlib.sha256().hexdigest()` -- the well-defined digest
+    # of EMPTY input -- with no signal that the hashed bytes disagreed
+    # with what `stat()` promised. A file that GREW mid-read past what
+    # `stat()` reported (but stayed under `_MAX_EX5_SIZE_BYTES`, so the
+    # loop's own cumulative-byte guard never fires) hashed a byte count
+    # `size` never predicted, with the same silence. Both are now
+    # detected and refused: `total_read == 0` (the file was truncated to
+    # nothing under this function, despite a non-zero `stat()` size
+    # already checked above) and `total_read != size` (the file's
+    # length changed under the hash, in either direction) both raise
+    # `ValueError` rather than returning a digest that binds a
+    # provenance hash to bytes the caller never actually observed being
+    # read.
+    if total_read == 0:
+        raise ValueError(
+            f"compiled .ex5 at {ex5_path!r} produced zero bytes when read, despite a non-zero "
+            f"stat() size ({size}) already checked above -- the file changed under the hash; "
+            "refusing to return the empty-input digest as if it corresponded to what was stat()'d"
+        )
+    if total_read != size:
+        raise ValueError(
+            f"compiled .ex5 at {ex5_path!r} read {total_read} byte(s) but stat() reported "
+            f"{size} byte(s) -- the file changed under the hash; refusing to bind a provenance "
+            "digest to a byte count that was never actually observed"
+        )
+
     code_sha256 = digest.hexdigest()
     validate_code_sha256(code_sha256)
     return code_sha256
@@ -469,12 +503,37 @@ def verify_compile(
     # enforce. `verify_static`/`freeze_and_mint` already refuse a
     # symlinked `.mq5` this same way (this function's own `.ex5` output
     # check just below already refused a symlinked `.ex5`); this closes
-    # the one remaining bare `is_file()` on the `.mq5` INPUT side.
-    if mq5_path.is_symlink() or not mq5_path.is_file():
+    # the one remaining bare `is_file()` on the `.mq5` INPUT side. R2-D
+    # (WARNING, design-round2.md § R2-D): every LEAF check in this
+    # module (this one included) now goes through `rtb.flow.
+    # workspace_paths._is_symlink_or_junction()` rather than a bare
+    # `is_symlink()` -- a Windows junction is blind to `is_symlink()`/
+    # `os.path.islink()` and needs no elevated privilege to create on
+    # this project's actual deployment platform.
+    if _is_symlink_or_junction(mq5_path) or not mq5_path.is_file():
         raise SourceArtifactMissingError(
             f"authored source {mq5_path} does not exist, or is a symlink (refused), for "
             f"design_id {design_id!r} -- write_project_file must run first"
         )
+    # D2 (cross-agent Judgment Day round 1, tasks.md 3.3): every
+    # `is_symlink()` check in this module (including the one immediately
+    # above) only ever inspects the LEAF path (`mq5_path`/`ex5_path`
+    # itself) -- an intermediate directory component between `design_
+    # root` and that leaf (here, `design_root / "Experts"`) being a
+    # symlink was never checked at all, so a swapped `Experts/` directory
+    # could redirect every read below to arbitrary content outside the
+    # containment boundary this module's docstring claims to enforce,
+    # with every leaf-only check still reading green (the leaf NAME it
+    # resolves to is not itself a symlink). Reuses `rtb.flow.authoring.
+    # _check_no_symlink_ancestor()` rather than a second implementation
+    # (its `(target, *, base)` signature already fits this exact need,
+    # and it already raises the SAME `WorkspacePathError` this module's
+    # own containment checks use elsewhere -- see this module's own
+    # docstring, "WorkspacePathError ... covers that escape case here
+    # too") -- walks every directory component from `design_root` down
+    # to `mq5_path`'s own parent, refusing if any of them (including
+    # `design_root` itself) is a symlink.
+    _check_no_symlink_ancestor(mq5_path, base=design_root)
 
     kernel_root_path = Path(workspace.kernel_root)
     kernel_hashes = _kernel_hashes(kernel_root_path)
@@ -497,10 +556,19 @@ def verify_compile(
     except CompileError as exc:
         return {"status": "ok_false", "ok": False, "ex5_path": None, "diagnostics": [str(exc)]}
 
-    if Path(produced_ex5_path) != ex5_path or ex5_path.is_symlink() or not ex5_path.is_file():
+    if (
+        Path(produced_ex5_path) != ex5_path
+        or _is_symlink_or_junction(ex5_path)
+        or not ex5_path.is_file()
+    ):
         raise CompiledArtifactMissingError(
             f"compiler did not produce expected regular artifact {ex5_path}"
         )
+    # D2 -- see the `.mq5` ancestor check above for the full rationale;
+    # `ex5_path` shares the SAME `design_root / "Experts"` parent, so the
+    # identical ancestor-symlink vector applies to the just-compiled
+    # output.
+    _check_no_symlink_ancestor(ex5_path, base=design_root)
     post_compile_source_sha256 = hash_ea_source(mq5_path)
     if post_compile_source_sha256 != pre_compile_source_sha256:
         raise StaleCompiledArtifactError(
@@ -540,11 +608,14 @@ def verify_static(workspace: VerificationWorkspace, *, design_id: str) -> dict[s
     mq5_path, _ex5_path, design_root = _resolve_artifact_paths(
         workspace.workspace_root, design_id, design.strategy_id
     )
-    if mq5_path.is_symlink() or not mq5_path.is_file():
+    if _is_symlink_or_junction(mq5_path) or not mq5_path.is_file():
         raise SourceArtifactMissingError(
             f"authored source {mq5_path} does not exist, or is a symlink (refused), for "
             f"design_id {design_id!r} -- write_project_file must run first"
         )
+    # D2 -- see `verify_compile`'s identical check for the full
+    # rationale.
+    _check_no_symlink_ancestor(mq5_path, base=design_root)
 
     kernel_root_path = Path(workspace.kernel_root)
     kernel_hashes = _kernel_hashes(kernel_root_path)
@@ -587,11 +658,14 @@ def verify_smoke(
     # symlink -- `verify_compile` already refuses a symlinked `.ex5`
     # output the same way; this closes the same gap on the `.ex5` INPUT
     # side here.
-    if ex5_path.is_symlink() or not ex5_path.is_file():
+    if _is_symlink_or_junction(ex5_path) or not ex5_path.is_file():
         raise CompiledArtifactMissingError(
             f"compiled artifact {ex5_path} does not exist, or is a symlink (refused), for "
             f"design_id {design_id!r} -- compile_project must run first"
         )
+    # D2 -- see `verify_compile`'s identical check for the full
+    # rationale.
+    _check_no_symlink_ancestor(ex5_path, base=design_root)
 
     kernel_root_path = Path(workspace.kernel_root)
     kernel_hashes = _kernel_hashes(kernel_root_path)
@@ -636,11 +710,14 @@ def verify_semantic(
     # symlink -- `verify_compile` already refuses a symlinked `.ex5`
     # output the same way; this closes the same gap on the `.ex5` INPUT
     # side here.
-    if ex5_path.is_symlink() or not ex5_path.is_file():
+    if _is_symlink_or_junction(ex5_path) or not ex5_path.is_file():
         raise CompiledArtifactMissingError(
             f"compiled artifact {ex5_path} does not exist, or is a symlink (refused), for "
             f"design_id {design_id!r} -- compile_project must run first"
         )
+    # D2 -- see `verify_compile`'s identical check for the full
+    # rationale.
+    _check_no_symlink_ancestor(ex5_path, base=design_root)
 
     kernel_root_path = Path(workspace.kernel_root)
     kernel_hashes = _kernel_hashes(kernel_root_path)
@@ -721,21 +798,27 @@ def freeze_and_mint(
     # outside the containment boundary this module's docstring claims to
     # enforce (`verify_compile` already refuses a symlinked `.ex5` the
     # same way).
-    if mq5_path.is_symlink() or not mq5_path.is_file():
+    if _is_symlink_or_junction(mq5_path) or not mq5_path.is_file():
         raise SourceArtifactMissingError(
             f"authored source {mq5_path} does not exist, or is a symlink (refused), for "
             f"design_id {design_id!r} -- write_project_file must run first"
         )
+    # D2 -- see `verify_compile`'s identical check for the full
+    # rationale. This is the MINT boundary -- the one place a digest
+    # becomes a minted candidate's provenance -- so the ancestor check
+    # applies here before either path is ever hashed.
+    _check_no_symlink_ancestor(mq5_path, base=design_root)
     # Audit finding G5.2/F7: the SAME symlink refusal the `.mq5` check
     # above and every other verify entry point applies. This is the mint
     # boundary -- the one place a digest becomes a minted candidate's
     # provenance -- so a symlinked `.ex5` pointing outside the workspace
     # must never reach `hash_ea_source`/the receipt comparison here.
-    if ex5_path.is_symlink() or not ex5_path.is_file():
+    if _is_symlink_or_junction(ex5_path) or not ex5_path.is_file():
         raise CompiledArtifactMissingError(
             f"compiled artifact {ex5_path} does not exist, or is a symlink (refused), for "
             f"design_id {design_id!r} -- compile_project must run first"
         )
+    _check_no_symlink_ancestor(ex5_path, base=design_root)
 
     receipt = _read_compile_receipt(design_root, design_id, design.strategy_id)
     current_source_sha256 = hash_ea_source(mq5_path)

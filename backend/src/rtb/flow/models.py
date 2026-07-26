@@ -85,35 +85,16 @@ _PARAMETER_NAME_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
 # case alnum/`_`/`-`, 3-64 chars, starting with an alnum.
 _STRATEGY_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{2,63}$")
 
-# Audit finding F6 (Judgment Day round 2): IDENTICAL value to
-# `rtb.flow.semantics._CONDITION_MAXIMUM_TOLERANCE`, duplicated here per
-# this codebase's own established per-module local-constant convention
-# (mirrors e.g. `verification.py`'s own copy of `_DESIGN_ID_PATTERN`
-# rather than importing it from `authoring.py`) -- `models.py` is the
-# shape layer and must never import from `semantics.py` (which already
-# imports FROM `models.py`; a reverse import would be circular).
-# `AcceptanceExample.condition_tolerances` lets a design STATE the
-# precision its own claim carries instead of `semantics.py` guessing it
-# from `expected`'s bare magnitude -- but stated precision is exactly as
-# capable of being WRONG as a guessed one, and an explicit value used to
-# have NO ceiling at all: `condition_tolerances={"rsi": 1000.0}` matched
-# any reading whatsoever, silently reopening the "a 100-pip-wrong price
-# reads as a match" hole `_CONDITION_RELATIVE_TOLERANCE`'s own default-
-# branch ceiling exists to close (design-slice3.md § "Condition-matching
-# tolerance": "The ceiling is not optional... Clamping can only ever make
-# matching STRICTER"). Rejecting an out-of-bounds value HERE, at
-# construction time, stops a design from ever being registered with a
-# tolerance wide enough to loosen matching beyond what the module's own
-# default ever permits; `rtb.flow.semantics._condition_matches()` clamps
-# to the SAME ceiling independently, since that function is pure and any
-# caller may feed it a value that bypassed this shape gate.
-_MAX_CONDITION_TOLERANCE = 1.0
-
 # Judgment Day fix round finding H1 (schema/minting hardening round,
 # confirmed by blind judge A AND the reliability lens): IDENTICAL value
 # to `rtb.flow.diagnostics._RESERVED_SENTINEL_KEY` (audit finding G5.4),
-# duplicated here per the SAME established local-constant convention
-# `_MAX_CONDITION_TOLERANCE` above already documents -- `models.py` is
+# duplicated here per the SAME module-local-constant convention
+# `rtb.flow.validator`/`rtb.flow.semantics` use for their own mirrored
+# condition-tolerance constants (R2-B, design-round2.md § R2-B, moved
+# those constants OUT of this module entirely; documentation drift
+# corrected round 3, design-round3.md § R3-6, item 5 -- this comment used
+# to point at "the condition-tolerance constants above", which no longer
+# exist in this file at all) -- `models.py` is
 # the shape layer and must never import from a downstream consumer of
 # its own shapes (`rtb.flow.diagnostics` parses the log THIS schema's
 # designs eventually get verified against). Before this fix, nothing at
@@ -444,17 +425,31 @@ class AcceptanceExample(BaseModel):
     safe for every other. Every key present here MUST also be a key of
     `conditions` -- a tolerance for a condition the example never
     declares is meaningless. Every value MUST be a strictly positive,
-    finite, non-bool number, AND must not exceed `_MAX_CONDITION_
-    TOLERANCE` (1.0, audit finding F6, Judgment Day round 2) --
-    `rtb.flow.semantics`'s own default-branch ceiling a design must never
-    be able to loosen matching beyond, no matter how it states its own
-    claim. `rtb.flow.semantics` still floors it at the module's own
-    absolute tolerance (never a strictly-zero-width comparison, which
-    float non-determinism across a real backtest run would turn into a
-    spurious `NOT_OBSERVED` on every replay), and independently clamps to
-    the SAME ceiling this validator enforces here, since that function is
-    pure and any caller may feed it a value that bypassed this shape
-    gate."""
+    finite, non-bool number.
+
+    A PROPORTIONAL ceiling on every `condition_tolerances` value, keyed
+    to that key's own `conditions[key]` reading, is enforced -- but NOT
+    here. R2-B (CRITICAL, design-round2.md § R2-B) moved that ceiling
+    check (cross-agent Judgment Day round 1, findings B1+B2) OUT of this
+    shape layer entirely, into `rtb.flow.validator.validate_strategy_
+    design_for_registration()`: a `model_validator` HERE runs on every
+    construction, INCLUDING `StrategyDesign.model_validate_json(record.
+    design_json)` at every `verify_*`/`freeze_and_mint` read-back
+    (`verification.py`'s `_load_design`) -- so tightening this ceiling
+    (as round 1 did, replacing a flat 1.0 with a per-key proportional
+    formula) permanently bricked any already-registered design whose
+    stored `condition_tolerances` value was legal under the OLD ceiling
+    but not the new one, with no repair path once migration 016 made
+    `design_json` write-once. Read-back IS construction; round 1's own
+    "Migration impact" note claiming otherwise (design.md, superseded by
+    design-round2.md § R2-B) was wrong. `rtb.flow.semantics.
+    _condition_matches()` still floors the effective tolerance at its own
+    absolute tolerance and independently clamps to the identical per-key
+    proportional ceiling `validate_strategy_design_for_registration()`
+    enforces at authoring time -- a grandfathered design that predates
+    the ceiling simply gets clamped there instead of rejected here,
+    closing the same dishonest-verdict hole without bricking anything
+    already registered."""
 
     model_config = _MODEL_CONFIG
 
@@ -465,6 +460,46 @@ class AcceptanceExample(BaseModel):
     expected_long_signal: bool | None = None
     expected_short_signal: bool | None = None
     condition_tolerances: Mapping[str, float] | None = None
+
+    @field_validator("conditions", mode="before")
+    @classmethod
+    def _conditions_values_not_bool(cls, value: object) -> object:
+        """B4 (cross-agent Judgment Day round 1, tasks.md 2.3):
+        `conditions={"rsi": True}` used to coerce silently to `{"rsi":
+        1.0}` -- pydantic's own numeric coercion treats `bool` as an
+        `int` subclass, so a design author's typo (or an LLM's
+        occasional confusion between a boolean flag and a numeric
+        reading) produced a condition that looked like an ordinary float
+        reading everywhere downstream, with no signal anything unusual
+        happened. Mirrors `_condition_tolerances_values_not_bool` below
+        EXACTLY (same rationale, same `mode="before"` requirement --
+        pydantic's own coercion runs BEFORE a `mode="after"`/plain
+        `field_validator` would ever see the raw `True`/`False`).
+
+        DELIBERATELY NOT MOVED by R2-B (design-round2.md § R2-B), unlike
+        B1/B5: design-round2.md grouped B4 with the ceiling/contradiction
+        rules that brick a grandfathered design on read-back, but B4 does
+        not share that failure mode and CANNOT be relocated to a post-
+        construction check without silently disabling it. A `mode=
+        "before"` validator is the ONLY place `True`/`False` is still
+        distinguishable from `1.0`/`0.0` -- pydantic's own coercion has
+        already collapsed a bool into a `float` by the time ANY
+        `model_validator`/downstream function could inspect the field,
+        and that coercion happens at the design's FIRST construction, so
+        `design_json` itself can never contain a raw JSON boolean in
+        this position in the first place (either this check rejected it
+        before it was ever persisted, or -- pre-round-1 -- it was already
+        silently coerced to a float before being persisted). Read-back
+        can therefore never re-trigger this specific check: there is no
+        bool left in stored bytes for it to find. Keeping it here is
+        correct, not merely convenient."""
+        if isinstance(value, Mapping):
+            for key, raw in value.items():
+                if isinstance(raw, bool):
+                    raise ValueError(
+                        f"AcceptanceExample.conditions[{key!r}] must not be a bool, got {raw!r}"
+                    )
+        return value
 
     @field_validator("conditions")
     @classmethod
@@ -531,26 +566,17 @@ class AcceptanceExample(BaseModel):
                 f"AcceptanceExample.condition_tolerances values must all be > 0, got "
                 f"{non_positive!r} -- a non-positive tolerance can never widen a match window"
             )
-        # Audit finding F6 (Judgment Day round 2): an explicit tolerance
-        # must never be able to LOOSEN matching beyond what
-        # `rtb.flow.semantics`'s own default-branch ceiling
-        # (`_CONDITION_MAXIMUM_TOLERANCE`) ever permits -- without this,
-        # a design (authored by the LLM driving the MCP tools, per
-        # `CLAUDE.md`) could hand itself an arbitrarily wide match
-        # window (e.g. `1000.0` against an RSI reading of `27.0`
-        # matching an actual of `85.0`) and mint on evidence that never
-        # supported the claim. A design that needs TIGHTER precision
-        # than the default provides is unaffected -- only values ABOVE
-        # the ceiling are rejected.
-        too_wide = {key: v for key, v in value.items() if v > _MAX_CONDITION_TOLERANCE}
-        if too_wide:
-            raise ValueError(
-                f"AcceptanceExample.condition_tolerances values must not exceed "
-                f"{_MAX_CONDITION_TOLERANCE!r} (rtb.flow.semantics's own default-tolerance "
-                f"ceiling), got {too_wide!r} -- an explicit tolerance may TIGHTEN matching "
-                "below this ceiling but must never loosen it beyond what the module-wide "
-                "default ever permits for any condition scale (audit finding F6)"
-            )
+        # The scale-PROPORTIONAL ceiling (cross-agent Judgment Day round
+        # 1, findings B1+B2) is enforced separately, at the authoring/
+        # registration boundary -- `rtb.flow.validator.validate_
+        # strategy_design_for_registration()`'s `_check_condition_
+        # tolerance_ceiling()` -- NOT here. R2-B (CRITICAL, design-
+        # round2.md § R2-B) moved it out of this shape layer entirely: a
+        # `model_validator` here ran on EVERY construction, including
+        # read-back from a write-once, already-registered `design_json`,
+        # which permanently bricked a previously-legal stored design the
+        # moment this ceiling tightened. See `rtb.flow.validator`'s own
+        # module docstring for the full rationale.
         return value
 
     @model_validator(mode="after")
@@ -569,6 +595,20 @@ class AcceptanceExample(BaseModel):
                 "AcceptanceExample declares expected_long_signal/expected_short_signal but "
                 "conditions is None -- an expectation with nothing to locate matching bars by"
             )
+        # B5 (cross-agent Judgment Day round 1, tasks.md 2.4) used to be
+        # enforced HERE -- both `expected_long_signal`/`expected_short_
+        # signal` set to the SAME value is a mutually contradictory (or
+        # discrimination-free) expectation. R2-B (CRITICAL, design-
+        # round2.md § R2-B) moved it OUT of this shape layer: unlike B4
+        # above, `bool` fields round-trip losslessly through JSON (no
+        # coercion erases the information), so a design that legitimately
+        # carried this shape under the PRE-round-1 contract would re-fail
+        # this check on EVERY read-back (`StrategyDesign.model_validate_
+        # json()` at every `verify_*`/`freeze_and_mint` call), forever,
+        # once migration 016 made `design_json` write-once. B5 now lives
+        # in `rtb.flow.validator.validate_strategy_design_for_
+        # registration()`, applied only at the authoring/registration
+        # boundary, never on read-back.
         if self.condition_tolerances is not None:
             if self.conditions is None:
                 raise ValueError(

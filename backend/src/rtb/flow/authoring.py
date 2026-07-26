@@ -55,8 +55,8 @@ from rtb.flow.errors import (
 from rtb.flow.fingerprint import strategy_fingerprint
 from rtb.flow.generation import scaffold_project
 from rtb.flow.models import StrategyDesign
-from rtb.flow.validator import validate_strategy_design
-from rtb.flow.workspace_paths import reject_symlinked_design_root
+from rtb.flow.validator import validate_strategy_design_for_registration
+from rtb.flow.workspace_paths import _is_symlink_or_junction, reject_symlinked_design_root
 from rtb.storage.db import transaction
 from rtb.storage.strategy_designs import PriorAttemptRecord, StrategyDesignRepository
 
@@ -182,21 +182,39 @@ def _check_no_symlink_ancestor(target: Path, *, base: Path) -> None:
     (as of this check) resolves INSIDE `base` is still refused, since
     its target could be swapped out from under a later write (TOCTOU).
 
+    R2-D (WARNING, design-round2.md § R2-D), two fixes in this one
+    helper:
+
+    1. `_is_symlink_or_junction()` (`rtb.flow.workspace_paths`) replaces
+       a bare `os.path.islink()` at both call sites below -- a Windows
+       junction is blind to `islink()` and needs no elevated privilege
+       to create on this project's actual deployment platform.
+    2. The ancestor-loop's link test used to run ONLY when `current.
+       exists()` -- but `Path.exists()` FOLLOWS a symlink/junction, so a
+       DANGLING one (its target does not currently exist) made `exists()`
+       return `False` and short-circuited the link test entirely,
+       silently passing through the EXACT TOCTOU case this loop exists
+       to catch (a link that could be swapped to point somewhere
+       dangerous later, after this check runs). The link test now runs
+       UNCONDITIONALLY, first -- `_is_symlink_or_junction()` handles a
+       nonexistent/dangling path safely (it returns `False` for a path
+       that is neither, existent or not).
+
     Residual TOCTOU, explicitly OUT of this tool's threat model: a
     concurrent local-filesystem actor could still swap a path component
-    between THIS realpath/islink inspection and the later write. This
-    tool takes plain path strings, not open file descriptors, so a full
-    O_NOFOLLOW atomic-write rewrite is deliberately not attempted here
-    -- a local process able to race a filesystem component swap already
-    has local write access to this machine and is not the threat this
-    sandbox defends against (design-slice4b-i.md § "Threat Matrix")."""
-    if os.path.islink(str(base)):
+    between THIS inspection and the later write. This tool takes plain
+    path strings, not open file descriptors, so a full O_NOFOLLOW
+    atomic-write rewrite is deliberately not attempted here -- a local
+    process able to race a filesystem component swap already has local
+    write access to this machine and is not the threat this sandbox
+    defends against (design-slice4b-i.md § "Threat Matrix")."""
+    if _is_symlink_or_junction(base):
         raise WorkspacePathError(f"refusing to write under symlinked write base {base}")
     relative_parts = target.relative_to(base).parts[:-1]
     current = base
     for part in relative_parts:
         current = current / part
-        if current.exists() and os.path.islink(str(current)):
+        if _is_symlink_or_junction(current):
             raise WorkspacePathError(f"refusing to write through symlink ancestor {current}")
 
 
@@ -228,8 +246,9 @@ def register_strategy_design(
     slice4b-i.md § "Ordering + cleanup").
 
     Change `rtb-flow-generation-front`, Slice 5 (design-slice5.md § 6.1):
-    right after `validate_strategy_design()` (where `strategy_design` is
-    known shape-and-policy-valid), this also computes the design's
+    right after `validate_strategy_design_for_registration()` (where
+    `strategy_design` is known shape-and-policy-valid), this also
+    computes the design's
     advisory STRUCTURAL fingerprint (`rtb.flow.fingerprint.
     strategy_fingerprint()`) and, BEFORE this design's own row is
     drafted, looks up any PRIOR `strategy_designs` rows sharing that
@@ -245,9 +264,13 @@ def register_strategy_design(
        a shape error raises `pydantic.ValidationError` UNCHANGED -- the
        MCP adapter maps it to a structured failure, this function never
        catches it).
-    2. `validate_strategy_design()` -- Slice-1 semantic policy, pure, no
-       side effect yet. Raises a `DesignValidationError` subclass
-       fail-closed.
+    2. `validate_strategy_design_for_registration()` -- Slice-1 semantic
+       policy PLUS the admission-only rules (R2-B, CRITICAL, design-
+       round2.md § R2-B: B1's tolerance ceiling, B3's risk envelope,
+       B5's contradictory expectations) that must gate FIRST
+       registration but never re-fire against an already-registered
+       design read back from storage. Pure, no side effect yet. Raises
+       a `DesignValidationError` subclass fail-closed.
     3. Verify `design_id` is a safe slug -- else `WorkspacePathError`.
     4. Get-precheck (fail-closed, MUST run before scaffold):
        `StrategyDesignRepository(conn).get(design_id)` -- if a row
@@ -294,7 +317,7 @@ def register_strategy_design(
     once a row already exists, so a retry can never clobber authored
     workspace content."""
     strategy_design = StrategyDesign.model_validate(design)
-    validate_strategy_design(strategy_design)
+    validate_strategy_design_for_registration(strategy_design)
     fingerprint = strategy_fingerprint(strategy_design)
 
     if not _DESIGN_ID_PATTERN.fullmatch(design_id):
@@ -470,7 +493,7 @@ def write_project_file(
             f"write base {resolved_write_base}; refusing"
         )
 
-    if os.path.islink(str(target)):
+    if _is_symlink_or_junction(target):
         raise WorkspacePathError(f"refusing to write through symlink target {target}")
     _check_no_symlink_ancestor(target, base=write_base)
 

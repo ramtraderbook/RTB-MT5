@@ -1165,6 +1165,61 @@ class TestHashEx5BoundAndToctouGuard:
         with pytest.raises(ValueError, match="empty"):
             verification_module._hash_ex5(path)
 
+    def test_file_truncated_to_zero_between_stat_and_read_fails_closed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """D1 (cross-agent Judgment Day round 1, tasks.md 3.2):
+        `_hash_ex5` used to validate only what `stat()` reported BEFORE
+        the read loop ran -- a file truncated to zero bytes between that
+        `stat()` call and the actual read produced `hashlib.sha256().
+        hexdigest()` (the well-defined empty-input digest) with no
+        signal the hashed bytes disagreed with what `stat()` promised.
+        Simulated by monkeypatching `Path.open` so the returned handle's
+        `read()` yields nothing at all, despite `stat()` observing a
+        non-zero size."""
+        import io
+        from pathlib import Path as PathlibPath
+
+        path = tmp_path / "truncated.ex5"
+        path.write_bytes(b"z" * 10)  # stat() observes 10 bytes
+
+        real_open = PathlibPath.open
+
+        def fake_open(self: PathlibPath, *args: object, **kwargs: object) -> object:
+            if self == path:
+                return io.BytesIO(b"")
+            return real_open(self, *args, **kwargs)
+
+        monkeypatch.setattr(PathlibPath, "open", fake_open)
+
+        with pytest.raises(ValueError, match="produced zero bytes"):
+            verification_module._hash_ex5(path)
+
+    def test_file_shrinking_between_stat_and_read_fails_closed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """D1: the non-zero, non-matching case -- a file that shrinks
+        (but not all the way to zero) between `stat()` and the read must
+        also be refused, not silently hashed as if the shorter length
+        were what `stat()` reported."""
+        import io
+        from pathlib import Path as PathlibPath
+
+        path = tmp_path / "shrunk.ex5"
+        path.write_bytes(b"z" * 10)  # stat() observes 10 bytes
+
+        real_open = PathlibPath.open
+
+        def fake_open(self: PathlibPath, *args: object, **kwargs: object) -> object:
+            if self == path:
+                return io.BytesIO(b"z" * 5)  # only 5 bytes actually read
+            return real_open(self, *args, **kwargs)
+
+        monkeypatch.setattr(PathlibPath, "open", fake_open)
+
+        with pytest.raises(ValueError, match=r"but stat\(\) reported"):
+            verification_module._hash_ex5(path)
+
 
 class TestFreezeAndMintUnknownCampaign:
     """WARNING 2 (fix round): an unknown `campaign_id` must map to a
@@ -1810,3 +1865,137 @@ class TestSymlinkRefusedByCompileSmokeAndSemantic:
 
         with pytest.raises(CompiledArtifactMissingError):
             verify_semantic(workspace, deps, design_id="design-vsem-symlink-01")
+
+
+class TestSymlinkedAncestorDirectoryRefused:
+    """D2 (cross-agent Judgment Day round 1, tasks.md 3.3): every
+    `is_symlink()` check above (and every one this module had BEFORE
+    this round) only ever inspects the LEAF path itself
+    (`mq5_path`/`ex5_path`) -- an intermediate directory component
+    between `design_root` and that leaf (`Experts/`) being a symlink was
+    never checked at all. A swapped `Experts/` directory can redirect
+    every read below to arbitrary content outside the containment
+    boundary this module's docstring claims to enforce, with every
+    leaf-only `is_symlink()` check still reading green (the leaf's own
+    NAME resolves to an ordinary file, not a symlink). `_check_no_
+    symlink_ancestor()` (reused from `rtb.flow.authoring`) closes this
+    by walking every directory component from `design_root` down to the
+    leaf's own parent."""
+
+    def _replace_experts_dir_with_symlink(
+        self, tmp_path: Path, design_id: str, strategy_id: str, *, with_ex5: bool = False
+    ) -> None:
+        import shutil
+
+        design_root = tmp_path / "generation" / design_id
+        experts_dir = design_root / "Experts"
+        outside_dir = tmp_path / "outside-containment-experts"
+        outside_dir.mkdir()
+        (outside_dir / f"{strategy_id}.mq5").write_text(_GOOD_SOURCE, encoding="utf-8")
+        if with_ex5:
+            (outside_dir / f"{strategy_id}.ex5").write_bytes(b"outside-containment-ex5-bytes")
+        shutil.rmtree(experts_dir)
+        try:
+            experts_dir.symlink_to(outside_dir, target_is_directory=True)
+        except OSError as exc:
+            pytest.skip(f"symlink unavailable: {exc}")
+
+    def test_verify_static_refuses_a_symlinked_experts_directory(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="vs-ancestor-symlink-01")
+        _register_and_author(
+            conn, tmp_path, design=design, design_id="design-vs-ancestor-symlink-01"
+        )
+        self._replace_experts_dir_with_symlink(
+            tmp_path, "design-vs-ancestor-symlink-01", design.strategy_id
+        )
+        # The LEAF itself is an ordinary file, not a symlink -- proves
+        # this is genuinely exercising the ANCESTOR check, not the
+        # pre-existing leaf-only one.
+        mq5_path = (
+            tmp_path
+            / "generation"
+            / "design-vs-ancestor-symlink-01"
+            / "Experts"
+            / f"{design.strategy_id}.mq5"
+        )
+        assert not mq5_path.is_symlink()
+        workspace = _verification_workspace(conn, tmp_path)
+
+        with pytest.raises(WorkspacePathError):
+            verify_static(workspace, design_id="design-vs-ancestor-symlink-01")
+
+    def test_verify_compile_refuses_a_symlinked_experts_directory(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="vc-ancestor-symlink-01")
+        _register_and_author(
+            conn, tmp_path, design=design, design_id="design-vc-ancestor-symlink-01"
+        )
+        self._replace_experts_dir_with_symlink(
+            tmp_path, "design-vc-ancestor-symlink-01", design.strategy_id
+        )
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+
+        with pytest.raises(WorkspacePathError):
+            verify_compile(workspace, deps, design_id="design-vc-ancestor-symlink-01")
+
+    def test_verify_smoke_refuses_a_symlinked_experts_directory(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="vsmoke-ancestor-symlink-01")
+        _register_and_author(
+            conn, tmp_path, design=design, design_id="design-vsmoke-ancestor-symlink-01"
+        )
+        self._replace_experts_dir_with_symlink(
+            tmp_path, "design-vsmoke-ancestor-symlink-01", design.strategy_id, with_ex5=True
+        )
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+
+        with pytest.raises(WorkspacePathError):
+            verify_smoke(workspace, deps, design_id="design-vsmoke-ancestor-symlink-01")
+
+    def test_verify_semantic_refuses_a_symlinked_experts_directory(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="vsem-ancestor-symlink-01")
+        _register_and_author(
+            conn, tmp_path, design=design, design_id="design-vsem-ancestor-symlink-01"
+        )
+        self._replace_experts_dir_with_symlink(
+            tmp_path, "design-vsem-ancestor-symlink-01", design.strategy_id, with_ex5=True
+        )
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+
+        with pytest.raises(WorkspacePathError):
+            verify_semantic(workspace, deps, design_id="design-vsem-ancestor-symlink-01")
+
+    def test_freeze_and_mint_refuses_a_symlinked_experts_directory(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="freeze-ancestor-symlink-01")
+        _register_and_author(
+            conn, tmp_path, design=design, design_id="design-freeze-ancestor-symlink-01"
+        )
+        self._replace_experts_dir_with_symlink(
+            tmp_path, "design-freeze-ancestor-symlink-01", design.strategy_id, with_ex5=True
+        )
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps()
+
+        with pytest.raises(WorkspacePathError):
+            freeze_and_mint(
+                workspace,
+                deps,
+                design_id="design-freeze-ancestor-symlink-01",
+                campaign_id="camp-does-not-matter",
+                candidate_id="cand-freeze-ancestor-symlink-01",
+                generation=1,
+                complexity_score=1.0,
+                now_utc="2020-02-02T00:00:00Z",
+                usage_fn=_usage_fn,
+            )

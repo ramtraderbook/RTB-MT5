@@ -70,14 +70,24 @@ requires -- it is only the CODE PATH producing the UPDATE that differs
 SQL shape, the guard semantics, or the atomicity boundary.
 
 Ownership boundary (design § "Draft registration" / task 8.1):
-`validate_strategy_design(design)` is the PRIMARY admission gate at
-`StrategyDesignRepository.draft()`'s CALL SITE -- draft-time, before
-`design_json` becomes write-once immutable. This module does NOT call
-`draft()` itself. `mint_generated_candidate()`'s own `validate_
-strategy_design()` call (guard 0.5 below) is DEFENSIVE re-validation
-over an already-immutable, already-validated `design_json` -- provably
-redundant on the sanctioned path, kept only as defense-in-depth, never
-the primary gate.
+`validate_strategy_design_for_registration(design)` is the PRIMARY
+admission gate at `StrategyDesignRepository.draft()`'s CALL SITE --
+draft-time, before `design_json` becomes write-once immutable
+(`rtb.flow.authoring.register_strategy_design()` calls it there; R2-B
+CRITICAL, design-round2.md § R2-B, moved the admission rules -- B1's
+tolerance ceiling, B3's risk envelope, B5's contradiction check -- out
+of the plain structural `validate_strategy_design()` into this
+registration-only variant, so a documentation-drift correction here is
+part of round 3, design-round3.md § R3-6, item 4: this paragraph used
+to name the STRUCTURAL function as the primary gate, which stopped being
+accurate the moment R2-B shipped). This module does NOT call `draft()`
+itself. `mint_generated_candidate()`'s own `validate_strategy_design()`
+call (guard 0.5 below) is DEFENSIVE re-validation, over an
+already-immutable, already-validated `design_json`, using the plain
+STRUCTURAL function deliberately -- never the registration variant,
+which could newly reject a grandfathered design on read-back -- and is
+provably redundant on the sanctioned path, kept only as defense-in-depth,
+never the primary gate.
 
 Propagated errors (design § "Typed errors", amended per the deviation
 above): `rtb.campaign.errors.CampaignClosedError` (guard 1, and the
