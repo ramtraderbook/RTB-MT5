@@ -405,6 +405,38 @@ _MQL5_TYPE_BY_PARAMETER_TYPE = {
     ParameterType.DOUBLE: "double",
 }
 
+# A5 (cross-agent Judgment Day round 1, tasks.md 1.5): the kernel-
+# reserved `Inp*` inputs (`RESERVED_INPUT_NAMES`, `rtb.flow.validator`)
+# were validated by NAME only -- `_check_input_contract` below checked
+# only that a reserved name existed among the declared `input`s, never
+# that its DECLARED MQL5 TYPE matched what the kernel actually expects.
+# A generated `input string InpMagicNumber = "1";` (or any other type
+# mismatch on a reserved name) satisfied that presence check while
+# producing a declaration `Context_Init()`'s typed parameter (or the
+# matching design-contract field, for the two names below it does not
+# itself take) could never soundly bind to.
+#
+# `InpMagicNumber`/`InpMaxPositions`/`InpDiagnosticMode` are sourced
+# directly from `Context_Init`'s own signature (`backend/mql5/kernel/
+# StrategyContext.mqh`: `const long magic`, `const int max_positions`,
+# `const bool diagnostic`). `InpRiskPerTrade`/`InpFixedLot` are NOT
+# `Context_Init()` parameters -- design.md's proposal named that
+# function as the source for all five, but the real kernel signature
+# only covers three of them (confirmed by reading `StrategyContext.mqh`
+# directly: this design instruction was incomplete). Those two are
+# instead sourced from the design-contract field they populate
+# (`PositionSizing.risk_per_trade`/`.fixed_lot`, both Python `float` --
+# MQL5 `double`), which is what a generated Expert's fixed-cash-risk
+# sizing call (`RiskSizing.mqh`'s `Risk_LotForCashRisk()`, `const double
+# cash_risk`) or fixed-lot literal actually consumes.
+_RESERVED_INPUT_TYPES: dict[str, str] = {
+    "InpMagicNumber": "long",
+    "InpMaxPositions": "int",
+    "InpRiskPerTrade": "double",
+    "InpFixedLot": "double",
+    "InpDiagnosticMode": "bool",
+}
+
 _POSITION_BYPASS_NAMES: tuple[str, ...] = (
     "PositionsTotal",
     "PositionSelectByTicket",
@@ -426,12 +458,499 @@ _POSITION_BYPASS_PATTERN = re.compile(r"\b(?:" + "|".join(_POSITION_BYPASS_NAMES
 # names) and the call-shape check (which never sees the real name).
 _POSITION_BYPASS_BARE_PATTERN = re.compile(r"\b(?:" + "|".join(_POSITION_BYPASS_NAMES) + r")\b")
 
+# A3 (cross-agent Judgment Day round 1, design.md's proposal / tasks.md
+# 1.3): the ORDER/DEAL HISTORY surface is the SAME ownership-integrity
+# hole `_POSITION_BYPASS_NAMES` above already closes for OPEN positions
+# -- a generated `.mq5` reading closed-deal/history-order state directly
+# (rather than through the kernel's Ownership_IsOwn/Ownership_CountOwn
+# wrappers) can construct its own view of what it has done that never
+# has to agree with the kernel's SIGNAL_EVAL evidence. The pre-hardening
+# deny set covered zero of these names. Fired under the SAME
+# POSITION_BYPASS code as the position-surface check (both violate the
+# identical contract, "own position/order state has exactly one
+# definition"), with a message that names the HISTORY surface
+# specifically so a finding is never misread as the already-covered
+# open-position case.
+_HISTORY_BYPASS_NAMES: tuple[str, ...] = (
+    "HistorySelect",
+    "HistorySelectByPosition",
+    # R2-G (SUGGESTION, design-round2.md § R2-G): `HistoryDealSelect`/
+    # `HistoryOrderSelect` are real MQL5 natives that select a single
+    # deal/order (by ticket) from the already-selected history for
+    # further `HistoryDeal*`/`HistoryOrder*` reads, exactly like
+    # `HistorySelectByPosition` narrows a range -- `\bHistorySelect\b`
+    # matches NEITHER (the trailing `Deal`/`Order` breaks the word
+    # boundary), so both were missing from this deny set entirely.
+    "HistoryDealSelect",
+    "HistoryOrderSelect",
+    "HistoryDealsTotal",
+    "HistoryOrdersTotal",
+    "HistoryDealGetTicket",
+    "HistoryDealGetInteger",
+    "HistoryDealGetDouble",
+    "HistoryDealGetString",
+    "HistoryOrderGetTicket",
+    "HistoryOrderGetInteger",
+    "HistoryOrderGetDouble",
+    "HistoryOrderGetString",
+    "OrderSelect",
+    "OrdersTotal",
+    "OrderGetTicket",
+    "OrderGetInteger",
+    "OrderGetDouble",
+    "OrderGetString",
+)
+
+_HISTORY_BYPASS_PATTERN = re.compile(r"\b(?:" + "|".join(_HISTORY_BYPASS_NAMES) + r")\s*\(")
+
+# Bare (no trailing `(...)`) variant, used only by `_check_define_alias()`
+# -- exact parity with `_POSITION_BYPASS_BARE_PATTERN` above, for the
+# identical reason: a `#define COUNT HistorySelect` + `COUNT(...)` would
+# otherwise alias its way past both the alias check and the call-shape
+# check.
+_HISTORY_BYPASS_BARE_PATTERN = re.compile(r"\b(?:" + "|".join(_HISTORY_BYPASS_NAMES) + r")\b")
+
 # NEWBAR_GATE_MISSING is a CALL-SHAPE regex, not a bare substring check
 # (task 7): a bare `"Context_IsNewBar" in code_view` would false-pass a
 # source that merely spells the token inside an unrelated identifier
 # (e.g. a variable named `g_Context_IsNewBarFlag`) without ever actually
 # calling the gate.
 _NEWBAR_GATE_PATTERN = re.compile(r"\bContext_IsNewBar\s*\(")
+
+# ---------------------------------------------------------------------
+# A1 / A2 (cross-agent Judgment Day round 1, design.md §§ "A1", "A2"),
+# REPLACED by R2-A (CRITICAL, design-round2.md § R2-A) -- a shared "is
+# this call's result thrown away" predicate.
+#
+# Cross-agent audit finding A1: `_check_newbar_gate` (below) fired
+# `NEWBAR_GATE_MISSING` only when `_NEWBAR_GATE_PATTERN` found ZERO
+# occurrences. Probe-confirmed evasion: `if(false) Context_IsNewBar(
+# g_ctx);` -- the call is PRESENT (satisfying the letter of the old
+# check) but its boolean return value is discarded (satisfying none of
+# its meaning; `evaluate_on == closed_bar`'s contract is that the
+# strategy evaluates once per closed bar, which a dead call can never
+# enforce). Finding A2: `_check_copybuffer`'s `_COPYBUFFER_STATEMENT_
+# PATTERN` was anchored `^[ \\t]*CopyBuffer...`, so a bare, unchecked
+# `CopyBuffer(...)` call escaped detection the moment it was not the
+# first token on its own physical line -- line layout was never the
+# right mechanism for "is the return value checked".
+#
+# Round 1's fix classified a call by the SINGLE non-whitespace character
+# immediately preceding it. R2-A (six-way cross-agent sweep of the
+# round-1 delta, CRITICAL, multiply corroborated) found that one
+# character carries no syntactic context and FIVE distinct shapes broke
+# it: `case 1: CopyBuffer(...);` (`:` also ends a case label, not just a
+# ternary -- a STRICT REGRESSION versus the anchored pattern this
+# replaced, which caught this exact shape), `switch(0){default:
+# Context_IsNewBar(g);}` (same `:` ambiguity), `if(false) !Context_
+# IsNewBar(g);` (a unary `!` prefix reads as "value position" no matter
+# what -- if anything -- follows it), a comma-operator statement in
+# EITHER direction (`,` is both an argument separator and the comma
+# operator), plus two FALSE POSITIVES the single-character view could
+# never resolve: `return Context_IsNewBar(g);` (preceding char is `n`,
+# the tail of the keyword) and `(int)CopyBuffer(...)` (a cast closes
+# with `)`, exactly like an `if` condition does).
+#
+# R2-A's fix classifies the STATEMENT, not the character: "is this call
+# the outermost expression of a statement whose value is discarded?".
+# Built on the EXISTING `_telemetry_forgery_statement_spans()` primitive
+# (below) rather than a second, independently-maintained notion of
+# "statement" -- see `_statement_span_start()` and `_call_is_in_
+# statement_position()` for the full algorithm.
+#
+# Implemented ONCE (design.md § A1: "so it is implemented ONCE as a
+# shared helper... and used by both checks. One definition of 'the
+# result is thrown away', not two that can drift") and used by BOTH
+# `_check_newbar_gate` and `_check_copybuffer` below.
+#
+# Round 3 (design-round3.md, R3-1 through R3-5, one strict regression and
+# four false positives, verified against `main` and against this branch)
+# closed five further gaps in the SAME statement-level algorithm: a
+# parenthesized/`::`/expression case label (`_case_or_default_label_end()`
+# below), a keyword-preceded cast (`_is_operand_boundary()`), binary vs.
+# unary `+`/`-` (`_strip_trailing_noise()`/`_strip_trailing_simple_
+# operand()`), a `for`-header's own clause semicolons splitting the
+# statement (`_telemetry_forgery_statement_spans()`), and an initializer-
+# list brace read as a block boundary (`_is_block_brace()`). Each fix's
+# own docstring carries its rationale; design-round3.md § R3-RESIDUALS
+# records the shapes this predicate still, deliberately, does not close.
+
+_CASE_OR_DEFAULT_KEYWORD_PATTERN = re.compile(r"\bcase\b|\bdefault\b")
+"""R3-1 (REGRESSION vs `main`, design-round3.md § R3-1): locates the
+`case`/`default` KEYWORD itself; `_case_or_default_label_end()` below
+then scans FORWARD from the keyword to find the label's own terminating
+`:`. This SUPERSEDES round 2's `_CASE_OR_DEFAULT_LABEL_PATTERN`
+(`r"\\bcase\\s+[^:;{}()]*:|\\bdefault\\s*:"`), whose character-class
+exclusion of `(`/`)` made a parenthesized case expression (`case (1):`)
+invisible to it entirely -- a case expression in MQL5 is a constant
+expression that may legally contain balanced parentheses and the scope-
+resolution operator `::` (`case MyEnum::VALUE:`), neither of which a
+fixed exclusion set can admit while still refusing to run past a
+genuine `;`/`{`/`}` boundary. This was a STRICT REGRESSION versus
+`main`'s own superseded anchored pattern, which matched a bare call at
+its line's start regardless of the label above it -- `switch(1){ case
+(1):\\n   CopyBuffer(...); }` evaded round 1 and round 2 alike."""
+
+
+def _case_or_default_label_end(segment: str, keyword_end: int) -> int | None:
+    """R3-1: the end offset (exclusive) of the `:` terminating a
+    `case <expr>:`/`default:` label whose keyword ends at `keyword_end`,
+    or `None` when no such terminator is found before a `;`/`{`/`}` --
+    i.e. this was not actually a label. Scans FORWARD at bracket depth
+    zero (tracking `(`/`[` .. `)`/`]`), so a balanced-parenthesised
+    expression (`case (1):`) or a `::` scope-resolution token
+    (`case MyEnum::VALUE:`) is correctly walked over rather than
+    misread as the label's own terminator or an excluded character."""
+    depth = 0
+    index = keyword_end
+    length = len(segment)
+    while index < length:
+        char = segment[index]
+        if char in "([":
+            depth += 1
+        elif char in ")]":
+            depth = max(depth - 1, 0)
+        elif depth == 0:
+            if char in ";{}":
+                return None
+            if char == ":":
+                if segment[index : index + 2] == "::":
+                    index += 2
+                    continue
+                return index + 1
+        index += 1
+    return None
+
+
+_UNCONDITIONAL_UNARY_PREFIX_CHARS = "!~"
+"""R3-3 (FALSE POSITIVE, design-round3.md § R3-3): `!`/`~` are ALWAYS
+unary in C-family expression grammar (logical/bitwise NOT never take a
+left operand), so these two strip unconditionally. `+`/`-` are NOT in
+this set -- see `_strip_trailing_noise()`'s own handling of them, which
+replaces round 2's unconditional strip (below is what that comment used
+to say, and why it was wrong):
+
+Round 2 stripped `+`/`-` unconditionally here on the theory that "a
+single-character lookback cannot soundly tell [unary from binary] apart,
+and stripping them unconditionally is the safe direction". That is false
+whenever a genuine left operand precedes the operator: `int t = a +
+CopyBuffer(...);` unconditionally stripped the `+`, leaving `int t = a`,
+which ends in an identifier character and fell through to the fail-
+closed "discarded" default -- a FALSE POSITIVE on correct, checked code.
+`_is_operand_boundary()` already answers "is there a left operand here"
+soundly (it is not a single-character check at all, despite its
+originally-narrower purpose); reusing it for the operator's own position
+resolves the ambiguity precisely instead of guessing a "safe" direction
+that was not actually safe in both directions."""
+
+_CAST_TYPE_NAME_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z_0-9]*(?:\s*\*)*$")
+"""R2-A: the shape a parenthesised group's content must have to be
+considered for cast-prefix stripping -- a bare identifier (optionally
+followed by pointer `*`s). Purely shape-based (this module never knows
+real MQL5 type names); `_strip_trailing_noise()` still refuses to treat
+`if(false)`/`while(x)`-shaped groups as casts via `_is_operand_boundary()`
+below, since a genuine cast is never glued directly onto a preceding
+identifier character the way a control-flow keyword's own `(` is."""
+
+_RETURN_KEYWORD_TAIL_PATTERN = re.compile(r"(?:^|[^A-Za-z0-9_])return$")
+
+_CONSUMING_TAIL_CHARS = frozenset("<>&|^*/%?:=")
+"""R2-A: characters that, sitting immediately before a call (after
+`_strip_trailing_noise()` has removed whitespace/unary-prefix/cast
+noise), mean the call's result feeds a binary, comparison, ternary, or
+assignment expression -- CONSUMED. `:` here is ONLY a ternary's second
+branch (`cond ? a : CALL()`) -- a `case`/`default` label's OWN `:` is
+never seen at this point at all, because `_statement_span_start()`
+always advances past one before this text is even sliced."""
+
+_CAST_PRECEDING_KEYWORDS = frozenset({"return", "case"})
+"""R3-2 (FALSE POSITIVE, design-round3.md § R3-2): statement keywords
+that may be followed directly by a cast/value expression -- `return
+(int)CALL()`, a `case` label's own constant-expression cast. Deliberately
+EXCLUDES control-flow keywords whose own `(` is a condition/argument
+list, never a cast or a bare expression -- `if`/`while`/`switch`/`for`
+glued directly onto `(` must still be rejected as "an operand precedes",
+exactly as before this fix, or `if(true) CopyBuffer(...);`'s own `(`
+would be misread as a strippable cast and the bare call would wrongly
+read as consumed."""
+
+
+def _is_operand_boundary(text: str, index: int) -> bool:
+    """R2-A, extended by R3-2 (design-round3.md § R3-2): `True` when
+    position `index` within `text` sits at a place where a new
+    sub-expression may legally begin -- start-of-text, immediately after
+    a KEYWORD that itself precedes an expression (`_CAST_PRECEDING_
+    KEYWORDS`), immediately after a cast's own closing `)` (a cast is a
+    unary prefix, not an operand -- `_is_cast_close_paren()` below,
+    needed for a nested cast like `(int)(uint)CALL()`), or immediately
+    after anything else that is NOT an identifier/digit character, a
+    closing bracket, or a closing quote.
+
+    R3-2's fix: round 2 rejected ANY alphanumeric predecessor outright,
+    on the theory that an operand always precedes one -- true for a
+    control-flow keyword's own `(` (`if(false)`) or an ordinary call/
+    identifier, but false for a statement keyword like `return`, whose
+    tail character (`n`) is alphanumeric yet is not an operand at all.
+    `return (int)CopyBuffer(...);` was misread as "an operand precedes
+    this `(`", so the cast was never stripped, and the untouched tail
+    `return (int)` matched none of `_call_is_in_statement_position()`'s
+    recognised shapes -- a FALSE POSITIVE on correct code. Extracting
+    the word ending at the predecessor and checking it against the
+    KEYWORD set (rather than merely its character class) resolves this
+    without weakening the `if`/`while`/`foo(x)` rejection at all, since
+    none of those words are in the keyword set."""
+    i = index - 1
+    while i >= 0 and text[i] in " \t\n\r":
+        i -= 1
+    if i < 0:
+        return True
+    ch = text[i]
+    if ch.isalnum() or ch == "_":
+        word_end = i + 1
+        word_start = word_end
+        while word_start > 0 and (
+            text[word_start - 1].isalnum() or text[word_start - 1] == "_"
+        ):
+            word_start -= 1
+        return text[word_start:word_end] in _CAST_PRECEDING_KEYWORDS
+    if ch == ")" and _is_cast_close_paren(text, i):
+        return True
+    return ch not in ")]\"'"
+
+
+def _find_matching_open_paren(text: str, close_index: int) -> int | None:
+    """Scan backward from `text[close_index] == ')'`, tracking depth,
+    returning the index of its matching `(`, or `None` if unbalanced."""
+    depth = 0
+    i = close_index
+    while i >= 0:
+        if text[i] == ")":
+            depth += 1
+        elif text[i] == "(":
+            depth -= 1
+            if depth == 0:
+                return i
+        i -= 1
+    return None
+
+
+def _is_cast_close_paren(text: str, close_index: int) -> bool:
+    """R3-2: `True` when `text[close_index] == ')'` closes a CAST group
+    (a parenthesised bare type name sitting at an operand boundary),
+    as opposed to a call/group producing an actual value. A cast is a
+    unary prefix, not an operand, so a preceding cast's own closing
+    paren must not itself count as "an operand precedes" when deciding
+    whether what follows it is a FURTHER cast -- `(int)(uint)CALL()`
+    must strip both casts in turn, not stop at the first one because its
+    closing `)` superficially looks like the end of a value-producing
+    group."""
+    open_index = _find_matching_open_paren(text, close_index)
+    if open_index is None:
+        return False
+    if not _CAST_TYPE_NAME_PATTERN.match(text[open_index + 1 : close_index]):
+        return False
+    return _is_operand_boundary(text, open_index)
+
+
+_TRAILING_SIMPLE_OPERAND_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*$|[0-9][0-9.]*$")
+"""R3-3: matches the trailing simple operand (a bare identifier or a
+plain numeric literal) `_strip_trailing_simple_operand()` removes when a
+binary `+`/`-` is found to have a genuine left operand. `re.search`
+against an END-anchored, uniform character class naturally finds the
+LONGEST such run at the string's end (any earlier start position within
+the run also satisfies the class up to `$`, and `re.search` tries
+positions left-to-right), so this correctly locates the operand's own
+start rather than merely its last character."""
+
+
+def _strip_trailing_simple_operand(text: str) -> str | None:
+    """R3-3 (FALSE POSITIVE, design-round3.md § R3-3): strip ONE trailing
+    simple operand -- an identifier or a bare numeric literal -- so the
+    binary `+`/`-` branch of `_strip_trailing_noise()` below can look
+    PAST the ENTIRE left-hand operand, not merely past the operator
+    itself. `int t = a + CALL();` must be classified by what precedes
+    the WHOLE `a + ` expression (the `=`), because the operator alone is
+    indistinguishable from the DISCARDED shape `a + CALL();` (there, too,
+    an operand -- `a` -- sits immediately left of the `+`; the two shapes
+    differ only in what comes BEFORE `a`). Returns `None`, leaving the
+    operator itself as the tail (fail-closed to DISCARDED, per this
+    function's own module-level design.md § A1/A2 discipline), when the
+    left-hand operand is not this simple shape -- a CONTAINED fix, not a
+    general expression parser (design-round3.md § R3-RESIDUALS records
+    that a real parser is what would be needed to go further, and that
+    this program deliberately does not build one)."""
+    stripped = text.rstrip(" \t\n\r")
+    match = _TRAILING_SIMPLE_OPERAND_PATTERN.search(stripped)
+    if match is None:
+        return None
+    return stripped[: match.start()]
+
+
+def _strip_trailing_noise(text: str) -> str:
+    """R2-A step 2 (design-round2.md § R2-A): strip, from the right,
+    whitespace, unary prefix operators, and complete cast prefixes --
+    repeatedly, until nothing more can be stripped. `code_view` already
+    has every comment blanked to spaces by `_tokenize()`, so a separate
+    "strip comments" pass is not needed here.
+
+    R3-3 (design-round3.md § R3-3): `!`/`~` still strip unconditionally
+    (`_UNCONDITIONAL_UNARY_PREFIX_CHARS`) -- they are never binary. `+`/
+    `-` strip as unary ONLY when `_is_operand_boundary()` confirms no
+    left operand precedes them; when a left operand IS present, the
+    operator is binary and the call is that operand's right-hand side,
+    so `_strip_trailing_simple_operand()` removes the operand too,
+    letting the loop continue classifying whatever precedes the WHOLE
+    binary expression rather than the operator alone."""
+    while True:
+        stripped = text.rstrip(" \t\n\r")
+        if stripped != text:
+            text = stripped
+            continue
+        if text and text[-1] in _UNCONDITIONAL_UNARY_PREFIX_CHARS:
+            text = text[:-1]
+            continue
+        if text and text[-1] in "+-":
+            if _is_operand_boundary(text, len(text) - 1):
+                text = text[:-1]
+                continue
+            operand_free = _strip_trailing_simple_operand(text[:-1])
+            if operand_free is not None:
+                text = operand_free
+                continue
+            break
+        if text.endswith(")"):
+            open_index = _find_matching_open_paren(text, len(text) - 1)
+            if (
+                open_index is not None
+                and _CAST_TYPE_NAME_PATTERN.match(text[open_index + 1 : -1])
+                and _is_operand_boundary(text, open_index)
+            ):
+                text = text[:open_index]
+                continue
+        break
+    return text
+
+
+def _is_block_brace(segment: str, index: int) -> bool:
+    """R3-5 (FALSE POSITIVE, design-round3.md § R3-5): `True` when
+    `segment[index] == '{'` opens a BLOCK (a statement's own body), as
+    opposed to an INITIALIZER-LIST brace. `_statement_span_start()`
+    advancing past EVERY `{` unconditionally discarded an initializer's
+    own `= {`/`, {` context entirely -- `int c[2] = {0, CopyBuffer(...)};`
+    lost the `= {` prefix, leaving `0, ` as the text before the call,
+    whose top-level `,` then read as the (unrelated) comma-OPERATOR rule
+    instead of an initializer-list separator.
+
+    A block brace is preceded (after whitespace) by `)`/`;`/`{`/`}` or
+    the `else`/`do` keyword; an initializer brace is preceded by `=` or
+    `,`. Every block-preceding shape ends in a character other than
+    `=`/`,`, so checking for those two characters alone is sufficient
+    and equivalent to the full enumerated rule -- no keyword lookup is
+    needed."""
+    i = index - 1
+    while i >= 0 and segment[i] in " \t\n\r":
+        i -= 1
+    if i < 0:
+        return True
+    return segment[i] not in "=,"
+
+
+def _statement_span_start(code_view: str, call_start: int) -> int:
+    """R2-A step 1 (design-round2.md § R2-A): the start of the smallest
+    text `_call_is_in_statement_position()` may safely reason over --
+    the enclosing `_telemetry_forgery_statement_spans()` span's own
+    start, advanced past the LAST `{`, `}`, or `case <expr>:`/`default:`
+    label appearing before `call_start` within that span (statement
+    boundaries the spans' plain `;`-split never produces).
+
+    R3-5 (design-round3.md § R3-5): a `{` is advanced past ONLY when
+    `_is_block_brace()` confirms it opens a block, not an initializer
+    list -- an initializer's own `{` must survive into the returned
+    text so `_call_is_in_statement_position()` can see it (that
+    function's own depth-tracking now counts an initializer `{` the
+    same way it counts an open `(`/`[`). A `}` still advances past
+    unconditionally: it always closes SOME block or initializer that
+    is irrelevant to a call appearing strictly after it."""
+    span_start = 0
+    for start, end in _telemetry_forgery_statement_spans(code_view):
+        if start <= call_start < end:
+            span_start = start
+            break
+    else:
+        span_start = call_start
+    local_start = span_start
+    segment = code_view[span_start:call_start]
+    for match in _CASE_OR_DEFAULT_KEYWORD_PATTERN.finditer(segment):
+        label_end = _case_or_default_label_end(segment, match.end())
+        if label_end is not None:
+            local_start = max(local_start, span_start + label_end)
+    for index, ch in enumerate(segment):
+        if ch == "}" or (ch == "{" and _is_block_brace(segment, index)):
+            local_start = max(local_start, span_start + index + 1)
+    return local_start
+
+
+def _call_is_in_statement_position(code_view: str, call_start: int) -> bool:
+    """R2-A (CRITICAL, design-round2.md § R2-A) -- REPLACES round 1's
+    single-preceding-character classification (see this section's
+    module-level comment above for the five broken shapes and two false
+    positives that finding reproduced). Shared by `_check_newbar_gate`
+    (A1) and `_check_copybuffer` (A2).
+
+    Classifies the STATEMENT, not the character: "is this call the
+    outermost expression of a statement whose value is discarded?"
+
+    1. Locate the call's statement span, advanced past a leading
+       `{`/`}`/`case`/`default` boundary (`_statement_span_start()`) --
+       R3-5: a leading `{` only when it is a BLOCK brace, never an
+       initializer-list one.
+    2. If the text between that start and `call_start` has a net
+       UNCLOSED `(`/`[`/`{`, the call sits inside an open argument list,
+       index, condition, or (R3-5) initializer list -- CONSUMED,
+       regardless of anything else in the text (this alone covers every
+       "the call is an argument/condition/initializer-element operand"
+       shape, not merely the LAST character). A `{` can only ever reach
+       this count as an INITIALIZER brace: `_statement_span_start()`
+       already advanced local_start past every BLOCK brace, so one can
+       never survive into `text` in the first place.
+    3. Otherwise strip trailing whitespace/unary-prefix/cast noise
+       (`_strip_trailing_noise()`) and classify what remains:
+       - empty -> the call IS the whole statement -> DISCARDED.
+       - ends with a top-level `,` -> comma operator -> DISCARDED (the
+         tail of a comma-operator statement is still the statement's
+         own discarded value, regardless of what precedes the comma).
+       - ends with the keyword `return` -> CONSUMED.
+       - ends with `=` or a binary/comparison/ternary operator
+         character (`_CONSUMING_TAIL_CHARS`) -> CONSUMED.
+       - anything else (an unrecognised shape) -> DISCARDED, fail
+         closed: a spurious FAIL finding on a shape this design never
+         analysed is safe; silently passing one is what round 1 shipped.
+
+    Returns `True` when the call's result is discarded (dead/statement
+    position -- what `NEWBAR_GATE_MISSING`/`COPYBUFFER_UNCHECKED`
+    name), `False` when it is consumed."""
+    local_start = _statement_span_start(code_view, call_start)
+    text = code_view[local_start:call_start]
+
+    depth = 0
+    for ch in text:
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+    if depth > 0:
+        return False
+
+    tail = _strip_trailing_noise(text)
+    if not tail:
+        return True
+    if tail[-1] == ",":
+        return True
+    if _RETURN_KEYWORD_TAIL_PATTERN.search(tail):
+        return False
+    if tail[-1] in _CONSUMING_TAIL_CHARS:
+        return False
+    return True
 
 # HANDLE creation is restricted to the handle-RETURNING indicator
 # constructors (task 5) -- deliberately an ALLOWLIST, not a bare
@@ -494,23 +1013,42 @@ _INDICATOR_HANDLE_CREATE_PATTERN = re.compile(
 )
 _INDICATOR_RELEASE_PATTERN = re.compile(r"\bIndicatorRelease\s*\(")
 
-# G4.4: the argument list is matched with a scoped `(?s:...)` group so
-# `.` spans newlines ONLY inside the parentheses -- a bare `CopyBuffer(`
-# call whose argument list is wrapped onto a second physical line (a
-# purely cosmetic choice a generator or repair pass might make) used to
-# escape this check entirely, since `.` never matches `\n` by default
-# and the un-scoped pattern demanded the whole statement fit on one
-# line. The lazy `(?s:.*?)` stops at the FIRST `)` that is itself
-# followed by `;` and end-of-line, which is the call's own closing
-# parenthesis for every fixture and every real generated statement here
-# (argument expressions never contain a bare `;`); `^[ \t]*CopyBuffer`
-# still anchors to a line whose first token is the call itself, so a
-# CHECKED form (`if(CopyBuffer(...) < 0)`, `CopyBuffer` never being the
-# line's first token) keeps passing exactly as before, single-line or
-# multi-line.
-_COPYBUFFER_STATEMENT_PATTERN = re.compile(
-    r"^[ \t]*CopyBuffer\s*\((?s:.*?)\)\s*;\s*$", re.MULTILINE
-)
+# A2 (design.md § A2) -- SUPERSEDES the old G4.4 line-anchored pattern.
+# `^[ \t]*CopyBuffer\s*\((?s:.*?)\)\s*;\s*$` only ever saw a bare call
+# when `CopyBuffer` was the FIRST token on its own physical line, which
+# is a line-LAYOUT property, not a "was the return value checked"
+# property. Two probe-confirmed evasions defeated it:
+#     int z = 0; CopyBuffer(h, 0, 0, 3, buf);   // prior statement, same line
+#     if(true) CopyBuffer(h, 0, 0, 3, buf);     // wrapper
+# Both are bare, unchecked calls; both were invisible to the anchor.
+#
+# The fix replaces the anchor with `_call_is_in_statement_position`, the
+# SAME shared predicate A1 introduces: find every `CopyBuffer(`
+# occurrence via this call-shape-only pattern, and classify EACH one by
+# reasoning over its ENCLOSING STATEMENT rather than forward at how the
+# line happens to be laid out (R3-6, design-round3.md § R3-6, item 9:
+# this paragraph used to describe the classification in round 1's
+# superseded SINGLE-PRECEDING-CHARACTER terms -- "preceded by `(`"/
+# "preceded by `=`"/"preceded by `;`/`)`" -- 60 lines after the R2-A
+# module comment above already explains why one character cannot decide
+# this soundly; corrected to match the actual statement-level algorithm
+# it has used since round 2). `if(CopyBuffer(...) < 3)` sits inside the
+# `if`'s own unclosed `(` -- CONSUMED, still no finding;
+# `const int n = CopyBuffer(...);` is an assignment's right-hand side --
+# CONSUMED; both newly-caught rows above are the WHOLE statement's own
+# discarded value -- DISCARDED, FAIL -- see design.md § A2's verification
+# table for the full row-by-row proof both directions (that table is
+# itself marked superseded by round 3's documentation pass; the ROW
+# OUTCOMES it proves are unaffected, only the "preceding character"
+# mechanism it describes is not how this predicate decides them).
+#
+# The G4.4 multi-line-argument tolerance this pattern needed is no
+# longer necessary: `_call_is_in_statement_position` looks BACKWARD from
+# the call's own start, so a call whose ARGUMENTS wrap onto further
+# lines is classified identically regardless of where the call's own
+# closing `)`/`;` end up landing. That regression risk is covered by an
+# explicit test (design.md § A2).
+_COPYBUFFER_CALL_PATTERN = re.compile(r"\bCopyBuffer\s*\(")
 
 _SECRET_LITERAL_PATTERN = re.compile(
     r"(?i)\b\w*(?:password|token|api[_-]?key|secret)\w*\s*=\s*\"[^\"]*\""
@@ -577,13 +1115,20 @@ _SECRET_LITERAL_PATTERN = re.compile(
 # those cannot prove a self-reported log line true in general.
 _TELEMETRY_MARKER_TOKEN = "RTB|"
 
-# A ';' that survives into `code_view` is always a genuine top-level
-# statement terminator: `_tokenize` blanks every string/char-literal's
-# INTERIOR content to spaces (quote delimiters kept), so a ';' that is
-# really just string CONTENT (e.g. the payload `"own=1;lot=0.10"`) is
-# blanked away before this pattern ever runs and can never be mistaken
-# for one.
-_STATEMENT_TERMINATOR_PATTERN = re.compile(r";")
+# CORRECTED (R3-4, FALSE POSITIVE, design-round3.md § R3-4): this used to
+# assert "a ';' that survives into `code_view` is always a genuine
+# top-level statement terminator" -- false for a `for` header, whose OWN
+# clause semicolons (`for(int i=0; cond; i++)`) sit inside the `for(...)`
+# parentheses and are not statement terminators either, even though
+# `_tokenize` has nothing to do with them (they are real, un-blanked `;`
+# characters, unlike the string-literal-interior case this comment
+# correctly described). `_telemetry_forgery_statement_spans()` below is
+# now BRACKET-AWARE precisely because of this: it only splits at a `;`
+# sitting at paren/bracket depth zero. A ';' that IS a genuine statement
+# terminator is still never confused with one INSIDE a string literal,
+# for the reason this comment originally gave (`_tokenize` blanks a
+# literal's interior content to spaces before this ever runs) -- that
+# part was correct and is unchanged.
 
 # One string literal's CONTENT, escape-aware (mirrors the tokenizer's
 # own escape handling) so a literal carrying `\"` is read as one piece,
@@ -669,6 +1214,18 @@ _ALIAS_BARE_IDENTIFIER_PATTERN = re.compile(r"^\(?\s*([A-Za-z_]\w*)\s*\)?$", re.
 _BLOCKED_WEBREQUEST_PATTERN = re.compile(r"\bWebRequest\s*\(")
 _BLOCKED_SOCKET_PATTERN = re.compile(r"\bSocket\w*\s*\(")
 _BLOCKED_FILE_IO_PATTERN = re.compile(r"\bFile\w*\s*\(")
+# A4 (cross-agent Judgment Day round 1, tasks.md 1.4): MQL5's folder
+# natives (`FolderCreate`/`FolderDelete`/`FolderClean`) are a SEPARATE
+# name family from `File*` -- `\bFile\w*\(` never matches a `Folder...`
+# identifier at all, so the pre-hardening deny set had zero coverage for
+# filesystem-directory manipulation despite banning ordinary file IO. A
+# SECOND explicit pattern is used here (rather than widening `_BLOCKED_
+# FILE_IO_PATTERN` to something like `\b(?:File|Folder)\w*\(`) so the
+# `label` a finding reports stays accurate to which native actually
+# fired -- `CopyFile`/`MoveFileEx` are Win32 API functions, reachable
+# from MQL5 only via `#import`, which `_IMPORT_DIRECTIVE_PATTERN`
+# already bans outright; they do not belong in an MQL5-native deny list.
+_BLOCKED_FOLDER_PATTERN = re.compile(r"\bFolder(?:Create|Delete|Clean)\s*\(")
 _BLOCKED_SHELL_PATTERN = re.compile(r"\bShellExecute\w*\s*\(")
 # Exfiltration-shaped natives (sensitive tier, task 4): each sends data
 # out of the terminal process by a channel this codebase never audits.
@@ -680,6 +1237,7 @@ _BLOCKED_CAPABILITY_CALL_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (_BLOCKED_WEBREQUEST_PATTERN, "WebRequest"),
     (_BLOCKED_SOCKET_PATTERN, "Socket*"),
     (_BLOCKED_FILE_IO_PATTERN, "File*"),
+    (_BLOCKED_FOLDER_PATTERN, "Folder*"),
     (_BLOCKED_SHELL_PATTERN, "ShellExecute*"),
     (_BLOCKED_SENDMAIL_PATTERN, "SendMail"),
     (_BLOCKED_SENDFTP_PATTERN, "SendFTP"),
@@ -786,6 +1344,7 @@ _BLOCKED_CAPABILITY_BARE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bWebRequest\b"), "WebRequest"),
     (re.compile(r"\bSocket\w*\b"), "Socket*"),
     (re.compile(r"\bFile\w*\b"), "File*"),
+    (re.compile(r"\bFolder(?:Create|Delete|Clean)\b"), "Folder*"),
     (re.compile(r"\bShellExecute\w*\b"), "ShellExecute*"),
     (re.compile(r"\bSendMail\b"), "SendMail"),
     (re.compile(r"\bSendFTP\b"), "SendFTP"),
@@ -813,6 +1372,25 @@ _CTRADE_CONSTRUCTION_PATTERN = re.compile(r"\bC\w*Trade\b")
 _DEFINE_DIRECTIVE_PATTERN = re.compile(
     r"^[ \t]*#[ \t]*define[ \t]+(\w+)[ \t]+(.+?)[ \t]*$", re.MULTILINE
 )
+
+# A6 (cross-agent Judgment Day round 1, tasks.md 1.6): `_DEFINE_DIRECTIVE_
+# PATTERN` above requires a mandatory `[ \t]+` (at least one whitespace
+# character) between the macro NAME and a captured REPLACEMENT token --
+# `#define BARE` with NOTHING at all after the name (immediate end of
+# line) has no whitespace left to satisfy that requirement, so the whole
+# pattern fails to match the line at all. That makes a no-replacement
+# `#define` invisible to BOTH `_check_macro_replacement_shape` (nothing
+# to classify) and `_check_define_alias` (nothing to resolve as a
+# potential alias) -- a coverage hole, not a "safe" shape; an empty
+# replacement is not one of the documented-safe constant/identifier/
+# string forms `_SAFE_MACRO_REPLACEMENT_PATTERN` enumerates, it is
+# simply unaccounted for. This companion pattern recognises the
+# no-replacement shape directly (`[ \t]*$` after the name -- zero or
+# more trailing whitespace, then end of line) rather than restructuring
+# `_DEFINE_DIRECTIVE_PATTERN` to make its replacement group optional,
+# which would risk the replacement group capturing an empty string in
+# places that pattern's other consumers do not expect.
+_DEFINE_NO_REPLACEMENT_PATTERN = re.compile(r"^[ \t]*#[ \t]*define[ \t]+(\w+)[ \t]*$", re.MULTILINE)
 
 # Function-like macro obfuscation class (CRITICAL remediation, round 2):
 # a `#define NAME(...) replacement` -- the macro NAME immediately
@@ -1465,13 +2043,35 @@ def _check_input_contract(
     by_name: dict[str, _InputDecl] = {decl.name: decl for decl in decls}
 
     for reserved_name in sorted(RESERVED_INPUT_NAMES):
-        if reserved_name not in by_name:
+        reserved_decl = by_name.get(reserved_name)
+        if reserved_decl is None:
             findings.append(
                 StaticFinding(
                     code=StaticCheckCode.RESERVED_INPUT_MISSING,
                     severity=StaticSeverity.FAIL,
                     message=f"missing reserved kernel input {reserved_name!r}",
                     line=1,
+                )
+            )
+            continue
+        # A5: presence alone is not enough -- a reserved input declared
+        # with the WRONG MQL5 type satisfies RESERVED_INPUT_MISSING's
+        # absence check while never actually binding to what the kernel
+        # (or the design-contract field it backs) expects.
+        expected_reserved_type = _RESERVED_INPUT_TYPES.get(reserved_name)
+        if (
+            expected_reserved_type is not None
+            and reserved_decl.mql5_type != expected_reserved_type
+        ):
+            findings.append(
+                StaticFinding(
+                    code=StaticCheckCode.INPUT_TYPE_MISMATCH,
+                    severity=StaticSeverity.FAIL,
+                    message=(
+                        f"reserved kernel input {reserved_name!r} declared as "
+                        f"{reserved_decl.mql5_type!r}, expected {expected_reserved_type!r}"
+                    ),
+                    line=reserved_decl.line,
                 )
             )
 
@@ -1563,17 +2163,74 @@ def _check_position_bypass(code_view: str) -> list[StaticFinding]:
     ]
 
 
+def _check_history_bypass(code_view: str) -> list[StaticFinding]:
+    """A3 (design.md's proposal / tasks.md 1.3) -- see
+    `_HISTORY_BYPASS_NAMES`'s comment for the full rationale. Fired
+    under POSITION_BYPASS (the same contract the open-position check
+    enforces), with a message naming the history surface so it is never
+    misread as the open-position case."""
+    return [
+        StaticFinding(
+            code=StaticCheckCode.POSITION_BYPASS,
+            severity=StaticSeverity.FAIL,
+            message=(
+                f"direct order/deal history query {match.group(0)!r} bypasses "
+                "Ownership_IsOwn/Ownership_CountOwn (history surface, distinct from the "
+                "open-position surface)"
+            ),
+            line=_line_of(code_view, match.start()),
+        )
+        for match in _HISTORY_BYPASS_PATTERN.finditer(code_view)
+    ]
+
+
 def _check_newbar_gate(code_view: str, design: StrategyDesign) -> list[StaticFinding]:
+    """A1 (design.md § A1): two rules, both required whenever `design.
+    execution.evaluate_on == closed_bar`.
+
+    1. PRESENCE (unchanged): zero `Context_IsNewBar(` occurrences at all
+       -> `NEWBAR_GATE_MISSING`.
+    2. CONSUMPTION (new): at least ONE occurrence must sit in VALUE
+       position (`_call_is_in_statement_position` returns `False`) --
+       its boolean result actually feeding a condition, a negation, an
+       assignment, or similar. A design where EVERY occurrence is in
+       statement position (e.g. the probe-confirmed evasion `if(false)
+       Context_IsNewBar(g_ctx);`) has satisfied rule 1 while gating
+       nothing, and also fails.
+
+    Residual, stated rather than hidden (design.md § A1 "Residual"): a
+    constant-false guard around a CONSUMING call (`if(false) { if(!
+    Context_IsNewBar(g)) return; }`) still satisfies rule 2 -- full
+    reachability analysis is a compiler's job, not a regex validator's.
+    This is bounded by `_check_anti_lookahead` (semantics.py) refuting a
+    design whose SIGNAL_EVAL records carry `shift < 1` independently,
+    and is deliberately not chased further here (see design.md § A1 for
+    the full rationale)."""
     if design.execution.evaluate_on != EvaluationTiming.CLOSED_BAR:
         return []
-    if _NEWBAR_GATE_PATTERN.search(code_view) is not None:
+    matches = list(_NEWBAR_GATE_PATTERN.finditer(code_view))
+    if not matches:
+        return [
+            StaticFinding(
+                code=StaticCheckCode.NEWBAR_GATE_MISSING,
+                severity=StaticSeverity.FAIL,
+                message=(
+                    "design.execution.evaluate_on == closed_bar but Context_IsNewBar() is "
+                    "never called"
+                ),
+                line=1,
+            )
+        ]
+    if any(not _call_is_in_statement_position(code_view, match.start()) for match in matches):
         return []
     return [
         StaticFinding(
             code=StaticCheckCode.NEWBAR_GATE_MISSING,
             severity=StaticSeverity.FAIL,
             message=(
-                "design.execution.evaluate_on == closed_bar but Context_IsNewBar() is never called"
+                "Context_IsNewBar() is called but its boolean result is never consumed -- "
+                "every occurrence discards its return value in statement position (e.g. "
+                "'if(false) Context_IsNewBar(g_ctx);'), which gates nothing (design.md § A1)"
             ),
             line=1,
         )
@@ -1621,14 +2278,21 @@ def _check_handle_release(code_view: str) -> list[StaticFinding]:
 
 
 def _check_copybuffer(code_view: str) -> list[StaticFinding]:
+    """A2 (design.md § A2): every `CopyBuffer(` call site is classified
+    by `_call_is_in_statement_position` -- the SAME shared predicate A1
+    uses -- rather than by where `CopyBuffer` sits on its physical line.
+    A call in statement position discards its return value (the count of
+    values actually copied), which is exactly what `COPYBUFFER_UNCHECKED`
+    names."""
     return [
         StaticFinding(
             code=StaticCheckCode.COPYBUFFER_UNCHECKED,
             severity=StaticSeverity.FAIL,
-            message="CopyBuffer() return value is unused (bare statement-position call)",
+            message="CopyBuffer() return value is unused (statement-position call)",
             line=_line_of(code_view, match.start()),
         )
-        for match in _COPYBUFFER_STATEMENT_PATTERN.finditer(code_view)
+        for match in _COPYBUFFER_CALL_PATTERN.finditer(code_view)
+        if _call_is_in_statement_position(code_view, match.start())
     ]
 
 
@@ -1646,18 +2310,41 @@ def _check_secret_literal(comment_free_view: str) -> list[StaticFinding]:
 
 def _telemetry_forgery_statement_spans(code_view: str) -> list[tuple[int, int]]:
     """Split `code_view` into `[start, end)` spans at every genuine
-    top-level ';' (see `_STATEMENT_TERMINATOR_PATTERN`). `_check_
-    telemetry_forgery` concatenates every string literal found within
-    ONE such span before testing for the marker token -- this is what
-    lets it see the marker assembled across a `+`-joined chain, a
+    top-level ';' -- BRACKET-AWARE (R3-4, design-round3.md § R3-4): a ';'
+    at nonzero paren/bracket depth is a `for`-header's own clause
+    separator (`for(int i=0; cond; i++)`), never a statement terminator,
+    so it must not split the span (see the corrected comment above
+    `_TELEMETRY_MARKER_TOKEN` for why the previous, un-aware version of
+    this docstring's claim was wrong).
+
+    `_check_telemetry_forgery` concatenates every string literal found
+    within ONE such span before testing for the marker token -- this is
+    what lets it see the marker assembled across a `+`-joined chain, a
     multi-piece split, or separate call arguments (a `StringFormat("%s
     %s%s", "R", "T", "B|...")`-shaped assembly), all the same way,
-    without needing to special-case any one assembly technique."""
+    without needing to special-case any one assembly technique.
+    `_statement_span_start()` shares this SAME primitive to bound the
+    text `_call_is_in_statement_position()` reasons over -- before this
+    fix, a `for` header's own condition/increment clauses were split
+    into spurious spans of their own by the un-aware ';' split, which is
+    exactly what let a `CopyBuffer(...)` call inside a `for` condition or
+    increment clause see empty preceding text and evade classification
+    as an operand (design-round3.md § R3-4). Bracket-awareness only ever
+    NARROWS a previously-too-eager split -- a ';' at nonzero depth was
+    never a genuine statement boundary for `_check_telemetry_forgery`'s
+    purposes either, so this is a strict correction with no loss of
+    coverage there; pinned by a dedicated test."""
     spans: list[tuple[int, int]] = []
     start = 0
-    for match in _STATEMENT_TERMINATOR_PATTERN.finditer(code_view):
-        spans.append((start, match.end()))
-        start = match.end()
+    depth = 0
+    for index, char in enumerate(code_view):
+        if char in "([":
+            depth += 1
+        elif char in ")]":
+            depth = max(depth - 1, 0)
+        elif char == ";" and depth == 0:
+            spans.append((start, index + 1))
+            start = index + 1
     spans.append((start, len(code_view)))
     return spans
 
@@ -1896,6 +2583,24 @@ def _check_define_alias(comment_free_view: str) -> list[StaticFinding]:
                 )
             )
             continue
+        # A3 (tasks.md 1.3): the history-surface alias arm, exact parity
+        # with the position-surface arm just above -- a `#define H
+        # HistorySelect` + `H(...)` would otherwise alias its way past
+        # `_check_history_bypass`, which is keyed on the native's own
+        # spelling at the CALL site.
+        if _HISTORY_BYPASS_BARE_PATTERN.search(identifier):
+            findings.append(
+                StaticFinding(
+                    code=StaticCheckCode.POSITION_BYPASS,
+                    severity=StaticSeverity.FAIL,
+                    message=(
+                        f"#define {name!r} aliases a direct order/deal history query, "
+                        f"bypassing Ownership_IsOwn/Ownership_CountOwn: {replacement!r}"
+                    ),
+                    line=line,
+                )
+            )
+            continue
         for pattern, label in _BLOCKED_CAPABILITY_BARE_PATTERNS:
             if pattern.search(identifier):
                 findings.append(
@@ -1953,6 +2658,28 @@ def _check_macro_replacement_shape(comment_free_view: str) -> list[StaticFinding
             )
         )
     return findings
+
+
+def _check_define_no_replacement(comment_free_view: str) -> list[StaticFinding]:
+    """A6 (tasks.md 1.6) -- see `_DEFINE_NO_REPLACEMENT_PATTERN`'s
+    comment for why `#define NAME` with no replacement token at all is
+    invisible to `_check_macro_replacement_shape`/`_check_define_alias`.
+    Fired under the SAME `MACRO_UNSAFE_REPLACEMENT` code that check
+    already uses for every other unsafe replacement shape -- an empty
+    replacement is exactly that, not a distinct defect category."""
+    return [
+        StaticFinding(
+            code=StaticCheckCode.MACRO_UNSAFE_REPLACEMENT,
+            severity=StaticSeverity.FAIL,
+            message=(
+                f"#define {match.group(1)!r} has no replacement token at all -- an empty "
+                "replacement is not a safe numeric/string constant or single-identifier shape "
+                "and is never silently permitted"
+            ),
+            line=_line_of(comment_free_view, match.start()),
+        )
+        for match in _DEFINE_NO_REPLACEMENT_PATTERN.finditer(comment_free_view)
+    ]
 
 
 def _check_function_macro_define(comment_free_view: str) -> list[StaticFinding]:
@@ -2051,6 +2778,7 @@ def run_static_checks(source: str, design: StrategyDesign) -> StaticCheckReport:
     findings.extend(_check_input_contract(decls, design))
     findings.extend(_check_trade_bypass(code_view))
     findings.extend(_check_position_bypass(code_view))
+    findings.extend(_check_history_bypass(code_view))
     findings.extend(_check_newbar_gate(code_view, design))
     findings.extend(_check_handle_release(code_view))
     findings.extend(_check_copybuffer(code_view))
@@ -2060,6 +2788,7 @@ def run_static_checks(source: str, design: StrategyDesign) -> StaticCheckReport:
     findings.extend(_check_blocked_capability(comment_free_view, code_view))
     findings.extend(_check_define_alias(comment_free_view))
     findings.extend(_check_macro_replacement_shape(comment_free_view))
+    findings.extend(_check_define_no_replacement(comment_free_view))
     findings.extend(_check_function_macro_define(comment_free_view))
     findings.extend(_check_param_unreferenced(code_view, decls, design))
 

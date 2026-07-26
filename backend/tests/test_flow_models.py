@@ -104,6 +104,68 @@ class TestValidRoundTrips:
         assert rebuilt == design
 
 
+class TestGrandfatheredDesignsSurviveReadBack:
+    """R2-B (CRITICAL, design-round2.md § R2-B): a design that was LEGAL
+    under a PREVIOUS contract must still load successfully via
+    `StrategyDesign.model_validate_json()` -- read-back IS construction
+    (`verification.py`'s `_load_design` calls exactly this at every
+    `verify_*`/`freeze_and_mint`), and `strategy_designs.design_json` is
+    write-once (migration 016), so a `model_validator`/`field_validator`
+    that gains a NEW rule a previously-legal design could fail bricks it
+    permanently, with no repair path. Both shapes below were REJECTED by
+    round 1's `models.py` validators and are proven here to construct,
+    dump, and re-validate cleanly after R2-B moved those checks to the
+    authoring/registration-only `rtb.flow.validator.validate_strategy_
+    design_for_registration()` instead."""
+
+    def test_out_of_scale_condition_tolerance_survives_json_round_trip(self) -> None:
+        """B1 (design.md § "B1 + B2"): `condition_tolerances={"close":
+        0.5}` against `conditions={"close": 1.085}` is legal under the
+        PRE-round-1 flat 1.0 ceiling (0.5 <= 1.0) but exceeds round 1's
+        own tightened proportional ceiling (~0.0217) by ~23x."""
+        design = _valid_design(
+            acceptance_examples=(
+                AcceptanceExample(
+                    example_id="ex1",
+                    given="price crosses above 1.085",
+                    expect="opens long",
+                    conditions={"close": 1.085},
+                    expected_long_signal=True,
+                    condition_tolerances={"close": 0.5},
+                ),
+            )
+        )
+        dumped = design.model_dump_json()
+        rebuilt = StrategyDesign.model_validate_json(dumped)
+        assert rebuilt == design
+        assert rebuilt.acceptance_examples[0].condition_tolerances == {"close": 0.5}
+
+    def test_contradictory_expected_signals_survive_json_round_trip(self) -> None:
+        """B5 (tasks.md 2.4): `expected_long_signal=False,
+        expected_short_signal=False` is legal under the pre-round-1
+        contract (B5 did not exist yet) and, unlike B4's bool-coercion
+        check, would have re-triggered round 1's OWN `model_validator`
+        on every read-back had it stayed in `models.py` -- `bool` fields
+        round-trip losslessly through JSON, no coercion erases it."""
+        design = _valid_design(
+            acceptance_examples=(
+                AcceptanceExample(
+                    example_id="ex1",
+                    given="neither condition holds",
+                    expect="no position is opened",
+                    conditions={"rsi": 50.0},
+                    expected_long_signal=False,
+                    expected_short_signal=False,
+                ),
+            )
+        )
+        dumped = design.model_dump_json()
+        rebuilt = StrategyDesign.model_validate_json(dumped)
+        assert rebuilt == design
+        assert rebuilt.acceptance_examples[0].expected_long_signal is False
+        assert rebuilt.acceptance_examples[0].expected_short_signal is False
+
+
 class TestExtraForbid:
     def test_strategy_request_rejects_unknown_field(self) -> None:
         with pytest.raises(ValidationError):
@@ -437,6 +499,117 @@ class TestAcceptanceExampleAdditiveExtension:
         assert rebuilt == example
 
 
+class TestAcceptanceExampleConditionsRejectsBool:
+    """B4 (cross-agent Judgment Day round 1, tasks.md 2.3): `conditions=
+    {"rsi": True}` used to coerce silently to `{"rsi": 1.0}` -- `bool` is
+    an `int` subclass in Python, so pydantic's own numeric coercion
+    accepted it as an ordinary reading with no signal anything unusual
+    happened. Mirrors `condition_tolerances`'s own existing bool-
+    rejection exactly."""
+
+    def test_bool_condition_value_is_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="must not be a bool"):
+            AcceptanceExample(
+                example_id="ex1",
+                given="g",
+                expect="e",
+                conditions={"rsi": True},
+                expected_long_signal=True,
+            )
+
+    def test_ordinary_float_condition_value_still_accepted(self) -> None:
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"rsi": 1.0},
+            expected_long_signal=True,
+        )
+        assert example.conditions == {"rsi": 1.0}
+
+
+class TestAcceptanceExampleMutuallyContradictoryExpectations:
+    """B5 (cross-agent Judgment Day round 1, tasks.md 2.4): both
+    `expected_long_signal` and `expected_short_signal` declared to the
+    SAME value is a mutually contradictory (or discrimination-free)
+    expectation.
+
+    R2-B (CRITICAL, design-round2.md § R2-B) moved this rejection OUT of
+    `AcceptanceExample`'s own `model_validator` (this shape layer) and
+    into `rtb.flow.validator.validate_strategy_design_for_registration()`
+    -- a `bool` field round-trips losslessly through JSON, so enforcing
+    this HERE meant it re-fired on every `StrategyDesign.model_validate_
+    json()` read-back, permanently bricking an already-registered design
+    that predated the rule. `test_flow_validator.py`'s
+    `TestStructuredExpectationContradiction` now owns the REJECTION
+    tests; this class instead PINS that the shape layer accepts both
+    shapes unconditionally (proving a grandfathered design loads)."""
+
+    def test_both_true_no_longer_rejected_at_shape_layer(self) -> None:
+        """R2-B: construction alone must NOT reject this -- only
+        `validate_strategy_design_for_registration()` does, and only at
+        the authoring/registration boundary, never on read-back."""
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"rsi": 27.0},
+            expected_long_signal=True,
+            expected_short_signal=True,
+        )
+        assert example.expected_long_signal is True
+        assert example.expected_short_signal is True
+
+    def test_both_false_no_longer_rejected_at_shape_layer(self) -> None:
+        """R2-B: construction alone must NOT reject this -- see
+        `test_both_true_no_longer_rejected_at_shape_layer`'s own
+        docstring."""
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"rsi": 27.0},
+            expected_long_signal=False,
+            expected_short_signal=False,
+        )
+        assert example.expected_long_signal is False
+        assert example.expected_short_signal is False
+
+    def test_mixed_true_false_still_validates(self) -> None:
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"rsi": 27.0},
+            expected_long_signal=True,
+            expected_short_signal=False,
+        )
+        assert example.expected_long_signal is True
+        assert example.expected_short_signal is False
+
+    def test_single_sided_true_still_validates(self) -> None:
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"rsi": 27.0},
+            expected_long_signal=True,
+        )
+        assert example.expected_long_signal is True
+        assert example.expected_short_signal is None
+
+    def test_single_sided_false_still_validates(self) -> None:
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"rsi": 27.0},
+            expected_short_signal=False,
+        )
+        assert example.expected_short_signal is False
+        assert example.expected_long_signal is None
+
+
 class TestAcceptanceExampleReservedSentinelKeyRejectedAtShapeLayer:
     """Judgment Day fix round finding H1 (schema/minting hardening
     round, confirmed by blind judge A AND the reliability lens): before
@@ -591,45 +764,62 @@ class TestAcceptanceExampleConditionTolerancesExtension:
 
 
 class TestAcceptanceExampleConditionToleranceCeiling:
-    """Audit finding F6 (Judgment Day round 2): an explicit
-    `condition_tolerances` value used to have NO upper bound at all --
-    `condition_tolerances={"rsi": 1000.0}` matched literally any
-    observed reading, reopening the exact "a wrong reading reads as a
-    match" hole `rtb.flow.semantics`'s own default-tolerance ceiling
-    (`_CONDITION_MAXIMUM_TOLERANCE`, 1.0) exists to close. This shape
-    gate rejects a value that would loosen matching beyond that ceiling
-    at construction time -- the abusive design in the audit finding can
-    no longer even be REGISTERED."""
+    """Audit finding F6 (Judgment Day round 2) / cross-agent Judgment Day
+    round 1, finding B1 (design.md § "B1 + B2"): a `condition_tolerances`
+    value must not exceed a PROPORTIONAL ceiling computed from that
+    key's own `conditions[key]` magnitude.
 
-    def test_value_exceeding_the_ceiling_is_rejected(self) -> None:
-        with pytest.raises(ValidationError, match="must not exceed"):
-            AcceptanceExample(
-                example_id="ex1",
-                given="g",
-                expect="e",
-                conditions={"rsi": 27.0},
-                expected_long_signal=True,
-                condition_tolerances={"rsi": 1000.0},
-            )
+    R2-B (CRITICAL, design-round2.md § R2-B) moved this ceiling check OUT
+    of `AcceptanceExample`'s own `model_validator` (this shape layer) and
+    into `rtb.flow.validator.validate_strategy_design_for_registration()`
+    -- enforcing it HERE meant it ran on every `StrategyDesign.model_
+    validate_json()` read-back, permanently bricking an already-
+    registered design whose stored tolerance was legal under an older
+    (or absent) ceiling. `test_flow_validator.py`'s
+    `TestConditionToleranceCeiling` now owns the REJECTION tests; this
+    class instead PINS that the shape layer accepts an out-of-scale
+    value unconditionally (proving a grandfathered design loads)."""
 
-    def test_value_exactly_at_the_ceiling_is_accepted(self) -> None:
-        """Boundary control: the ceiling itself (1.0) is a legal value --
-        only values ABOVE it are rejected."""
+    def test_out_of_scale_value_no_longer_rejected_at_shape_layer(self) -> None:
+        """R2-B: construction alone must NOT reject this -- only
+        `validate_strategy_design_for_registration()` does, and only at
+        the authoring/registration boundary, never on read-back. `1000.0`
+        is far above the proportional ceiling for `conditions={"rsi":
+        27.0}` (`clamp(0.02 * 27.0, ...) == 0.54`) under either the old
+        flat (1.0) or the new proportional ceiling -- construction must
+        still succeed regardless."""
         example = AcceptanceExample(
             example_id="ex1",
             given="g",
             expect="e",
             conditions={"rsi": 27.0},
             expected_long_signal=True,
-            condition_tolerances={"rsi": 1.0},
+            condition_tolerances={"rsi": 1000.0},
         )
-        assert example.condition_tolerances == {"rsi": 1.0}
+        assert example.condition_tolerances == {"rsi": 1000.0}
+
+    def test_close_scale_tolerance_above_the_proportional_ceiling_no_longer_rejected(
+        self,
+    ) -> None:
+        """R2-B: the exact reproduced FX-scale exploit (`condition_
+        tolerances={"close": 1.0}` against `conditions={"close": 1.085}`,
+        `~46x` the `0.0217` proportional ceiling) must still CONSTRUCT --
+        the shape layer no longer bounds it at all; `validate_strategy_
+        design_for_registration()` is the only gate now."""
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"close": 1.085},
+            expected_long_signal=True,
+            condition_tolerances={"close": 1.0},
+        )
+        assert example.condition_tolerances == {"close": 1.0}
 
     def test_legitimate_tightening_value_below_the_ceiling_is_still_accepted(self) -> None:
         """Control: the legitimate use case (a design stating it needs
         TIGHTER precision than the default provides) must keep working
-        unmodified -- only an abusive WIDENING past the ceiling is newly
-        rejected."""
+        unmodified."""
         example = AcceptanceExample(
             example_id="ex1",
             given="g",

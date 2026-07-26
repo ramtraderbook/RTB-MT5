@@ -119,6 +119,50 @@ class TestByteIdenticalRebuild:
         assert first_bytes == second_bytes
 
 
+class TestWriteTraceabilityNeverTranslatesLineEndings:
+    """D3 (cross-agent Judgment Day round 1, tasks.md 3.4): the original
+    `Path.write_text(payload, encoding="utf-8")` opened its file in TEXT
+    mode with the default `newline=None`, which enables Python's
+    universal-newline TRANSLATION on write -- every `\\n` `json.dumps()`
+    emits was rewritten to `os.linesep` (`\\r\\n` on Windows, the
+    platform this codebase's toolchain actually runs on per `CLAUDE.md`).
+    The docstring's own "byte-identical for identical `entries`" claim
+    was therefore false ACROSS platforms, even though `TestByteIdentical
+    Rebuild` above already proved it true on any ONE platform. Fixed by
+    opening with `newline=""` (mirrors `rtb/tracking/logger.py`'s own
+    established convention for this identical problem) so the written
+    bytes contain only the plain `\\n` `json.dumps()` itself emits."""
+
+    def test_written_bytes_contain_no_carriage_return(self, tmp_path: Path) -> None:
+        design = _design()
+        evaluation = evaluate_semantics(design, ())
+        entries = build_traceability_entries(
+            design, static_report=_EMPTY_STATIC_REPORT, semantic_evaluation=evaluation
+        )
+
+        write_traceability(tmp_path, entries)
+
+        written_bytes = (tmp_path / "traceability.json").read_bytes()
+        assert b"\r" not in written_bytes
+
+    def test_written_bytes_equal_the_utf8_encoded_payload_exactly(self, tmp_path: Path) -> None:
+        design = _design()
+        evaluation = evaluate_semantics(design, ())
+        entries = build_traceability_entries(
+            design, static_report=_EMPTY_STATIC_REPORT, semantic_evaluation=evaluation
+        )
+        expected_payload = json.dumps(
+            [entry.model_dump(mode="json") for entry in entries],
+            indent=2,
+            sort_keys=True,
+        )
+
+        write_traceability(tmp_path, entries)
+
+        written_bytes = (tmp_path / "traceability.json").read_bytes()
+        assert written_bytes == expected_payload.encode("utf-8")
+
+
 class TestEveryRequirementRowPresentExactlyOnce:
     def test_four_fixed_rows_plus_one_per_example(self, tmp_path: Path) -> None:
         design = _design(

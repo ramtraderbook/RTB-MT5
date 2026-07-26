@@ -110,7 +110,14 @@ def _design(*, strategy_id: str = "rsi-cross-01") -> StrategyDesign:
         market=MarketSpec(symbol="EURUSD", timeframe="M15"),
         behavior="Buys on RSI oversold cross.",
         signals=SignalSpec(entry_description="RSI(14) < 30", exit_description="RSI(14) > 70"),
-        risk=PositionSizing(mode=PositionSizingMode.FIXED_CASH_RISK, risk_per_trade=100.0),
+        # B3 (cross-agent Judgment Day round 1, design.md § "B3",
+        # tasks.md 2.2): a `fixed_cash_risk` design must declare at
+        # least one of `min_lot`/`max_lot` -- UPDATED here (this helper
+        # used to declare neither) so this module's tests keep
+        # constructing a genuinely VALID design.
+        risk=PositionSizing(
+            mode=PositionSizingMode.FIXED_CASH_RISK, risk_per_trade=100.0, max_lot=1.0
+        ),
         execution=ExecutionSettings(evaluate_on=EvaluationTiming.CLOSED_BAR, max_positions=1),
         required_capabilities=(
             CapabilityDefinition(name="iRSI", tier=CapabilityTier.NATIVE, rationale="indicator"),

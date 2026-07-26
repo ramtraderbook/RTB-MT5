@@ -515,6 +515,108 @@ would not have matched before. The 0.5% band itself remains flagged in "Open
 Questions" as needing real-market validation once the gated live path is ever
 exercised.
 
+**AMENDMENT (cross-agent Judgment Day round 1, change
+`rtb-flow-verification-hardening-r1`, findings B1+B2) — the "never loosen
+beyond the default" clause above is corrected, not merely re-satisfied.**
+The paragraph above ("it may never LOOSEN it beyond what the default would
+have granted for the same reading") is SUPERSEDED wording, kept here
+verbatim per this codebase's ledger convention rather than deleted. It
+described a guarantee the F6 fix never actually delivered: `_CONDITION_
+MAXIMUM_TOLERANCE` (1.0) is a FLAT ceiling with no relationship to the
+reading it bounds, so `condition_tolerances={"close": 1.0}` against an
+EURUSD-scale `conditions={"close": 1.085}` matched ANY reading in `[0.085,
+2.085]` — nearly two full "big figures" wide, where the default branch
+(tightened to 0.1% by this same change, see below) would have granted only
+`~0.001085` for the same reading. Forbidding ANY loosening beyond the
+default was also never the right target: `condition_tolerances` exists
+precisely because the magnitude heuristic cannot distinguish an FX price
+from an oscillator reading, so a design that legitimately needs about one
+RSI unit of slack — wider than the tiny default an oscillator reading gets —
+has no other way to say so.
+
+The corrected rule: an explicit `condition_tolerances[key]` value is bounded
+PROPORTIONALLY to that key's own `conditions[key]` reading, via a SEPARATE,
+wider relative factor than the default branch uses — `_CONDITION_MAX_
+RELATIVE_TOLERANCE = 0.02` (2%, vs. the default branch's now-0.1%
+`_CONDITION_RELATIVE_TOLERANCE`) — clamped identically to `[_CONDITION_
+ABSOLUTE_TOLERANCE, _CONDITION_MAXIMUM_TOLERANCE]`. At FX scale the widest
+window a design can hand itself is now ~22 pips (2% of 1.085) rather than
+the old flat ceiling's ~10 000 pips. Enforced independently at both layers,
+exactly as the superseded wording already required: `models.py` rejects an
+out-of-scale value at construction time, and `rtb.flow.semantics._condition_
+matches()` clamps to the same per-key ceiling since it is a pure function
+any caller may feed a value that bypassed that shape gate. The guarantee
+that actually holds is not "explicit never loosens" but "explicit is bounded
+PROPORTIONALLY, so no magnitude gets an absurd window" — see
+`rtb-flow-verification-hardening-r1/design.md` § "B1 + B2" for the full
+before/after rationale and worked examples.
+
+**AMENDMENT ROUND 2 (design-round2.md § R2-F, item 4) — the round-1 amendment
+above quoted only the "never LOOSEN" clause and left FOUR other passages in
+this section asserting the superseded pre-round-1 model as current.** Named
+explicitly, per the ledger convention (amend, do not silently rewrite):
+
+- The `_CONDITION_RELATIVE_TOLERANCE = 0.005  # 0.5%` code snippet near the
+  top of this section is SUPERSEDED. The shipped value has been `0.001`
+  (0.1%) since the SAME round-1 change (findings B1+B2) this section's own
+  round-1 amendment already describes below.
+- Every present-tense "0.5% default" reference in the paragraphs above this
+  amendment (the "Audit finding G2.4" paragraph's `0.005 * 1.085 = 0.005425`
+  / `0.005 * 70 = 0.35` arithmetic, and "Where it actually bites"'s "With the
+  0.5% default above") describes the SUPERSEDED value. Read `0.1%`
+  (`_CONDITION_RELATIVE_TOLERANCE = 0.001`) wherever those paragraphs say
+  `0.5%` — the worked numbers themselves (`0.005425`, `0.0054`) are also
+  superseded; recompute at 0.1% if reproducing them.
+- "The explicit branch is therefore bound by `_CONDITION_MAXIMUM_TOLERANCE`
+  (1.0)" (the "Audit finding F6" paragraph) describes the flat ceiling
+  round 1 (findings B1+B2) REPLACED with the per-key proportional ceiling
+  this same amendment block already documents below (`_CONDITION_MAX_
+  RELATIVE_TOLERANCE`). `_CONDITION_MAXIMUM_TOLERANCE` (1.0) survives only
+  as the outer, large-magnitude backstop that proportional ceiling is
+  ADDITIONALLY capped at — it is no longer, on its own, the explicit
+  branch's ceiling.
+- "The ceiling is not optional — for either branch" / "Clamping can only
+  ever make matching STRICTER — it can never let something match that
+  would not have matched before" (the "The ceiling is not optional"
+  paragraph) is TRUE of the DEFAULT branch only. It is FALSE of the
+  EXPLICIT branch after round 1: the whole point of the proportional
+  ceiling replacing the flat one is that an explicit value MAY loosen
+  matching beyond the (now-tighter, 0.1%) default — up to its own 2%
+  proportional ceiling — which is looser than "can only ever make matching
+  STRICTER" permits. That guarantee was retired by this section's own
+  round-1 amendment; this passage predates it and was missed.
+
+**AMENDMENT ROUND 2, continued (design-round2.md §§ R2-B, R2-C) — two further
+corrections cross-agent Judgment Day round 1 itself introduced, closed by a
+SECOND cross-agent sweep of that round's own fix delta (change
+`rtb-flow-verification-hardening-r1`, round 2):**
+
+- **Enforcement location (R2-B, CRITICAL).** This section's round-1
+  amendment states "`models.py` rejects an out-of-scale value at
+  construction time". That was true only until round 2: enforcing the
+  ceiling as a `model_validator` meant it ran on EVERY construction,
+  including `StrategyDesign.model_validate_json()` read-back of an
+  already-registered, write-once `design_json` — permanently bricking a
+  previously-registered design the moment the ceiling tightened. The
+  check now lives in `rtb.flow.validator.validate_strategy_design_for_
+  registration()`, called ONLY at the authoring/registration boundary,
+  never on read-back. `rtb.flow.semantics._condition_matches()`'s own
+  independent clamp (described correctly above) is unchanged.
+- **Near-zero proportionality (R2-C, WARNING).** The proportional formula
+  (`clamp(_CONDITION_MAX_RELATIVE_TOLERANCE * |expected|, ...)`) is
+  undefined AT `expected == 0` — a zero-centred reading (a MACD histogram,
+  momentum, any difference series) carries no scale information at all, so
+  the relative term collapses to `0` and the ceiling floors out at
+  `_CONDITION_ABSOLUTE_TOLERANCE` (1e-6) regardless of what an author
+  explicitly declared. Below `_ZERO_SCALE_THRESHOLD` (1e-3), a bounded
+  EXPLICIT fallback ceiling (`_ZERO_SCALE_CEILING = 0.1`) now applies
+  instead, mirrored identically in both `rtb.flow.validator` and `rtb.flow.
+  semantics`. FX-scale readings are unaffected (1.085 is far above the
+  threshold).
+
+See `rtb-flow-verification-hardening-r1/design-round2.md` §§ R2-B, R2-C,
+R2-F for the full rationale, reproductions, and worked examples.
+
 ## Traceability (`traceability.py`)
 
 ```python
@@ -841,10 +943,13 @@ suites) — split into two commit-bounded units, same discipline as Slice 2:
       test is actually exercised (mirrors Slice 2's own deferred
       relative-include-resolution question).
 - [ ] `_CONDITION_ABSOLUTE_TOLERANCE`/`_CONDITION_RELATIVE_TOLERANCE` (1e-6 /
-      1%) are reasonable defaults, not empirically validated against real
-      indicator computation drift between the log-replay comparator's
-      expectation and actual MT5 float arithmetic — revisit once real
-      diagnostic logs exist.
+      0.1% — R2-F item 4, design-round2.md § R2-F: corrected from a stale
+      "1%" here, a THIRD, even older value than this section's own "0.5%"
+      passages; the shipped default has been 0.1% since cross-agent
+      Judgment Day round 1, findings B1+B2) are reasonable defaults, not
+      empirically validated against real indicator computation drift
+      between the log-replay comparator's expectation and actual MT5
+      float arithmetic — revisit once real diagnostic logs exist.
 - [ ] Whether `SIGNAL_EVAL`'s payload contract should eventually be enforced
       by a dedicated `staticcheck.py` rule (the proposal explicitly defers
       this: "enforced later by a staticcheck rule") — until then, a

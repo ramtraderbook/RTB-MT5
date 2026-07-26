@@ -35,7 +35,12 @@ from rtb.flow.models import (
     SignalSpec,
     StrategyDesign,
 )
-from rtb.flow.semantics import ExampleVerdict, SemanticOutcome, evaluate_semantics
+from rtb.flow.semantics import (
+    ExampleVerdict,
+    SemanticOutcome,
+    _condition_matches,
+    evaluate_semantics,
+)
 
 _FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures" / "diagnostics"
 _KERNEL_VERSION = "1.0.0"
@@ -284,6 +289,47 @@ class TestRiskSizingStructuralCheck:
             "risk-sizing consistency" in message for message in evaluation.structural_violations
         )
 
+    def test_fixed_lot_small_broker_normalisation_deviation_is_no_violation(self) -> None:
+        """R2-E (WARNING, design-round2.md § R2-E): B1+B2's tightening of
+        the CONDITION default (0.5% -> 0.1%) silently tightened this
+        `fixed_lot` comparison too, since it reused `_condition_matches()`
+        with no relative tolerance of its own. Reproduced: `lot=0.2995`
+        against a declared `fixed_lot=0.30` (a 0.167% deviation of
+        exactly the kind broker volume-step normalisation produces) is
+        WITHIN the restored pre-round-1 0.5% window (`0.005 * 0.30 =
+        0.0015`, and `|0.2995 - 0.30| = 0.0005 <= 0.0015`) but would have
+        REFUTED under the tightened 0.1% window (`0.001 * 0.30 =
+        0.0003 < 0.0005`)."""
+        design = _design(risk=PositionSizing(mode=PositionSizingMode.FIXED_LOT, fixed_lot=0.30))
+        records = (_record(lot=0.2995),)
+        evaluation = evaluate_semantics(design, records)
+        assert not any(
+            "risk-sizing consistency" in message for message in evaluation.structural_violations
+        )
+
+    def test_fixed_lot_boundary_just_inside_the_restored_tolerance_is_no_violation(self) -> None:
+        """Boundary control: `0.3014` sits just INSIDE the restored
+        `_LOT_RELATIVE_TOLERANCE` window (`0.30 +/- 0.005 * 0.30 ==
+        0.30 +/- 0.0015`, and float arithmetic puts `|0.3014 - 0.30|`
+        fractionally under that ceiling) -- still a match."""
+        design = _design(risk=PositionSizing(mode=PositionSizingMode.FIXED_LOT, fixed_lot=0.30))
+        records = (_record(lot=0.3014),)
+        evaluation = evaluate_semantics(design, records)
+        assert not any(
+            "risk-sizing consistency" in message for message in evaluation.structural_violations
+        )
+
+    def test_fixed_lot_boundary_just_outside_the_restored_tolerance_is_violation(self) -> None:
+        """Boundary control, the other direction: one unit past the
+        restored tolerance window's edge is still correctly REFUTED --
+        the window is real, not accidentally unbounded."""
+        design = _design(risk=PositionSizing(mode=PositionSizingMode.FIXED_LOT, fixed_lot=0.30))
+        records = (_record(lot=0.3016),)
+        evaluation = evaluate_semantics(design, records)
+        assert any(
+            "risk-sizing consistency" in message for message in evaluation.structural_violations
+        )
+
     def test_fixed_cash_risk_below_min_lot_is_violation(self) -> None:
         design = _design(
             risk=PositionSizing(
@@ -389,22 +435,26 @@ class TestConditionToleranceBoundary:
         assert evaluation.example_verdicts["ex1"] is ExampleVerdict.NOT_OBSERVED
 
     def test_just_inside_relative_tolerance_matches(self) -> None:
-        # Audit finding G2.4 recalibration: `_CONDITION_RELATIVE_TOLERANCE`
-        # is now 0.5% (was 1%), so at `expected=100.0` the (pre-ceiling)
-        # relative term is `0.5`, not `1.0` -- these boundary values move
-        # with it. `100.0` stays well under the ceiling's new `200.0`
-        # engagement point (see `TestConditionToleranceIsBounded` below),
-        # so this exercises the plain relative term, unclamped.
+        # UPDATED for cross-agent Judgment Day round 1, findings B1+B2
+        # (design.md § "B1 + B2"): `_CONDITION_RELATIVE_TOLERANCE` is now
+        # 0.1% (was 0.5%, itself recalibrated from 1% for audit finding
+        # G2.4), so at `expected=100.0` the (pre-ceiling) relative term
+        # is `0.1`, not `0.5` -- these boundary values move with it.
+        # `100.0` stays well under the ceiling's new `1000.0` engagement
+        # point (see `TestConditionToleranceIsBounded` below), so this
+        # exercises the plain relative term, unclamped.
         example = _example(conditions={"rsi": 100.0}, expected_long_signal=True)
         design = _design(acceptance_examples=(example,))
-        records = (_record(conditions={"rsi": 100.49}, signal=SignalDecision.LONG),)
+        records = (_record(conditions={"rsi": 100.099}, signal=SignalDecision.LONG),)
         evaluation = evaluate_semantics(design, records)
         assert evaluation.example_verdicts["ex1"] is ExampleVerdict.VERIFIED
 
     def test_just_outside_relative_tolerance_does_not_match(self) -> None:
+        # UPDATED alongside the test above for the same 0.1% default
+        # (design.md § "B1 + B2").
         example = _example(conditions={"rsi": 100.0}, expected_long_signal=True)
         design = _design(acceptance_examples=(example,))
-        records = (_record(conditions={"rsi": 100.51}, signal=SignalDecision.SHORT),)
+        records = (_record(conditions={"rsi": 100.101}, signal=SignalDecision.SHORT),)
         evaluation = evaluate_semantics(design, records)
         assert evaluation.example_verdicts["ex1"] is ExampleVerdict.NOT_OBSERVED
 
@@ -491,17 +541,19 @@ class TestConditionToleranceIsBounded:
     def test_large_scale_reading_at_the_ceiling_engagement_point_still_matches(self) -> None:
         """The ceiling is expressed in the units the tolerance was
         designed for -- one whole unit -- so a reading right at the
-        point the ceiling first engages still matches. Recalibrated for
-        audit finding G2.4: with `_CONDITION_RELATIVE_TOLERANCE` at 0.5%
-        (was 1%), the ceiling now first engages at `expected == 200`
-        (`0.005 * 200 == 1.0`), not `100` -- a bounded 0-100 oscillator
-        (RSI/Stochastic/MFI/Williams %R) never reaches this point at all
-        any more (see `TestOscillatorScaleStaysUsableAfterTightening`
-        below); this test demonstrates the ceiling itself still exists
-        for a larger-scale reading (e.g. an index level)."""
-        example = _example(conditions={"index_level": 200.0}, expected_long_signal=True)
+        point the ceiling first engages still matches. UPDATED for
+        cross-agent Judgment Day round 1, findings B1+B2 (design.md §
+        "B1 + B2"): with `_CONDITION_RELATIVE_TOLERANCE` now at 0.1%
+        (was 0.5%, itself recalibrated from 1% for audit finding G2.4),
+        the DEFAULT branch's ceiling now first engages at `expected ==
+        1000` (`0.001 * 1000 == 1.0`), not `200` -- a bounded 0-100
+        oscillator (RSI/Stochastic/MFI/Williams %R) never reaches this
+        point at all any more (see `TestOscillatorScaleStaysUsableAfter
+        Tightening` below); this test demonstrates the ceiling itself
+        still exists for a larger-scale reading (e.g. an index level)."""
+        example = _example(conditions={"index_level": 1000.0}, expected_long_signal=True)
         design = _design(acceptance_examples=(example,))
-        records = (_record(conditions={"index_level": 200.9}, signal=SignalDecision.LONG),)
+        records = (_record(conditions={"index_level": 1000.9}, signal=SignalDecision.LONG),)
 
         evaluation = evaluate_semantics(design, records)
 
@@ -512,15 +564,21 @@ class TestFxScaleTolerancePlausibilityFixRound:
     """Audit finding G2.4: at the OLD 1% default, an FX-scale price
     condition matched ANY reading within roughly 100 pips of it -- wide
     enough that a genuinely WRONG condition (a full "big figure" away)
-    was read as a match. Fixed by tightening the DEFAULT relative term
-    to 0.5% and, separately, letting a design state an EXPLICIT
-    per-condition-key tolerance (`AcceptanceExample.condition_tolerances`)
-    when it needs a precision the default cannot safely guess."""
+    was read as a match. Fixed by tightening the DEFAULT relative term,
+    first to 0.5% (G2.4), then to 0.1% (cross-agent Judgment Day round
+    1, findings B1+B2, design.md § "B1 + B2" -- 0.5% was STILL too loose
+    at price scale: a 50-pip miss on a `1.085` claim still matched with
+    no explicit tolerance involved at all) and, separately, letting a
+    design state an EXPLICIT per-condition-key tolerance
+    (`AcceptanceExample.condition_tolerances`, now bounded by a
+    scale-PROPORTIONAL ceiling rather than a flat one) when it needs a
+    precision the default cannot safely guess."""
 
     def test_vector_hundred_pip_miss_no_longer_matches_at_the_default_tolerance(self) -> None:
-        """Vector: `expected=1.085`, `actual=1.095` -- today (pre-fix)
-        this returned `True` (old tolerance 0.01085 > the 0.01 gap); with
-        the tightened 0.5% default (tolerance 0.005425) it must not."""
+        """Vector: `expected=1.085`, `actual=1.095` -- before the G2.4
+        fix this returned `True` (old 1% tolerance 0.01085 > the 0.01
+        gap); at the current 0.1% default (tolerance 0.001085) it still
+        correctly does not match."""
         example = _example(conditions={"close": 1.085}, expected_long_signal=True)
         design = _design(acceptance_examples=(example,))
         records = (_record(conditions={"close": 1.095}, signal=SignalDecision.LONG),)
@@ -530,13 +588,16 @@ class TestFxScaleTolerancePlausibilityFixRound:
         assert evaluation.example_verdicts["ex1"] is ExampleVerdict.NOT_OBSERVED
 
     def test_control_oscillator_scale_claim_still_usable_at_the_tightened_default(self) -> None:
-        """Control: `expected=70`, `actual=70.1` (about one tenth of an
-        oscillator unit away) must keep matching at the new 0.5%
-        default -- tightening the FX-scale default must never make a
-        legitimate oscillator-scale claim unusable."""
+        """Control, UPDATED for cross-agent Judgment Day round 1,
+        findings B1+B2 (design.md § "B1 + B2"): `expected=70`,
+        `actual=70.05` (about one twentieth of an oscillator unit away,
+        inside the current 0.1% default's `0.07` window) must keep
+        matching -- tightening the FX-scale default to 0.1% must never
+        make a legitimate oscillator-scale claim unusable for ordinary
+        float noise around the claimed reading."""
         example = _example(conditions={"rsi": 70.0}, expected_long_signal=True)
         design = _design(acceptance_examples=(example,))
-        records = (_record(conditions={"rsi": 70.1}, signal=SignalDecision.LONG),)
+        records = (_record(conditions={"rsi": 70.05}, signal=SignalDecision.LONG),)
 
         evaluation = evaluate_semantics(design, records)
 
@@ -560,7 +621,9 @@ class TestFxScaleTolerancePlausibilityFixRound:
         self,
     ) -> None:
         """A design that KNOWS its own claim carries a wider precision
-        than the 0.5% default states so explicitly, rather than the
+        than the 0.1% default (R2-F item 2, design-round2.md § R2-F:
+        corrected from a stale "0.5% default" -- the shipped default has
+        been 0.1% since B2) states so explicitly, rather than the
         module guessing wrong in either direction."""
         example = _example(
             conditions={"close": 1.085},
@@ -568,9 +631,9 @@ class TestFxScaleTolerancePlausibilityFixRound:
             condition_tolerances={"close": 0.02},
         )
         design = _design(acceptance_examples=(example,))
-        # 0.01 away -- would NOT match at the tightened 0.5% default
-        # (see the vector test above), but DOES match once the design
-        # explicitly states it means +/-0.02 by "around 1.085".
+        # 0.01 away -- would NOT match at the 0.1% default (see the
+        # vector test above), but DOES match once the design explicitly
+        # states it means +/-0.02 by "around 1.085".
         records = (_record(conditions={"close": 1.095}, signal=SignalDecision.LONG),)
 
         evaluation = evaluate_semantics(design, records)
@@ -581,21 +644,39 @@ class TestFxScaleTolerancePlausibilityFixRound:
         self,
     ) -> None:
         """The reverse: a design can also state it needs TIGHTER
-        precision than the default would grant."""
-        example = _example(
+        precision than the default would grant.
+
+        R2-F item 3 (design-round2.md § R2-F): this test used a `0.1`
+        gap against `conditions={"rsi": 70.0}` with an explicit `0.01`
+        tolerance -- but the CURRENT (post-B2) default window for that
+        reading is `clamp(0.001 * 70.0, ...) == 0.07`, and `0.1 > 0.07`
+        too, so the record was `NOT_OBSERVED` with OR WITHOUT the
+        explicit tolerance: the test passed while demonstrating nothing
+        about tightening at all. Re-picked to a `0.05` gap -- INSIDE the
+        `0.07` default window, OUTSIDE the explicit `0.01` window -- and
+        both directions are now asserted explicitly: WITH the explicit
+        tolerance the same evidence is `NOT_OBSERVED` (tightening
+        actually excludes a bar the default would have matched); WITHOUT
+        it (an otherwise-identical example, default precision only) the
+        SAME evidence is `VERIFIED`."""
+        tightened_example = _example(
             conditions={"rsi": 70.0},
             expected_long_signal=True,
             condition_tolerances={"rsi": 0.01},
         )
-        design = _design(acceptance_examples=(example,))
-        # 0.1 away -- MATCHES at the ordinary 0.5% default (see the
-        # control test above), but must NOT once this example demands
-        # +/-0.01 precision explicitly.
-        records = (_record(conditions={"rsi": 70.1}, signal=SignalDecision.LONG),)
+        tightened_design = _design(acceptance_examples=(tightened_example,))
+        # 0.05 away -- inside the 0.07 default window, outside the
+        # explicit 0.01 window: the ONE gap that actually discriminates
+        # between the two.
+        records = (_record(conditions={"rsi": 70.05}, signal=SignalDecision.LONG),)
 
-        evaluation = evaluate_semantics(design, records)
+        tightened_evaluation = evaluate_semantics(tightened_design, records)
+        assert tightened_evaluation.example_verdicts["ex1"] is ExampleVerdict.NOT_OBSERVED
 
-        assert evaluation.example_verdicts["ex1"] is ExampleVerdict.NOT_OBSERVED
+        default_example = _example(conditions={"rsi": 70.0}, expected_long_signal=True)
+        default_design = _design(acceptance_examples=(default_example,))
+        default_evaluation = evaluate_semantics(default_design, records)
+        assert default_evaluation.example_verdicts["ex1"] is ExampleVerdict.VERIFIED
 
     def test_explicit_condition_tolerance_still_floored_at_the_absolute_tolerance(self) -> None:
         """A design cannot request a strictly-zero-width comparison --
@@ -621,31 +702,39 @@ class TestExplicitConditionToleranceIsClampedToTheCeiling:
     """Audit finding F6 (Judgment Day round 2): the explicit-tolerance
     branch of `_condition_matches()` used to have NO ceiling at all --
     `condition_tolerances={"rsi": 1000.0}` matched literally any observed
-    reading. `rtb.flow.models.AcceptanceExample` now rejects an
-    out-of-bounds value at construction time (see `test_flow_models.py`'s
-    `TestAcceptanceExampleConditionToleranceCeiling`), but this module's
-    `_condition_matches()` is a PURE function any caller may feed
-    directly, so it independently clamps to the same ceiling
-    (`_CONDITION_MAXIMUM_TOLERANCE`, 1.0) rather than trusting that shape
-    gate alone. These vectors construct the `SignalEvalRecord`/evaluation
-    call directly (bypassing `AcceptanceExample`'s own tolerance-value
-    validation is not possible here since `_example()` goes through the
-    real model -- these tests exercise the CLAMP itself via a value at/
-    below the ceiling that models.py already allows through)."""
+    reading. Cross-agent Judgment Day round 1, finding B1 (design.md §
+    "B1 + B2") then replaced F6's own flat ceiling (`_CONDITION_
+    MAXIMUM_TOLERANCE`, 1.0, applied uniformly regardless of the reading
+    it bounds) with a per-key PROPORTIONAL one (`_CONDITION_MAX_
+    RELATIVE_TOLERANCE`, 2% of the reading, still capped at 1.0) --
+    UPDATING this class's own vectors, which previously relied on the
+    flat 1.0 ceiling being constructible against an RSI expectation of
+    27.0 (now only `~0.54` there -- CORRECTED, design-round3.md § R3-6,
+    item 7: this used to say construction rejects 1.0 for that reading;
+    R2-B, design-round2.md § R2-B, moved the ceiling check OUT of
+    `models.py`'s shape layer entirely, so construction alone now
+    ACCEPTS it -- see `test_flow_models.py`'s
+    `TestAcceptanceExampleConditionToleranceCeiling`, which PINS exactly
+    that; `test_flow_validator.py`'s `TestConditionToleranceCeiling` now
+    owns the REJECTION tests, at the authoring/registration boundary).
+    `rtb.flow.semantics._condition_matches()` is a PURE function any
+    caller may feed directly, so it independently clamps to the same
+    proportional ceiling rather than trusting that shape gate alone."""
 
     def test_widening_tolerance_at_the_ceiling_does_not_let_a_wrong_reading_match(self) -> None:
-        """Concrete audit vector (adapted to respect `models.py`'s new
-        ceiling so the example still constructs): `condition_tolerances`
-        set to exactly the ceiling (1.0) against an RSI expectation of
-        27.0 must NOT match an actual reading of 85.0 (58 away, far
-        outside even the full ceiling) -- before the F6 fix, an
-        unclamped explicit value (e.g. 1000.0) matched this vector and
-        the design would reach `VERIFIED`/mint on evidence that never
-        supported the claim."""
+        """Concrete audit vector, UPDATED to respect `models.py`'s new
+        proportional ceiling so the example still constructs:
+        `condition_tolerances` set to exactly the ceiling for an RSI
+        expectation of 27.0 (`clamp(0.02 * 27.0, ...) == 0.54`, not the
+        superseded flat `1.0`) must NOT match an actual reading of 85.0
+        (58 away, far outside even the full ceiling) -- before the F6
+        fix, an unclamped explicit value (e.g. 1000.0) matched this
+        vector and the design would reach `VERIFIED`/mint on evidence
+        that never supported the claim."""
         example = _example(
             conditions={"rsi": 27.0},
             expected_long_signal=True,
-            condition_tolerances={"rsi": 1.0},
+            condition_tolerances={"rsi": 0.54},
         )
         design = _design(acceptance_examples=(example,))
         records = (_record(conditions={"rsi": 85.0}, signal=SignalDecision.LONG),)
@@ -694,3 +783,127 @@ class TestNonFiniteLotIsAStructuralViolation:
         assert any(
             "risk-sizing consistency" in message for message in evaluation.structural_violations
         )
+
+
+class TestConditionMatchesDirectUnit:
+    """Cross-agent Judgment Day round 1, findings B1+B2 (design.md § "B1
+    + B2", tasks.md 2.1) -- direct unit tests against `_condition_
+    matches()` itself (rather than only through `evaluate_semantics()`),
+    pinning the exact vectors design.md's own "What this produces" table
+    reasons about."""
+
+    def test_hundred_pip_scale_miss_no_longer_matches_by_default(self) -> None:
+        """The B2 half of the finding: at the OLD 0.5% default, `expected
+        =1.085` matched `actual=1.090` (a 50-pip miss) with NO explicit
+        tolerance involved at all. At the current 0.1% default
+        (tolerance ~0.001085), it must not."""
+        assert _condition_matches(1.090, 1.085) is False
+
+    def test_explicit_tolerance_is_clamped_independently_of_the_shape_gate(self) -> None:
+        """The B1 half of the finding, exercised as a PURE function call
+        that bypasses the registration-time ADMISSION gate entirely
+        (CORRECTED, design-round3.md § R3-6, item 8: this used to say
+        "`models.py`'s construction-time shape gate" -- R2-B,
+        design-round2.md § R2-B, moved the ceiling check out of
+        `models.py` entirely, so the gate this call actually bypasses is
+        `validator.validate_strategy_design_for_registration()`, never a
+        `models.py` shape validator):
+        `explicit_tolerance=1.0` against `expected=1.085` is
+        clamped to that reading's own proportional ceiling
+        (`clamp(0.02 * 1.085, ...) ~= 0.0217`), so `actual=2.05` (0.965
+        away) still does not match, even though the CALLER supplied a
+        raw tolerance value `models.py` would have rejected outright."""
+        assert _condition_matches(2.05, 1.085, explicit_tolerance=1.0) is False
+
+    def test_rsi_scale_explicit_tolerance_still_usable(self) -> None:
+        """Control: an oscillator-scale explicit tolerance (0.5 against
+        an RSI expectation of 27.0, well under that reading's own
+        proportional ceiling of `clamp(0.02 * 27.0, ...) == 0.54`) still
+        matches a reading 0.4 away -- the proportional model does not
+        make legitimate oscillator-scale precision unusable."""
+        assert _condition_matches(27.4, 27.0, explicit_tolerance=0.5) is True
+
+
+class TestConditionMatchesNearZeroFallbackCeiling:
+    """R2-C (WARNING, design-round2.md § R2-C): the plain proportional
+    formula is undefined AT zero -- a zero-centred reading (a MACD
+    histogram, momentum, any difference series) carries no scale
+    information in `expected`, so the relative term collapses to `0` and
+    the ceiling floors out at the module's absolute tolerance (1e-6)
+    regardless of what an author explicitly declared."""
+
+    def test_reproduced_macd_zero_reading_explicit_tolerance_now_usable(self) -> None:
+        """Reproduced exactly: `conditions={"macd_diff": 0.0}` with an
+        explicit `condition_tolerances={"macd_diff": 0.05}` -- legal
+        before this round -- used to be silently overridden down to
+        `1e-6` by the plain proportional ceiling, so `actual=0.01` (0.01
+        away) did not match despite the explicit 0.05 window. The R2-C
+        fallback ceiling (`_ZERO_SCALE_CEILING = 0.1`, since `|0.0| <
+        _ZERO_SCALE_THRESHOLD`) now honours it."""
+        assert _condition_matches(0.01, 0.0, explicit_tolerance=0.05) is True
+
+    def test_fx_scale_ceiling_is_untouched_by_the_fallback(self) -> None:
+        """R2-C must not reopen B1: at FX scale (1.085, well above
+        `_ZERO_SCALE_THRESHOLD`), the ceiling stays the ordinary
+        proportional ~0.0217 -- an explicit `1.0` (the original B1
+        exploit) is still clamped down, not granted the near-zero
+        fallback."""
+        assert _condition_matches(2.05, 1.085, explicit_tolerance=1.0) is False
+
+    def test_near_zero_fallback_ceiling_itself_is_a_hard_cutoff(self) -> None:
+        """Boundary control: an explicit tolerance ABOVE the `0.1`
+        fallback ceiling is still clamped to it, not honoured verbatim
+        -- the fallback is bounded, not a blanket exemption."""
+        assert _condition_matches(0.5, 0.0, explicit_tolerance=10.0) is False
+        assert _condition_matches(0.1, 0.0, explicit_tolerance=10.0) is True
+
+
+class TestValidatorSemanticsConditionToleranceConstantsStayInSync:
+    """Cross-agent Judgment Day round 1, findings B1+B2 (design.md § "B1
+    + B2", tasks.md 2.1) -- `validator.py` and `semantics.py` each keep
+    their OWN copy of the condition-tolerance constants (the module-
+    local-constant convention this codebase already documents). A
+    hand-edit to one copy that misses the other would silently change
+    WHICH designs get rejected at REGISTRATION time versus WHICH
+    readings actually match at semantic-evaluation time -- this drift
+    guard mirrors the existing `end`-sentinel drift test (`test_flow_
+    diagnostics.py`/`test_flow_models.py`) for the identical reason.
+
+    R2-F item 1 (design-round2.md § R2-F): this test used to compare
+    `rtb.flow.models` against `rtb.flow.semantics`, and `models.py`'s own
+    comment claimed BOTH `test_flow_models.py` and this file asserted
+    the drift guard -- verified false, `test_flow_models.py` never
+    imported `rtb.flow.semantics` at all. R2-B (CRITICAL, design-
+    round2.md § R2-B) has since made the wrong-comment question moot a
+    different way: the constants themselves moved OUT of `models.py`
+    entirely, into `rtb.flow.validator` (the admission-only ceiling
+    check now lives there, not in a `model_validator`) -- so this test
+    is UPDATED to compare `validator` against `semantics`, the two
+    modules that now actually own a copy each, rather than adding a
+    now-meaningless assertion to `test_flow_models.py` for constants
+    that module no longer has."""
+
+    def test_constants_are_numerically_identical_across_modules(self) -> None:
+        from rtb.flow import semantics as semantics_module
+        from rtb.flow import validator as validator_module
+
+        assert (
+            validator_module._CONDITION_ABSOLUTE_TOLERANCE
+            == semantics_module._CONDITION_ABSOLUTE_TOLERANCE
+        )
+        assert (
+            validator_module._CONDITION_MAX_RELATIVE_TOLERANCE
+            == semantics_module._CONDITION_MAX_RELATIVE_TOLERANCE
+        )
+        assert (
+            validator_module._CONDITION_MAXIMUM_TOLERANCE
+            == semantics_module._CONDITION_MAXIMUM_TOLERANCE
+        )
+        # R2-C (WARNING, design-round2.md § R2-C): the near-zero
+        # fallback ceiling must ALSO stay in sync -- an admission-time
+        # rejection here disagreeing with what match time would actually
+        # accept (or vice versa) is exactly the class of bug R2-C fixed.
+        assert (
+            validator_module._ZERO_SCALE_THRESHOLD == semantics_module._ZERO_SCALE_THRESHOLD
+        )
+        assert validator_module._ZERO_SCALE_CEILING == semantics_module._ZERO_SCALE_CEILING

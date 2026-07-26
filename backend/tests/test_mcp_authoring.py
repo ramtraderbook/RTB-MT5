@@ -172,7 +172,12 @@ def _design_payload(strategy_id: str = "mcp-authoring-design-01") -> dict[str, o
         "market": {"symbol": "EURUSD", "timeframe": "M15"},
         "behavior": "Buys on RSI oversold cross.",
         "signals": {"entry_description": "RSI(14) < 30", "exit_description": "RSI(14) > 70"},
-        "risk": {"mode": "fixed_cash_risk", "risk_per_trade": 100.0},
+        # B3 (cross-agent Judgment Day round 1, design.md § "B3",
+        # tasks.md 2.2): a `fixed_cash_risk` design must declare at
+        # least one of `min_lot`/`max_lot` -- UPDATED here (this payload
+        # used to declare neither) so this module's tests keep
+        # constructing a genuinely VALID design.
+        "risk": {"mode": "fixed_cash_risk", "risk_per_trade": 100.0, "max_lot": 1.0},
         "execution": {"evaluate_on": "closed_bar", "max_positions": 1},
         "required_capabilities": [],
         "parameters": [

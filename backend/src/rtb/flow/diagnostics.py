@@ -161,6 +161,17 @@ additionally accepts `_`-grouped literals (`"1_0"` -> `10`, silently
 changing the value by an order of magnitude) and non-ASCII decimal digit
 scripts (e.g. Arabic-Indic) -- both are refused here as malformed rather
 than silently coerced.
+
+Cross-agent Judgment Day round 1, finding C1 (tasks.md 3.1): the
+plain-ASCII-decimal discipline described above now covers BOTH the
+integer path (`_parse_reserved_int()`, unchanged) AND the float path
+(`_parse_finite_float()`, used for both `lot` and every `conditions`
+value). Before this fix, `_parse_finite_float()` called bare `float()`
+directly, which accepted every one of the SAME coercions the integer
+path already refused -- `"1_0"`, a non-ASCII decimal-digit script, and
+a value with surrounding whitespace (`" 1.0 "`, silently stripped) --
+none of which is a well-formed payload segment the audited kernel's
+`Signal_Log()` could ever actually emit.
 """
 
 from __future__ import annotations
@@ -229,6 +240,30 @@ _FORGERY_CHARACTERS_PATTERN = re.compile(r"[|\r\n]")
 # which would silently coerce a malformed value into a plausible one.
 _ASCII_INTEGER_PATTERN = re.compile(r"[+-]?[0-9]+")
 
+# C1 (cross-agent Judgment Day round 1, tasks.md 3.1): `_parse_finite_
+# float()` below used to call bare `float()` directly, which accepts
+# every coercion the INTEGER path (`_ASCII_INTEGER_PATTERN` above)
+# already refuses for the identical underlying reason -- `float("1_0")`
+# -> `10.0` (silently changing the value by an order of magnitude via
+# Python's digit-grouping syntax), `float("١٢")` -> `12.0` (non-ASCII
+# Arabic-Indic decimal digits Python's numeric parser accepts but this
+# module's own ASCII-only discipline does not), and `float(" 1.0 ")` ->
+# `1.0` (leading/trailing whitespace silently stripped, which `lot`/
+# `conditions` values -- both parsed through this exact function --
+# have no legitimate reason to carry from a well-formed kernel-emitted
+# payload segment). This pattern is a `fullmatch`-only ASCII-decimal
+# float SHAPE gate run BEFORE `float()` is ever called: an optional
+# sign, one or more ASCII digits (with an optional `.` + more ASCII
+# digits, or a leading `.` + ASCII digits with none before it), and an
+# optional ASCII exponent suffix (`e`/`E`, optional sign, ASCII digits).
+# No underscore, no non-ASCII digit script, no surrounding whitespace --
+# exactly the plain-ASCII-decimal discipline `_ASCII_INTEGER_PATTERN`
+# already establishes for the integer path, now covering the float path
+# too (module docstring, "Reserved-key range validation").
+_ASCII_FINITE_FLOAT_PATTERN = re.compile(
+    r"[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"
+)
+
 # The exact reserved key set every `SIGNAL_EVAL` payload MUST carry
 # (design § "SIGNAL_EVAL -- the one payload contract this slice
 # defines"), plus zero or more indicator-reading keys (everything
@@ -294,9 +329,24 @@ def _parse_finite_float(raw: str) -> float:
     them through defeats the fail-closed guarantee downstream: NaN in
     particular compares false against EVERY bound, so a NaN `lot` slips
     past `rtb.flow.semantics`'s min/max risk-sizing checks without ever
-    being recorded as a violation. Raises `ValueError` so both call
-    sites' existing `except ValueError` handlers map it to a
-    `DiagnosticParseError` unchanged."""
+    being recorded as a violation.
+
+    C1 (cross-agent Judgment Day round 1, tasks.md 3.1): before calling
+    `float()` at all, `raw` must `fullmatch` `_ASCII_FINITE_FLOAT_
+    PATTERN` -- a plain-ASCII-decimal shape gate mirroring `_parse_
+    reserved_int()`'s own `_ASCII_INTEGER_PATTERN` discipline. Without
+    this, `float()` accepted several coercions the integer path already
+    refused for the SAME underlying reason: `"1_0"` (Python's digit-
+    grouping syntax, silently changing the value by an order of
+    magnitude), a non-ASCII decimal-digit script (e.g. Arabic-Indic
+    `"١٢"`), and a value with surrounding whitespace (`" 1.0 "`,
+    silently stripped). `lot` and every `conditions` value are BOTH
+    parsed through this one function, so the gap applied to both.
+    Raises `ValueError` so both call sites' existing `except ValueError`
+    handlers map it to a `DiagnosticParseError` unchanged, exactly as
+    the pre-existing `math.isfinite` post-check already did."""
+    if not _ASCII_FINITE_FLOAT_PATTERN.fullmatch(raw):
+        raise ValueError(f"{raw!r} is not a plain ASCII decimal float literal")
     value = float(raw)
     if not math.isfinite(value):
         raise ValueError(f"{raw!r} is not a finite number")

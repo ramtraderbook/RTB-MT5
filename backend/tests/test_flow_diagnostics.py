@@ -444,6 +444,81 @@ class TestReservedKeyRangeValidation:
         assert signal_evals[0].lot == pytest.approx(0.10)
 
 
+class TestFloatPathPlainAsciiDecimalDiscipline:
+    """Cross-agent Judgment Day round 1, finding C1 (tasks.md 3.1):
+    `_parse_finite_float()` (the `lot` reserved key AND every
+    `conditions` extra key) used to call bare `float()` directly, which
+    accepted every coercion the INTEGER path (`TestReservedKeyRange
+    Validation` above) already refused for the identical underlying
+    reason: digit-grouped literals (`"1_0"` -> `10.0`), non-ASCII
+    decimal-digit scripts, and surrounding whitespace (silently
+    stripped)."""
+
+    def _line(self, *, lot: str = "0.10", rsi: str = "27.4") -> str:
+        return (
+            "RTB|1.0.0|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;signal=long;"
+            f"own_count=0;max_positions=1;lot={lot};rsi={rsi};end=1"
+        )
+
+    def test_underscore_grouped_lot_raises(self) -> None:
+        # `float("1_0")` == 10.0 -- silently changes the value by an
+        # order of magnitude instead of raising.
+        records = parse_diagnostic_log(
+            self._line(lot="1_0"), expected_kernel_version=_KERNEL_VERSION
+        )
+        with pytest.raises(DiagnosticParseError):
+            extract_signal_evals(records)
+
+    def test_underscore_grouped_condition_value_raises(self) -> None:
+        records = parse_diagnostic_log(
+            self._line(rsi="2_7"), expected_kernel_version=_KERNEL_VERSION
+        )
+        with pytest.raises(DiagnosticParseError):
+            extract_signal_evals(records)
+
+    def test_non_ascii_decimal_digits_in_lot_raise(self) -> None:
+        # Arabic-Indic digits (U+0660-U+0669) parse fine under bare
+        # `float()` but are not plain ASCII decimal.
+        records = parse_diagnostic_log(
+            self._line(lot="١٢"), expected_kernel_version=_KERNEL_VERSION
+        )
+        with pytest.raises(DiagnosticParseError):
+            extract_signal_evals(records)
+
+    def test_non_ascii_decimal_digits_in_condition_value_raise(self) -> None:
+        records = parse_diagnostic_log(
+            self._line(rsi="١٢"), expected_kernel_version=_KERNEL_VERSION
+        )
+        with pytest.raises(DiagnosticParseError):
+            extract_signal_evals(records)
+
+    def test_surrounding_whitespace_in_lot_raises(self) -> None:
+        # `float(" 1.0 ")` == 1.0 -- bare `float()` silently strips
+        # leading/trailing whitespace instead of raising.
+        records = parse_diagnostic_log(
+            self._line(lot=" 1.0 "), expected_kernel_version=_KERNEL_VERSION
+        )
+        with pytest.raises(DiagnosticParseError):
+            extract_signal_evals(records)
+
+    def test_surrounding_whitespace_in_condition_value_raises(self) -> None:
+        records = parse_diagnostic_log(
+            self._line(rsi=" 27.4 "), expected_kernel_version=_KERNEL_VERSION
+        )
+        with pytest.raises(DiagnosticParseError):
+            extract_signal_evals(records)
+
+    def test_ordinary_float_forms_still_parse(self) -> None:
+        # `1.0`, `-0.5`, `1e-3`, `0` -- design.md § A2's sibling table
+        # (tasks.md 3.1) for the float shape gate.
+        for raw in ("1.0", "-0.5", "1e-3", "0"):
+            records = parse_diagnostic_log(
+                self._line(lot="0.10", rsi=raw), expected_kernel_version=_KERNEL_VERSION
+            )
+            signal_evals = extract_signal_evals(records)
+            assert signal_evals[0].conditions["rsi"] == pytest.approx(float(raw))
+
+
 class TestRecordInjectionIsNeutralised:
     """Audit finding G5.3 (schema/minting hardening round): a single
     `Signal_Log(ctx, event, payload)` call could inject MORE THAN ONE

@@ -114,6 +114,7 @@ from rtb.flow.validator import (
     MAX_TOTAL_GRID_COMBINATIONS,
     RESERVED_INPUT_NAMES,
     validate_strategy_design,
+    validate_strategy_design_for_registration,
 )
 from rtb.flow.verification import (
     VerificationDeps,
@@ -215,6 +216,7 @@ __all__ = [
     "run_static_checks",
     "strategy_fingerprint",
     "validate_strategy_design",
+    "validate_strategy_design_for_registration",
     "verify_compile",
     "verify_semantic",
     "verify_smoke",
