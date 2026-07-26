@@ -2,8 +2,8 @@
 design § "Diagnostic-log parser").
 
 Turns the raw text a diagnostic-mode backtest printed (via
-`Signal_Log()`, `backend/mql5/kernel/SignalLogger.mqh`, unmodified) into
-typed, deterministically-ordered `DiagnosticRecord`s, then a narrower
+`Signal_Log()`, `backend/mql5/kernel/SignalLogger.mqh`) into typed,
+deterministically-ordered `DiagnosticRecord`s, then a narrower
 typed view, `SignalEvalRecord`, for the one event type this slice
 defines a payload contract for (`SIGNAL_EVAL`).
 
@@ -26,9 +26,13 @@ literal substring `"RTB|"` ANYWHERE in each line; when absent, the line
 is ordinary Journal noise and is silently skipped; when present, the
 remainder from that point onward MUST match
 `RTB\\|([^|]*)\\|([^|]*)\\|(.*)` (version, event, payload -- `payload`
-is greedy-to-end-of-line, so a payload value itself containing a
-literal `|` is still captured whole, never truncated). A line that
-carries the marker but does not match this shape raises
+is greedy-to-end-of-line, so a value containing a literal `|` is still
+captured whole by the regex, never truncated, BEFORE the audit-finding
+G5.3 forgery check below rejects it -- see "Record-injection
+defense-in-depth": the audited kernel's sanitised `Signal_Log()` never
+emits a literal `|` inside `payload` in the first place, so a captured
+payload that still contains one is refused, not silently trusted). A
+line that carries the marker but does not match this shape raises
 `DiagnosticParseError` immediately.
 
 ## Payload grammar
@@ -78,6 +82,70 @@ gone with no signal it was ever dropped. `parse_diagnostic_log()` now
 splits ONLY on `\r\n`, lone `\r`, or lone `\n` -- the actual MT5/Windows
 line-ending forms this real log text can contain -- never on any other
 Unicode line-boundary code point.
+
+## Record-injection defense-in-depth (audit finding G5.3, schema/minting
+## hardening round, `RTB_KERNEL_VERSION` 1.2.0 -> 1.3.0)
+
+Before this fix, `Signal_Log(ctx, event, payload)` (`backend/mql5/kernel/
+SignalLogger.mqh`) passed `event`/`payload` through to `PrintFormat()`
+verbatim -- a payload embedding a line break plus a second, fully
+fabricated `RTB|<version>|<event>|<payload>` substring made this parser's
+own line splitter see TWO complete records where only one `Signal_Log()`
+call happened; the sentinel did not help, because the forged text
+supplied its own. The fix is primarily kernel-side: `Signal_Log()` now
+sanitises `event`/`payload` (replacing `\r`, `\n`, and the `|` field
+delimiter with harmless text) BEFORE ever formatting the line, so one
+call is now structurally guaranteed to emit at most one parseable
+record. This module adds a defense-in-depth check on top: a line whose
+matched `event` or `payload` group STILL carries `|`, `\r`, or `\n` is
+rejected outright -- the sanitised kernel can never produce one, so its
+presence means the line did not come from the audited kernel (a stale
+or tampered copy, or content assembled some other way), and is refused
+rather than trusted.
+
+Honesty about what is actually reachable (H4, Judgment Day fix round --
+blind judge A): of this check's two matched groups and three characters,
+only ONE combination is currently live given this module's OWN upstream
+invariants, not a broader "we catch all three characters in both
+groups" guarantee. `payload`'s own capture group is `(.*)`, greedy to
+end of line, so it is the only one of the two groups that can actually
+carry a literal `|` at all -- `event`'s capture group is `[^|]*`, which
+structurally excludes `|` by construction, so `_FORGERY_CHARACTERS_
+PATTERN.search(event)` can never match on `|`. And `\r`/`\n` can never
+reach EITHER matched group in the first place: `_LINE_SPLIT_PATTERN`
+above already consumed every `\r`/`\n` as a line boundary before
+`_RTB_LINE_PATTERN` ever runs against the resulting single-line `line`.
+So the one path this check actually exercises today is a literal `|`
+inside `payload`; the `event`-group arm and the `\r`/`\n` alternatives
+are belt-and-braces against a future change to the line splitter or to
+`event`'s own capture shape, not currently-exercised defenses -- kept
+rather than deleted because removing them would silently reopen the gap
+the moment either upstream invariant ever changed, with no test able to
+catch the regression before a real forged line did. This closes the
+STRUCTURAL forgery vector only: it
+says nothing about whether the payload VALUES a candidate emits are
+themselves truthful -- a candidate calling `Signal_Log` with fabricated
+numbers remains a residual no static or kernel-side measure can close,
+because the candidate is the code that runs. `RTB_KERNEL_VERSION` moves
+from `1.2.0` to `1.3.0` for the same reason `1.1.0`/`1.2.0` did: the
+wire format itself changed (a payload/event containing one of these
+characters is no longer accepted verbatim).
+
+## Reserved sentinel key (audit finding G5.4, schema/minting hardening
+## round)
+
+A payload ending `...;rsi=27.4;end=1;end=1` used to parse successfully:
+the LAST `end=1` satisfied the trailing-sentinel check above, and the
+FIRST `end=1` was consumed as an ordinary `;`-delimited field, producing
+`conditions={"rsi": 27.4, "end": 1.0}` -- a phantom `end` indicator
+reading, injected merely by duplicating the sentinel, that then flowed
+into `rtb.flow.semantics`'s condition matching as if it were a real
+observed value. `end` is now a reserved key outright: `_parse_payload()`
+rejects ANY occurrence of the key `end` outside its one legal position,
+the mandatory final `end=1` segment already required above. A
+well-formed line still parses; a line missing the sentinel is still
+rejected; a line with the sentinel in a non-final position is still
+rejected (already worked, unchanged); `lot=0.0` remains legal.
 
 ## Reserved-key range validation (audit finding G2.6)
 
@@ -137,6 +205,22 @@ _LINE_SPLIT_PATTERN = re.compile(r"\r\n|\r|\n")
 # returned `fields` mapping -- it is a transport artifact, never a
 # domain key.
 _END_SENTINEL_SEGMENT = "end=1"
+
+# The sentinel's own reserved key (audit finding G5.4 -- see module
+# docstring "Reserved sentinel key"). Legal ONLY as the mandatory final
+# `end=1` segment `_END_SENTINEL_SEGMENT` already checks above; any OTHER
+# `;`-delimited segment whose key is `end` (e.g. a duplicated sentinel,
+# `...;rsi=27.4;end=1;end=1`) is rejected outright rather than silently
+# kept as an ordinary payload field.
+_RESERVED_SENTINEL_KEY = "end"
+
+# Characters the audited kernel's sanitised `Signal_Log()` never emits
+# inside `event`/`payload` once sanitised (audit finding G5.3 -- see
+# module docstring "Record-injection defense-in-depth"): the `|` field
+# delimiter, and the two real line-boundary characters `_LINE_SPLIT_
+# PATTERN` splits raw text on. Their presence in a matched `event`/
+# `payload` group means this line did not come from the audited kernel.
+_FORGERY_CHARACTERS_PATTERN = re.compile(r"[|\r\n]")
 
 # Reserved integer fields (`shift`, `own_count`, `max_positions`) are
 # restricted to a plain ASCII decimal literal, optionally signed --
@@ -240,6 +324,20 @@ def _parse_payload(payload: str, *, line: str) -> dict[str, str]:
                 f"payload segment {segment!r} has no '=' -- ambiguous key/value shape: {line!r}"
             )
         key, _sep, value = segment.partition("=")
+        # G5.4: `end` is the sentinel's OWN reserved key -- legal ONLY as
+        # the mandatory final `end=1` segment already checked above. A
+        # payload carrying a SECOND `end=...` segment earlier (e.g. a
+        # duplicated sentinel, `...;rsi=27.4;end=1;end=1`) used to be
+        # accepted here as an ordinary field, producing a phantom
+        # `conditions={"end": 1.0}` reading that never corresponded to
+        # anything actually observed.
+        if key == _RESERVED_SENTINEL_KEY:
+            raise DiagnosticParseError(
+                f"payload segment {segment!r} reuses the reserved sentinel key "
+                f"{_RESERVED_SENTINEL_KEY!r} outside its mandatory final position -- a "
+                f"duplicated or misplaced sentinel is never silently kept as an ordinary "
+                f"field: {line!r}"
+            )
         if key in fields:
             raise DiagnosticParseError(
                 f"payload key {key!r} is repeated within one payload -- ambiguous which "
@@ -273,6 +371,24 @@ def parse_diagnostic_log(
                 f"'RTB|<version>|<event>|<payload>' shape: {line!r}"
             )
         version, event, payload = match.groups()
+        # G5.3: the audited kernel's sanitised `Signal_Log()`
+        # (`backend/mql5/kernel/SignalLogger.mqh`) never emits a `|`,
+        # `\r`, or `\n` inside `event`/`payload` -- their presence here
+        # means this line did not come from the audited kernel (a
+        # stale/tampered copy, or content assembled some other way).
+        # Defense-in-depth on top of the kernel-side sanitisation that
+        # is the PRIMARY fix for the record-injection vector this
+        # finding describes: never trust structure the audited kernel
+        # could not have produced.
+        if _FORGERY_CHARACTERS_PATTERN.search(event) or _FORGERY_CHARACTERS_PATTERN.search(
+            payload
+        ):
+            raise DiagnosticParseError(
+                "line's event/payload contains a '|', carriage return, or newline "
+                "character the audited kernel's sanitised Signal_Log() never emits -- "
+                f"refusing to trust structure that could only have been forged or "
+                f"produced by a stale/tampered kernel copy: {line!r}"
+            )
         if version != expected_kernel_version:
             raise DiagnosticParseError(
                 f"line declares kernel version {version!r}, expected "

@@ -109,6 +109,37 @@ _STRATEGY_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{2,63}$")
 # caller may feed it a value that bypassed this shape gate.
 _MAX_CONDITION_TOLERANCE = 1.0
 
+# Judgment Day fix round finding H1 (schema/minting hardening round,
+# confirmed by blind judge A AND the reliability lens): IDENTICAL value
+# to `rtb.flow.diagnostics._RESERVED_SENTINEL_KEY` (audit finding G5.4),
+# duplicated here per the SAME established local-constant convention
+# `_MAX_CONDITION_TOLERANCE` above already documents -- `models.py` is
+# the shape layer and must never import from a downstream consumer of
+# its own shapes (`rtb.flow.diagnostics` parses the log THIS schema's
+# designs eventually get verified against). Before this fix, nothing at
+# the authoring or validation layer stopped a design from naming an
+# acceptance-example condition `end`: `AcceptanceExample.conditions` was
+# free-form `Mapping[str, float]` checked only for non-emptiness, and
+# `rtb.flow.validator` reserves MQL5 `input` identifiers
+# (`RESERVED_INPUT_NAMES`), never diagnostic payload keys. Such a design
+# validated cleanly at authoring time, then failed EVERY diagnostic-log
+# parse forever -- `_parse_payload()` rejects any `end` key outside its
+# one legal position (the mandatory trailing sentinel), so a condition
+# literally named `end` can never be observed, making the design
+# structurally unverifiable from the moment it is minted and silently
+# burning the semantic repair budget on feedback the generator has no
+# lever to act on (the condition NAME is a design fact; the generator's
+# only repair path, `write_project_file`, rewrites `.mq5` source, never
+# the design's own `conditions` keys). Rejecting it HERE, at
+# construction time, fails fast with a message that names the sentinel
+# and the reason, instead of surfacing many turns later as opaque
+# repair feedback the generator cannot act on. The two modules' copies
+# of this literal MUST be kept in sync by hand;
+# `backend/tests/test_flow_models.py` and
+# `backend/tests/test_flow_diagnostics.py` both assert the exact string
+# value to catch drift between them.
+_RESERVED_DIAGNOSTIC_SENTINEL_KEY = "end"
+
 _MODEL_CONFIG = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
 
 
@@ -444,6 +475,25 @@ class AcceptanceExample(BaseModel):
             raise ValueError(
                 "AcceptanceExample.conditions must be None or a non-empty mapping -- an "
                 "empty dict has nothing to match a bar's readings against"
+            )
+        # H1: `end` is `rtb.flow.diagnostics`'s reserved sentinel key --
+        # legal ONLY as the parser's own mandatory trailing `end=1`
+        # payload segment, never as an ordinary indicator reading. A
+        # condition named `end` would validate here and then fail every
+        # diagnostic-log parse forever, making the design structurally
+        # unverifiable (see `_RESERVED_DIAGNOSTIC_SENTINEL_KEY`'s own
+        # comment above for the full rationale). Rejected at the SHAPE
+        # layer, at construction time, rather than left to surface as
+        # opaque repair feedback many turns later.
+        if value is not None and _RESERVED_DIAGNOSTIC_SENTINEL_KEY in value:
+            raise ValueError(
+                f"AcceptanceExample.conditions must not use the key "
+                f"{_RESERVED_DIAGNOSTIC_SENTINEL_KEY!r} -- it is rtb.flow.diagnostics's "
+                "reserved sentinel key, legal ONLY as the parser's own mandatory trailing "
+                "'end=1' payload segment (audit finding G5.4); a condition named "
+                f"{_RESERVED_DIAGNOSTIC_SENTINEL_KEY!r} would validate here but then be "
+                "rejected by every diagnostic-log parse forever, making this design "
+                "permanently unverifiable (Judgment Day fix round finding H1)"
             )
         return value
 

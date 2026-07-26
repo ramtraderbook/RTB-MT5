@@ -437,6 +437,55 @@ class TestAcceptanceExampleAdditiveExtension:
         assert rebuilt == example
 
 
+class TestAcceptanceExampleReservedSentinelKeyRejectedAtShapeLayer:
+    """Judgment Day fix round finding H1 (schema/minting hardening
+    round, confirmed by blind judge A AND the reliability lens): before
+    this fix, nothing at the authoring/shape layer stopped a design
+    from naming an acceptance-example condition `end` --
+    `rtb.flow.diagnostics._parse_payload()` reserves that exact key for
+    its own mandatory trailing `end=1` sentinel segment (audit finding
+    G5.4) and rejects it anywhere else, so a design authored with a
+    condition named `end` validated cleanly here, then failed EVERY
+    diagnostic-log parse forever: structurally unverifiable from the
+    moment it was minted. `AcceptanceExample.conditions` now rejects the
+    reserved key `end` outright, at construction time."""
+
+    def test_condition_named_end_is_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="reserved sentinel key"):
+            AcceptanceExample(
+                example_id="ex1",
+                given="g",
+                expect="e",
+                conditions={"rsi": 27.0, "end": 1.0},
+                expected_long_signal=True,
+            )
+
+    def test_condition_named_end_alone_is_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="reserved sentinel key"):
+            AcceptanceExample(
+                example_id="ex1",
+                given="g",
+                expect="e",
+                conditions={"end": 1.0},
+                expected_long_signal=True,
+            )
+
+    def test_control_an_ordinary_condition_key_still_validates(self) -> None:
+        """Control: an everyday condition key (not the reserved
+        sentinel) must keep validating exactly as before -- this fix
+        must not weaken or narrow the pre-existing free-form
+        `conditions` shape for anything other than the one reserved
+        key `rtb.flow.diagnostics` itself reserves."""
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"rsi": 27.0, "ending_balance": 5.0},
+            expected_long_signal=True,
+        )
+        assert example.conditions == {"rsi": 27.0, "ending_balance": 5.0}
+
+
 class TestAcceptanceExampleConditionTolerancesExtension:
     """Audit finding G2.4: `AcceptanceExample.condition_tolerances`
     (design-slice3.md § "Condition-matching tolerance") -- an optional,

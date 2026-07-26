@@ -72,4 +72,4 @@ class TestEachKernelFileDeclaresItsVersion:
 
     def test_strategy_context_defines_the_version_macro(self) -> None:
         text = (_KERNEL_DIR / "StrategyContext.mqh").read_text(encoding="utf-8")
-        assert '#define RTB_KERNEL_VERSION "1.2.0"' in text
+        assert '#define RTB_KERNEL_VERSION "1.3.0"' in text

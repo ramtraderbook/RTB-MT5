@@ -188,6 +188,77 @@ moves from `1.1.0` to `1.2.0` — the same discipline the `1.1.0` bump
 already established: a stale kernel copy that never learned to append the
 sentinel is refused, not silently trusted.
 
+### Record-injection sanitisation (audit finding G5.3, schema/minting
+### hardening round, `RTB_KERNEL_VERSION` 1.2.0 → 1.3.0)
+
+**The defect.** `Signal_Log(ctx, event, payload)` took `event`/`payload`
+as caller-supplied free text and passed both through to `PrintFormat()`
+verbatim. Nothing stopped a generated EA from embedding a line break plus
+a second, fully fabricated `RTB|<version>|<event>|<payload>` substring
+inside `payload` — e.g. `Signal_Log(ctx, "SIGNAL_EVAL", "a=1;end=1\n
+RTB|1.2.0|SIGNAL_EVAL|<fully fabricated record>")`. `parse_diagnostic_
+log()` splits raw text on line boundaries before matching, so BOTH the
+genuine and the forged line matched the 4-field shape and parsed as two
+complete, independent records from a single `Signal_Log()` call — the
+`end=1` sentinel did not help, because the forged text carried its own
+copy.
+
+**The fix, kernel side (primary).** `Signal_Log()` now sanitises
+`event`/`payload` — replacing `\r`, `\n`, and the `|` field delimiter with
+harmless text — BEFORE appending the sentinel and formatting the line
+(`Signal_SanitizeField()`, `backend/mql5/kernel/SignalLogger.mqh`).
+Characters are REPLACED, never dropped: silently deleting them would
+destroy evidence of the attempt, while replacing turns a forged separator
+into inert, visible text. This guarantees one `Signal_Log()` call now
+emits AT MOST one parseable `RTB|` record — the injection vector above is
+closed at the source. `Signal_Log` still stays a no-op when
+`ctx.diagnostic` is `false`, and the mandatory trailing `end=1` sentinel
+is unchanged (appended from a fixed kernel-owned literal, after
+sanitisation, so it can never itself be forged by whatever text
+`event`/`payload` originally carried).
+
+**The fix, parser side (defense-in-depth).** `parse_diagnostic_log()`
+additionally rejects any line whose matched `event`/`payload` group still
+contains `|`, `\r`, or `\n` — the sanitised kernel can never produce one,
+so its presence means the line did not come from the audited kernel (a
+stale/tampered copy, or content assembled some other way), and is refused
+rather than trusted.
+
+**What this does and does not buy.** This closes the STRUCTURAL forgery
+vector: one call now provably yields at most one record, and record
+boundaries can no longer be manufactured by a caller. It does **not**,
+and cannot, make the payload VALUES a candidate emits truthful — a
+candidate calling `Signal_Log` with fabricated numbers (e.g. a forged
+`rsi=999` that never occurred) is a residual no static or kernel-side
+measure can close, because the candidate is the code that runs. This is
+stated plainly rather than overclaimed.
+
+Because the wire format changed again (a payload/event containing `|`,
+`\r`, or `\n` is no longer accepted verbatim), `RTB_KERNEL_VERSION` moves
+from `1.2.0` to `1.3.0` — the same discipline the `1.1.0`/`1.2.0` bumps
+already established.
+
+### Reserved sentinel key (audit finding G5.4, schema/minting hardening
+### round)
+
+**The defect (confirmed by execution).** A payload ending
+`...;rsi=27.4;end=1;end=1` parsed successfully: the LAST `end=1` satisfied
+the trailing-sentinel check above, and the FIRST `end=1` was consumed by
+`_parse_payload()` as an ordinary field, so `extract_signal_evals()`
+returned `conditions={"rsi": 27.4, "end": 1.0}` — a phantom `end`
+indicator reading, injected merely by duplicating the sentinel, then fed
+into `rtb.flow.semantics`'s condition matching as if it were a real
+observed value.
+
+**The fix.** `end` is now a reserved key outright: `_parse_payload()`
+rejects ANY `;`-delimited segment whose key is `end` outside its one
+legal position, the mandatory final `end=1` segment already required
+above — a duplicated or misplaced sentinel is a `DiagnosticParseError`,
+never silently kept as an ordinary payload field. A well-formed line
+still parses; a line missing the sentinel is still rejected; a line with
+the sentinel in a non-final position is still rejected (already worked,
+unchanged); `lot=0.0` remains legal.
+
 ```python
 @dataclass(frozen=True, slots=True)
 class DiagnosticRecord:
@@ -517,6 +588,45 @@ Every existing Slice 1 `AcceptanceExample(example_id=..., given=...,
 expect=...)` construction stays valid unchanged (all three new fields
 default `None`, `is_structured` is `False`, evaluator reports `UNCHECKED`).
 
+### Reserved sentinel key rejected at the shape layer (Judgment Day fix
+### round finding H1)
+
+**The gap.** The reserved-sentinel-key check documented above (audit
+finding G5.4, "Reserved sentinel key" §) lives entirely in
+`rtb.flow.diagnostics._parse_payload()` — the PARSER, not the
+authoring/shape layer. Nothing stopped a design from being authored,
+validated, and minted with an acceptance-example condition literally
+named `end`: `AcceptanceExample.conditions` was (and stays) a free-form
+`Mapping[str, float]` whose only check was non-emptiness, and
+`rtb.flow.validator` reserves MQL5 `input` identifiers
+(`RESERVED_INPUT_NAMES`), never diagnostic payload keys. Such a design
+validated cleanly at authoring time, then failed EVERY diagnostic-log
+parse forever — `_parse_payload()` rejects the key `end` anywhere
+outside its own mandatory trailing `end=1` sentinel segment, so a
+condition named `end` can never be observed by
+`rtb.flow.semantics.evaluate_semantics()`. The design is structurally
+unverifiable from the moment it is minted, silently burning the
+semantic repair budget on feedback the generator has no lever to act
+on: the condition NAME is a design fact, and the generator's only
+repair path, `write_project_file`, rewrites `.mq5` source, never the
+design's own `conditions` keys.
+
+**The fix.** `AcceptanceExample.conditions` now additionally rejects the
+key `end` outright, at construction time, with a message naming the
+sentinel and explaining why. The constant is a duplicated LOCAL literal
+in `models.py` (`_RESERVED_DIAGNOSTIC_SENTINEL_KEY`), not an import from
+`rtb.flow.diagnostics` — the same "shape layer never imports from a
+downstream consumer of its own shapes" discipline this file's own
+`_MAX_CONDITION_TOLERANCE` constant already established, since
+`models.py` must stay importable without pulling in the parser module
+that consumes its shapes. The two modules' copies are kept honest by a
+dedicated cross-module equality test
+(`test_flow_diagnostics.py::TestReservedSentinelKeyStaysInSyncWithModelsShapeGate`),
+so an edit to either literal alone without the other fails loudly. The
+parser-side check is unchanged and remains as defense-in-depth: any
+caller that constructs a `DiagnosticRecord`/payload some other way,
+bypassing this shape gate, is still refused at parse time.
+
 ```python
 class TraceabilityEntry(BaseModel):
     model_config = _MODEL_CONFIG
@@ -699,7 +809,7 @@ suites) — split into two commit-bounded units, same discipline as Slice 2:
 | Test file | Proves |
 |---|---|
 | `test_flow_models.py` (additions) | `AcceptanceExample`/`TraceabilityEntry` additive fields round-trip; `_check_structured_consistency` rejects half-specified examples with the right typed shape error; every EXISTING prose-only Slice 1 construction still round-trips unmodified (regression pin) |
-| `test_flow_diagnostics.py` | RTB-marker line recognition tolerant of an MT5-style prefix; non-RTB lines ignored; malformed-shape RTB line raises; version mismatch raises; payload grammar (dup key, missing `=`) raises; `SIGNAL_EVAL` reserved-key extraction + non-numeric extra key raises; `sequence` numbering stable and 1-based |
+| `test_flow_diagnostics.py` | RTB-marker line recognition tolerant of an MT5-style prefix; non-RTB lines ignored; malformed-shape RTB line raises; version mismatch raises; payload grammar (dup key, missing `=`) raises; `SIGNAL_EVAL` reserved-key extraction + non-numeric extra key raises; `sequence` numbering stable and 1-based. **Amended, audit findings G5.3/G5.4 (schema/minting hardening round):** the exact record-injection vector (embedded `\n` plus a forged `RTB\|...` substring) collapses to at most one physical line once sanitised and is rejected fail-closed, with a control proving legitimate multi-line logs still parse into multiple records; parser-side defense-in-depth rejects a `\|`/`\r`/`\n` reaching `event`/`payload` directly; a duplicated `end=1` sentinel is rejected rather than leaking a phantom `end` condition reading |
 | `test_flow_semantics.py` | Every `ExampleVerdict` case (VERIFIED/REFUTED/NOT_OBSERVED/UNCHECKED) individually; every `SemanticOutcome` combination per the lattice's first-match-wins order; anti-lookahead/ownership/risk-sizing structural violations individually; tolerance boundary (just-inside vs. just-outside) |
 | `test_flow_traceability.py` | Byte-identical re-build for identical inputs; every requirement row present; `evidence` string and structured fields never disagree |
 | `test_flow_generation.py` (additions) | SEMANTIC stage success path (VERIFIED reaches GENERATED); SEMANTIC repair-budget exhaustion → `GENERATION_FAILED(failed_stage=SEMANTIC)`; `DiagnosticParseError` from a fake `diagnostic_backtest_fn` consumes semantic repair budget; every PRE-EXISTING Slice 2 loop test still passes once its `GenerationDeps`/`GenerationLimits` construction is updated with the two new required fields (backward-compat regression pin). **Amended, audit finding F8 (Judgment Day round 2):** `NOT_APPLICABLE` no longer reaches `GENERATED` — it now feeds repair feedback exactly like `REFUTED`/`INCONCLUSIVE` and exhausts to `GENERATION_FAILED(failed_stage=SEMANTIC)` with an actionable message, agreeing with `freeze_and_mint`'s own `NOT_APPLICABLE` refusal (audit finding G2.3) |

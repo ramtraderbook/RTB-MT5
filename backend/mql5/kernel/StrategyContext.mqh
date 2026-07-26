@@ -25,7 +25,30 @@
 // it -- the diagnostic-log WIRE FORMAT changed (a truncated line that
 // used to shape-match is now rejected), so the version moves with it
 // for the same reason 1.1.0 did.
-#define RTB_KERNEL_VERSION "1.2.0"
+// 1.3.0 -- audit finding G5.3 (schema/minting hardening round): one
+// `Signal_Log()` call could inject MORE THAN ONE diagnostic record --
+// `event`/`payload` were caller-supplied free text, so a payload
+// embedding a line break plus a second, fully fabricated `RTB|...|...`
+// substring made the Python parser's line splitter see two complete
+// records where only one call happened. `Signal_Log()` now sanitises
+// both arguments (line breaks and the `|` field delimiter are replaced,
+// never silently dropped) BEFORE appending the sentinel/formatting the
+// line, so one call is now structurally guaranteed to emit at most one
+// parseable record -- the diagnostic-log WIRE FORMAT changed again (a
+// payload/event containing `|`, `\r`, or `\n` is no longer accepted
+// verbatim), so the version moves with it for the same reason 1.1.0/
+// 1.2.0 did. `rtb.flow.diagnostics.parse_diagnostic_log()` also gained
+// a defense-in-depth check (finding G5.3) rejecting any line whose
+// event/payload still carries one of those characters, and a reserved-
+// sentinel-key check (finding G5.4, `_parse_payload()`) closing a
+// separate, lower-severity hole where a DUPLICATED `end=1` sentinel let
+// the first copy slip into `conditions` as a phantom `end` reading. This
+// closes the STRUCTURAL forgery vector only: it does not and cannot make
+// a candidate's `Signal_Log` payload VALUES truthful -- a candidate that
+// calls `Signal_Log` with fabricated numbers is a residual no
+// static/kernel-side measure can close, because the candidate is the
+// code that runs.
+#define RTB_KERNEL_VERSION "1.3.0"
 
 //+------------------------------------------------------------------+
 //| SStrategyContext -- one instance per generated EA, built once in  |

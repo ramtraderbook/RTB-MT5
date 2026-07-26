@@ -919,22 +919,30 @@ class TestInvisibleWhitespaceIsScopedToDirectivePosition:
     real (already-resolved) first token is a `#`-directive prefix."""
 
     def test_non_breaking_space_inside_a_print_string_literal_is_not_suspicious(self) -> None:
+        """Uses `Signal_Log(...)`, not `Print(...)`, as the carrier of the
+        decorative non-breaking space (schema/minting hardening round,
+        DEFECT 1: `Print` is now itself banned by JOURNAL_WRITE_BYPASS,
+        so a `Print` call here would fail for an unrelated reason and no
+        longer prove what this test exists to prove). The scoping
+        behaviour under test -- a decorative invisible-whitespace
+        character INSIDE a string literal's own content must never raise
+        SUSPICIOUS_WHITESPACE -- is unaffected by which call carries it."""
         source = _read_fixture("good.mq5").replace(
             "   const double lot = InpFixedLot;",
-            '   const double lot = InpFixedLot;\n   Print("caf latte");',
+            '   const double lot = InpFixedLot;\n   Signal_Log(g_ctx, "SIGNAL_EVAL", "caf latte");',
         )
 
         report = run_static_checks(source, _ONE_PARAM_DESIGN)
 
         codes = {finding.code for finding in report.findings}
         assert StaticCheckCode.SUSPICIOUS_WHITESPACE not in codes
+        assert StaticCheckCode.JOURNAL_WRITE_BYPASS not in codes
         assert report.passed is True
 
     def test_non_breaking_space_inside_a_comment_is_not_suspicious(self) -> None:
         source = _read_fixture("good.mq5").replace(
             "SStrategyContext g_ctx;",
-            "// a note with a purely decorative non-breaking space here\n"
-            "SStrategyContext g_ctx;",
+            "// a note with a purely decorative non-breaking space here\nSStrategyContext g_ctx;",
         )
 
         report = run_static_checks(source, _ONE_PARAM_DESIGN)
@@ -1397,7 +1405,7 @@ class TestTelemetryForgeryConcatenationIsBanned:
         `"RTB"` nor `"|1.2.0|..."` contains `RTB|` alone."""
         source = _read_fixture("good.mq5").replace(
             "SStrategyContext g_ctx;",
-            "SStrategyContext g_ctx;\nvoid ForgeIt() { Print(\"RTB\" + "
+            'SStrategyContext g_ctx;\nvoid ForgeIt() { Print("RTB" + '
             '"|1.2.0|SIGNAL_EVAL|bar_time=t;shift=1;signal=long;own_count=0;'
             'max_positions=1;lot=0.10;rsi=27.0;end=1"); }',
         )
@@ -1449,19 +1457,25 @@ class TestTelemetryForgeryConcatenationIsBanned:
         the string (`"own=1;lot=0.10"`), which must never be mistaken
         for a real statement terminator and must never cause the
         concatenation window to spuriously merge with unrelated
-        surrounding statements."""
+        surrounding statements. The trailing unrelated statement is a
+        plain variable assignment, not a `Print(...)` call (schema/
+        minting hardening round, DEFECT 1: `Print` is now itself banned
+        by JOURNAL_WRITE_BYPASS, which would otherwise fail this
+        `report.passed is True` assertion for a reason unrelated to what
+        this test proves)."""
         report = run_static_checks(
             _read_fixture("good.mq5").replace(
                 "   const double lot = InpFixedLot;",
                 "   const double lot = InpFixedLot;\n"
                 '   Signal_Log(g_ctx, "SIGNAL_EVAL", "own=1;lot=0.10");\n'
-                "   Print(\"unrelated\");",
+                '   string other_note = "unrelated";',
             ),
             _ONE_PARAM_DESIGN,
         )
 
         codes = {finding.code for finding in report.findings}
         assert StaticCheckCode.TELEMETRY_FORGERY not in codes
+        assert StaticCheckCode.JOURNAL_WRITE_BYPASS not in codes
         assert report.passed is True
 
 
@@ -1470,12 +1484,18 @@ class TestAdjacentStringLiteralsNoLongerFakeAnInclude:
     ADJACENT string literals -- made `_check_kernel_includes` (which ran
     on the comment-free view, preserving string CONTENT) see a real
     closing-then-opening quote pair that looked exactly like a genuine
-    `#include "..."` directive."""
+    `#include "..."` directive. Carried by a plain string-variable
+    assignment below rather than `Print(...)` (schema/minting hardening
+    round, DEFECT 1: `Print` is now itself banned by JOURNAL_WRITE_
+    BYPASS, unrelated to what this class exists to prove) -- the
+    adjacent-literal seam this class tests for is a property of
+    `code_view`/`comment_free_view` text, independent of which statement
+    carries the two literals."""
 
     def test_adjacent_string_literals_no_longer_fake_an_include(self) -> None:
         source = _read_fixture("good.mq5").replace(
             "   const double lot = InpFixedLot;",
-            '   const double lot = InpFixedLot;\n   Print("#include " "../x.mqh");',
+            '   const double lot = InpFixedLot;\n   string s = "#include " "../x.mqh";',
         )
 
         report = run_static_checks(source, _ONE_PARAM_DESIGN)
@@ -1483,6 +1503,7 @@ class TestAdjacentStringLiteralsNoLongerFakeAnInclude:
         codes = {finding.code for finding in report.findings}
         assert StaticCheckCode.EXTRA_INCLUDE not in codes
         assert StaticCheckCode.MACRO_INCLUDE not in codes
+        assert StaticCheckCode.JOURNAL_WRITE_BYPASS not in codes
         assert report.passed is True
 
     def test_control_real_extra_include_still_fires(self) -> None:
@@ -1500,10 +1521,12 @@ class TestAdjacentStringLiteralsNoLongerFakeAnInclude:
         """An audit agent claimed this form ALSO triggered the bug; it
         did not (a single string literal with an escaped internal quote
         never produces the adjacent-quote seam the real bug needs) --
-        this is a regression pin, not a new fix."""
+        this is a regression pin, not a new fix. Carried by a
+        string-variable assignment, not `Print(...)`, for the same
+        JOURNAL_WRITE_BYPASS reason as this class's other test."""
         source = _read_fixture("good.mq5").replace(
             "   const double lot = InpFixedLot;",
-            '   const double lot = InpFixedLot;\n   Print("note #include \\"x\\"");',
+            '   const double lot = InpFixedLot;\n   string s = "note #include \\"x\\"";',
         )
 
         report = run_static_checks(source, _ONE_PARAM_DESIGN)
@@ -1511,6 +1534,7 @@ class TestAdjacentStringLiteralsNoLongerFakeAnInclude:
         codes = {finding.code for finding in report.findings}
         assert StaticCheckCode.EXTRA_INCLUDE not in codes
         assert StaticCheckCode.MACRO_INCLUDE not in codes
+        assert StaticCheckCode.JOURNAL_WRITE_BYPASS not in codes
         assert report.passed is True
 
 
@@ -1601,3 +1625,449 @@ class TestMultilineCopybufferCallIsDetected:
         codes = {finding.code for finding in report.findings}
         assert StaticCheckCode.COPYBUFFER_UNCHECKED not in codes
         assert report.passed is True
+
+
+class TestJournalWriteBypassClosesTheChannel:
+    """Schema/minting hardening round, DEFECT 1 (confirmed by execution):
+    TELEMETRY_FORGERY's statement-level literal scan is defeated four
+    ways -- a two-statement split assigned to variables before the
+    banned call, and three flavours of byte-by-byte (`%c`/`CharToString`)
+    assembly where the marker never appears as string-literal TEXT
+    anywhere at all. Widening TELEMETRY_FORGERY's pattern cannot close
+    the `%c` class by construction -- there is no marker-shaped substring
+    left to widen a regex around. JOURNAL_WRITE_BYPASS closes the
+    CHANNEL instead: with every direct MT5 Journal/UI writer banned, an
+    assembled marker string has nowhere to go regardless of how it was
+    built, so every evasion below is now caught -- and every control
+    that TELEMETRY_FORGERY already detected keeps firing exactly as
+    before."""
+
+    def _inject(self, body: str) -> str:
+        return _read_fixture("good.mq5").replace(
+            "SStrategyContext g_ctx;",
+            f"SStrategyContext g_ctx;\nvoid ForgeIt() {{ {body} }}",
+        )
+
+    # ---- evasion vectors: confirmed to defeat TELEMETRY_FORGERY alone ----
+
+    def test_evasion_two_statement_variable_split_fails(self) -> None:
+        """`string a = "RT"; string b = "B|...end=1"; Print(a + b);` --
+        the marker is split across the FIRST TWO statements' own
+        literals (neither of which spells `RTB|` alone), then
+        concatenated from VARIABLES (not literals) in a THIRD statement
+        that TELEMETRY_FORGERY's literal scan finds nothing to read at
+        all. Confirmed: TELEMETRY_FORGERY does not fire; JOURNAL_WRITE_
+        BYPASS does, via the `Print` call."""
+        source = self._inject(
+            'string a = "RT"; string b = "B|1.2.0|SIGNAL_EVAL|end=1"; Print(a + b);'
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.JOURNAL_WRITE_BYPASS in codes
+        assert StaticCheckCode.TELEMETRY_FORGERY not in codes
+        assert report.passed is False
+
+    def test_evasion_printformat_percent_c_byte_assembly_fails(self) -> None:
+        """`PrintFormat("%c%c%c%c%s", 82, 84, 66, 124, "1.2.0|...")` --
+        the marker's first four bytes exist only as ASCII integer
+        VALUES, never as string-literal text; the only string literals
+        in the statement (`"%c%c%c%c%s"`, `"1.2.0|SIGNAL_EVAL|end=1"`)
+        never spell `RTB|` when concatenated."""
+        source = self._inject(
+            'PrintFormat("%c%c%c%c%s", 82, 84, 66, 124, "1.2.0|SIGNAL_EVAL|end=1")'
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.JOURNAL_WRITE_BYPASS in codes
+        assert StaticCheckCode.TELEMETRY_FORGERY not in codes
+        assert report.passed is False
+
+    def test_evasion_print_stringformat_percent_c_char_literals_fails(self) -> None:
+        """`Print(StringFormat("%c%c%c%c%s", 'R','T','B','|', "1.2.0|..."))`
+        -- `'R'`/`'T'`/`'B'`/`'|'` are CHAR literals (single-quoted), not
+        string literals, so `_STRING_LITERAL_CONTENT_PATTERN` (double-
+        quote only) never reads them as literal content at all."""
+        source = self._inject(
+            "Print(StringFormat(\"%c%c%c%c%s\", 'R','T','B','|', \"1.2.0|SIGNAL_EVAL|end=1\"))"
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.JOURNAL_WRITE_BYPASS in codes
+        assert StaticCheckCode.TELEMETRY_FORGERY not in codes
+        assert report.passed is False
+
+    def test_evasion_chartostring_byte_assembly_fails(self) -> None:
+        """`Print(CharToString(82)+CharToString(84)+CharToString(66)+
+        CharToString(124)+"1.2.0|...")` -- the marker's first four bytes
+        exist only as `CharToString()` integer arguments; the one string
+        literal present never spells `RTB|` alone."""
+        source = self._inject(
+            "Print(CharToString(82)+CharToString(84)+CharToString(66)+"
+            'CharToString(124)+"1.2.0|SIGNAL_EVAL|end=1")'
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.JOURNAL_WRITE_BYPASS in codes
+        assert StaticCheckCode.TELEMETRY_FORGERY not in codes
+        assert report.passed is False
+
+    # ---- controls: the pre-existing detected forms must keep firing ----
+
+    def test_control_plus_concatenation_still_fires_both_codes(self) -> None:
+        source = self._inject('Print("RTB" + "|1.2.0|SIGNAL_EVAL|end=1")')
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.TELEMETRY_FORGERY in codes
+        assert StaticCheckCode.JOURNAL_WRITE_BYPASS in codes
+        assert report.passed is False
+
+    def test_control_three_way_split_still_fires_both_codes(self) -> None:
+        source = self._inject('Print("R" + "T" + "B|1.2.0|SIGNAL_EVAL|end=1")')
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.TELEMETRY_FORGERY in codes
+        assert StaticCheckCode.JOURNAL_WRITE_BYPASS in codes
+        assert report.passed is False
+
+    def test_control_stringformat_separate_literal_arguments_still_fires_both_codes(
+        self,
+    ) -> None:
+        source = self._inject('Print(StringFormat("%s%s", "RTB", "|1.2.0|SIGNAL_EVAL|end=1"))')
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.TELEMETRY_FORGERY in codes
+        assert StaticCheckCode.JOURNAL_WRITE_BYPASS in codes
+        assert report.passed is False
+
+    def test_control_stringconcatenate_then_print_still_fires_both_codes(self) -> None:
+        """`StringConcatenate` itself is not a banned Journal writer --
+        only the subsequent `Print(s)` call is -- so JOURNAL_WRITE_
+        BYPASS fires because of `Print`, not `StringConcatenate`, while
+        TELEMETRY_FORGERY fires on `StringConcatenate`'s own two literal
+        arguments (`"RTB"` + `"|1.2.0|...end=1"`) assembling the marker
+        within that one statement."""
+        source = self._inject(
+            'string s; StringConcatenate(s, "RTB", "|1.2.0|SIGNAL_EVAL|end=1"); Print(s);'
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.TELEMETRY_FORGERY in codes
+        assert StaticCheckCode.JOURNAL_WRITE_BYPASS in codes
+        assert report.passed is False
+
+    # ---- the legitimate channel must stay clean ----
+
+    def test_legitimate_signal_log_call_with_stringformat_payload_stays_clean(self) -> None:
+        """`Signal_Log(ctx, event, StringFormat("rsi=%.2f;...", rsi))` --
+        `StringFormat` itself must stay legal (the generated EA needs it
+        to build its own payload); only `Signal_Log` may write the
+        result to the Journal, and it is the one sanctioned writer."""
+        source = _read_fixture("good.mq5").replace(
+            "   const double lot = InpFixedLot;",
+            "   const double lot = InpFixedLot;\n"
+            '   Signal_Log(g_ctx, "SIGNAL_EVAL", StringFormat("rsi=%.2f;own=1", 27.0));',
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.JOURNAL_WRITE_BYPASS not in codes
+        assert StaticCheckCode.TELEMETRY_FORGERY not in codes
+        assert report.passed is True
+
+    def test_journal_write_bypass_call_shape_matches_each_banned_native(self) -> None:
+        """Non-vacuous proof (mirrors `TestAssembledPatternsAreNonVacuous`
+        for the trade/handle patterns): each of the six banned natives
+        genuinely matches its own call shape, one at a time."""
+        for native in ("Print", "PrintFormat", "Comment", "Alert", "MessageBox", "ArrayPrint"):
+            source = self._inject(f'{native}("harmless");')
+
+            report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+            codes = {finding.code for finding in report.findings}
+            assert StaticCheckCode.JOURNAL_WRITE_BYPASS in codes, f"{native} was not denied"
+
+    def test_journal_write_bypass_alias_is_denied(self) -> None:
+        """Alias parity (DEFECT 1, extended defense-in-depth): `#define
+        SILENT Print` then `SILENT("RTB|...")` must not hide the write
+        the way an un-aliased trade/position/blocked-capability native
+        would otherwise be hidden."""
+        source = _read_fixture("good.mq5").replace(
+            "SStrategyContext g_ctx;",
+            "#define SILENT Print\n\nSStrategyContext g_ctx;",
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.JOURNAL_WRITE_BYPASS in codes
+        assert report.passed is False
+
+    def test_journal_write_bypass_alias_ignores_word_inside_quoted_string(self) -> None:
+        """H2 (Judgment Day fix round, blind judge A, confirmed by
+        execution): the journal-writer alias arm used to scan the
+        replacement text with a bare `\\bComment\\b`/`\\bPrint\\b` word
+        pattern, including INSIDE a quoted string constant --
+        `_SAFE_MACRO_REPLACEMENT_PATTERN` explicitly permits
+        `#define NOTE "No Comment"`/`#define BANNER "Print run summary"`
+        as harmless string constants, yet both used to false-positive as
+        JOURNAL_WRITE_BYPASS merely because the word sits inertly inside
+        the quotes. A quoted string can never be pasted into a call
+        position, so it must stay clean."""
+        for macro, replacement in (
+            ("NOTE", '"No Comment"'),
+            ("BANNER", '"Print run summary"'),
+        ):
+            source = _read_fixture("good.mq5").replace(
+                "SStrategyContext g_ctx;",
+                f"#define {macro} {replacement}\n\nSStrategyContext g_ctx;",
+            )
+
+            report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+            codes = {finding.code for finding in report.findings}
+            assert StaticCheckCode.JOURNAL_WRITE_BYPASS not in codes, (
+                f"#define {macro} {replacement} false-positived as JOURNAL_WRITE_BYPASS"
+            )
+            assert report.passed is True
+
+    def test_journal_write_bypass_alias_control_genuine_forms_still_denied(self) -> None:
+        """H2 control: a replacement that resolves ENTIRELY to a bare
+        banned identifier -- with or without the one balanced-parens
+        wrapping `_SAFE_MACRO_REPLACEMENT_PATTERN` permits -- must keep
+        failing exactly as before; only the quoted-string false positive
+        is fixed."""
+        for macro, replacement in (
+            ("SILENT", "Print"),
+            ("HIDDEN", "Comment"),
+            ("WRAPPED", "(Print)"),
+        ):
+            source = _read_fixture("good.mq5").replace(
+                "SStrategyContext g_ctx;",
+                f"#define {macro} {replacement}\n\nSStrategyContext g_ctx;",
+            )
+
+            report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+            codes = {finding.code for finding in report.findings}
+            assert StaticCheckCode.JOURNAL_WRITE_BYPASS in codes, (
+                f"#define {macro} {replacement} no longer denied"
+            )
+            assert report.passed is False
+
+    def test_good_fixture_carries_no_journal_writer_and_still_passes(self) -> None:
+        report = run_static_checks(_read_fixture("good.mq5"), _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.JOURNAL_WRITE_BYPASS not in codes
+        assert report.passed is True
+
+    def test_every_alias_arm_ignores_a_word_inside_a_quoted_string(self) -> None:
+        """H2 extended to EVERY alias arm. The journal-writer arm was
+        only where the flaw became VISIBLE (`Print`/`Comment` are
+        ordinary English words), but the trade/position/blocked-
+        capability arms always shared it -- `#define NOTE "Buy the dip"`
+        false-positived as TRADE_BYPASS, and
+        `#define TIP "OrderSend is banned"` -- a comment-shaped constant
+        an author might plausibly write -- did too. A `#define` can only
+        ALIAS something when its replacement resolves entirely to a bare
+        identifier; a quoted constant is inert text no call site can
+        resolve through. Anything that is neither is separately FAILed by
+        `_check_macro_replacement_shape`, so nothing is lost."""
+        for macro, replacement in (
+            ("NOTE", '"Buy the dip"'),
+            ("TIP", '"OrderSend is banned"'),
+            ("HINT", '"count PositionsTotal yourself"'),
+            ("DOC", '"WebRequest is blocked"'),
+        ):
+            source = _read_fixture("good.mq5").replace(
+                "SStrategyContext g_ctx;",
+                f"#define {macro} {replacement}\n\nSStrategyContext g_ctx;",
+            )
+
+            report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+            assert report.passed is True, (
+                f"#define {macro} {replacement} false-positived as "
+                f"{sorted(f.code.value for f in report.findings)}"
+            )
+
+    def test_control_every_alias_arm_still_denies_a_genuine_bare_alias(self) -> None:
+        """H2 control: the same four arms must keep denying a
+        replacement that IS a bare banned identifier. Without this, the
+        H2 fix could silently have disarmed the alias check entirely."""
+        for macro, replacement, expected in (
+            ("FIRE", "OrderSend", StaticCheckCode.TRADE_BYPASS),
+            ("KLASS", "CTrade", StaticCheckCode.TRADE_BYPASS),
+            ("CNT", "PositionsTotal", StaticCheckCode.POSITION_BYPASS),
+            ("NET", "WebRequest", StaticCheckCode.BLOCKED_CAPABILITY),
+            ("SILENT", "Print", StaticCheckCode.JOURNAL_WRITE_BYPASS),
+        ):
+            source = _read_fixture("good.mq5").replace(
+                "SStrategyContext g_ctx;",
+                f"#define {macro} {replacement}\n\nSStrategyContext g_ctx;",
+            )
+
+            report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+            codes = {finding.code for finding in report.findings}
+            assert expected in codes, f"#define {macro} {replacement} no longer denied"
+            assert report.passed is False
+
+
+class TestTelemetryForgeryMessageIsHonestAboutScope:
+    """Schema/minting hardening round, DEFECT 2: the finding message
+    used to claim that '+' concatenation, a multi-piece split, and
+    separate StringFormat/PrintFormat arguments 'are all detected the
+    same way' -- false across a statement boundary (DEFECT 1's first
+    evasion) and false for a %c/CharToString byte assembly (DEFECT 1's
+    other three). The message must now say plainly what this check
+    actually guarantees, and must not claim more."""
+
+    def _telemetry_message(self) -> str:
+        source = _read_fixture("good.mq5").replace(
+            "SStrategyContext g_ctx;",
+            "SStrategyContext g_ctx;\nvoid ForgeIt() { "
+            'Print("RTB" + "|1.2.0|SIGNAL_EVAL|end=1"); }',
+        )
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+        telemetry_findings = [
+            finding
+            for finding in report.findings
+            if finding.code == StaticCheckCode.TELEMETRY_FORGERY
+        ]
+        assert telemetry_findings, "expected a TELEMETRY_FORGERY finding to inspect"
+        return telemetry_findings[0].message
+
+    def test_message_names_journal_write_bypass_as_the_primary_defense(self) -> None:
+        message = self._telemetry_message()
+
+        assert "JOURNAL_WRITE_BYPASS" in message
+        assert "%c" in message or "CharToString" in message
+
+    def test_message_names_the_payload_value_residual_plainly(self) -> None:
+        message = self._telemetry_message()
+
+        assert "residual" in message
+        assert "Signal_Log" in message
+
+    def test_message_no_longer_claims_every_assembly_is_detected_the_same_way(self) -> None:
+        message = self._telemetry_message()
+
+        assert "are all detected the same way" not in message
+
+
+class TestInputDeclarationNewlineIsNoLongerInvisible:
+    """Schema/minting hardening round, DEFECT 3 (confirmed by execution):
+    `_INPUT_DECL_PATTERN`'s two MANDATORY whitespace runs -- between
+    `input`/its modifiers and the TYPE, and between the TYPE and the
+    NAME -- excluded `\\n`. F3 (judgment day round 2) only ever widened
+    the TRAILING terminator lookahead; a declaration split at either of
+    these two OTHER points was still invisible to every downstream check
+    keyed on `by_name`/`declared_names`, including INPUT_EXTRA."""
+
+    def test_newline_between_input_keyword_and_type_is_no_longer_invisible(self) -> None:
+        source = _read_fixture("good.mq5").replace(
+            "input int FastPeriod = 10;",
+            "input int FastPeriod = 10;\ninput\nint InpBackdoor = 1;",
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.INPUT_EXTRA in codes
+        assert report.passed is False
+
+    def test_newline_between_type_and_name_is_no_longer_invisible(self) -> None:
+        source = _read_fixture("good.mq5").replace(
+            "input int FastPeriod = 10;",
+            "input int FastPeriod = 10;\ninput int\nInpBackdoor = 1;",
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.INPUT_EXTRA in codes
+        assert report.passed is False
+
+    def test_control_single_line_declaration_still_fires_input_extra(self) -> None:
+        source = _read_fixture("good.mq5").replace(
+            "input int FastPeriod = 10;",
+            "input int FastPeriod = 10;\ninput int InpBackdoor = 1;",
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.INPUT_EXTRA in codes
+        assert report.passed is False
+
+    def test_newline_after_modifier_is_no_longer_invisible(self) -> None:
+        """Consistency widening: the modifier-separator gap (`input
+        static\\nint X`) is also now newline-tolerant, for the same
+        reason the input-to-type gap is -- both are the same kind of
+        mandatory whitespace run."""
+        source = _read_fixture("good.mq5").replace(
+            "input int FastPeriod = 10;",
+            "input int FastPeriod = 10;\ninput static\nint InpBackdoor = 1;",
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.INPUT_EXTRA in codes
+        assert report.passed is False
+
+    def test_malformed_bare_input_keyword_does_not_swallow_the_next_declaration(self) -> None:
+        """The one new risk widening introduces: a bare, incomplete
+        `input` (no type/name at all) must not let the widened gap cross
+        all the way into the NEXT declaration's own `input` keyword and
+        mis-capture it as this one's TYPE -- the `(?!(?:input|sinput)\\b)`
+        guard exists exactly for this. `InpOther` must be reported as
+        its own, correctly-parsed INPUT_EXTRA exactly once, not merged
+        with (or hidden by) the malformed line above it."""
+        source = _read_fixture("good.mq5").replace(
+            "input int FastPeriod = 10;",
+            "input int FastPeriod = 10;\ninput\ninput bool InpOther = true;",
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.INPUT_EXTRA in codes
+        input_extra_findings = [
+            finding for finding in report.findings if finding.code == StaticCheckCode.INPUT_EXTRA
+        ]
+        assert len(input_extra_findings) == 1
+
+    def test_array_typed_input_split_across_a_newline_is_no_longer_invisible(self) -> None:
+        """Consistency check: the widened leading gaps must not regress
+        F4's array-bracket handling -- an array-typed input split at the
+        newly-tolerant TYPE/NAME gap must still be parsed, brackets and
+        all."""
+        source = _read_fixture("good.mq5").replace(
+            "input int FastPeriod = 10;",
+            "input int FastPeriod = 10;\ninput double\nLevels[5];",
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.INPUT_EXTRA in codes
+        assert report.passed is False
