@@ -39,6 +39,13 @@ secrets/
 .DS_Store
 Thumbs.db
 
+# --- Agent tooling state (review artifacts, scratchpads, CLI settings) ---
+# Not part of the product. Ignoring them also keeps `ruff` off them: it
+# honours .gitignore, and their scratch scripts otherwise dominate a
+# whole-tree `ruff check .` with errors that belong to no source file here.
+.gentle-ai/
+.commandcode/
+
 # --- MT5 / terminal artifacts ---
 *.ex5
 *.ex4
