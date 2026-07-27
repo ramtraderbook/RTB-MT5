@@ -46,6 +46,7 @@ from enum import StrEnum
 from rtb.flow.diagnostics import SignalDecision, SignalEvalRecord
 from rtb.flow.models import (
     AcceptanceExample,
+    ConditionScale,
     EvaluationTiming,
     PositionSizingMode,
     StrategyDesign,
@@ -85,15 +86,13 @@ _CONDITION_ABSOLUTE_TOLERANCE = 1e-6
 _CONDITION_RELATIVE_TOLERANCE = 0.001  # 0.1%
 
 # Hard ceiling on the DEFAULT branch's relative term (unchanged role
-# from before this round -- see `_CONDITION_MAX_RELATIVE_TOLERANCE`
-# below for the SEPARATE ceiling the EXPLICIT branch now uses instead of
-# sharing this one). Without it the default tolerance grows without
-# bound with the magnitude of the expected value, which is fine for the
-# oscillator readings this tolerance was designed around but absurd once
-# a condition carries a large-magnitude reading: 0.1% of a BTCUSD level
-# (60000) is a 60-dollar match window, wide enough to turn a genuinely
-# WRONG condition into a match, which is exactly the failure mode the
-# verdict lattice exists to prevent.
+# from before this round). Without it the default tolerance grows
+# without bound with the magnitude of the expected value, which is fine
+# for the oscillator readings this tolerance was designed around but
+# absurd once a condition carries a large-magnitude reading: 0.1% of a
+# BTCUSD level (60000) is a 60-dollar match window, wide enough to turn
+# a genuinely WRONG condition into a match, which is exactly the
+# failure mode the verdict lattice exists to prevent.
 #
 # The ceiling is expressed in the units the tolerance was conceived for:
 # the bounded oscillators (RSI, Stochastic, MFI, Williams %R) all live
@@ -107,11 +106,11 @@ _CONDITION_RELATIVE_TOLERANCE = 0.001  # 0.1%
 # optional... clamping can only ever make matching STRICTER" applies to
 # BOTH branches) -- see the `AMENDED` note above `_condition_matches()`
 # below for why that guarantee no longer holds, by design, for the
-# EXPLICIT branch. This constant is now documented as the large-
-# magnitude BACKSTOP for the default branch (and the outer clamp for the
-# explicit branch's OWN proportional ceiling, `_CONDITION_MAX_RELATIVE_
-# TOLERANCE` below) -- it is no longer, on its own, the explicit
-# branch's ceiling.
+# EXPLICIT branch. This constant now also serves as the outer clamp for
+# the EXPLICIT branch's UNDECLARED-scale fallback ceiling (change
+# `rtb-flow-condition-scale-declaration`, `_explicit_condition_
+# tolerance_ceiling()` below) -- it is no longer, on its own, the
+# explicit branch's ceiling for every case.
 _CONDITION_MAXIMUM_TOLERANCE = 1.0
 
 # Cross-agent Judgment Day round 1, finding B1 (design.md § "B1 + B2"):
@@ -125,54 +124,75 @@ _CONDITION_MAXIMUM_TOLERANCE = 1.0
 # heuristic cannot distinguish an FX price from an oscillator reading --
 # a design that legitimately needs about one RSI unit must be able to
 # say so -- so forbidding any loosening beyond the default would make
-# the field useless for its one purpose. The fix instead bounds the
+# the field useless for its one purpose. The round-1 fix bounded the
 # explicit branch PROPORTIONALLY, using the SAME "relative-to-the-
-# reading" shape the default branch already uses, just with a wider
-# relative factor (2% vs the default branch's 0.1%): at FX scale the
-# widest window a design can hand itself is now ~217 pips (2% of 1.085
-# is 0.0217, and a EURUSD pip is 0.0001) instead of a full ~10 000-pip
-# flat ceiling.
+# reading" shape the default branch already uses, with a single flat
+# relative factor (2%) shared by every reading regardless of what kind
+# of reading it was.
 #
-# ARITHMETIC CORRECTED, audit finding R2-S2 (comment only -- the
-# constant below is deliberately UNCHANGED): the figure above read
-# "~22 pips" from the round-1 fix until it was measured, off by a
-# factor of 10. That stale figure was not a typo in isolation, it was
-# the reasoning this factor was CHOSEN by -- ~22 pips wants 0.2%, not
-# 2% -- so the shipped constant is 10x looser than its own
-# justification. Measured end to end: a design declaring
-# `condition_tolerances={"close": 0.02}` passes `rtb.flow.validator.
-# validate_strategy_design_for_registration()` and then VERIFIES a bar
-# 100 pips away from the reading its own acceptance example states.
+# ARITHMETIC MEASURED, audit finding R2-S2 (CRITICAL): the round-1
+# comment claimed that 2% factor bought "~22 pips" at FX scale, but 2%
+# of 1.085 is 0.0217 -- **217 pips**, ten times looser than the
+# reasoning that picked it. Measured end to end: a design declaring
+# `condition_tolerances={"close": 0.02}` passed `rtb.flow.validator.
+# validate_strategy_design_for_registration()` and then VERIFIED a bar
+# 100 pips away from the reading its own acceptance example states. Not
+# a typo in isolation -- it was the reasoning the factor was CHOSEN by:
+# a single proportional factor cannot serve both regimes this field
+# exists for (~0.2% buys the intended ~22 pips at FX scale; ~3.7% buys
+# the one RSI unit that is the field's other legitimate purpose, and
+# those are 18x apart), and magnitude alone cannot pick the regime
+# either -- USDJPY at 150.25 and RSI at 70.0 are the same size, so any
+# threshold that routes RSI to the wide band routes a major FX pair
+# there too.
 #
-# NOT corrected by editing the constant, on purpose. A single
-# proportional factor cannot serve both regimes this field exists for:
-# ~0.2% buys the intended ~22 pips at FX scale, ~3.7% buys the one RSI
-# unit the paragraph above calls the field's one purpose, and those are
-# 18x apart. Magnitude cannot pick the regime either -- USDJPY at
-# 150.25 and RSI at 70.0 are the same size, so any threshold that
-# routes RSI to the wide band routes a major FX pair there too. A real
-# fix needs the DESIGN to declare what kind of reading each
-# `conditions` key is, which is a schema change owing read-back
-# compatibility to already-registered designs (the R2-B lesson below).
-# Open finding, tracked, NOT closed here. `rtb.flow.validator.
-# validate_strategy_design_for_registration()` independently rejects an
-# out-of-scale explicit value at REGISTRATION time using this SAME
-# formula (design.md § B1+B2, "Where it is enforced -- both layers,
-# independently"; R2-B, CRITICAL, design-round2.md § R2-B, moved that
+# RETIRED (change `rtb-flow-condition-scale-declaration`, design.md §
+# "Decision 1"): `_CONDITION_MAX_RELATIVE_TOLERANCE` is replaced by a
+# ceiling keyed to the DECLARED `ConditionScale` (`models.py`) for the
+# `conditions` key an explicit tolerance bounds, never to that key's own
+# numeric magnitude -- magnitude discrimination is refuted (obs #3352).
+# `price` gets the CORRECTED 0.2% relative factor
+# (`_PRICE_SCALE_MAX_RELATIVE_TOLERANCE` below: 0.002 * 1.085 == 0.00217,
+# the intended ~22 pips, not the 10x-looser 217 pips the old flat 2%
+# factor actually delivered); `indicator` gets a FLAT one-unit ceiling
+# (`_INDICATOR_SCALE_CEILING` below) instead of a relative one, since
+# "about one oscillator unit" does not scale with the reading; an
+# UNDECLARED key fails CLOSED to the strict `price`-grade ceiling
+# (`_explicit_condition_tolerance_ceiling()` below), so a design that
+# never declares `condition_scales` at all gets exactly the ~22-pip
+# behavior R2-S2's fix demands, keeping the `_CONDITION_MAXIMUM_
+# TOLERANCE` outer clamp and the R2-C near-zero fallback (below)
+# unchanged. `rtb.flow.validator.validate_strategy_design_for_
+# registration()` independently enforces the SAME scale-keyed formula at
+# REGISTRATION time (design.md § "Decision 2", "mirrored verbatim in
+# both siblings"; R2-B, CRITICAL, design-round2.md § R2-B, moved that
 # check OUT of `models.py`'s construction-time validators and into the
 # authoring/registration boundary specifically so it stops re-firing
 # against an already-registered design on every read-back); this module
 # clamps to it again here because `_condition_matches()` is a pure
 # function any caller may feed a value that bypassed that gate.
-_CONDITION_MAX_RELATIVE_TOLERANCE = 0.02  # 2%
+_PRICE_SCALE_MAX_RELATIVE_TOLERANCE = 0.002  # 0.2% -- verified: EURUSD
+# 1.085 -> 0.00217 (21.7 pips, pip = 0.0001); USDJPY 150.25 -> 0.3005
+# (30.05 pips, pip = 0.01); XAUUSD 2000.0 -> 4.00 USD; BTCUSD 60000.0 ->
+# 120.0 USD -- all exactly 0.2% of the reading, unit-invariant by
+# construction (the R2-S2 lesson: never pick a fixed relative factor by
+# eyeballing a single instrument's pip size).
+
+# `indicator` scale (change `rtb-flow-condition-scale-declaration`,
+# design.md § "Decision 1"): a FLAT ceiling, not a proportional one --
+# "about one oscillator unit" does not scale with the reading itself
+# (RSI 27.0 and RSI 70.0 both mean the same absolute one-unit
+# precision), and expressing it relatively would reintroduce the exact
+# magnitude-guessing failure mode R2-S2 exists to close. At RSI 27.0
+# this ceiling is 1.0/27.0 = 3.70% relative; at RSI 70.0, 1.43% --
+# deliberately NOT expressed that way.
+_INDICATOR_SCALE_CEILING = 1.0
 
 # R2-C (WARNING, design-round2.md § R2-C): the plain proportional
-# formula (`clamp(_CONDITION_MAX_RELATIVE_TOLERANCE * |expected|,
-# _CONDITION_ABSOLUTE_TOLERANCE, _CONDITION_MAXIMUM_TOLERANCE)`) is
-# undefined AT zero -- a zero-centred reading (a MACD histogram, a
-# momentum oscillator, any difference series) carries no scale
-# information in `expected`, so the relative term collapses to `0` and
-# the ceiling floors out at `_CONDITION_ABSOLUTE_TOLERANCE` (1e-6)
+# formula is undefined AT zero -- a zero-centred reading (a MACD
+# histogram, a momentum oscillator, any difference series) carries no
+# scale information in `expected`, so the relative term collapses to `0`
+# and the ceiling floors out at `_CONDITION_ABSOLUTE_TOLERANCE` (1e-6)
 # regardless of what an author explicitly declared. Reproduced:
 # `_condition_matches(0.01, 0.0, explicit_tolerance=0.05)` -- a
 # `condition_tolerances={"macd_diff": 0.05}` an author explicitly
@@ -182,8 +202,17 @@ _CONDITION_MAX_RELATIVE_TOLERANCE = 0.02  # 2%
 # proportional to, so a bounded, EXPLICIT fallback ceiling applies
 # instead. Mirrored EXACTLY in `rtb.flow.validator` (both layers must
 # agree on what an explicit tolerance is allowed to mean); at FX scale
-# (1.085) the ceiling is untouched (0.0217, well above the threshold),
-# so R2-C does not reopen B1.
+# (1.085) the ceiling is untouched (now 0.00217 -- change `rtb-flow-
+# condition-scale-declaration` corrected the price-scale factor itself,
+# see `_PRICE_SCALE_MAX_RELATIVE_TOLERANCE` above -- well above the
+# threshold), so R2-C does not reopen B1.
+#
+# `zero_centered` (change `rtb-flow-condition-scale-declaration`,
+# design.md § "Decision 1") DECLARES this exact same ceiling instead of
+# introducing a new constant: a declared `zero_centered` reading and
+# this near-zero fallback are the same number on purpose -- both mean
+# "a bounded window for a scale-free reading" -- see
+# `_explicit_condition_tolerance_ceiling()` below.
 _ZERO_SCALE_THRESHOLD = 1e-3
 _ZERO_SCALE_CEILING = 0.1
 
@@ -249,18 +278,52 @@ class SemanticEvaluation:
     example_matched_sequences: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
 
 
-def _explicit_condition_tolerance_ceiling(expected: float) -> float:
-    """R2-C (WARNING, design-round2.md § R2-C): the proportional ceiling
-    an explicit `condition_tolerances` value may approach but never
-    exceed, for the reading `expected` it bounds. Mirrors `rtb.flow.
-    validator._explicit_condition_tolerance_ceiling()` EXACTLY -- see
-    this module's own top-of-file R2-C comment (above `_ZERO_SCALE_
-    THRESHOLD`) for the full near-zero rationale."""
+def _explicit_condition_tolerance_ceiling(
+    expected: float, *, scale: ConditionScale | None
+) -> float:
+    """Change `rtb-flow-condition-scale-declaration` (design.md §
+    "Decision 2"): the ceiling an explicit `condition_tolerances` value
+    may approach but never exceed, keyed to the DECLARED `scale` for the
+    `conditions` key it bounds -- never to `expected`'s bare magnitude
+    (magnitude discrimination is refuted, obs #3352; see this module's
+    own R2-S2 comment above `_PRICE_SCALE_MAX_RELATIVE_TOLERANCE`).
+    `scale` is keyword-required (no default) so every call site decides
+    explicitly rather than silently falling back to undeclared. Mirrors
+    `rtb.flow.validator._explicit_condition_tolerance_ceiling()`
+    EXACTLY -- an automated drift guard
+    (`test_flow_semantics.py`'s `TestValidatorSemanticsConditionTolerance
+    ConstantsStayInSync`) proves both the constants and this function's
+    branch structure stay numerically identical across both modules."""
+    if scale is ConditionScale.INDICATOR:
+        return _INDICATOR_SCALE_CEILING
+    if scale is ConditionScale.ZERO_CENTERED:
+        # Reuses R2-C's near-zero fallback ceiling VERBATIM -- see that
+        # constant's own comment above for why declared `zero_centered`
+        # and the undeclared near-zero fallback are the same number on
+        # purpose (design.md § "Decision 1": no new constant).
+        return _ZERO_SCALE_CEILING
+    if scale is ConditionScale.PRICE:
+        # Declared `price` carries NO outer clamp at
+        # `_CONDITION_MAXIMUM_TOLERANCE` -- an absolute clamp here would
+        # reintroduce the quote-unit accident R2-S2 closed: 0.2% of a
+        # BTCUSD reading of 60000 is 120, and that IS the declared
+        # semantic, not a bug to be clamped away. Still floored at the
+        # module's absolute tolerance -- near zero, proportionality has
+        # nothing to be proportional to, and the author's remedy is
+        # `zero_centered`, not `price` (design.md § "Decision 1").
+        return max(
+            _CONDITION_ABSOLUTE_TOLERANCE, _PRICE_SCALE_MAX_RELATIVE_TOLERANCE * abs(expected)
+        )
+    # `scale is None` -- UNDECLARED: fail closed to the strict
+    # `price`-grade ceiling (R2-S2's fix), keeping the R2-C near-zero
+    # fallback AND the `_CONDITION_MAXIMUM_TOLERANCE` outer clamp
+    # unchanged -- an undeclared key must be the strictest plausible
+    # reading, since the author never stated which scale it lives on.
     if abs(expected) < _ZERO_SCALE_THRESHOLD:
         return _ZERO_SCALE_CEILING
     return max(
         _CONDITION_ABSOLUTE_TOLERANCE,
-        min(_CONDITION_MAX_RELATIVE_TOLERANCE * abs(expected), _CONDITION_MAXIMUM_TOLERANCE),
+        min(_PRICE_SCALE_MAX_RELATIVE_TOLERANCE * abs(expected), _CONDITION_MAXIMUM_TOLERANCE),
     )
 
 
@@ -270,6 +333,7 @@ def _condition_matches(
     *,
     explicit_tolerance: float | None = None,
     relative_tolerance: float | None = None,
+    scale: ConditionScale | None = None,
 ) -> bool:
     """AMENDED (cross-agent Judgment Day round 1, findings B1+B2,
     design.md § "B1 + B2"): `design-slice3.md`'s prior wording for the
@@ -280,15 +344,16 @@ def _condition_matches(
     useless for its one legitimate purpose (a design that needs about
     one RSI unit of slack, wider than the tiny default an oscillator
     reading gets, has no other way to say so). The delivered guarantee
-    instead is "explicit is bounded PROPORTIONALLY to the reading it
-    bounds, so no magnitude gets an absurd window" -- both branches now
-    share the identical `clamp(relative_factor * |expected|, ABS_FLOOR,
-    MAX_ABS)` shape (below `_ZERO_SCALE_THRESHOLD`, R2-C's bounded
-    fallback ceiling applies to the EXPLICIT branch instead -- see
-    `_explicit_condition_tolerance_ceiling()`), differing only in which
-    relative factor applies: `_CONDITION_RELATIVE_TOLERANCE` (0.1%) for
-    the unstated default, `_CONDITION_MAX_RELATIVE_TOLERANCE` (2%) as
-    the ceiling an explicit value may approach but never exceed.
+    instead is "explicit is bounded by a ceiling keyed to the DECLARED
+    scale kind of the reading it bounds, so no scale gets an absurd
+    window" (change `rtb-flow-condition-scale-declaration`, replacing
+    the single flat relative factor R2-S2 found 10x too loose --
+    `_explicit_condition_tolerance_ceiling()` below).
+
+    `scale` (change `rtb-flow-condition-scale-declaration`) is the
+    caller's own `AcceptanceExample.condition_scales.get(key)` value for
+    the `conditions` key being matched -- `None` when the key is
+    undeclared, which fails closed to the strict `price`-grade ceiling.
 
     `relative_tolerance` (R2-E, WARNING, design-round2.md § R2-E) lets a
     caller OTHER than an `AcceptanceExample`'s own condition matching
@@ -296,18 +361,20 @@ def _condition_matches(
     against a declared `fixed_lot`) use this same proportional-default
     shape with ITS OWN relative factor instead of `_CONDITION_RELATIVE_
     TOLERANCE` -- see `_LOT_RELATIVE_TOLERANCE`'s own comment for why
-    that caller must not share the module-wide default."""
+    that caller must not share the module-wide default. That caller
+    never passes `explicit_tolerance`, so `scale` is never consulted for
+    it."""
     if explicit_tolerance is not None:
-        # B1: the per-reading proportional ceiling the explicit branch is
-        # now bounded by -- see `_CONDITION_MAX_RELATIVE_TOLERANCE`'s own
-        # comment above for the full before/after rationale. `rtb.flow.
+        # B1: the per-reading ceiling the explicit branch is now bounded
+        # by -- see `_explicit_condition_tolerance_ceiling()`'s own
+        # docstring for the full before/after rationale. `rtb.flow.
         # validator.validate_strategy_design_for_registration()`
         # independently rejects an out-of-scale explicit value at
         # REGISTRATION time using this SAME formula, but this is a PURE
         # function any caller may feed a value that bypassed that gate,
         # so it clamps to the ceiling again here rather than trusting
         # that gate alone.
-        explicit_ceiling = _explicit_condition_tolerance_ceiling(expected)
+        explicit_ceiling = _explicit_condition_tolerance_ceiling(expected, scale=scale)
         # Still floored at the module's own absolute tolerance: a design
         # cannot request a strictly-zero-width comparison, which float
         # non-determinism across a real backtest run would turn into a
@@ -331,6 +398,7 @@ def _bar_matches(
     record: SignalEvalRecord,
     conditions: Mapping[str, float],
     tolerances: Mapping[str, float] | None,
+    scales: Mapping[str, ConditionScale] | None,
 ) -> bool:
     for key, expected in conditions.items():
         actual = record.conditions.get(key, _MISSING)
@@ -340,7 +408,14 @@ def _bar_matches(
             # never a crash (design § "Per-example verdict").
             return False
         explicit_tolerance = None if tolerances is None else tolerances.get(key)
-        if not _condition_matches(actual, expected, explicit_tolerance=explicit_tolerance):  # type: ignore[arg-type]
+        # Change `rtb-flow-condition-scale-declaration`: the per-key
+        # DECLARED scale, threaded from `example.condition_scales`
+        # through `_matching_bars` -- `None` (undeclared) when the key
+        # has no declaration, which `_condition_matches` fails closed on.
+        scale = None if scales is None else scales.get(key)
+        if not _condition_matches(
+            actual, expected, explicit_tolerance=explicit_tolerance, scale=scale  # type: ignore[arg-type]
+        ):
             return False
     return True
 
@@ -354,7 +429,9 @@ def _matching_bars(
     return tuple(
         record
         for record in records
-        if _bar_matches(record, example.conditions, example.condition_tolerances)
+        if _bar_matches(
+            record, example.conditions, example.condition_tolerances, example.condition_scales
+        )
     )
 
 

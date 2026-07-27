@@ -89,6 +89,7 @@ from rtb.flow.errors import (
 )
 from rtb.flow.models import (
     CapabilityTier,
+    ConditionScale,
     ParameterDefinition,
     PositionSizingMode,
     StrategyDesign,
@@ -104,9 +105,9 @@ __all__ = [
 ]
 
 # R2-C (WARNING, design-round2.md § R2-C) mirrors `rtb.flow.semantics`'s
-# own copies of these three constants EXACTLY, per the SAME per-module
+# own copies of these constants EXACTLY, per the SAME per-module
 # local-constant convention `models.py` used to document for the SAME
-# three values before R2-B relocated the check that needed them here
+# values before R2-B relocated the check that needed them here
 # (`validator.py` is a downstream consumer of `models.py`'s SHAPES and
 # must never import from `semantics.py`, which is a sibling module, not
 # an ancestor -- importing from it would not be circular, but the
@@ -114,26 +115,37 @@ __all__ = [
 # can assert both copies stay numerically identical, mirroring the
 # existing `end`-sentinel drift test).
 #
-# Audit finding R2-S2 applies to `_CONDITION_MAX_RELATIVE_TOLERANCE`
-# below and is documented in full above `rtb.flow.semantics`'s copy of
-# it -- read that note before changing this value. In short: 2% grants
-# ~217 pips at FX scale, not the ~22 pips the reasoning that picked it
-# assumed, and the finding is open rather than fixed because no single
-# proportional factor serves both regimes the field exists for. The two
-# copies must move TOGETHER (the drift guard above), so a fix lands in
-# both files or in neither.
+# RETIRED (change `rtb-flow-condition-scale-declaration`, audit finding
+# R2-S2, CRITICAL, documented in full above `rtb.flow.semantics`'s copy
+# of this constant -- read that note before changing any of the values
+# below): the single flat `_CONDITION_MAX_RELATIVE_TOLERANCE` (2%)
+# granted ~217 pips at FX scale, not the ~22 pips the reasoning that
+# picked it assumed -- because no single proportional factor can serve
+# both regimes this field exists for (an FX price and an oscillator
+# reading routinely share the same numeric magnitude). Replaced by a
+# ceiling keyed to the DECLARED `ConditionScale` (`models.py`) for the
+# `conditions` key an explicit tolerance bounds, never to that key's own
+# magnitude (magnitude discrimination is refuted, obs #3352). The two
+# copies (this file, `rtb.flow.semantics`) must move TOGETHER (the
+# drift guard, `test_flow_semantics.py`'s
+# `TestValidatorSemanticsConditionToleranceConstantsStayInSync`), so a
+# fix lands in both files or in neither.
 _CONDITION_ABSOLUTE_TOLERANCE = 1e-6
-_CONDITION_MAX_RELATIVE_TOLERANCE = 0.02  # 2%
+_PRICE_SCALE_MAX_RELATIVE_TOLERANCE = 0.002  # 0.2% -- verified: EURUSD
+# 1.085 -> 0.00217 (21.7 pips, pip = 0.0001), the intended ~22-pip
+# ceiling the retired 2% factor's own justification assumed but never
+# delivered (2% of 1.085 is 0.0217 -- 217 pips, 10x looser).
+_INDICATOR_SCALE_CEILING = 1.0  # flat -- see `rtb.flow.semantics`'s
+# copy of this constant for the full "one oscillator unit does not
+# scale with the reading" rationale (design.md § "Decision 1").
 _CONDITION_MAXIMUM_TOLERANCE = 1.0
 
 # R2-C (WARNING, design-round2.md § R2-C): the plain proportional
-# formula (`clamp(_CONDITION_MAX_RELATIVE_TOLERANCE * |expected|,
-# _CONDITION_ABSOLUTE_TOLERANCE, _CONDITION_MAXIMUM_TOLERANCE)`) is
-# undefined AT zero -- a zero-centred reading (a MACD histogram, a
-# momentum oscillator, any difference series) carries no scale
-# information in `expected`, so `_CONDITION_MAX_RELATIVE_TOLERANCE *
-# 0 == 0` collapses the ceiling to the `_CONDITION_ABSOLUTE_TOLERANCE`
-# floor regardless of what an author explicitly declared. Reproduced:
+# formula is undefined AT zero -- a zero-centred reading (a MACD
+# histogram, a momentum oscillator, any difference series) carries no
+# scale information in `expected`, so a relative factor times `0 == 0`
+# collapses the ceiling to the `_CONDITION_ABSOLUTE_TOLERANCE` floor
+# regardless of what an author explicitly declared. Reproduced:
 # `conditions={"macd_diff": 0.0}` with `condition_tolerances=
 # {"macd_diff": 0.05}` -- legal before this round -- was rejected here,
 # and the identical formula in `rtb.flow.semantics._condition_matches()`
@@ -142,22 +154,43 @@ _CONDITION_MAXIMUM_TOLERANCE = 1.0
 # proportional to, so a bounded, explicit fallback ceiling applies
 # instead -- mirrored EXACTLY in `rtb.flow.semantics` (both layers must
 # agree, or an admission-time rejection here could disagree with what
-# match time would actually have accepted, or vice versa).
+# match time would actually have accepted, or vice versa). Declared
+# `zero_centered` (change `rtb-flow-condition-scale-declaration`) reuses
+# this exact ceiling verbatim -- no new constant (design.md §
+# "Decision 1").
 _ZERO_SCALE_THRESHOLD = 1e-3
 _ZERO_SCALE_CEILING = 0.1
 
 
-def _explicit_condition_tolerance_ceiling(expected: float) -> float:
-    """R2-C: the proportional ceiling an explicit `condition_tolerances`
-    value may approach but never exceed, for the reading `expected` it
-    bounds. Mirrors `rtb.flow.semantics._explicit_condition_tolerance_
-    ceiling()` EXACTLY -- see that function's own docstring, and this
-    module's own top-of-file R2-C comment, for the full rationale."""
+def _explicit_condition_tolerance_ceiling(
+    expected: float, *, scale: ConditionScale | None
+) -> float:
+    """Change `rtb-flow-condition-scale-declaration` (design.md §
+    "Decision 2"): the ceiling an explicit `condition_tolerances` value
+    may approach but never exceed, keyed to the DECLARED `scale` for the
+    `conditions` key it bounds. Mirrors `rtb.flow.semantics._explicit_
+    condition_tolerance_ceiling()` EXACTLY -- see that function's own
+    docstring, and this module's own top-of-file comment, for the full
+    rationale. `scale` is keyword-required (no default) so every call
+    site decides explicitly."""
+    if scale is ConditionScale.INDICATOR:
+        return _INDICATOR_SCALE_CEILING
+    if scale is ConditionScale.ZERO_CENTERED:
+        return _ZERO_SCALE_CEILING
+    if scale is ConditionScale.PRICE:
+        # No outer clamp at `_CONDITION_MAXIMUM_TOLERANCE` -- see `rtb.
+        # flow.semantics`'s copy of this branch for the full "quote-unit
+        # accident" rationale.
+        return max(
+            _CONDITION_ABSOLUTE_TOLERANCE, _PRICE_SCALE_MAX_RELATIVE_TOLERANCE * abs(expected)
+        )
+    # `scale is None` -- UNDECLARED: fail closed to the strict
+    # `price`-grade ceiling (R2-S2's fix).
     if abs(expected) < _ZERO_SCALE_THRESHOLD:
         return _ZERO_SCALE_CEILING
     return max(
         _CONDITION_ABSOLUTE_TOLERANCE,
-        min(_CONDITION_MAX_RELATIVE_TOLERANCE * abs(expected), _CONDITION_MAXIMUM_TOLERANCE),
+        min(_PRICE_SCALE_MAX_RELATIVE_TOLERANCE * abs(expected), _CONDITION_MAXIMUM_TOLERANCE),
     )
 
 MAX_PARAMETERS = 16
@@ -426,27 +459,47 @@ def _check_condition_tolerance_ceiling(design: StrategyDesign) -> None:
     function already computes it and previously discarded it, leaving an
     operator (or the LLM driving the bounded authoring loop) to reverse-
     engineer `_explicit_condition_tolerance_ceiling()`'s formula just to
-    produce a compliant value."""
+    produce a compliant value.
+
+    UPDATED (change `rtb-flow-condition-scale-declaration`, design.md §
+    "Decision 2"): the ceiling is now keyed to the key's DECLARED
+    `AcceptanceExample.condition_scales` entry, mirroring `rtb.flow.
+    semantics.evaluate_semantics()`'s own scale-keyed clamp exactly. An
+    UNDECLARED key is evaluated against the strict `price`-grade ceiling
+    (fail-closed, R2-S2's fix) -- declaring `price` explicitly for that
+    same key changes nothing (both use the identical formula); only
+    `indicator`/`zero_centered` widen the ceiling, and only when the
+    author states so. The message now also names the declared (or
+    undeclared) scale kind and the remedy, so an operator does not have
+    to guess that declaring `condition_scales` is the fix."""
     too_wide: dict[str, str] = {}
     for example in design.acceptance_examples:
         if example.condition_tolerances is None:
             continue
         assert example.conditions is not None  # AcceptanceExample's own shape guarantee
         for key, tolerance in example.condition_tolerances.items():
-            ceiling = _explicit_condition_tolerance_ceiling(example.conditions[key])
+            scale = (
+                None if example.condition_scales is None else example.condition_scales.get(key)
+            )
+            ceiling = _explicit_condition_tolerance_ceiling(example.conditions[key], scale=scale)
             if tolerance > ceiling:
+                scale_label = (
+                    scale.value if scale is not None else "undeclared (strict price-grade)"
+                )
                 too_wide[f"{example.example_id}.{key}"] = (
-                    f"{tolerance!r} exceeds ceiling {ceiling!r}"
+                    f"{tolerance!r} exceeds {scale_label} ceiling {ceiling!r}"
                 )
     if too_wide:
         raise AcceptanceExamplePolicyError(
             "acceptance_examples declare condition_tolerances value(s) that must not exceed "
-            f"their own reading's scale-proportional ceiling, got {too_wide!r} -- an explicit "
+            f"their own reading's declared-scale ceiling, got {too_wide!r} -- an explicit "
             "tolerance may TIGHTEN matching below this ceiling but must never loosen it beyond "
-            "what is proportional to the reading it bounds (cross-agent Judgment Day round 1, "
-            "finding B1; R3-7, design-round3.md § R3-7, added the ceiling itself to this "
-            "message so producing a compliant value does not require reverse-engineering "
-            "the formula)"
+            "what its DECLARED condition_scales kind permits (cross-agent Judgment Day round 1, "
+            "finding B1; change `rtb-flow-condition-scale-declaration` replaced the flat "
+            "proportional ceiling with one keyed to the declared scale kind, audit finding "
+            "R2-S2; R3-7, design-round3.md § R3-7, added the ceiling itself to this message; "
+            "declare condition_scales[<key>] to state the intended scale kind if the reading "
+            "genuinely needs a wider window than the strict price-grade default permits)"
         )
 
 
@@ -485,18 +538,49 @@ def _check_structured_expectation_contradiction(design: StrategyDesign) -> None:
         )
 
 
+def _check_schema_version_when_condition_scales_declared(design: StrategyDesign) -> None:
+    """Change `rtb-flow-condition-scale-declaration` (design.md §
+    "Decision 4.3"): ADMISSION-only, first-registration rule --
+    `StrategyDesign.schema_version` must be `2` when any
+    `acceptance_example` declares `condition_scales` (`schema_version ==
+    2` WITHOUT any declared scales stays legal; the version documents
+    intent, it never itself gates evaluator/validator behavior, which
+    keys off declaration presence alone). Read-back safe by construction
+    -- this rule can only ever be satisfied or violated at the moment a
+    design is first authored with a given `schema_version`/`condition_
+    scales` combination; `condition_scales`'s own presence never changes
+    on read-back (write-once `design_json`, migration 016), so this
+    check never re-fires with a different verdict against an
+    already-registered design. Called ONLY from `validate_strategy_
+    design_for_registration()`, mirroring B1/B3/B5's admission-only
+    placement."""
+    declares_scales = any(
+        example.condition_scales is not None for example in design.acceptance_examples
+    )
+    if declares_scales and design.schema_version != 2:
+        raise AcceptanceExamplePolicyError(
+            f"design declares condition_scales in at least one acceptance_example but "
+            f"schema_version is {design.schema_version!r} -- schema_version must be 2 when "
+            "any acceptance_example declares condition_scales (change "
+            "`rtb-flow-condition-scale-declaration`, design.md § \"Decision 4.3\")"
+        )
+
+
 def validate_strategy_design_for_registration(design: StrategyDesign) -> None:
     """R2-B (CRITICAL, design-round2.md § R2-B): the FULL admission gate
     for a design's FIRST registration -- `validate_strategy_design()`'s
-    structural rules, THEN the three admission-only rules that must
-    never re-fire against an already-registered design (B3's risk
-    envelope, B1's tolerance ceiling, B5's contradictory expectations;
-    see this module's own top-of-file "STRUCTURAL vs ADMISSION policy"
-    section for B4's deliberate exclusion). Called ONLY from `rtb.flow.
-    authoring.register_strategy_design()` -- the authoring/registration
-    boundary, never from `minting.py`'s defensive re-check, which stays
-    on the structural `validate_strategy_design()` alone."""
+    structural rules, THEN the admission-only rules that must never
+    re-fire against an already-registered design (B3's risk envelope,
+    B1's tolerance ceiling, B5's contradictory expectations, and change
+    `rtb-flow-condition-scale-declaration`'s `schema_version == 2`-when-
+    scales rule; see this module's own top-of-file "STRUCTURAL vs
+    ADMISSION policy" section for B4's deliberate exclusion). Called
+    ONLY from `rtb.flow.authoring.register_strategy_design()` -- the
+    authoring/registration boundary, never from `minting.py`'s defensive
+    re-check, which stays on the structural `validate_strategy_design()`
+    alone."""
     validate_strategy_design(design)
     _check_risk_envelope_declared(design)
     _check_condition_tolerance_ceiling(design)
     _check_structured_expectation_contradiction(design)
+    _check_schema_version_when_condition_scales_declared(design)
