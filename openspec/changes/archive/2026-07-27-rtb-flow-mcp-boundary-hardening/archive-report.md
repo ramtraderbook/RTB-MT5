@@ -75,17 +75,32 @@ capability folders. Acting on any of them means moving or deleting requirements
 between capabilities, which is a registry-design decision outside this
 archival's scope. They are recorded here so they are not lost.
 
-> **PARTIALLY RESOLVED, 2026-07-27, same day — change `rtb-registry-boundary-hygiene`.**
-> The REGISTRY-STRUCTURE findings in this section have since been acted on, in a
-> follow-up change where those design decisions were explicitly in scope. Two
-> findings below were NOT acted on and remain open: the **dead-code note**
-> (`InvalidArgumentsError` is defined and exported at
-> `backend/src/rtb/mcp/server.py:107`/`:98` but never raised — only the literal
-> string is emitted at `:411`) and the **test-coverage asymmetry**
-> (`check_prior_attempts` is still absent from the malformed-input parametrize
-> list at `backend/tests/test_mcp_authoring.py:530-546`). Both are CODE changes,
-> not registry-structure decisions, which is why a registry-hygiene change did
-> not touch them. What WAS done: `Closed Dispatch
+> **FULLY RESOLVED, 2026-07-27 — across two follow-up changes.**
+>
+> The REGISTRY-STRUCTURE findings were closed by `rtb-registry-boundary-hygiene`.
+> The two CODE findings were closed separately by
+> `rtb-mcp-invalid-args-and-coverage`, because they were code changes rather
+> than registry-design decisions:
+>
+> - **Dead-code note.** `InvalidArgumentsError` is no longer decorative.
+>   `dispatch` now emits `InvalidArgumentsError.__name__` instead of a duplicated
+>   string literal, so the class is the single source of truth for the payload's
+>   `error` field. It is still deliberately NEVER raised — the asymmetry with
+>   `ToolNotFoundError` is required by `rtb-mcp`, requirement "Direct Dispatch
+>   Rejects Malformed Argument Containers", which mandates this condition be
+>   RETURNED as data before any handler runs. That intent is now stated in the
+>   class docstring instead of being inferable only from absence, and two tests
+>   pin it: one that the emitted name is class-derived, one that dispatch does
+>   not raise for any non-mapping container. The wire format is byte-identical.
+> - **Test-coverage asymmetry.** `check_prior_attempts` was added to the
+>   malformed-input parametrize list, taking it from four handlers to all five
+>   (8 cases to 10). The handler's own `except (OSError, UnicodeError,
+>   ValueError, TypeError, AttributeError)` clause always existed, so the code
+>   was already compliant — this closed a coverage gap, not a defect. Verified by
+>   mutation: removing `TypeError`/`AttributeError` from that clause fails
+>   exactly the two new rows and leaves the other eight green.
+>
+> What the registry-structure change did: `Closed Dispatch
 > and Existing Result Semantics` was DELETED (fully covered by `rtb-mcp`);
 > `Capability-Name Trade Tripwire` moved to `terminal-permissions`;
 > `Authoring Write-Base Symlink Rejection` moved to `rtb-flow-authoring` beside

@@ -542,6 +542,12 @@ class TestAuthoringBoundaryFailureNormalization:
                 "write_project_file",
                 {"design_id": "x", "relpath": "x", "content": "x"},
             ),
+            # The fifth authoring handler. Its own `except (OSError,
+            # UnicodeError, ValueError, TypeError, AttributeError)` clause
+            # (mcp/authoring.py) always existed, so the CODE was already
+            # compliant -- this row closes a coverage gap, not a defect. The
+            # verification twin has covered all five since it was written.
+            ("check_prior_attempts", "check_prior_attempts", {"design": {}}),
         ],
     )
     @pytest.mark.parametrize("error_type", [TypeError, AttributeError])
