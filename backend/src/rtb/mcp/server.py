@@ -53,9 +53,9 @@ capability -> four tools). Fail-closed: a server whose granted
 capabilities include `AUTHOR_STRATEGY` but was constructed with
 `authoring_context=None` raises `AuthoringContextMissingError` at
 `__init__` time rather than silently registering zero authoring tools.
-The authoring handlers ignore `connection` exactly like the placeholder
-handlers -- the MT5 proxy and the authoring context are two disjoint,
-non-crossing capability paths.
+The authoring handlers ignore `connection` exactly like the
+declaration-only handlers -- the MT5 proxy and the authoring context are
+two disjoint, non-crossing capability paths.
 
 `verification_context` (change `rtb-flow-generation-front`, Slice 4b-ii,
 design-slice4b-ii.md § "The context-injection seam") is the SAME kind of

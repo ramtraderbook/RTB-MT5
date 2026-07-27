@@ -76,9 +76,9 @@ def _connected(fake_mt5) -> MT5Connection:
 class _CallCountingMT5Spy:
     """Wraps a `FakeMT5` double and counts every call actually made
     through it -- duplicated from `test_mcp_server.py`'s own fixture of
-    the same name/shape (used there to prove the placeholder handlers
-    never touch the underlying MT5 double; used here to prove the same
-    of the four authoring handlers)."""
+    the same name/shape (used there to prove the declaration-only
+    handlers never touch the underlying MT5 double; used here to prove
+    the same of the four authoring handlers)."""
 
     def __init__(self, target: object) -> None:
         self._target = target

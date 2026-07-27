@@ -1026,15 +1026,51 @@ E2E is gated and unexecuted, like the rest of the real-terminal paths.
   listed here because their inert `not_implemented` handlers read like an
   unfinished item and have been raised as one. Deleting them would fail a
   live `terminal-permissions` scenario.
-- **No MCP server process is shipped.** `rtb.mcp.RtbMcpServer` is a
-  library class: nothing under `backend/src/` constructs it, there is no
-  `__main__` or `[project.scripts]` entry point for it, and the repo has
-  no `.mcp.json`. The only runnable entry point is `rtb.api.__main__`.
-  So RTB-Flow's "Model A — Claude Code drives the MCP tools" describes
-  the SERVER SIDE only; standing up an actual stdio launcher (and its
-  authoring/verification context wiring) is unbuilt and untracked. Same
-  is true of `run_candidate_pipeline()`, which also has no production
-  caller. **Not scoped to any phase yet.**
+- **No MCP server process is shipped — and one specific missing piece
+  blocks it.** `rtb.mcp.RtbMcpServer` is a library class: nothing under
+  `backend/src/` constructs it, there is no `__main__` or
+  `[project.scripts]` entry point for it, and the repo has no
+  `.mcp.json`. The only runnable entry point is `rtb.api.__main__`. So
+  RTB-Flow's "Model A — Claude Code drives the MCP tools" describes the
+  SERVER SIDE only. Same for `run_candidate_pipeline()`, which also has
+  no production call site (both verified by AST call-site analysis, not
+  by grep — the symbols appear in plenty of docstrings).
+
+  Most of the composition root is mechanical and already available:
+  `AuthoringWorkspace`/`VerificationWorkspace` are `(conn,
+  workspace_root, kernel_root)`, `rtb.tester.guard.approve()` mints the
+  `ApprovedTarget`, `rtb.flow.adapters.make_real_{compile,smoke,
+  diagnostic}_fn` build `VerificationDeps`, and `rtb.api.__main__` is a
+  working argparse entry-point pattern to mirror. **Two decisions are
+  NOT mechanical, and neither may be guessed:**
+
+  1. **`usage_fn` has no production implementation, anywhere.**
+     `VerificationContext.usage_fn` is a required
+     `Callable[[Campaign, StrategyDesign], CampaignUsage]` that
+     `rtb.flow.verification` calls at `verification.py:1042`, feeding
+     `enforce_campaign_limits` — the gate that decides when minting is
+     REFUSED. `CampaignUsage` is constructed **zero** times under
+     `backend/src/` and no function returns one; only tests build it,
+     from hand-picked literals. Its own docstring
+     (`campaign/limits.py:163-168`) says computing usage is "the
+     caller's (PR3/PR4 service and integration layer's)
+     responsibility" — and that integration layer was never built.
+     Deciding how `candidate_count`/`generation`/`optimization_passes`/
+     `elapsed_runtime_seconds`/`parameter_count`/`complexity_score` are
+     derived from the database is a policy decision, not plumbing: get
+     it wrong toward zero and the campaign limits silently never bite.
+  2. **The verify surface's backtest window would have to be pinned at
+     server start.** `make_real_smoke_fn`/`make_real_diagnostic_fn` take
+     `symbol`/`period`/`from_date`/`to_date` as construction arguments,
+     but `VerificationContext.deps` is fixed for the server's whole
+     lifetime — so one launcher process serves exactly one window. Which
+     window an operator's verify surface should default to is a product
+     decision nothing in the repo currently states.
+
+  **Not scoped to any phase yet, and deliberately not started:** item 1
+  in particular must be decided before a launcher exists, because a
+  launcher cannot be written without answering it, and answering it
+  inside a plumbing change is how a limit gate becomes inert.
 - First real-terminal validation **done (2026-07-20)**: the full
   approve→compile→backtest→parse chain PASSED against a real `research_01`
   terminal (`test_tester_e2e.py`, driven by `RtbSmokeTest.mq5`; 480
