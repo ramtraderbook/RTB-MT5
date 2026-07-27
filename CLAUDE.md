@@ -207,26 +207,62 @@ hedging account for opposing-position classification, a real
 `audit_readonly` demo terminal for System B, and RTB-Flow's own gated
 MetaEditor/backtest E2E) and tick-data pinning.
 
-**Open, escalated — decide before building on these.** Judgment Day (two
-blind judges, the applying model excluded from the panel) ran on both
-changes. R2-C7 came back APPROVED after two bounded fix rounds. R2-S2
-came back **ESCALATED**, on two points that are documented, not fixed:
+**Escalated, now DECIDED (2026-07-27).** Judgment Day (two blind judges,
+the applying model excluded from the panel) ran on both changes. R2-C7
+came back APPROVED after two bounded fix rounds. R2-S2 came back
+**ESCALATED** on two points, both of which are now resolved by change
+`rtb-flow-indicator-domain-declaration` (its own Judgment Day: no
+CRITICAL, two bounded fix rounds, both re-judgments CLEAN):
 
-1. `_INDICATOR_SCALE_CEILING` is a flat `1.0` that never consults the
-   reading (`semantics.py`, mirrored in `validator.py`). The judges split
-   on severity — one CRITICAL, one WARNING — which is itself why it is
-   escalated rather than decided. An HONEST `indicator` declaration on
-   any oscillator outside the 0-100 family (a normalised 0-1 stochastic,
-   a correlation in [-1,1]) buys a window wider than the reading's entire
-   range. Bounding it by magnitude is the heuristic this change exists to
-   reject, so the fix is a design decision.
-2. The monotonicity claim in `TestNoNewRefutedMonotonicity` was
-   incomplete and is now corrected in place: `* -> REFUTED` cannot happen
-   (the safety-relevant half holds), but `REFUTED -> VERIFIED` CAN, via
-   multi-bar evidence where the stricter clamp drops the contradicting
-   bar. A stored design that could not mint before this change now can.
-   Whether that is a defect or the honest consequence of a tighter
-   ceiling is undecided.
+1. **`_INDICATOR_SCALE_CEILING` — RETIRED.** The flat `1.0` never
+   consulted the reading, so an HONEST `indicator` declaration on any
+   family outside 0-100 (a normalised 0-1 stochastic, a correlation in
+   [-1,1]) bought a window wider than the reading's entire range. The
+   judges split CRITICAL/WARNING, which is why it escalated. **Decided:
+   the defect is an under-specified NAME on an over-specified CONSTANT** —
+   "it is an indicator" says nothing about which bounded family. So the
+   declared thing is now the DOMAIN, and the ceiling is DERIVED from it:
+   `percent_0_100` [0,100] → 1.0, `unit_interval` [0,1] → 0.01,
+   `correlation` [-1,1] → 0.02, each 1% of the domain's width, further
+   clamped so the acceptance window stays INSIDE the domain. Domains are
+   codebase-owned: an author picks a member, never a range, so the
+   ceiling can never be widened by declaration. Magnitude is still never
+   used to GUESS a scale — it enters only as the distance to a boundary
+   the author explicitly declared. `indicator` is now LEGACY: still
+   constructible forever (R2-B read-back safety), refused at
+   REGISTRATION, and fail-closed at evaluation to the strict price-grade
+   ceiling — never looser than the retired `1.0` (strictly stricter below
+   `|expected| = 500`, exactly equal at and above, where the outer
+   `_CONDITION_MAXIMUM_TOLERANCE` clamp meets it).
+2. **`REFUTED -> VERIFIED` — INTENDED, and now pinned.** Decided: not a
+   defect. A tolerance defines the SCOPE of an acceptance example's
+   claim, so a bar outside the window is evidence for NEITHER side, and a
+   bar dropped by a stricter clamp must leave BOTH roles. Using the
+   retired wide window to refute while using the corrected narrow one to
+   verify would make `tau` mean two different things depending on which
+   way it cuts — the same incoherence R2-S2 exposed. The old `REFUTED`
+   was a FALSE refutation. Safety is unaffected: `* -> REFUTED` remains
+   impossible, and no verdict is persisted (`verification.py:787,917`
+   each re-run a fresh diagnostic backtest, so the verdict is a pure
+   function of design + observed records, never of ceiling history).
+   `TestNoNewRefutedMonotonicity` now states the full reachability table
+   and pins the two-bar counterexample it previously left UNPINNED.
+
+**Residual, disclosed (not a defect, do not "fix" by inference).** A
+misdeclaration onto a WIDER domain can still buy a window up to the
+distance to the declared boundary — a 0-1 reading `e` in [0.5, 1.0]
+declared `percent_0_100` with `tau = e` passes and buys `[0, 2e]`. No
+declaration scheme defends against a false declaration; closing this
+further would require inferring the reading's true family, which is the
+magnitude heuristic obs #3352 refuted. What the change delivers is that
+the misdeclaration is now a false statement ON THE RECORD rather than an
+ambiguity the schema invited.
+
+**Follow-up, not started.** Evidence QUANTITY: a stricter window shrinks
+how many bars count, so a `VERIFIED` may rest on fewer bars. This is
+PRE-EXISTING (one matching agreeing bar has always sufficed) and was not
+introduced by either change. A minimum-observed-bars gate for minting is
+a separate decision.
 
 **Closed (2026-07-27).** `_canonical_schema_sha256_after()` used to
 merely DOCUMENT that migrations are additive with respect to the replayed
