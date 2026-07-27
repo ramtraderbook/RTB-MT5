@@ -73,6 +73,27 @@ shape: the underlying migration-015 `strategy_designs_terminal_
 immutable` trigger enforces the identical write-once invariant
 independently, even against raw SQL that bypasses this repository
 entirely.
+
+`SchemaAttestationMismatchError` and `MigrationLedgerMismatchError`
+(change `rtb-storage-migration-attestation`, audit finding R2-C7) are
+the two typed errors closing the gap where `PRAGMA user_version` alone
+cannot distinguish a correctly-migrated database from a hand-edited or
+partially-applied one. `SchemaAttestationMismatchError` is raised only
+by `schema.apply_migrations()`, and only while migration 019 is
+performing its one-shot verify-then-adopt of a pre-existing v18
+database: the live schema's canonical hash disagrees with an in-memory
+replay of migrations 1..18, and the caller did not pass
+`adopt_mismatched_schema=True`. It is raised BEFORE any SQL string for
+the adoption script is even constructed — the same no-mutation-before-
+raise discipline `SchemaDowngradeError` already follows.
+`MigrationLedgerMismatchError` is a DIFFERENT failure mode with a
+DIFFERENT timing guarantee: it is raised only by the explicit audit
+entry point, `attestation.verify_migration_attestation()` — never by
+`apply_migrations()` — when a ledger row's recorded hash no longer
+matches this codebase's current `MIGRATIONS` constants or the live
+schema. By construction this is POST-COMMIT detection, not prevention:
+the migration(s) that produced the drift this error reports already
+committed, potentially long before the audit call that raises it.
 """
 
 from __future__ import annotations
@@ -83,8 +104,10 @@ __all__ = [
     "DuplicateStrategyVersionError",
     "InvalidCampaignWindowError",
     "InvalidCandidateStateError",
+    "MigrationLedgerMismatchError",
     "MissingLimitsError",
     "OOSWriteOnceViolationError",
+    "SchemaAttestationMismatchError",
     "SchemaDowngradeError",
     "StorageError",
     "StrategyBindingMismatchError",
@@ -114,6 +137,54 @@ class UnknownSchemaVersionError(StorageError):
     """Raised when `apply_migrations()` is asked for a `target_version`
     higher than the newest version this codebase's `MIGRATIONS` tuple
     knows how to reach."""
+
+
+class SchemaAttestationMismatchError(StorageError):
+    """Raised by `schema.apply_migrations()` (change
+    `rtb-storage-migration-attestation`, audit finding R2-C7) when
+    migration 019's one-shot verify-then-adopt of a pre-existing
+    `PRAGMA user_version` 18 database finds that the live schema's
+    canonical hash does NOT match an in-memory replay of migrations
+    1..18, and the caller did not pass `apply_migrations(conn,
+    adopt_mismatched_schema=True)`.
+
+    Raised BEFORE any statement that could mutate the database — the
+    replay-vs-live comparison runs and the mismatch is detected before
+    the adoption script is even built, so on this path `PRAGMA
+    user_version` stays at 18, the `schema_migrations` ledger table is
+    never created, and no other table is touched (mirrors
+    `SchemaDowngradeError`'s own no-mutation-before-raise discipline).
+    The caller may retry with `adopt_mismatched_schema=True` to record
+    the observed drift as a `source='blessed'` ledger row instead of
+    refusing outright — see `apply_migrations()`'s own docstring."""
+
+
+class MigrationLedgerMismatchError(StorageError):
+    """Raised ONLY by `attestation.verify_migration_attestation()`
+    (change `rtb-storage-migration-attestation`, audit finding R2-C7,
+    PR2) — NEVER by `schema.apply_migrations()` — when an explicit
+    audit call finds a `schema_migrations` ledger row whose recorded
+    `script_sha256` no longer matches this codebase's current
+    `MIGRATIONS` constants, or the live schema's canonical hash
+    disagrees with what the ledger records.
+
+    On a database with NO `source='blessed'` row, the live schema must
+    equal a fresh in-memory replay of `MIGRATIONS` 1..`schema_version`.
+    On a database WITH a `source='blessed'` row (JD1 fix, Judgment Day
+    round 1, `rtb-storage-attestation-pr2`), the live schema must equal
+    EITHER that same clean replay OR the `schema_sha256` recorded on
+    the ledger's version-19 row at adoption time — the specific,
+    acknowledged deviation migration 019's one-shot adoption recorded.
+    A blessed genesis excuses only THAT deviation, never an arbitrary
+    later one: any live schema matching neither reference raises this
+    error, even on an already-blessed database.
+
+    This check runs strictly AFTER the migration(s) that produced the
+    mismatch already committed: it is POST-COMMIT detection, not
+    prevention. Raising this error does not undo, block, or roll back
+    anything — the drift it reports has already existed in the
+    database since whatever wrote it, potentially long before this
+    audit call ran."""
 
 
 class DuplicateStrategyVersionError(StorageError):

@@ -145,6 +145,12 @@ class TestLedgerAdditivity:
             "monte_carlo_results",
             "oos_results",
             "optimization_results",
+            # change `rtb-storage-migration-attestation` (migration 019):
+            # this fixture connection always migrates to
+            # `latest_version()`, so this exact-set assertion must include
+            # every table added by any LATER migration too, not only
+            # migration 016's own.
+            "schema_migrations",
             "sensitivity_results",
             "strategies",
             "strategy_designs",

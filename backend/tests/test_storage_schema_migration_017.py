@@ -199,6 +199,12 @@ class TestMigration017Additivity:
             "optimization_results",
             "campaign_robustness_configs",
             "strategy_designs",
+            # change `rtb-storage-migration-attestation` (migration 019):
+            # this fixture connection always migrates to
+            # `latest_version()`, so this exact-set assertion must include
+            # every table added by any LATER migration too, not only
+            # migration 017's own.
+            "schema_migrations",
         }
 
     def test_strategy_designs_column_set_gains_fingerprint(

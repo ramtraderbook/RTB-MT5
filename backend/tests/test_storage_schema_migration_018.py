@@ -126,12 +126,19 @@ class TestMigration018Additivity:
     001-017 remain byte-identical, downgrade still rejected."""
 
     def test_migration_018_is_present_in_the_ledger(self, conn: sqlite3.Connection) -> None:
+        # `>=`, not `==`: mirrors `test_storage_schema_migration_017.py`'s own
+        # forward-compatible pattern -- a fresh connection always migrates to
+        # `latest_version()`, which keeps advancing as later migrations
+        # (019's schema-migrations ledger, change
+        # `rtb-storage-migration-attestation`) are appended. This assertion's
+        # expectation legitimately changed when migration 019 was appended
+        # (was `== 18`); the ledger membership check below is unaffected.
         assert (
             18,
             schema._MIGRATION_018_STRATEGY_DESIGNS_FINGERPRINT_WRITE_ONCE,
         ) in schema.MIGRATIONS
-        assert schema.current_version(conn) == 18
-        assert schema.latest_version() == 18
+        assert schema.current_version(conn) >= 18
+        assert schema.latest_version() >= 18
 
     def test_migrations_001_through_017_sql_are_byte_identical_to_golden(self) -> None:
         for attr, golden in _PRIOR_GOLDENS.items():
@@ -144,8 +151,13 @@ class TestMigration018Additivity:
         )
 
     def test_migrations_tuple_is_gapless_and_ordered_through_018(self) -> None:
+        # Slice, not exact-equality: mirrors `test_storage_schema_migration_
+        # 017.py`'s own `versions[:17] == list(range(1, 18))` pattern -- this
+        # expectation legitimately changed when migration 019 was appended
+        # (was `versions == list(range(1, 19))`), the same way 017's own
+        # equivalent assertion changed when 018 was appended.
         versions = [version for version, _ in schema.MIGRATIONS]
-        assert versions == list(range(1, 19))
+        assert versions[:18] == list(range(1, 19))
 
     def test_migration_018_adds_no_new_table(self, conn: sqlite3.Connection) -> None:
         tables = {
@@ -171,6 +183,13 @@ class TestMigration018Additivity:
             "optimization_results",
             "campaign_robustness_configs",
             "strategy_designs",
+            # change `rtb-storage-migration-attestation` (migration 019):
+            # same reasoning as the migration-013/015 notes elsewhere in
+            # this repository's test suite -- this fixture connection
+            # always migrates to `latest_version()`, so this exact-set
+            # assertion must include every table added by any LATER
+            # migration too, not only migration 018's own.
+            "schema_migrations",
         }
 
     def test_strategy_designs_column_set_unchanged(self, conn: sqlite3.Connection) -> None:

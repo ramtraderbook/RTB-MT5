@@ -56,35 +56,41 @@ When migration 019 runs against a database at `user_version` 18 with no `schema_
 
 ### Requirement: Migration 019's Own Row Is Self-Reported
 
-The ledger row for version 019 MUST use `source='self'` (or an equivalent explicit value distinct from `'backfilled'`), documenting that the transaction which creates the ledger cannot independently attest its own genesis.
+The ledger row for version 019 MUST use `source='executed'` — implementation note: the DDL's own `CHECK ((source = 'executed') = (version >= 19))` admits no fourth enum value (no `'self'`), and that CHECK is precisely what makes the claim honest rather than false: it structurally PINS version 19 as the one and only version ever permitted to claim `'executed'`, on the very transaction that creates the table making the claim. This documents, structurally rather than merely by comment, that the transaction which creates the ledger cannot independently attest its own genesis.
 
 #### Scenario: self-reported source is distinguishable from backfilled rows
 
 - GIVEN migration 019 completes on any database
 - WHEN its own ledger row is inspected
-- THEN `source` is `'self'`, distinct from the `'backfilled'` value used for rows 1..18
+- THEN `source` is `'executed'`, distinct from the `'backfilled'` value used for rows 1..18, and the CHECK constraint refuses `source='executed'` for any row with `version < 19`
 
 ### Requirement: Explicit Verification Entry Point
 
-The system MUST provide `verify_migration_attestation(conn)`, callable only at migration completion or by explicit operator/audit request — never on plain connect. It MUST distinguish at least three outcomes: all rows match their expected hashes; rows are present but include `source='backfilled'` entries; or the `schema_migrations` table is absent entirely.
+The system MUST provide `verify_migration_attestation(conn)`, callable only at migration completion or by explicit operator/audit request — never on plain connect, never from `apply_migrations()`. It MUST distinguish at least three outcomes, returned as a frozen `AttestationReport.verdict`: `'verified'` (every ledger row's `script_sha256` matches this codebase's current `MIGRATIONS` constants and the live schema's canonical hash equals a fresh in-memory replay of them); `'verified-blessed-genesis'` (identical checks pass, except the ledger carries an acknowledged `source='blessed'` row recording migration 019's one-shot adoption of a schema that permanently diverged from a clean replay); or `'ledger-absent-pre-019'` (the `schema_migrations` table does not exist and `PRAGMA user_version` is below 19 — a legitimate pre-ledger database never yet adopted). Any other disagreement (missing/extra ledger rows, a `script_sha256` no longer matching this codebase's constants, a live-vs-replay schema disagreement with no `'blessed'` row to explain it, or a `user_version >= 19` database with no ledger table at all) MUST raise a typed `MigrationLedgerMismatchError` instead of returning a report.
 
 #### Scenario: clean attestation reports match
 
-- GIVEN a database where every ledger row's `script_sha256` and `schema_sha256` match the in-process replay
+- GIVEN a database where every ledger row's `script_sha256` matches the current codebase's constants and the live schema's canonical hash equals a fresh in-memory replay
 - WHEN `verify_migration_attestation(conn)` runs
-- THEN it reports a fully-attested match with no error
+- THEN it returns an `AttestationReport` with `verdict='verified'` and no error
+
+#### Scenario: blessed genesis is reported distinctly, never conflated with a clean match
+
+- GIVEN a database adopted via `apply_migrations(conn, adopt_mismatched_schema=True)`, whose ledger carries a `source='blessed'` row
+- WHEN `verify_migration_attestation(conn)` runs
+- THEN it returns an `AttestationReport` with `verdict='verified-blessed-genesis'`, distinguishable from `'verified'`
 
 #### Scenario: mismatch is reported, not silently accepted
 
-- GIVEN a database with a ledger row whose recorded hash no longer matches the current codebase or live schema
+- GIVEN a database with a ledger row whose recorded `script_sha256` no longer matches the current codebase, or a live schema hash that disagrees with a fresh replay with no `'blessed'` row to explain it
 - WHEN `verify_migration_attestation(conn)` runs
-- THEN it raises/returns a typed mismatch result identifying the offending version
+- THEN it raises `MigrationLedgerMismatchError` identifying the disagreement — POST-COMMIT detection: the migration(s) that produced the mismatch already committed
 
-#### Scenario: absent ledger is reported as unattested, not as an error
+#### Scenario: absent ledger on a pre-019 database is reported as unattested, not as an error
 
-- GIVEN a pre-019 database opened without ever running migration 019
+- GIVEN a pre-019 database (`user_version < 19`) opened without ever running migration 019
 - WHEN `verify_migration_attestation(conn)` runs
-- THEN it reports an explicit "no ledger present" outcome distinct from both match and mismatch
+- THEN it returns an `AttestationReport` with `verdict='ledger-absent-pre-019'`, distinct from both `'verified'` and a raised mismatch
 
 ### Requirement: Ledger Rows Are Write-Once
 
