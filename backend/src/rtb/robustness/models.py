@@ -10,33 +10,11 @@ Output Contract" ("JSON-serializable, fixed key order").
 from __future__ import annotations
 
 import json
-import math
 from dataclasses import dataclass
 
+from rtb.serialization import sanitize_non_finite
+
 __all__ = ["MonteCarloResult"]
-
-
-# TODO(Judgment Day Phase-9 audit round 2, item RC2/NICE-optional): this
-# helper is byte-identical across 6 modules (this file, campaign/
-# walk_forward_gate.py, campaign/sensitivity_gate.py, campaign/
-# optimization_gate.py, optimization/models.py, sensitivity/models.py).
-# Left as local per-module duplication, matching this codebase's existing
-# convention of duplicating small helpers across layer boundaries (e.g.
-# compile.py's own copy of guard.py's realpath confinement check) rather
-# than introducing a new shared leaf module at this stage.
-def _sanitize_non_finite(value: object) -> object:
-    """Recursively replace any non-finite (NaN/inf) float, anywhere in a
-    JSON-serializable value (nested dicts/lists), with `None` -- used
-    before every `json.dumps(..., allow_nan=False)` call below, so that
-    flag is a fail-loud tripwire that can never actually fire in normal
-    operation."""
-    if isinstance(value, float):
-        return value if math.isfinite(value) else None
-    if isinstance(value, dict):
-        return {key: _sanitize_non_finite(v) for key, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_sanitize_non_finite(v) for v in value]
-    return value
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,5 +98,5 @@ class MonteCarloResult:
         `allow_nan=False` as an unreachable defensive tripwire rather
         than a bare flag on an un-sanitized payload."""
         return json.dumps(
-            _sanitize_non_finite(self.to_dict()), separators=(",", ":"), allow_nan=False
+            sanitize_non_finite(self.to_dict()), separators=(",", ":"), allow_nan=False
         )
