@@ -189,11 +189,34 @@ class MigrationLedgerMismatchError(StorageError):
 
 
 class UnsupportedMigrationShapeError(StorageError):
-    """Raised by `schema._canonical_schema_sha256_after()` when the
-    migration DDL it is asked to pre-hash is NOT additive at the
-    `sqlite_master` ROW level — i.e. it modifies, removes, or renames an
-    object an earlier migration created, or creates an object the live
-    database already carries.
+    """Raised by `schema._canonical_schema_sha256_after()` when it cannot
+    precompute a correct canonical schema hash for the migration DDL it
+    was handed. TWO distinct triggers, one error because in both cases
+    the helper's answer is the same — "I cannot compute this, and I will
+    not guess". The REMEDY is not always the same, and this docstring
+    used to claim it was (Judgment Day round 1 on the translation
+    change, judge B): for trigger 2's ambiguous sub-case — DDL that
+    legitimately references an object present only in a blessed/adopted
+    live database — neither "fix the migration" nor "extend the helper"
+    is actually available, because a replay-based hasher cannot execute
+    DDL against an object that exists in no migration script. That case
+    needs a human decision about the deviation itself, not a code change
+    here. What IS always true: suppressing this error is never the
+    answer.
+
+    1. **The DDL executes, but the hash would be wrong.** It is not
+       additive at the `sqlite_master` ROW level — it modifies, removes,
+       or renames an object an earlier migration created, or creates an
+       object the live database already carries. Detailed below.
+    2. **The DDL does not execute at all** against a clean replay of
+       migrations `1..(version - 1)`, so what rows it would create is
+       unknowable. The raw `sqlite3.Error` is chained as `__cause__` and
+       quoted in the message; this path translates rather than masks,
+       and it deliberately does not guess whether the DDL referenced a
+       blessed/adopted live-only object or was simply invalid — SQLite
+       reports both identically.
+
+    Trigger 1 in detail:
 
     That helper precomputes the canonical schema hash a migration WILL
     produce, because the value must be embedded as an INSERT literal

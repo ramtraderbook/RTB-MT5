@@ -2095,6 +2095,39 @@ def _unsupported_migration_shape_message(
     )
 
 
+def _unreplayable_ddl_message(version: int, cause: sqlite3.Error) -> str:
+    """The refusal message for DDL that cannot even be EXECUTED against
+    a clean replay of migrations `1..(version - 1)`, as distinct from
+    DDL that executes but would produce an uncomputable hash
+    (`_unsupported_migration_shape_message()` above).
+
+    Deliberately does not guess WHICH cause applies, and deliberately
+    does NOT enumerate them exhaustively (Judgment Day round 1 on this
+    change, both judges): `except sqlite3.Error` also catches failures of
+    the scratch CONNECTION rather than of the DDL text -- `SQLITE_NOMEM`,
+    an I/O error -- and an "either X or Y" phrasing would misdescribe a
+    transient resource fault as a permanent migration-authoring defect.
+    SQLite also reports "no such table" identically whether the object
+    lives only in a blessed/adopted live database or was misspelled. So
+    the message quotes the underlying error verbatim, names the likely
+    causes as LIKELY rather than exhaustive, and points at `__cause__`.
+
+    The replayed prefix is described as "every MIGRATIONS entry below
+    `version`", not "1..(version - 1)": the loop replays what the tuple
+    actually contains, so for a `version` above `latest_version() + 1`
+    the closed-form range would over-state what really ran."""
+    return (
+        f"migration {version}'s DDL could not be executed against a scratch database "
+        f"built by replaying every MIGRATIONS entry below version {version}, so the "
+        f"canonical schema hash it would produce cannot be determined: {cause}. Read "
+        "the chained `__cause__` before assuming why: likely candidates are a "
+        "reference to an object no earlier migration creates (one present only in a "
+        "blessed/adopted live database, say) or DDL invalid against that prefix, but "
+        "a failure of the scratch connection itself reaches this same path and is "
+        "not distinguishable here."
+    )
+
+
 def _canonical_schema_sha256_after(
     conn: sqlite3.Connection, version: int, extra_ddl: str
 ) -> str:
@@ -2164,7 +2197,16 @@ def _canonical_schema_sha256_after(
                 "WHERE name NOT LIKE 'sqlite_%'"
             ).fetchall()
         )
-        scratch.executescript(extra_ddl)
+        # ONLY `extra_ddl` is translated. A failure in the replay loop
+        # above is this codebase replaying its OWN committed migrations
+        # and must surface RAW -- that is an internal defect, not a
+        # caller-supplied shape this helper is entitled to reinterpret.
+        try:
+            scratch.executescript(extra_ddl)
+        except sqlite3.Error as exc:
+            raise UnsupportedMigrationShapeError(
+                _unreplayable_ddl_message(version, exc)
+            ) from exc
         after_rows = scratch.execute(
             "SELECT type, name, tbl_name, COALESCE(sql, '') FROM sqlite_master "
             "WHERE name NOT LIKE 'sqlite_%'"
