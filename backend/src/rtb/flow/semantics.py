@@ -129,8 +129,32 @@ _CONDITION_MAXIMUM_TOLERANCE = 1.0
 # explicit branch PROPORTIONALLY, using the SAME "relative-to-the-
 # reading" shape the default branch already uses, just with a wider
 # relative factor (2% vs the default branch's 0.1%): at FX scale the
-# widest window a design can hand itself is now ~22 pips (2% of 1.085)
-# instead of a full ~10 000-pip flat ceiling. `rtb.flow.validator.
+# widest window a design can hand itself is now ~217 pips (2% of 1.085
+# is 0.0217, and a EURUSD pip is 0.0001) instead of a full ~10 000-pip
+# flat ceiling.
+#
+# ARITHMETIC CORRECTED, audit finding R2-S2 (comment only -- the
+# constant below is deliberately UNCHANGED): the figure above read
+# "~22 pips" from the round-1 fix until it was measured, off by a
+# factor of 10. That stale figure was not a typo in isolation, it was
+# the reasoning this factor was CHOSEN by -- ~22 pips wants 0.2%, not
+# 2% -- so the shipped constant is 10x looser than its own
+# justification. Measured end to end: a design declaring
+# `condition_tolerances={"close": 0.02}` passes `rtb.flow.validator.
+# validate_strategy_design_for_registration()` and then VERIFIES a bar
+# 100 pips away from the reading its own acceptance example states.
+#
+# NOT corrected by editing the constant, on purpose. A single
+# proportional factor cannot serve both regimes this field exists for:
+# ~0.2% buys the intended ~22 pips at FX scale, ~3.7% buys the one RSI
+# unit the paragraph above calls the field's one purpose, and those are
+# 18x apart. Magnitude cannot pick the regime either -- USDJPY at
+# 150.25 and RSI at 70.0 are the same size, so any threshold that
+# routes RSI to the wide band routes a major FX pair there too. A real
+# fix needs the DESIGN to declare what kind of reading each
+# `conditions` key is, which is a schema change owing read-back
+# compatibility to already-registered designs (the R2-B lesson below).
+# Open finding, tracked, NOT closed here. `rtb.flow.validator.
 # validate_strategy_design_for_registration()` independently rejects an
 # out-of-scale explicit value at REGISTRATION time using this SAME
 # formula (design.md § B1+B2, "Where it is enforced -- both layers,

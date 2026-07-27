@@ -113,6 +113,15 @@ __all__ = [
 # module-local-constant convention is kept anyway so a drift-guard test
 # can assert both copies stay numerically identical, mirroring the
 # existing `end`-sentinel drift test).
+#
+# Audit finding R2-S2 applies to `_CONDITION_MAX_RELATIVE_TOLERANCE`
+# below and is documented in full above `rtb.flow.semantics`'s copy of
+# it -- read that note before changing this value. In short: 2% grants
+# ~217 pips at FX scale, not the ~22 pips the reasoning that picked it
+# assumed, and the finding is open rather than fixed because no single
+# proportional factor serves both regimes the field exists for. The two
+# copies must move TOGETHER (the drift guard above), so a fix lands in
+# both files or in neither.
 _CONDITION_ABSOLUTE_TOLERANCE = 1e-6
 _CONDITION_MAX_RELATIVE_TOLERANCE = 0.02  # 2%
 _CONDITION_MAXIMUM_TOLERANCE = 1.0
