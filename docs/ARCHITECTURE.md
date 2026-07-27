@@ -36,13 +36,26 @@ mode MCP client) drives the tools; this codebase is the server side, and
 the real MetaEditor/backtest steps are gated. So a design can now go
 from `IDEA` all the way to `APPROVED_FOR_DEMO`.
 
-**Still deferred (documented forward constraints):** **tick data pinned
-per campaign** (a campaign's backtests always replay against the exact
-tick dataset it started with, not a moving/latest dataset — still no
-tooling built, documented as a forward constraint per the Phase 1
-proposal); and the gated real-terminal E2E runs (see `docs/ROADMAP.md`
-"Standing follow-ups"). RTB-Flow is otherwise COMPLETE (Slices 1-5,
-including the generation-memory anti-repetition fingerprint).
+**Tick-data pinning is now BUILT** (SDD change
+`campaign-tick-data-pinning`, migration 020): `rtb.tester.tickdata`
+content-addresses the price-cache files a declared terminal data
+directory holds for a symbol (a deterministic, canonical JSON snapshot
++ sha256), and `CampaignTickDatasetRepository.put_once()` pins it
+write-once per `(campaign, symbol)` — the same write-once-per-campaign
+shape `campaign_robustness_configs` (migration 013) already established.
+This is an ATTESTATION, not a lock: it proves the bytes a campaign
+replays against are the bytes it started with, or it refuses; it cannot
+stop MT5 from re-downloading or revising its own price caches, and
+nothing here makes the underlying `bases/` tree immutable. The seam is
+opt-in at the driver (`run_candidate_pipeline(tick_pin_terminal_dir=...)`,
+`None` by default — byte-for-byte today's behaviour when omitted), for
+the same reason the `tracking` seam is: no campaign-creation-time
+declared terminal-data-directory source exists yet.
+
+**Still deferred:** the gated real-terminal E2E runs (see
+`docs/ROADMAP.md` "Standing follow-ups"). RTB-Flow is otherwise COMPLETE
+(Slices 1-5, including the generation-memory anti-repetition
+fingerprint).
 
 ### System B — user-controlled demo/real trading
 
@@ -66,7 +79,7 @@ Both systems read from MT5 terminals directly (`MetaTrader5` package,
 account/market state — reads go to the terminal itself. Persistence for
 research artifacts is the SQLite store `rtb.storage` (Phase 3+, stdlib
 `sqlite3` only — WAL, foreign keys, append-only `PRAGMA user_version`
-migrations, currently at `user_version` **19**; see `docs/ROADMAP.md`
+migrations, currently at `user_version` **20**; see `docs/ROADMAP.md`
 for the per-migration ledger), with deterministic deal analytics in
 `rtb.analytics`. It persists research artifacts (strategies, candidates,
 backtests, robustness evidence, approved packages, audit results), never
