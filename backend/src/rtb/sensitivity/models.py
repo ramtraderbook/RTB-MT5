@@ -21,11 +21,11 @@ is the minimum `net_profit` across every point, baseline included.
 from __future__ import annotations
 
 import json
-import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 
 from rtb.sensitivity.errors import GridSpecError
+from rtb.serialization import sanitize_non_finite
 
 __all__ = [
     "GridPoint",
@@ -33,31 +33,6 @@ __all__ = [
     "SensitivityResult",
     "build_sensitivity_result",
 ]
-
-
-# TODO(Judgment Day Phase-9 audit round 2, item RC2/NICE-optional): this
-# helper is byte-identical across 6 modules (this file, campaign/
-# walk_forward_gate.py, campaign/sensitivity_gate.py, campaign/
-# optimization_gate.py, optimization/models.py, robustness/models.py). Left
-# as local per-module duplication, matching this codebase's existing
-# convention of duplicating small helpers across layer boundaries (e.g.
-# compile.py's own copy of guard.py's realpath confinement check) rather
-# than introducing a new shared leaf module at this stage.
-def _sanitize_non_finite(value: object) -> object:
-    """Recursively replace any non-finite (NaN/inf) float, anywhere in a
-    JSON-serializable value (nested dicts/lists), with `None` (Judgment
-    Day Phase-9 audit round 2, item CF2, mirroring `rtb.optimization.
-    models.OptimizationResult.to_json()`'s identical treatment) -- used
-    before `to_json()`'s own `json.dumps(..., allow_nan=False)` call
-    below, so that flag is a fail-loud tripwire that can never actually
-    fire in normal operation."""
-    if isinstance(value, float):
-        return value if math.isfinite(value) else None
-    if isinstance(value, dict):
-        return {key: _sanitize_non_finite(v) for key, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_sanitize_non_finite(v) for v in value]
-    return value
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,7 +135,7 @@ class SensitivityResult:
         normal operation -- a fail-loud tripwire, never a live raise
         path that could break a caller's own error-handling contract."""
         return json.dumps(
-            _sanitize_non_finite(self.to_dict()), allow_nan=False, separators=(",", ":")
+            sanitize_non_finite(self.to_dict()), allow_nan=False, separators=(",", ":")
         )
 
 

@@ -158,7 +158,6 @@ failures.
 from __future__ import annotations
 
 import json
-import math
 import sqlite3
 from collections.abc import Callable
 
@@ -173,6 +172,7 @@ from rtb.campaign.errors import (
 from rtb.campaign.limits import CampaignUsage, enforce_campaign_limits
 from rtb.campaign.robustness_config_store import canonical_config_json
 from rtb.campaign.states import CANDIDATE_TRANSITIONS, CampaignState, CandidateState
+from rtb.serialization import sanitize_non_finite
 from rtb.storage.campaigns import (
     Campaign,
     CampaignRobustnessConfigRepository,
@@ -635,36 +635,11 @@ def evaluate_walk_forward_gate(
     )
 
 
-# TODO(Judgment Day Phase-9 audit round 2, item RC2/NICE-optional): this
-# helper is byte-identical across 6 modules (this file, sensitivity_gate.py,
-# optimization_gate.py, optimization/models.py, sensitivity/models.py,
-# robustness/models.py). Left as local per-module duplication, matching
-# this codebase's existing convention of duplicating small helpers across
-# layer boundaries (e.g. compile.py's own copy of guard.py's realpath
-# confinement check) rather than introducing a new shared leaf module at
-# this stage.
-def _sanitize_non_finite(value: object) -> object:
-    """Recursively replace any non-finite (NaN/inf) float, anywhere in a
-    JSON-serializable value (nested dicts/lists), with `None` (Judgment
-    Day Phase-9 audit round 2, item RC2, mirroring the identical helper
-    in `rtb.campaign.optimization_gate`/`sensitivity_gate`) -- used
-    before every `json.dumps(..., allow_nan=False)` call below, so that
-    flag is a fail-loud tripwire that can never actually fire in normal
-    operation."""
-    if isinstance(value, float):
-        return value if math.isfinite(value) else None
-    if isinstance(value, dict):
-        return {key: _sanitize_non_finite(v) for key, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_sanitize_non_finite(v) for v in value]
-    return value
-
-
 def _fold_windows_json(result: WalkForwardResult) -> str:
     # `FoldWindow.to_dict()` carries no float fields today (`index`/
     # `from_date`/`to_date` only) -- sanitized anyway for defense-in-
     # depth consistency with `_fold_metrics_json()` below (item RC2).
-    sanitized = [_sanitize_non_finite(window.to_dict()) for window in result.fold_windows]
+    sanitized = [sanitize_non_finite(window.to_dict()) for window in result.fold_windows]
     return json.dumps(sanitized, allow_nan=False, separators=(",", ":"))
 
 
@@ -677,5 +652,5 @@ def _fold_metrics_json(result: WalkForwardResult) -> str:
     # a corrupted/degenerate fold metric would otherwise persist a bare
     # `NaN`/`Infinity` token (invalid strict JSON) with default
     # `allow_nan=True`.
-    sanitized = [_sanitize_non_finite(fold.to_dict()) for fold in result.fold_results]
+    sanitized = [sanitize_non_finite(fold.to_dict()) for fold in result.fold_results]
     return json.dumps(sanitized, allow_nan=False, separators=(",", ":"))
