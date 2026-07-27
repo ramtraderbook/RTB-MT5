@@ -66,11 +66,23 @@ Both systems read from MT5 terminals directly (`MetaTrader5` package,
 account/market state — reads go to the terminal itself. Persistence for
 research artifacts is the SQLite store `rtb.storage` (Phase 3+, stdlib
 `sqlite3` only — WAL, foreign keys, append-only `PRAGMA user_version`
-migrations, currently at `user_version` **18**; see `docs/ROADMAP.md`
+migrations, currently at `user_version` **19**; see `docs/ROADMAP.md`
 for the per-migration ledger), with deterministic deal analytics in
 `rtb.analytics`. It persists research artifacts (strategies, candidates,
 backtests, robustness evidence, approved packages, audit results), never
 a mirror of live terminal state.
+
+`user_version` alone says which migrations a database CLAIMS to have
+traversed, not which bytes actually ran against it. Migration 019 (audit
+finding R2-C7) therefore adds a write-once `schema_migrations` ledger
+recording each migration's script and canonical-schema hashes, written
+inside the same transaction as the migration it attests, so the two
+cannot diverge. Databases predating it adopt by schema equivalence —
+which proves the schema matches what this codebase would produce, and
+proves nothing about execution history; the ledger's CHECK constraints
+enforce that distinction structurally rather than asserting it in a
+comment. `rtb.storage.attestation.verify_migration_attestation()` is the
+explicit audit call and is never reached from `db.connect()`.
 
 ### Terminal isolation
 

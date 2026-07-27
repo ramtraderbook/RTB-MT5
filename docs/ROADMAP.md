@@ -694,17 +694,20 @@ before.
 
 ## Post-phase security-hardening rounds — migrations 011-014  ✅
 
-> **Doc-vs-code reconciliation (2026-07-23).** The phase narratives above
-> document the schema only through **migration 010** (Phase 9b). The
-> shipped `backend/src/rtb/storage/schema.py` is at `user_version` **18**:
+> **Doc-vs-code reconciliation (updated 2026-07-27).** The phase
+> narratives above document the schema only through **migration 010**
+> (Phase 9b). The shipped `backend/src/rtb/storage/schema.py` is at
+> `user_version` **19**:
 > four additional additive migrations (011-014) landed as post-hoc
 > audit-hardening **fix branches**, then RTB-Flow added **015**
 > (`strategy_designs`, SDD change `rtb-flow-generation-front`), **016**
 > (minting-integrity hardening) and **017** (`strategy_designs.fingerprint`,
-> Slice 5), and a further audit round added **018** — a dedicated
+> Slice 5), a further audit round added **018** — a dedicated
 > `strategy_designs_fingerprint_immutable` write-once trigger, closing the
 > DRAFTED-window gap where migration 017's own comment wrongly claimed the
-> column already inherited `design_json`'s protection profile. The
+> column already inherited `design_json`'s protection profile — and audit
+> finding **R2-C7** added **019**, the `schema_migrations` attestation
+> ledger (SDD change `rtb-storage-migration-attestation`). The
 > hardening ones are fix branches (not full SDD changes), so they have NO
 > folder under
 > `openspec/changes/archive/`. They are byte-additive (001-010 remain
@@ -726,6 +729,63 @@ guard (009), the campaign/evidence graph is now append-only and
 bidirectionally forge-resistant at every edge up to `APPROVED_FOR_DEMO`
 — even against a foreign raw connection with `foreign_keys`/
 `recursive_triggers` OFF.
+
+### Migration 019 — the attestation ledger (audit finding R2-C7)  ✅
+
+Tracked as SDD change `rtb-storage-migration-attestation`. Every guard
+above is enforced by DDL, and `apply_migrations()` decided which DDL had
+run by reading `PRAGMA user_version` and nothing else. A database
+reporting version 18 therefore ASSERTED it had traversed migrations
+1..18, while nothing attested that the bytes executed were the ones this
+codebase defines — a hand-edited schema, a partially-applied migration
+whose version was set anyway, or a database produced by a different
+revision of `MIGRATIONS` were all indistinguishable from a correct one.
+
+| Mig. | `user_version` | Origin | What it adds |
+|---|---|---|---|
+| **019** | 18→19 | SDD change `rtb-storage-migration-attestation` (audit finding R2-C7) | New STRICT write-once table `schema_migrations(version PK, script_sha256, schema_sha256, applied_at_utc, source)` + its `no_update`/`no_delete` triggers. The ledger row for a migration is written INSIDE that migration's own `BEGIN IMMEDIATE...COMMIT` script, so a migration can never commit without its row nor a row without its migration. Two structural CHECKs carry the bootstrap honesty: `(source='executed') = (version>=19)` makes it impossible for any row below 19 to claim execution, and `(source<>'blessed' OR version=18)` pins the acknowledged-drift marker to the adoption boundary. |
+
+**Adoption, and what the ledger does NOT prove.** An existing database
+cannot have its execution history reconstructed — that information is
+simply gone. So rows 1..18 are backfilled from SCHEMA EQUIVALENCE: the
+adoption path replays migrations 1..18 in memory, compares canonical
+`sqlite_master` hashes against the live database, and on a match records
+the lineage. Those rows attest that the schema MATCHES what the codebase
+would have produced; they attest nothing about what actually ran. Row 019
+is self-reported. Both facts are enforced by the CHECKs above rather than
+left to comments, precisely because a comment claiming a protection the
+schema did not have is what produced migration 018.
+
+On a mismatch the adoption path raises `SchemaAttestationMismatchError`
+BEFORE constructing any SQL — `user_version` stays at 18, the ledger
+table is never created, no other table is touched. The operator override
+is an explicit `apply_migrations(conn, adopt_mismatched_schema=True)`
+call argument, never ambient configuration, and `db.connect()` does not
+expose it; it records row 18 as `'blessed'` with the OBSERVED live hash
+so a degraded genesis stays visible instead of blending in.
+
+**External trust root.** `_script_sha256()` is byte-identical to the rule
+the pre-existing golden pins already use
+(`test_storage_schema_migration_006.py::_sha256`), so ledger rows 1-6
+cross-check against `_MIGRATION_00N_GOLDEN_SHA256` constants maintained
+independently of this change. The ledger is tamper-EVIDENT, not
+tamper-proof: a writer with full database access can rewrite it too.
+
+`rtb.storage.attestation.verify_migration_attestation(conn)` is the
+explicit audit entry point — never invoked from `db.connect()`, so it
+costs nothing on the process-start path. Four distinguishable outcomes:
+`verified`; `verified-blessed-genesis` (the live schema matches the
+deviation recorded at adoption, not merely "a blessed row exists");
+`ledger-absent-pre-019`, reported as its own state rather than conflated
+with success; and a raise for any unexplained disagreement. That raise is
+DETECTION, not prevention — whatever produced it already committed.
+
+> **Open item.** `_canonical_schema_sha256_after()` assumes each
+> migration's DDL is additive with respect to the replayed prior schema.
+> That is documented at the helper but NOT guarded at runtime. A future
+> `ALTER TABLE ... ADD COLUMN` migration (migration 017's own shape)
+> would record a wrong `schema_sha256` into an immutable row. Extend the
+> helper before adding such a migration.
 
 > **Open item (bookkeeping):** these four rounds shipped as fix branches
 > without retroactive SDD `openspec/changes/` folders. Reconstructing
@@ -766,6 +826,79 @@ round 2 hardened schema/minting integrity — adding **migration 016**
 layer, closing a real attack where mutating a DRAFTED design *before*
 `freeze_and_mint` reads it could silently disarm semantic verification).
 All findings were fixed to green before Slice 5 built on top.
+
+### Declared condition scales (audit finding R2-S2)  ⚠️ shipped, two items escalated
+
+Tracked as SDD change `rtb-flow-condition-scale-declaration`, delivered
+as two chained slices (schema, then enforcement).
+
+The semantic evaluator bounds a design-declared `condition_tolerances`
+value by a ceiling. That ceiling used to be one proportional factor,
+`_CONDITION_MAX_RELATIVE_TOLERANCE = 0.02`, whose justifying comment
+claimed it granted "~22 pips" at FX scale. Recomputed in domain units:
+`0.02 x 1.085 = 0.0217`, and a EURUSD pip is `0.0001`, so it granted
+**~217 pips** — ten times the figure the reasoning that chose it assumed.
+Measured end to end, a design declaring `condition_tolerances={"close":
+0.02}` passed registration and the evaluator then returned `VERIFIED` for
+a bar at 1.095 against an acceptance example stating 1.085. A 100-pip
+miss counted as supporting evidence.
+
+Correcting the constant was not enough, and neither was any magnitude
+heuristic:
+
+- One factor cannot serve both regimes the field exists for. ~0.2% buys
+  the intended ~22 pips at FX scale; ~3.7% buys the "one RSI unit at
+  27.0" the field's own documentation calls its one purpose. They are 18x
+  apart.
+- Banding by reading magnitude was modelled and **refuted**: USDJPY at
+  150.25 and RSI at 70.0 are the same size, so any threshold that routes
+  an oscillator to the wide band routes a major FX pair there too. A
+  reading's magnitude is an accident of its quote unit, not a proxy for
+  the precision it requires.
+
+So the discriminator moved into the design. Optional
+`AcceptanceExample.condition_scales` maps each condition key to `price`
+(0.2% relative — 21.7 pips on EURUSD, 30.05 on USDJPY, 120 on BTCUSD; all
+exactly 0.2%, unit-invariant, and deliberately WITHOUT an absolute outer
+clamp, which would reintroduce the quote-unit accident) | `indicator`
+(flat 1.0 — oscillator precision is absolute, so RSI 27 and RSI 70 get
+the same window) | `zero_centered` (flat 0.1, reusing the existing R2-C
+near-zero constant). An UNDECLARED key fails closed to the strict price
+grade. `StrategyDesign.schema_version` widened to `Literal[1, 2]`;
+registration requires `2` when any example declares scales.
+
+Read-back safety follows the R2-B rule: the field is optional, its
+consistency rules fire only when present, and the tightened checks live
+in `validate_strategy_design_for_registration()` alone, so no stored
+`design_json` becomes unconstructible. `semantics.py` and `validator.py`
+keep mirrored copies (they must not import each other) and a drift guard
+now sweeps the ceiling FUNCTIONALLY across every scale x reading pair,
+not just constant equality.
+
+> **Escalated — two items shipped as documented, not fixed.** Judgment
+> Day (two blind judges, the applying model excluded) returned
+> ESCALATED on this change.
+>
+> 1. `_INDICATOR_SCALE_CEILING` is a flat `1.0` that never consults the
+>    reading. The judges split on severity (one CRITICAL, one WARNING),
+>    which is why this is a maintainer decision rather than a fix round.
+>    An HONEST `indicator` declaration on any oscillator outside the
+>    0-100 family — a normalised 0-1 stochastic, a correlation in
+>    [-1,1] — buys a window wider than the reading's whole range.
+>    Bounding it by magnitude is the very heuristic this change rejects.
+> 2. The change's monotonicity claim was incomplete. `* -> REFUTED`
+>    cannot happen — that half holds and is the safety-relevant one. But
+>    `REFUTED -> VERIFIED` CAN, when the stricter clamp drops the
+>    CONTRADICTING bar from a multi-bar match set, so a stored design
+>    that previously could not mint now can. Corrected in place at
+>    `TestNoNewRefutedMonotonicity`; whether the behaviour itself is
+>    right is undecided.
+>
+> Also confirmed by both judges, minor: the "fails closed to the strict
+> price grade" wording is false below `_ZERO_SCALE_THRESHOLD`, where an
+> undeclared key receives `0.1` while a declared `price` key receives
+> `1e-6`; and a declared scale is inert on the default branch, so
+> declaring a scale without an explicit tolerance has no effect.
 
 End-to-end (with fakes; real path gated): an operator registers a design →
 authors MQL5 (`write_project_file`) → `compile_project` → `run_static_checks`/

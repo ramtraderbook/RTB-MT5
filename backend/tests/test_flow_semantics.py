@@ -1073,10 +1073,41 @@ class TestNoNewRefutedMonotonicity:
     matching-bar set (never grow it), and `ExampleVerdict.REFUTED`
     requires a MATCHING bar that contradicts the expectation -- a
     subset of the old matches cannot contain a contradicting bar the
-    superset itself lacked. The only legal transitions are `VERIFIED ->
-    NOT_OBSERVED` (design's overall outcome becomes `INCONCLUSIVE`) and
-    `REFUTED -> NOT_OBSERVED`; `* -> REFUTED` never happens as a result
-    of this change alone."""
+    superset itself lacked. So `* -> REFUTED` never happens as a result
+    of this change alone. That half is the safety-relevant one and it
+    holds.
+
+    CORRECTED (Judgment Day on this change, round 1, confirmed
+    independently by both judges): this docstring previously went on to
+    claim "the only legal transitions are `VERIFIED -> NOT_OBSERVED`
+    and `REFUTED -> NOT_OBSERVED`". That enumeration is INCOMPLETE.
+    Shrinking the match set can also drop the CONTRADICTING bar while
+    leaving an agreeing one, which maps `{contradicting, agreeing} ->
+    {agreeing}`, i.e. `REFUTED -> VERIFIED`.
+
+    Counterexample (both judges reached the same one): a stored
+    `schema_version` 1 design with no `condition_scales`,
+    `conditions={"close": 1.085}`, `condition_tolerances={"close":
+    0.02}`, `expected_long_signal=True`, evaluated against TWO bars --
+    A at 1.0950 signalling SHORT and B at 1.0855 signalling LONG. Under
+    the retired 0.0217 ceiling both bars matched, so the contradicting
+    bar A produced `REFUTED`. Under the current 0.00217 ceiling only B
+    matches, and the verdict is `VERIFIED`. `rtb.flow.verification`'s
+    mint gate rejects only REFUTED/INCONCLUSIVE/NOT_APPLICABLE, so a
+    stored design that could NOT mint before this change now can.
+
+    Whether that is a defect or the intended consequence of an honest
+    ceiling is an OPEN question escalated to the maintainer, not
+    settled here: a bar 100 pips from the stated reading arguably
+    should not count as evidence for OR against the claim, in which
+    case dropping it from both roles is correct. What is NOT arguable
+    is that the previous wording asserted a guarantee the code does not
+    provide, and was used to justify the change's safety.
+
+    The tests below pin the `* -> REFUTED` half only. The multi-bar
+    `REFUTED -> VERIFIED` transition is deliberately left UNPINNED
+    until that decision is made -- pinning it now would freeze either
+    answer by accident."""
 
     def test_previously_verified_design_never_becomes_refuted_under_the_new_ceiling(self) -> None:
         """A design registered under the OLD flat-2% regime with

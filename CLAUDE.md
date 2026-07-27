@@ -125,15 +125,92 @@ field on `register_strategy_design`; it never blocks. Two post-slice
 verification-pipeline bypasses; round 2: schema/minting integrity, adding
 migration 016's `design_json`/`created_at` write-once triggers).
 
-The SQLite schema is at `PRAGMA user_version` **18** (001-014 hardening
+**Audit batch R2 — closed (2026-07-26/27).** Four findings from an
+external review round were dated against `main` before any work started:
+each was reproduced with a purpose-written control run against BOTH the
+pre-fix commit and `main`, which separates a finding that was never real
+from one that was real and is already closed. **R2-S1** (macro-indirected
+`#include` invisible to the static scanner) and **R2-S3** (a negative lot
+accepted when a `fixed_cash_risk` design declared no lot bounds) were
+both real and both ALREADY closed by commit `ae23b82d`; the report simply
+predated it. No code changed for either. The other two were live and are
+now closed by two SDD changes:
+
+- **`rtb-flow-condition-scale-declaration`** (R2-S2). The explicit
+  `condition_tolerances` ceiling was a single proportional factor, and
+  its justifying comment was off by 10x — it claimed ~22 pips at EURUSD
+  scale for a window that actually granted ~217, letting a registrable
+  design VERIFY a bar 100 pips from its own acceptance example. A single
+  factor cannot serve both regimes the field exists for (~0.2% for FX,
+  ~3.7% for one RSI unit), and magnitude cannot pick between them —
+  USDJPY at 150.25 and RSI at 70.0 are the same size. So the scale is now
+  DECLARED, not inferred: optional `AcceptanceExample.condition_scales`
+  maps each condition key to `price` (0.2% relative, unit-invariant) |
+  `indicator` (flat 1.0) | `zero_centered` (flat 0.1); an UNDECLARED key
+  fails closed to the strict price grade. `StrategyDesign.schema_version`
+  widened to `Literal[1, 2]`; registration requires `2` when any example
+  declares scales. Admission-only — no stored design becomes
+  unconstructible or newly refuted on read-back.
+- **`rtb-storage-migration-attestation`** (R2-C7). `apply_migrations()`
+  gated on `PRAGMA user_version` alone, so a database reporting version N
+  asserted it had traversed 1..N while nothing attested the bytes
+  executed were the ones this codebase defines. **Migration 019** adds a
+  write-once `schema_migrations` ledger recording per-migration
+  `script_sha256` and `schema_sha256`, written INSIDE the same
+  transaction as the migration it attests. Existing databases adopt via
+  verify-then-adopt; a schema mismatch is refused with zero mutation
+  unless the caller passes an explicit `adopt_mismatched_schema=True`,
+  which records the genesis as `'blessed'` so degraded attestation stays
+  visible. `rtb.storage.attestation.verify_migration_attestation()` is
+  the explicit audit entry point — never called from `db.connect()`.
+
+The ledger's trust root is EXTERNAL, not self-certifying: its script-hash
+rule is byte-identical to the golden pins already maintained in
+`test_storage_schema_migration_006.py`, so ledger rows 1-6 cross-check
+against constants kept independently of it. Bootstrap honesty is
+structural rather than documentary — the CHECK `(source='executed') =
+(version>=19)` makes it impossible for any row below 19 to claim
+execution. Rows 1..18 are backfilled from schema equivalence and attest
+NOTHING about execution history; 019's own row is self-reported.
+
+The SQLite schema is at `PRAGMA user_version` **19** (001-014 hardening
 ledger — see the ROADMAP's "Post-phase security-hardening rounds" — plus
 migration 015 `strategy_designs`, migration 016 minting/schema-integrity
-hardening, migration 017 the generation-memory fingerprint column, and
+hardening, migration 017 the generation-memory fingerprint column,
 migration 018 (change `rtb-flow-schema-minting-hardening`) a dedicated
 write-once trigger for `strategy_designs.fingerprint`, closing a gap
 where migration 017's own comment claimed a protection the column did
-not actually have during the DRAFTED window). Remaining across the whole
-program: the gated real-terminal E2E runs (a hedging account for
-opposing-position classification, a real `audit_readonly` demo terminal
-for System B, and RTB-Flow's own gated MetaEditor/backtest E2E) and
-tick-data pinning.
+not actually have during the DRAFTED window, and migration 019 the
+`schema_migrations` attestation ledger above).
+
+Remaining across the whole program: the gated real-terminal E2E runs (a
+hedging account for opposing-position classification, a real
+`audit_readonly` demo terminal for System B, and RTB-Flow's own gated
+MetaEditor/backtest E2E) and tick-data pinning.
+
+**Open, escalated — decide before building on these.** Judgment Day (two
+blind judges, the applying model excluded from the panel) ran on both
+changes. R2-C7 came back APPROVED after two bounded fix rounds. R2-S2
+came back **ESCALATED**, on two points that are documented, not fixed:
+
+1. `_INDICATOR_SCALE_CEILING` is a flat `1.0` that never consults the
+   reading (`semantics.py`, mirrored in `validator.py`). The judges split
+   on severity — one CRITICAL, one WARNING — which is itself why it is
+   escalated rather than decided. An HONEST `indicator` declaration on
+   any oscillator outside the 0-100 family (a normalised 0-1 stochastic,
+   a correlation in [-1,1]) buys a window wider than the reading's entire
+   range. Bounding it by magnitude is the heuristic this change exists to
+   reject, so the fix is a design decision.
+2. The monotonicity claim in `TestNoNewRefutedMonotonicity` was
+   incomplete and is now corrected in place: `* -> REFUTED` cannot happen
+   (the safety-relevant half holds), but `REFUTED -> VERIFIED` CAN, via
+   multi-bar evidence where the stricter clamp drops the contradicting
+   bar. A stored design that could not mint before this change now can.
+   Whether that is a defect or the honest consequence of a tighter
+   ceiling is undecided.
+
+Also open: `_canonical_schema_sha256_after()` assumes migrations are
+additive with respect to the replayed prior schema. It is documented but
+NOT guarded at runtime, and a future `ALTER TABLE ... ADD COLUMN`
+migration would record a wrong `schema_sha256` into an immutable row.
+Extend that helper before adding such a migration.

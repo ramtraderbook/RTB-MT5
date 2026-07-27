@@ -66,7 +66,9 @@ The ledger row for version 019 MUST use `source='executed'` — implementation n
 
 ### Requirement: Explicit Verification Entry Point
 
-The system MUST provide `verify_migration_attestation(conn)`, callable only at migration completion or by explicit operator/audit request — never on plain connect, never from `apply_migrations()`. It MUST distinguish at least three outcomes, returned as a frozen `AttestationReport.verdict`: `'verified'` (every ledger row's `script_sha256` matches this codebase's current `MIGRATIONS` constants and the live schema's canonical hash equals a fresh in-memory replay of them); `'verified-blessed-genesis'` (identical checks pass, except the ledger carries an acknowledged `source='blessed'` row recording migration 019's one-shot adoption of a schema that permanently diverged from a clean replay); or `'ledger-absent-pre-019'` (the `schema_migrations` table does not exist and `PRAGMA user_version` is below 19 — a legitimate pre-ledger database never yet adopted). Any other disagreement (missing/extra ledger rows, a `script_sha256` no longer matching this codebase's constants, a live-vs-replay schema disagreement with no `'blessed'` row to explain it, or a `user_version >= 19` database with no ledger table at all) MUST raise a typed `MigrationLedgerMismatchError` instead of returning a report.
+The system MUST provide `verify_migration_attestation(conn)`, callable only at migration completion or by explicit operator/audit request — never on plain connect, never from `apply_migrations()`. It MUST distinguish at least three outcomes, returned as a frozen `AttestationReport.verdict`: `'verified'` (every ledger row's `script_sha256` matches this codebase's current `MIGRATIONS` constants and the live schema's canonical hash equals a fresh in-memory replay of them); `'verified-blessed-genesis'` (every `script_sha256` check passes AND the live schema's canonical hash equals the expectation RECORDED IN THE LEDGER at adoption time — the deviation the `source='blessed'` row acknowledges — even though it necessarily differs from a clean replay); or `'ledger-absent-pre-019'` (the `schema_migrations` table does not exist and `PRAGMA user_version` is below 19 — a legitimate pre-ledger database never yet adopted). Any other disagreement (missing/extra ledger rows, a `script_sha256` no longer matching this codebase's constants, a live schema matching NEITHER a fresh replay NOR the recorded expectation, or a `user_version >= 19` database with no ledger table at all) MUST raise a typed `MigrationLedgerMismatchError` instead of returning a report.
+
+A blessed genesis MUST excuse only the SPECIFIC deviation recorded when it was adopted, never an arbitrary later one. Deciding the verdict from the mere PRESENCE of a `source='blessed'` row is explicitly forbidden: it would make every blessed database permanently blind to post-adoption tampering, which is the defect Judgment Day round 1 confirmed as CRITICAL on this change's first implementation.
 
 #### Scenario: clean attestation reports match
 
@@ -76,13 +78,19 @@ The system MUST provide `verify_migration_attestation(conn)`, callable only at m
 
 #### Scenario: blessed genesis is reported distinctly, never conflated with a clean match
 
-- GIVEN a database adopted via `apply_migrations(conn, adopt_mismatched_schema=True)`, whose ledger carries a `source='blessed'` row
+- GIVEN a database adopted via `apply_migrations(conn, adopt_mismatched_schema=True)`, whose ledger carries a `source='blessed'` row, and whose live schema still equals the expectation recorded at adoption
 - WHEN `verify_migration_attestation(conn)` runs
 - THEN it returns an `AttestationReport` with `verdict='verified-blessed-genesis'`, distinguishable from `'verified'`
 
+#### Scenario: a blessed database is NOT excused for later tampering
+
+- GIVEN the same blessed database, subsequently altered — for example `DROP TRIGGER strategy_designs_fingerprint_immutable` — so its live schema no longer equals the recorded expectation
+- WHEN `verify_migration_attestation(conn)` runs
+- THEN it raises `MigrationLedgerMismatchError`, exactly as the same alteration on a non-blessed database would; the blessed row excuses the acknowledged genesis deviation only
+
 #### Scenario: mismatch is reported, not silently accepted
 
-- GIVEN a database with a ledger row whose recorded `script_sha256` no longer matches the current codebase, or a live schema hash that disagrees with a fresh replay with no `'blessed'` row to explain it
+- GIVEN a database with a ledger row whose recorded `script_sha256` no longer matches the current codebase, or a live schema hash matching neither a fresh replay nor the expectation recorded in the ledger
 - WHEN `verify_migration_attestation(conn)` runs
 - THEN it raises `MigrationLedgerMismatchError` identifying the disagreement — POST-COMMIT detection: the migration(s) that produced the mismatch already committed
 
