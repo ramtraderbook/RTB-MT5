@@ -51,6 +51,33 @@ member) AND at the runtime object graph (`ReadOnlyMT5Proxy` makes
 Python 3.14 (`.venv`); `.python-version` = 3.14 after cp314 wheels were
 confirmed. Close-out: 91 passed / 1 deselected (`mt5live`), ruff clean.
 
+**The `compile`/`backtest`/`optimize` MCP tools are DECLARATION-ONLY, and
+that is settled — not a pending item.** They register for `research` mode
+and return a fixed `not_implemented` result; they never reach a compiler,
+tester, or optimizer. This is easy to misread as Phase-1 wiring nobody
+ever finished, so state it plainly:
+
+- **The engines exist and are wired — elsewhere.** `rtb.tester.compile.
+  compile_ea()`, `rtb.tester.backtest.run_backtest()`, and
+  `rtb.optimization` are driven state-by-state by `rtb.orchestrator.
+  driver.run_candidate_pipeline()` (Phase 9a/9-front). System A is an
+  UNATTENDED factory, so its execution surface is that driver, not an
+  operator-driven tool protocol; exposing the same engines as MCP verbs
+  would add a second entry point into the campaign state machine that
+  bypasses the driver's gate chain.
+- **The operator-facing half already shipped under a different
+  capability.** `compile_project`/`run_smoke`/`run_semantic`
+  (`Capability.VERIFY_STRATEGY`, RTB-Flow slice 4b-ii) cover
+  design-scoped compilation and test runs. That change explicitly
+  considered and REJECTED overloading these three members instead —
+  `design-slice4b-ii.md` § "Why NOT wire the existing placeholders": no
+  1:1 fit exists (`OPTIMIZE` maps to nothing, `BACKTEST` would fan out to
+  two tools) and it would conflate two registration paths.
+- **Deleting them is a spec change, not a cleanup.** Spec
+  `terminal-permissions`, requirement "`research` Mode Declares
+  Compile/Backtest/Optimize, No Execution", scenario "research_01 has no
+  trade tool", asserts the three tools ARE registered.
+
 ## Phase 2 — Strategy Tester Runner  ✅
 
 Tracked as SDD change `phase-2-strategy-tester`
@@ -992,6 +1019,61 @@ E2E is gated and unexecuted, like the rest of the real-terminal paths.
 
 ### Standing follow-ups (all phases)
 
+- The `compile`/`backtest`/`optimize` MCP tools are **decided, not
+  pending** — declaration-only by design, with the real engines reached
+  through `rtb.orchestrator.driver` and the operator-facing half shipped
+  as the `VERIFY_STRATEGY` tools. Recorded in full under Phase 1 (PR5);
+  listed here because their inert `not_implemented` handlers read like an
+  unfinished item and have been raised as one. Deleting them would fail a
+  live `terminal-permissions` scenario.
+- **No MCP server process is shipped — one missing piece blocks it, and
+  one open question shapes it.** `rtb.mcp.RtbMcpServer` is a library
+  class: nothing under
+  `backend/src/` constructs it, there is no `__main__` or
+  `[project.scripts]` entry point for it, and the repo has no
+  `.mcp.json`. The only runnable entry point is `rtb.api.__main__`. So
+  RTB-Flow's "Model A — Claude Code drives the MCP tools" describes the
+  SERVER SIDE only. Same for `run_candidate_pipeline()`, which also has
+  no production call site (both verified by AST call-site analysis, not
+  by grep — the symbols appear in plenty of docstrings).
+
+  Most of the composition root is mechanical and already available:
+  `AuthoringWorkspace`/`VerificationWorkspace` are `(conn,
+  workspace_root, kernel_root)`, `rtb.tester.guard.approve()` mints the
+  `ApprovedTarget`, `rtb.flow.adapters.make_real_{compile,smoke,
+  diagnostic}_fn` build `VerificationDeps`, and `rtb.api.__main__` is a
+  working argparse entry-point pattern to mirror. **Two things are not,
+  and they are not the same kind of problem — item 1 is a hard blocker,
+  item 2 is a default nobody has chosen:**
+
+  1. **BLOCKER — `usage_fn` has no production implementation, anywhere.**
+     `VerificationContext.usage_fn` is a required
+     `Callable[[Campaign, StrategyDesign], CampaignUsage]` that
+     `rtb.flow.verification` calls at `verification.py:1042`, feeding
+     `enforce_campaign_limits` — the gate that decides when minting is
+     REFUSED. `CampaignUsage` is constructed **zero** times under
+     `backend/src/` and no function returns one; only tests build it,
+     from hand-picked literals. Its own docstring
+     (`campaign/limits.py:163-168`) says computing usage is "the
+     caller's (PR3/PR4 service and integration layer's)
+     responsibility" — and that integration layer was never built.
+     Deciding how `candidate_count`/`generation`/`optimization_passes`/
+     `elapsed_runtime_seconds`/`parameter_count`/`complexity_score` are
+     derived from the database is a policy decision, not plumbing: get
+     it wrong toward zero and the campaign limits silently never bite.
+  2. **OPEN QUESTION — the verify surface's backtest window is pinned at
+     server start.** `make_real_smoke_fn`/`make_real_diagnostic_fn` take
+     `symbol`/`period`/`from_date`/`to_date` as construction arguments,
+     but `VerificationContext.deps` is fixed for the server's whole
+     lifetime — so one launcher process serves exactly one window.
+     Mechanically this is just launcher arguments; what is missing is
+     only the DEFAULT, which nothing in the repo currently states. It
+     does not block a launcher, it just cannot be silently invented.
+
+  **Not scoped to any phase yet, and deliberately not started.** Item 1
+  must be answered before a launcher exists — a launcher cannot be
+  written without it, and answering it inside a plumbing change is
+  exactly how a limit gate becomes inert.
 - First real-terminal validation **done (2026-07-20)**: the full
   approve→compile→backtest→parse chain PASSED against a real `research_01`
   terminal (`test_tester_e2e.py`, driven by `RtbSmokeTest.mq5`; 480

@@ -6,10 +6,12 @@ enum members. Every `Capability` a terminal's toolset grants maps to
 one specific, explicitly-written handler function that either calls a
 concrete read method on the read-only `mt5client` package (for
 `READ_ACCOUNT`/`READ_HISTORY`/`READ_MARKET`), or returns a declared
-"not implemented in Phase 1 / Phase 2" placeholder (for `COMPILE`/
-`BACKTEST`/`OPTIMIZE` — permission declarations only in this phase,
-per spec `terminal-permissions`; never wired to any compiler/tester/
-optimizer execution path).
+"not implemented" result (for `COMPILE`/`BACKTEST`/`OPTIMIZE` —
+permission declarations only, per spec `terminal-permissions`
+requirement "`research` Mode Declares Compile/Backtest/Optimize, No
+Execution"; never wired to any compiler/tester/optimizer execution
+path). See `_declaration_only_handler` for why that is a standing
+architectural decision rather than unfinished wiring.
 
 Safety wiring (adversarial risk-review requirement, and spec
 `mt5-readonly-client` requirement "MCP Server Skeleton Exposes Only
@@ -51,9 +53,9 @@ capability -> four tools). Fail-closed: a server whose granted
 capabilities include `AUTHOR_STRATEGY` but was constructed with
 `authoring_context=None` raises `AuthoringContextMissingError` at
 `__init__` time rather than silently registering zero authoring tools.
-The authoring handlers ignore `connection` exactly like the placeholder
-handlers -- the MT5 proxy and the authoring context are two disjoint,
-non-crossing capability paths.
+The authoring handlers ignore `connection` exactly like the
+declaration-only handlers -- the MT5 proxy and the authoring context are
+two disjoint, non-crossing capability paths.
 
 `verification_context` (change `rtb-flow-generation-front`, Slice 4b-ii,
 design-slice4b-ii.md § "The context-injection seam") is the SAME kind of
@@ -228,29 +230,65 @@ def _handle_read_market(
     )
 
 
-def _placeholder_handler(capability_name: str) -> _ToolHandler:
-    """Build a declared placeholder handler for a research-analysis
+def _declaration_only_handler(capability_name: str) -> _ToolHandler:
+    """Build the declaration-only handler for a research-analysis
     capability (`COMPILE`/`BACKTEST`/`OPTIMIZE`).
 
     Returns a fixed "not implemented" result — it never calls any
     compiler, tester, or optimizer, and never touches `connection` or
-    `connection.api`. Wiring these to a real execution path is deferred
-    to a later phase (see docs/ROADMAP.md; spec `terminal-permissions`,
-    requirement "research Mode Declares Compile/Backtest/Optimize, No
-    Execution").
+    `connection.api`.
+
+    NOT unfinished wiring, and NOT a Phase-1 leftover awaiting a later
+    phase — read this before "finishing" it. The compiler, tester, and
+    optimizer engines all EXIST and are wired; they are simply not
+    reachable through MCP, and that is the architecture:
+
+    - Execution lives in `rtb.tester.compile.compile_ea()`,
+      `rtb.tester.backtest.run_backtest()`, and `rtb.optimization`,
+      driven state-by-state by `rtb.orchestrator.driver.
+      run_candidate_pipeline()`. System A is an UNATTENDED factory; its
+      execution surface is that driver, not an operator-driven tool
+      protocol. Routing the same engines through an interactive MCP verb
+      would create a second, unsupervised entry point into the campaign
+      state machine that bypasses the driver's gate chain.
+    - The design-scoped compile/backtest activities that DO belong to an
+      operator are already on this MCP surface, under a different
+      capability: `compile_project`/`run_smoke`/`run_semantic`
+      (`Capability.VERIFY_STRATEGY`, `rtb.mcp.verification`). Change
+      `rtb-flow-generation-front` considered and REJECTED overloading
+      these three members to carry them — see
+      `openspec/changes/archive/2026-07-27-rtb-flow-generation-front/
+      design-slice4b-ii.md` § "Why NOT wire the existing placeholders":
+      no 1:1 fit exists (`run_static_checks` has no compile/backtest/
+      optimize semantics, `BACKTEST` would have to fan out to two tools,
+      `OPTIMIZE` maps to nothing), and the two registration paths
+      (one-capability-to-one-static-tool here vs. one-capability-to-many
+      through the per-server factory seam) would be conflated.
+
+    The members therefore stay REGISTERED and INERT. Registration is
+    required, not optional: spec `terminal-permissions`, requirement
+    "`research` Mode Declares Compile/Backtest/Optimize, No Execution",
+    scenario "research_01 has no trade tool" asserts these three tools
+    are present in a `research` registry. Deleting them fails that
+    scenario and needs a spec delta, not a code cleanup.
     """
 
     def _handler(
         connection: MT5Connection, arguments: dict[str, object]
     ) -> list[types.TextContent]:
-        del connection, arguments  # unused: placeholder never executes anything
+        del connection, arguments  # unused: this handler never executes anything
         return _text_result(
             {
                 "status": "not_implemented",
                 "message": (
-                    f"{capability_name} is not implemented in Phase 1 / Phase 2 — "
-                    "declared as a permission only; no compiler/tester/optimizer "
-                    "execution path exists yet."
+                    f"{capability_name} is a permission declaration only and is not "
+                    "implemented as an MCP tool, by design. The engine exists but is "
+                    "not exposed here: research compile/backtest/optimize execution "
+                    "runs through rtb.orchestrator.driver.run_candidate_pipeline() "
+                    "over rtb.tester / rtb.optimization. For operator-driven, "
+                    "design-scoped compilation and test runs use the "
+                    "VERIFY_STRATEGY tools (compile_project / run_smoke / "
+                    "run_semantic)."
                 ),
             }
         )
@@ -303,26 +341,38 @@ _CAPABILITY_TOOL_DEFINITIONS: MappingProxyType[Capability, _ToolDefinition] = Ma
     Capability.COMPILE: _ToolDefinition(
         tool=types.Tool(
             name="compile",
-            description="Compile a research strategy. Declared placeholder — not implemented yet.",
+            description=(
+                "Permission declaration only — not implemented as an MCP tool by "
+                "design. Research compilation runs through rtb.orchestrator.driver; "
+                "for design-scoped compilation use compile_project."
+            ),
             inputSchema={"type": "object", "properties": {}},
         ),
-        handler=_placeholder_handler("compile"),
+        handler=_declaration_only_handler("compile"),
     ),
     Capability.BACKTEST: _ToolDefinition(
         tool=types.Tool(
             name="backtest",
-            description="Run a strategy backtest. Declared placeholder — not implemented yet.",
+            description=(
+                "Permission declaration only — not implemented as an MCP tool by "
+                "design. Research backtests run through rtb.orchestrator.driver; "
+                "for design-scoped test runs use run_smoke / run_semantic."
+            ),
             inputSchema={"type": "object", "properties": {}},
         ),
-        handler=_placeholder_handler("backtest"),
+        handler=_declaration_only_handler("backtest"),
     ),
     Capability.OPTIMIZE: _ToolDefinition(
         tool=types.Tool(
             name="optimize",
-            description="Run a strategy optimization. Declared placeholder — not implemented yet.",
+            description=(
+                "Permission declaration only — not implemented as an MCP tool by "
+                "design. Research optimization runs through rtb.orchestrator.driver "
+                "over rtb.optimization; there is no design-scoped equivalent."
+            ),
             inputSchema={"type": "object", "properties": {}},
         ),
-        handler=_placeholder_handler("optimize"),
+        handler=_declaration_only_handler("optimize"),
     ),
 })
 

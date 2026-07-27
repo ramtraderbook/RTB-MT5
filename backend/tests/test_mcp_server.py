@@ -5,7 +5,7 @@ Exposes Only Read Tools" and spec `terminal-permissions` requirement
 "Trade Mutation Capability Is Structurally Absent, Not Flag-Disabled"
 for the MCP layer specifically: a server built for an `audit_readonly`
 terminal registers no trade tool, a `research` terminal registers its
-declared analysis-capability placeholders but still cannot place a live
+declaration-only analysis-capability tools but still cannot place a live
 trade, and the dispatch mechanism itself has no generic passthrough to
 `connection.api` that a crafted tool name could reach.
 """
@@ -112,7 +112,7 @@ class _CallCountingMT5Spy:
     """Wraps a `FakeMT5` double and counts every call actually made
     through it, regardless of which allowlisted method name is used.
 
-    Used to prove a placeholder handler (`compile`/`backtest`/
+    Used to prove a declaration-only handler (`compile`/`backtest`/
     `optimize`) makes ZERO calls on the underlying MT5 double — not just
     that its response text happens to say "not implemented". Forwarded
     through `MT5Connection` -> `ReadOnlyMT5Proxy` like any other injected
@@ -213,7 +213,7 @@ class TestAuditReadonlyServerRegistersOnlyReadTools:
         with pytest.raises(ToolNotFoundError, match=re.escape(trade_name)):
             server.dispatch(trade_name, {})
 
-    def test_no_analysis_placeholder_tool_registered_for_audit_readonly(self, fake_mt5) -> None:
+    def test_no_analysis_capability_tool_registered_for_audit_readonly(self, fake_mt5) -> None:
         cfg = _terminal_config(Mode.AUDIT_READONLY, "darwinex_demo")
         server = RtbMcpServer(cfg, _connected(fake_mt5))
 
@@ -303,13 +303,18 @@ class TestNoGenericDispatchEntryPoint:
         )
 
 
-class TestResearchServerRegistersPlaceholdersButNoTrade:
+class TestResearchServerRegistersDeclarationOnlyToolsButNoTrade:
     """Spec scenario: research mode also cannot place live trades — the
     analysis-capability tools (compile/backtest/optimize) register as
-    declared placeholders, not wired to any execution, and no trade tool
-    is ever reachable."""
+    declaration-only members, not wired to any execution, and no trade
+    tool is ever reachable.
 
-    def test_research_server_registers_read_and_placeholder_tools(
+    "Declaration-only" is the settled architecture, not pending wiring:
+    the engines are reached through `rtb.orchestrator.driver` and the
+    operator-facing half through the `VERIFY_STRATEGY` tools. See
+    `_declaration_only_handler` in `rtb.mcp.server`."""
+
+    def test_research_server_registers_read_and_declaration_only_tools(
         self, fake_mt5, authoring_context, verification_context
     ) -> None:
         cfg = _terminal_config(Mode.RESEARCH, "research_01")
@@ -339,7 +344,7 @@ class TestResearchServerRegistersPlaceholdersButNoTrade:
             "freeze_and_mint",
         }
 
-    def test_placeholder_tools_return_not_implemented_and_do_not_execute(
+    def test_declaration_only_tools_return_not_implemented_and_do_not_execute(
         self, fake_mt5, authoring_context, verification_context
     ) -> None:
         cfg = _terminal_config(Mode.RESEARCH, "research_02")
@@ -353,7 +358,7 @@ class TestResearchServerRegistersPlaceholdersButNoTrade:
 
         # `_connected()` already called `initialize()` once during
         # `connect()` — capture that baseline so the per-tool assertion
-        # below proves each placeholder handler makes ZERO *further*
+        # below proves each declaration-only handler makes ZERO *further*
         # calls on the underlying fake (any method, not just
         # initialize/shutdown), making the "do_not_execute" half of this
         # test's name real instead of only checking response text.

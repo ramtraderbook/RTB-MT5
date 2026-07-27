@@ -17,7 +17,7 @@ member) -- schemas plus handler closures shaped
 `.workspace_root`, `.kernel_root`, `ctx.now_fn()` -- no dynamic-
 attribute-lookup builtin, no callable-object attribute-getter from the
 standard `operator` module), mirroring `rtb.mcp.server`'s own
-placeholder handlers' discipline of ignoring the MT5 connection
+declaration-only handlers' discipline of ignoring the MT5 connection
 entirely.
 
 Every `FlowError`/`pydantic.ValidationError` the delegated
