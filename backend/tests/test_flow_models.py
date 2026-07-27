@@ -1045,6 +1045,35 @@ class TestExplicitDomainConditionScaleMembers:
         }
 
 
+class TestConditionScaleDocstringRoutesUnboundedReadings:
+    """Change `rtb-flow-earned-ceiling-and-evidence-floor` (design.md §
+    "Decision 3 (F3)"), tasks.md 3.1, 5.7: `ConditionScale`'s docstring
+    states where an UNBOUNDED reading belongs, and states explicitly that
+    no member is added for an unbounded oscillator (CCI, the MACD line).
+    Asserts the ROUTING WORDS are present, not the whole prose, mirroring
+    this codebase's own `__doc__`-normalisation convention (`test_storage_
+    attestation.py`'s `MigrationLedgerMismatchError.__doc__` pattern)."""
+
+    def _normalized_docstring(self) -> str:
+        return " ".join((ConditionScale.__doc__ or "").split())
+
+    def test_docstring_routes_unbounded_readings_away_from_zero_to_price(self) -> None:
+        docstring = self._normalized_docstring()
+        assert "price" in docstring
+        assert "stays away from zero" in docstring
+
+    def test_docstring_routes_unbounded_readings_crossing_zero_to_zero_centered(self) -> None:
+        docstring = self._normalized_docstring()
+        assert "zero_centered" in docstring
+        assert "crosses zero" in docstring
+
+    def test_docstring_names_cci_and_states_why_no_member_is_added(self) -> None:
+        docstring = self._normalized_docstring()
+        assert "CCI" in docstring
+        assert "NO member is added" in docstring
+        assert "false domain declaration" in docstring
+
+
 class TestLegacyDesignsSurviveReadBackWithoutConditionScales:
     """Change `rtb-flow-condition-scale-declaration`, Slice A, task 1.4:
     every `strategy_designs` row persisted BEFORE this change has no

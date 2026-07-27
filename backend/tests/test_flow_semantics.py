@@ -842,10 +842,17 @@ class TestBoundedDomainCeilingIsDerivedFromTheDomainTable:
 
     def test_derived_ceiling_for_each_bounded_domain_matches_the_spec_table(self) -> None:
         """Spec scenario "Derived ceiling for each bounded domain": for a
-        reading centred in its domain (so the width term binds, not
-        containment), `percent_0_100` yields 1.0, `unit_interval` yields
-        0.01, and `correlation` yields 0.02 -- each computed here from
-        `_CONDITION_SCALE_DOMAINS` itself, never a re-typed literal."""
+        reading centred in its domain AND consistent with no NARROWER
+        codebase-owned domain (change `rtb-flow-earned-ceiling-and-
+        evidence-floor`, design.md § "Decision 1 (F1)") -- so the DECLARED
+        width term binds, not containment and not a narrower earned term
+        -- `percent_0_100` yields 1.0, `unit_interval` yields 0.01, and
+        `correlation` (at `-0.5`, contained ONLY by `[-1, 1]`) yields
+        0.02 -- each computed here from `_CONDITION_SCALE_DOMAINS`
+        itself, never a re-typed literal. (`correlation` was previously
+        probed at `0.0`, which F1 narrows to `0.01` because `0.0` is ALSO
+        consistent with `unit_interval` -- see
+        `TestEarnedDomainCeilingTable` below for that exact row.)"""
         from rtb.flow.semantics import (
             _BOUNDED_DOMAIN_CEILING_FRACTION,
             _CONDITION_SCALE_DOMAINS,
@@ -854,16 +861,18 @@ class TestBoundedDomainCeilingIsDerivedFromTheDomainTable:
         centred_readings = {
             ConditionScale.PERCENT_0_100: 50.0,
             ConditionScale.UNIT_INTERVAL: 0.5,
-            ConditionScale.CORRELATION: 0.0,
+            ConditionScale.CORRELATION: -0.5,
         }
         for scale, reading in centred_readings.items():
             lo, hi = _CONDITION_SCALE_DOMAINS[scale]
             derived_width_term = _BOUNDED_DOMAIN_CEILING_FRACTION * (hi - lo)
             ceiling = _explicit_condition_tolerance_ceiling(reading, scale=scale)
-            # Centred reading -- containment (min(reading - lo, hi -
-            # reading)) is always >= half the domain width, so it can
-            # never bind ahead of 1% of the width; the width term is the
-            # one under test here.
+            # Centred reading, outside the domain overlap -- containment
+            # (min(reading - lo, hi - reading)) is always >= half the
+            # domain width, so it can never bind ahead of 1% of the
+            # width, and no narrower domain contains it, so the earned
+            # width term equals the declared one; the DECLARED width
+            # term is the one under test here.
             assert ceiling == derived_width_term
 
     def test_percent_0_100_derived_ceiling_equals_one(self) -> None:
@@ -921,50 +930,201 @@ class TestBoundedDomainCeilingIsDerivedFromTheDomainTable:
             == derived_width_term
         )
 
-    def test_misdeclared_stochastic_reading_is_bound_by_containment_not_width(self) -> None:
-        """Design.md § "2.2", worked case, and spec scenario "Containment
-        binds a misdeclared reading": a stochastic reading of 0.72
-        MISdeclared as `percent_0_100` gets `min(1.0, 0.72, 99.28) ==
-        0.72`, NOT the domain's derived `1.0` width term -- containment
-        binds instead, closing the exact misdeclaration hole a width
-        term alone would leave open (the reading it bounds would
-        otherwise buy nearly the entire domain's width)."""
+    def test_misdeclared_stochastic_reading_is_bound_by_the_earned_width_not_containment(
+        self,
+    ) -> None:
+        """UPDATED (change `rtb-flow-earned-ceiling-and-evidence-floor`,
+        design.md § "Decision 1 (F1)", § "1.4 Effect table" row `0.72`/
+        `percent_0_100`): before F1, a stochastic reading of 0.72
+        MISdeclared as `percent_0_100` got `min(1.0, 0.72, 99.28) ==
+        0.72` -- CONTAINMENT bound it, not the declared width term, but
+        the misdeclaration still bought a window 72x wider than an
+        honest `unit_interval` declaration's `0.01`. F1 closes that: 0.72
+        is ALSO consistent with `unit_interval` (the NARROWEST domain
+        that contains it), so the EARNED width term (`0.01`) now binds
+        ahead of BOTH the declared domain's own `1.0` width term AND the
+        `0.72` containment term -- the SAME ceiling an honest
+        `unit_interval` declaration receives ("F1 closed": the
+        misdeclaration buys nothing)."""
         from rtb.flow.semantics import _BOUNDED_DOMAIN_CEILING_FRACTION, _CONDITION_SCALE_DOMAINS
 
-        lo, hi = _CONDITION_SCALE_DOMAINS[ConditionScale.PERCENT_0_100]
-        derived_width_term = _BOUNDED_DOMAIN_CEILING_FRACTION * (hi - lo)
+        percent_lo, percent_hi = _CONDITION_SCALE_DOMAINS[ConditionScale.PERCENT_0_100]
+        declared_width_term = _BOUNDED_DOMAIN_CEILING_FRACTION * (percent_hi - percent_lo)
+        unit_lo, unit_hi = _CONDITION_SCALE_DOMAINS[ConditionScale.UNIT_INTERVAL]
+        earned_width_term = _BOUNDED_DOMAIN_CEILING_FRACTION * (unit_hi - unit_lo)
         ceiling = _explicit_condition_tolerance_ceiling(0.72, scale=ConditionScale.PERCENT_0_100)
-        assert ceiling == 0.72
-        assert ceiling < derived_width_term
+        assert ceiling == earned_width_term == 0.01
+        assert ceiling < declared_width_term
+        assert ceiling == _explicit_condition_tolerance_ceiling(
+            0.72, scale=ConditionScale.UNIT_INTERVAL
+        )
 
-    def test_correlation_reading_at_the_edge_is_bound_by_the_width_term(self) -> None:
-        """Design.md § "2.2", worked case: correlation 0.98 gets
-        `min(0.02, 1.98, 0.02) == 0.02` -- the width term and the
-        high-side containment term TIE at the domain's near edge, so
-        both terms agree on the same number."""
+    def test_correlation_reading_at_the_edge_is_bound_by_the_earned_width_term(self) -> None:
+        """UPDATED (change `rtb-flow-earned-ceiling-and-evidence-floor`,
+        design.md § "Decision 1 (F1)", § "1.4 Effect table" row `0.98`/
+        `correlation`): before F1, correlation `0.98` got `min(0.02,
+        1.98, 0.02) == 0.02` -- the declared width term and the high-side
+        containment term TIED. `0.98` is ALSO consistent with `unit_
+        interval` and `percent_0_100`, so the EARNED width term (`0.01`,
+        `unit_interval`'s) now binds ahead of that tie -- STRICTER than
+        before (disclosed cost, design.md § "1.5 Disclosed cost")."""
         from rtb.flow.semantics import _BOUNDED_DOMAIN_CEILING_FRACTION, _CONDITION_SCALE_DOMAINS
 
         lo, hi = _CONDITION_SCALE_DOMAINS[ConditionScale.CORRELATION]
-        derived_width_term = _BOUNDED_DOMAIN_CEILING_FRACTION * (hi - lo)
-        assert (
-            _explicit_condition_tolerance_ceiling(0.98, scale=ConditionScale.CORRELATION)
-            == derived_width_term
-            == 0.02
-        )
+        declared_width_term = _BOUNDED_DOMAIN_CEILING_FRACTION * (hi - lo)
+        ceiling = _explicit_condition_tolerance_ceiling(0.98, scale=ConditionScale.CORRELATION)
+        assert ceiling == 0.01
+        assert ceiling < declared_width_term == 0.02
 
     def test_near_edge_rsi_reading_is_refused_fail_closed(self) -> None:
-        """Design.md § "2.2", worked case: RSI 0.5 (near the domain's
-        LOW edge) gets `min(1.0, 0.5, 99.5) == 0.5`, not the full `1.0`
-        width term -- a declared `1.0` tolerance for this reading would
-        be refused fail-closed at registration (see `test_flow_
+        """UPDATED (change `rtb-flow-earned-ceiling-and-evidence-floor`,
+        design.md § "Decision 1 (F1)", § "1.4 Effect table" row `0.5`/
+        `percent_0_100`): before F1, RSI `0.5` (near the domain's LOW
+        edge) got `min(1.0, 0.5, 99.5) == 0.5` via CONTAINMENT. `0.5` is
+        ALSO consistent with `unit_interval` and `correlation`, so the
+        EARNED width term (`0.01`) now binds ahead of both the declared
+        width term (`1.0`) and containment (`0.5`) -- STRICTER than
+        before (disclosed cost, design.md § "1.5 Disclosed cost"). A
+        declared `1.0` tolerance for this reading was ALREADY refused
+        fail-closed at registration before this change; it remains
+        refused now, at an even tighter ceiling (see `test_flow_
         validator.py`)."""
         from rtb.flow.semantics import _BOUNDED_DOMAIN_CEILING_FRACTION, _CONDITION_SCALE_DOMAINS
 
         lo, hi = _CONDITION_SCALE_DOMAINS[ConditionScale.PERCENT_0_100]
-        derived_width_term = _BOUNDED_DOMAIN_CEILING_FRACTION * (hi - lo)
+        declared_width_term = _BOUNDED_DOMAIN_CEILING_FRACTION * (hi - lo)
         ceiling = _explicit_condition_tolerance_ceiling(0.5, scale=ConditionScale.PERCENT_0_100)
-        assert ceiling == 0.5
-        assert ceiling < derived_width_term
+        assert ceiling == 0.01
+        assert ceiling < declared_width_term
+
+
+class TestEarnedDomainCeilingTable:
+    """Change `rtb-flow-earned-ceiling-and-evidence-floor` (design.md §
+    "Decision 1 (F1)", § "1.4 Effect table"): every row of that table,
+    pinned individually (tasks.md 5.1). Four rows are UNCHANGED (the
+    reading is consistent with no narrower codebase-owned domain than
+    the one it declares), four are STRICTER (the reading is ALSO
+    consistent with a narrower domain, so the earned width term binds
+    ahead of the declared one), and the `1.5` row pins the boundary:
+    just above `unit_interval`'s `[0, 1]` upper edge, so `percent_0_100`
+    is the ONLY containing domain and the full declared width is
+    earned."""
+
+    def test_rsi_70_0_percent_0_100_unchanged(self) -> None:
+        assert (
+            _explicit_condition_tolerance_ceiling(70.0, scale=ConditionScale.PERCENT_0_100)
+            == 1.0
+        )
+
+    def test_rsi_27_0_percent_0_100_unchanged(self) -> None:
+        assert (
+            _explicit_condition_tolerance_ceiling(27.0, scale=ConditionScale.PERCENT_0_100)
+            == 1.0
+        )
+
+    def test_stoch_0_72_unit_interval_unchanged(self) -> None:
+        assert (
+            _explicit_condition_tolerance_ceiling(0.72, scale=ConditionScale.UNIT_INTERVAL)
+            == 0.01
+        )
+
+    def test_stoch_0_72_percent_0_100_f1_closed(self) -> None:
+        """"F1 closed" -- misdeclaration buys nothing: the SAME ceiling
+        an honest `unit_interval` declaration receives."""
+        assert (
+            _explicit_condition_tolerance_ceiling(0.72, scale=ConditionScale.PERCENT_0_100)
+            == 0.01
+        )
+
+    def test_stoch_0_99_percent_0_100_f1_closed(self) -> None:
+        assert (
+            _explicit_condition_tolerance_ceiling(0.99, scale=ConditionScale.PERCENT_0_100)
+            == 0.01
+        )
+
+    def test_corr_negative_0_5_correlation_unchanged(self) -> None:
+        assert (
+            _explicit_condition_tolerance_ceiling(-0.5, scale=ConditionScale.CORRELATION) == 0.02
+        )
+
+    def test_corr_0_98_correlation_stricter(self) -> None:
+        assert _explicit_condition_tolerance_ceiling(0.98, scale=ConditionScale.CORRELATION) == 0.01
+
+    def test_rsi_0_5_percent_0_100_stricter(self) -> None:
+        assert (
+            _explicit_condition_tolerance_ceiling(0.5, scale=ConditionScale.PERCENT_0_100) == 0.01
+        )
+
+    def test_boundary_1_5_percent_0_100_unchanged(self) -> None:
+        """Just above `unit_interval`'s upper edge: no narrower domain
+        contains `1.5`, so the full declared width (`1.0`) is earned."""
+        assert (
+            _explicit_condition_tolerance_ceiling(1.5, scale=ConditionScale.PERCENT_0_100) == 1.0
+        )
+
+
+class TestEarnedDomainCeilingNeverWidensTheOldCeiling:
+    """Change `rtb-flow-earned-ceiling-and-evidence-floor` (design.md §
+    "Decision 1 (F1)", § "1.2 Why this cannot widen anything"; tasks.md
+    5.2): pins "the earned width term can never widen a ceiling" as an
+    EXECUTABLE sweep, not merely an argued property (risk table: "Earned
+    term accidentally WIDENS a ceiling"). The OLD (declared-width-only)
+    formula is recomputed INLINE here, never imported from `semantics.py`
+    -- this test must never be able to silently compare the new formula
+    against itself."""
+
+    def test_new_ceiling_never_exceeds_the_old_declared_width_only_formula(self) -> None:
+        from rtb.flow.semantics import (
+            _BOUNDED_DOMAIN_CEILING_FRACTION,
+            _CONDITION_ABSOLUTE_TOLERANCE,
+            _CONDITION_SCALE_DOMAINS,
+        )
+
+        probes = (
+            0.0,
+            1e-4,
+            0.001,
+            0.01,
+            0.5,
+            0.72,
+            0.98,
+            0.99,
+            0.995,
+            1.0,
+            1.5,
+            27.0,
+            27.4,
+            50.0,
+            70.0,
+            99.995,
+            99.9999,
+            100.0,
+            -0.001,
+            -0.5,
+            -0.98,
+            -0.995,
+            -1.0,
+        )
+        for scale, (lo, hi) in _CONDITION_SCALE_DOMAINS.items():
+            for reading in probes:
+                if not (lo <= reading <= hi):
+                    # Outside this scale's OWN declared domain -- refused
+                    # at registration before either formula is ever
+                    # reached for a first-registered design; not this
+                    # formula's own concern.
+                    continue
+                # OLD formula, INLINE (never imported): the DECLARED
+                # domain's own width term alone, clamped by containment,
+                # floored at the absolute tolerance -- the retired,
+                # pre-F1 shape `_explicit_condition_tolerance_ceiling()`
+                # used to compute.
+                old_width_term = _BOUNDED_DOMAIN_CEILING_FRACTION * (hi - lo)
+                old_ceiling = max(
+                    _CONDITION_ABSOLUTE_TOLERANCE,
+                    min(old_width_term, reading - lo, hi - reading),
+                )
+                new_ceiling = _explicit_condition_tolerance_ceiling(reading, scale=scale)
+                assert new_ceiling <= old_ceiling, (scale, reading, new_ceiling, old_ceiling)
 
 
 class TestExplicitConditionToleranceIsClampedToTheCeiling:
@@ -1325,29 +1485,38 @@ class TestValidatorSemanticsConditionToleranceConstantsStayInSync:
         CORRECTED (fix round 1, bounded review): the original vector here
         was `correlation` `0.98` alone, and its docstring claimed it
         "exercises exactly that asymmetry" -- it does NOT. At `0.98` the
-        width term (`0.01 * 2 == 0.02`) TIES the high-side containment
-        term (`1 - 0.98 == 0.02`), so a hand-edit that DROPS the high-side
-        containment term entirely still leaves `min(width=0.02,
-        low=1.98) == 0.02` -- the tamper is BLIND at this reading (real
-        `0.98 -> 0.02`, tampered `0.98 -> 0.02`, identical). The vector is
-        kept below for its own (still-valid) width-vs-containment-shape
-        coverage, but it does not discriminate a dropped term.
+        declared width term (`0.01 * 2 == 0.02`) TIES the high-side
+        containment term (`1 - 0.98 == 0.02`), so a hand-edit that DROPS
+        the high-side containment term entirely still leaves
+        `min(width=0.02, low=1.98) == 0.02` -- the tamper is BLIND at
+        this reading. The vector is kept below for its own (still-valid)
+        width-vs-containment-shape coverage, but it does not discriminate
+        a dropped term.
 
-        `0.995` breaks the tie: width term stays `0.02`, but the high-side
-        containment term (`1 - 0.995 == 0.005`) is now strictly the
-        minimum, so a dropped high-side term reverts to the width term
-        `0.02` -- CATCHES (real `0.995 -> 0.005`, tampered `0.995 ->
-        0.02`). `-0.995` is the low-side mirror: the low-side containment
-        term (`-0.995 - (-1) == 0.005`) is the strict minimum, so dropping
-        IT reverts to `0.02` -- CATCHES in the other direction (real
-        `-0.995 -> 0.005`, tampered `-0.995 -> 0.02`). Together the three
-        vectors discriminate a dropped/swapped containment term on BOTH
-        sides of the domain."""
+        UPDATED (change `rtb-flow-earned-ceiling-and-evidence-floor`,
+        design.md § "Decision 1 (F1)"): `0.98` is ALSO consistent with
+        `unit_interval` (width `0.01`), so the EARNED width term now
+        binds ahead of the tie described above -- `0.98 -> 0.01`, not
+        `0.02` (design.md § "1.4 Effect table"). `0.995` and `-0.995`
+        are UNCHANGED by F1: `0.995` is contained by all three domains,
+        so its earned width is also `0.01`, but the high-side containment
+        term (`1 - 0.995 == 0.005`) is strictly narrower and still binds
+        -- a dropped high-side term would revert to `0.01` (the earned
+        width), not `0.02` -- CATCHES either way (real `0.995 -> 0.005`,
+        tampered `0.995 -> 0.01`, still different). `-0.995` is contained
+        ONLY by `correlation` (negative, so `[0, 100]`/`[0, 1]` do not
+        contain it), so its earned width equals the declared `0.02`, and
+        the low-side containment term (`-0.995 - (-1) == 0.005`) is the
+        strict minimum -- dropping IT reverts to `0.02` -- CATCHES in the
+        other direction (real `-0.995 -> 0.005`, tampered `-0.995 ->
+        0.02`). Together the three vectors discriminate a dropped/
+        swapped containment term on BOTH sides of the domain, both
+        before and after F1's earned width term."""
         from rtb.flow import semantics as semantics_module
         from rtb.flow import validator as validator_module
 
         for reading, expected_ceiling in (
-            (0.98, 0.02),
+            (0.98, 0.01),
             (0.995, 0.005),
             (-0.995, 0.005),
         ):
@@ -1364,6 +1533,45 @@ class TestValidatorSemanticsConditionToleranceConstantsStayInSync:
             # own 0.01/0.02 scale, never against `expected_ceiling` with
             # `==`.
             assert abs(semantics_ceiling - expected_ceiling) < 1e-9
+
+    def test_earned_width_term_stays_in_sync_inside_and_outside_the_domain_overlap(
+        self,
+    ) -> None:
+        """Change `rtb-flow-earned-ceiling-and-evidence-floor`, tasks.md
+        5.3: extends this drift guard to the EARNED width term (design.md
+        § "Decision 1 (F1)") -- a hand-edit applying it in only ONE of
+        the two modules would disagree with its sibling for a reading
+        INSIDE the domain overlap (where the earned term differs from
+        the declared one) but could still coincidentally agree OUTSIDE
+        it (where the two are numerically the same). This probe set
+        covers both, so it catches the hand-edit either way -- the
+        general functional sweep above already implies this (it is an
+        exhaustive cross-product over every scale and a superset of these
+        readings), but this method names the F1-specific vectors
+        explicitly rather than relying on that coverage being incidental."""
+        from rtb.flow import semantics as semantics_module
+        from rtb.flow import validator as validator_module
+
+        overlap_probes = (
+            (0.72, ConditionScale.PERCENT_0_100),
+            (0.99, ConditionScale.PERCENT_0_100),
+            (0.5, ConditionScale.PERCENT_0_100),
+            (0.98, ConditionScale.CORRELATION),
+        )
+        outside_overlap_probes = (
+            (70.0, ConditionScale.PERCENT_0_100),
+            (27.0, ConditionScale.PERCENT_0_100),
+            (-0.5, ConditionScale.CORRELATION),
+            (1.5, ConditionScale.PERCENT_0_100),
+        )
+        for reading, scale in overlap_probes + outside_overlap_probes:
+            validator_ceiling = validator_module._explicit_condition_tolerance_ceiling(
+                reading, scale=scale
+            )
+            semantics_ceiling = semantics_module._explicit_condition_tolerance_ceiling(
+                reading, scale=scale
+            )
+            assert validator_ceiling == semantics_ceiling, (reading, scale)
 
 
 class TestNoNewRefutedMonotonicity:

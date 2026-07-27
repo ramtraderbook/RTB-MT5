@@ -875,6 +875,26 @@ class TestLegacyIndicatorScaleRefusedAtRegistration:
         design = _design_with_acceptance_examples((example,), schema_version=2)
         assert validate_strategy_design(design) is None
 
+    def test_refusal_message_routes_unbounded_readings_to_price_and_zero_centered(self) -> None:
+        """Change `rtb-flow-earned-ceiling-and-evidence-floor`, design.md
+        § "Decision 3 (F3)", tasks.md 3.2, spec scenario "Refusal
+        messages route unbounded readings": the legacy-`indicator`
+        refusal message names `price` for unbounded readings away from
+        zero and `zero_centered` for unbounded readings crossing zero."""
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"cci_14": 150.0},
+            expected_long_signal=True,
+            condition_scales={"cci_14": ConditionScale.INDICATOR},
+        )
+        design = _design_with_acceptance_examples((example,), schema_version=2)
+        with pytest.raises(
+            AcceptanceExamplePolicyError, match="price.*zero_centered"
+        ):
+            validate_strategy_design_for_registration(design)
+
 
 class TestBoundedDomainReadingMustLieWithinItsOwnDeclaredDomain:
     """Change `rtb-flow-indicator-domain-declaration` (design.md §
@@ -909,6 +929,26 @@ class TestBoundedDomainReadingMustLieWithinItsOwnDeclaredDomain:
         design = _design_with_acceptance_examples((example,), schema_version=2)
         assert validate_strategy_design_for_registration(design) is None
 
+    def test_refusal_message_routes_unbounded_readings_to_price_and_zero_centered(self) -> None:
+        """Change `rtb-flow-earned-ceiling-and-evidence-floor`, design.md
+        § "Decision 3 (F3)", tasks.md 3.2, spec scenario "Refusal
+        messages route unbounded readings": the out-of-domain refusal
+        message ALSO names `price`/`zero_centered` for an unbounded
+        reading that was forced onto a bounded-domain kind."""
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"corr_20": 1.4},
+            expected_long_signal=True,
+            condition_scales={"corr_20": ConditionScale.CORRELATION},
+        )
+        design = _design_with_acceptance_examples((example,), schema_version=2)
+        with pytest.raises(
+            AcceptanceExamplePolicyError, match="price.*zero_centered"
+        ):
+            validate_strategy_design_for_registration(design)
+
     def test_out_of_domain_refusal_does_not_re_run_on_read_back(self) -> None:
         """The STRUCTURAL `validate_strategy_design()` must not reject a
         design carrying an out-of-domain reading -- ADMISSION-only,
@@ -933,15 +973,30 @@ class TestMisdeclaredNarrowRangeReadingRefusedByContainment:
     domain check above does not fire) can still be refused at the
     tolerance-ceiling check when the CONTAINMENT term binds tighter than
     the width term -- the misdeclaration hole a width term alone would
-    leave open. Tasks.md 5.6."""
+    leave open. Tasks.md 5.6.
 
-    def test_misdeclared_stochastic_reading_is_refused_by_containment(self) -> None:
-        """Spec scenario "Misdeclared narrow-range reading is refused by
-        containment": a stochastic reading of 0.72 MISdeclared as
+    UPDATED (change `rtb-flow-earned-ceiling-and-evidence-floor`,
+    design.md § "Decision 1 (F1)"): for a reading inside the domain
+    OVERLAP (like `0.72`), F1's EARNED width term now binds ahead of
+    containment -- the misdeclaration is refused by the earned width,
+    not containment, and gets the SAME ceiling an honest declaration of
+    the narrower domain would. `test_misdeclared_stochastic_reading_
+    is_refused_by_the_earned_width` below replaces the old containment-
+    binding vector for this exact reading; `test_reading_outside_the_
+    domain_overlap_is_still_refused_by_containment` keeps this class's
+    original coverage alive for a reading OUTSIDE the overlap, where F1
+    does not narrow anything and containment still binds exactly as
+    before."""
+
+    def test_misdeclared_stochastic_reading_is_refused_by_the_earned_width(self) -> None:
+        """Spec scenario "Misdeclared narrow-range reading refused by the
+        earned width" (design.md § "1.4 Effect table" row `0.72`/
+        `percent_0_100`): a stochastic reading of 0.72 MISdeclared as
         `percent_0_100` (honestly inside `[0, 100]`, so the domain check
-        does not fire) with a declared tolerance of 1.0 -- the domain's
-        width term would grant 1.0, but containment (`min(0.72, 99.28) ==
-        0.72`) binds tighter, refusing the design."""
+        does not fire) with a declared tolerance of 1.0 -- the EARNED
+        width term (`0.01`, `unit_interval`'s -- the narrowest domain
+        `0.72` is also consistent with) now refuses it, naming that
+        narrower domain in the message."""
         example = AcceptanceExample(
             example_id="ex1",
             given="g",
@@ -953,8 +1008,29 @@ class TestMisdeclaredNarrowRangeReadingRefusedByContainment:
         )
         design = _design_with_acceptance_examples((example,), schema_version=2)
         with pytest.raises(
-            AcceptanceExamplePolicyError, match="window containment"
+            AcceptanceExamplePolicyError,
+            match=r"ceiling 0\.01.*earned domain width.*unit_interval",
         ):
+            validate_strategy_design_for_registration(design)
+
+    def test_reading_outside_the_domain_overlap_is_still_refused_by_containment(self) -> None:
+        """Control preserving this class's original coverage: a reading
+        near the domain's OWN boundary but OUTSIDE the overlap with any
+        narrower domain (`99.995`, consistent with `percent_0_100` ONLY)
+        keeps the EARNED width equal to the declared width (`1.0`), so
+        window CONTAINMENT (`min(99.995, 0.005) == 0.005`) still binds
+        tighter -- F1 changes nothing here."""
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"rsi_14": 99.995},
+            expected_long_signal=True,
+            condition_tolerances={"rsi_14": 1.0},
+            condition_scales={"rsi_14": ConditionScale.PERCENT_0_100},
+        )
+        design = _design_with_acceptance_examples((example,), schema_version=2)
+        with pytest.raises(AcceptanceExamplePolicyError, match="window containment"):
             validate_strategy_design_for_registration(design)
 
     def test_honestly_declared_unit_interval_stochastic_is_accepted(self) -> None:
@@ -971,6 +1047,74 @@ class TestMisdeclaredNarrowRangeReadingRefusedByContainment:
         )
         design = _design_with_acceptance_examples((example,), schema_version=2)
         assert validate_strategy_design_for_registration(design) is None
+
+
+class TestEarnedDomainNamedInTheRejectionMessage:
+    """Change `rtb-flow-earned-ceiling-and-evidence-floor`, design.md §
+    "Decision 1 (F1)", tasks.md 2.2, 5.4: when the earned width is
+    narrower than the declared domain's own width, the rejection message
+    names the narrower kind the reading is ALSO consistent with, so a
+    misdeclaring author can see the honest remedy."""
+
+    def test_message_names_the_earned_domain_and_binding_term(self) -> None:
+        """Spec scenario "Misdeclared narrow-range reading refused by the
+        earned width": reading `0.99` declared `percent_0_100` with
+        `tau = 0.99` -- refused because the earned ceiling is `0.01`, and
+        the message names `unit_interval` as the narrower kind."""
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"stoch_k": 0.99},
+            expected_long_signal=True,
+            condition_tolerances={"stoch_k": 0.99},
+            condition_scales={"stoch_k": ConditionScale.PERCENT_0_100},
+        )
+        design = _design_with_acceptance_examples((example,), schema_version=2)
+        with pytest.raises(
+            AcceptanceExamplePolicyError,
+            match=r"0\.99.*ceiling 0\.01.*earned domain width.*unit_interval.*\[0\.0, 1\.0\]",
+        ):
+            validate_strategy_design_for_registration(design)
+
+    def test_honest_bounded_oscillator_tolerance_still_accepted(self) -> None:
+        """Spec scenario "Honest bounded-oscillator tolerance still
+        accepted": reading `70.0` declared `percent_0_100` with
+        `tau = 1.0` -- unaffected by F1 (no narrower domain contains
+        `70.0`), still accepted."""
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"rsi_14": 70.0},
+            expected_long_signal=True,
+            condition_tolerances={"rsi_14": 1.0},
+            condition_scales={"rsi_14": ConditionScale.PERCENT_0_100},
+        )
+        design = _design_with_acceptance_examples((example,), schema_version=2)
+        assert validate_strategy_design_for_registration(design) is None
+
+    def test_message_does_not_name_an_earned_domain_when_none_is_narrower(self) -> None:
+        """Control: for a reading consistent with NO narrower domain (a
+        pure width-term rejection, `27.0` declared `percent_0_100`), the
+        message names the plain `domain width` binding term and never an
+        earned-domain clause."""
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"rsi": 27.0},
+            expected_long_signal=True,
+            condition_tolerances={"rsi": 1.5},
+            condition_scales={"rsi": ConditionScale.PERCENT_0_100},
+        )
+        design = _design_with_acceptance_examples((example,), schema_version=2)
+        with pytest.raises(AcceptanceExamplePolicyError) as exc_info:
+            validate_strategy_design_for_registration(design)
+        message = str(exc_info.value)
+        assert "binding term: domain width" in message
+        assert "earned domain width" not in message
+        assert "also consistent with" not in message
 
 
 class TestSchemaVersionRequiredWhenConditionScalesDeclared:

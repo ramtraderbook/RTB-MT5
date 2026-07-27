@@ -270,12 +270,34 @@ def _structured_design(*, strategy_id: str = "mcp-verify-structured-01") -> Stra
 
 
 def _verifying_diagnostic_log() -> str:
-    """A SIGNAL_EVAL record matching `_structured_design()`'s own
-    condition (`fast_ma == 1.2345`) AND reporting `signal=long` ->
-    `SemanticOutcome.VERIFIED`."""
-    return (
-        f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;signal=long;"
-        "own_count=0;max_positions=1;lot=0.10;fast_ma=1.2345;end=1"
+    """TWO SIGNAL_EVAL records, both matching `_structured_design()`'s
+    own condition (`fast_ma == 1.2345`) AND reporting `signal=long` ->
+    `SemanticOutcome.VERIFIED`, resting on TWO matching bars.
+
+    UPDATED (change `rtb-flow-earned-ceiling-and-evidence-floor`,
+    design.md § "Decision 2 (F2)"): this fixture used to emit a SINGLE
+    matching record, which `freeze_and_mint`'s new minting evidence
+    floor correctly refuses to mint on. This file keeps its OWN copy of
+    this fixture rather than importing `test_flow_verification.py`'s
+    (which was bumped to two bars by the same change), so it had to be
+    bumped here too -- the drift is pre-existing and deliberate (these
+    are MCP-dispatch tests, not flow-verification tests), but it means
+    an evidence-floor change touches both copies.
+
+    Every test in this file reaching for this fixture is exercising MCP
+    DISPATCH -- that `freeze_and_mint` routes and that campaign
+    closed/limit errors map to structured payloads -- never evidence
+    quantity, so two matching bars keeps each of them testing what it
+    actually tests. The singleton case is covered where it belongs, in
+    `test_flow_verification.py`'s own
+    `TestFreezeAndMintRequiresNonSingletonEvidence`."""
+    return "\n".join(
+        (
+            f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;"
+            "signal=long;own_count=0;max_positions=1;lot=0.10;fast_ma=1.2345;end=1",
+            f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 10:00:00;shift=1;"
+            "signal=long;own_count=0;max_positions=1;lot=0.10;fast_ma=1.2345;end=1",
+        )
     )
 
 

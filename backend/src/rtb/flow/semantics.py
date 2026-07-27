@@ -54,11 +54,15 @@ from rtb.flow.models import (
 
 __all__ = [
     "ANTI_LOOKAHEAD_VIOLATION_PREFIX",
+    "MINIMUM_VERIFIED_MATCHING_BARS",
     "RISK_SIZING_VIOLATION_PREFIX",
     "ExampleVerdict",
     "SemanticEvaluation",
     "SemanticOutcome",
     "evaluate_semantics",
+    "example_match_counts",
+    "reaches_the_evidence_floor",
+    "verified_example_match_counts",
 ]
 
 # Condition-matching tolerance (design § "Condition-matching
@@ -351,24 +355,60 @@ def _explicit_condition_tolerance_ceiling(
     boundary (window containment), floored at the module's absolute
     tolerance. The LEGACY `indicator` kind is deliberately absent from
     this branch and falls through to the SAME fail-closed path as
-    `scale is None` at the bottom -- see that branch's own comment."""
+    `scale is None` at the bottom -- see that branch's own comment.
+
+    UPDATED AGAIN (change `rtb-flow-earned-ceiling-and-evidence-floor`,
+    design.md § "Decision 1 (F1)"): the width term is now EARNED, not
+    merely declared -- see the bounded-domain branch's own comment below
+    for the full rationale (the residual `rtb-flow-indicator-domain-
+    declaration` left open: a reading MISdeclared onto a WIDER domain
+    still bought a window up to that wider domain's own boundary)."""
     if scale in _CONDITION_SCALE_DOMAINS:
         lo, hi = _CONDITION_SCALE_DOMAINS[scale]
-        # Width term: 1% of the DECLARED domain's width, codebase-owned
-        # -- an author cannot widen this by declaring a different domain,
-        # only by selecting a different (still codebase-owned) member.
-        # Containment terms: keep the two-sided acceptance window
-        # `[expected - tau, expected + tau]` INSIDE the declared domain --
-        # a width term alone would still let a reading MISdeclared onto a
-        # wider domain (e.g. a 0-1 stochastic declared `percent_0_100`)
-        # buy the full width-term ceiling (design.md § "Window
-        # containment"). This is NOT the refuted magnitude heuristic:
-        # magnitude never GUESSES the scale here, it only measures the
-        # distance to a boundary the author explicitly declared.
+        # Width term: change `rtb-flow-earned-ceiling-and-evidence-
+        # floor`, design.md § "Decision 1 (F1)" -- EARNED, not merely
+        # declared. The old width term (1% of the DECLARED domain's
+        # width alone) let a reading MISdeclared onto a WIDER domain
+        # still buy a window up to that wider domain's boundary (a
+        # `unit_interval`-shaped `0.72` declared `percent_0_100` bought
+        # `1.0`, not `0.01`). The width term is now the NARROWEST
+        # codebase-owned domain `expected` is CONSISTENT WITH, falling
+        # back to the declared domain's own width when no domain
+        # contains it (a case registration already refuses before this
+        # function is ever reached for a first-registered design; this
+        # fallback exists purely so `min()` is never called on an empty
+        # sequence for a caller that reaches this pure function some
+        # other way). This is NOT the refuted magnitude heuristic (obs
+        # #3352): magnitude never CHOOSES a family here -- it only
+        # SUBTRACTS. The declared domain always contains `expected` for
+        # any registered design, so the declared domain's own width is
+        # itself always one of the candidates `min()` considers, which
+        # makes `earned_width <= declared_width` structural, not
+        # incidental -- every ceiling this branch can produce is `<=`
+        # what the retired declared-width-only formula would have
+        # produced (pinned by an executable sweep, `test_flow_
+        # semantics.py`'s `TestEarnedDomainCeilingNeverWidensTheOldCeiling`).
+        containing_widths = [
+            _BOUNDED_DOMAIN_CEILING_FRACTION * (domain_hi - domain_lo)
+            for domain_lo, domain_hi in _CONDITION_SCALE_DOMAINS.values()
+            if domain_lo <= expected <= domain_hi
+        ]
+        earned_width = (
+            min(containing_widths)
+            if containing_widths
+            else _BOUNDED_DOMAIN_CEILING_FRACTION * (hi - lo)
+        )
+        # Containment terms: UNCHANGED, still keyed to the DECLARED
+        # domain -- the declared domain remains the admission gate (it is
+        # what registration checks `expected` against) and still supplies
+        # containment, keeping the two-sided acceptance window
+        # `[expected - tau, expected + tau]` INSIDE the domain the author
+        # actually declared (design.md § "Window containment"). Only the
+        # WIDTH term above changed.
         return max(
             _CONDITION_ABSOLUTE_TOLERANCE,
             min(
-                _BOUNDED_DOMAIN_CEILING_FRACTION * (hi - lo),
+                earned_width,
                 expected - lo,
                 hi - expected,
             ),
@@ -711,4 +751,127 @@ def evaluate_semantics(
         records_observed=len(records),
         records=records,
         example_matched_sequences=example_matched_sequences,
+    )
+
+
+# Change `rtb-flow-earned-ceiling-and-evidence-floor`, design.md §
+# "Decision 2 (F2)" (fix round 1, Judgment Day FIXES 1+2): the minting
+# evidence floor and its match-count helpers -- ORIGINALLY defined in
+# `rtb.flow.verification` alone (mint-gate only, mirroring audit finding
+# G2.3's placement) -- now live HERE instead, because `rtb.flow.
+# generation`'s bounded-generation loop (FIX 2) must call the SAME
+# predicate `freeze_and_mint` calls, or the two gates can drift apart
+# again exactly the way audit finding F8 already closed for
+# `NOT_APPLICABLE`. `rtb.flow.verification` imports FROM `rtb.flow.
+# generation` (`GenerationResult`, `GenerationOutcomeKind`), so
+# `rtb.flow.generation` importing back from `rtb.flow.verification`
+# would be circular; `semantics.py` is the one module both already
+# import, and it already owns `SemanticEvaluation`/`ExampleVerdict`, so
+# this is where the shared predicate belongs. A design must carry at
+# least one `VERIFIED` acceptance example resting on `>= 2` matching
+# bars before it is treated as earning success at either gate -- `1` is
+# a singleton, unable to distinguish "the declared rule fired" from "a
+# coincidence on a single bar"; `2` is the smallest count that requires
+# the declared behaviour to REPEAT, and every larger value is tuning
+# with no principled stopping point (design.md § "2.1 Why two, and why
+# not a tuned number"). This claims exactly what `2` buys and no more --
+# it is NOT a claim of statistical power.
+MINIMUM_VERIFIED_MATCHING_BARS = 2
+
+
+def _distinct_matched_bar_count(evaluation: SemanticEvaluation, example_id: str) -> int:
+    """Change `rtb-flow-earned-ceiling-and-evidence-floor` (fix round 1,
+    Judgment Day FIX 1): DISTINCT bar count for one example's matched
+    sequences, never a raw matched-RECORD count. `evaluation.
+    example_matched_sequences` holds one entry per matched `SIGNAL_EVAL`
+    RECORD (a `record.sequence` value), but `EvaluationTiming.TICK` is a
+    legal `execution.evaluate_on` value (`models.py`) whose anti-
+    lookahead check is an explicit no-op for it (`_check_anti_lookahead`
+    above), so an honest tick design can legitimately emit MULTIPLE
+    `SIGNAL_EVAL` records for the SAME bar -- without this distinction,
+    the evidence floor cleared on two ticks of ONE bar, while
+    `MINIMUM_VERIFIED_MATCHING_BARS`, the mint-gate rejection message,
+    and this change's own spec (`specs/rtb-flow-verification/spec.md`,
+    "rests on two or more matching bars") all promise BARS, not records.
+
+    Maps each matched `sequence` back to its originating record's
+    `bar_time` (`SignalEvalRecord.bar_time`, `diagnostics.py`) via
+    `evaluation.records`, then counts the DISTINCT set of `bar_time`
+    values.
+
+    CORRECTED (fix round 2, Judgment Day round 2): fix round 1 counted a
+    matched `sequence` with no resolvable record as its OWN distinct bar,
+    justified as "undercounting evidence is the unsafe direction". That
+    reasoning is INVERTED for a FLOOR. This count is only ever compared
+    against `MINIMUM_VERIFIED_MATCHING_BARS` as a lower bound, so
+    OVER-counting is the permissive direction -- it lets an evaluation
+    whose `records` are empty or incomplete clear the floor on N
+    unresolvable sequences, re-enabling exactly the record-counting
+    behaviour FIX 1 closed. UNDER-counting can only cause a REJECTION at
+    the mint gate or a repair in the generation loop, which is fail
+    closed. So an unresolvable `sequence` is now DROPPED.
+
+    Unreachable on both production paths either way -- `freeze_and_mint`
+    and `rtb.flow.generation`'s loop both feed an `evaluate_semantics()`
+    result, which populates `records` and `example_matched_sequences`
+    from the SAME record tuple, and `SignalEvalRecord.bar_time` is a
+    required `str` -- but `SemanticEvaluation.records` defaults to `()`,
+    so a future caller constructing one directly would otherwise inherit
+    the permissive arm silently."""
+    sequence_to_bar_time = {record.sequence: record.bar_time for record in evaluation.records}
+    return len(
+        {
+            sequence_to_bar_time[sequence]
+            for sequence in evaluation.example_matched_sequences.get(example_id, ())
+            if sequence in sequence_to_bar_time
+        }
+    )
+
+
+def example_match_counts(evaluation: SemanticEvaluation) -> dict[str, int]:
+    """Change `rtb-flow-earned-ceiling-and-evidence-floor`, design.md §
+    "Decision 2 (F2)", § "2.4 Payload": per-example matched DISTINCT-BAR
+    count for EVERY example (not only `VERIFIED` ones), derived from
+    `evaluation.example_matched_sequences` resolved through `_distinct_
+    matched_bar_count` (fix round 1, FIX 1 -- records, not bars, prior to
+    this). Surfaced in both `verify_semantic`'s and `freeze_and_mint`'s
+    payloads so thin evidence is visible during ADVISORY triage, not only
+    at the closing mint gate. Additive only -- a new key, never a change
+    to an existing one."""
+    return {
+        example_id: _distinct_matched_bar_count(evaluation, example_id)
+        for example_id in evaluation.example_verdicts
+    }
+
+
+def verified_example_match_counts(evaluation: SemanticEvaluation) -> dict[str, int]:
+    """Change `rtb-flow-earned-ceiling-and-evidence-floor`, design.md §
+    "Decision 2 (F2)", § "2.3 Data source": matched DISTINCT-BAR count for
+    every `VERIFIED` example ONLY -- the subset `reaches_the_evidence_
+    floor()` below checks against `MINIMUM_VERIFIED_MATCHING_BARS`, and
+    the exact payload `freeze_and_mint`'s (and, since FIX 2, `rtb.flow.
+    generation`'s loop's own) evidence-floor rejection reports so the
+    remedy (which example(s) are thin) is immediate."""
+    return {
+        example_id: _distinct_matched_bar_count(evaluation, example_id)
+        for example_id, verdict in evaluation.example_verdicts.items()
+        if verdict is ExampleVerdict.VERIFIED
+    }
+
+
+def reaches_the_evidence_floor(evaluation: SemanticEvaluation) -> bool:
+    """Change `rtb-flow-earned-ceiling-and-evidence-floor`, design.md §
+    "Decision 2 (F2)": `True` iff at least one `VERIFIED` acceptance
+    example rests on `>= MINIMUM_VERIFIED_MATCHING_BARS` DISTINCT matching
+    bars. Called from `freeze_and_mint` (`rtb.flow.verification`) AFTER
+    the existing `REFUTED`/`INCONCLUSIVE`/`NOT_APPLICABLE` outcome
+    rejection, and (fix round 1, FIX 2) from `rtb.flow.generation`'s
+    bounded-generation loop at the equivalent point in its own SEMANTIC
+    stage -- the two gates share this ONE predicate rather than each
+    maintaining an independent copy of the rule. `evaluate_semantics()`'s
+    own outcome is unaffected by it (mint-gate/loop-gate ONLY, G2.3
+    precedent)."""
+    return any(
+        count >= MINIMUM_VERIFIED_MATCHING_BARS
+        for count in verified_example_match_counts(evaluation).values()
     )
