@@ -17,9 +17,23 @@ All authoring paths that resolve a design root, including registration or re-ent
 - THEN the operation rejects the design root
 - AND no design file or database record is mutated
 
+### Requirement: Authoring Rejects a Symlinked `Experts/` Write Base
+
+`write_project_file` MUST reject a symlinked `Experts/` write base before any project-file write, INCLUDING a dangling directory symlink — the containment check MUST NOT be conditioned on the base existing, because a dangling link resolves as non-existent while still redirecting the write. Existing path-shape, realpath containment, traversal, kernel-integrity, and no-terminal-write behavior MUST remain unchanged.
+
+This is the per-design-root rule above applied one level deeper: that requirement governs `workspace_root/<design_id>`, this one governs `<design_root>/Experts`.
+
+#### Scenario: Dangling Experts symlink
+
+- GIVEN a registered design whose `Experts/` path is a dangling directory symlink
+- WHEN `write_project_file` is invoked
+- THEN it raises `WorkspacePathError` before creating the symlink target or writing a project file
+
 ### Requirement: Authoring Preserves Expected SQLite Failure Semantics
 
 Authoring workflows MUST expose expected SQLite operational and constraint failures through the established structured MCP error envelope at their MCP boundary. Known DB guard outcomes SHOULD be translated to the most specific existing domain or storage error when practical. The implementation MUST NOT use a broad `Exception` catch; assertion failures, impossible states, and programming defects MUST remain visible.
+
+The trigger is the typed `StorageError` hierarchy, `TransactionLockError` included — not merely a raw `sqlite3` failure. EVERY authoring MCP tool handler MUST be covered, and the envelope MUST carry `status: "error"`, the CONCRETE error type name, and its message. No partial-success result SHALL be returned alongside it.
 
 #### Scenario: Expected authoring database failure is structured
 
@@ -27,6 +41,18 @@ Authoring workflows MUST expose expected SQLite operational and constraint failu
 - WHEN its MCP handler returns
 - THEN the client receives `{"status":"error","error":"<TypedError>","message":"..."}`
 - AND no raw SQLite exception escapes
+
+#### Scenario: Transaction lock during authoring
+
+- GIVEN an authoring operation raises `TransactionLockError`
+- WHEN its MCP handler is dispatched
+- THEN it returns the structured error envelope with `error` set to `TransactionLockError`
+
+#### Scenario: Other typed storage failure
+
+- GIVEN an authoring operation raises another `StorageError`
+- WHEN its MCP handler is dispatched
+- THEN it returns the same envelope with that concrete error type and message
 
 #### Scenario: Authoring programming defect remains loud
 

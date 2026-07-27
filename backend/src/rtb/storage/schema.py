@@ -446,13 +446,19 @@ layer discipline could accidentally mark row 1 as `'executed'`, because
 the schema itself rejects that row. Migration 019's OWN row is,
 necessarily, `source = 'executed'` too (the CHECK admits no fourth
 value -- there is no `'self'` enum member): the SAME equality CHECK is
-precisely what makes this honest rather than a lie, because it is also
-what PINS version 19 as the ledger's fixed, one-time genesis -- the
-one and only version structurally permitted to claim `'executed'` on
-the very transaction that creates the table doing the claiming. A
-ledger cannot independently attest its own genesis; row 19 is
-self-reported by construction, and this comment -- not a distinct
-enum value -- is what says so. `source = 'blessed'` exists only for
+precisely what makes this honest rather than a lie. Read that CHECK
+exactly, though -- it is a BICONDITIONAL, and it does NOT pin version
+19 alone. Every version >= 19 is REQUIRED to carry `'executed'`,
+migration 020 and every later one included; no version below 19 may
+carry it at all. What the CHECK establishes is the FLOOR of the
+executed range, and it establishes that floor on the very transaction
+that creates the table doing the claiming -- which is what makes row
+19 the ledger's genesis. A ledger cannot independently attest its own
+genesis; row 19 is self-reported by construction, and this reasoning
+-- not a distinct enum value -- is what says so. (The three-value enum
+domain is fixed separately, by the `source IN (...)` CHECK; that is
+the constraint admitting no fourth value, not the equality one.)
+`source = 'blessed'` exists only for
 the adoption override's row 18 (see `_migration_019_backfill_sql`
 below) -- an operator-acknowledged, permanently visible record of
 observed schema drift, never a claim of correctness.
@@ -1948,14 +1954,23 @@ _MIGRATION_019_SCHEMA_MIGRATIONS_LEDGER = """
 -- THE LOAD-BEARING STRUCTURAL LOCK, bootstrap honesty:
 -- `(source = 'executed') = (version >= 19)`. This is what makes row
 -- 19's own `source = 'executed'` value HONEST rather than a false
--- claim of independently-witnessed execution: the CHECK admits no
--- fourth enum value (no `'self'`) -- it instead PINS version 19,
--- structurally, as the one and only version ever permitted to claim
--- `'executed'`, which is exactly what "this ledger's own genesis row,
--- self-reported by the transaction that creates the table" means. No
--- version below 19 can ever carry that claim, no matter how the row
--- gets there (backfill, a future bulk-load, or raw SQL) -- the schema
--- itself refuses it, not merely this migration's own discipline.
+-- claim of independently-witnessed execution. Read it precisely: it
+-- is a BICONDITIONAL, not a pin on 19 alone. Every version >= 19 is
+-- REQUIRED to carry `'executed'` -- migration 020 and every later one
+-- included -- and no version below 19 may EVER carry it. What the
+-- constraint draws is the FLOOR of the executed range, and it draws
+-- that floor on the very transaction that creates the table, which is
+-- exactly what "this ledger's own genesis row, self-reported by the
+-- transaction that creates the table" means. No version below 19 can
+-- carry the claim, no matter how the row gets there (backfill, a
+-- future bulk-load, or raw SQL) -- the schema itself refuses it, not
+-- merely this migration's own discipline.
+--
+-- The three-value enum domain is fixed SEPARATELY, by the
+-- `source IN ('executed','backfilled','blessed')` CHECK below. That
+-- is the constraint admitting no fourth value (no `'self'`) -- not
+-- this one. Two constraints, two distinct jobs; conflating them is
+-- the error this comment previously made.
 CREATE TABLE schema_migrations (
     version INTEGER PRIMARY KEY,        -- one row per applied/attested migration
     script_sha256 TEXT NOT NULL,        -- sha256 of the raw _MIGRATION_0NN constant text

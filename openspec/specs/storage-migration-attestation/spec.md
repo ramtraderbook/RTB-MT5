@@ -26,7 +26,13 @@ Migration 019 MUST create a `schema_migrations` table with columns `version` (PK
 
 `script_sha256` MUST be the SHA-256 of the exact SQL script text applied for that migration (proves executed bytes match this codebase's `MIGRATIONS` revision). `schema_sha256` MUST be a canonical SHA-256 over the ordered `sqlite_master` rows immediately after that migration completes (proves the live schema matches the recorded result).
 
-Both hashes MUST be computed in-process at migration time, never read from a runtime golden constant. They are NOT derived the same way, and the difference is deliberate: `script_sha256` hashes this codebase's constant `MIGRATIONS` script text directly, with no replay involved; `schema_sha256` comes from an in-memory replay of `MIGRATIONS` for the backfilled rows 1..18, but for rows >= 19 it is computed over the LIVE schema merged with the objects that migration itself creates — so that a deviation already acknowledged at adoption time is carried forward into the recorded expectation rather than silently discarded by a clean replay.
+Both hashes MUST be computed in-process at migration time, never read from a runtime golden constant. They are NOT derived the same way, and the difference is deliberate. `script_sha256` hashes this codebase's constant `MIGRATIONS` script text directly, with no replay involved.
+
+`schema_sha256` has THREE cases, not two, and each exists for a distinct reason:
+
+- **Backfilled rows** — from an in-memory replay of `MIGRATIONS`. That is rows 1..18 on a clean adoption, or rows 1..17 when the adoption override of requirement "Verify-Then-Adopt For a Pre-Ledger Database" is taken.
+- **The `source='blessed'` version-18 row** created by that override — the LIVE schema hash, NOT the replay's. This is the entire point of blessing: the drift is RECORDED, never replaced by what a clean replay would have produced. A blessed row carrying a replay hash would be a false claim of equivalence.
+- **Rows >= 19** — computed over the LIVE schema merged with the objects that migration itself creates, so a deviation already acknowledged at adoption time is carried forward into the recorded expectation rather than silently discarded by a clean replay.
 
 #### Scenario: script hash detects a revision mismatch
 

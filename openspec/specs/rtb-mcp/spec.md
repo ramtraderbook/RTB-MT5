@@ -8,13 +8,15 @@ Provide stable structured results for expected RTB Flow operational failures whi
 
 ### Requirement: Expected RTB Flow Operational Failures Use the Structured Envelope
 
-Authoring and verification MCP handlers MUST normalize expected typed tester infrastructure failures, including compile-launch and backtest/process families, and expected SQLite operational or constraint failures from delegated DB workflows into the established envelope:
+Authoring and verification MCP handlers MUST normalize expected typed tester infrastructure failures — covering the compile-launch and backtest/process families — and expected SQLite operational or constraint failures from delegated DB workflows into the established envelope:
 
 ```json
 {"status":"error","error":"<TypedError>","message":"..."}
 ```
 
 `freeze_and_mint` MUST continue to normalize `FlowError`, `CampaignError`, and `StorageError` through the same envelope. Candidate compile failures and verification verdicts that are already result data MUST remain result data. Broad `Exception` catches are forbidden; programming defects and unrecognized integrity errors MUST remain visible.
+
+This requirement states the OBLIGATION, not its extent. The exact set of tester failures that qualifies is a CLOSED, enumerated list fixed by spec `mcp-boundary-contract`, requirement "Narrow Failure Normalization Over a Closed Type List". This requirement MUST NOT be read as a floor permitting a wider catch: a tester failure outside that list is required to propagate unchanged, and widening the catch here would violate that specification.
 
 #### Scenario: Tester infrastructure failure is structured
 

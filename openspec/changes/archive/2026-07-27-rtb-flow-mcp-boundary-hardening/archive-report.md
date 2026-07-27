@@ -75,6 +75,28 @@ capability folders. Acting on any of them means moving or deleting requirements
 between capabilities, which is a registry-design decision outside this
 archival's scope. They are recorded here so they are not lost.
 
+> **PARTIALLY RESOLVED, 2026-07-27, same day — change `rtb-registry-boundary-hygiene`.**
+> The REGISTRY-STRUCTURE findings in this section have since been acted on, in a
+> follow-up change where those design decisions were explicitly in scope. Two
+> findings below were NOT acted on and remain open: the **dead-code note**
+> (`InvalidArgumentsError` is defined and exported at
+> `backend/src/rtb/mcp/server.py:107`/`:98` but never raised — only the literal
+> string is emitted at `:411`) and the **test-coverage asymmetry**
+> (`check_prior_attempts` is still absent from the malformed-input parametrize
+> list at `backend/tests/test_mcp_authoring.py:530-546`). Both are CODE changes,
+> not registry-structure decisions, which is why a registry-hygiene change did
+> not touch them. What WAS done: `Closed Dispatch
+> and Existing Result Semantics` was DELETED (fully covered by `rtb-mcp`);
+> `Capability-Name Trade Tripwire` moved to `terminal-permissions`;
+> `Authoring Write-Base Symlink Rejection` moved to `rtb-flow-authoring` beside
+> its sibling; `Authoring Storage Failure Envelope` was folded into
+> `rtb-flow-authoring`'s existing SQLite-failure requirement as a narrowing
+> amendment; and the C1 soft conflict was closed by enumerating the five
+> structurally-handled tester types, with `rtb-mcp` amended to defer to that
+> closed list instead of reading as an open-ended floor. The section below is
+> left verbatim as the record of what was found and why it was deferred at the
+> time.
+
 **Duplications.** The following requirements in `mcp-boundary-contract` restate
 rules already carried elsewhere in the registry:
 

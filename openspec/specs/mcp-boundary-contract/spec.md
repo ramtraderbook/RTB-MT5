@@ -4,27 +4,15 @@
 
 Define client-safe RTB-Flow MCP adapter failures without widening dispatch validation or suppressing unrelated faults.
 
+This capability holds only what is specific to the ADAPTER BOUNDARY — which exception types cross it as structured data, which cross it unchanged, and which layer owns that conversion. The general rules it depends on live elsewhere and are deliberately NOT restated here: the envelope shape and the "programming defects stay loud" rule in `rtb-mcp`; dispatch's argument-container and unknown-tool contract in `rtb-mcp`, requirements "Direct Dispatch Rejects Malformed Argument Containers" and "Dispatch Remains Closed for Unknown Tools"; authoring's storage-failure envelope and its `Experts/` write-base symlink rejection in `rtb-flow-authoring`; the capability-name trade tripwire in `terminal-permissions`.
+
 ## Requirements
-
-### Requirement: Authoring Storage Failure Envelope
-
-Every authoring MCP tool handler MUST return one structured error text result for a `StorageError`, including `TransactionLockError`. The JSON payload MUST contain `status: "error"`, the concrete error type name, and its message; no partial success result SHALL be returned.
-
-#### Scenario: Transaction lock during authoring
-
-- GIVEN an authoring operation raises `TransactionLockError`
-- WHEN its MCP handler is dispatched
-- THEN it returns the structured error envelope with `error` set to `TransactionLockError`
-
-#### Scenario: Other typed storage failure
-
-- GIVEN an authoring operation raises another `StorageError`
-- WHEN its MCP handler is dispatched
-- THEN it returns the same envelope with that concrete error type and message
 
 ### Requirement: Malformed Nested Value Envelope
 
-Authoring and verification MCP tool handlers MUST return the structured error envelope when malformed nested or scalar direct-dispatch values cause `TypeError` or `AttributeError`. This requirement SHALL NOT add recursive argument-schema validation to server dispatch.
+Authoring and verification MCP tool handlers MUST return the structured error envelope when malformed nested or scalar direct-dispatch values cause `TypeError` or `AttributeError`. Coverage is per-handler and MUST include every authoring and every verification tool.
+
+This normalization is deliberately located in the handlers, NOT in dispatch. It SHALL NOT add recursive argument-schema validation to server dispatch, which is already forbidden from carrying a duplicate JSON Schema engine or per-tool type/range validator by spec `rtb-mcp`, requirement "Direct Dispatch Rejects Malformed Argument Containers".
 
 #### Scenario: Malformed authoring nested value
 
@@ -38,9 +26,13 @@ Authoring and verification MCP tool handlers MUST return the structured error en
 - WHEN that value causes `TypeError` or `AttributeError`
 - THEN the verification handler returns the structured error envelope
 
-### Requirement: Narrow Failure Normalization
+### Requirement: Narrow Failure Normalization Over a Closed Type List
 
-The adapters MUST NOT catch arbitrary exceptions. `AssertionError`, `RuntimeError`, and tester failures not explicitly designated for structured handling MUST propagate unchanged. `CompileLaunchError` MUST remain normalized into the structured MCP error envelope.
+The adapters MUST NOT catch arbitrary exceptions. `AssertionError` and `RuntimeError` MUST propagate unchanged.
+
+The set of tester failures normalized into the structured error envelope MUST be a CLOSED, enumerated list: `CompileLaunchError`, `GuardRefusal`, `ProcessLaunchError`, `BacktestError`, `ReportParseError`. Any tester failure outside that list — including the base `TesterError`, the base `CompileError`, and `ConfigError` — MUST propagate unchanged.
+
+Enumerating the list is load-bearing, not decoration. Spec `rtb-mcp`, requirement "Expected RTB Flow Operational Failures Use the Structured Envelope", states the general obligation with an open-ended "including"; read as a floor, that wording would permit widening the catch and thereby violating this requirement. The closed list is the authoritative resolution: `rtb-mcp` says such failures must be structured, and this requirement says exactly which ones qualify.
 
 #### Scenario: Programmer failure propagates
 
@@ -50,7 +42,7 @@ The adapters MUST NOT catch arbitrary exceptions. `AssertionError`, `RuntimeErro
 
 #### Scenario: Unlisted tester failure propagates
 
-- GIVEN a verification delegated operation raises an unlisted tester failure
+- GIVEN a verification delegated operation raises a tester failure outside the enumerated list, such as `ConfigError`
 - WHEN its MCP handler is dispatched
 - THEN the original failure propagates unchanged
 
@@ -59,22 +51,6 @@ The adapters MUST NOT catch arbitrary exceptions. `AssertionError`, `RuntimeErro
 - GIVEN compilation raises `CompileLaunchError`
 - WHEN the verification handler is dispatched
 - THEN it returns the structured error envelope with `error` set to `CompileLaunchError`
-
-### Requirement: Closed Dispatch and Existing Result Semantics
-
-Server dispatch MUST continue to accept a top-level mapping argument container — treating `None` as an empty argument object, per spec `rtb-mcp`, requirement "Direct Dispatch Rejects Malformed Argument Containers" — and return `InvalidArgumentsError` data for any other container. Unknown tool names MUST continue to raise `ToolNotFoundError`, and verification verdicts MUST remain returned as data.
-
-#### Scenario: Non-mapping arguments
-
-- GIVEN a registered tool is dispatched with a non-mapping argument container
-- WHEN dispatch evaluates the arguments
-- THEN it returns the existing `InvalidArgumentsError` structured result
-
-#### Scenario: Unknown tool remains closed
-
-- GIVEN a tool name is not registered
-- WHEN it is dispatched
-- THEN dispatch raises `ToolNotFoundError`
 
 ### Requirement: Compile Launch Documentation Accuracy
 
@@ -86,29 +62,9 @@ Verification adapter documentation MUST state that `CompileLaunchError` is norma
 - WHEN it describes `CompileLaunchError`
 - THEN it states the same structured-result behavior required by this specification
 
-### Requirement: Authoring Write-Base Symlink Rejection
-
-`write_project_file` MUST reject a symlinked `Experts/` write base before any project-file write, including a dangling directory symlink. Existing path-shape, realpath containment, traversal, kernel-integrity, and no-terminal-write behavior MUST remain unchanged.
-
-#### Scenario: Dangling Experts symlink
-
-- GIVEN a registered design whose `Experts/` path is a dangling directory symlink
-- WHEN `write_project_file` is invoked
-- THEN it raises `WorkspacePathError` before creating the symlink target or writing a project file
-
-### Requirement: Capability-Name Trade Tripwire
-
-The test-only forbidden capability-name tripwire MUST reject `position`, `delete_position`, `place_position`, `hedge`, and `close_all`, without changing runtime capabilities or dispatch.
-
-#### Scenario: Alternate trade capability spelling
-
-- GIVEN one of the prohibited alternate spellings is scanned as a capability name
-- WHEN the structural tripwire runs
-- THEN it reports that name as forbidden
-
 ### Requirement: Post-Commit Strategy-Design Reload Error
 
-If a `strategy_designs` row vanishes after a successful `draft`, `finalize_generated`, or `finalize_failed` transaction but before the repository reload, the repository MUST raise `StrategyDesignStateError`, not bare `KeyError`. Populated authoring and verification MCP calls MUST map that typed storage error to the existing structured envelope, not `MissingArgumentError`.
+If a `strategy_designs` row vanishes after a successful `draft`, `finalize_generated`, or `finalize_failed` transaction but before the repository reload, the repository MUST raise `StrategyDesignStateError`, not bare `KeyError`. Populated authoring and verification MCP calls MUST map that typed storage error to the existing structured envelope, not `MissingArgumentError` — a post-commit state fault MUST NOT be misreported to the client as a caller argument fault.
 
 #### Scenario: Post-commit reload loses row
 
@@ -126,8 +82,14 @@ If a `strategy_designs` row vanishes after a successful `draft`, `finalize_gener
 
 The pure verification flow MUST re-raise `CompileLaunchError` unchanged; only the MCP adapter MUST convert it to the structured MCP error envelope.
 
-#### Scenario: Compile launch error crosses layers
+#### Scenario: Compile launch error propagates through the pure flow
 
 - GIVEN verification compilation raises `CompileLaunchError`
-- WHEN called through the pure flow
-- THEN the same error propagates; WHEN dispatched through the MCP adapter, it returns the structured envelope
+- WHEN it is called through the pure flow
+- THEN the same error propagates unchanged
+
+#### Scenario: The adapter is the layer that converts it
+
+- GIVEN the same `CompileLaunchError`
+- WHEN it is dispatched through the MCP adapter instead
+- THEN it returns the structured error envelope
