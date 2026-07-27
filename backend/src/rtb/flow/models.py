@@ -48,6 +48,7 @@ __all__ = [
     "AcceptanceExample",
     "CapabilityDefinition",
     "CapabilityTier",
+    "ConditionScale",
     "Direction",
     "EvaluationTiming",
     "ExecutionSettings",
@@ -164,6 +165,30 @@ class CapabilityTier(StrEnum):
     NATIVE = "native"
     CUSTOM = "custom"
     SENSITIVE = "sensitive"
+
+
+class ConditionScale(StrEnum):
+    """A declared scale kind for one `AcceptanceExample.conditions` key
+    (change `rtb-flow-condition-scale-declaration`, Slice A -- schema
+    only, behavior-inert). Slice B keys the explicit `condition_
+    tolerances` ceiling to this DECLARATION, never to the reading's own
+    numeric magnitude -- magnitude discrimination was refuted (obs
+    #3352; R2-S2 found that an undeclared 0.02 tolerance against an
+    EURUSD `close=1.085` condition silently accepted a ~217-pip window,
+    ~10x the intended ~22-pip ceiling, because a magnitude-only heuristic
+    cannot tell "a price near 1.085" from "an oscillator near 70" -- both
+    numbers live in the same neighbourhood). `PRICE` is a raw instrument
+    quote (proportional ceiling); `INDICATOR` is a bounded 0-100-family
+    oscillator reading (flat one-unit ceiling); `ZERO_CENTERED` is a
+    scale-free reading centered near zero (flat, reuses the existing R2-C
+    near-zero fallback ceiling verbatim). Declared here, in the shape
+    layer, so `rtb.flow.validator` and `rtb.flow.semantics` (which never
+    cross-import each other) both import the SAME enum from their shared
+    ancestor instead of maintaining two independent copies."""
+
+    PRICE = "price"
+    INDICATOR = "indicator"
+    ZERO_CENTERED = "zero_centered"
 
 
 def _validate_timeframe(value: str) -> str:
@@ -460,6 +485,30 @@ class AcceptanceExample(BaseModel):
     expected_long_signal: bool | None = None
     expected_short_signal: bool | None = None
     condition_tolerances: Mapping[str, float] | None = None
+    # `condition_scales` (change `rtb-flow-condition-scale-declaration`,
+    # Slice A -- schema only, behavior-inert: no module under
+    # `backend/src/rtb` reads this field yet; Slice B is the enforcement
+    # half). OPTIONAL and additive, same class as `condition_tolerances`
+    # above -- an already-registered design's stored `design_json` never
+    # contains it, so its ABSENCE triggers no validator here (see
+    # `_check_structured_consistency` below), keeping every pre-change
+    # row constructible via `StrategyDesign.model_validate_json()`
+    # forever.
+    #
+    # ROLLBACK GATE (design.md § "Decision 3: `extra="forbid"` rollback"):
+    # `model_config = _MODEL_CONFIG` above is `extra="forbid"`, so once
+    # ANY `strategy_designs.design_json` row is persisted WITH a
+    # `condition_scales` key, this field (and this whole Slice A commit)
+    # MUST NOT be reverted -- read-back of that row via `model_validate_
+    # json()` would then reject the unrecognized `condition_scales` key
+    # outright, permanently bricking that design (write-once `design_
+    # json`, migration 016, no repair path). Before reverting Slice A,
+    # run:
+    #   SELECT COUNT(*) FROM strategy_designs
+    #   WHERE design_json LIKE '%condition_scales%'
+    # A non-zero count means this field is already load-bearing for a
+    # stored design and Slice A is permanently one-way.
+    condition_scales: Mapping[str, ConditionScale] | None = None
 
     @field_validator("conditions", mode="before")
     @classmethod
@@ -579,6 +628,18 @@ class AcceptanceExample(BaseModel):
         # module docstring for the full rationale.
         return value
 
+    @field_validator("condition_scales")
+    @classmethod
+    def _condition_scales_nonempty_when_present(
+        cls, value: Mapping[str, ConditionScale] | None
+    ) -> Mapping[str, ConditionScale] | None:
+        if value is not None and not value:
+            raise ValueError(
+                "AcceptanceExample.condition_scales must be None or a non-empty mapping -- "
+                "an empty dict declares a scale for nothing"
+            )
+        return value
+
     @model_validator(mode="after")
     def _check_structured_consistency(self) -> AcceptanceExample:
         structured_intent = (
@@ -621,6 +682,28 @@ class AcceptanceExample(BaseModel):
                     f"AcceptanceExample.condition_tolerances declares key(s) "
                     f"{sorted(unknown_keys)!r} that are not also in conditions "
                     f"{sorted(self.conditions)!r} -- a tolerance for a condition the example "
+                    "never declares is meaningless"
+                )
+        # `condition_scales` (Slice A, change `rtb-flow-condition-scale-
+        # declaration`): same subset-of-`conditions` shape check as
+        # `condition_tolerances` immediately above, and same read-back-
+        # safe class -- established at first construction, round-trips
+        # losslessly through JSON, and this rule is never tightened after
+        # the fact (design.md "File Changes" row for `models.py`). When
+        # `condition_scales` is absent (`None`), NOTHING here fires --
+        # the whole point of Slice A being behavior-inert.
+        if self.condition_scales is not None:
+            if self.conditions is None:
+                raise ValueError(
+                    "AcceptanceExample.condition_scales is set but conditions is None -- "
+                    "a scale declaration has nothing to attach precision context to"
+                )
+            unknown_scale_keys = set(self.condition_scales) - set(self.conditions)
+            if unknown_scale_keys:
+                raise ValueError(
+                    f"AcceptanceExample.condition_scales declares key(s) "
+                    f"{sorted(unknown_scale_keys)!r} that are not also in conditions "
+                    f"{sorted(self.conditions)!r} -- a scale for a condition the example "
                     "never declares is meaningless"
                 )
         return self
@@ -675,7 +758,18 @@ class StrategyDesign(BaseModel):
 
     model_config = _MODEL_CONFIG
 
-    schema_version: Literal[1]
+    # Widened `Literal[1]` -> `Literal[2]` -> `Literal[1, 2]` (change
+    # `rtb-flow-condition-scale-declaration`, design.md Decision 4.3):
+    # `2` marks "this design MAY declare `condition_scales`" -- it
+    # DOCUMENTS the contract version only and never itself gates
+    # evaluator/validator behavior (that keys off whether a given
+    # example's `condition_scales` is present, not off this field).
+    # Slice B's admission-only rule (`validate_strategy_design_for_
+    # registration()`) requires `schema_version == 2` when any example
+    # declares `condition_scales`; `schema_version == 2` with no
+    # declared scales anywhere is legal. `1` remains legal forever --
+    # every pre-change stored design has `schema_version == 1`.
+    schema_version: Literal[1, 2]
     strategy_id: str
     market: MarketSpec
     behavior: str

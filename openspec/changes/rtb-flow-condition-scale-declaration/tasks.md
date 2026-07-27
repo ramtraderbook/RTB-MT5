@@ -27,13 +27,13 @@ Rationale for stacked-to-main: Slice A is behavior-inert and independently safe 
 
 ## Phase 1: Slice A — Schema (PR 1)
 
-- [ ] 1.1 `backend/src/rtb/flow/models.py`: add `ConditionScale` StrEnum (`PRICE`, `INDICATOR`, `ZERO_CENTERED`).
-- [ ] 1.2 `models.py`: add optional `AcceptanceExample.condition_scales: dict[str, ConditionScale] | None`; validator enforces non-empty when present and keys ⊆ `conditions`.
-- [ ] 1.3 `models.py`: widen `StrategyDesign.schema_version` to `Literal[1, 2]`.
-- [ ] 1.4 `backend/tests/test_flow_models.py`: add cases — subset-key declaration accepted; unknown-key declaration rejected; absent field triggers no rule; legacy JSON (no `condition_scales`) still constructs via `model_validate_json`.
-- [ ] 1.5 `test_flow_models.py`: re-pin existing cases at lines 125, 788, 806 for the `Literal[1,2]` widening.
-- [ ] 1.6 Document rollback gate (comment near the `condition_scales` field, or PR description): Slice A MUST NOT be reverted once any row satisfies `SELECT COUNT(*) FROM strategy_designs WHERE design_json LIKE '%condition_scales%'` > 0.
-- [ ] 1.7 Verify Slice A: `./.venv/Scripts/python.exe -m pytest --ignore=backend/tests/test_mcp_server.py -q` (full suite) and `ruff check backend/src/rtb/flow/models.py backend/tests/test_flow_models.py`. Confirm no other module reads `condition_scales` yet (behavior-inert).
+- [x] 1.1 `backend/src/rtb/flow/models.py`: add `ConditionScale` StrEnum (`PRICE`, `INDICATOR`, `ZERO_CENTERED`).
+- [x] 1.2 `models.py`: add optional `AcceptanceExample.condition_scales: dict[str, ConditionScale] | None`; validator enforces non-empty when present and keys ⊆ `conditions`.
+- [x] 1.3 `models.py`: widen `StrategyDesign.schema_version` to `Literal[1, 2]`.
+- [x] 1.4 `backend/tests/test_flow_models.py`: add cases — subset-key declaration accepted; unknown-key declaration rejected; absent field triggers no rule; legacy JSON (no `condition_scales`) still constructs via `model_validate_json`.
+- [x] 1.5 `test_flow_models.py`: re-pin existing cases at lines 125, 788, 806 for the `Literal[1,2]` widening. DEVIATION: those specific line numbers (docstring prose inside `TestGrandfatheredDesignsSurviveReadBack`/`TestAcceptanceExampleConditionToleranceCeiling`) contain no `schema_version`-related assertion in the current file — `schema_version` appears exactly once pre-change (`_valid_design`'s `schema_version=1` helper default), which stays valid unchanged under the `Literal[1, 2]` widening (purely permissive, no re-pin needed there). Intent satisfied instead with a new `TestSchemaVersionWidening` class: `schema_version=1` still accepted, `schema_version=2` newly accepted, `schema_version=3` still rejected.
+- [x] 1.6 Document rollback gate (comment near the `condition_scales` field, or PR description): Slice A MUST NOT be reverted once any row satisfies `SELECT COUNT(*) FROM strategy_designs WHERE design_json LIKE '%condition_scales%'` > 0.
+- [x] 1.7 Verify Slice A: `./.venv/Scripts/python.exe -m pytest --ignore=backend/tests/test_mcp_server.py -q` (full suite) and `ruff check backend/src/rtb/flow/models.py backend/tests/test_flow_models.py`. Confirm no other module reads `condition_scales` yet (behavior-inert). CONFIRMED: `rg condition_scales backend/` matches only `backend/src/rtb/flow/models.py` and `backend/tests/test_flow_models.py` — `semantics.py`, `validator.py`, `minting.py`, `verification.py` untouched.
 
 ## Phase 2: Slice B — Enforcement (PR 2, depends on Slice A merged)
 
@@ -55,3 +55,4 @@ Rationale for stacked-to-main: Slice A is behavior-inert and independently safe 
 - [ ] 2.16 `test_flow_semantics.py:886`: extend drift guard — keep constant equality, add functional sweep asserting `validator._explicit_condition_tolerance_ceiling(e, scale=s) == semantics._explicit_condition_tolerance_ceiling(e, scale=s)` for `s in (None, PRICE, INDICATOR, ZERO_CENTERED)` × `e in (0.0, 1e-4, 0.5, 1.085, 27.0, 70.0, 150.25, 2000.0, 60000.0)`.
 - [ ] 2.17 Add no-new-REFUTED monotonicity test covering `verification.py:787,917` re-verification callers: a design `VERIFIED` under the old undeclared ceiling, re-evaluated post-change, transitions only to `NOT_OBSERVED`/`INCONCLUSIVE`, never `REFUTED`.
 - [ ] 2.18 Verify Slice B: `./.venv/Scripts/python.exe -m pytest --ignore=backend/tests/test_mcp_server.py -q` (full suite) and `ruff check backend/src/rtb/flow/semantics.py backend/src/rtb/flow/validator.py backend/tests/test_flow_semantics.py backend/tests/test_flow_validator.py`.
+- [ ] 2.19 `backend/tests/test_flow_models.py`: re-pin the stale `0.02`/`0.0217` ceiling prose at (pre-Slice-A) lines 125, 788, 806 to the scale-keyed ceilings. **Gap found during Slice A verification**: task 1.5 cited these lines as `schema_version` re-pins, but `schema_version` occurred exactly once in that file (the `_valid_design` helper) — those three lines are 2%-ceiling docstrings, i.e. Slice B material. No other Slice B task covered them (2.11 targets `test_flow_validator.py`, 2.15 targets `test_flow_semantics.py`), so without this task they would silently survive as documentation asserting a ceiling the code no longer has — the exact failure mode R2-S2 itself was.
