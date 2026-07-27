@@ -18,6 +18,7 @@ from rtb.flow.models import (
     AcceptanceExample,
     CapabilityDefinition,
     CapabilityTier,
+    ConditionScale,
     Direction,
     EvaluationTiming,
     ExecutionSettings,
@@ -102,6 +103,28 @@ class TestValidRoundTrips:
         dumped = design.model_dump_json()
         rebuilt = StrategyDesign.model_validate_json(dumped)
         assert rebuilt == design
+
+
+class TestSchemaVersionWidening:
+    """Change `rtb-flow-condition-scale-declaration`, Slice A, task 1.5:
+    `StrategyDesign.schema_version` widens `Literal[1]` -> `Literal[1,
+    2]`. `2` documents "this design may declare `condition_scales`"; it
+    never itself gates evaluator/validator behavior (design.md Decision
+    4.3) -- so `schema_version=1` (every pre-change stored design)
+    remains legal unchanged, `schema_version=2` becomes newly legal, and
+    every other integer stays rejected."""
+
+    def test_schema_version_1_still_accepted(self) -> None:
+        design = _valid_design(schema_version=1)
+        assert design.schema_version == 1
+
+    def test_schema_version_2_is_now_accepted(self) -> None:
+        design = _valid_design(schema_version=2)
+        assert design.schema_version == 2
+
+    def test_schema_version_3_is_still_rejected(self) -> None:
+        with pytest.raises(ValidationError):
+            _valid_design(schema_version=3)
 
 
 class TestGrandfatheredDesignsSurviveReadBack:
@@ -829,6 +852,130 @@ class TestAcceptanceExampleConditionToleranceCeiling:
             condition_tolerances={"rsi": 0.01},
         )
         assert example.condition_tolerances == {"rsi": 0.01}
+
+
+class TestAcceptanceExampleConditionScales:
+    """Change `rtb-flow-condition-scale-declaration`, Slice A (schema
+    only, behavior-inert): `AcceptanceExample.condition_scales` is an
+    OPTIONAL, additive `Mapping[str, ConditionScale]`. Its only rules
+    here are shape rules -- non-empty when present, and every key must
+    also be a key of `conditions` -- mirroring `condition_tolerances`'s
+    own subset check. Slice B (not this slice) is what makes the
+    DECLARED scale actually change evaluator/validator behavior."""
+
+    def test_declaration_accepted_for_a_subset_of_condition_keys(self) -> None:
+        """Spec scenario: "Declaration accepted for a subset of
+        condition keys" -- `conditions` includes "close" and "rsi_14";
+        `condition_scales` declares only "close"."""
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"close": 1.085, "rsi_14": 27.0},
+            expected_long_signal=True,
+            condition_scales={"close": ConditionScale.PRICE},
+        )
+        assert example.condition_scales == {"close": ConditionScale.PRICE}
+
+    def test_declaration_for_a_key_outside_conditions_is_rejected(self) -> None:
+        """Spec scenario: "Declaration for a key outside conditions is
+        rejected" -- `conditions` includes only "close"; `condition_
+        scales` declares "rsi_14"."""
+        with pytest.raises(ValidationError, match="condition_scales"):
+            AcceptanceExample(
+                example_id="ex1",
+                given="g",
+                expect="e",
+                conditions={"close": 1.085},
+                expected_long_signal=True,
+                condition_scales={"rsi_14": ConditionScale.INDICATOR},
+            )
+
+    def test_absent_declaration_triggers_no_rule(self) -> None:
+        """Spec scenario: "Absent declaration triggers no consistency
+        rule" -- `condition_scales` unset must not raise, regardless of
+        whether `conditions` is set."""
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"close": 1.085},
+            expected_long_signal=True,
+        )
+        assert example.condition_scales is None
+
+    def test_empty_mapping_is_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="condition_scales"):
+            AcceptanceExample(
+                example_id="ex1",
+                given="g",
+                expect="e",
+                conditions={"close": 1.085},
+                expected_long_signal=True,
+                condition_scales={},
+            )
+
+    def test_condition_scales_without_conditions_is_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="condition_scales"):
+            AcceptanceExample(
+                example_id="ex1",
+                given="g",
+                expect="e",
+                condition_scales={"close": ConditionScale.PRICE},
+            )
+
+    def test_all_three_scale_kinds_are_accepted(self) -> None:
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"close": 1.085, "rsi_14": 27.0, "macd_hist": 0.0002},
+            expected_long_signal=True,
+            condition_scales={
+                "close": ConditionScale.PRICE,
+                "rsi_14": ConditionScale.INDICATOR,
+                "macd_hist": ConditionScale.ZERO_CENTERED,
+            },
+        )
+        assert example.condition_scales == {
+            "close": ConditionScale.PRICE,
+            "rsi_14": ConditionScale.INDICATOR,
+            "macd_hist": ConditionScale.ZERO_CENTERED,
+        }
+
+
+class TestLegacyDesignsSurviveReadBackWithoutConditionScales:
+    """Change `rtb-flow-condition-scale-declaration`, Slice A, task 1.4:
+    every `strategy_designs` row persisted BEFORE this change has no
+    `condition_scales` key anywhere in its `design_json`. Because the
+    field is optional and its absence triggers no validator, that JSON
+    must still construct unchanged via `StrategyDesign.model_validate_
+    json()` -- read-back IS construction (see `TestGrandfatheredDesigns
+    SurviveReadBack`'s own docstring above for the full rationale)."""
+
+    def test_legacy_json_without_condition_scales_still_constructs(self) -> None:
+        design = _valid_design(
+            acceptance_examples=(
+                AcceptanceExample(
+                    example_id="ex1",
+                    given="price crosses above 1.085",
+                    expect="opens long",
+                    conditions={"close": 1.085},
+                    expected_long_signal=True,
+                    condition_tolerances={"close": 0.5},
+                ),
+            )
+        )
+        # `exclude_none=True` faithfully simulates a genuinely pre-change
+        # stored row: the `condition_scales` KEY is entirely absent from
+        # the JSON text, not merely set to `null` -- a real row persisted
+        # before this field existed never had the key in the first
+        # place.
+        legacy_json = design.model_dump_json(exclude_none=True)
+        assert "condition_scales" not in legacy_json
+        rebuilt = StrategyDesign.model_validate_json(legacy_json)
+        assert rebuilt == design
+        assert rebuilt.acceptance_examples[0].condition_scales is None
 
 
 class TestTraceabilityEntryAdditiveExtension:
