@@ -248,21 +248,57 @@ CRITICAL, two bounded fix rounds, both re-judgments CLEAN):
    `TestNoNewRefutedMonotonicity` now states the full reachability table
    and pins the two-bar counterexample it previously left UNPINNED.
 
-**Residual, disclosed (not a defect, do not "fix" by inference).** A
-misdeclaration onto a WIDER domain can still buy a window up to the
-distance to the declared boundary — a 0-1 reading `e` in [0.5, 1.0]
-declared `percent_0_100` with `tau = e` passes and buys `[0, 2e]`. No
-declaration scheme defends against a false declaration; closing this
-further would require inferring the reading's true family, which is the
-magnitude heuristic obs #3352 refuted. What the change delivers is that
-the misdeclaration is now a false statement ON THE RECORD rather than an
-ambiguity the schema invited.
+**Both remainders CLOSED (2026-07-27)** by change
+`rtb-flow-earned-ceiling-and-evidence-floor` (its own Judgment Day: no
+CRITICAL, two bounded fix rounds).
 
-**Follow-up, not started.** Evidence QUANTITY: a stricter window shrinks
-how many bars count, so a `VERIFIED` may rest on fewer bars. This is
-PRE-EXISTING (one matching agreeing bar has always sufficed) and was not
-introduced by either change. A minimum-observed-bars gate for minting is
-a separate decision.
+1. **The misdeclaration residual — closed within the domain overlap.**
+   The bounded-domain width term is now the narrowest codebase-owned
+   domain the READING is consistent with, not the declared one. The
+   domains are NESTED (`[0,1]` sits inside both `[0,100]` and `[-1,1]`),
+   so a reading of 0.72 is consistent with three members at once and the
+   declaration does not discriminate — a declaration therefore earns no
+   more precision budget than the narrowest domain its own reading is
+   compatible with. This is NOT the refuted magnitude heuristic:
+   magnitude never chooses a family and never widens anything;
+   `earned <= declared` is STRUCTURAL, since the declared domain always
+   contains the reading. Measured: `0.99` misdeclared as `percent_0_100`
+   went from buying `0.99` to buying `0.01`, identical to the honest
+   `unit_interval` declaration. Honest readings outside the overlap are
+   untouched (`70.0 -> 1.0`, `-0.5 -> 0.02`).
+2. **Evidence quantity — closed.** `freeze_and_mint` now requires at
+   least one VERIFIED example resting on **two or more DISTINCT bars**
+   (`MINIMUM_VERIFIED_MATCHING_BARS`, `rtb.flow.semantics`). Two is the
+   smallest count that requires the behaviour to REPEAT; the claim is
+   exactly that and no more — it rules out minting on a single
+   coincidental bar, it is NOT a claim of statistical power. Counting is
+   by distinct `bar_time`, never by matched record: a `tick` design
+   legitimately emits several records per bar. `rtb.flow.generation`'s
+   bounded loop shares the SAME predicate so the loop gate agrees with
+   the mint gate — audit finding **F8**'s own contract, which a
+   mint-gate-only rule would have reopened. Lattice untouched (G2.3
+   precedent).
+
+Unbounded oscillators (CCI, MACD line) still get **no member**, and that
+is the decision rather than an omission: a fabricated domain would be the
+codebase making the same false declaration item 1 exists to neutralise,
+and a hand-picked flat ceiling would reintroduce the retired
+`_INDICATOR_SCALE_CEILING`. `price` (unbounded, away from zero) and
+`zero_centered` (unbounded, crosses zero) already serve them; the enum
+docs and both refusal messages now route there.
+
+**Residual that REMAINS, disclosed (not a defect, do not "fix" by
+inference).** "Misdeclaration buys nothing" holds only WITHIN the domain
+overlap. A reading STATED as `1.01` and declared `percent_0_100` still
+earns the full `1.0`, because no narrower domain contains `1.01`. The
+stated reading is itself a declaration and nothing checks it against
+reality; closing that needs the magnitude inference obs #3352 refuted.
+
+**Follow-up, not started.** Requiring EVERY VERIFIED example to be
+non-singleton (today only ONE must clear the floor). Deferred
+deliberately — the per-example distinct-bar counts now ship in both
+`verify_semantic`'s and `freeze_and_mint`'s payloads, so tightening later
+is a data-informed decision rather than a guess.
 
 **Closed (2026-07-27).** `_canonical_schema_sha256_after()` used to
 merely DOCUMENT that migrations are additive with respect to the replayed
