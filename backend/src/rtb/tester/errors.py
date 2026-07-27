@@ -33,6 +33,20 @@ already-running-terminal preflight this enumeration feeds MUST fail
 closed on any of these: an enumeration failure must never be silently
 treated as "no conflicting process found" (that would let a genuinely
 foreign, already-running terminal go undetected).
+
+`TickDataError`, `TickDataUnavailableError`, and `TickDataTooLargeError`
+(SDD change `campaign-tick-data-pinning`) are raised by
+`rtb.tester.tickdata.snapshot_tick_dataset()` — the per-campaign
+tick-dataset snapshot primitive. `TickDataError` itself is raised
+directly only for a malformed caller argument (a `symbol` that is not a
+non-empty `str`) — a caller/programming error, not a data-availability
+refusal. `TickDataUnavailableError` covers every case where the declared
+terminal directory or its `bases/` price-cache tree cannot be read as
+declared, including the zero-match refusal (an empty snapshot would
+compare equal to any other empty snapshot and report a successful
+verification while attesting nothing) and a matched cache file that is a
+symlink. `TickDataTooLargeError` covers the per-file and per-snapshot
+size caps — always a refusal, never a truncation.
 """
 
 from __future__ import annotations
@@ -48,6 +62,9 @@ __all__ = [
     "ProcessLaunchError",
     "ReportParseError",
     "TesterError",
+    "TickDataError",
+    "TickDataTooLargeError",
+    "TickDataUnavailableError",
 ]
 
 
@@ -157,3 +174,45 @@ class ReportParseError(TesterError):
     """Raised when a tester report cannot be parsed (wired in a later
     PR — backtest report parsing). Never returns a partial or
     default-filled result instead of raising."""
+
+
+class TickDataError(TesterError):
+    """Base class for every typed error raised by
+    `rtb.tester.tickdata`. Raised directly only when a caller supplies a
+    malformed argument — today, a `symbol` that is not a non-empty
+    `str` — which is a caller/programming error, never a
+    data-availability refusal (see `TickDataUnavailableError`) or a size
+    refusal (see `TickDataTooLargeError`)."""
+
+
+class TickDataUnavailableError(TickDataError):
+    """Raised by `rtb.tester.tickdata.snapshot_tick_dataset()` when the
+    declared terminal directory or its `bases/` price-cache tree cannot
+    be read as declared: the directory does not exist, `bases/` is
+    missing or not a directory, `bases/` ITSELF is a symlink or NTFS
+    junction (checked before the walk starts — `terminal_dir` is
+    deliberately NOT checked this way, since the caller declared that
+    path explicitly), ANY symlink or NTFS junction is encountered while
+    walking `bases/` (directory or file, matching the declared symbol or
+    not — a symlinked/junctioned directory cannot be descended into
+    without following it, so it is impossible to know whether it hides
+    cache files for the declared symbol), ANY directory cannot be
+    LISTED while walking `bases/` (a deny-ACL, an in-flight lock, or any
+    other `OSError` — raised from the walk's own `onerror` callback
+    rather than silently omitted), a matched file cannot be `stat()`'d
+    or read, or — the load-bearing case — zero files match the declared
+    symbol. The zero-match case is refused rather than returning an
+    empty snapshot because an empty snapshot would compare equal to any
+    other empty snapshot and would therefore report a successful
+    verification while attesting nothing. A HARDLINK is NOT detected by
+    any of these checks — indistinguishable from an ordinary file at
+    this layer — and that residual is disclosed rather than left
+    implied closed."""
+
+
+class TickDataTooLargeError(TickDataError):
+    """Raised by `rtb.tester.tickdata.snapshot_tick_dataset()` when a
+    matched cache file exceeds the per-file size cap, or the matched
+    files together exceed the per-snapshot size cap — always a refusal,
+    never a truncation: a truncated hash would silently attest less
+    than the file actually contains."""
