@@ -191,8 +191,18 @@ class MigrationLedgerMismatchError(StorageError):
 class UnsupportedMigrationShapeError(StorageError):
     """Raised by `schema._canonical_schema_sha256_after()` when it cannot
     precompute a correct canonical schema hash for the migration DDL it
-    was handed. TWO distinct triggers, one error because the remedy is
-    the same (fix the migration, or extend the helper — never suppress):
+    was handed. TWO distinct triggers, one error because in both cases
+    the helper's answer is the same — "I cannot compute this, and I will
+    not guess". The REMEDY is not always the same, and this docstring
+    used to claim it was (Judgment Day round 1 on the translation
+    change, judge B): for trigger 2's ambiguous sub-case — DDL that
+    legitimately references an object present only in a blessed/adopted
+    live database — neither "fix the migration" nor "extend the helper"
+    is actually available, because a replay-based hasher cannot execute
+    DDL against an object that exists in no migration script. That case
+    needs a human decision about the deviation itself, not a code change
+    here. What IS always true: suppressing this error is never the
+    answer.
 
     1. **The DDL executes, but the hash would be wrong.** It is not
        additive at the `sqlite_master` ROW level — it modifies, removes,

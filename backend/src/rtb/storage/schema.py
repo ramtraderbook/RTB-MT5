@@ -2101,19 +2101,30 @@ def _unreplayable_ddl_message(version: int, cause: sqlite3.Error) -> str:
     DDL that executes but would produce an uncomputable hash
     (`_unsupported_migration_shape_message()` above).
 
-    Deliberately does not guess WHICH cause applies -- SQLite reports
-    "no such table" identically whether the referenced object lives only
-    in a blessed/adopted live database or was simply misspelled, and
-    this helper cannot tell those apart. It quotes the underlying error
-    verbatim and lets the reader decide; the original exception is also
-    chained as `__cause__`, so nothing is masked."""
+    Deliberately does not guess WHICH cause applies, and deliberately
+    does NOT enumerate them exhaustively (Judgment Day round 1 on this
+    change, both judges): `except sqlite3.Error` also catches failures of
+    the scratch CONNECTION rather than of the DDL text -- `SQLITE_NOMEM`,
+    an I/O error -- and an "either X or Y" phrasing would misdescribe a
+    transient resource fault as a permanent migration-authoring defect.
+    SQLite also reports "no such table" identically whether the object
+    lives only in a blessed/adopted live database or was misspelled. So
+    the message quotes the underlying error verbatim, names the likely
+    causes as LIKELY rather than exhaustive, and points at `__cause__`.
+
+    The replayed prefix is described as "every MIGRATIONS entry below
+    `version`", not "1..(version - 1)": the loop replays what the tuple
+    actually contains, so for a `version` above `latest_version() + 1`
+    the closed-form range would over-state what really ran."""
     return (
-        f"migration {version}'s DDL could not be replayed against a clean scratch "
-        f"database built from migrations 1..{version - 1}, so the canonical schema "
-        f"hash it would produce cannot be determined: {cause}. Either the DDL "
-        "references an object no earlier migration creates (one present only in a "
-        "blessed/adopted live database, say), or it is not valid against that "
-        "prefix at all. The underlying error is chained as `__cause__`."
+        f"migration {version}'s DDL could not be executed against a scratch database "
+        f"built by replaying every MIGRATIONS entry below version {version}, so the "
+        f"canonical schema hash it would produce cannot be determined: {cause}. Read "
+        "the chained `__cause__` before assuming why: likely candidates are a "
+        "reference to an object no earlier migration creates (one present only in a "
+        "blessed/adopted live database, say) or DDL invalid against that prefix, but "
+        "a failure of the scratch connection itself reaches this same path and is "
+        "not distinguishable here."
     )
 
 

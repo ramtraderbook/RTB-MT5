@@ -327,10 +327,19 @@ class TestCanonicalSchemaShaAfterTranslatesUnreplayableDDL:
     """Judgment Day round 1 on the guard commit, judge A, SUGGESTION:
     `_canonical_schema_sha256_after()` let a raw `sqlite3.Error` escape
     from its scratch `executescript(extra_ddl)`. Fail-closed (no wrong
-    hash is produced), but it broke this package's typed-error
-    discipline -- every other `rtb.storage` failure mode is a
-    `StorageError` subclass -- and reached the operator as an opaque
+    hash is produced), but it reached the operator as an opaque
     scratch-connection error rather than one naming the actual problem.
+
+    CORRECTED (Judgment Day round 1 on this change, judge A): this
+    docstring previously justified the change by claiming "every other
+    `rtb.storage` failure mode is a `StorageError` subclass". That is
+    FALSE -- `ingest.py:332` deliberately lets a raw
+    `sqlite3.IntegrityError` propagate for the unregistered-binding
+    FK-violation path, as `StrategyBindingMismatchError`'s own docstring
+    documents. The honest justification is narrower and still holds:
+    this particular error is one the CALLER can act on (their migration
+    DDL cannot be pre-hashed), so naming it beats leaking the scratch
+    connection's internal complaint.
 
     Control run BEFORE the translation existed, on `main` @ `6e6ece75`,
     all three against a live v19 database at `version=20`:
@@ -393,7 +402,43 @@ class TestCanonicalSchemaShaAfterTranslatesUnreplayableDDL:
 
         message = str(excinfo.value)
         assert "migration 20" in message
-        assert "migrations 1..19" in message
+        assert "below version 20" in message
+
+    def test_the_message_does_not_overstate_the_replayed_prefix(self) -> None:
+        """Judgment Day round 1, judge A: the message used to describe
+        the scratch as "built from migrations 1..(version - 1)", a closed
+        form the replay loop does not honour -- it replays what
+        `MIGRATIONS` actually contains and stops there. At `version=25`
+        against a tuple reaching only 19, that phrasing claimed a
+        1..24 prefix that never ran."""
+        conn = db.connect(":memory:")
+        overshoot = schema.latest_version() + 6
+
+        with pytest.raises(UnsupportedMigrationShapeError) as excinfo:
+            schema._canonical_schema_sha256_after(
+                conn, overshoot, "CREATE TABEL oops (id INTEGER);"
+            )
+
+        message = str(excinfo.value)
+        assert f"1..{overshoot - 1}" not in message
+        assert f"below version {overshoot}" in message
+
+    def test_the_message_does_not_claim_an_exhaustive_cause_list(self) -> None:
+        """Judgment Day round 1, both judges: `except sqlite3.Error` also
+        catches failures of the scratch CONNECTION (SQLITE_NOMEM, I/O)
+        rather than of the DDL text, so the message's original "Either
+        the DDL references ... or it is not valid ..." misdescribed a
+        transient resource fault as a permanent authoring defect. The
+        wording must stay non-exhaustive."""
+        conn = db.connect(":memory:")
+
+        with pytest.raises(UnsupportedMigrationShapeError) as excinfo:
+            schema._canonical_schema_sha256_after(conn, 20, "CREATE TABEL oops (id INTEGER);")
+
+        message = str(excinfo.value)
+        assert "Either" not in message
+        assert "likely" in message.lower()
+        assert "__cause__" in message
 
     def test_a_failure_replaying_our_own_migrations_is_NOT_translated(self) -> None:
         """Scope boundary, and the reason the `try` wraps exactly one
@@ -409,13 +454,19 @@ class TestCanonicalSchemaShaAfterTranslatesUnreplayableDDL:
         handler and then splitting on the LAST `try:` in it; the function
         has two `try` blocks (the outer one only guarantees
         `scratch.close()`), and matching the first would wrongly sweep in
-        the replay loop."""
+        the replay loop.
+
+        TIGHTENED (Judgment Day round 1 on this change, judge A): this
+        first asserted `"prior_sql_script" not in inner_try_body`, which
+        keys the guarantee to a VARIABLE NAME -- renaming that loop
+        variable would let the replay loop drift inside the translating
+        `try` while this test stayed green. It now asserts the body is
+        EXACTLY the one statement, which no rename can satisfy."""
         source = inspect.getsource(schema._canonical_schema_sha256_after)
         before_handler = source.split("except sqlite3.Error", 1)[0]
         inner_try_body = before_handler.rsplit("try:", 1)[1]
 
-        assert "scratch.executescript(extra_ddl)" in inner_try_body
-        assert "prior_sql_script" not in inner_try_body
+        assert inner_try_body.strip() == "scratch.executescript(extra_ddl)"
 
     def test_translation_does_not_disturb_the_additive_path(self) -> None:
         """Non-regression: DDL that replays cleanly still returns the
