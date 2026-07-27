@@ -20,9 +20,11 @@ whose CHECK admits only `('executed','backfilled','blessed')`. The DDL
 is authoritative -- migration 019's own row is `source='executed'`,
 and "self-reported, cannot attest its own genesis" is expressed
 STRUCTURALLY by `CHECK ((source='executed') = (version>=19))`: that
-constraint is precisely what pins version 19 as the one and only
-version ever permitted to claim `'executed'`, on the very transaction
-that creates the table making the claim. `TestFreshDatabasePath.
+constraint is a BICONDITIONAL, drawing a FLOOR at 19 rather than
+pinning 19 alone -- no row below 19 may ever claim `'executed'`, and
+every row from 19 upward must (migration 020 and later included) --
+and it draws that floor on the very transaction that creates the table
+making the claim. `TestFreshDatabasePath.
 test_version_19_is_self_reported_as_executed` below documents this
 explicitly.
 
@@ -621,12 +623,13 @@ class TestFreshDatabasePath:
     def test_version_19_is_self_reported_as_executed(self, conn: sqlite3.Connection) -> None:
         """Plan-defect resolution documented at module level: 019's own
         row is `'executed'` because the CHECK
-        `(source='executed') = (version>=19)` structurally PINS
-        version 19 as the one and only version ever permitted to claim
-        it -- exactly what "self-reported genesis" means here. No row
-        below 19 ever claims to attest its own genesis: every one of
-        them is `'backfilled'`, proving schema equivalence only, never
-        execution history."""
+        `(source='executed') = (version>=19)` is a BICONDITIONAL whose
+        floor is version 19 -- no row below 19 may ever claim
+        `'executed'`, and 19 is the first version that must (020 and
+        later must too) -- which is exactly what "self-reported
+        genesis" means here. No row below 19 ever claims to attest its
+        own genesis: every one of them is `'backfilled'`, proving
+        schema equivalence only, never execution history."""
         row = conn.execute("SELECT source FROM schema_migrations WHERE version = 19").fetchone()
         assert row is not None
         assert row[0] == "executed"
@@ -1145,8 +1148,41 @@ class TestMigration019GoldenHashPin:
     migrated database, and `verify_migration_attestation()` would then
     raise for all of them, while this test suite stayed green."""
 
+    # ROTATED ONCE, deliberately, on 2026-07-27 (change
+    # `rtb-storage-migration-comment-accuracy`). The pin below did
+    # exactly the job this class's docstring describes: it caught a
+    # comment-only edit to `_MIGRATION_019_SCHEMA_MIGRATIONS_LEDGER`
+    # and refused to let it pass silently.
+    #
+    # The edit was accepted anyway, because the comment it corrected
+    # was FALSE -- it described `(source='executed') = (version >= 19)`
+    # as pinning 19 as "the one and only version ever permitted to
+    # claim 'executed'", when the biconditional in fact REQUIRES every
+    # version >= 19 to claim it. The rotation was safe at this moment
+    # and only at this moment: `db.connect()` defaults to `":memory:"`
+    # and no `.db`/`.sqlite` file is tracked in this repository, so as
+    # far as the repository can attest, no durable database had yet
+    # written a version-19 ledger row carrying the previous hash.
+    #
+    # Read that as the scoped inference it is. The repository cannot
+    # prove the negative: `rtb.api.__main__._init_db()` creates a real
+    # file-backed database at an operator-supplied `--db` path, and
+    # such a file lives outside version control. Any database that DOES
+    # carry the old hash will now fail `verify_migration_attestation()`
+    # permanently -- ledger rows are write-once by trigger and a
+    # script-hash mismatch has no `adopt_mismatched_schema` equivalent.
+    # That failure would be the ledger working, not a bug.
+    #
+    # DO NOT treat this as a reusable recipe. Once real research
+    # databases exist, rotating a migration hash stops being free, and
+    # the precondition above must be re-verified before anyone repeats
+    # it -- not assumed because there is now a precedent for it.
+    #
+    # Previous value, kept so the rotation is auditable rather than
+    # merely asserted:
+    #   b7410971fefaaca8eed0285150482ba405c09247e5e9d89a15409724c35e6a7e
     _MIGRATION_019_GOLDEN_SHA256 = (
-        "b7410971fefaaca8eed0285150482ba405c09247e5e9d89a15409724c35e6a7e"
+        "741096a83fc76000a011b8f1ed2904b5c9cf8282ee5c4c796a8fc8ee3e132698"
     )
 
     def test_script_sha256_matches_golden_hash_019(self) -> None:

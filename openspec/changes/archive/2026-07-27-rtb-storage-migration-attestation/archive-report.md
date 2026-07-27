@@ -149,6 +149,39 @@ therefore `script_sha256`, therefore migration 019's golden pin AND the ledger
 row of every database that has already adopted it. Correcting that comment is a
 migration-integrity operation, not a docs edit. It needs its own change.
 
+### RESOLVED, 2026-07-27, same day — change `rtb-storage-migration-comment-accuracy`
+
+This escalation is closed. The deciding evidence was something this report did
+not check when it was written: **as far as this repository can attest, no
+durable database carrying a version-19 ledger row exists.** `db.connect()`
+defaults to `":memory:"`, and no `.db`/`.sqlite` file is tracked in the
+repository or present on this machine's working tree.
+
+State that as the scoped inference it is, not as a flat fact. The repository
+CANNOT prove the negative: `rtb.api.__main__._init_db()` exists precisely to
+create and migrate a real file-backed database at an operator-supplied `--db`
+path (`backend/src/rtb/api/__main__.py:197-271`), and such a file would live
+outside version control. The judgement made here is that no such database is
+believed to exist yet, given that the program's real-terminal E2E paths remain
+gated and unexecuted per `docs/ROADMAP.md`. If one DOES exist somewhere, it will
+fail `verify_migration_attestation()` after this change, with no repair path —
+and that failure is the ledger working correctly, not a bug.
+
+On that scoped basis the rotation was free at this moment, and deferring it was
+strictly more expensive than doing it.
+
+The comment was corrected and the golden pin rotated from
+`b7410971…` to `741096a8…`. The pin behaved exactly as its own docstring
+promised: it caught the comment-only edit rather than letting it pass silently.
+The rotation is documented at the pin itself, including the previous value, so
+it is auditable rather than merely asserted.
+
+The window is now closed. Once real research databases exist, an edit to any
+migration constant — comment or not — becomes unrepairable for them: ledger rows
+are write-once by trigger, and a script-hash mismatch has no
+`adopt_mismatched_schema` equivalent. `verify_migration_attestation()` would
+raise for those databases permanently.
+
 ## Known gaps — NOT fixed here, deliberately
 
 These were found during archive verification. They are out of this archival's

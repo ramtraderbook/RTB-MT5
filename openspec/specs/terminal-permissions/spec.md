@@ -64,6 +64,22 @@ No order-placement, position-modification, or trade-execution tool/method MUST b
 - WHEN a pytest suite introspects each constructed tool registry
 - THEN it asserts zero trade/order-mutation tool objects exist for every terminal, and the suite fails the build if one is found
 
+### Requirement: Capability-Name Trade Tripwire Covers Alternate Spellings
+
+The test-only forbidden capability-name tripwire MUST reject `position`, `delete_position`, `place_position`, `hedge`, and `close_all`, in addition to the order/trade/execute/buy/sell spellings it already scans. It MUST NOT change runtime capabilities or dispatch — it is a structural guard over NAMES, protecting the requirement above from being circumvented by a capability that avoids the obvious vocabulary.
+
+#### Scenario: Alternate trade capability spelling
+
+- GIVEN one of the prohibited alternate spellings is scanned as a capability name
+- WHEN the structural tripwire runs
+- THEN it reports that name as forbidden
+
+#### Scenario: No legitimate capability is caught by the tripwire
+
+- GIVEN the full set of `Capability` members this codebase actually defines
+- WHEN the same tripwire scans their names and values
+- THEN none of them matches, so the guard costs no false positives
+
 ### Requirement: Structural Source-Scan Explicitly Covers rtb.api
 
 The forbidden-symbol structural source-scan test MUST be proven to include
