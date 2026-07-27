@@ -676,11 +676,15 @@ class TestConditionToleranceCeiling:
         with pytest.raises(AcceptanceExamplePolicyError, match="must not exceed"):
             validate_strategy_design_for_registration(design)
 
-    def test_declared_indicator_scale_within_ceiling_accepted(self) -> None:
+    def test_declared_percent_0_100_scale_within_ceiling_accepted(self) -> None:
         """Spec scenario "Declared indicator scale within ceiling
-        accepted": `condition_tolerances={"rsi_14": 0.9}`,
-        `condition_scales={"rsi_14": "indicator"}` for `rsi_14=70.0` --
-        within the flat 1.0 indicator ceiling."""
+        accepted", RE-PINNED (change `rtb-flow-indicator-domain-
+        declaration`, resolving Judgment Day escalated finding P0-1) onto
+        the explicit-domain replacement: `condition_tolerances=
+        {"rsi_14": 0.9}`, `condition_scales={"rsi_14": "percent_0_100"}`
+        for `rsi_14=70.0` -- within the domain-derived 1.0 ceiling
+        (`min(1.0, 70.0, 30.0) == 1.0`), the exact case spec scenario
+        "Honest bounded-oscillator tolerance accepted" also pins."""
         example = AcceptanceExample(
             example_id="ex1",
             given="g",
@@ -688,12 +692,12 @@ class TestConditionToleranceCeiling:
             conditions={"rsi_14": 70.0},
             expected_long_signal=True,
             condition_tolerances={"rsi_14": 0.9},
-            condition_scales={"rsi_14": ConditionScale.INDICATOR},
+            condition_scales={"rsi_14": ConditionScale.PERCENT_0_100},
         )
         design = _design_with_acceptance_examples((example,), schema_version=2)
         assert validate_strategy_design_for_registration(design) is None
 
-    def test_value_exceeding_the_indicator_ceiling_raises(self) -> None:
+    def test_value_exceeding_the_percent_0_100_ceiling_raises(self) -> None:
         example = AcceptanceExample(
             example_id="ex1",
             given="g",
@@ -701,13 +705,13 @@ class TestConditionToleranceCeiling:
             conditions={"rsi": 27.0},
             expected_long_signal=True,
             condition_tolerances={"rsi": 1.5},
-            condition_scales={"rsi": ConditionScale.INDICATOR},
+            condition_scales={"rsi": ConditionScale.PERCENT_0_100},
         )
         design = _design_with_acceptance_examples((example,), schema_version=2)
         with pytest.raises(AcceptanceExamplePolicyError, match="must not exceed"):
             validate_strategy_design_for_registration(design)
 
-    def test_value_exactly_at_the_indicator_ceiling_is_accepted(self) -> None:
+    def test_value_exactly_at_the_percent_0_100_ceiling_is_accepted(self) -> None:
         example = AcceptanceExample(
             example_id="ex1",
             given="g",
@@ -715,7 +719,7 @@ class TestConditionToleranceCeiling:
             conditions={"rsi": 27.0},
             expected_long_signal=True,
             condition_tolerances={"rsi": 1.0},
-            condition_scales={"rsi": ConditionScale.INDICATOR},
+            condition_scales={"rsi": ConditionScale.PERCENT_0_100},
         )
         design = _design_with_acceptance_examples((example,), schema_version=2)
         assert validate_strategy_design_for_registration(design) is None
@@ -813,6 +817,162 @@ class TestConditionToleranceCeiling:
             validate_strategy_design_for_registration(design)
 
 
+class TestLegacyIndicatorScaleRefusedAtRegistration:
+    """Change `rtb-flow-indicator-domain-declaration` (design.md §
+    "2.4 Registration checks added", item 1; resolving Judgment Day
+    escalated finding P0-1): registration REFUSES any key declared with
+    the LEGACY `ConditionScale.INDICATOR` kind, naming the three
+    explicit-domain replacements. Tasks.md 5.6."""
+
+    def test_legacy_indicator_kind_refused_at_registration(self) -> None:
+        """Spec scenario "Legacy indicator kind refused at registration":
+        even a tolerance that would have been WITHIN the retired flat
+        indicator ceiling is refused -- the refusal is unconditional on
+        the declared kind itself, never on the tolerance value."""
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"rsi_14": 70.0},
+            expected_long_signal=True,
+            condition_tolerances={"rsi_14": 0.9},
+            condition_scales={"rsi_14": ConditionScale.INDICATOR},
+        )
+        design = _design_with_acceptance_examples((example,), schema_version=2)
+        with pytest.raises(AcceptanceExamplePolicyError, match="LEGACY"):
+            validate_strategy_design_for_registration(design)
+
+    def test_refusal_message_names_the_three_replacements(self) -> None:
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"rsi": 27.0},
+            expected_long_signal=True,
+            condition_scales={"rsi": ConditionScale.INDICATOR},
+        )
+        design = _design_with_acceptance_examples((example,), schema_version=2)
+        with pytest.raises(
+            AcceptanceExamplePolicyError,
+            match="percent_0_100.*unit_interval.*correlation",
+        ):
+            validate_strategy_design_for_registration(design)
+
+    def test_legacy_indicator_refusal_does_not_re_run_on_read_back(self) -> None:
+        """Spec scenario "Registration rules never re-run on read-back":
+        the STRUCTURAL `validate_strategy_design()` -- the one
+        `minting.py` calls defensively against an already-registered
+        design's read-back -- must NOT reject a design carrying the
+        legacy `indicator` kind."""
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"rsi": 27.0},
+            expected_long_signal=True,
+            condition_scales={"rsi": ConditionScale.INDICATOR},
+        )
+        design = _design_with_acceptance_examples((example,), schema_version=2)
+        assert validate_strategy_design(design) is None
+
+
+class TestBoundedDomainReadingMustLieWithinItsOwnDeclaredDomain:
+    """Change `rtb-flow-indicator-domain-declaration` (design.md §
+    "2.4 Registration checks added", item 2): registration REFUSES a
+    bounded-domain key whose `conditions[key]` reading falls OUTSIDE its
+    own declared domain. Tasks.md 5.6."""
+
+    def test_reading_outside_its_own_declared_domain_is_refused(self) -> None:
+        """Spec scenario "Reading outside its own declared domain
+        refused": a `correlation` reading of 1.4 is outside `[-1, 1]`."""
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"corr_20": 1.4},
+            expected_long_signal=True,
+            condition_scales={"corr_20": ConditionScale.CORRELATION},
+        )
+        design = _design_with_acceptance_examples((example,), schema_version=2)
+        with pytest.raises(AcceptanceExamplePolicyError, match=r"corr_20.*1\.4"):
+            validate_strategy_design_for_registration(design)
+
+    def test_reading_inside_its_own_declared_domain_is_accepted(self) -> None:
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"corr_20": 0.85},
+            expected_long_signal=True,
+            condition_scales={"corr_20": ConditionScale.CORRELATION},
+        )
+        design = _design_with_acceptance_examples((example,), schema_version=2)
+        assert validate_strategy_design_for_registration(design) is None
+
+    def test_out_of_domain_refusal_does_not_re_run_on_read_back(self) -> None:
+        """The STRUCTURAL `validate_strategy_design()` must not reject a
+        design carrying an out-of-domain reading -- ADMISSION-only,
+        never re-fired against an already-registered design's read-back
+        (spec scenario "Registration rules never re-run on read-back")."""
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"corr_20": 1.4},
+            expected_long_signal=True,
+            condition_scales={"corr_20": ConditionScale.CORRELATION},
+        )
+        design = _design_with_acceptance_examples((example,), schema_version=2)
+        assert validate_strategy_design(design) is None
+
+
+class TestMisdeclaredNarrowRangeReadingRefusedByContainment:
+    """Change `rtb-flow-indicator-domain-declaration` (design.md §
+    "2.2 The ceiling formula", "Window containment"): a bounded-domain
+    reading that is honestly WITHIN its declared domain (so the out-of-
+    domain check above does not fire) can still be refused at the
+    tolerance-ceiling check when the CONTAINMENT term binds tighter than
+    the width term -- the misdeclaration hole a width term alone would
+    leave open. Tasks.md 5.6."""
+
+    def test_misdeclared_stochastic_reading_is_refused_by_containment(self) -> None:
+        """Spec scenario "Misdeclared narrow-range reading is refused by
+        containment": a stochastic reading of 0.72 MISdeclared as
+        `percent_0_100` (honestly inside `[0, 100]`, so the domain check
+        does not fire) with a declared tolerance of 1.0 -- the domain's
+        width term would grant 1.0, but containment (`min(0.72, 99.28) ==
+        0.72`) binds tighter, refusing the design."""
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"stoch_k": 0.72},
+            expected_long_signal=True,
+            condition_tolerances={"stoch_k": 1.0},
+            condition_scales={"stoch_k": ConditionScale.PERCENT_0_100},
+        )
+        design = _design_with_acceptance_examples((example,), schema_version=2)
+        with pytest.raises(
+            AcceptanceExamplePolicyError, match="window containment"
+        ):
+            validate_strategy_design_for_registration(design)
+
+    def test_honestly_declared_unit_interval_stochastic_is_accepted(self) -> None:
+        """Control: the SAME reading, HONESTLY declared `unit_interval`,
+        with a tolerance at its correct ceiling (`0.01`) is accepted."""
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"stoch_k": 0.72},
+            expected_long_signal=True,
+            condition_tolerances={"stoch_k": 0.01},
+            condition_scales={"stoch_k": ConditionScale.UNIT_INTERVAL},
+        )
+        design = _design_with_acceptance_examples((example,), schema_version=2)
+        assert validate_strategy_design_for_registration(design) is None
+
+
 class TestSchemaVersionRequiredWhenConditionScalesDeclared:
     """Change `rtb-flow-condition-scale-declaration` (design.md §
     "Decision 4.3"), tasks.md 2.10: `schema_version` must be `2` when any
@@ -820,6 +980,12 @@ class TestSchemaVersionRequiredWhenConditionScalesDeclared:
     2` WITHOUT any declared scales stays legal."""
 
     def test_schema_version_1_with_declared_scales_raises(self) -> None:
+        """RE-PINNED onto `percent_0_100` (change `rtb-flow-indicator-
+        domain-declaration`): the fixture used to declare the now-
+        REFUSED legacy `indicator` kind, which would raise for its OWN
+        reason before this rule ever got a chance to run -- an
+        explicit-domain member keeps this test isolated to the
+        `schema_version` rule it actually pins."""
         example = AcceptanceExample(
             example_id="ex1",
             given="g",
@@ -827,7 +993,7 @@ class TestSchemaVersionRequiredWhenConditionScalesDeclared:
             conditions={"rsi": 70.0},
             expected_long_signal=True,
             condition_tolerances={"rsi": 0.9},
-            condition_scales={"rsi": ConditionScale.INDICATOR},
+            condition_scales={"rsi": ConditionScale.PERCENT_0_100},
         )
         design = _design_with_acceptance_examples((example,), schema_version=1)
         with pytest.raises(AcceptanceExamplePolicyError, match="schema_version"):
@@ -841,7 +1007,7 @@ class TestSchemaVersionRequiredWhenConditionScalesDeclared:
             conditions={"rsi": 70.0},
             expected_long_signal=True,
             condition_tolerances={"rsi": 0.9},
-            condition_scales={"rsi": ConditionScale.INDICATOR},
+            condition_scales={"rsi": ConditionScale.PERCENT_0_100},
         )
         design = _design_with_acceptance_examples((example,), schema_version=2)
         assert validate_strategy_design_for_registration(design) is None

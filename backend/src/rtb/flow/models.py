@@ -170,25 +170,66 @@ class CapabilityTier(StrEnum):
 class ConditionScale(StrEnum):
     """A declared scale kind for one `AcceptanceExample.conditions` key
     (change `rtb-flow-condition-scale-declaration`, Slice A -- schema
-    only, behavior-inert). Slice B keys the explicit `condition_
-    tolerances` ceiling to this DECLARATION, never to the reading's own
-    numeric magnitude -- magnitude discrimination was refuted (obs
-    #3352; R2-S2 found that an undeclared 0.02 tolerance against an
-    EURUSD `close=1.085` condition silently accepted a ~217-pip window,
-    ~10x the intended ~22-pip ceiling, because a magnitude-only heuristic
-    cannot tell "a price near 1.085" from "an oscillator near 70" -- both
-    numbers live in the same neighbourhood). `PRICE` is a raw instrument
-    quote (proportional ceiling); `INDICATOR` is a bounded 0-100-family
-    oscillator reading (flat one-unit ceiling); `ZERO_CENTERED` is a
-    scale-free reading centered near zero (flat, reuses the existing R2-C
-    near-zero fallback ceiling verbatim). Declared here, in the shape
-    layer, so `rtb.flow.validator` and `rtb.flow.semantics` (which never
-    cross-import each other) both import the SAME enum from their shared
-    ancestor instead of maintaining two independent copies."""
+    only, behavior-inert; change `rtb-flow-indicator-domain-declaration`,
+    design.md § "Decision 2 (P0-1)", ADDS the three explicit-domain
+    members below and marks `INDICATOR` LEGACY). `rtb.flow.semantics`
+    keys the explicit `condition_tolerances` ceiling to this DECLARATION,
+    never to the reading's own numeric magnitude -- magnitude
+    discrimination was refuted (obs #3352; R2-S2 found that an undeclared
+    0.02 tolerance against an EURUSD `close=1.085` condition silently
+    accepted a ~217-pip window, ~10x the intended ~22-pip ceiling, because
+    a magnitude-only heuristic cannot tell "a price near 1.085" from "an
+    oscillator near 70" -- both numbers live in the same neighbourhood).
+
+    `PRICE` is a raw instrument quote (proportional ceiling, unchanged by
+    this member's own addition). `ZERO_CENTERED` is a scale-free reading
+    centered near zero (flat, unchanged, reuses the existing R2-C
+    near-zero fallback ceiling verbatim).
+
+    `PERCENT_0_100`, `UNIT_INTERVAL`, `CORRELATION` are explicit-domain
+    members (change `rtb-flow-indicator-domain-declaration`, resolving
+    Judgment Day escalated finding P0-1, proposal.md): each is bound to a
+    FIXED numeric domain the CODEBASE owns -- `[0, 100]`, `[0, 1]`,
+    `[-1, 1]` respectively. An author selects a MEMBER, never a domain,
+    so the derived ceiling (1% of the domain's width, additionally
+    clamped so the two-sided acceptance window stays inside the domain --
+    `rtb.flow.semantics._explicit_condition_tolerance_ceiling()`) can
+    never be widened by declaration. `PERCENT_0_100` reproduces the
+    retired flat `1.0` `INDICATOR` ceiling EXACTLY for the RSI/Stochastic/
+    MFI/Williams %R family it was designed around, so this is a
+    re-derivation of the intended behaviour, not a re-tuning of it.
+
+    `INDICATOR` is LEGACY (change `rtb-flow-indicator-domain-declaration`,
+    P0-1): an under-specified NAME attached to an over-specified flat
+    ceiling -- "it is an indicator" said nothing about WHICH bounded
+    family, so an honest declaration on a normalised 0-1 stochastic or a
+    `[-1, 1]` correlation bought a window wider than the reading's ENTIRE
+    range, every possible value matched, and the condition asserted
+    nothing. It remains a legal, constructible enum value FOREVER (R2-B
+    lesson: any stored `design_json` carrying it must remain constructible
+    via `model_validate_json()` -- `extra="forbid"` + write-once `design_
+    json`, migration 016, means removal would permanently brick that row
+    with no repair path). Its refusal lives ONLY in `rtb.flow.validator.
+    validate_strategy_design_for_registration()` -- NEVER here, and NEVER
+    on read-back; at evaluation it falls through to the same fail-closed
+    strict `price`-grade ceiling an undeclared key gets (`rtb.flow.
+    semantics._explicit_condition_tolerance_ceiling()`), which is NEVER
+    LOOSER than the retired flat `1.0` -- strictly stricter for every
+    `|expected| < 500`, equal to it at and above that threshold (see that
+    function's own fallback-branch comment for the verified numbers) --
+    and can therefore only ever shrink a match set, never grow it.
+
+    Declared here, in the shape layer, so `rtb.flow.validator` and `rtb.
+    flow.semantics` (which never cross-import each other) both import the
+    SAME enum from their shared ancestor instead of maintaining two
+    independent copies."""
 
     PRICE = "price"
     INDICATOR = "indicator"
     ZERO_CENTERED = "zero_centered"
+    PERCENT_0_100 = "percent_0_100"
+    UNIT_INTERVAL = "unit_interval"
+    CORRELATION = "correlation"
 
 
 def _validate_timeframe(value: str) -> str:

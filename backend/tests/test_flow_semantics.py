@@ -40,6 +40,7 @@ from rtb.flow.semantics import (
     ExampleVerdict,
     SemanticOutcome,
     _condition_matches,
+    _explicit_condition_tolerance_ceiling,
     evaluate_semantics,
 )
 
@@ -703,18 +704,24 @@ class TestConditionScaleDeclarationEnforcement:
         assert evaluation.example_verdicts["ex1"] is not ExampleVerdict.VERIFIED
         assert evaluation.outcome is not SemanticOutcome.VERIFIED
 
-    def test_declared_indicator_scale_verifies_within_one_oscillator_unit(self) -> None:
+    def test_declared_percent_0_100_scale_verifies_within_one_oscillator_unit(self) -> None:
         """Spec scenario "Declared indicator scale verifies within one
-        oscillator unit": `condition_tolerances={"rsi_14": 0.9}`,
-        `condition_scales={"rsi_14": "indicator"}` for `rsi_14=70.0`, a
-        bar at `rsi_14=70.8` (0.8 away) -- verified. This is the exact
-        legitimate use case the undeclared fail-closed rule above forces
-        an author to state explicitly."""
+        oscillator unit", RE-PINNED (change `rtb-flow-indicator-domain-
+        declaration`, resolving Judgment Day escalated finding P0-1) onto
+        the explicit-domain replacement: `condition_tolerances=
+        {"rsi_14": 0.9}`, `condition_scales={"rsi_14": "percent_0_100"}`
+        for `rsi_14=70.0`, a bar at `rsi_14=70.8` (0.8 away) -- verified.
+        `percent_0_100`'s domain-derived ceiling (`min(1.0, 70.0, 30.0)
+        == 1.0`) reproduces the retired flat `indicator` ceiling exactly
+        for this reading, so this is the exact legitimate use case the
+        undeclared fail-closed rule above forces an author to state
+        explicitly, now via the DOMAIN an author selects rather than the
+        ambiguous legacy name."""
         example = _example(
             conditions={"rsi_14": 70.0},
             expected_long_signal=True,
             condition_tolerances={"rsi_14": 0.9},
-            condition_scales={"rsi_14": ConditionScale.INDICATOR},
+            condition_scales={"rsi_14": ConditionScale.PERCENT_0_100},
         )
         design = _design(acceptance_examples=(example,))
         records = (_record(conditions={"rsi_14": 70.8}, signal=SignalDecision.LONG),)
@@ -723,6 +730,47 @@ class TestConditionScaleDeclarationEnforcement:
 
         assert evaluation.example_verdicts["ex1"] is ExampleVerdict.VERIFIED
         assert evaluation.outcome is SemanticOutcome.VERIFIED
+
+    def test_legacy_indicator_scale_now_fails_closed_like_undeclared(self) -> None:
+        """Task 5.4 (change `rtb-flow-indicator-domain-declaration`,
+        design.md § "2.3 `indicator` becomes LEGACY"): the SAME inputs as
+        the (now retired) old `indicator` acceptance case above --
+        `condition_tolerances={"rsi_14": 0.9}`, `condition_scales=
+        {"rsi_14": "indicator"}`, `rsi_14=70.0`, a bar at `rsi_14=70.8` --
+        no longer verifies. Legacy `indicator` falls through to the SAME
+        fail-closed strict `price`-grade ceiling an undeclared key gets
+        (`clamp(0.002 * 70.0, ...) == 0.14`), which is far stricter than
+        the retired flat `1.0`; `0.8` away no longer matches. The
+        evaluator must NOT reject `indicator` outright (that lives only
+        at registration) -- it evaluates, just strictly."""
+        example_with_legacy_indicator = _example(
+            conditions={"rsi_14": 70.0},
+            expected_long_signal=True,
+            condition_tolerances={"rsi_14": 0.9},
+            condition_scales={"rsi_14": ConditionScale.INDICATOR},
+        )
+        example_undeclared = _example(
+            conditions={"rsi_14": 70.0},
+            expected_long_signal=True,
+            condition_tolerances={"rsi_14": 0.9},
+        )
+        records = (_record(conditions={"rsi_14": 70.8}, signal=SignalDecision.LONG),)
+
+        legacy_evaluation = evaluate_semantics(
+            _design(acceptance_examples=(example_with_legacy_indicator,)), records
+        )
+        undeclared_evaluation = evaluate_semantics(
+            _design(acceptance_examples=(example_undeclared,)), records
+        )
+
+        assert legacy_evaluation.example_verdicts["ex1"] is ExampleVerdict.NOT_OBSERVED
+        assert legacy_evaluation.outcome is SemanticOutcome.INCONCLUSIVE
+        # Identical to the undeclared case -- pinning that legacy
+        # `indicator` and `scale=None` are the SAME evaluation path.
+        assert (
+            legacy_evaluation.example_verdicts["ex1"]
+            == undeclared_evaluation.example_verdicts["ex1"]
+        )
 
     def test_explicit_condition_tolerance_overrides_the_default_to_require_tighter_precision(
         self,
@@ -780,6 +828,143 @@ class TestConditionScaleDeclarationEnforcement:
         evaluation = evaluate_semantics(design, records)
 
         assert evaluation.example_verdicts["ex1"] is ExampleVerdict.VERIFIED
+
+
+class TestBoundedDomainCeilingIsDerivedFromTheDomainTable:
+    """Change `rtb-flow-indicator-domain-declaration` (design.md §
+    "2.1 The domain table", "2.2 The ceiling formula"), resolving
+    Judgment Day escalated finding P0-1: `_CONDITION_SCALE_DOMAINS` is
+    the single source of truth for every bounded-domain ceiling. Tasks.md
+    5.3: every ceiling this class asserts is DERIVED from that table
+    (`_BOUNDED_DOMAIN_CEILING_FRACTION * (hi - lo)`), never re-typed as a
+    bare `1.0`/`0.01`/`0.02` literal, so the table stays the single
+    source of truth a hand-edit cannot silently bypass."""
+
+    def test_derived_ceiling_for_each_bounded_domain_matches_the_spec_table(self) -> None:
+        """Spec scenario "Derived ceiling for each bounded domain": for a
+        reading centred in its domain (so the width term binds, not
+        containment), `percent_0_100` yields 1.0, `unit_interval` yields
+        0.01, and `correlation` yields 0.02 -- each computed here from
+        `_CONDITION_SCALE_DOMAINS` itself, never a re-typed literal."""
+        from rtb.flow.semantics import (
+            _BOUNDED_DOMAIN_CEILING_FRACTION,
+            _CONDITION_SCALE_DOMAINS,
+        )
+
+        centred_readings = {
+            ConditionScale.PERCENT_0_100: 50.0,
+            ConditionScale.UNIT_INTERVAL: 0.5,
+            ConditionScale.CORRELATION: 0.0,
+        }
+        for scale, reading in centred_readings.items():
+            lo, hi = _CONDITION_SCALE_DOMAINS[scale]
+            derived_width_term = _BOUNDED_DOMAIN_CEILING_FRACTION * (hi - lo)
+            ceiling = _explicit_condition_tolerance_ceiling(reading, scale=scale)
+            # Centred reading -- containment (min(reading - lo, hi -
+            # reading)) is always >= half the domain width, so it can
+            # never bind ahead of 1% of the width; the width term is the
+            # one under test here.
+            assert ceiling == derived_width_term
+
+    def test_percent_0_100_derived_ceiling_equals_one(self) -> None:
+        from rtb.flow.semantics import _BOUNDED_DOMAIN_CEILING_FRACTION, _CONDITION_SCALE_DOMAINS
+
+        lo, hi = _CONDITION_SCALE_DOMAINS[ConditionScale.PERCENT_0_100]
+        derived = _BOUNDED_DOMAIN_CEILING_FRACTION * (hi - lo)
+        assert derived == 1.0
+        assert _explicit_condition_tolerance_ceiling(70.0, scale=ConditionScale.PERCENT_0_100) == (
+            derived
+        )
+
+    def test_unit_interval_derived_ceiling_equals_point_zero_one(self) -> None:
+        from rtb.flow.semantics import _BOUNDED_DOMAIN_CEILING_FRACTION, _CONDITION_SCALE_DOMAINS
+
+        lo, hi = _CONDITION_SCALE_DOMAINS[ConditionScale.UNIT_INTERVAL]
+        derived = _BOUNDED_DOMAIN_CEILING_FRACTION * (hi - lo)
+        assert derived == 0.01
+
+    def test_correlation_derived_ceiling_equals_point_zero_two(self) -> None:
+        from rtb.flow.semantics import _BOUNDED_DOMAIN_CEILING_FRACTION, _CONDITION_SCALE_DOMAINS
+
+        lo, hi = _CONDITION_SCALE_DOMAINS[ConditionScale.CORRELATION]
+        derived = _BOUNDED_DOMAIN_CEILING_FRACTION * (hi - lo)
+        assert derived == 0.02
+
+    def test_honest_rsi_readings_are_unaffected_by_containment(self) -> None:
+        """Design.md § "2.2", worked cases: RSI 70.0 and RSI 27.0 both
+        get the full derived width-term ceiling -- containment
+        (`min(70, 30) == 30`, `min(27, 73) == 27`) never binds ahead of
+        it for either honest reading."""
+        from rtb.flow.semantics import _BOUNDED_DOMAIN_CEILING_FRACTION, _CONDITION_SCALE_DOMAINS
+
+        lo, hi = _CONDITION_SCALE_DOMAINS[ConditionScale.PERCENT_0_100]
+        derived_width_term = _BOUNDED_DOMAIN_CEILING_FRACTION * (hi - lo)
+        assert (
+            _explicit_condition_tolerance_ceiling(70.0, scale=ConditionScale.PERCENT_0_100)
+            == derived_width_term
+        )
+        assert (
+            _explicit_condition_tolerance_ceiling(27.0, scale=ConditionScale.PERCENT_0_100)
+            == derived_width_term
+        )
+
+    def test_honest_stochastic_reading_gets_the_unit_interval_ceiling(self) -> None:
+        """Design.md § "2.2", worked case: stochastic 0.72 declared
+        `unit_interval` (honestly) gets `min(0.01, 0.72, 0.28) == 0.01`,
+        the correct window for that domain."""
+        from rtb.flow.semantics import _BOUNDED_DOMAIN_CEILING_FRACTION, _CONDITION_SCALE_DOMAINS
+
+        lo, hi = _CONDITION_SCALE_DOMAINS[ConditionScale.UNIT_INTERVAL]
+        derived_width_term = _BOUNDED_DOMAIN_CEILING_FRACTION * (hi - lo)
+        assert (
+            _explicit_condition_tolerance_ceiling(0.72, scale=ConditionScale.UNIT_INTERVAL)
+            == derived_width_term
+        )
+
+    def test_misdeclared_stochastic_reading_is_bound_by_containment_not_width(self) -> None:
+        """Design.md § "2.2", worked case, and spec scenario "Containment
+        binds a misdeclared reading": a stochastic reading of 0.72
+        MISdeclared as `percent_0_100` gets `min(1.0, 0.72, 99.28) ==
+        0.72`, NOT the domain's derived `1.0` width term -- containment
+        binds instead, closing the exact misdeclaration hole a width
+        term alone would leave open (the reading it bounds would
+        otherwise buy nearly the entire domain's width)."""
+        from rtb.flow.semantics import _BOUNDED_DOMAIN_CEILING_FRACTION, _CONDITION_SCALE_DOMAINS
+
+        lo, hi = _CONDITION_SCALE_DOMAINS[ConditionScale.PERCENT_0_100]
+        derived_width_term = _BOUNDED_DOMAIN_CEILING_FRACTION * (hi - lo)
+        ceiling = _explicit_condition_tolerance_ceiling(0.72, scale=ConditionScale.PERCENT_0_100)
+        assert ceiling == 0.72
+        assert ceiling < derived_width_term
+
+    def test_correlation_reading_at_the_edge_is_bound_by_the_width_term(self) -> None:
+        """Design.md § "2.2", worked case: correlation 0.98 gets
+        `min(0.02, 1.98, 0.02) == 0.02` -- the width term and the
+        high-side containment term TIE at the domain's near edge, so
+        both terms agree on the same number."""
+        from rtb.flow.semantics import _BOUNDED_DOMAIN_CEILING_FRACTION, _CONDITION_SCALE_DOMAINS
+
+        lo, hi = _CONDITION_SCALE_DOMAINS[ConditionScale.CORRELATION]
+        derived_width_term = _BOUNDED_DOMAIN_CEILING_FRACTION * (hi - lo)
+        assert (
+            _explicit_condition_tolerance_ceiling(0.98, scale=ConditionScale.CORRELATION)
+            == derived_width_term
+            == 0.02
+        )
+
+    def test_near_edge_rsi_reading_is_refused_fail_closed(self) -> None:
+        """Design.md § "2.2", worked case: RSI 0.5 (near the domain's
+        LOW edge) gets `min(1.0, 0.5, 99.5) == 0.5`, not the full `1.0`
+        width term -- a declared `1.0` tolerance for this reading would
+        be refused fail-closed at registration (see `test_flow_
+        validator.py`)."""
+        from rtb.flow.semantics import _BOUNDED_DOMAIN_CEILING_FRACTION, _CONDITION_SCALE_DOMAINS
+
+        lo, hi = _CONDITION_SCALE_DOMAINS[ConditionScale.PERCENT_0_100]
+        derived_width_term = _BOUNDED_DOMAIN_CEILING_FRACTION * (hi - lo)
+        ceiling = _explicit_condition_tolerance_ceiling(0.5, scale=ConditionScale.PERCENT_0_100)
+        assert ceiling == 0.5
+        assert ceiling < derived_width_term
 
 
 class TestExplicitConditionToleranceIsClampedToTheCeiling:
@@ -911,25 +1096,44 @@ class TestConditionMatchesDirectUnit:
         above 0.4). An UNDECLARED key now fails closed to the strict
         `price`-grade ceiling regardless of the reading's own
         neighbourhood (`clamp(0.002 * 27.0, ...) == 0.054`, BELOW 0.4) --
-        the whole reason `ConditionScale.INDICATOR` exists is to let a
-        design state explicitly that a reading is oscillator-scale
-        rather than price-scale; see the sibling test below for the
-        now-required declared form."""
+        stating explicitly that a reading is oscillator-scale is now the
+        job of an explicit-domain member (change `rtb-flow-indicator-
+        domain-declaration`, P0-1: `percent_0_100`), not the retired,
+        now-legacy `ConditionScale.INDICATOR`; see the sibling test below
+        for the now-required declared form."""
         assert _condition_matches(27.4, 27.0, explicit_tolerance=0.5) is False
 
-    def test_declared_indicator_scale_explicit_tolerance_still_usable(self) -> None:
-        """Control, using the NEW declared form: an oscillator-scale
-        explicit tolerance (0.5 against an RSI expectation of 27.0,
-        under the flat `_INDICATOR_SCALE_CEILING = 1.0`) still matches a
-        reading 0.4 away once the caller declares `scale=ConditionScale.
-        INDICATOR` -- the scale-keyed model does not make legitimate
-        oscillator-scale precision unusable, it just requires stating
-        which scale kind the reading lives on."""
+    def test_declared_percent_0_100_scale_explicit_tolerance_still_usable(self) -> None:
+        """Control, using the explicit-domain replacement (change
+        `rtb-flow-indicator-domain-declaration`, resolving Judgment Day
+        escalated finding P0-1): an oscillator-scale explicit tolerance
+        (0.5 against an RSI expectation of 27.0, under `percent_0_100`'s
+        domain-derived ceiling `min(1.0, 27.0, 73.0) == 1.0`) still
+        matches a reading 0.4 away once the caller declares `scale=
+        ConditionScale.PERCENT_0_100` -- the scale-keyed model does not
+        make legitimate oscillator-scale precision unusable, it just
+        requires stating which DOMAIN the reading lives on."""
+        assert (
+            _condition_matches(
+                27.4, 27.0, explicit_tolerance=0.5, scale=ConditionScale.PERCENT_0_100
+            )
+            is True
+        )
+
+    def test_legacy_indicator_scale_explicit_tolerance_now_fails_closed(self) -> None:
+        """Task 5.4 (change `rtb-flow-indicator-domain-declaration`): the
+        SAME vector as the sibling test above, but declaring the now-
+        LEGACY `ConditionScale.INDICATOR` instead of `percent_0_100` --
+        no longer matches. `indicator` falls through to the identical
+        fail-closed strict price-grade ceiling the UNDECLARED case above
+        gets (`clamp(0.002 * 27.0, ...) == 0.054`, well below the 0.4
+        gap), pinning that legacy `indicator` and `scale=None` are the
+        SAME evaluation path."""
         assert (
             _condition_matches(
                 27.4, 27.0, explicit_tolerance=0.5, scale=ConditionScale.INDICATOR
             )
-            is True
+            is False
         )
 
 
@@ -998,15 +1202,27 @@ class TestValidatorSemanticsConditionToleranceConstantsStayInSync:
     EXTENDED (change `rtb-flow-condition-scale-declaration`, tasks.md
     2.16): constant equality alone pins the NUMBERS but not the BRANCH
     STRUCTURE that picks between them -- a hand-edit that, say, swapped
-    which branch reads `_INDICATOR_SCALE_CEILING` vs
+    which branch reads a scale-keyed ceiling vs
     `_PRICE_SCALE_MAX_RELATIVE_TOLERANCE` in one module but not the
     other would pass a constants-only check while silently disagreeing
     with the sibling module at every call. A functional sweep over
     `_explicit_condition_tolerance_ceiling()` itself, across every
     `ConditionScale` (plus undeclared) and a representative spread of
     `expected` values (including `0.0`, spanning the near-zero fallback
-    threshold; FX, indicator, and large-magnitude scales), is strictly
-    stronger."""
+    threshold; FX, oscillator, and large-magnitude scales), is strictly
+    stronger.
+
+    EXTENDED AGAIN (change `rtb-flow-indicator-domain-declaration`,
+    tasks.md 5.5, resolving Judgment Day escalated finding P0-1): the
+    flat `_INDICATOR_SCALE_CEILING` constant this test used to compare is
+    RETIRED from both modules (replaced by the codebase-owned domain
+    table below), so that assertion is replaced with equality checks on
+    `_BOUNDED_DOMAIN_CEILING_FRACTION` and `_CONDITION_SCALE_DOMAINS`
+    itself, and the functional sweep is extended to cover every new
+    bounded-domain member PLUS the now-legacy `INDICATOR` (which must
+    stay numerically identical across both modules precisely because it
+    no longer has a dedicated branch of its own -- see this class's own
+    tests below)."""
 
     def test_constants_are_numerically_identical_across_modules(self) -> None:
         from rtb.flow import semantics as semantics_module
@@ -1021,10 +1237,6 @@ class TestValidatorSemanticsConditionToleranceConstantsStayInSync:
             == semantics_module._PRICE_SCALE_MAX_RELATIVE_TOLERANCE
         )
         assert (
-            validator_module._INDICATOR_SCALE_CEILING
-            == semantics_module._INDICATOR_SCALE_CEILING
-        )
-        assert (
             validator_module._CONDITION_MAXIMUM_TOLERANCE
             == semantics_module._CONDITION_MAXIMUM_TOLERANCE
         )
@@ -1036,11 +1248,30 @@ class TestValidatorSemanticsConditionToleranceConstantsStayInSync:
             validator_module._ZERO_SCALE_THRESHOLD == semantics_module._ZERO_SCALE_THRESHOLD
         )
         assert validator_module._ZERO_SCALE_CEILING == semantics_module._ZERO_SCALE_CEILING
+        # Change `rtb-flow-indicator-domain-declaration`, tasks.md 5.5:
+        # the domain table AND its fraction are the single source the
+        # width term is derived from in BOTH modules -- a hand-edit to
+        # only one copy would silently disagree with the sibling at
+        # REGISTRATION vs EVALUATION time, exactly the drift class this
+        # whole test class exists to catch.
+        assert (
+            validator_module._BOUNDED_DOMAIN_CEILING_FRACTION
+            == semantics_module._BOUNDED_DOMAIN_CEILING_FRACTION
+        )
+        assert (
+            validator_module._CONDITION_SCALE_DOMAINS
+            == semantics_module._CONDITION_SCALE_DOMAINS
+        )
 
     def test_ceiling_function_agrees_across_every_scale_kind_and_expected_value(self) -> None:
-        """Tasks.md 2.16: functional sweep, stronger than constant
-        equality alone -- pins the BRANCH STRUCTURE, not just the raw
-        numbers each branch reads."""
+        """Tasks.md 2.16, extended by tasks.md 5.5: functional sweep,
+        stronger than constant equality alone -- pins the BRANCH
+        STRUCTURE, not just the raw numbers each branch reads. Covers
+        every explicit-domain member (change `rtb-flow-indicator-domain-
+        declaration`) PLUS the now-legacy `INDICATOR`, which must still
+        agree across both modules even though it no longer has a
+        dedicated branch (it falls through to the same fallback as
+        undeclared in both)."""
         from rtb.flow import semantics as semantics_module
         from rtb.flow import validator as validator_module
 
@@ -1049,8 +1280,30 @@ class TestValidatorSemanticsConditionToleranceConstantsStayInSync:
             ConditionScale.PRICE,
             ConditionScale.INDICATOR,
             ConditionScale.ZERO_CENTERED,
+            ConditionScale.PERCENT_0_100,
+            ConditionScale.UNIT_INTERVAL,
+            ConditionScale.CORRELATION,
         )
-        expected_values = (0.0, 1e-4, 0.5, 1.085, 27.0, 70.0, 150.25, 2000.0, 60000.0)
+        expected_values = (
+            0.0,
+            1e-4,
+            0.5,
+            0.72,
+            0.98,
+            1.085,
+            27.0,
+            70.0,
+            150.25,
+            2000.0,
+            60000.0,
+            # CORRECTED (fix round 1, judge B): the sweep above was
+            # entirely non-negative, so a one-sided containment edit that
+            # only disagrees for negative-domain readings would not have
+            # been caught. Added below, existing values kept unchanged.
+            -0.995,
+            -0.5,
+            -1.085,
+        )
         for scale in scales:
             for expected in expected_values:
                 validator_ceiling = validator_module._explicit_condition_tolerance_ceiling(
@@ -1061,53 +1314,122 @@ class TestValidatorSemanticsConditionToleranceConstantsStayInSync:
                 )
                 assert validator_ceiling == semantics_ceiling, (scale, expected)
 
+    def test_containment_term_stays_in_sync_at_a_domain_boundary(self) -> None:
+        """Change `rtb-flow-indicator-domain-declaration`, tasks.md 5.5:
+        a hand-edit that swapped `expected - lo` for `hi - expected` (or
+        dropped one containment term entirely) in only one module would
+        still pass the constants-only check AND could still agree with
+        the sibling for a CENTRED reading -- this only shows up near a
+        domain boundary, where the two containment terms differ sharply.
+
+        CORRECTED (fix round 1, bounded review): the original vector here
+        was `correlation` `0.98` alone, and its docstring claimed it
+        "exercises exactly that asymmetry" -- it does NOT. At `0.98` the
+        width term (`0.01 * 2 == 0.02`) TIES the high-side containment
+        term (`1 - 0.98 == 0.02`), so a hand-edit that DROPS the high-side
+        containment term entirely still leaves `min(width=0.02,
+        low=1.98) == 0.02` -- the tamper is BLIND at this reading (real
+        `0.98 -> 0.02`, tampered `0.98 -> 0.02`, identical). The vector is
+        kept below for its own (still-valid) width-vs-containment-shape
+        coverage, but it does not discriminate a dropped term.
+
+        `0.995` breaks the tie: width term stays `0.02`, but the high-side
+        containment term (`1 - 0.995 == 0.005`) is now strictly the
+        minimum, so a dropped high-side term reverts to the width term
+        `0.02` -- CATCHES (real `0.995 -> 0.005`, tampered `0.995 ->
+        0.02`). `-0.995` is the low-side mirror: the low-side containment
+        term (`-0.995 - (-1) == 0.005`) is the strict minimum, so dropping
+        IT reverts to `0.02` -- CATCHES in the other direction (real
+        `-0.995 -> 0.005`, tampered `-0.995 -> 0.02`). Together the three
+        vectors discriminate a dropped/swapped containment term on BOTH
+        sides of the domain."""
+        from rtb.flow import semantics as semantics_module
+        from rtb.flow import validator as validator_module
+
+        for reading, expected_ceiling in (
+            (0.98, 0.02),
+            (0.995, 0.005),
+            (-0.995, 0.005),
+        ):
+            validator_ceiling = validator_module._explicit_condition_tolerance_ceiling(
+                reading, scale=ConditionScale.CORRELATION
+            )
+            semantics_ceiling = semantics_module._explicit_condition_tolerance_ceiling(
+                reading, scale=ConditionScale.CORRELATION
+            )
+            assert validator_ceiling == semantics_ceiling
+            # Float tolerance only, not a widened acceptance window: `1 -
+            # 0.995` is not exactly representable, so the two containment
+            # terms are compared with an epsilon far below the domain's
+            # own 0.01/0.02 scale, never against `expected_ceiling` with
+            # `==`.
+            assert abs(semantics_ceiling - expected_ceiling) < 1e-9
+
 
 class TestNoNewRefutedMonotonicity:
-    """Change `rtb-flow-condition-scale-declaration` (design.md §
-    "Decision 5"): tasks.md 2.17 -- `verify_semantic`/`freeze_and_mint`
-    (`verification.py:787,917`) re-run `evaluate_semantics()` against a
-    design LOADED FROM STORAGE (`StrategyDesign.model_validate_json`),
-    so an already-registered design that relied on the retired, wider
-    ceiling meets the STRICTER one at every future re-verification.
-    Monotonicity argument: a stricter clamp can only ever SHRINK the
-    matching-bar set (never grow it), and `ExampleVerdict.REFUTED`
-    requires a MATCHING bar that contradicts the expectation -- a
-    subset of the old matches cannot contain a contradicting bar the
-    superset itself lacked. So `* -> REFUTED` never happens as a result
-    of this change alone. That half is the safety-relevant one and it
-    holds.
+    """DECIDED (change `rtb-flow-indicator-domain-declaration`, design.md
+    § "Decision 1 (P0-2)"): this class used to leave the multi-bar
+    `REFUTED -> VERIFIED` transition an OPEN question escalated to the
+    maintainer (Judgment Day on change `rtb-flow-condition-scale-
+    declaration`, round 1, judges split). It is now decided: `REFUTED ->
+    VERIFIED` under a stricter clamp is INTENDED, not a defect, on the
+    symmetry argument below, and it is pinned as behaviour by this
+    class's tests. Production code is untouched by this decision -- it
+    is test-only.
 
-    CORRECTED (Judgment Day on this change, round 1, confirmed
-    independently by both judges): this docstring previously went on to
-    claim "the only legal transitions are `VERIFIED -> NOT_OBSERVED`
-    and `REFUTED -> NOT_OBSERVED`". That enumeration is INCOMPLETE.
-    Shrinking the match set can also drop the CONTRADICTING bar while
-    leaving an agreeing one, which maps `{contradicting, agreeing} ->
-    {agreeing}`, i.e. `REFUTED -> VERIFIED`.
+    `verify_semantic`/`freeze_and_mint` (`verification.py:787,917`)
+    re-run `evaluate_semantics()` against a design LOADED FROM STORAGE
+    (`StrategyDesign.model_validate_json`), so an already-registered
+    design that relied on a retired, wider ceiling meets a STRICTER one
+    at every future re-verification.
 
-    Counterexample (both judges reached the same one): a stored
-    `schema_version` 1 design with no `condition_scales`,
-    `conditions={"close": 1.085}`, `condition_tolerances={"close":
-    0.02}`, `expected_long_signal=True`, evaluated against TWO bars --
-    A at 1.0950 signalling SHORT and B at 1.0855 signalling LONG. Under
-    the retired 0.0217 ceiling both bars matched, so the contradicting
-    bar A produced `REFUTED`. Under the current 0.00217 ceiling only B
-    matches, and the verdict is `VERIFIED`. `rtb.flow.verification`'s
-    mint gate rejects only REFUTED/INCONCLUSIVE/NOT_APPLICABLE, so a
-    stored design that could NOT mint before this change now can.
+    ### The symmetry argument
 
-    Whether that is a defect or the intended consequence of an honest
-    ceiling is an OPEN question escalated to the maintainer, not
-    settled here: a bar 100 pips from the stated reading arguably
-    should not count as evidence for OR against the claim, in which
-    case dropping it from both roles is correct. What is NOT arguable
-    is that the previous wording asserted a guarantee the code does not
-    provide, and was used to justify the change's safety.
+    An acceptance example's tolerance defines the SCOPE of its claim --
+    "on bars where `close ~= 1.085` +/- tau, the strategy signals LONG".
+    A bar outside that window is not addressed by the claim AT ALL, so
+    evidence must be symmetric: an out-of-scope bar cannot count as
+    evidence AGAINST the claim any more than it can count FOR it. Using
+    the retired wide window to REFUTE while using the corrected narrow
+    one to VERIFY would make `tau` mean two different things depending
+    on which way it cuts -- the exact incoherence R2-S2 exposed. A bar
+    dropped by a stricter clamp is therefore removed from BOTH roles,
+    never just one.
 
-    The tests below pin the `* -> REFUTED` half only. The multi-bar
-    `REFUTED -> VERIFIED` transition is deliberately left UNPINNED
-    until that decision is made -- pinning it now would freeze either
-    answer by accident."""
+    No verdict is ever PERSISTED: `verify_semantic` (`verification.
+    py:787`) and `freeze_and_mint` (`verification.py:917`) each re-run a
+    fresh diagnostic backtest and call `evaluate_semantics()` from
+    scratch, so there is no stored verdict to flip and no history to
+    contradict -- the verdict is a pure function of (design, observed
+    records). And every bar that still counts under a stricter ceiling
+    is strictly CLOSER to the stated reading, so a `VERIFIED` reached
+    this way rests on higher-quality evidence, not lower.
+
+    Rejected alternative: sticky `REFUTED` (once refuted under any
+    ceiling, never verifiable) -- rejected because it preserves FALSE
+    refutations permanently and makes the verdict a function of ceiling
+    HISTORY rather than of evidence, not reproducible or auditable by
+    any caller.
+
+    ### The contract, stated in full (design.md § "Decision 1")
+
+    - `* -> REFUTED`: NOT reachable. `REFUTED` needs a matching
+      CONTRADICTING bar; a subset cannot contain a bar the superset
+      lacked. This is the SAFETY-RELEVANT half.
+    - `VERIFIED -> NOT_OBSERVED`: reachable -- the only agreeing bar
+      drops out.
+    - `REFUTED -> NOT_OBSERVED`: reachable -- the only contradicting bar
+      drops out.
+    - `REFUTED -> VERIFIED`: reachable, and INTENDED -- multi-bar: the
+      contradicting bar drops out, an agreeing one survives.
+    - `VERIFIED -> REFUTED`: NOT reachable -- a special case of
+      `* -> REFUTED`.
+
+    The two existing tests below pin the `* -> REFUTED` half (task 1.2,
+    unchanged). `test_multi_bar_refuted_becomes_verified_is_intended`
+    (task 1.3) and `test_out_of_scope_bar_is_evidence_for_neither_side`
+    (task 1.4) newly pin the previously-unpinned `REFUTED -> VERIFIED`
+    transition and its symmetry corollary."""
 
     def test_previously_verified_design_never_becomes_refuted_under_the_new_ceiling(self) -> None:
         """A design registered under the OLD flat-2% regime with
@@ -1162,3 +1484,66 @@ class TestNoNewRefutedMonotonicity:
 
         assert evaluation.example_verdicts["ex1"] is ExampleVerdict.NOT_OBSERVED
         assert evaluation.outcome is not SemanticOutcome.VERIFIED
+
+    def test_multi_bar_refuted_becomes_verified_is_intended(self) -> None:
+        """Task 1.3 -- the exact two-bar counterexample from this class's
+        own docstring, newly PINNED (change `rtb-flow-indicator-domain-
+        declaration`, design.md § "Decision 1"): a stored v1 design, no
+        `condition_scales`, `conditions={"close": 1.085}`,
+        `condition_tolerances={"close": 0.02}`, `expected_long_signal=
+        True`, evaluated against bar A (`close=1.0950`, SHORT) and bar B
+        (`close=1.0855`, LONG). Under the retired ~0.0217 ceiling both
+        bars matched (A is 0.01 away, B is 0.0005 away), so the
+        contradicting bar A produced `REFUTED`. Under the current strict
+        ~0.00217 ceiling only B still matches (A's 0.01 gap now exceeds
+        it), so the verdict is `VERIFIED` -- INTENDED under the symmetry
+        argument: A was never in scope of the claim to begin with, so
+        dropping it is not "erasing a refutation", it is recognising the
+        bar never addressed the claim."""
+        example = _example(
+            conditions={"close": 1.085},
+            expected_long_signal=True,
+            condition_tolerances={"close": 0.02},
+        )
+        design = _design(acceptance_examples=(example,))
+        bar_a_contradicting_out_of_scope_under_the_stricter_ceiling = _record(
+            sequence=1, conditions={"close": 1.0950}, signal=SignalDecision.SHORT
+        )
+        bar_b_agreeing_still_in_scope = _record(
+            sequence=2, conditions={"close": 1.0855}, signal=SignalDecision.LONG
+        )
+
+        evaluation = evaluate_semantics(
+            design,
+            (
+                bar_a_contradicting_out_of_scope_under_the_stricter_ceiling,
+                bar_b_agreeing_still_in_scope,
+            ),
+        )
+
+        assert evaluation.example_verdicts["ex1"] is ExampleVerdict.VERIFIED
+        assert evaluation.outcome is SemanticOutcome.VERIFIED
+
+    def test_out_of_scope_bar_is_evidence_for_neither_side(self) -> None:
+        """Task 1.4 -- the SAME contradicting bar A alone (no bar B)
+        yields `NOT_OBSERVED`, proving the dropped bar was removed from
+        BOTH roles, not just the refuting one: it is neither evidence
+        FOR nor AGAINST the claim once the stricter ceiling places it
+        out of the claim's scope (design.md § "Decision 1", "Evidence
+        must be symmetric")."""
+        example = _example(
+            conditions={"close": 1.085},
+            expected_long_signal=True,
+            condition_tolerances={"close": 0.02},
+        )
+        design = _design(acceptance_examples=(example,))
+        bar_a_contradicting_out_of_scope_under_the_stricter_ceiling = _record(
+            sequence=1, conditions={"close": 1.0950}, signal=SignalDecision.SHORT
+        )
+
+        evaluation = evaluate_semantics(
+            design, (bar_a_contradicting_out_of_scope_under_the_stricter_ceiling,)
+        )
+
+        assert evaluation.example_verdicts["ex1"] is ExampleVerdict.NOT_OBSERVED
+        assert evaluation.outcome is SemanticOutcome.INCONCLUSIVE

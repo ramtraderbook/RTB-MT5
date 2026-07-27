@@ -78,6 +78,7 @@ it instead of merely relocating it.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from fractions import Fraction
 
 from rtb.flow.errors import (
@@ -135,10 +136,24 @@ _PRICE_SCALE_MAX_RELATIVE_TOLERANCE = 0.002  # 0.2% -- verified: EURUSD
 # 1.085 -> 0.00217 (21.7 pips, pip = 0.0001), the intended ~22-pip
 # ceiling the retired 2% factor's own justification assumed but never
 # delivered (2% of 1.085 is 0.0217 -- 217 pips, 10x looser).
-_INDICATOR_SCALE_CEILING = 1.0  # flat -- see `rtb.flow.semantics`'s
-# copy of this constant for the full "one oscillator unit does not
-# scale with the reading" rationale (design.md § "Decision 1").
 _CONDITION_MAXIMUM_TOLERANCE = 1.0
+
+# RETIRED (change `rtb-flow-indicator-domain-declaration`, resolving
+# Judgment Day escalated finding P0-1): the flat `_INDICATOR_SCALE_
+# CEILING = 1.0` never consulted the reading -- see `rtb.flow.
+# semantics`'s copy of this comment for the full rationale. Replaced by
+# the codebase-owned domain table below, mirrored EXACTLY from `rtb.flow.
+# semantics` (both modules must move together -- the drift guard,
+# `test_flow_semantics.py`'s `TestValidatorSemanticsConditionTolerance
+# ConstantsStayInSync`, now also covers this table, the fraction, and the
+# containment term).
+_BOUNDED_DOMAIN_CEILING_FRACTION = 0.01  # 1% of the declared domain's WIDTH
+
+_CONDITION_SCALE_DOMAINS: Mapping[ConditionScale, tuple[float, float]] = {
+    ConditionScale.PERCENT_0_100: (0.0, 100.0),   # width 100.0 -> ceiling 1.0
+    ConditionScale.UNIT_INTERVAL: (0.0, 1.0),     # width 1.0   -> ceiling 0.01
+    ConditionScale.CORRELATION: (-1.0, 1.0),      # width 2.0   -> ceiling 0.02
+}
 
 # R2-C (WARNING, design-round2.md § R2-C): the plain proportional
 # formula is undefined AT zero -- a zero-centred reading (a MACD
@@ -172,9 +187,25 @@ def _explicit_condition_tolerance_ceiling(
     condition_tolerance_ceiling()` EXACTLY -- see that function's own
     docstring, and this module's own top-of-file comment, for the full
     rationale. `scale` is keyword-required (no default) so every call
-    site decides explicitly."""
-    if scale is ConditionScale.INDICATOR:
-        return _INDICATOR_SCALE_CEILING
+    site decides explicitly.
+
+    UPDATED (change `rtb-flow-indicator-domain-declaration`, design.md §
+    "2.2 The ceiling formula", resolving Judgment Day escalated finding
+    P0-1): a bounded-domain member is keyed to a codebase-owned domain --
+    width term AND window containment, floored at the module's absolute
+    tolerance. The LEGACY `indicator` kind falls through to the SAME
+    fail-closed path as `scale is None` at the bottom -- see `rtb.flow.
+    semantics`'s copy of this function for the full rationale."""
+    if scale in _CONDITION_SCALE_DOMAINS:
+        lo, hi = _CONDITION_SCALE_DOMAINS[scale]
+        return max(
+            _CONDITION_ABSOLUTE_TOLERANCE,
+            min(
+                _BOUNDED_DOMAIN_CEILING_FRACTION * (hi - lo),
+                expected - lo,
+                hi - expected,
+            ),
+        )
     if scale is ConditionScale.ZERO_CENTERED:
         return _ZERO_SCALE_CEILING
     if scale is ConditionScale.PRICE:
@@ -184,14 +215,35 @@ def _explicit_condition_tolerance_ceiling(
         return max(
             _CONDITION_ABSOLUTE_TOLERANCE, _PRICE_SCALE_MAX_RELATIVE_TOLERANCE * abs(expected)
         )
-    # `scale is None` -- UNDECLARED: fail closed to the strict
-    # `price`-grade ceiling (R2-S2's fix).
+    # `scale is None` (UNDECLARED) OR the LEGACY `ConditionScale.
+    # INDICATOR`: fail closed to the strict `price`-grade ceiling (R2-S2's
+    # fix) -- `indicator` is refused at REGISTRATION (see
+    # `_check_no_legacy_indicator_scale_declared()` below), so this
+    # branch only matters for a design already past that gate,
+    # re-evaluated by `rtb.flow.semantics`; it is kept here purely for
+    # numeric mirroring, never exercised by this module's own callers.
     if abs(expected) < _ZERO_SCALE_THRESHOLD:
         return _ZERO_SCALE_CEILING
     return max(
         _CONDITION_ABSOLUTE_TOLERANCE,
         min(_PRICE_SCALE_MAX_RELATIVE_TOLERANCE * abs(expected), _CONDITION_MAXIMUM_TOLERANCE),
     )
+
+
+def _bounded_domain_ceiling_binding_term(expected: float, lo: float, hi: float) -> str:
+    """Change `rtb-flow-indicator-domain-declaration` (design.md §
+    "2.4 Registration checks added", item 3): names WHICH of the two
+    terms in `_explicit_condition_tolerance_ceiling()`'s bounded-domain
+    branch actually bound the ceiling -- the domain WIDTH term or the
+    WINDOW CONTAINMENT term -- so `_check_condition_tolerance_ceiling()`
+    below can report an unambiguous remedy instead of only the resulting
+    number. Message-only: never itself used to compute a ceiling, so it
+    does not need to be mirrored in `rtb.flow.semantics` (that module
+    never emits a rejection message)."""
+    width_term = _BOUNDED_DOMAIN_CEILING_FRACTION * (hi - lo)
+    containment_term = min(expected - lo, hi - expected)
+    return "domain width" if width_term <= containment_term else "window containment"
+
 
 MAX_PARAMETERS = 16
 """Total declared-parameter ceiling (design § "Validator", cap 4a) --
@@ -471,7 +523,16 @@ def _check_condition_tolerance_ceiling(design: StrategyDesign) -> None:
     `indicator`/`zero_centered` widen the ceiling, and only when the
     author states so. The message now also names the declared (or
     undeclared) scale kind and the remedy, so an operator does not have
-    to guess that declaring `condition_scales` is the fix."""
+    to guess that declaring `condition_scales` is the fix.
+
+    UPDATED (change `rtb-flow-indicator-domain-declaration`, design.md §
+    "2.4 Registration checks added", item 3): for a bounded-domain scale
+    kind, the message now ALSO names WHICH term bound the ceiling --
+    domain WIDTH or window CONTAINMENT (`_bounded_domain_ceiling_binding_
+    term()` above) -- so a misdeclared reading's remedy is unambiguous
+    (the fix for a width-bound rejection is a tighter tolerance; the fix
+    for a containment-bound one is re-checking the declared scale kind
+    itself, since the reading may be misdeclared)."""
     too_wide: dict[str, str] = {}
     for example in design.acceptance_examples:
         if example.condition_tolerances is None:
@@ -481,14 +542,18 @@ def _check_condition_tolerance_ceiling(design: StrategyDesign) -> None:
             scale = (
                 None if example.condition_scales is None else example.condition_scales.get(key)
             )
-            ceiling = _explicit_condition_tolerance_ceiling(example.conditions[key], scale=scale)
+            reading = example.conditions[key]
+            ceiling = _explicit_condition_tolerance_ceiling(reading, scale=scale)
             if tolerance > ceiling:
                 scale_label = (
                     scale.value if scale is not None else "undeclared (strict price-grade)"
                 )
-                too_wide[f"{example.example_id}.{key}"] = (
-                    f"{tolerance!r} exceeds {scale_label} ceiling {ceiling!r}"
-                )
+                detail = f"{tolerance!r} exceeds {scale_label} ceiling {ceiling!r}"
+                if scale in _CONDITION_SCALE_DOMAINS:
+                    lo, hi = _CONDITION_SCALE_DOMAINS[scale]
+                    binding_term = _bounded_domain_ceiling_binding_term(reading, lo, hi)
+                    detail += f" (binding term: {binding_term})"
+                too_wide[f"{example.example_id}.{key}"] = detail
     if too_wide:
         raise AcceptanceExamplePolicyError(
             "acceptance_examples declare condition_tolerances value(s) that must not exceed "
@@ -566,21 +631,107 @@ def _check_schema_version_when_condition_scales_declared(design: StrategyDesign)
         )
 
 
+def _check_no_legacy_indicator_scale_declared(design: StrategyDesign) -> None:
+    """Change `rtb-flow-indicator-domain-declaration` (design.md §
+    "2.4 Registration checks added", item 1; resolving Judgment Day
+    escalated finding P0-1) -- ADMISSION policy: registration REFUSES any
+    key declared with the LEGACY `ConditionScale.INDICATOR` kind. The
+    ambiguous NAME is the defect the escalated finding is about ("it is
+    an indicator" says nothing about which bounded family), so authoring
+    must state a DOMAIN instead -- the message names all three explicit-
+    domain replacements and their domains so the remedy is immediate.
+
+    ADMISSION-only, R2-B lesson: `models.py`'s own `ConditionScale`
+    keeps `INDICATOR` constructible FOREVER (any already-persisted
+    `design_json` carrying it must remain readable via `model_validate_
+    json()`); this rule fires ONLY at first registration, from
+    `validate_strategy_design_for_registration()`, and never re-runs
+    against an already-registered design read back from storage."""
+    legacy_keys: list[str] = []
+    for example in design.acceptance_examples:
+        if example.condition_scales is None:
+            continue
+        for key, scale in example.condition_scales.items():
+            if scale is ConditionScale.INDICATOR:
+                legacy_keys.append(f"{example.example_id}.{key}")
+    if legacy_keys:
+        raise AcceptanceExamplePolicyError(
+            "acceptance_example(s) declare the LEGACY condition_scales kind 'indicator' for "
+            f"key(s) {sorted(legacy_keys)!r} -- 'indicator' is refused at registration (change "
+            "`rtb-flow-indicator-domain-declaration`, resolving Judgment Day escalated finding "
+            "P0-1): declare percent_0_100 (domain [0, 100]), unit_interval (domain [0, 1]), or "
+            "correlation (domain [-1, 1]) instead, whichever matches the reading's actual "
+            "bounded range"
+        )
+
+
+def _check_bounded_domain_reading_within_domain(design: StrategyDesign) -> None:
+    """Change `rtb-flow-indicator-domain-declaration` (design.md §
+    "2.4 Registration checks added", item 2) -- ADMISSION policy:
+    registration REFUSES a bounded-domain key (`percent_0_100`,
+    `unit_interval`, `correlation`) whose own `conditions[key]` reading
+    falls OUTSIDE its own declared domain. Better than the silent near-
+    zero collapse `_explicit_condition_tolerance_ceiling()`'s containment
+    term would otherwise produce for such a reading (e.g. a `correlation`
+    reading of `1.4`, already outside `[-1, 1]`, would compute a negative
+    containment term and floor at `_CONDITION_ABSOLUTE_TOLERANCE` with no
+    explanation) -- this rejects the misdeclaration explicitly, reporting
+    the key, the reading, and the domain it violates.
+
+    ADMISSION-only: fires ONLY at first registration, never on read-back
+    of an already-registered design -- mirrors B1/B3/B5/the legacy-
+    indicator check's placement."""
+    out_of_domain: dict[str, str] = {}
+    for example in design.acceptance_examples:
+        if example.condition_scales is None:
+            continue
+        assert example.conditions is not None  # AcceptanceExample's own shape guarantee
+        for key, scale in example.condition_scales.items():
+            if scale not in _CONDITION_SCALE_DOMAINS:
+                continue
+            lo, hi = _CONDITION_SCALE_DOMAINS[scale]
+            reading = example.conditions[key]
+            if not (lo <= reading <= hi):
+                out_of_domain[f"{example.example_id}.{key}"] = (
+                    f"reading {reading!r} is outside the declared {scale.value} domain "
+                    f"[{lo!r}, {hi!r}]"
+                )
+    if out_of_domain:
+        raise AcceptanceExamplePolicyError(
+            "acceptance_example(s) declare a bounded-domain condition_scales kind whose own "
+            f"conditions reading falls outside its declared domain, got {out_of_domain!r} -- "
+            "a reading outside the domain it is declared to live on is a false statement on "
+            "the record (change `rtb-flow-indicator-domain-declaration`, design.md § "
+            "\"Residual, stated plainly\"); correct either the reading or the declared scale "
+            "kind"
+        )
+
+
 def validate_strategy_design_for_registration(design: StrategyDesign) -> None:
     """R2-B (CRITICAL, design-round2.md § R2-B): the FULL admission gate
     for a design's FIRST registration -- `validate_strategy_design()`'s
     structural rules, THEN the admission-only rules that must never
     re-fire against an already-registered design (B3's risk envelope,
-    B1's tolerance ceiling, B5's contradictory expectations, and change
-    `rtb-flow-condition-scale-declaration`'s `schema_version == 2`-when-
-    scales rule; see this module's own top-of-file "STRUCTURAL vs
-    ADMISSION policy" section for B4's deliberate exclusion). Called
-    ONLY from `rtb.flow.authoring.register_strategy_design()` -- the
-    authoring/registration boundary, never from `minting.py`'s defensive
-    re-check, which stays on the structural `validate_strategy_design()`
-    alone."""
+    change `rtb-flow-indicator-domain-declaration`'s legacy-`indicator`
+    refusal and out-of-domain-reading refusal, B1's tolerance ceiling,
+    B5's contradictory expectations, and change `rtb-flow-condition-
+    scale-declaration`'s `schema_version == 2`-when-scales rule; see this
+    module's own top-of-file "STRUCTURAL vs ADMISSION policy" section for
+    B4's deliberate exclusion). Called ONLY from `rtb.flow.authoring.
+    register_strategy_design()` -- the authoring/registration boundary,
+    never from `minting.py`'s defensive re-check, which stays on the
+    structural `validate_strategy_design()` alone.
+
+    The legacy-indicator and out-of-domain checks run BEFORE the
+    tolerance-ceiling check: a design declaring `indicator`, or a
+    bounded-domain reading outside its own domain, is a more fundamental
+    authoring defect than any resulting tolerance-ceiling number, and
+    computing that number for either case would otherwise produce a
+    confusing near-zero ceiling with no explanation."""
     validate_strategy_design(design)
     _check_risk_envelope_declared(design)
+    _check_no_legacy_indicator_scale_declared(design)
+    _check_bounded_domain_reading_within_domain(design)
     _check_condition_tolerance_ceiling(design)
     _check_structured_expectation_contradiction(design)
     _check_schema_version_when_condition_scales_declared(design)
