@@ -398,13 +398,90 @@ with `strategy_designs_design_json_immutable` in every respect, making
 the sentence above true rather than editing migration 017's own text
 (001-017 remain byte-identical, 017 golden-pinned) -- see migration
 018's own comment for the full finding.
+
+Migration 019 (`user_version` 18->19, change
+`rtb-storage-migration-attestation`, audit finding R2-C7, PR1a) is
+additive on top of migration 018 -- it does not modify any prior
+migration script in any way (001-018 remain byte-identical, 018
+golden-pinned). It adds ONE new STRICT, write-once table,
+`schema_migrations` -- a per-database, tamper-EVIDENT (not
+tamper-proof) ledger of which migration bytes actually executed and
+whether the live schema still matches that record. `PRAGMA
+user_version` alone cannot answer either question: it is a single
+integer that says nothing about which exact `MIGRATIONS` revision
+produced it, or whether the schema has been hand-edited since.
+
+TWO HASHES, two distinct threats (see `_script_sha256`/
+`_canonical_schema_sha256` below): `script_sha256` is the SHA-256 of
+the exact `_MIGRATION_0NN` constant text applied for that version --
+byte-identical to the existing golden-hash convention
+(`test_storage_schema_migration_006.py::_sha256`), so ledger rows 1-6+
+cross-check directly against this codebase's own golden constants; it
+proves the executed bytes match THIS codebase's `MIGRATIONS` revision.
+`schema_sha256` is a canonical hash over the ordered `sqlite_master`
+rows immediately after that version's migration completes; it proves
+the live schema matches the recorded result. Both are computed
+in-process, from an in-memory replay of `MIGRATIONS` -- never from a
+runtime-only golden constant.
+
+VERIFY-THEN-ADOPT. Since this ledger did not exist before migration
+019, a database already at v18 has no history to fall back on.
+Migration 019 therefore replays migrations 1..18 in memory, compares
+the replay's canonical schema hash against the LIVE database's
+canonical schema hash, and only THEN decides what to write --
+`SchemaAttestationMismatchError` is raised BEFORE any adoption SQL is
+even constructed if the two disagree and the caller did not opt in via
+`apply_migrations(conn, adopt_mismatched_schema=True)`. A fresh
+(brand-new) database takes the IDENTICAL code path: the replay
+trivially matches what this same call just applied, so there is no
+separate "fresh" case to special-case.
+
+BOOTSTRAP HONESTY, stated plainly and structurally, not merely by
+comment: rows 1..18 are backfilled from SCHEMA EQUIVALENCE at adoption
+time -- they attest NOTHING about execution history, even on a fresh
+database where THIS process executed 1..18 moments earlier. The CHECK
+`(source = 'executed') = (version >= 19)` refuses the stronger claim
+for any version below 19, structurally -- no amount of application-
+layer discipline could accidentally mark row 1 as `'executed'`, because
+the schema itself rejects that row. Migration 019's OWN row is,
+necessarily, `source = 'executed'` too (the CHECK admits no fourth
+value -- there is no `'self'` enum member): the SAME equality CHECK is
+precisely what makes this honest rather than a lie, because it is also
+what PINS version 19 as the ledger's fixed, one-time genesis -- the
+one and only version structurally permitted to claim `'executed'` on
+the very transaction that creates the table doing the claiming. A
+ledger cannot independently attest its own genesis; row 19 is
+self-reported by construction, and this comment -- not a distinct
+enum value -- is what says so. `source = 'blessed'` exists only for
+the adoption override's row 18 (see `_migration_019_backfill_sql`
+below) -- an operator-acknowledged, permanently visible record of
+observed schema drift, never a claim of correctness.
+
+The ledger INSERT for version 19 (and any future version >= 19) rides
+inside the SAME `BEGIN IMMEDIATE...COMMIT` script as that version's own
+DDL and the `PRAGMA user_version` bump -- never a separate transaction
+(spec `storage-transactions`, requirement "Migrations Apply
+Atomically") -- so `recorded == executed` by construction, and the
+existing R1 cold-start concurrency handling (see the loop body's own
+comment below) is unchanged by the ledger's addition. Verification
+beyond migration time is a SEPARATE, explicit audit entry point,
+`attestation.verify_migration_attestation()` (PR2) -- never run on a
+plain `db.connect()`. See `test_storage_schema_migration_019.py` and
+`design.md` (change `rtb-storage-migration-attestation`) for the full
+adoption/bless/race reasoning.
 """
 
 from __future__ import annotations
 
+import hashlib
 import sqlite3
+from datetime import UTC, datetime
 
-from rtb.storage.errors import SchemaDowngradeError, UnknownSchemaVersionError
+from rtb.storage.errors import (
+    SchemaAttestationMismatchError,
+    SchemaDowngradeError,
+    UnknownSchemaVersionError,
+)
 
 __all__ = ["MIGRATIONS", "apply_migrations", "current_version", "latest_version"]
 
@@ -1848,6 +1925,60 @@ WHEN NEW.fingerprint IS NOT OLD.fingerprint
 BEGIN SELECT RAISE(ABORT, 'strategy_designs fingerprint is write-once'); END;
 """
 
+_MIGRATION_019_SCHEMA_MIGRATIONS_LEDGER = """
+-- RAISE() messages in this migration (and every other migration) must be
+-- a single string literal, never a `||`-concatenated expression -- see
+-- migration 018's own comment for the exact reasoning (this project's
+-- supported floor is SQLite >= 3.45).
+--
+-- Change `rtb-storage-migration-attestation`, audit finding R2-C7:
+-- additive on top of migrations 001-018 -- does NOT modify any prior
+-- migration script in any way (001-018 remain byte-identical, 018
+-- golden-pinned).
+--
+-- This DDL is the STATIC, golden-pinnable half of the ledger. It holds
+-- NO INSERT literals: every row this migration itself writes (the
+-- backfill for 1..18, plus this version's own row) is Python-computed
+-- and wrapper-injected by `apply_migrations()` at run time -- hashes
+-- and timestamps cannot be baked into a static constant. See the top
+-- module docstring's "Migration 019" paragraph for the full two-hash /
+-- verify-then-adopt / bootstrap-honesty reasoning this DDL encodes.
+--
+-- THE LOAD-BEARING STRUCTURAL LOCK, bootstrap honesty:
+-- `(source = 'executed') = (version >= 19)`. This is what makes row
+-- 19's own `source = 'executed'` value HONEST rather than a false
+-- claim of independently-witnessed execution: the CHECK admits no
+-- fourth enum value (no `'self'`) -- it instead PINS version 19,
+-- structurally, as the one and only version ever permitted to claim
+-- `'executed'`, which is exactly what "this ledger's own genesis row,
+-- self-reported by the transaction that creates the table" means. No
+-- version below 19 can ever carry that claim, no matter how the row
+-- gets there (backfill, a future bulk-load, or raw SQL) -- the schema
+-- itself refuses it, not merely this migration's own discipline.
+CREATE TABLE schema_migrations (
+    version INTEGER PRIMARY KEY,        -- one row per applied/attested migration
+    script_sha256 TEXT NOT NULL,        -- sha256 of the raw _MIGRATION_0NN constant text
+    schema_sha256 TEXT NOT NULL,        -- canonical sqlite_master hash (see helpers below)
+    applied_at_utc TEXT NOT NULL,       -- Python-supplied; backfilled rows carry ADOPTION time
+    source TEXT NOT NULL CHECK (source IN ('executed','backfilled','blessed')),
+    CHECK ((source = 'executed') = (version >= 19)),
+    -- 'blessed' exists only for the adoption override's terminal row --
+    -- see `_migration_019_backfill_sql` below.
+    CHECK (source <> 'blessed' OR version = 18)
+) STRICT;
+
+-- Write-once: no ledger row, once committed, may ever be changed or
+-- removed -- mirrors this codebase's existing write-once trigger
+-- convention (`oos_results_no_update`/`_no_delete`, migration 002;
+-- `approved_packages_no_update`/`_no_delete`, migration 007;
+-- `strategy_designs_design_json_immutable`, migration 016).
+CREATE TRIGGER schema_migrations_no_update BEFORE UPDATE ON schema_migrations
+BEGIN SELECT RAISE(ABORT, 'schema_migrations rows are write-once: UPDATE forbidden'); END;
+
+CREATE TRIGGER schema_migrations_no_delete BEFORE DELETE ON schema_migrations
+BEGIN SELECT RAISE(ABORT, 'schema_migrations rows are write-once: DELETE forbidden'); END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -1867,6 +1998,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (16, _MIGRATION_016_MINTING_INTEGRITY_HARDENING),
     (17, _MIGRATION_017_STRATEGY_DESIGNS_FINGERPRINT),
     (18, _MIGRATION_018_STRATEGY_DESIGNS_FINGERPRINT_WRITE_ONCE),
+    (19, _MIGRATION_019_SCHEMA_MIGRATIONS_LEDGER),
 )
 
 
@@ -1882,7 +2014,294 @@ def current_version(conn: sqlite3.Connection) -> int:
     return int(row[0])
 
 
-def apply_migrations(conn: sqlite3.Connection, *, target_version: int | None = None) -> int:
+# --- Migration-attestation ledger helpers (change
+# `rtb-storage-migration-attestation`, audit finding R2-C7). These are
+# pure helpers with no side effects on `conn` other than read-only
+# queries; the only functions below that ever mutate a caller-supplied
+# connection are `apply_migrations()` itself (via `executescript()`) and
+# the throwaway `:memory:` connections these helpers open and discard
+# internally for replay purposes.
+
+
+def _script_sha256(text: str) -> str:
+    """SHA-256 of a migration constant's raw text -- byte-identical to
+    the existing golden-hash convention
+    (`test_storage_schema_migration_006.py::_sha256`), so ledger rows
+    1-6+ cross-check directly against this codebase's own golden pins."""
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _hash_schema_rows(rows: list[tuple[str, str, str, str]]) -> str:
+    """SHA-256 over an already-ordered list of `(type, name, tbl_name,
+    sql)` rows, joined field-then-row exactly like
+    `_canonical_schema_sha256()` — factored out so
+    `_canonical_schema_sha256_after()` can hash a merged row set built
+    from two different connections without a second SELECT."""
+    payload = "\x1e".join("\x1f".join(row) for row in rows)
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def _canonical_schema_sha256(conn: sqlite3.Connection) -> str:
+    """Canonical SHA-256 over `conn`'s live `sqlite_master` rows —
+    proves the live schema matches (or diverges from) a recorded
+    result. `sqlite_stat*` tables and autoindexes (which already start
+    with `sqlite_autoindex_`) are excluded via `NOT LIKE 'sqlite_%'`,
+    so a stray `ANALYZE` can never fail attestation. GATING comparisons
+    are always same-process (live vs. an in-memory replay built from
+    this exact SQLite build) — a stored value is point-in-time forensic
+    evidence, never a cross-build gate (design decision 2)."""
+    rows = conn.execute(
+        "SELECT type, name, tbl_name, COALESCE(sql, '') FROM sqlite_master "
+        "WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name"
+    ).fetchall()
+    return _hash_schema_rows(rows)
+
+
+def _canonical_schema_sha256_after(
+    conn: sqlite3.Connection, version: int, extra_ddl: str
+) -> str:
+    """The canonical schema hash `conn` would report immediately after
+    `extra_ddl` runs against it -- computed WITHOUT executing
+    `extra_ddl` on `conn`, because the value must be embedded as an
+    INSERT literal inside the SAME script that will later apply
+    `extra_ddl`, before that script ever runs (SQLite has no
+    `sha256()`; this hash can only be computed in Python).
+
+    `version` is `extra_ddl`'s OWN migration version number (JD3,
+    R2-C7). Valid because every migration in this codebase's
+    `MIGRATIONS` tuple is additive with respect to the schema migrations
+    1..(`version` - 1) would have produced (module docstring: never a
+    `DROP`/`ALTER ... RENAME` of an existing object) -- `extra_ddl` may
+    reference objects an EARLIER migration created (e.g. `CREATE
+    TRIGGER ... ON <table from migration 003/008/011/012/014/016/018>`,
+    the dominant shape in this codebase's own migration history), so
+    the scratch connection is first built up by replaying migrations
+    1..(`version` - 1) before `extra_ddl` ever runs against it --
+    `extra_ddl` alone is NOT assumed to be self-contained. `extra_ddl`'s
+    own new `(type, name, tbl_name, sql)` rows are then discovered by
+    diffing the scratch's `sqlite_master` before and after it runs
+    (never by assuming every scratch row after is new -- the replayed
+    prior migrations already populated most of them), and merged with
+    `conn`'s current LIVE rows -- never the scratch's replayed rows --
+    because the live database may legitimately differ from a clean
+    replay (that is precisely the blessed/adopted case: hashing the
+    scratch alone would silently discard the acknowledged deviation). A
+    future migration that ALTERs an existing object (rather than only
+    adding new ones) would need this function extended -- it is not a
+    fully general "any DDL" hasher."""
+    live_rows = conn.execute(
+        "SELECT type, name, tbl_name, COALESCE(sql, '') FROM sqlite_master "
+        "WHERE name NOT LIKE 'sqlite_%'"
+    ).fetchall()
+    scratch = sqlite3.connect(":memory:")
+    try:
+        for prior_version, prior_sql_script in MIGRATIONS:
+            if prior_version >= version:
+                break
+            scratch.executescript(prior_sql_script)
+        before_rows = set(
+            scratch.execute(
+                "SELECT type, name, tbl_name, COALESCE(sql, '') FROM sqlite_master "
+                "WHERE name NOT LIKE 'sqlite_%'"
+            ).fetchall()
+        )
+        scratch.executescript(extra_ddl)
+        after_rows = scratch.execute(
+            "SELECT type, name, tbl_name, COALESCE(sql, '') FROM sqlite_master "
+            "WHERE name NOT LIKE 'sqlite_%'"
+        ).fetchall()
+        new_rows = [row for row in after_rows if row not in before_rows]
+    finally:
+        scratch.close()
+    return _hash_schema_rows(sorted(live_rows + new_rows, key=lambda row: (row[0], row[1])))
+
+
+def _replay_migrations_1_through(target_version: int) -> tuple[str, ...]:
+    """Replay migrations 1..`target_version` against a fresh in-memory
+    database, snapshotting the canonical schema hash after EACH step.
+    Returns a `target_version`-element tuple where element `i` is the
+    canonical hash immediately after migration `i + 1` completes.
+
+    The single shared traversal both `_replay_migrations_1_through_18()`
+    (fixed at 18, used by migration 019's own one-shot adoption
+    backfill) and `attestation._replay_canonical_hash_through()`
+    (arbitrary `target_version`, used by the explicit audit entry
+    point) are built on top of -- factored out (JD5, Judgment Day round
+    1, `rtb-storage-attestation-pr2`) so the replay-loop logic is
+    written exactly once rather than reimplemented per caller."""
+    replay_conn = sqlite3.connect(":memory:")
+    try:
+        lineage: list[str] = []
+        for version, sql_script in MIGRATIONS:
+            if version > target_version:
+                break
+            replay_conn.executescript(sql_script)
+            lineage.append(_canonical_schema_sha256(replay_conn))
+        return tuple(lineage)
+    finally:
+        replay_conn.close()
+
+
+def _replay_migrations_1_through_18() -> tuple[str, ...]:
+    """Replay migrations 1..18 against a fresh in-memory database,
+    snapshotting the canonical schema hash after EACH step. Returns an
+    18-element tuple where element `i` is the canonical hash
+    immediately after migration `i + 1` completes — the "per-version
+    replay lineage hashes" the migration-019 adoption backfill records
+    as each backfilled row's own `schema_sha256` (design decision 3).
+    The LAST element (index 17, after migration 18) is the value
+    compared against the live database's own `_canonical_schema_sha256`
+    to decide match vs. mismatch. Delegates to `_replay_migrations_1_
+    through()`, the shared traversal (JD5)."""
+    return _replay_migrations_1_through(18)
+
+
+def _ledger_insert_sql(
+    *, version: int, script_sha256: str, schema_sha256: str, applied_at_utc: str, source: str
+) -> str:
+    """One `schema_migrations` INSERT statement, as literal SQL text —
+    `executescript()` has no parameter-binding, and every value here is
+    internally computed (a hex digest, an internally-generated UTC
+    timestamp, or one of the three fixed `source` literals this module
+    itself passes), never caller-supplied, so inlining is safe -- the
+    same reasoning already governs the existing `PRAGMA user_version =
+    {version}` literal a few lines below."""
+    return (
+        "INSERT INTO schema_migrations "
+        "(version, script_sha256, schema_sha256, applied_at_utc, source) "
+        f"VALUES ({version}, '{script_sha256}', '{schema_sha256}', "
+        f"'{applied_at_utc}', '{source}');"
+    )
+
+
+def _migration_019_backfill_sql(
+    conn: sqlite3.Connection, *, applied_at_utc: str, adopt_mismatched_schema: bool
+) -> str:
+    """The backfill INSERT statements for versions 1..18, run as part
+    of migration 019's own script (design decision 3, "verify-then-
+    adopt"). Returns "" when there is nothing to backfill (not
+    reachable in practice today, since versions 1..18 always precede
+    19 in `MIGRATIONS`, but kept explicit rather than assumed).
+
+    MATCH (the live database's canonical schema hash equals the
+    in-memory replay of 1..18): every row 1..18 is backfilled
+    `source='backfilled'`, using the current codebase's own
+    `script_sha256` per version and the replay's own per-version
+    lineage `schema_sha256` -- this proves schema EQUIVALENCE at
+    adoption time, and nothing about execution history (bootstrap
+    honesty; see the top module docstring's "Migration 019" paragraph).
+
+    MISMATCH and `adopt_mismatched_schema=False`: raises
+    `SchemaAttestationMismatchError` BEFORE building a single backfill
+    INSERT string -- zero mutation, mirrors `SchemaDowngradeError`'s
+    own no-mutation-before-raise discipline.
+
+    MISMATCH and `adopt_mismatched_schema=True` (the bless override):
+    rows 1..17 are backfilled exactly as in the match case; row 18 is
+    recorded `source='blessed'` with the OBSERVED live canonical hash
+    (not the replay hash that would have been used on the match path)
+    -- an operator-acknowledged, permanently visible record of the
+    actual drift, never a false claim of equivalence.
+    """
+    lineage_hashes = _replay_migrations_1_through_18()
+    live_hash_v18 = _canonical_schema_sha256(conn)
+
+    if live_hash_v18 == lineage_hashes[-1]:
+        return "\n".join(
+            _ledger_insert_sql(
+                version=version,
+                script_sha256=_script_sha256(sql_script),
+                schema_sha256=lineage_hashes[i],
+                applied_at_utc=applied_at_utc,
+                source="backfilled",
+            )
+            for i, (version, sql_script) in enumerate(MIGRATIONS[:18])
+        )
+
+    if not adopt_mismatched_schema:
+        raise SchemaAttestationMismatchError(
+            f"live schema canonical hash ({live_hash_v18}) does not match the "
+            f"in-memory replay of migrations 1..18 ({lineage_hashes[-1]}); refusing to "
+            "adopt this pre-existing v18 database without explicit "
+            "apply_migrations(conn, adopt_mismatched_schema=True) -- no ledger row, "
+            "no DDL, and no PRAGMA user_version change have been issued "
+            "(audit finding R2-C7)"
+        )
+
+    rows = [
+        _ledger_insert_sql(
+            version=version,
+            script_sha256=_script_sha256(sql_script),
+            schema_sha256=lineage_hashes[i],
+            applied_at_utc=applied_at_utc,
+            source="backfilled",
+        )
+        for i, (version, sql_script) in enumerate(MIGRATIONS[:17])
+    ]
+    version_18, script_18 = MIGRATIONS[17]
+    rows.append(
+        _ledger_insert_sql(
+            version=version_18,
+            script_sha256=_script_sha256(script_18),
+            schema_sha256=live_hash_v18,
+            applied_at_utc=applied_at_utc,
+            source="blessed",
+        )
+    )
+    return "\n".join(rows)
+
+
+def _build_ledgered_migration_script(
+    conn: sqlite3.Connection,
+    version: int,
+    sql_script: str,
+    *,
+    adopt_mismatched_schema: bool,
+) -> str:
+    """Build the atomic script for a migration version >= 19: its own
+    DDL, its own `schema_migrations` INSERT (`source='executed'`), and
+    (version 19 ONLY) the one-shot 1..18 adoption backfill -- all
+    inside a single `BEGIN IMMEDIATE...COMMIT` unit, so the ledger
+    row(s) and the DDL commit or roll back together (spec
+    `storage-transactions`, requirement "Migrations Apply Atomically").
+    Versions above 19 do not exist in `MIGRATIONS` yet, but the ledger
+    INSERT is appended generically for any version >= 19, not
+    special-cased to 19, per that same requirement's forward scope."""
+    applied_at_utc = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    backfill_sql = ""
+    if version == 19:
+        # May raise SchemaAttestationMismatchError -- deliberately the
+        # FIRST thing this function does after computing the timestamp,
+        # before any other SQL text (including this version's own
+        # ledger INSERT) is constructed.
+        backfill_sql = _migration_019_backfill_sql(
+            conn, applied_at_utc=applied_at_utc, adopt_mismatched_schema=adopt_mismatched_schema
+        )
+
+    own_insert = _ledger_insert_sql(
+        version=version,
+        script_sha256=_script_sha256(sql_script),
+        schema_sha256=_canonical_schema_sha256_after(conn, version, sql_script),
+        applied_at_utc=applied_at_utc,
+        source="executed",
+    )
+
+    parts = ["BEGIN IMMEDIATE;", sql_script]
+    if backfill_sql:
+        parts.append(backfill_sql)
+    parts.append(own_insert)
+    parts.append(f"PRAGMA user_version = {version};")
+    parts.append("COMMIT;")
+    return "\n".join(parts)
+
+
+def apply_migrations(
+    conn: sqlite3.Connection,
+    *,
+    target_version: int | None = None,
+    adopt_mismatched_schema: bool = False,
+) -> int:
     """Apply every pending migration up to `target_version` (default:
     `latest_version()`), in increasing version order.
 
@@ -1896,6 +2315,37 @@ def apply_migrations(conn: sqlite3.Connection, *, target_version: int | None = N
     `strategy-persistence`, scenario "downgrade attempt raises explicit
     error, no mutation"). Raises `UnknownSchemaVersionError` when
     `target_version` is higher than `latest_version()`.
+
+    `adopt_mismatched_schema` (change `rtb-storage-migration-
+    attestation`, audit finding R2-C7; keyword-only, default `False`)
+    governs migration 019's one-shot verify-then-adopt of a
+    pre-existing `PRAGMA user_version` 18 database (design decision 3).
+    When 019 is pending, it replays migrations 1..18 in memory and
+    compares the replay's canonical schema hash against the live
+    database's own canonical schema hash BEFORE constructing any
+    adoption SQL. On a match, rows 1..18 are backfilled
+    `source='backfilled'` and 019 proceeds. On a mismatch: with
+    `adopt_mismatched_schema=False` (the default), `Schema
+    AttestationMismatchError` is raised with ZERO mutation — `PRAGMA
+    user_version` stays at 18, the `schema_migrations` table is never
+    created, no other table is touched. With
+    `adopt_mismatched_schema=True`, the mismatch is recorded instead of
+    refused: rows 1..17 are backfilled as above, and row 18 is recorded
+    `source='blessed'` carrying the OBSERVED live schema hash — a
+    permanent, visible record of the drift, never a false claim of
+    equivalence. This is a DELIBERATE one-shot operator override, an
+    API keyword argument rather than an environment variable (design
+    decision 3: an env var is ambient, process-wide, and invisible to
+    review) — `db.connect()` deliberately does NOT expose this
+    parameter; the override runbook is a raw `sqlite3.connect(...)` +
+    `apply_migrations(conn, adopt_mismatched_schema=True)` call, a
+    deliberate, reviewable, one-time action. A fresh (brand-new)
+    database takes the IDENTICAL adoption code path — the replay
+    trivially matches what this same call just applied, so there is no
+    separate "fresh" case (rows 1..18 are still recorded
+    `source='backfilled'`, never `'executed'`, even though this same
+    process executed them moments earlier — see the top module
+    docstring's "Migration 019" paragraph on bootstrap honesty).
 
     Concurrent cold-start migration race (Judgment Day forensic R1 fix,
     change `phase-3-jd-r1-integrity`): if a single migration's own
@@ -1940,8 +2390,46 @@ def apply_migrations(conn: sqlite3.Connection, *, target_version: int | None = N
             # never leaves a half-applied schema or a stale-but-advanced
             # version number behind (`db.connect()` closes the connection
             # on top of this, per its own docstring).
-            script = f"BEGIN IMMEDIATE;\n{sql_script}\nPRAGMA user_version = {version};\nCOMMIT;"
+            #
+            # From version 19 onward (change
+            # `rtb-storage-migration-attestation`, R2-C7), the script
+            # additionally carries the migration's own `schema_migrations`
+            # ledger INSERT -- and, for 019 specifically, the one-shot
+            # 1..18 adoption backfill -- inside this SAME transaction; see
+            # `_build_ledgered_migration_script()`.
             try:
+                # Script CONSTRUCTION lives INSIDE this `try`, not above
+                # it (R2-C7, PR1b task 5.1). From version 19 onward,
+                # building the script is not a pure string operation: it
+                # reads the LIVE schema to compute the adoption
+                # comparison, and it can raise
+                # `SchemaAttestationMismatchError` on its own. A
+                # concurrent writer that commits 019 in the window
+                # between this loop's `current_version()` read above and
+                # this construction leaves the live schema already
+                # containing `schema_migrations` -- which a clean 1..18
+                # replay does not -- so the comparison mismatches
+                # SPURIOUSLY and the loser used to raise an attestation
+                # failure instead of no-oping, the exact race the R1 fix
+                # below exists to absorb. Constructing inside the `try`
+                # routes that spurious mismatch into the SAME re-check
+                # rather than adding a second, parallel race guard. A
+                # GENUINE mismatch is unaffected: with no concurrent
+                # writer the re-check finds `user_version` still
+                # unadvanced and re-raises, so the zero-mutation refusal
+                # contract holds exactly as documented.
+                if version >= 19:
+                    script = _build_ledgered_migration_script(
+                        conn,
+                        version,
+                        sql_script,
+                        adopt_mismatched_schema=adopt_mismatched_schema,
+                    )
+                else:
+                    script = (
+                        f"BEGIN IMMEDIATE;\n{sql_script}\n"
+                        f"PRAGMA user_version = {version};\nCOMMIT;"
+                    )
                 conn.executescript(script)
             except Exception:
                 conn.rollback()
@@ -1963,6 +2451,14 @@ def apply_migrations(conn: sqlite3.Connection, *, target_version: int | None = N
                 # skipped too, rather than re-attempted. Only re-raise
                 # when the version did NOT advance — a genuine failure,
                 # not a race.
+                #
+                # From version 19 onward, `schema_migrations.version`
+                # (an INTEGER PRIMARY KEY) is an ADDITIONAL structural
+                # double-apply lock on top of this same re-check: even
+                # if a race loser's DDL somehow raced past the table
+                # check, its own ledger INSERT for an already-committed
+                # version would abort on the PK, so a race loser can
+                # never produce a duplicate or missing ledger row.
                 current = current_version(conn)
                 if current >= version:
                     continue

@@ -195,6 +195,9 @@ class TestMigration010Additivity:
             # change `rtb-flow-generation-front`, Slice 4a (migration
             # 015): same reasoning as the migration-013 note above.
             "strategy_designs",
+            # change `rtb-storage-migration-attestation` (migration 019):
+            # same reasoning as the migration-013/015 notes above.
+            "schema_migrations",
         }
 
     def test_downgrade_below_version_10_still_rejected(self, conn: sqlite3.Connection) -> None:
