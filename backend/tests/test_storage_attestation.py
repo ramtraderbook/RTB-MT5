@@ -82,8 +82,17 @@ class TestVerifiedCleanMatch:
         report = verify_migration_attestation(conn)
 
         assert report.verdict == "verified"
-        assert report.schema_version == 19
-        assert report.executed_count == 1
+        # Forward-compatible (change `campaign-tick-data-pinning`, migration
+        # 020): `db.connect()` always migrates to `latest_version()`, and
+        # `_build_ledgered_migration_script()`'s own docstring states the
+        # ledger INSERT is appended generically for EVERY version >= 19,
+        # not special-cased to 19 -- so `executed_count` is one row per
+        # version from 19 through `latest_version()` inclusive, and
+        # `backfilled_count` stays pinned at 18 (versions 1..18, which
+        # migration 019's one-shot adoption always backfills regardless of
+        # how many later migrations have since landed).
+        assert report.schema_version == schema.latest_version()
+        assert report.executed_count == schema.latest_version() - 18
         assert report.backfilled_count == 18
         assert report.blessed_count == 0
 
@@ -101,7 +110,14 @@ class TestVerifiedBlessedGenesis:
 
     def test_bless_adopted_database_reports_verified_blessed_genesis(self) -> None:
         tampered_conn = _build_tampered_v18_database()
-        adopted_version = schema.apply_migrations(tampered_conn, adopt_mismatched_schema=True)
+        # `target_version=19` explicit (change `campaign-tick-data-
+        # pinning`): this test is specifically about the blessed-genesis
+        # verdict at migration 019's own adoption boundary -- an unbounded
+        # call would now continue on to 20 (migration 020), which is a
+        # different, unrelated scenario this test does not cover.
+        adopted_version = schema.apply_migrations(
+            tampered_conn, adopt_mismatched_schema=True, target_version=19
+        )
         assert adopted_version == 19
 
         report = verify_migration_attestation(tampered_conn)
@@ -117,7 +133,10 @@ class TestVerifiedBlessedGenesis:
         clean_report = verify_migration_attestation(clean_conn)
 
         tampered_conn = _build_tampered_v18_database()
-        schema.apply_migrations(tampered_conn, adopt_mismatched_schema=True)
+        # `target_version=19` explicit -- same reasoning as
+        # `test_bless_adopted_database_reports_verified_blessed_genesis`
+        # above.
+        schema.apply_migrations(tampered_conn, adopt_mismatched_schema=True, target_version=19)
         blessed_report = verify_migration_attestation(tampered_conn)
 
         assert clean_report.verdict == "verified"
@@ -154,7 +173,10 @@ class TestBlessedGenesisScopedToRecordedDeviation:
         self,
     ) -> None:
         tampered_conn = _build_tampered_v18_database()
-        schema.apply_migrations(tampered_conn, adopt_mismatched_schema=True)
+        # `target_version=19` explicit -- same reasoning as
+        # `TestVerifiedBlessedGenesis` above (change
+        # `campaign-tick-data-pinning`).
+        schema.apply_migrations(tampered_conn, adopt_mismatched_schema=True, target_version=19)
 
         report = verify_migration_attestation(tampered_conn)
 
@@ -189,7 +211,15 @@ class TestBlessedDatabaseMissingVersion19Row:
 
     def test_blessed_ledger_missing_version_19_row_raises_typed_error(self) -> None:
         tampered_conn = _build_tampered_v18_database()
-        schema.apply_migrations(tampered_conn, adopt_mismatched_schema=True)
+        # `target_version=19` explicit (change `campaign-tick-data-
+        # pinning`): this test deliberately engineers a ledger missing
+        # EXACTLY its version-19 row with `PRAGMA user_version` rolled
+        # back to 18 -- an unbounded call would leave a version-20 row
+        # behind too, which would make the coverage gate raise for an
+        # unrelated reason (a version-20 row present on an 18-reporting
+        # database) before ever reaching the version-19-specific check
+        # this test targets.
+        schema.apply_migrations(tampered_conn, adopt_mismatched_schema=True, target_version=19)
         assert schema.current_version(tampered_conn) == 19
 
         tampered_conn.execute("DROP TRIGGER schema_migrations_no_delete")
@@ -265,7 +295,11 @@ class TestLedgerAbsentOutcome:
         raises rather than silently treating a missing ledger as fine
         just because `PRAGMA user_version` still reads 19."""
         conn = db.connect(":memory:")
-        assert schema.current_version(conn) == 19
+        # `>=`, not `==`: a fresh connection now migrates past 19 (to 20,
+        # change `campaign-tick-data-pinning`) -- this expectation
+        # legitimately changed when migration 020 was appended. Still
+        # `>= 19`, which is all this test's own scenario requires.
+        assert schema.current_version(conn) >= 19
         conn.execute("DROP TABLE schema_migrations")
         conn.commit()
 

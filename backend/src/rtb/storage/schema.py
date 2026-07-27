@@ -1995,6 +1995,83 @@ CREATE TRIGGER schema_migrations_no_delete BEFORE DELETE ON schema_migrations
 BEGIN SELECT RAISE(ABORT, 'schema_migrations rows are write-once: DELETE forbidden'); END;
 """
 
+_MIGRATION_020_CAMPAIGN_TICK_DATASETS = """
+-- RAISE() messages in this migration (and every other migration) must be
+-- a single string literal, never a `||`-concatenated expression -- see
+-- migration 018's own comment for the exact reasoning (this project's
+-- supported floor is SQLite >= 3.45).
+--
+-- Change `campaign-tick-data-pinning`: additive on top of migrations
+-- 001-019 -- does NOT modify any prior migration script in any way.
+-- CREATE-only, deliberately: from version 19 onward `schema._canonical_
+-- schema_sha256_after()` raises `UnsupportedMigrationShapeError` for a
+-- migration whose DDL supersedes an existing `sqlite_master` row (see
+-- migration 019's own comment and
+-- `TestCanonicalSchemaShaAfterRefusesNonAdditiveDDL`), so an `ALTER
+-- TABLE campaigns ADD COLUMN ...` shape is not available for this
+-- change -- a brand-new table is the only shape this ledger accepts.
+--
+-- This table persists ONE write-once row per `(campaign_id, symbol)`
+-- pair: the canonical JSON snapshot (`rtb.tester.tickdata.
+-- canonical_tick_dataset_json()`) of the price-cache files a declared
+-- terminal data directory holds for that symbol, its sha256, and the
+-- recording timestamp. Keyed on the PAIR, not `campaign_id` alone,
+-- because `artifacts.symbol` is a per-CANDIDATE value and nothing else
+-- in this schema asserts a campaign is single-symbol -- a campaign that
+-- drives candidates against more than one symbol pins each symbol it
+-- ever touches independently (design.md section 3.1).
+--
+-- `rtb.storage.campaigns.CampaignTickDatasetRepository.put_once()` is
+-- the sole sanctioned writer: the FIRST drive for a `(campaign_id,
+-- symbol)` pair inserts the row (`rtb.orchestrator.driver.
+-- run_candidate_pipeline()`'s own opt-in `tick_pin_terminal_dir` seam,
+-- placed immediately after the existing `campaign_robustness_configs`
+-- write-once binding and before the dispatch loop); every LATER drive
+-- for the SAME pair re-reads the terminal, re-hashes, and must match --
+-- a divergence raises `rtb.campaign.errors.TickDatasetMismatchError`
+-- and performs no mutation. This is an ATTESTATION, not a lock: it
+-- proves the bytes a campaign replays against are the bytes it started
+-- with, or it refuses; it cannot stop the terminal from re-downloading
+-- or revising its own price caches (design.md, "What this change
+-- deliberately does NOT claim").
+CREATE TABLE campaign_tick_datasets (
+    id INTEGER PRIMARY KEY,
+    campaign_id INTEGER NOT NULL REFERENCES campaigns (id),
+    symbol TEXT NOT NULL,
+    snapshot_json TEXT NOT NULL,
+    snapshot_sha256 TEXT NOT NULL,
+    recorded_at_utc TEXT NOT NULL,
+    UNIQUE (campaign_id, symbol)
+) STRICT;
+
+-- Write-once, mirroring migration 013's `campaign_robustness_configs`
+-- triggers exactly (same shape, same reasoning):
+-- `CampaignTickDatasetRepository.put_once()` INSERTs the first row for
+-- a pair and thereafter only ever READS the existing row to
+-- verify-compare, never UPDATEs it -- so a campaign's pinned tick
+-- dataset, once recorded, can never be silently altered underneath an
+-- already-evaluated backtest.
+CREATE TRIGGER campaign_tick_datasets_no_update
+BEFORE UPDATE ON campaign_tick_datasets
+BEGIN SELECT RAISE(ABORT, 'campaign_tick_datasets is write-once: UPDATE forbidden'); END;
+
+CREATE TRIGGER campaign_tick_datasets_no_delete
+BEFORE DELETE ON campaign_tick_datasets
+BEGIN SELECT RAISE(ABORT, 'campaign_tick_datasets is write-once: DELETE forbidden'); END;
+
+-- second insert for the SAME (campaign_id, symbol) pair is already
+-- blocked by UNIQUE(campaign_id, symbol); explicit trigger names the
+-- invariant rather than leaving only the index's own generic message.
+CREATE TRIGGER campaign_tick_datasets_one_per_campaign_symbol
+BEFORE INSERT ON campaign_tick_datasets
+WHEN EXISTS (
+    SELECT 1 FROM campaign_tick_datasets
+    WHERE campaign_id = NEW.campaign_id AND symbol = NEW.symbol
+)
+BEGIN SELECT RAISE(ABORT,
+    'campaign_tick_datasets is write-once: campaign/symbol dataset already recorded'); END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -2015,6 +2092,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (17, _MIGRATION_017_STRATEGY_DESIGNS_FINGERPRINT),
     (18, _MIGRATION_018_STRATEGY_DESIGNS_FINGERPRINT_WRITE_ONCE),
     (19, _MIGRATION_019_SCHEMA_MIGRATIONS_LEDGER),
+    (20, _MIGRATION_020_CAMPAIGN_TICK_DATASETS),
 )
 
 

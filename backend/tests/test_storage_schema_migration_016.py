@@ -139,6 +139,9 @@ class TestLedgerAdditivity:
             "backtests",
             "baselines",
             "campaign_robustness_configs",
+            # change `campaign-tick-data-pinning` (migration 020): same
+            # reasoning as the migration-019 note below.
+            "campaign_tick_datasets",
             "campaigns",
             "candidates",
             "deals",

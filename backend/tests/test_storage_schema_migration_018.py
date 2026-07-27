@@ -190,6 +190,9 @@ class TestMigration018Additivity:
             # assertion must include every table added by any LATER
             # migration too, not only migration 018's own.
             "schema_migrations",
+            # change `campaign-tick-data-pinning` (migration 020): same
+            # reasoning as the migration-019 note above.
+            "campaign_tick_datasets",
         }
 
     def test_strategy_designs_column_set_unchanged(self, conn: sqlite3.Connection) -> None:

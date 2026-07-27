@@ -133,6 +133,20 @@ a distinct, storage-layer exception type and is never confused with
   `ValueError` instead (change `gate-aggregate-trust-hardening`, Fix 4)
   -- `AggregateMismatchError` is reserved solely for genuine
   recompute/re-run mismatches and laundered builder/engine errors.
+- `TickDatasetMismatchError`: raised by `rtb.storage.campaigns.
+  CampaignTickDatasetRepository.put_once()` (migration 020, SDD change
+  `campaign-tick-data-pinning`) when a `(campaign_id, symbol)` pair's
+  persisted canonical tick-dataset pin already exists and the caller's
+  newly-observed `snapshot_json`/`snapshot_sha256` disagree with the
+  already-persisted values -- no mutation performed. The row is
+  write-once per `(campaign_id, symbol)` pair
+  (`rtb.orchestrator.driver.run_candidate_pipeline()`'s opt-in
+  `tick_pin_terminal_dir` seam persists it once per drive, immediately
+  after the existing `campaign_robustness_configs` binding); this error
+  fires only when a LATER drive for the SAME pair observes a
+  genuinely DIFFERENT tick dataset than the FIRST drive pinned, never on
+  the first write itself. Structural twin of
+  `RobustnessConfigMismatchError` above.
 - `IncompleteApprovalEvidenceError`: raised by
   `rtb.campaign.approval_gate.freeze_approved_package()`'s missing-
   evidence guard (change `phase-6-approved-package-freezing`, spec
@@ -249,6 +263,7 @@ __all__ = [
     "RobustnessGateWriteOnceViolationError",
     "SensitivityEvidenceError",
     "StaleCandidateStateError",
+    "TickDatasetMismatchError",
 ]
 
 
@@ -403,6 +418,17 @@ class RobustnessConfigMismatchError(CampaignError):
     with the already-persisted value for that same config kind -- no
     mutation performed. See this class's own module-docstring entry for
     the full write-once/Residual-A context."""
+
+
+class TickDatasetMismatchError(CampaignError):
+    """`rtb.storage.campaigns.CampaignTickDatasetRepository.put_once()`'s
+    write-once verification (migration 020, SDD change
+    `campaign-tick-data-pinning`): a `(campaign_id, symbol)` pair's
+    persisted canonical tick-dataset pin already exists, and the
+    caller's newly-observed `snapshot_json`/`snapshot_sha256` disagree
+    with the already-persisted values -- no mutation performed. See
+    this class's own module-docstring entry for the full write-once
+    context; structural twin of `RobustnessConfigMismatchError`."""
 
 
 class BacktestLineageMismatchError(CampaignError):

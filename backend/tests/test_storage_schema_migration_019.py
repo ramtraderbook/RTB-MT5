@@ -123,11 +123,21 @@ class TestCanonicalSchemaShaAfterHandlesNonSelfContainedDDL:
     self-contained: an empty scratch connection has no `candidates`
     table (or whichever table) to attach a trigger to, and
     `executescript()` raised `sqlite3.OperationalError: no such table`.
-    Simulates a hypothetical migration 20 in that exact shape."""
+    Written to simulate a HYPOTHETICAL migration 20 in that exact shape;
+    migration 20 (change `campaign-tick-data-pinning`) has since landed
+    for real, but this test's own `extra_ddl` below is still a synthetic
+    probe passed EXPLICITLY as `version=20` to
+    `_canonical_schema_sha256_after()` -- it exercises the same
+    replay-then-diff mechanism regardless of what the real migration 020
+    happens to contain, so the scenario this test proves remains valid
+    unchanged."""
 
     def test_trigger_on_pre_existing_table_hashes_without_raising(self) -> None:
         conn = db.connect(":memory:")
-        assert schema.current_version(conn) == 19
+        # `>=`, not `==`: a fresh connection now migrates past 19 (to 20,
+        # change `campaign-tick-data-pinning`) -- this expectation
+        # legitimately changed when migration 020 was appended.
+        assert schema.current_version(conn) >= 19
 
         extra_ddl = (
             "CREATE TRIGGER jd3_probe_trigger BEFORE UPDATE ON candidates "
@@ -204,7 +214,10 @@ class TestCanonicalSchemaShaAfterRefusesNonAdditiveDDL:
 
     def test_alter_table_add_column_raises_instead_of_returning_a_wrong_hash(self) -> None:
         conn = db.connect(":memory:")
-        assert schema.current_version(conn) == 19
+        # `>=`, not `==`: same forward-compatible reasoning as the class
+        # above -- a fresh connection now migrates past 19 (change
+        # `campaign-tick-data-pinning`).
+        assert schema.current_version(conn) >= 19
 
         with pytest.raises(UnsupportedMigrationShapeError):
             schema._canonical_schema_sha256_after(conn, 20, self._ALTER_DDL)
@@ -318,7 +331,9 @@ class TestCanonicalSchemaShaAfterRefusesNonAdditiveDDL:
         only in the suite at large."""
         conn = db.connect(":memory:")
 
-        assert schema.current_version(conn) == 19
+        # `>=`, not `==`: same forward-compatible reasoning as the two
+        # classes above (change `campaign-tick-data-pinning`).
+        assert schema.current_version(conn) >= 19
         recorded = conn.execute(
             "SELECT version, source FROM schema_migrations WHERE version = 19"
         ).fetchone()
@@ -547,8 +562,15 @@ class TestSchemaMigrationsLedgerStructure:
         assert row is not None
         assert "STRICT" in row[0]
 
-    def test_migrations_tuple_ends_with_version_19(self) -> None:
-        assert schema.MIGRATIONS[-1][0] == 19
+    def test_migration_019_is_present_in_the_ledger(self) -> None:
+        # `in`, not `[-1][0] ==`: mirrors `test_storage_schema_migration_
+        # 018.py`'s own forward-compatible pattern -- a fresh connection
+        # always migrates to `latest_version()`, which keeps advancing as
+        # later migrations (020's tick-dataset pin, change
+        # `campaign-tick-data-pinning`) are appended. This assertion's
+        # expectation legitimately changed when migration 020 was appended
+        # (was `schema.MIGRATIONS[-1][0] == 19`).
+        assert (19, schema._MIGRATION_019_SCHEMA_MIGRATIONS_LEDGER) in schema.MIGRATIONS
         assert schema.latest_version() >= 19
 
     def test_downgrade_below_19_still_rejected(self, conn: sqlite3.Connection) -> None:
@@ -609,7 +631,13 @@ class TestFreshDatabasePath:
     ) -> None:
         assert schema.current_version(conn) >= 19
         rows = conn.execute("SELECT version FROM schema_migrations ORDER BY version").fetchall()
-        assert [row[0] for row in rows] == list(range(1, 20))
+        # `latest_version() + 1`, not a literal `20`: a fresh connection
+        # always migrates all the way to `latest_version()`, which keeps
+        # advancing as later migrations (020's tick-dataset pin, change
+        # `campaign-tick-data-pinning`) are appended -- this expectation
+        # legitimately changed when migration 020 was appended (was
+        # `list(range(1, 20))`).
+        assert [row[0] for row in rows] == list(range(1, schema.latest_version() + 1))
 
     def test_versions_1_through_18_are_backfilled_not_executed(
         self, conn: sqlite3.Connection
@@ -645,7 +673,11 @@ class TestVerifyThenAdoptMatchingSchema:
         assert schema.current_version(adopted_conn) == 18
         assert "schema_migrations" not in _table_names(adopted_conn)
 
-        result = schema.apply_migrations(adopted_conn)
+        # `target_version=19` explicit (change `campaign-tick-data-
+        # pinning`): this test is specifically about migration 19's own
+        # verify-then-adopt logic -- an unbounded call would now continue
+        # on to 20 (migration 020) since that is the latest version.
+        result = schema.apply_migrations(adopted_conn, target_version=19)
 
         assert result == 19
         rows = dict(
@@ -674,7 +706,9 @@ class TestVerifyThenAdoptMatchingSchema:
         adopted_conn.close()
 
         reopened = sqlite3.connect(db_path)
-        result = schema.apply_migrations(reopened)
+        # `target_version=19` explicit -- same reasoning as
+        # `test_matching_v18_database_is_adopted` above.
+        result = schema.apply_migrations(reopened, target_version=19)
         assert result == 19
         reopened.close()
 
@@ -723,7 +757,12 @@ class TestVerifyThenAdoptMismatchedSchema:
         check that the happy 'bless' path does not raise."""
         tampered_conn = self._build_tampered_v18_database()
 
-        result = schema.apply_migrations(tampered_conn, adopt_mismatched_schema=True)
+        # `target_version=19` explicit -- same reasoning as
+        # `TestVerifyThenAdoptMatchingSchema` above (change
+        # `campaign-tick-data-pinning`).
+        result = schema.apply_migrations(
+            tampered_conn, adopt_mismatched_schema=True, target_version=19
+        )
 
         assert result == 19
         rows = dict(
@@ -826,7 +865,12 @@ class TestConcurrentMigration019RaceNonRegression:
         # 19, including the verify-then-adopt backfill and 19's own
         # ledger row -- exactly what a genuinely concurrent process
         # would have left behind by the time the loser gets to it.
-        winner_result = schema.apply_migrations(conn)
+        # `target_version=19` explicit (change `campaign-tick-data-
+        # pinning`): this test is specifically about migration 19's own
+        # ledger race, so the winner must stop AT 19 -- an unbounded call
+        # would now continue on to 20 (migration 020) since that is the
+        # latest version, which is not what this scenario simulates.
+        winner_result = schema.apply_migrations(conn, target_version=19)
         assert winner_result == 19
         winner_row = conn.execute(
             "SELECT script_sha256, schema_sha256, applied_at_utc, source "
@@ -958,7 +1002,12 @@ class TestBlessOverridePath:
         # distinguishable one.
         assert observed_hash_v18 != replay_hash_v18
 
-        result = schema.apply_migrations(tampered_conn, adopt_mismatched_schema=True)
+        # `target_version=19` explicit -- same reasoning as
+        # `TestVerifyThenAdoptMatchingSchema` above (change
+        # `campaign-tick-data-pinning`).
+        result = schema.apply_migrations(
+            tampered_conn, adopt_mismatched_schema=True, target_version=19
+        )
 
         assert result == 19
         raw_rows = tampered_conn.execute(

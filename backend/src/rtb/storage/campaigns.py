@@ -294,6 +294,33 @@ class CampaignRobustnessConfigRecord:
 
 
 @dataclass(frozen=True, slots=True)
+class CampaignTickDatasetRecord:
+    """One persisted row of `campaign_tick_datasets` (migration 020, SDD
+    change `campaign-tick-data-pinning`) -- the campaign's own pinned
+    tick-dataset snapshot for ONE symbol, recorded once (write-once) per
+    `(campaign_id, symbol)` pair by `rtb.orchestrator.driver.
+    run_candidate_pipeline()`'s opt-in `tick_pin_terminal_dir` seam,
+    immediately after the existing `campaign_robustness_configs`
+    write-once binding and before the dispatch loop. `snapshot_json` is
+    the canonical serialization
+    (`rtb.tester.tickdata.canonical_tick_dataset_json()`) of a
+    `rtb.tester.tickdata.TickDatasetSnapshot` -- never a
+    round-trippable encoding; binding is by canonical-STRING equality,
+    so this module never deserializes this column back into a
+    dataclass. `snapshot_sha256` is stored alongside for auditability
+    and cheap external comparison, never as the sole identity: the
+    canonical bytes are what actually decide a match
+    (`CampaignTickDatasetRepository._mismatched_fields()`)."""
+
+    id: int
+    campaign_id: int
+    symbol: str
+    snapshot_json: str
+    snapshot_sha256: str
+    recorded_at_utc: str
+
+
+@dataclass(frozen=True, slots=True)
 class OptimizationResultRecord:
     """One persisted row of `optimization_results` (migration 010,
     change `phase-9b-candidate-optimization`) -- the storage-layer
@@ -463,6 +490,15 @@ _APPROVED_PACKAGE_COLUMNS = (
     "manifest_json",
     "code_sha256",
     "package_sha256",
+    "recorded_at_utc",
+)
+
+_CAMPAIGN_TICK_DATASET_COLUMNS = (
+    "id",
+    "campaign_id",
+    "symbol",
+    "snapshot_json",
+    "snapshot_sha256",
     "recorded_at_utc",
 )
 
@@ -1733,5 +1769,229 @@ class CampaignRobustnessConfigRepository:
             sensitivity_json=sensitivity_json,
             monte_carlo_json=monte_carlo_json,
             optimization_json=optimization_json,
+            recorded_at_utc=recorded_at_utc,
+        )
+
+
+class CampaignTickDatasetRepository:
+    """Repository for the additive, write-once `campaign_tick_datasets`
+    table (migration 020, SDD change `campaign-tick-data-pinning`) --
+    structural twin of `CampaignRobustnessConfigRepository` above,
+    keyed on `(campaign_id, symbol)` instead of `campaign_id` alone
+    (design.md section 3.1: `artifacts.symbol` is a per-CANDIDATE value,
+    and nothing else in this schema asserts a campaign is
+    single-symbol).
+
+    The `symbol` column holds the CASEFOLDED symbol -- both `get()` and
+    `put_once()` casefold their own `symbol` argument structurally
+    (Judgment Day round 2 FIX D), rather than merely trusting that every
+    caller already passes `rtb.tester.tickdata.TickDatasetSnapshot.
+    symbol`'s pre-casefolded value -- so the `UNIQUE(campaign_id,
+    symbol)` guard (and the `campaign_tick_datasets_one_per_campaign_
+    symbol` trigger) is genuinely one row per dataset: this column uses
+    SQLite's default BINARY collation, so `'EURUSD'` and `'eurusd'`
+    would otherwise be treated as two distinct keys for what the
+    matching-file matcher already treats as the identical dataset. No
+    DDL change and no `COLLATE NOCASE` -- migration 020 is unchanged;
+    the identity is enforced in this repository layer instead.
+
+    `put_once()` is the sole sanctioned writer, deliberately
+    idempotent-by-verification rather than a plain `insert()`, for the
+    identical reason `CampaignRobustnessConfigRepository.put_once()` is:
+    `rtb.orchestrator.driver.run_candidate_pipeline()`'s opt-in
+    `tick_pin_terminal_dir` seam persists this row once per drive,
+    immediately after the existing robustness-config binding -- the
+    FIRST drive for a `(campaign_id, symbol)` pair inserts the row;
+    every LATER drive for the SAME pair must be a pure no-op
+    VERIFICATION that its own freshly re-read/re-hashed snapshot still
+    matches what is already persisted, never a second INSERT (blocked at
+    the schema layer by `UNIQUE(campaign_id, symbol)` and the
+    `campaign_tick_datasets_one_per_campaign_symbol` trigger) and never
+    a silent overwrite (blocked by the `campaign_tick_datasets_no_
+    update` trigger). A caller whose own `snapshot_json`/
+    `snapshot_sha256` disagree with the persisted row on either field
+    raises `rtb.campaign.errors.TickDatasetMismatchError` -- this can
+    only happen if the SAME `(campaign_id, symbol)` pair is driven
+    against a genuinely DIFFERENT tick dataset across drives (the
+    terminal's own price caches moved between the first pin and a later
+    one), which this repository refuses rather than silently letting a
+    later, different dataset win.
+
+    Residual (documented, not closed by this repository -- identical in
+    shape to `CampaignRobustnessConfigRepository`'s own documented
+    residual): the canonical dataset is DEFINED by whichever `put_once()`
+    call reaches this row FIRST -- in practice, the campaign's first
+    drive that declares `tick_pin_terminal_dir`. There is no
+    campaign-creation-time declared terminal-data-directory source
+    (`CampaignRepository.create()` persists no such thing today), so a
+    virgin `(campaign_id, symbol)` pair's very first pinned drive
+    self-certifies its own dataset: whatever it happens to observe
+    becomes canonical, purely because it arrived first."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    def put_once(
+        self,
+        campaign_id: int,
+        *,
+        symbol: str,
+        snapshot_json: str,
+        snapshot_sha256: str,
+        recorded_at_utc: str,
+    ) -> CampaignTickDatasetRecord:
+        """Insert the canonical tick-dataset pin row for
+        `(campaign_id, symbol)` (`campaign_id` is the campaign's INTEGER
+        row id) if none exists yet; otherwise read the EXISTING row and
+        require both `snapshot_json` and `snapshot_sha256` to exactly
+        equal the corresponding argument here -- else raise
+        `rtb.campaign.errors.TickDatasetMismatchError` (imported
+        locally, not at module level: `rtb.campaign` imports this
+        module's own `Campaign`/`Candidate`/repository classes at
+        package-import time, so a module-level `from rtb.campaign.errors
+        import ...` here would be a genuine circular import the first
+        time anything imports `rtb.storage.campaigns` before `rtb.
+        campaign`; `rtb.campaign.errors` itself has no `rtb.storage`
+        dependency, so this import only needs to be deferred until this
+        method is actually CALLED, by which point every module involved
+        is already fully imported). Always returns the (first-inserted
+        or already-persisted) record on success -- never partially
+        written.
+
+        TOCTOU-safe (mirrors `CampaignRobustnessConfigRepository.
+        put_once()`'s own read-then-insert race handling): the initial
+        `self.get(campaign_id, symbol) is None` check and the INSERT
+        below are two separate statements, so a concurrent FIRST writer
+        for the SAME `(campaign_id, symbol)` pair can win the
+        schema-layer `UNIQUE(campaign_id, symbol)`/`campaign_tick_
+        datasets_one_per_campaign_symbol` race in between them. That
+        INSERT's `sqlite3.IntegrityError` is caught here and never
+        leaked raw: this re-reads the now-persisted row and runs the
+        SAME field-by-field verify-equal comparison the
+        already-existing-row branch below uses -- an honest concurrent
+        writer that persisted an identical dataset is a silent no-op
+        (returns the persisted record), and a genuinely different
+        concurrent dataset still raises the typed
+        `TickDatasetMismatchError`, exactly as it would have if
+        `self.get()` had observed the row before the INSERT was ever
+        attempted.
+
+        `symbol` is casefolded HERE, structurally, not merely trusted
+        from the caller (Judgment Day round 2 FIX D): the pin's identity
+        is DEFINED casefolded, because `rtb.tester.tickdata`'s file
+        matcher is already case-insensitive, so a `'EURUSD'` and an
+        `'eurusd'` pin for the same campaign must collide at this
+        layer's `UNIQUE(campaign_id, symbol)` guard rather than silently
+        coexisting as two rows. `rtb.orchestrator.driver` already passes
+        the pre-casefolded `snapshot.symbol` -- casefolding it again here
+        is idempotent -- but this method no longer merely trusts that one
+        correct caller: a future caller passing original-case input
+        reproduces the SAME casefolded identity instead of silently
+        recreating the original dual-row defect."""
+        symbol = symbol.casefold()
+        existing = self.get(campaign_id, symbol)
+        if existing is None:
+            try:
+                with transaction(self._conn):
+                    cursor = self._conn.execute(
+                        "INSERT INTO campaign_tick_datasets "
+                        "(campaign_id, symbol, snapshot_json, snapshot_sha256, "
+                        "recorded_at_utc) VALUES (?, ?, ?, ?, ?)",
+                        (campaign_id, symbol, snapshot_json, snapshot_sha256, recorded_at_utc),
+                    )
+                return self._get_by_row_id(cursor.lastrowid)
+            except sqlite3.IntegrityError:
+                existing = self.get(campaign_id, symbol)
+                if existing is None:
+                    # Not the UNIQUE/one_per_campaign_symbol race this branch
+                    # exists to absorb -- some other constraint violation
+                    # entirely; re-raise unchanged rather than swallowing it.
+                    raise
+
+        from rtb.campaign.errors import TickDatasetMismatchError
+
+        mismatches = self._mismatched_fields(
+            existing,
+            snapshot_json=snapshot_json,
+            snapshot_sha256=snapshot_sha256,
+        )
+        if mismatches:
+            raise TickDatasetMismatchError(
+                f"campaign row id {campaign_id!r} symbol {symbol!r} already has a "
+                f"persisted canonical tick-dataset pin that disagrees with the "
+                f"newly-observed one on {mismatches!r} -- refusing to silently accept "
+                "a different tick dataset for an already-pinned campaign/symbol pair"
+            )
+        return existing
+
+    @staticmethod
+    def _mismatched_fields(
+        existing: CampaignTickDatasetRecord,
+        *,
+        snapshot_json: str,
+        snapshot_sha256: str,
+    ) -> list[str]:
+        """The verify-equal comparison `put_once()` shares between its
+        already-existing-row branch and its `sqlite3.IntegrityError`
+        race-recovery branch (mirrors `CampaignRobustnessConfigRepository.
+        _mismatched_fields()`): every field name (in declared order)
+        whose supplied value disagrees with `existing`'s own persisted
+        value -- empty if every field agrees."""
+        return [
+            field
+            for field, supplied in (
+                ("snapshot_json", snapshot_json),
+                ("snapshot_sha256", snapshot_sha256),
+            )
+            if getattr(existing, field) != supplied
+        ]
+
+    def get(self, campaign_id: int, symbol: str) -> CampaignTickDatasetRecord | None:
+        """The persisted tick-dataset pin for `(campaign_id, symbol)`
+        (`campaign_id` is the campaign's INTEGER row id), or `None` if
+        none has been recorded yet.
+
+        `symbol` is casefolded HERE, structurally (Judgment Day round 2
+        FIX D): the pin's identity is DEFINED casefolded, because
+        `rtb.tester.tickdata`'s file matcher is already
+        case-insensitive, so this method's own contract must match
+        `put_once()`'s write path regardless of the case a caller
+        happens to query with -- a future `get(campaign_id, "EURUSD")`
+        must find a row `put_once()` persisted as `"eurusd"`, not
+        silently report "not yet pinned"."""
+        symbol = symbol.casefold()
+        row = self._conn.execute(
+            f"SELECT {', '.join(_CAMPAIGN_TICK_DATASET_COLUMNS)} "
+            "FROM campaign_tick_datasets WHERE campaign_id = ? AND symbol = ?",
+            (campaign_id, symbol),
+        ).fetchone()
+        return self._row_to_record(row) if row is not None else None
+
+    def _get_by_row_id(self, row_id: int) -> CampaignTickDatasetRecord:
+        row = self._conn.execute(
+            f"SELECT {', '.join(_CAMPAIGN_TICK_DATASET_COLUMNS)} "
+            "FROM campaign_tick_datasets WHERE id = ?",
+            (row_id,),
+        ).fetchone()
+        if row is None:
+            raise KeyError(row_id)
+        return self._row_to_record(row)
+
+    @staticmethod
+    def _row_to_record(row: tuple[object, ...]) -> CampaignTickDatasetRecord:
+        (
+            id_,
+            campaign_id,
+            symbol,
+            snapshot_json,
+            snapshot_sha256,
+            recorded_at_utc,
+        ) = row
+        return CampaignTickDatasetRecord(
+            id=id_,
+            campaign_id=campaign_id,
+            symbol=symbol,
+            snapshot_json=snapshot_json,
+            snapshot_sha256=snapshot_sha256,
             recorded_at_utc=recorded_at_utc,
         )
