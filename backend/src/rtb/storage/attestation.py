@@ -117,7 +117,32 @@ def _replay_canonical_hash_through(target_version: int) -> str:
     Delegates entirely to `schema._replay_migrations_1_through()`, the
     single shared traversal both this function and `_replay_migrations_
     1_through_18()` are now built on -- this function performs no
-    replay loop, and no hashing, of its own."""
+    replay loop, and no hashing, of its own.
+
+    JD-R2 fix (Judgment Day round 2, `rtb-storage-attestation-pr2`,
+    R2-C7): `schema._replay_migrations_1_through()` returns an EMPTY
+    tuple for any `target_version < 1` (its own replay loop breaks
+    before appending a single lineage hash), so indexing `[-1]` on that
+    empty tuple used to raise a bare `IndexError` instead of the
+    documented `MigrationLedgerMismatchError`. The only way `verify_
+    migration_attestation()` reaches this call with `target_version < 1`
+    is a `schema_migrations` table that exists (so the ledger-absent
+    early return is skipped) yet `PRAGMA user_version` reports 0 -- a
+    ledger present with zero rows on a version-0 database, an incoherent
+    state that can never arise through legitimate use (migration 019
+    always creates the ledger table atomically with the version bump to
+    19). Report it explicitly rather than let an untyped `IndexError`
+    escape."""
+    if target_version < 1:
+        raise MigrationLedgerMismatchError(
+            f"cannot replay migrations to establish a canonical hash for "
+            f"target_version={target_version}: schema_migrations exists on this "
+            "connection but PRAGMA user_version reports a value below 1, so there "
+            "is no migration 1..target_version to replay -- the ledger table was "
+            "created (or user_version was reset) outside migration 019's atomic "
+            "adoption path. Detection only: this call cannot undo whatever "
+            "produced this state (audit finding R2-C7, JD-R2)."
+        )
     return schema._replay_migrations_1_through(target_version)[-1]
 
 
@@ -244,9 +269,31 @@ def verify_migration_attestation(conn: sqlite3.Connection) -> AttestationReport:
         # is never reported as plain `'verified'` even when it happens
         # to match the clean replay -- the blessed state must stay
         # visible in the verdict regardless of which hash matched.
+        # JD-R1 fix (Judgment Day round 2, `rtb-storage-attestation-pr2`,
+        # R2-C7): the `next(...)` lookup above used to have no `default=`,
+        # so on a ledger carrying a blessed row but no version-19 row it
+        # raised an untyped `StopIteration` instead of the documented
+        # `MigrationLedgerMismatchError`. That state IS reachable through
+        # the exact tamper class this module exists to report: drop
+        # `schema_migrations_no_delete`, delete row 19, set `PRAGMA
+        # user_version = 18` -- the coverage gate above computes
+        # `expected_versions = range(1, 19)` and passes, `blessed_count`
+        # stays > 0, and this lookup then finds nothing. Report it
+        # explicitly rather than let a bare `StopIteration` escape.
         recorded_schema_sha256_v19 = next(
-            schema_hash for version, _script_hash, schema_hash, _source in rows if version == 19
+            (schema_hash for version, _script_hash, schema_hash, _source in rows if version == 19),
+            None,
         )
+        if recorded_schema_sha256_v19 is None:
+            raise MigrationLedgerMismatchError(
+                f"schema_migrations carries a 'blessed' row but has no version=19 "
+                f"row (versions present: {versions_present}) -- the version-19 row "
+                "records the exact canonical hash the live database was expected "
+                "to report at adoption time, and without it there is nothing to "
+                "excuse this blessed genesis against. Detection only: this call "
+                "cannot undo whatever produced this state (audit finding R2-C7, "
+                "JD-R1)."
+            )
         if live_hash in (recorded_schema_sha256_v19, replay_hash):
             verdict = "verified-blessed-genesis"
         else:

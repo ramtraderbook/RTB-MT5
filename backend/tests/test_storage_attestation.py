@@ -56,6 +56,23 @@ def _build_tampered_v18_database() -> sqlite3.Connection:
     return tampered_conn
 
 
+def _build_ledger_table_only_v0_database() -> sqlite3.Connection:
+    """A connection where `schema_migrations` exists (created via the
+    exact migration-019 DDL constant, never through `apply_migrations()`)
+    but carries zero rows, and `PRAGMA user_version` is still its
+    default of 0 -- the incoherent shape JD-R2 exercises: the
+    ledger-absent early return is skipped (the table exists), the
+    coverage gate passes vacuously (`versions_present == [] ==
+    expected_versions == list(range(1, 1))`), and the subsequent replay
+    call used to crash with a bare `IndexError` instead of raising
+    `MigrationLedgerMismatchError`."""
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(schema._MIGRATION_019_SCHEMA_MIGRATIONS_LEDGER)
+    conn.commit()
+    assert schema.current_version(conn) == 0
+    return conn
+
+
 class TestVerifiedCleanMatch:
     """Task 9.1: clean-match verdict on a freshly migrated database."""
 
@@ -156,6 +173,36 @@ class TestBlessedGenesisScopedToRecordedDeviation:
             verify_migration_attestation(conn)
 
 
+class TestBlessedDatabaseMissingVersion19Row:
+    """JD-R1 (Judgment Day round 2, `rtb-storage-attestation-pr2`,
+    R2-C7): the version-19 lookup on the blessed path used to be a bare
+    `next(...)` generator with no `default=`, so a blessed ledger
+    missing its version-19 row raised an untyped `StopIteration`
+    instead of the documented `MigrationLedgerMismatchError`. Reachable
+    through exactly the tamper class this module exists to report: drop
+    `schema_migrations_no_delete`, delete row 19, set `PRAGMA
+    user_version = 18` -- the coverage gate then computes
+    `expected_versions = range(1, 19)` and passes (row 19 is simply no
+    longer expected), `blessed_count` stays > 0 (row 18's own
+    `source='blessed'` value), and the version-19 lookup finds
+    nothing."""
+
+    def test_blessed_ledger_missing_version_19_row_raises_typed_error(self) -> None:
+        tampered_conn = _build_tampered_v18_database()
+        schema.apply_migrations(tampered_conn, adopt_mismatched_schema=True)
+        assert schema.current_version(tampered_conn) == 19
+
+        tampered_conn.execute("DROP TRIGGER schema_migrations_no_delete")
+        tampered_conn.execute("DELETE FROM schema_migrations WHERE version = 19")
+        tampered_conn.execute("PRAGMA user_version = 18")
+        tampered_conn.commit()
+
+        with pytest.raises(MigrationLedgerMismatchError) as exc_info:
+            verify_migration_attestation(tampered_conn)
+
+        assert "19" in str(exc_info.value)
+
+
 class TestPostCommitTamperDetection:
     """Task 9.3: `MigrationLedgerMismatchError` is raised when a schema
     is tampered with post-migration, and the error communicates
@@ -221,6 +268,25 @@ class TestLedgerAbsentOutcome:
         assert schema.current_version(conn) == 19
         conn.execute("DROP TABLE schema_migrations")
         conn.commit()
+
+        with pytest.raises(MigrationLedgerMismatchError):
+            verify_migration_attestation(conn)
+
+
+class TestReplayThroughVersionBelowOne:
+    """JD-R2 (Judgment Day round 2, `rtb-storage-attestation-pr2`,
+    R2-C7): `_replay_canonical_hash_through(target_version)` delegates
+    to `schema._replay_migrations_1_through(target_version)[-1]`, which
+    is an EMPTY tuple whenever `target_version < 1` -- indexing `[-1]`
+    on it used to raise a bare `IndexError` instead of the documented
+    `MigrationLedgerMismatchError`. Reachable through a
+    `schema_migrations` table present with zero rows on a `PRAGMA
+    user_version == 0` database: the ledger-absent early return is
+    guarded on `not ledger_exists` and is skipped, and the coverage
+    gate compares two empty lists and passes."""
+
+    def test_ledger_table_present_with_zero_rows_at_version_zero_raises(self) -> None:
+        conn = _build_ledger_table_only_v0_database()
 
         with pytest.raises(MigrationLedgerMismatchError):
             verify_migration_attestation(conn)

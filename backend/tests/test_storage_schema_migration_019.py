@@ -811,3 +811,38 @@ class TestMigrations007Through018GoldenHashUnaffected:
         )
         for version, golden in self._GOLDEN_007_018.items():
             assert rows[version] == golden
+
+
+class TestMigration019GoldenHashPin:
+    """JD-R3 (Judgment Day round 2, `rtb-storage-attestation-pr2`,
+    R2-C7): design.md's own plan (design.md:124) called for migration
+    019 to be golden-pinned exactly like every other entry in
+    `MIGRATIONS` -- migrations 001-006 are pinned above and in
+    `test_storage_schema_migration_006.py`, and 007-018 are pinned by
+    `_GOLDEN_007_018` above. Migration 019 itself was the ONE entry
+    left unpinned. Without this pin, a later edit to `_MIGRATION_019_
+    SCHEMA_MIGRATIONS_LEDGER` -- including a comment-only edit -- would
+    silently invalidate row 19's `script_sha256` on every already-
+    migrated database, and `verify_migration_attestation()` would then
+    raise for all of them, while this test suite stayed green."""
+
+    _MIGRATION_019_GOLDEN_SHA256 = (
+        "b7410971fefaaca8eed0285150482ba405c09247e5e9d89a15409724c35e6a7e"
+    )
+
+    def test_script_sha256_matches_golden_hash_019(self) -> None:
+        assert (
+            schema._script_sha256(schema._MIGRATION_019_SCHEMA_MIGRATIONS_LEDGER)
+            == self._MIGRATION_019_GOLDEN_SHA256
+        )
+
+    def test_ledger_row_19_cross_checks_against_golden_hash(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """The ACTUAL ledger row this codebase writes for version 19 on
+        a fresh connect (`source='executed'`, per bootstrap honesty),
+        not merely the hashing primitive in isolation."""
+        row = conn.execute(
+            "SELECT script_sha256 FROM schema_migrations WHERE version = 19"
+        ).fetchone()
+        assert row[0] == self._MIGRATION_019_GOLDEN_SHA256
