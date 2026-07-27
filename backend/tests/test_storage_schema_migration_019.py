@@ -55,7 +55,10 @@ from pathlib import Path
 import pytest
 
 from rtb.storage import db, schema
-from rtb.storage.errors import SchemaAttestationMismatchError
+from rtb.storage.errors import (
+    SchemaAttestationMismatchError,
+    UnsupportedMigrationShapeError,
+)
 
 # Golden hashes of migrations 001-006's SQL text -- duplicated here
 # (task 4.5) rather than imported: `test_storage_schema_migration_006.
@@ -160,6 +163,157 @@ class TestCanonicalSchemaShaAfterHandlesNonSelfContainedDDL:
         actual_hash_after = schema._canonical_schema_sha256(conn)
 
         assert precomputed_hash == actual_hash_after
+
+
+class TestCanonicalSchemaShaAfterRefusesNonAdditiveDDL:
+    """Audit follow-up to R2-C7 (2026-07-27): `_canonical_schema_sha256_
+    after()` documented -- but did not CHECK -- that it only handles DDL
+    additive at the `sqlite_master` ROW level.
+
+    The gap was not hypothetical. This module's append-only contract
+    explicitly permits "new tables/columns/indexes", and a new column
+    arrives via `ALTER TABLE ... ADD COLUMN`, which makes SQLite REWRITE
+    the owning table's `sqlite_master.sql`. Migration 017 (`ALTER TABLE
+    strategy_designs ADD COLUMN fingerprint TEXT`) is already exactly
+    that shape; it is harmless only because it lands in the replayed
+    `1..(version - 1)` prefix rather than in `extra_ddl`.
+
+    Control run BEFORE the guard existed, against `main` @ `3a9b3c6e`,
+    with `extra_ddl = "ALTER TABLE strategy_designs ADD COLUMN
+    jd_probe_col TEXT;"` at `version=20` on a live v19 database:
+
+        precomputed: c083bc1b0d392b527d6bd7bee05938195cc2e26d16f7c1547f0b1a2a2802e9c7
+        actual:      38cf98e980eb359df394e596e92d945074894476a1ec4c1870bd8f0290cea718
+
+    They differ because the rewritten `strategy_designs` row was absent
+    from `before_rows` (its `sql` had changed), so it counted as NEW,
+    while `live_rows` still held the pre-ALTER row -- the merged set
+    carried `strategy_designs` TWICE (verified directly: the merged row
+    list contained the name twice). That wrong hash was headed for a
+    ledger row protected by a write-once trigger, i.e. permanent, with
+    recovery only via `adopt_mismatched_schema=True` and a genesis
+    degraded to `'blessed'` forever.
+
+    These tests pin the refusal. They do NOT pin any particular hash for
+    the non-additive shape -- there is no correct hash to pin until the
+    helper is extended to supersede rows rather than append them."""
+
+    _ALTER_DDL = "ALTER TABLE strategy_designs ADD COLUMN jd_probe_col TEXT;"
+
+    def test_alter_table_add_column_raises_instead_of_returning_a_wrong_hash(self) -> None:
+        conn = db.connect(":memory:")
+        assert schema.current_version(conn) == 19
+
+        with pytest.raises(UnsupportedMigrationShapeError):
+            schema._canonical_schema_sha256_after(conn, 20, self._ALTER_DDL)
+
+    def test_the_refusal_names_the_offending_object(self) -> None:
+        """Whoever hits this is mid-way through adding a migration and
+        needs to know WHICH object broke the assumption."""
+        conn = db.connect(":memory:")
+
+        with pytest.raises(UnsupportedMigrationShapeError) as excinfo:
+            schema._canonical_schema_sha256_after(conn, 20, self._ALTER_DDL)
+
+        message = str(excinfo.value)
+        assert "table strategy_designs" in message
+        assert "migration 20" in message
+
+    def test_the_exact_prefix_shape_of_migration_017_is_what_trips_it(self) -> None:
+        """Not a synthetic probe column: migration 017's OWN DDL text,
+        replayed as if it were a future `extra_ddl`, is refused. This is
+        the test that would have failed before the guard existed, and it
+        is the one that proves the shape is real in this codebase rather
+        than imagined."""
+        conn = db.connect(":memory:")
+
+        with pytest.raises(UnsupportedMigrationShapeError):
+            schema._canonical_schema_sha256_after(
+                conn, 20, "ALTER TABLE strategy_designs ADD COLUMN fingerprint_probe TEXT;"
+            )
+
+    def test_dropping_an_object_an_earlier_migration_created_is_refused(self) -> None:
+        """The same merge breaks in the other direction: a dropped
+        object vanishes from the scratch's `after_rows` but survives in
+        `live_rows`, so the hash would claim an object the post-migration
+        database will not have. `DROP` is already forbidden by the module
+        contract; this pins that the hasher does not silently tolerate
+        it either."""
+        conn = db.connect(":memory:")
+
+        with pytest.raises(UnsupportedMigrationShapeError) as excinfo:
+            schema._canonical_schema_sha256_after(conn, 20, "DROP TABLE strategy_designs;")
+
+        assert "table strategy_designs" in str(excinfo.value)
+
+    def test_creating_an_object_the_live_database_already_carries_is_refused(self) -> None:
+        """The collision case, reachable on a blessed/adopted database:
+        the live schema carries an acknowledged deviation that happens to
+        pre-create the very object the new migration creates. The scratch
+        replay knows nothing about it, so it lands in `new_rows` while
+        `live_rows` already holds it -- again two rows for one identity."""
+        conn = db.connect(":memory:")
+        # Stand in for an acknowledged deviation: an object present in
+        # the LIVE database but in no migration script.
+        conn.execute("CREATE TABLE blessed_deviation_probe (id INTEGER PRIMARY KEY)")
+        conn.commit()
+
+        with pytest.raises(UnsupportedMigrationShapeError) as excinfo:
+            schema._canonical_schema_sha256_after(
+                conn, 20, "CREATE TABLE blessed_deviation_probe (id INTEGER PRIMARY KEY);"
+            )
+
+        assert "blessed_deviation_probe" in str(excinfo.value)
+
+    def test_refusal_mutates_nothing_on_the_live_connection(self) -> None:
+        """Mirrors `SchemaDowngradeError`'s no-mutation-before-raise
+        discipline. The helper is called while
+        `_build_ledgered_migration_script()` is still assembling SQL
+        TEXT, so a raise here must leave the database byte-identical."""
+        conn = db.connect(":memory:")
+        version_before = schema.current_version(conn)
+        hash_before = schema._canonical_schema_sha256(conn)
+        tables_before = _table_names(conn)
+
+        with pytest.raises(UnsupportedMigrationShapeError):
+            schema._canonical_schema_sha256_after(conn, 20, self._ALTER_DDL)
+
+        assert schema.current_version(conn) == version_before
+        assert schema._canonical_schema_sha256(conn) == hash_before
+        assert _table_names(conn) == tables_before
+
+    def test_purely_additive_ddl_is_unaffected_by_the_guard(self) -> None:
+        """The guard must not cost the shapes that already worked. A
+        brand-new table AND the dominant trigger-on-an-earlier-table
+        shape both still hash, and still match what the live connection
+        reports after the same DDL runs for real."""
+        for extra_ddl in (
+            "CREATE TABLE guard_probe_new_table (id INTEGER PRIMARY KEY);",
+            (
+                "CREATE TRIGGER guard_probe_trigger BEFORE UPDATE ON candidates "
+                "WHEN NEW.state != OLD.state BEGIN SELECT 1; END;"
+            ),
+        ):
+            conn = db.connect(":memory:")
+
+            precomputed_hash = schema._canonical_schema_sha256_after(conn, 20, extra_ddl)
+
+            conn.executescript(extra_ddl)
+            conn.commit()
+            assert precomputed_hash == schema._canonical_schema_sha256(conn)
+
+    def test_migration_019_itself_still_ledgers_on_a_fresh_database(self) -> None:
+        """The guard sits on the ONLY path that writes a `schema_
+        migrations` row for version >= 19, so the end-to-end proof that
+        it did not break real migration application belongs here and not
+        only in the suite at large."""
+        conn = db.connect(":memory:")
+
+        assert schema.current_version(conn) == 19
+        recorded = conn.execute(
+            "SELECT version, source FROM schema_migrations WHERE version = 19"
+        ).fetchone()
+        assert recorded == (19, "executed")
 
 
 class TestMigration019GoldenHashCrossCheck:

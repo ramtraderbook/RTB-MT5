@@ -780,12 +780,39 @@ deviation recorded at adoption, not merely "a blessed row exists");
 with success; and a raise for any unexplained disagreement. That raise is
 DETECTION, not prevention — whatever produced it already committed.
 
-> **Open item.** `_canonical_schema_sha256_after()` assumes each
-> migration's DDL is additive with respect to the replayed prior schema.
-> That is documented at the helper but NOT guarded at runtime. A future
-> `ALTER TABLE ... ADD COLUMN` migration (migration 017's own shape)
-> would record a wrong `schema_sha256` into an immutable row. Extend the
-> helper before adding such a migration.
+> **CLOSED (2026-07-27).** `_canonical_schema_sha256_after()` assumed
+> each migration's DDL was additive with respect to the replayed prior
+> schema, and that assumption was documented at the helper but NOT
+> guarded at runtime.
+>
+> The gap was real rather than theoretical, and the reason is worth
+> keeping: "additive" at the `sqlite_master` ROW level is STRICTLY
+> NARROWER than this module's own append-only contract, which explicitly
+> permits "new tables/columns/indexes". A new column arrives via `ALTER
+> TABLE ... ADD COLUMN`, and SQLite responds by REWRITING the owning
+> table's `sqlite_master.sql`. Migration 017 is already exactly that
+> shape and entirely legal; it is harmless only because it lands in the
+> replayed `1..(version - 1)` prefix rather than in `extra_ddl`.
+>
+> Reproduced before any fix, on `main` @ `3a9b3c6e`, with a probe `ALTER
+> TABLE strategy_designs ADD COLUMN` at `version=20` against a live v19
+> database: precomputed `c083bc1b…` vs the hash the live database
+> actually reports afterwards, `38cf98e9…`. The rewritten row was absent
+> from `before_rows` so it counted as NEW, while `live_rows` still held
+> the pre-ALTER text — the merged set carried `strategy_designs` twice.
+>
+> Closed by checking the assumption instead of documenting it: the helper
+> now raises the new `UnsupportedMigrationShapeError` when the DDL
+> supersedes an object the replayed prefix created, or creates one the
+> live database already carries. Refusal is the correct trade — the value
+> is destined for a write-once ledger row, so a wrong hash is permanent
+> and recoverable only by re-adopting the database with
+> `adopt_mismatched_schema=True`, degrading its genesis to `'blessed'`
+> forever. Pinned by `TestCanonicalSchemaShaAfterRefusesNonAdditiveDDL`
+> (8 tests; 6 verified RED with the guard disabled, the other 2 being
+> no-regression controls that must stay green either way). The helper is
+> still not a general "any DDL" hasher — extend it (superseding rows
+> rather than appending them) before adding such a migration.
 
 > **Open item (bookkeeping):** these four rounds shipped as fix branches
 > without retroactive SDD `openspec/changes/` folders. Reconstructing
