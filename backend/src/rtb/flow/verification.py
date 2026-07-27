@@ -89,7 +89,14 @@ from rtb.flow.generation import (
 )
 from rtb.flow.minting import mint_generated_candidate
 from rtb.flow.models import StrategyDesign
-from rtb.flow.semantics import SemanticOutcome, evaluate_semantics
+from rtb.flow.semantics import (
+    MINIMUM_VERIFIED_MATCHING_BARS,
+    SemanticOutcome,
+    evaluate_semantics,
+    example_match_counts,
+    reaches_the_evidence_floor,
+    verified_example_match_counts,
+)
 from rtb.flow.staticcheck import run_static_checks
 from rtb.flow.workspace_paths import (
     _check_no_symlink_ancestor,
@@ -125,7 +132,6 @@ _KERNEL_VERSION_PATTERN = re.compile(r'#define\s+RTB_KERNEL_VERSION\s+"([^"]+)"'
 # artifact rather than that function's source-text-file sizing.
 _HASH_CHUNK_SIZE_BYTES = 64 * 1024
 _MAX_EX5_SIZE_BYTES = 10 * 1024 * 1024
-
 
 @dataclass(frozen=True, slots=True)
 class VerificationWorkspace:
@@ -794,6 +800,12 @@ def verify_semantic(
         },
         "structural_violations": list(evaluation.structural_violations),
         "records_observed": evaluation.records_observed,
+        # Change `rtb-flow-earned-ceiling-and-evidence-floor`, design.md §
+        # "2.4 Payload" -- ADDITIVE: every example's matched-bar count, so
+        # thin evidence is visible during ADVISORY triage, not only at
+        # `freeze_and_mint`'s closing evidence floor. No existing key
+        # above changes name, type or meaning.
+        "example_match_counts": example_match_counts(evaluation),
     }
 
 
@@ -836,7 +848,25 @@ def freeze_and_mint(
     at all, and minting is the one place this module claims "verified"
     as fact rather than reports it as advisory triage -- `verify_semantic`
     itself, called on its own as an advisory tool, keeps reporting
-    `NOT_APPLICABLE` honestly, unchanged."""
+    `NOT_APPLICABLE` honestly, unchanged.
+
+    AFTER that outcome rejection, the semantic stage ALSO rejects a
+    `VERIFIED` design whose evidence is a SINGLE matching bar (change
+    `rtb-flow-earned-ceiling-and-evidence-floor`, design.md § "Decision 2
+    (F2)"): minting requires at least one `VERIFIED` acceptance example
+    resting on `MINIMUM_VERIFIED_MATCHING_BARS` (2) or more DISTINCT
+    matching bars -- counted by `bar_time`, never by raw matched-record
+    count, so a `TICK`-mode design's multiple `SIGNAL_EVAL` records on
+    the SAME bar (`EvaluationTiming.TICK`'s anti-lookahead check is an
+    explicit no-op, `semantics.py`'s `_check_anti_lookahead`) cannot
+    clear the floor on repeated ticks of one bar alone (fix round 1,
+    Judgment Day FIX 1) -- since one matching bar cannot distinguish the
+    declared rule firing from a coincidence on that single bar. Loop-gate
+    too, as of fix round 1 FIX 2 (`rtb.flow.generation`'s bounded-
+    generation loop calls the SAME shared predicate,
+    `rtb.flow.semantics.reaches_the_evidence_floor`) -- `evaluate_
+    semantics()`'s verdict lattice and `verify_semantic()`'s own advisory
+    `outcome` remain UNCHANGED by this rule."""
     record = StrategyDesignRepository(workspace.conn).get(design_id)
     if record is None or record.status != "DRAFTED":
         raise DesignNotDraftedError(
@@ -940,6 +970,10 @@ def freeze_and_mint(
                 for example_id, verdict in evaluation.example_verdicts.items()
             },
             "structural_violations": list(evaluation.structural_violations),
+            # Change `rtb-flow-earned-ceiling-and-evidence-floor`, design.md
+            # § "2.4 Payload" -- ADDITIVE, visible even on THIS rejection so
+            # an operator can see the evidence shape without a second call.
+            "example_match_counts": example_match_counts(evaluation),
         }
         if evaluation.outcome is SemanticOutcome.NOT_APPLICABLE:
             result["message"] = (
@@ -950,6 +984,37 @@ def freeze_and_mint(
                 "checked against the diagnostic-mode backtest's evidence"
             )
         return result
+
+    # Change `rtb-flow-earned-ceiling-and-evidence-floor`, design.md §
+    # "Decision 2 (F2)", § "2.2 Placement -- mint gate only, lattice
+    # untouched": runs AFTER the outcome rejection above, so a design
+    # already rejected for `REFUTED`/`INCONCLUSIVE`/`NOT_APPLICABLE`
+    # still reports THAT stage's own reason, never this one. Reaching
+    # here means `evaluation.outcome is SemanticOutcome.VERIFIED` (the
+    # only remaining lattice value) -- at least one example is `VERIFIED`,
+    # but "at least one" says nothing about how many DISTINCT bars it
+    # rests on (fix round 1, Judgment Day FIX 1 -- counted by `bar_time`,
+    # never by raw matched-record count).
+    if not reaches_the_evidence_floor(evaluation):
+        return {
+            "status": "rejected",
+            "stage": "semantic",
+            "outcome": evaluation.outcome.value,
+            "example_verdicts": {
+                example_id: verdict.value
+                for example_id, verdict in evaluation.example_verdicts.items()
+            },
+            "structural_violations": list(evaluation.structural_violations),
+            "message": (
+                "minting requires at least one VERIFIED acceptance example resting on "
+                f"{MINIMUM_VERIFIED_MATCHING_BARS} or more distinct matching bars -- one "
+                "matching bar cannot distinguish the declared rule firing from a coincidence "
+                "on a single bar (change `rtb-flow-earned-ceiling-and-evidence-floor`, "
+                "design.md § \"Decision 2 (F2)\")"
+            ),
+            "verified_example_match_counts": verified_example_match_counts(evaluation),
+            "example_match_counts": example_match_counts(evaluation),
+        }
 
     generation_result = GenerationResult(
         kind=GenerationOutcomeKind.GENERATED,
@@ -1018,4 +1083,8 @@ def freeze_and_mint(
         "candidate_id": candidate.candidate_id,
         "code_sha256": code_sha256,
         "candidate_state": candidate.state,
+        # Change `rtb-flow-earned-ceiling-and-evidence-floor`, design.md §
+        # "2.4 Payload" -- ADDITIVE, same evaluation this mint already
+        # cleared the evidence floor against.
+        "example_match_counts": example_match_counts(evaluation),
     }

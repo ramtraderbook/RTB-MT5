@@ -39,8 +39,13 @@ freeze_and_mint`'s own refusal to mint `NOT_APPLICABLE` -- a design
 could "succeed" generation and then be permanently unmintable, since
 `acceptance_examples` is write-once after registration; the two gates
 now agree, and exhaustion carries an actionable message naming what to
-change); only `VERIFIED` proceeds to `GENERATED`, writing
-`traceability.json` via `rtb.flow.traceability.build_traceability_entries()`/
+change); a `VERIFIED` outcome that does NOT clear `rtb.flow.semantics.
+reaches_the_evidence_floor()` (fix round 1, Judgment Day FIX 2 --
+`freeze_and_mint`'s evidence floor, change `rtb-flow-earned-ceiling-and-
+evidence-floor`) feeds repair feedback the SAME way, since regenerating
+`.mq5` source can change how many bars the signal fires on; only a
+`VERIFIED` outcome that ALSO clears the floor proceeds to `GENERATED`,
+writing `traceability.json` via `rtb.flow.traceability.build_traceability_entries()`/
 `write_traceability()` using the SAME `static_report` already computed
 earlier in that attempt's STATIC stage (no `run_static_checks()`
 re-run). `project_dir/diagnostic_log.txt` is written on every attempt
@@ -63,7 +68,13 @@ from rtb.flow.deps import GenerationDeps, GenerationLimits
 from rtb.flow.diagnostics import extract_signal_evals, parse_diagnostic_log
 from rtb.flow.errors import DiagnosticParseError, KernelIntegrityError, ProjectLayoutError
 from rtb.flow.models import StrategyDesign
-from rtb.flow.semantics import SemanticOutcome, evaluate_semantics
+from rtb.flow.semantics import (
+    MINIMUM_VERIFIED_MATCHING_BARS,
+    SemanticOutcome,
+    evaluate_semantics,
+    reaches_the_evidence_floor,
+    verified_example_match_counts,
+)
 from rtb.flow.staticcheck import StaticSeverity, run_static_checks
 from rtb.flow.traceability import build_traceability_entries, write_traceability
 from rtb.flow.validator import RESERVED_INPUT_NAMES
@@ -896,7 +907,60 @@ def run_generation_loop(
                 _repair(GenerationStage.SEMANTIC, semantic_messages)
                 continue
 
-            # evaluation.outcome is VERIFIED -- proceed to SUCCESS.
+            # Fix round 1, Judgment Day FIX 2: F2 (`rtb.flow.verification.
+            # freeze_and_mint`'s evidence floor, `reaches_the_evidence_floor`
+            # above) added a mint-gate rejection with NO counterpart HERE,
+            # reintroducing the exact gate-disagreement class audit finding
+            # F8 (comment above) already closed for `NOT_APPLICABLE`: this
+            # loop reported success (`GENERATED`, outcome `VERIFIED`) for a
+            # design whose only `VERIFIED` example rests on a SINGLE
+            # matching bar, which `freeze_and_mint` then refused to mint --
+            # `acceptance_examples` is write-once after registration and
+            # `write_project_file` only ever rewrites `.mq5` source, so
+            # there was no recovery path except abandoning the `design_id`.
+            #
+            # This is DIFFERENT from `NOT_APPLICABLE` above: `NOT_APPLICABLE`
+            # is invariant across attempts (a pure function of `design.
+            # acceptance_examples`, which is write-once), so F8 routes it to
+            # deterministic exhaustion. A singleton match count is
+            # REPAIRABLE -- regenerating `.mq5` source can change how many
+            # bars the signal fires on -- so it is routed through the
+            # ORDINARY repair/feedback path, exactly like `REFUTED`/
+            # `INCONCLUSIVE` above, never special-cased outside the existing
+            # per-stage repair/exhaustion machinery.
+            #
+            # Reuses `reaches_the_evidence_floor`/`verified_example_match_
+            # counts`/`MINIMUM_VERIFIED_MATCHING_BARS` from `rtb.flow.
+            # semantics` -- the SAME predicate `freeze_and_mint` calls --
+            # rather than a second, independently-maintained copy of the
+            # rule (the drift class this codebase already guards against).
+            # `rtb.flow.verification` imports FROM this module
+            # (`GenerationResult`, `GenerationOutcomeKind`), so importing the
+            # predicate back from `verification.py` here would be circular;
+            # `semantics.py` is the shared module both already import, which
+            # is why the predicate now lives there instead of in
+            # `verification.py` alone.
+            if evaluation.outcome is SemanticOutcome.VERIFIED and not reaches_the_evidence_floor(
+                evaluation
+            ):
+                semantic_messages = (
+                    "the only VERIFIED acceptance example(s) on this attempt rest on fewer "
+                    f"than {MINIMUM_VERIFIED_MATCHING_BARS} distinct matching bars -- "
+                    "freeze_and_mint's evidence floor (change `rtb-flow-earned-ceiling-and-"
+                    "evidence-floor`, design.md § \"Decision 2 (F2)\") refuses to mint on a "
+                    "single matching bar, since it cannot distinguish the declared rule firing "
+                    "from a coincidence on that one bar; per-example distinct-matched-bar "
+                    f"counts: {verified_example_match_counts(evaluation)} (required: "
+                    f"{MINIMUM_VERIFIED_MATCHING_BARS} or more) -- this loop gate now agrees "
+                    "with freeze_and_mint's mint gate (fix round 1, Judgment Day FIX 2)",
+                )
+                if repairs[GenerationStage.SEMANTIC] >= limits.max_semantic_repairs:
+                    return _fail(GenerationStage.SEMANTIC, messages=semantic_messages)
+                _repair(GenerationStage.SEMANTIC, semantic_messages)
+                continue
+
+            # evaluation.outcome is VERIFIED and clears the evidence floor
+            # -- proceed to SUCCESS.
             # `static_report` (already computed above, this same attempt) is
             # threaded forward -- no `run_static_checks()` re-run.
             # M2b (design.md ledger): re-verify the kernel-hash pins ONE

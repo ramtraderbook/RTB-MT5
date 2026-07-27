@@ -219,6 +219,25 @@ class ConditionScale(StrEnum):
     function's own fallback-branch comment for the verified numbers) --
     and can therefore only ever shrink a match set, never grow it.
 
+    UNBOUNDED readings -- no true range, e.g. CCI (routinely exceeds
+    `+/-100`) or the MACD line -- belong to NEITHER a bounded-domain
+    member NOR `indicator` (change `rtb-flow-earned-ceiling-and-
+    evidence-floor`, design.md § "Decision 3 (F3)"): the existing
+    vocabulary already serves them, nothing said so before this note.
+
+    An unbounded reading that stays away from zero belongs to `price`
+    (0.2% of the reading -- proportional, unit-invariant, no outer
+    clamp -- e.g. CCI `150.0` -> `0.3`). An unbounded reading that
+    crosses zero belongs to `zero_centered` (flat `0.1` -- proportion-
+    ality is undefined AT zero).
+
+    NO member is added for an unbounded oscillator (CCI, the MACD line):
+    a member declaring a fabricated domain (e.g. `[-200, 200]` for CCI,
+    which has no true range at all) would be the CODEBASE making exactly
+    the kind of false domain declaration Decision 1 (F1) exists to
+    neutralise, and a member with a hand-picked flat ceiling would
+    reintroduce the retired `_INDICATOR_SCALE_CEILING` defect (P0-1).
+
     Declared here, in the shape layer, so `rtb.flow.validator` and `rtb.
     flow.semantics` (which never cross-import each other) both import the
     SAME enum from their shared ancestor instead of maintaining two

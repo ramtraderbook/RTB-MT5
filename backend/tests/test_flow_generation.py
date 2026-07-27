@@ -193,6 +193,7 @@ class _FakeDiagnostic:
 
 def _make_signal_eval_line(
     *,
+    bar_time: str = "2024.01.02 09:45:00",
     shift: int = 1,
     signal: str = "long",
     own_count: int = 0,
@@ -201,7 +202,7 @@ def _make_signal_eval_line(
     conditions: dict[str, float] | None = None,
 ) -> str:
     payload = (
-        f"bar_time=2024.01.02 09:45:00;shift={shift};signal={signal};"
+        f"bar_time={bar_time};shift={shift};signal={signal};"
         f"own_count={own_count};max_positions={max_positions};lot={lot}"
     )
     for key, value in (conditions or {}).items():
@@ -214,6 +215,31 @@ def _make_signal_eval_line(
     # appends to every line it emits.
     payload += ";end=1"
     return f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|{payload}"
+
+
+def _make_two_bar_verifying_log(
+    *, conditions: dict[str, float] | None = None, signal: str = "long"
+) -> str:
+    """Change `rtb-flow-earned-ceiling-and-evidence-floor` (fix round 1,
+    Judgment Day FIX 2): TWO `SIGNAL_EVAL` records on two DISTINCT
+    `bar_time`s, both matching the same structured acceptance example --
+    clears `rtb.flow.semantics.MINIMUM_VERIFIED_MATCHING_BARS` (2), the
+    evidence floor this loop's SEMANTIC gate now shares with
+    `freeze_and_mint`. Every generation-loop test that needs a genuine
+    `GENERATED` success (not merely a `SemanticOutcome.VERIFIED` verdict)
+    must use THIS helper rather than a single `_make_signal_eval_line()`
+    call, which now only clears the VERDICT, not the mint-equivalent
+    floor -- a single matching bar repairs instead of succeeding."""
+    return "\n".join(
+        (
+            _make_signal_eval_line(
+                bar_time="2024.01.02 09:45:00", signal=signal, conditions=conditions
+            ),
+            _make_signal_eval_line(
+                bar_time="2024.01.02 10:00:00", signal=signal, conditions=conditions
+            ),
+        )
+    )
 
 
 def _structured_design() -> StrategyDesign:
@@ -423,13 +449,17 @@ class TestGenerationLoopSuccessPath:
         # which the SEMANTIC gate no longer treats as success (see
         # `TestSemanticStageNotApplicableNowGatesLikeMint` below) -- a
         # genuine "first attempt reaches GENERATED" proof now needs a
-        # design/diagnostic pair that actually reaches `VERIFIED`.
+        # design/diagnostic pair that actually reaches `VERIFIED`. Fix
+        # round 1, Judgment Day FIX 2: reaching `GENERATED` ALSO requires
+        # clearing the evidence floor, so this uses
+        # `_make_two_bar_verifying_log()` (two distinct bars), not a
+        # single-bar `_make_signal_eval_line()` call.
         design = _structured_design()
         generator = _FakeGenerator([_GOOD_SOURCE])
         compiler = _FakeCompiler([True])
         smoke = _FakeSmoke([SmokeReport(passed=True, trades=5)])
         diagnostic = _FakeDiagnostic(
-            [_make_signal_eval_line(conditions={"fast_ma": 1.2345}, signal="long")]
+            [_make_two_bar_verifying_log(conditions={"fast_ma": 1.2345}, signal="long")]
         )
         deps = GenerationDeps(
             generate_mq5_fn=generator,
@@ -598,13 +628,15 @@ class TestFeedbackThreading:
         # breaking this test's own "exactly one feedback entry, from
         # COMPILE" assertion below for reasons unrelated to what this
         # test actually covers -- a structured design whose diagnostic
-        # log VERIFIES keeps the SEMANTIC stage out of the picture.
+        # log VERIFIES AND clears the evidence floor (fix round 1,
+        # Judgment Day FIX 2 -- `_make_two_bar_verifying_log()`) keeps the
+        # SEMANTIC stage out of the picture entirely.
         design = _structured_design()
         generator = _FakeGenerator([_GOOD_SOURCE, _GOOD_SOURCE])
         compiler = _FakeCompiler([CompileError("first attempt fails"), True])
         smoke = _FakeSmoke([SmokeReport(passed=True, trades=5)])
         diagnostic = _FakeDiagnostic(
-            [_make_signal_eval_line(conditions={"fast_ma": 1.2345}, signal="long")]
+            [_make_two_bar_verifying_log(conditions={"fast_ma": 1.2345}, signal="long")]
         )
         deps = GenerationDeps(
             generate_mq5_fn=generator,
@@ -931,7 +963,9 @@ class TestSemanticStageSuccessPath:
     (Originally `VERIFIED` AND `NOT_APPLICABLE` both proceeded to
     success; audit finding F8, Judgment Day round 2, moved
     `NOT_APPLICABLE` to `TestSemanticStageNotApplicableNowGatesLikeMint`
-    below -- see that class's docstring for why.)"""
+    below -- see that class's docstring for why.) Fix round 1, Judgment
+    Day FIX 2: `VERIFIED` alone is no longer sufficient -- the evidence
+    floor must ALSO clear, so this uses `_make_two_bar_verifying_log()`."""
 
     def test_verified_outcome_reaches_generated_and_writes_traceability(
         self, tmp_path: Path
@@ -940,7 +974,9 @@ class TestSemanticStageSuccessPath:
         generator = _FakeGenerator([_GOOD_SOURCE])
         compiler = _FakeCompiler([True])
         smoke = _FakeSmoke([SmokeReport(passed=True, trades=5)])
-        diagnostic = _FakeDiagnostic([_make_signal_eval_line(conditions={"fast_ma": 1.2345})])
+        diagnostic = _FakeDiagnostic(
+            [_make_two_bar_verifying_log(conditions={"fast_ma": 1.2345})]
+        )
         deps = GenerationDeps(
             generate_mq5_fn=generator,
             compile_fn=compiler,
@@ -1151,6 +1187,98 @@ class TestSemanticStageRepairLoop:
         assert result.failed_stage is GenerationStage.SEMANTIC
 
 
+class TestSemanticStageEvidenceFloorAgreesWithMintGate:
+    """Fix round 1, Judgment Day FIX 2: F2 (`rtb.flow.verification.
+    freeze_and_mint`'s evidence floor) added a mint-gate rejection with
+    NO counterpart in this loop's own SEMANTIC gate, reintroducing the
+    exact gate-disagreement class audit finding F8 already closed for
+    `NOT_APPLICABLE` -- a `VERIFIED` design whose only matching evidence
+    rests on a SINGLE bar used to reach `GENERATED` here and then be
+    refused by `freeze_and_mint`. UNLIKE `NOT_APPLICABLE` (invariant
+    across attempts), a singleton match count is REPAIRABLE, so it is
+    routed through the ordinary repair/feedback path, exactly like
+    `REFUTED`/`INCONCLUSIVE`, never treated as a deterministic
+    exhaustion."""
+
+    def test_singleton_verified_evidence_repairs_instead_of_succeeding(
+        self, tmp_path: Path
+    ) -> None:
+        design = _structured_design()
+        generator = _FakeGenerator([_GOOD_SOURCE, _GOOD_SOURCE])
+        compiler = _FakeCompiler([True, True])
+        smoke = _FakeSmoke(
+            [SmokeReport(passed=True, trades=5), SmokeReport(passed=True, trades=5)]
+        )
+        # ONE matching bar, every attempt -- clears the VERDICT lattice
+        # (`VERIFIED`) but never the evidence floor.
+        singleton_verifying_log = _make_signal_eval_line(
+            conditions={"fast_ma": 1.2345}, signal="long"
+        )
+        diagnostic = _FakeDiagnostic([singleton_verifying_log, singleton_verifying_log])
+        deps = GenerationDeps(
+            generate_mq5_fn=generator,
+            compile_fn=compiler,
+            smoke_fn=smoke,
+            diagnostic_backtest_fn=diagnostic,
+        )
+        limits = GenerationLimits(
+            max_code_attempts=10,
+            max_compile_repairs=5,
+            max_static_repairs=5,
+            max_smoke_repairs=5,
+            max_semantic_repairs=1,
+        )
+
+        result = run_generation_loop(
+            design,
+            "cand-semantic-singleton-floor",
+            deps,
+            limits,
+            workspace_root=tmp_path / "generation",
+            kernel_root=_KERNEL_ROOT,
+        )
+
+        assert result.kind is GenerationOutcomeKind.GENERATION_FAILED
+        assert result.failed_stage is GenerationStage.SEMANTIC
+        assert result.repairs[GenerationStage.SEMANTIC] == 1
+        assert generator.received_feedback[1] != ()
+        assert generator.received_feedback[1][0].stage is GenerationStage.SEMANTIC
+        assert any(
+            "distinct matching bars" in message
+            for message in generator.received_feedback[1][0].messages
+        )
+
+    def test_two_matching_bars_clears_the_floor_and_succeeds(self, tmp_path: Path) -> None:
+        """Control: the SAME design, with a diagnostic log resting on TWO
+        DISTINCT matching bars instead of one, reaches `GENERATED` --
+        `2` is the floor, not an unreachable one."""
+        design = _structured_design()
+        generator = _FakeGenerator([_GOOD_SOURCE])
+        compiler = _FakeCompiler([True])
+        smoke = _FakeSmoke([SmokeReport(passed=True, trades=5)])
+        diagnostic = _FakeDiagnostic(
+            [_make_two_bar_verifying_log(conditions={"fast_ma": 1.2345}, signal="long")]
+        )
+        deps = GenerationDeps(
+            generate_mq5_fn=generator,
+            compile_fn=compiler,
+            smoke_fn=smoke,
+            diagnostic_backtest_fn=diagnostic,
+        )
+
+        result = run_generation_loop(
+            design,
+            "cand-semantic-two-bar-floor",
+            deps,
+            _GENEROUS_LIMITS,
+            workspace_root=tmp_path / "generation",
+            kernel_root=_KERNEL_ROOT,
+        )
+
+        assert result.kind is GenerationOutcomeKind.GENERATED
+        assert result.repairs[GenerationStage.SEMANTIC] == 0
+
+
 class TestSemanticStageParseErrorConsumesRepairBudget:
     """Task 7.4 -- a `DiagnosticParseError` is caught inside the loop
     and consumes `max_semantic_repairs`, exactly like a
@@ -1164,12 +1292,15 @@ class TestSemanticStageParseErrorConsumesRepairBudget:
         # consumes repair budget exactly like a verdict failure, then a
         # LATER attempt still reaches GENERATED) needs the second attempt
         # to reach a genuine `VERIFIED` instead, via a structured design.
+        # Fix round 1, Judgment Day FIX 2: that second attempt must ALSO
+        # clear the evidence floor, so this uses
+        # `_make_two_bar_verifying_log()` (two distinct bars).
         design = _structured_design()
         generator = _FakeGenerator([_GOOD_SOURCE, _GOOD_SOURCE])
         compiler = _FakeCompiler([True, True])
         smoke = _FakeSmoke([SmokeReport(passed=True, trades=5), SmokeReport(passed=True, trades=5)])
         malformed_log = f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL"  # no payload -- malformed shape
-        verifying_log = _make_signal_eval_line(conditions={"fast_ma": 1.2345}, signal="long")
+        verifying_log = _make_two_bar_verifying_log(conditions={"fast_ma": 1.2345}, signal="long")
         diagnostic = _FakeDiagnostic([malformed_log, verifying_log])
         deps = GenerationDeps(
             generate_mq5_fn=generator,
@@ -1211,7 +1342,11 @@ class TestDiagnosticLogForensics:
         compiler = _FakeCompiler([True, True])
         smoke = _FakeSmoke([SmokeReport(passed=True, trades=5), SmokeReport(passed=True, trades=5)])
         refuting_log = _make_signal_eval_line(conditions={"fast_ma": 1.2345}, signal="short")
-        verifying_log = _make_signal_eval_line(conditions={"fast_ma": 1.2345}, signal="long")
+        # Fix round 1, Judgment Day FIX 2: the final, successful attempt
+        # must ALSO clear the evidence floor, so this uses
+        # `_make_two_bar_verifying_log()` (two distinct bars) rather than
+        # a single-bar `_make_signal_eval_line()` call.
+        verifying_log = _make_two_bar_verifying_log(conditions={"fast_ma": 1.2345}, signal="long")
         diagnostic = _FakeDiagnostic([refuting_log, verifying_log])
         deps = GenerationDeps(
             generate_mq5_fn=generator,
@@ -1300,13 +1435,15 @@ class TestTraceabilityReusesStaticReport:
         # structured design whose diagnostic log VERIFIES on the first
         # attempt is needed so `call_count["n"] == 1` still proves what
         # this test is actually about (a single-attempt success calls
-        # `run_static_checks()` exactly once).
+        # `run_static_checks()` exactly once). Fix round 1, Judgment Day
+        # FIX 2: that single attempt must ALSO clear the evidence floor,
+        # so this uses `_make_two_bar_verifying_log()`.
         design = _structured_design()
         generator = _FakeGenerator([_GOOD_SOURCE])
         compiler = _FakeCompiler([True])
         smoke = _FakeSmoke([SmokeReport(passed=True, trades=5)])
         diagnostic = _FakeDiagnostic(
-            [_make_signal_eval_line(conditions={"fast_ma": 1.2345}, signal="long")]
+            [_make_two_bar_verifying_log(conditions={"fast_ma": 1.2345}, signal="long")]
         )
         deps = GenerationDeps(
             generate_mq5_fn=generator,
@@ -1601,11 +1738,16 @@ class TestKernelReVerifiedBeforeGeneratedSuccess:
             # Simulates the kernel copy being mutated AFTER `compile_fn`
             # already ran (the only pre-existing re-verify point) but
             # BEFORE this attempt would otherwise reach the GENERATED
-            # manifest write.
+            # manifest write. Fix round 1, Judgment Day FIX 2: this
+            # attempt must ALSO clear the evidence floor to reach the
+            # kernel re-verify point this test exercises, so this uses
+            # `_make_two_bar_verifying_log()` (two distinct bars) rather
+            # than a single-bar `_make_signal_eval_line()` call, which
+            # would now repair instead of proceeding this far.
             project_dir = ex5_path.parent.parent
             tampered_path = project_dir / "Include" / "RTB" / "RiskSizing.mqh"
             tampered_path.write_bytes(tampered_path.read_bytes() + b"\n// tampered post-compile\n")
-            return _make_signal_eval_line(conditions={"fast_ma": 1.2345}, signal="long")
+            return _make_two_bar_verifying_log(conditions={"fast_ma": 1.2345}, signal="long")
 
         generator = _FakeGenerator([_GOOD_SOURCE])
         compiler = _FakeCompiler([True])
@@ -1724,8 +1866,10 @@ class TestGeneratedSourceWrittenByteExact:
         generator = _FakeGenerator([crlf_source])
         compiler = _FakeCompiler([True])
         smoke = _FakeSmoke([SmokeReport(passed=True, trades=5)])
+        # Fix round 1, Judgment Day FIX 2: reaching `GENERATED` here also
+        # requires clearing the evidence floor.
         diagnostic = _FakeDiagnostic(
-            [_make_signal_eval_line(conditions={"fast_ma": 1.2345}, signal="long")]
+            [_make_two_bar_verifying_log(conditions={"fast_ma": 1.2345}, signal="long")]
         )
         deps = GenerationDeps(
             generate_mq5_fn=generator,

@@ -210,13 +210,46 @@ def _refuting_diagnostic_log() -> str:
     )
 
 
-def _verifying_diagnostic_log() -> str:
-    """A SIGNAL_EVAL record matching `_structured_design()`'s condition
-    AND reporting `signal=long` -> `ExampleVerdict.VERIFIED` -> overall
-    `SemanticOutcome.VERIFIED`."""
+def _singleton_verifying_diagnostic_log() -> str:
+    """A SINGLE SIGNAL_EVAL record matching `_structured_design()`'s
+    condition AND reporting `signal=long` -> `ExampleVerdict.VERIFIED`
+    -> overall `SemanticOutcome.VERIFIED`, resting on exactly ONE
+    matching bar. Change `rtb-flow-earned-ceiling-and-evidence-floor`,
+    design.md § "Decision 2 (F2)": `freeze_and_mint`'s new minting
+    evidence floor refuses to mint on evidence this thin -- used ONLY by
+    `TestFreezeAndMintRequiresNonSingletonEvidence` below, which tests
+    that floor directly. Every OTHER test in this file that needs a
+    design to reach a successful MINT uses `_verifying_diagnostic_log()`
+    below instead, which clears the floor."""
     return (
         f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;signal=long;"
         "own_count=0;max_positions=1;lot=0.10;fast_ma=1.2345;end=1"
+    )
+
+
+def _verifying_diagnostic_log() -> str:
+    """TWO SIGNAL_EVAL records, both matching `_structured_design()`'s
+    condition AND reporting `signal=long` -> `ExampleVerdict.VERIFIED`
+    -> overall `SemanticOutcome.VERIFIED`, resting on TWO matching bars.
+
+    UPDATED (change `rtb-flow-earned-ceiling-and-evidence-floor`,
+    design.md § "Decision 2 (F2)"): this fixture used to emit a SINGLE
+    matching record (kept, unchanged, as `_singleton_verifying_
+    diagnostic_log()` above) -- `freeze_and_mint`'s new minting evidence
+    floor refuses to mint on a single matching bar, and every OTHER test
+    in this file that reaches for this fixture to reach a successful
+    `status == "minted"` is testing something ELSE entirely (a symlink
+    defense, a campaign limit, determinism, a receipt race, ...), never
+    evidence quantity -- bumping this shared fixture to two matching
+    bars keeps every one of those tests exercising what it actually
+    tests, instead of each needing its own two-bar log."""
+    return "\n".join(
+        (
+            f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;"
+            "signal=long;own_count=0;max_positions=1;lot=0.10;fast_ma=1.2345;end=1",
+            f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 10:00:00;shift=1;"
+            "signal=long;own_count=0;max_positions=1;lot=0.10;fast_ma=1.2345;end=1",
+        )
     )
 
 
@@ -524,7 +557,13 @@ class TestVerifySemantic:
         assert result["outcome"] == "VERIFIED"
         assert result["example_verdicts"] == {"ex-structured": "VERIFIED"}
         assert result["structural_violations"] == []
-        assert result["records_observed"] == 1
+        # `_verifying_diagnostic_log()` emits TWO matching SIGNAL_EVAL
+        # records (change `rtb-flow-earned-ceiling-and-evidence-floor`,
+        # design.md § "Decision 2 (F2)": bumped from one so every
+        # `freeze_and_mint` test sharing this fixture clears the new
+        # minting evidence floor).
+        assert result["records_observed"] == 2
+        assert result["example_match_counts"] == {"ex-structured": 2}
 
     def test_malformed_log_raises_diagnostic_parse_error(
         self, conn: sqlite3.Connection, tmp_path: Path
@@ -709,6 +748,9 @@ class TestFreezeAndMintSuccess:
         assert result["candidate_id"] == "cand-freeze-success-01"
         assert result["candidate_state"] == "GENERATED"
         assert len(result["code_sha256"]) == 64
+        # Change `rtb-flow-earned-ceiling-and-evidence-floor`, design.md §
+        # "2.4 Payload": ADDITIVE, present even on the success payload.
+        assert result["example_match_counts"] == {"ex-structured": 2}
 
         record = StrategyDesignRepository(conn).get("design-freeze-success-01")
         assert record.status == "GENERATED"
@@ -1786,6 +1828,350 @@ class TestFreezeAndMintRejectsNotApplicable:
         )
 
         assert result["status"] == "minted"
+
+
+def _structured_design_two_examples(
+    *, strategy_id: str = "verify-two-example-design-01"
+) -> StrategyDesign:
+    """A design carrying TWO structured `acceptance_example`s over
+    DISJOINT condition keys (`fast_ma`/`slow_ma`), so a diagnostic log can
+    independently control how many bars match each one -- used by
+    `TestFreezeAndMintRequiresNonSingletonEvidence` below (change
+    `rtb-flow-earned-ceiling-and-evidence-floor`, design.md § "Decision 2
+    (F2)") to construct "one singleton-verified example alongside one
+    2-bar-verified example"."""
+    return StrategyDesign(
+        schema_version=1,
+        strategy_id=strategy_id,
+        market=MarketSpec(symbol="EURUSD", timeframe="M15"),
+        behavior="Two-signal fixture used only by evidence-floor tests.",
+        signals=SignalSpec(
+            entry_description="Fast MA or slow MA crosses the prior bar's value.",
+            exit_description="Kernel-managed; no explicit exit signal in this fixture.",
+        ),
+        risk=PositionSizing(mode=PositionSizingMode.FIXED_LOT, fixed_lot=0.10),
+        execution=ExecutionSettings(evaluate_on=EvaluationTiming.CLOSED_BAR, max_positions=1),
+        required_capabilities=(),
+        parameters=(_parameter(),),
+        assumptions=(),
+        acceptance_examples=(
+            AcceptanceExample(
+                example_id="ex-fast",
+                given="fast MA crosses above the prior bar's value",
+                expect="opens long",
+                conditions={"fast_ma": 1.2345},
+                expected_long_signal=True,
+            ),
+            AcceptanceExample(
+                example_id="ex-slow",
+                given="slow MA crosses above the prior bar's value",
+                expect="opens long",
+                conditions={"slow_ma": 9.9999},
+                expected_long_signal=True,
+            ),
+        ),
+    )
+
+
+def _one_singleton_one_repeated_diagnostic_log() -> str:
+    """Three SIGNAL_EVAL records for `_structured_design_two_examples()`:
+    ONE matches `ex-fast` (`fast_ma=1.2345`, `signal=long`) and no other
+    record shares that key, so `ex-fast` rests on exactly ONE matching
+    bar; TWO match `ex-slow` (`slow_ma=9.9999`, `signal=long`), so
+    `ex-slow` rests on TWO matching bars. Change `rtb-flow-earned-
+    ceiling-and-evidence-floor`, design.md § "Decision 2 (F2)"."""
+    return "\n".join(
+        (
+            f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 09:00:00;shift=1;"
+            "signal=long;own_count=0;max_positions=1;lot=0.10;fast_ma=1.2345;end=1",
+            f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 09:15:00;shift=1;"
+            "signal=long;own_count=0;max_positions=1;lot=0.10;slow_ma=9.9999;end=1",
+            f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 09:30:00;shift=1;"
+            "signal=long;own_count=0;max_positions=1;lot=0.10;slow_ma=9.9999;end=1",
+        )
+    )
+
+
+class TestFreezeAndMintRequiresNonSingletonEvidence:
+    """Change `rtb-flow-earned-ceiling-and-evidence-floor` (design.md §
+    "Decision 2 (F2)"): `freeze_and_mint` additionally refuses to mint a
+    `VERIFIED` design whose only positive evidence is a SINGLE matching
+    bar. Tasks.md 5.5, 5.6. Mint-gate ONLY -- `verify_semantic` keeps
+    reporting the honest advisory outcome unchanged (see
+    `TestFreezeAndMintRejectsNotApplicable`'s own sibling control for the
+    identical G2.3 precedent this rule mirrors)."""
+
+    def test_singleton_verified_evidence_is_rejected_at_the_mint_gate(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _structured_design(strategy_id="freeze-singleton-01")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="design-freeze-singleton-01"
+        )
+        _write_fake_ex5(tmp_path, "design-freeze-singleton-01", design.strategy_id)
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps(diagnostic_fn=lambda ex5_path: _singleton_verifying_diagnostic_log())
+        before_candidates = conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
+
+        result = freeze_and_mint(
+            workspace,
+            deps,
+            design_id="design-freeze-singleton-01",
+            campaign_id=campaign.campaign_id,
+            candidate_id="cand-freeze-singleton-01",
+            generation=1,
+            complexity_score=1.0,
+            now_utc="2020-02-02T00:00:00Z",
+            usage_fn=_usage_fn,
+        )
+
+        assert result["status"] == "rejected"
+        assert result["stage"] == "semantic"
+        assert result["outcome"] == "VERIFIED"
+        assert "message" in result
+        # Message wording updated (fix round 1, Judgment Day FIX 1): the
+        # floor counts DISTINCT bars, not raw matched records -- the
+        # message now says so explicitly.
+        assert "2 or more distinct matching bars" in result["message"]
+        assert result["verified_example_match_counts"] == {"ex-structured": 1}
+        assert result["example_match_counts"] == {"ex-structured": 1}
+        record = StrategyDesignRepository(conn).get("design-freeze-singleton-01")
+        assert record.status == "DRAFTED"
+        after_candidates = conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
+        assert after_candidates == before_candidates
+
+    def test_two_matching_bars_clears_the_floor_and_mints(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """Control: the SAME design, with a diagnostic log resting on
+        TWO matching bars instead of one, mints successfully -- `2` is
+        the floor, not an unreachable one."""
+        design = _structured_design(strategy_id="freeze-two-bars-01")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="design-freeze-two-bars-01"
+        )
+        _write_fake_ex5(tmp_path, "design-freeze-two-bars-01", design.strategy_id)
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps(diagnostic_fn=lambda ex5_path: _verifying_diagnostic_log())
+
+        result = freeze_and_mint(
+            workspace,
+            deps,
+            design_id="design-freeze-two-bars-01",
+            campaign_id=campaign.campaign_id,
+            candidate_id="cand-freeze-two-bars-01",
+            generation=1,
+            complexity_score=1.0,
+            now_utc="2020-02-02T00:00:00Z",
+            usage_fn=_usage_fn,
+        )
+
+        assert result["status"] == "minted"
+        assert result["example_match_counts"] == {"ex-structured": 2}
+
+    def test_one_singleton_example_alongside_one_repeated_example_still_mints(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """Spec scenario "One repeated example carries a singleton
+        example": a design with one `VERIFIED` example resting on a
+        single matching bar AND another `VERIFIED` example resting on
+        two clears the floor -- the rule is "at least one", not "every
+        example"."""
+        design = _structured_design_two_examples(strategy_id="freeze-mixed-evidence-01")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="design-freeze-mixed-evidence-01"
+        )
+        _write_fake_ex5(tmp_path, "design-freeze-mixed-evidence-01", design.strategy_id)
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps(
+            diagnostic_fn=lambda ex5_path: _one_singleton_one_repeated_diagnostic_log()
+        )
+
+        result = freeze_and_mint(
+            workspace,
+            deps,
+            design_id="design-freeze-mixed-evidence-01",
+            campaign_id=campaign.campaign_id,
+            candidate_id="cand-freeze-mixed-evidence-01",
+            generation=1,
+            complexity_score=1.0,
+            now_utc="2020-02-02T00:00:00Z",
+            usage_fn=_usage_fn,
+        )
+
+        assert result["status"] == "minted"
+        assert result["example_match_counts"] == {"ex-fast": 1, "ex-slow": 2}
+
+    def test_the_floor_never_fires_before_the_outcome_rejection(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """Spec scenario "The floor never pre-empts an outcome
+        rejection": a `REFUTED` design resting on a SINGLE (contradicting)
+        bar reports the OUTCOME rejection, never the evidence floor --
+        `_reaches_the_evidence_floor()` is only reached AFTER that
+        rejection returns."""
+        design = _structured_design(strategy_id="freeze-refuted-singleton-01")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="design-freeze-refuted-singleton-01"
+        )
+        _write_fake_ex5(tmp_path, "design-freeze-refuted-singleton-01", design.strategy_id)
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps(diagnostic_fn=lambda ex5_path: _refuting_diagnostic_log())
+
+        result = freeze_and_mint(
+            workspace,
+            deps,
+            design_id="design-freeze-refuted-singleton-01",
+            campaign_id=campaign.campaign_id,
+            candidate_id="cand-freeze-refuted-singleton-01",
+            generation=1,
+            complexity_score=1.0,
+            now_utc="2020-02-02T00:00:00Z",
+            usage_fn=_usage_fn,
+        )
+
+        assert result["status"] == "rejected"
+        assert result["stage"] == "semantic"
+        assert result["outcome"] == "REFUTED"
+        # The outcome-rejection branch never adds `verified_example_
+        # match_counts` -- only the evidence-floor branch does. Its
+        # absence here pins that this design was rejected for BEING
+        # REFUTED, never for thin evidence.
+        assert "verified_example_match_counts" not in result
+        assert result["example_match_counts"] == {"ex-structured": 1}
+
+
+def _structured_design_tick(*, strategy_id: str = "verify-tick-design-01") -> StrategyDesign:
+    """A design with `execution.evaluate_on == EvaluationTiming.TICK`
+    (fix round 1, Judgment Day FIX 1): `_check_anti_lookahead` is an
+    explicit no-op for `TICK`, so an honest tick design can legitimately
+    emit MULTIPLE `SIGNAL_EVAL` records for the SAME bar -- used to prove
+    the evidence floor counts DISTINCT `bar_time`s, never raw matched-
+    record counts."""
+    return StrategyDesign(
+        schema_version=1,
+        strategy_id=strategy_id,
+        market=MarketSpec(symbol="EURUSD", timeframe="M15"),
+        behavior="Tick-mode fixture used only by the distinct-bar evidence-floor tests.",
+        signals=SignalSpec(
+            entry_description="Fast MA crosses above the prior bar's value.",
+            exit_description="Kernel-managed; no explicit exit signal in this fixture.",
+        ),
+        risk=PositionSizing(mode=PositionSizingMode.FIXED_LOT, fixed_lot=0.10),
+        execution=ExecutionSettings(evaluate_on=EvaluationTiming.TICK, max_positions=1),
+        required_capabilities=(),
+        parameters=(_parameter(),),
+        assumptions=(),
+        acceptance_examples=(
+            AcceptanceExample(
+                example_id="ex-structured",
+                given="fast MA crosses above the prior bar's value",
+                expect="opens long",
+                conditions={"fast_ma": 1.2345},
+                expected_long_signal=True,
+            ),
+        ),
+    )
+
+
+def _two_tick_records_same_bar_diagnostic_log() -> str:
+    """TWO `SIGNAL_EVAL` records, both matching `_structured_design_tick()`'s
+    condition AND both sharing the SAME `bar_time` -- two ticks of ONE
+    bar, never two bars. The evidence floor must NOT clear on this."""
+    return "\n".join(
+        (
+            f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=0;"
+            "signal=long;own_count=0;max_positions=1;lot=0.10;fast_ma=1.2345;end=1",
+            f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=0;"
+            "signal=long;own_count=0;max_positions=1;lot=0.10;fast_ma=1.2345;end=1",
+        )
+    )
+
+
+def _two_tick_records_different_bars_diagnostic_log() -> str:
+    """Control: the SAME two matching records, but on two DIFFERENT
+    `bar_time`s -- the evidence floor clears on this."""
+    return "\n".join(
+        (
+            f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=0;"
+            "signal=long;own_count=0;max_positions=1;lot=0.10;fast_ma=1.2345;end=1",
+            f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 10:00:00;shift=0;"
+            "signal=long;own_count=0;max_positions=1;lot=0.10;fast_ma=1.2345;end=1",
+        )
+    )
+
+
+class TestEvidenceFloorCountsDistinctBarsNotRecords:
+    """Change `rtb-flow-earned-ceiling-and-evidence-floor` (fix round 1,
+    Judgment Day FIX 1): `evaluation.example_matched_sequences` holds one
+    entry per matched RECORD, not per matched BAR. `EvaluationTiming.
+    TICK` is a legal `evaluate_on` value whose anti-lookahead check is an
+    explicit no-op, so an honest tick design can emit multiple
+    `SIGNAL_EVAL` records for the SAME bar -- the floor must count
+    DISTINCT `bar_time`s, never raw records, or it clears on two ticks of
+    one bar."""
+
+    def test_two_records_sharing_one_bar_time_is_rejected_by_the_floor(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _structured_design_tick(strategy_id="freeze-tick-same-bar-01")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="design-freeze-tick-same-bar-01"
+        )
+        _write_fake_ex5(tmp_path, "design-freeze-tick-same-bar-01", design.strategy_id)
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps(
+            diagnostic_fn=lambda ex5_path: _two_tick_records_same_bar_diagnostic_log()
+        )
+
+        result = freeze_and_mint(
+            workspace,
+            deps,
+            design_id="design-freeze-tick-same-bar-01",
+            campaign_id=campaign.campaign_id,
+            candidate_id="cand-freeze-tick-same-bar-01",
+            generation=1,
+            complexity_score=1.0,
+            now_utc="2020-02-02T00:00:00Z",
+            usage_fn=_usage_fn,
+        )
+
+        assert result["status"] == "rejected"
+        assert result["stage"] == "semantic"
+        assert result["outcome"] == "VERIFIED"
+        # TWO matched records, but only ONE distinct bar -- the floor
+        # counts bars, not records.
+        assert result["verified_example_match_counts"] == {"ex-structured": 1}
+
+    def test_two_records_on_two_different_bar_times_clears_the_floor(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """Control: the SAME tick design, with the two matching records
+        on two DIFFERENT `bar_time`s, mints successfully."""
+        design = _structured_design_tick(strategy_id="freeze-tick-different-bars-01")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="design-freeze-tick-different-bars-01"
+        )
+        _write_fake_ex5(tmp_path, "design-freeze-tick-different-bars-01", design.strategy_id)
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps(
+            diagnostic_fn=lambda ex5_path: _two_tick_records_different_bars_diagnostic_log()
+        )
+
+        result = freeze_and_mint(
+            workspace,
+            deps,
+            design_id="design-freeze-tick-different-bars-01",
+            campaign_id=campaign.campaign_id,
+            candidate_id="cand-freeze-tick-different-bars-01",
+            generation=1,
+            complexity_score=1.0,
+            now_utc="2020-02-02T00:00:00Z",
+            usage_fn=_usage_fn,
+        )
+
+        assert result["status"] == "minted"
+        assert result["example_match_counts"] == {"ex-structured": 2}
 
 
 class TestKernelIntegrityReVerifiedByEveryVerifyFunction:

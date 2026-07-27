@@ -195,13 +195,54 @@ def _explicit_condition_tolerance_ceiling(
     width term AND window containment, floored at the module's absolute
     tolerance. The LEGACY `indicator` kind falls through to the SAME
     fail-closed path as `scale is None` at the bottom -- see `rtb.flow.
-    semantics`'s copy of this function for the full rationale."""
+    semantics`'s copy of this function for the full rationale.
+
+    UPDATED AGAIN (change `rtb-flow-earned-ceiling-and-evidence-floor`,
+    design.md § "Decision 1 (F1)"): the width term is now EARNED, not
+    merely declared -- mirrors `rtb.flow.semantics._explicit_condition_
+    tolerance_ceiling()` VERBATIM; see that copy's own comment, below,
+    for the full rationale."""
     if scale in _CONDITION_SCALE_DOMAINS:
         lo, hi = _CONDITION_SCALE_DOMAINS[scale]
+        # Width term: change `rtb-flow-earned-ceiling-and-evidence-
+        # floor`, design.md § "Decision 1 (F1)" -- EARNED, not merely
+        # declared. The old width term (1% of the DECLARED domain's
+        # width alone) let a reading MISdeclared onto a WIDER domain
+        # still buy a window up to that wider domain's boundary (a
+        # `unit_interval`-shaped `0.72` declared `percent_0_100` bought
+        # `1.0`, not `0.01`). The width term is now the NARROWEST
+        # codebase-owned domain `expected` is CONSISTENT WITH, falling
+        # back to the declared domain's own width when no domain
+        # contains it (registration's own `_check_bounded_domain_
+        # reading_within_domain()` already refuses that case before this
+        # function is reached; the fallback exists purely so `min()` is
+        # never called on an empty sequence). This is NOT the refuted
+        # magnitude heuristic (obs #3352): magnitude never CHOOSES a
+        # family here -- it only SUBTRACTS. The declared domain always
+        # contains `expected` for any registered design, so the declared
+        # domain's own width is itself always one of the candidates
+        # `min()` considers, which makes `earned_width <= declared_width`
+        # structural, not incidental -- every ceiling this branch can
+        # produce is `<=` what the retired declared-width-only formula
+        # would have produced (pinned by an executable sweep, `test_flow_
+        # semantics.py`'s `TestEarnedDomainCeilingNeverWidensTheOldCeiling`).
+        containing_widths = [
+            _BOUNDED_DOMAIN_CEILING_FRACTION * (domain_hi - domain_lo)
+            for domain_lo, domain_hi in _CONDITION_SCALE_DOMAINS.values()
+            if domain_lo <= expected <= domain_hi
+        ]
+        earned_width = (
+            min(containing_widths)
+            if containing_widths
+            else _BOUNDED_DOMAIN_CEILING_FRACTION * (hi - lo)
+        )
+        # Containment terms: UNCHANGED, still keyed to the DECLARED
+        # domain -- see `rtb.flow.semantics`'s copy of this branch for the
+        # full rationale.
         return max(
             _CONDITION_ABSOLUTE_TOLERANCE,
             min(
-                _BOUNDED_DOMAIN_CEILING_FRACTION * (hi - lo),
+                earned_width,
                 expected - lo,
                 hi - expected,
             ),
@@ -239,10 +280,51 @@ def _bounded_domain_ceiling_binding_term(expected: float, lo: float, hi: float) 
     below can report an unambiguous remedy instead of only the resulting
     number. Message-only: never itself used to compute a ceiling, so it
     does not need to be mirrored in `rtb.flow.semantics` (that module
-    never emits a rejection message)."""
-    width_term = _BOUNDED_DOMAIN_CEILING_FRACTION * (hi - lo)
+    never emits a rejection message).
+
+    UPDATED (change `rtb-flow-earned-ceiling-and-evidence-floor`,
+    design.md § "Decision 1 (F1)", tasks.md 2.3): now distinguishes THREE
+    binding terms, not two -- the DECLARED domain's own width, the
+    EARNED width term (STRICTLY narrower than the declared width
+    whenever a nested codebase-owned domain also contains `expected`),
+    and window containment. Reusing the plain `"domain width"` label
+    when `earned == declared` keeps every EXISTING caller/test that
+    checked for that label working unchanged for a reading outside the
+    domain overlap (design.md § 1.4's `70.0`/`27.0`/`-0.5` rows)."""
+    declared_width_term = _BOUNDED_DOMAIN_CEILING_FRACTION * (hi - lo)
+    containing_widths = [
+        _BOUNDED_DOMAIN_CEILING_FRACTION * (domain_hi - domain_lo)
+        for domain_lo, domain_hi in _CONDITION_SCALE_DOMAINS.values()
+        if domain_lo <= expected <= domain_hi
+    ]
+    earned_width_term = min(containing_widths) if containing_widths else declared_width_term
     containment_term = min(expected - lo, hi - expected)
-    return "domain width" if width_term <= containment_term else "window containment"
+    if earned_width_term <= containment_term:
+        return "domain width" if earned_width_term == declared_width_term else "earned domain width"
+    return "window containment"
+
+
+def _narrowest_containing_domain_scale(expected: float) -> ConditionScale:
+    """Change `rtb-flow-earned-ceiling-and-evidence-floor`, design.md §
+    "Decision 1 (F1)": the SCALE KIND (not a bare number) whose codebase-
+    owned domain is narrowest among every domain containing `expected` --
+    used ONLY to NAME the earned domain in `_check_condition_tolerance_
+    ceiling()`'s rejection message below (task 2.2), never to compute a
+    ceiling itself (that stays in `_explicit_condition_tolerance_
+    ceiling()`/`_bounded_domain_ceiling_binding_term()` above, which never
+    construct a `ConditionScale` value, only a numeric width). The three
+    domain widths (100.0, 1.0, 2.0) are pairwise distinct, so there is
+    never a tie to break. Always returns a member when called from
+    `_check_condition_tolerance_ceiling()` below, because that caller
+    only reaches here for a key whose reading already passed `_check_
+    bounded_domain_reading_within_domain()` -- i.e. its OWN declared
+    domain necessarily contains it, so `containing` is never empty."""
+    containing = [
+        (hi - lo, scale)
+        for scale, (lo, hi) in _CONDITION_SCALE_DOMAINS.items()
+        if lo <= expected <= hi
+    ]
+    return min(containing)[1]
 
 
 MAX_PARAMETERS = 16
@@ -532,7 +614,15 @@ def _check_condition_tolerance_ceiling(design: StrategyDesign) -> None:
     term()` above) -- so a misdeclared reading's remedy is unambiguous
     (the fix for a width-bound rejection is a tighter tolerance; the fix
     for a containment-bound one is re-checking the declared scale kind
-    itself, since the reading may be misdeclared)."""
+    itself, since the reading may be misdeclared).
+
+    UPDATED AGAIN (change `rtb-flow-earned-ceiling-and-evidence-floor`,
+    design.md § "Decision 1 (F1)", tasks.md 2.2): when the EARNED width is
+    narrower than the declared domain's own width, the message now ALSO
+    names the narrower kind the reading is consistent with -- an author
+    who misdeclared a reading onto a wider domain can see the narrower
+    domain their own reading is also honest under, rather than having to
+    reverse-engineer `_narrowest_containing_domain_scale()`'s formula."""
     too_wide: dict[str, str] = {}
     for example in design.acceptance_examples:
         if example.condition_tolerances is None:
@@ -553,6 +643,13 @@ def _check_condition_tolerance_ceiling(design: StrategyDesign) -> None:
                     lo, hi = _CONDITION_SCALE_DOMAINS[scale]
                     binding_term = _bounded_domain_ceiling_binding_term(reading, lo, hi)
                     detail += f" (binding term: {binding_term})"
+                    if binding_term == "earned domain width":
+                        earned_scale = _narrowest_containing_domain_scale(reading)
+                        earned_lo, earned_hi = _CONDITION_SCALE_DOMAINS[earned_scale]
+                        detail += (
+                            f"; reading is also consistent with the narrower "
+                            f"{earned_scale.value} domain [{earned_lo!r}, {earned_hi!r}]"
+                        )
                 too_wide[f"{example.example_id}.{key}"] = detail
     if too_wide:
         raise AcceptanceExamplePolicyError(
@@ -646,7 +743,14 @@ def _check_no_legacy_indicator_scale_declared(design: StrategyDesign) -> None:
     `design_json` carrying it must remain readable via `model_validate_
     json()`); this rule fires ONLY at first registration, from
     `validate_strategy_design_for_registration()`, and never re-runs
-    against an already-registered design read back from storage."""
+    against an already-registered design read back from storage.
+
+    UPDATED (change `rtb-flow-earned-ceiling-and-evidence-floor`,
+    design.md § "Decision 3 (F3)", tasks.md 3.2): the message now ALSO
+    routes an UNBOUNDED reading (no true range, e.g. CCI or the MACD
+    line -- neither of which fits any bounded-domain member) to `price`
+    or `zero_centered`, so an author who reaches for `indicator` because
+    none of the three bounded domains fit is not left guessing."""
     legacy_keys: list[str] = []
     for example in design.acceptance_examples:
         if example.condition_scales is None:
@@ -661,7 +765,10 @@ def _check_no_legacy_indicator_scale_declared(design: StrategyDesign) -> None:
             "`rtb-flow-indicator-domain-declaration`, resolving Judgment Day escalated finding "
             "P0-1): declare percent_0_100 (domain [0, 100]), unit_interval (domain [0, 1]), or "
             "correlation (domain [-1, 1]) instead, whichever matches the reading's actual "
-            "bounded range"
+            "bounded range -- an UNBOUNDED reading with no true range (e.g. CCI or the MACD "
+            "line) fits none of those three: declare price if it stays away from zero "
+            "(proportional, unit-invariant) or zero_centered if it crosses zero (flat; change "
+            "`rtb-flow-earned-ceiling-and-evidence-floor`, design.md § \"Decision 3 (F3)\")"
         )
 
 
@@ -680,7 +787,15 @@ def _check_bounded_domain_reading_within_domain(design: StrategyDesign) -> None:
 
     ADMISSION-only: fires ONLY at first registration, never on read-back
     of an already-registered design -- mirrors B1/B3/B5/the legacy-
-    indicator check's placement."""
+    indicator check's placement.
+
+    UPDATED (change `rtb-flow-earned-ceiling-and-evidence-floor`,
+    design.md § "Decision 3 (F3)", tasks.md 3.2): the message now ALSO
+    routes an UNBOUNDED reading to `price`/`zero_centered`, mirroring the
+    legacy-`indicator` refusal's own routing above -- an out-of-domain
+    reading is frequently the SAME authoring mistake (an unbounded
+    reading forced onto a bounded-domain kind), so the same remedy
+    applies."""
     out_of_domain: dict[str, str] = {}
     for example in design.acceptance_examples:
         if example.condition_scales is None:
@@ -703,7 +818,10 @@ def _check_bounded_domain_reading_within_domain(design: StrategyDesign) -> None:
             "a reading outside the domain it is declared to live on is a false statement on "
             "the record (change `rtb-flow-indicator-domain-declaration`, design.md § "
             "\"Residual, stated plainly\"); correct either the reading or the declared scale "
-            "kind"
+            "kind -- if the reading is genuinely UNBOUNDED (no true range, e.g. CCI or the "
+            "MACD line), declare price if it stays away from zero or zero_centered if it "
+            "crosses zero instead of a bounded-domain kind (change `rtb-flow-earned-ceiling-"
+            "and-evidence-floor`, design.md § \"Decision 3 (F3)\")"
         )
 
 
