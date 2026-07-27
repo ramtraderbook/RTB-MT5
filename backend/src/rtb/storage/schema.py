@@ -2095,6 +2095,28 @@ def _unsupported_migration_shape_message(
     )
 
 
+def _unreplayable_ddl_message(version: int, cause: sqlite3.Error) -> str:
+    """The refusal message for DDL that cannot even be EXECUTED against
+    a clean replay of migrations `1..(version - 1)`, as distinct from
+    DDL that executes but would produce an uncomputable hash
+    (`_unsupported_migration_shape_message()` above).
+
+    Deliberately does not guess WHICH cause applies -- SQLite reports
+    "no such table" identically whether the referenced object lives only
+    in a blessed/adopted live database or was simply misspelled, and
+    this helper cannot tell those apart. It quotes the underlying error
+    verbatim and lets the reader decide; the original exception is also
+    chained as `__cause__`, so nothing is masked."""
+    return (
+        f"migration {version}'s DDL could not be replayed against a clean scratch "
+        f"database built from migrations 1..{version - 1}, so the canonical schema "
+        f"hash it would produce cannot be determined: {cause}. Either the DDL "
+        "references an object no earlier migration creates (one present only in a "
+        "blessed/adopted live database, say), or it is not valid against that "
+        "prefix at all. The underlying error is chained as `__cause__`."
+    )
+
+
 def _canonical_schema_sha256_after(
     conn: sqlite3.Connection, version: int, extra_ddl: str
 ) -> str:
@@ -2164,7 +2186,16 @@ def _canonical_schema_sha256_after(
                 "WHERE name NOT LIKE 'sqlite_%'"
             ).fetchall()
         )
-        scratch.executescript(extra_ddl)
+        # ONLY `extra_ddl` is translated. A failure in the replay loop
+        # above is this codebase replaying its OWN committed migrations
+        # and must surface RAW -- that is an internal defect, not a
+        # caller-supplied shape this helper is entitled to reinterpret.
+        try:
+            scratch.executescript(extra_ddl)
+        except sqlite3.Error as exc:
+            raise UnsupportedMigrationShapeError(
+                _unreplayable_ddl_message(version, exc)
+            ) from exc
         after_rows = scratch.execute(
             "SELECT type, name, tbl_name, COALESCE(sql, '') FROM sqlite_master "
             "WHERE name NOT LIKE 'sqlite_%'"

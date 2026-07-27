@@ -323,6 +323,113 @@ class TestCanonicalSchemaShaAfterRefusesNonAdditiveDDL:
         assert recorded == (19, "executed")
 
 
+class TestCanonicalSchemaShaAfterTranslatesUnreplayableDDL:
+    """Judgment Day round 1 on the guard commit, judge A, SUGGESTION:
+    `_canonical_schema_sha256_after()` let a raw `sqlite3.Error` escape
+    from its scratch `executescript(extra_ddl)`. Fail-closed (no wrong
+    hash is produced), but it broke this package's typed-error
+    discipline -- every other `rtb.storage` failure mode is a
+    `StorageError` subclass -- and reached the operator as an opaque
+    scratch-connection error rather than one naming the actual problem.
+
+    Control run BEFORE the translation existed, on `main` @ `6e6ece75`,
+    all three against a live v19 database at `version=20`:
+
+        CREATE TRIGGER ... ON <live-only table>  -> OperationalError, typed=False
+        ALTER TABLE ... ADD COLUMN <existing>    -> OperationalError, typed=False
+        CREATE TABEL <syntax error>              -> OperationalError, typed=False
+
+    All three now raise `UnsupportedMigrationShapeError` with the
+    original chained as `__cause__`. The chaining is the point: this
+    translates, it does not mask -- a genuinely malformed migration must
+    stay diagnosable."""
+
+    def _live_only_object_conn(self) -> sqlite3.Connection:
+        """A v19 database carrying an object no migration creates --
+        the blessed/adopted deviation shape."""
+        conn = db.connect(":memory:")
+        conn.execute("CREATE TABLE live_only_probe (id INTEGER PRIMARY KEY)")
+        conn.commit()
+        return conn
+
+    def test_ddl_referencing_a_live_only_object_raises_typed(self) -> None:
+        conn = self._live_only_object_conn()
+
+        with pytest.raises(UnsupportedMigrationShapeError):
+            schema._canonical_schema_sha256_after(
+                conn,
+                20,
+                "CREATE TRIGGER live_only_trigger BEFORE UPDATE ON live_only_probe "
+                "BEGIN SELECT 1; END;",
+            )
+
+    def test_invalid_ddl_raises_typed_rather_than_a_raw_sqlite_error(self) -> None:
+        conn = db.connect(":memory:")
+
+        with pytest.raises(UnsupportedMigrationShapeError):
+            schema._canonical_schema_sha256_after(conn, 20, "CREATE TABEL oops (id INTEGER);")
+
+    def test_the_original_sqlite_error_is_chained_not_swallowed(self) -> None:
+        """The masking risk this change could have introduced, pinned:
+        a malformed migration must remain diagnosable. Both the chained
+        `__cause__` and the message text must carry SQLite's own words."""
+        conn = db.connect(":memory:")
+
+        with pytest.raises(UnsupportedMigrationShapeError) as excinfo:
+            schema._canonical_schema_sha256_after(
+                conn, 20, "ALTER TABLE strategy_designs ADD COLUMN fingerprint TEXT;"
+            )
+
+        cause = excinfo.value.__cause__
+        assert isinstance(cause, sqlite3.Error)
+        assert "duplicate column name" in str(cause)
+        assert "duplicate column name" in str(excinfo.value)
+
+    def test_the_message_names_the_migration_and_the_replayed_prefix(self) -> None:
+        conn = db.connect(":memory:")
+
+        with pytest.raises(UnsupportedMigrationShapeError) as excinfo:
+            schema._canonical_schema_sha256_after(conn, 20, "CREATE TABEL oops (id INTEGER);")
+
+        message = str(excinfo.value)
+        assert "migration 20" in message
+        assert "migrations 1..19" in message
+
+    def test_a_failure_replaying_our_own_migrations_is_NOT_translated(self) -> None:
+        """Scope boundary, and the reason the `try` wraps exactly one
+        statement. The replay loop runs THIS codebase's own committed
+        migrations; a failure there is an internal defect, not a
+        caller-supplied shape this helper may reinterpret. Translating it
+        would dress a real bug up as a migration-authoring mistake.
+
+        Verified structurally rather than by corrupting `MIGRATIONS`:
+        the INNER `try` -- the one whose handler translates -- must
+        contain the `extra_ddl` execution and must NOT contain the replay
+        loop. Isolated by taking everything before the translating
+        handler and then splitting on the LAST `try:` in it; the function
+        has two `try` blocks (the outer one only guarantees
+        `scratch.close()`), and matching the first would wrongly sweep in
+        the replay loop."""
+        source = inspect.getsource(schema._canonical_schema_sha256_after)
+        before_handler = source.split("except sqlite3.Error", 1)[0]
+        inner_try_body = before_handler.rsplit("try:", 1)[1]
+
+        assert "scratch.executescript(extra_ddl)" in inner_try_body
+        assert "prior_sql_script" not in inner_try_body
+
+    def test_translation_does_not_disturb_the_additive_path(self) -> None:
+        """Non-regression: DDL that replays cleanly still returns the
+        hash the live database actually reports afterwards."""
+        conn = db.connect(":memory:")
+        extra_ddl = "CREATE TABLE translation_probe (id INTEGER PRIMARY KEY);"
+
+        precomputed_hash = schema._canonical_schema_sha256_after(conn, 20, extra_ddl)
+
+        conn.executescript(extra_ddl)
+        conn.commit()
+        assert precomputed_hash == schema._canonical_schema_sha256(conn)
+
+
 class TestMigration019GoldenHashCrossCheck:
     """Task 4.5: the ledger's own external trust root. `schema.
     _script_sha256()` over migrations 001-006 must equal the existing

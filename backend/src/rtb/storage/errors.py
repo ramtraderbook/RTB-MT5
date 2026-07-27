@@ -189,11 +189,24 @@ class MigrationLedgerMismatchError(StorageError):
 
 
 class UnsupportedMigrationShapeError(StorageError):
-    """Raised by `schema._canonical_schema_sha256_after()` when the
-    migration DDL it is asked to pre-hash is NOT additive at the
-    `sqlite_master` ROW level — i.e. it modifies, removes, or renames an
-    object an earlier migration created, or creates an object the live
-    database already carries.
+    """Raised by `schema._canonical_schema_sha256_after()` when it cannot
+    precompute a correct canonical schema hash for the migration DDL it
+    was handed. TWO distinct triggers, one error because the remedy is
+    the same (fix the migration, or extend the helper — never suppress):
+
+    1. **The DDL executes, but the hash would be wrong.** It is not
+       additive at the `sqlite_master` ROW level — it modifies, removes,
+       or renames an object an earlier migration created, or creates an
+       object the live database already carries. Detailed below.
+    2. **The DDL does not execute at all** against a clean replay of
+       migrations `1..(version - 1)`, so what rows it would create is
+       unknowable. The raw `sqlite3.Error` is chained as `__cause__` and
+       quoted in the message; this path translates rather than masks,
+       and it deliberately does not guess whether the DDL referenced a
+       blessed/adopted live-only object or was simply invalid — SQLite
+       reports both identically.
+
+    Trigger 1 in detail:
 
     That helper precomputes the canonical schema hash a migration WILL
     produce, because the value must be embedded as an INSERT literal
