@@ -105,7 +105,26 @@ _ToolHandler = Callable[[MT5Connection, dict[str, object]], list[types.TextConte
 
 
 class InvalidArgumentsError(ValueError):
-    """Direct dispatch received an argument container that is not a mapping."""
+    """Direct dispatch received an argument container that is not a mapping.
+
+    DELIBERATELY NEVER RAISED, and that is not an oversight. The
+    asymmetry with `ToolNotFoundError` (which IS raised, `dispatch`
+    below) is specified, not accidental, and the two halves live in two
+    SEPARATE requirements of spec `rtb-mcp` -- do not look for both
+    under one heading. "Direct Dispatch Rejects Malformed Argument
+    Containers" requires THIS condition to be RETURNED as a structured
+    result before any handler runs; "Dispatch Remains Closed for Unknown
+    Tools" is what requires an unknown tool name to RAISE. A client
+    therefore cannot `except InvalidArgumentsError`; it inspects the
+    result payload's `error` field instead.
+
+    This class exists so that field has a single source of truth.
+    `dispatch` emits `InvalidArgumentsError.__name__` rather than a
+    duplicated string literal, so the payload cannot silently drift
+    from the name exported in `__all__` if this class is ever renamed.
+    `TestDirectDispatchArguments` pins the resulting equality; the
+    derivation itself is held by `dispatch`'s own line, not by a test.
+    """
 
 
 class ToolNotFoundError(LookupError):
@@ -407,8 +426,10 @@ class RtbMcpServer:
         if arguments is None:
             arguments = {}
         if not isinstance(arguments, Mapping):
+            # `__name__`, not a duplicated literal: see InvalidArgumentsError's
+            # docstring. The wire format is unchanged; the coupling is what is new.
             return _text_result({
-                "status": "error", "error": "InvalidArgumentsError",
+                "status": "error", "error": InvalidArgumentsError.__name__,
                 "message": "arguments must be a mapping",
             })
         return definition.handler(self._connection, dict(arguments))

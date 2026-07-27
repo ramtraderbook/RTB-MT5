@@ -12,6 +12,7 @@ trade, and the dispatch mechanism itself has no generic passthrough to
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from pathlib import Path
@@ -23,7 +24,12 @@ from rtb.flow.authoring import AuthoringWorkspace
 from rtb.flow.generation import DEFAULT_KERNEL_ROOT
 from rtb.flow.verification import VerificationDeps, VerificationWorkspace
 from rtb.mcp.authoring import AuthoringContext
-from rtb.mcp.server import _CAPABILITY_TOOL_DEFINITIONS, RtbMcpServer, ToolNotFoundError
+from rtb.mcp.server import (
+    _CAPABILITY_TOOL_DEFINITIONS,
+    InvalidArgumentsError,
+    RtbMcpServer,
+    ToolNotFoundError,
+)
 from rtb.mcp.sqlite_errors import is_expected_sqlite_error
 from rtb.mcp.verification import VerificationContext
 from rtb.mt5client.connection import MT5Connection
@@ -472,6 +478,53 @@ class TestDirectDispatchArguments:
         assert '"error": "InvalidArgumentsError"' in result[0].text
         with pytest.raises(ToolNotFoundError):
             server.dispatch("missing-tool", ["not-a-mapping"])
+
+    def test_emitted_error_name_is_coupled_to_the_class_not_a_literal(
+        self, fake_mt5
+    ) -> None:
+        """`InvalidArgumentsError` is deliberately never raised (see its
+        docstring): dispatch RETURNS this condition as data, per spec
+        `rtb-mcp`, requirement "Direct Dispatch Rejects Malformed
+        Argument Containers". The class is not decoration, though -- it
+        is the single source of truth for the payload's `error` field.
+
+        Be precise about what this pins, because it is easy to overstate,
+        and narrower than it first looks in TWO ways.
+
+        It does NOT independently detect a rename: rename the class and
+        both sides of this assertion move together. What actually catches
+        a rename is the pair -- the sibling test above asserts the
+        human-readable literal `"InvalidArgumentsError"` against the real
+        wire payload, and this file's import of the symbol fails outright
+        if the class is gone.
+
+        It does NOT pin PROVENANCE either. Revert `dispatch` to the
+        duplicated literal and this test still passes, because that
+        literal equals `__name__` -- it survives the very mutation that
+        would undo the change. The derivation lives in `dispatch`'s own
+        line and is held by review, not by an executable check.
+
+        What it does pin is worth having on its own: the wire name and
+        the exported class name are EQUAL, so the two can never disagree
+        without a test going red."""
+        server = RtbMcpServer(
+            _terminal_config(Mode.AUDIT_READONLY, "args-name-coupling"), _connected(fake_mt5)
+        )
+        payload = json.loads(server.dispatch("read_account", ["not-a-mapping"])[0].text)
+        assert payload["error"] == InvalidArgumentsError.__name__
+        assert payload["status"] == "error"
+
+    def test_invalid_arguments_error_is_never_raised_by_dispatch(self, fake_mt5) -> None:
+        """The asymmetry with `ToolNotFoundError` is specified, not
+        accidental. A client cannot catch this type; guard against a
+        future refactor quietly turning the returned result into a
+        raise, which would break every direct caller."""
+        server = RtbMcpServer(
+            _terminal_config(Mode.AUDIT_READONLY, "args-never-raised"), _connected(fake_mt5)
+        )
+        for container in (["not-a-mapping"], "string", 42, object()):
+            result = server.dispatch("read_account", container)
+            assert json.loads(result[0].text)["error"] == InvalidArgumentsError.__name__
 
 
 class TestDirectDispatchMappingRegression:
