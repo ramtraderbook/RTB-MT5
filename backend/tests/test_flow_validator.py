@@ -22,6 +22,7 @@ from rtb.flow.models import (
     AcceptanceExample,
     CapabilityDefinition,
     CapabilityTier,
+    ConditionScale,
     EvaluationTiming,
     ExecutionSettings,
     MarketSpec,
@@ -62,6 +63,7 @@ def _design(
     risk: PositionSizing | None = None,
     parameters: tuple[ParameterDefinition, ...] = (),
     required_capabilities: tuple[CapabilityDefinition, ...] = (),
+    schema_version: int = 1,
 ) -> StrategyDesign:
     """Builds a `StrategyDesign` through ordinary (validating)
     construction. `risk` here MUST already be a model-valid
@@ -72,7 +74,7 @@ def _design(
     design-level `_check_contradiction()` guard directly against a
     genuinely-contradictory `risk`."""
     return StrategyDesign(
-        schema_version=1,
+        schema_version=schema_version,
         strategy_id="rsi-cross-01",
         market=MarketSpec(symbol="EURUSD", timeframe="M15"),
         behavior="Buys on RSI oversold cross.",
@@ -623,58 +625,27 @@ def _design_with_acceptance_examples(
 class TestConditionToleranceCeiling:
     """B1 (cross-agent Judgment Day round 1, design.md § "B1 + B2") --
     ADMISSION policy, R2-B (CRITICAL, design-round2.md § R2-B): an
-    explicit `condition_tolerances` value must not exceed a PROPORTIONAL
-    ceiling computed from that key's own `conditions[key]` reading.
-    Moved here from `models.py` (`test_flow_models.py`'s
-    `TestAcceptanceExampleConditionToleranceCeiling` now PINS that the
-    shape layer no longer rejects any of this) so it gates FIRST
-    registration only, never a read-back re-validation."""
+    explicit `condition_tolerances` value must not exceed a ceiling
+    computed from that key's own DECLARED scale kind. Moved here from
+    `models.py` (`test_flow_models.py`'s `TestAcceptanceExampleCondition
+    ToleranceCeiling` now PINS that the shape layer no longer rejects
+    any of this) so it gates FIRST registration only, never a read-back
+    re-validation.
 
-    def test_value_exceeding_the_ceiling_raises(self) -> None:
-        example = AcceptanceExample(
-            example_id="ex1",
-            given="g",
-            expect="e",
-            conditions={"rsi": 27.0},
-            expected_long_signal=True,
-            condition_tolerances={"rsi": 1000.0},
-        )
-        design = _design_with_acceptance_examples((example,))
-        with pytest.raises(AcceptanceExamplePolicyError, match="must not exceed"):
-            validate_strategy_design_for_registration(design)
+    RE-PINNED (change `rtb-flow-condition-scale-declaration`, audit
+    finding R2-S2, CRITICAL, tasks.md 2.7-2.11): the flat 2% proportional
+    factor this class used to pin is RETIRED -- it granted ~217 pips at
+    FX scale, not the ~22 pips its own justification assumed. The
+    ceiling is now keyed to the key's DECLARED `condition_scales` entry
+    (undeclared fails closed to the strict `price`-grade ceiling)."""
 
-    def test_value_exactly_at_the_ceiling_is_accepted(self) -> None:
-        # ceiling for conditions={"rsi": 27.0} is clamp(0.02 * 27.0, ...)
-        # == 0.54.
-        example = AcceptanceExample(
-            example_id="ex1",
-            given="g",
-            expect="e",
-            conditions={"rsi": 27.0},
-            expected_long_signal=True,
-            condition_tolerances={"rsi": 0.54},
-        )
-        design = _design_with_acceptance_examples((example,))
-        assert validate_strategy_design_for_registration(design) is None
-
-    def test_close_scale_tolerance_above_the_proportional_ceiling_raises(self) -> None:
-        """tasks.md 2.1 / cross-agent Judgment Day round 1, finding B1's
-        own reproducer: `condition_tolerances={"close": 1.0}` against
-        `conditions={"close": 1.085}` is the exact abusive vector the
-        audit finding reproduced (ceiling ~= 0.0217, nowhere near 1.0)."""
-        example = AcceptanceExample(
-            example_id="ex1",
-            given="g",
-            expect="e",
-            conditions={"close": 1.085},
-            expected_long_signal=True,
-            condition_tolerances={"close": 1.0},
-        )
-        design = _design_with_acceptance_examples((example,))
-        with pytest.raises(AcceptanceExamplePolicyError, match="must not exceed"):
-            validate_strategy_design_for_registration(design)
-
-    def test_close_scale_tolerance_within_the_proportional_ceiling_is_accepted(self) -> None:
+    def test_undeclared_wide_tolerance_at_fx_scale_raises_r2_s2_regression(self) -> None:
+        """Spec scenario "Undeclared wide explicit tolerance rejected at
+        registration (R2-S2 regression)": `condition_tolerances=
+        {"close": 0.02}` against `conditions={"close": 1.085}`, no
+        `condition_scales` entry -- this is the EXACT vector R2-S2
+        measured passing registration and then VERIFYING a bar 100 pips
+        away."""
         example = AcceptanceExample(
             example_id="ex1",
             given="g",
@@ -684,6 +655,113 @@ class TestConditionToleranceCeiling:
             condition_tolerances={"close": 0.02},
         )
         design = _design_with_acceptance_examples((example,))
+        with pytest.raises(AcceptanceExamplePolicyError, match="must not exceed"):
+            validate_strategy_design_for_registration(design)
+
+    def test_declared_price_scale_still_enforces_the_strict_ceiling(self) -> None:
+        """Spec scenario "Declared price scale still enforces strict
+        ceiling": declaring `condition_scales={"close": "price"}` does
+        NOT relax the ceiling -- `0.02` still exceeds the ~0.2% price
+        ceiling (~0.00217, ~22 pips at 1.085)."""
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"close": 1.085},
+            expected_long_signal=True,
+            condition_tolerances={"close": 0.02},
+            condition_scales={"close": ConditionScale.PRICE},
+        )
+        design = _design_with_acceptance_examples((example,), schema_version=2)
+        with pytest.raises(AcceptanceExamplePolicyError, match="must not exceed"):
+            validate_strategy_design_for_registration(design)
+
+    def test_declared_indicator_scale_within_ceiling_accepted(self) -> None:
+        """Spec scenario "Declared indicator scale within ceiling
+        accepted": `condition_tolerances={"rsi_14": 0.9}`,
+        `condition_scales={"rsi_14": "indicator"}` for `rsi_14=70.0` --
+        within the flat 1.0 indicator ceiling."""
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"rsi_14": 70.0},
+            expected_long_signal=True,
+            condition_tolerances={"rsi_14": 0.9},
+            condition_scales={"rsi_14": ConditionScale.INDICATOR},
+        )
+        design = _design_with_acceptance_examples((example,), schema_version=2)
+        assert validate_strategy_design_for_registration(design) is None
+
+    def test_value_exceeding_the_indicator_ceiling_raises(self) -> None:
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"rsi": 27.0},
+            expected_long_signal=True,
+            condition_tolerances={"rsi": 1.5},
+            condition_scales={"rsi": ConditionScale.INDICATOR},
+        )
+        design = _design_with_acceptance_examples((example,), schema_version=2)
+        with pytest.raises(AcceptanceExamplePolicyError, match="must not exceed"):
+            validate_strategy_design_for_registration(design)
+
+    def test_value_exactly_at_the_indicator_ceiling_is_accepted(self) -> None:
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"rsi": 27.0},
+            expected_long_signal=True,
+            condition_tolerances={"rsi": 1.0},
+            condition_scales={"rsi": ConditionScale.INDICATOR},
+        )
+        design = _design_with_acceptance_examples((example,), schema_version=2)
+        assert validate_strategy_design_for_registration(design) is None
+
+    def test_zero_centered_scale_ceiling_is_flat_point_one(self) -> None:
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"macd_diff": 0.0},
+            expected_long_signal=True,
+            condition_tolerances={"macd_diff": 0.1},
+            condition_scales={"macd_diff": ConditionScale.ZERO_CENTERED},
+        )
+        design = _design_with_acceptance_examples((example,), schema_version=2)
+        assert validate_strategy_design_for_registration(design) is None
+
+    def test_zero_centered_scale_ceiling_rejects_above_point_one(self) -> None:
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"macd_diff": 0.0},
+            expected_long_signal=True,
+            condition_tolerances={"macd_diff": 0.11},
+            condition_scales={"macd_diff": ConditionScale.ZERO_CENTERED},
+        )
+        design = _design_with_acceptance_examples((example,), schema_version=2)
+        with pytest.raises(AcceptanceExamplePolicyError, match="must not exceed"):
+            validate_strategy_design_for_registration(design)
+
+    def test_declared_price_scale_has_no_absolute_outer_clamp(self) -> None:
+        """Design.md § "Decision 1": declared `price` has NO 1.0 outer
+        clamp -- 0.2% of a BTCUSD reading of 60000 is 120, well above
+        1.0, and that IS the declared semantic (an absolute clamp would
+        reintroduce the quote-unit accident R2-S2 closed)."""
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"close": 60000.0},
+            expected_long_signal=True,
+            condition_tolerances={"close": 110.0},
+            condition_scales={"close": ConditionScale.PRICE},
+        )
+        design = _design_with_acceptance_examples((example,), schema_version=2)
         assert validate_strategy_design_for_registration(design) is None
 
     def test_legitimate_tightening_value_below_the_ceiling_is_accepted(self) -> None:
@@ -704,8 +782,8 @@ class TestConditionToleranceCeiling:
         -- `_check_condition_tolerance_ceiling` already computes it
         (`_explicit_condition_tolerance_ceiling`) and previously
         discarded it, leaving an operator to reverse-engineer the
-        formula. `conditions={"rsi": 27.0}` -> ceiling
-        `clamp(0.02 * 27.0, ...) == 0.54`."""
+        formula. `conditions={"rsi": 27.0}`, UNDECLARED -> strict
+        price-grade ceiling `clamp(0.002 * 27.0, ...) == 0.054`."""
         example = AcceptanceExample(
             example_id="ex1",
             given="g",
@@ -715,8 +793,62 @@ class TestConditionToleranceCeiling:
             condition_tolerances={"rsi": 1000.0},
         )
         design = _design_with_acceptance_examples((example,))
-        with pytest.raises(AcceptanceExamplePolicyError, match=r"ceiling 0\.54"):
+        with pytest.raises(AcceptanceExamplePolicyError, match=r"ceiling 0\.054"):
             validate_strategy_design_for_registration(design)
+
+    def test_rejection_message_names_the_remedy(self) -> None:
+        """The rejection message must also name the remedy (declare
+        `condition_scales`) so an operator does not have to
+        reverse-engineer that the fix is a schema declaration."""
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"rsi": 27.0},
+            expected_long_signal=True,
+            condition_tolerances={"rsi": 1000.0},
+        )
+        design = _design_with_acceptance_examples((example,))
+        with pytest.raises(AcceptanceExamplePolicyError, match="condition_scales"):
+            validate_strategy_design_for_registration(design)
+
+
+class TestSchemaVersionRequiredWhenConditionScalesDeclared:
+    """Change `rtb-flow-condition-scale-declaration` (design.md §
+    "Decision 4.3"), tasks.md 2.10: `schema_version` must be `2` when any
+    `acceptance_example` declares `condition_scales`; `schema_version ==
+    2` WITHOUT any declared scales stays legal."""
+
+    def test_schema_version_1_with_declared_scales_raises(self) -> None:
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"rsi": 70.0},
+            expected_long_signal=True,
+            condition_tolerances={"rsi": 0.9},
+            condition_scales={"rsi": ConditionScale.INDICATOR},
+        )
+        design = _design_with_acceptance_examples((example,), schema_version=1)
+        with pytest.raises(AcceptanceExamplePolicyError, match="schema_version"):
+            validate_strategy_design_for_registration(design)
+
+    def test_schema_version_2_with_declared_scales_is_accepted(self) -> None:
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"rsi": 70.0},
+            expected_long_signal=True,
+            condition_tolerances={"rsi": 0.9},
+            condition_scales={"rsi": ConditionScale.INDICATOR},
+        )
+        design = _design_with_acceptance_examples((example,), schema_version=2)
+        assert validate_strategy_design_for_registration(design) is None
+
+    def test_schema_version_2_without_declared_scales_is_legal(self) -> None:
+        design = _design(schema_version=2)
+        assert validate_strategy_design_for_registration(design) is None
 
 
 class TestConditionToleranceCeilingStructuralIsUnaffected:

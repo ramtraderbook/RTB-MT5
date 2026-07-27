@@ -25,6 +25,7 @@ from rtb.flow.models import (
     AcceptanceExample,
     CapabilityDefinition,
     CapabilityTier,
+    ConditionScale,
     EvaluationTiming,
     ExecutionSettings,
     MarketSpec,
@@ -621,24 +622,107 @@ class TestFxScaleTolerancePlausibilityFixRound:
         self,
     ) -> None:
         """A design that KNOWS its own claim carries a wider precision
-        than the 0.1% default (R2-F item 2, design-round2.md § R2-F:
-        corrected from a stale "0.5% default" -- the shipped default has
-        been 0.1% since B2) states so explicitly, rather than the
-        module guessing wrong in either direction."""
+        than the 0.1% default states so explicitly, rather than the
+        module guessing wrong in either direction.
+
+        RE-PINNED (change `rtb-flow-condition-scale-declaration`, audit
+        finding R2-S2, CRITICAL): this test used to declare
+        `condition_tolerances={"close": 0.02}` and assert `VERIFIED` for
+        a bar 0.01 away -- exactly the R2-S2 vector (the retired flat 2%
+        factor granted ~217 pips at FX scale, 10x looser than its own
+        ~22-pip justification). `0.02` against `close=1.085` now fails
+        closed to the strict price-grade ceiling (`~0.00217`) regardless
+        of declaration -- see `TestUndeclaredExplicitToleranceFailsClosed
+        ToStrictPriceGrade` below for that exact regression pin. Here,
+        the "widen beyond default" demonstration is re-picked to a
+        tolerance that stays INSIDE the new strict price-grade ceiling
+        but still ABOVE the 0.1% default -- `0.002` sits between the
+        default window (`0.001085`) and the ceiling (`0.00217`)."""
+        example = _example(
+            conditions={"close": 1.085},
+            expected_long_signal=True,
+            condition_tolerances={"close": 0.002},
+        )
+        design = _design(acceptance_examples=(example,))
+        # 0.0018 away -- would NOT match at the 0.1% default (0.001085 <
+        # 0.0018), but DOES match once the design explicitly states it
+        # means +/-0.002 by "around 1.085" (still under the new strict
+        # price-grade ceiling of ~0.00217, so no clamping occurs).
+        records = (_record(conditions={"close": 1.0868}, signal=SignalDecision.LONG),)
+
+        evaluation = evaluate_semantics(design, records)
+
+        assert evaluation.example_verdicts["ex1"] is ExampleVerdict.VERIFIED
+
+
+class TestConditionScaleDeclarationEnforcement:
+    """Change `rtb-flow-condition-scale-declaration` (design.md §
+    "Decision 2", spec § "Semantic Evaluator Clamps Explicit Tolerance by
+    Declared Scale"): pins the three spec scenarios for
+    `evaluate_semantics()`'s scale-keyed clamp directly."""
+
+    def test_undeclared_explicit_tolerance_cannot_verify_a_hundred_pip_miss(self) -> None:
+        """R2-S2 regression, spec scenario "Undeclared explicit tolerance
+        cannot verify a 100-pip miss": `condition_tolerances={"close":
+        0.02}`, no `condition_scales` entry, `close=1.085` vs a bar at
+        `close=1.095` (0.01 away, 100 pips) -- this is the EXACT vector
+        R2-S2 measured passing registration and then VERIFYING. Must no
+        longer verify, and the design-wide outcome must not be
+        VERIFIED."""
         example = _example(
             conditions={"close": 1.085},
             expected_long_signal=True,
             condition_tolerances={"close": 0.02},
         )
         design = _design(acceptance_examples=(example,))
-        # 0.01 away -- would NOT match at the 0.1% default (see the
-        # vector test above), but DOES match once the design explicitly
-        # states it means +/-0.02 by "around 1.085".
         records = (_record(conditions={"close": 1.095}, signal=SignalDecision.LONG),)
 
         evaluation = evaluate_semantics(design, records)
 
+        assert evaluation.example_verdicts["ex1"] is not ExampleVerdict.VERIFIED
+        assert evaluation.outcome is not SemanticOutcome.VERIFIED
+
+    def test_declared_price_scale_still_caps_at_the_price_ceiling(self) -> None:
+        """Spec scenario "Declared price scale still caps at price
+        ceiling": declaring `condition_scales={"close": "price"}` does
+        not relax the ceiling -- same inputs as above, still not
+        verified (declared `price` and undeclared use the identical
+        formula for a reading this small; only the outer clamp differs,
+        which never engages at FX scale)."""
+        example = _example(
+            conditions={"close": 1.085},
+            expected_long_signal=True,
+            condition_tolerances={"close": 0.02},
+            condition_scales={"close": ConditionScale.PRICE},
+        )
+        design = _design(acceptance_examples=(example,))
+        records = (_record(conditions={"close": 1.095}, signal=SignalDecision.LONG),)
+
+        evaluation = evaluate_semantics(design, records)
+
+        assert evaluation.example_verdicts["ex1"] is not ExampleVerdict.VERIFIED
+        assert evaluation.outcome is not SemanticOutcome.VERIFIED
+
+    def test_declared_indicator_scale_verifies_within_one_oscillator_unit(self) -> None:
+        """Spec scenario "Declared indicator scale verifies within one
+        oscillator unit": `condition_tolerances={"rsi_14": 0.9}`,
+        `condition_scales={"rsi_14": "indicator"}` for `rsi_14=70.0`, a
+        bar at `rsi_14=70.8` (0.8 away) -- verified. This is the exact
+        legitimate use case the undeclared fail-closed rule above forces
+        an author to state explicitly."""
+        example = _example(
+            conditions={"rsi_14": 70.0},
+            expected_long_signal=True,
+            condition_tolerances={"rsi_14": 0.9},
+            condition_scales={"rsi_14": ConditionScale.INDICATOR},
+        )
+        design = _design(acceptance_examples=(example,))
+        records = (_record(conditions={"rsi_14": 70.8}, signal=SignalDecision.LONG),)
+
+        evaluation = evaluate_semantics(design, records)
+
         assert evaluation.example_verdicts["ex1"] is ExampleVerdict.VERIFIED
+        assert evaluation.outcome is SemanticOutcome.VERIFIED
 
     def test_explicit_condition_tolerance_overrides_the_default_to_require_tighter_precision(
         self,
@@ -705,32 +789,31 @@ class TestExplicitConditionToleranceIsClampedToTheCeiling:
     reading. Cross-agent Judgment Day round 1, finding B1 (design.md §
     "B1 + B2") then replaced F6's own flat ceiling (`_CONDITION_
     MAXIMUM_TOLERANCE`, 1.0, applied uniformly regardless of the reading
-    it bounds) with a per-key PROPORTIONAL one (`_CONDITION_MAX_
-    RELATIVE_TOLERANCE`, 2% of the reading, still capped at 1.0) --
-    UPDATING this class's own vectors, which previously relied on the
-    flat 1.0 ceiling being constructible against an RSI expectation of
-    27.0 (now only `~0.54` there -- CORRECTED, design-round3.md § R3-6,
-    item 7: this used to say construction rejects 1.0 for that reading;
-    R2-B, design-round2.md § R2-B, moved the ceiling check OUT of
-    `models.py`'s shape layer entirely, so construction alone now
-    ACCEPTS it -- see `test_flow_models.py`'s
+    it bounds) with a per-key PROPORTIONAL one, later RETIRED (change
+    `rtb-flow-condition-scale-declaration`, audit finding R2-S2) in
+    favor of a ceiling keyed to the DECLARED `ConditionScale` -- an
+    UNDECLARED RSI-style reading of 27.0 now fails closed to the strict
+    `price`-grade ceiling (`~0.054`), not the retired flat-2% factor's
+    `~0.54`. R2-B (design-round2.md § R2-B) moved the ceiling check OUT
+    of `models.py`'s shape layer entirely, so construction alone
+    ACCEPTS any value -- see `test_flow_models.py`'s
     `TestAcceptanceExampleConditionToleranceCeiling`, which PINS exactly
     that; `test_flow_validator.py`'s `TestConditionToleranceCeiling` now
-    owns the REJECTION tests, at the authoring/registration boundary).
+    owns the REJECTION tests, at the authoring/registration boundary.
     `rtb.flow.semantics._condition_matches()` is a PURE function any
     caller may feed directly, so it independently clamps to the same
-    proportional ceiling rather than trusting that shape gate alone."""
+    scale-keyed ceiling rather than trusting that shape gate alone."""
 
     def test_widening_tolerance_at_the_ceiling_does_not_let_a_wrong_reading_match(self) -> None:
-        """Concrete audit vector, UPDATED to respect `models.py`'s new
-        proportional ceiling so the example still constructs:
-        `condition_tolerances` set to exactly the ceiling for an RSI
-        expectation of 27.0 (`clamp(0.02 * 27.0, ...) == 0.54`, not the
-        superseded flat `1.0`) must NOT match an actual reading of 85.0
-        (58 away, far outside even the full ceiling) -- before the F6
-        fix, an unclamped explicit value (e.g. 1000.0) matched this
-        vector and the design would reach `VERIFIED`/mint on evidence
-        that never supported the claim."""
+        """Concrete audit vector, RE-PINNED (change `rtb-flow-condition-
+        scale-declaration`, audit finding R2-S2): `condition_tolerances`
+        set ABOVE the current UNDECLARED strict price-grade ceiling for
+        an RSI expectation of 27.0 (`clamp(0.002 * 27.0, ...) == 0.054`,
+        clamping the declared `0.54` down) must NOT match an actual
+        reading of 85.0 (58 away, far outside even the retired flat
+        `1.0` ceiling) -- before the F6 fix, an unclamped explicit value
+        (e.g. 1000.0) matched this vector and the design would reach
+        `VERIFIED`/mint on evidence that never supported the claim."""
         example = _example(
             conditions={"rsi": 27.0},
             expected_long_signal=True,
@@ -808,20 +891,46 @@ class TestConditionMatchesDirectUnit:
         `models.py` entirely, so the gate this call actually bypasses is
         `validator.validate_strategy_design_for_registration()`, never a
         `models.py` shape validator):
-        `explicit_tolerance=1.0` against `expected=1.085` is
-        clamped to that reading's own proportional ceiling
-        (`clamp(0.02 * 1.085, ...) ~= 0.0217`), so `actual=2.05` (0.965
+        `explicit_tolerance=1.0` against `expected=1.085`, no `scale`
+        (undeclared), is clamped to that reading's strict price-grade
+        ceiling -- RE-PINNED (change `rtb-flow-condition-scale-
+        declaration`, audit finding R2-S2) from the retired flat 2%
+        factor's `clamp(0.02 * 1.085, ...) ~= 0.0217` to the corrected
+        `clamp(0.002 * 1.085, ...) ~= 0.00217` -- so `actual=2.05` (0.965
         away) still does not match, even though the CALLER supplied a
-        raw tolerance value `models.py` would have rejected outright."""
+        raw tolerance value the registration gate would have rejected
+        outright."""
         assert _condition_matches(2.05, 1.085, explicit_tolerance=1.0) is False
 
-    def test_rsi_scale_explicit_tolerance_still_usable(self) -> None:
-        """Control: an oscillator-scale explicit tolerance (0.5 against
-        an RSI expectation of 27.0, well under that reading's own
-        proportional ceiling of `clamp(0.02 * 27.0, ...) == 0.54`) still
-        matches a reading 0.4 away -- the proportional model does not
-        make legitimate oscillator-scale precision unusable."""
-        assert _condition_matches(27.4, 27.0, explicit_tolerance=0.5) is True
+    def test_undeclared_rsi_scale_explicit_tolerance_now_fails_closed(self) -> None:
+        """RE-PINNED (change `rtb-flow-condition-scale-declaration`,
+        audit finding R2-S2): this test used to be named `..._still_
+        usable` and pass `explicit_tolerance=0.5` UNDECLARED against
+        `expected=27.0`, asserting a match 0.4 away -- legal under the
+        retired flat 2% factor (`clamp(0.02 * 27.0, ...) == 0.54`, well
+        above 0.4). An UNDECLARED key now fails closed to the strict
+        `price`-grade ceiling regardless of the reading's own
+        neighbourhood (`clamp(0.002 * 27.0, ...) == 0.054`, BELOW 0.4) --
+        the whole reason `ConditionScale.INDICATOR` exists is to let a
+        design state explicitly that a reading is oscillator-scale
+        rather than price-scale; see the sibling test below for the
+        now-required declared form."""
+        assert _condition_matches(27.4, 27.0, explicit_tolerance=0.5) is False
+
+    def test_declared_indicator_scale_explicit_tolerance_still_usable(self) -> None:
+        """Control, using the NEW declared form: an oscillator-scale
+        explicit tolerance (0.5 against an RSI expectation of 27.0,
+        under the flat `_INDICATOR_SCALE_CEILING = 1.0`) still matches a
+        reading 0.4 away once the caller declares `scale=ConditionScale.
+        INDICATOR` -- the scale-keyed model does not make legitimate
+        oscillator-scale precision unusable, it just requires stating
+        which scale kind the reading lives on."""
+        assert (
+            _condition_matches(
+                27.4, 27.0, explicit_tolerance=0.5, scale=ConditionScale.INDICATOR
+            )
+            is True
+        )
 
 
 class TestConditionMatchesNearZeroFallbackCeiling:
@@ -845,7 +954,10 @@ class TestConditionMatchesNearZeroFallbackCeiling:
     def test_fx_scale_ceiling_is_untouched_by_the_fallback(self) -> None:
         """R2-C must not reopen B1: at FX scale (1.085, well above
         `_ZERO_SCALE_THRESHOLD`), the ceiling stays the ordinary
-        proportional ~0.0217 -- an explicit `1.0` (the original B1
+        undeclared strict price-grade ceiling -- RE-PINNED (change
+        `rtb-flow-condition-scale-declaration`, audit finding R2-S2) from
+        `~0.0217` (the retired flat 2% factor) to `~0.00217` (the
+        corrected 0.2% factor) -- an explicit `1.0` (the original B1
         exploit) is still clamped down, not granted the near-zero
         fallback."""
         assert _condition_matches(2.05, 1.085, explicit_tolerance=1.0) is False
@@ -881,7 +993,20 @@ class TestValidatorSemanticsConditionToleranceConstantsStayInSync:
     is UPDATED to compare `validator` against `semantics`, the two
     modules that now actually own a copy each, rather than adding a
     now-meaningless assertion to `test_flow_models.py` for constants
-    that module no longer has."""
+    that module no longer has.
+
+    EXTENDED (change `rtb-flow-condition-scale-declaration`, tasks.md
+    2.16): constant equality alone pins the NUMBERS but not the BRANCH
+    STRUCTURE that picks between them -- a hand-edit that, say, swapped
+    which branch reads `_INDICATOR_SCALE_CEILING` vs
+    `_PRICE_SCALE_MAX_RELATIVE_TOLERANCE` in one module but not the
+    other would pass a constants-only check while silently disagreeing
+    with the sibling module at every call. A functional sweep over
+    `_explicit_condition_tolerance_ceiling()` itself, across every
+    `ConditionScale` (plus undeclared) and a representative spread of
+    `expected` values (including `0.0`, spanning the near-zero fallback
+    threshold; FX, indicator, and large-magnitude scales), is strictly
+    stronger."""
 
     def test_constants_are_numerically_identical_across_modules(self) -> None:
         from rtb.flow import semantics as semantics_module
@@ -892,8 +1017,12 @@ class TestValidatorSemanticsConditionToleranceConstantsStayInSync:
             == semantics_module._CONDITION_ABSOLUTE_TOLERANCE
         )
         assert (
-            validator_module._CONDITION_MAX_RELATIVE_TOLERANCE
-            == semantics_module._CONDITION_MAX_RELATIVE_TOLERANCE
+            validator_module._PRICE_SCALE_MAX_RELATIVE_TOLERANCE
+            == semantics_module._PRICE_SCALE_MAX_RELATIVE_TOLERANCE
+        )
+        assert (
+            validator_module._INDICATOR_SCALE_CEILING
+            == semantics_module._INDICATOR_SCALE_CEILING
         )
         assert (
             validator_module._CONDITION_MAXIMUM_TOLERANCE
@@ -907,3 +1036,98 @@ class TestValidatorSemanticsConditionToleranceConstantsStayInSync:
             validator_module._ZERO_SCALE_THRESHOLD == semantics_module._ZERO_SCALE_THRESHOLD
         )
         assert validator_module._ZERO_SCALE_CEILING == semantics_module._ZERO_SCALE_CEILING
+
+    def test_ceiling_function_agrees_across_every_scale_kind_and_expected_value(self) -> None:
+        """Tasks.md 2.16: functional sweep, stronger than constant
+        equality alone -- pins the BRANCH STRUCTURE, not just the raw
+        numbers each branch reads."""
+        from rtb.flow import semantics as semantics_module
+        from rtb.flow import validator as validator_module
+
+        scales = (
+            None,
+            ConditionScale.PRICE,
+            ConditionScale.INDICATOR,
+            ConditionScale.ZERO_CENTERED,
+        )
+        expected_values = (0.0, 1e-4, 0.5, 1.085, 27.0, 70.0, 150.25, 2000.0, 60000.0)
+        for scale in scales:
+            for expected in expected_values:
+                validator_ceiling = validator_module._explicit_condition_tolerance_ceiling(
+                    expected, scale=scale
+                )
+                semantics_ceiling = semantics_module._explicit_condition_tolerance_ceiling(
+                    expected, scale=scale
+                )
+                assert validator_ceiling == semantics_ceiling, (scale, expected)
+
+
+class TestNoNewRefutedMonotonicity:
+    """Change `rtb-flow-condition-scale-declaration` (design.md §
+    "Decision 5"): tasks.md 2.17 -- `verify_semantic`/`freeze_and_mint`
+    (`verification.py:787,917`) re-run `evaluate_semantics()` against a
+    design LOADED FROM STORAGE (`StrategyDesign.model_validate_json`),
+    so an already-registered design that relied on the retired, wider
+    ceiling meets the STRICTER one at every future re-verification.
+    Monotonicity argument: a stricter clamp can only ever SHRINK the
+    matching-bar set (never grow it), and `ExampleVerdict.REFUTED`
+    requires a MATCHING bar that contradicts the expectation -- a
+    subset of the old matches cannot contain a contradicting bar the
+    superset itself lacked. The only legal transitions are `VERIFIED ->
+    NOT_OBSERVED` (design's overall outcome becomes `INCONCLUSIVE`) and
+    `REFUTED -> NOT_OBSERVED`; `* -> REFUTED` never happens as a result
+    of this change alone."""
+
+    def test_previously_verified_design_never_becomes_refuted_under_the_new_ceiling(self) -> None:
+        """A design registered under the OLD flat-2% regime with
+        `condition_tolerances={"close": 0.02}`, UNDECLARED scale (no
+        `condition_scales` -- exactly what every pre-change stored
+        `design_json` row looks like), and an observed bar 0.01 away
+        (100 pips) that AGREES with the expectation used to reach
+        `VERIFIED`. Re-evaluating the SAME design/bar pair with the new
+        scale-keyed clamp (this module's current `evaluate_semantics`)
+        must land on `NOT_OBSERVED`/`INCONCLUSIVE` -- the bar no longer
+        matches at all -- and must NEVER land on `REFUTED`."""
+        example = _example(
+            conditions={"close": 1.085},
+            expected_long_signal=True,
+            condition_tolerances={"close": 0.02},
+        )
+        design = _design(acceptance_examples=(example,))
+        agreeing_bar_that_matched_under_the_old_ceiling = _record(
+            conditions={"close": 1.095}, signal=SignalDecision.LONG
+        )
+
+        evaluation = evaluate_semantics(
+            design, (agreeing_bar_that_matched_under_the_old_ceiling,)
+        )
+
+        assert evaluation.example_verdicts["ex1"] is not ExampleVerdict.REFUTED
+        assert evaluation.outcome is not SemanticOutcome.REFUTED
+        assert evaluation.example_verdicts["ex1"] is ExampleVerdict.NOT_OBSERVED
+        assert evaluation.outcome is SemanticOutcome.INCONCLUSIVE
+
+    def test_previously_refuted_design_moves_toward_not_observed_never_wrongly_verified(
+        self,
+    ) -> None:
+        """Control, the other direction: a bar that CONTRADICTED the
+        expectation and matched under the OLD ceiling (`REFUTED`) simply
+        stops matching at all under the new stricter one -- transitions
+        to `NOT_OBSERVED`, never silently becomes (or stays) `VERIFIED`
+        on evidence that no longer supports it."""
+        example = _example(
+            conditions={"close": 1.085},
+            expected_long_signal=True,
+            condition_tolerances={"close": 0.02},
+        )
+        design = _design(acceptance_examples=(example,))
+        contradicting_bar_that_matched_under_the_old_ceiling = _record(
+            conditions={"close": 1.095}, signal=SignalDecision.SHORT
+        )
+
+        evaluation = evaluate_semantics(
+            design, (contradicting_bar_that_matched_under_the_old_ceiling,)
+        )
+
+        assert evaluation.example_verdicts["ex1"] is ExampleVerdict.NOT_OBSERVED
+        assert evaluation.outcome is not SemanticOutcome.VERIFIED

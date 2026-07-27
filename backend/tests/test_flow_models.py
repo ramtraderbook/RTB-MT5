@@ -144,8 +144,16 @@ class TestGrandfatheredDesignsSurviveReadBack:
     def test_out_of_scale_condition_tolerance_survives_json_round_trip(self) -> None:
         """B1 (design.md § "B1 + B2"): `condition_tolerances={"close":
         0.5}` against `conditions={"close": 1.085}` is legal under the
-        PRE-round-1 flat 1.0 ceiling (0.5 <= 1.0) but exceeds round 1's
-        own tightened proportional ceiling (~0.0217) by ~23x."""
+        PRE-round-1 flat 1.0 ceiling (0.5 <= 1.0) and exceeded round 1's
+        own tightened flat-2% proportional ceiling (~0.0217) by ~23x.
+        RE-PINNED (change `rtb-flow-condition-scale-declaration`, audit
+        finding R2-S2, tasks.md 2.19): that flat-2% ceiling is itself
+        retired -- the CURRENT undeclared/strict-price ceiling is
+        ~0.00217 (0.2%, not 2%), so `0.5` now exceeds it by ~230x. Either
+        way, this class's own point is unaffected: the SHAPE layer
+        (`models.py`) never enforced this ceiling at all -- only
+        `rtb.flow.validator.validate_strategy_design_for_registration()`
+        does, and only at first registration."""
         design = _valid_design(
             acceptance_examples=(
                 AcceptanceExample(
@@ -789,8 +797,9 @@ class TestAcceptanceExampleConditionTolerancesExtension:
 class TestAcceptanceExampleConditionToleranceCeiling:
     """Audit finding F6 (Judgment Day round 2) / cross-agent Judgment Day
     round 1, finding B1 (design.md § "B1 + B2"): a `condition_tolerances`
-    value must not exceed a PROPORTIONAL ceiling computed from that
-    key's own `conditions[key]` magnitude.
+    value must not exceed a ceiling computed from that key's own
+    DECLARED scale kind (change `rtb-flow-condition-scale-declaration`)
+    or, undeclared, its strict price-grade fallback.
 
     R2-B (CRITICAL, design-round2.md § R2-B) moved this ceiling check OUT
     of `AcceptanceExample`'s own `model_validator` (this shape layer) and
@@ -807,9 +816,12 @@ class TestAcceptanceExampleConditionToleranceCeiling:
         """R2-B: construction alone must NOT reject this -- only
         `validate_strategy_design_for_registration()` does, and only at
         the authoring/registration boundary, never on read-back. `1000.0`
-        is far above the proportional ceiling for `conditions={"rsi":
-        27.0}` (`clamp(0.02 * 27.0, ...) == 0.54`) under either the old
-        flat (1.0) or the new proportional ceiling -- construction must
+        is far above the ceiling for `conditions={"rsi": 27.0}`
+        UNDECLARED (`clamp(0.002 * 27.0, ...) == 0.054`, RE-PINNED for
+        change `rtb-flow-condition-scale-declaration`, audit finding
+        R2-S2 -- was `clamp(0.02 * 27.0, ...) == 0.54` under the retired
+        flat 2% factor) under either the old flat `1.0`, the retired flat
+        2%, or the current scale-keyed ceiling -- construction must
         still succeed regardless."""
         example = AcceptanceExample(
             example_id="ex1",
@@ -825,10 +837,13 @@ class TestAcceptanceExampleConditionToleranceCeiling:
         self,
     ) -> None:
         """R2-B: the exact reproduced FX-scale exploit (`condition_
-        tolerances={"close": 1.0}` against `conditions={"close": 1.085}`,
-        `~46x` the `0.0217` proportional ceiling) must still CONSTRUCT --
-        the shape layer no longer bounds it at all; `validate_strategy_
-        design_for_registration()` is the only gate now."""
+        tolerances={"close": 1.0}` against `conditions={"close": 1.085}`)
+        must still CONSTRUCT -- the shape layer no longer bounds it at
+        all; `validate_strategy_design_for_registration()` is the only
+        gate now. RE-PINNED (change `rtb-flow-condition-scale-
+        declaration`, audit finding R2-S2): `1.0` is `~46x` the retired
+        flat-2% ceiling (`~0.0217`) and `~460x` the CURRENT undeclared
+        strict-price-grade ceiling (`~0.00217`)."""
         example = AcceptanceExample(
             example_id="ex1",
             given="g",
