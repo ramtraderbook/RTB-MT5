@@ -959,6 +959,92 @@ class TestAcceptanceExampleConditionScales:
         }
 
 
+class TestExplicitDomainConditionScaleMembers:
+    """Change `rtb-flow-indicator-domain-declaration` (design.md §
+    "Decision 2 (P0-1)"), tasks.md 5.1: `PERCENT_0_100`, `UNIT_INTERVAL`,
+    `CORRELATION` are ADDITIVE values of the already-v2-gated `condition_
+    scales` field -- shape-layer construction accepts them exactly like
+    every other `ConditionScale` member, with no new validator (the
+    subset-of-`conditions` rule already covers them, unchanged)."""
+
+    def test_all_three_explicit_domain_members_are_accepted(self) -> None:
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"rsi_14": 70.0, "stoch_k": 0.72, "corr_20": 0.85},
+            expected_long_signal=True,
+            condition_scales={
+                "rsi_14": ConditionScale.PERCENT_0_100,
+                "stoch_k": ConditionScale.UNIT_INTERVAL,
+                "corr_20": ConditionScale.CORRELATION,
+            },
+        )
+        assert example.condition_scales == {
+            "rsi_14": ConditionScale.PERCENT_0_100,
+            "stoch_k": ConditionScale.UNIT_INTERVAL,
+            "corr_20": ConditionScale.CORRELATION,
+        }
+
+    def test_explicit_domain_members_round_trip_through_json(self) -> None:
+        """Task 5.1: the three new members construct and round-trip
+        through `model_validate_json()` -- ordinary construction, not
+        yet a "grandfathered read-back" concern (they are new, never
+        legacy), but round-tripping through JSON pins the `StrEnum`
+        VALUE (not just the Python identity) survives serialization."""
+        design = _valid_design(
+            acceptance_examples=(
+                AcceptanceExample(
+                    example_id="ex1",
+                    given="g",
+                    expect="e",
+                    conditions={"rsi_14": 70.0, "stoch_k": 0.72, "corr_20": 0.85},
+                    expected_long_signal=True,
+                    condition_scales={
+                        "rsi_14": ConditionScale.PERCENT_0_100,
+                        "stoch_k": ConditionScale.UNIT_INTERVAL,
+                        "corr_20": ConditionScale.CORRELATION,
+                    },
+                ),
+            ),
+            schema_version=2,
+        )
+        rebuilt = StrategyDesign.model_validate_json(design.model_dump_json())
+        assert rebuilt == design
+        assert rebuilt.acceptance_examples[0].condition_scales == {
+            "rsi_14": ConditionScale.PERCENT_0_100,
+            "stoch_k": ConditionScale.UNIT_INTERVAL,
+            "corr_20": ConditionScale.CORRELATION,
+        }
+
+    def test_legacy_indicator_value_still_constructs_and_round_trips(self) -> None:
+        """Spec scenario "Legacy indicator value still constructs":
+        `condition_scales={"rsi_14": "indicator"}` remains a legal,
+        constructible value FOREVER (R2-B lesson) -- read via ordinary
+        construction AND via `StrategyDesign.model_validate_json()`,
+        simulating a design ALREADY persisted with this exact shape."""
+        design = _valid_design(
+            acceptance_examples=(
+                AcceptanceExample(
+                    example_id="ex1",
+                    given="g",
+                    expect="e",
+                    conditions={"rsi_14": 70.0},
+                    expected_long_signal=True,
+                    condition_scales={"rsi_14": ConditionScale.INDICATOR},
+                ),
+            ),
+            schema_version=2,
+        )
+        stored_json = design.model_dump_json()
+        assert "indicator" in stored_json
+        rebuilt = StrategyDesign.model_validate_json(stored_json)
+        assert rebuilt == design
+        assert rebuilt.acceptance_examples[0].condition_scales == {
+            "rsi_14": ConditionScale.INDICATOR
+        }
+
+
 class TestLegacyDesignsSurviveReadBackWithoutConditionScales:
     """Change `rtb-flow-condition-scale-declaration`, Slice A, task 1.4:
     every `strategy_designs` row persisted BEFORE this change has no

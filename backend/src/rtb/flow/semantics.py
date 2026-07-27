@@ -155,8 +155,10 @@ _CONDITION_MAXIMUM_TOLERANCE = 1.0
 # (`_PRICE_SCALE_MAX_RELATIVE_TOLERANCE` below: 0.002 * 1.085 == 0.00217,
 # the intended ~22 pips, not the 10x-looser 217 pips the old flat 2%
 # factor actually delivered); `indicator` gets a FLAT one-unit ceiling
-# (`_INDICATOR_SCALE_CEILING` below) instead of a relative one, since
-# "about one oscillator unit" does not scale with the reading; an
+# (the retired `_INDICATOR_SCALE_CEILING`, see change `rtb-flow-
+# indicator-domain-declaration` below for why it was later replaced by a
+# codebase-owned domain table) instead of a relative one, since "about
+# one oscillator unit" does not scale with the reading; an
 # UNDECLARED key fails CLOSED to the strict `price`-grade ceiling
 # (`_explicit_condition_tolerance_ceiling()` below), so a design that
 # never declares `condition_scales` at all gets exactly the ~22-pip
@@ -178,15 +180,60 @@ _PRICE_SCALE_MAX_RELATIVE_TOLERANCE = 0.002  # 0.2% -- verified: EURUSD
 # construction (the R2-S2 lesson: never pick a fixed relative factor by
 # eyeballing a single instrument's pip size).
 
-# `indicator` scale (change `rtb-flow-condition-scale-declaration`,
-# design.md § "Decision 1"): a FLAT ceiling, not a proportional one --
-# "about one oscillator unit" does not scale with the reading itself
-# (RSI 27.0 and RSI 70.0 both mean the same absolute one-unit
-# precision), and expressing it relatively would reintroduce the exact
-# magnitude-guessing failure mode R2-S2 exists to close. At RSI 27.0
-# this ceiling is 1.0/27.0 = 3.70% relative; at RSI 70.0, 1.43% --
-# deliberately NOT expressed that way.
-_INDICATOR_SCALE_CEILING = 1.0
+# RETIRED (change `rtb-flow-indicator-domain-declaration`, resolving
+# Judgment Day escalated finding P0-1, proposal.md): `indicator` used a
+# FLAT ceiling that never consulted the reading -- "about one oscillator
+# unit" is correct ONLY for the 0-100 family (RSI/Stochastic/MFI/
+# Williams %R) the constant was designed around, but an HONEST `indicator`
+# declaration on any OTHER bounded family (a normalised 0-1 stochastic, a
+# `[-1, 1]` correlation) bought a window wider than the reading's ENTIRE
+# range -- a 0.72 reading with `condition_tolerances={"stoch": 1.0}` got
+# `[-0.28, 1.72]`, matching every possible value, so the condition
+# asserted nothing. The judges split CRITICAL/WARNING on severity, which
+# is why it escalated rather than being decided by tightening a number.
+#
+# Replaced below by a DOMAIN table the codebase owns (never the author):
+# an author selects a MEMBER (`percent_0_100`, `unit_interval`,
+# `correlation`), and the ceiling is DERIVED from that member's fixed
+# domain, never hand-picked per member. `indicator` itself becomes
+# LEGACY (`models.py`'s own `ConditionScale` docstring) -- still a legal,
+# constructible enum value forever (R2-B read-back lesson), but it now
+# falls through to the SAME fail-closed strict `price`-grade ceiling an
+# undeclared key receives (see the fallback branch of `_explicit_
+# condition_tolerance_ceiling()` below), which is NEVER LOOSER than the
+# retired flat `1.0` -- strictly stricter below `|expected| == 500`,
+# equal to it at and above that threshold (see that branch's own comment
+# for the corrected wording and the verified numbers) -- and can
+# therefore only ever shrink a match set, never grow it.
+
+# Bounded-domain scale kinds (change `rtb-flow-indicator-domain-
+# declaration`, design.md § "2.1 The domain table"): the DOMAIN is owned
+# by the codebase, not the author -- an author picks a MEMBER, never a
+# `(lo, hi)` pair, closing the circularity a free-form `condition_ranges`
+# map would reopen (a ceiling the author sets is not a ceiling). The
+# ceiling for a bounded-domain member is `_BOUNDED_DOMAIN_CEILING_
+# FRACTION` (1%) of the domain's WIDTH, further clamped so the two-sided
+# acceptance window `[expected - tau, expected + tau]` stays INSIDE the
+# domain (the "window containment" term, `_explicit_condition_tolerance_
+# ceiling()` below) -- a derived width term alone would still let a 0-1
+# reading MISdeclared as `percent_0_100` buy the full `1.0` width.
+# `percent_0_100` reproduces the retired flat `_INDICATOR_SCALE_CEILING`
+# (1.0) EXACTLY for the family it was designed around -- a re-derivation
+# of the intended behaviour, not a re-tuning of it -- and the other two
+# members are DERIVED by the identical formula rather than hand-picked:
+#
+#   | Member          | Domain     | Width | 1% of width |
+#   |-----------------|------------|-------|-------------|
+#   | percent_0_100   | [0, 100]   | 100.0 | 1.0         |
+#   | unit_interval    | [0, 1]     | 1.0   | 0.01        |
+#   | correlation      | [-1, 1]    | 2.0   | 0.02        |
+_BOUNDED_DOMAIN_CEILING_FRACTION = 0.01  # 1% of the declared domain's WIDTH
+
+_CONDITION_SCALE_DOMAINS: Mapping[ConditionScale, tuple[float, float]] = {
+    ConditionScale.PERCENT_0_100: (0.0, 100.0),
+    ConditionScale.UNIT_INTERVAL: (0.0, 1.0),
+    ConditionScale.CORRELATION: (-1.0, 1.0),
+}
 
 # R2-C (WARNING, design-round2.md § R2-C): the plain proportional
 # formula is undefined AT zero -- a zero-centred reading (a MACD
@@ -293,9 +340,39 @@ def _explicit_condition_tolerance_ceiling(
     EXACTLY -- an automated drift guard
     (`test_flow_semantics.py`'s `TestValidatorSemanticsConditionTolerance
     ConstantsStayInSync`) proves both the constants and this function's
-    branch structure stay numerically identical across both modules."""
-    if scale is ConditionScale.INDICATOR:
-        return _INDICATOR_SCALE_CEILING
+    branch structure stay numerically identical across both modules.
+
+    UPDATED (change `rtb-flow-indicator-domain-declaration`, design.md §
+    "2.2 The ceiling formula", resolving Judgment Day escalated finding
+    P0-1): a bounded-domain member (`percent_0_100`, `unit_interval`,
+    `correlation`) is keyed to a codebase-owned domain, never a flat
+    per-member constant -- the ceiling is the smaller of 1% of the
+    domain's width and the distance from `expected` to each domain
+    boundary (window containment), floored at the module's absolute
+    tolerance. The LEGACY `indicator` kind is deliberately absent from
+    this branch and falls through to the SAME fail-closed path as
+    `scale is None` at the bottom -- see that branch's own comment."""
+    if scale in _CONDITION_SCALE_DOMAINS:
+        lo, hi = _CONDITION_SCALE_DOMAINS[scale]
+        # Width term: 1% of the DECLARED domain's width, codebase-owned
+        # -- an author cannot widen this by declaring a different domain,
+        # only by selecting a different (still codebase-owned) member.
+        # Containment terms: keep the two-sided acceptance window
+        # `[expected - tau, expected + tau]` INSIDE the declared domain --
+        # a width term alone would still let a reading MISdeclared onto a
+        # wider domain (e.g. a 0-1 stochastic declared `percent_0_100`)
+        # buy the full width-term ceiling (design.md § "Window
+        # containment"). This is NOT the refuted magnitude heuristic:
+        # magnitude never GUESSES the scale here, it only measures the
+        # distance to a boundary the author explicitly declared.
+        return max(
+            _CONDITION_ABSOLUTE_TOLERANCE,
+            min(
+                _BOUNDED_DOMAIN_CEILING_FRACTION * (hi - lo),
+                expected - lo,
+                hi - expected,
+            ),
+        )
     if scale is ConditionScale.ZERO_CENTERED:
         # Reuses R2-C's near-zero fallback ceiling VERBATIM -- see that
         # constant's own comment above for why declared `zero_centered`
@@ -314,11 +391,26 @@ def _explicit_condition_tolerance_ceiling(
         return max(
             _CONDITION_ABSOLUTE_TOLERANCE, _PRICE_SCALE_MAX_RELATIVE_TOLERANCE * abs(expected)
         )
-    # `scale is None` -- UNDECLARED: fail closed to the strict
-    # `price`-grade ceiling (R2-S2's fix), keeping the R2-C near-zero
-    # fallback AND the `_CONDITION_MAXIMUM_TOLERANCE` outer clamp
-    # unchanged -- an undeclared key must be the strictest plausible
-    # reading, since the author never stated which scale it lives on.
+    # `scale is None` (UNDECLARED) OR the LEGACY `ConditionScale.
+    # INDICATOR` (change `rtb-flow-indicator-domain-declaration`, design.
+    # md § "2.3 `indicator` becomes LEGACY"): both fail closed to the
+    # strict `price`-grade ceiling (R2-S2's fix), keeping the R2-C
+    # near-zero fallback AND the `_CONDITION_MAXIMUM_TOLERANCE` outer
+    # clamp unchanged. The evaluator must NOT reject `indicator` outright
+    # (that would brick an already-registered design on read-back, the
+    # R2-B lesson) -- routing it through the strictest plausible branch
+    # instead is always SAFE: this ceiling is NEVER LOOSER than the
+    # retired flat `1.0`. CORRECTED (fix round 1, bounded review -- the
+    # previous wording overclaimed "strictly stricter" unconditionally):
+    # it is strictly stricter only for `|expected| < 500`; at and above
+    # that threshold (`_CONDITION_MAXIMUM_TOLERANCE /
+    # _PRICE_SCALE_MAX_RELATIVE_TOLERANCE == 1.0 / 0.002 == 500`) the
+    # outer clamp makes it EQUAL to `1.0`, not below it -- verified:
+    # `expected=499.0 -> 0.998`, `expected=500.0 -> 1.0`,
+    # `expected=60000.0 -> 1.0`. The monotonicity conclusion is UNAFFECTED
+    # by this correction: "shrink or stay equal" is what Decision 1's
+    # contract needs, and that still holds -- this is a wording fix, not
+    # a safety change.
     if abs(expected) < _ZERO_SCALE_THRESHOLD:
         return _ZERO_SCALE_CEILING
     return max(
