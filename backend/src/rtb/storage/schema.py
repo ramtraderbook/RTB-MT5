@@ -481,6 +481,7 @@ from rtb.storage.errors import (
     SchemaAttestationMismatchError,
     SchemaDowngradeError,
     UnknownSchemaVersionError,
+    UnsupportedMigrationShapeError,
 )
 
 __all__ = ["MIGRATIONS", "apply_migrations", "current_version", "latest_version"]
@@ -2057,6 +2058,43 @@ def _canonical_schema_sha256(conn: sqlite3.Connection) -> str:
     return _hash_schema_rows(rows)
 
 
+def _describe_schema_objects(keys: list[tuple[str, str]]) -> str:
+    """`[('table', 'strategy_designs')] -> "table strategy_designs"` --
+    the operator-facing rendering of `sqlite_master` `(type, name)`
+    identities inside `UnsupportedMigrationShapeError`'s message."""
+    return ", ".join(f"{object_type} {name}" for object_type, name in keys)
+
+
+def _unsupported_migration_shape_message(
+    version: int,
+    superseded: list[tuple[str, str]],
+    collisions: list[tuple[str, str]],
+) -> str:
+    """The refusal message `_canonical_schema_sha256_after()` raises
+    with. Names the offending objects explicitly: whoever hits this is
+    adding a migration and needs to know WHICH object broke the
+    additive assumption, not merely that one did."""
+    faults: list[str] = []
+    if superseded:
+        faults.append(
+            f"modifies or removes {_describe_schema_objects(superseded)}, "
+            "which an earlier migration created"
+        )
+    if collisions:
+        faults.append(
+            f"creates {_describe_schema_objects(collisions)}, "
+            "which the live database already carries"
+        )
+    return (
+        f"migration {version} is not additive at the sqlite_master row level: it "
+        f"{' and it '.join(faults)}. The canonical schema hash for this migration "
+        "cannot be precomputed correctly by merging live rows with newly-created "
+        "ones, and the result would be written to a WRITE-ONCE ledger row. Extend "
+        "`_canonical_schema_sha256_after()` to supersede rows rather than append "
+        "them before adding a migration of this shape."
+    )
+
+
 def _canonical_schema_sha256_after(
     conn: sqlite3.Connection, version: int, extra_ddl: str
 ) -> str:
@@ -2085,10 +2123,31 @@ def _canonical_schema_sha256_after(
     `conn`'s current LIVE rows -- never the scratch's replayed rows --
     because the live database may legitimately differ from a clean
     replay (that is precisely the blessed/adopted case: hashing the
-    scratch alone would silently discard the acknowledged deviation). A
-    future migration that ALTERs an existing object (rather than only
-    adding new ones) would need this function extended -- it is not a
-    fully general "any DDL" hasher."""
+    scratch alone would silently discard the acknowledged deviation).
+
+    That merge is sound ONLY while `extra_ddl` is additive at the
+    `sqlite_master` ROW level, which is STRICTLY NARROWER than this
+    module's own append-only contract: the module docstring permits "new
+    tables/columns/indexes", and a new COLUMN arrives via `ALTER TABLE
+    ... ADD COLUMN`, which makes SQLite REWRITE the owning table's
+    `sqlite_master.sql`. Migration 017 (`ALTER TABLE strategy_designs
+    ADD COLUMN fingerprint TEXT`) is exactly that shape and is perfectly
+    legal here -- it is harmless today ONLY because it lands in the
+    replayed `1..(version - 1)` prefix rather than in `extra_ddl`. Were
+    such a migration passed AS `extra_ddl`, its rewritten row would read
+    as brand new while `live_rows` still carried the pre-ALTER text, and
+    the merged set would hold the same table TWICE, silently producing a
+    hash the live database will never report.
+
+    So that assumption is now CHECKED, not merely documented: DDL which
+    modifies or removes an object the replayed prefix created, or which
+    creates an object the live database already carries, raises
+    `UnsupportedMigrationShapeError` instead of returning a wrong hash.
+    Refusing is deliberate -- the value is destined for a WRITE-ONCE
+    ledger row, so a wrong hash is permanent and unfixable in place (see
+    that error's own docstring). This is still not a fully general "any
+    DDL" hasher; extend it (replacing superseded rows rather than
+    appending them) before adding a migration of that shape."""
     live_rows = conn.execute(
         "SELECT type, name, tbl_name, COALESCE(sql, '') FROM sqlite_master "
         "WHERE name NOT LIKE 'sqlite_%'"
@@ -2110,9 +2169,30 @@ def _canonical_schema_sha256_after(
             "SELECT type, name, tbl_name, COALESCE(sql, '') FROM sqlite_master "
             "WHERE name NOT LIKE 'sqlite_%'"
         ).fetchall()
-        new_rows = [row for row in after_rows if row not in before_rows]
+        # Keyed by `(type, name)` -- the object identity the merge below
+        # assumes appears exactly once. An `ALTER TABLE ... ADD COLUMN`
+        # keeps the key and rewrites the `sql`, so comparing whole rows
+        # (as this once did) misreads it as an ADDITION rather than the
+        # MODIFICATION it is.
+        before_by_key = {(row[0], row[1]): row for row in before_rows}
+        after_by_key = {(row[0], row[1]): row for row in after_rows}
+        superseded = sorted(
+            key for key, row in before_by_key.items() if after_by_key.get(key) != row
+        )
+        new_rows = [row for row in after_rows if (row[0], row[1]) not in before_by_key]
     finally:
         scratch.close()
+
+    # Same invariant from the other side: a newly-created object whose
+    # identity the LIVE database already carries would also land twice
+    # in the merge (reachable on a blessed/adopted database whose
+    # acknowledged deviation happens to pre-create it).
+    collisions = sorted({(row[0], row[1]) for row in new_rows} & {(r[0], r[1]) for r in live_rows})
+    if superseded or collisions:
+        raise UnsupportedMigrationShapeError(
+            _unsupported_migration_shape_message(version, superseded, collisions)
+        )
+
     return _hash_schema_rows(sorted(live_rows + new_rows, key=lambda row: (row[0], row[1])))
 
 

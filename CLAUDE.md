@@ -209,8 +209,18 @@ came back **ESCALATED**, on two points that are documented, not fixed:
    Whether that is a defect or the honest consequence of a tighter
    ceiling is undecided.
 
-Also open: `_canonical_schema_sha256_after()` assumes migrations are
-additive with respect to the replayed prior schema. It is documented but
-NOT guarded at runtime, and a future `ALTER TABLE ... ADD COLUMN`
-migration would record a wrong `schema_sha256` into an immutable row.
-Extend that helper before adding such a migration.
+**Closed (2026-07-27).** `_canonical_schema_sha256_after()` used to
+merely DOCUMENT that migrations are additive with respect to the replayed
+prior schema; a future `ALTER TABLE ... ADD COLUMN` would have recorded a
+wrong `schema_sha256` into an immutable row. Reproduced first (precomputed
+`c083bc1b…` vs live `38cf98e9…`; the merged row set carried
+`strategy_designs` twice), then closed: the helper now RAISES
+`UnsupportedMigrationShapeError` when the DDL supersedes an object the
+replayed prefix created, or creates one the live database already carries.
+Note the gap was real, not theoretical — this module's append-only
+contract explicitly permits "new tables/columns/indexes", and migration
+017 is already an `ALTER TABLE ... ADD COLUMN`; it is harmless only
+because it lands in the replayed prefix rather than in `extra_ddl`. The
+helper is still not a general "any DDL" hasher: extend it (superseding
+rows rather than appending them) before adding a migration of that shape —
+the guard now makes that a loud failure instead of a silent wrong hash.
