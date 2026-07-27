@@ -5,7 +5,7 @@ Exposes Only Read Tools" and spec `terminal-permissions` requirement
 "Trade Mutation Capability Is Structurally Absent, Not Flag-Disabled"
 for the MCP layer specifically: a server built for an `audit_readonly`
 terminal registers no trade tool, a `research` terminal registers its
-declaration-only analysis capabilities but still cannot place a live
+declaration-only analysis-capability tools but still cannot place a live
 trade, and the dispatch mechanism itself has no generic passthrough to
 `connection.api` that a crafted tool name could reach.
 """

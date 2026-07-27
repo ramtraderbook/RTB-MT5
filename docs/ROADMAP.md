@@ -1026,8 +1026,9 @@ E2E is gated and unexecuted, like the rest of the real-terminal paths.
   listed here because their inert `not_implemented` handlers read like an
   unfinished item and have been raised as one. Deleting them would fail a
   live `terminal-permissions` scenario.
-- **No MCP server process is shipped — and one specific missing piece
-  blocks it.** `rtb.mcp.RtbMcpServer` is a library class: nothing under
+- **No MCP server process is shipped — one missing piece blocks it, and
+  one open question shapes it.** `rtb.mcp.RtbMcpServer` is a library
+  class: nothing under
   `backend/src/` constructs it, there is no `__main__` or
   `[project.scripts]` entry point for it, and the repo has no
   `.mcp.json`. The only runnable entry point is `rtb.api.__main__`. So
@@ -1041,10 +1042,11 @@ E2E is gated and unexecuted, like the rest of the real-terminal paths.
   workspace_root, kernel_root)`, `rtb.tester.guard.approve()` mints the
   `ApprovedTarget`, `rtb.flow.adapters.make_real_{compile,smoke,
   diagnostic}_fn` build `VerificationDeps`, and `rtb.api.__main__` is a
-  working argparse entry-point pattern to mirror. **Two decisions are
-  NOT mechanical, and neither may be guessed:**
+  working argparse entry-point pattern to mirror. **Two things are not,
+  and they are not the same kind of problem — item 1 is a hard blocker,
+  item 2 is a default nobody has chosen:**
 
-  1. **`usage_fn` has no production implementation, anywhere.**
+  1. **BLOCKER — `usage_fn` has no production implementation, anywhere.**
      `VerificationContext.usage_fn` is a required
      `Callable[[Campaign, StrategyDesign], CampaignUsage]` that
      `rtb.flow.verification` calls at `verification.py:1042`, feeding
@@ -1059,18 +1061,19 @@ E2E is gated and unexecuted, like the rest of the real-terminal paths.
      `elapsed_runtime_seconds`/`parameter_count`/`complexity_score` are
      derived from the database is a policy decision, not plumbing: get
      it wrong toward zero and the campaign limits silently never bite.
-  2. **The verify surface's backtest window would have to be pinned at
+  2. **OPEN QUESTION — the verify surface's backtest window is pinned at
      server start.** `make_real_smoke_fn`/`make_real_diagnostic_fn` take
      `symbol`/`period`/`from_date`/`to_date` as construction arguments,
      but `VerificationContext.deps` is fixed for the server's whole
-     lifetime — so one launcher process serves exactly one window. Which
-     window an operator's verify surface should default to is a product
-     decision nothing in the repo currently states.
+     lifetime — so one launcher process serves exactly one window.
+     Mechanically this is just launcher arguments; what is missing is
+     only the DEFAULT, which nothing in the repo currently states. It
+     does not block a launcher, it just cannot be silently invented.
 
-  **Not scoped to any phase yet, and deliberately not started:** item 1
-  in particular must be decided before a launcher exists, because a
-  launcher cannot be written without answering it, and answering it
-  inside a plumbing change is how a limit gate becomes inert.
+  **Not scoped to any phase yet, and deliberately not started.** Item 1
+  must be answered before a launcher exists — a launcher cannot be
+  written without it, and answering it inside a plumbing change is
+  exactly how a limit gate becomes inert.
 - First real-terminal validation **done (2026-07-20)**: the full
   approve→compile→backtest→parse chain PASSED against a real `research_01`
   terminal (`test_tester_e2e.py`, driven by `RtbSmokeTest.mq5`; 480
