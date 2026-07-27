@@ -51,6 +51,33 @@ member) AND at the runtime object graph (`ReadOnlyMT5Proxy` makes
 Python 3.14 (`.venv`); `.python-version` = 3.14 after cp314 wheels were
 confirmed. Close-out: 91 passed / 1 deselected (`mt5live`), ruff clean.
 
+**The `compile`/`backtest`/`optimize` MCP tools are DECLARATION-ONLY, and
+that is settled — not a pending item.** They register for `research` mode
+and return a fixed `not_implemented` result; they never reach a compiler,
+tester, or optimizer. This is easy to misread as Phase-1 wiring nobody
+ever finished, so state it plainly:
+
+- **The engines exist and are wired — elsewhere.** `rtb.tester.compile.
+  compile_ea()`, `rtb.tester.backtest.run_backtest()`, and
+  `rtb.optimization` are driven state-by-state by `rtb.orchestrator.
+  driver.run_candidate_pipeline()` (Phase 9a/9-front). System A is an
+  UNATTENDED factory, so its execution surface is that driver, not an
+  operator-driven tool protocol; exposing the same engines as MCP verbs
+  would add a second entry point into the campaign state machine that
+  bypasses the driver's gate chain.
+- **The operator-facing half already shipped under a different
+  capability.** `compile_project`/`run_smoke`/`run_semantic`
+  (`Capability.VERIFY_STRATEGY`, RTB-Flow slice 4b-ii) cover
+  design-scoped compilation and test runs. That change explicitly
+  considered and REJECTED overloading these three members instead —
+  `design-slice4b-ii.md` § "Why NOT wire the existing placeholders": no
+  1:1 fit exists (`OPTIMIZE` maps to nothing, `BACKTEST` would fan out to
+  two tools) and it would conflate two registration paths.
+- **Deleting them is a spec change, not a cleanup.** Spec
+  `terminal-permissions`, requirement "`research` Mode Declares
+  Compile/Backtest/Optimize, No Execution", scenario "research_01 has no
+  trade tool", asserts the three tools ARE registered.
+
 ## Phase 2 — Strategy Tester Runner  ✅
 
 Tracked as SDD change `phase-2-strategy-tester`
@@ -992,6 +1019,22 @@ E2E is gated and unexecuted, like the rest of the real-terminal paths.
 
 ### Standing follow-ups (all phases)
 
+- The `compile`/`backtest`/`optimize` MCP tools are **decided, not
+  pending** — declaration-only by design, with the real engines reached
+  through `rtb.orchestrator.driver` and the operator-facing half shipped
+  as the `VERIFY_STRATEGY` tools. Recorded in full under Phase 1 (PR5);
+  listed here because their inert `not_implemented` handlers read like an
+  unfinished item and have been raised as one. Deleting them would fail a
+  live `terminal-permissions` scenario.
+- **No MCP server process is shipped.** `rtb.mcp.RtbMcpServer` is a
+  library class: nothing under `backend/src/` constructs it, there is no
+  `__main__` or `[project.scripts]` entry point for it, and the repo has
+  no `.mcp.json`. The only runnable entry point is `rtb.api.__main__`.
+  So RTB-Flow's "Model A — Claude Code drives the MCP tools" describes
+  the SERVER SIDE only; standing up an actual stdio launcher (and its
+  authoring/verification context wiring) is unbuilt and untracked. Same
+  is true of `run_candidate_pipeline()`, which also has no production
+  caller. **Not scoped to any phase yet.**
 - First real-terminal validation **done (2026-07-20)**: the full
   approve→compile→backtest→parse chain PASSED against a real `research_01`
   terminal (`test_tester_e2e.py`, driven by `RtbSmokeTest.mq5`; 480
