@@ -91,6 +91,25 @@ Prefer the pinned interpreter explicitly:
 is absent from a given environment). The frontend has its own suite:
 `cd frontend && npm test` (Vitest), kept separate from `pytest`.
 
+### Linting: `ruff check` is the gate, `ruff format` is NOT
+
+The lint gate is `ruff check` (`select = ["E", "F", "I", "UP", "B"]` in
+`pyproject.toml`). It passes clean on `main` and must stay that way.
+
+**`ruff format` was never adopted by this project.** There is no
+`[tool.ruff.format]` section and no CI workflow. Running
+`ruff format --check` on `main` therefore reports **127 files would be
+reformatted** — that number measures the codebase against a formatter it
+does not use, so it is noise, not debt, and it is not a regression any
+individual change introduced.
+
+Do not "fix" it. Reformatting 127 files would rewrite safety-reviewed
+engine/gate code, invalidate every content-bound review receipt, and
+collide with in-flight work in other worktrees — all for zero enforced
+benefit. Adopting a formatter is a deliberate project decision that needs
+its own change (add `[tool.ruff.format]`, reformat once, land it alone),
+not a cleanup folded into unrelated work.
+
 ## Phase status
 
 See `docs/ROADMAP.md` for the authoritative table. Snapshot: **Phases 1-8
