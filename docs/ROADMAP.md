@@ -397,7 +397,7 @@ window_end-anchored cross-check that blocked all historical audits
 (positional seed off the guaranteed anchor). Verify PASS-WITH-NOTES; 1233
 tests passed / 1 deselected, ruff clean.
 
-## Phase 8 — Frontend & portfolio  🚧 (in progress)
+## Phase 8 — Frontend & portfolio  ✅
 
 Phase 8 was one undesigned roadmap line bundling four heterogeneous
 concerns; it is decomposed into ordered, SDD-change-sized slices (umbrella
@@ -510,6 +510,20 @@ quality); verify PASS, 1321 passed / 1 deselected, ruff clean.
 (blocked on the nonexistent orchestrator); MLflow Model Registry; sqlite
 tracking backend.
 
+**Status correction (2026-07-23).** Two claims above are stale, and both
+share one cause: `rtb.orchestrator` did not exist when 8c shipped. The
+scope note's "no campaign orchestrator exists yet (the gates are only
+called from tests)" and the deferred item's "blocked on the nonexistent
+orchestrator" were true on 2026-07-20 and false three days later. Phase 9a
+shipped the driver, and commit `5331e1d0` then wired `rtb.tracking` INTO
+it. That wiring landed as a bare `feat` commit with no SDD change folder,
+which is exactly why this document never learned about it. What it is
+NOT: auto-instrumentation. The seam is OPT-IN and OFF by default, so a
+live campaign is still not instrumented unless the caller asks for it —
+that item stays deferred, now for a design reason rather than a missing
+orchestrator. See the corrected "Deferred (non-goals)" note closing
+Phase 8d for the seam's actual shape.
+
 ### Phase 8d — skfolio portfolio selection  ✅
 
 Tracked as SDD change `phase-8d-skfolio-portfolio`
@@ -558,13 +572,47 @@ present, and the Phase-8d demo fixture is pinned to the deal shapes
 `parse_report()` actually emits.
 
 **Deferred (non-goals):** live/large-N portfolio construction — still
-deliberately deferred, but now for the honest reason: `rtb.portfolio` and
-`rtb.tracking` are **not wired into the orchestrator** (nothing under
-`backend/src/` imports either package; both remain observer libraries driven
-only from demonstration drivers under `backend/tests/`). Also deferred:
-per-asset concentration / turnover constraints; walk-forward rebalancing;
-trade execution of the allocation (forbidden — weights are advisory output
-only).
+deliberately deferred, but now for the honest reason: **`rtb.portfolio` is
+not wired into the orchestrator**. Nothing under `backend/src/` imports it;
+it remains an observer library driven only from demonstration drivers under
+`backend/tests/`. Also deferred: per-asset concentration / turnover
+constraints; walk-forward rebalancing; trade execution of the allocation
+(forbidden — weights are advisory output only).
+
+**Correction (2026-07-23) — this claim used to cover `rtb.tracking` too,
+and for `rtb.tracking` it is FALSE.** The sentence was written at 09:53 on
+2026-07-23, when it was accurate for both packages; commit `5331e1d0`
+(`feat(orchestrator): log the evidence chain to rtb.tracking on approval,
+as a fail-open observer`) landed at 10:59 the same day and made half of it
+wrong. `rtb.tracking` IS
+wired into the orchestrator, through an OPT-IN, OFF-by-default seam:
+
+- `rtb.orchestrator.models.TrackingConfig` carries the MLflow store root
+  and an injectable `log_candidate_run_fn`, whose default is resolved by
+  `_default_log_candidate_run_fn()` — a function-local
+  `from rtb.tracking.logger import log_candidate_run`. The import is lazy
+  precisely so importing `rtb.orchestrator`, or driving a candidate with
+  `tracking=None`, never loads `rtb.tracking` and never pulls in `mlflow`.
+- `run_candidate_pipeline(..., tracking=None)` defaults OFF. When a
+  `TrackingConfig` IS supplied, `driver._step_monte_carlo_passed()` calls
+  `_emit_candidate_tracking()` AFTER the package freeze, i.e. only once the
+  candidate has already reached `APPROVED_FOR_DEMO`.
+
+The observer property survives the wiring, and that is the part that
+matters for the deferral above: `_emit_candidate_tracking()` only READS
+persisted evidence rows and hands them to the logger — it writes to no
+engine, gate, or schema table — and its caller fails OPEN. A missing-record
+`_TrackingAnomaly`, MLflow being down, or any other `Exception` is logged as
+a WARNING and swallowed, leaving the returned `PipelineOutcome` untouched.
+Be precise about the guard's reach: it is `except Exception`, so a
+`BaseException` (`KeyboardInterrupt`, `SystemExit`) raised from inside the
+logger still propagates and the driver returns no outcome at all. Even then
+tracking cannot UN-approve the candidate — `freeze_approved_package()` has
+already run and committed on the `isolation_level=None` autocommit
+connection before the tracking call is made. So tracking can observe a
+System-A decision and, in that one interrupt case, cost you the returned
+value; it can never flip or undo the decision itself. Note the asymmetry
+with `rtb.portfolio`, which has no such seam at all.
 
 **Phase 8 is COMPLETE** — 8a (web API) + 8a-hardening + 8b (React shell) +
 8c (MLflow tracking) + 8d (skfolio portfolio) all shipped and archived.
