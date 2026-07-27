@@ -220,11 +220,18 @@ class TestCanonicalSchemaShaAfterRefusesNonAdditiveDDL:
         assert "migration 20" in message
 
     def test_the_exact_prefix_shape_of_migration_017_is_what_trips_it(self) -> None:
-        """Not a synthetic probe column: migration 017's OWN DDL text,
-        replayed as if it were a future `extra_ddl`, is refused. This is
-        the test that would have failed before the guard existed, and it
-        is the one that proves the shape is real in this codebase rather
-        than imagined."""
+        """Migration 017's exact SHAPE (`ALTER TABLE strategy_designs
+        ADD COLUMN`) is refused -- proving the offending shape is real in
+        this codebase rather than imagined.
+
+        The column is deliberately named `fingerprint_probe` rather than
+        migration 017's real `fingerprint`: replaying the literal DDL
+        against a database that already carries that column raises
+        `sqlite3.OperationalError: duplicate column name: fingerprint`
+        from the scratch `executescript()` BEFORE the guard is ever
+        consulted, which would test SQLite's duplicate-column rejection
+        instead of this guard. The column NAME is irrelevant to what is
+        under test; the shape is the whole point."""
         conn = db.connect(":memory:")
 
         with pytest.raises(UnsupportedMigrationShapeError):

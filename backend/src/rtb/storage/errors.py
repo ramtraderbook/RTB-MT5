@@ -223,6 +223,21 @@ class UnsupportedMigrationShapeError(StorageError):
     nothing has been executed against the real database yet (mirrors
     `SchemaDowngradeError`'s own no-mutation-before-raise discipline).
 
+    KNOWN RESIDUAL GAP (Judgment Day round 1, judge A, WARNING — recorded
+    rather than closed, because closing it needs a design decision this
+    change does not own). The two checks are "the DDL supersedes an object
+    the REPLAYED PREFIX created" and "the DDL creates an object the LIVE
+    database already carries". Neither sees a DDL that removes an object
+    present ONLY in the live schema — a blessed/adopted deviation absent
+    from the replay. `DROP TABLE IF EXISTS <live-only-object>` is a silent
+    no-op against the scratch connection, so it yields no superseded key
+    and no new row, yet it deletes the live row when the script really
+    runs, leaving that row in the hash. Reaching it needs BOTH a blessed
+    database AND a migration that already violates this module's
+    append-only contract, so it is a residual gap rather than a live
+    defect — but this error's coverage is those two checks, not the full
+    generality its first sentence might suggest.
+
     The remedy is to EXTEND `_canonical_schema_sha256_after()` to handle
     the new shape (replacing superseded rows rather than appending them),
     never to suppress this error."""
