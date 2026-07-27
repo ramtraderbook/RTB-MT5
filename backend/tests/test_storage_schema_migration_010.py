@@ -198,6 +198,9 @@ class TestMigration010Additivity:
             # change `rtb-storage-migration-attestation` (migration 019):
             # same reasoning as the migration-013/015 notes above.
             "schema_migrations",
+            # change `campaign-tick-data-pinning` (migration 020): same
+            # reasoning as the migration-013/015/019 notes above.
+            "campaign_tick_datasets",
         }
 
     def test_downgrade_below_version_10_still_rejected(self, conn: sqlite3.Connection) -> None:

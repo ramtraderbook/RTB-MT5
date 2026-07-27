@@ -205,6 +205,9 @@ class TestMigration017Additivity:
             # every table added by any LATER migration too, not only
             # migration 017's own.
             "schema_migrations",
+            # change `campaign-tick-data-pinning` (migration 020): same
+            # reasoning as the migration-019 note above.
+            "campaign_tick_datasets",
         }
 
     def test_strategy_designs_column_set_gains_fingerprint(

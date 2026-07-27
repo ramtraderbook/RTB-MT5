@@ -894,6 +894,69 @@ DETECTION, not prevention — whatever produced it already committed.
 > full proposal/spec/design/tasks/verify artifacts for them is optional
 > and deferred — this ROADMAP section is the authoritative record.
 
+### Migration 020 — per-campaign tick-data pinning  ✅
+
+Tracked as SDD change `campaign-tick-data-pinning`. Closes the last
+non-E2E item on the program's deferred list: a campaign's backtests
+replay from MT5's own on-disk price caches under a terminal's
+`bases/` tree, and those caches are MUTABLE — the terminal re-downloads,
+extends, and revises them from the broker whenever it runs. Before this
+change, nothing noticed if the dataset moved mid-campaign, so every
+downstream gate (OOS, walk-forward, sensitivity, Monte Carlo) could
+silently compare measurements taken against two different worlds.
+
+| Mig. | `user_version` | Origin | What it adds |
+|---|---|---|---|
+| **020** | 19→20 | SDD change `campaign-tick-data-pinning` | New STRICT write-once table `campaign_tick_datasets(id, campaign_id, symbol, snapshot_json, snapshot_sha256, recorded_at_utc, UNIQUE(campaign_id, symbol))` + its `no_update`/`no_delete`/`one_per_campaign_symbol` triggers — the identical write-once-per-campaign shape migration 013's `campaign_robustness_configs` already established, keyed on `(campaign_id, symbol)` instead of `campaign_id` alone because a campaign's own symbol is a per-candidate value. `CREATE`-only: migration 019's additivity guard (`_canonical_schema_sha256_after()`) forbids any migration whose DDL supersedes an existing `sqlite_master` row, so `ALTER TABLE campaigns ADD COLUMN ...` was never an available shape here. |
+
+**The snapshot primitive.** `rtb.tester.tickdata.snapshot_tick_dataset()`
+is a pure module (filesystem reads + `hashlib` only — no `subprocess`,
+no `MetaTrader5`, no research-terminal executable literal) that walks a
+DECLARED terminal data directory's `bases/` subtree and selects every
+regular file whose immediate parent directory name equals the declared
+symbol, case-insensitively — ONE structural rule covering both the
+real-tick cache (`bases/<Server>/ticks/<SYMBOL>/`, `Model=4`) and the M1
+history cache (`bases/<Server>/history/<Server>/<SYMBOL>/`, every other
+`Model`), with no path-template knowledge to go stale. Every failure
+mode is a REFUSAL, never a partial/empty snapshot: a missing directory,
+zero matched files (the load-bearing case — an empty snapshot would
+compare equal to any other empty snapshot and report a successful
+verification while attesting nothing), a matched symlink, or either the
+1 GiB per-file / 16 GiB per-snapshot size cap. The terminal directory is
+always caller-DECLARED, never derived from an executable path (the data
+directory and the install directory coincide only for `/portable`
+launches). Coverage is deliberately over-inclusive — the WHOLE symbol
+footprint, not just the cache months overlapping one campaign's window
+— accepting a real false positive (an unrelated tick-cache refresh can
+make an M1-only campaign's pin refuse) rather than the alternative,
+silently weaker, permissive direction (a cache filename this codebase
+fails to parse dropping out of the fingerprint unnoticed).
+
+**The driver seam.** `run_candidate_pipeline()` gained one keyword-only,
+`None`-by-default parameter, `tick_pin_terminal_dir` — the same
+opt-in/off-by-default shape the `tracking` seam already uses (decision
+D2 precedent: no campaign-creation-time declared terminal-data-directory
+source exists yet, so a mandatory dependency would change every existing
+caller's behaviour, including the gated real-terminal E2E path). `None`
+means byte-for-byte today's call sequence: no filesystem access, no
+snapshot, no row. When declared, the pin is written/verified once per
+drive — immediately after the existing robustness-config binding and
+before the dispatch loop — for the candidate's own bound symbol. A
+refusal or a pin mismatch (`rtb.campaign.errors.TickDatasetMismatchError`)
+propagates unchanged and stops the drive before any candidate state
+advances.
+
+**What it is not.** An attestation, not a lock — the same distinction
+migration 019's `schema_migrations` ledger draws for its own domain. It
+cannot make MT5's price caches immutable and does not claim to. Two
+residuals are documented rather than closed, identical in shape to
+`CampaignRobustnessConfigRepository`'s own: (1) the pin is opt-in, so a
+caller that omits `tick_pin_terminal_dir` is unaffected; (2) the first
+pinned drive for a `(campaign, symbol)` pair self-certifies its own
+dataset — whatever it observes becomes canonical purely because it
+arrived first. Both are closed only by a future campaign-creation-time
+declared terminal source, which does not exist yet.
+
 ## RTB-Flow — generation front (`IDEA -> GENERATED`)  ✅
 
 Tracked as SDD change `rtb-flow-generation-front` (package `rtb.flow` +

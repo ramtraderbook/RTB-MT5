@@ -125,6 +125,7 @@ from rtb.storage.campaigns import (
     Campaign,
     CampaignRepository,
     CampaignRobustnessConfigRepository,
+    CampaignTickDatasetRepository,
     Candidate,
     CandidateRepository,
     MonteCarloResultRepository,
@@ -137,6 +138,11 @@ from rtb.storage.ingest import StrategyBinding, ingest_report
 from rtb.storage.repositories import BacktestRepository, DealRepository, Strategy
 from rtb.tester.errors import CompileError, CompileLaunchError
 from rtb.tester.guard import ApprovedTarget
+from rtb.tester.tickdata import (
+    canonical_tick_dataset_json,
+    snapshot_tick_dataset,
+    tick_dataset_sha256,
+)
 from rtb.walkforward.folds import generate_fold_windows, parse_utc_date
 from rtb.walkforward.runner import run_walk_forward
 
@@ -1050,6 +1056,7 @@ def run_candidate_pipeline(
     retry_policy: RetryPolicy = _DEFAULT_RETRY_POLICY,
     deps: TesterDeps = _DEFAULT_TESTER_DEPS,
     tracking: TrackingConfig | None = None,
+    tick_pin_terminal_dir: Path | None = None,
 ) -> PipelineOutcome:
     """Drive `candidate` through the full gate chain -- IS/OOS
     backtests, walk-forward, sensitivity, and Monte Carlo gates, and
@@ -1082,6 +1089,38 @@ def run_candidate_pipeline(
     fails OPEN -- any tracking exception is warned and swallowed, never
     altering the returned outcome (decision D1). See
     `_step_monte_carlo_passed()`/`_emit_candidate_tracking()`.
+
+    `tick_pin_terminal_dir` (SDD change `campaign-tick-data-pinning`) is
+    an OPTIONAL, OFF-by-default (`None`) seam -- same shape as
+    `tracking` above (design decision D2 precedent). When `None`, this
+    driver behaves EXACTLY as it does without this feature: no
+    filesystem access for pinning, no snapshot taken, no
+    `campaign_tick_datasets` row written or read -- byte-for-byte
+    today's call sequence. When a directory IS declared, this drive
+    takes a `rtb.tester.tickdata.snapshot_tick_dataset()` snapshot of
+    that directory's price caches for THIS candidate's own symbol
+    (`binding.symbol` -- the same value its backtests are bound to, so
+    the pin can never drift from what is actually replayed) and pins it
+    write-once for the campaign via `CampaignTickDatasetRepository.
+    put_once()`, once per drive, immediately AFTER the existing
+    `campaign_robustness_configs` binding and BEFORE the dispatch loop
+    (both are "bind this campaign's invariants once, verify on every
+    later drive" writes, and belong together -- after, not before, so
+    the existing config-binding refusal keeps its current precedence).
+    A snapshot refusal (`rtb.tester.errors.TickDataUnavailableError`/
+    `TickDataTooLargeError`) or a pin mismatch
+    (`rtb.campaign.errors.TickDatasetMismatchError`) propagates
+    UNCHANGED and stops the drive before any candidate state is
+    advanced -- neither is caught or retried here.
+
+    Residuals (documented, not closed by this seam -- identical in
+    shape to `CampaignRobustnessConfigRepository`'s own documented
+    residual): (1) the pin is opt-in -- a caller that does not pass
+    `tick_pin_terminal_dir` gets today's behaviour, unchanged; closing
+    that requires a campaign-creation-time declared terminal source,
+    which does not exist. (2) the first pinned drive self-certifies --
+    whatever dataset it observes becomes canonical for that
+    `(campaign, symbol)` pair purely because it arrived first.
 
     See the module docstring for the full failure/retry model."""
     entry_state = CandidateState(candidate.state)
@@ -1132,6 +1171,34 @@ def run_candidate_pipeline(
         optimization_json=canonical_config_json(configs.optimization),
         recorded_at_utc=now_fn(),
     )
+
+    # SDD change `campaign-tick-data-pinning`: opt-in, `None`-by-default
+    # (see this function's own docstring, "tick_pin_terminal_dir"
+    # paragraph) -- when a directory is declared, pin THIS candidate's
+    # own symbol (`binding.symbol`) write-once for the campaign,
+    # immediately AFTER the robustness-config binding above and BEFORE
+    # the dispatch loop below, exactly mirroring that binding's own
+    # once-per-drive placement. A snapshot refusal or a pin mismatch
+    # propagates unchanged, stopping the drive before any candidate
+    # state is advanced.
+    if tick_pin_terminal_dir is not None:
+        snapshot = snapshot_tick_dataset(tick_pin_terminal_dir, binding.symbol)
+        snapshot_json = canonical_tick_dataset_json(snapshot)
+        # `snapshot.symbol` (CASEFOLDED), NOT `binding.symbol` (the
+        # caller's original-case value): the snapshot's own identity is
+        # already the casefolded form its matcher used, and keying the
+        # repository row on anything else would let 'EURUSD' and
+        # 'eurusd' persist as two independent write-once rows for the
+        # same dataset (SQLite's default BINARY collation on the
+        # `symbol` column) -- see `TickDatasetSnapshot.symbol`'s own
+        # docstring.
+        CampaignTickDatasetRepository(conn).put_once(
+            campaign.id,
+            symbol=snapshot.symbol,
+            snapshot_json=snapshot_json,
+            snapshot_sha256=tick_dataset_sha256(snapshot_json),
+            recorded_at_utc=now_fn(),
+        )
 
     pipeline_start_utc = now_fn()
     oos_backtest_id: int | None = None

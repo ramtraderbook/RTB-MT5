@@ -26,7 +26,11 @@ from types import SimpleNamespace
 import pytest
 
 from rtb.campaign import machine
-from rtb.campaign.errors import CampaignClosedError, OOSWriteOnceViolationError
+from rtb.campaign.errors import (
+    CampaignClosedError,
+    OOSWriteOnceViolationError,
+    TickDatasetMismatchError,
+)
 from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.montecarlo_gate import evaluate_monte_carlo_gate
 from rtb.campaign.optimization_gate import evaluate_optimization_gate
@@ -1541,3 +1545,150 @@ def test_backtested_step_with_legit_single_day_window_does_not_reject_boundary(
     assert len(grid_calls) == _OPTIMIZATION_GRID_SIZE
     assert all(call.from_date == single_day for call in grid_calls)
     assert all(call.to_date == single_day for call in grid_calls)  # to_date == train_end exactly
+
+
+# --- Tick-dataset pinning seam (SDD change `campaign-tick-data-pinning`) ---
+
+
+def _make_terminal_dir_for_pinning(tmp_path: Path) -> Path:
+    """A minimal real terminal tree with one EURUSD tick-cache file --
+    `_artifacts()` always binds `symbol="EURUSD"`, and the driver seam
+    pins `binding.symbol`, so this fixture's own cache directory name
+    must match it."""
+    terminal_dir = tmp_path / "pin_terminal"
+    cache_file = terminal_dir / "bases" / "Broker-Server" / "ticks" / "EURUSD" / "2020.01.tkc"
+    cache_file.parent.mkdir(parents=True, exist_ok=True)
+    cache_file.write_bytes(b"real-tick-cache-content-for-driver-seam-tests")
+    return terminal_dir
+
+
+class TestTickDatasetPinningSeam:
+    """Driver tests for the opt-in `tick_pin_terminal_dir` seam (design.md
+    section 5; spec `research-orchestrator-driver` delta; tasks.md 4.5):
+    the `None` default writes no row and changes nothing; a declared
+    directory pins once across two drives; a moved dataset propagates
+    `TickDatasetMismatchError` before any state advance."""
+
+    def test_omitting_the_parameter_writes_no_row_and_changes_nothing(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign, candidate, strategy, _ = _setup(
+            conn, name="tickpin_omit", entry_state=CandidateState.MONTE_CARLO_PASSED
+        )
+
+        outcome = _run(
+            conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=TesterDeps()
+        )
+
+        assert outcome.kind is OutcomeKind.APPROVED
+        # NOT `CampaignTickDatasetRepository(conn).get(campaign.id, "EURUSD")
+        # is None`: `get()` casefolds its own `symbol` argument (Judgment
+        # Day round 2 FIX D), so that lookup would return `None` whether or
+        # not a row was erroneously written under a differently-cased key --
+        # it would not actually prove the `None` default wrote nothing. A
+        # direct row count for the campaign is case-proof and strictly
+        # stronger: it is zero regardless of what case any stray row would
+        # have been keyed under.
+        row = conn.execute(
+            "SELECT COUNT(*) FROM campaign_tick_datasets WHERE campaign_id = ?",
+            (campaign.id,),
+        ).fetchone()
+        assert row[0] == 0
+
+    def test_declared_directory_pins_once_across_two_drives(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """Two SEPARATE `run_candidate_pipeline()` calls for the SAME
+        candidate (the second re-entering at the SAME `BACKTESTED` state
+        because the first call's own `FakeTester` script always fails
+        the `OPTIMIZED` step's dispatch, so the candidate never advances
+        past `BACKTESTED`) -- mirrors how
+        `CampaignRobustnessConfigRepository`'s own binding is exercised
+        by "every candidate/drive the campaign ever sees": the FIRST
+        call inserts the pin, the SECOND is a pure verify-compare
+        no-op, and exactly one row is ever persisted for this
+        `(campaign, symbol)` pair."""
+        terminal_dir = _make_terminal_dir_for_pinning(tmp_path)
+        campaign, candidate, strategy, _ = _setup(
+            conn, name="tickpin_two_drives", entry_state=CandidateState.BACKTESTED
+        )
+        fake = FakeTester([BacktestError("optimization dispatch never truly reached")])
+
+        for _ in range(2):
+            outcome = run_candidate_pipeline(
+                conn,
+                approved=_approved_target(),
+                campaign=campaign,
+                candidate=CandidateRepository(conn).get(candidate.candidate_id),
+                strategy=strategy,
+                artifacts=_artifacts(),
+                configs=_configs(),
+                usage=_SAFE_USAGE,
+                now_fn=_now_fn_factory(),
+                deps=fake.deps(),
+                retry_policy=RetryPolicy(max_attempts=1),
+                tick_pin_terminal_dir=terminal_dir,
+            )
+            assert outcome.kind is OutcomeKind.INCONCLUSIVE
+            # `stopped_at` names the state the driver was AT when the
+            # step's dispatch failed (`BACKTESTED -> OPTIMIZED`'s own
+            # entry state), not the target state it failed to reach.
+            assert outcome.stopped_at == CandidateState.BACKTESTED.value
+
+        # Stored `symbol` is CASEFOLDED (`snapshot.symbol`, not
+        # `binding.symbol` -- FIX 2, case-insensitive matcher /
+        # case-sensitive identity): `_artifacts()` binds `"EURUSD"`, so
+        # the persisted row's key is `"eurusd"`.
+        row_count = conn.execute(
+            "SELECT COUNT(*) FROM campaign_tick_datasets WHERE campaign_id = ? AND symbol = ?",
+            (campaign.id, "eurusd"),
+        ).fetchone()[0]
+        assert row_count == 1
+
+    def test_moved_dataset_stops_before_any_state_advance(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        terminal_dir = _make_terminal_dir_for_pinning(tmp_path)
+        campaign, candidate, strategy, _ = _setup(
+            conn, name="tickpin_moved", entry_state=CandidateState.BACKTESTED
+        )
+        fake = FakeTester([BacktestError("optimization dispatch never truly reached")])
+
+        first_outcome = run_candidate_pipeline(
+            conn,
+            approved=_approved_target(),
+            campaign=campaign,
+            candidate=candidate,
+            strategy=strategy,
+            artifacts=_artifacts(),
+            configs=_configs(),
+            usage=_SAFE_USAGE,
+            now_fn=_now_fn_factory(),
+            deps=fake.deps(),
+            retry_policy=RetryPolicy(max_attempts=1),
+            tick_pin_terminal_dir=terminal_dir,
+        )
+        assert first_outcome.kind is OutcomeKind.INCONCLUSIVE
+
+        # The dataset "moves": the cached file's content changes.
+        cache_file = terminal_dir / "bases" / "Broker-Server" / "ticks" / "EURUSD" / "2020.01.tkc"
+        cache_file.write_bytes(b"moved-content-differs-from-the-first-pinned-drive")
+
+        with pytest.raises(TickDatasetMismatchError):
+            run_candidate_pipeline(
+                conn,
+                approved=_approved_target(),
+                campaign=campaign,
+                candidate=CandidateRepository(conn).get(candidate.candidate_id),
+                strategy=strategy,
+                artifacts=_artifacts(),
+                configs=_configs(),
+                usage=_SAFE_USAGE,
+                now_fn=_now_fn_factory(),
+                deps=fake.deps(),
+                retry_policy=RetryPolicy(max_attempts=1),
+                tick_pin_terminal_dir=terminal_dir,
+            )
+
+        reloaded = CandidateRepository(conn).get(candidate.candidate_id)
+        assert reloaded.state == CandidateState.BACKTESTED.value

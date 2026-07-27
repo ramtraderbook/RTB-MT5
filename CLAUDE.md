@@ -192,20 +192,24 @@ structural rather than documentary — the CHECK `(source='executed') =
 execution. Rows 1..18 are backfilled from schema equivalence and attest
 NOTHING about execution history; 019's own row is self-reported.
 
-The SQLite schema is at `PRAGMA user_version` **19** (001-014 hardening
+The SQLite schema is at `PRAGMA user_version` **20** (001-014 hardening
 ledger — see the ROADMAP's "Post-phase security-hardening rounds" — plus
 migration 015 `strategy_designs`, migration 016 minting/schema-integrity
 hardening, migration 017 the generation-memory fingerprint column,
 migration 018 (change `rtb-flow-schema-minting-hardening`) a dedicated
 write-once trigger for `strategy_designs.fingerprint`, closing a gap
 where migration 017's own comment claimed a protection the column did
-not actually have during the DRAFTED window, and migration 019 the
-`schema_migrations` attestation ledger above).
+not actually have during the DRAFTED window, migration 019 the
+`schema_migrations` attestation ledger above, and migration 020 (change
+`campaign-tick-data-pinning`) the write-once `campaign_tick_datasets`
+table pinning a campaign's tick dataset per `(campaign, symbol)` pair —
+see `docs/ROADMAP.md` "Migration 020" for the full snapshot-primitive
+and driver-seam writeup).
 
 Remaining across the whole program: the gated real-terminal E2E runs (a
 hedging account for opposing-position classification, a real
 `audit_readonly` demo terminal for System B, and RTB-Flow's own gated
-MetaEditor/backtest E2E) and tick-data pinning.
+MetaEditor/backtest E2E).
 
 **Escalated, now DECIDED (2026-07-27).** Judgment Day (two blind judges,
 the applying model excluded from the panel) ran on both changes. R2-C7

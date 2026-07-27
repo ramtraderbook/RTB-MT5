@@ -39,12 +39,25 @@ introduce an alternate spawn path.
   `rtb.tester.pipeline` for the full fail-closed composition contract).
 - **Errors**: the full `TesterError` hierarchy — `GuardRefusal`,
   `ProcessLaunchError`, `CompileError`, `BacktestError`,
-  `ReportParseError`.
+  `ReportParseError`, `TickDataError`, `TickDataUnavailableError`,
+  `TickDataTooLargeError`.
 
 `config_gen` (the `.ini`/`.set` writers) stays an internal building
 block consumed by `backtest.py` — it is not re-exported here; callers
 compose backtests through `run_backtest()`/`run_research_pipeline()`,
 not by hand-writing tester configs.
+
+## Tick-dataset pinning (SDD change `campaign-tick-data-pinning`)
+
+`snapshot_tick_dataset`/`canonical_tick_dataset_json`/
+`tick_dataset_sha256` — the pure, PROCESS-FREE snapshot primitive
+`rtb.orchestrator.driver.run_candidate_pipeline()`'s opt-in
+`tick_pin_terminal_dir` seam uses to content-address a terminal's
+price-cache files for a symbol, and
+`rtb.storage.campaigns.CampaignTickDatasetRepository.put_once()` pins
+write-once. Re-exported here (eager, like everything else in this
+module) even though it never spawns a process itself — it lives under
+`rtb.tester` because it is part of the same Strategy Tester domain.
 """
 
 from __future__ import annotations
@@ -58,11 +71,22 @@ from rtb.tester.errors import (
     ProcessLaunchError,
     ReportParseError,
     TesterError,
+    TickDataError,
+    TickDataTooLargeError,
+    TickDataUnavailableError,
 )
 from rtb.tester.guard import DEFAULT_RESEARCH_PREFIX, ApprovedTarget, approve
 from rtb.tester.pipeline import run_research_pipeline
 from rtb.tester.process import ProcessResult, ProcessRunner, launch
 from rtb.tester.report import BacktestMetrics, BacktestReport, TesterDeal, parse_report
+from rtb.tester.tickdata import (
+    TICK_DATASET_SNAPSHOT_VERSION,
+    TickDatasetEntry,
+    TickDatasetSnapshot,
+    canonical_tick_dataset_json,
+    snapshot_tick_dataset,
+    tick_dataset_sha256,
+)
 
 __all__ = [
     "ApprovedTarget",
@@ -76,12 +100,21 @@ __all__ = [
     "ProcessResult",
     "ProcessRunner",
     "ReportParseError",
+    "TICK_DATASET_SNAPSHOT_VERSION",
     "TesterDeal",
     "TesterError",
+    "TickDataError",
+    "TickDataTooLargeError",
+    "TickDataUnavailableError",
+    "TickDatasetEntry",
+    "TickDatasetSnapshot",
     "approve",
+    "canonical_tick_dataset_json",
     "compile_ea",
     "launch",
     "parse_report",
     "run_backtest",
     "run_research_pipeline",
+    "snapshot_tick_dataset",
+    "tick_dataset_sha256",
 ]
