@@ -164,8 +164,20 @@ class MigrationLedgerMismatchError(StorageError):
     (change `rtb-storage-migration-attestation`, audit finding R2-C7,
     PR2) — NEVER by `schema.apply_migrations()` — when an explicit
     audit call finds a `schema_migrations` ledger row whose recorded
-    `script_sha256` or `schema_sha256` no longer matches this
-    codebase's current `MIGRATIONS` constants or the live schema.
+    `script_sha256` no longer matches this codebase's current
+    `MIGRATIONS` constants, or the live schema's canonical hash
+    disagrees with what the ledger records.
+
+    On a database with NO `source='blessed'` row, the live schema must
+    equal a fresh in-memory replay of `MIGRATIONS` 1..`schema_version`.
+    On a database WITH a `source='blessed'` row (JD1 fix, Judgment Day
+    round 1, `rtb-storage-attestation-pr2`), the live schema must equal
+    EITHER that same clean replay OR the `schema_sha256` recorded on
+    the ledger's version-19 row at adoption time — the specific,
+    acknowledged deviation migration 019's one-shot adoption recorded.
+    A blessed genesis excuses only THAT deviation, never an arbitrary
+    later one: any live schema matching neither reference raises this
+    error, even on an already-blessed database.
 
     This check runs strictly AFTER the migration(s) that produced the
     mismatch already committed: it is POST-COMMIT detection, not

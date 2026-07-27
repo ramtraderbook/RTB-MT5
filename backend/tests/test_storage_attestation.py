@@ -108,6 +108,54 @@ class TestVerifiedBlessedGenesis:
         assert clean_report.verdict != blessed_report.verdict
 
 
+class TestBlessedGenesisScopedToRecordedDeviation:
+    """JD1 (Judgment Day round 1, `rtb-storage-attestation-pr2`): a
+    blessed genesis must excuse ONLY the specific, acknowledged
+    deviation recorded on the ledger's version-19 row at adoption time
+    -- never an arbitrary LATER one. Before this fix,
+    `verify_migration_attestation()` decided `'verified-blessed-
+    genesis'` on a bare `blessed_count > 0` row count, so ANY later
+    live-schema corruption on an already-blessed database passed
+    silently as `'verified-blessed-genesis'` instead of raising."""
+
+    def test_blessed_database_drifted_after_adoption_raises(self) -> None:
+        tampered_conn = _build_tampered_v18_database()
+        schema.apply_migrations(tampered_conn, adopt_mismatched_schema=True)
+
+        # A SECOND, LATER, unacknowledged drift -- distinct from the
+        # one `adopt_mismatched_schema=True` blessed above. Reproduces
+        # the JD1 finding exactly: dropping a write-once trigger
+        # installed by migration 018 must still be caught even though
+        # this database already carries a `source='blessed'` row.
+        tampered_conn.execute("DROP TRIGGER strategy_designs_fingerprint_immutable")
+        tampered_conn.commit()
+
+        with pytest.raises(MigrationLedgerMismatchError):
+            verify_migration_attestation(tampered_conn)
+
+    def test_undrifted_blessed_database_still_reports_verified_blessed_genesis(
+        self,
+    ) -> None:
+        tampered_conn = _build_tampered_v18_database()
+        schema.apply_migrations(tampered_conn, adopt_mismatched_schema=True)
+
+        report = verify_migration_attestation(tampered_conn)
+
+        assert report.verdict == "verified-blessed-genesis"
+        assert report.blessed_count == 1
+
+    def test_same_drift_on_non_blessed_database_also_raises(self) -> None:
+        """Sanity control: the same DROP as above, on a database that
+        was NEVER blessed, already raised before this fix and must
+        keep doing so -- this fix must not weaken that path."""
+        conn = db.connect(":memory:")
+        conn.execute("DROP TRIGGER strategy_designs_fingerprint_immutable")
+        conn.commit()
+
+        with pytest.raises(MigrationLedgerMismatchError):
+            verify_migration_attestation(conn)
+
+
 class TestPostCommitTamperDetection:
     """Task 9.3: `MigrationLedgerMismatchError` is raised when a schema
     is tampered with post-migration, and the error communicates

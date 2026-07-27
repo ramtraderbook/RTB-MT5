@@ -24,9 +24,14 @@ module at module level (only a function-local import would ever be
 permitted, to avoid a cycle -- none exists as of this change). This
 module performs NO independent hashing or replay logic of its own:
 `schema._script_sha256()` and `schema._canonical_schema_sha256()` are
-`schema.py`'s own primitives, called here, never re-implemented -- two
-copies of an attestation rule would be exactly the drift hazard this
-change exists to prevent.
+`schema.py`'s own hashing primitives, called here, never
+re-implemented; `_replay_canonical_hash_through()` likewise delegates
+its entire traversal to `schema._replay_migrations_1_through()`
+(JD5 fix, Judgment Day round 1, `rtb-storage-attestation-pr2` --
+this function used to re-walk `MIGRATIONS` with its own loop, a second
+implementation of the exact traversal `schema._replay_migrations_1_
+through_18()` already performed) -- two copies of an attestation rule
+would be exactly the drift hazard this change exists to prevent.
 """
 
 from __future__ import annotations
@@ -61,8 +66,14 @@ class AttestationReport:
         database's genesis (migration 019's one-shot adoption) recorded
         an ACKNOWLEDGED, permanent deviation from what a clean replay
         would produce (see `schema._migration_019_backfill_sql()`'s own
-        docstring). A legitimate, verified state -- not a failure -- but
-        a reader must never conflate it with plain `'verified'`.
+        docstring). The live schema must still equal EITHER a clean
+        replay OR the `schema_sha256` recorded on the ledger's
+        version-19 row at adoption time (JD1 fix, Judgment Day round 1,
+        `rtb-storage-attestation-pr2`) -- a blessed genesis excuses only
+        that SPECIFIC, acknowledged deviation, never an arbitrary later
+        one; any other live schema on a blessed database still raises.
+        A legitimate, verified state -- not a failure -- but a reader
+        must never conflate it with plain `'verified'`.
       - `'ledger-absent-pre-019'` -- `schema_version` is below 19 and
         the `schema_migrations` table does not exist at all: a
         legitimate pre-ledger database that has simply never had
@@ -95,22 +106,19 @@ def _replay_canonical_hash_through(target_version: int) -> str:
     """The canonical schema hash a fresh, in-memory replay of
     `schema.MIGRATIONS` (raw DDL only -- no ledger wrapper, no INSERT
     literals) would produce after applying every version
-    1..`target_version`, in order. The ONLY hashing step is
-    `schema._canonical_schema_sha256()`, called verbatim -- this
-    function performs no hashing of its own. Mirrors the replay
-    technique `schema._replay_migrations_1_through_18()` already uses
-    for the PR1a adoption path, generalized to an arbitrary target
-    version (that helper is fixed at 18 because it serves ONLY
-    migration 019's own one-shot adoption decision)."""
-    replay_conn = sqlite3.connect(":memory:")
-    try:
-        for version, sql_script in schema.MIGRATIONS:
-            if version > target_version:
-                break
-            replay_conn.executescript(sql_script)
-        return schema._canonical_schema_sha256(replay_conn)
-    finally:
-        replay_conn.close()
+    1..`target_version`, in order.
+
+    JD5 fix (Judgment Day round 1, `rtb-storage-attestation-pr2`): this
+    used to re-walk the same replay loop `schema._replay_migrations_1_
+    through_18()` already performs (that helper fixed at 18, serving
+    only migration 019's own one-shot adoption decision), contradicting
+    this module's own "no independent replay logic" docstring claim --
+    only the hashing primitive was actually shared, not the traversal.
+    Delegates entirely to `schema._replay_migrations_1_through()`, the
+    single shared traversal both this function and `_replay_migrations_
+    1_through_18()` are now built on -- this function performs no
+    replay loop, and no hashing, of its own."""
+    return schema._replay_migrations_1_through(target_version)[-1]
 
 
 def verify_migration_attestation(conn: sqlite3.Connection) -> AttestationReport:
@@ -128,20 +136,31 @@ def verify_migration_attestation(conn: sqlite3.Connection) -> AttestationReport:
        "nothing to attest yet".
     2. Ledger present, exact row coverage 1..`schema_version`, every
        row's `script_sha256` matches this codebase's current
-       `MIGRATIONS` constants, and the live schema's canonical hash
-       either (a) equals a fresh replay of those same constants
-       (`verdict='verified'`), or (b) does not, but the ledger records
-       WHY via an acknowledged `source='blessed'` row
-       (`verdict='verified-blessed-genesis'`).
+       `MIGRATIONS` constants, and:
+       (a) NO `source='blessed'` row exists and the live schema's
+           canonical hash equals a fresh replay of those same
+           constants (`verdict='verified'`); or
+       (b) a `source='blessed'` row exists (JD1 fix) and the live
+           schema's canonical hash equals EITHER that fresh replay OR
+           the `schema_sha256` recorded on this ledger's version-19
+           row -- the exact hash the live database was expected to
+           report immediately after migration 019 committed, on both
+           the match and the bless path (`verdict=
+           'verified-blessed-genesis'`; a blessed database is NEVER
+           reported as plain `'verified'`, regardless of which of the
+           two hashes matched).
     3. Any other disagreement -- missing/extra ledger rows, a
        `script_sha256` that no longer matches this codebase's own
        constants, a `schema_version >= 19` database with NO ledger
        table at all (which should never happen through legitimate use --
        migration 019 always creates the table atomically with the
        version bump; its absence here means the table was dropped or
-       `PRAGMA user_version` was tampered with directly), or a
+       `PRAGMA user_version` was tampered with directly), a
        live-vs-replay schema disagreement with no `'blessed'` row to
-       explain it -- raises `MigrationLedgerMismatchError`.
+       explain it, or (JD1 fix) a live schema on a BLESSED database
+       that matches neither the clean replay nor the version-19 row's
+       own recorded expectation (i.e. a deviation the ledger never
+       acknowledged) -- raises `MigrationLedgerMismatchError`.
 
     POST-COMMIT DETECTION, NOT PREVENTION (see `errors.
     MigrationLedgerMismatchError`'s own docstring): every mismatch this
@@ -169,9 +188,10 @@ def verify_migration_attestation(conn: sqlite3.Connection) -> AttestationReport:
         )
 
     rows = conn.execute(
-        "SELECT version, script_sha256, source FROM schema_migrations ORDER BY version"
+        "SELECT version, script_sha256, schema_sha256, source FROM schema_migrations "
+        "ORDER BY version"
     ).fetchall()
-    versions_present = [version for version, _script_hash, _source in rows]
+    versions_present = [version for version, _script_hash, _schema_hash, _source in rows]
     expected_versions = list(range(1, schema_version + 1))
     if versions_present != expected_versions:
         raise MigrationLedgerMismatchError(
@@ -181,7 +201,7 @@ def verify_migration_attestation(conn: sqlite3.Connection) -> AttestationReport:
         )
 
     migrations_by_version = dict(schema.MIGRATIONS)
-    for version, script_hash, _source in rows:
+    for version, script_hash, _schema_hash, _source in rows:
         constant_text = migrations_by_version.get(version)
         if constant_text is None:
             raise MigrationLedgerMismatchError(
@@ -201,7 +221,7 @@ def verify_migration_attestation(conn: sqlite3.Connection) -> AttestationReport:
                 "committed (audit finding R2-C7)."
             )
 
-    sources = [source for _version, _script_hash, source in rows]
+    sources = [source for _version, _script_hash, _schema_hash, source in rows]
     executed_count = sources.count("executed")
     backfilled_count = sources.count("backfilled")
     blessed_count = sources.count("blessed")
@@ -210,10 +230,38 @@ def verify_migration_attestation(conn: sqlite3.Connection) -> AttestationReport:
     live_hash = schema._canonical_schema_sha256(conn)
 
     verdict: AttestationVerdict
-    if replay_hash == live_hash:
+    if blessed_count > 0:
+        # JD1 fix (Judgment Day round 1, `rtb-storage-attestation-pr2`):
+        # a bare `blessed_count > 0` row count used to be sufficient to
+        # excuse ANY live-vs-replay mismatch, including one that
+        # happened long after migration 019's own adoption committed.
+        # The ledger's version-19 row records the EXACT canonical hash
+        # the live database was expected to report immediately after
+        # 019 committed (`schema._canonical_schema_sha256_after()`,
+        # computed on both the match and the bless path) -- read it
+        # back and require the live schema to still equal either that
+        # recorded expectation OR the clean replay. A blessed database
+        # is never reported as plain `'verified'` even when it happens
+        # to match the clean replay -- the blessed state must stay
+        # visible in the verdict regardless of which hash matched.
+        recorded_schema_sha256_v19 = next(
+            schema_hash for version, _script_hash, schema_hash, _source in rows if version == 19
+        )
+        if live_hash in (recorded_schema_sha256_v19, replay_hash):
+            verdict = "verified-blessed-genesis"
+        else:
+            raise MigrationLedgerMismatchError(
+                f"live schema canonical hash ({live_hash}) matches neither a fresh "
+                f"in-memory replay of MIGRATIONS 1..{schema_version} ({replay_hash}) "
+                "nor the schema_sha256 recorded on this ledger's version-19 row at "
+                f"adoption time ({recorded_schema_sha256_v19}) -- this blessed "
+                "genesis excuses only the SPECIFIC, acknowledged deviation recorded "
+                "when migration 019 committed, never an arbitrary later drift. "
+                "Detection only: this call cannot undo the edit, only report it "
+                "(audit finding R2-C7, JD1)."
+            )
+    elif replay_hash == live_hash:
         verdict = "verified"
-    elif blessed_count > 0:
-        verdict = "verified-blessed-genesis"
     else:
         raise MigrationLedgerMismatchError(
             f"live schema canonical hash ({live_hash}) does not match a fresh "

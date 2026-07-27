@@ -34,9 +34,13 @@ the bless-override path's own dedicated forensic test class plus
 negative test (Phase 6), and write-once-across-all-source-kinds plus
 a migrations-007-018 golden-hash re-affirmation (Phase 7). Phase 5
 additionally surfaced a genuine PR1a concurrency defect -- see
-`TestConcurrentMigration019RaceNonRegression`'s docstring -- left
-FAILING rather than silently accommodated, per this batch's
-adversarial-tests-only, production-code-untouched scope.
+`TestConcurrentMigration019RaceNonRegression`'s docstring -- which was
+LEFT FAILING at the time, per this batch's adversarial-tests-only,
+production-code-untouched scope. The production fix landed later, on
+this same branch (JD4, Judgment Day round 1,
+`rtb-storage-attestation-pr2`): script construction moved inside the
+`try` holding the cold-start re-check (`apply_migrations()`'s own
+loop, `schema.py`), and this class's test now passes.
 `verify_migration_attestation()` and its own test file remain PR2
 (tasks.md Phase 8-10).
 """
@@ -102,6 +106,60 @@ def _table_names(target_conn: sqlite3.Connection) -> set[str]:
             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
         ).fetchall()
     }
+
+
+class TestCanonicalSchemaShaAfterHandlesNonSelfContainedDDL:
+    """JD3 (Judgment Day round 1, `rtb-storage-attestation-pr2`):
+    `schema._canonical_schema_sha256_after()` used to run `extra_ddl`
+    against an EMPTY scratch `:memory:` connection -- valid only when
+    the DDL is fully self-contained. The DOMINANT migration shape in
+    this codebase (`CREATE TRIGGER ... ON <table an EARLIER migration
+    created>`, e.g. migrations 003/008/011/012/014/016/018) is NOT
+    self-contained: an empty scratch connection has no `candidates`
+    table (or whichever table) to attach a trigger to, and
+    `executescript()` raised `sqlite3.OperationalError: no such table`.
+    Simulates a hypothetical migration 20 in that exact shape."""
+
+    def test_trigger_on_pre_existing_table_hashes_without_raising(self) -> None:
+        conn = db.connect(":memory:")
+        assert schema.current_version(conn) == 19
+
+        extra_ddl = (
+            "CREATE TRIGGER jd3_probe_trigger BEFORE UPDATE ON candidates "
+            "WHEN NEW.state != OLD.state "
+            "BEGIN SELECT 1; END;"
+        )
+
+        # Must not raise "no such table: main.candidates" -- the
+        # `candidates` table is created by an earlier migration, not
+        # by `extra_ddl` itself.
+        result_hash = schema._canonical_schema_sha256_after(conn, 20, extra_ddl)
+
+        assert isinstance(result_hash, str)
+        assert len(result_hash) == 64  # SHA-256 hex digest
+
+    def test_result_matches_the_live_hash_after_actually_applying_the_same_ddl(
+        self,
+    ) -> None:
+        """Stronger than "does not raise": the precomputed hash must
+        equal what the LIVE connection actually reports after the same
+        DDL runs against it for real -- proving the merged (live rows
+        + newly-discovered scratch rows) result is correct, not merely
+        non-crashing."""
+        conn = db.connect(":memory:")
+        extra_ddl = (
+            "CREATE TRIGGER jd3_probe_trigger_2 BEFORE UPDATE ON candidates "
+            "WHEN NEW.state != OLD.state "
+            "BEGIN SELECT 1; END;"
+        )
+
+        precomputed_hash = schema._canonical_schema_sha256_after(conn, 20, extra_ddl)
+
+        conn.execute(extra_ddl)
+        conn.commit()
+        actual_hash_after = schema._canonical_schema_sha256(conn)
+
+        assert precomputed_hash == actual_hash_after
 
 
 class TestMigration019GoldenHashCrossCheck:
@@ -396,42 +454,45 @@ class TestConcurrentMigration019RaceNonRegression:
     R2-C7): the loser no-ops -- no exception, no duplicate/missing
     ledger row for version 19.
 
-    ADVERSARIAL FINDING (reproduced against unmodified PR1a
+    ADVERSARIAL FINDING (originally reproduced against unmodified PR1a
     `schema.py`, with no monkeypatch target other than
     `current_version` itself -- not a test-authoring artifact): this
-    required assertion currently FAILS.
-    `_build_ledgered_migration_script()` calls
-    `_migration_019_backfill_sql()`, which performs its own,
+    required assertion USED TO FAIL.
+    `_build_ledgered_migration_script()` called
+    `_migration_019_backfill_sql()`, which performed its own,
     UNPROTECTED live `_canonical_schema_sha256(conn)` read and
     match/mismatch decision -- OUTSIDE the `try/except` block that
     wraps `executescript()`, which is where the existing R1 re-check
-    logic lives. When the winner's commit lands between the loser's
+    logic lives. When the winner's commit landed between the loser's
     stale `current_version()` read and the loser's OWN backfill hash
     read (a real, reachable interleaving for two independent OS
     processes -- nothing serializes those two reads), the loser
-    observes a live schema that already includes `schema_migrations`
+    observed a live schema that already included `schema_migrations`
     itself, which a plain 1..18 replay never has -- an inevitable,
-    spurious MISMATCH -- and raises `SchemaAttestationMismatchError`
+    spurious MISMATCH -- and raised `SchemaAttestationMismatchError`
     directly to the caller, never reaching the `executescript()`/
-    re-check path at all. This contradicts design.md Decision 3's
+    re-check path at all. This contradicted design.md Decision 3's
     "TOCTOU with a racer is benign -- the loser's script fails at
     CREATE TABLE and takes the existing re-check path" and Decision
     5's concurrency-safety story, both of which assume the ONLY thing
     that can race is the DDL/CREATE TABLE step -- not true for
-    migration 019, whose backfill-decision read races independently
+    migration 019, whose backfill-decision read raced independently
     of, and strictly before, that step, with no lock protecting it.
 
-    Per this apply batch's explicit PR1b scope ("adversarial TESTS
-    ONLY... production code from PR1a must be untouched"), this test
-    asserts the REQUIRED behavior and is left FAILING rather than
-    weakened to match the observed (incorrect) behavior -- see this
-    change's apply-progress report for the full recommendation.
-    Fixing this requires a production change to
-    `_build_ledgered_migration_script()`/`_migration_019_backfill_sql()`
-    in `schema.py` (e.g. re-checking `current_version(conn)` -- or
-    whether `schema_migrations` already exists -- immediately before
-    the backfill hash comparison, inside the same protected path as
-    the existing re-check), which is out of scope for this PR."""
+    Per this apply batch's original, explicit PR1b scope ("adversarial
+    TESTS ONLY... production code from PR1a must be untouched"), this
+    test asserted the REQUIRED behavior and was originally left FAILING
+    rather than weakened to match the observed (incorrect) behavior.
+
+    FIXED (JD4, Judgment Day round 1, `rtb-storage-attestation-pr2`):
+    the production change this docstring originally called out of
+    scope has since landed on this same branch, in
+    `_build_ledgered_migration_script()` (`schema.py`) -- script
+    construction (including the backfill hash comparison) now lives
+    INSIDE the `try` block that already holds the cold-start re-check,
+    so a concurrent winner's commit lands in the SAME protected path
+    instead of raising before it is ever reached. This test's
+    assertion is unchanged and now PASSES."""
 
     def test_loser_no_ops_with_no_duplicate_or_missing_ledger_row_for_19(
         self, monkeypatch: pytest.MonkeyPatch

@@ -2057,7 +2057,9 @@ def _canonical_schema_sha256(conn: sqlite3.Connection) -> str:
     return _hash_schema_rows(rows)
 
 
-def _canonical_schema_sha256_after(conn: sqlite3.Connection, extra_ddl: str) -> str:
+def _canonical_schema_sha256_after(
+    conn: sqlite3.Connection, version: int, extra_ddl: str
+) -> str:
     """The canonical schema hash `conn` would report immediately after
     `extra_ddl` runs against it -- computed WITHOUT executing
     `extra_ddl` on `conn`, because the value must be embedded as an
@@ -2065,14 +2067,25 @@ def _canonical_schema_sha256_after(conn: sqlite3.Connection, extra_ddl: str) -> 
     `extra_ddl`, before that script ever runs (SQLite has no
     `sha256()`; this hash can only be computed in Python).
 
-    Valid because every migration in this codebase's `MIGRATIONS` tuple
-    is additive-only (module docstring: never a
-    `DROP`/`ALTER ... RENAME` of an existing object) — `extra_ddl`'s
-    brand-new objects and `conn`'s current live objects can therefore
-    be canonicalized together as one set, without needing to actually
-    execute `extra_ddl` against the real database first. `extra_ddl` is
-    applied to a throwaway `:memory:` connection purely to discover
-    exactly which new `(type, name, tbl_name, sql)` rows it creates. A
+    `version` is `extra_ddl`'s OWN migration version number (JD3,
+    R2-C7). Valid because every migration in this codebase's
+    `MIGRATIONS` tuple is additive with respect to the schema migrations
+    1..(`version` - 1) would have produced (module docstring: never a
+    `DROP`/`ALTER ... RENAME` of an existing object) -- `extra_ddl` may
+    reference objects an EARLIER migration created (e.g. `CREATE
+    TRIGGER ... ON <table from migration 003/008/011/012/014/016/018>`,
+    the dominant shape in this codebase's own migration history), so
+    the scratch connection is first built up by replaying migrations
+    1..(`version` - 1) before `extra_ddl` ever runs against it --
+    `extra_ddl` alone is NOT assumed to be self-contained. `extra_ddl`'s
+    own new `(type, name, tbl_name, sql)` rows are then discovered by
+    diffing the scratch's `sqlite_master` before and after it runs
+    (never by assuming every scratch row after is new -- the replayed
+    prior migrations already populated most of them), and merged with
+    `conn`'s current LIVE rows -- never the scratch's replayed rows --
+    because the live database may legitimately differ from a clean
+    replay (that is precisely the blessed/adopted case: hashing the
+    scratch alone would silently discard the acknowledged deviation). A
     future migration that ALTERs an existing object (rather than only
     adding new ones) would need this function extended -- it is not a
     fully general "any DDL" hasher."""
@@ -2082,14 +2095,51 @@ def _canonical_schema_sha256_after(conn: sqlite3.Connection, extra_ddl: str) -> 
     ).fetchall()
     scratch = sqlite3.connect(":memory:")
     try:
+        for prior_version, prior_sql_script in MIGRATIONS:
+            if prior_version >= version:
+                break
+            scratch.executescript(prior_sql_script)
+        before_rows = set(
+            scratch.execute(
+                "SELECT type, name, tbl_name, COALESCE(sql, '') FROM sqlite_master "
+                "WHERE name NOT LIKE 'sqlite_%'"
+            ).fetchall()
+        )
         scratch.executescript(extra_ddl)
-        new_rows = scratch.execute(
+        after_rows = scratch.execute(
             "SELECT type, name, tbl_name, COALESCE(sql, '') FROM sqlite_master "
             "WHERE name NOT LIKE 'sqlite_%'"
         ).fetchall()
+        new_rows = [row for row in after_rows if row not in before_rows]
     finally:
         scratch.close()
     return _hash_schema_rows(sorted(live_rows + new_rows, key=lambda row: (row[0], row[1])))
+
+
+def _replay_migrations_1_through(target_version: int) -> tuple[str, ...]:
+    """Replay migrations 1..`target_version` against a fresh in-memory
+    database, snapshotting the canonical schema hash after EACH step.
+    Returns a `target_version`-element tuple where element `i` is the
+    canonical hash immediately after migration `i + 1` completes.
+
+    The single shared traversal both `_replay_migrations_1_through_18()`
+    (fixed at 18, used by migration 019's own one-shot adoption
+    backfill) and `attestation._replay_canonical_hash_through()`
+    (arbitrary `target_version`, used by the explicit audit entry
+    point) are built on top of -- factored out (JD5, Judgment Day round
+    1, `rtb-storage-attestation-pr2`) so the replay-loop logic is
+    written exactly once rather than reimplemented per caller."""
+    replay_conn = sqlite3.connect(":memory:")
+    try:
+        lineage: list[str] = []
+        for version, sql_script in MIGRATIONS:
+            if version > target_version:
+                break
+            replay_conn.executescript(sql_script)
+            lineage.append(_canonical_schema_sha256(replay_conn))
+        return tuple(lineage)
+    finally:
+        replay_conn.close()
 
 
 def _replay_migrations_1_through_18() -> tuple[str, ...]:
@@ -2101,18 +2151,9 @@ def _replay_migrations_1_through_18() -> tuple[str, ...]:
     as each backfilled row's own `schema_sha256` (design decision 3).
     The LAST element (index 17, after migration 18) is the value
     compared against the live database's own `_canonical_schema_sha256`
-    to decide match vs. mismatch."""
-    replay_conn = sqlite3.connect(":memory:")
-    try:
-        lineage: list[str] = []
-        for version, sql_script in MIGRATIONS:
-            if version > 18:
-                break
-            replay_conn.executescript(sql_script)
-            lineage.append(_canonical_schema_sha256(replay_conn))
-        return tuple(lineage)
-    finally:
-        replay_conn.close()
+    to decide match vs. mismatch. Delegates to `_replay_migrations_1_
+    through()`, the shared traversal (JD5)."""
+    return _replay_migrations_1_through(18)
 
 
 def _ledger_insert_sql(
@@ -2241,7 +2282,7 @@ def _build_ledgered_migration_script(
     own_insert = _ledger_insert_sql(
         version=version,
         script_sha256=_script_sha256(sql_script),
-        schema_sha256=_canonical_schema_sha256_after(conn, sql_script),
+        schema_sha256=_canonical_schema_sha256_after(conn, version, sql_script),
         applied_at_utc=applied_at_utc,
         source="executed",
     )
