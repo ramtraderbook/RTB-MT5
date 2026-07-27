@@ -2356,18 +2356,39 @@ def apply_migrations(
             # ledger INSERT -- and, for 019 specifically, the one-shot
             # 1..18 adoption backfill -- inside this SAME transaction; see
             # `_build_ledgered_migration_script()`.
-            if version >= 19:
-                script = _build_ledgered_migration_script(
-                    conn,
-                    version,
-                    sql_script,
-                    adopt_mismatched_schema=adopt_mismatched_schema,
-                )
-            else:
-                script = (
-                    f"BEGIN IMMEDIATE;\n{sql_script}\nPRAGMA user_version = {version};\nCOMMIT;"
-                )
             try:
+                # Script CONSTRUCTION lives INSIDE this `try`, not above
+                # it (R2-C7, PR1b task 5.1). From version 19 onward,
+                # building the script is not a pure string operation: it
+                # reads the LIVE schema to compute the adoption
+                # comparison, and it can raise
+                # `SchemaAttestationMismatchError` on its own. A
+                # concurrent writer that commits 019 in the window
+                # between this loop's `current_version()` read above and
+                # this construction leaves the live schema already
+                # containing `schema_migrations` -- which a clean 1..18
+                # replay does not -- so the comparison mismatches
+                # SPURIOUSLY and the loser used to raise an attestation
+                # failure instead of no-oping, the exact race the R1 fix
+                # below exists to absorb. Constructing inside the `try`
+                # routes that spurious mismatch into the SAME re-check
+                # rather than adding a second, parallel race guard. A
+                # GENUINE mismatch is unaffected: with no concurrent
+                # writer the re-check finds `user_version` still
+                # unadvanced and re-raises, so the zero-mutation refusal
+                # contract holds exactly as documented.
+                if version >= 19:
+                    script = _build_ledgered_migration_script(
+                        conn,
+                        version,
+                        sql_script,
+                        adopt_mismatched_schema=adopt_mismatched_schema,
+                    )
+                else:
+                    script = (
+                        f"BEGIN IMMEDIATE;\n{sql_script}\n"
+                        f"PRAGMA user_version = {version};\nCOMMIT;"
+                    )
                 conn.executescript(script)
             except Exception:
                 conn.rollback()
