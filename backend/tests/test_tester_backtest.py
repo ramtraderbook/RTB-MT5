@@ -552,6 +552,12 @@ class TestReportResolvedFromTerminalDataDirectory:
                 cwd=tmp_path / "job",
                 research_prefix=str(tmp_path),
                 timeout=30,
+                # This fake NEVER writes a report, so the whole point of
+                # the run is the expiry path. `0` restores the original
+                # one-shot check instead of burning
+                # `DEFAULT_REPORT_WAIT_SECONDS` proving what this fake
+                # already guarantees.
+                report_wait_seconds=0,
             )
 
 
@@ -661,7 +667,236 @@ class TestMissingReportIsBacktestFailure:
                 cwd=tmp_path / "job",
                 research_prefix=str(tmp_path),
                 timeout=30,
+                # See the sibling expiry test: `0` is the original
+                # one-shot check. The scenario this pins -- "exit 0 but
+                # missing report is a failure" -- must stay true at
+                # EVERY bound, which the dedicated wait tests below
+                # assert separately for a non-zero one.
+                report_wait_seconds=0,
             )
+
+
+class _FakeClock:
+    """Fake `time` for the report wait (change
+    `backtest-restart-safe-report`), mirroring `test_tester_process.py`'s
+    own `_FakeClock`.
+
+    BOTH `sleep` and `monotonic` must be faked together: the wait is
+    bounded on `time.monotonic()`, so faking `sleep` alone would leave
+    `monotonic()` reading the real clock and turn every "fast" test into
+    a real multi-second wait."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.sleeps: list[float] = []
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+class TestReportWaitSurvivesATerminalRestart:
+    """The report wait (change `backtest-restart-safe-report`).
+
+    `process.launch()` returning means the process we spawned exited —
+    NOT that the tester ran. With an MT5 LiveUpdate pending the terminal
+    hands off to an updater and exits 0 without testing, and a restarted
+    build writes the report seconds later. These tests pin that the wait
+    recovers that case, that it still fails when nothing ever arrives,
+    and that it never hands a half-written report to the parser."""
+
+    def _run(self, tmp_path: Path, fake_runner: object, **kwargs: object) -> Path:
+        approved, experts_dir = _research_terminal_under(tmp_path)
+        ex5_path = experts_dir / "MyEA.ex5"
+        ex5_path.write_bytes(b"\x00")
+        return tester_backtest.run_backtest(
+            approved,
+            ex5_path,
+            symbol="EURUSD",
+            period="M15",
+            from_date=date(2024, 1, 1),
+            to_date=date(2024, 6, 1),
+            runner=fake_runner,
+            cwd=tmp_path / "job",
+            research_prefix=str(tmp_path),
+            timeout=30,
+            **kwargs,
+        )
+
+    def _terminal_dir(self, tmp_path: Path) -> Path:
+        approved, _ = _research_terminal_under(tmp_path)
+        return Path(approved.path).parent
+
+    def test_report_written_after_the_process_exited_is_still_picked_up(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The restart case: nothing at exit, a report appears during
+        the wait, and the run succeeds instead of failing falsely."""
+        clock = _FakeClock()
+        monkeypatch.setattr(tester_backtest.time, "sleep", clock.sleep)
+        monkeypatch.setattr(tester_backtest.time, "monotonic", clock.monotonic)
+
+        terminal_dir = self._terminal_dir(tmp_path)
+        job_dir = tmp_path / "job"
+        fake_runner = FakeBacktestRunner(write_report=False)
+
+        original_sleep = clock.sleep
+
+        def sleep_then_maybe_write(seconds: float) -> None:
+            original_sleep(seconds)
+            # The restarted terminal finishes and writes the report
+            # while we are waiting -- two samples in, so the wait is
+            # genuinely exercised rather than short-circuited.
+            if len(clock.sleeps) == 2:
+                report_name = _extract_report_name(job_dir / "tester.ini")
+                (terminal_dir / f"{report_name}.htm").write_text(
+                    "<html><body>late</body></html>", encoding="utf-16-le"
+                )
+
+        monkeypatch.setattr(tester_backtest.time, "sleep", sleep_then_maybe_write)
+
+        report_path = self._run(tmp_path, fake_runner, report_wait_seconds=30)
+
+        assert report_path.exists()
+        assert report_path.name == "report.htm"
+        # It genuinely waited rather than finding it on the fast path.
+        assert clock.sleeps
+
+    def test_report_that_never_arrives_still_fails_after_the_bound(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The wait DELAYS a failure, it never removes one -- the spec
+        scenario "exit 0 but missing report is a failure" holds at a
+        non-zero bound too, not only at the `0` the sibling tests use."""
+        clock = _FakeClock()
+        monkeypatch.setattr(tester_backtest.time, "sleep", clock.sleep)
+        monkeypatch.setattr(tester_backtest.time, "monotonic", clock.monotonic)
+
+        fake_runner = FakeBacktestRunner(write_report=False, exit_code=0)
+
+        with pytest.raises(BacktestError, match="no report"):
+            self._run(tmp_path, fake_runner, report_wait_seconds=30)
+
+        # Bounded: it stopped, and it did not spin unbounded getting there.
+        assert clock.now >= 30
+        assert len(clock.sleeps) <= 30 / tester_backtest.REPORT_WAIT_POLL_SECONDS + 1
+
+    def test_a_report_still_being_written_is_not_copied_early(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A file that exists is not a file that is finished. During the
+        wait the writer is a process we never spawned, so appearance
+        alone must not satisfy the check -- otherwise a truncated `.htm`
+        reaches `parse_report`.
+
+        The growth spans THREE samples on purpose. With growth over only
+        two, the file is already complete by the time a second non-`None`
+        sample is taken, so a weaker implementation that returned on
+        "seen twice" regardless of size EQUALITY would still copy the
+        finished file and pass -- the test would assert nothing. Growing
+        at samples 2, 3 and 4 and settling at 5 means such an
+        implementation returns at sample 3, while the file still holds
+        the 150-char prefix, and the final assertion fails."""
+        clock = _FakeClock()
+        monkeypatch.setattr(tester_backtest.time, "sleep", clock.sleep)
+        monkeypatch.setattr(tester_backtest.time, "monotonic", clock.monotonic)
+
+        terminal_dir = self._terminal_dir(tmp_path)
+        job_dir = tmp_path / "job"
+        fake_runner = FakeBacktestRunner(write_report=False)
+        full = "<html><body>" + ("x" * 400) + "</body></html>"
+        growth = {2: full[:50], 3: full[:150], 4: full}
+
+        original_sleep = clock.sleep
+
+        def sleep_then_grow(seconds: float) -> None:
+            original_sleep(seconds)
+            chunk = growth.get(len(clock.sleeps))
+            if chunk is None:
+                return
+            report_name = _extract_report_name(job_dir / "tester.ini")
+            (terminal_dir / f"{report_name}.htm").write_text(chunk, encoding="utf-16-le")
+
+        monkeypatch.setattr(tester_backtest.time, "sleep", sleep_then_grow)
+
+        report_path = self._run(tmp_path, fake_runner, report_wait_seconds=30)
+
+        # The copy observed the SETTLED file, never an intermediate prefix.
+        assert report_path.read_text(encoding="utf-16-le") == full
+
+    def test_an_empty_report_never_satisfies_the_wait(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A zero-byte report is stable across samples but is not a
+        report. Without the non-zero clause the wait would return on the
+        second empty sample and copy an empty `.htm` to the parser."""
+        clock = _FakeClock()
+        monkeypatch.setattr(tester_backtest.time, "sleep", clock.sleep)
+        monkeypatch.setattr(tester_backtest.time, "monotonic", clock.monotonic)
+
+        terminal_dir = self._terminal_dir(tmp_path)
+        job_dir = tmp_path / "job"
+        fake_runner = FakeBacktestRunner(write_report=False)
+        full = "<html><body>settled</body></html>"
+
+        original_sleep = clock.sleep
+
+        def sleep_then_touch_then_fill(seconds: float) -> None:
+            original_sleep(seconds)
+            n = len(clock.sleeps)
+            report_name = _extract_report_name(job_dir / "tester.ini")
+            produced = terminal_dir / f"{report_name}.htm"
+            if n == 2:
+                # Created, still empty -- and it STAYS empty across the
+                # next sample too, so size-equality alone is satisfied.
+                produced.write_bytes(b"")
+            elif n == 4:
+                produced.write_text(full, encoding="utf-16-le")
+
+        monkeypatch.setattr(tester_backtest.time, "sleep", sleep_then_touch_then_fill)
+
+        report_path = self._run(tmp_path, fake_runner, report_wait_seconds=30)
+
+        assert report_path.read_text(encoding="utf-16-le") == full
+
+    @pytest.mark.parametrize("bound", [float("inf"), float("nan"), -1.0, 0.0])
+    def test_a_non_positive_or_non_finite_bound_never_waits(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bound: float
+    ) -> None:
+        """A bounded wait must be bounded. `inf` would loop forever, and
+        `nan` compares False against everything -- both are refused into
+        the one-shot check rather than honoured, alongside the ordinary
+        non-positive values."""
+        clock = _FakeClock()
+        monkeypatch.setattr(tester_backtest.time, "sleep", clock.sleep)
+        monkeypatch.setattr(tester_backtest.time, "monotonic", clock.monotonic)
+
+        fake_runner = FakeBacktestRunner(write_report=False, exit_code=0)
+
+        with pytest.raises(BacktestError, match="no report"):
+            self._run(tmp_path, fake_runner, report_wait_seconds=bound)
+
+        assert clock.sleeps == []
+
+    def test_report_present_at_exit_costs_no_wait_at_all(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The overwhelmingly common case pays nothing: the process we
+        waited on already exited, so a report present now was fully
+        written and closed before that exit."""
+        clock = _FakeClock()
+        monkeypatch.setattr(tester_backtest.time, "sleep", clock.sleep)
+        monkeypatch.setattr(tester_backtest.time, "monotonic", clock.monotonic)
+
+        fake_runner = FakeBacktestRunner(write_report=True)
+
+        report_path = self._run(tmp_path, fake_runner)
+
+        assert report_path.exists()
+        assert clock.sleeps == []
 
 
 class TestTimeoutAndNonZeroExitSurfaceAsBacktestError:

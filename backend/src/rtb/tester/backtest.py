@@ -53,6 +53,17 @@ Given `approved`, this function:
    failure, raised as `BacktestError` (spec `backtest-single-run`,
    requirement "Successful run verifies report produced").
 
+   That verification is a BOUNDED WAIT, not a single look (change
+   `backtest-restart-safe-report`). Process exit and report production
+   are not the same event: with an MT5 LiveUpdate pending, the spawned
+   terminal hands off to an updater and exits 0 without running the
+   tester, and a restarted build writes the report seconds later. A
+   report already present when the process exits is returned
+   immediately at no cost; only its ABSENCE starts the wait. See
+   `DEFAULT_REPORT_WAIT_SECONDS` and `_await_report()`. The wait can
+   only ever DELAY a failure — it never converts one into a success
+   that would not otherwise have occurred.
+
 ## Real-terminal compatibility fixes (Phase 4c, PR2)
 
 A real-terminal validation run surfaced three runner bugs, all traced
@@ -136,8 +147,10 @@ not something that should accumulate in the terminal's own directory.
 
 from __future__ import annotations
 
+import math
 import os
 import shutil
+import time
 import uuid
 from collections.abc import Mapping
 from datetime import date
@@ -148,7 +161,37 @@ from rtb.tester.config_gen import BacktestConfig, write_ea_set_file, write_teste
 from rtb.tester.errors import BacktestError, ConfigError, ProcessLaunchError
 from rtb.tester.guard import DEFAULT_RESEARCH_PREFIX, ApprovedTarget
 
-__all__ = ["run_backtest"]
+__all__ = [
+    "DEFAULT_REPORT_WAIT_SECONDS",
+    "REPORT_WAIT_POLL_SECONDS",
+    "run_backtest",
+]
+
+# How long `run_backtest()` keeps waiting for the report AFTER the
+# process it spawned has exited, before giving up (change
+# `backtest-restart-safe-report`).
+#
+# WHY A WAIT EXISTS AT ALL: this module's success criterion is the
+# report file, but the event it can observe is process exit, and MT5
+# separates the two. With a LiveUpdate pending, the spawned research
+# terminal hands the job to an updater and exits 0 in ~150 ms
+# WITHOUT running the tester; a restarted build then picks the same
+# `/config:<ini>` back up seconds later. Measured 2026-07-27 on
+# `research_01` (build 5833 -> 6061): exit 0 at 18:51:21.091, restarted
+# build up at 18:51:25.175, tester reaching the EA at 18:51:28.416 --
+# 7.3 s after the exit this module used to treat as final.
+#
+# 45 s is a JUDGEMENT, not a derivation. There is exactly one measured
+# handoff in-tree (above) and no measurement anywhere of report-write
+# latency after tester completion. It sits well clear of that observed
+# handoff without letting a genuinely broken run hold a grid point
+# hostage for minutes. It is a `run_backtest()` PARAMETER precisely
+# because it is a judgement -- callers who know better may say so.
+DEFAULT_REPORT_WAIT_SECONDS = 45.0
+
+# Gap between samples once the wait has actually begun. Mirrors
+# `process.OWN_TERMINAL_WAIT_POLL_SECONDS`.
+REPORT_WAIT_POLL_SECONDS = 1.0
 
 _INI_FILENAME = "tester.ini"
 _REPORT_FILENAME = "report.htm"
@@ -160,6 +203,92 @@ _EXPERTS_SUBDIR = Path("MQL5") / "Experts"
 # MT5 at all — `ExpertParameters=` was never emitted in the `.ini` in
 # the first place, so every EA `inputs=` value was silently ignored.
 _PROFILES_TESTER_SUBDIR = Path("MQL5") / "Profiles" / "Tester"
+
+
+def _size_or_none(path: Path) -> int | None:
+    """`path`'s size in bytes, or `None` if it cannot be stat'd at all.
+
+    Deliberately collapses "absent" and "cannot look" into the same
+    `None`: both mean "no usable report yet", and `_await_report()`'s
+    only response to either is to keep waiting until its bound. This is
+    NOT the `stdlib`-predicate hazard of turning an `OSError` into a
+    confident "nothing is there" -- the bound still expires and the
+    caller still fails closed with the same `BacktestError`."""
+    try:
+        return path.stat().st_size
+    except OSError:
+        return None
+
+
+def _await_report(produced_report: Path, *, bound_seconds: float) -> bool:
+    """Bounded poll-wait for `produced_report` to appear and settle.
+
+    Returns `True` once a report is on disk, `False` once
+    `bound_seconds` of wall-clock has elapsed without one — the caller
+    MUST treat `False` as a failure, exactly as the one-shot
+    `.exists()` check this replaces did.
+
+    The two paths below check DIFFERENT things, deliberately: the fast
+    path accepts mere existence (including, as before this change, a
+    zero-byte file), because it must not be stricter than the one-shot
+    check it replaces — tightening it would newly fail runs that used to
+    pass, which is not this change's business. The slow path is
+    stricter, because only there is an unknown writer still active.
+
+    A `bound_seconds` at or below one `REPORT_WAIT_POLL_SECONDS` cannot
+    recover anything: two consecutive samples are needed to settle, and
+    there is only time for one. A non-finite bound is refused rather
+    than honoured — `inf` would make the loop unbounded, which is the
+    one thing a bounded wait must never be.
+
+    FAST PATH, and why it is correct: `process.launch()` has already
+    waited for the spawned terminal to exit, so a report present on the
+    first look was fully written and its handles closed BEFORE that
+    exit. Nothing can still be appending to it, so it is returned
+    immediately with no sampling and no sleep. This is the
+    overwhelmingly common case and it costs nothing — the wait below is
+    only ever paid when something anomalous already happened.
+
+    SLOW PATH: reaching it means the process we waited on exited
+    without leaving a report, i.e. the completion event and the success
+    criterion came apart (see `DEFAULT_REPORT_WAIT_SECONDS`). Here a
+    file that appears IS potentially still being written, by a
+    different process we never spawned and must never touch, so
+    appearance alone is not enough: two consecutive samples must agree
+    on the same non-zero size before the report is handed to
+    `shutil.copyfile` and then to the parser. Without that, a truncated
+    `.htm` reaches `parse_report`.
+
+    Bounded in genuine WALL-CLOCK time and calls `time.monotonic`/
+    `time.sleep` through live module-attribute lookup each iteration
+    (not captured defaults), so tests can monkeypatch
+    `backtest.time.sleep`/`backtest.time.monotonic` to prove the bound
+    terminates without burning real time — the same convention
+    `process._wait_for_own_pid_to_free()` established."""
+    if produced_report.exists():
+        return True
+    # `isfinite` is the load-bearing clause and it is FIRST: it catches
+    # both `inf` (which would make the loop below unbounded, the one
+    # thing a bounded wait must never be) and NaN, short-circuiting
+    # before the comparison ever sees them. The `not (x > 0)` phrasing
+    # that follows therefore only ever handles ordinary non-positive
+    # values; it is written that way rather than `x <= 0` so that it
+    # would ALSO refuse NaN if the `isfinite` clause were removed, but
+    # on today's code path it never sees one. Same fail-closed
+    # discipline `RetryPolicy.__post_init__` applies to its own numeric
+    # input.
+    if not math.isfinite(bound_seconds) or not bound_seconds > 0:
+        return False
+
+    start = time.monotonic()
+    last_size: int | None = None
+    while time.monotonic() - start < bound_seconds:
+        time.sleep(REPORT_WAIT_POLL_SECONDS)
+        size = _size_or_none(produced_report)
+        if size is not None and size > 0 and size == last_size:
+            return True
+        last_size = size
+    return False
 
 
 def _relativize_expert(ex5_path: str | Path, terminal_dir: Path) -> str:
@@ -205,6 +334,7 @@ def run_backtest(
     cwd: str | Path | None = None,
     timeout: float = 300,
     portable: bool = True,
+    report_wait_seconds: float = DEFAULT_REPORT_WAIT_SECONDS,
 ) -> Path:
     """Run ONE backtest for `ex5_path` on `symbol`/`period` between
     `from_date` and `to_date`, routed through the guard + the single
@@ -220,9 +350,22 @@ def run_backtest(
     on success. Raises `BacktestError` when: `ex5_path` cannot be
     relativized against the terminal's own `MQL5\\Experts` directory
     (fails BEFORE any process is spawned); the run times out; the run
-    exits non-zero; or the run completes but no report file was
-    produced at `<terminal_dir>/<name>.htm` — never a silent/partial
-    success. Raises `GuardRefusal` if `approved` was never actually
+    exits non-zero; or the run completes and no report file appears at
+    `<terminal_dir>/<name>.htm` within `report_wait_seconds` — never a
+    silent/partial success.
+
+    `report_wait_seconds` (change `backtest-restart-safe-report`) is how
+    long to keep waiting for that report AFTER the spawned process has
+    exited. It exists because process exit and report production are
+    not the same event when MT5 hands off to a LiveUpdate — see
+    `DEFAULT_REPORT_WAIT_SECONDS`. It only ever DELAYS a failure; it can
+    never turn one into a success that would not otherwise have
+    happened, and a report already present when the process exits is
+    returned immediately without waiting at all. Pass `0` to restore the
+    original one-shot check (what the tests that pin the no-report
+    failure do, so they stay fast).
+
+    Raises `GuardRefusal` if `approved` was never actually
     authorized for research mode (delegated to `guard.approve()`/
     `ApprovedTarget.__init__`, both unmodified by this PR) before
     `run_backtest()` is ever reached.
@@ -391,10 +534,11 @@ def run_backtest(
             ) from exc
 
         produced_report = terminal_dir / f"{report_name}.htm"
-        if not produced_report.exists():
+        if not _await_report(produced_report, bound_seconds=report_wait_seconds):
             raise BacktestError(
                 f"backtest run for {ex5_path!r} on {symbol!r} completed but "
-                f"produced no report at {produced_report!r} (resolved against "
+                f"produced no report at {produced_report!r} within "
+                f"{report_wait_seconds}s of the process exiting (resolved against "
                 "the terminal's own data directory — a portable-install "
                 "terminal writes a bare Report= name there, never to an "
                 "absolute path or the job's working directory); the exit "
