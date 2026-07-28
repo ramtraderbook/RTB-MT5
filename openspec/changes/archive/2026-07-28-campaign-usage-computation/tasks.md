@@ -59,7 +59,8 @@ should be marked with either.
 - [x] 1.3 Widen `VerificationContext.usage_fn`'s annotation in
       `backend/src/rtb/mcp/verification.py` to
       `Callable[[Campaign, StrategyDesign, CampaignUsageInputs],
-      CampaignUsage]`. Annotation-only — no call inside this file changes.
+      CampaignUsage]`. Two hunks (annotation + `CampaignUsageInputs` import),
+      zero behavioural change — no call inside this file changes.
       (Design Decision 2, "zero behavioral edits to that twice-audited
       module")
 - [x] 1.4 Widen `usage_fn`'s annotation in

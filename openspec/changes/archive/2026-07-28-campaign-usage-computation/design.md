@@ -86,8 +86,12 @@ default breaks nothing.
 express them; it would force a `Protocol`, heavier than the plain
 `Callable` aliases this codebase's seams use (`flow/deps.py`).
 
-`mcp/verification.py` changes annotation only
-(`VerificationContext.usage_fn`, `:114`) — the threading of
+`mcp/verification.py` gains exactly two hunks and NO behavioural change:
+the widened `VerificationContext.usage_fn` annotation, and an import of
+`CampaignUsageInputs`. (Earlier drafts of this line said "annotation
+only", which understated it by the import hunk; the file uses postponed
+annotation evaluation, so the import binds a name and changes no call.)
+The threading of
 `generation`/`complexity_score` happens inside `freeze_and_mint`, which
 already receives both. Zero behavioral edits to that twice-audited
 module.
@@ -240,7 +244,7 @@ Decision 2.
 | `backend/src/rtb/campaign/errors.py` | Modify | Add the two error classes + docstring entries + `__all__` |
 | `backend/src/rtb/storage/campaigns.py` | Modify | Add `CandidateRepository.count_candidates_for_campaign` |
 | `backend/src/rtb/flow/verification.py` | Modify | Widen `usage_fn` type (`:822`); call site builds `CampaignUsageInputs` (`:1042`) |
-| `backend/src/rtb/mcp/verification.py` | Modify | Annotation-only: `VerificationContext.usage_fn` (`:114`) |
+| `backend/src/rtb/mcp/verification.py` | Modify | Two hunks, zero behavioural change: widened `VerificationContext.usage_fn` annotation + `CampaignUsageInputs` import |
 | `backend/src/rtb/mcp/__main__.py` | Modify | Delete `_usage_fn` + `CampaignUsageUnavailableError`; wire `make_usage_fn(conn)` |
 | `backend/tests/` | Modify/New | Fake sweep; launcher pins replaced per above; new derivation/boundary/ordering/transaction tests |
 
@@ -295,5 +299,9 @@ nothing new is persisted. Code-only revert restores the
 None blocking. The spec phase must amend the `mcp-stdio-entrypoint`
 delta inside the unarchived `mcp-server-launcher` change (this branch
 stacks on it), superseding "The Campaign-Usage Seam Refuses Rather Than
-Fabricates" — and must adopt Decision 1 (raise), not the proposal's
-Decision 3 (clamp).
+Fabricates" — and must adopt Decision 1 (raise). The proposal agrees:
+its Decision 3 is titled "negative elapsed runtime RAISES; it is never
+clamped" and records that only its FIRST DRAFT chose clamp. (A review
+lens caught this line still saying "the proposal's Decision 3 (clamp)"
+after the Decision 1 heading above had already been corrected — the same
+stale attribution surviving in a second spot of the same file.)
