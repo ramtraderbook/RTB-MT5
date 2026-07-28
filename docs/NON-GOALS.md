@@ -76,7 +76,12 @@ and does nothing, which is worse than its absence.
 files. But do not close it by adding `[::1]` to the list. By the
 extraction rule above, a literal-addressed request
 (`http://[::1]:8000/`) arrives as `Host: [::1]:8000`, is reduced to `[`,
-and is rejected with 400 whatever the list contains; a client reaching
+and is rejected with 400. The value compared against the list is `[`, not
+`[::1]`, so the entry anyone would naturally add cannot match: admitting
+that request needs either an entry that literally equals `[`, or `*`,
+which sets `allow_any` and skips host checking altogether. Neither is a
+loopback allow-list — one is a typo, the other is the absence of a
+check. Meanwhile a client reaching
 the same server *by name* sends `Host: localhost` and passes today,
 address family being no input at all. So the real work behind this
 non-goal is host parsing that understands bracketed literals — replacing

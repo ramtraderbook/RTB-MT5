@@ -116,9 +116,17 @@ Starlette's `TrustedHostMiddleware` extracts the host as
 This makes the non-goal **stronger**, not weaker, and entry 2 now says
 so: the absence of the entry is not a missing safeguard, and the real
 work behind the boundary is host parsing that understands bracketed
-literals, not a list entry. Corrections stopped here by the round cap;
-all three fixes are prose-only and no claim in the verification table
-above changed.
+literals, not a list entry.
+
+Corrections stopped there by the round cap. Round 3 returned two residual
+WARNINGs about absolute phrasing, both carried as follow-ups into the
+archive commit rather than fixed under an expired budget: entry 2's
+"rejected with 400 whatever the list contains" (false if the list
+contains `*`, which sets `allow_any` and skips host checking entirely)
+and this delta's unqualified "literal-addressed requests are rejected"
+(an IPv4 literal extracts cleanly and passes). **Both are now closed** —
+see the archive report. All five fixes are prose-only and no claim in the
+verification table above changed.
 
 ## Scope
 
