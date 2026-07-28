@@ -1367,3 +1367,22 @@ class TestCandidateRepositoryCountCandidatesForCampaign:
     ) -> None:
         campaign = _make_campaign(conn, campaign_id="camp_count_empty")
         assert CandidateRepository(conn).count_candidates_for_campaign(campaign.id) == 0
+
+
+class TestCampaignRepositoryGetByRowId:
+    """`CampaignRepository.get_by_row_id()` (design D1, change
+    `system-a-driver-cli`): reads by the INTERNAL integer row id, the
+    same key `Candidate.campaign_id` carries -- never the public
+    `campaign_id` text `get()` uses."""
+
+    def test_found_returns_the_same_campaign_get_returns(self, conn: sqlite3.Connection) -> None:
+        created = _make_campaign(conn, campaign_id="camp_row_id_found")
+
+        fetched = CampaignRepository(conn).get_by_row_id(created.id)
+
+        assert fetched == created
+        assert fetched == CampaignRepository(conn).get("camp_row_id_found")
+
+    def test_unknown_row_id_raises_key_error(self, conn: sqlite3.Connection) -> None:
+        with pytest.raises(KeyError):
+            CampaignRepository(conn).get_by_row_id(2_147_483_647)

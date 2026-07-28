@@ -340,6 +340,22 @@ class StrategyRepository:
         ).fetchall()
         return tuple(Strategy(*row) for row in rows)
 
+    def max_magic_number(self) -> int | None:
+        """The current maximum `magic_number` across every registered
+        `strategies` row (any `strategy_id`/`version`), or `None` if the
+        table is empty. Additive, SELECT-only (design D3, change
+        `system-a-driver-cli`) -- the launcher's own bounded magic-number
+        allocation loop (`rtb.orchestrator.bootstrap`) reads this to
+        derive a candidate value as `(max_magic_number() or 0) + 1`. This
+        read is NOT itself a reservation and is not wrapped in a
+        transaction: `register()`'s own in-transaction uniqueness check
+        (above) is the sole authority that turns a concurrent-writer
+        race into a typed `DuplicateMagicNumberError`, never a duplicate
+        row -- this method exists only to produce a plausible candidate
+        value, never to guarantee one."""
+        (value,) = self._conn.execute("SELECT MAX(magic_number) FROM strategies").fetchone()
+        return value
+
 
 class BacktestRepository:
     """Repository for the `backtests` table."""

@@ -619,3 +619,44 @@ class TestRoundTripPersistAndLoad:
         assert reloaded_backtest.run_hash == "hash-round-trip"
         assert reloaded_backtest.total_net_profit == 42.5
         assert reloaded_backtest.total_trades == 2
+
+
+class TestMaxMagicNumber:
+    """`StrategyRepository.max_magic_number()` (design D3, change
+    `system-a-driver-cli`): the launcher's own bounded allocation loop
+    reads this to derive a candidate `magic_number` as `(max_magic_number()
+    or 0) + 1`."""
+
+    def test_empty_table_returns_none(self, conn: sqlite3.Connection) -> None:
+        assert StrategyRepository(conn).max_magic_number() is None
+
+    def test_returns_the_highest_registered_magic_number(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        repo = StrategyRepository(conn)
+        repo.register(
+            strategy_id="ea_alpha_v1",
+            version=1,
+            magic_number=100001,
+            symbol="EURUSD",
+            timeframe="H1",
+            created_at_utc="2026-01-01T00:00:00Z",
+        )
+        repo.register(
+            strategy_id="ea_beta_v1",
+            version=1,
+            magic_number=100050,
+            symbol="GBPUSD",
+            timeframe="M15",
+            created_at_utc="2026-01-02T00:00:00Z",
+        )
+        repo.register(
+            strategy_id="ea_alpha_v1",
+            version=2,
+            magic_number=100010,
+            symbol="EURUSD",
+            timeframe="H1",
+            created_at_utc="2026-01-03T00:00:00Z",
+        )
+
+        assert repo.max_magic_number() == 100050
