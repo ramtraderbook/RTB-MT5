@@ -77,7 +77,7 @@ Promoted to `openspec/specs/orchestrator-cli-entrypoint/spec.md` (created fresh;
 
 All 37 implementation tasks are checked ✓ in `tasks.md`. Task reconciliation:
 
-- 1.1–1.3: Storage additions (SELECT-only, inert until used)
+- 1.1–1.4: Storage additions (SELECT-only, inert until used) with their unit tests
 - 2.1–2.4: Config loader with closed `oos_criterion` registry
 - 3.1–3.4: Identity resolution with bounded magic-number allocation
 - 4.1–4.5: Artifacts/usage composition + outcome-to-JSON/exit mapping, with D9 edge-case test

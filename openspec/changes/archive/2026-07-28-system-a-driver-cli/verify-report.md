@@ -21,7 +21,7 @@ Additional gates run beyond those requested (a launcher that only passes unit te
 
 | Command | Exit | Observed |
 |---|---|---|
-| `python -m rtb.orchestrator --help` | 0 | Full usage printed; all 7 required + 5 optional flags present |
+| `python -m rtb.orchestrator --help` | 0 | Full usage printed; all 7 required + 6 optional flags present |
 | `python -m rtb.orchestrator --candidate-id x` | 2 | **stdout = 0 bytes**; argparse usage on stderr |
 | `pytest test_orchestrator_launcher.py test_orchestrator_bootstrap.py -q` | 0 | `68 passed in 1.82s` |
 | `pytest test_storage_{campaigns,repositories,strategy_designs}.py -q` | 0 | `122 passed in 2.58s` |
@@ -150,7 +150,7 @@ NOT VERIFIABLE IN THIS SESSION BY INSTRUCTION: the suite could not be run on `ma
 
 ## 8. Task completeness
 
-42/42 ticked. Representative sample independently verified against the diff and by execution: 1.1-1.3 (three additive SELECT-only storage methods, all present with tests), 2.2-2.3 (config loader plus closed criterion registry), 3.1-3.4 (identity resolution, all five allocation paths tested — see W5), 4.3-4.5 (outcome mapping including the D9 edge case), 5.1 (both flag deviations honestly disclosed in the module docstring, not silently picked), 5.4-5.5 (`approve()` before `db.connect()`, spy asserts zero calls), 7.4-7.5 (the anti-drift claim — verified and it holds), 8.3 (108 permissions tests pass, zero scan-target-list change confirmed by an empty diff).
+37/37 ticked. Representative sample independently verified against the diff and by execution: 1.1-1.3 (three additive SELECT-only storage methods, all present with tests), 2.2-2.3 (config loader plus closed criterion registry), 3.1-3.4 (identity resolution, all five allocation paths tested — see W5), 4.3-4.5 (outcome mapping including the D9 edge case), 5.1 (both flag deviations honestly disclosed in the module docstring, not silently picked), 5.4-5.5 (`approve()` before `db.connect()`, spy asserts zero calls), 7.4-7.5 (the anti-drift claim — verified and it holds), 8.3 (108 permissions tests pass, zero scan-target-list change confirmed by an empty diff).
 
 TWO TICKED TASKS MAKE CLAIMS NOT FULLY SUPPORTED BY THEIR OWN EVIDENCE: 8.5 (W1) and 8.6 (W2). Both boxes describe work that WAS done; the summaries attached to them are inaccurate. No box was found ticked for work that did not happen.
 
