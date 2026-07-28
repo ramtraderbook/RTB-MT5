@@ -39,17 +39,17 @@ artifacts now say; there is nothing left to reconcile at task 8.5.**
 
 ## Phase 1: PR1a — Storage Additions (targets `main`)
 
-- [ ] 1.1 `backend/src/rtb/storage/campaigns.py`: add public `CampaignRepository.get_by_row_id(row_id: int) -> Campaign` delegating to existing `_get_by_row_id` (D1).
-- [ ] 1.2 `backend/src/rtb/storage/repositories.py`: add `StrategyRepository.max_magic_number() -> int | None` (`SELECT MAX(magic_number) FROM strategies`).
-- [ ] 1.3 `backend/src/rtb/storage/strategy_designs.py`: add `StrategyDesignRepository.get_by_candidate(candidate_row_id: int) -> StrategyDesignRecord | None`; raise `StrategyDesignStateError` if >1 row matches (D2).
-- [ ] 1.4 [RED->GREEN] Unit tests for 1.1-1.3 in `test_storage_campaigns.py`, `test_storage_repositories.py`, `test_storage_strategy_designs.py`: found/not-found, and the >1-match ambiguity case for 1.3.
+- [x] 1.1 `backend/src/rtb/storage/campaigns.py`: add public `CampaignRepository.get_by_row_id(row_id: int) -> Campaign` delegating to existing `_get_by_row_id` (D1).
+- [x] 1.2 `backend/src/rtb/storage/repositories.py`: add `StrategyRepository.max_magic_number() -> int | None` (`SELECT MAX(magic_number) FROM strategies`).
+- [x] 1.3 `backend/src/rtb/storage/strategy_designs.py`: add `StrategyDesignRepository.get_by_candidate(candidate_row_id: int) -> StrategyDesignRecord | None`; raise `StrategyDesignStateError` if >1 row matches (D2).
+- [x] 1.4 [RED->GREEN] Unit tests for 1.1-1.3 in `test_storage_campaigns.py`, `test_storage_repositories.py`, `test_storage_strategy_designs.py`: found/not-found, and the >1-match ambiguity case for 1.3.
 
 ## Phase 2: PR1a — Config Loader (targets `main`, same slice as Phase 1)
 
-- [ ] 2.1 Create `backend/src/rtb/orchestrator/bootstrap.py` module skeleton with docstring mirroring `rtb/mcp/__main__.py`'s composition-root discipline.
-- [ ] 2.2 Implement JSON->`PipelineConfigs` loader (D5/D6): per-section explicit-key check against `dataclasses.fields()`, lists->tuples, nested dicts->`ParameterPerturbation`/`OptimizationAxis`; unknown key at any level -> a typed, actionable refusal naming section+key (never a bare `TypeError`).
-- [ ] 2.3 Implement the closed `oos_criterion` name registry `{"default": default_oos_criterion}`; unknown name -> typed refusal.
-- [ ] 2.4 [RED->GREEN] `backend/tests/test_orchestrator_bootstrap.py`: config loader — missing required section, unknown top-level key, unknown nested key, bad value rejected by a dataclass `__post_init__`, unknown `oos_criterion` name, default `oos_criterion` resolves.
+- [x] 2.1 Create `backend/src/rtb/orchestrator/bootstrap.py` module skeleton with docstring mirroring `rtb/mcp/__main__.py`'s composition-root discipline.
+- [x] 2.2 Implement JSON->`PipelineConfigs` loader (D5/D6): per-section explicit-key check against `dataclasses.fields()`, lists->tuples, nested dicts->`ParameterPerturbation`/`OptimizationAxis`; unknown key at any level -> a typed, actionable refusal naming section+key (never a bare `TypeError`).
+- [x] 2.3 Implement the closed `oos_criterion` name registry `{"default": default_oos_criterion}`; unknown name -> typed refusal.
+- [x] 2.4 [RED->GREEN] `backend/tests/test_orchestrator_bootstrap.py`: config loader — missing required section, unknown top-level key, unknown nested key, bad value rejected by a dataclass `__post_init__`, unknown `oos_criterion` name, default `oos_criterion` resolves.
 
 ## Phase 3: PR1b — Identity Resolution (targets PR1a's branch)
 
