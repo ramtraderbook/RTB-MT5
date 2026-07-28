@@ -744,6 +744,23 @@ class CampaignRepository:
         ).fetchall()
         return tuple(Campaign(*row) for row in rows)
 
+    def get_by_row_id(self, row_id: int) -> Campaign:
+        """Read one campaign row by its INTERNAL integer row id -- the
+        public counterpart to `get()`'s public `campaign_id` text
+        lookup (design D1, change `system-a-driver-cli`). Additive,
+        SELECT-only: a thin public wrapper around the existing
+        `_get_by_row_id()` primitive `create()` already uses internally
+        above. Exists because `Candidate.campaign_id` IS the internal
+        integer row id, not the public `campaign_id` text (verified
+        against `CandidateRepository.create()` below) -- the launcher's
+        own campaign lookup (`rtb.orchestrator.bootstrap`) needs exactly
+        this key, and a redundant `--campaign-id` operator flag
+        cross-checked against the candidate would only add an operator
+        error channel this repository already answers. Raises
+        `KeyError` if unknown, mirroring `get()`'s own not-found
+        contract."""
+        return self._get_by_row_id(row_id)
+
     def _get_by_row_id(self, row_id: int) -> Campaign:
         row = self._conn.execute(
             f"SELECT {', '.join(_CAMPAIGN_COLUMNS)} FROM campaigns WHERE id = ?",

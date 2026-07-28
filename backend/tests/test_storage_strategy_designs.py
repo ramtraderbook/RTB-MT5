@@ -319,6 +319,102 @@ class TestGet:
         assert repo.get("does_not_exist") is None
 
 
+class _TwoRowFakeCursor:
+    """Cursor stand-in returning a fixed row set -- see
+    `_FakeConnDuplicateCandidateBinding`'s own docstring for why this
+    exists."""
+
+    def __init__(self, rows: list[tuple[object, ...]]) -> None:
+        self._rows = rows
+
+    def fetchall(self) -> list[tuple[object, ...]]:
+        return self._rows
+
+
+class _FakeConnDuplicateCandidateBinding:
+    """Wraps a REAL `sqlite3.Connection`, faking only the exact SELECT
+    `get_by_candidate()` issues to return two rows; every other call is
+    forwarded unchanged to the real connection.
+
+    `strategy_designs_candidate_id_unique` (migration 016) is a real
+    partial UNIQUE INDEX on `candidate_id` -- SQLite refuses a second
+    committed row sharing a `candidate_id`, even via raw SQL that
+    bypasses this repository entirely. `get_by_candidate()`'s own
+    ambiguity guard (design D2, change `system-a-driver-cli`) is
+    therefore unreachable through any real write today; this fake is the
+    only way to exercise that guard's OWN code path directly rather than
+    leaving it untested dead code."""
+
+    def __init__(self, real_conn: sqlite3.Connection, fake_rows: list[tuple[object, ...]]) -> None:
+        self._real_conn = real_conn
+        self._fake_rows = fake_rows
+
+    def execute(self, sql: str, params: tuple[object, ...] = ()) -> object:
+        if "FROM strategy_designs WHERE candidate_id = ?" in sql:
+            return _TwoRowFakeCursor(self._fake_rows)
+        return self._real_conn.execute(sql, params)
+
+
+class TestGetByCandidate:
+    """`StrategyDesignRepository.get_by_candidate()` (design D2, change
+    `system-a-driver-cli`): reads the design bound to a candidate's
+    INTERNAL row id -- the launcher's own design lookup, replacing a
+    redundant `--design-id` flag."""
+
+    def test_found_returns_the_bound_design(self, conn: sqlite3.Connection) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_gbc_found")
+        candidate = _make_candidate(conn, campaign.id, candidate_id="cand_gbc_found")
+        repo = StrategyDesignRepository(conn)
+        repo.draft(
+            campaign_id=campaign.id,
+            design_id="design_gbc_found",
+            design_json="{}",
+            created_at_utc="2020-02-01T00:00:00Z",
+        )
+        finalized = repo.finalize_generated(
+            design_id="design_gbc_found",
+            candidate_id=candidate.id,
+            code_sha256="a" * 64,
+            finalized_at_utc="2020-02-02T00:00:00Z",
+        )
+
+        fetched = repo.get_by_candidate(candidate.id)
+
+        assert fetched == finalized
+
+    def test_no_bound_design_returns_none(self, conn: sqlite3.Connection) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_gbc_none")
+        candidate = _make_candidate(conn, campaign.id, candidate_id="cand_gbc_none")
+        repo = StrategyDesignRepository(conn)
+
+        assert repo.get_by_candidate(candidate.id) is None
+
+    def test_more_than_one_match_raises_typed_state_error(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_gbc_dup")
+        candidate = _make_candidate(conn, campaign.id, candidate_id="cand_gbc_dup")
+        repo = StrategyDesignRepository(conn)
+        repo.draft(
+            campaign_id=campaign.id,
+            design_id="design_gbc_dup",
+            design_json="{}",
+            created_at_utc="2020-02-01T00:00:00Z",
+        )
+        bound = repo.finalize_generated(
+            design_id="design_gbc_dup",
+            candidate_id=candidate.id,
+            code_sha256="a" * 64,
+            finalized_at_utc="2020-02-02T00:00:00Z",
+        )
+        fake_row = dataclasses.astuple(bound)
+        fake_conn = _FakeConnDuplicateCandidateBinding(conn, [fake_row, fake_row])
+        dup_repo = StrategyDesignRepository(fake_conn)
+
+        with pytest.raises(StrategyDesignStateError, match="expected at most one"):
+            dup_repo.get_by_candidate(candidate.id)
+
+
 class TestDraftFingerprint:
     """`draft(fingerprint=...)` (migration 017, change
     `rtb-flow-generation-front`, Slice 5) -- round-trips via `get()`;

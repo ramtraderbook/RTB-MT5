@@ -253,6 +253,42 @@ class StrategyDesignRepository:
         ).fetchall()
         return [PriorAttemptRecord(*row) for row in rows]
 
+    def get_by_candidate(self, candidate_row_id: int) -> StrategyDesignRecord | None:
+        """Read the `strategy_designs` row bound to `candidate_row_id`
+        (the candidate's INTERNAL integer row id, i.e. `candidates.id`
+        -- the SAME value `finalize_generated()` above persists into
+        this table's own `candidate_id` column, verified against
+        `rtb.flow.minting`'s sole call site, which threads
+        `transitioned_candidate.id` there, never the public
+        `candidate_id` text). Additive, SELECT-only (design D2, change
+        `system-a-driver-cli`) -- the candidate -> design binding
+        already exists in the DB (written by `finalize_generated()`
+        above), so the launcher's own design lookup (`rtb.orchestrator.
+        bootstrap`) reads it back here rather than accepting a redundant
+        `--design-id` flag that could desync from the row.
+
+        Returns `None` if no `strategy_designs` row references this
+        candidate (mirrors `get()`'s own not-found contract). There is
+        no `UNIQUE` constraint on `strategy_designs.candidate_id` in the
+        schema, so -- fail closed rather than silently picking one --
+        this raises `StrategyDesignStateError` if MORE than one row
+        matches. `finalize_generated()`'s own CAS (`UPDATE ... WHERE
+        status = 'DRAFTED'`) should never itself produce that shape, but
+        this method does not trust that by construction."""
+        rows = self._conn.execute(
+            f"SELECT {', '.join(_STRATEGY_DESIGN_COLUMNS)} FROM strategy_designs "
+            "WHERE candidate_id = ?",
+            (candidate_row_id,),
+        ).fetchall()
+        if not rows:
+            return None
+        if len(rows) > 1:
+            raise StrategyDesignStateError(
+                f"strategy_designs has {len(rows)} rows bound to candidate row id "
+                f"{candidate_row_id!r} -- expected at most one"
+            )
+        return StrategyDesignRecord(*rows[0])
+
     def _get_by_row_id(self, row_id: int) -> StrategyDesignRecord:
         row = self._conn.execute(
             f"SELECT {', '.join(_STRATEGY_DESIGN_COLUMNS)} FROM strategy_designs WHERE id = ?",
