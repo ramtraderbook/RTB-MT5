@@ -29,7 +29,7 @@ All SDD phase artifacts are now in `openspec/changes/archive/2026-07-28-system-a
 - **proposal.md** — Intent, scope, capabilities, approach, risks, dependencies, success criteria
 - **design.md** — Technical approach, architecture decisions (D1–D10), data flow, file changes, interfaces, testing strategy, threat matrix
 - **specs/** — Delta specification for the new `orchestrator-cli-entrypoint` capability (NEW capability, no modifications to existing ones)
-  - `orchestrator-cli-entrypoint/spec.md` — 10 numbered requirements, each with GIVEN/WHEN/THEN scenarios
+  - `orchestrator-cli-entrypoint/spec.md` — 9 named requirements, each with GIVEN/WHEN/THEN scenarios
 - **tasks.md** — 42 completed implementation tasks across 8 phases, organized as 3 chained PR work units (PR1a, PR1b, PR2)
 - **verify-report.md** — Full verification matrix, 2 CRITICAL findings (both spec-text drifts, now closed), 6 WARNINGs, 3 SUGGESTIONs, task completion audit
 
