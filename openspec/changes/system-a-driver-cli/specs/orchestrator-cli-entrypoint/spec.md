@@ -148,11 +148,24 @@ binding.
 (`rtb.flow.minting.mint_generated_candidate()` creates only the
 `candidates` row, with `lineage_strategy_id=None`; a `strategies` row is
 registered separately, via `StrategyRepository.register()`). The launcher
-MUST therefore own allocation: `--strategy-id` and `--strategy-version`
-MUST be required on every invocation (they are the lookup key into
-`strategies`); `--magic-number` MUST be optional. When no `strategies`
-row exists yet for `(strategy_id, version)`: if `--magic-number` is
-omitted, the launcher MUST derive a value that does not currently exist
+MUST therefore own allocation.
+
+**Corrected during apply.** This requirement previously stated that
+`--strategy-id` MUST be a required flag alongside `--strategy-version`.
+That was wrong and the implementation deliberately diverges: `strategy_id`
+MUST instead be DERIVED from the resolved candidate's own bound
+`strategy_designs.design_json` (`StrategyDesign.strategy_id`). The
+candidate→design binding already exists in the database, so requiring the
+operator to restate it would reintroduce exactly the mismatch channel the
+database already answers — the same reasoning that governs the
+`get_by_candidate()` lookup rather than a `--design-id` flag. Only
+`--strategy-version` remains a flag (defaulting to `1`), because a
+version is a genuine operator choice the database cannot infer.
+`--magic-number` MUST be optional.
+
+When no `strategies` row exists yet for `(strategy_id, version)`: if
+`--magic-number` is omitted, the launcher MUST derive a value that does
+not currently exist
 anywhere in `strategies.magic_number` and register it; if
 `--magic-number` is supplied, the launcher MUST use it, refusing before
 any write if it already exists. When a `strategies` row already exists
