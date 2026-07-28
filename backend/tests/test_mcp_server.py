@@ -392,20 +392,40 @@ class TestLiveConnectSkippedByDefault:
     `pyproject.toml`'s `addopts = "-m 'not mt5live'"` (design's Testing
     Strategy, "Live connect optional") — this suite never requires a
     real terminal to pass. Only exercised when run explicitly with
-    `pytest -m mt5live` on a machine with MetaTrader5 installed and at
-    least one terminal from `config/terminals.yaml` present on disk."""
+    `pytest -m mt5live` on a machine with MetaTrader5 installed and an
+    installed `audit_readonly` terminal in `config/terminals.yaml`."""
 
     @pytest.mark.mt5live
     def test_real_terminal_connect_and_read_account_via_mcp_server(self) -> None:
+        """Read `read_account` through a real MCP server bound to a real
+        `audit_readonly` terminal -- the System B read-only surface.
+
+        Terminal selection is MODE-SCOPED, not merely "first installed"
+        (which is what this test did until the RTB-Flow generation front
+        landed): a `research` terminal is granted `AUTHOR_STRATEGY`, and
+        `RtbMcpServer.__init__` then fails closed with
+        `AuthoringContextMissingError` unless an `authoring_context` is
+        supplied. That refusal is CORRECT product behaviour -- a server
+        that silently dropped its authoring tools would be worse -- so
+        the fix belongs here, in the selection, not there. Picking
+        `audit_readonly` also matches what this test actually asserts:
+        a read-only account read needs no authoring surface at all."""
         import MetaTrader5 as mt5
 
         from rtb.registry.loader import load_registry
 
         registry_path = Path(__file__).resolve().parents[2] / "config" / "terminals.yaml"
         registry = load_registry(registry_path)
-        cfg = next((c for c in registry if c.installed), None)
+        cfg = next(
+            (c for c in registry if c.installed and c.mode.value == "audit_readonly"),
+            None,
+        )
         if cfg is None:
-            pytest.skip("No installed terminal found in config/terminals.yaml on this machine.")
+            pytest.skip(
+                "No installed audit_readonly terminal found in config/terminals.yaml "
+                "on this machine; this live test reads an account through the System B "
+                "read-only surface and never through a research terminal."
+            )
 
         conn = MT5Connection(
             api=mt5, cfg=TerminalConnectionConfig(path=cfg.path, installed=cfg.installed)

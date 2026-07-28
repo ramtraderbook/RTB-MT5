@@ -74,6 +74,36 @@ directory tree (`_step_generated()`'s confinement check, item 6 ->
 R5/P1/CF6, refuses an out-of-tree source before ever reaching
 MetaEditor) -- e.g. a real terminal's own `MQL5/Experts/` subtree."""
 
+_RTB_LIVE_OPTIMIZATION_EX5_PATH = os.environ.get("RTB_LIVE_OPTIMIZATION_EX5_PATH")
+"""A genuinely COMPILED `.ex5` candidate path, supplied by the operator
+running the gated optimization test explicitly -- the `.ex5` counterpart
+to `_RTB_LIVE_E2E_MQ5_PATH` above, and the same opt-in precedent as
+`test_tester_e2e.py`'s `RTB_E2E_MQ5_PATH` /
+`test_orchestrator_driver_front.py`'s `RTB_FRONT_LIVE_MQ5_PATH`.
+
+MUST resolve under the approved research terminal's own
+`MQL5/Experts/` directory: `run_optimization()` reaches
+`_relativize_expert()` (`rtb.tester.backtest`), which relativizes
+`Expert=` against exactly that directory because MT5 prepends
+`Experts\\` itself, and fails closed with `BacktestError` for an
+absolute or differently-rooted path.
+
+Before this constant existed the optimization test hardcoded a bare
+`Path("MyCompiledCandidate.ex5")` placeholder with NO opt-in gate, so
+selecting `-m mt5live` at all made it fail on that path check without
+ever reaching a terminal -- a comment claiming "real operator supplies a
+genuinely compiled candidate here" sat directly above the placeholder
+that made supplying one impossible.
+
+OPERATOR NOTE, established by the first real run of this test: the EA
+must also yield at least one SELECTABLE grid point, or
+`build_optimization_result()` raises `NoSelectablePointError` after a
+genuine full-grid run. The repo's own `RtbSmokeTest.ex5` does NOT
+qualify -- it is deliberately unprofitable ("makes no attempt to be
+profitable"), so its non-positive `net_profit` excludes every point.
+That refusal is correct behaviour, not a defect; supply a candidate that
+actually trades profitably over the window below."""
+
 
 @pytest.mark.real_terminal
 def test_run_candidate_pipeline_against_a_real_research_terminal(tmp_path: Path) -> None:
@@ -227,8 +257,22 @@ def test_run_optimization_against_a_real_research_terminal(tmp_path: Path) -> No
     backend/tests/test_orchestrator_live_e2e.py`.
 
     Requires: a real, installed `research`-mode terminal registered in
-    `config/terminals.yaml`, and a genuinely compiled `.ex5` candidate on
-    disk at the path this test supplies."""
+    `config/terminals.yaml`, and a genuinely compiled `.ex5` candidate
+    supplied via the `RTB_LIVE_OPTIMIZATION_EX5_PATH` environment
+    variable (see that constant's own docstring) -- SKIPPED, never a
+    vacuous pass and never a spurious failure, when unset or the path
+    does not exist."""
+    if not _RTB_LIVE_OPTIMIZATION_EX5_PATH:
+        pytest.skip(
+            "RTB_LIVE_OPTIMIZATION_EX5_PATH is not set; this genuine live test "
+            "requires a real, compiled .ex5 candidate path under the approved "
+            "research terminal's own MQL5/Experts directory to optimize against "
+            "a real terminal."
+        )
+    ex5_path = Path(_RTB_LIVE_OPTIMIZATION_EX5_PATH)
+    if not ex5_path.exists():
+        pytest.skip(f"RTB_LIVE_OPTIMIZATION_EX5_PATH {ex5_path!r} does not exist.")
+
     registry = load_registry(_REPO_CONFIG_TERMINALS)
     research_terminals = [cfg for cfg in registry if cfg.mode.value == "research"]
     assert research_terminals, "no research-mode terminal registered in config/terminals.yaml"
@@ -238,11 +282,6 @@ def test_run_optimization_against_a_real_research_terminal(tmp_path: Path) -> No
     base_params = {"period": 14}
     config = OptimizationConfig(axes=(OptimizationAxis(name="period", step=1, n_steps=1),))
     grid = generate_optimization_grid(base_params, config)
-
-    # Real operator supplies a genuinely compiled candidate here -- not a
-    # bare placeholder path (this whole test only runs when a real
-    # terminal, and the operator's own compiled EA, are present).
-    ex5_path = Path("MyCompiledCandidate.ex5")
 
     result = run_optimization(
         approved,
