@@ -131,11 +131,31 @@ resolve (read-only) -> design resolve (read-only; requires `status ==
 GENERATED` and a non-empty `code_sha256`) -> entry-state pre-check
 (read-only, spec requirement item 6) -> `--config` parse + canonical
 verify-compare against the campaign's already-persisted robustness
-config, if any (read-only, spec requirement item 7) -> strategy identity
-resolution / bounded magic-number allocation (design D3/D4) -- THIS
-LAUNCHER'S OWN FIRST WRITE besides `db.connect()`'s migrations ->
-artifacts/usage composition -> `run_candidate_pipeline()` -> one JSON
+config, if any (read-only, spec requirement item 7) -> artifacts
+composition (read-only `is_file()` existence preflight) + usage
+composition (read-only clock comparison), both spec requirement item 8
+-> strategy identity resolution / bounded magic-number allocation
+(design D3/D4) -- THIS LAUNCHER'S OWN FIRST WRITE besides
+`db.connect()`'s migrations -> `run_candidate_pipeline()` -> one JSON
 document on stdout + `sys.exit(exit_code)`.
+
+Item 8 sits where it does deliberately. Both composition steps can
+REFUSE and neither writes anything, so placing them after the identity
+write would make a refusal exit `5` -- which the spec defines as "every
+case where no side effect occurred" -- with a magic number already
+durably committed by `register()`'s own transaction. That was a real
+defect, found by review and fixed; see the load-bearing comment in
+`_drive()` itself for the full failure mode, and
+`test_missing_artifact_refuses_before_the_identity_write` for the guard
+that pins it (it asserts the `strategies` row COUNT, not the exit code,
+because the exit code was already `5` when the bug was present).
+
+If you reorder these steps, update: this paragraph, the `_drive()`
+comment, `_PREFLIGHT_STEPS` in `backend/tests/test_orchestrator_
+launcher.py`, `spec.md`'s numbered "Refusal Ordering" list, and
+`design.md`'s Data Flow diagram. This ordering is asserted in all five
+places, and three successive review passes each found a DIFFERENT one of
+them left stale -- fixing only some of them is how the defect returns.
 
 `spec.md`'s own numbered "Refusal Ordering" list places the entry-state
 pre-check (its item 6) BEFORE the `--config` canonical verify-compare
