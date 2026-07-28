@@ -134,8 +134,18 @@ with `RTB_E2E_MQ5_PATH` + `RTB_E2E_TERMINAL_ID`.
 
 **Deferred (not blockers):** hedging-classification is only exercised
 sequentially so far (the smoke EA holds one position at a time) — truly
-validating hedged, simultaneously-opposing positions needs a hedging
-account; optimization sweeps / job queue / walk-forward are later phases.
+validating hedged, simultaneously-opposing positions needs an EA that
+holds a long and a short at once; optimization sweeps / job queue /
+walk-forward are later phases.
+
+**The hedging ACCOUNT half of that is now satisfied (2026-07-27).**
+`research_01` and `darwinex_demo` both authorize demo login 3000105144,
+which reports `ACCOUNT_MARGIN_MODE_RETAIL_HEDGING` (2) — confirmed live
+through `detect_account_mode()`, which returned `AccountMode.HEDGING`
+against the real terminal. So the blocker was never the account: it is
+`RtbSmokeTest.mq5` itself, whose tester log shows strictly sequential
+open→close cycles and never two simultaneous legs. Closing this needs a
+NEW instrumented EA, not a different broker account.
 
 ## Phase 3 — Persistence & Analytics  ✅
 
@@ -1141,10 +1151,57 @@ E2E is gated and unexecuted, like the rest of the real-terminal paths.
   approve→compile→backtest→parse chain PASSED against a real `research_01`
   terminal (`test_tester_e2e.py`, driven by `RtbSmokeTest.mq5`; 480
   trades / 960 deals parsed from the real report). Still gated by default.
+- **Gated-E2E sweep done (2026-07-27)**, change `e2e-real-terminal-p1`.
+  Running the whole `-m "mt5live or real_terminal"` selection for the
+  first time showed that two of the eight gated tests could not execute
+  at all — they FAILED rather than skipping or running, because neither
+  had an environment opt-in the way every sibling does:
+  `test_run_optimization_against_a_real_research_terminal` hardcoded a
+  bare `Path("MyCompiledCandidate.ex5")` (now
+  `RTB_LIVE_OPTIMIZATION_EX5_PATH`), and
+  `test_real_terminal_connect_and_read_account_via_mcp_server` selected
+  the first INSTALLED terminal regardless of mode, so once the RTB-Flow
+  front granted `AUTHOR_STRATEGY` to `research` it tripped
+  `AuthoringContextMissingError` in `RtbMcpServer.__init__` (correct
+  product behaviour — the fix was to scope selection to
+  `audit_readonly`). Five gated tests then ran GREEN against real
+  terminals: both `test_tester_e2e.py` cases, the
+  `GENERATED→COMPILED→SMOKE_TEST_PASSED` front, the full
+  `run_candidate_pipeline()` chain, and the System B account read.
+- **System B real-terminal validation — DONE (2026-07-27).** The
+  `audit_readonly` MCP path was exercised against the real
+  `C:/MT5/Darwinex-Demo` terminal (portable, demo login 3000105144). The
+  served toolset was exactly `read_account` / `read_history` /
+  `read_market` — no trade surface, no authoring surface — confirming
+  the safety invariant structurally against a live terminal rather than
+  only against fakes.
+
   **Remaining:** hedging classification against simultaneously-opposing
-  positions needs a hedging account; System B (Phase 7 audit tooling) still
-  needs a real `audit_readonly` (`Darwinex-Demo`) terminal to validate
-  end-to-end against a live/demo account.
+  positions needs an EA that holds both legs at once (the account
+  requirement is met — see Phase 2's note); RTB-Flow's own gated E2E now
+  reaches SEMANTIC verification and stops at `ex-1: NOT_OBSERVED`,
+  because its `good.mq5` fixture includes `SignalLogger.mqh` but never
+  calls `Signal_Log()` — closing it needs a NEW instrumented fixture
+  (`good.mq5` is the canonical static-check fixture and must not be
+  modified in place) plus a `condition_scales` / `schema_version=2`
+  acceptance example.
+- **Backtest report detection is not restart-safe (found 2026-07-27,
+  NOT fixed).** If an MT5 LiveUpdate is pending, the spawned
+  `terminal64.exe` can hand off to the updater and exit with code 0 in
+  ~150 ms WITHOUT running the tester. `run_backtest()` treats a zero
+  exit code as "the tester ran", checks for the report exactly once,
+  and raises `BacktestError`; the caller's `finally` then removes the
+  staged `.ex5` seconds before the restarted terminal loads it, so the
+  tester log ends with `… .ex5 not found`. Proven timeline on
+  2026-07-27 (build 5833 → 6061): exit 0 at 18:51:21.091, staged `.ex5`
+  deleted at 18:51:21.220, new build started 18:51:25.175, `not found`
+  at 18:51:28.416. Compounding it, `rtb.tester.errors` has no
+  backtest-side transient subtype (no `BacktestLaunchError` mirroring
+  `CompileLaunchError`), so an environment fault is indistinguishable
+  from a genuine no-report failure and `rtb.flow.generation` aborts its
+  bounded loop instead of retrying. Deliberately left open: the fix
+  (bounded report poll + a transient subtype) changes engine timing
+  semantics for every backtest and needs its own change.
 - Add `backend/var/` to `.gitignore` — **done** (`chore: gitignore
   backend/var runtime artifacts`).
 - **Cross-gate aggregate-trust hardening — done** (SDD change
