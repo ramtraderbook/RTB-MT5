@@ -178,9 +178,23 @@ requirements are unchanged — this change adds a caller, not behavior.
 
 ## Rollback Plan
 
-Code-only revert. The launcher adds no migration, no schema change, no
-capability, and writes nothing durable itself; deleting
-`rtb/mcp/__main__.py` and its tests restores today's state exactly.
+Code-only revert. The launcher adds no migration, no schema change, and
+no capability. Whether it writes anything durable depends on mode
+(follow-up round, W1/W3): an `audit_readonly` launch opens `--db` only
+through the read-only preflight and never migrates it, leaving the file
+byte-identical (measured: same sha256 and size across a full stdio
+session); that open does still create the usual `-shm`/`-wal` sidecars
+beside a WAL-mode database, as any SQLite open of one does. A `research`
+launch legitimately
+runs `rtb.storage.db.connect()`'s idempotent migrations, because
+`AuthoringWorkspace`/`VerificationWorkspace` need a live connection to
+serve the 5 authoring + 4 verify + mint tools -- that mutation is
+intentional, shared with every other production entrypoint that opens
+the same database, and not something a code revert needs to undo (schema
+migrations are additive and idempotent by this codebase's own migration
+contract). Deleting `rtb/mcp/__main__.py` and its tests restores today's
+CODE exactly; it does not, and does not need to, revert any database a
+prior `research` launch already migrated.
 
 ## Dependencies
 

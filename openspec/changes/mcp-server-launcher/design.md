@@ -151,8 +151,28 @@ audit terminal can verify.
    mitigation (proposal risk table).
 8. Research only: build the three adapters (factory refusals →
    `SystemExit`).
-9. `rtb.storage.db.connect(--db)` (idempotent migrations;
-   `SchemaDowngradeError`/`StorageError` → `SystemExit`).
+9. **Research only, REVISED (follow-up round, finding W1).**
+   `rtb.storage.db.connect(--db)` (idempotent migrations;
+   `SchemaDowngradeError`/`StorageError` → `SystemExit`). This step
+   originally ran unconditionally for BOTH modes, justified as
+   "validating the full schema migrates cleanly is a legitimate,
+   mode-independent startup check." That justification is RETRACTED: a
+   review finding proved `audit_readonly`'s server never references the
+   resulting `sqlite3.Connection` at all — its 3 read tools carry no DB
+   context, and the connection only ever fed
+   `AuthoringWorkspace`/`VerificationWorkspace` inside the `research`
+   branch. Running it unconditionally meant every `audit_readonly` launch
+   silently migrated the operator's database and flipped it to
+   `journal_mode=WAL` — a durable, unannounced write on a terminal whose
+   granted capabilities never read that file, not a "startup check." The
+   call now runs ONLY inside the `research` branch, immediately after
+   adapter construction and before context construction (step 8 above);
+   `audit_readonly` opens no MIGRATING connection at all. It is not "no
+   database access": step 2's read-only preflight (`file:...?mode=ro`)
+   runs for BOTH modes and does open `--db`, which is what validates it
+   exists and is a real RTB database. That open cannot create or migrate
+   a file, but — like any SQLite open of a WAL-mode database, read-only
+   included — it does leave `-shm`/`-wal` sidecars beside it.
 10. Build contexts by mode — `audit_readonly`: none (3 read tools);
     `research`: `AuthoringContext` + `VerificationContext` with
     `now_fn = datetime.now(UTC).isoformat`-shaped and the Decision-1
@@ -169,8 +189,14 @@ audit terminal can verify.
 
 `logging.basicConfig(level=logging.INFO, stream=sys.stderr)` —
 explicit, not inherited from `StreamHandler`'s stderr default. Verified
-import graph: the only `print(` under `backend/src/rtb` is
-`api/__main__.py:253`, which the launcher never imports;
+import graph: the only `print(` under `backend/src/rtb` is the success
+message in `api/__main__.py`'s `_init_db()`, which the launcher never
+imports. Cited by FUNCTION, not by line, deliberately: this claim was
+first written as `:253`, and this change's own docstring edits moved
+that call twice inside a single session — a follow-up lens caught the
+second citation (`:282`) already false on the tree that shipped it
+(the call was at `:293`). A line number is a timestamp; the enclosing
+function is what the claim is actually about;
 `storage.db.connect`, `load_registry`, and `tester.guard.approve` emit
 nothing to stdout; the SDK logs via `logging`. RED test: full startup
 against fakes with stdout captured, asserted byte-empty.
@@ -192,10 +218,17 @@ attempt.
 |---|---|---|
 | `backend/src/rtb/mcp/__main__.py` | Create | Launcher + `CampaignUsageUnavailableError` |
 | `backend/tests/test_mcp_launcher.py` | Create | Fakes only; no live terminal |
+| `backend/src/rtb/api/__main__.py` | Modified | Docstring-only, added by this change and revised in its own follow-up round (W2): records the launcher as a SECOND CLI entrypoint and its residual `--db` TOCTOU window. No behavior change. |
+| `backend/tests/test_permissions.py` | Modified | `_MT5_IMPORT_ALLOWED_FILES` widened to add `mcp/__main__.py` — a **safety-scan allowlist exception**, not a relaxation of the no-trade invariant: the launcher is a second, equally reviewed composition root that imports the real `MetaTrader5` module by dependency injection (mirroring `api/deps.py`'s own pre-existing exception) and never calls a trade/order-mutation symbol on it; the file stays fully covered by the whole-tree forbidden-symbol scan. |
 
-`mcp/server.py`, `mcp/verification.py`, `mcp/authoring.py`, `flow/*`,
-`api/*`, `permissions/*`: untouched — a deliberate design property, not
-an accident (Decision 1's home was chosen partly for it).
+Follow-up round finding (W4a): the claim that previously stood here —
+"`mcp/server.py`, `mcp/verification.py`, `mcp/authoring.py`, `flow/*`,
+`api/*`, `permissions/*`: untouched" — was FALSE for two of those six:
+`api/__main__.py` (docstring, above) and `test_permissions.py` (allowlist,
+above). Both are recorded in the table now instead. `mcp/server.py`,
+`mcp/verification.py`, `mcp/authoring.py`, `flow/*`, and every source
+file under `permissions/` itself remain genuinely untouched — that
+narrower claim still holds and was Decision 1's home partly chosen for.
 
 ## Testing Strategy
 
@@ -233,11 +266,19 @@ Success criterion: `Capability` and `MODE_CAPABILITIES` byte-identical.
 
 ## Migration / Rollout
 
-No migration, no schema change, nothing durable written by the launcher
-itself. Delivery per proposal: auto-chain — PR1 entrypoint core + audit
-path fully served; PR2 research contexts + adapter wiring + typed
-refusal. Rollback: delete the two new files; today's state is restored
-exactly.
+No migration, no schema change, no new capability. Durable writes are
+mode-dependent (follow-up round, W1/W3, mirroring proposal.md's Rollback
+Plan): `audit_readonly` runs only the read-only preflight and leaves the
+database file byte-identical (measured: same sha256 and size across a
+full stdio session), though that preflight open still creates the usual
+`-shm`/`-wal` sidecars beside a WAL-mode database;
+`research` legitimately runs `db.connect()`'s idempotent migrations
+because its contexts need a live connection — intentional, not a
+rollback concern. Delivery per proposal: auto-chain — PR1 entrypoint core
++ audit path fully served; PR2 research contexts + adapter wiring + typed
+refusal. Rollback: delete the two new files; today's CODE is restored
+exactly (it does not, and need not, revert any database a prior
+`research` launch already migrated).
 
 ## Known Limitations and Follow-Ups
 

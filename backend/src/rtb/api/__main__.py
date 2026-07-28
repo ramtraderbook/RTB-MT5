@@ -38,13 +38,42 @@ phantom database and immediately serve it).
 
 Change `mcp-server-launcher` added a SECOND CLI entrypoint under
 `backend/src/rtb`: `python -m rtb.mcp` (`rtb/mcp/__main__.py`), the MCP
-stdio launcher. C3's reasoning above is unaffected, and the claim it
-rests on is narrower than "only entrypoint": that launcher deliberately
-ships NO init flag and refuses a missing/0-byte `--db` outright
-(`_preflight_db_path`, which opens via the `file:...?mode=ro` URI form
-precisely so it cannot create the file), pointing the operator back at
-`--init-db` here. So `--init-db` remains the single sanctioned way to
-bring an RTB database into existence."""
+stdio launcher. Both of its modes run the same READ-ONLY preflight
+(`_preflight_db_path`, `file:...?mode=ro`, which cannot create a file),
+refusing a missing/0-byte/foreign `--db` outright and pointing the
+operator back at `--init-db` here. It ships NO init flag of its own.
+
+`audit_readonly` stops there: it opens `--db` read-only for that
+preflight and NEVER migrates it -- a follow-up review round (W1) found
+the launcher's earlier UNCONDITIONAL `rtb.storage.db.connect()` call was
+migrating an `audit_readonly` operator's database that its 3 read tools
+then never referenced, and moved that call inside the `research`-only
+branch. Measured after the fix: a full `audit_readonly` stdio session
+leaves the database file byte-identical (same sha256, same size). Note
+the read-only preflight still creates the usual `-shm`/`-wal` sidecars
+next to a WAL-mode database -- SQLite does that for any open of one,
+read-only included (the same stray-sidecar effect C1 above describes).
+That is filesystem litter beside a path the operator already named, not
+a change to the database.
+
+`research` goes on to call `db.connect()`, which DOES migrate -- its
+authoring/verify tools genuinely need the schema. So for that mode the
+preflight and the later `db.connect()` are two SEPARATE steps in the
+same process, not one atomic check.
+
+Disclosed, not solved (the same register as `rtb.audit.runner`'s own
+`get_account_info()` TOCTOU comments): a residual window remains between
+those two steps -- if the file at `--db` is deleted in between, the
+launcher's own `db.connect()` call (a plain `sqlite3.connect()`, same as
+this module's own C1 finding) recreates and migrates a phantom database
+at that exact path. The window is narrow (back-to-back calls in one
+process, not spanning a network hop or a user-facing pause) and its
+failure mode is a phantom EMPTY database at the path the operator
+already named, not data loss or misattribution elsewhere -- but it is a
+real gap, not a theoretical one. So `--init-db` remains the SANCTIONED,
+INTENDED way to bring a database into existence; it is not a structural
+guarantee that literally nothing else, under any race, can ever create
+one."""
 
 from __future__ import annotations
 

@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from pathlib import Path
+from types import SimpleNamespace
 
 import anyio
 import pytest
@@ -130,20 +131,53 @@ class TestDerivePortable:
 # ---------------------------------------------------------------------------
 
 
-class TestCapabilityModelUnaltered:
-    def test_capability_and_mode_capabilities_are_byte_identical_after_use(self) -> None:
-        capability_before = tuple(Capability)
-        mode_capabilities_before = {
-            mode: frozenset(caps) for mode, caps in MODE_CAPABILITIES.items()
+# Follow-up round, W8b: a `TestCapabilityModelUnaltered` class used to live
+# here, snapshotting `Capability`/`MODE_CAPABILITIES` and re-checking them
+# after calling `mcp_main._derive_portable()`. It carried NO signal: both
+# snapshots were taken AFTER `rtb.mcp.__main__` was already imported at this
+# file's own module-import time (the `import rtb.mcp.__main__ as mcp_main`
+# above), so an import-time mutation of either object would have corrupted
+# both the "before" and "after" snapshot identically and the assertions
+# would still pass. Deleted rather than kept as a test that cannot fail.
+#
+# A later lens pass on the replacement COMMENT then caught it overclaiming
+# in turn: it credited `test_permissions.py` with literal EQUALITY pins for
+# BOTH modes, when only `MODE_CAPABILITIES[Mode.AUDIT_READONLY]` has one
+# (`test_permissions.py:1200` and `:1317`). `Mode.RESEARCH` is covered
+# there only by MEMBERSHIP assertions plus the whole-tree no-trade NAME
+# scan -- so a new NON-trade capability granted to `research` would pass
+# every test the old comment named.
+#
+# Closed by adding the missing pin below rather than by softening the
+# prose. `test_permissions.py` keeps the AUDIT_READONLY equality pin and
+# the structural no-trade scan; this one covers the `research` side, with
+# real signal: it compares against a LITERAL set written out here, not a
+# snapshot taken from the object under test.
+
+
+class TestResearchCapabilitySetIsExactlyPinned:
+    """The `research` capability set, pinned by literal equality.
+
+    Signal check -- this test fails if any of the following happens:
+    a new `Capability` member is granted to `research`; an existing one
+    is revoked; or a trade/order-mutation member is ever added and
+    granted (which `test_permissions.py`'s structural scan also catches,
+    independently). It cannot be satisfied by a snapshot of whatever the
+    mapping currently holds, because the expected set is spelled out.
+    """
+
+    def test_research_mode_grants_exactly_these_capabilities(self) -> None:
+        assert MODE_CAPABILITIES[Mode.RESEARCH] == {
+            Capability.READ_ACCOUNT,
+            Capability.READ_HISTORY,
+            Capability.READ_MARKET,
+            Capability.COMPILE,
+            Capability.BACKTEST,
+            Capability.OPTIMIZE,
+            Capability.AUTHOR_STRATEGY,
+            Capability.VERIFY_STRATEGY,
+            Capability.MINT_CANDIDATE,
         }
-
-        # Exercise the module (already imported above) via its pure helper.
-        mcp_main._derive_portable(Mode.RESEARCH)
-
-        assert tuple(Capability) == capability_before
-        assert {mode: frozenset(caps) for mode, caps in MODE_CAPABILITIES.items()} == (
-            mode_capabilities_before
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -226,6 +260,35 @@ class TestPreflightDbPath:
         conn.close()
 
         mcp_main._preflight_db_path(db_path)  # must not raise
+
+    def test_unreadable_db_path_is_distinguished_from_missing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Follow-up round, W6: `Path.is_dir()`/`Path.exists()` both
+        swallow any `OSError` other than "does not exist" and report
+        `False` -- which used to be read as "missing", handing the
+        operator the wrong remedy for a file that is actually present but
+        unreadable (e.g. a permissions problem). Forced via monkeypatch,
+        not real filesystem permissions -- unreliable on Windows CI."""
+        db_path = tmp_path / "unreadable.db"
+        db_path.touch()
+        original_stat = Path.stat
+
+        def _stat_raises_permission_error(self: Path, *args: object, **kwargs: object):
+            if self == db_path:
+                raise PermissionError(13, "Permission denied")
+            return original_stat(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "stat", _stat_raises_permission_error)
+
+        with pytest.raises(SystemExit) as exc_info:
+            mcp_main._preflight_db_path(db_path)
+
+        message = str(exc_info.value)
+        assert "does not exist" not in message
+        assert "could not be inspected" in message
+        assert exc_info.value.__cause__ is not None
+        assert isinstance(exc_info.value.__cause__, PermissionError)
 
 
 # ---------------------------------------------------------------------------
@@ -520,6 +583,57 @@ class TestGuaranteeDisconnect:
         assert connection.disconnect_calls == 1
 
 
+# ---------------------------------------------------------------------------
+# `main()`'s own wiring (task 8a): `_configure_logging` before `_bootstrap`,
+# `_guarantee_disconnect` around the serve phase -- unpinned by any test
+# before this round, since every other test exercises `_bootstrap()` or
+# `_serve()` directly and never `main()` itself.
+# ---------------------------------------------------------------------------
+
+
+class TestMain:
+    def test_main_configures_logging_then_bootstraps_then_guarantees_disconnect(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        call_order: list[str] = []
+
+        def _fake_configure_logging() -> None:
+            call_order.append("configure_logging")
+
+        fake_mcp_server = object()
+        fake_server = SimpleNamespace(mcp_server=fake_mcp_server)
+        fake_connection = object()
+
+        def _fake_bootstrap(argv: object, *, mt5_api_factory: object):
+            call_order.append("bootstrap")
+            return fake_server, fake_connection
+
+        def _fake_guarantee_disconnect(action, connection: object) -> None:
+            call_order.append("guarantee_disconnect")
+            assert connection is fake_connection
+            action()  # `main()` must route the serve call THROUGH here
+
+        anyio_run_calls: list[tuple[object, tuple[object, ...]]] = []
+
+        def _fake_anyio_run(func: object, *args: object) -> None:
+            anyio_run_calls.append((func, args))
+
+        monkeypatch.setattr(mcp_main, "_configure_logging", _fake_configure_logging)
+        monkeypatch.setattr(mcp_main, "_bootstrap", _fake_bootstrap)
+        monkeypatch.setattr(mcp_main, "_guarantee_disconnect", _fake_guarantee_disconnect)
+        monkeypatch.setattr(mcp_main.anyio, "run", _fake_anyio_run)
+
+        mcp_main.main(["--terminal-id", "x", "--db", "y", "--registry", "z"])
+
+        assert call_order == ["configure_logging", "bootstrap", "guarantee_disconnect"]
+        # A regression that called `anyio.run` directly, bypassing
+        # `_guarantee_disconnect`, would still record a call here but
+        # `call_order` above would be missing `"guarantee_disconnect"` --
+        # this assertion additionally pins WHAT gets run, so a regression
+        # serving something other than `_serve(server.mcp_server)` fails too.
+        assert anyio_run_calls == [(mcp_main._serve, (fake_mcp_server,))]
+
+
 class TestBootstrapDisconnectsOnConstructionFailure:
     def test_connection_released_if_server_construction_raises(
         self, fake_mt5, rtb_db_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -545,6 +659,37 @@ class TestBootstrapDisconnectsOnConstructionFailure:
         ]
 
         with pytest.raises(RuntimeError, match="simulated RtbMcpServer construction failure"):
+            mcp_main._bootstrap(argv, mt5_api_factory=lambda: fake_mt5)
+
+        assert fake_mt5.shutdown_called is True
+
+    def test_connection_released_if_server_construction_is_interrupted(
+        self, fake_mt5, rtb_db_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Follow-up round, W5: a `KeyboardInterrupt` arriving during
+        `RtbMcpServer.__init__` must ALSO release the connection -- the
+        original `except Exception` here let it escape past
+        `_disconnect_quietly` even though the serve phase's
+        `try`/`finally` (`_guarantee_disconnect`) already covers every
+        exit type, an inconsistency between the two teardown paths."""
+        cfg = _terminal_config(
+            Mode.AUDIT_READONLY, "darwinex_demo", path="C:/MT5/Darwinex-Demo/terminal64.exe",
+            installed=True,
+        )
+        _patch_registry(monkeypatch, _registry(cfg))
+
+        def _interrupting_server(*args: object, **kwargs: object) -> None:
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(mcp_main, "RtbMcpServer", _interrupting_server)
+
+        argv = [
+            "--terminal-id", "darwinex_demo",
+            "--db", str(rtb_db_path),
+            "--registry", "unused.yaml",
+        ]
+
+        with pytest.raises(KeyboardInterrupt):
             mcp_main._bootstrap(argv, mt5_api_factory=lambda: fake_mt5)
 
         assert fake_mt5.shutdown_called is True
@@ -667,6 +812,48 @@ class TestBootstrapAuditReadonly:
         assert "--symbol" in capsys.readouterr().err
         assert connect_calls == []
 
+    def test_audit_readonly_bootstrap_never_opens_or_migrates_the_database(
+        self, fake_mt5, rtb_db_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Follow-up round, W1: an `audit_readonly` launch must not touch
+        `--db` at all -- its 3 read tools carry no DB context (they take
+        only `MT5Connection`), so the earlier unconditional
+        `_connect_db_or_exit()` call silently migrated (and flipped to
+        WAL) an operator's database it then never read. Spies on
+        `_connect_db_or_exit` itself (the SOLE call site of
+        `rtb.storage.db.connect` in this module) so a regression
+        reintroducing the unconditional call surfaces here directly,
+        AND independently pins the file byte-for-byte and
+        mtime-for-mtime untouched."""
+        cfg = _terminal_config(
+            Mode.AUDIT_READONLY, "darwinex_demo", path="C:/MT5/Darwinex-Demo/terminal64.exe",
+            installed=True,
+        )
+        _patch_registry(monkeypatch, _registry(cfg))
+
+        def _fail_if_called(path: object) -> sqlite3.Connection:
+            raise AssertionError("db_connect must never be called for an audit_readonly launch")
+
+        monkeypatch.setattr(mcp_main, "_connect_db_or_exit", _fail_if_called)
+
+        bytes_before = rtb_db_path.read_bytes()
+        mtime_before = rtb_db_path.stat().st_mtime_ns
+
+        argv = [
+            "--terminal-id", "darwinex_demo",
+            "--db", str(rtb_db_path),
+            "--registry", "unused.yaml",
+        ]
+
+        server, connection = mcp_main._bootstrap(argv, mt5_api_factory=lambda: fake_mt5)
+        try:
+            assert server.tool_names == {"read_account", "read_history", "read_market"}
+        finally:
+            connection.disconnect()
+
+        assert rtb_db_path.read_bytes() == bytes_before
+        assert rtb_db_path.stat().st_mtime_ns == mtime_before
+
 
 # ---------------------------------------------------------------------------
 # Full `_bootstrap()` integration: research path (tasks 5.1, 5.2, 5.3)
@@ -759,6 +946,26 @@ class TestBootstrapResearch:
         connection.disconnect()
 
         assert workspace_root.is_dir()
+
+    def test_workspace_root_creation_failure_exits_cleanly_not_a_traceback(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Follow-up round, W7: `workspace_root.mkdir()` was the one
+        startup step whose failure escaped as a raw `OSError` traceback
+        instead of an operator-facing `SystemExit`, breaking this
+        module's own documented no-traceback rule."""
+        workspace_root = tmp_path / "generation"
+        _parser, args = mcp_main._parse_args(
+            _research_argv(db_path=tmp_path / "unused.db", workspace_root=workspace_root)
+        )
+
+        def _raise_mkdir(self: Path, *args: object, **kwargs: object) -> None:
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(Path, "mkdir", _raise_mkdir)
+
+        with pytest.raises(SystemExit, match="--workspace-root"):
+            mcp_main._resolve_research_roots(args)
 
     def test_bootstrap_wires_usage_fn_through_to_freeze_and_mint(
         self, fake_mt5, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1072,9 +1279,8 @@ class TestFreezeAndMintUsageRefusal:
     ) -> None:
         conn = db.connect(":memory:")
         design = _structured_design(strategy_id="launcher-unaffected-01")
-        _register_and_author(
-            conn, tmp_path, design=design, design_id="design-launcher-unaffected-01"
-        )
+        design_id = "design-launcher-unaffected-01"
+        campaign = _make_campaign(conn, campaign_id="camp_launcher_unaffected")
         cfg = _terminal_config(Mode.RESEARCH, "research_unaffected_01")
         actx = _authoring_context(conn, tmp_path)
         vctx = _launcher_verification_context(
@@ -1084,9 +1290,37 @@ class TestFreezeAndMintUsageRefusal:
             cfg, _connected(fake_mt5), authoring_context=actx, verification_context=vctx
         )
 
-        # `register_strategy_design`/`write_project_file` were already
-        # exercised above via `_register_and_author`'s direct setup calls,
-        # not `server.dispatch`; only `list_project_files` is dispatched.
+        # Follow-up round, W8c: `register_strategy_design`/
+        # `write_project_file` used to be exercised only via
+        # `_register_and_author`'s DIRECT calls into `rtb.flow.authoring`,
+        # never through `server.dispatch` -- so the R6 scenario's claim
+        # ("any of the 5 authoring tools completes normally") was
+        # unverified for exactly those two. Both are now dispatched here,
+        # alongside the other 3 authoring tools and all 4 verify tools.
+        register_result = _result_payload(
+            server.dispatch(
+                "register_strategy_design",
+                {
+                    "design": design.model_dump(mode="json"),
+                    "design_id": design_id,
+                    "campaign_id": campaign.id,
+                },
+            )
+        )
+        assert "status" not in register_result or register_result.get("status") != "error"
+
+        write_result = _result_payload(
+            server.dispatch(
+                "write_project_file",
+                {
+                    "design_id": design_id,
+                    "relpath": f"{design.strategy_id}.mq5",
+                    "content": _GOOD_SOURCE,
+                },
+            )
+        )
+        assert "status" not in write_result or write_result.get("status") != "error"
+
         list_result = _result_payload(
             server.dispatch("list_project_files", {"design_id": "design-launcher-unaffected-01"})
         )
@@ -1142,59 +1376,78 @@ class TestFullStdioSessionStdoutPurity:
     def test_full_audit_mode_session_emits_no_stray_stdout_bytes(
         self, fake_mt5, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        cfg = _terminal_config(Mode.AUDIT_READONLY, "darwinex_demo")
-        server = RtbMcpServer(cfg, _connected(fake_mt5))
-        mcp_main._configure_logging()
+        import logging
 
-        initialize_request = json.dumps(
-            {
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": {
-                    "protocolVersion": "2024-11-05",
-                    "capabilities": {},
-                    "clientInfo": {"name": "test-client", "version": "0.0"},
-                },
-            }
-        )
-        initialized_notification = json.dumps(
-            {"jsonrpc": "2.0", "method": "notifications/initialized"}
-        )
-        list_tools_request = json.dumps(
-            {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}
-        )
-        stdin_text = "\n".join(
-            (initialize_request, initialized_notification, list_tools_request)
-        ) + "\n"
+        # Follow-up round, W9: `_configure_logging()` uses `force=True`,
+        # which tears down and replaces whatever handlers the root logger
+        # already had. Without saving/restoring them (the SAME discipline
+        # `TestConfigureLogging` already applies), this test would leave
+        # a handler bound to the `capsys`-captured stream, which pytest
+        # closes at fixture teardown -- an order-dependent pollution
+        # hazard for whichever test runs next.
+        root = logging.getLogger()
+        original_handlers = list(root.handlers)
+        original_level = root.level
+        try:
+            cfg = _terminal_config(Mode.AUDIT_READONLY, "darwinex_demo")
+            server = RtbMcpServer(cfg, _connected(fake_mt5))
+            mcp_main._configure_logging()
 
-        import io
+            initialize_request = json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2024-11-05",
+                        "capabilities": {},
+                        "clientInfo": {"name": "test-client", "version": "0.0"},
+                    },
+                }
+            )
+            initialized_notification = json.dumps(
+                {"jsonrpc": "2.0", "method": "notifications/initialized"}
+            )
+            list_tools_request = json.dumps(
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}
+            )
+            stdin_text = "\n".join(
+                (initialize_request, initialized_notification, list_tools_request)
+            ) + "\n"
 
-        fake_stdin = anyio.wrap_file(io.StringIO(stdin_text))
-        fake_stdout_buffer = io.StringIO()
-        fake_stdout = anyio.wrap_file(fake_stdout_buffer)
+            import io
 
-        async def _run_one_round_trip() -> None:
-            with anyio.move_on_after(5):
-                await mcp_main._serve(server.mcp_server, fake_stdin, fake_stdout)
+            fake_stdin = anyio.wrap_file(io.StringIO(stdin_text))
+            fake_stdout_buffer = io.StringIO()
+            fake_stdout = anyio.wrap_file(fake_stdout_buffer)
 
-        anyio.run(_run_one_round_trip)
+            async def _run_one_round_trip() -> None:
+                with anyio.move_on_after(5):
+                    await mcp_main._serve(server.mcp_server, fake_stdin, fake_stdout)
 
-        captured = capsys.readouterr()
-        assert captured.out == ""  # the REAL process stdout must stay byte-empty
+            anyio.run(_run_one_round_trip)
 
-        # Everything written must parse as JSON-RPC, AND the tools/list
-        # reply (id=2) must actually be among them -- else a hung/broken
-        # handshake (silently swallowed by `move_on_after(5)`) would leave
-        # the buffer empty and this test would pass vacuously.
-        replies_by_id: dict[object, dict] = {}
-        for line in fake_stdout_buffer.getvalue().splitlines():
-            if not line.strip():
-                continue
-            payload = json.loads(line)
-            assert "jsonrpc" in payload
-            if "id" in payload:
-                replies_by_id[payload["id"]] = payload
+            captured = capsys.readouterr()
+            assert captured.out == ""  # the REAL process stdout must stay byte-empty
 
-        assert 2 in replies_by_id, "the tools/list reply (id=2) was never produced"
-        assert "result" in replies_by_id[2]
+            # Everything written must parse as JSON-RPC, AND the tools/list
+            # reply (id=2) must actually be among them -- else a hung/broken
+            # handshake (silently swallowed by `move_on_after(5)`) would leave
+            # the buffer empty and this test would pass vacuously.
+            replies_by_id: dict[object, dict] = {}
+            for line in fake_stdout_buffer.getvalue().splitlines():
+                if not line.strip():
+                    continue
+                payload = json.loads(line)
+                assert "jsonrpc" in payload
+                if "id" in payload:
+                    replies_by_id[payload["id"]] = payload
+
+            assert 2 in replies_by_id, "the tools/list reply (id=2) was never produced"
+            assert "result" in replies_by_id[2]
+        finally:
+            for handler in list(root.handlers):
+                root.removeHandler(handler)
+            for handler in original_handlers:
+                root.addHandler(handler)
+            root.setLevel(original_level)

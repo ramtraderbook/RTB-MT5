@@ -84,11 +84,14 @@ validation -> [research only] launch-guard `approve()` (before ANY
 filesystem side effect) -> [research only] kernel_root existence check
 (never created) + workspace_root creation (`parents=True`, announced on
 stderr -- `backend/var/` is gitignored, so the default is absent on a
-fresh clone) -> [research only] adapter construction -> `db.connect()`
-(idempotent migrations, for both modes) -> context construction by mode
--> MT5 connect (both modes; failing at startup beats failing on the
-first tool call) -> stdio serve, inside a `try`/`finally` that guarantees
-`connection.disconnect()`.
+fresh clone) -> [research only] adapter construction, THEN `db.connect()`
+(idempotent migrations) and context construction -> MT5 connect (both
+modes; failing at startup beats failing on the first tool call) -> stdio
+serve, inside a `try`/`finally` that guarantees `connection.disconnect()`.
+Follow-up round, finding W1: `db.connect()` used to run unconditionally
+for both modes; it is now `research`-only, because `audit_readonly`'s
+server never references the resulting connection at all (see
+`_connect_db_or_exit`'s own docstring).
 
 Decision 6 -- stdout is protocol, stderr is the only log channel.
 `logging.basicConfig(stream=sys.stderr)` is EXPLICIT, not inherited by
@@ -122,6 +125,7 @@ from __future__ import annotations
 import argparse
 import logging
 import sqlite3
+import stat
 import sys
 from collections.abc import Callable
 from datetime import UTC, date, datetime
@@ -386,16 +390,48 @@ def _preflight_db_path(path: Path) -> None:
     database holding tables while still reporting schema version 0 (not
     created by this project -- mirrors `api/__main__.py`'s
     `_refuse_foreign_database` rule, simplified: any pre-existing table
-    at version 0 is refused, not just a name-mismatched one)."""
-    if path.is_dir():
-        raise SystemExit(f"python -m rtb.mcp: --db '{path}' is a directory -- refusing to serve.")
-    if not path.exists():
+    at version 0 is refused, not just a name-mismatched one).
+
+    Follow-up round, W6: a single `path.stat()` call replaces the
+    earlier separate `path.is_dir()`/`path.exists()`/`path.stat()` calls.
+    Those stdlib predicates each SWALLOW any `OSError` other than
+    "does not exist" (a permissions problem on this path or a parent
+    directory, most commonly) and simply report `False` -- which this
+    function used to read as "missing", handing the operator the WRONG
+    remedy (create it) for a file that is actually present but
+    unreadable. `FileNotFoundError` and `NotADirectoryError` are the two
+    cases that genuinely mean absent (see the inline comment on that
+    `except` clause for why the second belongs there); every other
+    `OSError` gets its own, honest "could not be inspected" message
+    instead."""
+    try:
+        file_stat = path.stat()
+    # `NotADirectoryError` rides with `FileNotFoundError`, not with the
+    # generic branch below (follow-up lens finding). It is raised when a
+    # parent component of the path is a regular file -- e.g. the typo
+    # `--db C:/data.db/rtb.db` -- and for that input the path genuinely
+    # cannot exist, so "does not exist" plus the `--init-db` pointer is
+    # the CORRECT remedy. Routing it to the "could not be inspected"
+    # message would send the operator hunting for a permissions problem
+    # that is not there, which is the same wrong-remedy class this whole
+    # rewrite exists to remove -- just pointing the other way.
+    except (FileNotFoundError, NotADirectoryError) as exc:
         raise SystemExit(
             f"python -m rtb.mcp: --db '{path}' does not exist -- this launcher never creates "
             "a database; the one sanctioned way to create it is "
             "'python -m rtb.api --init-db --db <path>'."
-        )
-    if path.stat().st_size == 0:
+        ) from exc
+    except OSError as exc:
+        raise SystemExit(
+            f"python -m rtb.mcp: --db '{path}' could not be inspected "
+            f"({type(exc).__name__}: {exc}) -- refusing to serve. This is NOT the same as "
+            "the path being absent: it is most often a permissions problem on the path "
+            "itself or one of its parent directories; fix that access problem rather than "
+            "treating this as a missing file."
+        ) from exc
+    if stat.S_ISDIR(file_stat.st_mode):
+        raise SystemExit(f"python -m rtb.mcp: --db '{path}' is a directory -- refusing to serve.")
+    if file_stat.st_size == 0:
         raise SystemExit(
             f"python -m rtb.mcp: --db '{path}' is a 0-byte file -- refusing to serve; "
             "initialize it first with 'python -m rtb.api --init-db --db <path>'."
@@ -488,7 +524,18 @@ def _resolve_research_roots(args: argparse.Namespace) -> tuple[Path, Path]:
     workspace_root = (
         Path(args.workspace_root) if args.workspace_root is not None else DEFAULT_WORKSPACE_ROOT
     )
-    workspace_root.mkdir(parents=True, exist_ok=True)
+    try:
+        workspace_root.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        # Follow-up round, W7: this was the one startup step whose
+        # failure escaped as a raw `OSError` traceback instead of an
+        # operator-facing `SystemExit`, breaking this module's own
+        # documented "every refusal is a `SystemExit`, never a
+        # traceback" rule (design.md Decision 4).
+        raise SystemExit(
+            f"python -m rtb.mcp: could not create --workspace-root '{workspace_root}' "
+            f"({type(exc).__name__}: {exc}) -- refusing to serve."
+        ) from exc
     logger.info("python -m rtb.mcp: workspace_root resolved to '%s'", workspace_root)
     return kernel_root, workspace_root
 
@@ -528,13 +575,20 @@ def _build_research_adapters(
 
 
 def _connect_db_or_exit(path: Path) -> sqlite3.Connection:
-    """Open and migrate `--db` (design.md Decision 5 step 9) -- runs for
-    BOTH modes, even though `audit_readonly`'s server never references
-    the resulting connection (its 3 read tools carry no DB context):
-    validating the full schema migrates cleanly is a legitimate,
-    mode-independent startup check, and `db.connect()`'s migrations are
-    idempotent. `SchemaDowngradeError`/`StorageError`/a raw `sqlite3.Error`
-    all become an operator-facing `SystemExit`."""
+    """Open and migrate `--db` (design.md Decision 5 step 9, REVISED --
+    follow-up round, finding W1) -- called ONLY for `research`, never for
+    `audit_readonly`. It used to run for BOTH modes; a review finding
+    proved `audit_readonly`'s server never references the resulting
+    connection at all (its 3 read tools carry no DB context -- the
+    connection only ever fed `AuthoringWorkspace`/`VerificationWorkspace`
+    inside the `research`-only branch below), so the unconditional call
+    silently migrated an `audit_readonly` operator's database and flipped
+    it to `journal_mode=WAL` on every launch -- a durable mutation the
+    server then never read. That is not a "startup check"; it is an
+    unannounced write, and the earlier justification for running it
+    unconditionally is retracted (see design.md Decision 5 step 9).
+    `SchemaDowngradeError`/`StorageError`/a raw `sqlite3.Error` all become
+    an operator-facing `SystemExit`."""
     try:
         return db_connect(path)
     except (SchemaDowngradeError, StorageError, sqlite3.Error) as exc:
@@ -663,10 +717,13 @@ def _bootstrap(
         approved = _approve_or_exit(registry, args.terminal_id)
         kernel_root, workspace_root = _resolve_research_roots(args)
         compile_fn, smoke_fn, diagnostic_fn = _build_research_adapters(approved, args)
-
-    conn = _connect_db_or_exit(db_path)
-
-    if cfg.mode is Mode.RESEARCH:
+        # `db_connect()` runs ONLY here (follow-up round, W1) -- an
+        # `audit_readonly` server never references a `sqlite3.Connection`
+        # at all (its 3 read tools carry no DB context), so opening one
+        # unconditionally used to migrate an audit terminal's operator
+        # database it then never read. See `_connect_db_or_exit`'s own
+        # docstring and design.md Decision 5 step 9.
+        conn = _connect_db_or_exit(db_path)
         authoring_context = AuthoringContext(
             workspace=AuthoringWorkspace(
                 conn=conn, workspace_root=workspace_root, kernel_root=kernel_root
@@ -692,10 +749,20 @@ def _bootstrap(
             authoring_context=authoring_context,
             verification_context=verification_context,
         )
-    except Exception:
+    except BaseException:
         # Close the connect->construct window: `_guarantee_disconnect` in
-        # `main()` only wraps the serve phase, so a raise here must still
-        # release the connection rather than leave it live.
+        # `main()` only wraps the serve phase, so ANY exit from
+        # construction here -- not just an ordinary `Exception`, but also
+        # a `KeyboardInterrupt`/`SystemExit` arriving mid-construction --
+        # must still release the connection rather than leave it live
+        # (follow-up round, W5; the serve phase's `try`/`finally` inside
+        # `_guarantee_disconnect` already covers every exit type, so this
+        # window is now made consistent with it). Deliberately
+        # `BaseException` here, NOT `_disconnect_quietly`'s own internal
+        # `except Exception` -- that one guards teardown itself (a
+        # failure while disconnecting must never mask the real exit
+        # reason); this one decides which paths TRIGGER teardown, a
+        # different concern.
         _disconnect_quietly(connection)
         raise
     return server, connection
