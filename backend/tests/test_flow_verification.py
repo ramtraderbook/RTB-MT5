@@ -22,7 +22,7 @@ import pytest
 
 import rtb.flow.verification as verification_module
 from rtb.campaign.errors import CampaignClosedError, CampaignLimitExceededError
-from rtb.campaign.limits import CampaignUsage
+from rtb.campaign.limits import CampaignUsage, CampaignUsageInputs
 from rtb.campaign.manifest import hash_ea_source
 from rtb.flow.authoring import AuthoringWorkspace, register_strategy_design, write_project_file
 from rtb.flow.deps import SmokeReport
@@ -101,9 +101,24 @@ _USAGE = CampaignUsage(
 )
 
 
-def _usage_fn(campaign: Campaign, design: StrategyDesign) -> CampaignUsage:
+def _usage_fn(
+    campaign: Campaign, design: StrategyDesign, inputs: CampaignUsageInputs
+) -> CampaignUsage:
     del campaign, design
-    return _USAGE
+    # Echoes `inputs.generation`/`inputs.complexity_score` (change
+    # `campaign-usage-computation`) rather than returning `_USAGE`'s own
+    # hardcoded values for those two fields -- matching the production
+    # `compute_campaign_usage()` contract and keeping
+    # `CampaignUsageMismatchError` reachable for a DIFFERENT, deliberately
+    # non-echoing fake.
+    return CampaignUsage(
+        candidate_count=_USAGE.candidate_count,
+        generation=inputs.generation,
+        optimization_passes=_USAGE.optimization_passes,
+        elapsed_runtime_seconds=_USAGE.elapsed_runtime_seconds,
+        parameter_count=_USAGE.parameter_count,
+        complexity_score=inputs.complexity_score,
+    )
 
 
 @pytest.fixture
@@ -1066,14 +1081,17 @@ class TestFreezeAndMintFailPathsMintNothing:
         workspace = _verification_workspace(conn, tmp_path)
         deps = _make_deps(diagnostic_fn=lambda ex5_path: _verifying_diagnostic_log())
 
-        def _over_limit_usage_fn(campaign: Campaign, design: StrategyDesign) -> CampaignUsage:
+        def _over_limit_usage_fn(
+            campaign: Campaign, design: StrategyDesign, inputs: CampaignUsageInputs
+        ) -> CampaignUsage:
+            del campaign, design
             return CampaignUsage(
                 candidate_count=1,
-                generation=99_999,
+                generation=inputs.generation,
                 optimization_passes=0,
                 elapsed_runtime_seconds=1.0,
                 parameter_count=1,
-                complexity_score=1.0,
+                complexity_score=inputs.complexity_score,
             )
 
         # `generation` matches the usage the fake reports: an

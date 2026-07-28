@@ -133,6 +133,30 @@ a distinct, storage-layer exception type and is never confused with
   `ValueError` instead (change `gate-aggregate-trust-hardening`, Fix 4)
   -- `AggregateMismatchError` is reserved solely for genuine
   recompute/re-run mismatches and laundered builder/engine errors.
+- `CampaignUsageComputationError`: raised by `rtb.campaign.usage.
+  compute_campaign_usage()` (change `campaign-usage-computation`) when a
+  derivation cannot complete: `campaign.created_at_utc` or the injected
+  `now_utc` is not a parseable ISO-8601 UTC timestamp, or the
+  `candidates` COUNT query raises a `sqlite3.Error` (wrapped with `raise
+  ... from exc` so the original failure stays attached as `__cause__`).
+  A `CampaignError` subclass so it rides
+  `mcp.verification._make_freeze_and_mint_handler`'s existing `except
+  (CampaignError, StorageError)` clause into the structured MCP error
+  envelope, rather than surfacing as a bare `ValueError`/`sqlite3.Error`
+  with a confusing name -- no mutation performed.
+- `CampaignRuntimeOrderingError`: raised by `rtb.campaign.usage.
+  compute_campaign_usage()` (change `campaign-usage-computation`) when
+  the injected `now_utc` is STRICTLY earlier than the campaign's own
+  persisted `created_at_utc` -- an ordering violation, never clamped to
+  `0`. `max_campaign_runtime_seconds` is checked with `>=` (equal-or-over
+  violates, `rtb.campaign.limits.first_violated_limit`), so
+  under-reporting elapsed runtime is the permissive direction; a clamp
+  to `0` would be the maximal under-report and would silently disable
+  the runtime ceiling for the remainder of a campaign already known to
+  have an inconsistent clock reading (design.md Decision 1, reversing
+  this change's own first-draft proposal). `elapsed == 0.0` is NOT an
+  ordering violation and does not raise this error -- only a strictly
+  negative difference does. No mutation performed.
 - `TickDatasetMismatchError`: raised by `rtb.storage.campaigns.
   CampaignTickDatasetRepository.put_once()` (migration 020, SDD change
   `campaign-tick-data-pinning`) when a `(campaign_id, symbol)` pair's
@@ -251,6 +275,8 @@ __all__ = [
     "CampaignClosedError",
     "CampaignError",
     "CampaignLimitExceededError",
+    "CampaignRuntimeOrderingError",
+    "CampaignUsageComputationError",
     "CandidateOwnershipError",
     "FoldConfinementError",
     "IllegalTransitionError",
@@ -297,6 +323,30 @@ class CampaignLimitExceededError(CampaignError):
     """One of the six campaign limits was exceeded — raised AFTER the
     campaign has already been rejected (`CAMPAIGN_REJECTED`) and the
     audit `transition_log` row appended, in the same transaction."""
+
+
+class CampaignUsageComputationError(CampaignError):
+    """`rtb.campaign.usage.compute_campaign_usage()` could not complete a
+    derivation: `campaign.created_at_utc` or the injected `now_utc` is
+    not a parseable ISO-8601 UTC timestamp, or the `candidates` COUNT
+    query raised a `sqlite3.Error` -- wrapped here (`raise ... from exc`)
+    rather than left as a raw `sqlite3.Error`/`ValueError`, so it rides
+    the existing `except (CampaignError, StorageError)` clause into the
+    structured MCP error envelope. No mutation performed."""
+
+
+class CampaignRuntimeOrderingError(CampaignError):
+    """`rtb.campaign.usage.compute_campaign_usage()`'s injected `now_utc`
+    is STRICTLY earlier than the campaign's own persisted
+    `created_at_utc` -- an ordering violation (a corrupted timestamp or a
+    stepped clock), never clamped to `0` (design.md Decision 1 for
+    change `campaign-usage-computation`, reversing that change's own
+    first-draft proposal): the runtime ceiling is checked with `>=`, so
+    under-reporting elapsed runtime is the permissive direction, and a
+    clamp to `0` would be the maximal under-report, silently disabling
+    the ceiling for the rest of a campaign already known to have an
+    inconsistent clock. `elapsed == 0.0` is not an ordering violation and
+    does not raise this error. No mutation performed."""
 
 
 class CandidateOwnershipError(CampaignError):

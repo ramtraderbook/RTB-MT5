@@ -55,6 +55,7 @@ from rtb.storage.db import transaction
 __all__ = [
     "CampaignLimits",
     "CampaignUsage",
+    "CampaignUsageInputs",
     "enforce_campaign_limits",
     "first_violated_limit",
 ]
@@ -173,6 +174,34 @@ class CampaignUsage:
     elapsed_runtime_seconds: float
     parameter_count: int
     complexity_score: float
+
+
+@dataclass(frozen=True, slots=True)
+class CampaignUsageInputs:
+    """The DECLARED half of a `CampaignUsage`, supplied by the caller of
+    `usage_fn` (change `campaign-usage-computation`, design.md Decision
+    2) -- the only two `CampaignUsage` fields that cannot be derived
+    from persisted database state: `generation` (nothing in the
+    codebase computes or increments it -- it is supplied as an argument
+    at every call site) and `complexity_score` (the scoring FORMULA is
+    deferred; see this module's own docstring). Plus `now_utc`, the
+    injected clock reading a `compute_campaign_usage()` implementation
+    uses to derive `elapsed_runtime_seconds` -- never a direct wall-clock
+    read (spec `campaign-usage-computation`, requirement
+    "`elapsed_runtime_seconds` Is `now_utc` Minus the Campaign's
+    Persisted Creation Time").
+
+    A frozen, single dataclass parameter rather than three trailing
+    positional arguments to `usage_fn`: an `(int, float, str)` positional
+    tail invites transposition, and any future field would break every
+    implementation and every test fake again. `usage_fn`'s callable type
+    widens from 2-arg to 3-arg with this dataclass as the third
+    positional parameter; a future field added here with a default
+    breaks nothing."""
+
+    generation: int
+    complexity_score: float
+    now_utc: str
 
 
 def first_violated_limit(limits: CampaignLimits, usage: CampaignUsage) -> str | None:

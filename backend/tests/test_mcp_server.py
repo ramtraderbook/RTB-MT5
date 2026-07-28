@@ -184,13 +184,13 @@ def verification_context(tmp_path: Path) -> VerificationContext:
         workspace=workspace,
         deps=deps,
         now_fn=lambda: "2020-01-01T00:00:00Z",
-        usage_fn=lambda campaign, design: CampaignUsage(
+        usage_fn=lambda campaign, design, inputs: CampaignUsage(
             candidate_count=1,
-            generation=1,
+            generation=inputs.generation,
             optimization_passes=0,
             elapsed_runtime_seconds=1.0,
             parameter_count=1,
-            complexity_score=1.0,
+            complexity_score=inputs.complexity_score,
         ),
     )
 

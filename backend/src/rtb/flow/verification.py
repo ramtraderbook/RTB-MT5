@@ -67,7 +67,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from rtb.campaign.limits import CampaignUsage
+from rtb.campaign.limits import CampaignUsage, CampaignUsageInputs
 from rtb.campaign.manifest import hash_ea_source, validate_code_sha256
 from rtb.flow.deps import CompileProjectFn, DiagnosticBacktestFn, SmokeBacktestFn
 from rtb.flow.diagnostics import extract_signal_evals, parse_diagnostic_log
@@ -819,7 +819,7 @@ def freeze_and_mint(
     generation: int,
     complexity_score: float,
     now_utc: str,
-    usage_fn: Callable[[Campaign, StrategyDesign], CampaignUsage],
+    usage_fn: Callable[[Campaign, StrategyDesign, CampaignUsageInputs], CampaignUsage],
 ) -> dict[str, object]:
     """THE closing gate -- re-validates the design's currently-authored
     source AUTHORITATIVELY (never trusting a prior `verify_static`/
@@ -1039,7 +1039,13 @@ def freeze_and_mint(
             f"no campaigns row exists for campaign_id {campaign_id!r}; freeze_and_mint refuses "
             "to mint"
         ) from exc
-    usage = usage_fn(campaign, design)
+    usage = usage_fn(
+        campaign,
+        design,
+        CampaignUsageInputs(
+            generation=generation, complexity_score=complexity_score, now_utc=now_utc
+        ),
+    )
 
     # Final re-hash, with NOTHING between it and the mint. Everything
     # above -- the receipt match, the static re-run, a full diagnostic-

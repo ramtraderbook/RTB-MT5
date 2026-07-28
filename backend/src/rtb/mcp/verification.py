@@ -61,7 +61,7 @@ from mcp import types
 from pydantic import ValidationError
 
 from rtb.campaign.errors import CampaignError
-from rtb.campaign.limits import CampaignUsage
+from rtb.campaign.limits import CampaignUsage, CampaignUsageInputs
 from rtb.flow.errors import FlowError
 from rtb.flow.models import StrategyDesign
 from rtb.flow.verification import (
@@ -111,7 +111,7 @@ class VerificationContext:
     workspace: VerificationWorkspace
     deps: VerificationDeps
     now_fn: Callable[[], str]
-    usage_fn: Callable[[Campaign, StrategyDesign], CampaignUsage]
+    usage_fn: Callable[[Campaign, StrategyDesign, CampaignUsageInputs], CampaignUsage]
 
 
 def _text_result(payload: object) -> list[types.TextContent]:

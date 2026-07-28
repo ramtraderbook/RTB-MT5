@@ -19,7 +19,8 @@ from pathlib import Path
 import pytest
 
 import rtb.mcp.verification as mcp_verification_module
-from rtb.campaign.limits import CampaignUsage
+from rtb.campaign.limits import CampaignUsage, CampaignUsageInputs
+from rtb.campaign.usage import make_usage_fn
 from rtb.flow.authoring import AuthoringWorkspace, register_strategy_design, write_project_file
 from rtb.flow.deps import SmokeReport
 from rtb.flow.generation import DEFAULT_KERNEL_ROOT
@@ -134,7 +135,12 @@ def conn() -> sqlite3.Connection:
     return db.connect(":memory:")
 
 
-def _make_campaign(conn: sqlite3.Connection, *, campaign_id: str = "camp_mcp_verify"):
+def _make_campaign(
+    conn: sqlite3.Connection,
+    *,
+    campaign_id: str = "camp_mcp_verify",
+    created_at_utc: str = "2020-01-01T00:00:00Z",
+):
     return CampaignRepository(conn).create(
         campaign_id=campaign_id,
         spec_json="{}",
@@ -145,7 +151,7 @@ def _make_campaign(conn: sqlite3.Connection, *, campaign_id: str = "camp_mcp_ver
         validation_end_utc="2021-06-01T00:00:00Z",
         oos_start_utc="2021-06-01T00:00:00Z",
         oos_end_utc="2022-01-01T00:00:00Z",
-        created_at_utc="2020-01-01T00:00:00Z",
+        created_at_utc=created_at_utc,
     )
 
 
@@ -156,15 +162,20 @@ def _authoring_context(conn: sqlite3.Connection, tmp_path: Path) -> AuthoringCon
     return AuthoringContext(workspace=workspace, now_fn=lambda: "2020-02-01T00:00:00Z")
 
 
-def _usage_fn(campaign: Campaign, design: StrategyDesign) -> CampaignUsage:
+def _usage_fn(
+    campaign: Campaign, design: StrategyDesign, inputs: CampaignUsageInputs
+) -> CampaignUsage:
     del campaign, design
+    # Echoes `inputs.generation`/`inputs.complexity_score` (change
+    # `campaign-usage-computation`) rather than hardcoding them, matching
+    # the production `compute_campaign_usage()` contract.
     return CampaignUsage(
         candidate_count=1,
-        generation=1,
+        generation=inputs.generation,
         optimization_passes=0,
         elapsed_runtime_seconds=1.0,
         parameter_count=1,
-        complexity_score=1.0,
+        complexity_score=inputs.complexity_score,
     )
 
 
@@ -594,15 +605,17 @@ class TestDispatchFreezeAndMintMapsCampaignAndStorageErrors:
     def test_freeze_over_limit_campaign_yields_structured_campaign_limit_exceeded_error(
         self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
     ) -> None:
-        def _over_limit_usage_fn(campaign: Campaign, design: StrategyDesign) -> CampaignUsage:
+        def _over_limit_usage_fn(
+            campaign: Campaign, design: StrategyDesign, inputs: CampaignUsageInputs
+        ) -> CampaignUsage:
             del campaign, design
             return CampaignUsage(
                 candidate_count=1,
-                generation=99_999,
+                generation=inputs.generation,
                 optimization_passes=0,
                 elapsed_runtime_seconds=1.0,
                 parameter_count=1,
-                complexity_score=1.0,
+                complexity_score=inputs.complexity_score,
             )
 
         # G2.3: same reasoning as `test_freeze_against_closed_campaign_
@@ -655,6 +668,120 @@ class TestDispatchFreezeAndMintMapsCampaignAndStorageErrors:
         assert design_record.status == "DRAFTED"
         after_candidates = conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
         assert after_candidates == before_candidates
+
+    def test_freeze_with_now_utc_before_created_at_utc_yields_structured_ordering_error(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """Change `campaign-usage-computation`, task 8.1: dispatches
+        `freeze_and_mint` through the REAL `mcp/verification.py` handler
+        -- not by calling `rtb.campaign.usage` directly -- against a
+        campaign whose `created_at_utc` is AFTER the injected `now_utc`
+        (`_verification_context`'s fixed `now_fn`), forcing
+        `CampaignRuntimeOrderingError`. Asserts the structured envelope
+        rides the existing `except (CampaignError, StorageError)` clause
+        inside `rtb.mcp.verification._make_freeze_and_mint_handler` and
+        that no bare `ValueError`/`KeyError` traceback escapes the
+        dispatch call."""
+        design = _structured_design(strategy_id="mcp-freeze-runtime-ordering-01")
+        # `_verification_context`'s now_fn is fixed "2020-02-02T00:00:00Z"
+        # -- a campaign created_at_utc strictly AFTER that forces a
+        # negative elapsed_runtime_seconds.
+        campaign = _make_campaign(
+            conn, campaign_id="camp_runtime_ordering", created_at_utc="2030-01-01T00:00:00Z"
+        )
+        campaign = _register_and_author(
+            conn,
+            tmp_path,
+            design=design,
+            design_id="design-mcp-freeze-runtime-ordering-01",
+            campaign=campaign,
+        )
+        cfg = _terminal_config(Mode.RESEARCH, "research_verify_runtime_ordering")
+        actx = _authoring_context(conn, tmp_path)
+        vctx = _verification_context(
+            conn,
+            tmp_path,
+            usage_fn=make_usage_fn(conn),
+            diagnostic_fn=lambda ex5_path: _verifying_diagnostic_log(),
+        )
+        server = RtbMcpServer(
+            cfg, _connected(fake_mt5), authoring_context=actx, verification_context=vctx
+        )
+
+        compile_result = _result_payload(
+            server.dispatch(
+                "compile_project", {"design_id": "design-mcp-freeze-runtime-ordering-01"}
+            )
+        )
+        assert compile_result["ok"] is True
+
+        result = server.dispatch(
+            "freeze_and_mint",
+            {
+                "design_id": "design-mcp-freeze-runtime-ordering-01",
+                "campaign_id": campaign.campaign_id,
+                "candidate_id": "cand-mcp-freeze-runtime-ordering-01",
+                "generation": 1,
+                "complexity_score": 1.0,
+            },
+        )
+
+        payload = _result_payload(result)
+        assert payload["status"] == "error"
+        assert payload["error"] == "CampaignRuntimeOrderingError"
+
+    def test_freeze_with_unparseable_created_at_utc_yields_structured_computation_error(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """Change `campaign-usage-computation`, task 8.2: an unparseable
+        stored `created_at_utc` surfaces through the SAME envelope shape
+        as the ordering error, with `error ==
+        "CampaignUsageComputationError"`, never mislabelled by
+        `_missing_argument_result` as a missing-argument `KeyError`."""
+        design = _structured_design(strategy_id="mcp-freeze-unparseable-created-01")
+        campaign = _make_campaign(
+            conn, campaign_id="camp_unparseable_created", created_at_utc="not-a-timestamp"
+        )
+        campaign = _register_and_author(
+            conn,
+            tmp_path,
+            design=design,
+            design_id="design-mcp-freeze-unparseable-created-01",
+            campaign=campaign,
+        )
+        cfg = _terminal_config(Mode.RESEARCH, "research_verify_unparseable_created")
+        actx = _authoring_context(conn, tmp_path)
+        vctx = _verification_context(
+            conn,
+            tmp_path,
+            usage_fn=make_usage_fn(conn),
+            diagnostic_fn=lambda ex5_path: _verifying_diagnostic_log(),
+        )
+        server = RtbMcpServer(
+            cfg, _connected(fake_mt5), authoring_context=actx, verification_context=vctx
+        )
+
+        compile_result = _result_payload(
+            server.dispatch(
+                "compile_project", {"design_id": "design-mcp-freeze-unparseable-created-01"}
+            )
+        )
+        assert compile_result["ok"] is True
+
+        result = server.dispatch(
+            "freeze_and_mint",
+            {
+                "design_id": "design-mcp-freeze-unparseable-created-01",
+                "campaign_id": campaign.campaign_id,
+                "candidate_id": "cand-mcp-freeze-unparseable-created-01",
+                "generation": 1,
+                "complexity_score": 1.0,
+            },
+        )
+
+        payload = _result_payload(result)
+        assert payload["status"] == "error"
+        assert payload["error"] == "CampaignUsageComputationError"
 
     def test_post_commit_reload_loss_yields_structured_storage_error_not_missing_argument(
         self,

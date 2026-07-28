@@ -863,6 +863,27 @@ class CandidateRepository:
         ).fetchall()
         return tuple(Candidate(*row) for row in rows)
 
+    def count_candidates_for_campaign(self, campaign_id: int) -> int:
+        """The number of PERSISTED `candidates` rows for `campaign_id`
+        (the campaign's INTEGER row id) -- a count, not a materializing
+        read (change `campaign-usage-computation`): the closest existing
+        method, `list_candidates_for_campaign` above, fetches and
+        constructs every full row, which is wasteful for a count and not
+        the same contract. SELECT-only, additive.
+
+        Deliberately does NOT add 1 for a candidate about to be minted --
+        that "count the pending candidate" claim belongs to
+        `rtb.campaign.usage.compute_campaign_usage()`, which applies the
+        `+ 1` itself so its `candidate_count` agrees with the DB trigger
+        `candidates_respect_max_candidates`'s own PRE-insert `COUNT(*) >=
+        max_candidates` check at every value. This method reports only
+        the true, already-persisted count."""
+        row = self._conn.execute(
+            "SELECT COUNT(*) FROM candidates WHERE campaign_id = ?",
+            (campaign_id,),
+        ).fetchone()
+        return int(row[0])
+
     def _get_by_row_id(self, row_id: int) -> Candidate:
         row = self._conn.execute(
             f"SELECT {', '.join(_CANDIDATE_COLUMNS)} FROM candidates WHERE id = ?",

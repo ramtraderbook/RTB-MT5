@@ -6,8 +6,10 @@ R1 Registered Tools Exactly Match the Terminal's Derived Toolset, R2
 Contexts Are Supplied Per Mode, R3 `portable` Connection Flag Is Derived
 From Terminal Mode, R4 Only the JSON-RPC Protocol Reaches Stdout, R5
 Operator Errors Exit With an Actionable Message Never a Traceback, R6 The
-Campaign-Usage Seam Refuses Rather Than Fabricates, R7 The MT5 Connection
-Is Released on Every Exit Path.
+Campaign-Usage Seam Supplies Real Computed Usage (change
+`campaign-usage-computation`, superseding this spec's former "Refuses
+Rather Than Fabricates" requirement), R7 The MT5 Connection Is Released
+on Every Exit Path.
 
 Fakes only -- no real terminal, no live MT5, no real MetaEditor/backtest
 process spawn. `_build_research_adapters()` itself performs no I/O at
@@ -17,13 +19,15 @@ this file never dispatches `compile_project`/`run_smoke`/`run_semantic`/
 dispatch those tool names build a `VerificationContext` directly with
 fake `compile_fn`/`smoke_fn`/`diagnostic_backtest_fn` callables (mirroring
 `test_mcp_verification.py`'s own established fixture convention), wiring
-in this module's REAL `_usage_fn` to prove ITS behavior specifically.
-None of these tests carry `@pytest.mark.mt5live` / `@pytest.mark.
-real_terminal` -- all run in the default suite.
+in `rtb.campaign.usage.make_usage_fn(conn)` -- the SAME production seam
+`_bootstrap()` itself wires -- to prove the real end-to-end mint path,
+never a fabricating stub. None of these tests carry `@pytest.mark.mt5live`
+/ `@pytest.mark.real_terminal` -- all run in the default suite.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import sqlite3
 from pathlib import Path
@@ -496,22 +500,12 @@ class TestConfigureLogging:
 
 
 # ---------------------------------------------------------------------------
-# R6: the usage seam refuses, never fabricates (unit-level; the
-# dispatch-level proof is under TestFreezeAndMintUsageRefusal below)
+# R6: the usage seam supplies real, database-derived usage (change
+# `campaign-usage-computation`) -- per-field derivation, boundary, and
+# typed-failure unit coverage lives in `test_campaign_usage.py`. The
+# dispatch-level, end-to-end proof that THIS launcher wires the real seam
+# is under TestFreezeAndMintRealUsage below.
 # ---------------------------------------------------------------------------
-
-
-class TestUsageFn:
-    def test_usage_fn_always_raises_campaign_usage_unavailable_error(self) -> None:
-        with pytest.raises(
-            mcp_main.CampaignUsageUnavailableError, match="never been built|never built"
-        ):
-            mcp_main._usage_fn(campaign=object(), design=object())  # type: ignore[arg-type]
-
-    def test_campaign_usage_unavailable_error_is_a_campaign_error(self) -> None:
-        from rtb.campaign.errors import CampaignError
-
-        assert issubclass(mcp_main.CampaignUsageUnavailableError, CampaignError)
 
 
 # ---------------------------------------------------------------------------
@@ -979,12 +973,28 @@ class TestBootstrapResearch:
     def test_bootstrap_wires_usage_fn_through_to_freeze_and_mint(
         self, fake_mt5, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Pins `_bootstrap`'s `usage_fn=_usage_fn` wiring end-to-end,
-        through `_bootstrap` itself rather than a hand-built
-        `VerificationContext` -- a regression swapping `_usage_fn` for a
-        fabricating stub would silently vacate `enforce_campaign_limits`
-        while passing every other test. Adapters are monkeypatched to
-        fakes only so this never spawns a real MetaEditor/backtest."""
+        """Pins `_bootstrap`'s `usage_fn=make_usage_fn(conn)` wiring
+        end-to-end (change `campaign-usage-computation`), through
+        `_bootstrap` itself rather than a hand-built
+        `VerificationContext` -- a regression swapping the real
+        `make_usage_fn(conn)` for a fabricating stub would silently
+        vacate `enforce_campaign_limits` while passing every other test.
+        Adapters are monkeypatched to fakes only so this never spawns a
+        real MetaEditor/backtest.
+
+        Both the campaign's `created_at_utc` and `_bootstrap`'s
+        `_now_utc_iso()` are FIXED, not read from the real wall clock:
+        the real computation raises `CampaignRuntimeOrderingError` on any
+        negative `elapsed_runtime_seconds`, so pinning `created_at_utc`
+        to `datetime.now(UTC)` at setup and letting the mint read the
+        real clock a moment later left `elapsed_runtime_seconds`'s sign
+        dependent on the host clock never stepping backward between the
+        two reads (e.g. an NTP correction) -- a real, if rare, flake.
+        `_now_utc_iso` is monkeypatched to a fixed instant strictly after
+        the fixed `created_at_utc`, keeping `elapsed_runtime_seconds` a
+        small, deterministic positive number, comfortably under
+        `_LIMITS["max_campaign_runtime_seconds"]`."""
+        monkeypatch.setattr(mcp_main, "_now_utc_iso", lambda: "2026-01-01T00:10:00+00:00")
         monkeypatch.setattr(mcp_main, "make_real_compile_fn", lambda *a, **k: _default_compile_fn)
         monkeypatch.setattr(
             mcp_main,
@@ -1008,6 +1018,7 @@ class TestBootstrapResearch:
             tmp_path,
             design=_structured_design(strategy_id="launcher-bootstrap-usage-01"),
             design_id=design_id,
+            campaign_created_at_utc="2026-01-01T00:00:00+00:00",
         )
         setup_conn.close()
 
@@ -1031,8 +1042,7 @@ class TestBootstrapResearch:
         finally:
             connection.disconnect()
 
-        assert mint_result["status"] == "error"
-        assert mint_result["error"] == "CampaignUsageUnavailableError"
+        assert mint_result["status"] == "minted"
 
     def test_research_terminal_refused_by_guard_attempts_no_connection_or_mkdir(
         self, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1098,7 +1108,19 @@ class TestBootstrapResearch:
 # ---------------------------------------------------------------------------
 
 
-def _make_campaign(conn: sqlite3.Connection, *, campaign_id: str = "camp_launcher") -> Campaign:
+def _make_campaign(
+    conn: sqlite3.Connection,
+    *,
+    campaign_id: str = "camp_launcher",
+    created_at_utc: str = "2020-01-01T00:00:00Z",
+) -> Campaign:
+    """`created_at_utc` is overridable (change `campaign-usage-computation`)
+    so a caller driving a REAL `freeze_and_mint` through the real
+    `usage_fn` can pin it close to whatever clock that path will read
+    `now_utc` from -- keeping `elapsed_runtime_seconds` comfortably under
+    `_LIMITS["max_campaign_runtime_seconds"]` regardless of when the test
+    suite runs, without inflating that limit for every other campaign
+    this helper builds."""
     return CampaignRepository(conn).create(
         campaign_id=campaign_id,
         spec_json="{}",
@@ -1109,7 +1131,7 @@ def _make_campaign(conn: sqlite3.Connection, *, campaign_id: str = "camp_launche
         validation_end_utc="2021-06-01T00:00:00Z",
         oos_start_utc="2021-06-01T00:00:00Z",
         oos_end_utc="2022-01-01T00:00:00Z",
-        created_at_utc="2020-01-01T00:00:00Z",
+        created_at_utc=created_at_utc,
     )
 
 
@@ -1129,12 +1151,16 @@ def _default_compile_fn(mq5_path: Path) -> Path:
 def _launcher_verification_context(
     conn: sqlite3.Connection, tmp_path: Path, *, diagnostic_fn=None
 ) -> VerificationContext:
-    """Builds a REAL `VerificationContext` wired with THIS module's REAL
-    `_usage_fn` -- proving the launcher's own usage-seam wiring -- while
-    keeping compile/smoke/diagnostic as plain fakes (mirrors
-    `test_mcp_verification.py`'s own `_verification_context()` fixture),
-    so dispatching `compile_project`/`run_smoke`/`run_semantic` here never
-    spawns a real process."""
+    """Builds a REAL `VerificationContext` wired with
+    `rtb.campaign.usage.make_usage_fn(conn)` -- the SAME production seam
+    `_bootstrap()` itself wires (change `campaign-usage-computation`,
+    superseding this fixture's former wiring of the launcher's retired
+    refusal, `_usage_fn`) -- proving the launcher's own real usage-seam
+    wiring end-to-end, while keeping compile/smoke/diagnostic as plain
+    fakes (mirrors `test_mcp_verification.py`'s own
+    `_verification_context()` fixture), so dispatching
+    `compile_project`/`run_smoke`/`run_semantic` here never spawns a real
+    process."""
     workspace = VerificationWorkspace(
         conn=conn, workspace_root=tmp_path / "generation", kernel_root=DEFAULT_KERNEL_ROOT
     )
@@ -1147,7 +1173,7 @@ def _launcher_verification_context(
         workspace=workspace,
         deps=deps,
         now_fn=lambda: "2020-02-02T00:00:00Z",
-        usage_fn=mcp_main._usage_fn,
+        usage_fn=mcp_main.make_usage_fn(conn),
     )
 
 
@@ -1213,9 +1239,14 @@ def _structured_design(*, strategy_id: str) -> StrategyDesign:
 
 
 def _register_and_author(
-    conn: sqlite3.Connection, tmp_path: Path, *, design: StrategyDesign, design_id: str
+    conn: sqlite3.Connection,
+    tmp_path: Path,
+    *,
+    design: StrategyDesign,
+    design_id: str,
+    campaign_created_at_utc: str = "2020-01-01T00:00:00Z",
 ) -> Campaign:
-    campaign = _make_campaign(conn)
+    campaign = _make_campaign(conn, created_at_utc=campaign_created_at_utc)
     workspace = AuthoringWorkspace(
         conn=conn, workspace_root=tmp_path / "generation", kernel_root=DEFAULT_KERNEL_ROOT
     )
@@ -1237,14 +1268,28 @@ def _result_payload(result: list) -> dict[str, object]:
     return json.loads(combined_text)
 
 
-class TestFreezeAndMintUsageRefusal:
-    def test_freeze_and_mint_refuses_honestly_naming_the_missing_seam(
+class TestFreezeAndMintRealUsage:
+    """Change `campaign-usage-computation`: `freeze_and_mint` mints using
+    REAL, database-derived usage instead of refusing. Replaces the
+    former `TestFreezeAndMintUsageRefusal` (spec `mcp-stdio-entrypoint`'s
+    retired requirement "The Campaign-Usage Seam Refuses Rather Than
+    Fabricates")."""
+
+    def test_freeze_and_mint_mints_using_real_computed_usage(
         self, fake_mt5, tmp_path: Path
     ) -> None:
         conn = db.connect(":memory:")
         design = _structured_design(strategy_id="launcher-freeze-01")
         campaign = _register_and_author(
-            conn, tmp_path, design=design, design_id="design-launcher-freeze-01"
+            conn,
+            tmp_path,
+            design=design,
+            design_id="design-launcher-freeze-01",
+            # `_launcher_verification_context`'s now_fn is a fixed
+            # "2020-02-02T00:00:00Z" -- an 8-day gap from this campaign's
+            # created_at_utc keeps elapsed_runtime_seconds (691200) safely
+            # under `_LIMITS["max_campaign_runtime_seconds"]` (1000000).
+            campaign_created_at_utc="2020-01-25T00:00:00Z",
         )
         cfg = _terminal_config(Mode.RESEARCH, "research_freeze_01")
         actx = _authoring_context(conn, tmp_path)
@@ -1275,15 +1320,77 @@ class TestFreezeAndMintUsageRefusal:
             )
         )
 
-        assert mint_result["status"] == "error"
-        assert mint_result["error"] == "CampaignUsageUnavailableError"
-        message = mint_result["message"]
-        assert "never built" in message or "never been built" in message
+        assert mint_result["status"] == "minted"
 
         candidates_after = conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
-        assert candidates_after == candidates_before  # no candidate row was written
+        assert candidates_after == candidates_before + 1  # exactly one candidate row was written
 
-    def test_authoring_and_verify_tools_are_unaffected_by_the_usage_refusal(
+    def test_non_echoing_usage_fn_still_raises_the_mismatch_guard(
+        self, fake_mt5, tmp_path: Path
+    ) -> None:
+        """Regression pin for the anti-fabrication property the deleted
+        `TestUsageFn` used to carry (change `campaign-usage-computation`,
+        design.md "What breaks, deliberately"): a `usage_fn` that does
+        NOT echo the caller-declared `generation`/`complexity_score`
+        still trips `rtb.flow.errors.CampaignUsageMismatchError` --
+        proving the real seam's wiring did not quietly disable that
+        existing, reviewed guard."""
+        from rtb.campaign.limits import CampaignUsage
+
+        conn = db.connect(":memory:")
+        design = _structured_design(strategy_id="launcher-freeze-mismatch-01")
+        campaign = _register_and_author(
+            conn,
+            tmp_path,
+            design=design,
+            design_id="design-launcher-freeze-mismatch-01",
+            campaign_created_at_utc="2020-01-25T00:00:00Z",
+        )
+        cfg = _terminal_config(Mode.RESEARCH, "research_freeze_mismatch_01")
+        actx = _authoring_context(conn, tmp_path)
+        vctx = _launcher_verification_context(
+            conn, tmp_path, diagnostic_fn=lambda ex5_path: _verifying_diagnostic_log()
+        )
+        # A non-echoing fake: ignores `inputs.generation`/`inputs.complexity_score`
+        # entirely, unlike the real `compute_campaign_usage()`.
+        def _non_echoing_usage_fn(campaign, design, inputs) -> CampaignUsage:
+            del campaign, inputs
+            return CampaignUsage(
+                candidate_count=1,
+                generation=999,
+                optimization_passes=0,
+                elapsed_runtime_seconds=0.0,
+                parameter_count=len(design.parameters),
+                complexity_score=12345.0,
+            )
+
+        vctx = dataclasses.replace(vctx, usage_fn=_non_echoing_usage_fn)
+        server = RtbMcpServer(
+            cfg, _connected(fake_mt5), authoring_context=actx, verification_context=vctx
+        )
+
+        compile_result = _result_payload(
+            server.dispatch("compile_project", {"design_id": "design-launcher-freeze-mismatch-01"})
+        )
+        assert compile_result["ok"] is True
+
+        mint_result = _result_payload(
+            server.dispatch(
+                "freeze_and_mint",
+                {
+                    "design_id": "design-launcher-freeze-mismatch-01",
+                    "campaign_id": campaign.campaign_id,
+                    "candidate_id": "candidate-launcher-freeze-mismatch-01",
+                    "generation": 0,
+                    "complexity_score": 1.0,
+                },
+            )
+        )
+
+        assert mint_result["status"] == "error"
+        assert mint_result["error"] == "CampaignUsageMismatchError"
+
+    def test_authoring_and_verify_tools_are_unaffected_by_the_usage_seam(
         self, fake_mt5, tmp_path: Path
     ) -> None:
         conn = db.connect(":memory:")

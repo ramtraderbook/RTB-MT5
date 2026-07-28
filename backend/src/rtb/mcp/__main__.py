@@ -21,26 +21,36 @@ together: `load_registry()` -> `build_toolset()` via `RtbMcpServer` ->
 Governing principle (design.md): WIRE WHAT EXISTS AND IS TESTED, REFUSE
 WHAT WAS NEVER WRITTEN.
 
-Decision 1 -- `usage_fn` refuses, never fabricates (design.md Decision 1).
-`VerificationContext.usage_fn: Callable[[Campaign, StrategyDesign],
-CampaignUsage]` has NO production implementation anywhere in
-`backend/src/` -- every `CampaignUsage(...)` construction in this repo
-lives in tests and returns hardcoded 1s, and `rtb/campaign/limits.py`
-documents usage as CALLER-supplied (the PR3/PR4 service layer that was
-supposed to compute it from the DB was never built). `_usage_fn` below
-therefore raises `CampaignUsageUnavailableError` -- a stub returning 1s
-would make `enforce_campaign_limits` vacuous SILENTLY, this repo's
-signature defect class ("comment claims a protection the code does not
-provide"). Routing verified against the code, both hops: `usage_fn` is
-called bare at `flow/verification.py:1042`, and
-`_make_freeze_and_mint_handler` (`mcp/verification.py:258`) already
-catches `(CampaignError, StorageError)`, mapping through `_error_result`
-into the structured envelope `{"status": "error", "error":
-"CampaignUsageUnavailableError", "message": ...}` -- zero edits to that
-twice-audited module. The 5 authoring + 4 verify tools stay fully
-operational; only `freeze_and_mint` refuses, and it refuses LATE (after
-the authoritative re-verification, including a fresh diagnostic-mode
-backtest) -- disclosed, not solved, in design.md's Known Limitations.
+Decision 1 -- `usage_fn` supplies real, database-derived usage (change
+`campaign-usage-computation`, superseding this module's own former
+Decision 1). `VerificationContext.usage_fn` used to have NO production
+implementation anywhere in `backend/src/` -- every `CampaignUsage(...)`
+construction lived in tests and returned hardcoded 1s, so this launcher
+deliberately wired an honest refusal (`_usage_fn` raising
+`CampaignUsageUnavailableError`) rather than a fabricated stub. That
+refusal is now RETIRED: `rtb.campaign.usage.make_usage_fn(conn)`
+supplies the real computation (four fields derived from persisted state
+and the injected clock, two echoed caller declarations -- see that
+module's own docstring), bound to the SAME connection used to build
+`VerificationWorkspace` so the count it reads matches the state the mint
+is about to run against. `CampaignUsageUnavailableError` had no
+remaining honest use once a real implementation existed -- keeping an
+unraisable error class around would itself be this repo's signature
+"comment claims a protection the code does not provide" defect, in class
+form -- so it is deleted here, not merely superseded. Routing verified
+against the code, both hops: `usage_fn` is called inside
+`rtb.flow.verification.freeze_and_mint()` (now 3-arg,
+`CampaignUsageInputs(generation=..., complexity_score=..., now_utc=...)`
+as the third positional argument), and
+`rtb.mcp.verification._make_freeze_and_mint_handler()`'s own handler
+already catches `(CampaignError, StorageError)` -- both new typed
+failure modes (`CampaignUsageComputationError`/
+`CampaignRuntimeOrderingError`) ride that SAME clause, zero BEHAVIORAL
+edits to that twice-audited module: it gains only an import
+(`CampaignUsageInputs`) and a widened type annotation
+(`VerificationContext.usage_fn`), no call inside it changes. The 5
+authoring + 4 verify tools remain fully operational, unaffected by this
+seam either way.
 
 Decision 2 -- the three real verify adapters (`rtb.flow.adapters.
 make_real_compile_fn`/`make_real_smoke_fn`/`make_real_diagnostic_fn`) ARE
@@ -111,13 +121,14 @@ which `rglob`s `backend/src/rtb` -- no scan-target-list change needed).
 this module is imported and used; no new `Capability` member and no
 `MODE_CAPABILITIES` change (safety invariant, unconditionally).
 
-Out of scope (proposal.md): real campaign-usage computation from the DB
-(Decision 1's own disclosed follow-up); the gated real-terminal E2E,
-including validating `make_real_diagnostic_fn`'s guessed log path;
-fixing `rtb.mcp.server`'s sync-in-async handlers (`server.py:490-496`,
-which block the stdio event loop under real load -- tolerable for a
-single-operator tool, disclosed not repaired here); System B's MCP audit
-tool.
+Out of scope (change `campaign-usage-computation` proposal.md): the
+gated real-terminal E2E, including validating `make_real_diagnostic_fn`'s
+guessed log path; fixing `rtb.mcp.server`'s sync-in-async handlers
+(`server.py:490-496`, which block the stdio event loop under real load
+-- tolerable for a single-operator tool, disclosed not repaired here);
+System B's MCP audit tool. Real campaign-usage computation from the DB
+-- formerly listed here as this module's own disclosed follow-up -- is
+now DONE (Decision 1 above).
 """
 
 from __future__ import annotations
@@ -136,14 +147,12 @@ import yaml
 from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 
-from rtb.campaign.errors import CampaignError
-from rtb.campaign.limits import CampaignUsage
+from rtb.campaign.usage import make_usage_fn
 from rtb.flow.adapters import make_real_compile_fn, make_real_diagnostic_fn, make_real_smoke_fn
 from rtb.flow.authoring import AuthoringWorkspace
 from rtb.flow.deps import CompileProjectFn, DiagnosticBacktestFn, SmokeBacktestFn
 from rtb.flow.errors import GenerationConfigError
 from rtb.flow.generation import DEFAULT_KERNEL_ROOT, DEFAULT_WORKSPACE_ROOT
-from rtb.flow.models import StrategyDesign
 from rtb.flow.verification import VerificationDeps, VerificationWorkspace
 from rtb.mcp.authoring import AuthoringContext
 from rtb.mcp.server import RtbMcpServer
@@ -152,13 +161,12 @@ from rtb.mt5client.connection import MT5API, MT5Connection, TerminalNotInstalled
 from rtb.mt5client.types import TerminalConnectionConfig
 from rtb.registry.loader import TerminalRegistry, load_registry
 from rtb.registry.models import Mode, TerminalConfig
-from rtb.storage.campaigns import Campaign
 from rtb.storage.db import connect as db_connect
 from rtb.storage.errors import SchemaDowngradeError, StorageError
 from rtb.tester.errors import GuardRefusal
 from rtb.tester.guard import ApprovedTarget, approve
 
-__all__ = ["CampaignUsageUnavailableError", "main"]
+__all__ = ["main"]
 
 # The `rtb.mcp` logger -- every diagnostic this launcher emits directly
 # (workspace_root creation, a swallowed disconnect() failure) lands under
@@ -197,45 +205,11 @@ _RESEARCH_ONLY_FLAGS: tuple[tuple[str, str], ...] = _RESEARCH_REQUIRED_FLAGS + (
 )
 
 
-class CampaignUsageUnavailableError(CampaignError):
-    """Raised by `_usage_fn` -- the launcher's `VerificationContext.
-    usage_fn` -- on every call, because no production `CampaignUsage`-
-    computing implementation exists anywhere in `backend/src/rtb`
-    (design.md Decision 1). A `CampaignError` subclass so it rides
-    `_make_freeze_and_mint_handler`'s existing `except (CampaignError,
-    StorageError)` clause (`mcp/verification.py:258`) into the standard
-    structured error envelope -- ZERO edits to that twice-audited module.
-    Never raised for any other reason, and never fabricates a usage
-    number instead of raising: a stubbed `CampaignUsage(...)` returning
-    1s would make `enforce_campaign_limits` (the campaign safety ceiling
-    on the one path that writes durable candidate state) vacuous
-    SILENTLY -- the exact "comment claims a protection the code does not
-    provide" defect class this repo keeps finding and refusing to
-    repeat."""
-
-
 def _now_utc_iso() -> str:
     """The wall clock every `now_fn` context field uses in production --
     a fixed fake in tests, this in production (mirrors `rtb.audit.runner`
     / `rtb.mcp.server` test fixtures' own ISO-8601 UTC convention)."""
     return datetime.now(UTC).isoformat()
-
-
-def _usage_fn(campaign: Campaign, design: StrategyDesign) -> CampaignUsage:
-    """The launcher-supplied `VerificationContext.usage_fn` -- ALWAYS
-    raises `CampaignUsageUnavailableError`, naming the missing seam.
-    Never touches `campaign`/`design` to compute or guess a number (spec
-    `mcp-stdio-entrypoint`, requirement "The Campaign-Usage Seam Refuses
-    Rather Than Fabricates")."""
-    del campaign, design  # never consulted -- this seam never fabricates a usage number
-    raise CampaignUsageUnavailableError(
-        "no production rtb.campaign.limits.CampaignUsage-computing implementation exists "
-        "yet (rtb/campaign/limits.py documents usage as caller-supplied; the PR3/PR4 "
-        "service layer that was supposed to compute it from the database was never "
-        "built) -- freeze_and_mint refuses rather than fabricate a usage number that "
-        "would silently make enforce_campaign_limits vacuous. The 5 authoring tools and "
-        "4 verify tools remain fully operational; only freeze_and_mint is affected."
-    )
 
 
 def _derive_portable(mode: Mode) -> bool:
@@ -738,7 +712,7 @@ def _bootstrap(
                 compile_fn=compile_fn, smoke_fn=smoke_fn, diagnostic_backtest_fn=diagnostic_fn
             ),
             now_fn=_now_utc_iso,
-            usage_fn=_usage_fn,
+            usage_fn=make_usage_fn(conn),
         )
 
     connection = _connect_or_exit(mt5_api_factory, cfg)

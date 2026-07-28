@@ -1335,3 +1335,35 @@ class TestOOSStateBindIsCampaignScopedAndCoversAllPostOOSStates:
             "SELECT state FROM candidates WHERE id = ?", (candidate.id,)
         ).fetchone()
         assert row[0] == "MONTE_CARLO_PASSED"
+
+
+class TestCandidateRepositoryCountCandidatesForCampaign:
+    """`CandidateRepository.count_candidates_for_campaign()` (change
+    `campaign-usage-computation`): a persisted-row COUNT, keyed on the
+    campaign's INTEGER row id, never the public text `campaign_id`, and
+    never materializing full rows the way `list_candidates_for_campaign`
+    does."""
+
+    def test_keys_on_row_id_and_distinguishes_two_campaigns(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign_a = _make_campaign(conn, campaign_id="camp_count_a")
+        campaign_b = _make_campaign(conn, campaign_id="camp_count_b")
+        _make_candidate(conn, campaign_a.id, candidate_id="cand_count_a1")
+        _make_candidate(conn, campaign_a.id, candidate_id="cand_count_a2")
+        _make_candidate(conn, campaign_a.id, candidate_id="cand_count_a3")
+        _make_candidate(conn, campaign_b.id, candidate_id="cand_count_b1")
+
+        repo = CandidateRepository(conn)
+        assert repo.count_candidates_for_campaign(campaign_a.id) == 3
+        assert repo.count_candidates_for_campaign(campaign_b.id) == 1
+        # Keys on the row id, never the public text `campaign_id`: the two
+        # campaigns' row ids are guaranteed distinct even though neither
+        # equals either campaign's own `campaign_id` text.
+        assert campaign_a.id != campaign_b.id
+
+    def test_returns_zero_for_a_campaign_with_no_candidates(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_count_empty")
+        assert CandidateRepository(conn).count_candidates_for_campaign(campaign.id) == 0

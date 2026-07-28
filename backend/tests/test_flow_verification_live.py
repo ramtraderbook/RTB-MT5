@@ -36,7 +36,7 @@ from pathlib import Path
 
 import pytest
 
-from rtb.campaign.limits import CampaignUsage
+from rtb.campaign.limits import CampaignUsage, CampaignUsageInputs
 from rtb.flow.adapters import make_real_compile_fn, make_real_diagnostic_fn, make_real_smoke_fn
 from rtb.flow.authoring import AuthoringWorkspace, register_strategy_design, write_project_file
 from rtb.flow.generation import DEFAULT_KERNEL_ROOT
@@ -134,15 +134,15 @@ def _make_campaign(conn) -> Campaign:
     )
 
 
-def _usage_fn(campaign, design):
+def _usage_fn(campaign, design, inputs: CampaignUsageInputs):
     del campaign, design
     return CampaignUsage(
         candidate_count=1,
-        generation=1,
+        generation=inputs.generation,
         optimization_passes=0,
         elapsed_runtime_seconds=1.0,
         parameter_count=1,
-        complexity_score=1.0,
+        complexity_score=inputs.complexity_score,
     )
 
 
