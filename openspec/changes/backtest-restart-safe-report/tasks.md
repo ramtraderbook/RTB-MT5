@@ -86,10 +86,31 @@
 
 ## 6. Verification
 
-- [ ] 6.1 Module tests, full regression suite, ruff.
-- [ ] 6.2 Fresh review via the gentle-ai lifecycle on the corrected
+- [x] 6.1 Module tests, full regression suite, ruff.
+- [x] 6.2 Fresh review via the gentle-ai lifecycle on the corrected
       tree, evidence attached.
-- [ ] 6.3 Gate `pre-commit`, then commit.
+- [x] 6.3 Gate `pre-commit`, then commit.
+
+## 7. Round-2 prose corrections (follow-up commit)
+
+Round 2 approved with no blockers, but two WARNINGs were both this
+repo's signature defect — prose that misdescribes what the code
+protects — so they were fixed rather than left. They land in their own
+commit because they were identified AFTER the receipt was approved, and
+a receipt is bound to tree content.
+
+- [x] 7.1 The delta spec asserted a partially-written report is "never
+      handed to the parser". The two-sample check cannot deliver that
+      absolute, and `design.md` Decision 4 disclaimed it in the same
+      candidate. Left alone it would have merged into the STANDING spec
+      on archive. It now states what the check actually buys and names
+      the residual.
+- [x] 7.2 The inline comment above the non-finite guard credited the
+      `not (x > 0)` phrasing with catching NaN, but `isfinite`
+      short-circuits first. Corrected to name the load-bearing clause.
+      Note the `nan` parametrize case does not discriminate the guard —
+      a guardless loop condition against NaN is also false — so only
+      `inf` proves the guard is needed.
 
 ## Known residuals (disclosed, not fixed)
 

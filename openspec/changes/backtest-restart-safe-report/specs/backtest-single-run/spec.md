@@ -10,7 +10,9 @@ Process exit and report production are NOT the same event. When the terminal han
 
 The wait MUST be bounded in wall-clock time and MUST be caller-configurable. A report already present when the process exits MUST be returned immediately, without waiting. The wait MUST only ever DELAY a failure: expiry with no report MUST raise the same failure, of the same type, as a report that was absent at exit — it MUST NOT convert any failure into a success.
 
-While waiting, the file is being written by a process the flow never spawned, so mere appearance MUST NOT satisfy the check: the flow MUST observe a stable, non-zero size across consecutive samples before copying the report, so a partially-written report is never handed to the parser.
+While waiting, the file is being written by a process the flow never spawned, so mere appearance MUST NOT satisfy the check: the flow MUST observe a stable, non-zero size across consecutive samples before copying the report.
+
+That requirement REDUCES the chance of handing the parser a partially-written report; it does not eliminate it, and MUST NOT be read as if it did. A writer that stalls for longer than the sampling interval can present the same size twice while still truncated. Proving write completion would need a handle-quiescence signal that is not available to this flow, so the residual is accepted and disclosed rather than claimed away.
 
 #### Scenario: report verified present via data-dir-relative resolution
 

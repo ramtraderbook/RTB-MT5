@@ -267,10 +267,16 @@ def _await_report(produced_report: Path, *, bound_seconds: float) -> bool:
     `process._wait_for_own_pid_to_free()` established."""
     if produced_report.exists():
         return True
-    # `not (x > 0)` rather than `x <= 0` so NaN takes this branch
-    # explicitly rather than by accident, and `isfinite` so `inf` can
-    # never produce an unbounded loop — the same fail-closed discipline
-    # `RetryPolicy.__post_init__` applies to its own numeric input.
+    # `isfinite` is the load-bearing clause and it is FIRST: it catches
+    # both `inf` (which would make the loop below unbounded, the one
+    # thing a bounded wait must never be) and NaN, short-circuiting
+    # before the comparison ever sees them. The `not (x > 0)` phrasing
+    # that follows therefore only ever handles ordinary non-positive
+    # values; it is written that way rather than `x <= 0` so that it
+    # would ALSO refuse NaN if the `isfinite` clause were removed, but
+    # on today's code path it never sees one. Same fail-closed
+    # discipline `RetryPolicy.__post_init__` applies to its own numeric
+    # input.
     if not math.isfinite(bound_seconds) or not bound_seconds > 0:
         return False
 
