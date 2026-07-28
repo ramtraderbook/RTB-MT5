@@ -262,13 +262,29 @@ invocation that reaches a determinate outcome MUST write EXACTLY one JSON
 document to stdout, and stdout MUST carry nothing else — every
 diagnostic, progress, or startup message MUST go to stderr only,
 mirroring `python -m rtb.mcp`'s own stdout-is-protocol / stderr-is-log
-discipline. The JSON document's fields MUST be exactly
-`PipelineOutcome`'s own fields, serialized directly: `kind` (one of the
-`OutcomeKind` string values `"APPROVED"`, `"REJECTED_BY_GATE"`,
-`"INCONCLUSIVE"`), `final_state` (string, the candidate's terminal or
-last-observed `CandidateState` value), `oos_backtest_id` (integer or
-`null`), `stopped_at` (string or `null`), `failure` (string or `null`),
-`attempts` (integer). EVERY reachable outcome class — including a
+discipline.
+
+**Corrected during verify.** This requirement previously said the fields
+MUST be "exactly `PipelineOutcome`'s own fields", listing six. That
+sentence predates the decision that refusals and failures also emit a
+document, and it is not satisfiable alongside it: `REFUSED` and `FAILED`
+are launcher-level outcome kinds that are not `OutcomeKind` members at
+all, and a refusal that never reached the driver has no `PipelineOutcome`
+to serialize. The document's fields are therefore a LAUNCHER-owned
+superset, not a mirror of the driver's dataclass.
+
+The document MUST carry: `kind` (one of `"APPROVED"`,
+`"REJECTED_BY_GATE"`, `"INCONCLUSIVE"`, `"REFUSED"`, `"FAILED"`),
+`exit_code` (integer, matching the process's own exit status),
+`candidate_id`, `campaign_id`, `final_state`, `stopped_at`, `failure`,
+`attempts`, `oos_backtest_id`, and `strategy` (an object of
+`strategy_id`/`version`/`magic_number`, or `null`). Each is `null` where
+inapplicable to the outcome class, so the document's shape is stable and
+a consumer may index any of them unconditionally. `retry_hint` is the
+sole CONDITIONAL key — present only when `kind` is `"INCONCLUSIVE"`,
+omitted entirely otherwise.
+
+EVERY reachable outcome class — including a
 refusal before `run_candidate_pipeline()` is ever called and a genuine
 unclassified failure — MUST emit exactly one JSON document on stdout,
 carrying at minimum a `kind` discriminator and a human-readable `failure`

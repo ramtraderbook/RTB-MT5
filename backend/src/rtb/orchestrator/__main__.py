@@ -36,6 +36,30 @@ PURPOSE: assigning it to `REJECTED_BY_GATE` would make every naive
 wrapper (`set -e`, a CI step, a `&&` chain) report a healthy pipeline as
 broken.
 
+## `retry_hint` is BEST-EFFORT, and this is where an operator will read it
+
+An `INCONCLUSIVE` result carries one extra key, `retry_hint`, valued
+`"retry-may-help"` or `"retry-will-not-help"`. It is present ONLY on
+`INCONCLUSIVE` and is OMITTED entirely otherwise -- not emitted as
+`null` -- so a consumer must test for the key's presence rather than for
+a non-null value. Every other key is always present, `null` where
+inapplicable.
+
+**The hint can be wrong, and the operator must not treat it as
+authoritative.** `rtb.tester.errors` has no backtest-side transient
+subtype mirroring `CompileLaunchError`, so an environment fault (a
+terminal hiccup, a pending MT5 LiveUpdate) and a genuine no-report
+failure both collapse into the same `BacktestError`/`RETRYABLE`
+classification inside the driver. `PipelineOutcome` does not carry that
+classification at all, so the hint is derived from `attempts >=
+max_attempts` -- and a NONRETRYABLE error preceded by retryable failures
+on the same step can reach `attempts == max_attempts` and be reported as
+`"retry-may-help"` when retrying will not help (`models.py`'s FIX-5
+edge). `bootstrap.py` documents the derivation; the caveat is restated
+here because this module, not `bootstrap`, is what an operator actually
+runs and reads. The verbatim `failure` string stays authoritative for
+any decision that matters.
+
 ## Refused vs. failed (the ONE dispatch decision this module makes)
 
 Every reachable outcome funnels through exactly one of two buckets,

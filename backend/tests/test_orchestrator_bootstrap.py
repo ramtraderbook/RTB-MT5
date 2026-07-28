@@ -360,6 +360,22 @@ class TestResolveStrategyIdentityAllocationLoop:
         )
         monkeypatch.setattr(StrategyRepository, "max_magic_number", lambda self: 500)
 
+        # Count REAL register() attempts. Matching only on the message's
+        # "3 attempt" text would pass even if the loop ran once, because
+        # that number is interpolated from the `max_attempts` PARAMETER
+        # rather than from the iterations actually performed -- the test
+        # would then assert the bound was DOCUMENTED, not that it was
+        # OBSERVED. Spying on the call count is what makes the bound
+        # load-bearing.
+        real_register = StrategyRepository.register
+        attempts = {"n": 0}
+
+        def _counting_register(self, **kwargs: object):
+            attempts["n"] += 1
+            return real_register(self, **kwargs)
+
+        monkeypatch.setattr(StrategyRepository, "register", _counting_register)
+
         with pytest.raises(MagicNumberAllocationExhaustedError, match="3 attempt"):
             resolve_strategy_identity(
                 conn,
@@ -370,6 +386,8 @@ class TestResolveStrategyIdentityAllocationLoop:
                 now_fn=lambda: "2026-01-02T00:00:00Z",
                 max_attempts=3,
             )
+
+        assert attempts["n"] == 3
 
     def test_concurrent_resume_via_duplicate_strategy_version_error(
         self, conn, monkeypatch
