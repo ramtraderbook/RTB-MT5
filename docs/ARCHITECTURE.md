@@ -70,7 +70,49 @@ PASS/FAIL/BLOCKED verdict against the frozen research envelope, and
 frozen, checksummed, and never mutated in place — `rtb.campaign.manifest`
 + the write-once `approved_packages` table, Phase 6). The audit is
 library-triggered (`run_audit()`) and via the Phase-8a web API
-(`POST /audits/run`); a dedicated MCP audit tool remains deferred.
+(`POST /audits/run`). A dedicated MCP audit tool is **DECIDED AGAINST**
+— see "Why System B's audit is not an MCP tool" below.
+
+#### Why System B's audit is not an MCP tool
+
+This was carried as "deferred" from Phase 7 until 2026-07-28, when the
+MCP stdio launcher (`python -m rtb.mcp`) landed and made the question
+answerable with real data. It is now a decision, not a backlog item.
+
+The original objection — an MCP audit tool would be unreachable, since
+nothing launched `RtbMcpServer` — no longer applies. Four that do:
+
+1. **The serialization does not cross processes.** `POST /audits/run`
+   guards its whole connect → `run_audit()` → disconnect section with
+   `_MT5_EXECUTION_LOCK`, a `threading.Lock`, because the MT5 IPC channel
+   is a single shared resource. An MCP audit tool would live in the
+   launcher process and could not participate in that lock, so two audits
+   against the same terminal could interleave — the exact race the lock
+   was added to close.
+2. **It would mean two processes writing `audit_results`.** Phase 7's
+   archive report already flags this: migration 009's `one_per_id`
+   trigger is deterministic "in the current single-connection reality",
+   and distributed audit recording "may need revision". That is a schema
+   question, not a tool addition.
+3. **An audit is the worst possible fit for the stdio event loop.**
+   `rtb/mcp/server.py`'s handlers run synchronous work on the loop
+   thread. An audit is connect + a full epoch→now history fetch +
+   analytics + persistence — the longest blocking operation this system
+   has. It would freeze the whole MCP session for its duration.
+4. **It would be the first non-read capability on `audit_readonly`,**
+   requiring a `terminal-permissions` spec delta: that spec's scenario
+   "darwinex_demo has only read tools" is asserted by an EXACT set
+   equality in `test_mcp_server.py`, so the tool cannot be added without
+   a spec change — which is the intended friction, not an obstacle to
+   route around.
+
+Meanwhile the operator surface already exists and is hardened across ten
+fix rounds: the endpoint above, plus the React shell over it.
+
+**Reopen condition:** System B needing an operator surface the web API
+genuinely cannot serve. Revisit it then TOGETHER with (2)'s schema
+question and (1)'s cross-process serialization — never as a standalone
+"just add the tool".
 
 ### MT5 as single source of truth
 

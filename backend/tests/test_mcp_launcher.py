@@ -812,11 +812,11 @@ class TestBootstrapAuditReadonly:
         assert "--symbol" in capsys.readouterr().err
         assert connect_calls == []
 
-    def test_audit_readonly_bootstrap_never_opens_or_migrates_the_database(
+    def test_audit_readonly_bootstrap_opens_no_migrating_connection(
         self, fake_mt5, rtb_db_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Follow-up round, W1: an `audit_readonly` launch must not touch
-        `--db` at all -- its 3 read tools carry no DB context (they take
+        """Follow-up round, W1: an `audit_readonly` launch must not
+        MIGRATE `--db` -- its 3 read tools carry no DB context (they take
         only `MT5Connection`), so the earlier unconditional
         `_connect_db_or_exit()` call silently migrated (and flipped to
         WAL) an operator's database it then never read. Spies on
@@ -824,7 +824,16 @@ class TestBootstrapAuditReadonly:
         `rtb.storage.db.connect` in this module) so a regression
         reintroducing the unconditional call surfaces here directly,
         AND independently pins the file byte-for-byte and
-        mtime-for-mtime untouched."""
+        mtime-for-mtime untouched.
+
+        NOT "never opens `--db`", and this name was corrected from that
+        wording by a review lens: `_bootstrap` still runs
+        `_preflight_db_path` for BOTH modes, which DOES open `--db`
+        (read-only, `file:...?mode=ro`) and, like any SQLite open of a
+        WAL-mode database, leaves `-shm`/`-wal` sidecars beside it. What
+        this test pins is the absence of a MIGRATING connection, which is
+        why the assertions below are about the main file's bytes and
+        mtime rather than about the directory's contents."""
         cfg = _terminal_config(
             Mode.AUDIT_READONLY, "darwinex_demo", path="C:/MT5/Darwinex-Demo/terminal64.exe",
             installed=True,

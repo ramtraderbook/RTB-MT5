@@ -413,7 +413,10 @@ computation + `approved_package_id` FK for provenance (missing/stale
 baseline → BLOCKED, never PASS). **Verdict** = overall PASS/FAIL/BLOCKED
 plus the per-metric deviation payload persisted; FAIL is informational
 (mutates nothing). **Same** threshold policy for demo and real. Trigger is
-library-only (`run_audit()`); the MCP audit tool is deferred. The safety
+library-only (`run_audit()`); an MCP audit tool was deferred here and is
+now **DECIDED AGAINST** (2026-07-28) — the trigger surface is
+`POST /audits/run`, and `docs/ARCHITECTURE.md` § "Why System B's audit is
+not an MCP tool" carries the four reasons and the reopen condition. The safety
 invariant holds unchanged: no trade/order-mutation surface, no
 `Capability`/`MODE_CAPABILITIES` change, `rtb.audit` pure read/compute, and
 the structural source-scan test was extended to cover `rtb/audit/`.

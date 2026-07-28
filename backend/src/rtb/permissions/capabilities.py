@@ -127,6 +127,22 @@ MODE_CAPABILITIES: MappingProxyType[Mode, frozenset[Capability]] = MappingProxyT
             | _GENERATION_AUTHORING_CAPABILITIES
             | _GENERATION_VERIFICATION_CAPABILITIES
         ),
-        Mode.AUDIT_READONLY: _READ_CAPABILITIES,  # UNCHANGED — stays read-only
+        # UNCHANGED — stays read-only. Every capability above belongs to
+        # `research`; `audit_readonly` has been granted exactly the three
+        # read capabilities since Phase 4 and still is.
+        #
+        # The known candidate for changing that is a System-B MCP audit
+        # tool (a `RUN_AUDIT` member granted here). It was carried as
+        # "deferred" from Phase 7 and is now DECIDED AGAINST — see
+        # `docs/ARCHITECTURE.md` § "Why System B's audit is not an MCP
+        # tool" for the four reasons and the reopen condition. The short
+        # version, for whoever arrives here intending to add it: the audit
+        # trigger already exists as `POST /audits/run`, whose
+        # `_MT5_EXECUTION_LOCK` is a `threading.Lock` that a SECOND
+        # process cannot participate in, and a second audit-recording
+        # process is exactly what migration 009's `one_per_id` trigger is
+        # documented as not covering. Adding the member here is the small
+        # part; those two are the actual change.
+        Mode.AUDIT_READONLY: _READ_CAPABILITIES,
     }
 )
