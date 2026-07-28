@@ -76,7 +76,17 @@ Every backtest launch MUST be authorized by `tester-launch-guard` before termina
 
 ### Requirement: Successful Run Verifies a Report Was Produced
 
-On process completion, the flow MUST locate the produced report as `<name>.htm` relative to the terminal's data directory (the location MT5 actually writes it to), not by checking for the absolute path given in the `.ini` `Report=` key — MT5 resolves `Report=` relative to the data directory regardless of what was written there. The flow MUST verify this resolved report file exists, together with any sibling PNG chart artifacts, before reporting success.
+On process completion, the flow MUST locate the produced report as `<name>.htm` relative to the terminal's data directory (the location MT5 actually writes it to), not by checking for the absolute path given in the `.ini` `Report=` key — MT5 resolves `Report=` relative to the data directory regardless of what was written there. The flow MUST verify this resolved report file exists before reporting success, and MUST copy any sibling PNG chart artifacts alongside it.
+
+Process exit and report production are NOT the same event. When the terminal hands its job off to a pending MT5 LiveUpdate, the spawned process exits `0` within milliseconds without running the tester, and a restarted build writes the report seconds later. The flow MUST therefore treat the report file — the signal it already declares it trusts — as the completion signal it waits on, for a BOUNDED period after the spawned process exits.
+
+The wait MUST be bounded in wall-clock time and MUST be caller-configurable. A report already present when the process exits MUST be returned immediately, without waiting. The wait MUST only ever DELAY a failure: expiry with no report MUST raise the same failure, of the same type, as a report that was absent at exit. It MUST NOT convert into a success any failure that would not otherwise have become one — a run whose report genuinely arrives during the wait SUCCEEDS, and that is the whole point; what MUST NOT happen is a success declared without a real report on disk.
+
+The bound's value semantics are part of the contract, not an implementation detail. A bound of zero MUST restore the original single-look check, and callers rely on that. A non-finite bound MUST be refused into that same single-look check rather than honoured, because a wait that cannot end is not a bounded wait.
+
+While waiting, the file is being written by a process the flow never spawned, so mere appearance MUST NOT satisfy the check: the flow MUST observe a stable, non-zero size across consecutive samples before copying the report.
+
+That requirement REDUCES the chance of handing the parser a partially-written report; it does not eliminate it, and MUST NOT be read as if it did. A writer that stalls for longer than the sampling interval can present the same size twice while still truncated. Proving write completion would need a handle-quiescence signal that is not available to this flow, so the residual is accepted and disclosed rather than claimed away.
 
 #### Scenario: report verified present via data-dir-relative resolution
 
@@ -89,6 +99,45 @@ On process completion, the flow MUST locate the produced report as `<name>.htm` 
 - GIVEN a fake launcher that exits 0 but writes no report file at the resolved data-dir-relative location
 - WHEN the backtest flow runs
 - THEN the result reports failure, not success
+
+#### Scenario: a report written after the process exited is still picked up
+
+- GIVEN a fake launcher that exits 0 without writing a report
+- AND the report appears at the resolved data-dir-relative location while the flow is waiting, within the configured bound
+- WHEN the backtest flow runs
+- THEN the result reports success and returns the copied report
+
+#### Scenario: expiry with no report is still a failure
+
+- GIVEN a fake launcher that exits 0 and a report that never appears
+- WHEN the backtest flow runs with a non-zero wait bound
+- THEN the wait terminates at the bound and the result reports the same failure as an immediately-absent report
+
+#### Scenario: a report still being written is not copied early
+
+- GIVEN a fake launcher that exits 0 without writing a report
+- AND the report then appears and GROWS between consecutive samples
+- WHEN the backtest flow runs
+- THEN the copied report is the settled content, never the partial prefix
+
+#### Scenario: a report already present when the process exits costs no wait
+
+- GIVEN a fake launcher that exits 0 and writes the report before exiting
+- WHEN the backtest flow runs
+- THEN the report is returned without the flow sleeping at all
+
+#### Scenario: an empty report never satisfies the wait
+
+- GIVEN a fake launcher that exits 0 without writing a report
+- AND a zero-byte report file then appears and stays zero-byte across consecutive samples
+- WHEN the backtest flow runs
+- THEN the zero-byte file does not satisfy the check, and only the later non-empty content is copied
+
+#### Scenario: a non-finite or non-positive bound never waits
+
+- GIVEN a fake launcher that exits 0 and writes no report
+- WHEN the backtest flow runs with a bound that is infinite, not-a-number, negative, or zero
+- THEN the flow performs the single-look check without sleeping, and reports the same failure
 
 ### Requirement: `.set` Reflects Only the Requested EA Inputs
 
