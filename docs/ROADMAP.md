@@ -490,6 +490,8 @@ into public `rtb.audit.window` (shared by `rtb.audit.runner` and
 **Still deferred (intentional / minor):** pagination on list endpoints
 (single-user v1 non-goal); IPv6 `[::1]` allow-list entry (bind is
 `127.0.0.1` only); explicit terminal-id attribution in 5xx log lines.
+All three are entries 1-3 of `docs/NON-GOALS.md`, which carries the
+evidence in the source and the condition that would reverse each one.
 
 ### Phase 8b — React shell  ✅
 
@@ -548,7 +550,11 @@ quality); verify PASS, 1321 passed / 1 deselected, ruff clean.
 **Deferred (non-goals):** idempotency/dedup on re-log; `mlflow` vs
 `mlflow-skinny` dependency weight; auto-instrumentation of a live campaign
 (blocked on the nonexistent orchestrator); MLflow Model Registry; sqlite
-tracking backend.
+tracking backend. Re-log dedup is entry 4 of `docs/NON-GOALS.md` — see
+there for why the omission stays cheap to reverse (`rtb.run_hash` is
+already written on every run). The parenthetical about the nonexistent
+orchestrator is stale; the status correction immediately below is the
+current statement.
 
 **Status correction (2026-07-23).** Two claims above are stale, and both
 share one cause: `rtb.orchestrator` did not exist when 8c shipped. The
@@ -617,7 +623,10 @@ not wired into the orchestrator**. Nothing under `backend/src/` imports it;
 it remains an observer library driven only from demonstration drivers under
 `backend/tests/`. Also deferred: per-asset concentration / turnover
 constraints; walk-forward rebalancing; trade execution of the allocation
-(forbidden — weights are advisory output only).
+(forbidden — weights are advisory output only). Live/large-N construction
+is entry 5 of `docs/NON-GOALS.md`; the forbidden execution of an
+allocation is NOT a non-goal in that file's sense — it is the safety
+invariant, and it is not open to reversal.
 
 **Correction (2026-07-23) — this claim used to cover `rtb.tracking` too,
 and for `rtb.tracking` it is FALSE.** The sentence was written at 09:53 on

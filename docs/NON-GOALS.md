@@ -1,0 +1,208 @@
+# Declared non-goals
+
+This file is the single register of things this codebase **deliberately
+does not do**. Each entry was a decision, not an oversight.
+
+## How to read this file
+
+An omission listed here has already been argued and settled. Re-raising
+one as a defect is only useful when accompanied by **the condition that
+changed** — every entry names its own reversal condition for exactly that
+purpose. An entry that is simply re-discovered ("the API has no
+pagination") is not new information; it is this file, restated.
+
+The reverse is equally true: **nothing here is protected.** These are
+decision records, not invariants, and no test pins them. That is
+intentional. A test asserting "pagination does not exist" would convert a
+*not yet* into a *never* and would have to be deleted by the very change
+that implements it. The safety invariant (`CLAUDE.md`, "The safety
+invariant") is the opposite kind of statement — that one *is* structurally
+enforced and pinned by a source scan. Do not model this file on it.
+
+Each entry states what is not built, where the current behavior actually
+lives (so the claim can be checked rather than believed), why the omission
+was chosen, and what would reopen it.
+
+---
+
+## 1. Pagination on the web API's list endpoints
+
+**Not built.** The v1 list endpoints return complete result sets. No
+`limit`, `offset`, `page`, or cursor parameter exists on any of them.
+
+**Where the behavior lives.** `backend/src/rtb/api/routes/campaigns.py`
+(`list_campaigns`, `list_campaign_candidates`) and
+`backend/src/rtb/api/routes/packages.py` (`list_approved_packages`,
+`list_audits_for_package`, `list_audit_results`). Each handler declares
+only its dependencies and, where applicable, a path parameter.
+
+**Why deliberate.** The API is single-user, loopback-bound, and reads a
+small local SQLite database. Pagination would add a protocol surface,
+an ordering contract, and a stability guarantee across pages — for a
+consumer (`frontend/`) that renders whole lists anyway.
+
+**What would reopen it.** A list growing past what one response and one
+render can carry comfortably — realistically, a campaign with thousands of
+candidates — or a second consumer that cannot hold a full result set.
+
+**Also declared in.** `openspec/specs/storage-list-queries/spec.md`,
+scenario "No pagination or filtering required in v1" (repository layer);
+`openspec/specs/web-api/spec.md`, requirement "Declared v1 Scope
+Boundaries" (HTTP layer).
+
+---
+
+## 2. IPv6 `[::1]` in the API's `Host` allow-list
+
+**Not built.** The `TrustedHostMiddleware` allow-list carries the two
+IPv4/name loopback forms and no IPv6 literal.
+
+**Where the behavior lives.** `backend/src/rtb/api/app.py` —
+`allowed_hosts=["127.0.0.1", "localhost"]`. The listener itself binds
+`backend/src/rtb/api/__main__.py`'s `_LOOPBACK_HOST = "127.0.0.1"`.
+
+**Why deliberate — two reasons, and the second is the decisive one.**
+First, the allow-list can only be reached over a connection the server
+accepted, and the server never accepts an IPv6 connection. Second, and
+independent of the first: `TrustedHostMiddleware` extracts the host as
+`headers.get("host", "").split(":")[0]`, which mangles any bracketed IPv6
+literal — `[::1]:8000` reduces to `[`. An `[::1]` entry could therefore
+never match anything. It would be a line that looks like configuration
+and does nothing, which is worse than its absence.
+
+**What would reopen it — and the obvious fix is not the fix.** Binding
+`::1`, dual-stack, or any non-`127.0.0.1` address reopens this, because
+`Host` handling and the bind address are one decision expressed in two
+files. But do not close it by adding `[::1]` to the list. By the
+extraction rule above, a literal-addressed request
+(`http://[::1]:8000/`) arrives as `Host: [::1]:8000`, is reduced to `[`,
+and is rejected with 400 whatever the list contains; a client reaching
+the same server *by name* sends `Host: localhost` and passes today,
+address family being no input at all. So the real work behind this
+non-goal is host parsing that understands bracketed literals — replacing
+or fronting the middleware — and whoever binds IPv6 owns it, in the same
+change.
+
+**Also declared in.** `openspec/specs/web-api/spec.md`, requirements
+"Host-Header Restriction to Loopback Names" and "Declared v1 Scope
+Boundaries".
+
+---
+
+## 3. Terminal-id attribution in 5xx log lines
+
+**Not built.** A mapped exception is logged server-side as
+`method path -> status ExceptionType: detail`. No field of that record
+carries the terminal id.
+
+**One qualification, because the absence is not total.** `detail` is
+`str(exc)`, and the log always receives the full exception even when the
+HTTP response body is genericized — `public_detail` replaces the body,
+never the log line. So a `TerminalNotInstalledError` 503 logs its own
+message, which embeds `path=...`, and `config/terminals.yaml` maps
+terminal id to path one-to-one. That particular record does identify the
+terminal, indirectly. What is missing is *uniform, structured*
+attribution across every 5xx, not every trace of it.
+
+**Where the behavior lives.** `backend/src/rtb/api/app.py`,
+`_json_error_handler()`'s `log(...)` call.
+
+**Why deliberate — and why the gap is narrower than it sounds.** Exactly
+one endpoint names a terminal, `POST /audits/run`, and it takes
+`terminal_id` in the request **body** (`AuditRunRequest`,
+`backend/src/rtb/api/models.py`), never in the path. So the path is
+identical for every terminal, and attribution would require the handler
+to pass request-scoped context into a generic exception handler. For a
+single-operator server with a handful of registered terminals, the
+operator already knows which audit they just launched.
+
+**What would reopen it.** Concurrent audits against multiple terminals
+from one server, or any unattended/automated caller — at that point the
+log is the only record of which terminal failed, and correlating by
+timestamp stops being sound.
+
+**Also declared in.** `openspec/specs/web-api/spec.md`, requirements
+"Server-Side Logging of Full Exception Detail" and "Declared v1 Scope
+Boundaries".
+
+---
+
+## 4. Idempotency / dedup on MLflow re-log
+
+**Not built.** `log_candidate_run()` creates a new MLflow run on every
+call. Logging the same candidate twice yields two runs.
+
+**Where the behavior lives.** `backend/src/rtb/tracking/logger.py` —
+`client.create_run(...)` is issued unconditionally; the module never
+calls `search_runs` or `get_run`.
+
+**Why deliberate — and why the omission is cheap to reverse.** The
+tracking store is an observational side channel: it is written to, never
+read from, by any gate or engine, and a duplicate run misleads nobody
+about a candidate's actual state (the database is the source of truth).
+Crucially, the identity a dedup would key on **already exists**: every
+run is tagged `rtb.run_hash` with the candidate's deterministic
+`rtb.storage.ingest.run_hash()` digest
+(`backend/src/rtb/tracking/translate.py`, `run_tags()`). Nothing has to
+be invented later — a future dedup is a lookup on a tag that is already
+written, not a new identity scheme.
+
+**What would reopen it.** Treating the tracking store as a queryable
+record rather than a log — comparing runs, counting them, or driving any
+decision from them. Retry-on-failure in the orchestrator's logging path
+would also make duplicates routine rather than operator-caused.
+
+**Also declared in.** `openspec/specs/experiment-tracking/spec.md`,
+requirements "Deterministic run identity via `run_hash()`" (the tag) and
+"Declared Scope Boundary — Re-Log Deduplication" (the omission).
+
+---
+
+## 5. Live / large-N portfolio construction
+
+**Not built.** `rtb.portfolio` is an observer library. It computes
+advisory weights from stored deals; it is not wired into any pipeline
+and it constructs nothing at scale.
+
+**Where the behavior lives.** Nothing under `backend/src/` imports
+`rtb.portfolio` except `rtb.portfolio` itself. Its only callers are the
+demonstration driver and unit tests under `backend/tests/`
+(`test_portfolio_demo.py`, `backend/tests/portfolio/`).
+
+**Why deliberate.** Two reasons, and the honest one matters. The stated
+reason is scope: allocation across a handful of approved packages is a
+different problem from allocation across hundreds. The load-bearing
+reason is that the package is simply **not wired into the orchestrator** —
+so "live" is not a tuning question, it is an integration that has not
+been built. (The earlier justification, "no orchestrator exists", has
+been false since Phase 9a; see `docs/ROADMAP.md`, "Status correction
+(`phase-8-round2`)".)
+
+**What would reopen it.** A decision to have `rtb.orchestrator` consume
+allocations. Note the hard boundary that survives any such decision:
+weights remain **advisory output only** — trade execution of an
+allocation is forbidden by the safety invariant, and that is not a
+non-goal in this file's sense. It is not up for reversal.
+
+**Also declared in.** `openspec/specs/portfolio-selection/spec.md`,
+requirements "Demonstration driver with real linkage" and "Declared Scope
+Boundary — Not a Live Portfolio Pipeline".
+
+---
+
+## Maintaining this register
+
+**Adding an entry.** A non-goal belongs here once it has been *decided* —
+argued somewhere durable (an SDD proposal, a review verdict, a roadmap
+status correction) rather than merely not-done-yet. Undone work with no
+decision behind it is a roadmap item, not a non-goal.
+
+**Retiring an entry.** The change that implements a non-goal deletes its
+entry here in the same commit, and updates the spec requirement that
+declares it. An entry left behind after implementation is worse than no
+entry: it asserts an absence that no longer holds.
+
+**Correcting an entry.** If the stated rationale turns out to be false —
+as happened to entry 5 — correct the rationale and keep the decision, or
+withdraw the decision. Do not leave a live entry resting on a premise
+that is known to be stale.
