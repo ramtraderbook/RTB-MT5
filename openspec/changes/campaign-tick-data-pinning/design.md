@@ -117,47 +117,65 @@ missing from the fingerprint, which weakens the pin without saying so.
 | Matched files together exceed the total cap | `TickDataTooLargeError` |
 | `symbol` is empty / not a `str` | `TickDataError` (base class, itself a `TesterError`/`Exception` subclass — NOT a `ValueError` subclass) |
 
-The walk ROOT (`bases_dir`) is checked BEFORE the walk starts: it is
-never itself an entry yielded by the walk, and `is_dir()` (used to
-validate it exists) follows a symlink/junction transparently, so an
-unchecked, redirected `bases/` would let the snapshot attest bytes
+**The two paragraphs that follow describe THIS change's own
+implementation, which change `tickdata-owned-walk-classification` has
+since superseded. They are kept as history and are NOT a description of
+the current code** — see that change's `design.md` § 1 and § 2 for what
+the walk does today. Concretely: the root is no longer validated with
+`is_dir()` (it is classified from `os.lstat()`), the traversal is no
+longer `os.walk(..., onerror=...)` (it is an owned `os.scandir()` stack),
+and the link rule is no longer "symlink or junction" (it is Microsoft's
+name-surrogate reparse-tag bit, plus the POSIX symlink).
+
+*(historical)* The walk ROOT (`bases_dir`) is checked BEFORE the walk
+starts: it is never itself an entry yielded by the walk, and `is_dir()`
+(used to validate it exists) follows a symlink/junction transparently,
+so an unchecked, redirected `bases/` would let the snapshot attest bytes
 living outside the declared terminal directory while recording them
 under `bases/...` relative paths — a redirect the caller never declared.
 `terminal_dir` itself is deliberately NOT checked this way: the caller
 declared that path explicitly, so following their own declaration is
-not an undeclared redirect, unlike `bases/`.
+not an undeclared redirect, unlike `bases/`. (That `terminal_dir`
+carve-out is the one part of this paragraph that still holds today.)
 
-Any symlink or NTFS junction encountered while WALKING `bases/` —
-directory or file, whether or not it names the declared symbol — also
-refuses the whole snapshot (checked before the parent-name filter),
-closing the case where a symlinked DIRECTORY was previously followed by
-`is_dir()` and then silently never descended into. The walk itself uses
-`os.walk(..., onerror=...)` rather than `Path.rglob()`: a directory
-`os.walk()`'s own `scandir()` cannot list (a deny-ACL, an in-flight
-lock, any other `OSError`) is refused via the walk's `onerror` callback,
-rather than silently omitted the way `Path.rglob()`'s internal
+*(historical)* Any symlink or NTFS junction encountered while WALKING
+`bases/` — directory or file, whether or not it names the declared
+symbol — also refuses the whole snapshot (checked before the parent-name
+filter), closing the case where a symlinked DIRECTORY was previously
+followed by `is_dir()` and then silently never descended into. The walk
+itself uses `os.walk(..., onerror=...)` rather than `Path.rglob()`: a
+directory `os.walk()`'s own `scandir()` cannot list (a deny-ACL, an
+in-flight lock, any other `OSError`) is refused via the walk's `onerror`
+callback, rather than silently omitted the way `Path.rglob()`'s internal
 `try: ... except OSError: pass` around each `scandir()` call would allow.
 Hardlinks remain undetectable at this layer; that residual is disclosed,
 not claimed closed.
 
-**Second disclosed residual — silent omission is narrowed, not made
-impossible.** `os.walk()` routes a failed `scandir()`/`next()` to the
-`onerror` callback, but it wraps its own per-entry `entry.is_dir()` in
-`except OSError: is_dir = False` and routes THAT error nowhere; and
-`Path.is_symlink()`/`Path.is_junction()` likewise return `False` on an
-`OSError` instead of raising. On a filesystem where `scandir()` returns
-entries without inline type information (POSIX `DT_UNKNOWN`, e.g. a
-directory with read-but-no-search permission), a real subdirectory can
-therefore be misclassified as a file, pass the lstat-based symlink and
-junction checks, be dropped by the parent-name filter, and take its whole
-subtree out of the fingerprint while the snapshot still succeeds. Not
-reachable on Windows — the platform MT5 runs on — where `scandir()`
-carries the attribute data inline, so a matched entry that cannot be
-`stat()`'d is refused by the size-bound loop instead. Closing it in
-general would mean re-implementing directory classification without the
-stdlib's error-swallowing predicates. Deliberately not done; recorded as
-a follow-up. The module docstring states this same limit, so no comment
-in this change claims a protection the code does not have.
+**Second disclosed residual — CLOSED by change
+`tickdata-owned-walk-classification`.** This paragraph used to disclose
+that silent omission was narrowed, not made impossible: `os.walk()`
+routed a failed `scandir()`/`next()` to the `onerror` callback, but
+wrapped its own per-entry `entry.is_dir()` in `except OSError: is_dir =
+False` and routed THAT error nowhere; and `Path.is_symlink()`/
+`Path.is_junction()` likewise returned `False` on an `OSError` instead of
+raising. On a filesystem where `scandir()` returns entries without
+inline type information (POSIX `DT_UNKNOWN`, e.g. a directory with
+read-but-no-search permission), a real subdirectory could therefore be
+misclassified as a file, pass the lstat-based symlink and junction
+checks, be dropped by the parent-name filter, and take its whole subtree
+out of the fingerprint while the snapshot still succeeded. That
+description is no longer true and is kept here only for history, not as
+a current statement of the code: leaving a disclosure in place once the
+gap it describes has closed misinforms exactly as much as an overclaim
+would. Change `tickdata-owned-walk-classification` replaced the
+`os.walk()` traversal with an explicit `os.scandir()` stack this module
+owns, classifying every entry from its own
+`entry.stat(follow_symlinks=False)` as a positive allowlist (ordinary
+directory or ordinary regular file; every other outcome, including a
+failed lstat, refuses) — no stdlib helper that swallows a failed
+classification into a negative answer is consulted anymore, so the
+`DT_UNKNOWN` sliver described above cannot occur. See that change's own
+`design.md` for the full rule and its `tasks.md` for the closing tests.
 
 The **zero-match** rule is the load-bearing one. An empty snapshot would
 be perfectly stable and would therefore MATCH another empty snapshot
