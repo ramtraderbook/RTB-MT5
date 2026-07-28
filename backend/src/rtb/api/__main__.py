@@ -25,15 +25,26 @@ terminal, rather than a 5xx buried in a client response.
 Bugfix, `phase-8-round2` C3: `--init-db` is the shipped, explicit way to
 create the initial database. `validate_paths()` grew teeth in this same
 round (a 0-byte or non-RTB `--db` is now refused, not migrated in place),
-and this module is the ONLY CLI entrypoint under `backend/src/rtb` -- so
-without `--init-db` a first-time operator had no sanctioned way to
-produce the file the gate demands, and the only demonstrated remedy was
+and this module is the only entrypoint that can BRING A DATABASE INTO
+EXISTENCE -- so without `--init-db` a first-time operator had no
+sanctioned way to produce the file the gate demands, and the only
+demonstrated remedy was
 an ad-hoc `rtb.storage.db.connect(path)` call copied out of the test
 suite. The flag is deliberately opt-in and terminal: it creates/migrates
 and then EXITS without serving, so the fail-closed default is untouched
 and no invocation can ever both create a database and start serving it
 (which would reopen the very door C1 closed -- a typo would create the
-phantom database and immediately serve it)."""
+phantom database and immediately serve it).
+
+Change `mcp-server-launcher` added a SECOND CLI entrypoint under
+`backend/src/rtb`: `python -m rtb.mcp` (`rtb/mcp/__main__.py`), the MCP
+stdio launcher. C3's reasoning above is unaffected, and the claim it
+rests on is narrower than "only entrypoint": that launcher deliberately
+ships NO init flag and refuses a missing/0-byte `--db` outright
+(`_preflight_db_path`, which opens via the `file:...?mode=ro` URI form
+precisely so it cannot create the file), pointing the operator back at
+`--init-db` here. So `--init-db` remains the single sanctioned way to
+bring an RTB database into existence."""
 
 from __future__ import annotations
 

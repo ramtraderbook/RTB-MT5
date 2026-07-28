@@ -100,14 +100,25 @@ _FORBIDDEN_MT5_PATTERNS = (
 # tiny reviewed set. A module elsewhere importing the raw module could
 # reach `order_send` through `getattr` before the value is wrapped in
 # `ReadOnlyMT5Proxy`. `rtb.mt5client` itself takes the API by dependency
-# injection and imports nothing; the ONLY legitimate raw import is the
-# lazy factory in `rtb/api/deps.py`, which returns the module
-# immediately wrapped by `ReadOnlyMT5Proxy` and never calls a trade
-# symbol (enforced by the forbidden-symbol scan above). That single
-# reviewed file is the documented exception below.
+# injection and imports nothing; the legitimate raw imports are the lazy
+# factories in `rtb/api/deps.py` and `rtb/mcp/__main__.py` (change
+# `mcp-server-launcher` -- the production MCP stdio composition root
+# needs the same dependency-injection seam `rtb/api/deps.py` already
+# established, for the same reason: it must hand `MT5Connection` the
+# real module without ever calling a trade symbol on it itself). Each
+# factory returns the RAW module UNWRAPPED -- the wrap does not happen at
+# the factory. The confinement instead relies on every consumer handing
+# that raw module straight into `MT5Connection.__init__`
+# (`rtb/mt5client/connection.py:203`), which wraps it in `ReadOnlyMT5Proxy`
+# before the connection object exposes it via `.api` (never calls a trade
+# symbol on the raw module itself, enforced by the forbidden-symbol scan
+# above). Those two reviewed files are the documented exceptions below.
 _MT5_IMPORT_PATTERN = re.compile(r"^\s*(from|import)\s+MetaTrader5\b", re.MULTILINE)
 _MT5_IMPORT_ALLOWED_DIRS = (_REPO_RTB_SRC / "mt5client",)
-_MT5_IMPORT_ALLOWED_FILES = (_REPO_RTB_SRC / "api" / "deps.py",)
+_MT5_IMPORT_ALLOWED_FILES = (
+    _REPO_RTB_SRC / "api" / "deps.py",
+    _REPO_RTB_SRC / "mcp" / "__main__.py",
+)
 
 # Capability/tool NAME pattern that would indicate a trade/order/
 # position-mutation capability slipped in (design's testing strategy
@@ -447,11 +458,15 @@ class TestNoTradeCapabilityExists:
         """D2 hardening: scan every `.py` under `backend/src/rtb` and
         assert a raw `import MetaTrader5` / `from MetaTrader5` appears
         ONLY in the reviewed locations — `rtb.mt5client` (which in fact
-        imports nothing, taking the API by injection) plus the single
-        lazy factory in `rtb/api/deps.py`. This closes the main evasion:
-        a module elsewhere importing the raw module and reaching
-        `order_send` via `getattr` before it is wrapped in
-        `ReadOnlyMT5Proxy`."""
+        imports nothing, taking the API by injection) plus the two lazy
+        factories in `rtb/api/deps.py` and `rtb/mcp/__main__.py` (change
+        `mcp-server-launcher`), each of which returns the RAW module
+        UNWRAPPED — the wrap happens one seam later, when the caller hands
+        that module to `MT5Connection.__init__`
+        (`rtb/mt5client/connection.py:203`), which wraps it in
+        `ReadOnlyMT5Proxy`. This closes the main evasion: a module
+        elsewhere importing the raw module and reaching `order_send` via
+        `getattr` before it is ever wrapped."""
         scanned_files = _scan_target_py_files(_REPO_RTB_SRC)
 
         offending: list[str] = []
@@ -467,8 +482,8 @@ class TestNoTradeCapabilityExists:
 
         assert not offending, (
             "raw `MetaTrader5` imports must be confined to rtb.mt5client and the "
-            "reviewed rtb/api/deps.py lazy factory; found unexpected import(s) in:\n"
-            + "\n".join(offending)
+            "reviewed rtb/api/deps.py / rtb/mcp/__main__.py lazy factories; found "
+            "unexpected import(s) in:\n" + "\n".join(offending)
         )
 
     @pytest.mark.parametrize(

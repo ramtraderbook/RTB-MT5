@@ -1,0 +1,719 @@
+"""Production stdio entrypoint for `RtbMcpServer` (change
+`mcp-server-launcher`). `python -m rtb.mcp --terminal-id <id> --db <path>
+--registry <path> [research-only flags...]` constructs one `RtbMcpServer`
+for exactly one registered terminal and serves it over MCP stdio
+transport.
+
+Before this file existed, `RtbMcpServer` (`rtb/mcp/server.py`) was
+constructed only in tests -- `backend/src/rtb/api/__main__.py`'s own
+docstring says it is the ONLY CLI entrypoint under `backend/src/rtb`, and
+that was true. Consequence: the whole MCP tool surface already built and
+hardened through two Judgment Day rounds (3 read tools for
+`audit_readonly`; `AUTHOR_STRATEGY`/`VERIFY_STRATEGY`/`MINT_CANDIDATE` for
+`research`) was unreachable in production -- nothing had ever run
+`Server.run()` over stdio. This module is a pure COMPOSITION ROOT: it
+adds no `Capability`, no mode, and no toolset behavior beyond what
+`permissions.factory.build_toolset()` already derives (safety invariant,
+proposal's Decision table item 1) -- it only wires already-hardened seams
+together: `load_registry()` -> `build_toolset()` via `RtbMcpServer` ->
+`mcp.server.stdio.stdio_server()`.
+
+Governing principle (design.md): WIRE WHAT EXISTS AND IS TESTED, REFUSE
+WHAT WAS NEVER WRITTEN.
+
+Decision 1 -- `usage_fn` refuses, never fabricates (design.md Decision 1).
+`VerificationContext.usage_fn: Callable[[Campaign, StrategyDesign],
+CampaignUsage]` has NO production implementation anywhere in
+`backend/src/` -- every `CampaignUsage(...)` construction in this repo
+lives in tests and returns hardcoded 1s, and `rtb/campaign/limits.py`
+documents usage as CALLER-supplied (the PR3/PR4 service layer that was
+supposed to compute it from the DB was never built). `_usage_fn` below
+therefore raises `CampaignUsageUnavailableError` -- a stub returning 1s
+would make `enforce_campaign_limits` vacuous SILENTLY, this repo's
+signature defect class ("comment claims a protection the code does not
+provide"). Routing verified against the code, both hops: `usage_fn` is
+called bare at `flow/verification.py:1042`, and
+`_make_freeze_and_mint_handler` (`mcp/verification.py:258`) already
+catches `(CampaignError, StorageError)`, mapping through `_error_result`
+into the structured envelope `{"status": "error", "error":
+"CampaignUsageUnavailableError", "message": ...}` -- zero edits to that
+twice-audited module. The 5 authoring + 4 verify tools stay fully
+operational; only `freeze_and_mint` refuses, and it refuses LATE (after
+the authoritative re-verification, including a fresh diagnostic-mode
+backtest) -- disclosed, not solved, in design.md's Known Limitations.
+
+Decision 2 -- the three real verify adapters (`rtb.flow.adapters.
+make_real_compile_fn`/`make_real_smoke_fn`/`make_real_diagnostic_fn`) ARE
+wired for `research`, behind research-required CLI flags. Unlike
+Decision 1, production implementations exist and are unit-tested; their
+inputs (an `ApprovedTarget` via `rtb.tester.guard.approve()`, plus
+symbol/period/dates/min-trades/staging-root) come from CLI flags a
+research invocation must supply, or it fails closed at startup.
+`make_real_diagnostic_fn`'s exact tester-log location is a disclosed,
+unconfirmed guess (`adapters.py`'s own docstring); a live failure there
+still surfaces through the existing structured error envelope.
+
+Decision 3 -- `portable=` is DERIVED from mode, never hardcoded or
+CLI-configurable: `research` -> `True` (`TerminalConnectionConfig`'s own
+default, and the tester runner's `/portable` convention);
+`audit_readonly` -> `False` (`run_audit()`'s convention,
+`api/routes/audits.py`). `mt5client/connection.py` records unconditional
+`portable=True` as a CONFIRMED-SEVERE bug this launcher must not repeat
+in either direction -- see `_derive_portable()`, pinned by test in both
+directions.
+
+Decision 4 -- CLI surface mirrors `api/__main__.py`'s conventions:
+`prog="python -m rtb.mcp"`, every refusal an operator-facing `SystemExit`
+(never a raw traceback), Windows paths interpolated with `str()` never
+`!r` (repr double-escapes separators, so the reported path stops
+matching what the operator actually typed). Mode is known only after
+registry resolution, so flag enforcement is two-phase: argparse validates
+shape (every research-only flag is declared but optional at the argparse
+level), then `_validate_cross_flags()` enforces the mode-conditional
+rule via the SAME retained `parser.error()` (usage + exit 2,
+`api/__main__.py`'s own pattern) -- a research invocation missing a
+required flag is refused naming exactly what is missing; an audit
+invocation passing ANY research-only flag is refused, never silently
+ignored (an ignored flag would let an operator believe an audit terminal
+can verify designs).
+
+Decision 5 -- startup order is read-only-refusals-first,
+side-effects-last (see `_bootstrap()`): DB preflight (read-only, never
+creates a file) -> registry load -> terminal resolve -> cross-flag
+validation -> [research only] launch-guard `approve()` (before ANY
+filesystem side effect) -> [research only] kernel_root existence check
+(never created) + workspace_root creation (`parents=True`, announced on
+stderr -- `backend/var/` is gitignored, so the default is absent on a
+fresh clone) -> [research only] adapter construction -> `db.connect()`
+(idempotent migrations, for both modes) -> context construction by mode
+-> MT5 connect (both modes; failing at startup beats failing on the
+first tool call) -> stdio serve, inside a `try`/`finally` that guarantees
+`connection.disconnect()`.
+
+Decision 6 -- stdout is protocol, stderr is the only log channel.
+`logging.basicConfig(stream=sys.stderr)` is EXPLICIT, not inherited by
+luck from a default -- the only `print(` anywhere under `backend/src/rtb`
+is `api/__main__.py`, which this module never imports.
+
+Decision 7 -- teardown re-derives `_disconnect_quietly` locally (the
+SAME reasoning as `api/routes/audits.py`'s own helper of that name: a
+teardown failure must never mask the real exit reason) rather than
+importing it -- `rtb.api.routes.audits` imports `fastapi`, which this
+stdio process must never depend on.
+
+This module is auto-covered by the whole-tree structural no-trade source
+scan (`backend/tests/test_permissions.py::TestNoTradeCapabilityExists`,
+which `rglob`s `backend/src/rtb` -- no scan-target-list change needed).
+`Capability` and `MODE_CAPABILITIES` are byte-identical before and after
+this module is imported and used; no new `Capability` member and no
+`MODE_CAPABILITIES` change (safety invariant, unconditionally).
+
+Out of scope (proposal.md): real campaign-usage computation from the DB
+(Decision 1's own disclosed follow-up); the gated real-terminal E2E,
+including validating `make_real_diagnostic_fn`'s guessed log path;
+fixing `rtb.mcp.server`'s sync-in-async handlers (`server.py:490-496`,
+which block the stdio event loop under real load -- tolerable for a
+single-operator tool, disclosed not repaired here); System B's MCP audit
+tool.
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import sqlite3
+import sys
+from collections.abc import Callable
+from datetime import UTC, date, datetime
+from pathlib import Path
+
+import anyio
+import yaml
+from mcp.server.lowlevel import Server
+from mcp.server.stdio import stdio_server
+
+from rtb.campaign.errors import CampaignError
+from rtb.campaign.limits import CampaignUsage
+from rtb.flow.adapters import make_real_compile_fn, make_real_diagnostic_fn, make_real_smoke_fn
+from rtb.flow.authoring import AuthoringWorkspace
+from rtb.flow.deps import CompileProjectFn, DiagnosticBacktestFn, SmokeBacktestFn
+from rtb.flow.errors import GenerationConfigError
+from rtb.flow.generation import DEFAULT_KERNEL_ROOT, DEFAULT_WORKSPACE_ROOT
+from rtb.flow.models import StrategyDesign
+from rtb.flow.verification import VerificationDeps, VerificationWorkspace
+from rtb.mcp.authoring import AuthoringContext
+from rtb.mcp.server import RtbMcpServer
+from rtb.mcp.verification import VerificationContext
+from rtb.mt5client.connection import MT5API, MT5Connection, TerminalNotInstalledError
+from rtb.mt5client.types import TerminalConnectionConfig
+from rtb.registry.loader import TerminalRegistry, load_registry
+from rtb.registry.models import Mode, TerminalConfig
+from rtb.storage.campaigns import Campaign
+from rtb.storage.db import connect as db_connect
+from rtb.storage.errors import SchemaDowngradeError, StorageError
+from rtb.tester.errors import GuardRefusal
+from rtb.tester.guard import ApprovedTarget, approve
+
+__all__ = ["CampaignUsageUnavailableError", "main"]
+
+# The `rtb.mcp` logger -- every diagnostic this launcher emits directly
+# (workspace_root creation, a swallowed disconnect() failure) lands under
+# this name, formatted by `_configure_logging()`'s stderr-only handler.
+logger = logging.getLogger("rtb.mcp")
+
+# Mirrors `api/__main__.py::_TABLE_NAMES_SQL` -- user tables only, never
+# SQLite's own internal bookkeeping tables. Duplicated here rather than
+# imported: this codebase's established per-module local-constant
+# convention (see e.g. `rtb.flow.authoring`/`rtb.flow.verification`'s own
+# duplicated `_DESIGN_ID_PATTERN`).
+_TABLE_NAMES_SQL = (
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+)
+
+# CLI flag (display name) -> argparse dest name. `_RESEARCH_REQUIRED_FLAGS`
+# is exactly `--symbol`/`--period`/`--from-date`/`--to-date`/
+# `--min-trades`/`--staging-root` (design.md Decision 4 table) --
+# REQUIRED for `research`, REFUSED for `audit_readonly`.
+# `_RESEARCH_ONLY_FLAGS` additionally includes the two OPTIONAL-for-
+# research sentinel flags (`--workspace-root`/`--kernel-root`), which are
+# still refused if an operator passes them to an `audit_readonly`
+# invocation (design.md: "an audit invocation passing ANY research-only
+# flag is REFUSED, not ignored").
+_RESEARCH_REQUIRED_FLAGS: tuple[tuple[str, str], ...] = (
+    ("--symbol", "symbol"),
+    ("--period", "period"),
+    ("--from-date", "from_date"),
+    ("--to-date", "to_date"),
+    ("--min-trades", "min_trades"),
+    ("--staging-root", "staging_root"),
+)
+_RESEARCH_ONLY_FLAGS: tuple[tuple[str, str], ...] = _RESEARCH_REQUIRED_FLAGS + (
+    ("--workspace-root", "workspace_root"),
+    ("--kernel-root", "kernel_root"),
+)
+
+
+class CampaignUsageUnavailableError(CampaignError):
+    """Raised by `_usage_fn` -- the launcher's `VerificationContext.
+    usage_fn` -- on every call, because no production `CampaignUsage`-
+    computing implementation exists anywhere in `backend/src/rtb`
+    (design.md Decision 1). A `CampaignError` subclass so it rides
+    `_make_freeze_and_mint_handler`'s existing `except (CampaignError,
+    StorageError)` clause (`mcp/verification.py:258`) into the standard
+    structured error envelope -- ZERO edits to that twice-audited module.
+    Never raised for any other reason, and never fabricates a usage
+    number instead of raising: a stubbed `CampaignUsage(...)` returning
+    1s would make `enforce_campaign_limits` (the campaign safety ceiling
+    on the one path that writes durable candidate state) vacuous
+    SILENTLY -- the exact "comment claims a protection the code does not
+    provide" defect class this repo keeps finding and refusing to
+    repeat."""
+
+
+def _now_utc_iso() -> str:
+    """The wall clock every `now_fn` context field uses in production --
+    a fixed fake in tests, this in production (mirrors `rtb.audit.runner`
+    / `rtb.mcp.server` test fixtures' own ISO-8601 UTC convention)."""
+    return datetime.now(UTC).isoformat()
+
+
+def _usage_fn(campaign: Campaign, design: StrategyDesign) -> CampaignUsage:
+    """The launcher-supplied `VerificationContext.usage_fn` -- ALWAYS
+    raises `CampaignUsageUnavailableError`, naming the missing seam.
+    Never touches `campaign`/`design` to compute or guess a number (spec
+    `mcp-stdio-entrypoint`, requirement "The Campaign-Usage Seam Refuses
+    Rather Than Fabricates")."""
+    del campaign, design  # never consulted -- this seam never fabricates a usage number
+    raise CampaignUsageUnavailableError(
+        "no production rtb.campaign.limits.CampaignUsage-computing implementation exists "
+        "yet (rtb/campaign/limits.py documents usage as caller-supplied; the PR3/PR4 "
+        "service layer that was supposed to compute it from the database was never "
+        "built) -- freeze_and_mint refuses rather than fabricate a usage number that "
+        "would silently make enforce_campaign_limits vacuous. The 5 authoring tools and "
+        "4 verify tools remain fully operational; only freeze_and_mint is affected."
+    )
+
+
+def _derive_portable(mode: Mode) -> bool:
+    """Derive the MT5 connection's `portable` flag from a terminal's
+    declared mode -- NEVER a hardcoded constant or a CLI flag (spec
+    `mcp-stdio-entrypoint`, requirement "`portable` Connection Flag Is
+    Derived From Terminal Mode"; design.md Decision 3): `research`
+    connects `portable=True` (`TerminalConnectionConfig`'s own default,
+    and the tester runner's `/portable` convention);
+    `audit_readonly` connects `portable=False` (`run_audit()`'s
+    convention, `api/routes/audits.py`). A standalone pure function so
+    both directions are pinned by test independent of any terminal
+    construction."""
+    return mode is Mode.RESEARCH
+
+
+def _configure_logging() -> None:
+    """Pin every log record to stderr, EXPLICITLY -- never inherited by
+    luck from a handler's own default (design.md Decision 6). stdout is
+    the JSON-RPC channel; one stray log line corrupts the protocol.
+    `force=True`: `basicConfig` is a documented no-op once the root
+    logger already has a handler (e.g. one some other library attached,
+    possibly pointed at stdout) -- a silent no-op is the unsafe direction
+    here, so `force=True` tears down any pre-existing handler instead."""
+    logging.basicConfig(level=logging.INFO, stream=sys.stderr, force=True)
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    """Build the CLI surface (design.md Decision 4). Every research-only
+    flag is declared here but left OPTIONAL at the argparse level -- mode
+    is only known after the terminal is resolved from the registry, so
+    mode-conditional enforcement runs later, in `_validate_cross_flags()`,
+    against this SAME retained parser (the `api/__main__.py` two-phase
+    `parser.error()` pattern)."""
+    parser = argparse.ArgumentParser(prog="python -m rtb.mcp")
+    parser.add_argument(
+        "--terminal-id", required=True, help="Id of the terminal to serve, from --registry."
+    )
+    parser.add_argument("--db", required=True, help="Path to the SQLite database file.")
+    parser.add_argument("--registry", required=True, help="Path to config/terminals.yaml.")
+    parser.add_argument(
+        "--symbol",
+        default=None,
+        help="research-mode only: symbol for the smoke/diagnostic adapters.",
+    )
+    parser.add_argument(
+        "--period",
+        default=None,
+        help="research-mode only: timeframe for the smoke/diagnostic adapters.",
+    )
+    parser.add_argument(
+        "--from-date",
+        type=date.fromisoformat,
+        default=None,
+        help="research-mode only: ISO-8601 window start for the smoke/diagnostic adapters.",
+    )
+    parser.add_argument(
+        "--to-date",
+        type=date.fromisoformat,
+        default=None,
+        help="research-mode only: ISO-8601 window end for the smoke/diagnostic adapters.",
+    )
+    parser.add_argument(
+        "--min-trades",
+        type=int,
+        default=None,
+        help="research-mode only: minimum trade count the smoke adapter requires.",
+    )
+    parser.add_argument(
+        "--staging-root",
+        default=None,
+        help="research-mode only: staging directory under the approved terminal's own tree.",
+    )
+    parser.add_argument(
+        "--workspace-root",
+        default=None,
+        help=(
+            "research-mode only, optional: generation workspace root "
+            "(default: rtb.flow.generation.DEFAULT_WORKSPACE_ROOT)."
+        ),
+    )
+    parser.add_argument(
+        "--kernel-root",
+        default=None,
+        help=(
+            "research-mode only, optional: audited MQL5 kernel root "
+            "(default: rtb.flow.generation.DEFAULT_KERNEL_ROOT)."
+        ),
+    )
+    return parser
+
+
+def _parse_args(argv: list[str] | None) -> tuple[argparse.ArgumentParser, argparse.Namespace]:
+    """Parse `argv` against `_build_parser()`'s shape-only rules,
+    returning the parser alongside the parsed namespace so
+    `_validate_cross_flags()` can later call `parser.error()` against
+    the SAME parser (consistent `prog`/usage text)."""
+    parser = _build_parser()
+    return parser, parser.parse_args(argv)
+
+
+def _validate_cross_flags(
+    parser: argparse.ArgumentParser, args: argparse.Namespace, mode: Mode
+) -> None:
+    """Enforce the mode-conditional flag rule (design.md Decision 4) via
+    `parser.error()` -- usage text + `SystemExit(2)`, matching
+    `api/__main__.py`'s own two-phase pattern. A `research` invocation
+    missing any required flag is refused naming exactly what is missing;
+    an `audit_readonly` invocation passing ANY research-only flag
+    (required or optional) is refused, never silently ignored -- an
+    ignored flag would let an operator believe an audit terminal can
+    verify designs.
+
+    Looks up each flag's value via `vars(args)[dest]` rather than the
+    single-attribute dynamic-lookup builtin -- `rtb.mcp`'s own standing
+    structural scan (`backend/tests/test_mcp_server.py::
+    TestNoGenericDispatchEntryPoint`) refuses that builtin call anywhere
+    in this package, on the principle that every tool must dispatch
+    through an explicit, hand-written handler, never a generic dynamic-
+    attribute-lookup facility; `vars()` reads the SAME
+    `argparse.Namespace.__dict__` this module already owns, over a
+    fixed, non-MT5-related set of CLI dest names, not an
+    externally-influenced lookup."""
+    values = vars(args)
+    if mode is Mode.RESEARCH:
+        missing = [flag for flag, dest in _RESEARCH_REQUIRED_FLAGS if values[dest] is None]
+        if missing:
+            parser.error(
+                f"--terminal-id names a research-mode terminal, which requires: "
+                f"{', '.join(missing)}"
+            )
+        return
+    forbidden = [flag for flag, dest in _RESEARCH_ONLY_FLAGS if values[dest] is not None]
+    if forbidden:
+        parser.error(
+            "--terminal-id names an audit_readonly-mode terminal, which must not receive "
+            f"the research-only flag(s): {', '.join(forbidden)}"
+        )
+
+
+def _preflight_db_path(path: Path) -> None:
+    """Refuse a bad `--db` path BEFORE anything is constructed (spec
+    `mcp-stdio-entrypoint`, requirement "Operator Errors Exit With an
+    Actionable Message, Never a Traceback", scenario "invalid --db
+    path"; design.md Decision 5 step 2). Opened read-only via the
+    `file:...?mode=ro` URI form -- unlike a plain `sqlite3.connect()`,
+    that form NEVER creates a missing file (the fail-OPEN hazard
+    `api/__main__.py`'s own docstring documents for the plain form).
+    Refuses: a directory, a missing file (this launcher has NO init
+    flag -- the one sanctioned creator is `python -m rtb.api --init-db`),
+    a 0-byte file, a file that is not a readable SQLite database, or a
+    database holding tables while still reporting schema version 0 (not
+    created by this project -- mirrors `api/__main__.py`'s
+    `_refuse_foreign_database` rule, simplified: any pre-existing table
+    at version 0 is refused, not just a name-mismatched one)."""
+    if path.is_dir():
+        raise SystemExit(f"python -m rtb.mcp: --db '{path}' is a directory -- refusing to serve.")
+    if not path.exists():
+        raise SystemExit(
+            f"python -m rtb.mcp: --db '{path}' does not exist -- this launcher never creates "
+            "a database; the one sanctioned way to create it is "
+            "'python -m rtb.api --init-db --db <path>'."
+        )
+    if path.stat().st_size == 0:
+        raise SystemExit(
+            f"python -m rtb.mcp: --db '{path}' is a 0-byte file -- refusing to serve; "
+            "initialize it first with 'python -m rtb.api --init-db --db <path>'."
+        )
+    uri = f"{path.resolve().as_uri()}?mode=ro"
+    try:
+        conn = sqlite3.connect(uri, uri=True)
+        try:
+            version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+            tables = frozenset(row[0] for row in conn.execute(_TABLE_NAMES_SQL))
+        finally:
+            conn.close()
+    except sqlite3.DatabaseError as exc:
+        raise SystemExit(
+            f"python -m rtb.mcp: --db '{path}' could not be opened as a SQLite database "
+            f"({exc}) -- refusing to serve."
+        ) from exc
+    if tables and version == 0:
+        raise SystemExit(
+            f"python -m rtb.mcp: --db '{path}' already holds tables "
+            f"({', '.join(sorted(tables))}) but reports schema version 0, so it was not "
+            "created by this project -- refusing to serve. Point --db at a different path."
+        )
+
+
+def _load_registry_or_exit(path: str) -> TerminalRegistry:
+    """Load `--registry`, converting any loader/YAML/schema failure into
+    an operator-facing `SystemExit` naming `--registry` and the failure
+    (spec scenario "unloadable --registry")."""
+    try:
+        return load_registry(path)
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        raise SystemExit(
+            f"python -m rtb.mcp: --registry '{path}' could not be loaded "
+            f"({type(exc).__name__}: {exc}) -- refusing to serve."
+        ) from exc
+
+
+def _resolve_terminal_or_exit(registry: TerminalRegistry, terminal_id: str) -> TerminalConfig:
+    """Resolve `--terminal-id`, converting `TerminalRegistry.get()`'s
+    bare `KeyError` into an operator-facing `SystemExit` listing every
+    known id (spec scenario "unknown terminal id") -- never a raw
+    `KeyError` traceback."""
+    try:
+        return registry.get(terminal_id)
+    except KeyError as exc:
+        known_ids = sorted(terminal.id for terminal in registry)
+        raise SystemExit(
+            f"python -m rtb.mcp: --terminal-id {terminal_id!r} is not a known terminal -- "
+            f"known ids: {', '.join(known_ids) if known_ids else '(none registered)'}"
+        ) from exc
+
+
+def _approve_or_exit(registry: TerminalRegistry, terminal_id: str) -> ApprovedTarget:
+    """Authorize a `research` launch via `rtb.tester.guard.approve()` --
+    the ONLY control standing between this launcher and a live/
+    audit_readonly terminal being handed research-only adapter wiring.
+    Runs BEFORE any filesystem side effect (design.md Decision 5 step
+    6). A `GuardRefusal` (wrong mode, or a path-prefix mismatch) becomes
+    an operator-facing `SystemExit` naming the reason -- no MT5
+    connection or server construction is attempted (spec scenario
+    "research terminal refused by the launch guard")."""
+    try:
+        return approve(registry, terminal_id)
+    except GuardRefusal as exc:
+        raise SystemExit(
+            f"python -m rtb.mcp: launch guard refused terminal {terminal_id!r} ({exc}) -- "
+            "refusing to serve; no MT5 connection or server construction was attempted."
+        ) from exc
+
+
+def _resolve_research_roots(args: argparse.Namespace) -> tuple[Path, Path]:
+    """Resolve `--kernel-root`/`--workspace-root` for a `research`
+    invocation (design.md Decision 5 step 7). `kernel_root` MUST already
+    exist -- it is this repo's own source of truth
+    (`backend/mql5/kernel`) and is NEVER created by this launcher; its
+    absence is refused. `workspace_root` IS created (`mkdir(parents=
+    True)`) -- `backend/var/` is gitignored, so the default is absent on
+    a fresh clone, and `rtb.flow.verification` only ever does
+    `mkdir(exist_ok=True)` without `parents=True` -- and the resolved
+    path is announced on stderr (the typo mitigation the proposal's risk
+    table calls for)."""
+    kernel_root = Path(args.kernel_root) if args.kernel_root is not None else DEFAULT_KERNEL_ROOT
+    if not kernel_root.is_dir():
+        raise SystemExit(
+            f"python -m rtb.mcp: --kernel-root '{kernel_root}' does not exist as a directory "
+            "-- refusing to serve; the kernel root is this repo's own source of truth and is "
+            "never created by this launcher."
+        )
+    workspace_root = (
+        Path(args.workspace_root) if args.workspace_root is not None else DEFAULT_WORKSPACE_ROOT
+    )
+    workspace_root.mkdir(parents=True, exist_ok=True)
+    logger.info("python -m rtb.mcp: workspace_root resolved to '%s'", workspace_root)
+    return kernel_root, workspace_root
+
+
+def _build_research_adapters(
+    approved: ApprovedTarget, args: argparse.Namespace
+) -> tuple[CompileProjectFn, SmokeBacktestFn, DiagnosticBacktestFn]:
+    """Wire the three real verify adapters (design.md Decision 2) from
+    `approved` plus the research-required CLI flags. `make_real_compile_fn`
+    and `make_real_smoke_fn` both validate their inputs at CONSTRUCTION
+    time (an out-of-tree `staging_root`, a non-positive `min_trades`) --
+    any such refusal becomes an operator-facing `SystemExit` here, before
+    any adapter is ever called."""
+    try:
+        compile_fn = make_real_compile_fn(approved, args.staging_root)
+        smoke_fn = make_real_smoke_fn(
+            approved,
+            symbol=args.symbol,
+            period=args.period,
+            from_date=args.from_date,
+            to_date=args.to_date,
+            min_trades=args.min_trades,
+        )
+        diagnostic_fn = make_real_diagnostic_fn(
+            approved,
+            symbol=args.symbol,
+            period=args.period,
+            from_date=args.from_date,
+            to_date=args.to_date,
+        )
+    except GenerationConfigError as exc:
+        raise SystemExit(
+            f"python -m rtb.mcp: could not build the research verify adapters "
+            f"({type(exc).__name__}: {exc}) -- refusing to serve."
+        ) from exc
+    return compile_fn, smoke_fn, diagnostic_fn
+
+
+def _connect_db_or_exit(path: Path) -> sqlite3.Connection:
+    """Open and migrate `--db` (design.md Decision 5 step 9) -- runs for
+    BOTH modes, even though `audit_readonly`'s server never references
+    the resulting connection (its 3 read tools carry no DB context):
+    validating the full schema migrates cleanly is a legitimate,
+    mode-independent startup check, and `db.connect()`'s migrations are
+    idempotent. `SchemaDowngradeError`/`StorageError`/a raw `sqlite3.Error`
+    all become an operator-facing `SystemExit`."""
+    try:
+        return db_connect(path)
+    except (SchemaDowngradeError, StorageError, sqlite3.Error) as exc:
+        raise SystemExit(
+            f"python -m rtb.mcp: could not open --db '{path}' "
+            f"({type(exc).__name__}: {exc}) -- refusing to serve."
+        ) from exc
+
+
+def _connect_or_exit(
+    mt5_api_factory: Callable[[], MT5API], cfg: TerminalConfig
+) -> MT5Connection:
+    """Connect to `cfg`'s terminal with the mode-derived `portable` flag
+    (design.md Decision 3), for BOTH modes -- failing at startup beats
+    failing on the first tool call, and the read tools need a live IPC
+    channel regardless of mode. `TerminalNotInstalledError` (raised for
+    either a genuinely-uninstalled terminal or a failed `initialize()`)
+    becomes an operator-facing `SystemExit`, and so does
+    `mt5_api_factory()` raising `ImportError` -- never a raw traceback."""
+    portable = _derive_portable(cfg.mode)
+    try:
+        api = mt5_api_factory()
+    except ImportError as exc:
+        raise SystemExit(
+            f"python -m rtb.mcp: could not import the 'MetaTrader5' package "
+            f"({type(exc).__name__}: {exc}) -- refusing to serve; install it or run on a "
+            "host where it is available."
+        ) from exc
+    connection = MT5Connection(
+        api=api,
+        cfg=TerminalConnectionConfig(path=cfg.path, installed=cfg.installed, portable=portable),
+    )
+    try:
+        connection.connect()
+    except TerminalNotInstalledError as exc:
+        raise SystemExit(
+            f"python -m rtb.mcp: could not connect to terminal {cfg.id!r} at "
+            f"'{cfg.path}' ({type(exc).__name__}: {exc}) -- refusing to serve."
+        ) from exc
+    return connection
+
+
+def _default_mt5_api_factory() -> MT5API:
+    """Lazily imports the real `MetaTrader5` module -- never imported at
+    module import time, mirroring `rtb.api.deps._default_mt5_api_factory`'s
+    own lazy-import/dependency-injection discipline. This is the SECOND,
+    equally reviewed exception to the raw-`MetaTrader5`-import confinement
+    `backend/tests/test_permissions.py::test_raw_metatrader5_import_is_confined`
+    enforces (that test's own allowlist names this module explicitly) --
+    this launcher is, like `rtb/api/deps.py`, a composition root that must
+    hand the real module to `MT5Connection` by dependency injection, never
+    call a trade/order-mutation symbol on it itself (this file is still
+    fully covered by the whole-tree forbidden-symbol scan)."""
+    import MetaTrader5
+
+    return MetaTrader5
+
+
+def _disconnect_quietly(connection: MT5Connection) -> None:
+    """Run `connection.disconnect()` so a teardown failure can never
+    change what the caller observes (design.md Decision 7, mirroring
+    `rtb.api.routes.audits._disconnect_quietly` -- re-derived here, not
+    imported, since that module imports `fastapi`). `Exception`, not
+    `BaseException`: a `KeyboardInterrupt`/`SystemExit` arriving during
+    teardown itself must still propagate."""
+    try:
+        connection.disconnect()
+    except Exception:
+        logger.exception(
+            "python -m rtb.mcp: MT5 disconnect() failed during teardown -- suppressed so it "
+            "cannot mask whatever caused this exit; the MT5 IPC channel may be left attached"
+        )
+
+
+def _guarantee_disconnect(action: Callable[[], None], connection: MT5Connection) -> None:
+    """Run `action()`, guaranteeing `connection.disconnect()` runs
+    afterward on EVERY exit path -- normal return, an exception raised by
+    `action()`, or an interrupt -- without ever letting a teardown
+    failure of its own replace or suppress whatever `action()` raised
+    (spec `mcp-stdio-entrypoint`, requirement "The MT5 Connection Is
+    Released on Every Exit Path"). Split out from `main()` purely for
+    testability: exercised directly against a plain synchronous `action`,
+    without needing a real stdio/anyio event loop."""
+    try:
+        action()
+    finally:
+        _disconnect_quietly(connection)
+
+
+async def _serve(
+    mcp_server: Server,
+    stdin: anyio.AsyncFile[str] | None = None,
+    stdout: anyio.AsyncFile[str] | None = None,
+) -> None:
+    """Serve `mcp_server` over stdio until the session ends.
+    `stdin`/`stdout` are injectable ONLY for testability (the underlying
+    `mcp.server.stdio.stdio_server()` already supports this) -- production
+    always calls this with both `None`, which defaults to the process'
+    real `sys.stdin`/`sys.stdout` (design.md Decision 5 step 12)."""
+    async with stdio_server(stdin, stdout) as (read_stream, write_stream):
+        await mcp_server.run(read_stream, write_stream, mcp_server.create_initialization_options())
+
+
+def _bootstrap(
+    argv: list[str] | None, *, mt5_api_factory: Callable[[], MT5API]
+) -> tuple[RtbMcpServer, MT5Connection]:
+    """Everything up to and including the MT5 `connect()` call (design.md
+    Decision 5, steps 1-11) -- every refusal fires here, before stdio
+    serving ever starts. Split out from `main()` purely for testability:
+    tests exercise this directly against fakes
+    (`backend/tests/test_mcp_launcher.py`), never entering the real stdio
+    event loop."""
+    parser, args = _parse_args(argv)
+
+    db_path = Path(args.db)
+    _preflight_db_path(db_path)
+
+    registry = _load_registry_or_exit(args.registry)
+    cfg = _resolve_terminal_or_exit(registry, args.terminal_id)
+    _validate_cross_flags(parser, args, cfg.mode)
+
+    authoring_context: AuthoringContext | None = None
+    verification_context: VerificationContext | None = None
+
+    if cfg.mode is Mode.RESEARCH:
+        approved = _approve_or_exit(registry, args.terminal_id)
+        kernel_root, workspace_root = _resolve_research_roots(args)
+        compile_fn, smoke_fn, diagnostic_fn = _build_research_adapters(approved, args)
+
+    conn = _connect_db_or_exit(db_path)
+
+    if cfg.mode is Mode.RESEARCH:
+        authoring_context = AuthoringContext(
+            workspace=AuthoringWorkspace(
+                conn=conn, workspace_root=workspace_root, kernel_root=kernel_root
+            ),
+            now_fn=_now_utc_iso,
+        )
+        verification_context = VerificationContext(
+            workspace=VerificationWorkspace(
+                conn=conn, workspace_root=workspace_root, kernel_root=kernel_root
+            ),
+            deps=VerificationDeps(
+                compile_fn=compile_fn, smoke_fn=smoke_fn, diagnostic_backtest_fn=diagnostic_fn
+            ),
+            now_fn=_now_utc_iso,
+            usage_fn=_usage_fn,
+        )
+
+    connection = _connect_or_exit(mt5_api_factory, cfg)
+    try:
+        server = RtbMcpServer(
+            cfg,
+            connection,
+            authoring_context=authoring_context,
+            verification_context=verification_context,
+        )
+    except Exception:
+        # Close the connect->construct window: `_guarantee_disconnect` in
+        # `main()` only wraps the serve phase, so a raise here must still
+        # release the connection rather than leave it live.
+        _disconnect_quietly(connection)
+        raise
+    return server, connection
+
+
+def main(
+    argv: list[str] | None = None,
+    *,
+    mt5_api_factory: Callable[[], MT5API] = _default_mt5_api_factory,
+) -> None:
+    """Production entrypoint: `python -m rtb.mcp --terminal-id <id> --db
+    <path> --registry <path> [research-only flags...]`. `mt5_api_factory`
+    is injectable purely for testability (mirrors `rtb.api.deps.ApiSettings.
+    mt5_api_factory`'s own DI convention) -- production never overrides it."""
+    _configure_logging()
+    server, connection = _bootstrap(argv, mt5_api_factory=mt5_api_factory)
+    _guarantee_disconnect(lambda: anyio.run(_serve, server.mcp_server), connection)
+
+
+if __name__ == "__main__":
+    main()
