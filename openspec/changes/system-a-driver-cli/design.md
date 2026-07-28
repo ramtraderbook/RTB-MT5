@@ -46,7 +46,9 @@ A pure composition root mirroring `rtb/mcp/__main__.py`'s discipline: read-only 
 
 CLI: `--candidate-id --db --registry --terminal-id --config --symbol --period` required; `--workspace-root --strategy-version --max-attempts --tracking-root --tick-pin-terminal-dir` optional.
 
-Stdout JSON (exact fields): `kind` (`APPROVED|REJECTED_BY_GATE|INCONCLUSIVE|REFUSED|FAILED`), `exit_code` int, `candidate_id` str|null, `campaign_id` (public text)|null, `final_state` str|null, `stopped_at` str|null, `failure` str|null, `attempts` int|null, `oos_backtest_id` int|null, `strategy` `{strategy_id, version, magic_number}`|null, `retry_hint` str|null.
+Stdout JSON (exact fields): `kind` (`APPROVED|REJECTED_BY_GATE|INCONCLUSIVE|REFUSED|FAILED`), `exit_code` int, `candidate_id` str|null, `campaign_id` (public text)|null, `final_state` str|null, `stopped_at` str|null, `failure` str|null, `attempts` int|null, `oos_backtest_id` int|null, `strategy` `{strategy_id, version, magic_number}`|null.
+
+`retry_hint` is the one CONDITIONAL key: it is present only when `kind == "INCONCLUSIVE"` and is OMITTED entirely otherwise — not emitted as `null`. (An earlier draft of this table listed it as `str|null` alongside the always-present fields; that was wrong and is corrected here to match the spec's own "when the document has `kind: INCONCLUSIVE`, it MUST include one additional field" wording, which the implementation follows.) A consumer must therefore test for the key's presence, not for a non-null value. Every other key above is always present, `null` where inapplicable, so the document's shape is otherwise stable across outcome classes.
 
 ## Testing Strategy
 

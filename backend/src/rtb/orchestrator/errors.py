@@ -8,7 +8,14 @@ never mutates `conn` before raising.
 
 from __future__ import annotations
 
-__all__ = ["InputBindingError", "OrchestratorError", "UnsupportedEntryStateError"]
+__all__ = [
+    "ArtifactMissingError",
+    "IdentityMismatchError",
+    "InputBindingError",
+    "MagicNumberAllocationExhaustedError",
+    "OrchestratorError",
+    "UnsupportedEntryStateError",
+]
 
 
 class OrchestratorError(Exception):
@@ -33,3 +40,36 @@ class InputBindingError(OrchestratorError):
     when the Monte Carlo step needs one to read the candidate's own
     real ingested OOS deals from. Fails closed rather than fabricating
     or falling back to a foreign/synthetic input."""
+
+
+class IdentityMismatchError(OrchestratorError):
+    """Raised by `bootstrap.resolve_strategy_identity()` (change
+    `system-a-driver-cli`, design D4) when an ALREADY-REGISTERED
+    `strategies` row for `(strategy_id, version)` disagrees with the
+    caller-supplied `symbol`/`period`, or with an operator-supplied
+    `--magic-number` override, on any of `symbol`/`timeframe`/
+    `magic_number`. Refusing here, before any write, mirrors -- but
+    deliberately does not reuse -- `rtb.storage.errors.
+    StrategyBindingMismatchError`'s own check: without this refusal,
+    the SAME contradiction would only surface later, as that exact
+    error, the first time a backtest is ingested for this candidate."""
+
+
+class MagicNumberAllocationExhaustedError(OrchestratorError):
+    """Raised by `bootstrap.resolve_strategy_identity()` (change
+    `system-a-driver-cli`, design D3) when every LAUNCHER-DERIVED
+    `magic_number` candidate in the bounded allocation loop collided
+    with an already-registered row (`DuplicateMagicNumberError`,
+    `max_attempts` times in a row). Never raised for an
+    operator-supplied `--magic-number`, which is refused immediately
+    instead -- `DuplicateMagicNumberError` itself propagates unchanged,
+    without a retry."""
+
+
+class ArtifactMissingError(OrchestratorError):
+    """Raised by `bootstrap.compose_candidate_artifacts()` (change
+    `system-a-driver-cli`) when the artifact this candidate's entry
+    state requires (`.mq5` for a `GENERATED` entry, `.ex5` for every
+    later entry) does not exist on disk at its deterministic layout
+    path. No filesystem mutation is ever attempted to "fix" this -- a
+    missing artifact is always the caller's own binding error."""
