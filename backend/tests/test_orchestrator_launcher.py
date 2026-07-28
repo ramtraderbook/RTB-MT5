@@ -490,6 +490,19 @@ class TestVerifyCampaignConfig:
 # ---------------------------------------------------------------------------
 
 
+# Spec requirement "Refusal Ordering" items 1-8, in order. The ONLY
+# durable write among these is `_resolve_identity` (`register()` owns its
+# own `BEGIN IMMEDIATE`/`COMMIT`), so it MUST come last: every step above
+# it can refuse while leaving the database untouched.
+#
+# `_compose_artifacts` and `_compose_usage` used to sit AFTER
+# `_resolve_identity`. They are a pure `is_file()` check and a pure clock
+# comparison respectively, and both can refuse -- so a refusal from either
+# exited 5 ("no side effect occurred", per the spec's own definition)
+# after a magic number had already been permanently allocated. Moving them
+# above the write is what `test_missing_artifact_refuses_before_the_
+# identity_write` pins; this tuple is the ordering half of the same
+# guarantee.
 _PREFLIGHT_STEPS = (
     "_preflight_db_path",
     "_load_registry",
@@ -501,9 +514,9 @@ _PREFLIGHT_STEPS = (
     "_check_entry_state",
     "_load_configs",
     "_verify_campaign_config",
-    "_resolve_identity",
     "_compose_artifacts",
     "_compose_usage",
+    "_resolve_identity",
 )
 
 
@@ -664,6 +677,58 @@ class TestDriveFullRefusalOrdering:
 
         conn = db.connect(rtb_db_path)
         assert conn.execute("SELECT COUNT(*) FROM strategies").fetchone()[0] == 0
+
+    def test_missing_artifact_refuses_before_the_identity_write(
+        self, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Spec scenario 'A missing compiled artifact is refused before the
+        identity write'.
+
+        REGRESSION GUARD. `_compose_artifacts()` used to run AFTER
+        `_resolve_identity()`, so this refusal exited 5 -- which the spec
+        defines as "no side effect occurred" -- with a magic number already
+        durably committed by `register()`'s own transaction. The lie was
+        not merely cosmetic: a re-invocation corrected to the intended
+        `--symbol`/`--period` was then refused with `IdentityMismatchError`
+        against the row the FAILED run had left behind.
+
+        Asserting only on the exit code would not catch a regression here,
+        because the exit code was already 5 when the bug was present. The
+        `strategies` count is what makes the ordering load-bearing.
+        """
+        campaign, candidate, workspace_root = _seeded_generated_candidate(
+            rtb_db_path, tmp_path, candidate_id="cand_missing_artifact"
+        )
+        # Point the launcher at a workspace that exists but holds no `.mq5`
+        # -- the realistic operator error (a stale or mistyped
+        # `--workspace-root`), not a synthetic unreadable path.
+        empty_workspace = tmp_path / "empty_generation"
+        empty_workspace.mkdir()
+        _patch_registry(monkeypatch, _registry(_terminal_config(Mode.RESEARCH, "research_01")))
+
+        def _must_not_be_called(*args, **kwargs):
+            raise AssertionError("must not be called when the artifact preflight refuses")
+
+        monkeypatch.setattr(orchestrator_main, "run_candidate_pipeline", _must_not_be_called)
+
+        config_path = _write_config_file(tmp_path)
+        argv = _argv(
+            candidate_id="cand_missing_artifact",
+            db_path=rtb_db_path,
+            config_path=config_path,
+            workspace_root=empty_workspace,
+        )
+
+        document, exit_code = orchestrator_main._drive(argv)
+
+        assert document["kind"] == "REFUSED"
+        assert exit_code == 5
+
+        conn = db.connect(rtb_db_path)
+        try:
+            assert conn.execute("SELECT COUNT(*) FROM strategies").fetchone()[0] == 0
+        finally:
+            conn.close()
 
     def test_contradicting_config_refuses_before_magic_number_allocation(
         self, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -727,9 +727,31 @@ def _drive(argv: list[str] | None) -> tuple[dict[str, object], int]:
             _check_entry_state(candidate)
             configs = _load_configs(args.config)
             _verify_campaign_config(conn, campaign, configs)
-            strategy = _resolve_identity(conn, args, design)
+            # Ordering is load-bearing, not incidental. `_compose_artifacts`
+            # (a pure `is_file()` check) and `_compose_usage` (a pure clock
+            # comparison) can both REFUSE, and both are detectable with no
+            # side effect -- so they must precede `_resolve_identity`, which
+            # is this launcher's first durable write (`register()` owns its
+            # own `BEGIN IMMEDIATE`/`COMMIT`, repositories.py:245-283).
+            #
+            # They used to run after it. A first drive with a wrong
+            # `--workspace-root` then exited 5 / `REFUSED` -- which the spec
+            # defines as "every case where no side effect occurred" -- with a
+            # magic number already permanently allocated. If `--symbol` or
+            # `--period` were wrong on that same invocation, the WRONG
+            # identity was now registered, so the corrected re-invocation was
+            # refused with `IdentityMismatchError` and the operator had to
+            # bump `--strategy-version`, orphaning the magic number.
+            #
+            # This is the same defect class as design D10, which this change
+            # closed for the entry-state check: a refusal that is knowable
+            # before a write must happen before that write, or the exit code
+            # lies about what the process left behind. Neither compose
+            # function takes `strategy`, so their inputs are all available
+            # here and the move is pure.
             artifacts = _compose_artifacts(args, design, candidate)
             usage = _compose_usage(conn, campaign, candidate)
+            strategy = _resolve_identity(conn, args, design)
             tracking = (
                 TrackingConfig(tracking_root=args.tracking_root)
                 if args.tracking_root is not None

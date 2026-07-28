@@ -74,10 +74,31 @@ its bare `KeyError` into an operator-facing exit) and its owning campaign
 (read-only); (6) validating the candidate's persisted entry state against
 the driver's own supported entry-state contract; (7) canonicalizing and
 verify-comparing the supplied `--config` file against the campaign's
-already-persisted canonical robustness config, if one exists. Only after
-all of the above MAY the launcher perform its first write (magic-number
-registration, see the dedicated requirement below), and only after that
-MAY it call `run_candidate_pipeline()`.
+already-persisted canonical robustness config, if one exists; (8)
+composing `CandidateArtifacts`, whose artifact-existence preflight is a
+pure `is_file()` check, and `CampaignUsage`, whose elapsed-runtime
+derivation is a pure clock comparison — both can REFUSE and both are
+knowable with no side effect. Only after all of the above MAY the
+launcher perform its first write (magic-number registration, see the
+dedicated requirement below), and only after that MAY it call
+`run_candidate_pipeline()`.
+
+**Step 8 was added after review.** The launcher originally composed
+artifacts and usage AFTER magic-number registration, so a first drive
+with a wrong `--workspace-root` or a missing `.mq5` exited `5` —
+documented right here as "no side effect occurred" — with a magic number
+already durably committed. The exit code lied about what the process left
+behind. This is the same defect class the entry-state pre-check (step 6)
+exists to prevent, and the ordering rule above is only meaningful if
+EVERY refusal that can be detected without a write is actually placed
+before one.
+
+#### Scenario: A missing compiled artifact is refused before the identity write
+
+- GIVEN a first drive whose `--workspace-root` does not contain the candidate's `.mq5`
+- WHEN the launcher composes `CandidateArtifacts` and its existence preflight fails
+- THEN it exits `5` with one stdout JSON document naming the missing artifact
+- AND the `strategies` table contains no row for this candidate's identity, so a corrected re-invocation can still register its intended `(strategy_id, version)` without an `IdentityMismatchError` or a version bump
 
 #### Scenario: An unknown --candidate-id is refused before any write
 
@@ -324,10 +345,16 @@ defined by this change (no exit-code convention for this process existed
 before it): `0` for `OutcomeKind.APPROVED`; `1` for a genuine,
 unclassified failure — any exception `run_candidate_pipeline()` itself
 propagates unchanged per its own documented failure model (a
-`CampaignError` guard refusal, `TypeError`, `ValueError`,
-`sqlite3.IntegrityError`, or a launcher-side allocation retry
-exhaustion), i.e. anything that is neither a clean `PipelineOutcome` nor
-a preflight refusal; `2` for an argument-shape error, reusing argparse's
+`CampaignError` guard refusal, `TypeError`, `ValueError`, or
+`sqlite3.IntegrityError`), i.e. anything that is neither a clean
+`PipelineOutcome` nor a preflight refusal. **This enumeration previously
+also listed "a launcher-side allocation retry exhaustion", which
+contradicted the exit-`5` enumeration below and the implementation.
+Corrected: `MagicNumberAllocationExhaustedError` is a REFUSAL and exits
+`5`.** An operator consulting this requirement must be able to determine
+one code per condition; a self-contradicting taxonomy is worse than an
+inconvenient one, because the machine operator branches on it. `2` for an
+argument-shape error, reusing argparse's
 own existing `parser.error()` convention (`SystemExit(2)`) rather than
 inventing a new value for a case Python's own tooling already
 standardizes; `3` for `OutcomeKind.REJECTED_BY_GATE` — explicitly a
