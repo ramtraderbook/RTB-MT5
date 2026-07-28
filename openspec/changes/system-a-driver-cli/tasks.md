@@ -53,18 +53,18 @@ artifacts now say; there is nothing left to reconcile at task 8.5.**
 
 ## Phase 3: PR1b — Identity Resolution (targets PR1a's branch)
 
-- [ ] 3.1 `bootstrap.py`: implement identity resolution (D3/D4) — `StrategyRepository.get(strategy_id, version)`; found -> reuse, refusing if `symbol`/`timeframe` contradict `--symbol`/`--period`; `KeyError` -> bounded 3-try allocation loop via `max_magic_number()+1` then `register()`.
-- [ ] 3.2 Allocation loop: on `DuplicateMagicNumberError` for a launcher-derived value, re-derive and retry (bounded); for an operator-supplied value, refuse immediately, never retry.
-- [ ] 3.3 Allocation loop: on `DuplicateStrategyVersionError` mid-loop, treat as concurrent resume — re-`get()` and reuse rather than retry allocation.
-- [ ] 3.4 [RED->GREEN] Tests: first-drive derives+registers; resume reuses without re-registering; operator-supplied collision refuses without retry; derived collision retries bounded 3x then refuses; concurrent-resume via `DuplicateStrategyVersionError`; symbol/timeframe mismatch on a found row refuses.
+- [x] 3.1 `bootstrap.py`: implement identity resolution (D3/D4) — `StrategyRepository.get(strategy_id, version)`; found -> reuse, refusing if `symbol`/`timeframe` contradict `--symbol`/`--period`; `KeyError` -> bounded 3-try allocation loop via `max_magic_number()+1` then `register()`.
+- [x] 3.2 Allocation loop: on `DuplicateMagicNumberError` for a launcher-derived value, re-derive and retry (bounded); for an operator-supplied value, refuse immediately, never retry.
+- [x] 3.3 Allocation loop: on `DuplicateStrategyVersionError` mid-loop, treat as concurrent resume — re-`get()` and reuse rather than retry allocation.
+- [x] 3.4 [RED->GREEN] Tests: first-drive derives+registers; resume reuses without re-registering; operator-supplied collision refuses without retry; derived collision retries bounded 3x then refuses; concurrent-resume via `DuplicateStrategyVersionError`; symbol/timeframe mismatch on a found row refuses.
 
 ## Phase 4: PR1b — Artifacts/Usage/Outcome Mapping (same slice as Phase 3)
 
-- [ ] 4.1 `bootstrap.py`: `CandidateArtifacts` composition — `mq5_path`/`ex5_path` under `--workspace-root/<design_id>/Experts/<strategy_id>.{mq5,ex5}`; existence preflight (`.mq5` for `GENERATED` entry, `.ex5` for later states).
-- [ ] 4.2 `bootstrap.py`: `CampaignUsage` composition — 4 fields from the persisted candidate row + `count_candidates_for_campaign()`; `elapsed_runtime_seconds = now - campaign.created_at_utc`.
-- [ ] 4.3 `bootstrap.py`: outcome->JSON/exit mapping (D7/D8/D9) — build the exact stdout field set (`kind, exit_code, candidate_id, campaign_id, final_state, stopped_at, failure, attempts, oos_backtest_id, strategy, retry_hint`); `retry_hint` present only when `kind == INCONCLUSIVE`, `"retry-may-help"` iff `attempts >= max_attempts` else `"retry-will-not-help"`.
-- [ ] 4.4 [RED->GREEN] Tests: artifacts existence preflight both entry classes; usage composition against a fixed clock; outcome mapping for all 5 classes incl. the D9 edge case (nonretryable error preceded by retryable ones can hit `attempts == max_attempts` and misreport the hint — verbatim `failure` stays authoritative).
-- [ ] 4.5 Module docstring: mark the D9 `retry_hint` BEST-EFFORT (mirrors spec wording) and say why — `rtb.tester.errors` has no `BacktestLaunchError` transient subtype, so an environment fault and a genuine no-report failure share one classification. D10 is CLOSED, not residual: record that the entry-state pre-check imports the driver's `_ENTRY_STATES`.
+- [x] 4.1 `bootstrap.py`: `CandidateArtifacts` composition — `mq5_path`/`ex5_path` under `--workspace-root/<design_id>/Experts/<strategy_id>.{mq5,ex5}`; existence preflight (`.mq5` for `GENERATED` entry, `.ex5` for later states).
+- [x] 4.2 `bootstrap.py`: `CampaignUsage` composition — 4 fields from the persisted candidate row + `count_candidates_for_campaign()`; `elapsed_runtime_seconds = now - campaign.created_at_utc`.
+- [x] 4.3 `bootstrap.py`: outcome->JSON/exit mapping (D7/D8/D9) — build the exact stdout field set (`kind, exit_code, candidate_id, campaign_id, final_state, stopped_at, failure, attempts, oos_backtest_id, strategy, retry_hint`); `retry_hint` present only when `kind == INCONCLUSIVE`, `"retry-may-help"` iff `attempts >= max_attempts` else `"retry-will-not-help"`.
+- [x] 4.4 [RED->GREEN] Tests: artifacts existence preflight both entry classes; usage composition against a fixed clock; outcome mapping for all 5 classes incl. the D9 edge case (nonretryable error preceded by retryable ones can hit `attempts == max_attempts` and misreport the hint — verbatim `failure` stays authoritative).
+- [x] 4.5 Module docstring: mark the D9 `retry_hint` BEST-EFFORT (mirrors spec wording) and say why — `rtb.tester.errors` has no `BacktestLaunchError` transient subtype, so an environment fault and a genuine no-report failure share one classification. D10 is CLOSED, not residual: record that the entry-state pre-check imports the driver's `_ENTRY_STATES`.
 
 ## Phase 5: PR2 — CLI Surface (targets PR1b's branch)
 

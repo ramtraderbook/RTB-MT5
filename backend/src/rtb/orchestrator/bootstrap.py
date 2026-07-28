@@ -7,23 +7,45 @@ never calls `sys.exit()` -- every refusal here is a typed exception,
 converted to an operator-facing `SystemExit` only at the CLI boundary
 that will exist once `__main__.py` is built.
 
-**PR1a scope (this slice): the config loader only** (design D5/D6).
-`load_pipeline_configs()` turns an already-JSON-decoded `dict` into a
-`rtb.orchestrator.models.PipelineConfigs`, and `OOS_CRITERION_REGISTRY`
-resolves the `oos_criterion` name field to a real callable via a CLOSED
-name registry -- never a dotted import path (design D5's own rejected
+**PR1a (config loader, design D5/D6)**: `load_pipeline_configs()` turns
+an already-JSON-decoded `dict` into a `rtb.orchestrator.models.
+PipelineConfigs`, and `OOS_CRITERION_REGISTRY` resolves the
+`oos_criterion` name field to a real callable via a CLOSED name
+registry -- never a dotted import path (design D5's own rejected
 alternative: an arbitrary-code-execution channel this launcher refuses
 to open). Reading the `--config` file itself (`json.load()`) is the
-CLI's job (`__main__.py`, PR2), not this module's -- everything here is
-a pure function of already-parsed Python data, matching the Testing
-Strategy table's "Unit | ... | Pure functions, in-memory SQLite" row
-for the launcher's own config-loading half.
+CLI's job (`__main__.py`, PR2), not this module's.
 
-Identity resolution (D3/D4), artifacts/usage composition, and the
-outcome-to-JSON/exit-code mapping (D7/D8/D9) are OUT OF SCOPE for this
-slice -- they land in PR1b/PR2 of this same change, in this same module.
-Nothing in `rtb/src/rtb` calls `load_pipeline_configs()` yet: this
-module is intentionally inert until `__main__.py` (PR2) exists.
+**PR1b (this slice) adds three more pure/read-only halves, still
+inert**: identity resolution (`resolve_strategy_identity()`, D3/D4),
+artifacts/usage composition (`compose_candidate_artifacts()`/
+`compose_campaign_usage()`, design's Data Flow section), and the
+outcome->JSON/exit-code mapping (`outcome_to_document()`/
+`build_result_document()`, D7/D8/D9). `resolve_strategy_identity()`'s
+`magic_number` override and `compose_candidate_artifacts()`'s
+`entry_state` mirror `--magic-number`/the candidate's persisted state,
+both wired by `__main__.py` in PR2 -- nothing in `rtb/src/rtb` calls
+into any of PR1a's or PR1b's functions yet, so this module stays INERT
+until PR2 exists.
+
+D9's `retry_hint` is BEST-EFFORT, not a diagnosis: `rtb.tester.errors`
+has no `BacktestLaunchError` transient subtype mirroring
+`CompileLaunchError`, so an environment fault and a genuine no-report
+failure both collapse into the SAME `BacktestError`/`RETRYABLE`
+classification inside the driver -- `outcome_to_document()` can only
+infer "worth retrying" from `attempts >= max_attempts`, which a
+NONRETRYABLE error immediately following retryable failures on the same
+step can also reach (a false `"retry-may-help"`); `PipelineOutcome.
+failure`'s verbatim text is always present in the document and stays
+the authoritative signal, never replaced or summarized by the hint.
+
+D10 (entry-state pre-check) is CLOSED, not a residual, in this change's
+design: `__main__.py` (PR2) will import `rtb.orchestrator.driver.
+_ENTRY_STATES` directly rather than restating its member list here or
+anywhere in this module -- one authority, never a copy that could
+silently drift from the driver's own definition. That pre-check itself
+is out of `bootstrap.py`'s scope (it needs no config/identity/artifact
+composition), so nothing about it lives in this module.
 
 Governing principle (mirrors `rtb/mcp/__main__.py`'s own docstring):
 WIRE WHAT EXISTS AND IS TESTED, REFUSE WHAT WAS NEVER WRITTEN.
@@ -31,23 +53,51 @@ WIRE WHAT EXISTS AND IS TESTED, REFUSE WHAT WAS NEVER WRITTEN.
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Callable, Mapping
 from dataclasses import fields
+from datetime import UTC, datetime
+from enum import StrEnum
+from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
+from rtb.campaign.errors import CampaignRuntimeOrderingError
+from rtb.campaign.limits import CampaignUsage
+from rtb.campaign.states import CandidateState
 from rtb.optimization.config import OptimizationAxis, OptimizationConfig
-from rtb.orchestrator.errors import OrchestratorError
-from rtb.orchestrator.models import PipelineConfigs, SmokeConfig, default_oos_criterion
+from rtb.orchestrator.errors import (
+    ArtifactMissingError,
+    IdentityMismatchError,
+    MagicNumberAllocationExhaustedError,
+    OrchestratorError,
+)
+from rtb.orchestrator.models import (
+    CandidateArtifacts,
+    OutcomeKind,
+    PipelineConfigs,
+    PipelineOutcome,
+    SmokeConfig,
+    default_oos_criterion,
+)
 from rtb.robustness.config import MonteCarloConfig
 from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
+from rtb.storage.campaigns import Campaign, Candidate, CandidateRepository
+from rtb.storage.errors import DuplicateMagicNumberError, DuplicateStrategyVersionError
+from rtb.storage.repositories import Strategy, StrategyRepository
 from rtb.tester.report import BacktestMetrics
 from rtb.walkforward.config import WalkForwardConfig
 
 __all__ = [
     "OOS_CRITERION_REGISTRY",
     "ConfigLoadError",
+    "LauncherOutcomeKind",
+    "build_result_document",
+    "compose_campaign_usage",
+    "compose_candidate_artifacts",
     "load_pipeline_configs",
+    "outcome_to_document",
+    "resolve_strategy_identity",
 ]
 
 
@@ -285,4 +335,343 @@ def load_pipeline_configs(data: Mapping[str, Any]) -> PipelineConfigs:
         optimization=sections["optimization"],
         smoke=sections["smoke"],
         oos_criterion=oos_criterion,
+    )
+
+
+# -- Identity resolution (design D3/D4, PR1b) -------------------------
+
+
+def _refuse_if_identity_mismatch(
+    existing: Strategy, *, symbol: str, period: str, magic_number: int | None
+) -> None:
+    """Raise `IdentityMismatchError` if the ALREADY-REGISTERED `existing`
+    row disagrees with the caller-supplied `symbol`/`period` (design D4)
+    or with an operator-supplied `magic_number` override (spec
+    requirement "the launcher MUST verify it equals the persisted value
+    or refuse, never silently overriding a persisted identity") -- a
+    `None` `magic_number` means no override was supplied, so that field
+    is simply not checked. Mirrors `rtb.storage.ingest`'s own
+    `_validate_binding_against_registered_strategy()` check shape,
+    without reusing its `StrategyBindingMismatchError`: that error is
+    scoped to ingest-time bindings, a different layer than identity
+    resolution."""
+    mismatched = [
+        field
+        for field, registered_value, requested_value in (
+            ("symbol", existing.symbol, symbol),
+            ("timeframe", existing.timeframe, period),
+            *(
+                [("magic_number", existing.magic_number, magic_number)]
+                if magic_number is not None
+                else []
+            ),
+        )
+        if registered_value != requested_value
+    ]
+    if mismatched:
+        raise IdentityMismatchError(
+            f"persisted strategy (strategy_id={existing.strategy_id!r}, "
+            f"version={existing.version!r}) disagrees with this invocation on: "
+            f"{', '.join(mismatched)}"
+        )
+
+
+def resolve_strategy_identity(
+    conn: sqlite3.Connection,
+    *,
+    strategy_id: str,
+    version: int,
+    symbol: str,
+    period: str,
+    now_fn: Callable[[], str],
+    magic_number: int | None = None,
+    max_attempts: int = 3,
+) -> Strategy:
+    """Resolve this drive's `strategies` identity row (design D3/D4).
+
+    `StrategyRepository.get(strategy_id, version)` first: FOUND means a
+    resume (or a later drive sharing this identity) -- reused verbatim
+    after `_refuse_if_identity_mismatch()` (never re-registered). `KeyError`
+    means a first drive: `magic_number is not None` (an operator override)
+    registers with EXACTLY that value, ONE attempt, no retry -- a
+    collision there is `register()`'s own `DuplicateMagicNumberError`,
+    left to propagate unchanged (design D3 / spec: "refused immediately,
+    never retried"). Otherwise this derives `(StrategyRepository.
+    max_magic_number() or 0) + 1` and retries up to `max_attempts` times
+    on a fresh `DuplicateMagicNumberError` each time, raising
+    `MagicNumberAllocationExhaustedError` only once every attempt has
+    collided.
+
+    Either path can also see `DuplicateStrategyVersionError` from
+    `register()` -- a CONCURRENT writer registered this exact
+    `(strategy_id, version)` between our `get()` miss and this call's own
+    `register()` (design D3: "treat as concurrent resume"). Re-`get()`s
+    and reuses that row (through the same mismatch check) rather than
+    retrying allocation."""
+    repo = StrategyRepository(conn)
+    try:
+        existing = repo.get(strategy_id, version)
+    except KeyError:
+        pass
+    else:
+        _refuse_if_identity_mismatch(
+            existing, symbol=symbol, period=period, magic_number=magic_number
+        )
+        return existing
+
+    operator_supplied = magic_number is not None
+    attempts = 1 if operator_supplied else max_attempts
+    last_collision: DuplicateMagicNumberError | None = None
+    for _attempt in range(attempts):
+        candidate_magic = magic_number if operator_supplied else (repo.max_magic_number() or 0) + 1
+        try:
+            return repo.register(
+                strategy_id=strategy_id,
+                version=version,
+                magic_number=candidate_magic,
+                symbol=symbol,
+                timeframe=period,
+                created_at_utc=now_fn(),
+            )
+        except DuplicateStrategyVersionError:
+            existing = repo.get(strategy_id, version)
+            _refuse_if_identity_mismatch(
+                existing, symbol=symbol, period=period, magic_number=magic_number
+            )
+            return existing
+        except DuplicateMagicNumberError as exc:
+            if operator_supplied:
+                raise
+            last_collision = exc
+            continue
+    raise MagicNumberAllocationExhaustedError(
+        f"could not derive a unique magic_number for (strategy_id={strategy_id!r}, "
+        f"version={version!r}) after {max_attempts} attempt(s); last collision: {last_collision}"
+    ) from last_collision
+
+
+# -- Artifacts / usage composition (design Data Flow section, PR1b) ---
+
+
+def compose_candidate_artifacts(
+    *,
+    workspace_root: str | Path,
+    design_id: str,
+    strategy_id: str,
+    code_sha256: str,
+    entry_state: CandidateState,
+    symbol: str,
+    period: str,
+) -> CandidateArtifacts:
+    """Build a `CandidateArtifacts` for this candidate's entry-state
+    dispatch: `<workspace_root>/<design_id>/Experts/<strategy_id>.
+    {mq5,ex5}` -- the SAME layout `rtb.flow.verification.
+    _resolve_artifact_paths()` uses (verification.py:206-217), reproduced
+    here as a two-line join rather than imported, since that helper is
+    PRIVATE to `rtb.flow.verification` and this join carries none of the
+    drift risk a restated enumerable list (e.g. D10's `_ENTRY_STATES`)
+    would.
+
+    Existence preflight checks ONLY the artifact this entry state
+    actually needs -- `.mq5` at `GENERATED` (the driver compiles it via
+    `TesterDeps.compile_ea_fn`), `.ex5` at every later entry state --
+    raising `ArtifactMissingError` before `run_candidate_pipeline()` is
+    ever called if it is absent. `mq5_path` is always populated with its
+    deterministic path regardless of entry state; `CandidateArtifacts`'s
+    own docstring already documents it as simply unused past
+    `GENERATED`."""
+    root = Path(workspace_root)
+    mq5_path = root / design_id / "Experts" / f"{strategy_id}.mq5"
+    ex5_path = mq5_path.with_suffix(".ex5")
+    required_path = mq5_path if entry_state == CandidateState.GENERATED else ex5_path
+    if not required_path.is_file():
+        raise ArtifactMissingError(
+            f"required artifact {required_path} does not exist for entry state "
+            f"{entry_state.value!r} (design_id={design_id!r}, strategy_id={strategy_id!r})"
+        )
+    return CandidateArtifacts(
+        ex5_path=ex5_path,
+        symbol=symbol,
+        period=period,
+        code_sha256=code_sha256,
+        mq5_path=mq5_path,
+    )
+
+
+def _parse_utc_timestamp(field_name: str, text: str) -> datetime:
+    """Parse an ISO-8601 UTC timestamp -- mirrors `rtb.campaign.usage.
+    _parse_utc_timestamp()`'s own precedent (normalize a trailing `Z`;
+    treat a naive parse result as UTC rather than refusing already-
+    stored naive rows) rather than importing that private helper across
+    a package boundary. Wraps any `ValueError` into `OrchestratorError`,
+    naming `field_name`."""
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise OrchestratorError(
+            f"{field_name} {text!r} is not a parseable ISO-8601 UTC timestamp"
+        ) from exc
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
+def compose_campaign_usage(
+    conn: sqlite3.Connection,
+    *,
+    campaign: Campaign,
+    candidate: Candidate,
+    now_fn: Callable[[], str],
+) -> CampaignUsage:
+    """Build a `CampaignUsage` for an ALREADY-PERSISTED candidate --
+    unlike `rtb.campaign.usage.compute_campaign_usage()` (the mint-time
+    version, which adds `+1` for a candidate not yet inserted and reads
+    `parameter_count`/`generation`/`complexity_score` off a not-yet-
+    persisted `StrategyDesign`), every field here is read back from rows
+    that already exist: `candidate_count` is `CandidateRepository.
+    count_candidates_for_campaign()` verbatim, no `+1`;
+    `generation`/`optimization_passes`/`parameter_count`/
+    `complexity_score` are `candidate`'s own persisted columns;
+    `elapsed_runtime_seconds` is `now_fn() - campaign.created_at_utc`,
+    raising `CampaignRuntimeOrderingError` if negative -- the SAME guard
+    as the mint-time precedent (clamping to `0` would silently disable
+    the runtime ceiling)."""
+    candidate_count = CandidateRepository(conn).count_candidates_for_campaign(campaign.id)
+    created_at = _parse_utc_timestamp("created_at_utc", campaign.created_at_utc)
+    now = _parse_utc_timestamp("now_utc", now_fn())
+    elapsed = (now - created_at).total_seconds()
+    if elapsed < 0:
+        raise CampaignRuntimeOrderingError(
+            f"campaign {campaign.campaign_id!r}'s created_at_utc ({campaign.created_at_utc!r}) "
+            f"is AFTER the injected now_fn() reading; elapsed_runtime_seconds would be "
+            f"{elapsed!r} -- refusing rather than clamping to 0"
+        )
+    return CampaignUsage(
+        candidate_count=candidate_count,
+        generation=candidate.generation,
+        optimization_passes=candidate.optimization_passes,
+        elapsed_runtime_seconds=elapsed,
+        parameter_count=candidate.parameter_count,
+        complexity_score=candidate.complexity_score,
+    )
+
+
+# -- Outcome -> JSON / exit-code mapping (design D7/D8/D9, PR1b) ------
+
+
+class LauncherOutcomeKind(StrEnum):
+    """The five stdout `kind` values `__main__.py` (PR2) can ever emit
+    (design D7/D8) -- WIDER than `rtb.orchestrator.models.OutcomeKind`'s
+    own three (`APPROVED`/`REJECTED_BY_GATE`/`INCONCLUSIVE`), which is
+    scoped to `run_candidate_pipeline()`'s own return value only.
+    `REFUSED`/`FAILED` never come from a `PipelineOutcome`: `REFUSED` is
+    every preflight refusal before `run_candidate_pipeline()` is ever
+    called; `FAILED` is any exception it propagates outside its own
+    retry classification."""
+
+    APPROVED = "APPROVED"
+    REJECTED_BY_GATE = "REJECTED_BY_GATE"
+    INCONCLUSIVE = "INCONCLUSIVE"
+    REFUSED = "REFUSED"
+    FAILED = "FAILED"
+
+
+_EXIT_CODES: Mapping[LauncherOutcomeKind, int] = MappingProxyType(
+    {
+        LauncherOutcomeKind.APPROVED: 0,
+        LauncherOutcomeKind.FAILED: 1,
+        LauncherOutcomeKind.REJECTED_BY_GATE: 3,
+        LauncherOutcomeKind.INCONCLUSIVE: 4,
+        LauncherOutcomeKind.REFUSED: 5,
+    }
+)
+"""Design D7's exit-code taxonomy, keyed by the stdout `kind`. Exit `2`
+(argparse usage errors) is deliberately absent -- it is argparse's own
+`SystemExit(2)`, raised before any launcher code (or this mapping) ever
+runs, and is the ONE outcome class with no stdout JSON (D8)."""
+
+
+def _strategy_summary(strategy: Strategy | None) -> Mapping[str, object] | None:
+    """Narrow a `Strategy` row to exactly `{strategy_id, version,
+    magic_number}` (design's own Interfaces section) -- never the whole
+    row (which also carries `id`/`symbol`/`timeframe`/`created_at_utc`,
+    none of which the stdout contract documents)."""
+    if strategy is None:
+        return None
+    return {
+        "strategy_id": strategy.strategy_id,
+        "version": strategy.version,
+        "magic_number": strategy.magic_number,
+    }
+
+
+def build_result_document(
+    kind: LauncherOutcomeKind,
+    *,
+    candidate_id: str | None,
+    campaign_id: str | None,
+    final_state: str | None = None,
+    stopped_at: str | None = None,
+    failure: str | None = None,
+    attempts: int | None = None,
+    oos_backtest_id: int | None = None,
+    strategy: Strategy | None = None,
+    retry_hint: str | None = None,
+) -> tuple[dict[str, object], int]:
+    """Build the launcher's ONE stdout JSON document plus its exit code
+    (design D7/D8) for `kind`. `__main__.py` (PR2) is this function's
+    sole caller for EVERY reachable outcome class: the three real
+    `PipelineOutcome` kinds via `outcome_to_document()` below, and
+    `REFUSED`/`FAILED` directly -- a preflight refusal or an
+    unclassified exception never produces a `PipelineOutcome` at all.
+    `retry_hint` is included ONLY when the caller passes one (tasks.md
+    Phase 4.3: "present only when kind == INCONCLUSIVE")."""
+    document: dict[str, object] = {
+        "kind": kind.value,
+        "exit_code": _EXIT_CODES[kind],
+        "candidate_id": candidate_id,
+        "campaign_id": campaign_id,
+        "final_state": final_state,
+        "stopped_at": stopped_at,
+        "failure": failure,
+        "attempts": attempts,
+        "oos_backtest_id": oos_backtest_id,
+        "strategy": _strategy_summary(strategy),
+    }
+    if retry_hint is not None:
+        document["retry_hint"] = retry_hint
+    return document, _EXIT_CODES[kind]
+
+
+def outcome_to_document(
+    outcome: PipelineOutcome,
+    *,
+    candidate_id: str,
+    campaign_id: str,
+    strategy: Strategy | None,
+    max_attempts: int,
+) -> tuple[dict[str, object], int]:
+    """Map a real `PipelineOutcome` (`run_candidate_pipeline()`'s own
+    return value -- `kind` is one of `APPROVED`/`REJECTED_BY_GATE`/
+    `INCONCLUSIVE`) into the launcher's stdout JSON document plus exit
+    code. `retry_hint` is added ONLY for `INCONCLUSIVE` (D9):
+    `"retry-may-help"` iff `outcome.attempts >= max_attempts` (the
+    step's own retry budget was exhausted), else `"retry-will-not-
+    help"`. BEST-EFFORT, not authoritative (D9, and this module's own
+    docstring): a NONRETRYABLE error immediately after retryable
+    failures on the SAME step can also land exactly at `attempts ==
+    max_attempts` -- `outcome.failure`'s verbatim text is always present
+    in the document and stays the authoritative signal regardless."""
+    retry_hint = None
+    if outcome.kind is OutcomeKind.INCONCLUSIVE:
+        retry_hint = "retry-may-help" if outcome.attempts >= max_attempts else "retry-will-not-help"
+    return build_result_document(
+        LauncherOutcomeKind(outcome.kind.value),
+        candidate_id=candidate_id,
+        campaign_id=campaign_id,
+        final_state=outcome.final_state,
+        stopped_at=outcome.stopped_at,
+        failure=outcome.failure,
+        attempts=outcome.attempts,
+        oos_backtest_id=outcome.oos_backtest_id,
+        strategy=strategy,
+        retry_hint=retry_hint,
     )
