@@ -30,7 +30,7 @@ All SDD phase artifacts are now in `openspec/changes/archive/2026-07-28-system-a
 - **design.md** — Technical approach, architecture decisions (D1–D10), data flow, file changes, interfaces, testing strategy, threat matrix
 - **specs/** — Delta specification for the new `orchestrator-cli-entrypoint` capability (NEW capability, no modifications to existing ones)
   - `orchestrator-cli-entrypoint/spec.md` — 9 named requirements, each with GIVEN/WHEN/THEN scenarios
-- **tasks.md** — 42 completed implementation tasks across 8 phases, organized as 3 chained PR work units (PR1a, PR1b, PR2)
+- **tasks.md** — 37 completed implementation tasks across 8 phases, organized as 3 chained PR work units (PR1a, PR1b, PR2)
 - **verify-report.md** — Full verification matrix, 2 CRITICAL findings (both spec-text drifts, now closed), 6 WARNINGs, 3 SUGGESTIONs, task completion audit
 
 ## Spec Promotion
@@ -67,7 +67,7 @@ Promoted to `openspec/specs/orchestrator-cli-entrypoint/spec.md` (created fresh;
 | Storage: Campaign lookup | `backend/src/rtb/storage/campaigns.py` | Add `get_by_row_id()` | ✓ Shipped |
 | Storage: Strategy max magic | `backend/src/rtb/storage/repositories.py` | Add `max_magic_number()` | ✓ Shipped |
 | Storage: Design by candidate | `backend/src/rtb/storage/strategy_designs.py` | Add `get_by_candidate()` | ✓ Shipped |
-| Launcher tests | `backend/tests/test_orchestrator_launcher.py` | Create | ✓ Shipped (68 tests) |
+| Launcher tests | `backend/tests/test_orchestrator_launcher.py` | Create | ✓ Shipped (33 tests) |
 | Bootstrap tests | `backend/tests/test_orchestrator_bootstrap.py` | Create | ✓ Shipped (36 tests) |
 | Storage tests | `backend/tests/test_storage_{campaigns,repositories,strategy_designs}.py` | Extend | ✓ Shipped (7 new tests) |
 
@@ -75,7 +75,7 @@ Promoted to `openspec/specs/orchestrator-cli-entrypoint/spec.md` (created fresh;
 
 ## Task Completion
 
-All 42 implementation tasks are checked ✓ in `tasks.md`. Task reconciliation:
+All 37 implementation tasks are checked ✓ in `tasks.md`. Task reconciliation:
 
 - 1.1–1.3: Storage additions (SELECT-only, inert until used)
 - 2.1–2.4: Config loader with closed `oos_criterion` registry
@@ -121,7 +121,7 @@ All SDD phase artifacts are persisted in Engram and can be recovered via:
 1. ✓ Proposal: Approved by user/orchestrator
 2. ✓ Specification: Delta spec written, verified against code, promoted to main specs registry
 3. ✓ Design: Architecture decisions documented, all 10 decisions settled (D1–D10)
-4. ✓ Tasks: 42 tasks planned, all executed, all checked in persisted artifact
+4. ✓ Tasks: 37 tasks planned, all executed, all checked in persisted artifact
 5. ✓ Implementation: Shipped to main (PR chain PR1a → PR1b → PR2 merged in order)
 6. ✓ Verification: PARTIAL (2 spec-text CRITICALs found and fixed in code, spec corrected, gates pass)
 7. ✓ Review: Approved receipt on lineage `review-system-a-driver-cli-r3`, pre-commit and pre-push gates both `allow`
