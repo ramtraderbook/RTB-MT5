@@ -189,25 +189,68 @@ class TickDataUnavailableError(TickDataError):
     """Raised by `rtb.tester.tickdata.snapshot_tick_dataset()` when the
     declared terminal directory or its `bases/` price-cache tree cannot
     be read as declared: the directory does not exist, `bases/` is
-    missing or not a directory, `bases/` ITSELF is a symlink or NTFS
-    junction (checked before the walk starts — `terminal_dir` is
-    deliberately NOT checked this way, since the caller declared that
-    path explicitly), ANY symlink or NTFS junction is encountered while
-    walking `bases/` (directory or file, matching the declared symbol or
-    not — a symlinked/junctioned directory cannot be descended into
+    missing or not a directory, `bases/` ITSELF fails the same
+    name-surrogate-or-symlink classification described below (checked
+    before the walk starts — `terminal_dir` is deliberately NOT checked
+    this way, since the caller declared that path explicitly), ANY
+    directory cannot be LISTED while walking `bases/` (a deny-ACL, an
+    in-flight lock, or any other `OSError` — the listing is drained
+    inside the error handler, so a failure raised either when the
+    directory is opened or while its iterator advances is caught rather
+    than silently omitted), a matched file cannot be `stat()`'d or read,
+    or — the load-bearing case — zero files match the declared symbol.
+
+    Since SDD change `tickdata-owned-walk-classification`, this module
+    OWNS the walk (`os.scandir()`, not `os.walk()`) and classifies every
+    entry encountered anywhere under `bases/` from ONE explicit
+    `entry.stat(follow_symlinks=False)` it performs itself, as a POSITIVE
+    ALLOWLIST: only an ordinary directory or an ordinary regular file is
+    accepted, and this error is raised for every other outcome — a failed
+    lstat, a Windows reparse tag that is a NAME SURROGATE (Microsoft's
+    own `IsReparseTagNameSurrogate` predicate, bit `0x20000000` of
+    `st_reparse_tag` — mount-point junctions and symlinks alike, as one
+    family), a POSIX symbolic link, or any non-regular entry kind (a
+    FIFO, a socket, a device node, or any kind nobody anticipated) —
+    whether or not the entry's parent directory names the declared
+    symbol. Every non-surrogate reparse tag this module has examined
+    (Windows Server Data Deduplication, WOF/system compression, a cloud
+    placeholder) is a storage filter, not a redirect, and is admitted
+    rather than refused (Judgment Day round 1 fix: refusing on ANY
+    non-zero tag was a false-refusal regression against files the
+    pre-change code hashed fine). This is not a universal claim about
+    every non-surrogate tag Windows defines: `IO_REPARSE_TAG_APPEXECLINK`
+    (0x8000001B) does not carry the name-surrogate bit yet stands in for
+    another executable path, and is a documented edge whose
+    classification is CONTESTED (Judgment Day round 2's two judges did
+    not converge on it). It fails CLOSED at the read regardless of which
+    reading is right -- CPython's `open()` cannot open a file whose
+    reparse tag no filter handles, and `_hash_streamed()`'s `OSError`
+    handler turns that into a typed refusal. No such entry is expected under
+    an MT5 `bases/` tree. A symlinked/junctioned directory cannot be descended into
     without following it, so it is impossible to know whether it hides
-    cache files for the declared symbol), ANY directory cannot be
-    LISTED while walking `bases/` (a deny-ACL, an in-flight lock, or any
-    other `OSError` — raised from the walk's own `onerror` callback
-    rather than silently omitted), a matched file cannot be `stat()`'d
-    or read, or — the load-bearing case — zero files match the declared
-    symbol. The zero-match case is refused rather than returning an
-    empty snapshot because an empty snapshot would compare equal to any
-    other empty snapshot and would therefore report a successful
-    verification while attesting nothing. A HARDLINK is NOT detected by
-    any of these checks — indistinguishable from an ordinary file at
-    this layer — and that residual is disclosed rather than left
-    implied closed."""
+    cache files for the declared symbol; a symlinked file could point
+    outside the terminal's own price-cache tree entirely; and a
+    non-regular file is refused rather than handed to the streamed
+    hasher, where a read could otherwise block indefinitely instead of
+    producing a typed refusal.
+
+    `bases_dir` ITSELF (the walk root, never an entry the walk below it
+    yields) is classified by the SAME shared rule
+    (`tickdata._refuse_if_name_surrogate_or_symlink()`, FIX 2 of the same
+    Judgment Day round) from its own `os.lstat()` — never
+    `Path.is_dir()`/`Path.is_symlink()`/`Path.is_junction()`, stdlib
+    helpers that swallow a failed lstat into `False` and detect only two
+    reparse tags, which previously let the root classify a link
+    differently than the identical condition one directory deeper.
+
+    The zero-match case is refused rather than returning an empty
+    snapshot because an empty snapshot would compare equal to any other
+    empty snapshot and would therefore report a successful verification
+    while attesting nothing. A HARDLINK is NOT detected by any of these
+    checks — indistinguishable from an ordinary file at this layer — and
+    that residual is disclosed as a provenance caveat (the bytes at the
+    path where the hardlink was found are still hashed, so it cannot hide
+    data from the fingerprint) rather than left implied closed."""
 
 
 class TickDataTooLargeError(TickDataError):

@@ -40,35 +40,80 @@ included) makes the underlying MT5 cache files immutable; the write-once
 guarantee is only ever over the PERSISTED SNAPSHOT, never the live
 filesystem tree it was taken from.
 
-`bases/` itself and every symlink or NTFS junction encountered while
-walking it -- whether it names the declared symbol or not, and whether
-it is a directory or a file -- REFUSE the whole snapshot rather than
-being silently skipped or transparently followed: a symlinked/
-junctioned directory cannot be descended into without following it, so
-this module cannot know whether it hides cache files for the declared
-symbol, and a symlinked file (or a symlinked/junctioned `bases/` itself)
-could point outside the terminal's own price-cache tree entirely.
-`terminal_dir` itself is deliberately NOT checked this way: the caller
-declared that path explicitly, so following their own declaration is
-not an undeclared redirect, unlike `bases/`, which the caller never
-names directly and which could therefore silently attest a tree the
-caller's own declaration never named.
+## Classification: an owned, positive allowlist (SDD change `tickdata-owned-walk-classification`)
+
+`bases/` is walked with an explicit `os.scandir()` stack this module
+owns, not `os.walk()`. Every entry encountered anywhere under it --
+whether or not it names the declared symbol, and whether it would have
+been a directory or a file -- is classified from exactly ONE explicit
+`entry.stat(follow_symlinks=False)` (an lstat, describing the entry
+itself and never a symlink's target), and classification is a POSITIVE
+ALLOWLIST: only an ordinary directory (descended into) or an ordinary
+regular file (a selection candidate) is accepted. Every other outcome
+REFUSES the whole snapshot rather than being silently skipped or
+transparently followed -- a failed lstat, a Windows reparse tag that is
+a NAME SURROGATE (`st_reparse_tag & _REPARSE_TAG_NAME_SURROGATE_MASK`,
+Microsoft's own `IsReparseTagNameSurrogate` predicate -- mount-point
+junctions and POSIX-style symlinks alike, and any other reparse tag
+Windows defines that also carries the bit), a POSIX symbolic link, and
+any non-regular entry kind (a FIFO, a socket, a device node, or any kind
+nobody anticipated). Every non-surrogate tag this module has examined
+(Windows Server Data Deduplication, WOF/system compression, a cloud
+placeholder) is a storage FILTER rather than a redirect -- it resolves
+to the same bytes at the same path -- so it is admitted back into the
+allowlist rather than refused (Judgment Day round 1 fix: refusing ANY
+non-zero tag was a false-refusal regression against files the
+pre-change code hashed fine). That is NOT a universal claim about every
+non-surrogate tag; see `_REPARSE_TAG_NAME_SURROGATE_MASK`'s own
+docstring for the `IO_REPARSE_TAG_APPEXECLINK` edge and why such an
+entry still fails CLOSED at the read. A
+symlinked/junctioned directory cannot be descended into without
+following it, so this module cannot know whether it hides cache files
+for the declared symbol; a symlinked file (or a symlinked/junctioned
+`bases/` itself) could point outside the terminal's own price-cache tree
+entirely; and a non-regular file handed to the streamed hasher instead
+of being refused could block a read indefinitely rather than producing a
+typed refusal. `terminal_dir` itself is deliberately NOT checked this
+way: the caller declared that path explicitly, so following their own
+declaration is not an undeclared redirect, unlike `bases/`, which the
+caller never names directly and which could therefore silently attest a
+tree the caller's own declaration never named.
 
 Every directory the walk cannot LIST at all (a deny-ACL, an in-flight
-lock, or any other `PermissionError`/`OSError`) also REFUSES rather
-than being silently omitted: this module walks with `os.walk(...,
-onerror=...)`, and its own `onerror` callback re-raises the error as a
-refusal, rather than relying on `Path.rglob()`'s internal `try: ...
-except OSError: pass` around each `scandir()` call -- which would
-otherwise let an unreadable subtree vanish from the snapshot with no
-exception ever reaching this module, while any OTHER file for the
+lock, or any other `PermissionError`/`OSError`) also REFUSES rather than
+being silently omitted: the directory listing is drained
+(`list(os.scandir(...))`) INSIDE the error handler, so a failure raised
+either when the directory is opened OR while its iterator subsequently
+advances is caught -- rather than relying on `Path.rglob()`'s internal
+`try: ... except OSError: pass` around each `scandir()` call, which
+would otherwise let an unreadable subtree vanish from the snapshot with
+no exception ever reaching this module, while any OTHER file for the
 symbol still matched and the snapshot reported success.
+
+Because classification is now an exhaustive positive allowlist evaluated
+from this module's own lstat, rather than delegated to stdlib helpers
+(`os.walk()`'s internal `entry.is_dir()`, `Path.is_symlink()`,
+`Path.is_junction()`) that each swallow a failed classification into a
+negative answer, the `DT_UNKNOWN` sliver this module used to disclose as
+an open residual (a real subdirectory misclassified as a file on a
+filesystem returning entries without inline type information) is now
+CLOSED: a failed or absent classification refuses, it is never treated
+as "not a link, therefore a file". See
+`snapshot_tick_dataset()`'s own docstring for the residual that remains
+(the lstat-then-open TOCTOU window, which is not new and was already
+absorbed) and the one that is disclosed rather than closed
+(hardlinks, restated below).
 
 This is disclosed here rather than left implicit because none of the
 above is a complete closure of the "outside-tree channel": a
 **hardlink** is indistinguishable from an ordinary file at this layer --
 there is no filesystem-independent predicate for it -- and is therefore
-NOT detected by this module. That residual is accepted, not hidden.
+NOT detected by this module. This is a PROVENANCE caveat, not an
+under-coverage channel: a hardlinked cache file's bytes are still hashed
+at the path under `bases/` where this walk found it, so a hardlink
+cannot HIDE data from the fingerprint the way a symlinked directory
+could -- it can only mean the same bytes are also reachable by another
+path this module never sees. That residual is accepted, not hidden.
 
 ## Coverage: the whole symbol footprint, not the campaign window
 
@@ -97,6 +142,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -134,6 +180,38 @@ _MAX_SNAPSHOT_SIZE_BYTES = 16 * 1024 * 1024 * 1024
 `run_candidate_pipeline()` drive, not once per backtest -- a refusal
 (`TickDataTooLargeError`), never a truncation, for the same reason as
 `_MAX_FILE_SIZE_BYTES` above."""
+
+_REPARSE_TAG_NAME_SURROGATE_MASK = 0x20000000
+"""Bit 0x20000000 of `st_reparse_tag` is Microsoft's own
+`IsReparseTagNameSurrogate` predicate: it is set exactly for a reparse
+tag that stands in for ANOTHER named path -- `IO_REPARSE_TAG_SYMLINK`
+(0xA000000C) and `IO_REPARSE_TAG_MOUNT_POINT` (0xA0000003) both carry
+it. Every non-surrogate tag this module has examined -- Windows Server
+Data Deduplication, WOF/system compression, cloud-placeholder tags -- is
+a storage FILTER, not a redirect: the bytes it exposes live at the SAME
+path the walk is already looking at. That is NOT a universal claim
+about every non-surrogate tag Windows defines: `IO_REPARSE_TAG_APPEXECLINK`
+(0x8000001B) does not carry the name-surrogate bit, yet stands in for
+another executable path, and is a documented edge whose classification
+is CONTESTED (Judgment Day round 2's two judges examined it and did not
+converge). Neither reading matters operationally: CPython's `open()`
+cannot open a file whose reparse tag no filter handles
+(`ERROR_CANT_ACCESS_FILE`), so such an entry fails CLOSED at the read
+regardless -- `_hash_streamed()`'s own `OSError` handler turns that into
+a typed refusal. No such entry is expected under an MT5 `bases/` tree.
+This is the correct line -- refusing on ANY non-zero tag (the rule this
+replaces, SDD change `tickdata-owned-walk-classification` Judgment Day
+round 1 fix) was a false-refusal REGRESSION: it also refused
+`IO_REPARSE_TAG_DEDUP` (0x80000013 -- Windows Server Data Deduplication,
+a shipping volume feature on Windows Server 2022, the platform this
+project runs on), `IO_REPARSE_TAG_WOF` (system compression, `compact
+/exe`), and cloud-placeholder tags (OneDrive / Known Folder Move) even
+though every one of those resolves to the SAME bytes at the SAME path --
+turning a working MT5 install into an unconditional refusal, when the
+pre-change code hashed these files fine. An UNKNOWN tag that DOES carry
+this bit is still refused: the predicate checks the BIT, not an
+enumerated list of tags, so it stays fail-closed for every name
+surrogate Windows defines today and any it defines later."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -216,6 +294,52 @@ def _hash_streamed(path: Path, *, running_total_bytes: list[int]) -> tuple[str, 
     return digest.hexdigest(), total_read_this_file
 
 
+def _refuse_if_name_surrogate_or_symlink(path: Path, st: object, *, bases_dir: Path) -> None:
+    """Shared refusal rule (FIX 2, Judgment Day round 1 on SDD change
+    `tickdata-owned-walk-classification`), applied IDENTICALLY to
+    `bases_dir` itself and to every entry encountered while walking it,
+    from ONE already-obtained lstat-shaped result -- `os.lstat(bases_dir)`
+    for the root, `entry.stat(follow_symlinks=False)` for a walk entry --
+    so the two can never classify a link differently again. That drift
+    is exactly the defect this closes: the root used to be checked with
+    `Path.is_symlink()`/`Path.is_junction()` (helpers that swallow a
+    failed lstat into `False` and detect only two reparse tags), one
+    directory deeper the loop already used this module's own lstat and
+    the full name-surrogate rule -- so the identical condition was
+    refused one level down but not at the root itself.
+
+    Refuses on a name-surrogate reparse tag (see
+    `_REPARSE_TAG_NAME_SURROGATE_MASK`) or a POSIX symbolic link. Every
+    other classification decision (require `S_ISDIR`; also accept
+    `S_ISREG`; refuse anything else) is left to each caller, since the
+    root and the loop allowlist different things.
+
+    The message identifies `path` as "the walk root" rather than as
+    "under `bases_dir`" when `path` IS `bases_dir` -- the root-refusal
+    call site passes the same value for both, and the generic "under"
+    phrasing would otherwise print that one path twice while never
+    saying the one thing an operator needs to know to act on it: that
+    the root itself, not some entry beneath it, was refused."""
+    reparse_tag = getattr(st, "st_reparse_tag", 0)
+    location = f"the walk root {path!r}" if path == bases_dir else f"{path!r} under {bases_dir!r}"
+    if reparse_tag & _REPARSE_TAG_NAME_SURROGATE_MASK:
+        raise TickDataUnavailableError(
+            f"{location} carries a Windows reparse tag that "
+            f"is a name surrogate ({reparse_tag}) -- refusing to walk or hash "
+            "it: a name surrogate stands in for ANOTHER named path (a "
+            "symbolic link or mount-point junction), so this module cannot "
+            "know whether it hides cache files for the declared symbol, or it "
+            "could point outside the terminal's own price-cache tree entirely"
+        )
+    if stat.S_ISLNK(st.st_mode):
+        raise TickDataUnavailableError(
+            f"{location} is a POSIX symbolic link -- "
+            "refusing to walk or hash it: this module cannot know whether it "
+            "hides cache files for the declared symbol, or it could point "
+            "outside the terminal's own price-cache tree entirely"
+        )
+
+
 def snapshot_tick_dataset(terminal_dir: str | Path, symbol: str) -> TickDatasetSnapshot:
     """Snapshot every price-cache file `terminal_dir` (a caller-DECLARED
     terminal DATA directory -- never derived from an executable path,
@@ -237,32 +361,63 @@ def snapshot_tick_dataset(terminal_dir: str | Path, symbol: str) -> TickDatasetS
       including one taken against a terminal holding no data for this
       symbol at all -- a pin that verifies nothing while reporting
       success. It must be impossible to construct.
-    - `bases_dir` ITSELF is a symlink or NTFS junction ->
-      `TickDataUnavailableError` -- checked BEFORE the walk even
-      starts. `terminal_dir` is deliberately NOT checked this way: the
+    - `bases_dir` ITSELF fails the SAME shared classification the walk
+      entries get below (`_refuse_if_name_surrogate_or_symlink()`, FIX 2
+      Judgment Day round 1) -> `TickDataUnavailableError` -- checked
+      BEFORE the walk even starts, from ONE `os.lstat(bases_dir)` this
+      module performs itself, never `Path.is_dir()` /
+      `Path.is_symlink()` / `Path.is_junction()` (stdlib helpers that
+      swallow a failed lstat into `False` and detect only two reparse
+      tags). `terminal_dir` is deliberately NOT checked this way: the
       caller declared that path explicitly, so following their own
       declaration is not an undeclared redirect the way an unchecked
       `bases_dir` would be -- a `bases` that redirects elsewhere is a
       redirect the caller never named.
-    - ANY symlink or NTFS junction encountered while walking `bases/`
-      (directory or file, matching the declared symbol or not) ->
-      `TickDataUnavailableError` -- checked BEFORE the parent-name
-      filter, so a symlinked/junctioned DIRECTORY is refused too, not
-      merely a symlinked leaf file: this module cannot descend into
-      such a directory without following it, so it cannot know whether
-      it hides cache files for the declared symbol, and a symlinked
-      file could point outside the terminal's own price-cache tree
-      entirely. `Path.is_junction()` (3.12+) is checked alongside
-      `Path.is_symlink()` because an NTFS junction -- on Windows, the
-      platform MT5 actually runs on -- is a reparse point
-      `Path.is_symlink()` does NOT report. Residual, disclosed rather
-      than silently left closed: a HARDLINK is indistinguishable from
-      an ordinary file at this layer and is NOT detected.
+    - Every entry encountered while walking `bases/` is classified from
+      ONE explicit `entry.stat(follow_symlinks=False)` this module
+      performs itself (SDD change `tickdata-owned-walk-classification`),
+      as a POSITIVE ALLOWLIST: only an ordinary directory (descended
+      into) or an ordinary regular file (a selection candidate) is
+      accepted. Every other outcome -> `TickDataUnavailableError`,
+      checked BEFORE the parent-name filter and applying WHEREVER the
+      entry sits under `bases/`, not only under a symbol-matching
+      parent:
+      - the lstat itself raising `OSError`;
+      - a `st_reparse_tag` that is a NAME SURROGATE
+        (`_REPARSE_TAG_NAME_SURROGATE_MASK`, Windows) -- covers
+        mount-point junctions and symlinks alike as one family, rather
+        than checking `Path.is_junction()` and `Path.is_symlink()` for
+        two members of it one at a time. Every non-surrogate tag this
+        module has examined (Windows Server Data Deduplication,
+        WOF/system compression, a cloud placeholder) resolves to the
+        same bytes at the same path and is admitted back rather than
+        refused (Judgment Day round 1 fix: refusing ANY non-zero tag was
+        a false-refusal regression) -- not a universal claim about every
+        non-surrogate tag; see `_REPARSE_TAG_NAME_SURROGATE_MASK`'s
+        docstring for the `IO_REPARSE_TAG_APPEXECLINK` edge, which fails
+        CLOSED at the read rather than here;
+      - `stat.S_ISLNK()` (a POSIX symbolic link);
+      - anything that is neither `stat.S_ISDIR()` nor `stat.S_ISREG()`
+        (a FIFO, a socket, a device node, or any kind nobody
+        anticipated) -- this is what keeps a non-regular file from ever
+        reaching the streamed hasher, where a read could otherwise
+        block indefinitely instead of producing a typed refusal.
+      A symlinked/junctioned directory cannot be descended into without
+      following it, so this module cannot know whether it hides cache
+      files for the declared symbol, and a symlinked file could point
+      outside the terminal's own price-cache tree entirely. Residual,
+      disclosed rather than silently left closed: a HARDLINK is
+      indistinguishable from an ordinary file at this layer and is NOT
+      detected -- see the module docstring's restatement of why that is
+      a provenance caveat, not an under-coverage channel.
     - ANY directory that cannot be LISTED while walking `bases/` (a
       deny-ACL, an in-flight lock, or any other `OSError`) ->
-      `TickDataUnavailableError`, raised from the walk's own `onerror`
-      callback -- never silently omitted the way `Path.rglob()`'s
-      internal `scandir()` error handling would allow.
+      `TickDataUnavailableError`. The directory listing is drained
+      (`list(os.scandir(...))`) INSIDE the error handler, so a failure
+      raised when the directory is opened OR while its iterator
+      subsequently advances is caught either way -- never silently
+      omitted the way `Path.rglob()`'s internal `scandir()` error
+      handling would allow.
     - A matched file exceeds the per-file cap, or the matched files
       together exceed the per-snapshot cap -> `TickDataTooLargeError`.
 
@@ -271,28 +426,50 @@ def snapshot_tick_dataset(terminal_dir: str | Path, symbol: str) -> TickDatasetS
     under-match cache files that are genuinely this symbol's own --
     again the permissive direction, avoided deliberately.
 
-    RESIDUAL, disclosed rather than claimed closed (Judgment Day round-2
-    re-judgment, both judges, WARNING). The refusal list above closes
-    every silent-omission channel this module can SEE, but it does not
-    make silent omission structurally impossible, and this docstring
-    must not claim that it does. `os.walk()` routes a failed
-    `scandir()`/`next()` to `_raise_on_walk_error()` below, but it wraps
-    its own per-entry `entry.is_dir()` in `except OSError: is_dir =
-    False` and does NOT route that error anywhere -- and `Path.
-    is_symlink()`/`Path.is_junction()` likewise return `False` on an
-    `OSError` rather than raising. So on a filesystem where `scandir()`
-    returns entries WITHOUT type information (POSIX `DT_UNKNOWN`, e.g. a
-    directory carrying read-but-no-search permission), a real
-    subdirectory can be misclassified into `filenames`, pass the
-    lstat-based symlink/junction checks, be dropped by the parent-name
-    filter, and take its whole subtree out of the fingerprint while the
-    snapshot still succeeds. Not reachable on Windows -- the platform
-    MT5 runs on -- because `scandir()` there carries the attribute data
-    inline, so a matched entry that cannot be stat()'d is refused by the
-    size-bound loop below instead. Closing it in general would mean
-    re-implementing directory classification without the stdlib's
-    error-swallowing predicates; that is deliberately NOT done here, and
-    is recorded as a follow-up rather than silently absorbed."""
+    RESIDUAL, now CLOSED (SDD change `tickdata-owned-walk-classification`
+    closes the sliver a prior Judgment Day round-2 re-judgment left
+    disclosed here as open). This docstring used to state that the
+    refusal list above closed every silent-omission channel this module
+    could SEE without making silent omission structurally impossible,
+    because `os.walk()`'s internal `entry.is_dir()` and
+    `Path.is_symlink()`/`Path.is_junction()` each swallowed a failed
+    classification (`OSError`) into a negative answer routed nowhere --
+    so on a filesystem where `scandir()` returns entries WITHOUT inline
+    type information (POSIX `DT_UNKNOWN`), a real subdirectory could be
+    misclassified as a file, pass those lstat-based checks, and take its
+    whole subtree out of the fingerprint while the snapshot still
+    succeeded. That is no longer true: classification now comes from
+    this module's own lstat exclusively -- `os.lstat(bases_dir)` for the
+    walk root, `entry.stat(follow_symlinks=False)` for every entry the
+    walk encounters. For both, no stdlib helper that swallows a failed
+    classification is consulted, and a failed lstat is itself a refusal
+    rather than a fallback to "not a link, therefore a file". (`terminal_dir` is the one stated
+    carve-out: its own existence check, `terminal_dir.is_dir()` below,
+    does swallow `OSError` into `False` -- but that routes to a
+    refusal, the fail-closed direction, so it does not reopen the
+    sliver this note describes.) A stale disclosure misinforms
+    exactly as much as an overclaim, so this note is rewritten rather
+    than left in place once the gap it described no longer exists.
+
+    Residual that DOES remain, and is not closable without a materially
+    larger change: `entry.stat(follow_symlinks=False)` above and the
+    `open()` inside `_hash_streamed()` below are still two separate
+    syscalls, so an entry can change kind between classification and
+    read. Only PART of that race is bounded, not the whole of it: if the
+    classified regular file simply VANISHES or becomes UNREADABLE between
+    the two calls, `_hash_streamed()`'s own `OSError` handler turns that
+    into a typed refusal, and the stat-before-read size-bound loop
+    re-stats every matched file before any bytes are read. But a SWAP is
+    NOT detected -- if the classified regular file is replaced by a
+    symlink (or by a different file) in that same window, neither
+    `path.stat()` in the stat-before-read loop (default
+    `follow_symlinks=True`) nor `path.open("rb")` inside
+    `_hash_streamed()` refuses it: both FOLLOW the link and hash whatever
+    it now points to, with no error raised. Closing this fully would
+    require holding a handle open across the entire walk (from the
+    classifying lstat through the read), which this change deliberately
+    does not do; there is also no portable `O_NOFOLLOW`-equivalent open
+    on Windows to close it more cheaply."""
     if not isinstance(symbol, str) or not symbol:
         raise TickDataError(f"symbol must be a non-empty str, got {symbol!r}")
 
@@ -304,122 +481,175 @@ def snapshot_tick_dataset(terminal_dir: str | Path, symbol: str) -> TickDatasetS
         )
 
     bases_dir = terminal_dir / "bases"
-    if not bases_dir.is_dir():
-        raise TickDataUnavailableError(
-            f"{bases_dir!r} is missing or is not a directory -- terminal directory "
-            f"{terminal_dir!r} holds no price-cache tree to snapshot"
-        )
 
     # `bases_dir` is the traversal ROOT -- it is never itself an entry
-    # YIELDED by the walk below, and `Path.is_dir()` (used at the top of
-    # this function) follows a link transparently. A junction/symlink
-    # HERE would be followed silently: `mklink /J <terminal>\bases
-    # D:\elsewhere\bases` would make the snapshot attest bytes living
-    # outside the declared terminal directory while recording them under
-    # `bases/...` relative paths -- a redirect the caller never declared.
-    # `terminal_dir` itself is deliberately NOT checked this way: the
-    # caller declared THAT path explicitly, so following their own
-    # declaration is not an undeclared redirect -- only `bases/`, which
-    # the caller never names directly, is.
-    if bases_dir.is_symlink() or bases_dir.is_junction():
+    # YIELDED by the walk below, so it needs its OWN classification, and
+    # (FIX 2, Judgment Day round 1) that classification is now the SAME
+    # owned rule the walk entries get below, via the SAME shared helper,
+    # rather than `Path.is_dir()` / `Path.is_symlink()` / `Path.is_junction()`
+    # -- stdlib helpers that swallow a failed classification into `False`
+    # and (for the link check) detect only two reparse tags, one directory
+    # deeper than where the walk's own lstat-based rule already applies.
+    # A junction/symlink HERE would be followed silently by those
+    # swallowing helpers: `mklink /J <terminal>\bases D:\elsewhere\bases`
+    # would make the snapshot attest bytes living outside the declared
+    # terminal directory while recording them under `bases/...` relative
+    # paths -- a redirect the caller never declared. `terminal_dir` itself
+    # is deliberately NOT checked this way: the caller declared THAT path
+    # explicitly, so following their own declaration is not an undeclared
+    # redirect -- only `bases/`, which the caller never names directly, is.
+    try:
+        bases_lstat = os.lstat(bases_dir)
+    except OSError as exc:
         raise TickDataUnavailableError(
-            f"{bases_dir!r} is a symlink or NTFS junction -- refusing to walk it: "
-            f"the caller declared terminal_dir {terminal_dir!r} explicitly, but "
-            "`bases` itself was never declared by the caller, so a `bases` that "
-            "redirects elsewhere would let the snapshot attest a tree the "
-            "declaration never named"
+            f"{bases_dir!r} does not exist or could not be classified (lstat "
+            f"failed: {exc!r}) -- terminal directory {terminal_dir!r} holds "
+            "no readable price-cache tree to snapshot"
+        ) from exc
+
+    _refuse_if_name_surrogate_or_symlink(bases_dir, bases_lstat, bases_dir=bases_dir)
+
+    if not stat.S_ISDIR(bases_lstat.st_mode):
+        raise TickDataUnavailableError(
+            f"{bases_dir!r} is not a directory -- terminal directory "
+            f"{terminal_dir!r} holds no price-cache tree to snapshot"
         )
 
     symbol_casefold = symbol.casefold()
     matched: list[Path] = []
 
-    def _raise_on_walk_error(error: OSError) -> None:
-        """`onerror` callback for the `os.walk()` below. CPython's
-        globber (`Lib/glob.py`, `select_recursive_step`) wraps its own
-        internal `scandir()` call in `try: ... except OSError: pass` --
-        so a directory that cannot be scanned (a deny-ACL, an in-flight
-        lock, or any other `PermissionError`/`OSError`) would silently
-        yield NOTHING from that subtree while the rest of the walk (and
-        this function) continues. If any OTHER file for the declared
-        symbol still matched, the snapshot would SUCCEED while silently
-        omitting an entire cache subtree -- the exact "silently
-        under-covers" failure class this module's refusals exist to
-        close (see `snapshot_tick_dataset()`'s own RESIDUAL note for the
-        one narrow, non-Windows sliver of that class which remains open
-        and is disclosed rather than claimed closed). `os.walk()`
-        (unlike `Path.rglob()`) accepts this `onerror` callback for
-        exactly this reason; raising here turns the silent omission into
-        a refusal instead."""
-        raise TickDataUnavailableError(
-            f"a directory under {bases_dir!r} could not be listed while walking "
-            f"it: {error!r} -- refusing to return a snapshot that may silently "
-            "omit files under an unreadable subtree"
-        ) from error
+    # Explicit `os.scandir()` LIFO stack walk, OWNED by this module (SDD
+    # change `tickdata-owned-walk-classification`, design.md section 2)
+    # -- replaces the earlier `os.walk()`-based traversal entirely.
+    #
+    # Every entry is classified from exactly ONE explicit
+    # `entry.stat(follow_symlinks=False)` -- an lstat, which describes
+    # the entry ITSELF and never a symlink's target, so a single call
+    # answers both "is this a link" and "is this a real directory/file".
+    # Classification is a POSITIVE ALLOWLIST, not an enumerated
+    # blocklist: only an ordinary directory (descended into) or an
+    # ordinary regular file (a selection candidate) is accepted, and
+    # EVERY other outcome -- a failed lstat, a Windows reparse tag that is
+    # a NAME SURROGATE, a POSIX symbolic link, or any other entry kind
+    # (FIFO, socket, device node, and any kind nobody anticipated) --
+    # REFUSES. A non-surrogate reparse tag is admitted (see
+    # `_REPARSE_TAG_NAME_SURROGATE_MASK`).
+    # This closes F1: the prior code refused symlinks and junctions and
+    # accepted everything else, which is exactly what a FIFO slips past
+    # -- neither a symlink, nor a junction, nor a directory -- so it was
+    # handed to the streamed hasher below, where a read could block
+    # indefinitely instead of producing a typed refusal. Flipping to
+    # "accept `S_ISDIR` or `S_ISREG`, refuse the rest" makes an unknown
+    # entry kind fail closed BY CONSTRUCTION -- the same
+    # positive-allowlist philosophy `config_gen._ALLOWED_TESTER_INI_KEYS`
+    # and `registry.models.TerminalConfig`'s `extra="forbid"` already
+    # apply elsewhere in this codebase.
+    #
+    # This also closes F2 (the `DT_UNKNOWN` sliver, see
+    # `snapshot_tick_dataset()`'s own docstring): the prior code asked
+    # `os.walk()`'s internal `entry.is_dir()` (which swallows `OSError`
+    # into `False`, routed nowhere) and `Path.is_symlink()`/
+    # `Path.is_junction()` (which do the same). None of those helpers are
+    # consulted anymore -- every entry's kind comes from this module's
+    # own lstat, and a failed lstat is refused rather than silently
+    # treated as "not a directory, not a link, therefore a file".
+    #
+    # An explicit STACK, never recursion: depth under `bases/` is
+    # broker-controlled, so a recursive walk would trade a typed refusal
+    # for an uncatchable `RecursionError` on a sufficiently deep tree.
+    #
+    # A refusal applies WHEREVER the entry sits under `bases/`, not only
+    # inside a directory naming the declared symbol -- the same reason
+    # the symlink rule this replaces already refused anywhere: this
+    # module cannot know what an entry it could not classify (or that
+    # falls outside the allowlist) was hiding, so refusing only under a
+    # symbol-matching parent would leave an unclassifiable entry
+    # elsewhere silently unexamined. On a real MT5 `bases/` tree there is
+    # nothing but directories and regular files, so this costs nothing in
+    # practice and is loud and recoverable when it does fire.
+    #
+    # No cycle guard is needed for a LINKED cycle: every link is refused
+    # before it can be pushed onto the stack, and a hardlinked directory
+    # is not constructible on the filesystems in play. A POSIX bind mount
+    # is a DIFFERENT case, not covered by that reasoning: it is a
+    # linkless, tag-less directory cycle that `S_ISDIR` classifies as an
+    # ordinary directory and pushes just like any other -- the link
+    # refusal above never sees it. Termination there comes from the
+    # lengthening path eventually failing `os.scandir()` with
+    # `ENAMETOOLONG`, itself a typed refusal (caught by the `except
+    # OSError` below) -- not a new gap, since the prior `os.walk()`-based
+    # code hit the exact same wall for the exact same reason.
+    stack: list[Path] = [bases_dir]
+    while stack:
+        current_dir = stack.pop()
+        # `os.scandir()` can raise `OSError` both when the directory is
+        # first OPENED and while its iterator subsequently ADVANCES
+        # (`next()`) -- `list(...)` is materialized INSIDE this `try` so
+        # a failure at either point is caught. This is precisely the
+        # coverage `os.walk()`'s own `onerror` callback used to provide
+        # (a directory that cannot be LISTED -- a deny-ACL, an in-flight
+        # lock, or any other `OSError` -- refuses rather than being
+        # silently omitted, the way `Path.rglob()`'s internal
+        # `try: ... except OSError: pass` around each `scandir()` call
+        # would allow) and it must not be lost in this move to an
+        # explicit walk.
+        try:
+            with os.scandir(current_dir) as raw_entries:
+                entry_list = list(raw_entries)
+        except OSError as exc:
+            raise TickDataUnavailableError(
+                f"directory {current_dir!r} under {bases_dir!r} could not be "
+                f"listed while walking it: {exc!r} -- refusing to return a "
+                "snapshot that may silently omit files under an unreadable "
+                "subtree"
+            ) from exc
 
-    # `followlinks=False` (also this call's own default): a symlinked
-    # SUBDIRECTORY under `bases/` is never DESCENDED into. But
-    # `os.walk(..., followlinks=False)` still LISTS such a directory in
-    # its own `dirnames` -- it simply does not walk into it -- so BOTH
-    # `dirnames` and `filenames` must be checked for a symlink/junction
-    # below, not merely `filenames`: checking only `filenames` would let
-    # an entire symlinked/junctioned subtree be silently excluded from
-    # the fingerprint -- the "silently under-covers" failure class this
-    # module's refusals exist to close (the same defect `Path.is_dir()`
-    # following a symlink transparently would cause).
-    # This is what keeps round 1's FIX 1 (the silently-excluded
-    # symlinked subdirectory) closed under this walk primitive.
-    #
-    # Every entry (directory name AND file name) is refused if it is a
-    # symlink or NTFS junction, checked BEFORE the parent-name filter
-    # below: this module cannot know whether a symlinked/junctioned
-    # directory hides cache files for the declared symbol without
-    # following it, and a symlinked file could point outside the
-    # terminal's own price-cache tree entirely. Refusing on a symlink
-    # that turns out to be irrelevant is an over-strict, loud,
-    # recoverable false positive; silently skipping one that hid the
-    # symbol's own data would be a silent under-cover -- the same
-    # direction the rest of this module already takes.
-    #
-    # `Path.is_symlink()` does NOT report an NTFS junction on Windows --
-    # the platform MT5 actually runs on -- a junction is a reparse point
-    # of a different tag (`IO_REPARSE_TAG_MOUNT_POINT`, not
-    # `IO_REPARSE_TAG_SYMLINK`) -- so `Path.is_junction()` (3.12+) is
-    # checked alongside it.
-    #
-    # Residual, disclosed rather than silently left closed: a HARDLINK
-    # is indistinguishable from an ordinary file at this layer -- there
-    # is no filesystem-independent `Path` predicate for one -- so a
-    # hardlink pointing outside the terminal's own price-cache tree is
-    # NOT detected here.
-    for root, dirnames, filenames in os.walk(
-        bases_dir, topdown=True, onerror=_raise_on_walk_error, followlinks=False
-    ):
-        root_path = Path(root)
-        for dirname in dirnames:
-            candidate_dir = root_path / dirname
-            if candidate_dir.is_symlink() or candidate_dir.is_junction():
+        for entry in entry_list:
+            entry_path = Path(entry.path)
+            try:
+                # `follow_symlinks=False` is an lstat: it describes the
+                # entry ITSELF, never a symlink's target.
+                entry_stat = entry.stat(follow_symlinks=False)
+            except OSError as exc:
                 raise TickDataUnavailableError(
-                    f"{candidate_dir!r} is a symlink or NTFS junction -- refusing "
-                    "to walk or hash it: a symlinked/junctioned directory cannot "
-                    "be descended into without following it, so this module "
-                    "cannot know whether it hides cache files for the declared "
-                    "symbol, and a symlinked file could point outside the "
-                    "terminal's own price-cache tree entirely"
-                )
-        for filename in filenames:
-            candidate = root_path / filename
-            if candidate.is_symlink() or candidate.is_junction():
-                raise TickDataUnavailableError(
-                    f"{candidate!r} is a symlink or NTFS junction -- refusing to "
-                    "walk or hash it: a symlinked/junctioned directory cannot be "
-                    "descended into without following it, so this module cannot "
-                    "know whether it hides cache files for the declared symbol, "
-                    "and a symlinked file could point outside the terminal's own "
-                    "price-cache tree entirely"
-                )
-            if candidate.parent.name.casefold() != symbol_casefold:
+                    f"{entry_path!r} under {bases_dir!r} could not be "
+                    f"classified (lstat failed: {exc!r}) -- refusing rather "
+                    "than silently treating an entry this module could not "
+                    "classify as an ordinary file"
+                ) from exc
+
+            # Refuses on a name-surrogate reparse tag (mount-point
+            # junction, `IO_REPARSE_TAG_SYMLINK` itself) or a POSIX
+            # symbolic link -- the SAME shared rule `bases_dir` itself is
+            # now classified with (FIX 2, Judgment Day round 1), so the
+            # root and this loop can never drift apart on what counts as
+            # a link again. A non-surrogate reparse tag (Windows Server
+            # Data Deduplication, WOF/system compression, a cloud
+            # placeholder) is NOT refused here: see
+            # `_REPARSE_TAG_NAME_SURROGATE_MASK` for why that is the
+            # correct line, not "any non-zero tag".
+            _refuse_if_name_surrogate_or_symlink(entry_path, entry_stat, bases_dir=bases_dir)
+            if stat.S_ISDIR(entry_stat.st_mode):
+                stack.append(entry_path)
                 continue
-            matched.append(candidate)
+            if stat.S_ISREG(entry_stat.st_mode):
+                if entry_path.parent.name.casefold() != symbol_casefold:
+                    continue
+                matched.append(entry_path)
+                continue
+            # Positive allowlist, not an enumerated blocklist: anything
+            # that is neither a directory nor a regular file refuses --
+            # a FIFO, a socket, a device node, or any other kind nobody
+            # anticipated. This is F1 closed: such an entry is never
+            # handed to `_hash_streamed()` below, where a read could
+            # block indefinitely instead of producing a typed refusal.
+            raise TickDataUnavailableError(
+                f"{entry_path!r} under {bases_dir!r} is neither a directory "
+                f"nor a regular file (st_mode={oct(entry_stat.st_mode)}) -- "
+                "refusing to walk or hash it: a FIFO, socket, device node, or "
+                "any other non-regular entry could block indefinitely if "
+                "handed to the streamed hasher instead of being refused"
+            )
 
     if not matched:
         raise TickDataUnavailableError(
