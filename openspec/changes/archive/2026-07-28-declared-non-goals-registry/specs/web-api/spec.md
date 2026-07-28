@@ -27,7 +27,9 @@ resolution: `TrustedHostMiddleware` extracts the host as
 `split(":")[0]`, reducing `[::1]:8000` to `[`, so such an entry can never
 match and would be configuration that does nothing. Requests reaching the
 server by name (`Host: localhost`) pass today regardless of address
-family; it is literal-addressed requests that are rejected.
+family, and so does an IPv4 literal (`Host: 127.0.0.1:8000`, which
+extracts cleanly to a listed value); it is specifically the bracketed
+IPv6 literal that is rejected.
 
 #### Scenario: List endpoints return complete result sets
 
