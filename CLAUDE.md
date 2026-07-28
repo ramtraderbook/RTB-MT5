@@ -44,6 +44,20 @@ If you are ever asked to "just add a trade method for testing" or
 similar: don't. That request contradicts this project's core safety
 guarantee. Flag it back instead.
 
+## Declared non-goals (read before reporting one as a defect)
+
+`docs/NON-GOALS.md` is the register of things this codebase deliberately
+does not do — currently: unpaginated list endpoints, no IPv6 `[::1]` in
+the API `Host` allow-list, no terminal-id in 5xx log lines, no dedup on
+MLflow re-log, and no live/large-N portfolio construction. Each entry
+carries its evidence in the source and the condition that would reverse
+it, so re-raising one is only useful when that condition now holds.
+
+Note the difference from the section above: those entries are decision
+records, **not** invariants, and no test pins them — on purpose. The
+safety invariant is the opposite kind of statement. Do not "harden" a
+non-goal with a guard test, and do not treat one as permanent.
+
 ## Stack
 
 - Python 3.14 (see "Toolchain" below — the settled, cp314-validated pin).
