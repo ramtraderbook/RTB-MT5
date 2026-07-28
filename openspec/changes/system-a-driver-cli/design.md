@@ -21,12 +21,38 @@ A pure composition root mirroring `rtb/mcp/__main__.py`'s discipline: read-only 
 
 ## Data Flow
 
-    argv → logging(stderr) → argparse → db preflight (ro) → registry → terminal
-    → config file parse → guard.approve() ── first side-effect boundary ──
+    argv → logging(stderr) → argparse → db preflight (ro) → registry
+    → guard.approve() ── first side-effect boundary ──
     → db_connect (migrations) → Candidate(get) → Campaign(get_by_row_id)
     → design(get_by_candidate; require status GENERATED + code_sha256)
-    → strategy identity (D4/D3) → artifacts/usage/configs composition
+    → entry-state pre-check (driver._ENTRY_STATES, live read)
+    → config file parse → verify-compare vs persisted canonical config
+    → artifacts composition (is_file preflight) → usage composition (clock)
+    ── first DURABLE WRITE below this line ──
+    → strategy identity (D4/D3, register())
     → run_candidate_pipeline() → PipelineOutcome → one JSON on stdout + exit code
+
+This diagram is pinned by `_PREFLIGHT_STEPS` in
+`backend/tests/test_orchestrator_launcher.py`, which asserts exact list
+equality against the observed call order — so a reorder fails loudly
+rather than silently drifting from this prose.
+
+Two corrections were made here after review, both because the diagram had
+drifted from the implementation it describes:
+
+1. **`config file parse` used to sit BEFORE `guard.approve()`.** It does
+   not and must not: parsing is worthless before the terminal is known to
+   be `research`, and `approve()` is the boundary that refuses a
+   non-`research` terminal before the process opens the operator database
+   at all.
+2. **`strategy identity` used to sit BEFORE `artifacts/usage composition`.**
+   That was the ordering the review flagged as a defect and the code
+   already fixed: `register()` owns its own `BEGIN IMMEDIATE`/`COMMIT`, so
+   placing it ahead of two pure, refusal-capable checks meant a refusal
+   exited `5` — spec-defined as "no side effect occurred" — with a magic
+   number durably allocated. The fix moved the composition steps above the
+   write; this diagram lagged behind, and a maintainer following it would
+   have reintroduced the defect.
 
 `CandidateArtifacts`: `mq5_path`/`ex5_path` = `--workspace-root/<design_id>/Experts/<strategy_id>.{mq5,ex5}` (verification.py:206-217 layout; default root `DEFAULT_WORKSPACE_ROOT`); `code_sha256` from the design row; `symbol`/`period` flags. Existence preflight: `GENERATED` entry requires the `.mq5`; later states require the `.ex5`. `CampaignUsage`: all four count fields from the persisted candidate row (already minted — no `+1`), `elapsed_runtime_seconds` = `now − campaign.created_at_utc` (usage.py timestamp-parse precedent).
 

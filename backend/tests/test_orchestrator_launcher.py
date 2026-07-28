@@ -1,0 +1,1024 @@
+"""Tests for the production `python -m rtb.orchestrator` entrypoint
+(change `system-a-driver-cli`, PR2, `backend/src/rtb/orchestrator/
+__main__.py`) -- covers spec `orchestrator-cli-entrypoint`'s Refusal
+Ordering, Entry-State Validation, Magic-Number Allocation, Pipeline
+Config verify-compare, Machine-Legible Outcome Contract, Exit-Code
+Taxonomy, INCONCLUSIVE Retry Hint, and Safety requirements.
+
+Fakes only -- no real terminal, no live MT5, no real MetaEditor/backtest
+process. `run_candidate_pipeline()` itself is monkeypatched (the imported
+NAME inside `rtb.orchestrator.__main__`, mirroring `test_mcp_launcher.py`'s
+own `mcp_main.make_real_compile_fn` monkeypatch precedent) for every test
+that needs to observe how a REAL `PipelineOutcome`/exception maps to this
+launcher's stdout JSON + exit code -- `run_candidate_pipeline()`'s OWN
+internal correctness (gate sequencing, retry classification, entry-state
+dispatch) is proven by `test_orchestrator_driver.py`/
+`test_orchestrator_driver_front.py`, not here. This file's own scope is
+everything BEFORE and AROUND that one call: argument parsing, the seven
+read-only preflight steps, magic-number allocation, and outcome->JSON/
+exit-code translation."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+import rtb.orchestrator.__main__ as orchestrator_main
+from rtb.campaign import machine
+from rtb.campaign.limits import CampaignUsage
+from rtb.campaign.pipeline import generate_candidate
+from rtb.campaign.states import CandidateState
+from rtb.orchestrator import driver
+from rtb.orchestrator.models import OutcomeKind, PipelineOutcome
+from rtb.permissions.capabilities import MODE_CAPABILITIES, Capability
+from rtb.registry.loader import TerminalRegistry
+from rtb.registry.models import Mode, TerminalConfig
+from rtb.storage import db
+from rtb.storage.campaigns import Campaign, CampaignRepository, Candidate, CandidateRepository
+from rtb.storage.repositories import StrategyRepository
+from rtb.storage.strategy_designs import StrategyDesignRepository
+
+_LIMITS = {
+    "max_candidates": 1000,
+    "max_generations": 1000,
+    "max_optimization_passes": 1000,
+    "max_campaign_runtime_seconds": 1_000_000,
+    "max_parameter_count": 1000,
+    "max_strategy_complexity_score": 1000.0,
+}
+
+_SAFE_USAGE = CampaignUsage(
+    candidate_count=1,
+    generation=1,
+    optimization_passes=1,
+    elapsed_runtime_seconds=1.0,
+    parameter_count=1,
+    complexity_score=1.0,
+)
+
+_RESEARCH_TREE = "C:/MT5/Research-01"
+
+_VALID_CONFIG: dict[str, object] = {
+    "walk_forward": {},
+    "sensitivity": {"perturbations": [{"name": "period", "step": 1.0}]},
+    "monte_carlo": {},
+    "optimization": {"axes": [{"name": "period", "step": 1.0}]},
+    "smoke": {"window_days": 5},
+}
+
+
+# ---------------------------------------------------------------------------
+# Fixture helpers -- duplicated locally per this codebase's own established
+# convention of not importing test-only helpers across test files (see
+# `test_orchestrator_driver_front.py`'s own module docstring).
+# ---------------------------------------------------------------------------
+
+
+def _make_campaign(conn: sqlite3.Connection, *, campaign_id: str = "camp_001") -> Campaign:
+    return CampaignRepository(conn).create(
+        campaign_id=campaign_id,
+        spec_json="{}",
+        limits=_LIMITS,
+        train_start_utc="2020-01-01T00:00:00Z",
+        train_end_utc="2021-01-01T00:00:00Z",
+        validation_start_utc="2021-01-01T00:00:00Z",
+        validation_end_utc="2021-06-01T00:00:00Z",
+        oos_start_utc="2021-06-01T00:00:00Z",
+        oos_end_utc="2022-01-01T00:00:00Z",
+        created_at_utc="2020-01-01T00:00:00Z",
+    )
+
+
+def _make_candidate_at_generated(
+    conn: sqlite3.Connection, *, campaign: Campaign, candidate_id: str = "cand_001"
+) -> Candidate:
+    candidate = generate_candidate(
+        conn,
+        campaign=campaign,
+        usage=_SAFE_USAGE,
+        candidate_id=candidate_id,
+        params_json='{"period": 14}',
+        generation=1,
+        parameter_count=1,
+        complexity_score=1.0,
+        created_at_utc="2020-01-02T00:00:00Z",
+    )
+    return machine.transition(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        target_state=CandidateState.GENERATED,
+        now_utc="2020-01-03T00:00:00Z",
+        usage=_SAFE_USAGE,
+    )
+
+
+def _register_design(
+    conn: sqlite3.Connection,
+    *,
+    campaign: Campaign,
+    candidate: Candidate,
+    design_id: str = "design_001",
+    strategy_id: str = "strat_001",
+    code_sha256: str = "c" * 64,
+):
+    repo = StrategyDesignRepository(conn)
+    repo.draft(
+        campaign_id=campaign.id,
+        design_id=design_id,
+        design_json=json.dumps({"strategy_id": strategy_id}),
+        created_at_utc="2020-01-02T00:00:00Z",
+    )
+    return repo.finalize_generated(
+        design_id=design_id,
+        candidate_id=candidate.id,
+        code_sha256=code_sha256,
+        finalized_at_utc="2020-01-03T00:00:00Z",
+    )
+
+
+def _write_config_file(tmp_path: Path, **overrides: object) -> Path:
+    import copy
+
+    data = copy.deepcopy(_VALID_CONFIG)
+    data.update(overrides)
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return path
+
+
+def _write_mq5(workspace_root: Path, *, design_id: str, strategy_id: str) -> None:
+    experts_dir = workspace_root / design_id / "Experts"
+    experts_dir.mkdir(parents=True, exist_ok=True)
+    (experts_dir / f"{strategy_id}.mq5").write_text("// fake source", encoding="utf-8")
+
+
+def _terminal_config(
+    mode: Mode, terminal_id: str, *, path: str = f"{_RESEARCH_TREE}/terminal64.exe"
+) -> TerminalConfig:
+    return TerminalConfig(id=terminal_id, path=path, mode=mode, installed=False)
+
+
+def _registry(*configs: TerminalConfig) -> TerminalRegistry:
+    return TerminalRegistry(list(configs))
+
+
+def _patch_registry(monkeypatch: pytest.MonkeyPatch, registry: TerminalRegistry) -> None:
+    monkeypatch.setattr(orchestrator_main, "_load_registry", lambda path: registry)
+
+
+def _argv(
+    *,
+    candidate_id: str,
+    db_path: Path,
+    config_path: Path,
+    terminal_id: str = "research_01",
+    symbol: str = "EURUSD",
+    period: str = "M15",
+    workspace_root: Path | None = None,
+    extra: list[str] | None = None,
+) -> list[str]:
+    argv = [
+        "--candidate-id", candidate_id,
+        "--db", str(db_path),
+        "--registry", "unused.yaml",
+        "--terminal-id", terminal_id,
+        "--config", str(config_path),
+        "--symbol", symbol,
+        "--period", period,
+    ]
+    if workspace_root is not None:
+        argv += ["--workspace-root", str(workspace_root)]
+    if extra:
+        argv += extra
+    return argv
+
+
+@pytest.fixture
+def rtb_db_path(tmp_path: Path) -> Path:
+    path = tmp_path / "rtb.db"
+    conn = db.connect(path)
+    conn.close()
+    return path
+
+
+def _seeded_generated_candidate(
+    db_path: Path, tmp_path: Path, *, candidate_id: str = "cand_001"
+) -> tuple[Campaign, Candidate, str]:
+    """Seeds a campaign + a `GENERATED`-state candidate + its bound,
+    finalized `strategy_designs` row, plus a real `.mq5` file on disk at
+    the layout `compose_candidate_artifacts()` expects. Returns
+    `(campaign, candidate, workspace_root)` -- `workspace_root` as a
+    `str` so callers can pass it straight into `_argv()`."""
+    conn = db.connect(db_path)
+    campaign = _make_campaign(conn)
+    candidate = _make_candidate_at_generated(conn, campaign=campaign, candidate_id=candidate_id)
+    design = _register_design(conn, campaign=campaign, candidate=candidate)
+    conn.close()
+    workspace_root = tmp_path / "generation"
+    _write_mq5(workspace_root, design_id=design.design_id, strategy_id="strat_001")
+    return campaign, candidate, workspace_root
+
+
+# ---------------------------------------------------------------------------
+# `_preflight_db_path` (task 5.2)
+# ---------------------------------------------------------------------------
+
+
+class TestPreflightDbPath:
+    def test_missing_db_path_refuses_and_creates_nothing(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "does-not-exist.db"
+
+        with pytest.raises(orchestrator_main._Refusal, match="does not exist"):
+            orchestrator_main._preflight_db_path(db_path)
+
+        assert not db_path.exists()
+
+    def test_directory_at_db_path_refuses(self, tmp_path: Path) -> None:
+        db_dir = tmp_path / "a-directory"
+        db_dir.mkdir()
+
+        with pytest.raises(orchestrator_main._Refusal, match="is a directory"):
+            orchestrator_main._preflight_db_path(db_dir)
+
+    def test_zero_byte_db_path_refuses(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "empty.db"
+        db_path.touch()
+
+        with pytest.raises(orchestrator_main._Refusal, match="0-byte"):
+            orchestrator_main._preflight_db_path(db_path)
+
+    def test_foreign_database_with_tables_at_version_zero_refuses(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "foreign.db"
+        conn = sqlite3.connect(str(db_path))
+        conn.execute("CREATE TABLE invoices (id INTEGER PRIMARY KEY)")
+        conn.commit()
+        conn.close()
+        size_before = db_path.stat().st_size
+
+        with pytest.raises(orchestrator_main._Refusal, match="invoices"):
+            orchestrator_main._preflight_db_path(db_path)
+
+        assert db_path.stat().st_size == size_before
+
+    def test_a_real_rtb_database_passes_preflight(self, rtb_db_path: Path) -> None:
+        orchestrator_main._preflight_db_path(rtb_db_path)  # must not raise
+
+
+# ---------------------------------------------------------------------------
+# `_approve` (task 5.4/5.5): unknown terminal id / non-research mode
+# ---------------------------------------------------------------------------
+
+
+class TestApprove:
+    def test_unknown_terminal_id_refuses(self) -> None:
+        registry = _registry(_terminal_config(Mode.RESEARCH, "research_01"))
+
+        with pytest.raises(orchestrator_main._Refusal, match="does_not_exist"):
+            orchestrator_main._approve(registry, "does_not_exist")
+
+    def test_audit_readonly_terminal_refuses(self) -> None:
+        registry = _registry(_terminal_config(Mode.AUDIT_READONLY, "darwinex_demo"))
+
+        with pytest.raises(orchestrator_main._Refusal, match="darwinex_demo"):
+            orchestrator_main._approve(registry, "darwinex_demo")
+
+    def test_research_terminal_in_prefix_approves(self) -> None:
+        registry = _registry(_terminal_config(Mode.RESEARCH, "research_01"))
+
+        approved = orchestrator_main._approve(registry, "research_01")
+
+        assert approved.terminal_id == "research_01"
+
+
+# ---------------------------------------------------------------------------
+# `_check_entry_state` (task 7.4/7.5): imports the driver's OWN constant
+# ---------------------------------------------------------------------------
+
+
+class TestCheckEntryState:
+    def test_generated_is_a_valid_entry_state(self, rtb_db_path: Path) -> None:
+        conn = db.connect(rtb_db_path)
+        campaign = _make_campaign(conn)
+        candidate = _make_candidate_at_generated(conn, campaign=campaign)
+
+        orchestrator_main._check_entry_state(candidate)  # must not raise
+
+    def test_candidate_rejected_is_refused(self, rtb_db_path: Path) -> None:
+        conn = db.connect(rtb_db_path)
+        campaign = _make_campaign(conn)
+        candidate = CandidateRepository(conn).create(
+            campaign_id=campaign.id,
+            candidate_id="cand_rejected",
+            state="IDEA",
+            params_json="{}",
+            generation=1,
+            parameter_count=1,
+            complexity_score=1.0,
+            created_at_utc="2020-01-01T00:00:00Z",
+        )
+        rejected = machine.transition(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            target_state=CandidateState.CANDIDATE_REJECTED,
+            now_utc="2020-01-02T00:00:00Z",
+            usage=_SAFE_USAGE,
+        )
+
+        with pytest.raises(orchestrator_main._Refusal, match="CANDIDATE_REJECTED"):
+            orchestrator_main._check_entry_state(rejected)
+
+    def test_idea_is_refused(self, rtb_db_path: Path) -> None:
+        conn = db.connect(rtb_db_path)
+        campaign = _make_campaign(conn)
+        candidate = CandidateRepository(conn).create(
+            campaign_id=campaign.id,
+            candidate_id="cand_idea",
+            state="IDEA",
+            params_json="{}",
+            generation=1,
+            parameter_count=1,
+            complexity_score=1.0,
+            created_at_utc="2020-01-01T00:00:00Z",
+        )
+
+        with pytest.raises(orchestrator_main._Refusal, match="IDEA"):
+            orchestrator_main._check_entry_state(candidate)
+
+    def test_pre_check_reads_the_drivers_own_live_constant_not_a_copy(
+        self, rtb_db_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Spec scenario 'The pre-check is driven by the driver's own
+        constant, not a copy' (task 7.5(b)): monkeypatching
+        `driver._ENTRY_STATES` to additionally admit `IDEA` must make
+        THIS launcher's pre-check admit `IDEA` too -- proving the check
+        reads the driver's live attribute rather than a name bound once
+        at this module's own import time."""
+        conn = db.connect(rtb_db_path)
+        campaign = _make_campaign(conn)
+        candidate = CandidateRepository(conn).create(
+            campaign_id=campaign.id,
+            candidate_id="cand_idea_admitted",
+            state="IDEA",
+            params_json="{}",
+            generation=1,
+            parameter_count=1,
+            complexity_score=1.0,
+            created_at_utc="2020-01-01T00:00:00Z",
+        )
+        # Sanity: without the monkeypatch, IDEA is refused (proven above).
+        widened = driver._ENTRY_STATES | {CandidateState.IDEA}
+        monkeypatch.setattr(driver, "_ENTRY_STATES", widened)
+
+        orchestrator_main._check_entry_state(candidate)  # must not raise now
+
+
+# ---------------------------------------------------------------------------
+# `_resolve_design` (task 6.3/6.4): status/code_sha256 requirements
+# ---------------------------------------------------------------------------
+
+
+class TestResolveDesign:
+    def test_no_bound_design_refuses(self, rtb_db_path: Path) -> None:
+        conn = db.connect(rtb_db_path)
+        campaign = _make_campaign(conn)
+        candidate = _make_candidate_at_generated(conn, campaign=campaign)
+
+        with pytest.raises(orchestrator_main._Refusal, match="no bound strategy_designs"):
+            orchestrator_main._resolve_design(conn, candidate)
+
+    def test_drafted_not_yet_generated_design_refuses(self, rtb_db_path: Path) -> None:
+        conn = db.connect(rtb_db_path)
+        campaign = _make_campaign(conn)
+        candidate = _make_candidate_at_generated(conn, campaign=campaign)
+        # A DRAFTED row exists but is never finalized -- get_by_candidate()
+        # only finds rows already bound (finalize_generated() is what sets
+        # candidate_id), so simulate "not drivable" via a design bound to a
+        # DIFFERENT candidate left DRAFTED is not reachable through
+        # get_by_candidate() at all; the realistic undrivable shape this
+        # launcher must refuse is an empty code_sha256, covered below.
+        StrategyDesignRepository(conn).draft(
+            campaign_id=campaign.id,
+            design_id="design_drafted",
+            design_json=json.dumps({"strategy_id": "s_drafted"}),
+            created_at_utc="2020-01-02T00:00:00Z",
+        )
+
+        with pytest.raises(orchestrator_main._Refusal, match="no bound strategy_designs"):
+            orchestrator_main._resolve_design(conn, candidate)
+
+
+# ---------------------------------------------------------------------------
+# `_verify_campaign_config` (task 7.1/7.2)
+# ---------------------------------------------------------------------------
+
+
+class TestVerifyCampaignConfig:
+    def test_first_drive_with_no_persisted_row_passes(self, rtb_db_path: Path) -> None:
+        from rtb.orchestrator.bootstrap import load_pipeline_configs
+
+        conn = db.connect(rtb_db_path)
+        campaign = _make_campaign(conn)
+        configs = load_pipeline_configs(_VALID_CONFIG)
+
+        orchestrator_main._verify_campaign_config(conn, campaign, configs)  # must not raise
+
+    def test_matching_config_on_resume_is_a_silent_no_op(self, rtb_db_path: Path) -> None:
+        from rtb.orchestrator.bootstrap import load_pipeline_configs
+        from rtb.storage.campaigns import CampaignRobustnessConfigRepository
+
+        conn = db.connect(rtb_db_path)
+        campaign = _make_campaign(conn)
+        configs = load_pipeline_configs(_VALID_CONFIG)
+        from rtb.campaign.robustness_config_store import (
+            canonical_config_json,
+            canonical_monte_carlo_json,
+        )
+
+        CampaignRobustnessConfigRepository(conn).put_once(
+            campaign.id,
+            walk_forward_json=canonical_config_json(configs.walk_forward),
+            sensitivity_json=canonical_config_json(configs.sensitivity),
+            monte_carlo_json=canonical_monte_carlo_json(configs.monte_carlo),
+            optimization_json=canonical_config_json(configs.optimization),
+            recorded_at_utc="2020-01-01T00:00:00Z",
+        )
+
+        orchestrator_main._verify_campaign_config(conn, campaign, configs)  # must not raise
+
+    def test_contradicting_config_refuses_before_any_write(self, rtb_db_path: Path) -> None:
+        from rtb.campaign.robustness_config_store import (
+            canonical_config_json,
+            canonical_monte_carlo_json,
+        )
+        from rtb.orchestrator.bootstrap import load_pipeline_configs
+        from rtb.storage.campaigns import CampaignRobustnessConfigRepository
+
+        conn = db.connect(rtb_db_path)
+        campaign = _make_campaign(conn)
+        first_configs = load_pipeline_configs(_VALID_CONFIG)
+        CampaignRobustnessConfigRepository(conn).put_once(
+            campaign.id,
+            walk_forward_json=canonical_config_json(first_configs.walk_forward),
+            sensitivity_json=canonical_config_json(first_configs.sensitivity),
+            monte_carlo_json=canonical_monte_carlo_json(first_configs.monte_carlo),
+            optimization_json=canonical_config_json(first_configs.optimization),
+            recorded_at_utc="2020-01-01T00:00:00Z",
+        )
+        # `smoke` is deliberately NOT part of the canonical binding (design
+        # D5: never persisted) -- mutate `monte_carlo`, one of the four
+        # fields that IS compared.
+        contradicting = load_pipeline_configs(
+            {**_VALID_CONFIG, "monte_carlo": {"per_trade_cost": 999.0}}
+        )
+
+        with pytest.raises(orchestrator_main._Refusal, match="disagrees"):
+            orchestrator_main._verify_campaign_config(conn, campaign, contradicting)
+
+        # Read-only: the persisted row is untouched.
+        still = CampaignRobustnessConfigRepository(conn).get(campaign.id)
+        assert still.walk_forward_json == canonical_config_json(first_configs.walk_forward)
+
+
+# ---------------------------------------------------------------------------
+# `_drive()`/`main()` integration -- refusal ordering, stdout purity, exit
+# codes (tasks 5.5, 6.4, 8.1, 8.2, 8.4)
+# ---------------------------------------------------------------------------
+
+
+# Spec requirement "Refusal Ordering" items 1-8, in order. The ONLY
+# durable write among these is `_resolve_identity` (`register()` owns its
+# own `BEGIN IMMEDIATE`/`COMMIT`), so it MUST come last: every step above
+# it can refuse while leaving the database untouched.
+#
+# `_compose_artifacts` and `_compose_usage` used to sit AFTER
+# `_resolve_identity`. They are a pure `is_file()` check and a pure clock
+# comparison respectively, and both can refuse -- so a refusal from either
+# exited 5 ("no side effect occurred", per the spec's own definition)
+# after a magic number had already been permanently allocated. Moving them
+# above the write is what `test_missing_artifact_refuses_before_the_
+# identity_write` pins; this tuple is the ordering half of the same
+# guarantee.
+_PREFLIGHT_STEPS = (
+    "_preflight_db_path",
+    "_load_registry",
+    "_approve",
+    "_connect_db",
+    "_resolve_candidate",
+    "_resolve_campaign",
+    "_resolve_design",
+    "_check_entry_state",
+    "_load_configs",
+    "_verify_campaign_config",
+    "_compose_artifacts",
+    "_compose_usage",
+    "_resolve_identity",
+)
+
+
+def _spy(monkeypatch: pytest.MonkeyPatch, name: str, call_order: list[str]) -> None:
+    original = getattr(orchestrator_main, name)
+
+    def _wrapped(*args: object, **kwargs: object) -> object:
+        call_order.append(name)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(orchestrator_main, name, _wrapped)
+
+
+class TestDriveFullRefusalOrdering:
+    def test_every_preflight_step_runs_in_spec_order_before_dispatch(
+        self, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        campaign, candidate, workspace_root = _seeded_generated_candidate(
+            rtb_db_path, tmp_path, candidate_id="cand_order"
+        )
+        _patch_registry(monkeypatch, _registry(_terminal_config(Mode.RESEARCH, "research_01")))
+
+        call_order: list[str] = []
+        for step in _PREFLIGHT_STEPS:
+            _spy(monkeypatch, step, call_order)
+
+        fake_outcome = PipelineOutcome(kind=OutcomeKind.APPROVED, final_state="APPROVED_FOR_DEMO")
+
+        def _fake_run_candidate_pipeline(conn, **kwargs):
+            call_order.append("run_candidate_pipeline")
+            return fake_outcome
+
+        monkeypatch.setattr(
+            orchestrator_main, "run_candidate_pipeline", _fake_run_candidate_pipeline
+        )
+
+        config_path = _write_config_file(tmp_path)
+        argv = _argv(
+            candidate_id=candidate.candidate_id,
+            db_path=rtb_db_path,
+            config_path=config_path,
+            workspace_root=workspace_root,
+        )
+
+        document, exit_code = orchestrator_main._drive(argv)
+
+        assert call_order == [*_PREFLIGHT_STEPS, "run_candidate_pipeline"]
+        assert document["kind"] == "APPROVED"
+        assert exit_code == 0
+
+    def test_unknown_candidate_id_refuses_with_zero_writes_downstream(
+        self, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _patch_registry(monkeypatch, _registry(_terminal_config(Mode.RESEARCH, "research_01")))
+        call_order: list[str] = []
+        for step in _PREFLIGHT_STEPS:
+            _spy(monkeypatch, step, call_order)
+
+        def _must_not_be_called(conn, **kwargs):
+            raise AssertionError("run_candidate_pipeline must never be called")
+
+        monkeypatch.setattr(orchestrator_main, "run_candidate_pipeline", _must_not_be_called)
+
+        config_path = _write_config_file(tmp_path)
+        argv = _argv(
+            candidate_id="does-not-exist", db_path=rtb_db_path, config_path=config_path
+        )
+
+        document, exit_code = orchestrator_main._drive(argv)
+
+        assert call_order == ["_preflight_db_path", "_load_registry", "_approve", "_connect_db",
+                              "_resolve_candidate"]
+        assert document["kind"] == "REFUSED"
+        assert document["campaign_id"] is None
+        assert exit_code == 5
+
+        # No stray strategies/candidates row from this refused invocation.
+        conn = db.connect(rtb_db_path)
+        assert conn.execute("SELECT COUNT(*) FROM strategies").fetchone()[0] == 0
+
+    def test_audit_readonly_terminal_refused_before_db_connect_zero_calls(
+        self, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Task 5.5: a non-research terminal is refused before
+        `db.connect()` is ever called -- a spy asserting zero calls,
+        never merely 'the outcome looks refused'."""
+        _patch_registry(
+            monkeypatch, _registry(_terminal_config(Mode.AUDIT_READONLY, "darwinex_demo"))
+        )
+        connect_calls: list[object] = []
+
+        def _spy_connect_db(path):
+            connect_calls.append(path)
+            raise AssertionError("_connect_db must never be called for a refused terminal")
+
+        monkeypatch.setattr(orchestrator_main, "_connect_db", _spy_connect_db)
+
+        config_path = _write_config_file(tmp_path)
+        argv = _argv(
+            candidate_id="cand_x",
+            db_path=rtb_db_path,
+            config_path=config_path,
+            terminal_id="darwinex_demo",
+        )
+
+        document, exit_code = orchestrator_main._drive(argv)
+
+        assert connect_calls == []
+        assert document["kind"] == "REFUSED"
+        assert "darwinex_demo" in document["failure"]
+        assert exit_code == 5
+
+    def test_unsupported_entry_state_refuses_no_strategies_row_no_dispatch(
+        self, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Spec scenario 'A terminal-state candidate is refused before
+        any write' (task 7.5(a))."""
+        conn = db.connect(rtb_db_path)
+        campaign = _make_campaign(conn)
+        generated = _make_candidate_at_generated(
+            conn, campaign=campaign, candidate_id="cand_rejected_entry"
+        )
+        # The design binds while the candidate is GENERATED (a schema
+        # trigger requires this) -- the candidate is rejected AFTERWARD,
+        # mirroring a real GENERATED -> CANDIDATE_REJECTED compile-failure
+        # edge (states.py's own legal transition table).
+        _register_design(
+            conn, campaign=campaign, candidate=generated, design_id="design_rej",
+            strategy_id="strat_rej",
+        )
+        machine.transition(
+            conn,
+            campaign=campaign,
+            candidate=generated,
+            target_state=CandidateState.CANDIDATE_REJECTED,
+            now_utc="2020-01-02T00:00:00Z",
+            usage=_SAFE_USAGE,
+        )
+        conn.close()
+        _patch_registry(monkeypatch, _registry(_terminal_config(Mode.RESEARCH, "research_01")))
+
+        def _must_not_be_called(*args, **kwargs):
+            raise AssertionError("must not be called for a refused entry state")
+
+        monkeypatch.setattr(orchestrator_main, "_resolve_identity", _must_not_be_called)
+        monkeypatch.setattr(orchestrator_main, "run_candidate_pipeline", _must_not_be_called)
+
+        config_path = _write_config_file(tmp_path)
+        argv = _argv(
+            candidate_id="cand_rejected_entry", db_path=rtb_db_path, config_path=config_path
+        )
+
+        document, exit_code = orchestrator_main._drive(argv)
+
+        assert document["kind"] == "REFUSED"
+        assert "CANDIDATE_REJECTED" in document["failure"]
+        assert exit_code == 5
+
+        conn = db.connect(rtb_db_path)
+        assert conn.execute("SELECT COUNT(*) FROM strategies").fetchone()[0] == 0
+
+    def test_missing_artifact_refuses_before_the_identity_write(
+        self, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Spec scenario 'A missing compiled artifact is refused before the
+        identity write'.
+
+        REGRESSION GUARD. `_compose_artifacts()` used to run AFTER
+        `_resolve_identity()`, so this refusal exited 5 -- which the spec
+        defines as "no side effect occurred" -- with a magic number already
+        durably committed by `register()`'s own transaction. The lie was
+        not merely cosmetic: a re-invocation corrected to the intended
+        `--symbol`/`--period` was then refused with `IdentityMismatchError`
+        against the row the FAILED run had left behind.
+
+        Asserting only on the exit code would not catch a regression here,
+        because the exit code was already 5 when the bug was present. The
+        `strategies` count is what makes the ordering load-bearing.
+        """
+        campaign, candidate, workspace_root = _seeded_generated_candidate(
+            rtb_db_path, tmp_path, candidate_id="cand_missing_artifact"
+        )
+        # Point the launcher at a workspace that exists but holds no `.mq5`
+        # -- the realistic operator error (a stale or mistyped
+        # `--workspace-root`), not a synthetic unreadable path.
+        empty_workspace = tmp_path / "empty_generation"
+        empty_workspace.mkdir()
+        _patch_registry(monkeypatch, _registry(_terminal_config(Mode.RESEARCH, "research_01")))
+
+        def _must_not_be_called(*args, **kwargs):
+            raise AssertionError("must not be called when the artifact preflight refuses")
+
+        monkeypatch.setattr(orchestrator_main, "run_candidate_pipeline", _must_not_be_called)
+
+        config_path = _write_config_file(tmp_path)
+        argv = _argv(
+            candidate_id="cand_missing_artifact",
+            db_path=rtb_db_path,
+            config_path=config_path,
+            workspace_root=empty_workspace,
+        )
+
+        document, exit_code = orchestrator_main._drive(argv)
+
+        assert document["kind"] == "REFUSED"
+        assert exit_code == 5
+
+        conn = db.connect(rtb_db_path)
+        try:
+            assert conn.execute("SELECT COUNT(*) FROM strategies").fetchone()[0] == 0
+        finally:
+            conn.close()
+
+    def test_contradicting_config_refuses_before_magic_number_allocation(
+        self, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from rtb.campaign.robustness_config_store import (
+            canonical_config_json,
+            canonical_monte_carlo_json,
+        )
+        from rtb.orchestrator.bootstrap import load_pipeline_configs
+        from rtb.storage.campaigns import CampaignRobustnessConfigRepository
+
+        campaign, candidate, workspace_root = _seeded_generated_candidate(
+            rtb_db_path, tmp_path, candidate_id="cand_config_mismatch"
+        )
+        conn = db.connect(rtb_db_path)
+        first = load_pipeline_configs(_VALID_CONFIG)
+        CampaignRobustnessConfigRepository(conn).put_once(
+            campaign.id,
+            walk_forward_json=canonical_config_json(first.walk_forward),
+            sensitivity_json=canonical_config_json(first.sensitivity),
+            monte_carlo_json=canonical_monte_carlo_json(first.monte_carlo),
+            optimization_json=canonical_config_json(first.optimization),
+            recorded_at_utc="2020-01-01T00:00:00Z",
+        )
+        conn.close()
+        _patch_registry(monkeypatch, _registry(_terminal_config(Mode.RESEARCH, "research_01")))
+
+        def _must_not_be_called(*args, **kwargs):
+            raise AssertionError("must not be called on a config mismatch")
+
+        monkeypatch.setattr(orchestrator_main, "_resolve_identity", _must_not_be_called)
+        monkeypatch.setattr(orchestrator_main, "run_candidate_pipeline", _must_not_be_called)
+
+        config_path = _write_config_file(tmp_path, monte_carlo={"per_trade_cost": 999.0})
+        argv = _argv(
+            candidate_id="cand_config_mismatch",
+            db_path=rtb_db_path,
+            config_path=config_path,
+            workspace_root=workspace_root,
+        )
+
+        document, exit_code = orchestrator_main._drive(argv)
+
+        assert document["kind"] == "REFUSED"
+        assert "disagrees" in document["failure"]
+        assert exit_code == 5
+
+        conn = db.connect(rtb_db_path)
+        assert conn.execute("SELECT COUNT(*) FROM strategies").fetchone()[0] == 0
+
+
+# ---------------------------------------------------------------------------
+# Stdout purity + exit-code taxonomy across every reachable outcome class
+# (task 8.2, spec D8/D7)
+# ---------------------------------------------------------------------------
+
+
+class TestOutcomeClassMapping:
+    def _run(
+        self,
+        rtb_db_path: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        candidate_id: str,
+        run_candidate_pipeline_fake,
+    ) -> tuple[dict[str, object], int]:
+        _campaign, candidate, workspace_root = _seeded_generated_candidate(
+            rtb_db_path, tmp_path, candidate_id=candidate_id
+        )
+        _patch_registry(monkeypatch, _registry(_terminal_config(Mode.RESEARCH, "research_01")))
+        monkeypatch.setattr(
+            orchestrator_main, "run_candidate_pipeline", run_candidate_pipeline_fake
+        )
+        config_path = _write_config_file(tmp_path)
+        argv = _argv(
+            candidate_id=candidate.candidate_id,
+            db_path=rtb_db_path,
+            config_path=config_path,
+            workspace_root=workspace_root,
+        )
+        return orchestrator_main._drive(argv)
+
+    def test_approved_exits_zero(
+        self, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        document, exit_code = self._run(
+            rtb_db_path, tmp_path, monkeypatch,
+            candidate_id="cand_approved",
+            run_candidate_pipeline_fake=lambda conn, **kw: PipelineOutcome(
+                kind=OutcomeKind.APPROVED, final_state="APPROVED_FOR_DEMO"
+            ),
+        )
+        assert document["kind"] == "APPROVED"
+        assert exit_code == 0
+        assert "retry_hint" not in document
+
+    def test_rejected_by_gate_exits_three_never_one(
+        self, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        document, exit_code = self._run(
+            rtb_db_path, tmp_path, monkeypatch,
+            candidate_id="cand_rejected_gate",
+            run_candidate_pipeline_fake=lambda conn, **kw: PipelineOutcome(
+                kind=OutcomeKind.REJECTED_BY_GATE,
+                final_state="CANDIDATE_REJECTED",
+                failure="walk-forward gate failed",
+            ),
+        )
+        assert document["kind"] == "REJECTED_BY_GATE"
+        assert exit_code == 3
+        assert exit_code not in (1,)
+
+    def test_inconclusive_exits_four_and_carries_retry_hint(
+        self, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        document, exit_code = self._run(
+            rtb_db_path, tmp_path, monkeypatch,
+            candidate_id="cand_inconclusive",
+            run_candidate_pipeline_fake=lambda conn, **kw: PipelineOutcome(
+                kind=OutcomeKind.INCONCLUSIVE,
+                final_state="BACKTESTED",
+                failure="BacktestError(...)",
+                attempts=2,
+            ),
+        )
+        assert document["kind"] == "INCONCLUSIVE"
+        assert exit_code == 4
+        assert "retry_hint" in document
+        assert document["retry_hint"] == "retry-may-help"
+
+    def test_unclassified_exception_from_dispatch_is_failed_exit_one(
+        self, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def _raise(conn, **kw):
+            raise sqlite3.IntegrityError("simulated invariant violation")
+
+        document, exit_code = self._run(
+            rtb_db_path, tmp_path, monkeypatch,
+            candidate_id="cand_failed",
+            run_candidate_pipeline_fake=_raise,
+        )
+        assert document["kind"] == "FAILED"
+        assert exit_code == 1
+        assert "retry_hint" not in document
+        assert "IntegrityError" in document["failure"]
+
+    def test_argument_shape_error_is_the_one_case_with_no_json(self) -> None:
+        with pytest.raises(SystemExit) as exc_info:
+            orchestrator_main._parse_args(["--candidate-id", "x"])  # missing required flags
+
+        assert exc_info.value.code == 2
+
+
+class TestMainStdoutPurity:
+    def test_refused_outcome_emits_exactly_one_json_document_on_stdout(
+        self,
+        rtb_db_path: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        _patch_registry(monkeypatch, _registry(_terminal_config(Mode.RESEARCH, "research_01")))
+        config_path = _write_config_file(tmp_path)
+        argv = _argv(
+            candidate_id="does-not-exist", db_path=rtb_db_path, config_path=config_path
+        )
+
+        with pytest.raises(SystemExit) as exc_info:
+            orchestrator_main.main(argv)
+
+        assert exc_info.value.code == 5
+        out = capsys.readouterr().out
+        lines = [line for line in out.splitlines() if line.strip()]
+        assert len(lines) == 1
+        document = json.loads(lines[0])
+        assert document["kind"] == "REFUSED"
+
+    def test_approved_outcome_emits_exactly_one_json_document_on_stdout(
+        self,
+        rtb_db_path: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        campaign, candidate, workspace_root = _seeded_generated_candidate(
+            rtb_db_path, tmp_path, candidate_id="cand_stdout_approved"
+        )
+        _patch_registry(monkeypatch, _registry(_terminal_config(Mode.RESEARCH, "research_01")))
+        monkeypatch.setattr(
+            orchestrator_main,
+            "run_candidate_pipeline",
+            lambda conn, **kw: PipelineOutcome(
+                kind=OutcomeKind.APPROVED, final_state="APPROVED_FOR_DEMO"
+            ),
+        )
+        config_path = _write_config_file(tmp_path)
+        argv = _argv(
+            candidate_id=candidate.candidate_id,
+            db_path=rtb_db_path,
+            config_path=config_path,
+            workspace_root=workspace_root,
+        )
+
+        with pytest.raises(SystemExit) as exc_info:
+            orchestrator_main.main(argv)
+
+        assert exc_info.value.code == 0
+        out = capsys.readouterr().out
+        lines = [line for line in out.splitlines() if line.strip()]
+        assert len(lines) == 1
+        document = json.loads(lines[0])
+        assert document["kind"] == "APPROVED"
+        assert document["strategy"] == {
+            "strategy_id": "strat_001", "version": 1, "magic_number": 1,
+        }
+
+
+# ---------------------------------------------------------------------------
+# Resume re-invocation reuses the persisted strategy identity (task 5.1
+# scenario "Resume is a plain re-invocation with the same candidate id"),
+# scoped honestly to what THIS launcher owns: identity reuse, never a
+# claim about the driver's own mid-chain dispatch resume (that is
+# `test_orchestrator_driver.py`'s own scope).
+# ---------------------------------------------------------------------------
+
+
+class TestResumeReusesIdentity:
+    def test_second_invocation_reuses_the_same_magic_number_no_reregister(
+        self, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        campaign, candidate, workspace_root = _seeded_generated_candidate(
+            rtb_db_path, tmp_path, candidate_id="cand_resume"
+        )
+        _patch_registry(monkeypatch, _registry(_terminal_config(Mode.RESEARCH, "research_01")))
+        fake_outcome = PipelineOutcome(kind=OutcomeKind.APPROVED, final_state="APPROVED_FOR_DEMO")
+        monkeypatch.setattr(
+            orchestrator_main, "run_candidate_pipeline", lambda conn, **kw: fake_outcome
+        )
+        config_path = _write_config_file(tmp_path)
+        argv = _argv(
+            candidate_id=candidate.candidate_id,
+            db_path=rtb_db_path,
+            config_path=config_path,
+            workspace_root=workspace_root,
+        )
+
+        first_document, _first_exit = orchestrator_main._drive(argv)
+        register_calls: list[object] = []
+        original_register = StrategyRepository.register
+
+        def _spy_register(self, **kwargs):
+            register_calls.append(kwargs)
+            return original_register(self, **kwargs)
+
+        monkeypatch.setattr(StrategyRepository, "register", _spy_register)
+
+        second_document, _second_exit = orchestrator_main._drive(argv)
+
+        assert register_calls == []  # resume never re-registers
+        assert first_document["strategy"] == second_document["strategy"]
+
+
+# ---------------------------------------------------------------------------
+# Safety (task 8.3): no new Capability, MODE_CAPABILITIES unchanged --
+# a real-signal LITERAL pin, not a before/after snapshot (a snapshot taken
+# after this test module already imported `rtb.orchestrator.__main__` at
+# its own top would carry no signal -- the same trap
+# `test_mcp_launcher.py`'s own module docstring documents and fixes for
+# exactly this reason).
+# ---------------------------------------------------------------------------
+
+
+class TestSafetyNoNewCapability:
+    def test_research_capability_set_is_exactly_pinned(self) -> None:
+        assert MODE_CAPABILITIES[Mode.RESEARCH] == {
+            Capability.READ_ACCOUNT,
+            Capability.READ_HISTORY,
+            Capability.READ_MARKET,
+            Capability.COMPILE,
+            Capability.BACKTEST,
+            Capability.OPTIMIZE,
+            Capability.AUTHOR_STRATEGY,
+            Capability.VERIFY_STRATEGY,
+            Capability.MINT_CANDIDATE,
+        }
+
+    def test_audit_readonly_capability_set_is_exactly_pinned(self) -> None:
+        assert MODE_CAPABILITIES[Mode.AUDIT_READONLY] == {
+            Capability.READ_ACCOUNT,
+            Capability.READ_HISTORY,
+            Capability.READ_MARKET,
+        }

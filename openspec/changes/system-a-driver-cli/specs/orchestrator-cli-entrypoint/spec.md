@@ -74,10 +74,31 @@ its bare `KeyError` into an operator-facing exit) and its owning campaign
 (read-only); (6) validating the candidate's persisted entry state against
 the driver's own supported entry-state contract; (7) canonicalizing and
 verify-comparing the supplied `--config` file against the campaign's
-already-persisted canonical robustness config, if one exists. Only after
-all of the above MAY the launcher perform its first write (magic-number
-registration, see the dedicated requirement below), and only after that
-MAY it call `run_candidate_pipeline()`.
+already-persisted canonical robustness config, if one exists; (8)
+composing `CandidateArtifacts`, whose artifact-existence preflight is a
+pure `is_file()` check, and `CampaignUsage`, whose elapsed-runtime
+derivation is a pure clock comparison — both can REFUSE and both are
+knowable with no side effect. Only after all of the above MAY the
+launcher perform its first write (magic-number registration, see the
+dedicated requirement below), and only after that MAY it call
+`run_candidate_pipeline()`.
+
+**Step 8 was added after review.** The launcher originally composed
+artifacts and usage AFTER magic-number registration, so a first drive
+with a wrong `--workspace-root` or a missing `.mq5` exited `5` —
+documented right here as "no side effect occurred" — with a magic number
+already durably committed. The exit code lied about what the process left
+behind. This is the same defect class the entry-state pre-check (step 6)
+exists to prevent, and the ordering rule above is only meaningful if
+EVERY refusal that can be detected without a write is actually placed
+before one.
+
+#### Scenario: A missing compiled artifact is refused before the identity write
+
+- GIVEN a first drive whose `--workspace-root` does not contain the candidate's `.mq5`
+- WHEN the launcher composes `CandidateArtifacts` and its existence preflight fails
+- THEN it exits `5` with one stdout JSON document naming the missing artifact
+- AND the `strategies` table contains no row for this candidate's identity, so a corrected re-invocation can still register its intended `(strategy_id, version)` without an `IdentityMismatchError` or a version bump
 
 #### Scenario: An unknown --candidate-id is refused before any write
 
@@ -148,11 +169,24 @@ binding.
 (`rtb.flow.minting.mint_generated_candidate()` creates only the
 `candidates` row, with `lineage_strategy_id=None`; a `strategies` row is
 registered separately, via `StrategyRepository.register()`). The launcher
-MUST therefore own allocation: `--strategy-id` and `--strategy-version`
-MUST be required on every invocation (they are the lookup key into
-`strategies`); `--magic-number` MUST be optional. When no `strategies`
-row exists yet for `(strategy_id, version)`: if `--magic-number` is
-omitted, the launcher MUST derive a value that does not currently exist
+MUST therefore own allocation.
+
+**Corrected during apply.** This requirement previously stated that
+`--strategy-id` MUST be a required flag alongside `--strategy-version`.
+That was wrong and the implementation deliberately diverges: `strategy_id`
+MUST instead be DERIVED from the resolved candidate's own bound
+`strategy_designs.design_json` (`StrategyDesign.strategy_id`). The
+candidate→design binding already exists in the database, so requiring the
+operator to restate it would reintroduce exactly the mismatch channel the
+database already answers — the same reasoning that governs the
+`get_by_candidate()` lookup rather than a `--design-id` flag. Only
+`--strategy-version` remains a flag (defaulting to `1`), because a
+version is a genuine operator choice the database cannot infer.
+`--magic-number` MUST be optional.
+
+When no `strategies` row exists yet for `(strategy_id, version)`: if
+`--magic-number` is omitted, the launcher MUST derive a value that does
+not currently exist
 anywhere in `strategies.magic_number` and register it; if
 `--magic-number` is supplied, the launcher MUST use it, refusing before
 any write if it already exists. When a `strategies` row already exists
@@ -249,13 +283,29 @@ invocation that reaches a determinate outcome MUST write EXACTLY one JSON
 document to stdout, and stdout MUST carry nothing else — every
 diagnostic, progress, or startup message MUST go to stderr only,
 mirroring `python -m rtb.mcp`'s own stdout-is-protocol / stderr-is-log
-discipline. The JSON document's fields MUST be exactly
-`PipelineOutcome`'s own fields, serialized directly: `kind` (one of the
-`OutcomeKind` string values `"APPROVED"`, `"REJECTED_BY_GATE"`,
-`"INCONCLUSIVE"`), `final_state` (string, the candidate's terminal or
-last-observed `CandidateState` value), `oos_backtest_id` (integer or
-`null`), `stopped_at` (string or `null`), `failure` (string or `null`),
-`attempts` (integer). EVERY reachable outcome class — including a
+discipline.
+
+**Corrected during verify.** This requirement previously said the fields
+MUST be "exactly `PipelineOutcome`'s own fields", listing six. That
+sentence predates the decision that refusals and failures also emit a
+document, and it is not satisfiable alongside it: `REFUSED` and `FAILED`
+are launcher-level outcome kinds that are not `OutcomeKind` members at
+all, and a refusal that never reached the driver has no `PipelineOutcome`
+to serialize. The document's fields are therefore a LAUNCHER-owned
+superset, not a mirror of the driver's dataclass.
+
+The document MUST carry: `kind` (one of `"APPROVED"`,
+`"REJECTED_BY_GATE"`, `"INCONCLUSIVE"`, `"REFUSED"`, `"FAILED"`),
+`exit_code` (integer, matching the process's own exit status),
+`candidate_id`, `campaign_id`, `final_state`, `stopped_at`, `failure`,
+`attempts`, `oos_backtest_id`, and `strategy` (an object of
+`strategy_id`/`version`/`magic_number`, or `null`). Each is `null` where
+inapplicable to the outcome class, so the document's shape is stable and
+a consumer may index any of them unconditionally. `retry_hint` is the
+sole CONDITIONAL key — present only when `kind` is `"INCONCLUSIVE"`,
+omitted entirely otherwise.
+
+EVERY reachable outcome class — including a
 refusal before `run_candidate_pipeline()` is ever called and a genuine
 unclassified failure — MUST emit exactly one JSON document on stdout,
 carrying at minimum a `kind` discriminator and a human-readable `failure`
@@ -295,10 +345,16 @@ defined by this change (no exit-code convention for this process existed
 before it): `0` for `OutcomeKind.APPROVED`; `1` for a genuine,
 unclassified failure — any exception `run_candidate_pipeline()` itself
 propagates unchanged per its own documented failure model (a
-`CampaignError` guard refusal, `TypeError`, `ValueError`,
-`sqlite3.IntegrityError`, or a launcher-side allocation retry
-exhaustion), i.e. anything that is neither a clean `PipelineOutcome` nor
-a preflight refusal; `2` for an argument-shape error, reusing argparse's
+`CampaignError` guard refusal, `TypeError`, `ValueError`, or
+`sqlite3.IntegrityError`), i.e. anything that is neither a clean
+`PipelineOutcome` nor a preflight refusal. **This enumeration previously
+also listed "a launcher-side allocation retry exhaustion", which
+contradicted the exit-`5` enumeration below and the implementation.
+Corrected: `MagicNumberAllocationExhaustedError` is a REFUSAL and exits
+`5`.** An operator consulting this requirement must be able to determine
+one code per condition; a self-contradicting taxonomy is worse than an
+inconvenient one, because the machine operator branches on it. `2` for an
+argument-shape error, reusing argparse's
 own existing `parser.error()` convention (`SystemExit(2)`) rather than
 inventing a new value for a case Python's own tooling already
 standardizes; `3` for `OutcomeKind.REJECTED_BY_GATE` — explicitly a
