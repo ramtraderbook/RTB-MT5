@@ -78,7 +78,7 @@ import json
 import logging
 import os
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -103,9 +103,13 @@ from rtb.campaign.walk_forward_gate import (
     evaluate_walk_forward_gate,
     walk_forward_criterion_from_config,
 )
-from rtb.optimization.grid import generate_optimization_grid
+from rtb.optimization.grid import OptimizationGridError, generate_optimization_grid
 from rtb.optimization.runner import run_optimization
-from rtb.orchestrator.errors import InputBindingError, UnsupportedEntryStateError
+from rtb.orchestrator.errors import (
+    InputBindingError,
+    UnsupportedEntryStateError,
+    UnusableRobustnessConfigError,
+)
 from rtb.orchestrator.models import (
     NONRETRYABLE_INCONCLUSIVE,
     RETRYABLE,
@@ -119,6 +123,7 @@ from rtb.orchestrator.models import (
 )
 from rtb.robustness.engine import run_monte_carlo
 from rtb.robustness.input import derive_seed, extract_pnl_series
+from rtb.sensitivity.errors import GridSpecError
 from rtb.sensitivity.grid import generate_perturbation_grid
 from rtb.sensitivity.runner import run_sensitivity
 from rtb.storage.campaigns import (
@@ -146,7 +151,7 @@ from rtb.tester.tickdata import (
 from rtb.walkforward.folds import generate_fold_windows, parse_utc_date
 from rtb.walkforward.runner import run_walk_forward
 
-__all__ = ["run_candidate_pipeline"]
+__all__ = ["run_candidate_pipeline", "verify_robustness_config_usable"]
 
 _ENTRY_STATES: frozenset[CandidateState] = frozenset(
     {
@@ -169,6 +174,50 @@ now input-bind for the compile + smoke-test front. `IDEA` still carries
 no evidence to input-bind (generation truthing is out of scope, a
 future generation orchestrator's job); `APPROVED_FOR_DEMO`/
 `CANDIDATE_REJECTED` are already terminal."""
+
+_OPTIMIZATION_TRAVERSING_ENTRY_STATES: frozenset[CandidateState] = frozenset(
+    {
+        CandidateState.GENERATED,
+        CandidateState.COMPILED,
+        CandidateState.SMOKE_TEST_PASSED,
+        CandidateState.BACKTESTED,
+    }
+)
+"""The entry states from which the dispatch loop below still has to
+traverse the `BACKTESTED -> OPTIMIZED` edge, and therefore still has to
+BUILD an optimization grid (`_step_backtested()`, via
+`generate_optimization_grid()`). Derived from the loop's own `elif state
+is ...` chain: every state at or below `BACKTESTED` reaches that step;
+`OPTIMIZED` and later never do.
+
+Deliberately a subset of `_ENTRY_STATES`, not a copy of it. A candidate
+resuming at `WALK_FORWARD_PASSED` never generates an optimization grid,
+so refusing its drive over a config it will never consult would be a new
+outage, not caution -- exactly the over-strict failure mode this
+codebase has already paid for once."""
+
+_SENSITIVITY_TRAVERSING_ENTRY_STATES: frozenset[CandidateState] = (
+    _OPTIMIZATION_TRAVERSING_ENTRY_STATES
+    | frozenset(
+        {
+            CandidateState.OPTIMIZED,
+            CandidateState.OUT_OF_SAMPLE_PASSED,
+            CandidateState.WALK_FORWARD_PASSED,
+        }
+    )
+)
+"""The same idea one edge further down: the entry states that still have
+to traverse `WALK_FORWARD_PASSED -> SENSITIVITY_PASSED`, and therefore
+still have to BUILD an OAT perturbation grid
+(`_step_walk_forward_passed()`, via `generate_perturbation_grid()`).
+
+`rtb.sensitivity.grid` carries the SAME int-base/float-step refusal as
+`rtb.optimization.grid` (`sensitivity/grid.py` vs `optimization/grid.py`,
+identical shape), so the `sensitivity` section of a pipeline config can
+wedge a campaign by exactly the same route as the `optimization` one --
+one edge later, and therefore after considerably more spent runtime.
+Guarding only `optimization` would have closed one spelling of the
+defect and left its twin open."""
 
 _DEFAULT_RETRY_POLICY = RetryPolicy()
 _DEFAULT_TESTER_DEPS = TesterDeps()
@@ -326,6 +375,90 @@ def _resolve_effective_params(conn: sqlite3.Connection, current: Candidate) -> d
     if latest is None:
         return json.loads(current.params_json)
     return json.loads(latest.best_params_json)
+
+
+def verify_robustness_config_usable(
+    conn: sqlite3.Connection, *, candidate: Candidate, configs: PipelineConfigs
+) -> None:
+    """Read-only: refuse a drive whose `configs` provably cannot build one
+    of the two parameter grids `candidate` still has to traverse, BEFORE
+    the campaign's write-once canonical robustness config is pinned to
+    those same `configs`.
+
+    Shared by `run_candidate_pipeline()` (the structural backstop, which
+    every non-CLI caller also gets) and by `rtb.orchestrator.__main__`'s
+    own preflight (which refuses earlier still, before the launcher's
+    first durable write, so the operator gets `REFUSED` with no allocated
+    magic number rather than `FAILED` with one). ONE predicate, called
+    from both -- and the predicate is `generate_optimization_grid()` /
+    `generate_perturbation_grid()` THEMSELVES, never a parallel
+    re-implementation of their checks, so this preflight can never drift
+    out of agreement with the steps it guards. The generated grids are
+    discarded: only their buildability is asserted here, and each step
+    rebuilds its own grid later from freshly re-read effective params.
+
+    Each section is checked only if `candidate`'s entry state still has
+    to reach the step that consults it
+    (`_OPTIMIZATION_TRAVERSING_ENTRY_STATES` /
+    `_SENSITIVITY_TRAVERSING_ENTRY_STATES`), so a candidate resuming past
+    a grid is never refused over a config it will never build.
+
+    On the `sensitivity` check for an entry state at or below
+    `BACKTESTED`: the params checked here are the candidate's ORIGINAL
+    ones, while the real sensitivity step will run on the post-
+    optimization best params. That is sound rather than approximate,
+    because the grid's own arithmetic (`base + offset*step`, plus
+    untouched pass-through for every non-axis key) preserves int-ness
+    exactly when the optimization grid is buildable -- and if it is not
+    buildable, the `optimization` check above has already refused. The
+    two checks cannot disagree.
+
+    RESIDUAL, disclosed rather than closed (change
+    `campaign-robustness-config-preflight`): the pinned config is
+    CAMPAIGN-wide, while this check is CANDIDATE-specific. A campaign
+    whose first driven candidate carries float parameters pins a
+    float-step config cleanly, and a LATER candidate with int parameters
+    is then wedged exactly as before -- its own drive is refused here,
+    but the campaign stays unusable and only a new campaign recovers.
+    Closing that would mean making the pinned row amendable while no
+    candidate has advanced under it, which reopens the write-once
+    invariant Judgment Day placed deliberately (see
+    `run_candidate_pipeline()`'s own "Residual A closure" comment). That
+    is a bigger, riskier change than the wedge it would close, and it is
+    not attempted here.
+
+    Second, smaller residual: a candidate that would have been REJECTED
+    by a gate BEFORE reaching one of these grids is now refused up front
+    over a config it would never have reached. That is deliberate -- the
+    refusal costs nothing (it happens before any write) and the config
+    was going to be unusable for the campaign either way."""
+    entry_state = CandidateState(candidate.state)
+    checks: list[tuple[str, Callable[[Mapping[str, object]], object]]] = []
+    if entry_state in _OPTIMIZATION_TRAVERSING_ENTRY_STATES:
+        checks.append(
+            ("optimization", lambda p: generate_optimization_grid(p, configs.optimization))
+        )
+    if entry_state in _SENSITIVITY_TRAVERSING_ENTRY_STATES:
+        checks.append(
+            ("sensitivity", lambda p: generate_perturbation_grid(p, configs.sensitivity))
+        )
+    if not checks:
+        return
+
+    params = _resolve_effective_params(conn, candidate)
+    for section, build_grid in checks:
+        try:
+            build_grid(params)
+        except (OptimizationGridError, GridSpecError) as exc:
+            raise UnusableRobustnessConfigError(
+                f"the {section!r} config cannot build its grid for candidate "
+                f"{candidate.candidate_id!r}'s own effective params ({exc}) -- refusing "
+                "to drive before this config is bound to the campaign write-once, "
+                "because every later drive would then be refused against that binding "
+                "and only a new campaign would recover. Note that JSON '1' decodes to "
+                "an int step and '1.0' to a float one; both grids reject a float step "
+                "against an int base parameter."
+            ) from exc
 
 
 def _run_with_retry(step_fn: Callable[[], object], retry_policy: RetryPolicy) -> object:
@@ -1140,6 +1273,17 @@ def run_candidate_pipeline(
         symbol=artifacts.symbol,
         timeframe=artifacts.period,
     )
+    # Refuse an unusable robustness config BEFORE `put_once()` below
+    # binds it to the campaign write-once (change
+    # `campaign-robustness-config-preflight`). Placed here, between the
+    # entry-state check and the first write, for the same reason design
+    # D10 placed that check where it is: a refusal that is knowable
+    # before a write must happen before that write, or what the caller
+    # is left holding does not match what it was told. Read-only -- see
+    # `verify_robustness_config_usable()` for the sections it checks, the
+    # entry states each applies to, and the residuals it leaves open.
+    verify_robustness_config_usable(conn, candidate=candidate, configs=configs)
+
     candidate_repo = CandidateRepository(conn)
     campaign_repo = CampaignRepository(conn)
     oos_repo = OOSResultRepository(conn)

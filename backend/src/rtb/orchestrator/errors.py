@@ -16,6 +16,7 @@ __all__ = [
     "MagicNumberAllocationExhaustedError",
     "OrchestratorError",
     "UnsupportedEntryStateError",
+    "UnusableRobustnessConfigError",
 ]
 
 
@@ -32,6 +33,35 @@ class UnsupportedEntryStateError(OrchestratorError):
     `IDEA -> GENERATED` edge) still carries no evidence this driver can
     input-bind, and is out of scope (a future generation orchestrator's
     job, not this one's)."""
+
+
+class UnusableRobustnessConfigError(OrchestratorError):
+    """The `--config` file's `optimization` section cannot generate a
+    grid for THIS candidate's own effective parameters, so the
+    `BACKTESTED -> OPTIMIZED` step this candidate is going to traverse
+    would fail no matter how often it is retried.
+
+    Raised BEFORE `CampaignRobustnessConfigRepository.put_once()` binds
+    that config to the campaign write-once. Without this refusal the
+    ordering is actively harmful rather than merely late: `put_once()`
+    commits in its own short transaction, the dispatch loop then raises
+    `OptimizationGridError`, and the driver classifies it as a plain
+    `INCONCLUSIVE` outcome -- which reads to an operator as "transient,
+    retry later". Every retry is then refused by that same pinned row
+    (`RobustnessConfigMismatchError`), and a corrected `--config` is
+    refused too, so the campaign is unusable for good and only a NEW
+    campaign recovers. The refusal reproduces on a config as ordinary as
+    `"step": 1.0` against an int parameter: JSON `1` decodes to `int`
+    (accepted) and `1.0` to `float` (refused by `rtb.optimization.grid`'s
+    deliberate base/step type check), so the whole trap turns on one
+    decimal point.
+
+    Scope, stated because it is narrower than the error name suggests:
+    the pinned config is CAMPAIGN-wide while this check is
+    CANDIDATE-specific, so it guarantees only that the campaign's first
+    driven candidate is compatible with the config being pinned. See
+    `driver.verify_optimization_config_usable()` for the residual that
+    leaves open, and why closing it is not attempted here."""
 
 
 class InputBindingError(OrchestratorError):

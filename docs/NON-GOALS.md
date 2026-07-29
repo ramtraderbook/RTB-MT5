@@ -195,6 +195,52 @@ Boundary — Not a Live Portfolio Pipeline".
 
 ---
 
+## 6. An amendable campaign robustness-config pin
+
+**Not built.** A campaign's canonical robustness config
+(`campaign_robustness_configs`) is written once, on the first drive, and
+is never amendable afterwards -- not even while no candidate has yet
+advanced under it. A campaign pinned to a config that no candidate can
+use is recovered by creating a NEW campaign, and by nothing else.
+
+**Where the behavior lives.**
+`backend/src/rtb/storage/campaigns.py` --
+`CampaignRobustnessConfigRepository.put_once()` (the write-once row);
+`backend/src/rtb/orchestrator/driver.py` --
+`run_candidate_pipeline()`'s "Residual A closure" comment, which states
+why the row exists at all: the three robustness gates each bind their own
+caller-supplied config against it, so a caller cannot pass an inflated
+`per_trade_cost`/`slippage_max` and still pass a gate. The preflight that
+keeps an unusable config from BECOMING canonical is
+`driver.verify_robustness_config_usable()`.
+
+**Why deliberate.** The wedge this would close is already closed from the
+other side. Change `campaign-robustness-config-preflight` refuses a drive
+whose `optimization` or `sensitivity` section provably cannot build a grid
+for the candidate's own params, BEFORE the pin -- so the config that used
+to wedge campaigns can no longer become canonical in the first place. What
+remains is narrower: the pin is CAMPAIGN-wide while that check is
+CANDIDATE-specific, so a campaign whose first driven candidate carries
+float params pins a float-step config cleanly, and a later candidate with
+int params is refused while the campaign stays unusable. Making the row
+amendable would trade a bounded, disclosed inconvenience for a reopened
+gate-binding invariant -- the write-once property is exactly what stops a
+caller from swapping in a friendlier config between gates.
+
+**What would reopen it.** Evidence that the residual actually bites: a
+campaign wedged this way in real operation, rather than in argument. The
+narrower fix if it does -- amend only while `put_once`'s row has no
+candidate that has advanced past `BACKTESTED` under it -- is a smaller
+change than full amendability and should be preferred over it.
+
+**Also declared in.** `backend/src/rtb/orchestrator/errors.py`
+(`UnusableRobustnessConfigError`) and
+`driver.verify_robustness_config_usable()`, both of which state the same
+residual at the point where a reader would need it.
+
+
+---
+
 ## Maintaining this register
 
 **Adding an entry.** A non-goal belongs here once it has been *decided* —

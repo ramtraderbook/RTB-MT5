@@ -16,6 +16,7 @@ targets."""
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import sqlite3
@@ -44,11 +45,12 @@ from rtb.optimization.config import OptimizationAxis, OptimizationConfig
 from rtb.optimization.grid import generate_optimization_grid
 from rtb.optimization.models import OptimizationPointResult, build_optimization_result
 from rtb.optimization.objective import objective_from_config
-from rtb.orchestrator.driver import run_candidate_pipeline
+from rtb.orchestrator.driver import run_candidate_pipeline, verify_robustness_config_usable
 from rtb.orchestrator.errors import (
     InputBindingError,
     OrchestratorError,
     UnsupportedEntryStateError,
+    UnusableRobustnessConfigError,
 )
 from rtb.orchestrator.models import (
     CandidateArtifacts,
@@ -1692,3 +1694,186 @@ class TestTickDatasetPinningSeam:
 
         reloaded = CandidateRepository(conn).get(candidate.candidate_id)
         assert reloaded.state == CandidateState.BACKTESTED.value
+
+
+# --- Robustness-config preflight: the campaign-wedge trap ---------------
+#
+# Change `campaign-robustness-config-preflight`. The defect these pin:
+# `run_candidate_pipeline()` pinned the campaign's canonical robustness
+# config write-once BEFORE the dispatch loop, while the grid that config
+# has to build was only constructed much later. A config that could not
+# build that grid therefore became permanently canonical, the drive
+# reported a plain INCONCLUSIVE outcome (reading as "transient, retry"),
+# and every later drive -- including one with a CORRECTED config -- was
+# refused against the pinned row. Only a new campaign recovered.
+
+
+def _float_step_optimization_configs() -> PipelineConfigs:
+    """`_configs()` with a FLOAT optimization step. The candidate's own
+    `params_json` is `{"period": 14}` -- an int -- and
+    `rtb.optimization.grid` refuses an int base paired with a float step,
+    so this is the smallest config that reproduces the wedge. Note how
+    little separates it from the healthy one: in JSON, `1` decodes to an
+    int step and `1.0` to a float one."""
+    return dataclasses.replace(
+        _configs(),
+        optimization=OptimizationConfig(
+            axes=(OptimizationAxis(name="period", step=1.0, n_steps=1),)
+        ),
+    )
+
+
+def _float_step_sensitivity_configs() -> PipelineConfigs:
+    """The same defect one pipeline edge later: `rtb.sensitivity.grid`
+    carries an identical int-base/float-step refusal, so the
+    `sensitivity` section can wedge a campaign by the same route as the
+    `optimization` one."""
+    return dataclasses.replace(
+        _configs(),
+        sensitivity=SensitivityConfig(
+            perturbations=(ParameterPerturbation(name="period", step=1.0, n_steps=2),)
+        ),
+    )
+
+
+def test_unusable_optimization_config_refused_before_the_campaign_pin(
+    conn: sqlite3.Connection,
+) -> None:
+    campaign, candidate, strategy, _ = _setup(
+        conn, name="opt_wedge", entry_state=CandidateState.BACKTESTED
+    )
+    repo = CampaignRobustnessConfigRepository(conn)
+    assert repo.get(campaign.id) is None
+
+    with pytest.raises(UnusableRobustnessConfigError, match="'optimization'"):
+        _run(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            strategy=strategy,
+            deps=FakeTester([]).deps(),
+            configs=_float_step_optimization_configs(),
+        )
+
+    # The whole point: nothing was pinned, so the campaign is still usable.
+    assert repo.get(campaign.id) is None
+    assert CandidateRepository(conn).get(candidate.candidate_id).state == (
+        CandidateState.BACKTESTED.value
+    )
+
+
+def test_unusable_sensitivity_config_refused_before_the_campaign_pin(
+    conn: sqlite3.Connection,
+) -> None:
+    campaign, candidate, strategy, _ = _setup(
+        conn, name="sens_wedge", entry_state=CandidateState.BACKTESTED
+    )
+    repo = CampaignRobustnessConfigRepository(conn)
+
+    with pytest.raises(UnusableRobustnessConfigError, match="'sensitivity'"):
+        _run(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            strategy=strategy,
+            deps=FakeTester([]).deps(),
+            configs=_float_step_sensitivity_configs(),
+        )
+
+    assert repo.get(campaign.id) is None
+
+
+def test_campaign_survives_the_refusal_and_a_corrected_config_drives_to_approved(
+    conn: sqlite3.Connection,
+) -> None:
+    """The recovery half, and the reason the refusal has to precede the
+    pin rather than merely be louder: after the refused drive, the SAME
+    campaign accepts a corrected config and runs to `APPROVED_FOR_DEMO`,
+    pinning the corrected config as canonical."""
+    campaign, candidate, strategy, _ = _setup(
+        conn, name="wedge_recovery", entry_state=CandidateState.BACKTESTED
+    )
+
+    with pytest.raises(UnusableRobustnessConfigError):
+        _run(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            strategy=strategy,
+            deps=FakeTester([]).deps(),
+            configs=_float_step_optimization_configs(),
+        )
+
+    fake = FakeTester(
+        [_optimization_probe_report() for _ in range(_OPTIMIZATION_GRID_SIZE)]
+        + [_make_profitable_report()]
+    )
+    outcome = _run(
+        conn,
+        campaign=campaign,
+        candidate=CandidateRepository(conn).get(candidate.candidate_id),
+        strategy=strategy,
+        deps=fake.deps(),
+        configs=_configs(),
+    )
+
+    assert outcome.kind is OutcomeKind.APPROVED
+    pinned = CampaignRobustnessConfigRepository(conn).get(campaign.id)
+    assert pinned is not None
+    assert pinned.optimization_json == canonical_config_json(_configs().optimization)
+
+
+def test_entry_state_past_both_grids_is_not_refused_over_a_config_it_never_builds(
+    conn: sqlite3.Connection,
+) -> None:
+    """The over-strictness guard. A candidate resuming at
+    `MONTE_CARLO_PASSED` builds NEITHER grid, so a config that could not
+    build them must not block it -- a refusal that fires on a healthy
+    input is an outage, not caution. Both float-step sections are applied
+    at once to pin that neither one leaks past its own entry-state set.
+
+    Exercises the predicate directly rather than through `_run()`: every
+    entry state above `BACKTESTED` is reached via `_advance_candidate()`,
+    which necessarily pins the campaign's canonical robustness config on
+    the way, so a full drive could not be handed a DIFFERENT config here
+    without tripping `RobustnessConfigMismatchError` first and testing
+    that instead."""
+    _, candidate, _, _ = _setup(
+        conn, name="past_grids", entry_state=CandidateState.MONTE_CARLO_PASSED
+    )
+    unusable_for_both = dataclasses.replace(
+        _configs(),
+        optimization=OptimizationConfig(
+            axes=(OptimizationAxis(name="period", step=1.0, n_steps=1),)
+        ),
+        sensitivity=SensitivityConfig(
+            perturbations=(ParameterPerturbation(name="period", step=1.0, n_steps=2),)
+        ),
+    )
+
+    # Must not raise.
+    verify_robustness_config_usable(conn, candidate=candidate, configs=unusable_for_both)
+
+
+def test_sensitivity_only_entry_state_still_checks_sensitivity_but_not_optimization(
+    conn: sqlite3.Connection,
+) -> None:
+    """`WALK_FORWARD_PASSED` sits BETWEEN the two grids: past the
+    optimization grid, still short of the perturbation one. So a float
+    optimization step must NOT refuse it, while a float sensitivity step
+    must -- the two entry-state sets are genuinely different, not one set
+    used twice. Predicate exercised directly, for the reason the previous
+    test's docstring gives."""
+    _, candidate, _, _ = _setup(
+        conn, name="between_grids", entry_state=CandidateState.WALK_FORWARD_PASSED
+    )
+
+    with pytest.raises(UnusableRobustnessConfigError, match="'sensitivity'"):
+        verify_robustness_config_usable(
+            conn, candidate=candidate, configs=_float_step_sensitivity_configs()
+        )
+
+    # The optimization grid is already behind this candidate -- must not raise.
+    verify_robustness_config_usable(
+        conn, candidate=candidate, configs=_float_step_optimization_configs()
+    )

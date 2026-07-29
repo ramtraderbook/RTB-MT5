@@ -28,16 +28,20 @@ config value types (`PipelineOutcome`, `OutcomeKind`, `RetryPolicy`,
 `default_oos_criterion`), the 3-way error-classification tuples
 (`RETRYABLE`, `NONRETRYABLE_INCONCLUSIVE`), and this package's own
 typed error hierarchy (`OrchestratorError`, `UnsupportedEntryStateError`,
-`InputBindingError`).
+`InputBindingError`, `UnusableRobustnessConfigError`).
 """
 
 from __future__ import annotations
 
-from rtb.orchestrator.driver import run_candidate_pipeline
+from rtb.orchestrator.driver import (
+    run_candidate_pipeline,
+    verify_robustness_config_usable,
+)
 from rtb.orchestrator.errors import (
     InputBindingError,
     OrchestratorError,
     UnsupportedEntryStateError,
+    UnusableRobustnessConfigError,
 )
 from rtb.orchestrator.models import (
     NONRETRYABLE_INCONCLUSIVE,
@@ -63,6 +67,8 @@ __all__ = [
     "RetryPolicy",
     "TesterDeps",
     "UnsupportedEntryStateError",
+    "UnusableRobustnessConfigError",
     "default_oos_criterion",
     "run_candidate_pipeline",
+    "verify_robustness_config_usable",
 ]

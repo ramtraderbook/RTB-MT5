@@ -246,6 +246,7 @@ from rtb.orchestrator.errors import (
     CandidateStagingError,
     IdentityMismatchError,
     MagicNumberAllocationExhaustedError,
+    UnusableRobustnessConfigError,
 )
 from rtb.orchestrator.models import CandidateArtifacts, PipelineConfigs, RetryPolicy, TrackingConfig
 from rtb.registry.loader import TerminalRegistry, load_registry
@@ -651,6 +652,29 @@ def _verify_campaign_config(
         )
 
 
+def _verify_robustness_config(
+    conn: sqlite3.Connection, candidate: Candidate, configs: PipelineConfigs
+) -> None:
+    """Read-only preflight of `--config`'s grid-building sections
+    (`optimization`, `sensitivity`) against THIS candidate's own
+    effective params, via the driver's OWN
+    `verify_robustness_config_usable()` (change
+    `campaign-robustness-config-preflight`) -- the same predicate
+    `run_candidate_pipeline()` applies before pinning that config to the
+    campaign write-once, called here as well so the refusal lands in this
+    launcher's `REFUSED` bucket with NO side effect, rather than as a
+    `FAILED` exception raised after `_resolve_identity()` has already
+    allocated a magic number.
+
+    Read off the imported module object at call time for the same reason
+    `_check_entry_state()` reads `driver._ENTRY_STATES` that way -- see
+    the module docstring's own section on that binding."""
+    try:
+        driver.verify_robustness_config_usable(conn, candidate=candidate, configs=configs)
+    except UnusableRobustnessConfigError as exc:
+        raise _Refusal(f"--config is unusable for this drive: {exc}") from exc
+
+
 def _resolve_identity(
     conn: sqlite3.Connection, args: argparse.Namespace, design: StrategyDesignRecord
 ) -> Strategy:
@@ -778,6 +802,7 @@ def _drive(argv: list[str] | None) -> tuple[dict[str, object], int]:
             _check_entry_state(candidate)
             configs = _load_configs(args.config)
             _verify_campaign_config(conn, campaign, configs)
+            _verify_robustness_config(conn, candidate, configs)
             # Ordering is load-bearing, not incidental. `_compose_artifacts`
             # (a pure `is_file()` check) and `_compose_usage` (a pure clock
             # comparison) can both REFUSE, and both are detectable with no
