@@ -410,10 +410,15 @@ def verify_robustness_config_usable(
     reachable set is ENUMERATED rather than approximated by the
     candidate's current params -- the perturbation grid is built once
     per point of the optimization grid, which is by definition the set
-    of points that gate may select. The all-zeros offset combination
-    reproduces the current params themselves (`optimization/grid.py`'s
-    `range(-n_steps, n_steps + 1)` includes 0), so this subsumes
-    checking them directly.
+    of points that gate may select. The candidate's current params are
+    covered too: they ARE the all-zeros offset combination
+    (`optimization/grid.py`'s `range(-n_steps, n_steps + 1)` includes
+    0), and they are checked FIRST and directly, with that one point
+    then dropped from the enumeration so it is not rebuilt twice. Set of
+    bases checked, and therefore the set of configs refused, is exactly
+    "every reachable point" either way; the ordering exists purely so a
+    base-INDEPENDENT refusal names the candidate's own params rather
+    than a synthesised point (see the comment at the loop below).
 
     That makes the refusal SOUND in the direction that matters: if this
     passes, no reachable best point can make the real perturbation grid
@@ -460,14 +465,21 @@ def verify_robustness_config_usable(
         return
 
     def _refuse(section: str, exc: Exception, *, at: str) -> UnusableRobustnessConfigError:
+        # The base/step hint is stated CONDITIONALLY. `exc` above already
+        # names the real cause, and that cause is often nothing to do with
+        # typing -- a declared bound, an over-cap spec total, an absent
+        # parameter name. Appending the hint as a flat assertion made a
+        # pure bounds refusal end on advice to audit step types, sending
+        # the operator to a fault that is not there.
         return UnusableRobustnessConfigError(
             f"the {section!r} config cannot build its grid for candidate "
             f"{candidate.candidate_id!r}'s {at} ({exc}) -- refusing to drive before "
             "this config is bound to the campaign write-once, because every later "
             "drive would then be refused against that binding and only a new "
-            "campaign would recover. Note that JSON '1' decodes to an int step and "
-            "'1.0' to a float one; both grids reject a float step against an int "
-            "base parameter."
+            "campaign would recover. If (and only if) the message above names a "
+            "base/step type mismatch: JSON '1' decodes to an int step and '1.0' to "
+            "a float one, and both grids reject a float step against an int base "
+            "parameter."
         )
 
     params = _resolve_effective_params(conn, candidate)
@@ -483,10 +495,12 @@ def verify_robustness_config_usable(
     # `put_once()` had already pinned the config, wedging the campaign
     # in exactly the way this predicate exists to prevent. So the
     # reachable set is enumerated instead of assumed: the optimization
-    # grid IS the set of points the gate may select, and its all-zeros
-    # offset combination reproduces `params` itself
+    # grid IS the set of points the gate may select, and `params` itself
+    # is one of them -- the all-zeros offset combination
     # (`optimization/grid.py`'s `range(-n_steps, n_steps + 1)` includes
-    # 0), so checking every point subsumes checking `params`.
+    # 0). `params` is checked directly rather than through that point;
+    # the two together cover exactly the same bases, and the reason for
+    # the split is message attribution, spelled out below.
     #
     # Bounded by construction, not by a sampling cap: the optimization
     # grid is capped at `OptimizationConfig.max_grid_points` (<= 100)
@@ -500,12 +514,50 @@ def verify_robustness_config_usable(
             optimization_grid = generate_optimization_grid(params, configs.optimization)
         except OptimizationGridError as exc:
             raise _refuse("optimization", exc, at="own effective params") from exc
+        # The candidate's OWN params go first, then the shifted points.
+        # Order is load-bearing for the MESSAGE, not for the verdict --
+        # the set of bases fed to `generate_perturbation_grid()` is
+        # unchanged, so exactly the same configs are refused as before.
+        #
+        # Why it matters: three of that builder's refusals do not depend
+        # on the base, each for its OWN reason, and they are not the same
+        # reason:
+        #   - the spec-total-over-cap check is a pure function of
+        #     `configs.sensitivity` and never reads `base_params`;
+        #   - the absent-name check reads only the KEY SET, which every
+        #     grid point shares with `params` (`optimization/grid.py`
+        #     copies `dict(base_params)` and rewrites only axis values,
+        #     never adding or removing a key);
+        #   - the non-numeric check reads the VALUE's type, not the key
+        #     set -- it is base-independent because non-axis values are
+        #     copied through untouched and axis values stay numeric and
+        #     non-bool (`optimization/grid.py` refuses a non-numeric or
+        #     bool base before generating, and `base + offset*step`
+        #     preserves int-ness once an int base has forced an int step).
+        # All three therefore fire identically for every base, so
+        # enumerating first would blame the earliest synthesised point for
+        # a fault that is not about that point at all. Checking the
+        # identity base first makes such a refusal say "own effective
+        # params", and leaves per-point attribution for faults that really
+        # are per-point.
+        #
+        # The identity point is then skipped rather than checked twice:
+        # `params` IS the all-zeros offset combination. Every axis `step`
+        # is positive, so under exact arithmetic no other combination
+        # reproduces it. That is not quite universal -- float absorption
+        # at extreme magnitudes (`1e300 + 1.0 == 1e300`) lets a non-zero
+        # offset land back on the base -- but the skip is keyed on the
+        # OFFSETS, so such a point is simply not skipped: it is rebuilt
+        # once, purely, and nothing is ever missed. The failure direction
+        # is redundant work, never an unchecked base.
+        #
         # The base params are interpolated, not just the offsets: an
         # operator whose `--config` says `period=14` should not have to
         # recompute `base + offset*step` by hand to discover that the
         # refusal is about `period=16`. The offsets stay too, because
         # they are what points at the AXIS to widen or bound.
-        sensitivity_bases = [
+        sensitivity_bases = [("own effective params", params)]
+        sensitivity_bases += [
             (
                 f"params {dict(point.params)!r} -- optimization grid point "
                 f"{point.index}, offsets {dict(point.offsets)!r} from its own "
@@ -513,6 +565,7 @@ def verify_robustness_config_usable(
                 point.params,
             )
             for point in optimization_grid
+            if any(offset != 0 for offset in point.offsets.values())
         ]
     elif checks_sensitivity:
         # Optimization is already behind this candidate, so
