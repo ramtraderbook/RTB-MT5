@@ -48,6 +48,9 @@ Thumbs.db
 
 # --- MT5 / terminal artifacts ---
 *.ex5
+
+# --- Local MCP server config (machine-specific absolute paths) ---
+.mcp.json
 *.ex4
 MQL5/Files/
 MQL5/Logs/

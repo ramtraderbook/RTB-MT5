@@ -51,8 +51,12 @@
 // 1.4.0 -- TradeManagement.mqh gained `Trade_CloseAllOwn()`, the
 // kernel's first bulk-close entry point (closes every own position via
 // collect-then-close by stable ticket, continuing past an individual
-// failure and returning the exact server-confirmed count). This is a
-// behaviour-surface addition, NOT a diagnostic-log wire-format change --
+// failure). Its return value is NOT a tally of server-confirmed close
+// orders -- it is a post-pass recount of own positions that actually
+// disappeared across the call (the pre-call snapshot size minus a
+// fresh Ownership_CountOwn() recount taken after the close loop,
+// clamped to >= 0). This is a behaviour-surface addition, NOT a
+// diagnostic-log wire-format change --
 // `rtb.flow.diagnostics.parse_diagnostic_log()` needs no update, so
 // unlike 1.1.0/1.2.0/1.3.0 this bump does not move that parser's own
 // acceptance logic, only the kernel-copy version pin generated code and

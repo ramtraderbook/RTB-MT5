@@ -29,11 +29,12 @@ anything about `Signal_Log` calls; that a failed close attempt produces a
 modeled here), but it is an inference the reader must make from the source,
 not a property this suite proves.
 
-Covers spec `flow-kernel-trade-surface` requirements 1-3 (change
-`flow-kernel-ticket-accessor`): bulk close targets only own positions,
-continue-on-failure with the return value derived from a post-pass
-ownership recount (never a per-attempt success tally), and a clean no-op
-when there is nothing to close.
+Covers spec `flow-kernel-trade-surface` requirements 1-3 (changes
+`flow-kernel-ticket-accessor` and `flow-kernel-followups`): bulk close
+targets only own positions, continue-on-failure with the return value
+derived from a post-pass ownership recount (never a per-attempt success
+tally) including the negative-subtraction clamp for a concurrent own-magic
+open, and a clean no-op when there is nothing to close.
 
 ## Return-value derivation (revised)
 
@@ -68,8 +69,8 @@ def _mirror_close_all_own(
     ctx_magic: int,
     ctx_symbol: str,
     book_at_close_time: frozenset[int],
-    close_outcomes: dict[int, bool],
-    post_pass_book: list[tuple[int, int, str]],
+    close_outcomes: dict[int, str],
+    post_pass_book: list[tuple[int, int, str]] | None = None,
 ) -> tuple[int, list[int]]:
     """Pure-Python mirror of `Trade_CloseAllOwn()`'s collect-then-close
     traversal AND its post-pass return-value derivation -- see this
@@ -91,23 +92,39 @@ def _mirror_close_all_own(
     between snapshot and close, so the real kernel's `Trade_CloseOwn()`
     returns `false` WITHOUT ever calling `CTrade.PositionClose()` --
     fail-closed, no order sent. Such a ticket is therefore never appended
-    to `trade_calls` below.
+    to `trade_calls` below, and it is excluded from the DEFAULT
+    `post_pass_book` derivation (it is already gone by some other means).
 
-    `close_outcomes` gives the simulated server-confirmed retcode result
-    (`Trade_ResultIsSuccess()`) for every ticket that DOES survive the
-    re-check and gets a real `CTrade.PositionClose()` attempt; a ticket
-    missing from this dict defaults to `False`. This value drives only
-    `trade_calls` bookkeeping in this mirror -- it is NOT summed into the
-    returned count, exactly as the real kernel no longer sums it.
+    `close_outcomes` gives the simulated per-ticket OUTCOME of the real
+    `CTrade.PositionClose()` attempt for every ticket that survives the
+    `book_at_close_time` re-check, as one of three strings:
+    - `"full"` -- server-confirmed success and the position is entirely
+      gone afterward (`Trade_ResultIsSuccess()` true, no remainder).
+    - `"partial"` -- server-confirmed success
+      (`TRADE_RETCODE_DONE_PARTIAL`, which `Trade_ResultIsSuccess()`
+      treats as success) but the position SURVIVES, reduced, in the
+      book -- the exact case `TestPartialFillIsNotCountedAsClosed`
+      exists to prove is not counted.
+    - `"failed"` -- a non-success retcode; the position is untouched.
+    A ticket missing from this dict defaults to `"failed"`, matching the
+    real kernel's fail-closed posture when nothing is known about an
+    attempt. This value drives `trade_calls` bookkeeping (an attempt was
+    made) AND, when `post_pass_book` is not supplied, the DEFAULT
+    post-pass book derivation below -- it is never summed directly into
+    the returned count, exactly as the real kernel does not sum it.
 
     `post_pass_book` is the position book AFTER the entire close loop has
     run -- the ground truth the kernel's own `Ownership_CountOwn(ctx)`
-    recount would observe. It is supplied explicitly (never derived from
-    `close_outcomes`) because a retcode "success" does not imply the
-    position is gone (`TRADE_RETCODE_DONE_PARTIAL`), and a position can
-    disappear for a reason unrelated to a successful close in this call
-    (an external actor, or a vanished-before-close ticket that was
-    already closed by something else).
+    recount would observe. When omitted (the common case), it is DERIVED
+    from `position_book` + `book_at_close_time` + `close_outcomes`: a
+    foreign entry is carried through unchanged; an own entry is dropped
+    if its close outcome is `"full"`, dropped if it vanished before close
+    (absent from `book_at_close_time`), and kept unchanged otherwise
+    (`"partial"` or `"failed"`). An explicit `post_pass_book` remains
+    available for scenarios the outcome vocabulary above cannot express
+    on its own -- a position closed by an external actor (SL/TP) during
+    the pass, or a position that opens CONCURRENTLY and was therefore
+    never part of `position_book`'s snapshot at all.
 
     Returns `(closed_count, trade_calls)`:
     - `closed_count` mirrors `Trade_CloseAllOwn()`'s own `int` return --
@@ -128,6 +145,7 @@ def _mirror_close_all_own(
     own_count = len(snapshot)
 
     trade_calls: list[int] = []
+    attempted_outcome: dict[int, str] = {}
     for ticket in snapshot:
         if ticket not in book_at_close_time:
             # Ownership_IsOwn()'s PositionSelectByTicket fails for a
@@ -135,10 +153,19 @@ def _mirror_close_all_own(
             # before any CTrade call.
             continue
         trade_calls.append(ticket)
-        # The retcode outcome is read here in the real kernel (and would
-        # drive Signal_Log on failure) but is deliberately NOT summed
-        # into the returned count -- see module docstring.
-        close_outcomes.get(ticket, False)
+        # The retcode outcome drives Signal_Log on failure in the real
+        # kernel but is deliberately NOT summed into the returned count
+        # -- see module docstring. It is recorded here only to derive
+        # the default post_pass_book below.
+        attempted_outcome[ticket] = close_outcomes.get(ticket, "failed")
+
+    if post_pass_book is None:
+        post_pass_book = [
+            (ticket, magic, symbol)
+            for (ticket, magic, symbol) in position_book
+            if not (magic == ctx_magic and symbol == ctx_symbol)
+            or (ticket in attempted_outcome and attempted_outcome[ticket] != "full")
+        ]
 
     remaining_own = sum(
         1
@@ -166,8 +193,9 @@ class TestBulkCloseTargetsOnlyOwnPositions:
             ctx_magic=100,
             ctx_symbol="EURUSD",
             book_at_close_time=frozenset({1, 2, 3}),
-            close_outcomes={1: True, 3: True},
-            post_pass_book=[(2, 999, "EURUSD")],  # both own fully closed; foreign untouched
+            close_outcomes={1: "full", 3: "full"},
+            # post_pass_book omitted -- derived: both own tickets closed
+            # fully (dropped), foreign ticket 2 carried through unchanged.
         )
 
         assert closed == 2
@@ -184,8 +212,10 @@ class TestBulkCloseTargetsOnlyOwnPositions:
             ctx_magic=100,
             ctx_symbol="EURUSD",
             book_at_close_time=frozenset({1, 2}),
-            close_outcomes={1: True, 2: True},
-            post_pass_book=[(2, 100, "GBPUSD")],  # own closed fully; foreign untouched
+            close_outcomes={1: "full", 2: "full"},
+            # post_pass_book omitted -- ticket 2 is foreign (symbol
+            # mismatch) so it is carried through unchanged regardless of
+            # close_outcomes; ticket 1 closed fully and is dropped.
         )
 
         assert closed == 1
@@ -209,8 +239,8 @@ class TestContinueOnFailureWithExactClosedCount:
             ctx_magic=100,
             ctx_symbol="EURUSD",
             book_at_close_time=frozenset({1, 2, 3}),
-            close_outcomes={1: True, 2: True, 3: True},
-            post_pass_book=[],  # all three fully closed -- none remain
+            close_outcomes={1: "full", 2: "full", 3: "full"},
+            # post_pass_book omitted -- all three fully closed, none remain.
         )
 
         assert closed == 3
@@ -225,10 +255,10 @@ class TestContinueOnFailureWithExactClosedCount:
             ctx_magic=100,
             ctx_symbol="EURUSD",
             book_at_close_time=frozenset({1, 2, 3}),
-            close_outcomes={1: True, 2: False, 3: True},
             # Ticket 2's close failed outright (non-success retcode) and
-            # the position is untouched -- it survives in the book.
-            post_pass_book=[(2, 100, "EURUSD")],
+            # the position is untouched -- it survives in the book. The
+            # default post_pass_book derivation reflects that.
+            close_outcomes={1: "full", 2: "failed", 3: "full"},
         )
 
         # Neither the attempted count (3) nor zero -- the count of
@@ -252,8 +282,7 @@ class TestContinueOnFailureWithExactClosedCount:
             ctx_magic=100,
             ctx_symbol="EURUSD",
             book_at_close_time=frozenset({10, 20, 30}),
-            close_outcomes={10: True, 20: True, 30: True},
-            post_pass_book=[],
+            close_outcomes={10: "full", 20: "full", 30: "full"},
         )
 
         assert trade_calls == [30, 10, 20]
@@ -277,8 +306,10 @@ class TestPartialFillIsNotCountedAsClosed:
             ctx_magic=100,
             ctx_symbol="EURUSD",
             book_at_close_time=frozenset({1}),
-            close_outcomes={1: True},  # retcode reports success (e.g. DONE_PARTIAL)
-            post_pass_book=[(1, 100, "EURUSD")],  # but the position survives, reduced
+            # "partial" -- retcode reports success (TRADE_RETCODE_DONE_PARTIAL)
+            # but the position survives, reduced; the default post_pass_book
+            # derivation keeps it in the book for exactly that reason.
+            close_outcomes={1: "partial"},
         )
 
         # The old derivation summed close_outcomes and would have
@@ -297,8 +328,8 @@ class TestPartialFillIsNotCountedAsClosed:
             ctx_magic=100,
             ctx_symbol="EURUSD",
             book_at_close_time=frozenset({1, 2}),
-            close_outcomes={1: True, 2: True},  # both report success
-            post_pass_book=[(1, 100, "EURUSD")],  # ticket 1 partially filled and survives
+            # ticket 1 partially fills and survives; ticket 2 closes fully.
+            close_outcomes={1: "partial", 2: "full"},
         )
 
         assert closed == 1
@@ -317,7 +348,6 @@ class TestNoOwnPositionsIsACleanNoOp:
             ctx_symbol="EURUSD",
             book_at_close_time=frozenset(),
             close_outcomes={},
-            post_pass_book=[],
         )
 
         assert closed == 0
@@ -331,8 +361,10 @@ class TestNoOwnPositionsIsACleanNoOp:
             ctx_magic=100,
             ctx_symbol="EURUSD",
             book_at_close_time=frozenset({1, 2}),
-            close_outcomes={1: True, 2: True},
-            post_pass_book=position_book,  # nothing own to close -- book is untouched
+            close_outcomes={1: "full", 2: "full"},
+            # post_pass_book omitted -- neither entry is own (magic/symbol
+            # mismatch), so both are carried through unchanged: nothing own
+            # to close, the book is untouched.
         )
 
         assert closed == 0
@@ -358,8 +390,12 @@ class TestVanishedTicketBetweenSnapshotAndClose:
             ctx_magic=100,
             ctx_symbol="EURUSD",
             book_at_close_time=frozenset(),  # ticket 1 vanished before close
-            close_outcomes={1: True},  # would have succeeded, had it survived to be attempted
-            post_pass_book=[],  # already gone -- something else closed it
+            # "full" -- would have succeeded, had it survived to be
+            # attempted; never read because the ticket is skipped before
+            # any attempt. The default post_pass_book derivation still
+            # drops it (absent from book_at_close_time), since it is
+            # already gone -- something else closed it.
+            close_outcomes={1: "full"},
         )
 
         assert closed == 1
@@ -373,12 +409,54 @@ class TestVanishedTicketBetweenSnapshotAndClose:
             ctx_magic=100,
             ctx_symbol="EURUSD",
             book_at_close_time=frozenset({1, 3}),  # ticket 2 vanished before close
-            close_outcomes={1: True, 3: True},
-            post_pass_book=[],  # tickets 1 and 3 closed by this call; ticket 2 already gone
+            # post_pass_book omitted -- tickets 1 and 3 close fully
+            # (dropped), ticket 2 already gone before close (dropped).
+            close_outcomes={1: "full", 3: "full"},
         )
 
         assert closed == 3  # all three own positions are gone, however each got there
         assert trade_calls == [1, 3]  # ticket 2 never became a real CTrade call
+
+
+class TestConcurrentOpenClampsNegativeSubtractionToZero:
+    """Spec req 2 scenario "A concurrent own-magic open clamps the
+    negative subtraction to zero": every other scenario in this file
+    supplies a `post_pass_book` (explicit or derived) whose own-position
+    count never exceeds the pre-call snapshot size, so `own_count -
+    remaining_own` is never negative before this test -- the
+    `if(closed < 0) closed = 0;` clamp in the real kernel is asserted by
+    the doc comment and by design.md/spec.md but was previously exercised
+    by nothing here. This proves it directly: a same-magic/same-symbol
+    position that opens AFTER this call's own snapshot phase (so it was
+    never part of `position_book` at all) but IS visible to the post-pass
+    `Ownership_CountOwn(ctx)` recount cannot be expressed through
+    `close_outcomes` -- it requires the explicit `post_pass_book`
+    override."""
+
+    def test_new_own_position_opens_during_the_pass_clamps_to_zero(self) -> None:
+        # No own positions exist at snapshot time -- the snapshot phase
+        # sees nothing to close, so own_count == 0 and the close loop
+        # never runs.
+        position_book: list[tuple[int, int, str]] = []
+
+        closed, trade_calls = _mirror_close_all_own(
+            position_book,
+            ctx_magic=100,
+            ctx_symbol="EURUSD",
+            book_at_close_time=frozenset(),
+            close_outcomes={},
+            # A same-magic/same-symbol position (ticket 99) opens after
+            # the snapshot but before the post-pass recount -- explicit
+            # because it was never in position_book's snapshot to derive
+            # an outcome for.
+            post_pass_book=[(99, 100, "EURUSD")],
+        )
+
+        # Hand-derived: own_count (snapshot size) = 0. remaining_own
+        # (post-pass own count) = 1. Raw subtraction = 0 - 1 = -1.
+        # `if(closed < 0) closed = 0;` fires -> clamped result = 0.
+        assert closed == 0
+        assert trade_calls == []  # nothing was in the snapshot to attempt
 
 
 class TestMirrorMatchesAuditedSource:
@@ -397,9 +475,13 @@ class TestMirrorMatchesAuditedSource:
             # Function signature.
             "int Trade_CloseAllOwn(const SStrategyContext &ctx)",
             # Snapshot phase: fixed array sized once (return-value
-            # checked), filled by one forward walk mirroring
-            # Ownership_CountOwn()'s own walk.
-            "if(ArrayResize(tickets, total) < 0)\n      return 0;",
+            # checked, failure logged), filled by one forward walk
+            # mirroring Ownership_CountOwn()'s own walk.
+            "if(ArrayResize(tickets, total) < 0)\n"
+            "     {\n"
+            '      Signal_Log(ctx, "trade_error", "Trade_CloseAllOwn ArrayResize failed");\n'
+            "      return 0;\n"
+            "     }",
             # The ownership filter alone ("if(!Ownership_IsOwn(ctx,
             # ticket))") also occurs verbatim inside Trade_CloseOwn()'s
             # own re-check (TradeManagement.mqh:110), so a bare
