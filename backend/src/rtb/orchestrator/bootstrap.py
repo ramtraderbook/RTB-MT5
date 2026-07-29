@@ -53,9 +53,13 @@ WIRE WHAT EXISTS AND IS TESTED, REFUSE WHAT WAS NEVER WRITTEN.
 
 from __future__ import annotations
 
+import logging
+import os
+import shutil
 import sqlite3
-from collections.abc import Callable, Mapping
-from dataclasses import fields
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import fields, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
@@ -68,6 +72,7 @@ from rtb.campaign.states import CandidateState
 from rtb.optimization.config import OptimizationAxis, OptimizationConfig
 from rtb.orchestrator.errors import (
     ArtifactMissingError,
+    CandidateStagingError,
     IdentityMismatchError,
     MagicNumberAllocationExhaustedError,
     OrchestratorError,
@@ -85,6 +90,7 @@ from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
 from rtb.storage.campaigns import Campaign, Candidate, CandidateRepository
 from rtb.storage.errors import DuplicateMagicNumberError, DuplicateStrategyVersionError
 from rtb.storage.repositories import Strategy, StrategyRepository
+from rtb.tester.guard import ApprovedTarget
 from rtb.tester.report import BacktestMetrics
 from rtb.walkforward.config import WalkForwardConfig
 
@@ -98,7 +104,15 @@ __all__ = [
     "load_pipeline_configs",
     "outcome_to_document",
     "resolve_strategy_identity",
+    "stage_candidate_artifacts",
 ]
+
+# Mirrors `rtb.orchestrator.driver._LOG = logging.getLogger(__name__)` --
+# lands under `rtb.orchestrator.bootstrap`, a child of the `rtb.
+# orchestrator` logger `__main__.py`'s own `_configure_logging()`
+# configures via `logging.basicConfig()` on the root logger, so records
+# emitted here still reach the same stderr-only handler.
+logger = logging.getLogger(__name__)
 
 
 class ConfigLoadError(OrchestratorError):
@@ -496,6 +510,263 @@ def compose_candidate_artifacts(
         code_sha256=code_sha256,
         mq5_path=mq5_path,
     )
+
+
+# -- Candidate-artifact staging into the terminal tree (change
+# `orchestrator-candidate-staging`) -----------------------------------
+#
+# The defect this closes: `compose_candidate_artifacts()` above builds a
+# WORKSPACE-rooted `mq5_path`/`ex5_path` pair (`rtb.flow.generation`'s
+# own home for minted code -- this stays unchanged, deliberately;
+# `rtb.flow` minting is not touched by this change). But
+# `driver._step_generated()`'s own research-tree confinement guard
+# (driver.py:449-464) refuses to compile a `mq5_path` that does not
+# resolve under `approved.path`'s own directory tree -- CORRECT and
+# load-bearing, never to be weakened (that guard exists because
+# `compile_ea()`'s pre-launch cleanup unconditionally unlinks
+# `mq5_path.with_suffix(".ex5")` before spawning MetaEditor, so an
+# out-of-tree `mq5_path` would delete an arbitrary sibling `.ex5`
+# outside the research tree entirely) -- so a workspace path can never
+# satisfy it. `stage_candidate_artifacts()` below closes that gap in the
+# COMPOSITION ROOT (`__main__.py`), never in the driver: it copies the
+# candidate's project directory into the ONE fixed, load-bearing
+# location `<terminal_dir>/MQL5/Experts/rtb-generation/<design_id>/`,
+# which satisfies BOTH of the driver's own downstream requirements at
+# once -- it resolves inside `approved.path`'s own tree (the compile
+# guard above), AND it hangs under `MQL5/Experts`, which `rtb.tester.
+# backtest.run_backtest()`'s own `_relativize_expert()`
+# (backtest.py:166-186) requires for every later backtest step this
+# pipeline call reaches (MT5 prepends `Experts\\` to `Expert=` itself,
+# so a path rooted anywhere else is never found).
+
+# Mirrors `rtb.flow.adapters._STAGING_SUBDIR` (change
+# `rtb-flow-generation-front`, hardened by `rtb-flow-slice2-loop-
+# adapters-hardening`) -- the SAME dedicated-subdirectory convention,
+# duplicated rather than imported: `rtb.orchestrator` deliberately
+# carries no dependency on `rtb.flow` (see this module's own docstring
+# and `__main__.py`'s "Two flag decisions" section for the identical
+# module-boundary discipline already established elsewhere in this
+# package). Reusing the exact same name is deliberate, not incidental:
+# a `design_id` colliding with a real terminal folder name (`mql5`,
+# `config`, ...) on a case-insensitive filesystem (Windows) must never
+# let cleanup delete part of the actual terminal installation instead
+# of a throwaway staged copy -- the same reasoning `rtb.flow.adapters`
+# documents for its own identical constant.
+_STAGING_SUBDIR = "rtb-generation"
+
+# Mirrors `rtb.flow.workspace_paths._RESERVED_WINDOWS_DEVICE_NAMES` /
+# `reject_reserved_windows_device_name()` -- duplicated for the same
+# module-boundary reason as `_STAGING_SUBDIR` above. `design_id` is
+# validated against a lowercase-slug pattern at authoring time
+# (`rtb.flow.authoring._DESIGN_ID_PATTERN`), which does not itself
+# exclude a reserved device name (`con`, `nul`, ...) -- guarded here
+# too, before it is ever used as a staged directory name segment.
+_RESERVED_WINDOWS_DEVICE_NAMES = frozenset(
+    {"con", "aux", "nul", "prn"}
+    | {f"com{digit}" for digit in "123456789"}
+    | {f"lpt{digit}" for digit in "123456789"}
+)
+
+
+def _reject_reserved_windows_device_name(name: str) -> None:
+    if name.lower() in _RESERVED_WINDOWS_DEVICE_NAMES:
+        raise CandidateStagingError(
+            f"{name!r} is a Windows reserved device name and cannot be used as a staged "
+            "directory name segment; refusing before mkdir() ever raises an untyped "
+            "NotADirectoryError"
+        )
+
+
+def _safe_rmtree(path: Path, *, owned_root: Path) -> None:
+    """Fail-closed cleanup guard -- mirrors `rtb.flow.adapters.
+    _safe_rmtree()` (duplicated, not imported, for the module-boundary
+    reason documented above `_STAGING_SUBDIR`): refuses to `shutil.
+    rmtree()` any directory that does not resolve under `owned_root` --
+    this module's own dedicated `rtb-generation` staging root -- rather
+    than silently skipping the removal. The last line of defense before
+    an out-of-tree `rmtree()` could ever run, even if a future edit to
+    this module computed a staged path incorrectly."""
+    resolved_path = Path(os.path.realpath(str(path)))
+    if not resolved_path.is_relative_to(owned_root):
+        raise CandidateStagingError(
+            f"refusing to rmtree {path} -- it does not resolve under this module's own "
+            f"dedicated staging root {owned_root}; a design_id must never be able to delete "
+            "anything outside its own rtb-generation/<design_id> directory."
+        )
+    if resolved_path.is_dir():
+        shutil.rmtree(resolved_path)
+    elif resolved_path.is_file():
+        resolved_path.unlink()
+
+
+def _copy_back_compiled_ex5(*, staged_ex5_path: Path, workspace_ex5_path: Path) -> None:
+    """Copy a `.ex5` compiled inside the staged tree back to its
+    workspace path, BEFORE the staged tree is removed (bounded fix,
+    change `orchestrator-candidate-staging`). Mirrors `rtb.flow.
+    adapters.make_real_compile_fn()`'s own copy-back (`shutil.copyfile
+    (staged_ex5_path, final_ex5_path)`) -- the one element the original
+    staging mirror dropped, which left any candidate that persists an
+    entry state past `GENERATED` (`COMPILED`/`SMOKE_TEST_PASSED`/
+    `BACKTESTED`) without reaching a terminal outcome permanently
+    unresumable: `compose_candidate_artifacts()`'s own `required_path =
+    ex5_path` branch for every later entry state raises
+    `ArtifactMissingError`, because nothing ever wrote the `.ex5` back to
+    the workspace.
+
+    Called from `stage_candidate_artifacts()`'s own `finally` block, so
+    it runs on EVERY exit -- success and failure alike. Reaching
+    `COMPILED` and then failing on a LATER step is exactly the case that
+    needs a resumable workspace artifact, so the copy-back cannot be
+    conditioned on the drive having succeeded.
+
+    An absent staged `.ex5` (the drive refused, or failed, before
+    compiling) is normal, not an error -- no copy, no complaint. A
+    failed copy is logged at ERROR, naming both paths, but never raised:
+    it must not mask the pipeline outcome this invocation already
+    computed (see `__main__.py`'s own outcome-preserving teardown around
+    its `stage_stack.close()` call)."""
+    if not staged_ex5_path.is_file():
+        return
+    try:
+        workspace_ex5_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(staged_ex5_path, workspace_ex5_path)
+    except OSError:
+        logger.error(
+            "failed to copy compiled artifact back to the workspace before staged-tree "
+            "cleanup (staged=%s, workspace=%s) -- this candidate may be unresumable past "
+            "its current entry state",
+            staged_ex5_path,
+            workspace_ex5_path,
+            exc_info=True,
+        )
+
+
+@contextmanager
+def stage_candidate_artifacts(
+    *, approved: ApprovedTarget, artifacts: CandidateArtifacts
+) -> Iterator[CandidateArtifacts]:
+    """Stage `artifacts`'s workspace-rooted project directory into
+    `approved`'s own research-terminal tree, at the ONE fixed location
+    `<terminal_dir>/MQL5/Experts/rtb-generation/<design_id>/` (see the
+    module-level comment block above this function for the full
+    rationale) -- `__main__.py`'s composition root is this context
+    manager's sole caller.
+
+    Fails closed via `CandidateStagingError`, BEFORE any copy, if the
+    derived staging root does not itself resolve under `approved.path`'s
+    own directory tree (defense in depth -- by construction it is always
+    derived FROM that tree, but this mirrors `rtb.flow.adapters.
+    make_real_compile_fn()`'s own independent re-check rather than
+    trusting the derivation silently), or if `artifacts.mq5_path`'s own
+    parent project-directory name is empty, `.`/`..`, or a Windows
+    reserved device name.
+
+    Idempotent against an ALREADY in-tree workspace (`artifacts.
+    mq5_path` resolving under this SAME staging root already -- e.g. an
+    operator pointing `--workspace-root` directly under the terminal's
+    own `rtb-generation` subtree): yields `artifacts` UNCHANGED, with no
+    copy and no cleanup -- this function did not create it, so it does
+    not own removing it either, and never nests a staged copy inside
+    itself.
+
+    Otherwise copies the WHOLE project directory (`artifacts.mq5_path.
+    parent.parent`, mirroring `make_real_compile_fn()`'s own "stage the
+    whole project, not just the one file" convention -- a generated
+    strategy may include sibling files a bare `.mq5` copy would leave
+    behind) into the staged location, yields a NEW `CandidateArtifacts`
+    pointing at the staged `.mq5`/`.ex5` pair, and ALWAYS removes the
+    staged copy on the way out -- success or failure alike (mirrors
+    `make_real_compile_fn()`'s own `try`/`finally` discipline) -- so
+    nothing generated ever lingers inside the real research-terminal
+    tree once this context manager exits. BEFORE that removal, a
+    compiled staged `.ex5` (if present) is copied back to the workspace
+    `.ex5` path (`_copy_back_compiled_ex5()`, bounded fix, change
+    `orchestrator-candidate-staging`) -- unlike the removal itself, a
+    failed copy-back is logged, not raised, so it can never mask the
+    pipeline outcome this context manager's caller already computed. The
+    caller (`__main__.py`)
+    keeps this context open for the DURATION of the single `python -m
+    rtb.orchestrator` invocation's `run_candidate_pipeline()` call, so
+    the staged `.ex5` stays resolvable for every backtest step that call
+    reaches, not merely the compile step."""
+    if artifacts.mq5_path is None:
+        # `compose_candidate_artifacts()` always populates `mq5_path`
+        # regardless of entry state (its own docstring: "simply unused"
+        # past `GENERATED`, never `None`) -- handled here only for
+        # type-safety symmetry with `CandidateArtifacts`'s own optional
+        # field; unreachable via this module's own composition path.
+        yield artifacts
+        return
+
+    terminal_dir = Path(os.path.realpath(str(Path(approved.path).parent)))
+    staging_root = Path(
+        os.path.realpath(str(terminal_dir / "MQL5" / "Experts" / _STAGING_SUBDIR))
+    )
+    if not staging_root.is_relative_to(terminal_dir):
+        raise CandidateStagingError(
+            f"derived staging root {staging_root} does not resolve under approved terminal "
+            f"{approved.terminal_id!r}'s own directory tree {terminal_dir!r}; refusing to "
+            "stage -- an out-of-tree staging root is never trusted just because `approved` "
+            "itself is a valid research target."
+        )
+
+    project_dir = artifacts.mq5_path.parent.parent
+    if not project_dir.name or project_dir.name in {".", ".."}:
+        raise CandidateStagingError(
+            f"mq5_path {artifacts.mq5_path} yields an empty or non-safe project directory "
+            f"name (project_dir={project_dir}); refusing to stage -- such a name would "
+            "collapse onto this module's own dedicated staging root itself."
+        )
+    _reject_reserved_windows_device_name(project_dir.name)
+
+    resolved_project_dir = Path(os.path.realpath(str(project_dir)))
+    if resolved_project_dir.is_relative_to(staging_root):
+        # Already staged / already in-tree under this SAME dedicated
+        # root -- copying it into itself would either collapse onto the
+        # owned root or nest a duplicate copy inside itself. Used as-is.
+        yield artifacts
+        return
+
+    dedicated_root = staging_root / project_dir.name
+    resolved_dedicated_root = Path(os.path.realpath(str(dedicated_root)))
+    if not resolved_dedicated_root.is_relative_to(staging_root):
+        raise CandidateStagingError(
+            f"project directory name {project_dir.name!r} would stage outside this module's "
+            f"own dedicated root {staging_root}; refusing to stage."
+        )
+
+    if dedicated_root.exists():
+        _safe_rmtree(dedicated_root, owned_root=staging_root)
+    staging_root.mkdir(parents=True, exist_ok=True)
+
+    try:
+        shutil.copytree(project_dir, dedicated_root)
+    except BaseException:
+        # A `copytree()` failure partway through (disk full, a
+        # permission error on one file among many) must not leave a
+        # partial staged copy behind with no cleanup -- mirrors
+        # `make_real_compile_fn()`'s own M1a fix for the identical
+        # failure mode.
+        _safe_rmtree(dedicated_root, owned_root=staging_root)
+        raise
+
+    staged_mq5_path = dedicated_root / "Experts" / artifacts.mq5_path.name
+    staged_ex5_path = staged_mq5_path.with_suffix(".ex5")
+    staged_artifacts = replace(artifacts, mq5_path=staged_mq5_path, ex5_path=staged_ex5_path)
+    try:
+        yield staged_artifacts
+    finally:
+        # Copy the compiled `.ex5` back to the workspace BEFORE removing
+        # the staged tree -- bounded fix, change
+        # `orchestrator-candidate-staging`: the staged copy is this
+        # candidate's only source of a compiled artifact, and once
+        # `_safe_rmtree()` below runs there is nothing left to copy from.
+        # Best-effort (logs, never raises) -- see `_copy_back_compiled_
+        # ex5()`'s own docstring.
+        _copy_back_compiled_ex5(
+            staged_ex5_path=staged_ex5_path, workspace_ex5_path=artifacts.ex5_path
+        )
+        _safe_rmtree(dedicated_root, owned_root=staging_root)
 
 
 def _parse_utc_timestamp(field_name: str, text: str) -> datetime:

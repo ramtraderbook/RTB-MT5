@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -168,6 +169,36 @@ def _registry(*configs: TerminalConfig) -> TerminalRegistry:
 
 def _patch_registry(monkeypatch: pytest.MonkeyPatch, registry: TerminalRegistry) -> None:
     monkeypatch.setattr(orchestrator_main, "_load_registry", lambda path: registry)
+
+
+@contextmanager
+def _fake_stage_candidate_artifacts(*, approved, artifacts):
+    """No-op stand-in for `bootstrap.stage_candidate_artifacts()` (change
+    `orchestrator-candidate-staging`): yields `artifacts` UNCHANGED, with
+    no filesystem I/O. Every test using this fake already fakes
+    `run_candidate_pipeline` too, so it does not care about real
+    terminal-tree staging -- and it MUST NOT touch `_RESEARCH_TREE`
+    (`C:/MT5/Research-01`) for real, since that is often a genuine MT5
+    installation on a dev box, not a disposable test fixture.
+    `_approve()`'s own `research_prefix` guard is real and never
+    CLI-overridable, so every test here keeps using `_RESEARCH_TREE` as
+    the terminal path -- faking staging, not the terminal, is what keeps
+    this a pure unit test."""
+    yield artifacts
+
+
+@contextmanager
+def _fake_stage_candidate_artifacts_teardown_failure(*, approved, artifacts):
+    """Stand-in for `bootstrap.stage_candidate_artifacts()` that behaves
+    like `_fake_stage_candidate_artifacts()` up to and including the
+    yield, but raises on teardown -- simulating a transiently locked
+    staged file (e.g. antivirus scanning a freshly written `.ex5` on
+    Windows). Used to prove a teardown failure occurring AFTER
+    `run_candidate_pipeline()` already returned a durable outcome does
+    not reclassify that outcome as `FAILED` (bounded fix, change
+    `orchestrator-candidate-staging`)."""
+    yield artifacts
+    raise OSError("simulated: staged file locked during teardown")
 
 
 def _argv(
@@ -503,6 +534,11 @@ class TestVerifyCampaignConfig:
 # above the write is what `test_missing_artifact_refuses_before_the_
 # identity_write` pins; this tuple is the ordering half of the same
 # guarantee.
+#
+# `_stage_artifacts` (change `orchestrator-candidate-staging`) sits
+# between `_compose_usage` and `_resolve_identity` for the identical
+# reason: it can refuse (`CandidateStagingError`) with no durable write
+# of its own, so it must precede the write too.
 _PREFLIGHT_STEPS = (
     "_preflight_db_path",
     "_load_registry",
@@ -516,6 +552,7 @@ _PREFLIGHT_STEPS = (
     "_verify_campaign_config",
     "_compose_artifacts",
     "_compose_usage",
+    "_stage_artifacts",
     "_resolve_identity",
 )
 
@@ -538,6 +575,18 @@ class TestDriveFullRefusalOrdering:
             rtb_db_path, tmp_path, candidate_id="cand_order"
         )
         _patch_registry(monkeypatch, _registry(_terminal_config(Mode.RESEARCH, "research_01")))
+        # `_approve()`'s own `research_prefix` guard is real here (never
+        # CLI-overridable), so the terminal path stays the fixed
+        # `_RESEARCH_TREE` constant. `_stage_artifacts` -- one of the
+        # real, un-mocked `_PREFLIGHT_STEPS` this test spies on -- would
+        # otherwise genuinely copy into `C:/MT5/Research-01`, a REAL
+        # terminal installation on a dev box; faking the underlying
+        # `bootstrap.stage_candidate_artifacts()` call keeps this a pure
+        # unit test while still proving `_stage_artifacts` runs, in
+        # order, via the spy above.
+        monkeypatch.setattr(
+            orchestrator_main, "stage_candidate_artifacts", _fake_stage_candidate_artifacts
+        )
 
         call_order: list[str] = []
         for step in _PREFLIGHT_STEPS:
@@ -795,11 +844,22 @@ class TestOutcomeClassMapping:
         *,
         candidate_id: str,
         run_candidate_pipeline_fake,
+        stage_candidate_artifacts_fake=_fake_stage_candidate_artifacts,
     ) -> tuple[dict[str, object], int]:
         _campaign, candidate, workspace_root = _seeded_generated_candidate(
             rtb_db_path, tmp_path, candidate_id=candidate_id
         )
         _patch_registry(monkeypatch, _registry(_terminal_config(Mode.RESEARCH, "research_01")))
+        # Fakes the underlying staging call -- see `_fake_stage_
+        # candidate_artifacts`'s own docstring: this test already fakes
+        # `run_candidate_pipeline` below, so it does not care about real
+        # terminal-tree staging, and must not touch `_RESEARCH_TREE` for
+        # real. `stage_candidate_artifacts_fake` defaults to the no-op
+        # fake but can be overridden (e.g. to simulate a teardown
+        # failure).
+        monkeypatch.setattr(
+            orchestrator_main, "stage_candidate_artifacts", stage_candidate_artifacts_fake
+        )
         monkeypatch.setattr(
             orchestrator_main, "run_candidate_pipeline", run_candidate_pipeline_fake
         )
@@ -882,6 +942,62 @@ class TestOutcomeClassMapping:
 
         assert exc_info.value.code == 2
 
+    def test_staging_teardown_failure_after_success_does_not_change_the_outcome(
+        self,
+        rtb_db_path: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """Bounded fix (change `orchestrator-candidate-staging`, FIX 2):
+        `run_candidate_pipeline()` already returned a durable `APPROVED`
+        outcome before the staging teardown ever runs. A teardown
+        failure (simulated here by `_fake_stage_candidate_artifacts_
+        teardown_failure`, standing in for a transiently locked staged
+        file) must be logged, but must NOT be swallowed by the broad
+        `except Exception` handler and reclassified as `FAILED` -- that
+        would misreport an outcome the pipeline already committed."""
+        with caplog.at_level("ERROR", logger="rtb.orchestrator"):
+            document, exit_code = self._run(
+                rtb_db_path, tmp_path, monkeypatch,
+                candidate_id="cand_teardown_failure",
+                run_candidate_pipeline_fake=lambda conn, **kw: PipelineOutcome(
+                    kind=OutcomeKind.APPROVED, final_state="APPROVED_FOR_DEMO"
+                ),
+                stage_candidate_artifacts_fake=_fake_stage_candidate_artifacts_teardown_failure,
+            )
+
+        assert document["kind"] == "APPROVED"
+        assert exit_code == 0
+        assert "staging teardown failed" in caplog.text
+        assert "cand_teardown_failure" in caplog.text
+
+    def test_staging_teardown_failure_during_the_drive_still_propagates(
+        self, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The other side of the same fix: a teardown failure is only
+        outcome-preserving AFTER `run_candidate_pipeline()` has already
+        returned. If the failure happens instead because
+        `run_candidate_pipeline()` itself raised (a failure DURING the
+        drive), the exception must still propagate through the `with`
+        statement's own implicit teardown and be reported as `FAILED`,
+        exactly as before this fix -- over-correcting into ALWAYS
+        preserving the outcome would hide a real failure."""
+
+        def _raise(conn, **kw):
+            raise sqlite3.IntegrityError("simulated invariant violation")
+
+        document, exit_code = self._run(
+            rtb_db_path, tmp_path, monkeypatch,
+            candidate_id="cand_drive_failure",
+            run_candidate_pipeline_fake=_raise,
+            stage_candidate_artifacts_fake=_fake_stage_candidate_artifacts_teardown_failure,
+        )
+
+        assert document["kind"] == "FAILED"
+        assert exit_code == 1
+        assert "IntegrityError" in document["failure"]
+
 
 class TestMainStdoutPurity:
     def test_refused_outcome_emits_exactly_one_json_document_on_stdout(
@@ -918,6 +1034,11 @@ class TestMainStdoutPurity:
             rtb_db_path, tmp_path, candidate_id="cand_stdout_approved"
         )
         _patch_registry(monkeypatch, _registry(_terminal_config(Mode.RESEARCH, "research_01")))
+        # Fakes the underlying staging call -- see `_fake_stage_
+        # candidate_artifacts`'s own docstring.
+        monkeypatch.setattr(
+            orchestrator_main, "stage_candidate_artifacts", _fake_stage_candidate_artifacts
+        )
         monkeypatch.setattr(
             orchestrator_main,
             "run_candidate_pipeline",
@@ -964,6 +1085,12 @@ class TestResumeReusesIdentity:
             rtb_db_path, tmp_path, candidate_id="cand_resume"
         )
         _patch_registry(monkeypatch, _registry(_terminal_config(Mode.RESEARCH, "research_01")))
+        # Fakes the underlying staging call -- see `_fake_stage_
+        # candidate_artifacts`'s own docstring. Both `_drive()` calls
+        # below reuse the same fake.
+        monkeypatch.setattr(
+            orchestrator_main, "stage_candidate_artifacts", _fake_stage_candidate_artifacts
+        )
         fake_outcome = PipelineOutcome(kind=OutcomeKind.APPROVED, final_state="APPROVED_FOR_DEMO")
         monkeypatch.setattr(
             orchestrator_main, "run_candidate_pipeline", lambda conn, **kw: fake_outcome

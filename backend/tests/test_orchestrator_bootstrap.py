@@ -12,10 +12,13 @@ INERT: nothing under `rtb/src/rtb` calls any of these functions yet.
 from __future__ import annotations
 
 import copy
+import os
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+import rtb.orchestrator.bootstrap as bootstrap_module
 from rtb.campaign.errors import CampaignRuntimeOrderingError
 from rtb.campaign.states import CandidateState
 from rtb.orchestrator.bootstrap import (
@@ -28,9 +31,11 @@ from rtb.orchestrator.bootstrap import (
     load_pipeline_configs,
     outcome_to_document,
     resolve_strategy_identity,
+    stage_candidate_artifacts,
 )
 from rtb.orchestrator.errors import (
     ArtifactMissingError,
+    CandidateStagingError,
     IdentityMismatchError,
     MagicNumberAllocationExhaustedError,
 )
@@ -45,11 +50,28 @@ from rtb.orchestrator.models import (
     WalkForwardConfig,
     default_oos_criterion,
 )
+from rtb.registry.models import Mode, TerminalConfig
 from rtb.storage import db
 from rtb.storage.campaigns import CampaignRepository, CandidateRepository
 from rtb.storage.errors import DuplicateMagicNumberError
 from rtb.storage.repositories import Strategy, StrategyRepository
+from rtb.tester.guard import ApprovedTarget
 from rtb.walkforward.errors import WalkForwardError
+
+
+def _research_terminal_under(tmp_path: Path, *, terminal_id: str = "research_01") -> ApprovedTarget:
+    """Mirrors `test_flow_adapters.py::_research_terminal_under()`: builds
+    an `ApprovedTarget` rooted at `tmp_path`, never a fixed real
+    filesystem path, so every test below stays fully contained under
+    pytest's own tmp directory -- no real terminal, MetaEditor, or
+    research-mode process is ever touched."""
+    terminal_root = tmp_path / "Research-01"
+    exe_path = terminal_root / "terminal64.exe"
+    terminal = TerminalConfig(
+        id=terminal_id, path=str(exe_path), mode=Mode.RESEARCH, installed=True
+    )
+    return ApprovedTarget(terminal, research_prefix=str(tmp_path))
+
 
 _LIMITS = {
     "max_candidates": 10,
@@ -494,6 +516,301 @@ class TestComposeCandidateArtifacts:
         # file itself is absent past `GENERATED` -- see the module's own
         # docstring: it is simply unused, never checked, past that entry.
         assert result.mq5_path == experts / "s1.mq5"
+
+
+# -- Candidate-artifact staging into the terminal tree (change
+# `orchestrator-candidate-staging`) -------------------------------------
+
+
+def _write_mq5(workspace_root: Path, *, design_id: str, strategy_id: str) -> Path:
+    experts_dir = workspace_root / design_id / "Experts"
+    experts_dir.mkdir(parents=True, exist_ok=True)
+    mq5_path = experts_dir / f"{strategy_id}.mq5"
+    mq5_path.write_text("// fake source", encoding="utf-8")
+    return mq5_path
+
+
+class TestStageCandidateArtifacts:
+    def test_staged_layout_satisfies_the_driver_guard(self, tmp_path: Path) -> None:
+        """The staged `.mq5`/`.ex5` pair must resolve under BOTH
+        `approved.path`'s own directory tree (`driver._step_generated()`'s
+        research-tree confinement guard) AND that tree's own `MQL5/
+        Experts` subdirectory (`run_backtest()`'s own `_relativize_
+        expert()` requirement) -- at the ONE fixed location `<terminal_
+        dir>/MQL5/Experts/rtb-generation/<design_id>/`."""
+        approved = _research_terminal_under(tmp_path)
+        terminal_dir = Path(approved.path).parent
+        workspace_root = tmp_path / "generation"
+        _write_mq5(workspace_root, design_id="d1", strategy_id="s1")
+        artifacts = compose_candidate_artifacts(
+            workspace_root=workspace_root,
+            design_id="d1",
+            strategy_id="s1",
+            code_sha256="abc123",
+            entry_state=CandidateState.GENERATED,
+            symbol="EURUSD",
+            period="H1",
+        )
+
+        with stage_candidate_artifacts(approved=approved, artifacts=artifacts) as staged:
+            expected_project_dir = terminal_dir / "MQL5" / "Experts" / "rtb-generation" / "d1"
+            assert staged.mq5_path == expected_project_dir / "Experts" / "s1.mq5"
+            assert staged.ex5_path == expected_project_dir / "Experts" / "s1.ex5"
+            assert staged.mq5_path.is_file()
+            assert staged.mq5_path.read_text(encoding="utf-8") == "// fake source"
+            # The driver's own guard: both artifact paths resolve under
+            # `approved.path`'s own directory tree.
+            resolved_terminal_dir = Path(os.path.realpath(str(terminal_dir)))
+            assert Path(os.path.realpath(str(staged.mq5_path))).is_relative_to(
+                resolved_terminal_dir
+            )
+            # `run_backtest()`'s own relativization requirement: hangs
+            # under `MQL5/Experts`.
+            assert staged.ex5_path.is_relative_to(terminal_dir / "MQL5" / "Experts")
+            # The original workspace artifact is untouched -- staging is a
+            # COPY, never a move; `rtb.flow` minting keeps the workspace
+            # as the code's home.
+            assert (workspace_root / "d1" / "Experts" / "s1.mq5").is_file()
+
+        # Cleaned up on the way out (success path).
+        assert not expected_project_dir.exists()
+
+    def test_cleaned_up_on_success_and_on_failure(self, tmp_path: Path) -> None:
+        approved = _research_terminal_under(tmp_path)
+        terminal_dir = Path(approved.path).parent
+        workspace_root = tmp_path / "generation"
+        _write_mq5(workspace_root, design_id="d2", strategy_id="s2")
+        artifacts = compose_candidate_artifacts(
+            workspace_root=workspace_root,
+            design_id="d2",
+            strategy_id="s2",
+            code_sha256="abc123",
+            entry_state=CandidateState.GENERATED,
+            symbol="EURUSD",
+            period="H1",
+        )
+        staged_root = terminal_dir / "MQL5" / "Experts" / "rtb-generation" / "d2"
+
+        # Success path.
+        with stage_candidate_artifacts(approved=approved, artifacts=artifacts) as staged:
+            assert staged.mq5_path.is_file()
+        assert not staged_root.exists()
+
+        # Failure path -- the exception propagates, but the staged copy
+        # is still removed (mirrors `make_real_compile_fn()`'s own
+        # `try`/`finally` discipline: cleanup happens success OR failure).
+        class _Boom(Exception):
+            pass
+
+        with pytest.raises(_Boom):
+            with stage_candidate_artifacts(approved=approved, artifacts=artifacts) as staged:
+                assert staged.mq5_path.is_file()
+                raise _Boom("simulated failure mid-pipeline")
+        assert not staged_root.exists()
+
+    def test_refuses_before_any_copy_when_staging_root_resolves_outside_tree(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Fail-closed defense in depth (mirrors `rtb.flow.adapters.
+        make_real_compile_fn()`'s own independent re-check): a
+        `monkeypatch`d `os.path.realpath` simulates a junction/symlink
+        redirecting the derived staging root OUTSIDE the approved
+        terminal's own tree -- proven the SAME way `test_orchestrator_
+        driver_front.py::test_confinement_check_is_realpath_symmetric_
+        across_a_junction` proves the driver's own analogous check."""
+        approved = _research_terminal_under(tmp_path)
+        workspace_root = tmp_path / "generation"
+        _write_mq5(workspace_root, design_id="d3", strategy_id="s3")
+        artifacts = compose_candidate_artifacts(
+            workspace_root=workspace_root,
+            design_id="d3",
+            strategy_id="s3",
+            code_sha256="abc123",
+            entry_state=CandidateState.GENERATED,
+            symbol="EURUSD",
+            period="H1",
+        )
+        outside_tree = tmp_path / "outside-the-terminal-tree"
+        real_realpath = os.path.realpath
+        staging_suffix = os.path.normpath("MQL5/Experts/rtb-generation")
+
+        def _fake_realpath(path: object, *args: object, **kwargs: object) -> str:
+            normalized = os.path.normpath(str(path))
+            if normalized.endswith(staging_suffix):
+                return str(outside_tree)
+            return real_realpath(normalized)
+
+        monkeypatch.setattr(bootstrap_module.os.path, "realpath", _fake_realpath)
+
+        with pytest.raises(CandidateStagingError, match="does not resolve under"):
+            with stage_candidate_artifacts(approved=approved, artifacts=artifacts):
+                pass
+
+        # Nothing was ever copied -- the refusal happened before any
+        # filesystem mutation.
+        assert not outside_tree.exists()
+
+    def test_already_in_tree_workspace_is_not_double_staged(self, tmp_path: Path) -> None:
+        """An operator pointing `--workspace-root` directly under the
+        terminal's own `rtb-generation` staging subtree (e.g. a
+        resumed/already-staged candidate) must not be copied into itself
+        -- that would either collapse onto the owned root or nest a
+        duplicate copy inside itself. `stage_candidate_artifacts()` must
+        detect the workspace is ALREADY in-tree and use it as-is, with no
+        copy and no cleanup."""
+        approved = _research_terminal_under(tmp_path)
+        terminal_dir = Path(approved.path).parent
+        already_in_tree_workspace = terminal_dir / "MQL5" / "Experts" / "rtb-generation"
+        _write_mq5(already_in_tree_workspace, design_id="d4", strategy_id="s4")
+        artifacts = compose_candidate_artifacts(
+            workspace_root=already_in_tree_workspace,
+            design_id="d4",
+            strategy_id="s4",
+            code_sha256="abc123",
+            entry_state=CandidateState.GENERATED,
+            symbol="EURUSD",
+            period="H1",
+        )
+        original_mq5_path = artifacts.mq5_path
+
+        with stage_candidate_artifacts(approved=approved, artifacts=artifacts) as staged:
+            # Used as-is -- no nested duplicate created underneath it.
+            assert staged.mq5_path == original_mq5_path
+            assert staged.ex5_path == artifacts.ex5_path
+
+        # Never removed -- this function did not create it, so it does
+        # not own cleaning it up either.
+        assert original_mq5_path.is_file()
+
+    def test_compiled_ex5_is_copied_back_to_the_workspace_on_success(
+        self, tmp_path: Path
+    ) -> None:
+        """Bounded fix (change `orchestrator-candidate-staging`, FIX 1):
+        mirrors `rtb.flow.adapters.make_real_compile_fn()`'s own
+        copy-back -- the element the original staging mirror dropped,
+        which left any candidate persisting an entry state past
+        `GENERATED` permanently unresumable (`compose_candidate_
+        artifacts()`'s `required_path = ex5_path` branch would find
+        nothing)."""
+        approved = _research_terminal_under(tmp_path)
+        workspace_root = tmp_path / "generation"
+        _write_mq5(workspace_root, design_id="d5", strategy_id="s5")
+        artifacts = compose_candidate_artifacts(
+            workspace_root=workspace_root,
+            design_id="d5",
+            strategy_id="s5",
+            code_sha256="abc123",
+            entry_state=CandidateState.GENERATED,
+            symbol="EURUSD",
+            period="H1",
+        )
+        workspace_ex5_path = workspace_root / "d5" / "Experts" / "s5.ex5"
+
+        with stage_candidate_artifacts(approved=approved, artifacts=artifacts) as staged:
+            # Simulates the driver's own compile step writing the `.ex5`
+            # next to the staged `.mq5`.
+            staged.ex5_path.write_bytes(b"fake compiled bytecode")
+            assert not workspace_ex5_path.exists()
+
+        assert workspace_ex5_path.is_file()
+        assert workspace_ex5_path.read_bytes() == b"fake compiled bytecode"
+
+    def test_compiled_ex5_is_copied_back_to_the_workspace_on_failure(
+        self, tmp_path: Path
+    ) -> None:
+        """The resume case FIX 1 exists for: a drive that reaches
+        `COMPILED` and then fails on a LATER step (a failing backtest,
+        say) must still leave a workspace `.ex5` behind so a later
+        invocation can resume past `GENERATED`."""
+        approved = _research_terminal_under(tmp_path)
+        workspace_root = tmp_path / "generation"
+        _write_mq5(workspace_root, design_id="d6", strategy_id="s6")
+        artifacts = compose_candidate_artifacts(
+            workspace_root=workspace_root,
+            design_id="d6",
+            strategy_id="s6",
+            code_sha256="abc123",
+            entry_state=CandidateState.GENERATED,
+            symbol="EURUSD",
+            period="H1",
+        )
+        workspace_ex5_path = workspace_root / "d6" / "Experts" / "s6.ex5"
+
+        class _Boom(Exception):
+            pass
+
+        with pytest.raises(_Boom):
+            with stage_candidate_artifacts(approved=approved, artifacts=artifacts) as staged:
+                staged.ex5_path.write_bytes(b"fake compiled bytecode")
+                raise _Boom("simulated failure after COMPILED")
+
+        assert workspace_ex5_path.is_file()
+        assert workspace_ex5_path.read_bytes() == b"fake compiled bytecode"
+
+    def test_absent_staged_ex5_is_not_an_error(self, tmp_path: Path) -> None:
+        """A drive that refuses (or fails) before ever compiling never
+        produces a staged `.ex5` -- normal, not an error: no copy, no
+        complaint, and the staged tree is still removed."""
+        approved = _research_terminal_under(tmp_path)
+        terminal_dir = Path(approved.path).parent
+        workspace_root = tmp_path / "generation"
+        _write_mq5(workspace_root, design_id="d7", strategy_id="s7")
+        artifacts = compose_candidate_artifacts(
+            workspace_root=workspace_root,
+            design_id="d7",
+            strategy_id="s7",
+            code_sha256="abc123",
+            entry_state=CandidateState.GENERATED,
+            symbol="EURUSD",
+            period="H1",
+        )
+        workspace_ex5_path = workspace_root / "d7" / "Experts" / "s7.ex5"
+        staged_root = terminal_dir / "MQL5" / "Experts" / "rtb-generation" / "d7"
+
+        with stage_candidate_artifacts(approved=approved, artifacts=artifacts) as staged:
+            assert not staged.ex5_path.exists()  # never compiled in this drive
+
+        assert not workspace_ex5_path.exists()
+        assert not staged_root.exists()
+
+    def test_staged_tree_is_still_removed_when_copy_back_fails(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A copy-back failure (e.g. a locked destination file) must
+        never leave the staged tree behind inside the real terminal
+        installation -- the removal still runs, and the failure is
+        logged at ERROR (naming both paths) rather than raised, so it
+        cannot mask the pipeline outcome this drive already computed."""
+        approved = _research_terminal_under(tmp_path)
+        terminal_dir = Path(approved.path).parent
+        workspace_root = tmp_path / "generation"
+        _write_mq5(workspace_root, design_id="d8", strategy_id="s8")
+        artifacts = compose_candidate_artifacts(
+            workspace_root=workspace_root,
+            design_id="d8",
+            strategy_id="s8",
+            code_sha256="abc123",
+            entry_state=CandidateState.GENERATED,
+            symbol="EURUSD",
+            period="H1",
+        )
+        staged_root = terminal_dir / "MQL5" / "Experts" / "rtb-generation" / "d8"
+
+        real_copyfile = bootstrap_module.shutil.copyfile
+
+        def _fake_copyfile(src: object, dst: object) -> None:
+            if str(dst).endswith("s8.ex5"):
+                raise OSError("simulated: destination locked")
+            real_copyfile(src, dst)
+
+        monkeypatch.setattr(bootstrap_module.shutil, "copyfile", _fake_copyfile)
+
+        with caplog.at_level("ERROR", logger="rtb.orchestrator.bootstrap"):
+            with stage_candidate_artifacts(approved=approved, artifacts=artifacts) as staged:
+                staged.ex5_path.write_bytes(b"fake compiled bytecode")
+
+        assert not staged_root.exists()
+        assert "failed to copy compiled artifact back" in caplog.text
 
 
 # -- PR1b: campaign usage composition -----------------------------------
