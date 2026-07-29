@@ -2085,7 +2085,14 @@ def test_a_base_independent_refusal_is_not_blamed_on_a_synthesised_grid_point(
 
     message = str(excinfo.value)
     assert "'sensitivity'" in message
-    assert "own effective params" in message
+    # Anchored to the candidate id, NOT to a bare "own effective params":
+    # the per-point label ends "... from its own effective params", so the
+    # bare substring is present under BOTH attributions and would pin
+    # nothing on its own. What separates them is what follows the
+    # candidate's own possessive -- "'s own effective params (" for the
+    # identity base, versus "'s params {...} -- optimization grid point"
+    # for a synthesised one.
+    assert f"candidate {candidate.candidate_id!r}'s own effective params (" in message
     assert "optimization grid point" not in message
 
 
