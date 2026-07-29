@@ -37,10 +37,24 @@ introduce an alternate spawn path.
 - **End-to-end orchestration**: `run_research_pipeline` — composes
   approve -> compile -> backtest -> parse into one guarded call (see
   `rtb.tester.pipeline` for the full fail-closed composition contract).
-- **Errors**: the full `TesterError` hierarchy — `GuardRefusal`,
-  `ProcessLaunchError`, `CompileError`, `BacktestError`,
+- **Errors**: the `TesterError` hierarchy's BASE types only —
+  `GuardRefusal`, `ProcessLaunchError`, `CompileError`, `BacktestError`,
   `ReportParseError`, `TickDataError`, `TickDataUnavailableError`,
   `TickDataTooLargeError`.
+
+  This list used to call itself "the full `TesterError` hierarchy", which
+  it has never been: `ConfigError` and every narrowing LEAF subtype
+  (`CompileLaunchError`, `ForeignTerminalRunningError`,
+  `ProcessEnumerationError`, `BacktestLaunchError`, `ProcessRanError`
+  and its own leaves) are reachable only from `rtb.tester.errors`.
+
+  That split is DELIBERATE, not an oversight to be closed by adding
+  names here. A leaf exists so a caller who already knows it cares about
+  one specific condition can catch it; every such leaf subclasses a base
+  listed above, so a caller composing through this facade is never forced
+  to know about any of them to stay correct. Import the leaf from
+  `rtb.tester.errors` when you specifically want the narrower type — the
+  same way `rtb.tester.backtest` and `rtb.tester.compile` do internally.
 
 `config_gen` (the `.ini`/`.set` writers) stays an internal building
 block consumed by `backtest.py` — it is not re-exported here; callers

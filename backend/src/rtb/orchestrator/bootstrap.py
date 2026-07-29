@@ -28,11 +28,17 @@ both wired by `__main__.py` in PR2 -- nothing in `rtb/src/rtb` calls
 into any of PR1a's or PR1b's functions yet, so this module stays INERT
 until PR2 exists.
 
-D9's `retry_hint` is BEST-EFFORT, not a diagnosis: `rtb.tester.errors`
-has no `BacktestLaunchError` transient subtype mirroring
-`CompileLaunchError`, so an environment fault and a genuine no-report
-failure both collapse into the SAME `BacktestError`/`RETRYABLE`
-classification inside the driver -- `outcome_to_document()` can only
+D9's `retry_hint` is BEST-EFFORT, not a diagnosis. `rtb.tester.errors`
+now DOES have a `BacktestLaunchError` transient subtype mirroring
+`CompileLaunchError` (added 2026-07-29), but that does not change this
+caveat, and the distinction is worth stating precisely rather than
+letting the new type read as a fix for it: the subtype narrows a LAUNCH
+fault only, it is a SUBCLASS of `BacktestError`, and `models.py` lists
+`BacktestError` in `RETRYABLE` -- so a launch fault and a genuine
+no-report failure still collapse into the SAME `RETRYABLE`
+classification inside the driver. (The no-report case is deliberately
+NOT narrowed at all; see `BacktestLaunchError`'s own docstring for why
+that is honest rather than incomplete.) `outcome_to_document()` can only
 infer "worth retrying" from `attempts >= max_attempts`, which a
 NONRETRYABLE error immediately following retryable failures on the same
 step can also reach (a false `"retry-may-help"`); `PipelineOutcome.

@@ -47,7 +47,12 @@ from rtb.storage import db
 from rtb.storage.campaigns import Campaign, CampaignRepository
 from rtb.storage.errors import StrategyDesignStateError
 from rtb.storage.strategy_designs import StrategyDesignRepository
-from rtb.tester.errors import CompileLaunchError, ConfigError
+from rtb.tester.errors import (
+    BacktestError,
+    BacktestLaunchError,
+    CompileLaunchError,
+    ConfigError,
+)
 from tests.conftest import read_kernel_version
 
 _LIMITS = {
@@ -968,3 +973,87 @@ class TestVerificationBoundaryFailureNormalization:
             "error": "CompileLaunchError",
             "message": "compiler unavailable",
         }
+
+
+class TestBacktestEnvironmentFaultsReachTheOperatorAsTheirOwnType:
+    """`BacktestLaunchError` only earns its keep if the narrower type
+    survives the MCP boundary into what the operator actually reads. It
+    does, with no edit to that boundary: `_map_database_error` already
+    catches `BacktestError`, the new type is a subclass, and
+    `_error_result` reports `type(exc).__name__` -- so an environment
+    fault arrives as `"error": "BacktestLaunchError"` while a genuine
+    backtest failure still arrives as `"error": "BacktestError"`.
+
+    Scope, stated so these are not mistaken for end-to-end proof: both
+    tests inject at the `smoke_fn` seam, so they pin the BOUNDARY's
+    behaviour only. That `run_backtest()` actually RAISES the narrower
+    type for a launch fault, and deliberately does not for a no-report
+    run, is pinned separately in `test_tester_backtest.py::
+    TestLaunchFaultsAreDistinguishableFromGenuineFailures`. Neither file
+    proves the other's half.
+
+    That distinction is the entire point: `run_smoke` failing because the
+    terminal never launched cleanly is not the same event as `run_smoke`
+    failing because the candidate is broken, and before this type the
+    operator could not tell them apart from the envelope."""
+
+    def test_a_launch_fault_is_named_as_such_in_the_error_envelope(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="mcp-launch-fault-01")
+        _register_and_author(conn, tmp_path, design=design, design_id="design-mcp-launch-fault-01")
+
+        def _smoke_fn_hits_an_environment_fault(ex5_path):
+            del ex5_path
+            raise BacktestLaunchError("terminal64.exe launch timed out")
+
+        cfg = _terminal_config(Mode.RESEARCH, "research_verify_launch_fault")
+        actx = _authoring_context(conn, tmp_path)
+        vctx = _verification_context(
+            conn, tmp_path, smoke_fn=_smoke_fn_hits_an_environment_fault
+        )
+        server = RtbMcpServer(
+            cfg, _connected(fake_mt5), authoring_context=actx, verification_context=vctx
+        )
+        # `verify_smoke` needs the compiled artifact to exist before it
+        # ever reaches `smoke_fn`; without this the handler fails earlier
+        # with `CompiledArtifactMissingError` and the test would prove
+        # nothing about backtest error typing.
+        server.dispatch("compile_project", {"design_id": "design-mcp-launch-fault-01"})
+
+        payload = _result_payload(
+            server.dispatch("run_smoke", {"design_id": "design-mcp-launch-fault-01"})
+        )
+
+        assert payload["status"] == "error"
+        assert payload["error"] == "BacktestLaunchError"
+
+    def test_a_genuine_backtest_failure_is_still_the_base_type(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """The other half of the discrimination -- without this, the test
+        above would pass just as well if EVERY backtest failure had been
+        renamed."""
+        design = _design(strategy_id="mcp-genuine-failure-01")
+        _register_and_author(
+            conn, tmp_path, design=design, design_id="design-mcp-genuine-failure-01"
+        )
+
+        def _smoke_fn_fails_genuinely(ex5_path):
+            del ex5_path
+            raise BacktestError("completed but produced no report")
+
+        cfg = _terminal_config(Mode.RESEARCH, "research_verify_genuine_failure")
+        actx = _authoring_context(conn, tmp_path)
+        vctx = _verification_context(conn, tmp_path, smoke_fn=_smoke_fn_fails_genuinely)
+        server = RtbMcpServer(
+            cfg, _connected(fake_mt5), authoring_context=actx, verification_context=vctx
+        )
+        server.dispatch("compile_project", {"design_id": "design-mcp-genuine-failure-01"})
+
+        payload = _result_payload(
+            server.dispatch("run_smoke", {"design_id": "design-mcp-genuine-failure-01"})
+        )
+
+        assert payload["status"] == "error"
+        assert payload["error"] == "BacktestError"

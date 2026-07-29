@@ -191,7 +191,9 @@ from rtb.tester.errors import (
     ForeignTerminalRunningError,
     GuardRefusal,
     ProcessEnumerationError,
+    ProcessExitCodeError,
     ProcessLaunchError,
+    ProcessTimeoutError,
 )
 from rtb.tester.guard import DEFAULT_RESEARCH_PREFIX, ApprovedTarget
 
@@ -1381,13 +1383,25 @@ def launch(
         _release_target_lock_once()
 
     if result.timed_out:
-        raise ProcessLaunchError(
+        # `ProcessTimeoutError`, not the base: the process SPAWNED and
+        # RAN, it just never finished inside the caller's bound. Whatever
+        # ran may be why -- for `run_backtest()` this bound covers the
+        # whole tester run, so a candidate EA that hangs exhausts it. A
+        # subclass, so every caller catching the base is unaffected.
+        raise ProcessTimeoutError(
             f"terminal {approved.terminal_id!r} timed out after {timeout}s "
             f"(command: {command!r}, job dir: {job_dir})"
         )
 
     if check_exit_code and result.exit_code != 0:
-        raise ProcessLaunchError(
+        # `ProcessExitCodeError`, not the base `ProcessLaunchError`: the
+        # process SPAWNED and RAN, so unlike every other condition that
+        # raises here, the fault is not necessarily the environment's --
+        # whatever ran may have returned this code because of its own
+        # defect. A subclass, so every caller catching the base type is
+        # unaffected; see that class's docstring for the one caller the
+        # distinction exists for.
+        raise ProcessExitCodeError(
             f"terminal {approved.terminal_id!r} exited with code "
             f"{result.exit_code} (command: {command!r}, job dir: {job_dir}); "
             f"stdout: {result.stdout!r}; stderr: {result.stderr!r}"

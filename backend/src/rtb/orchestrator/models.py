@@ -396,6 +396,14 @@ attempts the step had already made, see `_run_with_retry()`): retrying
 identical deterministic inputs could never produce a different
 outcome.
 
+A candidate-caused backtest failure does NOT belong here, and the
+question has been asked: `rtb.tester.errors.ProcessRanError` (a non-zero
+tester exit, or a timeout) can be the candidate's own fault, so moving
+it here would stop a deterministically broken EA from burning a retry.
+Deliberately not done -- that type is the AMBIGUOUS bucket, not a
+candidate verdict, and the cost of being wrong is asymmetric. See its
+own docstring for the full argument before reclassifying it.
+
 `RobustnessError` (the whole `rtb.robustness` package's base error) is
 deliberately included here, in addition to its own leaf subclasses
 (`EmptyInputError`/`DegradedInputError`/`InsufficientTradesError`) --

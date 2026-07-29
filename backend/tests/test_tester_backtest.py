@@ -46,7 +46,12 @@ from rtb.registry.loader import TerminalRegistry
 from rtb.registry.models import Mode, TerminalConfig
 from rtb.tester import backtest as tester_backtest
 from rtb.tester import config_gen, process
-from rtb.tester.errors import BacktestError, GuardRefusal
+from rtb.tester.errors import (
+    BacktestError,
+    BacktestLaunchError,
+    ForeignTerminalRunningError,
+    GuardRefusal,
+)
 from rtb.tester.guard import ApprovedTarget, approve
 
 _RESEARCH_PREFIX = "C:/MT5/Research-"
@@ -1504,3 +1509,156 @@ class TestConfigErrorAndValueErrorSurfaceAsBacktestError:
             )
 
         assert fake_runner.calls == []
+
+
+class TestLaunchFaultsAreDistinguishableFromGenuineFailures:
+    """`BacktestLaunchError` gives the backtest side the environment/
+    genuine split `CompileLaunchError` has always given the compile side.
+    Before it existed, `rtb.tester.errors` had no backtest-side transient
+    subtype, so a caller could not tell "the terminal never launched
+    cleanly" from "this candidate is broken" -- and `rtb.flow.generation`
+    aborted its whole bounded loop on either. (Precisely: it does wrap the
+    loop body, but only in a `BaseException` quarantine handler that
+    re-raises, so neither `smoke_fn` nor `diagnostic_backtest_fn` has a
+    handler that HANDLES its failure.)
+
+    The boundary these tests pin is "did the process ever START". Only
+    never-started conditions are narrowed; everything that RAN (a timeout,
+    a non-zero exit) and the no-report case all stay on the base class,
+    because a candidate EA can cause each of those. Both directions are
+    pinned, so neither a blanket-narrowing nor a narrow-nothing
+    implementation passes."""
+
+    def test_a_timeout_is_NOT_typed_as_an_environment_fault(self, tmp_path: Path) -> None:
+        """Took a third review round to get right. `timeout` here bounds
+        the ENTIRE tester run, not the spawn, so a candidate EA with a
+        non-terminating loop exhausts it -- a timeout is therefore as
+        plausibly the candidate's fault as the host's, exactly like a
+        non-zero exit. An earlier draft narrowed it and asserted "never a
+        candidate defect", which was the same unproven guarantee this
+        change had already removed one condition over.
+
+        The compile side is genuinely different and stays narrowed: its
+        timeout bounds a COMPILE, not the execution of candidate logic."""
+        approved, experts_dir = _research_terminal_under(tmp_path)
+        ex5_path = experts_dir / "MyEA.ex5"
+        ex5_path.write_bytes(b"\x00")
+        fake_runner = FakeBacktestRunner(write_report=False, timed_out=True)
+
+        with pytest.raises(BacktestError) as caught:
+            tester_backtest.run_backtest(
+                approved,
+                ex5_path,
+                symbol="EURUSD",
+                period="M15",
+                from_date=date(2024, 1, 1),
+                to_date=date(2024, 6, 1),
+                runner=fake_runner,
+                cwd=tmp_path / "job",
+                research_prefix=str(tmp_path),
+                timeout=1,
+            )
+        assert not isinstance(caught.value, BacktestLaunchError)
+        assert "timed out" in str(caught.value)
+
+    def test_a_non_zero_exit_is_NOT_typed_as_an_environment_fault(self, tmp_path: Path) -> None:
+        """The boundary that review moved. A non-zero exit reaches the
+        same `except ProcessLaunchError` neighbourhood as a launch fault,
+        but it means the tester RAN and reported failure -- which a
+        candidate EA that crashes the tester produces. `run_backtest()`
+        keeps `check_exit_code=True` exactly because that code carries
+        signal here, so labelling it an environment fault would send an
+        operator to retry infrastructure while the candidate is what
+        broke. It stays on the base class, via `ProcessExitCodeError`.
+
+        Note the compile side cannot even reach this question:
+        `compile_ea()` launches with `check_exit_code=False`."""
+        approved, experts_dir = _research_terminal_under(tmp_path)
+        ex5_path = experts_dir / "MyEA.ex5"
+        ex5_path.write_bytes(b"\x00")
+        fake_runner = FakeBacktestRunner(write_report=True, exit_code=1)
+
+        with pytest.raises(BacktestError) as caught:
+            tester_backtest.run_backtest(
+                approved,
+                ex5_path,
+                symbol="EURUSD",
+                period="M15",
+                from_date=date(2024, 1, 1),
+                to_date=date(2024, 6, 1),
+                runner=fake_runner,
+                cwd=tmp_path / "job",
+                research_prefix=str(tmp_path),
+                timeout=1,
+            )
+        assert not isinstance(caught.value, BacktestLaunchError)
+        assert "exited with code 1" in str(caught.value)
+
+    def test_a_clean_exit_with_no_report_is_NOT_narrowed(self, tmp_path: Path) -> None:
+        """The deliberate omission, pinned so it cannot be "completed" by
+        accident. A process that exits ZERO and then produces no report
+        within the bounded poll is the MT5-LiveUpdate signature -- and it
+        is also exactly what a genuinely broken EA looks like. Nothing
+        available distinguishes them: enumerating processes was refused
+        because the updater's image name is unestablished, and a
+        wall-clock threshold is the same unverified inference wearing a
+        number. So this stays on the BASE class, honestly."""
+        approved, experts_dir = _research_terminal_under(tmp_path)
+        ex5_path = experts_dir / "MyEA.ex5"
+        ex5_path.write_bytes(b"\x00")
+        fake_runner = FakeBacktestRunner(write_report=False, exit_code=0)
+
+        with pytest.raises(BacktestError) as caught:
+            tester_backtest.run_backtest(
+                approved,
+                ex5_path,
+                symbol="EURUSD",
+                period="M15",
+                from_date=date(2024, 1, 1),
+                to_date=date(2024, 6, 1),
+                runner=fake_runner,
+                cwd=tmp_path / "job",
+                research_prefix=str(tmp_path),
+                timeout=1,
+                report_wait_seconds=0.0,
+            )
+        assert not isinstance(caught.value, BacktestLaunchError)
+        assert "produced no report" in str(caught.value)
+
+    def test_a_never_started_launch_IS_typed_as_an_environment_fault(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The positive direction, and what the type is actually FOR. A
+        foreign terminal already holding the target means nothing of the
+        candidate ever executed, so this is unambiguously the
+        environment's fault. Without this test the class would only pin
+        exclusions and a blanket "never narrow anything" implementation
+        would pass."""
+        approved, experts_dir = _research_terminal_under(tmp_path)
+        ex5_path = experts_dir / "MyEA.ex5"
+        ex5_path.write_bytes(b"\x00")
+
+        def _refuse_foreign(*args, **kwargs):
+            raise ForeignTerminalRunningError("a foreign terminal is already running")
+
+        monkeypatch.setattr(tester_backtest.process, "launch", _refuse_foreign)
+
+        with pytest.raises(BacktestLaunchError):
+            tester_backtest.run_backtest(
+                approved,
+                ex5_path,
+                symbol="EURUSD",
+                period="M15",
+                from_date=date(2024, 1, 1),
+                to_date=date(2024, 6, 1),
+                cwd=tmp_path / "job",
+                research_prefix=str(tmp_path),
+                timeout=1,
+            )
+
+    def test_the_narrowed_type_stays_catchable_as_the_base_type(self) -> None:
+        """Subclassing is what keeps this change behaviour-preserving for
+        every existing caller -- including `orchestrator/models.py`'s
+        RETRYABLE tuple, which lists `BacktestError` and therefore already
+        covers the narrower type with no edit."""
+        assert issubclass(BacktestLaunchError, BacktestError)

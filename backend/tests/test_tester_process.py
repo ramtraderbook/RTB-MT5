@@ -87,6 +87,7 @@ from rtb.tester.errors import (
     ForeignTerminalRunningError,
     GuardRefusal,
     ProcessEnumerationError,
+    ProcessExitCodeError,
     ProcessLaunchError,
 )
 from rtb.tester.guard import ApprovedTarget
@@ -2260,3 +2261,63 @@ class TestLaunchWithInjectedRealSubprocessRunnerNeverDeadlocks:
         tracked_key = process._casefold_normalized_path(sys.executable)
         tracked = process._SPAWNED_PIDS.get(tracked_key, set())
         assert tracked == set()
+
+
+class TestNonZeroExitIsItsOwnTypeNotAnEnvironmentFault:
+    """A non-zero exit is the ONE `ProcessLaunchError` condition where the
+    process actually RAN, so the fault may belong to whatever ran rather
+    than to the environment. Every other condition here means the process
+    could not be run at all.
+
+    `ProcessExitCodeError` isolates it so a caller can act on that
+    difference -- `rtb.tester.backtest.run_backtest()` maps launch faults
+    to `BacktestLaunchError` ("never a candidate defect") and must not
+    sweep this in with them. Both directions are pinned: this condition
+    gets the subtype, and a timeout does NOT."""
+
+    def test_a_non_zero_exit_raises_the_exit_code_subtype(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _identity_realpath(monkeypatch)
+        approved = _approved()
+        fake_runner = FakeRunner(
+            process.ProcessResult(exit_code=1, stdout="out", stderr="err", timed_out=False)
+        )
+
+        with pytest.raises(ProcessExitCodeError, match="exited with code 1"):
+            process.launch(
+                approved,
+                runner=fake_runner,
+                timeout=1,
+                cwd=tmp_path,
+                research_prefix=_RESEARCH_PREFIX,
+            )
+
+    def test_a_timeout_is_not_the_exit_code_subtype(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The discriminating half. A timeout means the process never
+        completed, so it must stay an environment fault -- if it also
+        raised the exit-code subtype, `run_backtest()` would stop
+        narrowing genuine launch faults and the whole distinction would
+        collapse."""
+        _identity_realpath(monkeypatch)
+        approved = _approved()
+        fake_runner = FakeRunner(
+            process.ProcessResult(exit_code=None, stdout="", stderr="", timed_out=True)
+        )
+
+        with pytest.raises(ProcessLaunchError) as caught:
+            process.launch(
+                approved,
+                runner=fake_runner,
+                timeout=1,
+                cwd=tmp_path,
+                research_prefix=_RESEARCH_PREFIX,
+            )
+        assert not isinstance(caught.value, ProcessExitCodeError)
+
+    def test_the_subtype_stays_catchable_as_the_base_type(self) -> None:
+        """What keeps this additive: every existing `except
+        ProcessLaunchError` -- notably `compile_ea()`'s -- is unaffected."""
+        assert issubclass(ProcessExitCodeError, ProcessLaunchError)

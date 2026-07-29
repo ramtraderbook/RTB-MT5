@@ -40,12 +40,19 @@ Given `approved`, this function:
    convention) — this call uses `launch()`'s default
    `check_exit_code=True`, so a non-zero exit already raises
    `ProcessLaunchError` inside `launch()` itself.
-5. Catches `ProcessLaunchError` (raised by `launch()` on a timeout or,
-   per step 4, a non-zero exit) and re-raises it as `BacktestError` —
-   this module's own typed failure — so callers of `run_backtest()`
-   never have to know about `process.py`'s internal error type (spec
-   requirement: timeout/non-zero exit "surfaced" as a clear backtest
-   error, not swallowed).
+5. Catches `ProcessLaunchError` and re-raises it as this module's own
+   typed failure, so callers never have to know about `process.py`'s
+   internal error types (spec requirement: timeout/non-zero exit
+   "surfaced" as a clear backtest error, not swallowed). The mapping is
+   SPLIT by whether the process ever ran: a `ProcessRanError` (non-zero
+   exit, or a timeout — both of which a candidate EA can cause) becomes
+   the base `BacktestError`, while a never-started condition becomes
+   `BacktestLaunchError`, a `BacktestError` subclass a caller may catch
+   first to tell an environment fault from a candidate defect. Follows
+   `compile_ea()`'s own `CompileLaunchError` mapping; those two are the
+   only places in `rtb` that MAP a `ProcessLaunchError` onto a domain
+   error (`rtb.mcp.verification` also catches the type, but to render
+   it, not to re-raise it as something else).
 6. Independently verifies the expected report file actually exists on
    disk before returning its path — never trusts the exit code alone
    for that (design's "Success detection" decision, same discipline as
@@ -158,7 +165,13 @@ from pathlib import Path
 
 from rtb.tester import process
 from rtb.tester.config_gen import BacktestConfig, write_ea_set_file, write_tester_ini
-from rtb.tester.errors import BacktestError, ConfigError, ProcessLaunchError
+from rtb.tester.errors import (
+    BacktestError,
+    BacktestLaunchError,
+    ConfigError,
+    ProcessLaunchError,
+    ProcessRanError,
+)
 from rtb.tester.guard import DEFAULT_RESEARCH_PREFIX, ApprovedTarget
 
 __all__ = [
@@ -528,8 +541,51 @@ def run_backtest(
                 jobs_root=jobs_root,
                 portable=portable,
             )
-        except ProcessLaunchError as exc:
+        except ProcessRanError as exc:
+            # ORDER IS LOAD-BEARING: this narrower case must be caught
+            # BEFORE the `ProcessLaunchError` branch below, and it maps to
+            # the BASE `BacktestError`, never to `BacktestLaunchError`.
+            # A test in each of the two files where the order matters
+            # fails if the clauses are swapped.
+            #
+            # `ProcessRanError` means the process SPAWNED and RAN. Both of
+            # its leaves can be the CANDIDATE's fault, so neither may be
+            # reported as infrastructure:
+            #   - a non-zero exit: this module deliberately leaves
+            #     `check_exit_code=True` precisely because the tester's
+            #     exit code carries signal, and an EA that crashes the
+            #     tester produces one;
+            #   - a timeout: `timeout` bounds the WHOLE tester run, so an
+            #     EA with a non-terminating loop exhausts it.
+            # Calling either an environment fault would tell an operator
+            # to retry infrastructure when the candidate is what broke.
+            #
+            # This is also where the compile side's precedent stops
+            # applying. `compile_ea()` launches with
+            # `check_exit_code=False`, so it never faces the exit-code
+            # question at all, and its own timeout genuinely IS
+            # environment-only because it bounds a COMPILE, not the
+            # execution of candidate logic.
             raise BacktestError(
+                f"backtest run for {ex5_path!r} on {symbol!r} failed: {exc}"
+            ) from exc
+        except ProcessLaunchError as exc:
+            # Everything still reaching here means the process NEVER
+            # STARTED -- a spawn failure, a foreign terminal already
+            # holding the target, an unverifiable process list. Nothing
+            # of the candidate has executed, so these are unambiguously
+            # environment faults and they earn the narrower type. That
+            # is also exactly what the name says: a LAUNCH error is a
+            # failure to launch.
+            #
+            # It is a SUBCLASS of `BacktestError`, so every existing
+            # caller -- including `orchestrator/models.py`'s RETRYABLE
+            # tuple -- keeps its current behaviour unchanged.
+            #
+            # The no-report case below deliberately stays on the base
+            # class too; see `BacktestLaunchError`'s own docstring for why
+            # that is honest rather than incomplete.
+            raise BacktestLaunchError(
                 f"backtest run for {ex5_path!r} on {symbol!r} failed: {exc}"
             ) from exc
 
