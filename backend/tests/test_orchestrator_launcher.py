@@ -64,9 +64,19 @@ _RESEARCH_TREE = "C:/MT5/Research-01"
 
 _VALID_CONFIG: dict[str, object] = {
     "walk_forward": {},
-    "sensitivity": {"perturbations": [{"name": "period", "step": 1.0}]},
+    # Both steps are INT (`1`), not `1.0`, and that is load-bearing rather
+    # than cosmetic. Every candidate in this file carries
+    # `params_json='{"period": 14}'` -- an int base value -- and BOTH grid
+    # builders (`rtb.optimization.grid`, `rtb.sensitivity.grid`) refuse an
+    # int base paired with a float step. This fixture DID declare `1.0`
+    # until change `campaign-robustness-config-preflight`, which is
+    # exactly how easy the trap is to fall into: the launcher tests never
+    # reached either grid, so a config that would have wedged a real
+    # campaign on its first drive read as the file's "valid" example.
+    # Do not "tidy" these back to `1.0`.
+    "sensitivity": {"perturbations": [{"name": "period", "step": 1}]},
     "monte_carlo": {},
-    "optimization": {"axes": [{"name": "period", "step": 1.0}]},
+    "optimization": {"axes": [{"name": "period", "step": 1}]},
     "smoke": {"window_days": 5},
 }
 
@@ -516,6 +526,103 @@ class TestVerifyCampaignConfig:
 
 
 # ---------------------------------------------------------------------------
+# `_verify_robustness_config` (change `campaign-robustness-config-preflight`)
+# ---------------------------------------------------------------------------
+
+
+class TestVerifyRobustnessConfig:
+    """A config that cannot build a grid this candidate still has to
+    traverse must be refused HERE, in the launcher's preflight, and not
+    merely inside the driver: `run_candidate_pipeline()` pins the config
+    to the campaign write-once before the dispatch loop, so the refusal
+    has to land before that pin AND before `_resolve_identity()`'s magic
+    number allocation for the `REFUSED` bucket's "no side effect" promise
+    to be true."""
+
+    def test_valid_config_is_a_silent_no_op(self, rtb_db_path: Path) -> None:
+        from rtb.orchestrator.bootstrap import load_pipeline_configs
+
+        conn = db.connect(rtb_db_path)
+        campaign = _make_campaign(conn)
+        candidate = _make_candidate_at_generated(conn, campaign=campaign)
+
+        orchestrator_main._verify_robustness_config(
+            conn, candidate, load_pipeline_configs(_VALID_CONFIG)
+        )  # must not raise
+
+    @pytest.mark.parametrize(
+        ("section", "override"),
+        [
+            ("optimization", {"optimization": {"axes": [{"name": "period", "step": 1.0}]}}),
+            (
+                "sensitivity",
+                {"sensitivity": {"perturbations": [{"name": "period", "step": 1.0}]}},
+            ),
+        ],
+    )
+    def test_float_step_against_an_int_param_refuses(
+        self, rtb_db_path: Path, section: str, override: dict[str, object]
+    ) -> None:
+        """Both grid-building sections, because `rtb.sensitivity.grid`
+        carries the same int-base/float-step refusal as
+        `rtb.optimization.grid` -- guarding only the latter would close
+        one spelling of the defect and leave its twin open."""
+        from rtb.orchestrator.bootstrap import load_pipeline_configs
+
+        conn = db.connect(rtb_db_path)
+        campaign = _make_campaign(conn)
+        candidate = _make_candidate_at_generated(conn, campaign=campaign)
+        configs = load_pipeline_configs({**_VALID_CONFIG, **override})
+
+        with pytest.raises(orchestrator_main._Refusal, match=f"{section!r}"):
+            orchestrator_main._verify_robustness_config(conn, candidate, configs)
+
+    def test_refuses_before_magic_number_allocation(
+        self, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The ordering half, asserted the way
+        `test_missing_artifact_refuses_before_the_identity_write` asserts
+        its own: the exit code alone would not catch a regression, since
+        an unusable config produced a non-zero exit before this change
+        too. What makes the ordering load-bearing is that NO magic number
+        was allocated and NO canonical robustness config was pinned -- the
+        campaign is still usable, which is the entire point."""
+        from rtb.storage.campaigns import CampaignRobustnessConfigRepository
+
+        campaign, candidate, workspace_root = _seeded_generated_candidate(
+            rtb_db_path, tmp_path, candidate_id="cand_unusable_config"
+        )
+        _patch_registry(monkeypatch, _registry(_terminal_config(Mode.RESEARCH, "research_01")))
+
+        def _must_not_be_called(*args, **kwargs):
+            raise AssertionError("must not be called when the config preflight refuses")
+
+        monkeypatch.setattr(orchestrator_main, "run_candidate_pipeline", _must_not_be_called)
+
+        config_path = _write_config_file(
+            tmp_path, optimization={"axes": [{"name": "period", "step": 1.0}]}
+        )
+        argv = _argv(
+            candidate_id="cand_unusable_config",
+            db_path=rtb_db_path,
+            config_path=config_path,
+            workspace_root=workspace_root,
+        )
+
+        document, exit_code = orchestrator_main._drive(argv)
+
+        assert document["kind"] == "REFUSED"
+        assert exit_code == 5
+
+        conn = db.connect(rtb_db_path)
+        try:
+            assert conn.execute("SELECT COUNT(*) FROM strategies").fetchone()[0] == 0
+            assert CampaignRobustnessConfigRepository(conn).get(campaign.id) is None
+        finally:
+            conn.close()
+
+
+# ---------------------------------------------------------------------------
 # `_drive()`/`main()` integration -- refusal ordering, stdout purity, exit
 # codes (tasks 5.5, 6.4, 8.1, 8.2, 8.4)
 # ---------------------------------------------------------------------------
@@ -539,6 +646,15 @@ class TestVerifyCampaignConfig:
 # between `_compose_usage` and `_resolve_identity` for the identical
 # reason: it can refuse (`CandidateStagingError`) with no durable write
 # of its own, so it must precede the write too.
+#
+# `_verify_robustness_config` (change
+# `campaign-robustness-config-preflight`) sits directly after
+# `_verify_campaign_config` for the same reason once more, and for a
+# second one specific to it: the write it must precede is not only this
+# launcher's `_resolve_identity`, but `run_candidate_pipeline()`'s own
+# write-once pin of the robustness config. Refusing here keeps a config
+# that provably cannot build this candidate's grids from ever becoming
+# the campaign's canonical one.
 _PREFLIGHT_STEPS = (
     "_preflight_db_path",
     "_load_registry",
@@ -550,6 +666,7 @@ _PREFLIGHT_STEPS = (
     "_check_entry_state",
     "_load_configs",
     "_verify_campaign_config",
+    "_verify_robustness_config",
     "_compose_artifacts",
     "_compose_usage",
     "_stage_artifacts",
