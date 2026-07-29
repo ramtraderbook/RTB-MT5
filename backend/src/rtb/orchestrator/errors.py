@@ -10,6 +10,7 @@ from __future__ import annotations
 
 __all__ = [
     "ArtifactMissingError",
+    "CandidateStagingError",
     "IdentityMismatchError",
     "InputBindingError",
     "MagicNumberAllocationExhaustedError",
@@ -73,3 +74,15 @@ class ArtifactMissingError(OrchestratorError):
     later entry) does not exist on disk at its deterministic layout
     path. No filesystem mutation is ever attempted to "fix" this -- a
     missing artifact is always the caller's own binding error."""
+
+
+class CandidateStagingError(OrchestratorError):
+    """Raised by `bootstrap.stage_candidate_artifacts()` (change
+    `orchestrator-candidate-staging`) when a candidate's workspace-
+    rooted `.mq5`/`.ex5` pair cannot be safely staged into the approved
+    research terminal's own directory tree -- the derived staging root
+    does not itself resolve under `approved.path`'s own tree, or the
+    candidate's project-directory name is empty, `.`/`..`, or a Windows
+    reserved device name. Always raised BEFORE any filesystem mutation
+    is attempted, mirroring `ArtifactMissingError`'s own fail-closed,
+    no-attempted-fix discipline."""

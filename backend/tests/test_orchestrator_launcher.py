@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -168,6 +169,22 @@ def _registry(*configs: TerminalConfig) -> TerminalRegistry:
 
 def _patch_registry(monkeypatch: pytest.MonkeyPatch, registry: TerminalRegistry) -> None:
     monkeypatch.setattr(orchestrator_main, "_load_registry", lambda path: registry)
+
+
+@contextmanager
+def _fake_stage_candidate_artifacts(*, approved, artifacts):
+    """No-op stand-in for `bootstrap.stage_candidate_artifacts()` (change
+    `orchestrator-candidate-staging`): yields `artifacts` UNCHANGED, with
+    no filesystem I/O. Every test using this fake already fakes
+    `run_candidate_pipeline` too, so it does not care about real
+    terminal-tree staging -- and it MUST NOT touch `_RESEARCH_TREE`
+    (`C:/MT5/Research-01`) for real, since that is often a genuine MT5
+    installation on a dev box, not a disposable test fixture.
+    `_approve()`'s own `research_prefix` guard is real and never
+    CLI-overridable, so every test here keeps using `_RESEARCH_TREE` as
+    the terminal path -- faking staging, not the terminal, is what keeps
+    this a pure unit test."""
+    yield artifacts
 
 
 def _argv(
@@ -503,6 +520,11 @@ class TestVerifyCampaignConfig:
 # above the write is what `test_missing_artifact_refuses_before_the_
 # identity_write` pins; this tuple is the ordering half of the same
 # guarantee.
+#
+# `_stage_artifacts` (change `orchestrator-candidate-staging`) sits
+# between `_compose_usage` and `_resolve_identity` for the identical
+# reason: it can refuse (`CandidateStagingError`) with no durable write
+# of its own, so it must precede the write too.
 _PREFLIGHT_STEPS = (
     "_preflight_db_path",
     "_load_registry",
@@ -516,6 +538,7 @@ _PREFLIGHT_STEPS = (
     "_verify_campaign_config",
     "_compose_artifacts",
     "_compose_usage",
+    "_stage_artifacts",
     "_resolve_identity",
 )
 
@@ -538,6 +561,18 @@ class TestDriveFullRefusalOrdering:
             rtb_db_path, tmp_path, candidate_id="cand_order"
         )
         _patch_registry(monkeypatch, _registry(_terminal_config(Mode.RESEARCH, "research_01")))
+        # `_approve()`'s own `research_prefix` guard is real here (never
+        # CLI-overridable), so the terminal path stays the fixed
+        # `_RESEARCH_TREE` constant. `_stage_artifacts` -- one of the
+        # real, un-mocked `_PREFLIGHT_STEPS` this test spies on -- would
+        # otherwise genuinely copy into `C:/MT5/Research-01`, a REAL
+        # terminal installation on a dev box; faking the underlying
+        # `bootstrap.stage_candidate_artifacts()` call keeps this a pure
+        # unit test while still proving `_stage_artifacts` runs, in
+        # order, via the spy above.
+        monkeypatch.setattr(
+            orchestrator_main, "stage_candidate_artifacts", _fake_stage_candidate_artifacts
+        )
 
         call_order: list[str] = []
         for step in _PREFLIGHT_STEPS:
@@ -800,6 +835,14 @@ class TestOutcomeClassMapping:
             rtb_db_path, tmp_path, candidate_id=candidate_id
         )
         _patch_registry(monkeypatch, _registry(_terminal_config(Mode.RESEARCH, "research_01")))
+        # Fakes the underlying staging call -- see `_fake_stage_
+        # candidate_artifacts`'s own docstring: this test already fakes
+        # `run_candidate_pipeline` below, so it does not care about real
+        # terminal-tree staging, and must not touch `_RESEARCH_TREE` for
+        # real.
+        monkeypatch.setattr(
+            orchestrator_main, "stage_candidate_artifacts", _fake_stage_candidate_artifacts
+        )
         monkeypatch.setattr(
             orchestrator_main, "run_candidate_pipeline", run_candidate_pipeline_fake
         )
@@ -918,6 +961,11 @@ class TestMainStdoutPurity:
             rtb_db_path, tmp_path, candidate_id="cand_stdout_approved"
         )
         _patch_registry(monkeypatch, _registry(_terminal_config(Mode.RESEARCH, "research_01")))
+        # Fakes the underlying staging call -- see `_fake_stage_
+        # candidate_artifacts`'s own docstring.
+        monkeypatch.setattr(
+            orchestrator_main, "stage_candidate_artifacts", _fake_stage_candidate_artifacts
+        )
         monkeypatch.setattr(
             orchestrator_main,
             "run_candidate_pipeline",
@@ -964,6 +1012,12 @@ class TestResumeReusesIdentity:
             rtb_db_path, tmp_path, candidate_id="cand_resume"
         )
         _patch_registry(monkeypatch, _registry(_terminal_config(Mode.RESEARCH, "research_01")))
+        # Fakes the underlying staging call -- see `_fake_stage_
+        # candidate_artifacts`'s own docstring. Both `_drive()` calls
+        # below reuse the same fake.
+        monkeypatch.setattr(
+            orchestrator_main, "stage_candidate_artifacts", _fake_stage_candidate_artifacts
+        )
         fake_outcome = PipelineOutcome(kind=OutcomeKind.APPROVED, final_state="APPROVED_FOR_DEMO")
         monkeypatch.setattr(
             orchestrator_main, "run_candidate_pipeline", lambda conn, **kw: fake_outcome

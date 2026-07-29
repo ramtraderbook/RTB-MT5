@@ -134,9 +134,16 @@ verify-compare against the campaign's already-persisted robustness
 config, if any (read-only, spec requirement item 7) -> artifacts
 composition (read-only `is_file()` existence preflight) + usage
 composition (read-only clock comparison), both spec requirement item 8
--> strategy identity resolution / bounded magic-number allocation
-(design D3/D4) -- THIS LAUNCHER'S OWN FIRST WRITE besides
-`db.connect()`'s migrations -> `run_candidate_pipeline()` -> one JSON
+-> candidate-artifact staging into the terminal tree (`bootstrap.
+stage_candidate_artifacts()`, change `orchestrator-candidate-staging`;
+copies the workspace `.mq5`/`.ex5` pair into `approved`'s own directory
+tree so `driver._step_generated()`'s research-tree confinement guard and
+`run_backtest()`'s own `Experts`-relative expert resolution both accept
+it; refusable before any write, its own staged copy always cleaned up
+after `run_candidate_pipeline()` finishes, success or failure alike) ->
+strategy identity resolution / bounded magic-number allocation (design
+D3/D4) -- THIS LAUNCHER'S OWN FIRST DATABASE WRITE besides `db.
+connect()`'s migrations -> `run_candidate_pipeline()` -> one JSON
 document on stdout + `sys.exit(exit_code)`.
 
 Item 8 sits where it does deliberately. Both composition steps can
@@ -211,6 +218,7 @@ import logging
 import sqlite3
 import stat
 import sys
+from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -230,10 +238,12 @@ from rtb.orchestrator.bootstrap import (
     load_pipeline_configs,
     outcome_to_document,
     resolve_strategy_identity,
+    stage_candidate_artifacts,
 )
 from rtb.orchestrator.driver import run_candidate_pipeline
 from rtb.orchestrator.errors import (
     ArtifactMissingError,
+    CandidateStagingError,
     IdentityMismatchError,
     MagicNumberAllocationExhaustedError,
 )
@@ -709,6 +719,27 @@ def _compose_usage(
         raise _Refusal(str(exc)) from exc
 
 
+def _stage_artifacts(
+    stack: ExitStack, approved: ApprovedTarget, artifacts: CandidateArtifacts
+) -> CandidateArtifacts:
+    """Wire `bootstrap.stage_candidate_artifacts()` (change
+    `orchestrator-candidate-staging`) -- entered via `stack`, an
+    `ExitStack` scoped by `_drive()` to cover everything from here
+    through `run_candidate_pipeline()`'s own return, so the staged copy's
+    cleanup runs no earlier than after the pipeline has finished using
+    it, success or failure alike. A `CandidateStagingError` surfaces
+    HERE, before `_resolve_identity()`'s own write, mirroring
+    `_compose_artifacts`/`_compose_usage`'s own "refuse before the
+    identity write" placement (see `_drive()`'s own load-bearing
+    comment)."""
+    try:
+        return stack.enter_context(
+            stage_candidate_artifacts(approved=approved, artifacts=artifacts)
+        )
+    except CandidateStagingError as exc:
+        raise _Refusal(str(exc)) from exc
+
+
 def _close_quietly(conn: sqlite3.Connection) -> None:
     """Close `conn` so a teardown failure can never change what the
     caller observes -- mirrors `rtb.mcp.__main__._disconnect_quietly`'s
@@ -771,32 +802,46 @@ def _drive(argv: list[str] | None) -> tuple[dict[str, object], int]:
             # here and the move is pure.
             artifacts = _compose_artifacts(args, design, candidate)
             usage = _compose_usage(conn, campaign, candidate)
-            strategy = _resolve_identity(conn, args, design)
-            tracking = (
-                TrackingConfig(tracking_root=args.tracking_root)
-                if args.tracking_root is not None
-                else None
-            )
-            tick_pin_terminal_dir = (
-                Path(args.tick_pin_terminal_dir)
-                if args.tick_pin_terminal_dir is not None
-                else None
-            )
+            with ExitStack() as stage_stack:
+                # `_stage_artifacts()` copies `artifacts`'s workspace-
+                # rooted `.mq5`/`.ex5` pair into `approved`'s own
+                # research-terminal tree (bootstrap.stage_candidate_
+                # artifacts(), change `orchestrator-candidate-staging`)
+                # -- entered via `stage_stack` so a refusal surfaces
+                # HERE, before `_resolve_identity()`'s own write (the
+                # SAME "refuse before write" ordering the comment above
+                # already establishes for `_compose_artifacts`/
+                # `_compose_usage`), while the staged copy's own cleanup
+                # is deferred until `stage_stack` closes -- i.e. after
+                # `run_candidate_pipeline()` below has finished using it,
+                # success or failure alike.
+                artifacts = _stage_artifacts(stage_stack, approved, artifacts)
+                strategy = _resolve_identity(conn, args, design)
+                tracking = (
+                    TrackingConfig(tracking_root=args.tracking_root)
+                    if args.tracking_root is not None
+                    else None
+                )
+                tick_pin_terminal_dir = (
+                    Path(args.tick_pin_terminal_dir)
+                    if args.tick_pin_terminal_dir is not None
+                    else None
+                )
 
-            outcome = run_candidate_pipeline(
-                conn,
-                approved=approved,
-                campaign=campaign,
-                candidate=candidate,
-                strategy=strategy,
-                artifacts=artifacts,
-                configs=configs,
-                usage=usage,
-                now_fn=_now_utc_iso,
-                retry_policy=_RETRY_POLICY,
-                tracking=tracking,
-                tick_pin_terminal_dir=tick_pin_terminal_dir,
-            )
+                outcome = run_candidate_pipeline(
+                    conn,
+                    approved=approved,
+                    campaign=campaign,
+                    candidate=candidate,
+                    strategy=strategy,
+                    artifacts=artifacts,
+                    configs=configs,
+                    usage=usage,
+                    now_fn=_now_utc_iso,
+                    retry_policy=_RETRY_POLICY,
+                    tracking=tracking,
+                    tick_pin_terminal_dir=tick_pin_terminal_dir,
+                )
             return outcome_to_document(
                 outcome,
                 candidate_id=candidate_id,
