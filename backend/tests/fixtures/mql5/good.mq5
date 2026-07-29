@@ -59,4 +59,8 @@ void OnTick()
      {
       Trade_OpenShort(g_ctx, lot, 0.0, 0.0);
      }
+   else
+     {
+      Trade_CloseAllOwn(g_ctx);
+     }
   }

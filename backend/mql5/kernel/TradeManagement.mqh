@@ -121,3 +121,60 @@ bool Trade_CloseOwn(const SStrategyContext &ctx, const ulong ticket)
      }
    return true;
   }
+
+//+------------------------------------------------------------------+
+//| Trade_CloseAllOwn -- closes every position this context owns,      |
+//| the kernel's bulk-close entry point. Collect-then-close by         |
+//| TICKET (never by index): first snapshots every own ticket into     |
+//| a local array using the exact same read-only walk                  |
+//| Ownership_CountOwn() uses (PositionOwnership.mqh:41-54 --          |
+//| PositionsTotal()/PositionGetTicket(i), skip ticket==0, filter      |
+//| Ownership_IsOwn), THEN makes one pass over that fixed snapshot     |
+//| calling Trade_CloseOwn(ctx, ticket) per entry. Tickets are         |
+//| stable identifiers; position INDICES are not -- closing by         |
+//| index while iterating would shift every later index out from      |
+//| under the loop, so the snapshot phase removes that hazard          |
+//| structurally instead of managing it with reverse iteration or      |
+//| a re-scan.                                                         |
+//|                                                                    |
+//| Continues past an individual failure (never stops the pass         |
+//| early) and returns the exact count of SERVER-CONFIRMED closes      |
+//| only -- Trade_CloseOwn's own Trade_ResultIsSuccess gating,         |
+//| never the attempted count. A ticket that vanishes between          |
+//| snapshot and close (already closed by something else in the        |
+//| meantime) is skipped by Trade_CloseOwn's own Ownership_IsOwn       |
+//| re-check: fail-closed, no order, not counted, no spurious log.     |
+//| A foreign position (different magic/symbol) is never in the        |
+//| snapshot at all.                                                   |
+//|                                                                    |
+//| Residual, inherited and deliberately NOT widened by this           |
+//| function: TRADE_RETCODE_DONE_PARTIAL counts as success under       |
+//| Trade_ResultIsSuccess() even though a partially-closed position    |
+//| can survive the call -- pre-existing semantics of the wrapper      |
+//| this function reuses, not a new gap this function introduces.      |
+//+------------------------------------------------------------------+
+int Trade_CloseAllOwn(const SStrategyContext &ctx)
+  {
+   ulong tickets[];
+   int   own_count = 0;
+   const int total = PositionsTotal();
+   ArrayResize(tickets, total);
+   for(int i = 0; i < total; i++)
+     {
+      const ulong ticket = PositionGetTicket(i);
+      if(ticket == 0)
+         continue;
+      if(!Ownership_IsOwn(ctx, ticket))
+         continue;
+      tickets[own_count] = ticket;
+      own_count++;
+     }
+
+   int closed = 0;
+   for(int j = 0; j < own_count; j++)
+     {
+      if(Trade_CloseOwn(ctx, tickets[j]))
+         closed++;
+     }
+   return closed;
+  }

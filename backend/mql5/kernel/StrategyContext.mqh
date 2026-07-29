@@ -48,7 +48,16 @@
 // calls `Signal_Log` with fabricated numbers is a residual no
 // static/kernel-side measure can close, because the candidate is the
 // code that runs.
-#define RTB_KERNEL_VERSION "1.3.0"
+// 1.4.0 -- TradeManagement.mqh gained `Trade_CloseAllOwn()`, the
+// kernel's first bulk-close entry point (closes every own position via
+// collect-then-close by stable ticket, continuing past an individual
+// failure and returning the exact server-confirmed count). This is a
+// behaviour-surface addition, NOT a diagnostic-log wire-format change --
+// `rtb.flow.diagnostics.parse_diagnostic_log()` needs no update, so
+// unlike 1.1.0/1.2.0/1.3.0 this bump does not move that parser's own
+// acceptance logic, only the kernel-copy version pin generated code and
+// `_copy_or_verify_kernel()` check against.
+#define RTB_KERNEL_VERSION "1.4.0"
 
 //+------------------------------------------------------------------+
 //| SStrategyContext -- one instance per generated EA, built once in  |

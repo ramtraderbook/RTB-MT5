@@ -23,15 +23,16 @@ trip the very gate it lives under.
 
 Two mechanisms, both mandatory (design § "CRITICAL"):
 
-1. **Allowlist inversion first.** The kernel's own four trade-management
+1. **Allowlist inversion first.** The kernel's own five trade-management
    entry points (`Trade_OpenLong`/`Trade_OpenShort`/`Trade_CloseOwn`/
-   `Trade_ResultIsSuccess`, `backend/mql5/kernel/TradeManagement.mqh`)
-   are the ONLY sanctioned way generated logic may touch a position.
-   `_TRADE_BYPASS_PATTERN` below never mentions any of those four names
-   as something to ALLOW — it only ever matches the OTHER (bypass)
-   shapes, so a generated `.mq5` that never calls anything outside the
-   four kernel wrappers produces zero `TRADE_BYPASS` findings without
-   this module needing any positive allowlist regex at all.
+   `Trade_CloseAllOwn`/`Trade_ResultIsSuccess`,
+   `backend/mql5/kernel/TradeManagement.mqh`) are the ONLY sanctioned way
+   generated logic may touch a position. `_TRADE_BYPASS_PATTERN` below
+   never mentions any of those five names as something to ALLOW — it
+   only ever matches the OTHER (bypass) shapes, so a generated `.mq5`
+   that never calls anything outside the five kernel wrappers produces
+   zero `TRADE_BYPASS` findings without this module needing any positive
+   allowlist regex at all.
 2. **Fragment-assembled deny patterns.** Every MQL5 native/CTrade-method
    name this module searches GENERATED TEXT for is assembled at import
    time by concatenating fragments — none of which is itself a
@@ -2420,6 +2421,7 @@ def _check_trade_bypass(code_view: str) -> list[StaticFinding]:
                 message=(
                     "trade-management call site does not resolve to a kernel "
                     "Trade_* wrapper (Trade_OpenLong/Trade_OpenShort/Trade_CloseOwn/"
+                    "Trade_CloseAllOwn/"
                     f"Trade_ResultIsSuccess): {match.group(0)!r}"
                 ),
                 line=_line_of(code_view, match.start()),
@@ -2444,7 +2446,8 @@ def _check_position_bypass(code_view: str) -> list[StaticFinding]:
             severity=StaticSeverity.FAIL,
             message=(
                 f"direct position query {match.group(0)!r} bypasses "
-                "Ownership_IsOwn/Ownership_CountOwn"
+                "Ownership_IsOwn/Ownership_CountOwn (use Trade_CloseAllOwn to close "
+                "a position instead of querying it directly)"
             ),
             line=_line_of(code_view, match.start()),
         )
@@ -2465,7 +2468,8 @@ def _check_history_bypass(code_view: str) -> list[StaticFinding]:
             message=(
                 f"direct order/deal history query {match.group(0)!r} bypasses "
                 "Ownership_IsOwn/Ownership_CountOwn (history surface, distinct from the "
-                "open-position surface)"
+                "open-position surface; use Trade_CloseAllOwn to close a position "
+                "instead of querying history directly)"
             ),
             line=_line_of(code_view, match.start()),
         )
@@ -2866,7 +2870,9 @@ def _check_define_alias(comment_free_view: str) -> list[StaticFinding]:
                     severity=StaticSeverity.FAIL,
                     message=(
                         f"#define {name!r} aliases a direct position query, bypassing "
-                        f"Ownership_IsOwn/Ownership_CountOwn: {replacement!r}"
+                        f"Ownership_IsOwn/Ownership_CountOwn: {replacement!r} "
+                        "(use Trade_CloseAllOwn to close a position instead of "
+                        "querying it directly)"
                     ),
                     line=line,
                 )
@@ -2884,7 +2890,9 @@ def _check_define_alias(comment_free_view: str) -> list[StaticFinding]:
                     severity=StaticSeverity.FAIL,
                     message=(
                         f"#define {name!r} aliases a direct order/deal history query, "
-                        f"bypassing Ownership_IsOwn/Ownership_CountOwn: {replacement!r}"
+                        f"bypassing Ownership_IsOwn/Ownership_CountOwn: {replacement!r} "
+                        "(use Trade_CloseAllOwn to close a position instead of "
+                        "querying history directly)"
                     ),
                     line=line,
                 )
