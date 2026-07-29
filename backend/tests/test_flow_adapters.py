@@ -15,6 +15,7 @@ completely offline."""
 
 from __future__ import annotations
 
+import codecs
 import os
 from datetime import date, timedelta
 from pathlib import Path
@@ -24,7 +25,9 @@ import pytest
 import rtb.flow.adapters as adapters_module
 from rtb.flow.adapters import (
     _safe_rmtree,
+    _snapshot_log,
     _stage_ex5_for_backtest,
+    diagnostic_log_text_for_this_run,
     make_real_compile_fn,
     make_real_diagnostic_fn,
     make_real_smoke_fn,
@@ -585,3 +588,180 @@ class TestDiagnosticLogFreshnessPredicateIsSound:
 
         with pytest.raises(GenerationConfigError, match="could not be correlated|no diagnostic"):
             diagnostic_fn(workspace_ex5)
+
+
+class TestDiagnosticLogAttributesOnlyThisRunsRecords:
+    """The pre-run snapshot proves the log was TOUCHED by this run; it
+    never proved every record in it CAME from this run. On the "grew"
+    branch the adapter used to return the whole file, and MT5 names its
+    tester log by date and APPENDS to it -- so the second and every later
+    diagnostic run on the same calendar day inherited every earlier run's
+    records as its own evidence.
+
+    Measured against a real `research_01` terminal (2026-07-29): two
+    identical consecutive runs over the same 30-day EURUSD M15 window
+    reported `records_observed` `13056` then `15168` -- a growth of
+    exactly `2112`, which is the window's own bar count (22 trading days
+    x 96 M15 bars). One run's real evidence is 2112 records; the rest was
+    carried in.
+
+    The carried-in records come from whatever EA ran earlier, usually a
+    DIFFERENT design -- so this could verify a design on evidence it
+    never earned, refute one on a bar it never produced, and attribute
+    another run's structural violations to it."""
+
+    def test_an_appended_log_yields_only_the_bytes_this_run_added(self, tmp_path: Path) -> None:
+        log_path = tmp_path / "20260729.log"
+        earlier_run = b"RTB|1.4.0|SIGNAL_EVAL|bar_time=A;end=1\n"
+        log_path.write_bytes(earlier_run)
+        before = _snapshot_log(log_path)
+
+        this_run = b"RTB|1.4.0|SIGNAL_EVAL|bar_time=B;end=1\n"
+        with log_path.open("ab") as handle:
+            handle.write(this_run)
+
+        text = diagnostic_log_text_for_this_run(log_path, before)
+
+        assert text == this_run.decode("utf-8")
+        assert "bar_time=A" not in text
+
+    def test_a_log_rewritten_longer_yields_the_whole_file(self, tmp_path: Path) -> None:
+        """The guard against over-correcting: growth alone does not mean
+        "appended". A rewrite that happens to be longer also grows, and
+        there the prefix IS this run's output -- slicing it off would
+        discard real evidence and hand the parser a fragment."""
+        log_path = tmp_path / "20260729.log"
+        log_path.write_bytes(b"stale\n")
+        before = _snapshot_log(log_path)
+
+        rewritten = b"RTB|1.4.0|SIGNAL_EVAL|bar_time=B;end=1\nand more from this run\n"
+        log_path.write_bytes(rewritten)
+
+        assert diagnostic_log_text_for_this_run(log_path, before) == rewritten.decode("utf-8")
+
+    def test_an_appended_utf16_log_decodes_its_tail_with_the_files_own_codec(
+        self, tmp_path: Path
+    ) -> None:
+        """The tail starts past the BOM, so sniffing it in isolation
+        would mis-detect the encoding. It must be decoded with the codec
+        the FILE's own BOM established."""
+        log_path = tmp_path / "20260729.log"
+        earlier_run = "RTB|1.4.0|SIGNAL_EVAL|bar_time=A;end=1\n"
+        log_path.write_bytes(codecs.BOM_UTF16_LE + earlier_run.encode("utf-16-le"))
+        before = _snapshot_log(log_path)
+
+        this_run = "RTB|1.4.0|SIGNAL_EVAL|bar_time=B;end=1\n"
+        with log_path.open("ab") as handle:
+            handle.write(this_run.encode("utf-16-le"))
+
+        text = diagnostic_log_text_for_this_run(log_path, before)
+
+        assert text == this_run
+        assert "bar_time=A" not in text
+
+    def test_an_untouched_log_is_not_attributed_to_this_run(self, tmp_path: Path) -> None:
+        log_path = tmp_path / "20260729.log"
+        log_path.write_bytes(b"RTB|1.4.0|SIGNAL_EVAL|bar_time=A;end=1\n")
+        before = _snapshot_log(log_path)
+
+        assert diagnostic_log_text_for_this_run(log_path, before) is None
+
+    def test_a_log_created_by_this_run_yields_the_whole_file(self, tmp_path: Path) -> None:
+        log_path = tmp_path / "20260729.log"
+        created = b"RTB|1.4.0|SIGNAL_EVAL|bar_time=B;end=1\n"
+        log_path.write_bytes(created)
+
+        assert diagnostic_log_text_for_this_run(log_path, None) == created.decode("utf-8")
+
+    def test_an_appended_bomless_utf16_log_is_not_mis_decoded_as_utf8(
+        self, tmp_path: Path
+    ) -> None:
+        """A BOM-less UTF-16LE log encodes ASCII as `X\x00`, and a NUL
+        byte is valid UTF-8 -- so a tail sniffed in ISOLATION decodes as
+        UTF-8 successfully, yielding a NUL-riddled string with no
+        exception to fall back from. The codec must be resolved against
+        the WHOLE file, whose bytes do not decode as UTF-8."""
+        log_path = tmp_path / "20260729.log"
+        # The non-ASCII byte lives ONLY in the prefix, and the tail is
+        # PURE ASCII. That split is what makes this test discriminate:
+        # `\u00c5` encodes to `C5 00`, which is INVALID UTF-8, so a tail
+        # containing it would make even a buggy isolation-sniff raise and
+        # fall back to utf-16-le -- passing the test while the bug is
+        # present. A pure-ASCII UTF-16LE tail instead decodes as UTF-8
+        # SUCCESSFULLY (into NULs), with no exception to fall back from,
+        # so only resolving the codec from the WHOLE file gets it right.
+        earlier_run = "RTB|1.4.0|SIGNAL_EVAL|bar_time=\u00c5;end=1\n"
+        log_path.write_bytes(earlier_run.encode("utf-16-le"))
+        before = _snapshot_log(log_path)
+
+        this_run = "RTB|1.4.0|SIGNAL_EVAL|bar_time=B;end=1\n"
+        with log_path.open("ab") as handle:
+            handle.write(this_run.encode("utf-16-le"))
+
+        text = diagnostic_log_text_for_this_run(log_path, before)
+
+        assert text == this_run
+        assert "\x00" not in text
+
+    def test_an_mtime_touch_without_a_content_change_is_not_this_runs_evidence(
+        self, tmp_path: Path
+    ) -> None:
+        """An advanced mtime at the same size used to be trusted on its
+        own. A metadata-only touch (antivirus, a backup or indexing pass
+        -- all routine on this Windows host) then re-imported an earlier
+        run's records as this run's, reaching the very defect this class
+        exists to close through the mtime path instead of the size path.
+        The digest is what separates a real rewrite from a bare touch."""
+        log_path = tmp_path / "20260729.log"
+        earlier_run = b"RTB|1.4.0|SIGNAL_EVAL|bar_time=A;end=1\n"
+        log_path.write_bytes(earlier_run)
+        before = _snapshot_log(log_path)
+
+        touched_ns = before[1] + 1_000_000_000
+        os.utime(log_path, ns=(touched_ns, touched_ns))
+        assert log_path.stat().st_mtime_ns > before[1]
+        assert log_path.read_bytes() == earlier_run
+
+        assert diagnostic_log_text_for_this_run(log_path, before) is None
+
+    def test_a_same_size_rewrite_with_different_content_is_this_runs_evidence(
+        self, tmp_path: Path
+    ) -> None:
+        """The other side of the digest check: a genuine in-place rewrite
+        that happens to land at the SAME byte length must still be
+        attributed to this run, or the fix would discard real evidence."""
+        log_path = tmp_path / "20260729.log"
+        log_path.write_bytes(b"RTB|1.4.0|SIGNAL_EVAL|bar_time=A;end=1\n")
+        before = _snapshot_log(log_path)
+
+        rewritten = b"RTB|1.4.0|SIGNAL_EVAL|bar_time=B;end=1\n"
+        assert len(rewritten) == before[0]
+        log_path.write_bytes(rewritten)
+        touched_ns = before[1] + 1_000_000_000
+        os.utime(log_path, ns=(touched_ns, touched_ns))
+
+        assert diagnostic_log_text_for_this_run(log_path, before) == rewritten.decode("utf-8")
+
+    def test_a_same_size_same_tick_rewrite_is_still_this_runs_evidence(
+        self, tmp_path: Path
+    ) -> None:
+        """Evidence loss the metadata signals could not see. An
+        equal-length rewrite moves neither size nor mtime when it lands
+        in the SAME timer-resolution tick -- a host condition
+        `_snapshot_log`'s own docstring records as CONFIRMED here. Gating
+        on those signals therefore DISCARDED this run's real output and
+        raised `GenerationConfigError`. Only the content digest sees it."""
+        log_path = tmp_path / "20260729.log"
+        log_path.write_bytes(b"RTB|1.4.0|SIGNAL_EVAL|bar_time=A;end=1\n")
+        before = _snapshot_log(log_path)
+
+        rewritten = b"RTB|1.4.0|SIGNAL_EVAL|bar_time=B;end=1\n"
+        assert len(rewritten) == before[0]
+        log_path.write_bytes(rewritten)
+        # Force BOTH metadata signals back to their pre-run values, so
+        # the digest is the only thing left that can tell them apart.
+        os.utime(log_path, ns=(before[1], before[1]))
+        assert log_path.stat().st_size == before[0]
+        assert log_path.stat().st_mtime_ns == before[1]
+
+        assert diagnostic_log_text_for_this_run(log_path, before) == rewritten.decode("utf-8")

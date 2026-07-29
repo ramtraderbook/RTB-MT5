@@ -58,6 +58,7 @@ Judgment Day, parent-verification follow-up)."""
 from __future__ import annotations
 
 import codecs
+import hashlib
 import os
 import shutil
 from datetime import date
@@ -71,7 +72,12 @@ from rtb.tester.compile import compile_ea
 from rtb.tester.guard import ApprovedTarget
 from rtb.tester.report import parse_report
 
-__all__ = ["make_real_compile_fn", "make_real_diagnostic_fn", "make_real_smoke_fn"]
+__all__ = [
+    "diagnostic_log_text_for_this_run",
+    "make_real_compile_fn",
+    "make_real_diagnostic_fn",
+    "make_real_smoke_fn",
+]
 
 # The DEDICATED subdirectory this adapter owns under `staging_root`
 # (task 11 remediation): staging must NEVER happen directly at
@@ -370,34 +376,60 @@ _DIAGNOSTIC_LOG_SUBDIR = ("Tester", "logs")
 _DIAGNOSTIC_LOG_DATE_FORMAT = "%Y%m%d"
 
 
-def _snapshot_log(log_path: Path) -> tuple[int, int] | None:
+def _snapshot_log(log_path: Path) -> tuple[int, int, str] | None:
     """#8 (round 3, cross-agent Judgment Day, parent-verification
     follow-up -- W1's freshness predicate was unsound): returns
-    `(size, mtime_ns)` for `log_path`, or `None` if it does not
-    currently exist as a regular file. `st_mtime_ns` is used (not the
-    float-seconds `st_mtime` the original W1 fix compared) because a
-    rewrite that lands within the SAME timer-resolution tick as the
-    pre-run snapshot can leave `st_mtime`/`st_mtime_ns` UNCHANGED on some
-    filesystems/hosts -- confirmed on this host: a freshly-written file's
-    mtime compared strictly-greater-than its own pre-write snapshot can
-    be `False`. Size is snapshotted alongside it for exactly that
-    reason: a log that GREW is evidence of a rewrite even when mtime
-    granularity cannot prove one."""
+    `(size, mtime_ns, content_sha256)` for `log_path`, or `None` if it
+    does not currently exist as a regular file. `st_mtime_ns` is used
+    (not the float-seconds `st_mtime` the original W1 fix compared)
+    because a rewrite that lands within the SAME timer-resolution tick as
+    the pre-run snapshot can leave `st_mtime`/`st_mtime_ns` UNCHANGED on
+    some filesystems/hosts -- confirmed on this host: a freshly-written
+    file's mtime compared strictly-greater-than its own pre-write
+    snapshot can be `False`. Size is snapshotted alongside it for exactly
+    that reason: a log that GREW is evidence of a rewrite even when mtime
+    granularity cannot prove one.
+
+    `content_sha256` is the THIRD field, and it answers a question size
+    and mtime together cannot: a file that grew was either APPENDED to
+    (the prefix survives, and only the tail is this run's) or REWRITTEN
+    longer (the prefix is gone, and all of it is this run's). Both look
+    identical to `current_size > previous_size`. Digesting the pre-run
+    content lets `diagnostic_log_text_for_this_run()` DISTINGUISH them by
+    checking whether the post-run prefix still hashes to this value,
+    rather than assuming whichever case happens to be more common. Note
+    the digest covers the whole pre-run file, so the comparison is
+    against `raw[:previous_size]` -- the region the pre-run file
+    occupied."""
     if not log_path.is_file():
         return None
     try:
-        stat_result = log_path.stat()
+        # Size comes from the bytes actually hashed, never from a
+        # separate `stat()`: the two can disagree if the file changes
+        # between the calls, and the whole point of the digest is that it
+        # covers EXACTLY the first `size` bytes it is later compared
+        # against.
+        raw = log_path.read_bytes()
+        mtime_ns = log_path.stat().st_mtime_ns
     except OSError:
         return None
-    return (stat_result.st_size, stat_result.st_mtime_ns)
+    return (len(raw), mtime_ns, hashlib.sha256(raw).hexdigest())
 
 
-def _read_diagnostic_log_text(log_path: Path) -> str:
-    """Best-effort text read, mirroring `rtb.tester.report`'s own
+def _decode_diagnostic_log_bytes(raw: bytes, *, codec: str | None = None) -> str:
+    """Best-effort decode, mirroring `rtb.tester.report`'s own
     BOM-first-then-UTF-8-fallback decode discipline (design-slice3.md §
     "Real adapter seam" -- plausibly UTF-16LE like `report.htm`, per
-    that same "Open Questions" entry, NOT confirmed)."""
-    raw = log_path.read_bytes()
+    that same "Open Questions" entry, NOT confirmed).
+
+    `codec`, when supplied, SKIPS the BOM sniff and decodes with that
+    codec directly. That is what makes it safe to decode a byte range
+    taken from the MIDDLE of a file: a range starting past the BOM
+    carries no BOM of its own, so sniffing it would mis-detect UTF-16
+    content as UTF-8 (and, for a range whose bytes happen to decode
+    cleanly as UTF-8, mis-decode it SILENTLY rather than raising)."""
+    if codec is not None:
+        return raw.decode(codec)
     if raw.startswith(codecs.BOM_UTF16_LE):
         return raw.decode("utf-16-le")
     if raw.startswith(codecs.BOM_UTF16_BE):
@@ -408,6 +440,193 @@ def _read_diagnostic_log_text(log_path: Path) -> str:
         return raw.decode("utf-8")
     except UnicodeDecodeError:
         return raw.decode("utf-16-le")
+
+
+def _diagnostic_log_codec(raw: bytes) -> str:
+    """The codec `_decode_diagnostic_log_bytes()` resolves for the WHOLE
+    file `raw`, so a byte RANGE of that same file can be decoded with it
+    instead of being re-sniffed on its own.
+
+    The BOM-less fallback is decided against the FULL file too, not just
+    the range. That matters: a BOM-less UTF-16LE log decodes ASCII as
+    `X\\x00`, and a NUL byte is perfectly valid UTF-8 -- so a tail taken
+    in isolation can `decode("utf-8")` SUCCESSFULLY and yield a string
+    full of NULs, silently, with no exception to fall back from. Deciding
+    on the whole file makes the range inherit the answer the file's own
+    bytes support."""
+    if raw.startswith(codecs.BOM_UTF16_LE):
+        return "utf-16-le"
+    if raw.startswith(codecs.BOM_UTF16_BE):
+        return "utf-16-be"
+    if raw.startswith(codecs.BOM_UTF8):
+        return "utf-8-sig"
+    try:
+        raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return "utf-16-le"
+    return "utf-8"
+
+
+def _read_diagnostic_log_text(log_path: Path) -> str:
+    """Whole-file read -- kept as the behaviour for every case where the
+    entire file IS this run's own output (see
+    `diagnostic_log_text_for_this_run()`)."""
+    return _decode_diagnostic_log_bytes(log_path.read_bytes())
+
+
+def diagnostic_log_text_for_this_run(
+    log_path: Path, previous_snapshot: tuple[int, int, str] | None
+) -> str | None:
+    """The diagnostic-log text THIS run produced at `log_path`, given the
+    `(size, mtime_ns, content_sha256)` snapshot `_snapshot_log()` took
+    BEFORE the run -- or `None` when the file cannot be correlated to
+    this run at all (the caller then moves on to the next candidate
+    name).
+
+    ## The defect this closes: FRESHNESS is not ATTRIBUTION
+
+    The pre-run snapshot correlation (#8) proves the file was touched by
+    this run. It does NOT prove every record IN it came from this run,
+    and the previous implementation conflated the two: on the "grew"
+    branch it returned the WHOLE file. MT5 names its tester log by DATE
+    (`YYYYMMDD.log`) and APPENDS to it, so the second and every later
+    diagnostic run on the same calendar day inherited every earlier
+    run's records as if they were its own evidence.
+
+    Measured against a real `research_01` terminal (2026-07-29), same
+    30-day EURUSD M15 window, two identical consecutive runs:
+    `records_observed` went `13056` -> `15168`, a growth of exactly
+    `2112` -- and `2112` is precisely the window's own bar count (22
+    trading days x 96 M15 bars). One run's real evidence is 2112
+    records; the other 13056 were carried in from earlier runs that day.
+
+    Why it matters, in both directions: the carried-in records were
+    emitted by whatever EA ran earlier -- typically a DIFFERENT design.
+    So another design's bars could VERIFY this one (evidence it never
+    earned), another design's contradicting bar could REFUTE it (a false
+    refutation, the direction `_verdict_for_matches()` deliberately
+    fails closed on), and another run's structural violations
+    (anti-lookahead, risk sizing, own-position telemetry) were
+    attributed here. It also silently inflates the `records_observed`
+    an operator reads.
+
+    Note the accumulation is INVISIBLE in `example_match_counts`, which
+    is why it survived: matches are counted by DISTINCT `bar_time`, and
+    every run covers the same window, so the same bars simply repeat --
+    the count held steady at `1007` across both runs above while
+    `records_observed` grew. Only the record total moved.
+
+    ## The rule
+
+    Growth alone does NOT mean "appended": a file rewritten LONGER also
+    grows, and then the prefix is this run's output rather than an
+    earlier run's. Size and mtime cannot tell those apart, so the
+    pre-run snapshot carries a content digest and the two cases are
+    DISTINGUISHED rather than assumed:
+
+    CONTENT decides. `size` and `mtime_ns` are not consulted at all --
+    the digest strictly dominates both, and gating on them dropped real
+    evidence in the cases they are blind to (an equal-length rewrite
+    moves neither):
+
+    - no pre-run file -> the whole file is this run's output;
+    - content digest IDENTICAL to the pre-run file -> `None` (see the
+      undecidability residual below);
+    - content changed AND the first `previous_size` bytes still hash to
+      the pre-run digest -> APPEND: only the bytes past `previous_size`
+      are this run's, the surviving prefix belongs to earlier runs;
+    - content changed and the prefix did NOT survive -> REWRITE: the
+      prior content is genuinely gone, so the whole file is this run's.
+
+    The digest is what makes every "the old content is gone" branch a
+    CHECKED claim rather than an asserted one. Freshness signals alone
+    (size, mtime) cannot support it, and saying it without checking is
+    how the original defect read as correct.
+
+    ## Residuals, disclosed rather than claimed closed
+
+    - A run that writes content BYTE-IDENTICAL to what the file already
+      held is indistinguishable from a run that wrote nothing. The
+      filesystem cannot separate them, so this returns `None` and the
+      caller raises -- refusing evidence that may have been genuine. That
+      is the deliberate direction (the alternative is trusting bytes this
+      run may not have produced, i.e. the defect above), and the failure
+      is LOUD, never a silently wrong verdict. It is also not reachable
+      through MT5's measured behaviour, which appends: a run that emits
+      anything changes the content.
+    - Slicing at `previous_size` lands on a character boundary as long as
+      the pre-run file was COMPLETE when snapshotted. Nothing verifies
+      that: if a prior writer were still flushing, `previous_size` could
+      fall mid-code-unit in a UTF-16 log, and a misaligned even-length
+      tail decodes silently (no exception) into text where no `RTB|`
+      marker survives -- this run's real records would then read as
+      NOT_OBSERVED. The adapter runs backtests sequentially behind a
+      launch guard that refuses a foreign running terminal, so this is
+      not reachable by the shipped call path; it is not structurally
+      excluded either.
+    - Two diagnostic runs appending to the SAME dated log concurrently
+      would interleave, and a third party's append landing after
+      `previous_size` is inside this run's tail with nothing to separate
+      it. The same sequential-execution guard is the only thing
+      preventing it.
+    - `_diagnostic_log_codec`'s BOM-less fallback can classify a
+      pure-ASCII BOM-less UTF-16LE log as UTF-8 (NUL bytes are valid
+      UTF-8). That heuristic is inherited unchanged from the pre-existing
+      whole-file read, not introduced here, and the real terminal's log
+      is not in that shape (a live run parses 2112 records)."""
+    current_snapshot = _snapshot_log(log_path)
+    if current_snapshot is None:
+        return None
+    if previous_snapshot is None:
+        # #8: did not exist before the run -- unambiguously new.
+        return _read_diagnostic_log_text(log_path)
+
+    # CONTENT decides, not the metadata. `size`/`mtime_ns` are kept in
+    # the snapshot as diagnostics, but neither is consulted here: the
+    # digest strictly dominates both. Size cannot see an equal-length
+    # rewrite; mtime cannot see a rewrite that lands in the SAME
+    # timer-resolution tick, which `_snapshot_log()`'s own docstring
+    # records as CONFIRMED on this host. Gating on either therefore
+    # DISCARDED a run's genuine evidence in exactly the cases they are
+    # blind to -- an equal-size same-tick rewrite moved neither signal
+    # and was dropped as "not this run's". The digest sees all of them.
+    previous_size, _previous_mtime_ns, previous_digest = previous_snapshot
+    _current_size, _current_mtime_ns, current_digest = current_snapshot
+
+    if current_digest == previous_digest:
+        # Byte-identical to the pre-run file. Whether this run wrote
+        # nothing, or wrote content indistinguishable from what was
+        # already there, is UNDECIDABLE from the filesystem -- the bytes
+        # are the same either way, and no amount of metadata resolves it
+        # (see the residual disclosed below; do NOT restate this as
+        # "demonstrably an earlier run's", which the equal-content
+        # rewrite makes false).
+        #
+        # Refusing is the fail-closed direction, and the direction is the
+        # whole point: the permissive answer hands the parser bytes this
+        # run may not have produced, which is the silent verdict
+        # corruption this function exists to prevent. Refusing instead
+        # surfaces a LOUD `GenerationConfigError` at the caller.
+        return None
+
+    # The content changed, so this run did write here. The only remaining
+    # question is HOW MUCH of the file is its own.
+    raw = log_path.read_bytes()
+    # Re-derive from the bytes actually read rather than trusting the
+    # snapshot: the file can change between the two, and a shrink would
+    # make `previous_size` an out-of-range offset that silently yields an
+    # EMPTY tail -- evidence loss reported as success.
+    prefix_survived = (
+        len(raw) > previous_size
+        and hashlib.sha256(raw[:previous_size]).hexdigest() == previous_digest
+    )
+    if prefix_survived:
+        # APPEND: the pre-run content is still sitting in front, so only
+        # what follows it is this run's.
+        return _decode_diagnostic_log_bytes(raw[previous_size:], codec=_diagnostic_log_codec(raw))
+    # REWRITE: the pre-run content is not the prefix any more, so it is
+    # genuinely gone and all of the file is this run's own output.
+    return _decode_diagnostic_log_bytes(raw)
 
 
 def make_real_diagnostic_fn(
@@ -447,8 +666,19 @@ def make_real_diagnostic_fn(
     a host where a same-tick rewrite leaves `st_mtime`/`st_mtime_ns`
     UNCHANGED (confirmed: `current_mtime > previous_mtime` was `False`
     for a genuinely fresh rewrite), which would DISCARD this run's own
-    evidence as if it were stale. Each candidate's `(size, mtime_ns)` is
-    now snapshotted before the run (`_snapshot_log()`); a log is trusted
+    evidence as if it were stale.
+
+    SUPERSEDED -- the paragraph below records how this predicate USED to
+    work; `diagnostic_log_text_for_this_run()` is now the single
+    authority and its own docstring states the current rule. The short
+    version: neither size nor mtime is consulted any more (both are blind
+    to an equal-length rewrite), the pre-run snapshot carries a content
+    DIGEST, and the question answered is no longer "was this file touched
+    by this run" but "which BYTES in it did this run produce". Superseded
+    text follows.
+
+    Each candidate's `(size, mtime_ns)` is
+    snapshotted before the run (`_snapshot_log()`); a log is trusted
     as this run's own output if it is NEW (did not exist before), or its
     size GREW, or its `mtime_ns` advanced -- if none of those hold, this
     fails closed with a message naming the correlation failure, rather
@@ -470,7 +700,7 @@ def make_real_diagnostic_fn(
         # #8: snapshot BEFORE the run -- see this function's own
         # docstring, and `_snapshot_log()`'s own docstring, for the full
         # rationale.
-        pre_run_snapshots: dict[str, tuple[int, int] | None] = {
+        pre_run_snapshots: dict[str, tuple[int, int, str] | None] = {
             candidate_name: _snapshot_log(log_dir / candidate_name)
             for candidate_name in candidate_names
         }
@@ -489,31 +719,23 @@ def make_real_diagnostic_fn(
             _safe_rmtree(staged_candidate_dir, owned_root=experts_staging_root)
 
         for candidate_name in candidate_names:
-            candidate_path = log_dir / candidate_name
-            current_snapshot = _snapshot_log(candidate_path)
-            if current_snapshot is None:
-                continue
-            previous_snapshot = pre_run_snapshots[candidate_name]
-            if previous_snapshot is None:
-                # #8: did not exist before the run -- unambiguously new.
-                return _read_diagnostic_log_text(candidate_path)
-            previous_size, previous_mtime_ns = previous_snapshot
-            current_size, current_mtime_ns = current_snapshot
-            if current_size > previous_size or current_mtime_ns > previous_mtime_ns:
-                # #8: grew, or a strictly-advanced mtime_ns -- either is
-                # independent evidence of a rewrite by THIS run.
-                return _read_diagnostic_log_text(candidate_path)
-            # #8: neither signal moved -- this candidate log existed
-            # BEFORE the run and was not observably rewritten by it; it
-            # belongs to an earlier run, never to this one's own
-            # evidence. Never silently accepted.
+            # Correlation AND attribution both live in the helper -- see
+            # its docstring for why returning the whole file on the
+            # "grew" branch was a defect, not a simplification.
+            text = diagnostic_log_text_for_this_run(
+                log_dir / candidate_name, pre_run_snapshots[candidate_name]
+            )
+            if text is not None:
+                return text
         raise GenerationConfigError(
             f"no diagnostic-mode tester log found under {log_dir} for any of "
-            f"{candidate_names!r} whose evidence could be correlated to THIS run (#8: "
-            "pre-run (size, mtime_ns) snapshot correlation -- neither newly created, nor "
-            "grown in size, nor a newer mtime_ns) -- the real diagnostic-log source location "
-            "is an unverified Open Question (design-slice3.md); this adapter's guess did not "
-            "resolve against this real terminal, or only a stale pre-existing log was found."
+            f"{candidate_names!r} whose evidence could be ATTRIBUTED to THIS run (#8: "
+            "pre-run (size, mtime_ns, content_sha256) snapshot -- none was newly created, "
+            "grown with a surviving prefix, or rewritten to different content; an mtime "
+            "that moved without the content changing is a metadata-only touch and is not "
+            "this run's output) -- the real diagnostic-log source location is an unverified "
+            "Open Question (design-slice3.md); this adapter's guess did not resolve against "
+            "this real terminal, or only a stale pre-existing log was found."
         )
 
     return _diagnostic
