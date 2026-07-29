@@ -81,62 +81,120 @@ Verification changes MUST NOT add trade or order-mutation capability, live MT5 o
 - WHEN compile evidence and failure handling are evaluated
 - THEN no trade/order-mutation interface or live terminal end-to-end execution is required or exposed
 
-### Requirement: Semantic Evaluator Clamps Explicit Tolerance by Declared Scale
+### Requirement: Evaluator Clamps Explicit Tolerances by Declared Scale, Fail-Closed
 
-`evaluate_semantics` MUST thread each acceptance example's `condition_scales` declaration through to per-condition matching, and MUST clamp any condition key's explicit `condition_tolerances` entry to a ceiling determined by that key's declared scale kind. The applied tolerance MUST be the explicit value bounded above by that ceiling and below by the absolute floor of `1e-6`, so an explicit entry may TIGHTEN matching but never loosen it past the ceiling.
+`evaluate_semantics()` MUST clamp every explicit `condition_tolerances` value to a ceiling keyed to that key's DECLARED scale kind, never to the reading's bare numeric magnitude as a way of CHOOSING a scale regime.
 
-WHICH ceiling formula applies MUST be selected by the declared scale kind alone and MUST NOT be inferred from the reading's numeric magnitude. Within a selected formula the ceiling MAY still be proportional to the reading. The formulas, for an expected reading `e`, are:
+For a bounded-domain kind the ceiling MUST be the minimum of the EARNED width term and the distance from the reading to each boundary of the DECLARED domain, floored at the module's absolute tolerance. The EARNED width term MUST be one percent of the width of the NARROWEST codebase-owned domain that CONTAINS the reading, falling back to the declared domain's own width when no domain contains it. The declared domain MUST continue to supply the containment terms and MUST remain the admission gate.
 
-| Scale kind | Ceiling |
-|---|---|
-| `price` | `max(1e-6, 0.002 * abs(e))` — 0.2% relative, floored at the absolute tolerance, with NO outer absolute clamp |
-| `indicator` | flat `1.0` absolute — one oscillator unit, never proportional to `e` |
-| `zero_centered` | flat `0.1` absolute |
-| undeclared (no `condition_scales` entry) | `0.1` when `abs(e) < 1e-3`, otherwise `max(1e-6, min(0.002 * abs(e), 1.0))` |
+Because a registered design's reading always lies inside its declared domain, the earned width MUST always be less than or equal to the declared width; the resulting ceiling MUST therefore never exceed what the declared-width formula alone would have produced, for any input.
 
-The undeclared row is the one exception to the selection rule above, and it is deliberate: with no declaration to key off, that branch alone switches on magnitude at the `1e-3` near-zero threshold. It is therefore NOT a synonym for `price` — it is stricter above a reading of 500 (the `1.0` outer clamp, which `price` drops) and looser below `1e-3` (the `0.1` near-zero fallback, which `price` does not get). See `openspec/changes/rtb-flow-condition-scale-declaration/spec-merge-report.md` for the escalation on that second divergence.
+The domain table MUST remain codebase-owned and MUST NOT be declarable by a design author. The LEGACY `indicator` kind, `price`, `zero_centered`, the near-zero fallback and the outer maximum-tolerance clamp are unchanged. `rtb.flow.validator` MUST mirror this formula exactly, and the automated drift guard MUST cover the earned term.
 
-The ceiling MUST NOT vary by `schema_version`. The evaluator MUST apply this clamp independently of the registration gate, because `_condition_matches` is a pure function any caller may reach with a value that bypassed registration.
+#### Scenario: Misdeclaration within the domain overlap earns nothing
 
-#### Scenario: Undeclared explicit tolerance cannot verify a 100-pip miss (R2-S2 regression)
+- GIVEN a reading of 0.99 declared as `percent_0_100`
+- WHEN the explicit ceiling is computed
+- THEN it is 0.01, the same ceiling an honest `unit_interval` declaration would receive
+- AND the misdeclaration buys no wider window than the honest declaration, because 0.99 lies inside BOTH domains (the "domain overlap")
 
-- GIVEN an acceptance example expects `close=1.085` with `condition_tolerances={"close": 0.02}` and no `condition_scales` entry for "close"
-- WHEN `evaluate_semantics` checks a backtest bar with `close=1.095`
-- THEN the applied tolerance is the undeclared ceiling of 0.00217, not the declared 0.02
-- AND the evaluator does not treat that condition as verified
-- AND the resulting verdict is not `VERIFIED`
+#### Scenario: Misdeclaration just outside the overlap still earns width (disclosed residual, out of scope)
 
-#### Scenario: Declared price scale caps at the price ceiling
+- GIVEN a reading of 1.01 declared as `percent_0_100` with an explicit tolerance of 1.0
+- WHEN the explicit ceiling is computed
+- THEN it is 1.0, because no narrower codebase-owned domain contains 1.01, so the earned width term falls back to the declared domain's own width
+- AND this is NOT a defect this change closes: the stated reading is itself a declaration, and nothing checks it against reality; closing it further would require inferring the reading's true family from magnitude alone, the heuristic obs #3352 already refuted
 
-- GIVEN the same example instead declares `condition_scales={"close": "price"}`
-- WHEN `evaluate_semantics` checks the `close=1.095` bar
-- THEN the evaluator still does not treat the condition as verified, because 0.02 exceeds the 0.00217 price ceiling at that reading
+#### Scenario: A reading outside the overlap keeps its declared width
 
-#### Scenario: Declared indicator scale verifies within one oscillator unit
+- GIVEN a reading of 70.0 declared as `percent_0_100`, contained by no narrower domain
+- WHEN the explicit ceiling is computed
+- THEN it is 1.0, unchanged
 
-- GIVEN an acceptance example expects `rsi_14=70.0` with `condition_tolerances={"rsi_14": 0.9}` and `condition_scales={"rsi_14": "indicator"}`
-- WHEN `evaluate_semantics` checks a bar with `rsi_14=70.8`
-- THEN the evaluator treats the condition as verified, because 0.9 is within the flat indicator ceiling of 1.0 and the 0.8 deviation is within 0.9
+#### Scenario: A negative correlation keeps its declared width
 
-#### Scenario: Declared kind, not magnitude, selects the formula
+- GIVEN a reading of -0.5 declared as `correlation`, contained only by `[-1, 1]`
+- WHEN the explicit ceiling is computed
+- THEN it is 0.02, unchanged
 
-- GIVEN two conditions with the same numeric reading but different declared scale kinds
-- WHEN their ceilings are computed
-- THEN the ceilings differ by declared kind alone
-- AND no declared kind is ever inferred from the reading's magnitude
+#### Scenario: The earned term can never widen a ceiling
 
-### Requirement: Evaluator and Registration Gate Ceilings Stay Numerically Identical
+- GIVEN any scale kind and any reading
+- WHEN the ceiling is computed with the earned width term
+- THEN it is less than or equal to the ceiling the declared width term alone would produce
 
-The scale-keyed ceiling formula in the semantic evaluator (`semantics.py`) and the registration validator (`validator.py`) are two independently maintained copies and MUST compute numerically identical ceiling values for every scale kind, including the undeclared case. An automated drift guard MUST enforce this invariant over both the shared constants AND the branch structure that selects between them, by comparing the two ceiling functions' outputs directly.
+### Requirement: Verdict Monotonicity Under a Stricter Clamp
 
-#### Scenario: Drift guard proves constant agreement
+Any change that can only SHRINK the set of bars matching an acceptance example MUST NOT make a previously non-refuted example become `REFUTED`. `ExampleVerdict.REFUTED` requires a matching CONTRADICTING bar, and a subset of the previous matches cannot contain a bar the superset lacked. This is the safety-relevant half of the contract and MUST hold unconditionally.
 
-- GIVEN the condition-tolerance constants held separately by both modules
-- WHEN the drift guard test compares them
-- THEN each constant is numerically identical in both modules
+A `REFUTED -> VERIFIED` transition IS permitted and is INTENDED. A tolerance defines the SCOPE of an acceptance example's claim, so a bar outside that window is addressed by the claim in neither direction: it MUST NOT count as evidence against the claim any more than it counts for it. A bar dropped by a stricter clamp MUST therefore be removed from BOTH roles. Verdicts MUST remain a pure function of the design and the observed records, and MUST NOT depend on the history of previous ceilings.
 
-#### Scenario: Drift guard proves ceiling agreement across all scale kinds
+#### Scenario: Stricter clamp never creates a refutation
 
-- GIVEN the `price`, `indicator`, `zero_centered`, and undeclared ceiling branches in both modules
-- WHEN the drift guard test sweeps both ceiling functions across every scale kind and a representative spread of expected readings spanning zero, the near-zero threshold, FX, oscillator, and large-magnitude scales
-- THEN every combination produces a numerically identical ceiling in both modules
+- GIVEN a design whose only matching bar AGREES with its expectation under a retired wider ceiling
+- WHEN the same design and bar are evaluated under a stricter ceiling that drops the bar
+- THEN the verdict is `NOT_OBSERVED` and is never `REFUTED`
+
+#### Scenario: Stricter clamp may verify a previously refuted design
+
+- GIVEN a design evaluated over two bars, one contradicting and one agreeing, both matching under a retired wider ceiling and therefore `REFUTED`
+- WHEN a stricter ceiling drops only the contradicting bar
+- THEN the verdict is `VERIFIED` and the design becomes mintable
+
+#### Scenario: A dropped bar is evidence for neither side
+
+- GIVEN the contradicting bar alone under the stricter ceiling
+- WHEN the design is evaluated
+- THEN the verdict is `NOT_OBSERVED`, proving the bar was removed from both roles
+
+### Requirement: Minting Requires Non-Singleton Positive Evidence
+
+`freeze_and_mint()` MUST reject a design unless at least one acceptance example whose verdict is `VERIFIED` rests on two or more matching bars. One matching bar cannot distinguish the declared rule firing from a coincidence on a single bar; two is the smallest count that requires the declared behaviour to repeat.
+
+Matching bars MUST be counted as DISTINCT `bar_time` values, never as a raw count of matched `SIGNAL_EVAL` records (fix round 1, Judgment Day FIX 1). `EvaluationTiming.TICK` is a legal `evaluate_on` value whose anti-lookahead check is an explicit no-op, so an honest tick design can legitimately emit multiple `SIGNAL_EVAL` records for the same bar; counting records rather than bars would let such a design clear the floor on repeated ticks of a single bar. A matched sequence with no resolvable `bar_time` MUST be DROPPED from the count (fix round 2, Judgment Day round 2 — fix round 1 mandated the opposite, on inverted reasoning). Because this count is only ever compared against the minimum as a LOWER BOUND, over-counting is the permissive direction and would let an evaluation with empty or incomplete records clear the floor on unresolvable sequences alone; under-counting can only cause a rejection or a repair, which is fail closed.
+
+This rule MUST live in the minting gate AND in `rtb.flow.generation`'s bounded-generation loop's own SEMANTIC stage (fix round 1, Judgment Day FIX 2): a `VERIFIED` outcome that does not clear the evidence floor MUST be treated as repair-worthy by the generation loop, exactly like `REFUTED`/`INCONCLUSIVE`, rather than proceeding to a `GENERATED` success that `freeze_and_mint` would then refuse to mint. Both call sites MUST share one predicate rather than maintaining independent copies of the rule. The verdict lattice, `ExampleVerdict`, `SemanticOutcome` and `verify_semantic()`'s advisory outcome MUST all be unchanged. The rule MUST run AFTER the existing `REFUTED`/`INCONCLUSIVE`/`NOT_APPLICABLE` rejection at both call sites, so a design failing that check MUST still report that check's own reason.
+
+Both `verify_semantic()` and `freeze_and_mint()` MUST report per-example matched DISTINCT-bar counts in their payloads, for every example rather than only verified ones, so thin evidence is visible during advisory triage. This addition MUST be additive: no existing payload key changes name, type or meaning.
+
+#### Scenario: Minting refused on singleton evidence
+
+- GIVEN a design whose only `VERIFIED` acceptance example matched exactly one bar
+- WHEN `freeze_and_mint` runs
+- THEN it rejects at stage `semantic`, mints nothing, and reports the per-example matched-bar counts
+
+#### Scenario: Minting accepted on repeated evidence
+
+- GIVEN a design whose `VERIFIED` acceptance example matched two bars
+- WHEN `freeze_and_mint` runs
+- THEN the evidence floor does not reject it
+
+#### Scenario: One repeated example carries a singleton example
+
+- GIVEN a design with one `VERIFIED` example matching one bar and another `VERIFIED` example matching two
+- WHEN `freeze_and_mint` runs
+- THEN the evidence floor does not reject it
+
+#### Scenario: The floor never pre-empts an outcome rejection
+
+- GIVEN a design whose semantic outcome is `REFUTED`
+- WHEN `freeze_and_mint` runs
+- THEN the rejection reports the outcome rejection, not the evidence floor
+
+#### Scenario: Advisory verification stays advisory
+
+- GIVEN a design whose only `VERIFIED` example matched one bar
+- WHEN `verify_semantic` runs
+- THEN it reports outcome `VERIFIED` unchanged, alongside the per-example matched-bar counts
+
+#### Scenario: A tick design's repeated evaluation of one bar does not clear the floor
+
+- GIVEN a `TICK`-mode design whose only `VERIFIED` acceptance example matched two `SIGNAL_EVAL` records that share the same `bar_time`
+- WHEN `freeze_and_mint` runs
+- THEN it rejects at stage `semantic`, because the two matched records resolve to exactly one distinct bar
+
+#### Scenario: The generation loop's semantic gate agrees with the mint gate
+
+- GIVEN a design whose only `VERIFIED` acceptance example matches a single bar on every generation attempt
+- WHEN `rtb.flow.generation`'s bounded-generation loop runs
+- THEN the loop treats the attempt as repair-worthy, exactly like `REFUTED`/`INCONCLUSIVE`, and never reports `GENERATED` success for it

@@ -72,77 +72,46 @@ Permitted authoring writes within `Experts/` MUST NOT by themselves establish au
 
 ### Requirement: Design Contract Supports Optional Per-Key Condition Scale Declaration
 
-The `AcceptanceExample` contract MUST accept an optional `condition_scales` field mapping condition keys to a declared scale kind: `price`, `indicator`, or `zero_centered`. When the field is present it MUST be a non-empty mapping, the same example's `conditions` MUST NOT be absent, and every key present in `condition_scales` MUST also be a key of that same example's `conditions`. When `condition_scales` is absent, none of those shape rules apply to that example.
+The `AcceptanceExample` contract MUST accept an optional `condition_scales` field mapping condition keys to a declared scale kind, with the vocabulary and codebase-owned domains established by change `rtb-flow-indicator-domain-declaration`, unchanged by this change.
 
-`StrategyDesign.schema_version` MUST widen to `Literal[1, 2]`. `schema_version` documents intent only: it MUST NOT itself gate evaluator or validator behavior, both of which key off the presence of a `condition_scales` declaration alone.
+The legacy value `indicator` MUST remain a constructible enum value permanently for read-back compatibility. The shape layer MUST NOT reject it at construction time.
 
-#### Scenario: Declaration accepted for a subset of condition keys
+The `ConditionScale` documentation MUST state where an UNBOUNDED reading belongs — `price` for a reading that stays away from zero, `zero_centered` for one that crosses zero — and MUST state that no member is added for unbounded oscillators such as CCI or the MACD line, because a fabricated domain would be a false declaration made by the codebase itself and a hand-picked flat ceiling would reintroduce the retired flat-ceiling defect.
 
-- GIVEN an acceptance example whose `conditions` include "close" and "rsi_14"
-- WHEN the design declares `condition_scales={"close": "price"}`
-- THEN contract validation accepts the design
+#### Scenario: Unbounded-reading guidance is discoverable
 
-#### Scenario: Declaration for a key outside conditions is rejected
+- GIVEN an author with a CCI reading and no bounded domain that fits it
+- WHEN they consult the `ConditionScale` documentation
+- THEN it routes them to `price` or `zero_centered` and explains why no CCI member exists
 
-- GIVEN an acceptance example whose `conditions` include only "close"
-- WHEN the design declares `condition_scales={"rsi_14": "indicator"}`
-- THEN contract validation rejects the design and identifies the unknown key
+### Requirement: Registration Enforces Domain-Derived Explicit-Tolerance Ceilings, Fail-Closed, First Registration Only
 
-#### Scenario: Empty declaration is rejected
+`validate_strategy_design_for_registration()` MUST reject any `condition_tolerances` entry that exceeds the ceiling for its key's declared scale kind, using the ceiling formula mirrored EXACTLY from the `rtb-flow-verification` capability's evaluator — including the EARNED width term, which is one percent of the width of the narrowest codebase-owned domain containing the reading.
 
-- GIVEN an acceptance example declares `condition_scales={}`
-- WHEN the design is validated
-- THEN contract validation rejects the design, because a present declaration must be non-empty
+When the earned width is narrower than the declared domain's own width, the rejection message MUST name the narrower kind the reading is also consistent with, so an author who misdeclared can see why the ceiling is tighter than the declared domain suggests. The message MUST identify which term bound the ceiling, distinguishing the declared domain width, the earned domain width, and window containment.
 
-#### Scenario: Declaration without conditions is rejected
+Registration MUST continue to reject the LEGACY `indicator` kind and a reading falling outside its own declared domain. Both of those messages MUST additionally route an UNBOUNDED reading to the correct existing kind: `price` when the reading stays away from zero, `zero_centered` when it crosses zero.
 
-- GIVEN an acceptance example declares `condition_scales` but carries no `conditions`
-- WHEN the design is validated
-- THEN contract validation rejects the design
+Every rule in this requirement MUST run only during first registration and MUST NOT re-run on read-back.
 
-#### Scenario: Absent declaration triggers no consistency rule
+#### Scenario: Misdeclared narrow-range reading refused by the earned width
 
-- GIVEN an acceptance example has no `condition_scales` field
-- WHEN the design is validated
-- THEN no `condition_scales` shape rule is evaluated for that example
+- GIVEN a condition key with a reading of 0.99 declared as `percent_0_100`
+- WHEN the design declares a tolerance of 0.99
+- THEN registration rejects it because the earned ceiling is 0.01
+- AND the message names `unit_interval` as the narrower kind the reading is consistent with
 
-### Requirement: Registration Enforces Scale-Aware Explicit-Tolerance Ceilings, First Registration Only
+#### Scenario: Honest bounded-oscillator tolerance still accepted
 
-`validate_strategy_design_for_registration()` MUST reject any `condition_tolerances` entry that exceeds the ceiling computed for its condition key's DECLARED scale kind, using the ceiling formula defined by the `rtb-flow-verification` capability's evaluator and mirrored numerically in the registration validator. A key with no `condition_scales` entry MUST be evaluated against the undeclared ceiling defined there. The rejection message MUST name the offending value, the computed ceiling, the declared (or undeclared) scale kind, and the remedy.
+- GIVEN a condition key with a reading of 70.0 declared as `percent_0_100`
+- WHEN the design declares a tolerance of 1.0
+- THEN registration accepts the design
 
-The same gate MUST require `StrategyDesign.schema_version == 2` when any acceptance example declares `condition_scales`. `schema_version == 2` with no declared scales MUST remain legal.
+#### Scenario: Refusal messages route unbounded readings
 
-Both rules are ADMISSION-only: they MUST run during first registration of a new design and MUST NOT run when an already-registered design is read back from storage.
-
-#### Scenario: Undeclared wide explicit tolerance is rejected at registration (R2-S2 regression)
-
-- GIVEN a new design declares `condition_tolerances={"close": 0.02}` for an example expecting `close=1.085`, with no `condition_scales` entry for "close"
-- WHEN the design is submitted for first registration
-- THEN registration is rejected, identifying the undeclared, over-ceiling key
-
-#### Scenario: Declared price scale still enforces the price ceiling
-
-- GIVEN the same design instead declares `condition_scales={"close": "price"}` and `schema_version=2`
-- WHEN the design is submitted for first registration
-- THEN registration is still rejected, because 0.02 exceeds the price ceiling of 0.00217 at a reading of 1.085
-
-#### Scenario: Declared indicator scale within its ceiling is accepted
-
-- GIVEN a new design declares `condition_tolerances={"rsi_14": 0.9}`, `condition_scales={"rsi_14": "indicator"}` and `schema_version=2` for an example expecting `rsi_14=70.0`
-- WHEN the design is submitted for first registration
-- THEN registration succeeds, because 0.9 does not exceed the flat indicator ceiling of 1.0
-
-#### Scenario: Declared scales without schema_version 2 are rejected
-
-- GIVEN a new design declares `condition_scales` in any acceptance example but carries `schema_version=1`
-- WHEN the design is submitted for first registration
-- THEN registration is rejected, naming `schema_version` and the required value 2
-
-#### Scenario: Gate does not re-run on read-back of a registered design
-
-- GIVEN a design is already registered in storage
-- WHEN that design is read back rather than re-registered
-- THEN neither the scale-aware ceiling gate nor the `schema_version` gate is evaluated
+- GIVEN a design refused for declaring the legacy `indicator` kind, or for a reading outside its declared domain
+- WHEN the rejection message is produced
+- THEN it names `price` for unbounded readings away from zero and `zero_centered` for unbounded readings crossing zero
 
 ### Requirement: Pre-Change Stored Designs Remain Constructible on Read-Back
 
