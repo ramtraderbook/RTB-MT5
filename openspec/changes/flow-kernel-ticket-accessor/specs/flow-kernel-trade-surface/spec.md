@@ -68,6 +68,17 @@ unintended hedge against live remaining exposure.
   `Ownership_CountOwn(ctx)` correctly refuses to treat the account as
   flat
 
+#### Scenario: A concurrent own-magic open clamps the negative subtraction to zero
+
+- GIVEN 0 own positions at snapshot time (nothing for the close loop to
+  attempt) and a same-magic/same-symbol position that opens after the
+  snapshot but is visible to the post-loop `Ownership_CountOwn(ctx)`
+  recount
+- WHEN `Trade_CloseAllOwn(ctx)` is called
+- THEN the raw subtraction (`own_count - Ownership_CountOwn(ctx)` =
+  `0 - 1` = `-1`) is negative
+- AND the return value is clamped to 0, never a negative number
+
 ### Requirement: No Own Positions Is a Clean No-Op
 
 `Trade_CloseAllOwn(ctx)` MUST return 0 and perform no `CTrade` calls and

@@ -173,14 +173,55 @@ bool Trade_CloseOwn(const SStrategyContext &ctx, const ulong ticket)
 //|     position this call never itself closed -- but that position      |
 //|     genuinely is gone, "flat" is genuinely true, and reversing is     |
 //|     correct.                                                          |
-//|   - A new own position opens concurrently -> the recount is higher    |
-//|     than expected, so `closed` would go negative; clamped to 0 ->     |
-//|     the equality gate refuses. Fail-closed.                           |
+//|   - A new own position opens concurrently -> the recount includes    |
+//|     it, so `closed` comes out LOWER than it would without that       |
+//|     open. In the common subcase -- every snapshotted close fully     |
+//|     succeeds and exactly one concurrent open occurs -- this is       |
+//|     `closed = own_count - 1`, which is >= 0 for any `own_count >=    |
+//|     1`; the clamp does NOT fire here, and the equality gate refuses  |
+//|     purely because `closed < had`. The clamp becomes the active      |
+//|     mechanism only when the concurrent-open count exceeds what this  |
+//|     pass itself removed -- e.g. `own_count == 0` with one concurrent |
+//|     open, where the raw subtraction is `0 - 1 = -1` and the clamp    |
+//|     maps it to 0. Either way the returned value never exceeds        |
+//|     `own_count`, so the gate never accepts a reversal it should not. |
+//|                                                                       |
+//|   Composed case, disclosed rather than claimed away: if a same-      |
+//|   magic/same-symbol position opens between the CALLER's own          |
+//|   pre-call capture (`had = Ownership_CountOwn(ctx)`, taken BEFORE    |
+//|   this function is even called) and this function's OWN snapshot     |
+//|   phase (so `own_count == had + 1`), and exactly one close in the    |
+//|   pass then partially fills and survives while every other close in  |
+//|   the pass fully succeeds, then the post-pass recount is 1 and       |
+//|   `closed = (had + 1) - 1 = had` -- the documented `== had` equality  |
+//|   gate PASSES, and the caller opens an opposite position against      |
+//|   exposure that is still open. This precondition is a second EA       |
+//|   instance sharing this context's magic on this symbol -- the         |
+//|   single-owner ownership model this whole kernel is built on          |
+//|   assumes that never happens, but nothing at the broker enforces      |
+//|   it. The trade was accepted anyway: the retired per-attempt          |
+//|   derivation failed DETERMINISTICALLY on the far commoner single-     |
+//|   partial-fill case above it (no concurrent opener required at all),  |
+//|   which this derivation fixes unconditionally; this composed case     |
+//|   additionally needs an own-magic opener outside this call's own      |
+//|   control, and no derivation of a single integer return value from    |
+//|   one `Trade_CloseAllOwn` call can distinguish "these positions        |
+//|   existed all along" from "one appeared mid-call" without a           |
+//|   separate, independently time-stamped signal this function does      |
+//|   not have.                                                            |
 //| A ticket that vanishes between snapshot and close (already closed    |
 //| by something else in the meantime) is skipped by Trade_CloseOwn's    |
 //| own Ownership_IsOwn re-check before any order is sent -- it still     |
 //| contributes to the recount dropping, which is the correct outcome     |
 //| under this derivation.                                                |
+//|                                                                        |
+//| Availability note: the post-pass recount reads the TERMINAL's         |
+//| position table immediately after the close loop returns. If the       |
+//| local book has not yet reflected a server-confirmed close by then,     |
+//| the recount over-counts survivors, `closed` under-counts, and the      |
+//| gate refuses a reversal the account genuinely earned -- fail-closed    |
+//| direction, and it recovers on the next tick once the book catches      |
+//| up. This is an availability degradation, not a danger.                 |
 //+------------------------------------------------------------------+
 int Trade_CloseAllOwn(const SStrategyContext &ctx)
   {
@@ -193,7 +234,10 @@ int Trade_CloseAllOwn(const SStrategyContext &ctx)
    // open. Fail closed instead: report nothing closed rather than risk
    // that write.
    if(ArrayResize(tickets, total) < 0)
+     {
+      Signal_Log(ctx, "trade_error", "Trade_CloseAllOwn ArrayResize failed");
       return 0;
+     }
    for(int i = 0; i < total; i++)
      {
       const ulong ticket = PositionGetTicket(i);
