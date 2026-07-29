@@ -53,6 +53,7 @@ WIRE WHAT EXISTS AND IS TESTED, REFUSE WHAT WAS NEVER WRITTEN.
 
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import sqlite3
@@ -105,6 +106,13 @@ __all__ = [
     "resolve_strategy_identity",
     "stage_candidate_artifacts",
 ]
+
+# Mirrors `rtb.orchestrator.driver._LOG = logging.getLogger(__name__)` --
+# lands under `rtb.orchestrator.bootstrap`, a child of the `rtb.
+# orchestrator` logger `__main__.py`'s own `_configure_logging()`
+# configures via `logging.basicConfig()` on the root logger, so records
+# emitted here still reach the same stderr-only handler.
+logger = logging.getLogger(__name__)
 
 
 class ConfigLoadError(OrchestratorError):
@@ -591,6 +599,48 @@ def _safe_rmtree(path: Path, *, owned_root: Path) -> None:
         resolved_path.unlink()
 
 
+def _copy_back_compiled_ex5(*, staged_ex5_path: Path, workspace_ex5_path: Path) -> None:
+    """Copy a `.ex5` compiled inside the staged tree back to its
+    workspace path, BEFORE the staged tree is removed (bounded fix,
+    change `orchestrator-candidate-staging`). Mirrors `rtb.flow.
+    adapters.make_real_compile_fn()`'s own copy-back (`shutil.copyfile
+    (staged_ex5_path, final_ex5_path)`) -- the one element the original
+    staging mirror dropped, which left any candidate that persists an
+    entry state past `GENERATED` (`COMPILED`/`SMOKE_TEST_PASSED`/
+    `BACKTESTED`) without reaching a terminal outcome permanently
+    unresumable: `compose_candidate_artifacts()`'s own `required_path =
+    ex5_path` branch for every later entry state raises
+    `ArtifactMissingError`, because nothing ever wrote the `.ex5` back to
+    the workspace.
+
+    Called from `stage_candidate_artifacts()`'s own `finally` block, so
+    it runs on EVERY exit -- success and failure alike. Reaching
+    `COMPILED` and then failing on a LATER step is exactly the case that
+    needs a resumable workspace artifact, so the copy-back cannot be
+    conditioned on the drive having succeeded.
+
+    An absent staged `.ex5` (the drive refused, or failed, before
+    compiling) is normal, not an error -- no copy, no complaint. A
+    failed copy is logged at ERROR, naming both paths, but never raised:
+    it must not mask the pipeline outcome this invocation already
+    computed (see `__main__.py`'s own outcome-preserving teardown around
+    its `stage_stack.close()` call)."""
+    if not staged_ex5_path.is_file():
+        return
+    try:
+        workspace_ex5_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(staged_ex5_path, workspace_ex5_path)
+    except OSError:
+        logger.error(
+            "failed to copy compiled artifact back to the workspace before staged-tree "
+            "cleanup (staged=%s, workspace=%s) -- this candidate may be unresumable past "
+            "its current entry state",
+            staged_ex5_path,
+            workspace_ex5_path,
+            exc_info=True,
+        )
+
+
 @contextmanager
 def stage_candidate_artifacts(
     *, approved: ApprovedTarget, artifacts: CandidateArtifacts
@@ -628,7 +678,13 @@ def stage_candidate_artifacts(
     staged copy on the way out -- success or failure alike (mirrors
     `make_real_compile_fn()`'s own `try`/`finally` discipline) -- so
     nothing generated ever lingers inside the real research-terminal
-    tree once this context manager exits. The caller (`__main__.py`)
+    tree once this context manager exits. BEFORE that removal, a
+    compiled staged `.ex5` (if present) is copied back to the workspace
+    `.ex5` path (`_copy_back_compiled_ex5()`, bounded fix, change
+    `orchestrator-candidate-staging`) -- unlike the removal itself, a
+    failed copy-back is logged, not raised, so it can never mask the
+    pipeline outcome this context manager's caller already computed. The
+    caller (`__main__.py`)
     keeps this context open for the DURATION of the single `python -m
     rtb.orchestrator` invocation's `run_candidate_pipeline()` call, so
     the staged `.ex5` stays resolvable for every backtest step that call
@@ -700,6 +756,16 @@ def stage_candidate_artifacts(
     try:
         yield staged_artifacts
     finally:
+        # Copy the compiled `.ex5` back to the workspace BEFORE removing
+        # the staged tree -- bounded fix, change
+        # `orchestrator-candidate-staging`: the staged copy is this
+        # candidate's only source of a compiled artifact, and once
+        # `_safe_rmtree()` below runs there is nothing left to copy from.
+        # Best-effort (logs, never raises) -- see `_copy_back_compiled_
+        # ex5()`'s own docstring.
+        _copy_back_compiled_ex5(
+            staged_ex5_path=staged_ex5_path, workspace_ex5_path=artifacts.ex5_path
+        )
         _safe_rmtree(dedicated_root, owned_root=staging_root)
 
 

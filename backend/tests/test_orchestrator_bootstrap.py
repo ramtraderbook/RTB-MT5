@@ -682,6 +682,136 @@ class TestStageCandidateArtifacts:
         # not own cleaning it up either.
         assert original_mq5_path.is_file()
 
+    def test_compiled_ex5_is_copied_back_to_the_workspace_on_success(
+        self, tmp_path: Path
+    ) -> None:
+        """Bounded fix (change `orchestrator-candidate-staging`, FIX 1):
+        mirrors `rtb.flow.adapters.make_real_compile_fn()`'s own
+        copy-back -- the element the original staging mirror dropped,
+        which left any candidate persisting an entry state past
+        `GENERATED` permanently unresumable (`compose_candidate_
+        artifacts()`'s `required_path = ex5_path` branch would find
+        nothing)."""
+        approved = _research_terminal_under(tmp_path)
+        workspace_root = tmp_path / "generation"
+        _write_mq5(workspace_root, design_id="d5", strategy_id="s5")
+        artifacts = compose_candidate_artifacts(
+            workspace_root=workspace_root,
+            design_id="d5",
+            strategy_id="s5",
+            code_sha256="abc123",
+            entry_state=CandidateState.GENERATED,
+            symbol="EURUSD",
+            period="H1",
+        )
+        workspace_ex5_path = workspace_root / "d5" / "Experts" / "s5.ex5"
+
+        with stage_candidate_artifacts(approved=approved, artifacts=artifacts) as staged:
+            # Simulates the driver's own compile step writing the `.ex5`
+            # next to the staged `.mq5`.
+            staged.ex5_path.write_bytes(b"fake compiled bytecode")
+            assert not workspace_ex5_path.exists()
+
+        assert workspace_ex5_path.is_file()
+        assert workspace_ex5_path.read_bytes() == b"fake compiled bytecode"
+
+    def test_compiled_ex5_is_copied_back_to_the_workspace_on_failure(
+        self, tmp_path: Path
+    ) -> None:
+        """The resume case FIX 1 exists for: a drive that reaches
+        `COMPILED` and then fails on a LATER step (a failing backtest,
+        say) must still leave a workspace `.ex5` behind so a later
+        invocation can resume past `GENERATED`."""
+        approved = _research_terminal_under(tmp_path)
+        workspace_root = tmp_path / "generation"
+        _write_mq5(workspace_root, design_id="d6", strategy_id="s6")
+        artifacts = compose_candidate_artifacts(
+            workspace_root=workspace_root,
+            design_id="d6",
+            strategy_id="s6",
+            code_sha256="abc123",
+            entry_state=CandidateState.GENERATED,
+            symbol="EURUSD",
+            period="H1",
+        )
+        workspace_ex5_path = workspace_root / "d6" / "Experts" / "s6.ex5"
+
+        class _Boom(Exception):
+            pass
+
+        with pytest.raises(_Boom):
+            with stage_candidate_artifacts(approved=approved, artifacts=artifacts) as staged:
+                staged.ex5_path.write_bytes(b"fake compiled bytecode")
+                raise _Boom("simulated failure after COMPILED")
+
+        assert workspace_ex5_path.is_file()
+        assert workspace_ex5_path.read_bytes() == b"fake compiled bytecode"
+
+    def test_absent_staged_ex5_is_not_an_error(self, tmp_path: Path) -> None:
+        """A drive that refuses (or fails) before ever compiling never
+        produces a staged `.ex5` -- normal, not an error: no copy, no
+        complaint, and the staged tree is still removed."""
+        approved = _research_terminal_under(tmp_path)
+        terminal_dir = Path(approved.path).parent
+        workspace_root = tmp_path / "generation"
+        _write_mq5(workspace_root, design_id="d7", strategy_id="s7")
+        artifacts = compose_candidate_artifacts(
+            workspace_root=workspace_root,
+            design_id="d7",
+            strategy_id="s7",
+            code_sha256="abc123",
+            entry_state=CandidateState.GENERATED,
+            symbol="EURUSD",
+            period="H1",
+        )
+        workspace_ex5_path = workspace_root / "d7" / "Experts" / "s7.ex5"
+        staged_root = terminal_dir / "MQL5" / "Experts" / "rtb-generation" / "d7"
+
+        with stage_candidate_artifacts(approved=approved, artifacts=artifacts) as staged:
+            assert not staged.ex5_path.exists()  # never compiled in this drive
+
+        assert not workspace_ex5_path.exists()
+        assert not staged_root.exists()
+
+    def test_staged_tree_is_still_removed_when_copy_back_fails(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A copy-back failure (e.g. a locked destination file) must
+        never leave the staged tree behind inside the real terminal
+        installation -- the removal still runs, and the failure is
+        logged at ERROR (naming both paths) rather than raised, so it
+        cannot mask the pipeline outcome this drive already computed."""
+        approved = _research_terminal_under(tmp_path)
+        terminal_dir = Path(approved.path).parent
+        workspace_root = tmp_path / "generation"
+        _write_mq5(workspace_root, design_id="d8", strategy_id="s8")
+        artifacts = compose_candidate_artifacts(
+            workspace_root=workspace_root,
+            design_id="d8",
+            strategy_id="s8",
+            code_sha256="abc123",
+            entry_state=CandidateState.GENERATED,
+            symbol="EURUSD",
+            period="H1",
+        )
+        staged_root = terminal_dir / "MQL5" / "Experts" / "rtb-generation" / "d8"
+
+        real_copyfile = bootstrap_module.shutil.copyfile
+
+        def _fake_copyfile(src: object, dst: object) -> None:
+            if str(dst).endswith("s8.ex5"):
+                raise OSError("simulated: destination locked")
+            real_copyfile(src, dst)
+
+        monkeypatch.setattr(bootstrap_module.shutil, "copyfile", _fake_copyfile)
+
+        with caplog.at_level("ERROR", logger="rtb.orchestrator.bootstrap"):
+            with stage_candidate_artifacts(approved=approved, artifacts=artifacts) as staged:
+                staged.ex5_path.write_bytes(b"fake compiled bytecode")
+
+        assert not staged_root.exists()
+        assert "failed to copy compiled artifact back" in caplog.text
+
 
 # -- PR1b: campaign usage composition -----------------------------------
 

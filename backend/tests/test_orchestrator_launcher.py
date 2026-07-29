@@ -187,6 +187,20 @@ def _fake_stage_candidate_artifacts(*, approved, artifacts):
     yield artifacts
 
 
+@contextmanager
+def _fake_stage_candidate_artifacts_teardown_failure(*, approved, artifacts):
+    """Stand-in for `bootstrap.stage_candidate_artifacts()` that behaves
+    like `_fake_stage_candidate_artifacts()` up to and including the
+    yield, but raises on teardown -- simulating a transiently locked
+    staged file (e.g. antivirus scanning a freshly written `.ex5` on
+    Windows). Used to prove a teardown failure occurring AFTER
+    `run_candidate_pipeline()` already returned a durable outcome does
+    not reclassify that outcome as `FAILED` (bounded fix, change
+    `orchestrator-candidate-staging`)."""
+    yield artifacts
+    raise OSError("simulated: staged file locked during teardown")
+
+
 def _argv(
     *,
     candidate_id: str,
@@ -830,6 +844,7 @@ class TestOutcomeClassMapping:
         *,
         candidate_id: str,
         run_candidate_pipeline_fake,
+        stage_candidate_artifacts_fake=_fake_stage_candidate_artifacts,
     ) -> tuple[dict[str, object], int]:
         _campaign, candidate, workspace_root = _seeded_generated_candidate(
             rtb_db_path, tmp_path, candidate_id=candidate_id
@@ -839,9 +854,11 @@ class TestOutcomeClassMapping:
         # candidate_artifacts`'s own docstring: this test already fakes
         # `run_candidate_pipeline` below, so it does not care about real
         # terminal-tree staging, and must not touch `_RESEARCH_TREE` for
-        # real.
+        # real. `stage_candidate_artifacts_fake` defaults to the no-op
+        # fake but can be overridden (e.g. to simulate a teardown
+        # failure).
         monkeypatch.setattr(
-            orchestrator_main, "stage_candidate_artifacts", _fake_stage_candidate_artifacts
+            orchestrator_main, "stage_candidate_artifacts", stage_candidate_artifacts_fake
         )
         monkeypatch.setattr(
             orchestrator_main, "run_candidate_pipeline", run_candidate_pipeline_fake
@@ -924,6 +941,62 @@ class TestOutcomeClassMapping:
             orchestrator_main._parse_args(["--candidate-id", "x"])  # missing required flags
 
         assert exc_info.value.code == 2
+
+    def test_staging_teardown_failure_after_success_does_not_change_the_outcome(
+        self,
+        rtb_db_path: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """Bounded fix (change `orchestrator-candidate-staging`, FIX 2):
+        `run_candidate_pipeline()` already returned a durable `APPROVED`
+        outcome before the staging teardown ever runs. A teardown
+        failure (simulated here by `_fake_stage_candidate_artifacts_
+        teardown_failure`, standing in for a transiently locked staged
+        file) must be logged, but must NOT be swallowed by the broad
+        `except Exception` handler and reclassified as `FAILED` -- that
+        would misreport an outcome the pipeline already committed."""
+        with caplog.at_level("ERROR", logger="rtb.orchestrator"):
+            document, exit_code = self._run(
+                rtb_db_path, tmp_path, monkeypatch,
+                candidate_id="cand_teardown_failure",
+                run_candidate_pipeline_fake=lambda conn, **kw: PipelineOutcome(
+                    kind=OutcomeKind.APPROVED, final_state="APPROVED_FOR_DEMO"
+                ),
+                stage_candidate_artifacts_fake=_fake_stage_candidate_artifacts_teardown_failure,
+            )
+
+        assert document["kind"] == "APPROVED"
+        assert exit_code == 0
+        assert "staging teardown failed" in caplog.text
+        assert "cand_teardown_failure" in caplog.text
+
+    def test_staging_teardown_failure_during_the_drive_still_propagates(
+        self, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The other side of the same fix: a teardown failure is only
+        outcome-preserving AFTER `run_candidate_pipeline()` has already
+        returned. If the failure happens instead because
+        `run_candidate_pipeline()` itself raised (a failure DURING the
+        drive), the exception must still propagate through the `with`
+        statement's own implicit teardown and be reported as `FAILED`,
+        exactly as before this fix -- over-correcting into ALWAYS
+        preserving the outcome would hide a real failure."""
+
+        def _raise(conn, **kw):
+            raise sqlite3.IntegrityError("simulated invariant violation")
+
+        document, exit_code = self._run(
+            rtb_db_path, tmp_path, monkeypatch,
+            candidate_id="cand_drive_failure",
+            run_candidate_pipeline_fake=_raise,
+            stage_candidate_artifacts_fake=_fake_stage_candidate_artifacts_teardown_failure,
+        )
+
+        assert document["kind"] == "FAILED"
+        assert exit_code == 1
+        assert "IntegrityError" in document["failure"]
 
 
 class TestMainStdoutPurity:

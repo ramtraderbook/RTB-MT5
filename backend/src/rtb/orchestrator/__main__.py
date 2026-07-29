@@ -842,6 +842,42 @@ def _drive(argv: list[str] | None) -> tuple[dict[str, object], int]:
                     tracking=tracking,
                     tick_pin_terminal_dir=tick_pin_terminal_dir,
                 )
+                # `run_candidate_pipeline()` has already returned a
+                # durable `PipelineOutcome` at this point -- its own
+                # database writes (APPROVED/REJECTED_BY_GATE/
+                # INCONCLUSIVE) are already committed. Close
+                # `stage_stack` explicitly HERE, inside a best-effort
+                # `try`, rather than letting the `with` statement's own
+                # `__exit__` run the same teardown implicitly after this
+                # block. A teardown failure (e.g. a transiently locked
+                # staged `.ex5`/`.mq5` -- antivirus scanning a freshly
+                # written file on Windows is a realistic trigger) is
+                # logged but never allowed to propagate into the broad
+                # `except Exception` below, which would silently
+                # reclassify this already-successful outcome as `FAILED`
+                # -- the database state is already durable; only the
+                # REPORTED outcome would be wrong. `ExitStack.close()` is
+                # idempotent (draining an already-empty callback deque
+                # is a no-op), so the `with` statement's own closing
+                # `__exit__` on the way out of this block stays safe. A
+                # failure BEFORE or DURING the drive (including inside
+                # `run_candidate_pipeline()` itself, above) is NOT
+                # affected -- it still propagates through the `with`
+                # statement's own implicit teardown exactly as before;
+                # only this explicit post-outcome close is
+                # outcome-preserving.
+                try:
+                    stage_stack.close()
+                except Exception:
+                    logger.error(
+                        "staging teardown failed after candidate %r reached outcome "
+                        "kind=%r; the reported outcome is preserved, but the terminal tree "
+                        "may still hold a leftover staged directory under MQL5/Experts/"
+                        "rtb-generation/",
+                        candidate_id,
+                        outcome.kind.value,
+                        exc_info=True,
+                    )
             return outcome_to_document(
                 outcome,
                 candidate_id=candidate_id,
