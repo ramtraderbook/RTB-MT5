@@ -2049,3 +2049,65 @@ def test_enumeration_does_not_apply_once_optimization_is_behind_the_candidate(
     verify_robustness_config_usable(
         conn, candidate=candidate, configs=_discriminating_past_optimization_configs()
     )
+
+
+def test_a_base_independent_refusal_is_not_blamed_on_a_synthesised_grid_point(
+    conn: sqlite3.Connection,
+) -> None:
+    """Several of `generate_perturbation_grid()`'s refusals do not depend
+    on the base params at all: the spec-total-over-cap check reads only
+    the config, and the absent-name check reads only the key set, which
+    every optimization grid point shares with the candidate's own params.
+    Such a refusal fires identically for EVERY enumerated base, so
+    reporting the first synthesised point tried would blame a specific
+    point for a fault that is not about that point. This test keeps
+    `_configs()`'s own axis (`step=1, n_steps=1`) over `{"period": 14}`,
+    so the grid is 13/14/15 and the first enumerated point is `period=13`
+    -- a value the operator's config never mentions, and which has
+    nothing to do with a perturbation naming a parameter that does not
+    exist.
+
+    Uses a perturbation naming a parameter the candidate does not carry.
+    The refusal must therefore be attributed to the candidate's own
+    effective params, with NO grid-point attribution at all."""
+    _, candidate, _, _ = _setup(
+        conn, name="base_independent", entry_state=CandidateState.BACKTESTED
+    )
+    absent_name = dataclasses.replace(
+        _configs(),
+        sensitivity=SensitivityConfig(
+            perturbations=(ParameterPerturbation(name="not_a_param", step=1, n_steps=2),)
+        ),
+    )
+
+    with pytest.raises(UnusableRobustnessConfigError) as excinfo:
+        verify_robustness_config_usable(conn, candidate=candidate, configs=absent_name)
+
+    message = str(excinfo.value)
+    assert "'sensitivity'" in message
+    assert "own effective params" in message
+    assert "optimization grid point" not in message
+
+
+def test_the_base_step_hint_is_stated_conditionally(
+    conn: sqlite3.Connection,
+) -> None:
+    """The trailing base/step hint must not read as an assertion about
+    THIS refusal. A bounds violation has nothing to do with int/float
+    typing, and a flat "Note that JSON '1' decodes to an int step..."
+    ending sent the operator to audit step types instead of widening the
+    bound the message had just named."""
+    _, candidate, _, _ = _setup(
+        conn, name="conditional_hint", entry_state=CandidateState.BACKTESTED
+    )
+
+    with pytest.raises(UnusableRobustnessConfigError) as excinfo:
+        verify_robustness_config_usable(
+            conn, candidate=candidate, configs=_bounds_shift_wedge_configs()
+        )
+
+    message = str(excinfo.value)
+    # The real cause is still named verbatim...
+    assert "exceeds declared max_value" in message
+    # ...and the typing hint is scoped, not asserted.
+    assert "If (and only if) the message above names a base/step type mismatch" in message
