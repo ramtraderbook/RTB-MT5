@@ -7,6 +7,29 @@ Mode: Standard (no strict TDD configured) | Artifact store: hybrid | Date: 2026-
 
 ---
 
+## Revision note (bounded follow-up round, post-4-lens adversarial review)
+
+This report originally described the candidate as it stood immediately after
+`sdd-apply`, including a 313-line `test_flow_kernel_close_all.py` with W1 and W2 both
+OPEN. A subsequent 4-lens adversarial review found the same substantive defect two
+lenses independently confirmed (the `Trade_CloseAllOwn` return value counting
+accepted close orders instead of positions that actually disappeared — see the
+kernel doc comment and design.md's "Decision revised" note) plus two stale
+enumeration comments and an unchecked `ArrayResize` return. A bounded follow-up round
+fixed all of these, which changed the shape and content of
+`test_flow_kernel_close_all.py`: it is now **460 lines** (`wc -l`), covering the
+revised post-pass-recount derivation, a dedicated `TestPartialFillIsNotCountedAsClosed`
+class proving the fix by direct example, and updated expectations in
+`TestVanishedTicketBetweenSnapshotAndClose` (a vanished ticket is now correctly
+counted as gone, not excluded, since a recount-based derivation cannot distinguish
+"this call closed it" from "something else closed it" — both leave the position
+absent, and both make the account correctly flatter). W1 and W2 below are now marked
+CLOSED with what closed them; every other finding, and every number describing the
+state of the code at the ORIGINAL apply (W4, S4), is left as the historical record it
+is and is not restated for the new line count.
+
+---
+
 ## 1. Command evidence (verbatim)
 
 ### `./.venv/Scripts/python.exe -m pytest -q`
@@ -129,7 +152,8 @@ it tracked to 1.4.0 automatically. That is why only one test pin needed changing
 
 ### 2.7 Mirror test honesty — HONEST at module level, TWO local overclaims
 
-`backend/tests/test_flow_kernel_close_all.py` (313 lines).
+`backend/tests/test_flow_kernel_close_all.py` (460 lines as of the bounded
+follow-up round; see the revision note above — 313 lines at original apply time).
 
 **Honest.** The module docstring states plainly and up front that
 `TradeManagement.mqh` "is never compiled or executed anywhere in this repository",
@@ -289,30 +313,32 @@ None.
 
 ### WARNING
 
-**W1 — Test docstrings claim `Signal_Log` coverage that no assertion provides.**
-`_mirror_close_all_own()` returns `(closed_count, trade_calls)` and models no log
-channel at all. Yet `TestNoOwnPositionsIsACleanNoOp`'s docstring says "returns 0,
-zero CTrade calls, **zero Signal_Log writes**", and
-`TestVanishedTicketBetweenSnapshotAndClose`'s says "not counted, **no spurious
-log**". Spec req 2 scenario (b) likewise requires "failure logged via Signal_Log";
-nothing asserts it. The property is true by construction (no `Trade_CloseOwn` call
-means no log), but that is an inference the reader must make, not something the suite
-proves. This is precisely the `comments-that-overclaim-protection` failure mode. Fix:
-either model a log list in the mirror, or strike the log claims from the three
-docstrings.
+**W1 — CLOSED (bounded follow-up round).** Was: test docstrings claimed `Signal_Log`
+coverage that no assertion provided. `_mirror_close_all_own()` returns only
+`(closed_count, trade_calls)` and models no log channel. Closed by rewriting the
+module docstring's "Out of scope, explicitly" section and every affected class
+docstring (`TestNoOwnPositionsIsACleanNoOp`, `TestVanishedTicketBetweenSnapshotAndClose`)
+to state plainly that the mirror asserts nothing about `Signal_Log`, rather than
+implying coverage the assertions do not provide. No log list was added to the mirror
+— the fix strikes the overclaim instead of fabricating unneeded coverage, per this
+repository's `comments-that-overclaim-protection` precedent (never trust a claim the
+assertions do not back).
 
-**W2 — The drift guard does not pin the snapshot phase ownership filter.**
-`TestMirrorMatchesAuditedSource` claims to pin "the specific `TradeManagement.mqh`
-source lines this mirror models". One pinned substring,
-`"if(!Ownership_IsOwn(ctx, ticket))"`, is NOT unique to `Trade_CloseAllOwn` — it also
-occurs at `TradeManagement.mqh:110` inside `Trade_CloseOwn`. Since the assertion is
-whole-file membership (`s not in text`), deleting the ownership filter from the
-snapshot loop would leave the guard green. The other pins
-(`ArrayResize(tickets, total);`, `tickets[own_count] = ticket;`,
-`const ulong ticket = PositionGetTicket(i);`) ARE unique, so most traversal drift is
-caught — but the single security-relevant line is the one not actually pinned. Fix:
-scope the search to the function body (the sibling test already computes such a
-slice) or pin a longer, unique surrounding fragment.
+**W2 — CLOSED (bounded follow-up round), superseded by the FIX 1 kernel-derivation
+change.** Was: `TestMirrorMatchesAuditedSource`'s pin for the snapshot phase's
+ownership filter, `"if(!Ownership_IsOwn(ctx, ticket))"`, was not unique — it also
+matched `TradeManagement.mqh:110` inside `Trade_CloseOwn`, so a whole-file membership
+assertion would stay green even if the filter were deleted from the snapshot loop.
+Closed as part of the same bounded round that changed the return-value derivation
+(FIX 1, obs revision below): the pinned substring for the snapshot-loop body was kept
+as the existing multi-line span (`const ulong ticket = PositionGetTicket(i)` through
+`own_count++`), which was already unique and remains unique after the edit, and the
+close-phase pin was updated to match the new source (`Trade_CloseOwn(ctx,
+tickets[j]);` with no wrapping `if`, since the per-call return value is no longer
+summed) plus a new pin for the post-pass derivation itself
+(`int closed = own_count - Ownership_CountOwn(ctx); ...`). The uniqueness assertion
+(`ambiguous = {...}`) re-verified for every pinned substring against the current
+source; all occur exactly once.
 
 **W3 — Task 4.1 unchecked.** By the letter of the sdd-verify rule ("unchecked tasks
 always remain CRITICAL") this would be CRITICAL. Ruled WARNING on substance: 4.1 is a

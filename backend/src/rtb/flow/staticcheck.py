@@ -1643,7 +1643,7 @@ _BLOCKED_CAPABILITY_BARE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 
 # Broadened beyond the bare `CTrade` std-lib class name (task 2) to
 # catch any `C...Trade`-family class (e.g. a custom `CExpertTrade`
-# subclass) -- allowlist inversion (the kernel's four `Trade_*`
+# subclass) -- allowlist inversion (the kernel's five `Trade_*`
 # wrappers) stays the PRIMARY defense; this is a secondary, broader net
 # over direct trade-object construction.
 # Matches a `C...Trade` identifier -- one ENDING in `Trade`, which is

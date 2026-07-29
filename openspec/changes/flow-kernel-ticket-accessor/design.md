@@ -21,11 +21,16 @@ Add one kernel wrapper to `backend/mql5/kernel/TradeManagement.mqh` that snapsho
 
 **Termination**: exactly one pass over a fixed-size snapshot; no re-scan. A failed close costs one attempt and leaves the position open, reported via the return count — never a loop condition.
 
-### Decision: Return count = closes confirmed in THIS call
+### Decision: Return count = own positions that disappeared (post-pass ownership recount)
 
-**Choice**: `closed` increments only when `Trade_CloseOwn` returns `true` (server retcode DONE/DONE_PARTIAL/PLACED), counted at the moment each retcode is read. Excludes foreign positions, snapshot tickets that vanished pre-attempt, and failed closes. It is neither "attempts" nor "own positions remaining" — the caller compares it against a pre-call `Ownership_CountOwn()` (the composable gate obs #3487 pins).
+**Choice**: `closed = own_count (pre-call snapshot size) - Ownership_CountOwn(ctx) (post-loop recount)`, clamped to `>= 0`. The close loop is unchanged (collect-then-close, continue past failures); only the quantity returned changed. It answers "am I flat?", never "how many orders did the server accept?".
 
-**Known inherited residual**: `TRADE_RETCODE_DONE_PARTIAL` counts as success while a reduced position survives — pre-existing `Trade_ResultIsSuccess` semantics shared with every wrapper; not widened here.
+**Decision revised (bounded follow-up round, post-initial-Judgment-Day).** The originally shipped derivation summed `Trade_CloseOwn` successes (`closed++` on each `true` return). Two independent adversarial review lenses confirmed the same defect: `Trade_ResultIsSuccess` treats `TRADE_RETCODE_DONE_PARTIAL` as success, so a partially-filled close incremented the old counter while the reduced position kept existing. The caller pattern this function's own doc comment prescribes — `if(Trade_CloseAllOwn(ctx) == had) open opposite;` — would then pass while exposure remained open, and the generated strategy could open an unintended hedge on a real account. The fix changes what the return is derived FROM (a post-pass ownership recount) without touching `Trade_ResultIsSuccess` itself, which stays shared with the open path and out of scope. Three race outcomes under the revised derivation, each landing on the safe side:
+- Partial fill → the position survives → the recount stays higher → `closed` comes out lower than `own_count` → the caller's equality gate correctly REFUSES to reverse. This is the fix.
+- An external actor (SL/TP, another process) closes an own position during the pass → the recount is lower for a reason this call did not itself cause, so `closed` can include a position this call never attempted — but that position genuinely is gone, "flat" is genuinely true, and reversing is correct.
+- A new own position opens concurrently → the recount is higher than expected, so `closed` would go negative → clamped to 0 → the gate refuses. Fail-closed.
+
+**Superseded residual note (no longer accurate)**: the original design text below recorded `TRADE_RETCODE_DONE_PARTIAL`-counts-as-success as an "inherited, not widened" residual under the per-attempt derivation. That framing is retired along with the derivation it described — the revised derivation does not inherit the gap at all, because a surviving position is still visible to `Ownership_CountOwn()` regardless of what retcode its close attempt reported.
 
 ### Decision: Version bump placement
 
@@ -38,9 +43,9 @@ The one `DRAFTED` row (`rtb-sma-cross-h1-001`) is closed with a one-time operato
 ## Data Flow
 
     Generated EA ──→ Trade_CloseAllOwn(ctx)
-                        │ phase 1: PositionsTotal/PositionGetTicket ──→ Ownership_IsOwn filter ──→ tickets[]
+                        │ phase 1: PositionsTotal/PositionGetTicket ──→ Ownership_IsOwn filter ──→ tickets[] (own_count)
                         │ phase 2: per ticket ──→ Trade_CloseOwn ──→ CTrade.PositionClose ──→ retcode
-                        └──→ int closed (confirmed only)
+                        └──→ int closed = own_count - Ownership_CountOwn(ctx), clamped >= 0
 
 ## File Changes
 
@@ -56,8 +61,9 @@ The one `DRAFTED` row (`rtb-sma-cross-h1-001`) is closed with a one-time operato
 
 ```mql5
 int Trade_CloseAllOwn(const SStrategyContext &ctx)
-// phase 1: snapshot own tickets (Ownership_CountOwn walk pattern)
-// phase 2: for each ticket: if(Trade_CloseOwn(ctx, ticket)) closed++;
+// phase 1: snapshot own tickets (Ownership_CountOwn walk pattern) -> own_count
+// phase 2: for each ticket: Trade_CloseOwn(ctx, ticket) (return value not summed)
+// return: own_count - Ownership_CountOwn(ctx), clamped >= 0
 ```
 
 ## Testing Strategy

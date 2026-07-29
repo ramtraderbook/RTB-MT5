@@ -6,11 +6,13 @@
 //|                                                                    |
 //|  THE ONLY functions in the entire generated project that touch    |
 //|  CTrade / place, modify, or close a position. Generated logic      |
-//|  (Slice 2) never calls CTrade directly -- it calls these three     |
-//|  wrappers, which unconditionally set the magic number from `ctx`   |
-//|  (a generated project cannot open a position under any OTHER      |
-//|  magic, even by mistake) and refuse to open a new position once    |
-//|  Ownership_CountOwn() has already reached ctx.max_positions.        |
+//|  (Slice 2) never calls CTrade directly -- it calls these four      |
+//|  wrappers (Trade_OpenLong, Trade_OpenShort, Trade_CloseOwn,        |
+//|  Trade_CloseAllOwn), which unconditionally set the magic number    |
+//|  from `ctx` (a generated project cannot open a position under      |
+//|  any OTHER magic, even by mistake) and refuse to open a new        |
+//|  position once Ownership_CountOwn() has already reached             |
+//|  ctx.max_positions.                                                 |
 //|                                                                    |
 //|  Versioned together with the rest of the kernel via                |
 //|  StrategyContext.mqh's RTB_KERNEL_VERSION.                          |
@@ -138,27 +140,60 @@ bool Trade_CloseOwn(const SStrategyContext &ctx, const ulong ticket)
 //| a re-scan.                                                         |
 //|                                                                    |
 //| Continues past an individual failure (never stops the pass         |
-//| early) and returns the exact count of SERVER-CONFIRMED closes      |
-//| only -- Trade_CloseOwn's own Trade_ResultIsSuccess gating,         |
-//| never the attempted count. A ticket that vanishes between          |
-//| snapshot and close (already closed by something else in the        |
-//| meantime) is skipped by Trade_CloseOwn's own Ownership_IsOwn       |
-//| re-check: fail-closed, no order, not counted, no spurious log.     |
-//| A foreign position (different magic/symbol) is never in the        |
-//| snapshot at all.                                                   |
+//| early). A foreign position (different magic/symbol) is never in   |
+//| the snapshot at all.                                                |
 //|                                                                    |
-//| Residual, inherited and deliberately NOT widened by this           |
-//| function: TRADE_RETCODE_DONE_PARTIAL counts as success under       |
-//| Trade_ResultIsSuccess() even though a partially-closed position    |
-//| can survive the call -- pre-existing semantics of the wrapper      |
-//| this function reuses, not a new gap this function introduces.      |
+//| RETURN VALUE -- what it answers and why: the return does NOT       |
+//| count accepted/confirmed close ORDERS; it counts own POSITIONS     |
+//| that actually disappeared across the call:                          |
+//|                                                                    |
+//|    closed = own_count (pre-call snapshot size) minus                |
+//|             Ownership_CountOwn(ctx) (post-loop recount),            |
+//|             clamped to >= 0.                                        |
+//|                                                                    |
+//| The question this return exists to answer is "am I flat?", never    |
+//| "how many orders did the server accept?" -- and the caller's        |
+//| documented reversal gate (`if(Trade_CloseAllOwn(ctx) == had) ...`)  |
+//| only means what it says under the former reading. Counting          |
+//| accepted orders instead would silently accept                       |
+//| TRADE_RETCODE_DONE_PARTIAL (Trade_ResultIsSuccess treats a partial   |
+//| fill as success) as a full close, letting the caller reverse into    |
+//| a position that is still open -- an unintended hedge. Deriving the   |
+//| count from a fresh Ownership_CountOwn() recount instead closes that  |
+//| gap structurally. Three race outcomes, each landing on the safe      |
+//| side:                                                                |
+//|   - A close only partially fills -> that position still exists ->    |
+//|     the recount is HIGHER than it would be for a full close ->       |
+//|     `closed` is LOWER than own_count -> the caller's equality gate   |
+//|     correctly REFUSES to reverse. This is the defect this           |
+//|     derivation fixes.                                                |
+//|   - Something external (SL/TP, another actor) closes an own          |
+//|     position during this pass -> the recount is lower for a          |
+//|     reason this call did not cause, so `closed` can include a        |
+//|     position this call never itself closed -- but that position      |
+//|     genuinely is gone, "flat" is genuinely true, and reversing is     |
+//|     correct.                                                          |
+//|   - A new own position opens concurrently -> the recount is higher    |
+//|     than expected, so `closed` would go negative; clamped to 0 ->     |
+//|     the equality gate refuses. Fail-closed.                           |
+//| A ticket that vanishes between snapshot and close (already closed    |
+//| by something else in the meantime) is skipped by Trade_CloseOwn's    |
+//| own Ownership_IsOwn re-check before any order is sent -- it still     |
+//| contributes to the recount dropping, which is the correct outcome     |
+//| under this derivation.                                                |
 //+------------------------------------------------------------------+
 int Trade_CloseAllOwn(const SStrategyContext &ctx)
   {
    ulong tickets[];
    int   own_count = 0;
    const int total = PositionsTotal();
-   ArrayResize(tickets, total);
+   // ArrayResize() returns -1 on allocation failure and leaves the
+   // array unsized; proceeding into the indexed write below would then
+   // be an out-of-range access that halts the EA with positions still
+   // open. Fail closed instead: report nothing closed rather than risk
+   // that write.
+   if(ArrayResize(tickets, total) < 0)
+      return 0;
    for(int i = 0; i < total; i++)
      {
       const ulong ticket = PositionGetTicket(i);
@@ -170,11 +205,13 @@ int Trade_CloseAllOwn(const SStrategyContext &ctx)
       own_count++;
      }
 
-   int closed = 0;
    for(int j = 0; j < own_count; j++)
      {
-      if(Trade_CloseOwn(ctx, tickets[j]))
-         closed++;
+      Trade_CloseOwn(ctx, tickets[j]);
      }
+
+   int closed = own_count - Ownership_CountOwn(ctx);
+   if(closed < 0)
+      closed = 0;
    return closed;
   }

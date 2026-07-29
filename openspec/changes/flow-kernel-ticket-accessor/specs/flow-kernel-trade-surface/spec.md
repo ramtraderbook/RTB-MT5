@@ -25,26 +25,48 @@ failing that check.
 - THEN both own positions are closed and the foreign position remains open
 - AND the return value is 2
 
-### Requirement: Continue-on-Failure With an Exact Closed Count
+### Requirement: Continue-on-Failure With a Position-Recount-Derived Closed Count
 
 `Trade_CloseAllOwn(ctx)` MUST attempt every own position even when an
-earlier close fails, and MUST return the exact count of positions
-confirmed closed via `Trade_ResultIsSuccess`, never the count attempted.
+earlier close fails. The return value MUST be derived from a post-pass
+recount of own positions (`own_count` captured before the loop, minus
+`Ownership_CountOwn(ctx)` evaluated after the loop, clamped to `>= 0`),
+never from summing individual `Trade_CloseOwn` success results and never
+from the count attempted. This is a deliberate departure from
+"server-confirmed closes only": `Trade_ResultIsSuccess` treats
+`TRADE_RETCODE_DONE_PARTIAL` as success, so a per-attempt tally would
+count a partially-filled close as a full close while the reduced
+position still exists, defeating the caller's documented reversal gate
+(`if(Trade_CloseAllOwn(ctx) == had) open opposite;`) and risking an
+unintended hedge against live remaining exposure.
 
 #### Scenario: All own positions close successfully
 
-- GIVEN 3 own positions and no server-side failures
+- GIVEN 3 own positions and no server-side failures or partial fills
 - WHEN `Trade_CloseAllOwn(ctx)` is called
 - THEN all 3 close and the return value equals 3
-- AND it equals `Ownership_CountOwn(ctx)` captured before the call
+- AND it equals `Ownership_CountOwn(ctx)` captured before the call minus
+  `Ownership_CountOwn(ctx)` recounted after the call
 
 #### Scenario: One close fails mid-loop
 
-- GIVEN 3 own positions, one of which returns a non-success retcode
+- GIVEN 3 own positions, one of which returns a non-success retcode and
+  is left untouched
 - WHEN `Trade_CloseAllOwn(ctx)` is called
 - THEN the remaining positions are still attempted and closed
 - AND the return value is 2, not 3 and not 0
 - AND the failure is logged via `Signal_Log`
+
+#### Scenario: A partial fill is not counted as closed
+
+- GIVEN 1 own position whose close reports a success retcode
+  (`TRADE_RETCODE_DONE_PARTIAL`) but the position survives, reduced, in
+  the position book
+- WHEN `Trade_CloseAllOwn(ctx)` is called
+- THEN the return value is 0, not 1
+- AND a caller comparing the return value against the pre-call
+  `Ownership_CountOwn(ctx)` correctly refuses to treat the account as
+  flat
 
 ### Requirement: No Own Positions Is a Clean No-Op
 
