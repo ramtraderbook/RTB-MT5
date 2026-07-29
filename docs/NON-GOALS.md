@@ -217,9 +217,13 @@ keeps an unusable config from BECOMING canonical is
 **Why deliberate.** The wedge this would close is already closed from the
 other side. Change `campaign-robustness-config-preflight` refuses a drive
 whose `optimization` or `sensitivity` section provably cannot build a grid
-for the candidate's own params, BEFORE the pin -- so the config that used
-to wedge campaigns can no longer become canonical in the first place. What
-remains is narrower: the pin is CAMPAIGN-wide while that check is
+for the candidate's own params, BEFORE the pin; change
+`orchestrator-sensitivity-reachable-params` then extended the
+`sensitivity` half to every point of the optimization grid the gate may
+select, closing the channel where a declared perturbation bound only
+became unsatisfiable once optimization had moved the base -- so the config
+that used to wedge campaigns can no longer become canonical in the first
+place. What remains is narrower: the pin is CAMPAIGN-wide while that check is
 CANDIDATE-specific, so a campaign whose first driven candidate carries
 float params pins a float-step config cleanly, and a later candidate with
 int params is refused while the campaign stays unusable. Making the row

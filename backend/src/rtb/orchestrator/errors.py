@@ -44,16 +44,24 @@ class UnusableRobustnessConfigError(OrchestratorError):
     up front rather than after the campaign has been committed to that
     config.
 
-    For `optimization` that refusal is EXACT: `_step_backtested()`
-    resolves the same effective params, with nothing writing between, so
-    a refused optimization grid would have failed no matter how often it
-    was retried. The `sensitivity` refusal carries no such guarantee from
-    an entry state at or below `BACKTESTED` -- there the params checked
-    are pre-optimization, while `_step_walk_forward_passed()` re-resolves
-    post-optimization best params, so a value-dependent refusal (a
-    declared `min_value`/`max_value` bound) can name a grid the real step
-    would have built. Deliberate: the refusal costs nothing (it precedes
-    this driver's first write) whereas a post-pin failure wedges the
+    For `optimization` the refusal is EXACT: the dispatch loop re-resolves
+    the same effective params before `_step_backtested()`, with nothing
+    writing those params between, so a refused optimization grid would
+    have failed no matter how often it was retried.
+
+    For `sensitivity` from an entry state that has not yet traversed
+    `BACKTESTED -> OPTIMIZED`, the refusal is one-directional rather than
+    exact (change `orchestrator-sensitivity-reachable-params`). The real
+    step runs on the post-optimization best params, which do not exist
+    yet, so the perturbation grid is checked against EVERY point of the
+    optimization grid -- the set the gate may select from. Passing
+    therefore guarantees no reachable best point can make the real grid
+    unbuildable; being refused does NOT prove the drive would have
+    failed, because the gate selects one point and the offending one may
+    not be it. The message names which grid point offended, so the
+    refusal is actionable rather than merely conservative. That asymmetry
+    is deliberate: this refusal precedes this driver's first write and is
+    fixed by editing `--config`, whereas a post-pin failure wedges the
     campaign for good.
 
     The raised message names the offending section verbatim;

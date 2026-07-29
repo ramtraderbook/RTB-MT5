@@ -45,7 +45,11 @@ from rtb.optimization.config import OptimizationAxis, OptimizationConfig
 from rtb.optimization.grid import generate_optimization_grid
 from rtb.optimization.models import OptimizationPointResult, build_optimization_result
 from rtb.optimization.objective import objective_from_config
-from rtb.orchestrator.driver import run_candidate_pipeline, verify_robustness_config_usable
+from rtb.orchestrator.driver import (
+    _resolve_effective_params,
+    run_candidate_pipeline,
+    verify_robustness_config_usable,
+)
 from rtb.orchestrator.errors import (
     InputBindingError,
     OrchestratorError,
@@ -1876,4 +1880,172 @@ def test_sensitivity_only_entry_state_still_checks_sensitivity_but_not_optimizat
     # The optimization grid is already behind this candidate -- must not raise.
     verify_robustness_config_usable(
         conn, candidate=candidate, configs=_float_step_optimization_configs()
+    )
+
+
+def _bounds_shift_wedge_configs() -> PipelineConfigs:
+    """The wedge that survived the first preflight, one channel over.
+
+    The candidate's `params_json` is `{"period": 14}`. The optimization
+    axis below reaches `14 +/- 2 = 12..16`, so the gate may legitimately
+    select a best point of `16`. The perturbation declares
+    `max_value=17` with `step=1, n_steps=2`, so its extremes are
+    `base +/- 2`: at base `14` that is `12..16` and BUILDS, at base `16`
+    it is `14..18` and `18 > 17` REFUSES.
+
+    Checking the perturbation grid against the candidate's CURRENT
+    params therefore passes, `put_once()` pins the config, and the real
+    `WALK_FORWARD_PASSED -> SENSITIVITY_PASSED` step -- which re-reads
+    the post-optimization best params -- then raises `GridSpecError`
+    against a config no corrected `--config` can replace. Nothing about
+    int-ness is involved, which is why the original preflight's
+    int-preservation argument did not cover it."""
+    return dataclasses.replace(
+        _configs(),
+        optimization=OptimizationConfig(
+            axes=(OptimizationAxis(name="period", step=1, n_steps=2),)
+        ),
+        sensitivity=SensitivityConfig(
+            perturbations=(
+                ParameterPerturbation(name="period", step=1, n_steps=2, max_value=17),
+            )
+        ),
+    )
+
+
+def _bounds_headroom_configs() -> PipelineConfigs:
+    """`_bounds_shift_wedge_configs()` with ONE unit more headroom:
+    `max_value=18` accommodates the worst reachable base (`16`, extremes
+    `14..18`). Every reachable optimization point builds a perturbation
+    grid, so this config must NOT be refused.
+
+    The over-strictness control. The enumeration added by change
+    `orchestrator-sensitivity-reachable-params` rejects a config when
+    SOME reachable point breaks the grid; this pins that it does not
+    reject one where none does. A guard that fires on a healthy input is
+    an outage, not caution."""
+    return dataclasses.replace(
+        _bounds_shift_wedge_configs(),
+        sensitivity=SensitivityConfig(
+            perturbations=(
+                ParameterPerturbation(name="period", step=1, n_steps=2, max_value=18),
+            )
+        ),
+    )
+
+
+def test_sensitivity_bounds_are_checked_against_every_reachable_optimization_point(
+    conn: sqlite3.Connection,
+) -> None:
+    """THE control for change `orchestrator-sensitivity-reachable-params`.
+
+    Against the previous predicate this passes: the perturbation grid
+    was built once, from the candidate's own `{"period": 14}`, where the
+    declared `max_value=17` is satisfied. The campaign was then pinned
+    to a config the real sensitivity step would refuse on the
+    optimization gate's own best point -- the exact post-pin wedge the
+    preflight exists to prevent, reachable without any int/float
+    involvement.
+
+    The refusal must name the offending grid point, not just the
+    section: an operator who is told only "sensitivity" would go looking
+    at `{"period": 14}` and find nothing wrong with it."""
+    _, candidate, _, _ = _setup(
+        conn, name="bounds_shift", entry_state=CandidateState.BACKTESTED
+    )
+
+    with pytest.raises(UnusableRobustnessConfigError) as excinfo:
+        verify_robustness_config_usable(
+            conn, candidate=candidate, configs=_bounds_shift_wedge_configs()
+        )
+
+    message = str(excinfo.value)
+    assert "'sensitivity'" in message
+    assert "optimization grid point" in message
+    # The offending base is 16 -- offset +2 from the candidate's own 14.
+    assert "'period': 2" in message
+    assert "18" in message and "17" in message
+
+
+def test_a_reachable_point_set_that_all_builds_is_not_refused(
+    conn: sqlite3.Connection,
+) -> None:
+    """The over-strictness control, and the twin of the test above: the
+    SAME optimization axis and the SAME perturbation shape, differing
+    only in one unit of declared headroom, must be accepted. Without
+    this, "refuse when any reachable point fails" could degenerate into
+    "refuse whenever an axis and a perturbation share a parameter"."""
+    _, candidate, _, _ = _setup(
+        conn, name="bounds_headroom", entry_state=CandidateState.BACKTESTED
+    )
+
+    # Must not raise.
+    verify_robustness_config_usable(
+        conn, candidate=candidate, configs=_bounds_headroom_configs()
+    )
+
+
+def _discriminating_past_optimization_configs() -> PipelineConfigs:
+    """A config that SEPARATES the two routings at `WALK_FORWARD_PASSED`,
+    where `_bounds_shift_wedge_configs()` cannot.
+
+    The arithmetic, and why the exact value matters. At this entry state
+    the candidate's persisted best point is `{"period": 13}` -- NOT the
+    original 14 (see the assertion in the test below, which pins it).
+    With `max_value=16` and a perturbation of `step=1, n_steps=2`:
+
+    - the CORRECT single-base check runs from 13, extremes `11..15`, and
+      `15 <= 16` BUILDS -- so a correct implementation does not raise;
+    - a REGRESSED implementation that enumerated the optimization grid
+      here would run from bases `13 +/- 2 = 11..15`; base 15 gives
+      extremes `13..17`, and `17 > 16` REFUSES.
+
+    `_bounds_shift_wedge_configs()`'s own `max_value=17` cannot make that
+    distinction, because the worst enumerated extreme from base 13 is
+    exactly `15 + 2 = 17` and `sensitivity/grid.py` refuses on a STRICT
+    `>` -- `17 > 17` is False, so BOTH routings build and the test would
+    pass either way. Do not "simplify" this helper back into the wedge
+    one: the single unit between 16 and 17 is the entire discriminating
+    power of the test below."""
+    return dataclasses.replace(
+        _bounds_shift_wedge_configs(),
+        sensitivity=SensitivityConfig(
+            perturbations=(
+                ParameterPerturbation(name="period", step=1, n_steps=2, max_value=16),
+            )
+        ),
+    )
+
+
+def test_enumeration_does_not_apply_once_optimization_is_behind_the_candidate(
+    conn: sqlite3.Connection,
+) -> None:
+    """Above `BACKTESTED` there is nothing to enumerate: the gate has
+    already chosen, and `_resolve_effective_params()` returns that same
+    persisted best point, so the check is exact against ONE base.
+    Enumerating the optimization grid there would re-introduce
+    over-strictness for a candidate whose optimization step is behind it
+    -- it would be refused over points the gate has already declined to
+    select.
+
+    Uses `_discriminating_past_optimization_configs()` rather than the
+    wedge config: see that helper for why the wedge config's own bound
+    lands exactly on a tie point here and so pins nothing."""
+    _, candidate, _, _ = _setup(
+        conn, name="past_optimization", entry_state=CandidateState.WALK_FORWARD_PASSED
+    )
+
+    # Pin the fixture this test's arithmetic depends on. The optimization
+    # gate ran during `_advance_candidate()` and persisted a best point;
+    # its equal-score grid is tie-broken by lowest index, so the base
+    # here is 13, one step BELOW the candidate's original 14. If a future
+    # fixture change moves it, the helper's 16-vs-17 reasoning no longer
+    # holds and this fails loudly instead of silently pinning nothing.
+    assert _resolve_effective_params(conn, candidate) == {"period": 13}
+
+    # Must not raise: 13 +/- 2 = 11..15 is within max_value=16. A
+    # regression that enumerated the optimization grid would reach base
+    # 15, whose extreme 17 exceeds 16, and would raise here.
+    verify_robustness_config_usable(
+        conn, candidate=candidate, configs=_discriminating_past_optimization_configs()
     )

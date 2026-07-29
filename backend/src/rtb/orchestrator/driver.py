@@ -403,15 +403,36 @@ def verify_robustness_config_usable(
     `_SENSITIVITY_TRAVERSING_ENTRY_STATES`), so a candidate resuming past
     a grid is never refused over a config it will never build.
 
-    On the `sensitivity` check for an entry state at or below
-    `BACKTESTED`: the params checked here are the candidate's ORIGINAL
-    ones, while the real sensitivity step will run on the post-
-    optimization best params. That is sound rather than approximate,
-    because the grid's own arithmetic (`base + offset*step`, plus
-    untouched pass-through for every non-axis key) preserves int-ness
-    exactly when the optimization grid is buildable -- and if it is not
-    buildable, the `optimization` check above has already refused. The
-    two checks cannot disagree.
+    On the `sensitivity` check for an entry state that has not yet
+    traversed `BACKTESTED -> OPTIMIZED`: the real step will run on the
+    post-optimization best params, which this preflight cannot read
+    because the optimization gate has not written them yet. So the
+    reachable set is ENUMERATED rather than approximated by the
+    candidate's current params -- the perturbation grid is built once
+    per point of the optimization grid, which is by definition the set
+    of points that gate may select. The all-zeros offset combination
+    reproduces the current params themselves (`optimization/grid.py`'s
+    `range(-n_steps, n_steps + 1)` includes 0), so this subsumes
+    checking them directly.
+
+    That makes the refusal SOUND in the direction that matters: if this
+    passes, no reachable best point can make the real perturbation grid
+    unbuildable, so the value-dependent refusals (a declared
+    `min_value`/`max_value` bound, and the extreme-overflow guard) can
+    no longer fire after `put_once()` has pinned the config. It is
+    deliberately NOT exact in the other direction: the gate selects ONE
+    best point, and refusing because SOME OTHER reachable point breaks
+    the perturbation grid rejects a config the real drive might have
+    survived. That asymmetry is the point rather than a defect -- a
+    refusal here precedes every write and is fixed by editing
+    `--config`, whereas a post-pin failure is permanent and costs a
+    whole new campaign. Over-refusing is recoverable; under-refusing
+    wedges.
+
+    Cost is bounded by construction, not by sampling: the optimization
+    grid is capped at `OptimizationConfig.max_grid_points` (<= 100) and
+    each perturbation grid at `SensitivityConfig.max_grid_points`
+    (<= 50), both validated before any point is generated, both pure.
 
     RESIDUAL, disclosed rather than closed (change
     `campaign-robustness-config-preflight`): the pinned config is
@@ -433,32 +454,79 @@ def verify_robustness_config_usable(
     refusal costs nothing (it happens before any write) and the config
     was going to be unusable for the campaign either way."""
     entry_state = CandidateState(candidate.state)
-    checks: list[tuple[str, Callable[[Mapping[str, object]], object]]] = []
-    if entry_state in _OPTIMIZATION_TRAVERSING_ENTRY_STATES:
-        checks.append(
-            ("optimization", lambda p: generate_optimization_grid(p, configs.optimization))
-        )
-    if entry_state in _SENSITIVITY_TRAVERSING_ENTRY_STATES:
-        checks.append(
-            ("sensitivity", lambda p: generate_perturbation_grid(p, configs.sensitivity))
-        )
-    if not checks:
+    checks_optimization = entry_state in _OPTIMIZATION_TRAVERSING_ENTRY_STATES
+    checks_sensitivity = entry_state in _SENSITIVITY_TRAVERSING_ENTRY_STATES
+    if not (checks_optimization or checks_sensitivity):
         return
 
+    def _refuse(section: str, exc: Exception, *, at: str) -> UnusableRobustnessConfigError:
+        return UnusableRobustnessConfigError(
+            f"the {section!r} config cannot build its grid for candidate "
+            f"{candidate.candidate_id!r}'s {at} ({exc}) -- refusing to drive before "
+            "this config is bound to the campaign write-once, because every later "
+            "drive would then be refused against that binding and only a new "
+            "campaign would recover. Note that JSON '1' decodes to an int step and "
+            "'1.0' to a float one; both grids reject a float step against an int "
+            "base parameter."
+        )
+
     params = _resolve_effective_params(conn, candidate)
-    for section, build_grid in checks:
+
+    # The params the `sensitivity` step could actually run on. For an
+    # entry state that has NOT yet traversed `BACKTESTED -> OPTIMIZED`,
+    # that is NOT `params`: the optimization gate writes a best point
+    # and every later step re-reads it (`_resolve_effective_params()`
+    # above), so the real perturbation grid is built from a base this
+    # preflight has not seen yet. Checking only `params` left the
+    # value-dependent refusals -- a declared `min_value`/`max_value`
+    # bound, and the extreme-overflow guard -- free to fire AFTER
+    # `put_once()` had already pinned the config, wedging the campaign
+    # in exactly the way this predicate exists to prevent. So the
+    # reachable set is enumerated instead of assumed: the optimization
+    # grid IS the set of points the gate may select, and its all-zeros
+    # offset combination reproduces `params` itself
+    # (`optimization/grid.py`'s `range(-n_steps, n_steps + 1)` includes
+    # 0), so checking every point subsumes checking `params`.
+    #
+    # Bounded by construction, not by a sampling cap: the optimization
+    # grid is capped at `OptimizationConfig.max_grid_points` (<= 100)
+    # and each perturbation grid at `SensitivityConfig.max_grid_points`
+    # (<= 50), and both builders are pure functions that validate before
+    # generating. The worst case is 100 bounded, side-effect-free calls.
+    sensitivity_bases: list[tuple[str, Mapping[str, object]]] = []
+
+    if checks_optimization:
         try:
-            build_grid(params)
-        except (OptimizationGridError, GridSpecError) as exc:
-            raise UnusableRobustnessConfigError(
-                f"the {section!r} config cannot build its grid for candidate "
-                f"{candidate.candidate_id!r}'s own effective params ({exc}) -- refusing "
-                "to drive before this config is bound to the campaign write-once, "
-                "because every later drive would then be refused against that binding "
-                "and only a new campaign would recover. Note that JSON '1' decodes to "
-                "an int step and '1.0' to a float one; both grids reject a float step "
-                "against an int base parameter."
-            ) from exc
+            optimization_grid = generate_optimization_grid(params, configs.optimization)
+        except OptimizationGridError as exc:
+            raise _refuse("optimization", exc, at="own effective params") from exc
+        # The base params are interpolated, not just the offsets: an
+        # operator whose `--config` says `period=14` should not have to
+        # recompute `base + offset*step` by hand to discover that the
+        # refusal is about `period=16`. The offsets stay too, because
+        # they are what points at the AXIS to widen or bound.
+        sensitivity_bases = [
+            (
+                f"params {dict(point.params)!r} -- optimization grid point "
+                f"{point.index}, offsets {dict(point.offsets)!r} from its own "
+                "effective params",
+                point.params,
+            )
+            for point in optimization_grid
+        ]
+    elif checks_sensitivity:
+        # Optimization is already behind this candidate, so
+        # `_resolve_effective_params()` has ALREADY returned the gate's
+        # persisted best point -- the same base the real step will
+        # re-read. One base, and the check is exact.
+        sensitivity_bases = [("own effective params", params)]
+
+    if checks_sensitivity:
+        for at, base in sensitivity_bases:
+            try:
+                generate_perturbation_grid(base, configs.sensitivity)
+            except GridSpecError as exc:
+                raise _refuse("sensitivity", exc, at=at) from exc
 
 
 def _run_with_retry(step_fn: Callable[[], object], retry_policy: RetryPolicy) -> object:
