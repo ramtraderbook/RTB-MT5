@@ -91,7 +91,11 @@ from pathlib import Path
 from rtb.registry.models import TerminalConfig
 from rtb.tester import process
 from rtb.tester.errors import CompileError, CompileLaunchError, GuardRefusal, ProcessLaunchError
-from rtb.tester.guard import DEFAULT_RESEARCH_PREFIX, ApprovedTarget
+from rtb.tester.guard import (
+    DEFAULT_RESEARCH_PREFIX,
+    ApprovedTarget,
+    assert_write_destination_approved,
+)
 
 __all__ = ["compile_ea"]
 
@@ -381,6 +385,28 @@ def compile_ea(
     # same transient `CompileLaunchError` the post-launch IO guards use,
     # so the driver retries (bounded) instead of crashing uncaught
     # (re-judge finding).
+    # Change `audit-queue-hardening`: this module's protection against a
+    # redirected tree was ordering-dependent -- its own artifact
+    # containment loop compares two paths derived from the SAME possibly
+    # redirected parent (so a ROOT junction moves both and it passes
+    # vacuously), and safety came only from `_derive_metaeditor_target()`
+    # happening to run first. A blind judge flagged exactly that. Calling
+    # the shared guard makes the protection explicit and independent of
+    # call order, which is what "defense in depth" was claiming.
+    # `ex5_path` ONLY. It derives from `mq5_path`, which for a staged
+    # compile lives inside the terminal tree -- that is the destination
+    # this guard is for.
+    #
+    # `log_path` is deliberately NOT guarded: it lives in `job_dir`,
+    # derived from `cwd`/`jobs_root` and never from `approved.path`. An
+    # earlier revision guarded it too, on a comment claiming "both
+    # unlink targets sit INSIDE the terminal tree" -- false, and it
+    # refused EVERY production compile, since the default jobs root is a
+    # repo-relative directory that can never resolve under the research
+    # prefix. A blind judge caught it. The suite did not, because every
+    # compile test happens to place its job directory under the same
+    # tmp_path it passes as the research prefix.
+    assert_write_destination_approved(ex5_path, approved)
     try:
         log_path.unlink(missing_ok=True)
         ex5_path.unlink(missing_ok=True)

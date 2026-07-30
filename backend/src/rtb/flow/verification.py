@@ -921,7 +921,39 @@ def freeze_and_mint(
 
     # Authoritative STATIC re-run -- re-reads the CURRENT authored
     # source, never trusts a prior `verify_static` tool call.
-    source = mq5_path.read_text(encoding="utf-8")
+    #
+    # Change `audit-queue-hardening`: the bytes ANALYSED are bound to the
+    # bytes RECEIPTED. This used to be an independent second read, and
+    # nothing compared it against the hash checked above or the digest
+    # taken below. This module already treats concurrent artifact
+    # replacement over this window as in scope -- its own comment says
+    # the call "ran over a window long enough for the artifacts to have
+    # been replaced underneath" -- but the mitigation it added protected
+    # the DIGEST, not the analysed text.
+    #
+    # That gap mattered because this is the ONLY blocking static gate on
+    # the mint path: `verify_static` is advisory by design and returns
+    # findings as data, and `verify_compile` never runs the static
+    # checks at all. So a `.mq5` swapped to a benign variant between the
+    # receipt check and this read, then restored, yielded a matching
+    # receipt, a matching final digest, a mint bound to the `.ex5` built
+    # from the ORIGINAL -- and the only static analysis in the
+    # authoritative path examining bytes that were neither hashed nor
+    # compiled.
+    #
+    # Reading BYTES once and decoding from them, rather than re-reading,
+    # is what closes it: there is no longer a second read to disagree
+    # with the first.
+    source_bytes = mq5_path.read_bytes()
+    analysed_source_sha256 = hashlib.sha256(source_bytes).hexdigest()
+    if analysed_source_sha256 != current_source_sha256:
+        raise _stale_receipt(
+            "the authored source changed between the receipt check and the static "
+            f"analysis (receipted {current_source_sha256!r}, analysed "
+            f"{analysed_source_sha256!r}) -- refusing to mint on analysis of bytes "
+            "that are not the ones this receipt and binary attest to"
+        )
+    source = source_bytes.decode("utf-8")
     static_report = run_static_checks(source, design)
     if not static_report.passed:
         return {

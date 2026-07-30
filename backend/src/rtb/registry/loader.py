@@ -12,6 +12,7 @@ Terminal Paths").
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import yaml
@@ -22,9 +23,34 @@ from rtb.registry.models import TerminalConfig
 __all__ = [
     "DuplicateRegistryKeyError",
     "DuplicateTerminalIdError",
+    "DuplicateTerminalPathError",
     "TerminalRegistry",
     "load_registry",
 ]
+
+
+class DuplicateTerminalPathError(ValueError):
+    r"""Two registry entries name the SAME physical terminal install.
+
+    Change `audit-queue-hardening`. Only duplicate IDs were refused
+    before, so one install could be registered twice under different
+    ids -- and, worse, under different MODES. A `research` entry and an
+    `audit_readonly` entry pointing at the same executable each pass
+    their own mode check, so the same terminal would be compiled and
+    backtested against by System A while System B connected to it for
+    account reads.
+
+    That defeats the physical separation the architecture rests on
+    (`docs/ARCHITECTURE.md`: research terminals under `C:/MT5/Research-*`,
+    demo/real under `C:/MT5/Darwinex-*`). The mode checks cannot catch
+    it: each entry is individually well-formed, and the collision only
+    exists between them.
+
+    Compared on a CASEFOLDED, `normpath`-canonicalized path, because
+    Windows paths are case-insensitive and `C:/MT5/Research-01/..` names
+    the same file as `c:\mt5
+esearch-01\..`.
+    """
 
 
 class DuplicateTerminalIdError(ValueError):
@@ -165,6 +191,29 @@ class TerminalRegistry:
                 "each terminal id must be unique — refusing to let one entry "
                 "silently shadow another with the same id."
             )
+        # Change `audit-queue-hardening`: the same check for PATHS. A
+        # unique id is not enough -- two ids may name one install, and if
+        # their modes differ the same physical terminal serves both
+        # systems at once.
+        by_path: dict[str, list[str]] = {}
+        for terminal in self._terminals:
+            key = os.path.normpath(terminal.path).replace("\\", "/").casefold()
+            by_path.setdefault(key, []).append(terminal.id)
+        collisions = {path: ids for path, ids in by_path.items() if len(ids) > 1}
+        if collisions:
+            detail = "; ".join(
+                f"{path!r} is named by {sorted(ids)}" for path, ids in sorted(collisions.items())
+            )
+            raise DuplicateTerminalPathError(
+                f"Duplicate terminal path(s) in the registry: {detail}. Each entry "
+                "must name a DISTINCT install -- two entries pointing at one "
+                "terminal would let it serve both roles at once (a research "
+                "entry driven by System A and an audit_readonly entry read by "
+                "System B are individually valid, so no mode check can catch "
+                "the collision), defeating the physical separation between "
+                "research and demo/real terminals."
+            )
+
         self._by_id = {terminal.id: terminal for terminal in self._terminals}
 
     def __iter__(self):

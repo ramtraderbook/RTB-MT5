@@ -140,7 +140,15 @@ def pair_deals(deals: Sequence[Deal]) -> PairingResult:
     """
     ordered = sorted(deals, key=lambda deal: deal.seq)
 
-    open_queues: dict[tuple[str, str], list[_OpenLeg]] = {}
+    # Keyed by POSITION as well as (symbol, side) -- change
+    # `audit-queue-hardening`. When the source supplies MT5's own
+    # `position_id`, a close pops from the queue of the position it
+    # actually closed instead of the oldest leg on that side. When it
+    # does not (a backtest report provides none), every key carries
+    # `None` and the behaviour is byte-identical to the FIFO it always
+    # was -- so this narrows the KNOWN LIMITATION documented below
+    # exactly where the data allows and nowhere else.
+    open_queues: dict[tuple[str, str, int | None], list[_OpenLeg]] = {}
     trades: list[Trade] = []
     ambiguous_deal_count = 0
     pairing_ok = True
@@ -172,7 +180,7 @@ def pair_deals(deals: Sequence[Deal]) -> PairingResult:
                 pairing_ok = False
                 ambiguous_deal_count += 1
                 continue
-            open_queues.setdefault((deal.symbol, side), []).append(
+            open_queues.setdefault((deal.symbol, side, deal.position_id), []).append(
                 _OpenLeg(
                     deal_ticket=deal.deal_ticket,
                     side=side,
@@ -200,7 +208,7 @@ def pair_deals(deals: Sequence[Deal]) -> PairingResult:
             ambiguous_deal_count += 1
             continue
 
-        queue = open_queues.get((deal.symbol, required_side))
+        queue = open_queues.get((deal.symbol, required_side, deal.position_id))
         _drop_dust_legs(queue)
         if not queue:
             # A closing deal with no matching-side open entry to consume.

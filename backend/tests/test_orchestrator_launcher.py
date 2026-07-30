@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -1266,3 +1267,56 @@ class TestSafetyNoNewCapability:
             Capability.READ_HISTORY,
             Capability.READ_MARKET,
         }
+
+
+class TestCampaignStatePreflight:
+    """Change `audit-queue-hardening`.
+
+    Nothing refused a drive against a campaign that was ALREADY closed
+    when the launcher started: `_resolve_campaign()` reads the row
+    including its `state` and never looked at it, and the whole
+    `rtb/orchestrator` package referenced `CampaignState` nowhere. The
+    `ACTIVE` requirement lived only inside each gate, which runs AFTER
+    that step's real dispatch -- so such a drive burned the full
+    optimization grid and durably pinned the robustness config before
+    `CampaignClosedError` surfaced as a FAILED exit.
+
+    That contradicted this module's own ordering principle: a refusal
+    knowable before a write must happen before that write.
+    """
+
+    @pytest.mark.parametrize("closed_state", ["CAMPAIGN_REJECTED", "COMPLETED"])
+    def test_a_closed_campaign_is_refused(
+        self, tmp_path: Path, closed_state: str
+    ) -> None:
+        conn = db.connect(tmp_path / f"{closed_state}.db")
+        campaign = _make_campaign(conn, campaign_id=f"camp_{closed_state.lower()}")
+        closed = replace(campaign, state=closed_state)
+
+        with pytest.raises(orchestrator_main._Refusal, match=closed_state):
+            orchestrator_main._check_campaign_is_active(closed)
+
+    def test_an_active_campaign_is_accepted(self, tmp_path: Path) -> None:
+        """The discrimination half: a preflight that refused every
+        campaign would pass the test above while blocking the whole
+        product."""
+        conn = db.connect(tmp_path / "active.db")
+        campaign = _make_campaign(conn, campaign_id="camp_active")
+        assert campaign.state == "ACTIVE"
+
+        orchestrator_main._check_campaign_is_active(campaign)
+
+    def test_the_refusal_names_the_state_so_an_operator_can_act(
+        self, tmp_path: Path
+    ) -> None:
+        conn = db.connect(tmp_path / "named.db")
+        campaign = _make_campaign(conn, campaign_id="camp_named")
+        closed = replace(campaign, state="CAMPAIGN_REJECTED")
+
+        with pytest.raises(orchestrator_main._Refusal) as excinfo:
+            orchestrator_main._check_campaign_is_active(closed)
+
+        message = str(excinfo.value)
+        assert "camp_named" in message
+        assert "CAMPAIGN_REJECTED" in message
+        assert "ACTIVE" in message

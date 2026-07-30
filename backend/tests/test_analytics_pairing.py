@@ -34,6 +34,7 @@ def _deal(
     profit: float = 0.0,
     balance: float | None = None,
     deal_ticket: int | None = None,
+    position_id: int | None = None,
 ) -> Deal:
     return Deal(
         id=seq + 1,
@@ -52,6 +53,7 @@ def _deal(
         profit=profit,
         balance=balance,
         comment="",
+        position_id=position_id,
     )
 
 
@@ -676,3 +678,97 @@ class TestNegativeDurationFlaggedAmbiguous:
         assert len(result.trades) == 1
         assert result.trades[0].volume == pytest.approx(0.6)
         assert result.trades[0].profit == pytest.approx(36.0)
+
+
+class TestPositionIdAttributionUnderHedging:
+    """Change `audit-queue-hardening`.
+
+    `pairing.py` deferred same-side FIFO misattribution with a stated
+    reversal condition: "fixing this requires a position id in the
+    source data, which the current tester report does not provide". That
+    is true of a BACKTEST report and was never true of the live audit
+    path -- the history record carries `position_id`, and the adapter
+    simply dropped it.
+
+    The damage was silent: a wrong entry ticket, entry price and
+    duration on every trade whose legs do not close in the order they
+    opened, with `pairing_ok` still True -- the one ambiguity class this
+    module does not flag. `avg_trade_duration_seconds` and
+    `median_trade_duration_seconds` are legal gated metrics, so an
+    operator gating on them got a wrong verdict with no BLOCKED signal.
+    """
+
+    def _two_longs_closed_out_of_order(self, *, with_position_id: bool):
+        """Two longs opened on one symbol, the NEWER closed first --
+        impossible to attribute correctly by FIFO alone, and the normal
+        shape on a hedging account."""
+
+        def _pid(value: int) -> int | None:
+            return value if with_position_id else None
+
+        return (
+            _deal(
+                seq=0, time_utc="2026-04-01T00:00:00", type="buy", direction="in",
+                volume=1.0, price=1.1000, balance=10_000.0, position_id=_pid(101),
+            ),
+            _deal(
+                seq=1, time_utc="2026-04-01T01:00:00", type="buy", direction="in",
+                volume=1.0, price=1.1010, balance=10_000.0, position_id=_pid(102),
+            ),
+            # Closes the SECOND position (102), an hour after it opened.
+            _deal(
+                seq=2, time_utc="2026-04-01T02:00:00", type="sell", direction="out",
+                volume=1.0, price=1.1020, profit=100.0, balance=10_100.0,
+                position_id=_pid(102),
+            ),
+            # Closes the FIRST position (101), ten hours after it opened.
+            _deal(
+                seq=3, time_utc="2026-04-01T10:00:00", type="sell", direction="out",
+                volume=1.0, price=1.1030, profit=300.0, balance=10_400.0,
+                position_id=_pid(101),
+            ),
+        )
+
+    def test_without_a_position_id_fifo_misattributes_silently(self) -> None:
+        """The defect, pinned. FIFO pairs the first close with the OLDEST
+        open leg, so both trades get the wrong entry price and duration
+        -- and nothing flags it."""
+        result = pair_deals(self._two_longs_closed_out_of_order(with_position_id=False))
+
+        assert result.pairing_ok is True
+        assert result.ambiguous_deal_count == 0
+        by_exit = {trade.exit_deal_ticket: trade for trade in result.trades}
+        first_close = by_exit[1002]
+        # Attributed to the leg opened at 1.1000, which it did not close.
+        assert first_close.entry_price == pytest.approx(1.1000)
+        assert first_close.duration_seconds == pytest.approx(2 * 3600)
+
+    def test_with_a_position_id_each_close_finds_its_own_leg(self) -> None:
+        result = pair_deals(self._two_longs_closed_out_of_order(with_position_id=True))
+
+        assert result.pairing_ok is True
+        assert result.ambiguous_deal_count == 0
+        by_exit = {trade.exit_deal_ticket: trade for trade in result.trades}
+
+        # The 02:00 close belongs to the leg opened at 01:00 -- one hour,
+        # entry 1.1010.
+        first_close = by_exit[1002]
+        assert first_close.entry_price == pytest.approx(1.1010)
+        assert first_close.duration_seconds == pytest.approx(3600)
+
+        # The 10:00 close belongs to the leg opened at 00:00 -- ten hours,
+        # entry 1.1000.
+        second_close = by_exit[1003]
+        assert second_close.entry_price == pytest.approx(1.1000)
+        assert second_close.duration_seconds == pytest.approx(10 * 3600)
+
+    def test_conservation_still_holds_either_way(self) -> None:
+        """Attribution changed; the totals must not. Profit, commission
+        and swap are per-deal sums, so no pairing choice may move them."""
+        without = pair_deals(self._two_longs_closed_out_of_order(with_position_id=False))
+        with_ids = pair_deals(self._two_longs_closed_out_of_order(with_position_id=True))
+
+        assert len(without.trades) == len(with_ids.trades) == 2
+        assert sum(t.profit for t in without.trades) == pytest.approx(
+            sum(t.profit for t in with_ids.trades)
+        )

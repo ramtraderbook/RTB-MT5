@@ -101,9 +101,20 @@ _FULL_RESEARCH_TOOL_NAMES = frozenset(
 
 
 def _terminal_config(
-    mode: Mode, terminal_id: str, *, path: str = "C:/MT5/x/terminal64.exe", installed: bool = False
+    mode: Mode, terminal_id: str, *, path: str | None = None, installed: bool = False
 ) -> TerminalConfig:
-    return TerminalConfig(id=terminal_id, path=path, mode=mode, installed=installed)
+    """The default path is now derived from `terminal_id` (change
+    `audit-queue-hardening`).
+
+    It used to be one fixed string for every entry, so a registry built
+    from two of these named ONE physical install twice -- and in at
+    least one test, once as `research` and once as `audit_readonly`,
+    which is precisely the collision the registry now refuses: a single
+    terminal reachable through both entries would serve System A and
+    System B at the same time. Callers that care about the path still
+    pass it explicitly."""
+    resolved_path = path if path is not None else f"C:/MT5/{terminal_id}/terminal64.exe"
+    return TerminalConfig(id=terminal_id, path=resolved_path, mode=mode, installed=installed)
 
 
 def _registry(*configs: TerminalConfig) -> TerminalRegistry:

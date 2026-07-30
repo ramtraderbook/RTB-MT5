@@ -20,8 +20,14 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from rtb.registry.loader import DuplicateRegistryKeyError, DuplicateTerminalIdError, load_registry
-from rtb.registry.models import Mode
+from rtb.registry.loader import (
+    DuplicateRegistryKeyError,
+    DuplicateTerminalIdError,
+    DuplicateTerminalPathError,
+    TerminalRegistry,
+    load_registry,
+)
+from rtb.registry.models import Mode, TerminalConfig
 
 
 def _write_config(tmp_path: Path, data: dict) -> Path:
@@ -215,10 +221,18 @@ class TestYamlMergeKeysAndComplexKeys:
     def test_merge_key_document_loads_and_resolves_inherited_fields(
         self, tmp_path: Path
     ) -> None:
-        """A second terminal entry using `<<: *base` inherits `path`/
-        `mode` from the first (anchored) entry, overriding only `id` --
+        """A second terminal entry using `<<: *base` inherits `mode`
+        from the first (anchored) entry, overriding `id` and `path` --
         proving merge keys are fully supported, not merely "does not
-        crash"."""
+        crash".
+
+        The second entry overrides `path` (change
+        `audit-queue-hardening`). Inheriting it too would name ONE
+        physical install under two ids, which the registry now refuses
+        outright: a single terminal reachable through two entries can
+        serve two ROLES at once. Merge-key support is still exactly what
+        is under test -- `mode` is inherited and asserted below, and a
+        loader that refused merge-key documents would still fail here."""
         config_path = self._write_raw(
             tmp_path,
             "terminals:\n"
@@ -227,7 +241,8 @@ class TestYamlMergeKeysAndComplexKeys:
             "    path: C:/MT5/research_01/terminal64.exe\n"
             "    mode: research\n"
             "  - <<: *base\n"
-            "    id: research_02\n",
+            "    id: research_02\n"
+            "    path: C:/MT5/research_02/terminal64.exe\n",
         )
 
         registry = load_registry(config_path)
@@ -235,8 +250,8 @@ class TestYamlMergeKeysAndComplexKeys:
         assert len(registry) == 2
         merged = registry.get("research_02")
         base = registry.get("research_01")
-        assert merged.path == base.path
         assert merged.mode == base.mode
+        assert merged.path != base.path
 
     def test_complex_unhashable_key_raises_yaml_error_not_bare_type_error(
         self, tmp_path: Path
@@ -383,3 +398,112 @@ class TestCredentialFieldsRejected:
 
         with pytest.raises(ValidationError, match="password"):
             load_registry(config_path)
+
+
+class TestDuplicateTerminalPathIsRefused:
+    """Change `audit-queue-hardening`.
+
+    A unique `id` was the only uniqueness the registry enforced, so one
+    physical install could be registered twice. The dangerous shape is
+    two entries with DIFFERENT modes: each passes its own mode check in
+    isolation, so no mode check anywhere can catch the collision, and
+    the same terminal ends up driven by System A while System B reads
+    accounts from it -- defeating the physical research/demo separation
+    the architecture rests on.
+    """
+
+    def test_two_entries_naming_one_install_are_refused(self) -> None:
+        with pytest.raises(DuplicateTerminalPathError, match="research_01"):
+            TerminalRegistry(
+                [
+                    TerminalConfig(
+                        id="research_01",
+                        path="C:/MT5/Research-01/terminal64.exe",
+                        mode=Mode.RESEARCH,
+                        installed=True,
+                    ),
+                    TerminalConfig(
+                        id="research_01_again",
+                        path="C:/MT5/Research-01/terminal64.exe",
+                        mode=Mode.RESEARCH,
+                        installed=True,
+                    ),
+                ]
+            )
+
+    def test_the_cross_mode_collision_is_refused(self) -> None:
+        """The one that matters: each entry is individually valid, and
+        only their coexistence is the fault."""
+        with pytest.raises(DuplicateTerminalPathError):
+            TerminalRegistry(
+                [
+                    TerminalConfig(
+                        id="research_01",
+                        path="C:/MT5/Research-01/terminal64.exe",
+                        mode=Mode.RESEARCH,
+                        installed=True,
+                    ),
+                    TerminalConfig(
+                        id="audit_of_the_same_box",
+                        path="C:/MT5/Research-01/terminal64.exe",
+                        mode=Mode.AUDIT_READONLY,
+                        installed=True,
+                    ),
+                ]
+            )
+
+    def test_case_and_separator_variants_are_the_same_install(self) -> None:
+        """Windows paths are case-insensitive and accept either
+        separator, so a collision must not be evadable by spelling."""
+        with pytest.raises(DuplicateTerminalPathError):
+            TerminalRegistry(
+                [
+                    TerminalConfig(
+                        id="research_01",
+                        path="C:/MT5/Research-01/terminal64.exe",
+                        mode=Mode.RESEARCH,
+                        installed=True,
+                    ),
+                    TerminalConfig(
+                        id="research_01_spelled_differently",
+                        path=r"c:\MT5\research-01\terminal64.exe",
+                        mode=Mode.RESEARCH,
+                        installed=True,
+                    ),
+                ]
+            )
+
+    def test_distinct_installs_are_still_accepted(self) -> None:
+        """The discrimination half. A check that refused every registry
+        would pass the tests above while being a total outage -- and the
+        shipped `config/terminals.yaml` has four distinct entries."""
+        registry = TerminalRegistry(
+            [
+                TerminalConfig(
+                    id="research_01",
+                    path="C:/MT5/Research-01/terminal64.exe",
+                    mode=Mode.RESEARCH,
+                    installed=True,
+                ),
+                TerminalConfig(
+                    id="research_02",
+                    path="C:/MT5/Research-02/terminal64.exe",
+                    mode=Mode.RESEARCH,
+                    installed=True,
+                ),
+                TerminalConfig(
+                    id="darwinex_demo",
+                    path="C:/MT5/Darwinex-Demo/terminal64.exe",
+                    mode=Mode.AUDIT_READONLY,
+                    installed=True,
+                ),
+            ]
+        )
+        assert len(registry) == 3
+
+    def test_the_shipped_registry_still_loads(self, tmp_path: Path) -> None:
+        """The check must not refuse the real deployment it ships with."""
+        from pathlib import Path as _Path
+
+        shipped = _Path(__file__).resolve().parents[2] / "config" / "terminals.yaml"
+        assert load_registry(shipped) is not None

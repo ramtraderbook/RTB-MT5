@@ -288,6 +288,7 @@ __all__ = [
     "RobustnessConfigMismatchError",
     "RobustnessGateWriteOnceViolationError",
     "SensitivityEvidenceError",
+    "WalkForwardEvidenceError",
     "StaleCandidateStateError",
     "TickDatasetMismatchError",
 ]
@@ -369,6 +370,21 @@ class FoldConfinementError(CampaignError):
     row — a walk-forward config-binding mismatch, not a fold-window/date
     violation — see `walk_forward_gate._validate_walk_forward_config_
     binding()`."""
+
+
+class WalkForwardEvidenceError(CampaignError):
+    """`evaluate_walk_forward_gate()`'s regenerate-and-compare guard: a
+    caller-supplied `WalkForwardResult` declares fold windows that are
+    not the ones the campaign's own immutable dates and its pinned
+    `WalkForwardConfig` generate -- no mutation performed.
+
+    Distinct from `FoldConfinementError`, which asks only whether each
+    window is non-inverted and inside the in-sample range. Confinement
+    accepts repeated or overlapping windows: five copies of one
+    cherry-picked week sit inside that range just as happily as five
+    disjoint ones, and only the second is walk-forward evidence. This
+    error is what closes that gap, mirroring
+    `SensitivityEvidenceError`'s own regenerate-and-compare role."""
 
 
 class SensitivityEvidenceError(CampaignError):

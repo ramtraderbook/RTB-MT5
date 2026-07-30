@@ -230,7 +230,7 @@ import yaml
 from rtb.campaign.errors import CampaignRuntimeOrderingError
 from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.robustness_config_store import canonical_config_json, canonical_monte_carlo_json
-from rtb.campaign.states import CandidateState
+from rtb.campaign.states import CampaignState, CandidateState
 from rtb.flow.generation import DEFAULT_WORKSPACE_ROOT
 from rtb.orchestrator import driver
 from rtb.orchestrator.bootstrap import (
@@ -543,6 +543,45 @@ def _resolve_campaign(conn: sqlite3.Connection, candidate: Candidate) -> Campaig
         ) from exc
 
 
+def _check_campaign_is_active(campaign: Campaign) -> None:
+    """Refuse a drive against a campaign that is already closed at
+    INVOCATION time (change `audit-queue-hardening`).
+
+    Nothing checked this before: `_resolve_campaign()` above reads the
+    row INCLUDING its `state` and never looks at it, and
+    `rtb/orchestrator/**` referenced `CampaignState` nowhere at all. The
+    `ACTIVE` requirement lived only inside each gate, which runs AFTER
+    that step's real dispatch -- so a drive against an already
+    `CAMPAIGN_REJECTED` campaign burned the FULL optimization grid (up
+    to `OptimizationConfig.max_grid_points`, potentially hours of real
+    MT5 time), durably pinned `campaign_robustness_configs`, and only
+    then surfaced `CampaignClosedError` as a `FAILED` exit.
+
+    That contradicts this module's own stated ordering principle: "a
+    refusal that is knowable before a write must happen before that
+    write, or the exit code lies about what the process left behind". A
+    campaign's state is read in the same query that resolves it, so it
+    is knowable at zero cost.
+
+    SCOPE, stated so this is not mistaken for a broader claim. This
+    covers a campaign ALREADY closed when the launcher starts. It does
+    NOT cover an out-of-band closure MID-pipeline, which genuinely
+    cannot be pre-checked and whose late detection inside the gates is
+    deliberate -- pinned by `test_orchestrator_driver.py::
+    test_stale_campaign_snapshot_does_not_mask_rejection_before_optimized_step`,
+    whose comment requires the grid to dispatch so the gate's fresh
+    guard is reached. This adds a launcher-side preflight; it removes
+    nothing from the driver."""
+    if campaign.state != CampaignState.ACTIVE.value:
+        raise _Refusal(
+            f"campaign {campaign.campaign_id!r} is {campaign.state!r}, not "
+            f"{CampaignState.ACTIVE.value!r} -- refusing to drive. A closed campaign "
+            "accepts no further candidate progress, so every step this invocation "
+            "would dispatch is already known to be wasted, and the gates would only "
+            "say so after the work was spent."
+        )
+
+
 def _resolve_design(conn: sqlite3.Connection, candidate: Candidate) -> StrategyDesignRecord:
     """Resolve the `strategy_designs` row bound to `candidate` (design
     D2), read-only, requiring `status == 'GENERATED'` and a non-empty
@@ -806,6 +845,9 @@ def _drive(argv: list[str] | None) -> tuple[dict[str, object], int]:
             candidate = _resolve_candidate(conn, candidate_id)
             campaign = _resolve_campaign(conn, candidate)
             campaign_id = campaign.campaign_id
+            # Before every write, and before the entry-state check: a
+            # closed campaign makes the candidate's own state moot.
+            _check_campaign_is_active(campaign)
             design = _resolve_design(conn, candidate)
             _check_entry_state(candidate)
             configs = _load_configs(args.config)
