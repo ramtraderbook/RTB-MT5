@@ -24,6 +24,7 @@ from rtb.flow.authoring import AuthoringWorkspace
 from rtb.flow.generation import DEFAULT_KERNEL_ROOT
 from rtb.flow.verification import VerificationDeps, VerificationWorkspace
 from rtb.mcp.authoring import AuthoringContext
+from rtb.mcp.campaign_binding import BoundCampaign
 from rtb.mcp.server import (
     _CAPABILITY_TOOL_DEFINITIONS,
     InvalidArgumentsError,
@@ -143,6 +144,17 @@ def _terminal_config(mode: Mode, terminal_id: str) -> TerminalConfig:
     )
 
 
+# The campaign binding every `research` context now carries (change
+# `mcp-campaign-bound-window`). Purely nominal HERE: no test in this
+# module creates a `campaigns` row or dispatches
+# `register_strategy_design`/`freeze_and_mint`, the only two tools that
+# read it -- these fixtures exist solely so `RtbMcpServer.__init__`
+# fails-closed checks are satisfied. The binding's real enforcement is
+# pinned in `test_mcp_authoring.py` and `test_mcp_verification.py`,
+# against contexts built from a campaign that actually exists.
+_BOUND_CAMPAIGN = BoundCampaign(row_id=1, public_id="camp_mcp_server")
+
+
 @pytest.fixture
 def authoring_context(tmp_path: Path) -> AuthoringContext:
     """A minimal, unused-unless-invoked `AuthoringContext` -- change
@@ -156,7 +168,9 @@ def authoring_context(tmp_path: Path) -> AuthoringContext:
     workspace = AuthoringWorkspace(
         conn=conn, workspace_root=tmp_path / "generation", kernel_root=DEFAULT_KERNEL_ROOT
     )
-    return AuthoringContext(workspace=workspace, now_fn=lambda: "2020-01-01T00:00:00Z")
+    return AuthoringContext(
+        workspace=workspace, now_fn=lambda: "2020-01-01T00:00:00Z", campaign=_BOUND_CAMPAIGN
+    )
 
 
 def _unused_verify_fn(*args: object, **kwargs: object) -> object:
@@ -185,6 +199,7 @@ def verification_context(tmp_path: Path) -> VerificationContext:
         workspace=workspace,
         deps=deps,
         now_fn=lambda: "2020-01-01T00:00:00Z",
+        campaign=_BOUND_CAMPAIGN,
         usage_fn=lambda campaign, design, inputs: CampaignUsage(
             candidate_count=1,
             generation=inputs.generation,

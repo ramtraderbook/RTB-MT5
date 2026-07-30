@@ -54,6 +54,7 @@ from rtb.flow.models import (
 )
 from rtb.flow.verification import VerificationDeps, VerificationWorkspace
 from rtb.mcp.authoring import AuthoringContext
+from rtb.mcp.campaign_binding import BoundCampaign
 from rtb.mcp.server import RtbMcpServer
 from rtb.mcp.verification import VerificationContext
 from rtb.mt5client.connection import (
@@ -81,6 +82,26 @@ _LIMITS = {
     "max_parameter_count": 1000,
     "max_strategy_complexity_score": 1000.0,
 }
+
+# The single campaign every `research` launch in this file is bound to
+# (change `mcp-campaign-bound-window`). `python -m rtb.mcp` now REQUIRES
+# `--campaign-id` for `research`, resolves it against `--db` at startup,
+# validates `--from-date`/`--to-date` against that campaign's OOS
+# period, and refuses any tool-argument `campaign_id` naming a
+# different campaign.
+_LAUNCHER_CAMPAIGN_ID = "camp_launcher"
+
+# See the `rtb_db_path` fixture's docstring: this is close to the fixed
+# clock the one real-mint test pins, so `elapsed_runtime_seconds` stays
+# well under `_LIMITS["max_campaign_runtime_seconds"]`.
+_LAUNCHER_CAMPAIGN_CREATED_AT_UTC = "2026-01-01T00:00:00+00:00"
+
+_BOUND_CAMPAIGN = BoundCampaign(row_id=1, public_id=_LAUNCHER_CAMPAIGN_ID)
+"""The launcher's binding as the contexts below carry it. Row id 1
+because every database in this file is created fresh and holds exactly
+one campaign; a test that creates a second one passes its own
+`campaign=_bind(...)` instead."""
+
 
 _FULL_RESEARCH_TOOL_NAMES = frozenset(
     {
@@ -454,7 +475,13 @@ class TestValidateCrossFlags:
 
         message = capsys.readouterr().err
         assert exc_info.value.code == 2
-        for missing_flag in ("--from-date", "--to-date", "--min-trades", "--staging-root"):
+        for missing_flag in (
+            "--campaign-id",
+            "--from-date",
+            "--to-date",
+            "--min-trades",
+            "--staging-root",
+        ):
             assert missing_flag in message
         # already-supplied flags must NOT be reported as missing
         assert "--symbol" not in message.split("requires:")[-1]
@@ -468,6 +495,8 @@ class TestValidateCrossFlags:
                 "X",
                 "--registry",
                 "Y",
+                "--campaign-id",
+                _LAUNCHER_CAMPAIGN_ID,
                 "--symbol",
                 "EURUSD",
                 "--period",
@@ -711,8 +740,29 @@ class TestBootstrapDisconnectsOnConstructionFailure:
 
 @pytest.fixture
 def rtb_db_path(tmp_path: Path) -> Path:
+    """A migrated database that ALSO holds the one campaign every
+    `research` invocation in this file is launched against (change
+    `mcp-campaign-bound-window`): `--campaign-id` is now required for
+    `research` and resolved at bootstrap, so a research launch against
+    an empty database is refused before it constructs anything.
+
+    `created_at_utc` is deliberately close to the fixed instant
+    `test_bootstrap_wires_usage_fn_through_to_freeze_and_mint`
+    monkeypatches `_now_utc_iso` to. That is the only test here that
+    drives a REAL mint through `_bootstrap`, and the real usage
+    computation derives `elapsed_runtime_seconds` from this timestamp
+    -- a 2020 campaign minted at a 2026 clock would exceed
+    `_LIMITS["max_campaign_runtime_seconds"]` and be rejected for a
+    reason that has nothing to do with what that test measures. Every
+    other test here only needs the campaign to EXIST.
+
+    `audit_readonly` tests share this fixture and are unaffected: they
+    pass no `--campaign-id` (it is refused for that mode), and the
+    campaign row is written before any byte/mtime snapshot they take.
+    """
     path = tmp_path / "rtb.db"
     conn = db.connect(path)
+    _make_campaign(conn, created_at_utc=_LAUNCHER_CAMPAIGN_CREATED_AT_UTC)
     conn.close()
     return path
 
@@ -879,16 +929,31 @@ class TestBootstrapAuditReadonly:
 
 
 def _research_argv(
-    *, db_path: Path, workspace_root: Path, staging_root: str = "C:/MT5/Research-01/staging"
+    *,
+    db_path: Path,
+    workspace_root: Path,
+    staging_root: str = "C:/MT5/Research-01/staging",
+    campaign_id: str = _LAUNCHER_CAMPAIGN_ID,
+    from_date: str = "2024-01-01",
+    to_date: str = "2024-01-02",
 ) -> list[str]:
+    """The default evidence window (2024-01-01..2024-01-02) sits well
+    AFTER `_make_campaign()`'s out-of-sample period
+    (2021-06-01..2022-01-01), so it is disjoint from it and accepted --
+    see `_validate_evidence_window_or_exit`'s docstring for why
+    disjointness, rather than containment in the in-sample period, is
+    the rule. `from_date`/`to_date` are overridable so the window tests
+    below can drive the refusing and accepting sides through the SAME
+    argv builder every other research test uses."""
     return [
         "--terminal-id", "research_01",
         "--db", str(db_path),
         "--registry", "unused.yaml",
+        "--campaign-id", campaign_id,
         "--symbol", "EURUSD",
         "--period", "M15",
-        "--from-date", "2024-01-01",
-        "--to-date", "2024-01-02",
+        "--from-date", from_date,
+        "--to-date", to_date,
         "--min-trades", "1",
         "--staging-root", staging_root,
         "--workspace-root", str(workspace_root),
@@ -1038,12 +1103,15 @@ class TestBootstrapResearch:
         argv = _research_argv(db_path=rtb_db_path, workspace_root=tmp_path / "generation")
         design_id = "design-launcher-bootstrap-usage-01"
         setup_conn = db.connect(rtb_db_path)
+        # The campaign already exists -- the `rtb_db_path` fixture seeds
+        # it, because `--campaign-id` is now resolved at bootstrap and a
+        # research launch against a campaign-less database is refused.
         campaign = _register_and_author(
             setup_conn,
             tmp_path,
             design=_structured_design(strategy_id="launcher-bootstrap-usage-01"),
             design_id=design_id,
-            campaign_created_at_utc="2026-01-01T00:00:00+00:00",
+            campaign=CampaignRepository(setup_conn).get(_LAUNCHER_CAMPAIGN_ID),
         )
         setup_conn.close()
 
@@ -1081,6 +1149,7 @@ class TestBootstrapResearch:
             "--terminal-id", "rogue_research",
             "--db", str(rtb_db_path),
             "--registry", "unused.yaml",
+            "--campaign-id", _LAUNCHER_CAMPAIGN_ID,
             "--symbol", "EURUSD",
             "--period", "M15",
             "--from-date", "2024-01-01",
@@ -1111,6 +1180,7 @@ class TestBootstrapResearch:
             "--terminal-id", "research_01",
             "--db", str(rtb_db_path),
             "--registry", "unused.yaml",
+            "--campaign-id", _LAUNCHER_CAMPAIGN_ID,
             "--symbol", "EURUSD",
             "--period", "M15",
             "--from-date", "2024-01-01",
@@ -1240,8 +1310,16 @@ class TestResearchModeDoesNotConnectAtBootstrap:
         build_terminal_not_installed_message()`; the two happened to
         read the same, but nothing enforced it -- a future edit to
         either copy could silently diverge. Both call sites now invoke
-        that SAME function, so this test would fail the moment either
-        one stopped calling it."""
+        that SAME function.
+
+        What this pins, stated exactly: the two operator-facing TEXTS
+        are equal. It does NOT pin the call graph, so a call site that
+        replaced `build_terminal_not_installed_message()` with a
+        byte-identical hand-copied literal would keep passing until the
+        copies textually diverged. That is not a weakness worth
+        widening the test for -- divergence is the failure that reaches
+        an operator, and this test catches it on the very first edit
+        that causes it."""
         path = "C:/MT5/Research-01/terminal64.exe"
         cfg = _terminal_config(Mode.RESEARCH, "research_01", path=path, installed=False)
         _patch_registry(monkeypatch, _registry(cfg))
@@ -1368,6 +1446,373 @@ class TestResearchModeDoesNotConnectAtBootstrap:
 
 
 # ---------------------------------------------------------------------------
+# Decision 9: the evidence window is bound to a campaign
+# (change `mcp-campaign-bound-window`)
+# ---------------------------------------------------------------------------
+
+
+class TestCampaignBoundEvidenceWindow:
+    """`--from-date`/`--to-date` used to be free CLI arguments with no
+    campaign anywhere in sight, so nothing stopped an operator pointing
+    the design-iteration loop's evidence window at the campaign's own
+    out-of-sample period -- showing OOS behaviour to whoever is authoring
+    the strategy, before the campaign's one sanctioned OOS look was
+    spent. No persisted metric is falsified by that, which is exactly why
+    no downstream guard can detect it and why the refusal has to happen
+    at startup.
+
+    `_make_campaign()`'s campaign is the reference throughout:
+    train_start 2020-01-01, oos_start 2021-06-01, oos_end 2022-01-01.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _research_registry(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _patch_registry(
+            monkeypatch,
+            _registry(
+                _terminal_config(
+                    Mode.RESEARCH,
+                    "research_01",
+                    path="C:/MT5/Research-01/terminal64.exe",
+                    installed=True,
+                )
+            ),
+        )
+
+    @pytest.mark.parametrize(
+        ("from_date", "to_date"),
+        [
+            # Ends exactly ON oos_start. The codebase's IS/OOS convention
+            # is the half-open [train_start, oos_start), so oos_start is
+            # the FIRST out-of-sample day -- a window reaching it has
+            # touched the OOS period.
+            ("2021-01-01", "2021-06-01"),
+            # Starts exactly ON oos_end, which this guard reads as
+            # INCLUSIVE (the fail-closed direction for an overlap test).
+            ("2022-01-01", "2022-03-01"),
+            # Strictly inside.
+            ("2021-07-01", "2021-08-01"),
+            # Strictly containing.
+            ("2021-01-01", "2022-06-01"),
+        ],
+    )
+    def test_window_overlapping_oos_is_refused_at_startup(
+        self,
+        rtb_db_path: Path,
+        tmp_path: Path,
+        from_date: str,
+        to_date: str,
+    ) -> None:
+        workspace_root = tmp_path / "should-never-exist"
+        argv = _research_argv(
+            db_path=rtb_db_path,
+            workspace_root=workspace_root,
+            from_date=from_date,
+            to_date=to_date,
+        )
+
+        def _spy_factory() -> object:
+            raise AssertionError("MT5 API factory must never be called")
+
+        with pytest.raises(SystemExit) as exc_info:
+            mcp_main._bootstrap(argv, mt5_api_factory=_spy_factory)
+
+        message = str(exc_info.value)
+        assert "out-of-sample" in message
+        assert _LAUNCHER_CAMPAIGN_ID in message
+        # Refused before ANY side effect -- this is what places the check
+        # inside Decision 5's read-only-refusals-first half.
+        assert not workspace_root.exists()
+
+    @pytest.mark.parametrize(
+        ("from_date", "to_date"),
+        [
+            # Ends the day BEFORE oos_start: the exact boundary
+            # `rtb.walkforward.folds` already pins for in-sample folds
+            # (`fold[-1].to_date < oos_date`).
+            ("2021-01-01", "2021-05-31"),
+            # Fully inside the in-sample period.
+            ("2020-03-01", "2020-09-01"),
+            # Starts the day AFTER oos_end. ALLOWED on purpose: it cannot
+            # show the author any bar the campaign's OOS evaluation will
+            # score, so refusing it would be over-strict, not cautious.
+            ("2022-01-02", "2022-06-01"),
+            # Entirely BEFORE train_start. Same reasoning.
+            ("2019-01-01", "2019-06-01"),
+        ],
+    )
+    def test_window_disjoint_from_oos_is_accepted(
+        self,
+        fake_mt5,
+        rtb_db_path: Path,
+        tmp_path: Path,
+        from_date: str,
+        to_date: str,
+    ) -> None:
+        argv = _research_argv(
+            db_path=rtb_db_path,
+            workspace_root=tmp_path / "generation",
+            from_date=from_date,
+            to_date=to_date,
+        )
+
+        server, connection = mcp_main._bootstrap(argv, mt5_api_factory=lambda: fake_mt5)
+        try:
+            assert server.tool_names == _FULL_RESEARCH_TOOL_NAMES
+        finally:
+            connection.disconnect()
+
+    def test_window_outside_the_in_sample_period_is_announced_not_refused(
+        self, fake_mt5, rtb_db_path: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The disclosed residual, pinned as INTENDED behaviour rather
+        than left to be rediscovered as a gap: a window outside
+        [train_start, oos_start) is allowed, and merely announced. Pinned
+        so a later change cannot quietly convert the announcement into a
+        refusal without stating why."""
+        argv = _research_argv(
+            db_path=rtb_db_path,
+            workspace_root=tmp_path / "generation",
+            from_date="2019-01-01",
+            to_date="2019-06-01",
+        )
+
+        with caplog.at_level("INFO", logger="rtb.mcp"):
+            _server, connection = mcp_main._bootstrap(argv, mt5_api_factory=lambda: fake_mt5)
+        connection.disconnect()
+
+        messages = [record.getMessage() for record in caplog.records]
+        assert any("partly outside" in message for message in messages)
+        assert [record for record in caplog.records if record.levelname == "WARNING"] == []
+
+    def test_inverted_window_is_refused(self, rtb_db_path: Path, tmp_path: Path) -> None:
+        """An inverted window would make the overlap test vacuous: it
+        answers "no overlap" for a pair of dates that describe no
+        interval at all."""
+        argv = _research_argv(
+            db_path=rtb_db_path,
+            workspace_root=tmp_path / "should-never-exist",
+            from_date="2024-02-01",
+            to_date="2024-01-01",
+        )
+
+        with pytest.raises(SystemExit, match="--from-date"):
+            mcp_main._bootstrap(argv, mt5_api_factory=lambda: None)
+
+    def test_unknown_campaign_is_refused_without_migrating_the_database(
+        self, rtb_db_path: Path, tmp_path: Path
+    ) -> None:
+        """Refused, AND the database is left byte-identical: campaign
+        resolution runs over a read-only connection, before
+        `_connect_db_or_exit()`'s migrating open and before
+        `_resolve_research_roots()` creates anything. Asserted on the
+        main file's bytes and mtime, not the directory's contents --
+        `_preflight_db_path()` legitimately leaves `-shm`/`-wal` sidecars
+        beside a WAL database (same reasoning as
+        `test_audit_readonly_bootstrap_opens_no_migrating_connection`)."""
+        workspace_root = tmp_path / "should-never-exist"
+        argv = _research_argv(
+            db_path=rtb_db_path,
+            workspace_root=workspace_root,
+            campaign_id="camp_does_not_exist",
+        )
+        bytes_before = rtb_db_path.read_bytes()
+        mtime_before = rtb_db_path.stat().st_mtime_ns
+
+        with pytest.raises(SystemExit) as exc_info:
+            mcp_main._bootstrap(argv, mt5_api_factory=lambda: None)
+
+        message = str(exc_info.value)
+        assert "--campaign-id" in message
+        assert "camp_does_not_exist" in message
+        assert not workspace_root.exists()
+        assert rtb_db_path.read_bytes() == bytes_before
+        assert rtb_db_path.stat().st_mtime_ns == mtime_before
+
+    def test_audit_readonly_invocation_with_campaign_id_is_refused(
+        self,
+        rtb_db_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """`--campaign-id` follows the SAME discipline every other
+        research-only flag follows: refused for `audit_readonly`, never
+        silently ignored. Ignoring it would let an operator believe an
+        audit server is bound to a campaign, when `audit_readonly` grants
+        no tool a campaign binding could mean anything to."""
+        _patch_registry(
+            monkeypatch,
+            _registry(
+                _terminal_config(
+                    Mode.AUDIT_READONLY,
+                    "darwinex_demo",
+                    path="C:/MT5/Darwinex-Demo/terminal64.exe",
+                    installed=True,
+                )
+            ),
+        )
+        argv = [
+            "--terminal-id", "darwinex_demo",
+            "--db", str(rtb_db_path),
+            "--registry", "unused.yaml",
+            "--campaign-id", _LAUNCHER_CAMPAIGN_ID,
+        ]
+
+        def _spy_factory() -> object:
+            raise AssertionError("MT5 API factory must never be called")
+
+        with pytest.raises(SystemExit) as exc_info:
+            mcp_main._bootstrap(argv, mt5_api_factory=_spy_factory)
+
+        assert exc_info.value.code == 2
+        assert "--campaign-id" in capsys.readouterr().err
+
+    def test_campaign_id_is_declared_research_only_and_required(self) -> None:
+        """Pins the ONE membership that gives `--campaign-id` both halves
+        of the rule at once. A regression that added a bespoke required-
+        for-research check while dropping it from these tuples would
+        still refuse a research launch without it, and would silently
+        ACCEPT an audit launch carrying it."""
+        assert ("--campaign-id", "campaign_id") in mcp_main._RESEARCH_REQUIRED_FLAGS
+        assert ("--campaign-id", "campaign_id") in mcp_main._RESEARCH_ONLY_FLAGS
+
+
+class TestToolArgumentsMustNameTheBoundCampaign:
+    """The startup window check is worth nothing on its own: the campaign
+    a tool call writes into is a PER-CALL argument. These pin that a
+    server bound to one campaign cannot author or mint into another --
+    end-to-end, through `_bootstrap()` rather than a hand-built context,
+    so a regression that dropped the binding at the composition root
+    surfaces here."""
+
+    def test_register_strategy_design_refuses_another_campaign_and_writes_nothing(
+        self, fake_mt5, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        cfg = _terminal_config(
+            Mode.RESEARCH, "research_01", path="C:/MT5/Research-01/terminal64.exe", installed=True
+        )
+        _patch_registry(monkeypatch, _registry(cfg))
+        setup_conn = db.connect(rtb_db_path)
+        other = _make_campaign(setup_conn, campaign_id="camp_launcher_other")
+        setup_conn.close()
+        workspace_root = tmp_path / "generation"
+        argv = _research_argv(db_path=rtb_db_path, workspace_root=workspace_root)
+
+        server, connection = mcp_main._bootstrap(argv, mt5_api_factory=lambda: fake_mt5)
+        try:
+            payload = _result_payload(
+                server.dispatch(
+                    "register_strategy_design",
+                    {
+                        "design": json.loads(
+                            _structured_design(strategy_id="launcher-bound-01").model_dump_json()
+                        ),
+                        "design_id": "design-launcher-bound-01",
+                        "campaign_id": other.id,
+                    },
+                )
+            )
+        finally:
+            connection.disconnect()
+
+        assert payload["status"] == "error"
+        assert payload["error"] == "CampaignBindingError"
+        assert _LAUNCHER_CAMPAIGN_ID in payload["message"]
+        # Nothing was scaffolded and nothing was drafted: the check runs
+        # before `register_strategy_design()` touches disk or the DB.
+        assert not (workspace_root / "design-launcher-bound-01").exists()
+        check_conn = db.connect(rtb_db_path)
+        try:
+            assert check_conn.execute("SELECT COUNT(*) FROM strategy_designs").fetchone()[0] == 0
+        finally:
+            check_conn.close()
+
+    def test_register_strategy_design_accepts_the_bound_campaign(
+        self, fake_mt5, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The other direction. Without it, a binding check that refused
+        EVERYTHING would pass the test above -- and a refusal that fires
+        on healthy input is an outage, not caution."""
+        cfg = _terminal_config(
+            Mode.RESEARCH, "research_01", path="C:/MT5/Research-01/terminal64.exe", installed=True
+        )
+        _patch_registry(monkeypatch, _registry(cfg))
+        setup_conn = db.connect(rtb_db_path)
+        bound = CampaignRepository(setup_conn).get(_LAUNCHER_CAMPAIGN_ID)
+        setup_conn.close()
+        argv = _research_argv(db_path=rtb_db_path, workspace_root=tmp_path / "generation")
+
+        server, connection = mcp_main._bootstrap(argv, mt5_api_factory=lambda: fake_mt5)
+        try:
+            payload = _result_payload(
+                server.dispatch(
+                    "register_strategy_design",
+                    {
+                        "design": json.loads(
+                            _structured_design(strategy_id="launcher-bound-ok-01").model_dump_json()
+                        ),
+                        "design_id": "design-launcher-bound-ok-01",
+                        "campaign_id": bound.id,
+                    },
+                )
+            )
+        finally:
+            connection.disconnect()
+
+        assert payload["status"] == "DRAFTED"
+
+    def test_freeze_and_mint_refuses_another_campaign_and_mints_nothing(
+        self, fake_mt5, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The freeze-side half. `rtb.flow.minting` independently refuses
+        a design whose stored campaign differs from the mint campaign, so
+        this is defence in depth rather than the load-bearing check --
+        what it adds is refusing BEFORE a diagnostic backtest is spent,
+        and refusing a design that reached another campaign by any path
+        this adapter cannot see."""
+        cfg = _terminal_config(
+            Mode.RESEARCH, "research_01", path="C:/MT5/Research-01/terminal64.exe", installed=True
+        )
+        _patch_registry(monkeypatch, _registry(cfg))
+        setup_conn = db.connect(rtb_db_path)
+        other = _make_campaign(setup_conn, campaign_id="camp_launcher_other_mint")
+        _register_and_author(
+            setup_conn,
+            tmp_path,
+            design=_structured_design(strategy_id="launcher-bound-mint-01"),
+            design_id="design-launcher-bound-mint-01",
+            campaign=CampaignRepository(setup_conn).get(_LAUNCHER_CAMPAIGN_ID),
+        )
+        setup_conn.close()
+        argv = _research_argv(db_path=rtb_db_path, workspace_root=tmp_path / "generation")
+
+        server, connection = mcp_main._bootstrap(argv, mt5_api_factory=lambda: fake_mt5)
+        try:
+            payload = _result_payload(
+                server.dispatch(
+                    "freeze_and_mint",
+                    {
+                        "design_id": "design-launcher-bound-mint-01",
+                        "campaign_id": other.campaign_id,
+                        "candidate_id": "cand-launcher-bound-mint-01",
+                        "generation": 0,
+                        "complexity_score": 1.0,
+                    },
+                )
+            )
+        finally:
+            connection.disconnect()
+
+        assert payload["status"] == "error"
+        assert payload["error"] == "CampaignBindingError"
+        check_conn = db.connect(rtb_db_path)
+        try:
+            assert check_conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0] == 0
+        finally:
+            check_conn.close()
+
+
+# ---------------------------------------------------------------------------
 # R6/R2 dispatch-level: the usage seam refuses honestly, and every other
 # authoring/verify tool stays fully operational (tasks 5.6, 5.7)
 # ---------------------------------------------------------------------------
@@ -1376,7 +1821,7 @@ class TestResearchModeDoesNotConnectAtBootstrap:
 def _make_campaign(
     conn: sqlite3.Connection,
     *,
-    campaign_id: str = "camp_launcher",
+    campaign_id: str = _LAUNCHER_CAMPAIGN_ID,
     created_at_utc: str = "2020-01-01T00:00:00Z",
 ) -> Campaign:
     """`created_at_utc` is overridable (change `campaign-usage-computation`)
@@ -1400,11 +1845,22 @@ def _make_campaign(
     )
 
 
-def _authoring_context(conn: sqlite3.Connection, tmp_path: Path) -> AuthoringContext:
+def _bind(campaign: Campaign) -> BoundCampaign:
+    """The launcher-side binding, rebuilt from a campaign a test
+    actually created -- the same two fields `_bootstrap()` carries into
+    its contexts."""
+    return BoundCampaign(row_id=campaign.id, public_id=campaign.campaign_id)
+
+
+def _authoring_context(
+    conn: sqlite3.Connection, tmp_path: Path, *, campaign: BoundCampaign = _BOUND_CAMPAIGN
+) -> AuthoringContext:
     workspace = AuthoringWorkspace(
         conn=conn, workspace_root=tmp_path / "generation", kernel_root=DEFAULT_KERNEL_ROOT
     )
-    return AuthoringContext(workspace=workspace, now_fn=lambda: "2020-02-01T00:00:00Z")
+    return AuthoringContext(
+        workspace=workspace, now_fn=lambda: "2020-02-01T00:00:00Z", campaign=campaign
+    )
 
 
 def _default_compile_fn(mq5_path: Path) -> Path:
@@ -1414,7 +1870,11 @@ def _default_compile_fn(mq5_path: Path) -> Path:
 
 
 def _launcher_verification_context(
-    conn: sqlite3.Connection, tmp_path: Path, *, diagnostic_fn=None
+    conn: sqlite3.Connection,
+    tmp_path: Path,
+    *,
+    diagnostic_fn=None,
+    campaign: BoundCampaign = _BOUND_CAMPAIGN,
 ) -> VerificationContext:
     """Builds a REAL `VerificationContext` wired with
     `rtb.campaign.usage.make_usage_fn(conn)` -- the SAME production seam
@@ -1439,6 +1899,7 @@ def _launcher_verification_context(
         deps=deps,
         now_fn=lambda: "2020-02-02T00:00:00Z",
         usage_fn=mcp_main.make_usage_fn(conn),
+        campaign=campaign,
     )
 
 
@@ -1510,8 +1971,15 @@ def _register_and_author(
     design: StrategyDesign,
     design_id: str,
     campaign_created_at_utc: str = "2020-01-01T00:00:00Z",
+    campaign: Campaign | None = None,
 ) -> Campaign:
-    campaign = _make_campaign(conn, created_at_utc=campaign_created_at_utc)
+    """`campaign` lets a caller author against a campaign that ALREADY
+    exists -- the `rtb_db_path` fixture now seeds one, and creating a
+    second with the same public id would collide. When it is given,
+    `campaign_created_at_utc` is unused (the row is not being created
+    here)."""
+    if campaign is None:
+        campaign = _make_campaign(conn, created_at_utc=campaign_created_at_utc)
     workspace = AuthoringWorkspace(
         conn=conn, workspace_root=tmp_path / "generation", kernel_root=DEFAULT_KERNEL_ROOT
     )
@@ -1663,9 +2131,14 @@ class TestFreezeAndMintRealUsage:
         design_id = "design-launcher-unaffected-01"
         campaign = _make_campaign(conn, campaign_id="camp_launcher_unaffected")
         cfg = _terminal_config(Mode.RESEARCH, "research_unaffected_01")
-        actx = _authoring_context(conn, tmp_path)
+        # This test names its campaign explicitly, so the contexts must
+        # be bound to THAT one rather than `_BOUND_CAMPAIGN`'s default.
+        actx = _authoring_context(conn, tmp_path, campaign=_bind(campaign))
         vctx = _launcher_verification_context(
-            conn, tmp_path, diagnostic_fn=lambda ex5_path: _verifying_diagnostic_log()
+            conn,
+            tmp_path,
+            diagnostic_fn=lambda ex5_path: _verifying_diagnostic_log(),
+            campaign=_bind(campaign),
         )
         server = RtbMcpServer(
             cfg, _connected(fake_mt5), authoring_context=actx, verification_context=vctx

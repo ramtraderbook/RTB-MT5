@@ -64,8 +64,16 @@ def build_terminal_not_installed_message(path: str | None) -> str:
     reproduce this exact failure without calling `connect()`, since
     connecting is the cold-start the lazy fix exists to avoid) calls the
     SAME function, so the two message texts are structurally guaranteed
-    to match rather than kept in sync by hand -- see
-    `test_mt5client_connection.py`'s equality pin."""
+    to match rather than kept in sync by hand.
+
+    The equality pin lives with the CALLER that needed the second call
+    site, not with this module: `backend/tests/test_mcp_launcher.py::
+    TestResearchModeDoesNotConnectAtBootstrap::
+    test_uninstalled_research_message_equals_eager_connect_message`.
+    Cited by test NAME as well as file deliberately -- an earlier
+    version of this docstring pointed at
+    `test_mt5client_connection.py`, which has never held such a test,
+    and a file-only citation is exactly what let that go unnoticed."""
     return f"Terminal at path={path!r} is not installed on this machine; refusing to connect."
 
 # The runtime allowlist: the ONLY attribute names `ReadOnlyMT5Proxy`

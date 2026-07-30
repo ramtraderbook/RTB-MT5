@@ -38,6 +38,7 @@ from rtb.flow.models import (
 )
 from rtb.flow.verification import VerificationDeps, VerificationWorkspace
 from rtb.mcp.authoring import AuthoringContext
+from rtb.mcp.campaign_binding import BoundCampaign
 from rtb.mcp.server import RtbMcpServer, VerificationContextMissingError
 from rtb.mcp.verification import VerificationContext
 from rtb.mt5client.connection import MT5Connection
@@ -160,11 +161,34 @@ def _make_campaign(
     )
 
 
-def _authoring_context(conn: sqlite3.Connection, tmp_path: Path) -> AuthoringContext:
+# The campaign every context in this module is BOUND to by default
+# (change `mcp-campaign-bound-window`): `freeze_and_mint` now refuses a
+# `campaign_id` argument that does not name it. Two literals rather than
+# a value threaded from `_make_campaign()`, because every test here opens
+# a FRESH in-memory database and creates at most ONE campaign -- so the
+# row id is always 1. The public id is NOT always the default, though:
+# the two tests that override `_make_campaign(campaign_id=...)` pass
+# their own `campaign=_bind(campaign)`, which is exactly what this
+# default cannot cover.
+_BOUND_CAMPAIGN = BoundCampaign(row_id=1, public_id="camp_mcp_verify")
+
+
+def _bind(campaign: Campaign) -> BoundCampaign:
+    """The launcher-side binding, rebuilt from a campaign a test
+    actually created -- the same two fields
+    `rtb.mcp.__main__._bootstrap()` carries into its contexts."""
+    return BoundCampaign(row_id=campaign.id, public_id=campaign.campaign_id)
+
+
+def _authoring_context(
+    conn: sqlite3.Connection, tmp_path: Path, *, campaign: BoundCampaign = _BOUND_CAMPAIGN
+) -> AuthoringContext:
     workspace = AuthoringWorkspace(
         conn=conn, workspace_root=tmp_path / "generation", kernel_root=DEFAULT_KERNEL_ROOT
     )
-    return AuthoringContext(workspace=workspace, now_fn=lambda: "2020-02-01T00:00:00Z")
+    return AuthoringContext(
+        workspace=workspace, now_fn=lambda: "2020-02-01T00:00:00Z", campaign=campaign
+    )
 
 
 def _usage_fn(
@@ -192,6 +216,7 @@ def _verification_context(
     smoke_fn=None,
     diagnostic_fn=None,
     usage_fn=None,
+    campaign: BoundCampaign = _BOUND_CAMPAIGN,
 ) -> VerificationContext:
     workspace = VerificationWorkspace(
         conn=conn, workspace_root=tmp_path / "generation", kernel_root=DEFAULT_KERNEL_ROOT
@@ -212,6 +237,7 @@ def _verification_context(
         deps=deps,
         now_fn=lambda: "2020-02-02T00:00:00Z",
         usage_fn=usage_fn or _usage_fn,
+        campaign=campaign,
     )
 
 
@@ -708,6 +734,9 @@ class TestDispatchFreezeAndMintMapsCampaignAndStorageErrors:
             tmp_path,
             usage_fn=make_usage_fn(conn),
             diagnostic_fn=lambda ex5_path: _verifying_diagnostic_log(),
+            # This test overrides `_make_campaign(campaign_id=...)`, so
+            # `_BOUND_CAMPAIGN`'s default public id would not match.
+            campaign=_bind(campaign),
         )
         server = RtbMcpServer(
             cfg, _connected(fake_mt5), authoring_context=actx, verification_context=vctx
@@ -761,6 +790,9 @@ class TestDispatchFreezeAndMintMapsCampaignAndStorageErrors:
             tmp_path,
             usage_fn=make_usage_fn(conn),
             diagnostic_fn=lambda ex5_path: _verifying_diagnostic_log(),
+            # This test overrides `_make_campaign(campaign_id=...)`, so
+            # `_BOUND_CAMPAIGN`'s default public id would not match.
+            campaign=_bind(campaign),
         )
         server = RtbMcpServer(
             cfg, _connected(fake_mt5), authoring_context=actx, verification_context=vctx
@@ -804,7 +836,12 @@ class TestDispatchFreezeAndMintMapsCampaignAndStorageErrors:
                 "freeze_and_mint",
                 {
                     "design_id": "design-reload-lost",
-                    "campaign_id": "campaign-reload-lost",
+                    # The bound campaign, not an arbitrary id: this
+                    # test is about a StorageError from the delegated
+                    # call being normalized rather than mislabelled a
+                    # missing argument, which it can only reach once
+                    # the binding check has passed.
+                    "campaign_id": _BOUND_CAMPAIGN.public_id,
                     "candidate_id": "candidate-reload-lost",
                     "generation": 1,
                     "complexity_score": 1.0,
@@ -892,7 +929,13 @@ class TestVerificationBoundaryFailureNormalization:
                 "freeze_and_mint",
                 {
                     "design_id": "x",
-                    "campaign_id": "x",
+                    # Must name `_BOUND_CAMPAIGN` (change
+                    # `mcp-campaign-bound-window`); it used to be an
+                    # arbitrary "x". This case normalizes a failure
+                    # raised by the DELEGATED call, so it has to get
+                    # past the binding check first -- otherwise it
+                    # would quietly start testing the binding refusal.
+                    "campaign_id": _BOUND_CAMPAIGN.public_id,
                     "candidate_id": "x",
                     "generation": 1,
                     "complexity_score": 1.0,
@@ -1057,3 +1100,89 @@ class TestBacktestEnvironmentFaultsReachTheOperatorAsTheirOwnType:
 
         assert payload["status"] == "error"
         assert payload["error"] == "BacktestError"
+
+
+class TestFreezeAndMintCampaignBinding:
+    """Change `mcp-campaign-bound-window`: `freeze_and_mint` refuses a
+    `campaign_id` that does not name the campaign the server was launched
+    with, BEFORE the delegated call spends a diagnostic backtest."""
+
+    def test_wrong_public_campaign_id_is_refused_without_calling_the_delegate(
+        self,
+        fake_mt5,
+        conn: sqlite3.Connection,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        def _must_not_run(*args: object, **kwargs: object) -> object:
+            raise AssertionError("freeze_and_mint must not be reached on a binding mismatch")
+
+        monkeypatch.setattr(mcp_verification_module, "freeze_and_mint", _must_not_run)
+        server = _research_server(fake_mt5, conn, tmp_path, terminal_id="binding-wrong-campaign")
+
+        payload = _result_payload(
+            server.dispatch(
+                "freeze_and_mint",
+                {
+                    "design_id": "x",
+                    "campaign_id": "some-other-campaign",
+                    "candidate_id": "x",
+                    "generation": 1,
+                    "complexity_score": 1.0,
+                },
+            )
+        )
+
+        assert payload["status"] == "error"
+        assert payload["error"] == "CampaignBindingError"
+        assert _BOUND_CAMPAIGN.public_id in payload["message"]
+
+    def test_non_string_campaign_id_is_refused_not_stringified(
+        self,
+        fake_mt5,
+        conn: sqlite3.Connection,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        def _must_not_run(*args: object, **kwargs: object) -> object:
+            raise AssertionError("freeze_and_mint must not be reached on a binding mismatch")
+
+        monkeypatch.setattr(mcp_verification_module, "freeze_and_mint", _must_not_run)
+        server = _research_server(fake_mt5, conn, tmp_path, terminal_id="binding-nonstring")
+
+        payload = _result_payload(
+            server.dispatch(
+                "freeze_and_mint",
+                {
+                    "design_id": "x",
+                    "campaign_id": 1,
+                    "candidate_id": "x",
+                    "generation": 1,
+                    "complexity_score": 1.0,
+                },
+            )
+        )
+
+        assert payload["status"] == "error"
+        assert payload["error"] == "CampaignBindingError"
+        assert "int" in payload["message"]
+
+    def test_absent_campaign_id_is_still_a_missing_argument_not_a_binding_refusal(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        server = _research_server(fake_mt5, conn, tmp_path, terminal_id="binding-absent-freeze")
+
+        payload = _result_payload(
+            server.dispatch(
+                "freeze_and_mint",
+                {
+                    "design_id": "x",
+                    "candidate_id": "x",
+                    "generation": 1,
+                    "complexity_score": 1.0,
+                },
+            )
+        )
+
+        assert payload["error"] == "MissingArgumentError"
+        assert "campaign_id" in payload["message"]

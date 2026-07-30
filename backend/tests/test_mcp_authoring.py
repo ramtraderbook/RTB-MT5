@@ -27,6 +27,7 @@ from rtb.flow.authoring import AuthoringWorkspace
 from rtb.flow.generation import DEFAULT_KERNEL_ROOT
 from rtb.flow.verification import VerificationDeps, VerificationWorkspace
 from rtb.mcp.authoring import AuthoringContext
+from rtb.mcp.campaign_binding import BoundCampaign
 from rtb.mcp.server import AuthoringContextMissingError, RtbMcpServer
 from rtb.mcp.verification import VerificationContext
 from rtb.mt5client.connection import MT5Connection
@@ -122,18 +123,35 @@ def _make_campaign(conn: sqlite3.Connection, *, campaign_id: str = "camp_mcp_aut
     )
 
 
-def _authoring_context(conn: sqlite3.Connection, tmp_path: Path) -> AuthoringContext:
+# The campaign every context in this module is BOUND to (change
+# `mcp-campaign-bound-window`): `register_strategy_design` now refuses a
+# `campaign_id` argument that does not name it. Two literals rather than
+# a value threaded from `_make_campaign()`, because every test here opens
+# a FRESH in-memory database and creates at most ONE campaign through
+# that helper -- so the row id is always 1 and the public id is always
+# its default. A test that ever creates a second campaign, or overrides
+# `campaign_id`, MUST pass its own `campaign=` rather than rely on this.
+_BOUND_CAMPAIGN = BoundCampaign(row_id=1, public_id="camp_mcp_authoring")
+
+
+def _authoring_context(
+    conn: sqlite3.Connection, tmp_path: Path, *, campaign: BoundCampaign = _BOUND_CAMPAIGN
+) -> AuthoringContext:
     workspace = AuthoringWorkspace(
         conn=conn, workspace_root=tmp_path / "generation", kernel_root=DEFAULT_KERNEL_ROOT
     )
-    return AuthoringContext(workspace=workspace, now_fn=lambda: "2020-02-01T00:00:00Z")
+    return AuthoringContext(
+        workspace=workspace, now_fn=lambda: "2020-02-01T00:00:00Z", campaign=campaign
+    )
 
 
 def _unused_verify_fn(*args: object, **kwargs: object) -> object:
     raise NotImplementedError("not exercised by these authoring-focused tests")
 
 
-def _verification_context(conn: sqlite3.Connection, tmp_path: Path) -> VerificationContext:
+def _verification_context(
+    conn: sqlite3.Connection, tmp_path: Path, *, campaign: BoundCampaign = _BOUND_CAMPAIGN
+) -> VerificationContext:
     """A minimal, unused-unless-invoked `VerificationContext` -- change
     `rtb-flow-generation-front`, Slice 4b-ii: every `research`-mode
     `RtbMcpServer` construction in this file now ALSO requires one, since
@@ -153,6 +171,7 @@ def _verification_context(conn: sqlite3.Connection, tmp_path: Path) -> Verificat
         workspace=workspace,
         deps=deps,
         now_fn=lambda: "2020-02-01T00:00:00Z",
+        campaign=campaign,
         usage_fn=lambda campaign, design, inputs: CampaignUsage(
             candidate_count=1,
             generation=inputs.generation,
@@ -448,7 +467,11 @@ class TestNoRawExceptionCrossesTheBoundary:
         workspace = AuthoringWorkspace(
             conn=conn, workspace_root=workspace_root, kernel_root=DEFAULT_KERNEL_ROOT
         )
-        ctx = AuthoringContext(workspace=workspace, now_fn=lambda: "2020-02-01T00:00:00Z")
+        ctx = AuthoringContext(
+            workspace=workspace,
+            now_fn=lambda: "2020-02-01T00:00:00Z",
+            campaign=_BOUND_CAMPAIGN,
+        )
         vctx = _verification_context(conn, tmp_path)
         cfg = _terminal_config(Mode.RESEARCH, "research_authoring_junction_01")
         server = RtbMcpServer(
@@ -533,7 +556,13 @@ class TestAuthoringBoundaryFailureNormalization:
             (
                 "register_strategy_design",
                 "register_strategy_design",
-                {"design": {}, "design_id": "x", "campaign_id": "y"},
+                # `campaign_id` must now name the bound campaign
+                # (`_BOUND_CAMPAIGN.row_id`); it used to be an arbitrary
+                # "y". This case is about NORMALIZING a failure raised by
+                # the delegated call, so it has to get past the binding
+                # check first -- otherwise it would silently start
+                # testing the binding refusal instead.
+                {"design": {}, "design_id": "x", "campaign_id": 1},
             ),
             ("list_project_files", "list_project_files", {"design_id": "x"}),
             ("read_project_file", "read_project_file", {"design_id": "x", "relpath": "x"}),
@@ -804,3 +833,105 @@ class TestAuthoringHandlersNeverTouchMT5Connection:
         server.dispatch("check_prior_attempts", {"design": _design_payload("mcp-spy-01")})
 
         assert spy.call_count == calls_after_connect
+
+
+class TestRegisterStrategyDesignCampaignBinding:
+    """Change `mcp-campaign-bound-window`: `register_strategy_design`
+    refuses a `campaign_id` that does not name the campaign the server
+    was launched with. The end-to-end wiring is pinned in
+    `test_mcp_launcher.py`; these cover the ARGUMENT SHAPES that only the
+    adapter sees."""
+
+    def test_wrong_campaign_row_id_is_refused_before_anything_is_written(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        _make_campaign(conn)
+        server = _research_server(fake_mt5, conn, tmp_path, terminal_id="binding-wrong-id")
+
+        payload = _result_payload(
+            server.dispatch(
+                "register_strategy_design",
+                {
+                    "design": _design_payload("binding-wrong-id"),
+                    "design_id": "binding-wrong-id",
+                    # A row id that is not the bound one. Refused even
+                    # though no campaign row carries it -- the check is
+                    # agreement with the launcher, not existence.
+                    "campaign_id": _BOUND_CAMPAIGN.row_id + 1,
+                },
+            )
+        )
+
+        assert payload["status"] == "error"
+        assert payload["error"] == "CampaignBindingError"
+        assert conn.execute("SELECT COUNT(*) FROM strategy_designs").fetchone()[0] == 0
+        assert not (tmp_path / "generation" / "binding-wrong-id").exists()
+
+    def test_boolean_campaign_id_is_refused_rather_than_treated_as_one(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """`True == 1` in Python, so a caller sending `true` would
+        otherwise bind silently to row id 1 -- which IS the bound row id
+        here, making this the case a naive `!=` comparison would let
+        through."""
+        _make_campaign(conn)
+        server = _research_server(fake_mt5, conn, tmp_path, terminal_id="binding-bool")
+
+        payload = _result_payload(
+            server.dispatch(
+                "register_strategy_design",
+                {
+                    "design": _design_payload("binding-bool"),
+                    "design_id": "binding-bool",
+                    "campaign_id": True,
+                },
+            )
+        )
+
+        assert payload["status"] == "error"
+        assert payload["error"] == "CampaignBindingError"
+        assert "bool" in payload["message"]
+        assert conn.execute("SELECT COUNT(*) FROM strategy_designs").fetchone()[0] == 0
+
+    def test_stringified_row_id_is_refused_not_coerced(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """The tool's schema declares `integer`. Coercing "1" to 1 would
+        mean this check quietly accepting a shape the schema does not
+        allow, so it refuses instead."""
+        _make_campaign(conn)
+        server = _research_server(fake_mt5, conn, tmp_path, terminal_id="binding-str")
+
+        payload = _result_payload(
+            server.dispatch(
+                "register_strategy_design",
+                {
+                    "design": _design_payload("binding-str"),
+                    "design_id": "binding-str",
+                    "campaign_id": str(_BOUND_CAMPAIGN.row_id),
+                },
+            )
+        )
+
+        assert payload["status"] == "error"
+        assert payload["error"] == "CampaignBindingError"
+        assert conn.execute("SELECT COUNT(*) FROM strategy_designs").fetchone()[0] == 0
+
+    def test_absent_campaign_id_is_still_a_missing_argument_not_a_binding_refusal(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """The binding check reads `arguments["campaign_id"]`, so an
+        ABSENT argument must keep landing on the pre-existing
+        missing-argument path rather than being relabelled."""
+        _make_campaign(conn)
+        server = _research_server(fake_mt5, conn, tmp_path, terminal_id="binding-absent")
+
+        payload = _result_payload(
+            server.dispatch(
+                "register_strategy_design",
+                {"design": _design_payload("binding-absent"), "design_id": "binding-absent"},
+            )
+        )
+
+        assert payload["error"] == "MissingArgumentError"
+        assert "campaign_id" in payload["message"]

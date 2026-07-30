@@ -448,13 +448,25 @@ def _seed_campaign(db_path: Path, *, campaign_id: str) -> Campaign:
         conn.close()
 
 
-def _mcp_argv(*, db_path: Path, workspace_root: Path) -> list[str]:
+def _mcp_argv(*, db_path: Path, workspace_root: Path, campaign_id: str) -> list[str]:
     """The real `python -m rtb.mcp` research invocation, every flag
-    supplied exactly as an operator must supply them."""
+    supplied exactly as an operator must supply them.
+
+    `--campaign-id` is REQUIRED for `research` since change
+    `mcp-campaign-bound-window`, and it is not decoration here: the
+    launcher resolves it against `--db`, refuses to serve unless the
+    2024-01-01..2024-01-02 evidence window is disjoint from that
+    campaign's out-of-sample period (`_make_campaign()` puts the OOS at
+    2021-06-01..2022-01-01, so it is), and binds every campaign-carrying
+    tool argument to it. These walks therefore also prove the binding
+    agrees end-to-end with the `campaign_id` values
+    `_walk_authoring_to_mint()` passes to `register_strategy_design`
+    (the row id) and `freeze_and_mint` (the public id)."""
     return [
         "--terminal-id", "research_01",
         "--db", str(db_path),
         "--registry", "unused.yaml",
+        "--campaign-id", campaign_id,
         "--symbol", _SYMBOL,
         "--period", _PERIOD,
         "--from-date", "2024-01-01",
@@ -466,7 +478,12 @@ def _mcp_argv(*, db_path: Path, workspace_root: Path) -> list[str]:
 
 
 def _bootstrap_research_server(
-    monkeypatch: pytest.MonkeyPatch, *, db_path: Path, workspace_root: Path, fake_mt5
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    db_path: Path,
+    workspace_root: Path,
+    fake_mt5,
+    campaign_id: str,
 ):
     """Compose the server through the REAL `_bootstrap()`. The only
     substitutions are the three adapter FACTORIES (each of which would
@@ -489,7 +506,7 @@ def _bootstrap_research_server(
         lambda *a, **k: (lambda ex5_path: _verifying_diagnostic_log()),
     )
     return mcp_main._bootstrap(
-        _mcp_argv(db_path=db_path, workspace_root=workspace_root),
+        _mcp_argv(db_path=db_path, workspace_root=workspace_root, campaign_id=campaign_id),
         mt5_api_factory=lambda: fake_mt5,
     )
 
@@ -600,7 +617,11 @@ class TestStageOneAuthoringThroughMint:
         workspace_root = tmp_path / "generation"
 
         server, connection = _bootstrap_research_server(
-            monkeypatch, db_path=rtb_db_path, workspace_root=workspace_root, fake_mt5=fake_mt5
+            monkeypatch,
+            db_path=rtb_db_path,
+            workspace_root=workspace_root,
+            fake_mt5=fake_mt5,
+            campaign_id=campaign.campaign_id,
         )
         try:
             results = _walk_authoring_to_mint(
@@ -732,7 +753,11 @@ class TestTheWholeProductionPath:
 
         # --- Stage 1: the real MCP server, through dispatch ------------
         server, connection = _bootstrap_research_server(
-            monkeypatch, db_path=rtb_db_path, workspace_root=workspace_root, fake_mt5=fake_mt5
+            monkeypatch,
+            db_path=rtb_db_path,
+            workspace_root=workspace_root,
+            fake_mt5=fake_mt5,
+            campaign_id=campaign.campaign_id,
         )
         try:
             mint = _walk_authoring_to_mint(
@@ -796,7 +821,11 @@ class TestTheWholeProductionPath:
         workspace_root = tmp_path / "generation"
 
         server, connection = _bootstrap_research_server(
-            monkeypatch, db_path=rtb_db_path, workspace_root=workspace_root, fake_mt5=fake_mt5
+            monkeypatch,
+            db_path=rtb_db_path,
+            workspace_root=workspace_root,
+            fake_mt5=fake_mt5,
+            campaign_id=campaign.campaign_id,
         )
         try:
             mint = _walk_authoring_to_mint(
@@ -852,7 +881,11 @@ class TestNoRegisteredToolIsStructurallyUnreachable:
         workspace_root = tmp_path / "generation"
 
         server, connection = _bootstrap_research_server(
-            monkeypatch, db_path=rtb_db_path, workspace_root=workspace_root, fake_mt5=fake_mt5
+            monkeypatch,
+            db_path=rtb_db_path,
+            workspace_root=workspace_root,
+            fake_mt5=fake_mt5,
+            campaign_id=campaign.campaign_id,
         )
         try:
             results = _walk_authoring_to_mint(
@@ -912,6 +945,7 @@ class TestResearchBootstrapOpensNoMt5Session:
             db_path=rtb_db_path,
             workspace_root=tmp_path / "generation",
             fake_mt5=fake_mt5,
+            campaign_id=campaign.campaign_id,
         )
         try:
             assert fake_mt5.initialize_calls == []
@@ -968,6 +1002,7 @@ class TestMintSatisfiesTheApprovalGatePreconditionAtMintTime:
             db_path=rtb_db_path,
             workspace_root=tmp_path / "generation",
             fake_mt5=fake_mt5,
+            campaign_id=campaign.campaign_id,
         )
         try:
             results = _walk_authoring_to_mint(

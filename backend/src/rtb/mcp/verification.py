@@ -44,6 +44,17 @@ campaign, or one already at its limits). Mapped via the SAME
 `_error_result()` helper every other caught type uses, so the structured
 shape is identical.
 
+`_make_freeze_and_mint_handler` ALSO enforces the launcher's campaign
+binding (change `mcp-campaign-bound-window`): the supplied
+`campaign_id` MUST name `ctx.campaign`, the single campaign
+`python -m rtb.mcp --campaign-id` resolved at startup and validated the
+`--from-date`/`--to-date` evidence window against. The check runs
+BEFORE the delegated call, so a mismatch spends no backtest and mints
+nothing, and `rtb.mcp.campaign_binding.CampaignBindingError` gets its
+OWN `except` clause rather than riding an unrelated one -- see that
+module's docstring for why the startup window check is worth nothing
+without it.
+
 Nothing in this module issues an MT5 trade-mutation call; the whole-tree
 structural source scan
 (`backend/tests/test_permissions.py::TestNoTradeCapabilityExists`)
@@ -73,6 +84,7 @@ from rtb.flow.verification import (
     verify_smoke,
     verify_static,
 )
+from rtb.mcp.campaign_binding import BoundCampaign, CampaignBindingError
 from rtb.mcp.sqlite_errors import is_expected_sqlite_error
 from rtb.mt5client.connection import MT5Connection
 from rtb.storage.campaigns import Campaign
@@ -106,12 +118,24 @@ class VerificationContext:
     """The MCP composition-root context for the verify/mint capabilities:
     the pure `VerificationWorkspace` + `VerificationDeps` plus the wall
     clock (`now_fn`) and the freeze-only usage seam (`usage_fn`) --
-    the ONLY two effects this slice introduces at the adapter boundary."""
+    the ONLY two effects this slice introduces at the adapter boundary.
+
+    `campaign` (change `mcp-campaign-bound-window`) is the ONE campaign
+    `freeze_and_mint` may mint into -- resolved by the launcher from its
+    REQUIRED `--campaign-id` flag, which is also what the
+    `--from-date`/`--to-date` window driving `deps.smoke_fn` /
+    `deps.diagnostic_backtest_fn` was validated against. REQUIRED rather
+    than defaulted, for the same reason as `AuthoringContext.campaign`:
+    an optional binding is a binding a future composition root can
+    silently forget, leaving the check present but inert. The four
+    VERIFY tools take no `campaign_id` argument at all, so nothing in
+    this field's presence changes their behaviour."""
 
     workspace: VerificationWorkspace
     deps: VerificationDeps
     now_fn: Callable[[], str]
     usage_fn: Callable[[Campaign, StrategyDesign, CampaignUsageInputs], CampaignUsage]
+    campaign: BoundCampaign
 
 
 def _text_result(payload: object) -> list[types.TextContent]:
@@ -240,6 +264,16 @@ def _make_freeze_and_mint_handler(ctx: VerificationContext) -> _VerificationTool
     ) -> list[types.TextContent]:
         del connection
         try:
+            # Agreement check FIRST, before `freeze_and_mint()` runs a
+            # single thing -- that call re-compiles nothing but DOES run
+            # a fresh diagnostic backtest and, on success, writes a
+            # `candidates` row through the sole sanctioned writer. A
+            # mismatch caught afterwards would already have spent the
+            # backtest and possibly minted into the wrong campaign.
+            # Reading `arguments["campaign_id"]` here keeps a genuinely
+            # ABSENT argument on the existing `KeyError` ->
+            # "missing required argument" path.
+            ctx.campaign.require_public_id(arguments["campaign_id"])
             result = freeze_and_mint(
                 ctx.workspace,
                 ctx.deps,
@@ -253,6 +287,8 @@ def _make_freeze_and_mint_handler(ctx: VerificationContext) -> _VerificationTool
             )
         except KeyError as exc:
             return _missing_argument_result(exc)
+        except CampaignBindingError as exc:
+            return _error_result(exc)
         except (FlowError, ValidationError) as exc:
             return _error_result(exc)
         except (CampaignError, StorageError) as exc:
@@ -326,15 +362,23 @@ _FREEZE_AND_MINT_TOOL = types.Tool(
         "Authoritatively re-validate a DRAFTED design's currently-authored entry/exit logic "
         "(a fresh static check plus a fresh diagnostic-mode research backtest -- never trusts "
         "a prior run_static_checks/run_semantic call), then mint a GENERATED candidate via the "
-        "sole sanctioned candidate writer. Any rejection mints nothing and leaves the design "
-        "DRAFTED. NON-TRADE: writes a candidates row via the golden-hardened state machine, "
-        "never a terminal/order-mutation surface."
+        "sole sanctioned candidate writer. campaign_id MUST be the campaign this server was "
+        "launched against (--campaign-id); any other campaign is refused. Any rejection mints "
+        "nothing and leaves the design DRAFTED. NON-TRADE: writes a candidates row via the "
+        "golden-hardened state machine, never a terminal/order-mutation surface."
     ),
     inputSchema={
         "type": "object",
         "properties": {
             "design_id": {"type": "string"},
-            "campaign_id": {"type": "string"},
+            "campaign_id": {
+                "type": "string",
+                "description": (
+                    "The campaign's PUBLIC text id. MUST name the campaign this server was "
+                    "launched with (--campaign-id) -- the campaign whose out-of-sample "
+                    "period the server's evidence window was validated against."
+                ),
+            },
             "candidate_id": {"type": "string"},
             "generation": {"type": "integer"},
             "complexity_score": {"type": "number"},

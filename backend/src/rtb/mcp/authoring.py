@@ -59,6 +59,7 @@ from rtb.flow.authoring import (
     write_project_file,
 )
 from rtb.flow.errors import FlowError
+from rtb.mcp.campaign_binding import BoundCampaign, CampaignBindingError
 from rtb.mcp.sqlite_errors import is_expected_sqlite_error
 from rtb.mt5client.connection import MT5Connection
 from rtb.storage.errors import StorageError
@@ -86,10 +87,22 @@ class AuthoringContext:
     """The MCP composition-root context for the authoring capability:
     the pure `AuthoringWorkspace` plus an injected wall-clock callable.
     `now_fn` is the ONLY clock this slice introduces -- a fixed fake in
-    tests, `datetime.now(UTC).isoformat()`-shaped in production."""
+    tests, `datetime.now(UTC).isoformat()`-shaped in production.
+
+    `campaign` (change `mcp-campaign-bound-window`) is the ONE campaign
+    this server may register designs into -- resolved by the launcher
+    from its REQUIRED `--campaign-id` flag, which is also what its
+    `--from-date`/`--to-date` evidence window was validated against.
+    REQUIRED, not defaulted: a `BoundCampaign | None = None` field would
+    let a future composition root silently omit the binding and vacate
+    the check, which is exactly the "guard that quietly stops guarding"
+    shape this repository keeps having to close. Making it required
+    forces every construction site to state the campaign explicitly, so
+    the compiler (and every test) surfaces an omission immediately."""
 
     workspace: AuthoringWorkspace
     now_fn: Callable[[], str]
+    campaign: BoundCampaign
 
 
 def _text_result(payload: object) -> list[types.TextContent]:
@@ -140,6 +153,15 @@ def _make_register_handler(ctx: AuthoringContext) -> _AuthoringToolHandler:
     ) -> list[types.TextContent]:
         del connection  # authoring handlers never touch the MT5 connection
         try:
+            # Agreement check FIRST, before the delegated call runs --
+            # `register_strategy_design()` scaffolds a workspace on disk
+            # and drafts a write-once row, so a mismatch caught after it
+            # would already have left both behind. Reading
+            # `arguments["campaign_id"]` here also keeps a genuinely
+            # ABSENT argument on the existing `KeyError` ->
+            # "missing required argument" path rather than turning it
+            # into a binding refusal.
+            ctx.campaign.require_row_id(arguments["campaign_id"])
             result = register_strategy_design(
                 ctx.workspace,
                 design=arguments["design"],
@@ -149,6 +171,8 @@ def _make_register_handler(ctx: AuthoringContext) -> _AuthoringToolHandler:
             )
         except KeyError as exc:
             return _missing_argument_result(exc)
+        except CampaignBindingError as exc:
+            return _error_result(exc)
         except (FlowError, ValidationError) as exc:
             return _error_result(exc)
         except (OSError, UnicodeError, ValueError, TypeError, AttributeError) as exc:
@@ -245,15 +269,23 @@ _REGISTER_TOOL = types.Tool(
         "Register a new strategy design's authoring workspace: validates the design's "
         "structured entry/exit intent, scaffolds a per-design MQL5 project workspace with "
         "the audited kernel copied and hash-pinned, and drafts the design's durable "
-        "identity row. NON-TRADE: writes are confined to a per-design generation workspace, "
-        "never a terminal/order-mutation surface."
+        "identity row. campaign_id MUST be the campaign this server was launched against "
+        "(--campaign-id); any other campaign is refused. NON-TRADE: writes are confined to "
+        "a per-design generation workspace, never a terminal/order-mutation surface."
     ),
     inputSchema={
         "type": "object",
         "properties": {
             "design": {"type": "object", "description": "A StrategyDesign JSON object."},
             "design_id": {"type": "string"},
-            "campaign_id": {"type": "integer"},
+            "campaign_id": {
+                "type": "integer",
+                "description": (
+                    "The campaign's INTEGER row id. MUST name the campaign this server "
+                    "was launched with (--campaign-id) -- the campaign whose out-of-sample "
+                    "period the server's evidence window was validated against."
+                ),
+            },
         },
         "required": ["design", "design_id", "campaign_id"],
     },

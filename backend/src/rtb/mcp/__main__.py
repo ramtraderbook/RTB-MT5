@@ -91,7 +91,9 @@ Decision 5 -- startup order is read-only-refusals-first,
 side-effects-last (see `_bootstrap()`): DB preflight (read-only, never
 creates a file) -> registry load -> terminal resolve -> cross-flag
 validation -> [research only] launch-guard `approve()` (before ANY
-filesystem side effect) -> [research only] kernel_root existence check
+filesystem side effect) -> [research only] `--campaign-id` resolution
+(read-only) + evidence-window vs OOS validation (steps 6a/6b, see
+Decision 9) -> [research only] kernel_root existence check
 (never created) + workspace_root creation (`parents=True`, announced on
 stderr -- `backend/var/` is gitignored, so the default is absent on a
 fresh clone) -> [research only] adapter construction, THEN `db.connect()`
@@ -103,6 +105,18 @@ Follow-up round, finding W1: `db.connect()` used to run unconditionally
 for both modes; it is now `research`-only, because `audit_readonly`'s
 server never references the resulting connection at all (see
 `_connect_db_or_exit`'s own docstring).
+
+The two campaign steps are numbered 6a/6b, INSERTED between the existing
+steps 6 and 7 rather than renumbering everything after them. That is not
+cosmetic: the archived `design.md` Decision 5 list is a fixed external
+reference, and half a dozen helper docstrings in this file cite it by
+step NUMBER (`_preflight_db_path` step 2, `_approve_or_exit` step 6,
+`_resolve_research_roots` step 7, `_connect_db_or_exit` step 9,
+`_build_connection_or_exit` step 11, `_serve` step 12). Renumbering
+would silently invalidate every one of those citations at once -- this
+repository has a documented history of leaving exactly one of several
+ordering references stale, and lettering the insertion makes that
+impossible here.
 
 Decision 8 -- the MT5 IPC connection is LAZY for `research` mode only
 (end-to-end audit finding: "the research-mode MCP server cold-starts the
@@ -190,6 +204,67 @@ only ever ran at bootstrap, before the async serving loop even existed.
 System B's MCP audit tool. Real campaign-usage computation from the DB
 -- formerly listed here as this module's own disclosed follow-up -- is
 now DONE (Decision 1 above).
+
+Decision 9 -- the evidence window is BOUND TO A CAMPAIGN (change
+`mcp-campaign-bound-window`). `--symbol`/`--period`/`--from-date`/
+`--to-date` used to be free CLI arguments: this launcher read no
+campaign at all, and structurally could not, because the only
+`campaign_id` it ever saw arrived per-call as a tool argument. Nothing
+therefore stopped an operator pointing the design-iteration loop's
+evidence window at the campaign's own out-of-sample period, so every
+`run_smoke`/`run_semantic` iteration would show OOS behaviour to
+whoever is authoring the strategy, before the campaign's single
+sanctioned OOS look was spent. The write-once OOS lock is no defence:
+it protects the `oos_results` ROW, not the information reaching the
+author, and no persisted metric is falsified -- which is precisely why
+nothing downstream could ever detect it.
+
+`research` now REQUIRES `--campaign-id` (`audit_readonly` REFUSES it,
+like every other research-only flag -- see `_RESEARCH_REQUIRED_FLAGS`'
+own comment), and two startup refusals follow from it:
+
+- `_resolve_campaign_or_exit()` (step 6a) resolves it against `--db`
+  over a READ-ONLY connection; an unknown campaign is refused.
+- `_validate_evidence_window_or_exit()` (step 6b) refuses a window that
+  OVERLAPS `[oos_start_utc, oos_end_utc]`. Disjointness, not
+  containment in the in-sample period -- that function's own docstring
+  carries the reasoning, the boundary conventions, and what the guard
+  explicitly does NOT claim.
+
+Neither refusal is worth anything alone, because the campaign a tool
+call writes into is still a per-call argument. So the resolved
+campaign's two immutable identity values travel into `AuthoringContext`
+and `VerificationContext` as a `BoundCampaign`, and
+`register_strategy_design`/`freeze_and_mint` refuse any `campaign_id`
+that names a different campaign (`rtb.mcp.campaign_binding`). It is not
+possible to bind this server to one campaign and mint into another.
+
+Scope, stated so this is not read as more than it is: the four VERIFY
+tools carry no `campaign_id` and are unchanged; no `Capability` is
+added; `audit_readonly`'s surface is untouched; and the guard says
+nothing about whether the bound campaign is ACTIVE or within limits --
+those checks already live downstream in `rtb.flow.minting` and are not
+duplicated here.
+
+RESIDUAL, disclosed rather than left implicit (Judgment Day round 1).
+The window is checked against the BOUND campaign only, and the
+iteration-loop tools (`write_project_file`, `compile_project`,
+`run_static_checks`, `run_smoke`, `run_semantic`) are keyed by
+`design_id` alone -- none of them verifies that the design's own stored
+campaign row is the bound one. So a server bound to campaign A, with a
+window that is lawfully disjoint from A's out-of-sample period but
+happens to overlap campaign B's, can still run diagnostic backtests over
+a design registered under B and show B's out-of-sample behaviour to the
+iteration loop. Minting into B still requires a separate B-bound
+relaunch, which the binding above refuses to combine with A.
+
+That residual is PRE-EXISTING and strictly narrower than what it
+replaces -- before this change the window was bound to no campaign at
+all -- so this is a narrowing, not a new exposure. It is written down
+because a leakage control that is silent about what it does not cover
+invites the next reader to assume it covers everything. Closing it means
+resolving each design's own campaign inside the verify tools, which
+widens their contract; that is a separate decision, not a patch.
 """
 
 from __future__ import annotations
@@ -216,6 +291,7 @@ from rtb.flow.errors import GenerationConfigError
 from rtb.flow.generation import DEFAULT_KERNEL_ROOT, DEFAULT_WORKSPACE_ROOT
 from rtb.flow.verification import VerificationDeps, VerificationWorkspace
 from rtb.mcp.authoring import AuthoringContext
+from rtb.mcp.campaign_binding import BoundCampaign
 from rtb.mcp.server import RtbMcpServer
 from rtb.mcp.verification import VerificationContext
 from rtb.mt5client.connection import (
@@ -227,10 +303,26 @@ from rtb.mt5client.connection import (
 from rtb.mt5client.types import TerminalConnectionConfig
 from rtb.registry.loader import TerminalRegistry, load_registry
 from rtb.registry.models import Mode, TerminalConfig
+from rtb.storage.campaigns import Campaign, CampaignRepository
 from rtb.storage.db import connect as db_connect
 from rtb.storage.errors import SchemaDowngradeError, StorageError
 from rtb.tester.errors import GuardRefusal
 from rtb.tester.guard import ApprovedTarget, approve
+
+# The codebase's designated fail-closed parser for the contractually-UTC
+# TEXT timestamps in `campaigns` (`train_start_utc`/`oos_start_utc`/...),
+# IMPORTED rather than copied a third time. `rtb.storage.campaigns.
+# _parse_utc_calendar_date` is a private local duplicate of this exact
+# function, and its own docstring gives the reason: `rtb.storage` is the
+# lowest layer and may not import upward. `rtb.mcp` is a TOP layer with
+# no such constraint -- it already imports `rtb.campaign`, `rtb.flow`,
+# `rtb.storage`, `rtb.registry` and `rtb.tester` -- so duplicating the
+# parse here would add a third copy of a UTC-offset rule that must not
+# drift, buying nothing. Its `FoldWindowError` is never allowed to reach
+# an operator as-is (the name would be misleading here); every call site
+# below converts it into a `SystemExit`.
+from rtb.walkforward.errors import FoldWindowError
+from rtb.walkforward.folds import parse_utc_date
 
 __all__ = ["main"]
 
@@ -249,15 +341,27 @@ _TABLE_NAMES_SQL = (
 )
 
 # CLI flag (display name) -> argparse dest name. `_RESEARCH_REQUIRED_FLAGS`
-# is exactly `--symbol`/`--period`/`--from-date`/`--to-date`/
-# `--min-trades`/`--staging-root` (design.md Decision 4 table) --
+# is exactly `--campaign-id`/`--symbol`/`--period`/`--from-date`/
+# `--to-date`/`--min-trades`/`--staging-root` (design.md Decision 4
+# table, plus `--campaign-id` from change `mcp-campaign-bound-window`) --
 # REQUIRED for `research`, REFUSED for `audit_readonly`.
+#
+# `--campaign-id` joins this tuple rather than getting a bespoke rule of
+# its own, deliberately: that ONE membership gives it BOTH halves of the
+# established discipline at once -- a research invocation without it is
+# refused naming exactly it, and an `audit_readonly` invocation carrying
+# it is REFUSED rather than silently ignored (Decision 4). Ignoring it
+# for audit would be the worse failure: an operator who passed
+# `--campaign-id` to an audit terminal believes that server is bound to
+# a campaign, when `audit_readonly` has no authoring, verify, or mint
+# tool for a campaign binding to mean anything about.
 # `_RESEARCH_ONLY_FLAGS` additionally includes the two OPTIONAL-for-
 # research sentinel flags (`--workspace-root`/`--kernel-root`), which are
 # still refused if an operator passes them to an `audit_readonly`
 # invocation (design.md: "an audit invocation passing ANY research-only
 # flag is REFUSED, not ignored").
 _RESEARCH_REQUIRED_FLAGS: tuple[tuple[str, str], ...] = (
+    ("--campaign-id", "campaign_id"),
     ("--symbol", "symbol"),
     ("--period", "period"),
     ("--from-date", "from_date"),
@@ -316,6 +420,16 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--db", required=True, help="Path to the SQLite database file.")
     parser.add_argument("--registry", required=True, help="Path to config/terminals.yaml.")
+    parser.add_argument(
+        "--campaign-id",
+        default=None,
+        help=(
+            "research-mode only: the PUBLIC campaign id (campaigns.campaign_id) this "
+            "server is bound to. --from-date/--to-date are validated against this "
+            "campaign's out-of-sample period at startup, and every campaign-carrying "
+            "tool argument must name this same campaign."
+        ),
+    )
     parser.add_argument(
         "--symbol",
         default=None,
@@ -541,6 +655,175 @@ def _approve_or_exit(registry: TerminalRegistry, terminal_id: str) -> ApprovedTa
             f"python -m rtb.mcp: launch guard refused terminal {terminal_id!r} ({exc}) -- "
             "refusing to serve; no MT5 connection or server construction was attempted."
         ) from exc
+
+
+def _resolve_campaign_or_exit(db_path: Path, campaign_id: str) -> Campaign:
+    """Resolve `--campaign-id` to its `campaigns` row (design.md
+    Decision 5 step 6a; change `mcp-campaign-bound-window`).
+
+    Opened READ-ONLY, through the SAME `file:...?mode=ro` URI form
+    `_preflight_db_path()` already uses, and NOT through the migrating
+    `_connect_db_or_exit()` further down. That is the whole point of
+    placing this step here: this refusal, and the window refusal that
+    follows it in `_validate_evidence_window_or_exit()`, must both leave
+    the database byte-identical to how this process found it -- no
+    migration, no `journal_mode=WAL` flip -- and both run before
+    `_resolve_research_roots()` creates anything on disk. The read-only
+    OPEN itself adds no failure mode `_preflight_db_path()` has not
+    already exercised on this same file moments earlier; the SELECT does
+    add one, and it is covered below.
+
+    Deliberately does NOT list known campaign ids the way
+    `_resolve_terminal_or_exit()` lists known terminal ids. The registry
+    is a small hand-maintained YAML file where enumerating it is genuine
+    help; `campaigns` is an unbounded operational table, and dumping it
+    into a refusal message would be noise that grows without limit.
+
+    A missing `campaigns` table (a database this project did not create
+    that nonetheless passed preflight) surfaces here as
+    `sqlite3.DatabaseError` and is refused, fail-closed -- never treated
+    as "no such campaign", which would send the operator hunting for a
+    campaign-id typo instead of a wrong `--db`."""
+    uri = f"{db_path.resolve().as_uri()}?mode=ro"
+    try:
+        conn = sqlite3.connect(uri, uri=True)
+        try:
+            campaign = CampaignRepository(conn).get(campaign_id)
+        finally:
+            conn.close()
+    except KeyError as exc:
+        raise SystemExit(
+            f"python -m rtb.mcp: --campaign-id {campaign_id!r} names no campaign in --db "
+            f"'{db_path}' -- refusing to serve. This launcher never creates a campaign; "
+            "create it first (see rtb.storage.campaigns.CampaignRepository.create / the "
+            "web API's campaign endpoint), or point --campaign-id at an existing one."
+        ) from exc
+    except sqlite3.DatabaseError as exc:
+        raise SystemExit(
+            f"python -m rtb.mcp: could not read campaign {campaign_id!r} from --db "
+            f"'{db_path}' ({type(exc).__name__}: {exc}) -- refusing to serve."
+        ) from exc
+    return campaign
+
+
+def _validate_evidence_window_or_exit(
+    campaign: Campaign, *, from_date: date, to_date: date
+) -> None:
+    """Refuse a `--from-date`/`--to-date` evidence window that overlaps
+    `campaign`'s declared out-of-sample period (design.md Decision 5
+    step 6b; change `mcp-campaign-bound-window`).
+
+    THE LEAK THIS CLOSES, precisely. `--from-date`/`--to-date` are bound
+    into `make_real_smoke_fn`/`make_real_diagnostic_fn` at bootstrap and
+    are therefore the window EVERY `run_smoke` / `run_semantic` /
+    `freeze_and_mint` backtest runs over. Nothing used to stop an
+    operator pointing that window at the campaign's own OOS period, so
+    every design-iteration cycle would show OOS behaviour to whoever is
+    authoring the strategy, before the campaign's single sanctioned OOS
+    look was ever spent. The write-once OOS lock does not help: it
+    protects the `oos_results` ROW, and says nothing about information
+    reaching the author. No persisted metric is falsified by the leak --
+    which is exactly why nothing downstream can detect it, and why the
+    refusal has to happen here, at startup.
+
+    THE RULE: the window must be DISJOINT from the campaign's OOS
+    period. It is NOT additionally required to sit inside the in-sample
+    period, and that is a decision, not an oversight:
+
+    - Disjointness is sufficient. The campaign's one OOS evaluation runs
+      over `[oos_start, oos_end]`. A window that never touches those
+      days cannot have shown the author any bar that evaluation will
+      later score, so the OOS look stays unspent.
+    - Containment would be over-strict. A window entirely BEFORE
+      `train_start_utc` or entirely AFTER `oos_end_utc` leaks nothing
+      about the OOS verdict, yet containment would refuse both -- and a
+      refusal that fires on healthy input is an outage, not caution. A
+      longer pre-campaign history for a smoke run, or a recent
+      post-campaign window for a sanity check, are ordinary research
+      moves.
+
+    So a window outside the declared in-sample period is ALLOWED and
+    merely announced on stderr. Stated plainly so nobody later reads
+    this guard as promising more than it does: it does not confine
+    evidence to the in-sample period, and it makes no claim about
+    statistical similarity between a post-OOS window and the OOS period
+    itself. It answers exactly one question -- can this window show the
+    author a bar the campaign's OOS evaluation will also score.
+
+    BOUNDARY CONVENTIONS, both chosen in the fail-closed direction --
+    for an overlap test, a WIDER interval means more refusals, so where
+    a boundary is uncertain the wider reading is the safe one:
+
+    - `--to-date` is treated as INCLUSIVE. MT5's tester `ToDate=` runs
+      through that day, and if it did not, this would have refused a
+      window one day wider than the tester actually runs -- never
+      accepted one narrower.
+    - `oos_end_utc` is likewise treated as INCLUSIVE, widening the OOS
+      side for the same reason.
+    - `oos_start_utc` needs no such choice: the codebase's IS/OOS
+      convention is the half-open `[train_start, oos_start)`
+      (`rtb.walkforward.folds`' pinned post-condition `fold[-1].to_date
+      < oos_date`, and `rtb.storage.campaigns._validate_window`'s
+      allowance of the adjacent `train_end == oos_start` shape), so
+      `oos_start` itself is the FIRST out-of-sample day.
+
+    An inverted window (`from_date > to_date`) is refused first: the
+    overlap test below assumes a non-empty interval, and against an
+    inverted one it would silently answer "no overlap" for windows that
+    are simply nonsense.
+
+    A campaign timestamp this cannot parse as UTC is refused too, never
+    skipped -- `parse_utc_date` fails closed on a non-UTC offset rather
+    than silently taking a local calendar date that could shift the OOS
+    boundary."""
+    if from_date > to_date:
+        raise SystemExit(
+            f"python -m rtb.mcp: --from-date {from_date.isoformat()} is after --to-date "
+            f"{to_date.isoformat()} -- refusing to serve; an inverted evidence window "
+            "cannot be checked against the campaign's out-of-sample period."
+        )
+    try:
+        train_start = parse_utc_date(campaign.train_start_utc)
+        oos_start = parse_utc_date(campaign.oos_start_utc)
+        oos_end = parse_utc_date(campaign.oos_end_utc)
+    except FoldWindowError as exc:
+        raise SystemExit(
+            f"python -m rtb.mcp: campaign {campaign.campaign_id!r} has a window timestamp "
+            f"this launcher cannot read as UTC ({exc}) -- refusing to serve; the evidence "
+            "window cannot be checked against an out-of-sample period that cannot be "
+            "located on the calendar."
+        ) from exc
+    # Closed-interval intersection: [from_date, to_date] meets
+    # [oos_start, oos_end] iff each interval starts no later than the
+    # other one ends.
+    if from_date <= oos_end and to_date >= oos_start:
+        raise SystemExit(
+            f"python -m rtb.mcp: the evidence window --from-date {from_date.isoformat()} "
+            f"--to-date {to_date.isoformat()} overlaps campaign {campaign.campaign_id!r}'s "
+            f"out-of-sample period [{oos_start.isoformat()}, {oos_end.isoformat()}] -- "
+            "refusing to serve. Every run_smoke / run_semantic / freeze_and_mint backtest "
+            "this server runs uses that window, so serving it would show out-of-sample "
+            "behaviour to the design-iteration loop before the campaign's single sanctioned "
+            "out-of-sample look is spent. Choose a window that ends before "
+            f"{oos_start.isoformat()}, or one that starts after {oos_end.isoformat()}."
+        )
+    if from_date < train_start or to_date >= oos_start:
+        # ALLOWED, announced, never refused -- see this function's own
+        # docstring for why containment in the in-sample period is not
+        # required. `to_date >= oos_start` is only reachable here when
+        # the window also starts after `oos_end` (the overlap refusal
+        # above already caught every other case).
+        logger.info(
+            "python -m rtb.mcp: evidence window [%s, %s] lies partly outside campaign %r's "
+            "declared in-sample period [%s, %s) -- allowed (it does not touch the "
+            "out-of-sample period), but the evidence it produces is not drawn from the "
+            "period this campaign declared it would train on.",
+            from_date.isoformat(),
+            to_date.isoformat(),
+            campaign.campaign_id,
+            train_start.isoformat(),
+            oos_start.isoformat(),
+        )
 
 
 def _resolve_research_roots(args: argparse.Namespace) -> tuple[Path, Path]:
@@ -840,7 +1123,10 @@ def _bootstrap(
     argv: list[str] | None, *, mt5_api_factory: Callable[[], MT5API]
 ) -> tuple[RtbMcpServer, MT5Connection]:
     """Everything up to and including MT5 connection construction
-    (design.md Decision 5, steps 1-11) -- every refusal THIS FUNCTION
+    (design.md Decision 5, steps 1-11, plus steps 6a/6b from change
+    `mcp-campaign-bound-window` -- lettered rather than renumbered so
+    every "step N" citation in this file stays accurate; see this
+    module's own Decision 5 note) -- every refusal THIS FUNCTION
     ITSELF can raise fires here, before stdio serving ever starts. That
     is narrower than "every refusal fires here": for `research`, the
     `initialize()`-failure half of the old eager `connect()` refusal is
@@ -868,6 +1154,23 @@ def _bootstrap(
 
     if cfg.mode is Mode.RESEARCH:
         approved = _approve_or_exit(registry, args.terminal_id)
+        # Steps 6a/6b (change `mcp-campaign-bound-window`), placed here
+        # and not later for one reason: both are pure refusals against a
+        # READ-ONLY database read, so they still land inside the
+        # "read-only refusals first, side effects last" half of Decision
+        # 5 -- before `_resolve_research_roots()` creates
+        # `workspace_root` and before `_connect_db_or_exit()` migrates
+        # `--db`. An unknown campaign or an OOS-overlapping evidence
+        # window therefore leaves the filesystem and the database
+        # exactly as this process found them.
+        campaign = _resolve_campaign_or_exit(db_path, args.campaign_id)
+        _validate_evidence_window_or_exit(
+            campaign, from_date=args.from_date, to_date=args.to_date
+        )
+        # Only the two IMMUTABLE identity values travel onward -- never
+        # the `Campaign` row, whose `state` can change under a running
+        # server. See `rtb.mcp.campaign_binding`'s module docstring.
+        bound_campaign = BoundCampaign(row_id=campaign.id, public_id=campaign.campaign_id)
         kernel_root, workspace_root = _resolve_research_roots(args)
         compile_fn, smoke_fn, diagnostic_fn = _build_research_adapters(approved, args)
         # `db_connect()` runs ONLY here (follow-up round, W1) -- an
@@ -882,6 +1185,7 @@ def _bootstrap(
                 conn=conn, workspace_root=workspace_root, kernel_root=kernel_root
             ),
             now_fn=_now_utc_iso,
+            campaign=bound_campaign,
         )
         verification_context = VerificationContext(
             workspace=VerificationWorkspace(
@@ -892,6 +1196,7 @@ def _bootstrap(
             ),
             now_fn=_now_utc_iso,
             usage_fn=make_usage_fn(conn),
+            campaign=bound_campaign,
         )
 
     connection = _build_connection_or_exit(mt5_api_factory, cfg)
