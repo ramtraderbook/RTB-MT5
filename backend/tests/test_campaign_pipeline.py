@@ -1,7 +1,9 @@
 """Unit tests for the `phase-9-compile-smoke-front` boundary writers in
 `rtb.campaign.pipeline`: `record_compile_result()` (`GENERATED ->
 COMPILED` / `CANDIDATE_REJECTED`) and `record_smoke_result()`
-(`COMPILED -> SMOKE_TEST_PASSED` / `CANDIDATE_REJECTED`).
+(`COMPILED -> SMOKE_TEST_PASSED` / `CANDIDATE_REJECTED`), plus
+`record_optimization_rejection()` (`BACKTESTED -> CANDIDATE_REJECTED`
+for a wholly-unprofitable optimization grid).
 
 Mirrors `test_campaign_integration.py`'s own established convention:
 campaign/candidate setup helpers are duplicated locally rather than
@@ -15,13 +17,20 @@ from __future__ import annotations
 import sqlite3
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from rtb.campaign import machine
 from rtb.campaign.limits import CampaignUsage
-from rtb.campaign.pipeline import generate_candidate, record_compile_result, record_smoke_result
+from rtb.campaign.pipeline import (
+    generate_candidate,
+    record_compile_result,
+    record_optimization_rejection,
+    record_smoke_result,
+)
 from rtb.campaign.states import CandidateState
+from rtb.optimization.models import OptimizationPointResult
 from rtb.storage import db
 from rtb.storage.campaigns import Campaign, CampaignRepository, Candidate, TransitionLogRepository
 from rtb.tester.report import BacktestMetrics, BacktestReport, TesterDeal
@@ -372,3 +381,160 @@ class TestRecordSmokeResultPassAndReject:
         log = TransitionLogRepository(conn).list_for_campaign(campaign.id)
         assert log[-1].to_state == "CANDIDATE_REJECTED"
         assert log[-1].reason == "smoke:rejected:trades=0:min=1"
+
+
+def _make_candidate_at_backtested(
+    conn: sqlite3.Connection, *, campaign: Campaign, candidate_id: str
+) -> Candidate:
+    candidate = _make_candidate_at_compiled(conn, campaign=campaign, candidate_id=candidate_id)
+    for state, when in (
+        (CandidateState.SMOKE_TEST_PASSED, "2020-01-05T00:00:00Z"),
+        (CandidateState.BACKTESTED, "2020-01-06T00:00:00Z"),
+    ):
+        candidate = machine.transition(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            target_state=state,
+            now_utc=when,
+            usage=_SAFE_USAGE,
+        )
+    return candidate
+
+
+def _points(
+    n: int = 3, *, net_profit: float = -100.0, max_drawdown: float = 10.0, total_trades: int = 40
+) -> tuple[OptimizationPointResult, ...]:
+    return tuple(
+        OptimizationPointResult(
+            index=index,
+            offsets={"period": index - 1},
+            net_profit=net_profit,
+            max_drawdown=max_drawdown,
+            total_trades=total_trades,
+        )
+        for index in range(n)
+    )
+
+
+class TestRecordOptimizationRejection:
+    """The `BACKTESTED -> CANDIDATE_REJECTED` boundary writer for the one
+    optimization outcome that is a verdict (every measured grid point
+    lost money) rather than an absence of evidence."""
+
+    def test_measured_losing_grid_rejects_the_candidate(self, conn: sqlite3.Connection) -> None:
+        """PINS the happy path: real evidence -> the terminal rejected
+        state, over an edge `CANDIDATE_TRANSITIONS` already defines."""
+        campaign = _make_campaign(conn, campaign_id="camp_opt_reject")
+        candidate = _make_candidate_at_backtested(
+            conn, campaign=campaign, candidate_id="cand_opt_reject"
+        )
+
+        result = record_optimization_rejection(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            usage=_SAFE_USAGE,
+            point_results=_points(),
+            min_trades_per_point=10,
+            now_utc="2020-01-07T00:00:00Z",
+        )
+
+        assert result.state == CandidateState.CANDIDATE_REJECTED.value
+        log = TransitionLogRepository(conn).list_for_campaign(campaign.id)
+        assert log[-1].from_state == CandidateState.BACKTESTED.value
+        assert log[-1].to_state == CandidateState.CANDIDATE_REJECTED.value
+        assert log[-1].reason == (
+            "optimization:rejected:all_points_unprofitable:points=3:min_trades=10"
+        )
+
+    @pytest.mark.parametrize(
+        ("points", "floor"),
+        [
+            # A profitable point in the grid -- not a unanimous verdict.
+            (_points(2) + _points(1, net_profit=5.0), 10),
+            # Unmeasured points: 40 trades against a floor of 100.
+            (_points(), 100),
+            # Degenerate drawdown: the report contradicts itself.
+            (_points(max_drawdown=0.0), 10),
+            # No evidence at all.
+            ((), 10),
+        ],
+    )
+    def test_evidence_that_does_not_support_the_verdict_is_refused(
+        self, conn: sqlite3.Connection, points: tuple, floor: int
+    ) -> None:
+        """PINS the evidence discipline: this writer RE-DERIVES the
+        verdict from the raw per-point metrics through the SAME shared
+        predicate the raise site used, and refuses -- before any
+        mutation -- when the evidence does not support it. A caller
+        cannot buy a terminal rejection by asserting one."""
+        campaign = _make_campaign(conn, campaign_id="camp_opt_refuse")
+        candidate = _make_candidate_at_backtested(
+            conn, campaign=campaign, candidate_id="cand_opt_refuse"
+        )
+        before = len(TransitionLogRepository(conn).list_for_campaign(campaign.id))
+
+        with pytest.raises(TypeError):
+            record_optimization_rejection(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                usage=_SAFE_USAGE,
+                point_results=points,
+                min_trades_per_point=floor,
+                now_utc="2020-01-07T00:00:00Z",
+            )
+
+        assert candidate.state == CandidateState.BACKTESTED.value
+        assert len(TransitionLogRepository(conn).list_for_campaign(campaign.id)) == before
+
+    @pytest.mark.parametrize("floor", [0, -1, True, 10.0, float("nan")])
+    def test_a_floor_that_is_not_a_real_int_is_refused(
+        self, conn: sqlite3.Connection, floor: object
+    ) -> None:
+        """PINS the same NaN-fail-open guard `record_smoke_result()`
+        applies to `min_smoke_trades`, in the direction that matters for
+        a FLOOR: `total_trades < float('nan')` is `False`, so a NaN floor
+        would admit every point as adequately measured and make the
+        evidence check vacuous on the PERMISSIVE side. Refused at the
+        writer, not only at the config."""
+        campaign = _make_campaign(conn, campaign_id="camp_opt_floor")
+        candidate = _make_candidate_at_backtested(
+            conn, campaign=campaign, candidate_id="cand_opt_floor"
+        )
+
+        with pytest.raises(TypeError):
+            record_optimization_rejection(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                usage=_SAFE_USAGE,
+                point_results=_points(),
+                min_trades_per_point=floor,  # type: ignore[arg-type]
+                now_utc="2020-01-07T00:00:00Z",
+            )
+
+    def test_a_fabricated_point_result_is_refused(self, conn: sqlite3.Connection) -> None:
+        """PINS the `isinstance()` half, mirroring
+        `record_smoke_result()`'s own real-`BacktestReport` check: a
+        duck-typed stand-in carrying the right attribute names can never
+        substitute for real engine evidence."""
+        campaign = _make_campaign(conn, campaign_id="camp_opt_fake")
+        candidate = _make_candidate_at_backtested(
+            conn, campaign=campaign, candidate_id="cand_opt_fake"
+        )
+        fake = SimpleNamespace(
+            index=0, offsets={}, net_profit=-1.0, max_drawdown=1.0, total_trades=999
+        )
+
+        with pytest.raises(TypeError):
+            record_optimization_rejection(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                usage=_SAFE_USAGE,
+                point_results=(fake,),  # type: ignore[arg-type]
+                min_trades_per_point=10,
+                now_utc="2020-01-07T00:00:00Z",
+            )

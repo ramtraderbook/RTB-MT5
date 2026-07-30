@@ -24,7 +24,11 @@ import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
-from rtb.optimization.errors import NoSelectablePointError, OptimizationGridError
+from rtb.optimization.errors import (
+    AllPointsUnprofitableError,
+    NoSelectablePointError,
+    OptimizationGridError,
+)
 from rtb.serialization import sanitize_non_finite
 
 __all__ = [
@@ -32,6 +36,7 @@ __all__ = [
     "OptimizationPointResult",
     "OptimizationResult",
     "build_optimization_result",
+    "whole_grid_unprofitable",
 ]
 
 
@@ -159,6 +164,84 @@ class OptimizationResult:
         return json.dumps(payload, allow_nan=False, separators=(",", ":"))
 
 
+def whole_grid_unprofitable(
+    point_results: tuple[OptimizationPointResult, ...],
+    *,
+    min_trades_per_point: int,
+) -> bool:
+    """True iff EVERY point in `point_results` carries the evidence for
+    the one whole-grid statement that is a VERDICT rather than an absence
+    of evidence: this candidate FAILED TO MAKE MONEY everywhere it was
+    measured. Not "lost" -- the comparison is `net_profit <= 0`, so an
+    exactly-breakeven point counts, matching `mar_objective()`'s own
+    exclusion. Such a grid can never yield a selectable point either way.
+
+    This is the ONE reason `build_optimization_result()` can end up with
+    zero selectable points that belongs in `REJECTED_BY_GATE` rather than
+    `INCONCLUSIVE`. It is a statement about the DATA, not about the
+    objective -- which is what makes it computable here at all: the
+    `Objective` protocol returns `float | None`, and `None` carries NO
+    reason, so the per-point exclusion CAUSE is genuinely unavailable at
+    the raise site. Nothing here reconstructs that cause; this predicate
+    re-reads the raw per-point metrics and answers a different, narrower
+    question that happens to be the one worth answering.
+
+    Every point must satisfy ALL FOUR of these, or this returns `False`
+    and the caller stays on the INCONCLUSIVE path:
+
+    - `total_trades >= min_trades_per_point`. A point with too few trades
+      has not been measured, and an UNMEASURED point's `net_profit` of
+      `0.0` is not a loss -- it is the absence of one. Without this
+      clause a grid of zero-trade points (`net_profit == 0.0 <= 0`) would
+      read as a unanimous verdict, which is the exact "claiming a verdict
+      you do not have" failure this whole split exists to avoid. This
+      reuses the SAME campaign-declared floor `rtb.optimization.objective.
+      mar_objective()` uses for its own "insufficient evidence" exclusion,
+      so the verdict rule and the exclusion rule cannot drift apart.
+    - `net_profit <= 0`, the SAME comparison `mar_objective()` uses. A
+      point the objective would have accepted on profit can never
+      contribute to a unanimous unprofitability claim.
+    - `max_drawdown > 0`. A point reporting a loss with a non-positive
+      drawdown is internally inconsistent (you cannot lose money without
+      drawing down), i.e. a degraded/degenerate report -- and a degenerate
+      `max_drawdown` is one of the causes that stays INCONCLUSIVE. Being
+      strict here can only route a case BACK to today's behaviour, never
+      past it, so it cannot regress anything.
+    - both floats FINITE. `nan <= 0` is already `False`, so a NaN
+      `net_profit` fails the predicate on its own; the explicit check
+      states the intent and also covers `max_drawdown`.
+
+    Fail-closed on the floor itself: a non-`int`/`bool`/`< 1`
+    `min_trades_per_point` returns `False` (no verdict) rather than
+    raising. `total_trades < float('nan')` is `False`, so a NaN floor
+    would silently admit EVERY point as adequately measured -- fail-OPEN,
+    toward a verdict this function has no right to claim. Returning
+    `False` on a `point_results` that is EMPTY is the same discipline:
+    `all()` over an empty sequence is `True`, and "zero points all lost
+    money" is not a verdict about anything.
+
+    Deliberately NOT a claim about statistical merit: it says every
+    measured point failed to make money over the in-sample window (loss
+    or exact breakeven -- `net_profit <= 0`), and nothing
+    more."""
+    if (
+        isinstance(min_trades_per_point, bool)
+        or not isinstance(min_trades_per_point, int)
+        or min_trades_per_point < 1
+    ):
+        return False
+    if not point_results:
+        return False
+    return all(
+        _is_finite_number(result.net_profit)
+        and _is_finite_number(result.max_drawdown)
+        and result.total_trades >= min_trades_per_point
+        and result.net_profit <= 0
+        and result.max_drawdown > 0
+        for result in point_results
+    )
+
+
 def build_optimization_result(
     base_params: Mapping[str, object],
     grid_points: tuple[OptimizationGridPoint, ...],
@@ -166,6 +249,7 @@ def build_optimization_result(
     *,
     objective: Callable[[OptimizationPointResult], float | None],
     objective_name: str,
+    min_trades_per_point: int | None = None,
 ) -> OptimizationResult:
     """Pure aggregation/selection over `point_results` -- no DB access,
     no clock/random reads. Callers (the runner) are responsible for
@@ -197,7 +281,29 @@ def build_optimization_result(
     from a caller-supplied `OptimizationResult` before ever trusting it.
 
     Raises `NoSelectablePointError` if every point's `objective(result)`
-    is `None` -- zero selectable points, no best point can be chosen.
+    is `None` -- zero selectable points, no best point can be chosen --
+    or its `AllPointsUnprofitableError` SUBCLASS when, in addition,
+    `whole_grid_unprofitable(point_results, min_trades_per_point=...)`
+    holds. The subclass is the same event carrying one extra, checkable
+    claim: not merely "nothing was selectable" but "every measured point
+    failed to make money", which is a verdict a driver can act on
+    rather than an
+    absence of evidence.
+
+    `min_trades_per_point` is OPTIONAL and defaults to `None`, which
+    means "no verdict is available from this call" -- the plain
+    `NoSelectablePointError` is raised exactly as before, byte-for-byte
+    the previous behaviour. It is a separate parameter rather than
+    something read off `objective` because the `Objective` protocol is
+    just `(OptimizationPointResult) -> float | None`: a caller-injected
+    objective's own evidence floor (if it even has one) is unreachable
+    from here, and inventing one would be fabricating the very signal
+    this argument exists to make the caller supply. `rtb.optimization.
+    runner.run_optimization()` passes the campaign's own
+    `OptimizationConfig.min_trades_per_point`; a caller building a result
+    by hand (including `rtb.campaign.optimization_gate`'s
+    aggregate-recompute guard) simply omits it and keeps the old
+    behaviour.
 
     Otherwise selects the highest-scoring SELECTABLE point; ties are
     broken by the LOWEST grid index (deterministic tie-break, design
@@ -252,6 +358,22 @@ def build_optimization_result(
         if score is not None and _is_finite_number(score)
     ]
     if not selectable:
+        # The VERDICT branch, checked first: every measured point lost
+        # money. Same event (zero selectable points), stronger and
+        # separately-checkable claim -- see `whole_grid_unprofitable()`
+        # for why this is decidable from the data even though the
+        # objective's per-point exclusion REASON is not.
+        if min_trades_per_point is not None and whole_grid_unprofitable(
+            point_results, min_trades_per_point=min_trades_per_point
+        ):
+            raise AllPointsUnprofitableError(
+                f"build_optimization_result(): all {len(point_results)} grid point(s) were "
+                f"measured (>= {min_trades_per_point} trade(s) each) and every one of them "
+                "was unprofitable (net_profit <= 0 with a positive max_drawdown) -- this is "
+                "a REJECTION verdict on the candidate, not an inconclusive grid",
+                point_results=point_results,
+                min_trades_per_point=min_trades_per_point,
+            )
         raise NoSelectablePointError(
             "build_optimization_result(): zero selectable grid points -- every point "
             "was excluded by the objective (degenerate max_drawdown, non-positive "

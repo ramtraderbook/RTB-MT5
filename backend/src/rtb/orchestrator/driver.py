@@ -35,7 +35,15 @@ module never mints one itself and never calls `guard.approve()`.
   atomically persists `CANDIDATE_REJECTED`/`CAMPAIGN_REJECTED`; this
   driver observes the new state on its next fresh re-read and returns
   `REJECTED_BY_GATE`. It never retries or overrides a gate's own
-  rejection.
+  rejection. Two steps persist that same rejection themselves, for
+  outcomes their gate/writer cannot see: `_step_generated()` on a
+  genuine `CompileError`, and `_step_backtested()` on
+  `AllPointsUnprofitableError` (every measured optimization grid point
+  failed to make money (`net_profit <= 0`, loss or exact breakeven) --
+  a verdict on the candidate, deliberately NOT the
+  `INCONCLUSIVE` its `NoSelectablePointError` base class still carries
+  for the causes that really are "not enough evidence": a degenerate
+  drawdown, too few trades, a non-finite score).
 - A `RETRYABLE` execution error (`FoldExecutionError`,
   `GridPointExecutionError`, `BacktestError`, `ReportParseError`) is
   retried, re-running the SAME whole step, up to
@@ -90,6 +98,7 @@ from rtb.campaign.optimization_gate import evaluate_optimization_gate
 from rtb.campaign.pipeline import (
     record_backtest_result,
     record_compile_result,
+    record_optimization_rejection,
     record_smoke_result,
 )
 from rtb.campaign.robustness_config_store import canonical_config_json, canonical_monte_carlo_json
@@ -103,6 +112,7 @@ from rtb.campaign.walk_forward_gate import (
     evaluate_walk_forward_gate,
     walk_forward_criterion_from_config,
 )
+from rtb.optimization.errors import AllPointsUnprofitableError
 from rtb.optimization.grid import OptimizationGridError, generate_optimization_grid
 from rtb.optimization.runner import run_optimization
 from rtb.orchestrator.errors import (
@@ -1061,26 +1071,61 @@ def _step_backtested(
     persisted `OptimizationResult.base_params` is guaranteed BYTE-
     IDENTICAL to `candidate.params_json`, never a float-arithmetic
     reconstruction that could silently disagree for a non-dyadic
-    fractional axis (e.g. `base=0.1`, `step=0.7`)."""
+    fractional axis (e.g. `base=0.1`, `step=0.7`).
+
+    ONE optimization outcome does not reach the gate and is not
+    `INCONCLUSIVE` either: `AllPointsUnprofitableError` (every measured
+    grid point failed to make money) is caught HERE and persisted as
+    `CANDIDATE_REJECTED` through `record_optimization_rejection()`, so
+    the pipeline loop's next iteration returns
+    `OutcomeKind.REJECTED_BY_GATE`. Structurally identical to
+    `_step_generated()` catching `CompileError` and to
+    `record_smoke_result()`'s dud path: a deterministic verdict about
+    the candidate becomes a terminal rejection, not a "could not
+    determine" the operator has to re-drive forever. Catching it here
+    also keeps it away from `_run_with_retry()`, whose type-based
+    classification would otherwise match its `NoSelectablePointError`
+    base in `NONRETRYABLE_INCONCLUSIVE` -- that inheritance is the
+    fail-closed backstop for any OTHER path, deliberately left in
+    place."""
     train_start = _parse_date(campaign.train_start_utc)
     is_upper = _in_sample_upper_bound(campaign)
     grid = generate_optimization_grid(params, configs.optimization)
     cwd = artifacts.jobs_cwd / "optimization" if artifacts.jobs_cwd is not None else None
-    result = run_optimization(
-        approved,
-        artifacts.ex5_path,
-        grid,
-        configs.optimization,
-        base_params=params,
-        symbol=artifacts.symbol,
-        period=artifacts.period,
-        from_date=train_start,
-        to_date=is_upper,
-        run_backtest_fn=deps.run_backtest_fn,
-        parse_report_fn=deps.parse_report_fn,
-        cwd=cwd,
-        **artifacts.backtest_kwargs,
-    )
+    try:
+        result = run_optimization(
+            approved,
+            artifacts.ex5_path,
+            grid,
+            configs.optimization,
+            base_params=params,
+            symbol=artifacts.symbol,
+            period=artifacts.period,
+            from_date=train_start,
+            to_date=is_upper,
+            run_backtest_fn=deps.run_backtest_fn,
+            parse_report_fn=deps.parse_report_fn,
+            cwd=cwd,
+            **artifacts.backtest_kwargs,
+        )
+    except AllPointsUnprofitableError as exc:
+        # `configs.optimization.min_trades_per_point`, NOT
+        # `exc.min_trades_per_point`: the writer re-derives the verdict
+        # from the CAMPAIGN's own declared floor, so an exception
+        # carrying some other floor fails that re-derivation loudly
+        # instead of buying a rejection. (They are the same value on
+        # every honest path -- `run_optimization()` threads this exact
+        # config field into the builder.)
+        record_optimization_rejection(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            usage=usage,
+            point_results=exc.point_results,
+            min_trades_per_point=configs.optimization.min_trades_per_point,
+            now_utc=now_fn(),
+        )
+        return
     evaluate_optimization_gate(
         conn,
         campaign=campaign,

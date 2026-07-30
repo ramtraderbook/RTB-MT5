@@ -117,7 +117,12 @@ def run_optimization(
     mutation of any kind.
 
     Raises `NoSelectablePointError` (via `build_optimization_result()`)
-    if zero points are selectable under `objective`.
+    if zero points are selectable under `objective` -- or its
+    `AllPointsUnprofitableError` subclass when every point was measured
+    (`config.min_trades_per_point` trades or more) and every one of them
+    lost money, which is a REJECTION verdict rather than an inconclusive
+    grid. `config.min_trades_per_point` is threaded into the builder for
+    exactly that distinction; see `whole_grid_unprofitable()`.
 
     `base_params` is threaded VERBATIM into the returned `OptimizationResult.
     base_params` -- never reconstructed from `grid`/`config` (module
@@ -193,4 +198,12 @@ def run_optimization(
         tuple(point_results),
         objective=effective_objective,
         objective_name=objective_name,
+        # Passed UNCONDITIONALLY, including when the caller injected its
+        # own `objective`. The floor is the CAMPAIGN's declared "enough
+        # trades to judge one point", and `whole_grid_unprofitable()`'s
+        # claim -- every measured point lost money -- is a statement
+        # about the per-point metrics, never about which objective
+        # excluded them. A custom objective changes what is SELECTABLE;
+        # it cannot change whether the candidate made money.
+        min_trades_per_point=config.min_trades_per_point,
     )

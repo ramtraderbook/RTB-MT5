@@ -396,6 +396,22 @@ attempts the step had already made, see `_run_with_retry()`): retrying
 identical deterministic inputs could never produce a different
 outcome.
 
+`NoSelectablePointError` is listed WITHOUT its
+`AllPointsUnprofitableError` subclass, and the omission is load-bearing
+rather than an oversight. A Python `except` clause matches subclasses,
+so the subclass is ALREADY classified here through its base -- naming it
+again would change nothing (the same "silent no-op" trap the
+`ProcessRanError` paragraph below describes). What actually keeps the
+subclass off the `INCONCLUSIVE` path is that `driver._step_backtested()`
+catches it directly and persists a `CANDIDATE_REJECTED`, so it never
+reaches `_run_with_retry()`'s classification at all. The inherited
+match therefore only fires if that error ever escapes some OTHER step,
+where `INCONCLUSIVE` (no terminal state written) is the conservative
+answer -- exactly what a fail-closed backstop should do. Do NOT "fix"
+this by adding the subtype here; do not remove the base either, which
+still classifies the genuinely inconclusive causes (degenerate
+`max_drawdown`, insufficient trades, a non-finite score).
+
 A candidate-caused backtest failure does NOT belong here, and the
 question has been asked, so here is the answer together with the trap in
 it. `rtb.tester.errors.ProcessRanError` (a non-zero tester exit, or a

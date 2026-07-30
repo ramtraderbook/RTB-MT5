@@ -51,6 +51,14 @@ code, imported unchanged.
 more thin boundary writers mirroring `record_backtest_result()`'s
 exactly-one-of/`isinstance()` discipline, so `rtb.orchestrator.driver`
 never calls `machine.transition()` directly for these edges either.
+
+`record_optimization_rejection()` extends it once more, to
+`BACKTESTED -> CANDIDATE_REJECTED` for the one optimization outcome that
+is a verdict rather than an absence of evidence (every measured grid
+point failed to make money -- `net_profit <= 0`, loss or exact
+breakeven). Same discipline again: the verdict is RE-DERIVED here
+from the raw per-point evidence through `rtb.optimization.models.
+whole_grid_unprofitable()`, never accepted as a caller-supplied flag.
 """
 
 from __future__ import annotations
@@ -62,6 +70,7 @@ from rtb.campaign.limits import CampaignUsage, enforce_campaign_limits
 from rtb.campaign.machine import transition
 from rtb.campaign.service import guard_candidate_generation_allowed
 from rtb.campaign.states import CandidateState
+from rtb.optimization.models import OptimizationPointResult, whole_grid_unprofitable
 from rtb.storage.campaigns import Campaign, Candidate, CandidateRepository
 from rtb.tester.report import BacktestReport
 
@@ -69,6 +78,7 @@ __all__ = [
     "generate_candidate",
     "record_backtest_result",
     "record_compile_result",
+    "record_optimization_rejection",
     "record_smoke_result",
 ]
 
@@ -253,6 +263,102 @@ def record_smoke_result(
         now_utc=now_utc,
         usage=usage,
         reason=reason or default_reason,
+    )
+
+
+def record_optimization_rejection(
+    conn: sqlite3.Connection,
+    *,
+    campaign: Campaign,
+    candidate: Candidate,
+    usage: CampaignUsage,
+    point_results: tuple[OptimizationPointResult, ...],
+    min_trades_per_point: int,
+    now_utc: str,
+    reason: str = "",
+) -> Candidate:
+    """Reject `candidate` (must currently be `BACKTESTED`, per
+    `rtb.campaign.states.CANDIDATE_TRANSITIONS`) to `CANDIDATE_REJECTED`
+    because EVERY point of its in-sample optimization grid was measured
+    and failed to make money (`net_profit <= 0`) -- the one
+    `zero selectable points` cause that is a
+    verdict on the candidate rather than an absence of evidence (see
+    `rtb.optimization.errors.AllPointsUnprofitableError`).
+
+    A fourth thin boundary writer in this module's existing family, for
+    an edge the state machine ALREADY defines: `CANDIDATE_TRANSITIONS`
+    lists `BACKTESTED -> CANDIDATE_REJECTED`, so nothing here introduces
+    a state or an edge. Note this is the only rejection this module owns
+    for that source state: `rtb.campaign.optimization_gate` has no
+    `CANDIDATE_REJECTED` edge at all (its own docstring, step 2 --
+    `passed` is always `True` there because it only ever sees a fully
+    aggregated result with a real selected best point), and it cannot
+    grow one, because on this path there IS no `OptimizationResult` to
+    hand it: the builder raised instead of returning one.
+
+    EVIDENCE DISCIPLINE, mirroring `record_smoke_result()`'s
+    `isinstance()` check and its "the pass/fail decision is always
+    derived from the REAL parsed report, never a caller-supplied flag":
+    this writer does not accept "it was unprofitable" as an assertion. It
+    re-derives the verdict itself from the raw `point_results`, through
+    the SAME `whole_grid_unprofitable()` predicate the raise site used,
+    and raises `TypeError` -- before `transition()` is called, no
+    mutation of any kind -- if the evidence does not support it. Sharing
+    one predicate rather than restating the rule is deliberate: a second
+    copy of "what counts as unprofitable" is exactly how a gate rule and
+    its consumer drift apart.
+
+    `min_trades_per_point` must be a real `int >= 1` (`TypeError`
+    otherwise, mirroring this module's own `min_smoke_trades` guard and
+    for the same NaN-fail-open reason): callers should pass the
+    CAMPAIGN's own `OptimizationConfig.min_trades_per_point`, not a value
+    echoed back from the exception, so a floor that disagrees with the
+    campaign's declared one fails this writer's re-derivation loudly
+    instead of buying a rejection.
+
+    Every other failure mode (illegal source state, campaign not ACTIVE,
+    a limits violation) is `rtb.campaign.machine.transition()`'s own
+    fail-closed behavior, unchanged and delegated to it entirely."""
+    if (
+        not isinstance(min_trades_per_point, int)
+        or isinstance(min_trades_per_point, bool)
+        or min_trades_per_point < 1
+    ):
+        raise TypeError(
+            "record_optimization_rejection() requires min_trades_per_point to be an "
+            f"int >= 1 (got {min_trades_per_point!r}) -- a non-int/nan floor makes the "
+            "`total_trades >= floor` evidence check vacuously true and would buy a "
+            "rejection verdict with no measured points behind it"
+        )
+    if not all(isinstance(result, OptimizationPointResult) for result in point_results):
+        raise TypeError(
+            "record_optimization_rejection() requires real "
+            "rtb.optimization.models.OptimizationPointResult evidence as "
+            "`point_results` -- the CANDIDATE_REJECTED transition may never be driven "
+            "by an arbitrary caller-supplied flag"
+        )
+    if not whole_grid_unprofitable(point_results, min_trades_per_point=min_trades_per_point):
+        raise TypeError(
+            "record_optimization_rejection() re-derived the whole-grid unprofitability "
+            f"verdict from the supplied {len(point_results)} point result(s) at "
+            f"min_trades_per_point={min_trades_per_point!r} and it does NOT hold -- "
+            "refusing to reject a candidate on evidence that does not support the "
+            "verdict (an unmeasured, profitable, or degenerate point means "
+            "INCONCLUSIVE, not rejected)"
+        )
+
+    return transition(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        target_state=CandidateState.CANDIDATE_REJECTED,
+        now_utc=now_utc,
+        usage=usage,
+        reason=reason
+        or (
+            f"optimization:rejected:all_points_unprofitable:points={len(point_results)}:"
+            f"min_trades={min_trades_per_point}"
+        ),
     )
 
 

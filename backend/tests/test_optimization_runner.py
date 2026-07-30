@@ -14,8 +14,17 @@ from pathlib import Path
 import pytest
 
 from rtb.optimization.config import OptimizationAxis, OptimizationConfig
-from rtb.optimization.errors import NoSelectablePointError, OptimizationPointExecutionError
+from rtb.optimization.errors import (
+    AllPointsUnprofitableError,
+    NoSelectablePointError,
+    OptimizationPointExecutionError,
+)
 from rtb.optimization.grid import generate_optimization_grid
+from rtb.optimization.models import (
+    OptimizationPointResult,
+    build_optimization_result,
+    whole_grid_unprofitable,
+)
 from rtb.optimization.runner import run_optimization
 from rtb.tester.errors import BacktestError, ReportParseError
 from rtb.tester.report import BacktestMetrics, BacktestReport
@@ -172,6 +181,210 @@ class TestZeroSelectablePointsRaises:
                 run_backtest_fn=fake.run_backtest_fn,
                 parse_report_fn=fake.parse_report_fn,
             )
+
+
+class TestUnprofitableVerdictIsSplitFromInconclusive:
+    """`NoSelectablePointError` used to conflate FOUR causes, one of
+    which is a verdict (every measured point lost money) and three of
+    which are an absence of evidence. These tests pin the split at the
+    engine boundary; `test_orchestrator_driver.py` pins what the driver
+    then does with each.
+
+    All four causes still produce ZERO selectable points and still raise
+    a `NoSelectablePointError` -- only the SUBTYPE differs, which is what
+    keeps every existing catcher working."""
+
+    def _run(self, grid, config, base_params, fake):
+        return run_optimization(
+            _APPROVED,
+            _EX5_PATH,
+            grid,
+            config,
+            base_params=base_params,
+            symbol="EURUSD",
+            period="H1",
+            from_date=_FROM_DATE,
+            to_date=_TO_DATE,
+            run_backtest_fn=fake.run_backtest_fn,
+            parse_report_fn=fake.parse_report_fn,
+        )
+
+    def test_whole_grid_measured_and_losing_raises_the_verdict_subtype(self) -> None:
+        """PINS: every point measured (20 trades >= the default floor of
+        10) with a real loss and a real drawdown is a REJECTION verdict,
+        raised as `AllPointsUnprofitableError`, carrying the evidence it
+        was decided from."""
+        grid, config, base_params = _grid(n_steps=1)  # 3 points
+        fake = _FakeTester(
+            [_metrics(net_profit=-10.0, max_drawdown=10.0, total_trades=20) for _ in grid]
+        )
+
+        with pytest.raises(AllPointsUnprofitableError) as excinfo:
+            self._run(grid, config, base_params, fake)
+
+        assert len(excinfo.value.point_results) == len(grid)
+        assert excinfo.value.min_trades_per_point == config.min_trades_per_point
+        # Still a `NoSelectablePointError` -- every existing catcher,
+        # including `NONRETRYABLE_INCONCLUSIVE`'s own entry, keeps
+        # matching it. That inherited classification is the fail-closed
+        # backstop, not the intended path.
+        assert isinstance(excinfo.value, NoSelectablePointError)
+
+    def test_insufficient_trades_everywhere_stays_the_plain_inconclusive_error(self) -> None:
+        """PINS: an UNMEASURED grid is not a verdict. Every point here
+        has `net_profit <= 0` too (a 1-trade point that lost), but only
+        1 trade against a floor of 10 -- absence of evidence, so the
+        plain base error (INCONCLUSIVE at the driver) is raised, NOT the
+        verdict subtype."""
+        grid, config, base_params = _grid(n_steps=1)
+        fake = _FakeTester(
+            [_metrics(net_profit=-10.0, max_drawdown=10.0, total_trades=1) for _ in grid]
+        )
+
+        with pytest.raises(NoSelectablePointError) as excinfo:
+            self._run(grid, config, base_params, fake)
+
+        assert not isinstance(excinfo.value, AllPointsUnprofitableError)
+
+    def test_zero_trade_points_are_never_a_verdict(self) -> None:
+        """PINS the trap this split exists to avoid: a zero-trade point
+        reports `net_profit == 0.0`, which satisfies `net_profit <= 0`.
+        Without the evidence floor, a grid that never traded at all
+        would read as a unanimous "it lost money" verdict."""
+        grid, config, base_params = _grid(n_steps=1)
+        fake = _FakeTester(
+            [_metrics(net_profit=0.0, max_drawdown=0.0, total_trades=0) for _ in grid]
+        )
+
+        with pytest.raises(NoSelectablePointError) as excinfo:
+            self._run(grid, config, base_params, fake)
+
+        assert not isinstance(excinfo.value, AllPointsUnprofitableError)
+
+    def test_mixed_grid_falls_back_to_inconclusive(self) -> None:
+        """PINS the MIXED case: one measured loser, one unmeasured
+        point, one degenerate-drawdown point. Zero points are selectable
+        either way, but the grid does not support a unanimous verdict --
+        fail toward INCONCLUSIVE, because claiming a verdict you do not
+        have is the worse error."""
+        grid, config, base_params = _grid(n_steps=1)
+        fake = _FakeTester(
+            [
+                _metrics(net_profit=-10.0, max_drawdown=10.0, total_trades=20),  # measured loss
+                _metrics(net_profit=-10.0, max_drawdown=10.0, total_trades=1),  # unmeasured
+                _metrics(net_profit=-10.0, max_drawdown=0.0, total_trades=20),  # degenerate dd
+            ]
+        )
+
+        with pytest.raises(NoSelectablePointError) as excinfo:
+            self._run(grid, config, base_params, fake)
+
+        assert not isinstance(excinfo.value, AllPointsUnprofitableError)
+
+
+class TestWholeGridUnprofitablePredicate:
+    """Direct unit coverage of the shared predicate
+    `rtb.optimization.models.whole_grid_unprofitable()` -- the ONE
+    definition of the verdict, used by both the raise site and the
+    boundary writer that persists the rejection."""
+
+    def _point(
+        self, index: int = 0, *, net_profit: float, max_drawdown: float, total_trades: int
+    ) -> OptimizationPointResult:
+        return OptimizationPointResult(
+            index=index,
+            offsets={"period": 0},
+            net_profit=net_profit,
+            max_drawdown=max_drawdown,
+            total_trades=total_trades,
+        )
+
+    def test_measured_losses_hold(self) -> None:
+        points = (self._point(net_profit=-1.0, max_drawdown=5.0, total_trades=10),)
+        assert whole_grid_unprofitable(points, min_trades_per_point=10) is True
+
+    def test_exact_breakeven_with_real_trades_still_holds(self) -> None:
+        """PINS the `net_profit <= 0` boundary that both Judgment Day
+        judges flagged: a fully-measured grid whose every point closed at
+        EXACTLY 0.0 -- real trades above the floor, a positive drawdown,
+        never a loss -- still satisfies the verdict.
+
+        That is deliberate and it is why the prose says "failed to make
+        money" rather than "lost money". `mar_objective()` excludes on the
+        identical `net_profit <= 0` comparison, so such a grid can never
+        yield a selectable point either; calling it inconclusive would
+        leave a candidate stuck at BACKTESTED that no objective will ever
+        select. The distinction is only in the WORDS, and this pins that
+        the words now match the comparison."""
+        points = (
+            self._point(0, net_profit=0.0, max_drawdown=5.0, total_trades=10),
+            self._point(1, net_profit=0.0, max_drawdown=3.0, total_trades=12),
+        )
+        assert whole_grid_unprofitable(points, min_trades_per_point=10) is True
+
+    def test_breakeven_below_the_trades_floor_is_not_a_verdict(self) -> None:
+        """The companion half: 0.0 profit is only a verdict when the point
+        was genuinely MEASURED. Below the floor it is the untraded case,
+        which must stay inconclusive -- otherwise a grid that never
+        traded reads as a unanimous failure."""
+        points = (self._point(net_profit=0.0, max_drawdown=5.0, total_trades=9),)
+        assert whole_grid_unprofitable(points, min_trades_per_point=10) is False
+
+    def test_a_single_profitable_point_breaks_the_verdict(self) -> None:
+        points = (
+            self._point(0, net_profit=-1.0, max_drawdown=5.0, total_trades=10),
+            self._point(1, net_profit=0.01, max_drawdown=5.0, total_trades=10),
+        )
+        assert whole_grid_unprofitable(points, min_trades_per_point=10) is False
+
+    def test_empty_evidence_is_never_a_verdict(self) -> None:
+        """PINS: `all()` over an empty sequence is `True`. "Zero points
+        all lost money" is not a verdict about anything."""
+        assert whole_grid_unprofitable((), min_trades_per_point=10) is False
+
+    @pytest.mark.parametrize("floor", [0, -1, True, 10.0, float("nan")])
+    def test_a_floor_that_is_not_a_real_int_yields_no_verdict(self, floor: object) -> None:
+        """PINS the fail-closed DIRECTION on the floor itself.
+        `total_trades < float('nan')` is `False`, so a NaN floor would
+        admit every point as adequately measured -- fail-OPEN, toward a
+        verdict this predicate has no right to claim. For a floor, the
+        permissive side is the one that must be refused."""
+        points = (self._point(net_profit=-1.0, max_drawdown=5.0, total_trades=0),)
+        assert whole_grid_unprofitable(points, min_trades_per_point=floor) is False  # type: ignore[arg-type]
+
+    def test_non_finite_metrics_yield_no_verdict(self) -> None:
+        points = (
+            self._point(net_profit=float("nan"), max_drawdown=5.0, total_trades=50),
+        )
+        assert whole_grid_unprofitable(points, min_trades_per_point=10) is False
+
+    def test_builder_without_a_declared_floor_keeps_the_old_behaviour(self) -> None:
+        """PINS backward compatibility: `min_trades_per_point` defaults
+        to `None`, and a caller that omits it (e.g.
+        `rtb.campaign.optimization_gate`'s aggregate-recompute guard)
+        gets exactly the pre-split plain error, never the verdict."""
+        grid, config, base_params = _grid(n_steps=1)
+        points = tuple(
+            OptimizationPointResult(
+                index=point.index,
+                offsets=point.offsets,
+                net_profit=-10.0,
+                max_drawdown=10.0,
+                total_trades=50,
+            )
+            for point in grid
+        )
+
+        with pytest.raises(NoSelectablePointError) as excinfo:
+            build_optimization_result(
+                base_params,
+                grid,
+                points,
+                objective=lambda _result: None,
+                objective_name="always-none",
+            )
+
+        assert not isinstance(excinfo.value, AllPointsUnprofitableError)
 
 
 class TestBestPointSelectionTieBreak:

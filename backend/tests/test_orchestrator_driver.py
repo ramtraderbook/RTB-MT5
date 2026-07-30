@@ -752,6 +752,136 @@ def test_backtested_step_point_execution_failure_is_inconclusive_no_mutation(
     assert OptimizationResultRepository(conn).list_for_candidate(candidate.id) == ()
 
 
+def _make_losing_report(
+    *, n_trades: int = 40, net_profit: float = -400.0, max_drawdown: float = 50.0
+) -> BacktestReport:
+    """A report the optimization objective can never select: a REAL
+    measured loss (`net_profit < 0`) with a REAL drawdown. Only
+    `report.metrics` is read by the optimization step (the per-point
+    dispatch never ingests deals), so the deal list is deliberately
+    empty -- keeping this fixture from being mistaken for one that can
+    also feed the downstream robustness gates."""
+    metrics = BacktestMetrics(
+        total_net_profit=net_profit,
+        gross_profit=0.0,
+        gross_loss=net_profit,
+        profit_factor=0.0,
+        expected_payoff=net_profit / max(n_trades, 1),
+        total_trades=n_trades,
+        max_drawdown=max_drawdown,
+        max_drawdown_percent=5.0,
+    )
+    return BacktestReport(metrics=metrics, deals=())
+
+
+def test_backtested_step_wholly_unprofitable_grid_is_rejected_not_inconclusive(
+    conn: sqlite3.Connection,
+) -> None:
+    """PINS the verdict half of the `NoSelectablePointError` split: when
+    EVERY optimization grid point was measured (40 trades against a
+    floor of 10) and every one of them lost money, the factory has a
+    real answer -- the candidate is unprofitable. It must reach the
+    terminal `CANDIDATE_REJECTED` state and be reported
+    `REJECTED_BY_GATE`, never `INCONCLUSIVE`.
+
+    Before the split this exact grid returned `INCONCLUSIVE` with the
+    candidate parked at `BACKTESTED` forever (observed live on three
+    real strategies), so unprofitable candidates accumulated instead of
+    terminating. `BACKTESTED -> CANDIDATE_REJECTED` was ALREADY a
+    legal edge in `CANDIDATE_TRANSITIONS`; no state and no edge was
+    invented for this."""
+    campaign, candidate, strategy, _ = _setup(
+        conn, name="opt_all_unprofitable", entry_state=CandidateState.BACKTESTED
+    )
+    before = len(TransitionLogRepository(conn).list_for_campaign(campaign.id))
+    fake = FakeTester([_make_losing_report()])
+
+    outcome = _run(
+        conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps()
+    )
+
+    assert outcome.kind is OutcomeKind.REJECTED_BY_GATE
+    assert outcome.final_state == CandidateState.CANDIDATE_REJECTED.value
+    assert outcome.stopped_at == CandidateState.BACKTESTED.value
+    reloaded = CandidateRepository(conn).get(candidate.candidate_id)
+    assert reloaded.state == CandidateState.CANDIDATE_REJECTED.value
+    # No `optimization_results` row: there is no `OptimizationResult` on
+    # this path at all -- the builder raised instead of returning one,
+    # so the gate (the sole writer of that table) never ran.
+    assert OptimizationResultRepository(conn).list_for_candidate(candidate.id) == ()
+    new_entries = TransitionLogRepository(conn).list_for_campaign(campaign.id)[before:]
+    rejection = next(
+        e for e in new_entries if e.to_state == CandidateState.CANDIDATE_REJECTED.value
+    )
+    assert rejection.from_state == CandidateState.BACKTESTED.value
+    assert "all_points_unprofitable" in rejection.reason
+    # Exactly `_OPTIMIZATION_GRID_SIZE` dispatches: the whole grid ran,
+    # then the pipeline stopped. Nothing downstream of the optimization
+    # step was ever dispatched for a rejected candidate.
+    assert len(fake.calls) == _OPTIMIZATION_GRID_SIZE
+
+
+def test_backtested_step_unmeasured_grid_is_still_inconclusive(
+    conn: sqlite3.Connection,
+) -> None:
+    """PINS the OTHER half: too few trades per point is an absence of
+    evidence, not a verdict. The candidate keeps the safe-retry property
+    `NoSelectablePointError`'s docstring has always claimed -- it stays
+    `BACKTESTED`, no `optimization_results` row is written, and the
+    outcome is `INCONCLUSIVE`.
+
+    Note every point here ALSO satisfies `net_profit <= 0`: a 1-trade
+    point that lost. Only the evidence floor separates this from the
+    rejection case above, which is exactly why the floor is part of the
+    verdict predicate."""
+    campaign, candidate, strategy, _ = _setup(
+        conn, name="opt_unmeasured", entry_state=CandidateState.BACKTESTED
+    )
+    fake = FakeTester([_make_losing_report(n_trades=1, net_profit=-10.0)])
+
+    outcome = _run(
+        conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps()
+    )
+
+    assert outcome.kind is OutcomeKind.INCONCLUSIVE
+    assert outcome.stopped_at == CandidateState.BACKTESTED.value
+    assert "NoSelectablePointError" in outcome.failure
+    reloaded = CandidateRepository(conn).get(candidate.candidate_id)
+    assert reloaded.state == CandidateState.BACKTESTED.value
+    assert OptimizationResultRepository(conn).list_for_candidate(candidate.id) == ()
+
+
+def test_backtested_step_mixed_grid_is_inconclusive_not_rejected(
+    conn: sqlite3.Connection,
+) -> None:
+    """PINS the MIXED grid, the case the fix must fail SAFE on: one
+    measured loser, one unmeasured point, one point whose drawdown is
+    degenerate. Zero points are selectable either way, but the grid does
+    not carry a unanimous verdict, so the driver must report
+    `INCONCLUSIVE` and leave the candidate at `BACKTESTED` -- claiming a
+    rejection it cannot support is the worse error."""
+    campaign, candidate, strategy, _ = _setup(
+        conn, name="opt_mixed", entry_state=CandidateState.BACKTESTED
+    )
+    fake = FakeTester(
+        [
+            _make_losing_report(n_trades=40),  # measured loss
+            _make_losing_report(n_trades=1),  # unmeasured
+            _make_losing_report(n_trades=40, max_drawdown=0.0),  # degenerate drawdown
+        ]
+    )
+
+    outcome = _run(
+        conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps()
+    )
+
+    assert outcome.kind is OutcomeKind.INCONCLUSIVE
+    assert outcome.stopped_at == CandidateState.BACKTESTED.value
+    reloaded = CandidateRepository(conn).get(candidate.candidate_id)
+    assert reloaded.state == CandidateState.BACKTESTED.value
+    assert OptimizationResultRepository(conn).list_for_candidate(candidate.id) == ()
+
+
 def test_optimization_evidence_error_fails_closed_as_inconclusive_not_crash(
     conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
 ) -> None:

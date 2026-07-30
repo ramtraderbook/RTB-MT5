@@ -15,7 +15,8 @@ policy-forbidden.
 
 Public surface: `OptimizationAxis`, `OptimizationConfig`,
 `OptimizationGridPoint`, `OptimizationPointResult`, `OptimizationResult`,
-`build_optimization_result()`, `generate_optimization_grid()`,
+`build_optimization_result()`, `whole_grid_unprofitable()`,
+`generate_optimization_grid()`,
 `Objective`, `mar_objective()`, `objective_from_config()`,
 `run_optimization()`, and the typed error hierarchy
 (`OptimizationError` and its subclasses).
@@ -33,6 +34,7 @@ from __future__ import annotations
 
 from rtb.optimization.config import MAX_GRID_POINTS, OptimizationAxis, OptimizationConfig
 from rtb.optimization.errors import (
+    AllPointsUnprofitableError,
     NoSelectablePointError,
     OptimizationError,
     OptimizationGridError,
@@ -44,6 +46,7 @@ from rtb.optimization.models import (
     OptimizationPointResult,
     OptimizationResult,
     build_optimization_result,
+    whole_grid_unprofitable,
 )
 from rtb.optimization.objective import (
     DEFAULT_OBJECTIVE_NAME,
@@ -59,6 +62,7 @@ _LAZY_RUNNER_ATTRS = frozenset({"run_optimization"})
 
 __all__ = [
     "DEFAULT_OBJECTIVE_NAME",
+    "AllPointsUnprofitableError",
     "MAX_GRID_POINTS",
     "NoSelectablePointError",
     "Objective",
@@ -75,6 +79,7 @@ __all__ = [
     "mar_objective",
     "objective_from_config",
     "run_optimization",
+    "whole_grid_unprofitable",
 ]
 
 
