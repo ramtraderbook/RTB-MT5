@@ -25,6 +25,15 @@ _safe_rmtree()` already established: a cheap shape check first (a safe-
 slug `design_id`, and for `write` a shape-rejected `relpath`), then a
 `os.path.realpath()` + `Path.is_relative_to()` containment check that
 also defeats a symlink component resolving outside the trusted root.
+The two bases are NOT the same, and that asymmetry is deliberate:
+`list_project_files()`/`read_project_file()` speak paths relative to
+`design_root` (whole-workspace forensic reads), while
+`write_project_file()` speaks paths relative to `design_root/Experts`
+(its write base). A path returned by `list_project_files()` therefore
+cannot be fed back into `write_project_file()` -- which is why the
+latter refuses any `relpath` carrying a directory component at all (see
+its own step 4b).
+
 `write_project_file()` additionally confines every write to the
 design's own `Experts/` subtree and asserts (belt-and-braces) that no
 write can ever land under `Include/` -- the audited, sha256-pinned
@@ -426,7 +435,18 @@ def write_project_file(
     text, NEVER a source literal this module itself defines) to
     `design_root/Experts/<relpath>`, confined by the full write-sandbox
     algorithm (design-slice4b-i.md § "write_project_file -- the first
-    write-capable MCP tool"), in this exact runtime order:
+    write-capable MCP tool").
+
+    NOTE THE ASYMMETRY, it is real and load-bearing: `relpath` is
+    EXPERTS-RELATIVE here, while `list_project_files()` returns and
+    `read_project_file()` accepts DESIGN-ROOT-RELATIVE paths. The same
+    authored source is therefore `"<strategy_id>.mq5"` to this function
+    and `"Experts/<strategy_id>.mq5"` to those two. A path handed back by
+    `list_project_files()` can NOT be fed straight into this function,
+    and callers kept doing exactly that -- see step 4b, which now refuses
+    it instead of silently writing somewhere unreachable.
+
+    Runtime order:
 
     1. `design_id` safe-slug check.
     2. `design_root` resolved + realpath-contained under
@@ -435,6 +455,21 @@ def write_project_file(
     3. `write_base = design_root / "Experts"`, realpath'd.
     4. Reject an absolute/drive-qualified/`..`/`:`-containing `relpath`
        (cheap shape layer, `_validate_relpath_shape`).
+    4b. Reject a `relpath` carrying ANY directory component -- the write
+       target must be a bare filename. Cheap shape layer too, but NOT
+       the first thing in this call to touch the filesystem: steps 1-3
+       above already ran `os.path.islink`/`isjunction` (via
+       `reject_symlinked_design_root`), two `os.path.realpath()` calls
+       and an `is_dir()` stat resolving `design_root`, plus a third
+       `realpath()` computing `resolved_write_base` -- all before this
+       guard runs. The true, narrower property this guard buys: `relpath`
+       ITSELF is never joined onto a path, stat'd, mkdir'd, or written
+       before this guard fires -- no filesystem call in this function
+       ever touches a path built from THIS `relpath` until the guard
+       below has passed. See the inline comment for the finding this
+       closes and why it lives here rather than in the shared
+       `_validate_relpath_shape()` (which `read_project_file()` also
+       uses, and read legitimately takes nested paths).
     5. Resolve `target`; require it realpath-resolves under
        `write_base` -- this single check also catches any symlink
        component resolving outside.
@@ -463,6 +498,56 @@ def write_project_file(
     resolved_write_base = Path(os.path.realpath(str(write_base)))
 
     _validate_relpath_shape(relpath)
+
+    # Step 4b -- the write target must be a BARE FILENAME.
+    #
+    # The finding this closes: `write_project_file(relpath=
+    # "Experts/<strategy_id>.mq5")` used to return a SUCCESS payload
+    # (`{"relpath": ..., "bytes_written": 3641}`) while writing to
+    # `<design_root>/Experts/Experts/<strategy_id>.mq5` -- a location
+    # NOTHING in this codebase ever reads. Every existing guard passed
+    # honestly: containment holds (`Experts/Experts/x.mq5` genuinely IS
+    # under `Experts/`), the step-8b `.mq5` allowlist holds, and step
+    # 10's `mkdir(parents=True, exist_ok=True)` obligingly created the
+    # nested directory. The next pipeline step then raised
+    # `SourceArtifactMissingError ... write_project_file must run
+    # first`, blaming the caller for a tool that had just reported
+    # success. The channel is the base asymmetry documented above:
+    # `list_project_files`/`read_project_file` hand the caller the
+    # string `"Experts/<name>.mq5"`, and that string is precisely what
+    # this function must not accept.
+    #
+    # Why refusing EVERY directory component is the right rule rather
+    # than special-casing a leading `Experts/`: it is this module's own
+    # stated invariant, already written into step 8b -- "generated
+    # projects are one single statically-analysed translation unit, so
+    # no other file may be authored". A single translation unit at a
+    # fixed location has no legitimate use for a subdirectory, and
+    # today every nested path silently produces an unreachable file.
+    #
+    # This lives HERE and deliberately NOT in `_validate_relpath_shape()`:
+    # that helper is shared with `read_project_file()`, where nested
+    # paths (`Experts/MyEA.mq5`, `Include/RTB/StrategyContext.mqh`) are
+    # exactly what the tool is for.
+    #
+    # Both path flavours are consulted, mirroring
+    # `_validate_relpath_shape()`'s own convention: on Windows a
+    # backslash is a separator too, so `"Experts\\MyEA.mq5"` is a single
+    # segment to `PurePosixPath` while `write_base / relpath` below
+    # would still resolve it into a subdirectory.
+    if PurePosixPath(relpath).parent != PurePosixPath(".") or PureWindowsPath(
+        relpath
+    ).parent != PureWindowsPath("."):
+        raise WorkspacePathError(
+            f"relpath {relpath!r} must be a bare filename with no directory component. "
+            f"write_project_file resolves relpath under the design's own Experts/ "
+            f"directory ({write_base}), which is ALREADY the write base -- so an "
+            f"'Experts/'-prefixed value writes to Experts/Experts/... , a location no "
+            f"other tool in this codebase reads. Note the asymmetry: list_project_files "
+            f"and read_project_file speak paths relative to the DESIGN ROOT (hence the "
+            f"'Experts/' prefix they return and accept), write_project_file speaks paths "
+            f"relative to Experts/. Pass {PureWindowsPath(relpath).name!r} instead."
+        )
 
     target = write_base / relpath
     resolved_target = Path(os.path.realpath(str(target)))

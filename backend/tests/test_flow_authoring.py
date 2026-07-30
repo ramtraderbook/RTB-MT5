@@ -53,6 +53,7 @@ from rtb.flow.models import (
     SignalSpec,
     StrategyDesign,
 )
+from rtb.flow.workspace_paths import _check_no_symlink_ancestor
 from rtb.storage import db
 from rtb.storage.campaigns import CampaignRepository, CandidateRepository
 from rtb.storage.strategy_designs import StrategyDesignRepository
@@ -591,6 +592,26 @@ class TestWriteSandboxRedMatrix:
     def test_symlink_escape_raises_workspace_path_error(
         self, conn: sqlite3.Connection, tmp_path: Path
     ) -> None:
+        """The escape is now staged at the LEAF, not through a linked
+        subdirectory. This test used to write `escape_link/evil.mq5`
+        through a symlinked directory inside `Experts/`; since the
+        unreachable-write fix (step 4b) `write_project_file` refuses any
+        `relpath` with a directory component before any path built from
+        THAT `relpath` is joined, stat'd, mkdir'd, or written -- steps
+        1-3 have already touched the filesystem resolving `design_root`/
+        `write_base` by this point, so that spelling would now be
+        refused by the cheap shape layer and this test would prove
+        nothing about the escape it is named for. The escape guard
+        itself is UNCHANGED and still reachable at the only position a
+        bare filename can occupy: `target` itself being the link.
+
+        Which guard fires, stated precisely rather than assumed: step
+        5's realpath-CONTAINMENT check, not step 6's symlink check --
+        the link resolves OUTSIDE the write base, and containment runs
+        first. That was already true of the nested spelling this test
+        used to carry, so no coverage is lost here; step 6's own,
+        complementary case (a link resolving INSIDE the base) is what
+        `test_junction_target_raises_before_any_write` below pins."""
         workspace, _campaign, _design_obj, result = _register(
             conn, tmp_path, design_id="design-write-symlink"
         )
@@ -598,18 +619,18 @@ class TestWriteSandboxRedMatrix:
         experts_dir = project_dir / "Experts"
         outside_dir = tmp_path / "outside_symlink_target"
         outside_dir.mkdir()
-        link_path = experts_dir / "escape_link"
+        link_path = experts_dir / "evil.mq5"
 
         try:
-            os.symlink(str(outside_dir), str(link_path), target_is_directory=True)
+            os.symlink(str(outside_dir / "evil.mq5"), str(link_path))
         except (OSError, NotImplementedError) as exc:
             pytest.skip(f"symlink creation requires elevated privilege on this host: {exc}")
 
-        with pytest.raises(WorkspacePathError):
+        with pytest.raises(WorkspacePathError, match="outside the design's own write base"):
             write_project_file(
                 workspace,
                 design_id="design-write-symlink",
-                relpath="escape_link/evil.mq5",
+                relpath="evil.mq5",
                 content="// entry/exit logic",
             )
 
@@ -662,7 +683,24 @@ class TestWriteSandboxRedMatrix:
         dangerous. Reproduced here with an ancestor COMPONENT (not the
         write base itself, which `test_dangling_experts_symlink_raises_
         before_any_write` above already covers via a DIFFERENT, always-
-        correct check)."""
+        correct check).
+
+        REACHABILITY CORRECTION (unreachable-write fix, step 4b): the
+        ancestor BRANCH of `_check_no_symlink_ancestor()` is no longer
+        reachable through `write_project_file()` at all. A bare filename
+        -- now the only shape that function accepts -- has no
+        intermediate component between `write_base` and `target`, so the
+        loop body never executes on this path. The guard is NOT weakened
+        and NOT removed: it is unchanged in
+        `rtb.flow.workspace_paths`, still called with genuinely nested
+        paths by `rtb.flow.verification` (`Experts/<id>.mq5`/`.ex5` under
+        `design_root`) and `rtb.flow.generation`. So this test now pins
+        BOTH halves explicitly -- the R2-D property directly on the
+        shared helper (where it still runs), and the fact that the
+        write path refuses the nested spelling strictly EARLIER, before
+        any path built from THIS `relpath` is stat'd, joined, or written
+        (steps 1-3's own filesystem access resolving `design_root`/
+        `write_base` has already happened by then)."""
         workspace, _campaign, _design_obj, result = _register(
             conn, tmp_path, design_id="design-write-dangling-ancestor"
         )
@@ -674,7 +712,21 @@ class TestWriteSandboxRedMatrix:
         except OSError as exc:
             pytest.skip(f"symlink unavailable: {exc}")
 
+        # Half 1: the R2-D property itself, on the helper that still runs
+        # it -- a DANGLING intermediate link must be refused even though
+        # `Path.exists()` reports `False` for it.
         with pytest.raises(WorkspacePathError, match="symlink ancestor"):
+            _check_no_symlink_ancestor(
+                link_path / "evil.mq5", base=experts_dir, error_type=WorkspacePathError
+            )
+
+        # Half 2: through `write_project_file`, the nested spelling is
+        # refused by step 4b first -- a stricter refusal, and one that
+        # fires before any path built from THIS relpath is stat'd,
+        # joined, or written (steps 1-3 have already resolved
+        # design_root/write_base by this point, so the filesystem is
+        # not untouched -- only relpath's own target is).
+        with pytest.raises(WorkspacePathError, match="bare filename"):
             write_project_file(
                 workspace,
                 design_id="design-write-dangling-ancestor",
@@ -684,7 +736,7 @@ class TestWriteSandboxRedMatrix:
 
         assert not dangling_target.exists()
 
-    def test_junction_ancestor_raises_before_any_write(
+    def test_junction_target_raises_before_any_write(
         self, conn: sqlite3.Connection, tmp_path: Path
     ) -> None:
         """R2-D (WARNING, design-round2.md § R2-D): a Windows junction
@@ -693,7 +745,28 @@ class TestWriteSandboxRedMatrix:
         is the correct API. Deliberately NOT skipped on Windows (the
         project's actual deployment platform, where this matters, and
         where `mklink /J` needs no elevated privilege); only skipped
-        where the platform genuinely has no junction concept at all."""
+        where the platform genuinely has no junction concept at all.
+
+        Renamed from `..._junction_ancestor_...` and restaged for TWO
+        reasons, both corrections rather than cosmetics.
+
+        First, reachability: since the unreachable-write fix (step 4b) a
+        bare filename is the only shape `write_project_file` accepts, so
+        no junction can sit on an ANCESTOR component of a write target
+        any more. `mklink /J` happily names a junction `evil.mq5` -- an
+        extension is not a file/directory distinction on Windows -- so
+        the leaf position is where it now goes.
+
+        Second, and this one applied to the old test too: the junction
+        used to point OUTSIDE the write base, which meant step 5's
+        realpath-containment check refused it first and step 6's
+        `_is_symlink_or_junction()` never ran at all -- the test's R2-D
+        claim was not actually being exercised. The junction now resolves
+        INSIDE the write base, which is precisely the complementary case
+        step 6 exists for (containment has no objection; the link is
+        still refused because its target could be swapped later). That
+        makes this the first test in this file to genuinely exercise the
+        `islink()`-is-blind-to-junctions property on the write path."""
         if os.name != "nt":
             pytest.skip("directory junctions are a Windows-only construct")
 
@@ -702,12 +775,12 @@ class TestWriteSandboxRedMatrix:
         )
         project_dir = Path(result["workspace_dir"])
         experts_dir = project_dir / "Experts"
-        outside_dir = tmp_path / "outside_junction_target"
-        outside_dir.mkdir()
-        junction_path = experts_dir / "junction_link"
+        inside_dir = experts_dir / "junction_target"
+        inside_dir.mkdir()
+        junction_path = experts_dir / "evil.mq5"
 
         completed = subprocess.run(
-            ["cmd", "/c", "mklink", "/J", str(junction_path), str(outside_dir)],
+            ["cmd", "/c", "mklink", "/J", str(junction_path), str(inside_dir)],
             capture_output=True,
             text=True,
             check=False,
@@ -715,15 +788,18 @@ class TestWriteSandboxRedMatrix:
         if completed.returncode != 0:
             pytest.skip(f"junction creation unavailable: {completed.stderr or completed.stdout}")
 
-        with pytest.raises(WorkspacePathError):
+        # `os.path.islink()` is blind to it -- the whole point of R2-D.
+        assert not os.path.islink(str(junction_path))
+
+        with pytest.raises(WorkspacePathError, match="symlink target"):
             write_project_file(
                 workspace,
                 design_id="design-write-junction",
-                relpath="junction_link/evil.mq5",
+                relpath="evil.mq5",
                 content="// must not be written",
             )
 
-        assert not (outside_dir / "evil.mq5").exists()
+        assert list(inside_dir.iterdir()) == []
 
     def test_happy_write_creates_file_observable_by_read_and_list(
         self, conn: sqlite3.Connection, tmp_path: Path
@@ -1143,3 +1219,134 @@ class TestWriteExtensionAllowlist:
         )
 
         assert result["bytes_written"] == len(b"// ok")
+
+
+class TestWriteRelpathMustBeBareFilename:
+    """End-to-end audit finding: `write_project_file` reported SUCCESS
+    while writing a file nothing in this codebase can ever read.
+
+    `relpath="Experts/<strategy_id>.mq5"` -- the exact string
+    `list_project_files()`/`read_project_file()` hand back for the
+    authored source -- returned
+    `{"relpath": ..., "bytes_written": 3641}` and landed the bytes at
+    `<design_root>/Experts/Experts/<strategy_id>.mq5`. Every guard
+    passed honestly: `write_project_file` resolves `relpath` under
+    `design_root/Experts` while list/read resolve under `design_root`,
+    so the doubled prefix is genuinely CONTAINED, genuinely `.mq5`, and
+    step 10's `mkdir(parents=True)` created the nested directory. The
+    next pipeline step then raised `SourceArtifactMissingError ...
+    write_project_file must run first`, blaming the caller for a tool
+    that had just reported success."""
+
+    def test_experts_prefixed_relpath_is_refused_and_creates_nothing(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """The regression test for the finding itself: the doubled
+        `Experts/Experts` directory must not exist afterwards, proving
+        the refusal fires before any filesystem side effect."""
+        workspace, _campaign, _design, result = _register(
+            conn, tmp_path, design_id="design-bare-01"
+        )
+        experts_dir = Path(result["workspace_dir"]) / "Experts"
+        before = list_project_files(workspace, design_id="design-bare-01")["files"]
+
+        with pytest.raises(WorkspacePathError, match="bare filename"):
+            write_project_file(
+                workspace,
+                design_id="design-bare-01",
+                relpath="Experts/design-bare-01.mq5",
+                content="// entry/exit logic",
+            )
+
+        assert not (experts_dir / "Experts").exists()
+        assert list_project_files(workspace, design_id="design-bare-01")["files"] == before
+
+    def test_refusal_names_the_experts_prefix_mistake_and_the_bare_filename(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """The message has to be actionable: list/read hand the caller
+        exactly the offending string, so the refusal must say which base
+        each side speaks and what to pass instead."""
+        workspace, _campaign, _design, _ = _register(conn, tmp_path, design_id="design-bare-02")
+
+        with pytest.raises(WorkspacePathError) as exc_info:
+            write_project_file(
+                workspace,
+                design_id="design-bare-02",
+                relpath="Experts/design-bare-02.mq5",
+                content="// entry/exit logic",
+            )
+
+        message = str(exc_info.value)
+        assert "Experts/design-bare-02.mq5" in message
+        assert "read_project_file" in message
+        assert "'design-bare-02.mq5'" in message
+
+    def test_any_other_nested_relpath_is_refused(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """Same finding, generalized: the rule is "no directory
+        component", not "no `Experts/` prefix" -- a single statically-
+        analysed translation unit (step 8b's own invariant) has no
+        legitimate subdirectory, and every nested path produced an
+        unreachable file."""
+        workspace, _campaign, _design, result = _register(
+            conn, tmp_path, design_id="design-bare-03"
+        )
+        experts_dir = Path(result["workspace_dir"]) / "Experts"
+
+        with pytest.raises(WorkspacePathError, match="bare filename"):
+            write_project_file(
+                workspace,
+                design_id="design-bare-03",
+                relpath="sub/design-bare-03.mq5",
+                content="// entry/exit logic",
+            )
+
+        assert not (experts_dir / "sub").exists()
+
+    def test_backslash_separated_relpath_is_refused(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """Windows treats `\\` as a separator too, so a `PurePosixPath`-
+        only check would see one segment here while `write_base /
+        relpath` still resolved into a subdirectory. Both path flavours
+        are consulted, mirroring `_validate_relpath_shape()`."""
+        workspace, _campaign, _design, _ = _register(conn, tmp_path, design_id="design-bare-04")
+
+        with pytest.raises(WorkspacePathError, match="bare filename"):
+            write_project_file(
+                workspace,
+                design_id="design-bare-04",
+                relpath="Experts\\design-bare-04.mq5",
+                content="// entry/exit logic",
+            )
+
+    def test_bare_filename_still_writes_into_the_experts_directory(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """Over-strictness guard: the correct spelling must still land at
+        `<design_root>/Experts/<name>.mq5`, and `read_project_file` must
+        still see it under its own DESIGN-ROOT-relative `Experts/`
+        prefix -- the asymmetry is preserved, not flattened."""
+        workspace, _campaign, _design, result = _register(
+            conn, tmp_path, design_id="design-bare-05"
+        )
+        project_dir = Path(result["workspace_dir"])
+
+        write_result = write_project_file(
+            workspace,
+            design_id="design-bare-05",
+            relpath="design-bare-05.mq5",
+            content="// entry/exit logic",
+        )
+
+        assert write_result["relpath"] == "design-bare-05.mq5"
+        assert (project_dir / "Experts" / "design-bare-05.mq5").read_text(
+            encoding="utf-8"
+        ) == "// entry/exit logic"
+        assert not (project_dir / "Experts" / "Experts").exists()
+        assert (
+            "Experts/design-bare-05.mq5"
+            in list_project_files(workspace, design_id="design-bare-05")["files"]
+        )

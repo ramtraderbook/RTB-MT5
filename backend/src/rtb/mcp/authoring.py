@@ -293,7 +293,11 @@ _WRITE_TOOL = types.Tool(
     name="write_project_file",
     description=(
         "Write entry/exit logic text to a file under a registered design's own "
-        "Experts/ subtree. Confined to the design's own write base by a realpath-"
+        "Experts/ subtree. relpath MUST be a bare filename (e.g. '<strategy_id>.mq5') -- "
+        "it is resolved relative to Experts/, which is already the write base, so do NOT "
+        "prefix it with 'Experts/' even though list_project_files and read_project_file "
+        "both use that prefix (those two speak paths relative to the design root, this "
+        "one does not). Confined to the design's own write base by a realpath-"
         "containment sandbox -- can never escape into a sibling design's workspace or "
         "tamper the audited kernel copy under Include/. Only allowed while the design's "
         "own record is still DRAFTED (not yet finalized)."
@@ -302,7 +306,13 @@ _WRITE_TOOL = types.Tool(
         "type": "object",
         "properties": {
             "design_id": {"type": "string"},
-            "relpath": {"type": "string"},
+            "relpath": {
+                "type": "string",
+                "description": (
+                    "Bare filename, resolved under the design's Experts/ directory. No "
+                    "directory component is accepted; an 'Experts/' prefix is refused."
+                ),
+            },
             "content": {"type": "string"},
         },
         "required": ["design_id", "relpath", "content"],
