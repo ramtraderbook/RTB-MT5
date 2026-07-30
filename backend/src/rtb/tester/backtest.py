@@ -172,7 +172,11 @@ from rtb.tester.errors import (
     ProcessLaunchError,
     ProcessRanError,
 )
-from rtb.tester.guard import DEFAULT_RESEARCH_PREFIX, ApprovedTarget
+from rtb.tester.guard import (
+    DEFAULT_RESEARCH_PREFIX,
+    ApprovedTarget,
+    assert_write_destination_approved,
+)
 
 __all__ = [
     "DEFAULT_REPORT_WAIT_SECONDS",
@@ -403,6 +407,7 @@ def run_backtest(
     # value (mirrors the FORWARD CONSTRAINT pattern from
     # `rtb-mt5/phase2-guard-hardening`).
     terminal_dir = Path(os.path.realpath(approved.path)).parent
+
     expert_relative = _relativize_expert(ex5_path, terminal_dir)
 
     # Report-location resolution below is BRANCHED on `portable`
@@ -487,6 +492,21 @@ def run_backtest(
                     f"could not be written at {ini_path!r}: {exc}"
                 ) from exc
             if profile_set_path is not None:
+                # Change `tester-write-containment`: the DESTINATION is
+                # checked, resolved, immediately before it is created --
+                # not the terminal root, which a junction one level down
+                # (`MQL5/`, `Profiles/`) leaves genuinely in-prefix while
+                # redirecting this very path. `launch()`'s spawn-time
+                # check passes for that same reason, so a refusal there
+                # would arrive after this write.
+                # The FILE, not just its parent. `realpath` resolves the
+                # existing chain and appends the leaf, so for a
+                # not-yet-created file the two are equivalent -- but a
+                # PRE-EXISTING symlink at this exact name would redirect
+                # the write while the parent still resolves in-prefix.
+                # Unexploitable today (the basename is a fresh uuid), and
+                # checking the file closes it for free.
+                assert_write_destination_approved(profile_set_path, approved)
                 profile_set_path.parent.mkdir(parents=True, exist_ok=True)
                 write_ea_set_file(effective_inputs, profile_set_path)
         except (ConfigError, ValueError) as exc:

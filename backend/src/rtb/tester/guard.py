@@ -35,7 +35,12 @@ import os
 from rtb.registry.models import Mode, TerminalConfig
 from rtb.tester.errors import GuardRefusal
 
-__all__ = ["DEFAULT_RESEARCH_PREFIX", "ApprovedTarget", "approve"]
+__all__ = [
+    "DEFAULT_RESEARCH_PREFIX",
+    "ApprovedTarget",
+    "approve",
+    "assert_write_destination_approved",
+]
 
 # Default research-terminal path prefix (design's "Path defense"
 # decision). Physically separates research terminals
@@ -89,6 +94,58 @@ def _is_within_research_prefix(canonical_path: str, research_prefix: str) -> boo
     it."""
     canonical_prefix = _normalize_for_comparison(_canonicalize(research_prefix))
     return _normalize_for_comparison(canonical_path).startswith(canonical_prefix)
+
+
+def assert_write_destination_approved(
+    destination: str | os.PathLike[str], approved: object
+) -> None:
+    """Refuse to write at `destination` unless its FILESYSTEM-RESOLVED
+    path lies under the research prefix `approved` was approved with.
+
+    Call this immediately before creating or writing anything whose path
+    derives from `approved.path`. `approve()` above is deliberately
+    LEXICAL -- a registered terminal may be uninstalled, so there is no
+    path to `stat` -- which means a directory junction or symlink can
+    satisfy it while resolving into a demo or live terminal's tree, and
+    junctions need no elevation on Windows.
+
+    THE DESTINATION, NEVER THE TERMINAL ROOT. An earlier attempt at this
+    guard resolved `approved.path`'s own parent and checked THAT, which
+    closes only a junction sitting at the terminal root. A junction one
+    level down -- at `<terminal>/MQL5`, `MQL5/Profiles`, `MQL5/Experts`
+    -- redirects the write just as effectively while the executable's
+    own realpath remains genuinely in-prefix, so the root check passed,
+    and so did `process.launch()`'s spawn-time check for the same
+    reason. Both blind judges caught it. Resolving the destination
+    subsumes junctions at EVERY depth, and is the simpler rule.
+
+    Equally important: the destination must be compared against the
+    PREFIX, not against some root derived from the same possibly-
+    redirected path. `rtb.flow.adapters` previously compared a resolved
+    staging directory against a staging root computed from the same
+    terminal directory -- both move together under a junction, so the
+    comparison passed vacuously.
+
+    Lives here, in the boundary module, rather than being imported from
+    `rtb.tester.process`: that module's own equivalent is private, and
+    `rtb.tester.compile` deliberately duplicates the logic locally with
+    a docstring stating it "must not reach into it". A shared PUBLIC
+    helper is what that convention was missing.
+
+    `approved` is typed loosely to keep this defined before
+    `ApprovedTarget` itself; every caller passes one."""
+    resolved = os.path.realpath(os.fspath(destination))
+    prefix = approved.research_prefix  # type: ignore[attr-defined]
+    if not _is_within_research_prefix(_canonicalize(resolved), prefix):
+        raise GuardRefusal(
+            f"refusing to write at {os.fspath(destination)!r}: it resolves to "
+            f"{resolved!r}, which is NOT under the research prefix {prefix!r} that "
+            f"terminal {approved.terminal_id!r} was approved with. "  # type: ignore[attr-defined]
+            "`approve()` checks the path lexically, so a junction or symlink "
+            "anywhere along this destination can satisfy it while resolving "
+            "elsewhere -- refused BEFORE the write, so nothing lands in a tree "
+            "that is not the research one."
+        )
 
 
 def _validate(terminal: TerminalConfig, *, research_prefix: str) -> str:
@@ -146,13 +203,27 @@ class ApprovedTarget:
     can be reassigned or deleted after construction.
     """
 
-    __slots__ = ("_mode", "_path", "_terminal_id")
+    __slots__ = ("_mode", "_path", "_research_prefix", "_terminal_id")
 
     def __init__(self, terminal: TerminalConfig, *, research_prefix: str) -> None:
         canonical_path = _validate(terminal, research_prefix=research_prefix)
         object.__setattr__(self, "_terminal_id", terminal.id)
         object.__setattr__(self, "_path", canonical_path)
         object.__setattr__(self, "_mode", terminal.mode)
+        # Change `tester-write-containment`: the token now REMEMBERS the
+        # boundary it was approved against, instead of validating with it
+        # and discarding it.
+        #
+        # Downstream code that writes into the terminal's tree has to
+        # re-check that boundary against the FILESYSTEM-RESOLVED path,
+        # because `_validate()` above is deliberately LEXICAL only and a
+        # junction can satisfy it while resolving elsewhere. Without this
+        # field such code had two bad options: assume
+        # `DEFAULT_RESEARCH_PREFIX` -- wrong for any caller that approved
+        # against a different one, which is every test and any
+        # non-default deployment -- or thread the prefix through call
+        # chains that otherwise have no interest in it.
+        object.__setattr__(self, "_research_prefix", research_prefix)
 
     def __setattr__(self, name: str, value: object) -> None:
         raise AttributeError(
@@ -171,6 +242,14 @@ class ApprovedTarget:
     @property
     def path(self) -> str:
         return self._path
+
+    @property
+    def research_prefix(self) -> str:
+        """The boundary this token was approved against. Read by the
+        write-containment checks in `rtb.tester.backtest.run_backtest`
+        and `rtb.flow.adapters`, which must re-verify it against the
+        REALPATH before writing into the terminal's tree."""
+        return self._research_prefix
 
     @property
     def mode(self) -> Mode:

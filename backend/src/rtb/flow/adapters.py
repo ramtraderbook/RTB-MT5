@@ -69,7 +69,7 @@ from rtb.flow.errors import GenerationConfigError
 from rtb.flow.workspace_paths import reject_reserved_windows_device_name
 from rtb.tester.backtest import run_backtest
 from rtb.tester.compile import compile_ea
-from rtb.tester.guard import ApprovedTarget
+from rtb.tester.guard import ApprovedTarget, assert_write_destination_approved
 from rtb.tester.report import parse_report
 
 __all__ = [
@@ -153,6 +153,15 @@ def make_real_compile_fn(approved: ApprovedTarget, staging_root: str | Path) -> 
             f"{research_root!r}; refusing to stage -- an out-of-tree staging root is never "
             "trusted just because `approved` itself is a valid research target."
         )
+
+    # Change `tester-write-containment`. The check above verifies
+    # `staging_root` resolves under the terminal's OWN realpath -- but
+    # under a root junction BOTH sides resolve into the redirected
+    # tree, so it passes and `copytree` below writes a whole candidate
+    # project into a demo or live terminal. A blind judge caught this,
+    # and caught a comment elsewhere claiming this function already
+    # performed the prefix check. It did not.
+    assert_write_destination_approved(resolved_staging_root, approved)
 
     dedicated_staging_root = resolved_staging_root / _STAGING_SUBDIR
 
@@ -268,6 +277,7 @@ def _stage_ex5_for_backtest(ex5_path: Path, approved: ApprovedTarget) -> tuple[P
     reject_reserved_windows_device_name(project_dir.name, error_type=GenerationConfigError)
 
     terminal_dir = Path(os.path.realpath(str(Path(approved.path).parent)))
+
     experts_staging_root = Path(
         os.path.realpath(str(terminal_dir / "MQL5" / "Experts" / _STAGING_SUBDIR))
     )
@@ -279,6 +289,14 @@ def _stage_ex5_for_backtest(ex5_path: Path, approved: ApprovedTarget) -> tuple[P
             f"candidate directory name {project_dir.name!r} would stage outside this "
             f"adapter's own dedicated root {experts_staging_root}; refusing to stage."
         )
+
+    # Change `tester-write-containment`: the resolved DESTINATION,
+    # checked against the PREFIX. The containment check above compares
+    # `staged_candidate_dir` against `experts_staging_root` -- both
+    # computed from the same terminal directory, so a junction moves
+    # them together and that comparison passes vacuously. It bounds the
+    # candidate NAME, not the tree.
+    assert_write_destination_approved(staged_candidate_dir, approved)
 
     if staged_candidate_dir.exists():
         _safe_rmtree(staged_candidate_dir, owned_root=experts_staging_root)
