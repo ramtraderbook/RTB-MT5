@@ -518,11 +518,39 @@ overwrites on ANY uniqueness conflict, so a guard that tests only its
 domain key -- `oos_results_one_per_campaign` and several siblings added
 by migrations 002-020 do exactly that -- still admits a REPLACE that
 reuses an existing rowid under a fresh domain key, conflicts on the
-primary key, and destroys the existing row. That residual is
-PRE-EXISTING, is deliberately NOT addressed here, and is recorded as a
-follow-up on change `storage-write-once-replace-guard`. It is stated in
-this docstring rather than left implicit precisely so the next reader
-does not infer from 021's existence that the class is fully closed.
+primary key, and destroys the existing row. That residual was
+PRE-EXISTING and out of 021's scope, and was recorded as a follow-up on
+change `storage-write-once-replace-guard`.
+
+Migration 022 (`user_version` 21->22, change
+`storage-rowid-reinsert-guards`) CLOSES that follow-up, so read the
+paragraph above as history rather than as current state. It adds eight
+`*_no_reinsert_rowid` guards -- `approved_packages`,
+`campaign_robustness_configs`, `campaign_tick_datasets`,
+`monte_carlo_results`, `oos_results`, `optimization_results`,
+`sensitivity_results`, `walk_forward_results` -- supplying only the
+missing rowid arm and leaving each table's existing domain-key rule to
+the trigger that already owns it.
+
+The mirrored wording INSIDE `_MIGRATION_021`'s own text still describes
+the residual as open, and that is not an oversight: from 019 onward the
+ledger hashes each migration's raw text, so 021's text is frozen and
+this docstring is the only place the correction can live.
+
+`oos_results` was the reason not to defer it further. Reproduced with
+two campaigns driven normally through the real state machine: one
+statement supplying the victim's rowid with the attacker's ids replaced
+the victim's write-once out-of-sample row outright -- releasing the OOS
+lock the whole campaign contract rests on and handing the attacker a
+passing row.
+
+Scope note worth keeping: the set was first derived by grepping for
+`id = NEW.id`, which wrongly flagged `schema_migrations` (its rowid
+alias is `version`, already covered by 021) and missed
+`campaign_robustness_configs`. The right question is whether a guard
+covers the table's REAL `INTEGER PRIMARY KEY` column, and
+`test_storage_schema_migration_022.py` now asserts that structurally so
+the set cannot drift.
 
 Deliberately NOT in scope: `deals` and `baselines` carry no triggers at
 all and have never declared themselves write-once, so constraining them
@@ -2283,6 +2311,127 @@ BEGIN
 END;
 """
 
+_MIGRATION_022_ROWID_REINSERT_GUARDS = """
+-- RAISE() messages in this migration must be a single string literal,
+-- never a `||`-concatenated expression -- see migration 018's comment.
+--
+-- Change `storage-rowid-reinsert-guards`: additive on top of 001-021.
+-- CREATE TRIGGER only, names unused by any earlier migration, so no
+-- `sqlite_master` row is superseded.
+--
+-- WHAT THIS CLOSES, and why migration 021 did not already close it.
+-- 021 gave a BEFORE INSERT guard to the four self-declared write-once
+-- tables that had NONE. It did not, and could not, fix the guards
+-- earlier migrations had already installed. Those test only their
+-- DOMAIN key -- `oos_results_one_per_campaign` checks
+-- `campaign_id = NEW.campaign_id`, and its siblings likewise -- and
+-- omit the rowid.
+--
+-- `INSERT OR REPLACE` overwrites on ANY uniqueness conflict, so a
+-- statement that supplies an EXISTING rowid under a FRESH domain key
+-- passes the domain-key guard (no row exists for that key), conflicts
+-- on the PRIMARY KEY instead, and REPLACE's conflict-resolution DELETE
+-- silently removes the occupying row. With `recursive_triggers` OFF --
+-- SQLite's default, hence every connection this codebase did not open
+-- -- that DELETE fires no BEFORE DELETE trigger either.
+--
+-- REPRODUCED on `oos_results`, which is the worst case and the reason
+-- this migration exists rather than waiting: two campaigns each driven
+-- normally, the first to `OUT_OF_SAMPLE_PASSED` so its single
+-- write-once out-of-sample look is spent. One statement supplying the
+-- victim's rowid with the attacker's `campaign_id`/`candidate_id`
+-- turned `(id=1, campaign=1, candidate=1)` into `(id=1, campaign=2,
+-- candidate=2)`. The victim campaign's OOS row was GONE -- its lock
+-- silently released, its one look restorable -- and the attacker
+-- campaign gained a passing OOS row. That single row is what the whole
+-- campaign contract rests on.
+--
+-- The guards below add ONLY the missing rowid arm. They deliberately do
+-- not restate each table's domain-key rule, which its existing trigger
+-- already enforces with its own message; duplicating it here would mean
+-- two places to keep in step.
+--
+-- WHY THIS BREAKS NO SANCTIONED PATH. Every production insert into
+-- these eight tables is a plain `INSERT INTO` that OMITS the `id`
+-- column (verified: zero call sites under `backend/src/rtb` supply it),
+-- so `NEW.id` is NULL in a BEFORE INSERT trigger and `id = NEW.id` is
+-- never true. No source file contains `INSERT OR REPLACE`,
+-- `REPLACE INTO`, `INSERT OR IGNORE` or `ON CONFLICT` in executable
+-- SQL.
+--
+-- NOT IN SCOPE, because they already carry the arm: `audit_results`,
+-- `backtests`, `campaigns`, `candidates`, `strategies`,
+-- `strategy_designs`, `transition_log`, and `schema_migrations` --
+-- whose rowid alias is `version`, not `id`, and whose migration-021
+-- guard covers it under that name. A structural test enumerates every
+-- table's real INTEGER PRIMARY KEY column and asserts the arm is
+-- present, so this list cannot silently drift.
+
+CREATE TRIGGER oos_results_no_reinsert_rowid
+BEFORE INSERT ON oos_results
+WHEN EXISTS (SELECT 1 FROM oos_results WHERE id = NEW.id)
+BEGIN
+    SELECT RAISE(ABORT,
+        'oos_results is write-once: a row with this id already exists');
+END;
+
+CREATE TRIGGER approved_packages_no_reinsert_rowid
+BEFORE INSERT ON approved_packages
+WHEN EXISTS (SELECT 1 FROM approved_packages WHERE id = NEW.id)
+BEGIN
+    SELECT RAISE(ABORT,
+        'approved_packages is write-once: a row with this id already exists');
+END;
+
+CREATE TRIGGER campaign_robustness_configs_no_reinsert_rowid
+BEFORE INSERT ON campaign_robustness_configs
+WHEN EXISTS (SELECT 1 FROM campaign_robustness_configs WHERE id = NEW.id)
+BEGIN
+    SELECT RAISE(ABORT,
+        'campaign_robustness_configs is write-once: a row with this id already exists');
+END;
+
+CREATE TRIGGER campaign_tick_datasets_no_reinsert_rowid
+BEFORE INSERT ON campaign_tick_datasets
+WHEN EXISTS (SELECT 1 FROM campaign_tick_datasets WHERE id = NEW.id)
+BEGIN
+    SELECT RAISE(ABORT,
+        'campaign_tick_datasets is write-once: a row with this id already exists');
+END;
+
+CREATE TRIGGER monte_carlo_results_no_reinsert_rowid
+BEFORE INSERT ON monte_carlo_results
+WHEN EXISTS (SELECT 1 FROM monte_carlo_results WHERE id = NEW.id)
+BEGIN
+    SELECT RAISE(ABORT,
+        'monte_carlo_results is write-once: a row with this id already exists');
+END;
+
+CREATE TRIGGER optimization_results_no_reinsert_rowid
+BEFORE INSERT ON optimization_results
+WHEN EXISTS (SELECT 1 FROM optimization_results WHERE id = NEW.id)
+BEGIN
+    SELECT RAISE(ABORT,
+        'optimization_results is write-once: a row with this id already exists');
+END;
+
+CREATE TRIGGER sensitivity_results_no_reinsert_rowid
+BEFORE INSERT ON sensitivity_results
+WHEN EXISTS (SELECT 1 FROM sensitivity_results WHERE id = NEW.id)
+BEGIN
+    SELECT RAISE(ABORT,
+        'sensitivity_results is write-once: a row with this id already exists');
+END;
+
+CREATE TRIGGER walk_forward_results_no_reinsert_rowid
+BEFORE INSERT ON walk_forward_results
+WHEN EXISTS (SELECT 1 FROM walk_forward_results WHERE id = NEW.id)
+BEGIN
+    SELECT RAISE(ABORT,
+        'walk_forward_results is write-once: a row with this id already exists');
+END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -2305,6 +2454,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (19, _MIGRATION_019_SCHEMA_MIGRATIONS_LEDGER),
     (20, _MIGRATION_020_CAMPAIGN_TICK_DATASETS),
     (21, _MIGRATION_021_WRITE_ONCE_REINSERT_GUARDS),
+    (22, _MIGRATION_022_ROWID_REINSERT_GUARDS),
 )
 
 
