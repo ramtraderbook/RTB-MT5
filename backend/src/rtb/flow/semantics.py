@@ -259,10 +259,15 @@ _CONDITION_SCALE_DOMAINS: Mapping[ConditionScale, tuple[float, float]] = {
 # threshold), so R2-C does not reopen B1.
 #
 # `zero_centered` (change `rtb-flow-condition-scale-declaration`,
-# design.md § "Decision 1") DECLARES this exact same ceiling instead of
-# introducing a new constant: a declared `zero_centered` reading and
-# this near-zero fallback are the same number on purpose -- both mean
-# "a bounded window for a scale-free reading" -- see
+# design.md § "Decision 1") DECLARES this exact same constant instead of
+# introducing a new one -- still true. What change
+# `flow-zero-centered-magnitude-aware` corrected is the SCOPE: the
+# constant is justified for the NEAR-ZERO regime, and `zero_centered`
+# was applying it at EVERY magnitude, which made declaring the scale
+# buy a WIDER window than declaring nothing (measured: 5000x at a
+# reading of 0.01). A declared `zero_centered` reading and this
+# near-zero fallback are now the same number WHERE THE FALLBACK APPLIES,
+# and price-grade proportional above it -- see
 # `_explicit_condition_tolerance_ceiling()` below.
 _ZERO_SCALE_THRESHOLD = 1e-3
 _ZERO_SCALE_CEILING = 0.1
@@ -414,11 +419,45 @@ def _explicit_condition_tolerance_ceiling(
             ),
         )
     if scale is ConditionScale.ZERO_CENTERED:
-        # Reuses R2-C's near-zero fallback ceiling VERBATIM -- see that
-        # constant's own comment above for why declared `zero_centered`
-        # and the undeclared near-zero fallback are the same number on
-        # purpose (design.md § "Decision 1": no new constant).
-        return _ZERO_SCALE_CEILING
+        # Change `flow-zero-centered-magnitude-aware`. This branch used
+        # to `return _ZERO_SCALE_CEILING` UNCONDITIONALLY -- the only
+        # branch in this function that never consulted `expected`, which
+        # is verbatim the property that got `_INDICATOR_SCALE_CEILING`
+        # retired as escalated finding P0-1.
+        #
+        # WHAT WAS WRONG, and it was the SCOPE rather than the constant.
+        # `_ZERO_SCALE_CEILING` is justified for the NEAR-ZERO regime --
+        # there, proportionality has nothing to be proportional to.
+        # `zero_centered` reused it at EVERY magnitude, so declaring the
+        # scale bought a WIDER window than failing closed for any
+        # reading in roughly [1e-3, 50). Measured before this change:
+        # `expected=0.01` bought 0.1 against an undeclared 2e-05 (5000x),
+        # `0.5` -> 100x, `1.0` -> 50x. A design could VERIFY on bars that
+        # contradicted its own acceptance example.
+        #
+        # But a reading of 30.0 is not near zero by any reading of the
+        # word, and admits proportional tolerance exactly as a price of
+        # 30.0 does. `zero_centered` is special only where its own
+        # justification applies.
+        #
+        # So the branch now falls through to the SAME shape the
+        # UNDECLARED fallback uses at the end of this function: flat
+        # near zero, price-grade proportional above it. That reconciles
+        # the two records that appeared to conflict rather than
+        # overturning either -- `design.md § "Decision 1"` said this
+        # reuses the same constant and introduces no new one (still
+        # true), and `openspec/specs/rtb-flow-authoring/spec.md` says a
+        # hand-picked FLAT ceiling reintroduces the retired defect (no
+        # longer flat). Near zero the two were ALREADY identical, so the
+        # regime `zero_centered` exists for is untouched.
+        #
+        # CONSEQUENCE, stated plainly: `zero_centered` now buys nothing
+        # -- it is exactly equal to failing closed, never looser and
+        # never stricter. It survives as a declaration of intent and as
+        # a registration/routing signal, which is the shape `indicator`'s
+        # demotion took, minus the refusal. Existing designs stay
+        # constructible and none becomes unreadable (the R2-B lesson).
+        return _undeclared_condition_tolerance_ceiling(expected)
     if scale is ConditionScale.PRICE:
         # Declared `price` carries NO outer clamp at
         # `_CONDITION_MAXIMUM_TOLERANCE` -- an absolute clamp here would
@@ -451,6 +490,21 @@ def _explicit_condition_tolerance_ceiling(
     # by this correction: "shrink or stay equal" is what Decision 1's
     # contract needs, and that still holds -- this is a wording fix, not
     # a safety change.
+    return _undeclared_condition_tolerance_ceiling(expected)
+
+
+def _undeclared_condition_tolerance_ceiling(expected: float) -> float:
+    """The strict, magnitude-aware ceiling: flat `_ZERO_SCALE_CEILING`
+    where the reading is too close to zero for proportionality to mean
+    anything, price-grade proportional above that, clamped by
+    `_CONDITION_MAXIMUM_TOLERANCE`.
+
+    Extracted by change `flow-zero-centered-magnitude-aware` so the
+    UNDECLARED/LEGACY fallback and the declared `zero_centered` branch
+    are the SAME CODE rather than two copies that agree today. They are
+    required to be numerically identical, and a shared function makes
+    that structural instead of a promise a later edit can break in one
+    place."""
     if abs(expected) < _ZERO_SCALE_THRESHOLD:
         return _ZERO_SCALE_CEILING
     return max(

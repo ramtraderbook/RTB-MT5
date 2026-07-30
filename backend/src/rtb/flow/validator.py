@@ -171,8 +171,11 @@ _CONDITION_SCALE_DOMAINS: Mapping[ConditionScale, tuple[float, float]] = {
 # agree, or an admission-time rejection here could disagree with what
 # match time would actually have accepted, or vice versa). Declared
 # `zero_centered` (change `rtb-flow-condition-scale-declaration`) reuses
-# this exact ceiling verbatim -- no new constant (design.md §
-# "Decision 1").
+# this exact constant -- no new one (design.md § "Decision 1") -- but
+# NOT at every magnitude: change `flow-zero-centered-magnitude-aware`
+# scoped it to the near-zero regime the constant is actually justified
+# for, with price-grade proportionality above it. Applying it flat
+# everywhere had made DECLARING the scale looser than declaring nothing.
 _ZERO_SCALE_THRESHOLD = 1e-3
 _ZERO_SCALE_CEILING = 0.1
 
@@ -248,7 +251,17 @@ def _explicit_condition_tolerance_ceiling(
             ),
         )
     if scale is ConditionScale.ZERO_CENTERED:
-        return _ZERO_SCALE_CEILING
+        # Change `flow-zero-centered-magnitude-aware` -- mirrors `rtb.
+        # flow.semantics`'s copy of this branch, where the full
+        # rationale lives. In short: this used to return a FLAT ceiling
+        # that never consulted `expected`, which made DECLARING the
+        # scale looser than failing closed for any reading in roughly
+        # [1e-3, 50) -- verbatim the property that retired
+        # `_INDICATOR_SCALE_CEILING`. The constant was right for the
+        # near-zero regime and wrong at every other magnitude, so the
+        # branch now defers to the same strict, magnitude-aware ceiling
+        # the UNDECLARED fallback uses.
+        return _undeclared_condition_tolerance_ceiling(expected)
     if scale is ConditionScale.PRICE:
         # No outer clamp at `_CONDITION_MAXIMUM_TOLERANCE` -- see `rtb.
         # flow.semantics`'s copy of this branch for the full "quote-unit
@@ -263,6 +276,17 @@ def _explicit_condition_tolerance_ceiling(
     # branch only matters for a design already past that gate,
     # re-evaluated by `rtb.flow.semantics`; it is kept here purely for
     # numeric mirroring, never exercised by this module's own callers.
+    return _undeclared_condition_tolerance_ceiling(expected)
+
+
+def _undeclared_condition_tolerance_ceiling(expected: float) -> float:
+    """The strict, magnitude-aware ceiling -- numerically identical to
+    `rtb.flow.semantics`'s function of the same name, per this module's
+    standing mirroring convention.
+
+    Extracted by change `flow-zero-centered-magnitude-aware` so the
+    UNDECLARED/LEGACY fallback and the declared `zero_centered` branch
+    share one body instead of two copies that happen to agree."""
     if abs(expected) < _ZERO_SCALE_THRESHOLD:
         return _ZERO_SCALE_CEILING
     return max(
@@ -767,8 +791,10 @@ def _check_no_legacy_indicator_scale_declared(design: StrategyDesign) -> None:
             "correlation (domain [-1, 1]) instead, whichever matches the reading's actual "
             "bounded range -- an UNBOUNDED reading with no true range (e.g. CCI or the MACD "
             "line) fits none of those three: declare price if it stays away from zero "
-            "(proportional, unit-invariant) or zero_centered if it crosses zero (flat; change "
-            "`rtb-flow-earned-ceiling-and-evidence-floor`, design.md § \"Decision 3 (F3)\")"
+            "(proportional, unit-invariant) or zero_centered if it crosses zero (flat only "
+            "while the reading is near zero, proportional above that -- change "
+            "`flow-zero-centered-magnitude-aware`; it buys no wider window than declaring "
+            "nothing)"
         )
 
 

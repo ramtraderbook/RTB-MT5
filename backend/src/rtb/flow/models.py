@@ -183,8 +183,14 @@ class ConditionScale(StrEnum):
 
     `PRICE` is a raw instrument quote (proportional ceiling, unchanged by
     this member's own addition). `ZERO_CENTERED` is a scale-free reading
-    centered near zero (flat, unchanged, reuses the existing R2-C
-    near-zero fallback ceiling verbatim).
+    centered near zero: its ceiling is the R2-C near-zero constant ONLY
+    while the reading is genuinely near zero, and price-grade
+    proportional above that (change
+    `flow-zero-centered-magnitude-aware`). It was flat at every
+    magnitude until then, which made DECLARING it looser than declaring
+    nothing -- the property that retired `_INDICATOR_SCALE_CEILING`. It
+    now equals the undeclared ceiling exactly, so it buys no extra
+    window at any reading.
 
     `PERCENT_0_100`, `UNIT_INTERVAL`, `CORRELATION` are explicit-domain
     members (change `rtb-flow-indicator-domain-declaration`, resolving
@@ -228,8 +234,13 @@ class ConditionScale(StrEnum):
     An unbounded reading that stays away from zero belongs to `price`
     (0.2% of the reading -- proportional, unit-invariant, no outer
     clamp -- e.g. CCI `150.0` -> `0.3`). An unbounded reading that
-    crosses zero belongs to `zero_centered` (flat `0.1` -- proportion-
-    ality is undefined AT zero).
+    crosses zero belongs to `zero_centered`. Its ceiling is the flat
+    near-zero constant only WHILE the reading is near zero -- where
+    proportionality has nothing to be proportional to -- and price-grade
+    proportional above that (change `flow-zero-centered-magnitude-aware`;
+    a MACD line reading `0.02` therefore gets `4e-05`, not `0.1`). Read
+    this as routing advice, not as a wider window: `zero_centered` is
+    numerically identical to declaring no scale at all.
 
     NO member is added for an unbounded oscillator (CCI, the MACD line):
     a member declaring a fabricated domain (e.g. `[-200, 200]` for CCI,
