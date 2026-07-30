@@ -553,25 +553,46 @@ class TestMigration021BreaksNoLegitimateWrite:
 
 
 class TestMigration021ScopeIsDocumentedNotAccidental:
-    """`deals` and `baselines` carry no triggers at all and have never
-    declared themselves write-once. 021 deliberately leaves them alone:
+    """`deals` and `baselines` carried no triggers at all and had never
+    declared themselves write-once. 021 deliberately left them alone:
     constraining them is a new mutability policy, not the repair of a
     guarantee the schema already makes. This test states that as an
     intentional boundary so the gap reads as a decision rather than an
     oversight -- and so that deciding otherwise later has to edit a test
-    that says so."""
+    that says so.
 
-    @pytest.mark.parametrize("table", ["deals", "baselines"])
-    def test_untriggered_tables_remain_untriggered(
-        self, tmp_path: Path, table: str
-    ) -> None:
+    It worked as designed. `deals` was decided in the affirmative and is
+    append-only from migration 023 (change `storage-deals-append-only`),
+    on evidence 021 did not have in front of it: every System-B audit
+    RECOMPUTES its baseline analytics from those rows
+    (`compare_run_to_active_baseline()` over
+    `DealRepository.list_for_backtest()`), so one altered deal moves the
+    reference every future verdict is measured against. That table's pin
+    moves to `test_storage_schema_migration_023.py`, which asserts the
+    triggers positively.
+
+    `baselines` stays untriggered and stays HERE -- but NOT because it
+    is safe. It carries the same exposure one hop up: the active
+    `baselines` row decides WHICH backtest gets recomputed, and
+    `compute_audit_hash()` reads `Baseline.backtest_id` from it. What
+    excludes it is the SHAPE: `BaselineRepository.approve()`
+    legitimately runs `UPDATE baselines SET approved = 0`, so an
+    append-only rule would refuse a sanctioned write. It needs a
+    column-scoped guard permitting the `approved` flip -- a separate
+    design and its own change, not an omission.
+    """
+
+    def test_baselines_remains_untriggered(self, tmp_path: Path) -> None:
         conn = db.connect(tmp_path / "rtb.db")
-        triggers = [
-            row[0]
-            for row in conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name = ?",
-                (table,),
-            )
-        ]
-        assert triggers == []
-        conn.close()
+        try:
+            triggers = [
+                row[0]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master "
+                    "WHERE type='trigger' AND tbl_name = ?",
+                    ("baselines",),
+                )
+            ]
+            assert triggers == []
+        finally:
+            conn.close()

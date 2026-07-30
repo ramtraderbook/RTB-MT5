@@ -552,10 +552,31 @@ covers the table's REAL `INTEGER PRIMARY KEY` column, and
 `test_storage_schema_migration_022.py` now asserts that structurally so
 the set cannot drift.
 
-Deliberately NOT in scope: `deals` and `baselines` carry no triggers at
-all and have never declared themselves write-once, so constraining them
-is a new mutability policy rather than the repair of a stated
-guarantee. See `test_storage_schema_migration_021.py`.
+Deliberately NOT in scope FOR 021 AND 022: `deals` and `baselines`
+carried no triggers at all and had never declared themselves write-once,
+so constraining them is a new mutability policy rather than the repair
+of a stated guarantee. See `test_storage_schema_migration_021.py`.
+
+Migration 023 (change `storage-deals-append-only`) settles the `deals`
+half of that in the affirmative, so the paragraph above now describes
+021/022's scope at the time, not the current schema. `deals` carries
+`deals_no_update`, `deals_no_delete` and `deals_no_reinsert_existing`
+from 023 onward. `baselines` remains unconstrained, and remains pinned
+in that same 021 test, because the evidence that decided `deals` does
+not exist for it.
+
+A correction that belongs HERE rather than in 023's own text, because
+this docstring is the only editable surface once a migration is
+attested: an EARLIER DRAFT of 023 justified itself by claiming `deals`
+rows are hashed into `audit_results.deals_sha256`. They are not — that
+column hashes the live MT5 audit window and never reads this table. The
+real exposure is that `analytics.baseline.
+compare_run_to_active_baseline()` RECOMPUTES baseline analytics from
+`DealRepository.list_for_backtest()` on every audit. The draft was
+corrected before 023 was ever applied to a database, so no attested
+ledger row carries the false claim; it is recorded here because the
+same mistaken belief would make a reader expect tampering to be
+detectable against a stored hash, and it is not.
 """
 
 from __future__ import annotations
@@ -2432,6 +2453,108 @@ BEGIN
 END;
 """
 
+_MIGRATION_023_DEALS_APPEND_ONLY = """
+-- RAISE() messages in this migration must be a single string literal,
+-- never a `||`-concatenated expression -- see migration 018's comment.
+--
+-- Change `storage-deals-append-only`: additive on top of 001-022.
+-- CREATE TRIGGER only, names unused by any earlier migration.
+--
+-- WHY NOW, AFTER 021 AND 022 DELIBERATELY LEFT IT OUT. Both of those
+-- changes recorded `deals` as out of scope on the same honest ground:
+-- it carries no triggers and has never DECLARED itself write-once, so
+-- constraining it is a new mutability policy rather than the repair of
+-- a stated guarantee. That reasoning was right, and the policy has now
+-- been decided.
+--
+-- The evidence that decided it: these rows are never read as a stored
+-- RESULT, they are RECOMPUTED into decision evidence, on both systems,
+-- every time. Three call sites, all through
+-- `DealRepository.list_for_backtest()`:
+--
+--   * System B, `analytics.baseline.compare_run_to_active_baseline()`
+--     runs `compute_deal_analytics()` over the active baseline's deals
+--     on each audit, deliberately NOT trusting a persisted snapshot so
+--     comparisons always reflect current analytics logic.
+--   * System A, `campaign.montecarlo_gate` and the Monte Carlo binding
+--     in `orchestrator.driver`, both feed the OOS run's deals through
+--     `extract_pnl_series()` into the robustness verdict.
+--
+-- Nothing stopped those rows from changing: `UPDATE deals SET
+-- profit = 0` and `DELETE FROM deals` were both accepted, even through
+-- a connection this codebase opened. So a single altered deal silently
+-- moves a reference that FUTURE verdicts are measured against, on
+-- either system, and the deviation it produces is indistinguishable
+-- from a real one.
+--
+-- WHAT THIS IS NOT. `audit_results.deals_sha256` does NOT cover this
+-- table. It hashes the LIVE MT5 window (`mt5client.history.get_deals()`
+-- -> `audit.adapter.adapt_live_deals()` -> `_exclude_cash_flow_deals()`
+-- -> `audit.identity.compute_deals_sha256()`), which never reads
+-- `deals`. Stated explicitly because an earlier draft of this very
+-- migration claimed the opposite, and a reader who believes it would
+-- expect tampering here to be detectable against a stored hash. It is
+-- not: the recompute paths above are the exposure, and none of them
+-- compares against a stored digest.
+--
+-- WHY THIS BREAKS NOTHING. `deals` has exactly ONE writer anywhere
+-- under `backend/src/rtb`: the single `INSERT INTO deals` inside
+-- `DealRepository.create_many()`, which is the class's only insert
+-- method. There is no `UPDATE deals` or `DELETE FROM deals` in the
+-- source at all, not even on a re-ingest path -- `ingest_report()`
+-- short-circuits on `run_hash` before reaching any deal write. Every
+-- insert omits the `id` column, so `NEW.id` is NULL in a BEFORE INSERT
+-- trigger and the rowid arm can never fire on a sanctioned write. This
+-- is the same append-only shape `candidates` and `transition_log`
+-- already carry.
+--
+-- ON DELETE CASCADE, and why the DELETE guard does not fight it.
+-- `deals.backtest_id` REFERENCES `backtests (id) ON DELETE CASCADE`, so
+-- deleting a backtest would cascade here. It cannot: `backtests` has
+-- carried `backtests_no_delete` since migration 014, so no sanctioned
+-- or unsanctioned DELETE of a parent row completes in the first place.
+-- The cascade is therefore unreachable, and this trigger never
+-- contends with it.
+--
+-- `baselines` is deliberately still NOT constrained, and the reason is
+-- NOT that it is safe. It carries the same class of exposure one hop
+-- up: `compare_run_to_active_baseline()` picks WHICH backtest to
+-- recompute from by reading the active `baselines` row, and
+-- `audit.identity.compute_audit_hash()` takes
+-- `active_baseline_identity = str(Baseline.backtest_id)` from it. So
+-- repointing a baseline moves the same reference this migration
+-- protects the deals of.
+--
+-- It is excluded because the SHAPE here does not fit, not because the
+-- risk is absent. `BaselineRepository.approve()` legitimately issues
+-- `UPDATE baselines SET approved = 0` to retire the previous baseline,
+-- so an append-only rule of the kind above would refuse a sanctioned
+-- write. Constraining `baselines` needs a COLUMN-SCOPED guard that
+-- permits the `approved` flip and freezes the rest -- a different
+-- design, and its own change. Recorded here so the gap reads as a
+-- deferral with a known shape rather than as a table nobody looked at.
+-- (At the time of this migration the table is also still empty, which
+-- is why it was not urgent; that is a statement about deployment
+-- state, not about the design.)
+
+CREATE TRIGGER deals_no_update BEFORE UPDATE ON deals
+BEGIN SELECT RAISE(ABORT, 'deals are append-only: UPDATE forbidden'); END;
+
+CREATE TRIGGER deals_no_delete BEFORE DELETE ON deals
+BEGIN SELECT RAISE(ABORT, 'deals are append-only: DELETE forbidden'); END;
+
+CREATE TRIGGER deals_no_reinsert_existing
+BEFORE INSERT ON deals
+WHEN EXISTS (
+    SELECT 1 FROM deals
+    WHERE id = NEW.id OR (backtest_id = NEW.backtest_id AND seq = NEW.seq)
+)
+BEGIN
+    SELECT RAISE(ABORT,
+        'deals are append-only: a row with this identity already exists');
+END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -2455,6 +2578,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (20, _MIGRATION_020_CAMPAIGN_TICK_DATASETS),
     (21, _MIGRATION_021_WRITE_ONCE_REINSERT_GUARDS),
     (22, _MIGRATION_022_ROWID_REINSERT_GUARDS),
+    (23, _MIGRATION_023_DEALS_APPEND_ONLY),
 )
 
 
