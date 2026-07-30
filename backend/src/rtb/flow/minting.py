@@ -246,8 +246,14 @@ def mint_generated_candidate(
     `status == 'DRAFTED'`, `campaign_id == campaign.id`, `candidate_id is
     None`, and `design_json == design.model_dump_json()` (binds the mint
     to the exact frozen design) -- else `StrategyDesignBindingError`, no
-    mutation; creates the candidate at `IDEA`; CAS-updates it to
-    `GENERATED` + appends the `transition_log` row; finalizes the
+    mutation; creates the candidate at `IDEA` with `lineage_strategy_id
+    = design.strategy_id` (change `flow-minting-lineage-strategy-id` --
+    see the `create()` call site for why INSERT is the only moment that
+    column can ever be written, and what the previous unconditional
+    `None` cost); CAS-updates it to `GENERATED` + appends the
+    `transition_log` row; asserts the persisted lineage is what was
+    written (a narrow `RuntimeError` assertion -- read its own comment
+    for what it deliberately does NOT claim); finalizes the
     `strategy_designs` row via `StrategyDesignRepository.
     finalize_generated()`. `rtb.storage.errors.
     OOSWriteOnceViolationError`/`InvalidCandidateStateError`/
@@ -338,7 +344,40 @@ def mint_generated_candidate(
                 complexity_score=complexity_score,
                 created_at_utc=now_utc,
                 state="IDEA",
-                lineage_strategy_id=None,
+                # Change `flow-minting-lineage-strategy-id`. This was an
+                # unconditional `None`, carrying no justifying comment, and
+                # that single value made `APPROVED_FOR_DEMO` -- System A's
+                # terminal state and the whole handoff point to System B --
+                # structurally unreachable for every candidate this writer
+                # has ever minted.
+                #
+                # `lineage_strategy_id` is the candidate's OWN business key,
+                # not an ancestry pointer: `schema.py`'s column comment says
+                # "joins strategies.strategy_id once registered".
+                # `rtb.campaign.approval_gate.freeze_approved_package()`
+                # REQUIRES it non-NULL and equal to the supplied
+                # `strategy.strategy_id`, twice -- guard 0.5 on the caller's
+                # snapshot, then again against a fresh in-transaction re-read
+                # -- so a NULL here is a guaranteed
+                # `IncompleteApprovalEvidenceError` at the last gate.
+                #
+                # It could never be backfilled either: migration 002's
+                # `candidates_freeze_after_campaign_oos` trigger names
+                # `lineage_strategy_id` among the columns frozen once the
+                # campaign's `oos_results` row exists, so a repair UPDATE is
+                # refused ('campaign OOS closed: candidate logic is
+                # immutable'). INSERT is the only moment this column can ever
+                # be written -- which is why the fix has to live here.
+                #
+                # `design.strategy_id` invents no new source of truth: it is
+                # the SAME field `rtb.orchestrator.__main__.
+                # _design_strategy_id()` already reads back out of this
+                # design's own persisted `design_json` to resolve the
+                # `strategies` row the approval gate is later handed (design
+                # decision D4, chosen precisely so that identity "could not
+                # desync from the row"). Writing it at step 1 therefore fixes,
+                # from the same source, the value the gate demands at step 9.
+                lineage_strategy_id=design.strategy_id,
             )
         except sqlite3.IntegrityError as exc:
             if str(exc) == "candidates are append-only: a row with this identity already exists":
@@ -381,6 +420,44 @@ def mint_generated_candidate(
             occurred_at_utc=now_utc,
         )
         transitioned_candidate = CandidateRepository(conn).get(candidate_id)
+
+        # Change `flow-minting-lineage-strategy-id`. A DELIBERATELY NARROW
+        # post-write assertion over the row this block has just re-read
+        # anyway, INSIDE the atomic block so a mismatch rolls the entire
+        # mint back rather than committing a candidate that can never be
+        # approved.
+        #
+        # It asserts EXACTLY ONE thing: the `lineage_strategy_id` passed to
+        # `create()` above is the value actually persisted. It does NOT and
+        # cannot verify that `design.strategy_id` is the RIGHT identity --
+        # no `strategies` row need exist at mint time at all (the
+        # orchestrator registers it later, from this same `design_json`), so
+        # there is nothing here to check it against. Do not read this guard
+        # as provenance.
+        #
+        # Unreachable today, and kept anyway only because of THIS column's
+        # peculiar economics: it is write-once by trigger from the moment
+        # the campaign's `oos_results` row lands, and a wrong or absent
+        # value is not detected until the approval gate -- nine states
+        # later, after the campaign's single write-once out-of-sample look
+        # has already been spent, with no recovery inside that campaign. A
+        # future migration or repository change that silently dropped the
+        # column on INSERT would reproduce exactly the defect this change
+        # closes, and would again surface only at that unrecoverable point.
+        # `RuntimeError`, not a `MintingError`: every `MintingError`
+        # subclass documents a caller-input refusal with no mutation, which
+        # this is not -- it is a storage-layer regression, and it belongs in
+        # the same fail-loud bucket as this function's own
+        # `conn.in_transaction` guards.
+        if transitioned_candidate.lineage_strategy_id != design.strategy_id:
+            raise RuntimeError(
+                f"candidate {candidate_id!r} persisted lineage_strategy_id "
+                f"{transitioned_candidate.lineage_strategy_id!r}, not the "
+                f"{design.strategy_id!r} this mint wrote; the column is frozen by "
+                "`candidates_freeze_after_campaign_oos` once the campaign's oos_results "
+                "row exists, so committing this row would make APPROVED_FOR_DEMO "
+                "permanently unreachable for it -- rolling the whole mint back instead"
+            )
 
         finalized_design = StrategyDesignRepository(conn).finalize_generated(
             design_id=design_id,

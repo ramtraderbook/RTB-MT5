@@ -24,7 +24,7 @@ never got to interpret.
 
 ## Exit-code taxonomy (design D7)
 
-`0` `APPROVED` -- `1` a genuine, unclassified failure (anything
+`0` `APPROVED` -- `1` a genuine failure (anything
 `run_candidate_pipeline()` propagates that is neither a clean
 `PipelineOutcome` nor one of this launcher's own preflight refusals) --
 `2` an argument-shape error (argparse's own convention, reused rather
@@ -35,6 +35,20 @@ every refused-before-work case. `1` is reserved for genuine failure ON
 PURPOSE: assigning it to `REJECTED_BY_GATE` would make every naive
 wrapper (`set -e`, a CI step, a `&&` chain) report a healthy pipeline as
 broken.
+
+Exit `1` is NOT synonymous with "unclassified" (change
+`flow-minting-lineage-strategy-id`). ONE approval-gate fault --
+`IncompleteApprovalEvidenceError`, `_EVIDENCE_INTEGRITY_ERRORS` below --
+is named explicitly in the `failure` string rather than emitted as a
+bare `repr(exc)`. It stays in this bucket at exit `1` because
+`freeze_approved_package()` has no pass/fail criterion of its own: every
+failure there is an evidence-integrity fault, never a verdict on the
+candidate's merit, so `REJECTED_BY_GATE` would file a real integrity
+problem under the one outcome an operator is told is normal. Everything
+else still lands in the genuinely unclassified `repr(exc)` path.
+
+Exactly one type, deliberately: see `_EVIDENCE_INTEGRITY_ERRORS`'s own
+comment for why `CandidateOwnershipError` is NOT listed alongside it.
 
 ## `retry_hint` is BEST-EFFORT, and this is where an operator will read it
 
@@ -77,9 +91,12 @@ comparisons, and this module's own unsupported-entry-state/undrivable-
 design checks) -- becomes `kind=REFUSED`, exit `5`. Anything else --
 literally any other `Exception`, most importantly whatever
 `run_candidate_pipeline()` itself propagates unchanged per its own
-documented failure model -- becomes `kind=FAILED`, exit `1`, with zero
-per-exception-type enumeration needed at this call site (the driver's own
-module docstring already enumerates what "propagates unchanged" means).
+documented failure model -- becomes `kind=FAILED`, exit `1` (the
+driver's own module docstring already enumerates what "propagates
+unchanged" means). The dichotomy is still exactly two BUCKETS: the only
+per-exception-type enumeration at this call site is
+`_EVIDENCE_INTEGRITY_ERRORS`, which changes the `failure` TEXT of one
+fault inside the `FAILED` bucket and does not move it out of it.
 
 ## Two flag decisions this module makes that neither `tasks.md` nor
 ## `specs/orchestrator-cli-entrypoint/spec.md` state identically
@@ -227,7 +244,10 @@ from pathlib import Path
 
 import yaml
 
-from rtb.campaign.errors import CampaignRuntimeOrderingError
+from rtb.campaign.errors import (
+    CampaignRuntimeOrderingError,
+    IncompleteApprovalEvidenceError,
+)
 from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.robustness_config_store import canonical_config_json, canonical_monte_carlo_json
 from rtb.campaign.states import CampaignState, CandidateState
@@ -311,6 +331,51 @@ _CANONICAL_CONFIG_FIELDS: tuple[tuple[str, str], ...] = (
 # `outcome_to_document(max_attempts=...)` (design D9's retry-hint
 # threshold) can never silently disagree with each other.
 _RETRY_POLICY = RetryPolicy()
+
+# Change `flow-minting-lineage-strategy-id`. The approval-gate refusal
+# that is an EVIDENCE-INTEGRITY fault, named in the stdout document
+# instead of arriving as a bare `repr()` out of the broad
+# `except Exception` below.
+#
+# They stay `FAILED` / exit `1`, deliberately, and this is the whole
+# reasoning: `freeze_approved_package()` computes NO pass/fail criterion
+# of its own -- it either finds all four evidence rows present and
+# passing and freezes, or it raises (see that module's own docstring,
+# "EVIDENCE-COMPLETENESS-gated, not criterion-gated"). So there is no
+# "the candidate did not earn approval" outcome available at that gate at
+# all. Reclassifying these as `REJECTED_BY_GATE` (exit `3`, documented as
+# a NORMAL outcome where "the research factory did its job") would file a
+# genuine integrity fault under the one bucket an operator is told not to
+# investigate. What was wrong was never the exit code; it was that the
+# document said only `repr(exc)`.
+#
+# SCOPE, and why this tuple holds exactly ONE type (Judgment Day round 1,
+# confirmed independently by both judges). A Python `except` clause
+# matches by exception TYPE across the whole call tree, never by which
+# function raised it. `IncompleteApprovalEvidenceError` is raised in
+# `rtb.campaign.approval_gate` and nowhere else, so type-matching and
+# origin-matching coincide for it and the "approval-evidence" wording
+# below is literally true.
+#
+# `CandidateOwnershipError` was originally listed here too and has been
+# REMOVED. It is raised on the same `candidate.campaign_id != campaign.id`
+# predicate in the optimization, walk-forward, sensitivity and Monte Carlo
+# gates, in `machine.py` and in `service.py` -- all reachable from inside
+# `run_candidate_pipeline()`. Listing it would have labelled an ownership
+# fault raised at, say, the optimization gate as an "approval-evidence
+# integrity fault", misattributing where the fault came from. That it is
+# currently unreachable through THIS launcher (`_resolve_campaign()`
+# derives the campaign from `candidate.campaign_id`, and that column is
+# never updated) is not a reason to ship prose the code does not support
+# -- an unreachability argument is exactly what stops being true when
+# someone later adds a `--campaign-id` flag.
+#
+# Dropping it is a strict narrowing: `CandidateOwnershipError` keeps the
+# broad-`except Exception` handling it had before this change, so nothing
+# regresses and no other outcome class moves.
+_EVIDENCE_INTEGRITY_ERRORS: tuple[type[Exception], ...] = (
+    IncompleteApprovalEvidenceError,
+)
 
 
 class _Refusal(Exception):
@@ -969,6 +1034,25 @@ def _drive(argv: list[str] | None) -> tuple[dict[str, object], int]:
             candidate_id=candidate_id,
             campaign_id=campaign_id,
             failure=str(exc),
+        )
+    except _EVIDENCE_INTEGRITY_ERRORS as exc:
+        # Change `flow-minting-lineage-strategy-id`. Same bucket, same
+        # exit code, named cause -- see `_EVIDENCE_INTEGRITY_ERRORS`
+        # above for why this must NOT become `REJECTED_BY_GATE`. Ordered
+        # before the broad `except Exception` purely so it is reached;
+        # `_Refusal` still takes precedence over both.
+        logger.exception(
+            "python -m rtb.orchestrator: approval-evidence integrity fault driving "
+            "candidate %r",
+            candidate_id,
+        )
+        return build_result_document(
+            LauncherOutcomeKind.FAILED,
+            candidate_id=candidate_id,
+            campaign_id=campaign_id,
+            failure=(
+                f"approval-evidence integrity fault ({type(exc).__name__}): {exc}"
+            ),
         )
     except Exception as exc:  # noqa: BLE001 -- deliberate: see module docstring
         logger.exception(

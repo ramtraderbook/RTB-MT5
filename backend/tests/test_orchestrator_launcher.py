@@ -30,6 +30,7 @@ import pytest
 
 import rtb.orchestrator.__main__ as orchestrator_main
 from rtb.campaign import machine
+from rtb.campaign.errors import CandidateOwnershipError, IncompleteApprovalEvidenceError
 from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.pipeline import generate_candidate
 from rtb.campaign.states import CandidateState
@@ -1053,6 +1054,113 @@ class TestOutcomeClassMapping:
         assert exit_code == 1
         assert "retry_hint" not in document
         assert "IntegrityError" in document["failure"]
+
+    def test_approval_evidence_fault_is_named_not_a_bare_repr(
+        self,
+        rtb_db_path: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Change `flow-minting-lineage-strategy-id`, DELIVERABLE 4.
+        The approval gate's evidence-integrity refusal used to reach
+        stdout as a bare `repr(exc)` out of the broad `except Exception`
+        -- the launcher's "genuine unclassified failure" bucket -- so the
+        one document an operator (a machine) parses said nothing about
+        WHAT kind of fault it was. It is now named explicitly."""
+        error = IncompleteApprovalEvidenceError(
+            "candidate 'c' lineage_strategy_id (None) does not match strategy 's'"
+        )
+
+        def _raise(conn, **kw):
+            raise error
+
+        document, exit_code = self._run(
+            rtb_db_path, tmp_path, monkeypatch,
+            candidate_id=f"cand_evidence_{type(error).__name__}",
+            run_candidate_pipeline_fake=_raise,
+        )
+
+        assert document["kind"] == "FAILED"
+        assert exit_code == 1
+        assert "approval-evidence integrity fault" in document["failure"]
+        assert type(error).__name__ in document["failure"]
+        assert str(error) in document["failure"]
+        assert "retry_hint" not in document
+
+    def test_candidate_ownership_is_not_labelled_an_approval_evidence_fault(
+        self,
+        rtb_db_path: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Judgment Day round 1, confirmed independently by both judges:
+        `_EVIDENCE_INTEGRITY_ERRORS` matches by exception TYPE across the
+        whole call tree, never by which function raised it.
+        `CandidateOwnershipError` is raised on the same
+        `candidate.campaign_id != campaign.id` predicate by the
+        optimization, walk-forward, sensitivity and Monte Carlo gates and
+        by `machine.py`/`service.py` -- all reachable from inside
+        `run_candidate_pipeline()`. Listing it would have reported an
+        ownership fault raised at, say, the optimization gate as an
+        "approval-evidence integrity fault", misattributing its origin.
+
+        It still lands in `FAILED`/exit 1 (the broad handler it always
+        used), which is what the sibling test above pins -- this one pins
+        only that it is not given the approval gate's LABEL."""
+
+        def _raise(conn, **kw):
+            raise CandidateOwnershipError(
+                "candidate 'c' belongs to campaign row id 9, not campaign 'k'"
+            )
+
+        document, exit_code = self._run(
+            rtb_db_path, tmp_path, monkeypatch,
+            candidate_id="cand_ownership_not_approval",
+            run_candidate_pipeline_fake=_raise,
+        )
+
+        assert document["kind"] == "FAILED"
+        assert exit_code == 1
+        assert "approval-evidence integrity fault" not in document["failure"]
+        assert "CandidateOwnershipError" in document["failure"]
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            IncompleteApprovalEvidenceError("missing evidence"),
+            CandidateOwnershipError("wrong campaign"),
+        ],
+        ids=["incomplete_approval_evidence", "candidate_ownership"],
+    )
+    def test_approval_evidence_faults_stay_failed_never_rejected_by_gate(
+        self,
+        rtb_db_path: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        error: Exception,
+    ) -> None:
+        """The DECISION half of DELIVERABLE 4, pinned so a later
+        "tidy-up" cannot quietly reclassify these as a normal outcome.
+        `freeze_approved_package()` computes no pass/fail criterion of
+        its own -- it either freezes or raises -- so there is no
+        "candidate did not earn approval" outcome available at that
+        gate. Exit `3`/`REJECTED_BY_GATE` is documented as a NORMAL,
+        non-error result; filing an evidence-integrity fault there would
+        hide a real problem behind the one outcome an operator is told
+        not to investigate."""
+
+        def _raise(conn, **kw):
+            raise error
+
+        document, exit_code = self._run(
+            rtb_db_path, tmp_path, monkeypatch,
+            candidate_id=f"cand_not_rejected_{type(error).__name__}",
+            run_candidate_pipeline_fake=_raise,
+        )
+
+        assert document["kind"] != "REJECTED_BY_GATE"
+        assert exit_code != 3
+        assert exit_code == 1
 
     def test_argument_shape_error_is_the_one_case_with_no_json(self) -> None:
         with pytest.raises(SystemExit) as exc_info:

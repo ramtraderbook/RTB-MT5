@@ -229,6 +229,161 @@ class TestMintSuccess:
         assert candidate.params_json == expected
 
 
+class TestLineageStrategyId:
+    """Change `flow-minting-lineage-strategy-id`. Pins the finding that
+    `mint_generated_candidate()` wrote `lineage_strategy_id=None`
+    unconditionally, which made `APPROVED_FOR_DEMO` structurally
+    unreachable for every candidate the production front ever minted:
+    `freeze_approved_package()` refuses a NULL lineage, and migration
+    002's `candidates_freeze_after_campaign_oos` trigger freezes the
+    column, so it could never be repaired after the fact either.
+
+    The mint-to-freeze seam itself is pinned separately, in
+    `test_flow_mint_to_approval.py` -- that file exists because these
+    tests never reached the approval gate, and the approval-gate tests
+    never used this writer, which is precisely how the defect survived
+    both suites."""
+
+    def test_minted_candidate_carries_the_designs_strategy_id(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn)
+        design = _design(strategy_id="rsi-cross-lineage")
+        _draft(conn, campaign=campaign, design_id="design_lineage", design=design)
+
+        candidate, _ = _mint(
+            conn, campaign=campaign, design=design, design_id="design_lineage",
+            candidate_id="cand_lineage",
+        )
+
+        assert candidate.lineage_strategy_id == "rsi-cross-lineage"
+        assert candidate.lineage_strategy_id is not None
+
+    def test_persisted_row_carries_it_too_not_just_the_returned_object(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """The returned `Candidate` is re-read from the row, but assert
+        the raw column directly anyway: the whole failure mode was a
+        value that is correct nowhere but in memory, and every later
+        consumer (the approval gate, the migration-014 trigger) reads
+        the COLUMN."""
+        campaign = _make_campaign(conn)
+        design = _design(strategy_id="rsi-cross-persisted")
+        _draft(conn, campaign=campaign, design_id="design_persisted", design=design)
+
+        _mint(
+            conn, campaign=campaign, design=design, design_id="design_persisted",
+            candidate_id="cand_persisted",
+        )
+
+        row = conn.execute(
+            "SELECT lineage_strategy_id FROM candidates WHERE candidate_id = ?",
+            ("cand_persisted",),
+        ).fetchone()
+        assert row[0] == "rsi-cross-persisted"
+
+    def test_the_value_tracks_the_design_not_a_constant(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """The discrimination half: a test that only checked for
+        non-NULL would pass against a hard-coded placeholder. The gate
+        compares this column against the `strategies` row the
+        orchestrator resolves from THIS design's own `design_json`, so
+        the value has to be that design's `strategy_id` and no other."""
+        campaign = _make_campaign(conn)
+        first = _design(strategy_id="alpha-strategy")
+        second = _design(strategy_id="beta-strategy")
+        _draft(conn, campaign=campaign, design_id="design_alpha", design=first)
+        _draft(conn, campaign=campaign, design_id="design_beta", design=second)
+
+        alpha, _ = _mint(
+            conn, campaign=campaign, design=first, design_id="design_alpha",
+            candidate_id="cand_alpha",
+        )
+        beta, _ = _mint(
+            conn, campaign=campaign, design=second, design_id="design_beta",
+            candidate_id="cand_beta", usage=CampaignUsage(
+                candidate_count=2, generation=1, optimization_passes=0,
+                elapsed_runtime_seconds=1.0, parameter_count=1, complexity_score=1.0,
+            ),
+        )
+
+        assert alpha.lineage_strategy_id == "alpha-strategy"
+        assert beta.lineage_strategy_id == "beta-strategy"
+
+    def test_lineage_matches_the_field_the_orchestrator_reads_back(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """The persisted lineage MUST equal `design_json["strategy_id"]`
+        -- literally the field `rtb.orchestrator.__main__.
+        _design_strategy_id()` parses out of the design row to resolve
+        the `strategies` row that is later handed to the approval gate
+        (design decision D4). If those two ever diverge, the gate's
+        business-key comparison fails again for the same reason."""
+        campaign = _make_campaign(conn)
+        design = _design(strategy_id="rsi-cross-d4")
+        _draft(conn, campaign=campaign, design_id="design_d4", design=design)
+
+        candidate, design_record = _mint(
+            conn, campaign=campaign, design=design, design_id="design_d4",
+            candidate_id="cand_d4",
+        )
+
+        assert candidate.lineage_strategy_id == json.loads(design_record.design_json)[
+            "strategy_id"
+        ]
+
+    def test_the_column_cannot_be_repaired_after_the_campaigns_oos_look(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """Why the fix has to live at INSERT and nowhere else: once the
+        campaign's `oos_results` row exists,
+        `candidates_freeze_after_campaign_oos` refuses any UPDATE that
+        touches `lineage_strategy_id`. This test states the constraint
+        the fix is shaped by, so a later 'just backfill it in the
+        orchestrator' refactor fails loudly here."""
+        campaign = _make_campaign(conn)
+        design = _design(strategy_id="rsi-cross-frozen")
+        _draft(conn, campaign=campaign, design_id="design_frozen", design=design)
+        candidate, _ = _mint(
+            conn, campaign=campaign, design=design, design_id="design_frozen",
+            candidate_id="cand_frozen",
+        )
+        # Same staircase this file's own
+        # `test_campaign_with_recorded_oos_result_blocks_minting_...`
+        # already uses: `oos_results_insert_requires_optimized_candidate`
+        # (migrations 010/011) wants an OPTIMIZED candidate with its own
+        # `optimization_results` row before the OOS insert is accepted.
+        conn.execute(
+            "UPDATE candidates SET state = 'BACKTESTED' WHERE id = ?", (candidate.id,)
+        )
+        conn.execute(
+            "INSERT INTO optimization_results (candidate_id, pass_number, base_params_json, "
+            "grid_points_json, grid_metrics_json, scores_json, objective_name, best_index, "
+            "best_params_json, best_score, evaluation_from_utc, evaluation_to_utc, passed, "
+            "recorded_at_utc) VALUES (?, 1, '{}', '[]', '[]', '[]', "
+            "'net_profit_over_max_drawdown', 0, '{}', 1.0, '2020-01-01', '2020-06-30', 1, "
+            "'2020-01-01T00:00:00Z')",
+            (candidate.id,),
+        )
+        conn.execute(
+            "UPDATE candidates SET state = 'OPTIMIZED' WHERE id = ?", (candidate.id,)
+        )
+        conn.execute(
+            "INSERT INTO oos_results (campaign_id, candidate_id, backtest_id, passed, "
+            "metrics_json, recorded_at_utc) VALUES (?, ?, NULL, 1, '{}', "
+            "'2020-03-01T00:00:00Z')",
+            (campaign.id, candidate.id),
+        )
+        conn.commit()
+
+        with pytest.raises(sqlite3.IntegrityError, match="candidate logic is immutable"):
+            conn.execute(
+                "UPDATE candidates SET lineage_strategy_id = ? WHERE id = ?",
+                ("something-else", candidate.id),
+            )
+
+
 class TestMintGuards:
     def test_non_generated_result_raises_before_any_write(self, conn: sqlite3.Connection) -> None:
         campaign = _make_campaign(conn)
