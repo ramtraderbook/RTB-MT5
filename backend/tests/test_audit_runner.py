@@ -3027,3 +3027,96 @@ class TestNormalAuditStillPersistsComparisonJson:
         assert result.comparison_json is not None
         assert json.loads(result.comparison_json)["deviations"]
         assert len(AuditResultRepository(conn).list_for_package(package.id)) == 1
+
+
+class TestWindowOpeningLevelReachesTheDrawdownSeries:
+    """Bugfix `audit-window-opening-balance`: the level a WINDOW opens at
+    is carried by no deal row -- the first rebased deal's `balance` is
+    already that level plus its own result -- so the running peak used to
+    start one deal in, and a decline from the window's own opening level
+    was reported as no drawdown at all.
+
+    The shape that exposes it is the normal one for any "audit the last N
+    days" request: the window's first in-window trading deal is the
+    closing `out` of a position opened BEFORE the window, carrying that
+    whole trade's loss. `run_audit()` already computed the opening level
+    as `window_start_balance` for its rebase seed; it now also passes it
+    to `compute_deal_analytics()`, which is what puts it in the series.
+
+    This matters more than an inaccurate number: `max_drawdown_percent`
+    is gated with `adverse="above"`, so understating it can only ever
+    read as an IMPROVEMENT -- never a breach, never BLOCKED. The defect
+    was fail-open on a gated metric.
+    """
+
+    def _fake_mt5_opening_mid_position(self) -> FakeMT5:
+        """Anchor deposit and a position OPEN both before the window;
+        that position's losing close, then a profitable round trip,
+        inside it. Window opens at balance 1_000.0, the pre-window
+        position closes -500.0, a round trip makes +300.0."""
+        fake = FakeMT5()
+        fake._account.trade_mode = 0
+        fake._account.balance = 800.0
+        fake._deals = [
+            _raw_deal(fake, ticket=1, time=1_700_000_000.0, type=2, entry=0, profit=1_000.0),
+            # Position opened BEFORE the window starts (1_700_000_050).
+            _raw_deal(
+                fake, ticket=2, time=1_700_000_010.0, type=0, entry=0,
+                profit=0.0, position_id=10,
+            ),
+            # ...and closed INSIDE it, at a loss. This is the window's
+            # first in-window trading deal.
+            _raw_deal(
+                fake, ticket=3, time=1_700_000_100.0, type=1, entry=1,
+                profit=-500.0, position_id=10,
+            ),
+            _raw_deal(
+                fake, ticket=4, time=1_700_000_150.0, type=0, entry=0,
+                profit=0.0, position_id=20,
+            ),
+            _raw_deal(
+                fake, ticket=5, time=1_700_000_200.0, type=1, entry=1,
+                profit=300.0, position_id=20,
+            ),
+        ]
+        return fake
+
+    def test_a_decline_from_the_window_opening_level_is_measured(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        _, candidate, _package = _setup_approved_package(conn, suffix="open_level")
+        config = AuditThresholdConfig(
+            tolerances=(MetricTolerance("max_drawdown_percent", "above", 10_000.0),),
+            min_trades=1,
+        )
+
+        result = run_audit(
+            conn,
+            _connected(self._fake_mt5_opening_mid_position()),
+            candidate_id=candidate.id,
+            terminal_id="darwinex_demo",
+            window_start_utc=_WINDOW_START,
+            window_end_utc=_WINDOW_END,
+            config=config,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+
+        # The verdict here is BLOCKED, and correctly so for a reason
+        # unrelated to this fix: the backtest baseline's own
+        # `max_drawdown_percent` is absent, so the deviation is
+        # undefined and the gate fails closed. The comparison payload is
+        # still produced, and the CURRENT value is what this test is
+        # about -- the number the gate would have compared.
+        payload = json.loads(result.comparison_json)
+        current = None
+        for deviation in payload["deviations"]:
+            if deviation["name"] == "max_drawdown_percent":
+                current = deviation["current"]
+                break
+        assert current is not None, "max_drawdown_percent absent from comparison payload"
+
+        # Window opens at 1_000.0 and drops to 500.0: a 500.0 decline
+        # from a 1_000.0 peak. Before this fix the series began at 500.0,
+        # the peak never exceeded it, and this read 0.0 -- a real 50%
+        # drawdown reported as none.
+        assert current == pytest.approx(50.0)
