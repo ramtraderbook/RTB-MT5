@@ -200,12 +200,32 @@ def _exclude_cash_flow_deals(deals: list[Deal], *, starting_balance: float) -> l
     which silently fell back to an artificial `0.0` seed for exactly
     the "since-inception" window a real audit most commonly needs.
 
-    KNOWN LIMITATION (documented follow-up, not fixed this round): a
-    windowed audit still has no visibility into any drawdown peak that
-    occurred strictly BEFORE `window_start_utc` beyond the single
-    absolute balance level the window opens at -- if the true all-time
-    peak is higher than that opening level, this window's drawdown
-    calculation still cannot see it."""
+    NOTE on what this function's output does and does NOT contain
+    (corrected by change `audit-window-opening-balance`): the rebased
+    list starts at `starting_balance + <first trading deal's result>`.
+    The opening level ITSELF is not a row here and cannot be -- every
+    element is a real deal. `run_audit()` therefore passes
+    `starting_balance` separately to `compute_deal_analytics()` as
+    `opening_balance`, which is what puts it into the drawdown series.
+
+    That correction matters because the previous wording claimed the
+    opposite. It said a windowed audit sees no peak from before the
+    window "beyond the single absolute balance level the window opens
+    at" -- asserting that opening level WAS visible. It was not: with
+    the peak starting one deal in, a window whose first in-window
+    trading deal is a losing `out` (a position opened before the window
+    and closed inside it, the normal case for any "audit the last N
+    days" window) reported that entire decline as zero drawdown. The
+    FIX-7 rationale above assumes "the very first chronological trading
+    deal is typically a zero-profit position-open", which makes
+    `starting_balance + 0 == starting_balance` and hid the gap for
+    since-inception windows.
+
+    KNOWN LIMITATION, genuinely still open: a windowed audit sees no
+    drawdown peak that occurred strictly BEFORE `window_start_utc`. If
+    the true all-time peak is HIGHER than the level the window opens
+    at, this window's calculation still cannot see it -- the opening
+    level is now the floor of what it can know, not more."""
     # jd-fix-round-9, C1: this is a SEPARATE running-balance accumulation
     # from `rtb.audit.adapter.adapt_live_deals()`'s own guarded one --
     # it EXCLUDES the cash-flow deals the adapter's accumulation
@@ -605,7 +625,45 @@ def run_audit(
             blocked_stage="window_rebase_overflow",
         )
     deals_sha256 = compute_deals_sha256(analytics_deals)
-    current = compute_deal_analytics(analytics_deals)
+    # `opening_balance` (change `audit-window-opening-balance`): the level
+    # this WINDOW opens at is not carried by any deal row -- the first
+    # rebased deal's `balance` is already that level PLUS its own result.
+    # Without passing it, `_max_drawdown()`'s running peak starts BELOW
+    # the window's opening level and a decline from it is invisible. That
+    # matters here specifically because `max_drawdown_percent` is gated
+    # with `adverse="above"`, so an understated drawdown can only ever
+    # read as an IMPROVEMENT -- never a breach, never BLOCKED.
+    #
+    # Passed ONLY here, never to the baseline's own
+    # `compute_deal_analytics()` call: a backtest baseline is a full
+    # history whose first deal IS its beginning, so it needs no separate
+    # opening level and adding one would shift a stored figure.
+    #
+    # Affects the drawdown pair and nothing else -- it is not a deal, so
+    # `deals_sha256` above (computed from `analytics_deals` alone) and
+    # every trade count, profit sum and rate below are untouched.
+    #
+    # Both branches of `window_start_balance` above are finite: the
+    # taken one is a balance `adapt_live_deals()` has already proven
+    # finite, and the fallback is the literal `0.0`, reachable only when
+    # the window holds no trading deal at all -- in which case
+    # `analytics_deals` is empty and the result is the same `(0.0,
+    # None)` it was before this argument existed. `_max_drawdown()`
+    # refuses a non-finite value outright rather than relying on that.
+    #
+    # That refusal is an `AnalyticsError`, which this call does NOT
+    # catch, and the shape of the change is worth naming rather than
+    # leaving implicit: a non-finite level would previously have
+    # produced a NaN drawdown that `_non_finite_metric_names()` folded
+    # into a PERSISTED BLOCKED row, whereas now it would propagate out
+    # of `run_audit()`. No catch is added because the path is
+    # unreachable -- both branches above are finite by construction --
+    # and wrapping an unreachable path in recovery machinery would be
+    # defensive code standing in for a proof. Either way the failure is
+    # fail-closed: an exception cannot be mistaken for a verdict.
+    current = compute_deal_analytics(
+        analytics_deals, opening_balance=window_start_balance
+    )
 
     # FIX-1 (bugfix, `jd-fix-round-1`): resolve the active baseline
     # directly, in the runner, BEFORE comparing -- both so a "no active

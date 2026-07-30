@@ -20,6 +20,7 @@ import json
 import pytest
 
 from rtb.analytics.deals import compute_deal_analytics
+from rtb.analytics.errors import AnalyticsError
 from rtb.storage.repositories import Deal
 
 
@@ -290,3 +291,104 @@ class TestMaxDrawdownPercentNeverNegative:
 
         assert analytics.max_drawdown == pytest.approx(50.0)
         assert analytics.max_drawdown_percent is None
+
+
+class TestWindowedOpeningBalanceEntersTheDrawdownSeries:
+    """`opening_balance` (change `audit-window-opening-balance`).
+
+    A WINDOWED caller knows the balance its window opened at but has no
+    deal row carrying it: the first deal's own `balance` is already that
+    level PLUS that deal's result. Without passing it, the running peak
+    starts one deal in, and a decline from the window's own opening
+    level is reported as no drawdown at all.
+    """
+
+    def _window_opening_mid_position(self) -> tuple[Deal, ...]:
+        """The shape that exposes it, and the shape a real audit meets
+        constantly: the window's FIRST in-window trading deal is the
+        closing `out` of a position opened BEFORE the window, carrying
+        that whole trade's loss. Opening level 10_000.0, that close
+        takes -500.0, then a round trip makes +300.0."""
+        return (
+            _deal(
+                seq=0, time_utc="2026-04-01T00:00:00", type="sell", direction="out",
+                volume=1.0, price=1.1000, profit=-500.0, balance=9500.0,
+            ),
+            _deal(
+                seq=1, time_utc="2026-04-02T00:00:00", type="buy", direction="in",
+                volume=1.0, price=1.1000, profit=0.0, balance=9500.0,
+            ),
+            _deal(
+                seq=2, time_utc="2026-04-03T00:00:00", type="sell", direction="out",
+                volume=1.0, price=1.1030, profit=300.0, balance=9800.0,
+            ),
+        )
+
+    def test_without_the_opening_level_a_real_decline_reads_as_zero(self) -> None:
+        """The defect, pinned so the fix cannot silently regress. This is
+        the DIFFERENTIAL half: the same deals, the only difference being
+        whether the window's opening level is supplied."""
+        analytics = compute_deal_analytics(self._window_opening_mid_position())
+
+        assert analytics.max_drawdown == pytest.approx(0.0)
+        assert analytics.max_drawdown_percent == pytest.approx(0.0)
+
+    def test_with_the_opening_level_the_decline_is_measured(self) -> None:
+        analytics = compute_deal_analytics(
+            self._window_opening_mid_position(), opening_balance=10_000.0
+        )
+
+        # 10_000 -> 9_500 is a 500.0 decline from a peak of 10_000.
+        assert analytics.max_drawdown == pytest.approx(500.0)
+        assert analytics.max_drawdown_percent == pytest.approx(5.0)
+
+    def test_it_touches_the_drawdown_pair_and_nothing_else(self) -> None:
+        """Containment. `opening_balance` is not a deal, so it must not
+        reach any count, any profit sum, or any rate -- otherwise fixing
+        the drawdown would corrupt every other audited metric."""
+        deals = self._window_opening_mid_position()
+        without = compute_deal_analytics(deals)
+        with_opening = compute_deal_analytics(deals, opening_balance=10_000.0)
+
+        assert with_opening.max_drawdown != without.max_drawdown
+        for field in (
+            "net_profit", "gross_profit", "gross_loss", "profit_factor",
+            "trade_count", "win_rate", "long_count", "short_count", "pairing_ok",
+        ):
+            assert getattr(with_opening, field) == getattr(without, field), field
+
+    def test_a_full_history_caller_is_byte_identical_to_before(self) -> None:
+        """`None` is the default and must leave the computation exactly
+        as it was: a full-history series' first deal IS its beginning, so
+        there is no separate opening level to add, and the backtest
+        baseline this is compared against must not shift."""
+        deals = self._window_opening_mid_position()
+
+        assert (
+            compute_deal_analytics(deals).to_json()
+            == compute_deal_analytics(deals, opening_balance=None).to_json()
+        )
+
+    def test_an_opening_level_below_the_first_deal_changes_nothing(self) -> None:
+        """The guard against over-correction: prepending a level LOWER
+        than everything that follows adds no peak, so a window that
+        opened at a trough still reports the drawdown its own deals
+        produce -- the fix raises the peak only when the opening level
+        genuinely was the peak."""
+        deals = self._window_opening_mid_position()
+        baseline = compute_deal_analytics(deals)
+        lower = compute_deal_analytics(deals, opening_balance=1_000.0)
+
+        assert lower.max_drawdown == pytest.approx(baseline.max_drawdown)
+
+    @pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+    def test_a_non_finite_opening_level_is_refused(self, bad: float) -> None:
+        """The parameter is public and exported, so its finiteness cannot
+        rest on what today's single production caller happens to supply.
+        A NaN would propagate through `np.maximum.accumulate` and corrupt
+        BOTH returned values with no other symptom -- exactly the silent
+        failure this codebase guards against elsewhere."""
+        with pytest.raises(AnalyticsError, match="opening_balance must be finite"):
+            compute_deal_analytics(
+                self._window_opening_mid_position(), opening_balance=bad
+            )
