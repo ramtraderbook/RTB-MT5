@@ -455,6 +455,83 @@ class TestConfigValidation:
         with pytest.raises(RobustnessError):
             MonteCarloConfig(starting_balance=-100.0)
 
+    # --- Judgment Day fix (change `campaign-config-bound-at-creation`):
+    # every numeric field must reject `None` (JSON `null`) with the typed
+    # `RobustnessError`, not an uncaught `TypeError` -- one test per field,
+    # mirroring `WalkForwardConfig`/`SensitivityConfig`'s own type-first
+    # discipline.
+
+    def test_none_n_simulations_rejected(self) -> None:
+        with pytest.raises(RobustnessError):
+            MonteCarloConfig(n_simulations=None)  # type: ignore[arg-type]
+
+    def test_float_n_simulations_rejected(self) -> None:
+        # Unlike `min_trades` below, `n_simulations` reaches
+        # `numpy.random.Generator.integers(..., size=(n, t))` and must
+        # stay a STRICT int (see `_validate()`'s own comment).
+        with pytest.raises(RobustnessError):
+            MonteCarloConfig(n_simulations=200.0)  # type: ignore[arg-type]
+
+    def test_bool_n_simulations_rejected(self) -> None:
+        with pytest.raises(RobustnessError):
+            MonteCarloConfig(n_simulations=True)  # type: ignore[arg-type]
+
+    def test_none_min_trades_rejected(self) -> None:
+        with pytest.raises(RobustnessError):
+            MonteCarloConfig(min_trades=None)  # type: ignore[arg-type]
+
+    def test_whole_number_float_min_trades_accepted(self) -> None:
+        # `min_trades` is only ever COMPARED (never used as an array
+        # shape), so a whole-number float behaves identically to the
+        # equivalent int -- mirrors `WalkForwardConfig.min_fold_days`'s
+        # own admission, and a config already pinned into a write-once
+        # row with a float `min_trades` must remain constructible.
+        MonteCarloConfig(min_trades=3.0)  # must not raise
+
+    def test_fractional_min_trades_rejected(self) -> None:
+        with pytest.raises(RobustnessError):
+            MonteCarloConfig(min_trades=3.5)  # type: ignore[arg-type]
+
+    def test_none_dropout_rate_rejected(self) -> None:
+        with pytest.raises(RobustnessError):
+            MonteCarloConfig(dropout_rate=None)  # type: ignore[arg-type]
+
+    def test_none_ruin_threshold_pct_rejected(self) -> None:
+        with pytest.raises(RobustnessError):
+            MonteCarloConfig(ruin_threshold_pct=None)  # type: ignore[arg-type]
+
+    def test_none_per_trade_cost_rejected(self) -> None:
+        with pytest.raises(RobustnessError):
+            MonteCarloConfig(per_trade_cost=None)  # type: ignore[arg-type]
+
+    def test_none_slippage_max_rejected(self) -> None:
+        with pytest.raises(RobustnessError):
+            MonteCarloConfig(slippage_max=None)  # type: ignore[arg-type]
+
+    def test_none_starting_balance_rejected(self) -> None:
+        with pytest.raises(RobustnessError):
+            MonteCarloConfig(starting_balance=None)  # type: ignore[arg-type]
+
+    # --- `risk_of_ruin_ceiling`: previously unvalidated at all ----------
+
+    def test_risk_of_ruin_ceiling_none_accepted(self) -> None:
+        MonteCarloConfig(risk_of_ruin_ceiling=None)  # must not raise -- the field is optional
+
+    def test_risk_of_ruin_ceiling_nan_rejected(self) -> None:
+        with pytest.raises(RobustnessError):
+            MonteCarloConfig(risk_of_ruin_ceiling=float("nan"))
+
+    def test_risk_of_ruin_ceiling_inf_rejected(self) -> None:
+        with pytest.raises(RobustnessError):
+            MonteCarloConfig(risk_of_ruin_ceiling=float("inf"))
+
+    def test_risk_of_ruin_ceiling_negative_rejected(self) -> None:
+        with pytest.raises(RobustnessError):
+            MonteCarloConfig(risk_of_ruin_ceiling=-0.1)
+
+    def test_risk_of_ruin_ceiling_valid_value_accepted(self) -> None:
+        MonteCarloConfig(risk_of_ruin_ceiling=0.5)  # must not raise
+
 
 class TestReductionOracle:
     """Reliability fix: the golden fixture in `test_robustness_golden.py`

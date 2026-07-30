@@ -75,6 +75,7 @@ __all__ = [
     "ApprovedPackageRepository",
     "Campaign",
     "CampaignRepository",
+    "CampaignRobustnessConfigInput",
     "CampaignRobustnessConfigRecord",
     "CampaignRobustnessConfigRepository",
     "Candidate",
@@ -271,9 +272,12 @@ class SensitivityResultRecord:
 class CampaignRobustnessConfigRecord:
     """One persisted row of `campaign_robustness_configs` (migration
     013, Judgment Day round-1 "Residual A" closure) -- the campaign's
-    OWN canonical robustness config, recorded once (write-once) by
+    OWN canonical robustness config, recorded once (write-once) either by
+    `CampaignRepository.create(robustness_config=...)` at campaign
+    creation (change `campaign-config-bound-at-creation`, the production
+    path) or, for a campaign created without a declared config, by
     `rtb.orchestrator.driver.run_candidate_pipeline()` before its
-    dispatch loop, and read by all three robustness gates
+    dispatch loop. Read by all three robustness gates
     (`rtb.campaign.montecarlo_gate`/`sensitivity_gate`/
     `walk_forward_gate`) to bind their own caller-supplied `config`
     against it. Each `*_json` field is the canonical serialization
@@ -291,6 +295,42 @@ class CampaignRobustnessConfigRecord:
     monte_carlo_json: str
     optimization_json: str
     recorded_at_utc: str
+
+
+@dataclass(frozen=True, slots=True)
+class CampaignRobustnessConfigInput:
+    """The four canonical robustness-config JSON strings a campaign
+    DECLARES at creation time (change `campaign-config-bound-at-creation`)
+    -- the optional `robustness_config` argument to
+    `CampaignRepository.create()`, which writes them into
+    `campaign_robustness_configs` inside the SAME transaction as the
+    `campaigns` row itself.
+
+    A value type rather than four loose keyword arguments, deliberately:
+    the campaign's canonical config is all-four-or-nothing (the schema's
+    four `NOT NULL` columns say so), and one dataclass makes that
+    structural at the call site instead of leaving four independently
+    omittable parameters that could be half-supplied.
+
+    Each field carries the SAME canonical serialization
+    `CampaignRobustnessConfigRepository.put_once()` expects -- produced by
+    `rtb.serialization.canonical_config_json()` /
+    `canonical_monte_carlo_json()` (re-exported by
+    `rtb.campaign.robustness_config_store`), never a hand-rolled
+    `json.dumps`. Binding is by canonical-STRING equality, so a config
+    declared here and the identical config later passed to a drive
+    compare equal only if BOTH went through those functions.
+
+    This repository does not validate the strings' CONTENT: it stores what
+    it is given. Producing them from real engine dataclasses (so each
+    field's declared default and type is applied) belongs to the caller --
+    see `rtb.api.models.RobustnessConfigRequest.to_canonical_json()` for
+    the production path that does exactly that."""
+
+    walk_forward_json: str
+    sensitivity_json: str
+    monte_carlo_json: str
+    optimization_json: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -665,6 +705,7 @@ class CampaignRepository:
         oos_end_utc: str,
         created_at_utc: str,
         state: str = "ACTIVE",
+        robustness_config: CampaignRobustnessConfigInput | None = None,
     ) -> Campaign:
         """Create a new campaign row. `limits` MUST contain all of
         `REQUIRED_LIMIT_KEYS`, each a positive number — raises
@@ -688,7 +729,43 @@ class CampaignRepository:
         invariant). Note `validation_start_utc`/`validation_end_utc`
         are validated for internal consistency only -- no gate, driver,
         or confinement check anywhere in this codebase reads them back
-        today."""
+        today.
+
+        `robustness_config` (change `campaign-config-bound-at-creation`)
+        is the campaign's DECLARED canonical robustness config. When
+        supplied, its four canonical JSON strings are inserted into
+        `campaign_robustness_configs` inside the SAME transaction as the
+        `campaigns` row above -- either BOTH rows land or NEITHER does,
+        which is the whole point of doing it here rather than as a second
+        call the caller could forget or half-complete. `recorded_at_utc`
+        on that row is this call's own `created_at_utc`, so the config's
+        timestamp IS the campaign's declaration instant, single-sourced.
+
+        WHAT THIS CHANGES, precisely: WHEN the campaign's canonical
+        robustness config is bound, not WHETHER it can later be changed.
+        Before this parameter existed, the row was written by whichever
+        candidate happened to drive the campaign FIRST
+        (`rtb.orchestrator.driver.run_candidate_pipeline()`'s
+        `CampaignRobustnessConfigRepository.put_once()` call at pipeline
+        start), so the binding was an invisible side effect that nobody
+        declared and nobody was told about. Declaring it here makes it an
+        explicit, intentional choice at the campaign's own declaration
+        point.
+
+        WHAT IT DOES NOT BUY, stated because the opposite is easy to
+        assume: it does NOT make a badly-chosen config correctable.
+        Write-once is still write-once -- once this row exists, every
+        later `put_once()` is a verify-only no-op and a DIFFERENT config
+        raises `rtb.campaign.errors.RobustnessConfigMismatchError`. That
+        is deliberate: a mid-campaign threshold swap is exactly the
+        integrity problem the write-once rule exists to prevent. The
+        recovery for a bad config remains a NEW campaign.
+
+        Omitting `robustness_config` is fully supported and unchanged:
+        the campaign is created with no `campaign_robustness_configs` row
+        at all, and its first drive's `put_once()` binds it exactly as it
+        does today. Every pre-existing caller (and every campaign already
+        in a database) is on that path."""
         _validate_limits(limits)
         _validate_window(
             train_start_utc=train_start_utc,
@@ -720,6 +797,33 @@ class CampaignRepository:
                     created_at_utc,
                 ),
             )
+            # Same transaction as the INSERT above, deliberately: the
+            # `transaction()` context manager rolls the WHOLE block back
+            # on any exception (spec `storage-transactions`, "failure on
+            # the LAST statement still rolls back earlier ones"), so a
+            # refusal here -- e.g. this campaign somehow already carrying
+            # a `campaign_robustness_configs` row, caught by
+            # `UNIQUE(campaign_id)`/the `*_one_per_campaign` trigger --
+            # leaves NO campaign row behind either. A campaign that was
+            # asked to declare a config and could not must not exist in a
+            # half-declared state, because its next drive's `put_once()`
+            # would then silently bind whatever that drive passed in,
+            # which is the exact invisible side effect this parameter
+            # exists to remove.
+            if robustness_config is not None:
+                self._conn.execute(
+                    "INSERT INTO campaign_robustness_configs "
+                    "(campaign_id, walk_forward_json, sensitivity_json, monte_carlo_json, "
+                    "optimization_json, recorded_at_utc) VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        cursor.lastrowid,
+                        robustness_config.walk_forward_json,
+                        robustness_config.sensitivity_json,
+                        robustness_config.monte_carlo_json,
+                        robustness_config.optimization_json,
+                        created_at_utc,
+                    ),
+                )
         return self._get_by_row_id(cursor.lastrowid)
 
     def get(self, campaign_id: str) -> Campaign:
@@ -1613,9 +1717,27 @@ class CampaignRobustnessConfigRepository:
     configs` table (migration 013, Judgment Day round-1 "Residual A"
     closure -- see `CampaignRobustnessConfigRecord`'s own docstring).
 
+    SCOPE OF "MANY CANDIDATES" -- read this before designing a campaign
+    (change `campaign-config-bound-at-creation`; previously a silent
+    assumption stated nowhere). The `sensitivity` and `optimization`
+    sections of this row are keyed by PARAMETER NAME
+    (`SensitivityConfig.perturbations[].name`,
+    `OptimizationConfig.axes[].name`), and the row is write-once for the
+    whole campaign. So a campaign is bound not merely to one config but,
+    in practice, to one parameter FAMILY: a campaign whose axes are
+    `fast_period`/`slow_period` can drive any number of dual-MA
+    candidates, and can NEVER also hold an RSI candidate whose parameters
+    are `rsi_period`/`rsi_threshold` -- the second family's drive would
+    have to supply a different `optimization`/`sensitivity` section,
+    which this row refuses. "The same campaign drives many candidates" is
+    therefore true WITHIN one parameter family and false across families.
+    Mixing families means a second campaign; that is a modelling
+    consequence of the write-once binding, not a bug in it.
+
     `put_once()` is the sole sanctioned writer, and is deliberately
     idempotent-by-verification rather than a plain `insert()`: the SAME
-    campaign drives MANY candidates through `rtb.orchestrator.driver.
+    campaign drives MANY candidates (in the family-scoped sense above)
+    through `rtb.orchestrator.driver.
     run_candidate_pipeline()`, and every one of those calls persists this
     row at pipeline start (before the dispatch loop) -- the FIRST call
     for a campaign inserts the row; every LATER call for the SAME
@@ -1631,18 +1753,46 @@ class CampaignRobustnessConfigRepository:
     across calls, which this repository refuses rather than silently
     letting a later, different config win.
 
-    Residual (documented, not closed by this repository): the canonical
-    config is DEFINED by whichever `put_once()` call reaches this row
-    FIRST -- in practice, the campaign's first `run_candidate_pipeline()`
-    drive, at pipeline start. That binds every candidate the campaign
-    ever drives to ONE config, blocks a mid-campaign config swap, and
-    blocks a direct-gate-call forgery once the row exists -- but there is
-    NO campaign-creation-time declared config source yet
-    (`CampaignRepository.create()` persists no robustness config at all
-    today), so a virgin campaign's very first drive self-certifies its
-    own config: whatever it happens to pass in becomes canonical, purely
-    because it arrived first. Closing that fully is deferred to the
-    production campaign-creation path (out of Phase-5 scope here).
+    WHERE THE ROW COMES FROM (change
+    `campaign-config-bound-at-creation`). There are now TWO writers, and
+    which one runs decides only WHEN the binding happens:
+
+      1. `CampaignRepository.create(robustness_config=...)` -- the
+         campaign DECLARES its canonical config up front, and the row is
+         inserted in the SAME transaction as the `campaigns` row. This is
+         the production path (`POST /campaigns`, `rtb.api.routes.
+         campaigns`), where the config is REQUIRED. A later drive's
+         `put_once()` then finds the row already present and is the pure
+         verify-only no-op described above -- never a second INSERT.
+      2. `put_once()` itself, from the first `run_candidate_pipeline()`
+         drive, for a campaign created WITHOUT a declared config. This is
+         the pre-existing behaviour, kept unchanged for back-compat: every
+         campaign already in a database, and every caller that omits
+         `robustness_config`, is on this path.
+
+    The historical residual this closes was that path 2 was the ONLY
+    path: a virgin campaign's very first drive self-certified its own
+    config -- whatever it happened to pass in became canonical purely
+    because it arrived first, an invisible side effect nobody declared
+    and nobody was told about. Path 1 makes that binding an explicit,
+    intentional declaration at the campaign's natural declaration point.
+
+    What path 1 does NOT do, said plainly because it is the obvious wrong
+    inference: it does not make a badly-chosen config CORRECTABLE. The
+    row is write-once either way. A campaign whose optimization grid
+    turns out to sit in a losing neighbourhood still cannot be repaired
+    in place -- the recovery is a new campaign. That is deliberate: a
+    mid-campaign threshold swap is precisely the integrity failure the
+    write-once rule exists to prevent. What changes is that the operator
+    now chooses the config knowingly, up front, instead of discovering
+    afterwards that a pin happened.
+
+    Residual that REMAINS: path 2 still self-certifies. Nothing forces a
+    caller of `CampaignRepository.create()` to supply a config -- the
+    parameter is optional, because making it mandatory would break every
+    existing caller and every campaign already persisted. The production
+    HTTP path requires it; direct in-process callers and out-of-band SQL
+    do not.
 
     `optimization_json` is persisted for forward use, but no gate binds
     against it yet: the three ROBUSTNESS gates this migration's config

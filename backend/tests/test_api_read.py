@@ -711,13 +711,48 @@ def _flatten_routes(routes) -> list:
     return flattened
 
 
-# The ONE sanctioned exception: `POST /audits/run` executes an on-demand
-# READ-ONLY audit against a connected MT5 account and persists its
-# verdict -- it is audit EXECUTION, not a mutation of any research-data
-# record (no campaign/candidate/approved-package/baseline row is ever
-# created, updated, or deleted by it). Every other route in this app
-# must be GET/HEAD/OPTIONS only.
-_SANCTIONED_MUTATION_ROUTES = frozenset({("/audits/run", "POST")})
+# The sanctioned exceptions. Every OTHER route in this app must be
+# GET/HEAD/OPTIONS only, and this set is deliberately hard to grow: an
+# entry here is a decision, and each one states what it does NOT touch.
+#
+#   * `POST /audits/run` executes an on-demand READ-ONLY audit against a
+#     connected MT5 account and persists its verdict -- it is audit
+#     EXECUTION, not a mutation of any research-data record (no
+#     campaign/candidate/approved-package/baseline row is ever created,
+#     updated, or deleted by it).
+#
+#   * `POST /campaigns` (change `campaign-config-bound-at-creation`)
+#     CREATES a campaign together with its declared write-once robustness
+#     config. Added deliberately, not by drift: `CampaignRepository.
+#     create()` previously had no production caller at all, so campaigns
+#     existed only via out-of-band SQL and their canonical robustness
+#     config was always bound as an invisible side effect of whichever
+#     candidate drove first.
+#
+#     Why it does not weaken the invariant this test guards. The spec
+#     scenario is "no mutation route exists for BASELINE APPROVAL", and
+#     more broadly: no route may ADVANCE a campaign, candidate, baseline
+#     or approved package. Creating a campaign advances nothing -- it
+#     brings into existence a record whose every subsequent state change
+#     still has no HTTP surface whatsoever. It writes exactly two rows
+#     (`campaigns`, `campaign_robustness_configs`), touches no existing
+#     row, spends no OOS "one look" (`oos_results` stays empty -- see
+#     `test_api_campaign_create.py::TestCreateCampaignSuccess::
+#     test_creation_writes_no_oos_row_and_leaves_the_lock_untouched`),
+#     traverses no state-machine edge, and reaches no MT5 terminal.
+#
+# Update this set by adding an entry with that same reasoning spelled
+# out, never by loosening the assertion below.
+_SANCTIONED_MUTATION_ROUTES = frozenset({("/audits/run", "POST"), ("/campaigns", "POST")})
+
+# No route in this app may ever expose an in-place-change or removal verb
+# (change `campaign-config-bound-at-creation`). Stated as its own rule
+# rather than folded into the set above, because the two sanctioned POSTs
+# are both "bring a new record into existence" and neither implies that a
+# PUT/PATCH/DELETE could ever be justified: every research record this app
+# serves is write-once or state-machine-governed, so an edit/removal verb
+# has no honest meaning here regardless of which resource it targeted.
+_FORBIDDEN_MUTATION_METHODS = frozenset({"PUT", "PATCH", "DELETE"})
 
 
 class TestNoMutationRouteExists:
@@ -741,6 +776,16 @@ class TestNoMutationRouteExists:
             "POST /audits/run route -- this test cannot prove anything "
             "about mutation routes if it can't even see them"
         )
+        # Judgment Day SUGGESTION item (change `campaign-config-bound-at-
+        # creation`): this non-vacuous-pass proof was never updated when
+        # `POST /campaigns` joined `_SANCTIONED_MUTATION_ROUTES` above, so
+        # a silent drop of that route's registration would have left this
+        # test passing over a route set that could no longer see it.
+        assert "/campaigns" in seen_paths, (
+            "expected the flattened route set to include the sanctioned "
+            "POST /campaigns route -- this test cannot prove anything "
+            "about mutation routes if it can't even see them"
+        )
 
         for route in api_routes:
             path = getattr(route, "path", route)
@@ -749,6 +794,26 @@ class TestNoMutationRouteExists:
                 assert (path, method) in _SANCTIONED_MUTATION_ROUTES, (
                     f"route {path!r} exposes unsanctioned mutation method {method!r}"
                 )
+
+    def test_no_route_exposes_an_edit_or_removal_verb(self, client: TestClient) -> None:
+        """Independent of the sanctioned-route set above: PUT/PATCH/DELETE
+        are refused for EVERY path, so growing that set can never
+        accidentally admit one -- see `_FORBIDDEN_MUTATION_METHODS`."""
+        api_routes = [
+            route
+            for route in _flatten_routes(client.app.routes)
+            if getattr(route, "methods", None) is not None
+        ]
+        assert api_routes, (
+            "flattened route set must be non-empty to prove this check is not vacuous"
+        )
+
+        offending = [
+            (getattr(route, "path", route), method)
+            for route in api_routes
+            for method in route.methods & _FORBIDDEN_MUTATION_METHODS
+        ]
+        assert not offending, f"routes expose edit/removal verbs: {offending!r}"
 
 
 class TestEmptyDatabaseListEndpoints:

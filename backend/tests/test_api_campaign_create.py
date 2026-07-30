@@ -1,0 +1,496 @@
+"""Tests for `POST /campaigns` -- the production campaign-creation path
+(change `campaign-config-bound-at-creation`).
+
+Before this endpoint existed, `CampaignRepository.create()` had NO
+production caller at all: every `rtb.api` campaign route was a GET, so
+campaigns were created only by out-of-band SQL, and their write-once
+robustness config was therefore always bound as a side effect of the
+first drive.
+
+Uses `TestClient` over a TMP-FILE SQLite database for the same reason
+`test_api_read.py` does (`rtb.api.deps.get_conn` opens a fresh connection
+per request, so `:memory:` would be wiped between the seed connection and
+every request connection).
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from rtb.api.app import create_app
+from rtb.api.deps import ApiSettings
+from rtb.api.models import (
+    CampaignCreateRequest,
+    MonteCarloConfigRequest,
+    OptimizationAxisRequest,
+    OptimizationConfigRequest,
+    ParameterPerturbationRequest,
+    SensitivityConfigRequest,
+    WalkForwardConfigRequest,
+)
+from rtb.campaign.robustness_config_store import (
+    canonical_config_json,
+    canonical_monte_carlo_json,
+)
+from rtb.optimization.config import OptimizationAxis, OptimizationConfig
+from rtb.robustness.config import MonteCarloConfig
+from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
+from rtb.storage import db
+from rtb.storage.campaigns import CampaignRepository, CampaignRobustnessConfigRepository
+from rtb.walkforward.config import WalkForwardConfig
+
+_LIMITS = {
+    "max_candidates": 10,
+    "max_generations": 5,
+    "max_optimization_passes": 3,
+    "max_campaign_runtime_seconds": 3600,
+    "max_parameter_count": 20,
+    "max_strategy_complexity_score": 100.0,
+}
+
+# Deliberately mixes JSON ints and floats across the four sections
+# (`per_trade_cost: 0` is an INT, `dropout_rate: 0.1` a float) -- see
+# `TestDeclaredConfigCanonicalizesLikeTheDriversOwn` for why that mix is
+# the point rather than sloppiness.
+_ROBUSTNESS_CONFIG = {
+    "walk_forward": {"n_folds": 4, "min_fold_days": 30},
+    "sensitivity": {
+        "perturbations": [
+            {"name": "fast_period", "step": 2, "n_steps": 2},
+            {"name": "slow_period", "step": 5, "n_steps": 2},
+        ]
+    },
+    "monte_carlo": {"n_simulations": 500, "per_trade_cost": 0, "dropout_rate": 0.1},
+    "optimization": {
+        "axes": [
+            {"name": "fast_period", "step": 2, "n_steps": 3},
+            {"name": "slow_period", "step": 5, "n_steps": 3},
+        ]
+    },
+}
+
+_BODY = {
+    "campaign_id": "camp_api_001",
+    "spec": {"strategy": "dual_ma"},
+    "limits": _LIMITS,
+    "train_start_utc": "2020-01-01T00:00:00Z",
+    "train_end_utc": "2021-01-01T00:00:00Z",
+    "validation_start_utc": "2021-01-01T00:00:00Z",
+    "validation_end_utc": "2021-06-01T00:00:00Z",
+    "oos_start_utc": "2021-06-01T00:00:00Z",
+    "oos_end_utc": "2022-01-01T00:00:00Z",
+    "robustness_config": _ROBUSTNESS_CONFIG,
+}
+
+
+def _body(**overrides) -> dict:
+    """A fresh deep-ish copy of `_BODY` with top-level overrides applied,
+    so no test can mutate the shared literal out from under another."""
+    return {**json.loads(json.dumps(_BODY)), **overrides}
+
+
+@pytest.fixture
+def db_path(tmp_path: Path) -> Path:
+    path = tmp_path / "rtb.db"
+    db.connect(path).close()
+    return path
+
+
+@pytest.fixture
+def client(db_path: Path, tmp_path: Path) -> TestClient:
+    settings = ApiSettings(db_path=db_path, registry_path=tmp_path / "terminals.yaml")
+    return TestClient(create_app(settings), base_url="http://127.0.0.1")
+
+
+class TestCreateCampaignSuccess:
+    def test_campaign_and_its_declared_config_are_both_persisted(
+        self, client: TestClient, db_path: Path
+    ) -> None:
+        """Pins the endpoint's whole reason to exist: one request creates
+        the campaign AND binds its canonical robustness config, so the
+        binding is an explicit declaration rather than a side effect of
+        whichever candidate drives first."""
+        response = client.post("/campaigns", json=_body())
+
+        assert response.status_code == 201, response.text
+        payload = response.json()
+        assert payload["campaign_id"] == "camp_api_001"
+        assert payload["spec"] == {"strategy": "dual_ma"}
+        assert payload["state"] == "ACTIVE"
+
+        conn = db.connect(db_path)
+        try:
+            campaign = CampaignRepository(conn).get("camp_api_001")
+            record = CampaignRobustnessConfigRepository(conn).get(campaign.id)
+        finally:
+            conn.close()
+        assert record is not None
+        assert record.recorded_at_utc == campaign.created_at_utc
+
+    def test_created_campaign_is_readable_through_the_existing_get(
+        self, client: TestClient
+    ) -> None:
+        """Pins that the write endpoint feeds the read surface it sits
+        next to -- a campaign created here is the same shape
+        `GET /campaigns/{id}` already returns, not a parallel model."""
+        created = client.post("/campaigns", json=_body()).json()
+
+        fetched = client.get("/campaigns/camp_api_001")
+        assert fetched.status_code == 200
+        assert fetched.json() == created
+
+    def test_creation_writes_no_oos_row_and_leaves_the_lock_untouched(
+        self, client: TestClient, db_path: Path
+    ) -> None:
+        """Pins the safety boundary the module docstring claims: this
+        writer creates a campaign and its config row, and NOTHING else --
+        no `oos_results` row (which would spend the campaign's one look
+        before a single candidate existed) and no `candidates` row."""
+        assert client.post("/campaigns", json=_body()).status_code == 201
+
+        conn = db.connect(db_path)
+        try:
+            assert conn.execute("SELECT COUNT(*) FROM oos_results").fetchone()[0] == 0
+            assert conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0] == 0
+            assert conn.execute("SELECT COUNT(*) FROM transition_log").fetchone()[0] == 0
+        finally:
+            conn.close()
+
+
+class TestDeclaredConfigCanonicalizesLikeTheDriversOwn:
+    """Pins the interop property the whole feature depends on: the
+    canonical strings this endpoint persists must be BYTE-identical to
+    what `rtb.orchestrator.driver.run_candidate_pipeline()` computes for
+    the same config, or the campaign's own first drive would be refused
+    against its own declaration.
+
+    This is not theoretical bookkeeping. The canonical identity is a JSON
+    string and `json.dumps` does not normalize numeric type, so `0` and
+    `0.0` are DIFFERENT canonical bytes -- a request model that coerced
+    incoming numbers to `float` would silently bind a config no
+    file-sourced drive could ever match. `_ROBUSTNESS_CONFIG` therefore
+    mixes int and float literals on float-typed fields on purpose.
+    """
+
+    def test_persisted_strings_equal_the_canonicalizers_own_output(
+        self, client: TestClient, db_path: Path
+    ) -> None:
+        assert client.post("/campaigns", json=_body()).status_code == 201
+
+        # Built exactly as `rtb.orchestrator.bootstrap.load_pipeline_configs()`
+        # builds them from a `--config` file: raw JSON values handed
+        # straight to the dataclass, nested lists decoded into tuples of
+        # the declared item type. Then canonicalized through the SAME two
+        # functions the driver and all three gates use.
+        expected_walk_forward = canonical_config_json(
+            WalkForwardConfig(n_folds=4, min_fold_days=30)
+        )
+        expected_sensitivity = canonical_config_json(
+            SensitivityConfig(
+                perturbations=(
+                    ParameterPerturbation(name="fast_period", step=2, n_steps=2),
+                    ParameterPerturbation(name="slow_period", step=5, n_steps=2),
+                )
+            )
+        )
+        expected_monte_carlo = canonical_monte_carlo_json(
+            MonteCarloConfig(n_simulations=500, per_trade_cost=0, dropout_rate=0.1)
+        )
+        expected_optimization = canonical_config_json(
+            OptimizationConfig(
+                axes=(
+                    OptimizationAxis(name="fast_period", step=2, n_steps=3),
+                    OptimizationAxis(name="slow_period", step=5, n_steps=3),
+                )
+            )
+        )
+
+        conn = db.connect(db_path)
+        try:
+            campaign = CampaignRepository(conn).get("camp_api_001")
+            record = CampaignRobustnessConfigRepository(conn).get(campaign.id)
+        finally:
+            conn.close()
+        assert record is not None
+        assert record.walk_forward_json == expected_walk_forward
+        assert record.sensitivity_json == expected_sensitivity
+        assert record.monte_carlo_json == expected_monte_carlo
+        assert record.optimization_json == expected_optimization
+
+    def test_an_integer_valued_float_field_is_not_coerced_to_float(self) -> None:
+        """The narrow, directly-observable form of the property above --
+        pinned separately so a regression names its own cause instead of
+        surfacing as a puzzling byte mismatch four sections wide."""
+        request = MonteCarloConfigRequest(per_trade_cost=0)
+
+        assert canonical_monte_carlo_json(request.to_config()).count('"per_trade_cost":0,') == 1
+
+    def test_seed_is_dropped_from_the_declared_identity(self) -> None:
+        """Pins the one deliberate asymmetry: `seed` is accepted for field
+        parity but is a per-candidate derived value, so it can never be
+        part of what a campaign binds itself to."""
+        with_seed = MonteCarloConfigRequest(seed=1234).to_config()
+        without_seed = MonteCarloConfigRequest().to_config()
+
+        assert canonical_monte_carlo_json(with_seed) == canonical_monte_carlo_json(without_seed)
+
+
+class TestRequestModelsTrackTheirDataclasses:
+    """Pins the ONE thing this module duplicates: field NAMES. Values,
+    defaults and bounds all stay owned by the engine dataclasses, but the
+    request models must list every field or a config section silently
+    becomes undeclarable through the API. This test makes that drift a
+    loud failure at the moment the dataclass changes.
+
+    Update it by adding the new field to the request model -- never by
+    relaxing the comparison."""
+
+    @pytest.mark.parametrize(
+        ("request_model", "config_type"),
+        [
+            (WalkForwardConfigRequest, WalkForwardConfig),
+            (SensitivityConfigRequest, SensitivityConfig),
+            (ParameterPerturbationRequest, ParameterPerturbation),
+            (MonteCarloConfigRequest, MonteCarloConfig),
+            (OptimizationConfigRequest, OptimizationConfig),
+            (OptimizationAxisRequest, OptimizationAxis),
+        ],
+    )
+    def test_request_model_fields_match_the_dataclass_exactly(
+        self, request_model: type, config_type: type
+    ) -> None:
+        assert set(request_model.model_fields) == {f.name for f in dataclasses.fields(config_type)}
+
+
+class TestInvalidInputIsRefusedFailClosed:
+    """Every refusal below must leave the database exactly as it was --
+    the endpoint's first act is a write, so "no partial state" has to be
+    proven, not assumed."""
+
+    def _assert_nothing_written(self, db_path: Path) -> None:
+        conn = db.connect(db_path)
+        try:
+            assert conn.execute("SELECT COUNT(*) FROM campaigns").fetchone()[0] == 0
+            assert (
+                conn.execute("SELECT COUNT(*) FROM campaign_robustness_configs").fetchone()[0] == 0
+            )
+        finally:
+            conn.close()
+
+    def test_missing_robustness_config_is_refused(
+        self, client: TestClient, db_path: Path
+    ) -> None:
+        """Pins the endpoint's core promise: the production path can NEVER
+        create a campaign whose config is left to be self-certified by
+        whichever candidate drives first."""
+        body = _body()
+        del body["robustness_config"]
+
+        response = client.post("/campaigns", json=body)
+
+        assert response.status_code == 422
+        self._assert_nothing_written(db_path)
+
+    def test_a_value_an_engine_dataclass_rejects_is_refused(
+        self, client: TestClient, db_path: Path
+    ) -> None:
+        """`n_folds=1` is rejected by `WalkForwardConfig.__post_init__`,
+        not by anything in `rtb.api` -- pinning that the engine stays the
+        sole authority on values and that its refusal reaches the client
+        as a 422 rather than escaping as a 500."""
+        body = _body()
+        body["robustness_config"]["walk_forward"]["n_folds"] = 1
+
+        response = client.post("/campaigns", json=body)
+
+        assert response.status_code == 422
+        assert "WalkForwardError" in response.text
+        self._assert_nothing_written(db_path)
+
+    def test_an_unknown_key_in_a_config_section_is_refused(
+        self, client: TestClient, db_path: Path
+    ) -> None:
+        """Mirrors `rtb.orchestrator.bootstrap._build_section()`'s own
+        unknown-key refusal for the `--config` FILE path, so the two front
+        doors onto the same dataclasses agree on what a valid document is.
+        Silently dropping the key would let an operator believe they had
+        declared something they had not."""
+        body = _body()
+        body["robustness_config"]["walk_forward"]["n_fold"] = 4
+
+        response = client.post("/campaigns", json=body)
+
+        assert response.status_code == 422
+        assert "n_fold" in response.text
+        self._assert_nothing_written(db_path)
+
+    def test_a_json_string_where_a_number_belongs_is_refused(
+        self, client: TestClient, db_path: Path
+    ) -> None:
+        """Strict numeric parsing, pinned: a quoted `"4"` must not be
+        coerced. Coercion would make the canonical bytes depend on how the
+        client happened to encode the number."""
+        body = _body()
+        body["robustness_config"]["walk_forward"]["n_folds"] = "4"
+
+        response = client.post("/campaigns", json=body)
+
+        assert response.status_code == 422
+        self._assert_nothing_written(db_path)
+
+    def test_a_json_boolean_where_a_number_belongs_is_refused(
+        self, client: TestClient, db_path: Path
+    ) -> None:
+        """Completes the differential the string case above only pinned
+        half of: `rtb.api.models._JsonNumber`'s own module comment claims
+        it "also rejects `true`/`\"5\"`" -- the string half was pinned by
+        the sibling test above, the boolean half was not tested anywhere
+        (Judgment Day SUGGESTION item). `bool` is an `int` subclass in
+        Python, so this is exactly the coercion `StrictInt`/`StrictFloat`
+        exist to refuse; if pydantic ever silently accepted `true` here as
+        `1`, this test -- not the comment -- must be corrected."""
+        body = _body()
+        body["robustness_config"]["walk_forward"]["n_folds"] = True
+
+        response = client.post("/campaigns", json=body)
+
+        assert response.status_code == 422
+        self._assert_nothing_written(db_path)
+
+    def test_incomplete_limits_are_refused_by_the_repositorys_own_rule(
+        self, client: TestClient, db_path: Path
+    ) -> None:
+        """Pins the error mapping for `MissingLimitsError` -- raised by
+        `CampaignRepository.create()` BEFORE its INSERT, which is why a
+        422 here provably leaves no row."""
+        body = _body()
+        del body["limits"]["max_candidates"]
+
+        response = client.post("/campaigns", json=body)
+
+        assert response.status_code == 422
+        assert response.json()["error"] == "MissingLimitsError"
+        assert "max_candidates" in response.json()["detail"]
+        self._assert_nothing_written(db_path)
+
+    def test_an_inconsistent_window_is_refused(self, client: TestClient, db_path: Path) -> None:
+        """Pins the error mapping for `InvalidCampaignWindowError`. The
+        OOS window is fixed at creation and has no update method anywhere,
+        so a wrong window is unrecoverable -- refusing it here is the only
+        opportunity."""
+        response = client.post("/campaigns", json=_body(oos_start_utc="2019-01-01T00:00:00Z"))
+
+        assert response.status_code == 422
+        assert response.json()["error"] == "InvalidCampaignWindowError"
+        self._assert_nothing_written(db_path)
+
+    @pytest.mark.parametrize(
+        ("section", "field"),
+        [
+            ("monte_carlo", "n_simulations"),
+            ("monte_carlo", "min_trades"),
+            ("walk_forward", "n_folds"),
+            ("sensitivity", "max_grid_points"),
+            ("optimization", "max_grid_points"),
+        ],
+    )
+    def test_a_null_numeric_field_is_refused_with_422_not_500(
+        self, client: TestClient, db_path: Path, section: str, field: str
+    ) -> None:
+        """CRITICAL Judgment Day fix (change
+        `campaign-config-bound-at-creation`): `monte_carlo.n_simulations`/
+        `monte_carlo.min_trades` sent as JSON `null` previously escaped as
+        an unhandled 500 -- `MonteCarloConfig._validate()` had no type
+        check, so `None <= 0` raised an uncaught `TypeError` that pydantic
+        (`ValueError`-only conversion) and FastAPI (`ValidationError`-only
+        handling) both let through uncaught. The three sibling fields were
+        already fine; this parametrization pins all five as 422, so the
+        `monte_carlo` section can never again regress on its own."""
+        body = _body()
+        body["robustness_config"][section][field] = None
+
+        response = client.post("/campaigns", json=body)
+
+        assert response.status_code == 422, response.text
+        self._assert_nothing_written(db_path)
+
+    def _post_raw(self, client: TestClient, body: dict):
+        """`httpx`'s own `json=` kwarg serializes with `allow_nan=False`
+        and raises client-side before any request is even sent -- the
+        opposite of the defect under test (Starlette's SERVER-side
+        `json.loads` accepts `NaN`/`Infinity` by default). Encoding the
+        body ourselves with stdlib `json.dumps` (`allow_nan=True`, the
+        default) and posting raw bytes reproduces exactly what a
+        non-`httpx` HTTP client can and does send on the wire."""
+        raw = json.dumps(body)
+        return client.post(
+            "/campaigns", content=raw, headers={"content-type": "application/json"}
+        )
+
+    def test_a_non_finite_number_in_spec_is_refused(
+        self, client: TestClient, db_path: Path
+    ) -> None:
+        """WARNING Judgment Day fix: Starlette's stock `json.loads` accepts
+        the non-standard `NaN`/`Infinity`/`-Infinity` literals, so an
+        unvalidated `spec: dict[str, Any]` could carry a live
+        `float('nan')` into `json.dumps(request.spec, sort_keys=True)`
+        (`allow_nan=True` by default) -- writing a non-RFC-8259 value into
+        the immutable `campaigns.spec_json` row, which then silently reads
+        back as `null` (pydantic's `ser_json_inf_nan='null'`). Refusing it
+        here means no such row can ever be written."""
+        body = _body(spec={"strategy": "dual_ma", "threshold": float("nan")})
+
+        response = self._post_raw(client, body)
+
+        assert response.status_code == 422, response.text
+        self._assert_nothing_written(db_path)
+
+    def test_infinity_nested_in_spec_is_refused(
+        self, client: TestClient, db_path: Path
+    ) -> None:
+        """Same defect as the NaN case above, exercised through a nested
+        list to pin the recursive walk, not just a top-level value."""
+        body = _body(spec={"strategy": "dual_ma", "levels": [1.0, float("inf")]})
+
+        response = self._post_raw(client, body)
+
+        assert response.status_code == 422, response.text
+        self._assert_nothing_written(db_path)
+
+    def test_a_duplicate_campaign_id_is_refused_with_409(
+        self, client: TestClient, db_path: Path
+    ) -> None:
+        """Pins that the `campaigns.campaign_id UNIQUE` collision is
+        reported as a conflict rather than a 500, and that the FIRST
+        campaign is left completely intact -- the retry must not have
+        disturbed the already-declared config."""
+        assert client.post("/campaigns", json=_body()).status_code == 201
+
+        response = client.post("/campaigns", json=_body(spec={"strategy": "other"}))
+
+        assert response.status_code == 409
+        assert response.json()["detail"] == "campaign_id already exists"
+
+        conn = db.connect(db_path)
+        try:
+            assert conn.execute("SELECT COUNT(*) FROM campaigns").fetchone()[0] == 1
+            campaign = CampaignRepository(conn).get("camp_api_001")
+            assert json.loads(campaign.spec_json) == {"strategy": "dual_ma"}
+            assert (
+                conn.execute("SELECT COUNT(*) FROM campaign_robustness_configs").fetchone()[0] == 1
+            )
+        finally:
+            conn.close()
+
+
+class TestCreatedAtIsServerMinted:
+    def test_created_at_utc_is_not_accepted_from_the_client(self) -> None:
+        """Pins that a client cannot backdate the campaign -- the same
+        timestamp becomes the write-once config row's `recorded_at_utc`,
+        which is immutable once written."""
+        assert "created_at_utc" not in CampaignCreateRequest.model_fields

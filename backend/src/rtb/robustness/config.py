@@ -63,7 +63,69 @@ a real use case needs more -- never let a caller silently OOM the
 process by passing an unbounded `n_simulations`."""
 
 
+def _is_int(value: object) -> bool:
+    """A REAL int: `bool` is an `int` subclass in Python, and `True == 1`
+    slips through every numeric comparison below unnoticed. Mirrors
+    `rtb.walkforward.config._is_int()`."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_whole_number(value: object) -> bool:
+    """A real int, OR a float with no fractional part (`30.0`). Mirrors
+    `rtb.walkforward.config._is_whole_number()` -- see that helper's
+    docstring for why the looser admission is deliberate and not a
+    weakening: `min_trades` is only ever COMPARED (`rtb.robustness.input.
+    extract_pnl_series()`'s `len(trades) < config.min_trades`), so a float
+    behaves identically to the equivalent int there, and a config already
+    pinned into a write-once `campaign_robustness_configs` row with
+    `"min_trades": 30.0` must remain constructible."""
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return True
+    return isinstance(value, float) and value.is_integer()
+
+
+def _is_numeric(value: object) -> bool:
+    """A real int or float, never a bool -- guards `math.isfinite()`
+    (and every bare comparison below it) against a value it cannot accept
+    (`None`, a string) raising an UNCAUGHT `TypeError` instead of this
+    module's own typed `RobustnessError`. Mirrors `rtb.sensitivity.
+    config._validate_bound()`'s identical `isinstance` guard."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def _validate(config: MonteCarloConfig) -> None:
+    # TYPE FIRST, then range (change `campaign-config-bound-at-creation`
+    # Judgment Day fix): mirrors `rtb.walkforward.config._validate()`'s
+    # discipline, applied to EVERY numeric field here because `POST
+    # /campaigns` sending ANY `monte_carlo.<numeric field>=null` reached a
+    # bare comparison against `None` -- `config.n_simulations <= 0`,
+    # `0.0 <= config.dropout_rate <= 1.0`, `math.isfinite(config.
+    # per_trade_cost)`, etc. -- and every one of those raises an UNCAUGHT
+    # `TypeError` on `None` (measured: all seven numeric fields, not just
+    # `n_simulations`/`min_trades`), which escapes pydantic's
+    # `ValueError`-only conversion and FastAPI's `ValidationError`-only
+    # handling as an unhandled 500. A bare `<= 0`/`< 1` comparison also
+    # fails OPEN on NaN (`nan <= 0` and `nan < 1` are both `False`), which
+    # is why `n_simulations`/`min_trades` previously admitted
+    # `float("nan")` silently while `dropout_rate`/`ruin_threshold_pct`
+    # below (both `not (a <= x <= b)`-shaped) already rejected it on VALUE
+    # -- but neither shape rejects `None` on its own, hence the explicit
+    # `_is_numeric()` guard on every field below.
+    #
+    # `n_simulations` requires a STRICT int, not merely a whole number:
+    # `rtb.robustness.engine.run_monte_carlo()` passes it into
+    # `numpy.random.Generator.integers(..., size=(n, t))`, and a float
+    # `size` element was ALREADY an uncaught `TypeError` there before this
+    # fix -- exactly the same "strands nobody" reasoning `WalkForwardConfig.
+    # n_folds` documents for its own strict-int field. `min_trades` gets the
+    # looser `_is_whole_number` admission instead (see that helper's
+    # docstring) because it is only ever compared, never used as a shape.
+    if not _is_int(config.n_simulations):
+        raise RobustnessError(
+            f"MonteCarloConfig.n_simulations must be an int, got {config.n_simulations!r}"
+        )
     if config.n_simulations <= 0:
         raise RobustnessError(
             f"MonteCarloConfig.n_simulations must be positive, got {config.n_simulations!r}"
@@ -74,14 +136,18 @@ def _validate(config: MonteCarloConfig) -> None:
             f"MAX_N_SIMULATIONS={MAX_N_SIMULATIONS!r} OOM ceiling -- see that constant's "
             "docstring for the memory reasoning"
         )
-    if not (0.0 <= config.dropout_rate <= 1.0):
+    if not _is_numeric(config.dropout_rate) or not (0.0 <= config.dropout_rate <= 1.0):
         # Also fail-closes NaN/inf (FIX 3): a NaN comparison is always
         # `False`, so `0.0 <= nan <= 1.0` is `False` and this branch
-        # already raises -- no separate `math.isfinite()` check needed.
+        # already raises on VALUE -- the `_is_numeric()` guard is what
+        # additionally catches `None`/non-numeric before that comparison
+        # is even attempted.
         raise RobustnessError(
             f"MonteCarloConfig.dropout_rate must be within [0, 1], got {config.dropout_rate!r}"
         )
-    if not (0.0 < config.ruin_threshold_pct < 100.0):
+    if not _is_numeric(config.ruin_threshold_pct) or not (
+        0.0 < config.ruin_threshold_pct < 100.0
+    ):
         # Also fail-closes NaN/inf (FIX 3), same reasoning as above.
         raise RobustnessError(
             "MonteCarloConfig.ruin_threshold_pct must be within (0, 100) exclusive -- "
@@ -89,24 +155,53 @@ def _validate(config: MonteCarloConfig) -> None:
             "1.0 for every run (equity[:, 0] == starting_balance already breaches a "
             f">= 100% threshold), got {config.ruin_threshold_pct!r}"
         )
-    if config.min_trades < 1:
+    if not _is_whole_number(config.min_trades) or config.min_trades < 1:
         raise RobustnessError(
-            f"MonteCarloConfig.min_trades must be >= 1, got {config.min_trades!r}"
+            "MonteCarloConfig.min_trades must be a whole number >= 1, got "
+            f"{config.min_trades!r}"
         )
-    if not math.isfinite(config.per_trade_cost) or config.per_trade_cost < 0.0:
+    if (
+        not _is_numeric(config.per_trade_cost)
+        or not math.isfinite(config.per_trade_cost)
+        or config.per_trade_cost < 0.0
+    ):
         raise RobustnessError(
             f"MonteCarloConfig.per_trade_cost must be finite and >= 0, got "
             f"{config.per_trade_cost!r}"
         )
-    if not math.isfinite(config.slippage_max) or config.slippage_max < 0.0:
+    if (
+        not _is_numeric(config.slippage_max)
+        or not math.isfinite(config.slippage_max)
+        or config.slippage_max < 0.0
+    ):
         raise RobustnessError(
             f"MonteCarloConfig.slippage_max must be finite and >= 0, got "
             f"{config.slippage_max!r}"
         )
-    if not math.isfinite(config.starting_balance) or config.starting_balance <= 0.0:
+    if (
+        not _is_numeric(config.starting_balance)
+        or not math.isfinite(config.starting_balance)
+        or config.starting_balance <= 0.0
+    ):
         raise RobustnessError(
             f"MonteCarloConfig.starting_balance must be finite and > 0, got "
             f"{config.starting_balance!r}"
+        )
+    if config.risk_of_ruin_ceiling is not None and (
+        not _is_numeric(config.risk_of_ruin_ceiling)
+        or not math.isfinite(config.risk_of_ruin_ceiling)
+        or config.risk_of_ruin_ceiling < 0.0
+    ):
+        # `risk_of_ruin_ceiling` is engine-inert (module docstring) but is
+        # still persisted verbatim into the write-once campaign config --
+        # previously unvalidated at all, so `NaN`/`inf`/a negative value
+        # bound here via `POST /campaigns` would wedge the campaign with a
+        # ceiling `rtb.campaign.montecarlo_gate` could never honestly
+        # compare `risk_of_ruin` against, with no recovery (change
+        # `campaign-config-bound-at-creation` Judgment Day fix).
+        raise RobustnessError(
+            "MonteCarloConfig.risk_of_ruin_ceiling must be a finite non-negative "
+            f"numeric value or None, got {config.risk_of_ruin_ceiling!r}"
         )
     if not config.methods:
         raise RobustnessError(

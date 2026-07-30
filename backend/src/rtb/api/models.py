@@ -12,20 +12,58 @@ fully re-typed here -- they are canonically owned by their producing
 domain module (`rtb.campaign`, `rtb.walkforward`, `rtb.sensitivity`,
 `rtb.robustness`, `rtb.optimization`, `rtb.analytics.baseline`), and
 retyping them in this module would duplicate and drift from that
-ownership."""
+ownership.
+
+REQUEST models are the deliberate exception to that "stay untyped" rule
+(`AuditRunRequest`, and -- change `campaign-config-bound-at-creation` --
+`CampaignCreateRequest`/`RobustnessConfigRequest` and their per-section
+models): input coming off the wire must be shape-checked BEFORE it
+reaches a handler, so an invalid body is a 422 with no side effect
+whatsoever, never a 500 raised halfway through a write. The VALUE rules
+still stay where they are owned -- each robustness section is turned
+into the real engine dataclass, whose own `__post_init__` is the sole
+judge of whether e.g. `n_folds=1` is acceptable; these models never
+re-implement a threshold.
+
+The four robustness-config dataclasses are imported from their LEAF
+config modules (`rtb.walkforward.config`, `rtb.sensitivity.config`,
+`rtb.robustness.config`, `rtb.optimization.config`), never from their
+packages' `__init__` -- the leaf modules depend on nothing but their own
+`errors` sibling, whereas each package `__init__` re-exports a `runner`
+that reaches `rtb.tester`. Those three re-exports are lazy (PEP 562) for
+exactly this reason, so `import rtb.api.app` still leaves `rtb.tester`
+absent from `sys.modules` (spec `terminal-permissions`, requirement
+"rtb.api Never Imports rtb.tester")."""
 
 from __future__ import annotations
 
 import json
+import math
 from typing import Any
 
-from pydantic import BaseModel, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
+    field_validator,
+    model_validator,
+)
 
 from rtb.audit.window import InvalidWindowBoundError, parse_canonical_utc
+from rtb.optimization.config import OptimizationAxis, OptimizationConfig
+from rtb.optimization.errors import OptimizationError
+from rtb.robustness.config import MonteCarloConfig
+from rtb.robustness.errors import RobustnessError
+from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
+from rtb.sensitivity.errors import SensitivityError
+from rtb.serialization import canonical_config_json, canonical_monte_carlo_json
 from rtb.storage.audits import AuditResult
 from rtb.storage.campaigns import (
     ApprovedPackageRecord,
     Campaign,
+    CampaignRobustnessConfigInput,
     Candidate,
     MonteCarloResultRecord,
     OOSResult,
@@ -33,20 +71,56 @@ from rtb.storage.campaigns import (
     SensitivityResultRecord,
     WalkForwardResultRecord,
 )
+from rtb.walkforward.config import WalkForwardConfig
+from rtb.walkforward.errors import WalkForwardError
 
 __all__ = [
     "ApprovedPackageResponse",
     "AuditResultResponse",
     "AuditRunRequest",
+    "CampaignCreateRequest",
     "CampaignResponse",
     "CandidateDetailResponse",
     "CandidateResponse",
+    "MonteCarloConfigRequest",
     "MonteCarloResultResponse",
     "OOSResultResponse",
+    "OptimizationAxisRequest",
+    "OptimizationConfigRequest",
     "OptimizationResultResponse",
+    "ParameterPerturbationRequest",
+    "RobustnessConfigRequest",
+    "SensitivityConfigRequest",
     "SensitivityResultResponse",
+    "WalkForwardConfigRequest",
     "WalkForwardResultResponse",
 ]
+
+# Every robustness-section model below is `extra="forbid"`: an unknown
+# key is a 422 naming it, never silently dropped. This mirrors
+# `rtb.orchestrator.bootstrap._build_section()`'s own explicit
+# unknown-key check (`ConfigLoadError` naming section + key) for the
+# `--config` FILE path, so the two front doors onto the same four
+# dataclasses agree about what a valid document is.
+_FORBID_EXTRA = ConfigDict(extra="forbid")
+
+# A JSON number, with its int-vs-float distinction PRESERVED. Load-bearing,
+# not pedantry: the campaign's canonical config identity is a JSON STRING
+# (`rtb.serialization.canonical_config_json()`), and `json.dumps` does not
+# normalize numeric type -- `0` and `0.0` are different canonical bytes. A
+# plain `float` annotation would coerce an incoming `0` to `0.0`, so a
+# campaign bound through this API would no longer canonicalize identically
+# to the SAME document loaded from a `--config` file by
+# `rtb.orchestrator.bootstrap.load_pipeline_configs()` (which passes raw
+# JSON values straight into the dataclass), and the campaign's own first
+# drive would be refused with a `RobustnessConfigMismatchError` naming a
+# section the operator never changed.
+#
+# Strict on both arms, deliberately: it also rejects `true`/`"5"` where a
+# number is required. That is STRICTER than the file loader, in the
+# fail-closed direction -- a JSON string or boolean is never a value any
+# of these fields legitimately holds.
+_JsonNumber = StrictInt | StrictFloat
 
 
 class CampaignResponse(BaseModel):
@@ -425,3 +499,292 @@ class AuditRunRequest(BaseModel):
                 f"{self.window_end_utc!r} -- an inverted audit window is never valid"
             )
         return self
+
+
+# -- Campaign creation (change `campaign-config-bound-at-creation`) ----
+#
+# Every model below is a SHAPE gate only. Each `to_config()` hands the
+# supplied keys straight to the real engine dataclass, so that dataclass's
+# own `__post_init__` remains the single authority on whether a VALUE is
+# acceptable -- no threshold, bound or relation is re-implemented here.
+#
+# `exclude_unset=True` on every dump is what makes "omitted" mean "use the
+# dataclass's own default" rather than "use a default this module also
+# declares". There is exactly ONE place each default lives (the dataclass),
+# so the API can never drift into offering a different one. The one
+# consequence worth naming: a field explicitly sent as `null` is NOT the
+# same as an omitted field here -- it is forwarded as `None`, which only
+# the four genuinely `| None` fields (`min_value`, `max_value`, `seed`,
+# `risk_of_ruin_ceiling`) accept; anywhere else the dataclass refuses it,
+# which is the correct fail-closed answer.
+
+
+class WalkForwardConfigRequest(BaseModel):
+    """Request shape for `rtb.walkforward.config.WalkForwardConfig`."""
+
+    model_config = _FORBID_EXTRA
+
+    n_folds: _JsonNumber | None = None
+    min_fold_days: _JsonNumber | None = None
+    min_trades_per_fold: _JsonNumber | None = None
+    min_profitable_fold_fraction: _JsonNumber | None = None
+    max_fold_profit_share: _JsonNumber | None = None
+
+    def to_config(self) -> WalkForwardConfig:
+        return WalkForwardConfig(**self.model_dump(exclude_unset=True))
+
+
+class ParameterPerturbationRequest(BaseModel):
+    """Request shape for `rtb.sensitivity.config.ParameterPerturbation`
+    -- one axis of the sensitivity grid. `name` is a candidate PARAMETER
+    name, which is why the campaign's bound config scopes it to one
+    parameter family (see `rtb.storage.campaigns.
+    CampaignRobustnessConfigRepository`'s "SCOPE OF MANY CANDIDATES"
+    paragraph)."""
+
+    model_config = _FORBID_EXTRA
+
+    name: StrictStr
+    step: _JsonNumber
+    n_steps: _JsonNumber | None = None
+    min_value: _JsonNumber | None = None
+    max_value: _JsonNumber | None = None
+
+    def to_config(self) -> ParameterPerturbation:
+        return ParameterPerturbation(**self.model_dump(exclude_unset=True))
+
+
+class SensitivityConfigRequest(BaseModel):
+    """Request shape for `rtb.sensitivity.config.SensitivityConfig`."""
+
+    model_config = _FORBID_EXTRA
+
+    perturbations: list[ParameterPerturbationRequest]
+    max_grid_points: _JsonNumber | None = None
+    min_trades_per_point: _JsonNumber | None = None
+    min_robust_point_fraction: _JsonNumber | None = None
+    max_neighbor_profit_degradation: _JsonNumber | None = None
+
+    def to_config(self) -> SensitivityConfig:
+        # `model_dump()` would render the nested models as plain dicts;
+        # the dataclass wants a TUPLE of `ParameterPerturbation`. The
+        # tuple (not list) matters beyond typing: `dataclasses.asdict()`
+        # renders both as JSON arrays, but a list would leave a MUTABLE
+        # field on a frozen config.
+        kwargs = self.model_dump(exclude_unset=True)
+        kwargs["perturbations"] = tuple(item.to_config() for item in self.perturbations)
+        return SensitivityConfig(**kwargs)
+
+
+class MonteCarloConfigRequest(BaseModel):
+    """Request shape for `rtb.robustness.config.MonteCarloConfig`.
+
+    `seed` is accepted for field parity with the dataclass but is DROPPED
+    from the campaign's canonical identity by
+    `rtb.serialization.canonical_monte_carlo_json()` -- it is a
+    per-candidate value the driver derives at drive time
+    (`rtb.robustness.input.derive_seed()`), never part of a campaign's own
+    declared config. Sending it therefore has no effect on what this
+    campaign is bound to; that is the existing contract, surfaced here
+    rather than silently rejected."""
+
+    model_config = _FORBID_EXTRA
+
+    n_simulations: _JsonNumber | None = None
+    methods: list[StrictStr] | None = None
+    dropout_rate: _JsonNumber | None = None
+    per_trade_cost: _JsonNumber | None = None
+    slippage_max: _JsonNumber | None = None
+    ruin_threshold_pct: _JsonNumber | None = None
+    starting_balance: _JsonNumber | None = None
+    min_trades: _JsonNumber | None = None
+    seed: StrictInt | None = None
+    risk_of_ruin_ceiling: _JsonNumber | None = None
+
+    def to_config(self) -> MonteCarloConfig:
+        kwargs = self.model_dump(exclude_unset=True)
+        # `methods` is `tuple[str, ...]` on the dataclass and its ORDER is
+        # part of the canonical identity (the locked draw order), so it is
+        # preserved exactly as sent -- never sorted or de-duplicated here.
+        if kwargs.get("methods") is not None:
+            kwargs["methods"] = tuple(kwargs["methods"])
+        return MonteCarloConfig(**kwargs)
+
+
+class OptimizationAxisRequest(BaseModel):
+    """Request shape for `rtb.optimization.config.OptimizationAxis` --
+    one axis of the in-sample optimization grid, keyed by candidate
+    PARAMETER name (see `ParameterPerturbationRequest` above)."""
+
+    model_config = _FORBID_EXTRA
+
+    name: StrictStr
+    step: _JsonNumber
+    n_steps: _JsonNumber | None = None
+    min_value: _JsonNumber | None = None
+    max_value: _JsonNumber | None = None
+
+    def to_config(self) -> OptimizationAxis:
+        return OptimizationAxis(**self.model_dump(exclude_unset=True))
+
+
+class OptimizationConfigRequest(BaseModel):
+    """Request shape for `rtb.optimization.config.OptimizationConfig`."""
+
+    model_config = _FORBID_EXTRA
+
+    axes: list[OptimizationAxisRequest]
+    max_grid_points: _JsonNumber | None = None
+    min_trades_per_point: _JsonNumber | None = None
+
+    def to_config(self) -> OptimizationConfig:
+        kwargs = self.model_dump(exclude_unset=True)
+        kwargs["axes"] = tuple(item.to_config() for item in self.axes)
+        return OptimizationConfig(**kwargs)
+
+
+class RobustnessConfigRequest(BaseModel):
+    """The campaign's DECLARED canonical robustness config -- all four
+    sections, all required.
+
+    All four are required because the persisted row is all-four-or-nothing
+    (`campaign_robustness_configs` has four `NOT NULL` columns) and
+    write-once: there is no later opportunity to fill a section in. This
+    is the same fixed section set `rtb.orchestrator.bootstrap.
+    load_pipeline_configs()` requires of a `--config` file, minus `smoke`
+    and `oos_criterion` -- those two are per-DRIVE inputs the driver
+    consumes directly and are not part of the campaign's persisted
+    canonical config, so asking for them here would be asking the operator
+    to declare something this endpoint then throws away."""
+
+    model_config = _FORBID_EXTRA
+
+    walk_forward: WalkForwardConfigRequest
+    sensitivity: SensitivityConfigRequest
+    monte_carlo: MonteCarloConfigRequest
+    optimization: OptimizationConfigRequest
+
+    def to_canonical_json(self) -> CampaignRobustnessConfigInput:
+        """The four canonical JSON strings this campaign binds itself to,
+        produced by building the REAL engine dataclasses and handing them
+        to the SAME canonicalizers every other consumer uses
+        (`rtb.serialization.canonical_config_json()` /
+        `canonical_monte_carlo_json()`, re-exported by
+        `rtb.campaign.robustness_config_store`). Never a local
+        `json.dumps` of the request body: a campaign bound here must
+        canonicalize byte-identically to the same config arriving later
+        through `rtb.orchestrator.driver.run_candidate_pipeline()`, or the
+        campaign's own first drive would be refused against its own
+        declaration.
+
+        Raises whichever engine-typed error a section's `__post_init__`
+        rejects a value with (`WalkForwardError`, `SensitivityError`,
+        `RobustnessError`, `OptimizationError`) -- unchanged, so the
+        message the operator sees is the engine's own. The validator below
+        is what turns those into a 422."""
+        return CampaignRobustnessConfigInput(
+            walk_forward_json=canonical_config_json(self.walk_forward.to_config()),
+            sensitivity_json=canonical_config_json(self.sensitivity.to_config()),
+            monte_carlo_json=canonical_monte_carlo_json(self.monte_carlo.to_config()),
+            optimization_json=canonical_config_json(self.optimization.to_config()),
+        )
+
+    @model_validator(mode="after")
+    def _validate_every_section_builds(self) -> RobustnessConfigRequest:
+        """Build all four sections at VALIDATION time and discard the
+        result, so a value any engine's `__post_init__` rejects is a 422
+        raised before the route handler ever runs -- matching
+        `AuditRunRequest`'s own "fails closed with NO partial state"
+        placement, and mattering more here because the handler's very
+        first act is a write.
+
+        Calls `to_canonical_json()` rather than duplicating the
+        construction, so there is exactly ONE build path and the thing
+        validated is literally the thing later persisted. The four engine
+        errors do not derive from `ValueError`, so pydantic would let them
+        escape as a 500; re-raising as `ValueError` is what routes them
+        into the standard 422 body, with the engine's own message
+        preserved verbatim in the text."""
+        try:
+            self.to_canonical_json()
+        except (
+            WalkForwardError,
+            SensitivityError,
+            RobustnessError,
+            OptimizationError,
+        ) as exc:
+            raise ValueError(f"{type(exc).__name__}: {exc}") from exc
+        return self
+
+
+def _reject_non_finite_numbers(value: Any, *, path: str = "spec") -> None:
+    """Recursively rejects a NaN/Infinity/-Infinity float anywhere inside
+    a JSON-parsed value (change `campaign-config-bound-at-creation`
+    Judgment Day fix, WARNING item).
+
+    Starlette parses the request body with stock `json.loads`, which --
+    unlike `json.dumps` -- accepts the non-standard `NaN`/`Infinity`/
+    `-Infinity` literals by default, so a client-declared `spec` can
+    already carry a live Python `float('nan')` by the time pydantic sees
+    it; `spec: dict[str, Any]` does not itself constrain floats the way
+    `_JsonNumber` fields do. Left unchecked, `create_campaign()` persists
+    it with `json.dumps(request.spec, sort_keys=True)` (`allow_nan=True`
+    by default), so `campaigns.spec_json` at rest would not be RFC-8259
+    JSON; `CampaignResponse.spec` then reads it back through pydantic's
+    `ser_json_inf_nan='null'` serialization and would silently return
+    `null` where the immutable stored row says `NaN` -- three different
+    values (declared, stored, served) for a write-once row with no verb
+    to correct it. Rejecting here, at the model layer, turns that into a
+    clean 422 with no persisted row at all -- the fail-closed answer,
+    rather than `allow_nan=False` at the `json.dumps` call site, which
+    would only convert the same defect into an unhandled 500."""
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError(
+            f"{path} contains a non-finite number ({value!r}) -- NaN/Infinity/-Infinity "
+            "are not valid JSON (RFC 8259) and are never a legitimate spec value"
+        )
+    if isinstance(value, dict):
+        for key, item in value.items():
+            _reject_non_finite_numbers(item, path=f"{path}.{key}")
+    elif isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            _reject_non_finite_numbers(item, path=f"{path}[{index}]")
+
+
+class CampaignCreateRequest(BaseModel):
+    """Request body for `POST /campaigns` (change
+    `campaign-config-bound-at-creation`).
+
+    `robustness_config` is REQUIRED -- the whole point of the endpoint is
+    that the production creation path always makes the campaign's
+    write-once robustness binding an EXPLICIT declaration, instead of an
+    invisible side effect of whichever candidate happened to drive the
+    campaign first. `CampaignRepository.create()` still accepts campaigns
+    without one (back-compat for existing databases and in-process
+    callers), but no HTTP client can create one.
+
+    Limits and the six window bounds are deliberately NOT re-validated
+    here: `CampaignRepository.create()` owns those rules
+    (`_validate_limits()` / `_validate_window()`) and refuses BEFORE any
+    INSERT, so re-stating them in this model would create a second,
+    drifting copy of a check that already fails closed. Their typed
+    refusals are mapped to 422 by `rtb.api.app`'s exception handlers."""
+
+    model_config = _FORBID_EXTRA
+
+    campaign_id: StrictStr
+    spec: dict[str, Any]
+    limits: dict[str, _JsonNumber]
+    train_start_utc: StrictStr
+    train_end_utc: StrictStr
+    validation_start_utc: StrictStr
+    validation_end_utc: StrictStr
+    oos_start_utc: StrictStr
+    oos_end_utc: StrictStr
+    robustness_config: RobustnessConfigRequest
+
+    @field_validator("spec")
+    @classmethod
+    def _validate_spec_has_no_non_finite_numbers(cls, value: dict[str, Any]) -> dict[str, Any]:
+        _reject_non_finite_numbers(value)
+        return value

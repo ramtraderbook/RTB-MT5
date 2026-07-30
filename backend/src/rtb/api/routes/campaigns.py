@@ -1,24 +1,53 @@
-"""Read-only campaign/candidate endpoints (PR1, spec `web-api`,
-requirement "Read Endpoints Are Strictly Read-Only").
+"""Campaign/candidate endpoints (PR1 read surface, spec `web-api`,
+requirement "Read Endpoints Are Strictly Read-Only"; plus the campaign
+CREATION endpoint added by change `campaign-config-bound-at-creation`).
 
-Every handler in this module calls only SELECT-backed repository methods
-(`get`, `list_*`) -- no `create`/`insert`/`record`/`approve` call
-anywhere here. `OOSResultRepository` is imported directly from
+Every READ handler in this module calls only SELECT-backed repository
+methods (`get`, `list_*`) -- that requirement is unchanged and still
+holds for each of them. `OOSResultRepository` is imported directly from
 `rtb.storage.campaigns` (deliberately absent from that module's
 `__all__`, but its read-only `.get()` remains explicitly sanctioned for
 internal use -- see that module's own docstring) purely to surface a
 candidate's OOS evidence; this module never calls its private
-`_record()`."""
+`_record()`.
+
+`POST /campaigns` is the module's ONE writer, and its scope is
+deliberately the narrowest thing that makes a campaign exist:
+`CampaignRepository.create()`, nothing else. What it specifically does
+NOT touch, because each is guarded elsewhere and must stay that way:
+
+  * the OOS "one look" lock -- it writes no `oos_results` row, and cannot:
+    the only sanctioned writer is `rtb.campaign.service.record_oos_result()`
+    and this module does not import it. A brand-new campaign is created
+    UNLOCKED, exactly as an out-of-band `INSERT` leaves it, and the lock's
+    source of truth (existence of an `oos_results` row) is untouched.
+  * candidate state -- no `candidates` row is created, so no state
+    machine edge is traversed and `rtb.campaign.machine.transition()` is
+    not involved.
+  * MT5 -- no connection, no terminal, no registry lookup. Unlike
+    `routes/audits.py` this handler never leaves SQLite, so it needs
+    neither the process-global MT5 execution lock nor a terminal-mode
+    check.
+
+The campaign's write-once robustness config is bound here, in the SAME
+transaction as the campaign row, and is REQUIRED by the request model --
+see `rtb.api.models.CampaignCreateRequest` for why, and
+`rtb.storage.campaigns.CampaignRobustnessConfigRepository` for what that
+binding does and does not buy."""
 
 from __future__ import annotations
 
+import json
+import logging
 import sqlite3
+from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 
 from rtb.api.deps import get_conn
 from rtb.api.errors import not_found_from_key_error
 from rtb.api.models import (
+    CampaignCreateRequest,
     CampaignResponse,
     CandidateDetailResponse,
     CandidateResponse,
@@ -39,6 +68,90 @@ from rtb.storage.campaigns import (
 )
 
 router = APIRouter()
+
+# Same `rtb.api` logger `app.py`'s exception handlers write to (see
+# `routes/audits.py`'s identical logger for the same reasoning) -- used
+# below to log the real `sqlite3.IntegrityError` text this module's own
+# 409 handler deliberately does not put in the response body.
+logger = logging.getLogger("rtb.api")
+
+# Deliberately says nothing about SQLite, the constraint that fired, or
+# any path -- a 409 body stays as generic as the 5xx bodies do (spec
+# `web-api`, requirement "5xx Responses Return Generic Error Detail"; the
+# same discretion is applied here even though 409 is a 4xx, because the
+# only thing a client needs in order to act is "this id is taken"). The
+# full `sqlite3.IntegrityError` text is logged server-side directly at the
+# `except` clause below -- bugfix, Judgment Day (change
+# `campaign-config-bound-at-creation`): this comment previously claimed
+# `rtb.api.app._logging_http_exception_handler` logged it, but that
+# handler only ever logs `exc.detail` (the generic literal below), never
+# `exc.__cause__` -- so a duplicate `campaign_id` and any other
+# `sqlite3.IntegrityError`-raising constraint (e.g. a write-once trigger
+# abort) were indistinguishable server-side. Logging the cause here,
+# where it is actually caught, makes the claim true.
+_CAMPAIGN_ALREADY_EXISTS_DETAIL = "campaign_id already exists"
+
+
+@router.post("/campaigns", response_model=CampaignResponse, status_code=201)
+def create_campaign(
+    request: CampaignCreateRequest, conn: sqlite3.Connection = Depends(get_conn)
+) -> CampaignResponse:
+    """Create one campaign together with its declared, write-once
+    canonical robustness config -- both rows in one transaction, or
+    neither (`CampaignRepository.create()`).
+
+    `created_at_utc` is server-minted (`datetime.now(UTC)`, the same
+    source `routes/audits.py` uses for `run_audit(now_utc=...)`) and is
+    deliberately NOT a request field: it is also the `recorded_at_utc` of
+    the write-once config row, so accepting it from a client would let the
+    caller backdate an immutable record.
+
+    Error mapping, all of it fail-closed and all of it BEFORE or INSTEAD
+    OF any persisted row:
+      * a malformed body, an unknown key, or a robustness value an engine
+        dataclass rejects -> 422 from pydantic (`rtb.api.models`), handler
+        never runs;
+      * missing/non-positive/non-finite limits -> `MissingLimitsError`,
+        and a non-canonical or inconsistent window -> `InvalidCampaignWindowError`,
+        both raised by `create()` BEFORE its INSERT and both mapped to 422
+        by `rtb.api.app`;
+      * a `campaign_id` already taken -> `sqlite3.IntegrityError` from the
+        `campaigns.campaign_id UNIQUE` constraint, translated to 409 here.
+        Caught at the call site rather than by a global handler because
+        `sqlite3.IntegrityError` is raised for many unrelated constraints
+        across this codebase -- a blanket handler would mislabel every one
+        of them "campaign_id already exists", the same mistake
+        `jd-fix-round-1` FIX-3 corrected for the blanket `KeyError` -> 404
+        mapping. Only THIS call's IntegrityError is interpreted, and only
+        after `create()` has already rejected every input-shaped fault
+        above."""
+    try:
+        campaign = CampaignRepository(conn).create(
+            campaign_id=request.campaign_id,
+            spec_json=json.dumps(request.spec, sort_keys=True),
+            limits=request.limits,
+            train_start_utc=request.train_start_utc,
+            train_end_utc=request.train_end_utc,
+            validation_start_utc=request.validation_start_utc,
+            validation_end_utc=request.validation_end_utc,
+            oos_start_utc=request.oos_start_utc,
+            oos_end_utc=request.oos_end_utc,
+            created_at_utc=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            robustness_config=request.robustness_config.to_canonical_json(),
+        )
+    except sqlite3.IntegrityError as exc:
+        # Server-side only -- the client-facing 409 detail stays the
+        # generic literal below, but the real constraint text is what an
+        # operator needs to tell a genuine duplicate `campaign_id` apart
+        # from any other `sqlite3.IntegrityError` (e.g. a write-once
+        # trigger abort) this call could otherwise also raise.
+        logger.warning(
+            "POST /campaigns campaign_id=%r -> 409 IntegrityError: %s",
+            request.campaign_id,
+            exc,
+        )
+        raise HTTPException(status_code=409, detail=_CAMPAIGN_ALREADY_EXISTS_DETAIL) from exc
+    return CampaignResponse.from_campaign(campaign)
 
 
 @router.get("/campaigns", response_model=list[CampaignResponse])

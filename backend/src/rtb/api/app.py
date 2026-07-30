@@ -1,13 +1,19 @@
 """FastAPI app factory for `rtb.api` (change `phase-8a-web-api`).
 
 Purely additive read (PR1) + audit-execution (PR2) surface over Phases
-1-7 storage. `rtb.api` never imports `rtb.tester`, `rtb.mcp`, or
-`rtb.permissions` (spec `web-api`, `terminal-permissions`) -- see
+1-7 storage, plus campaign CREATION (change
+`campaign-config-bound-at-creation`). `rtb.api` never imports
+`rtb.tester`, `rtb.mcp`, or `rtb.permissions` (spec `web-api`,
+`terminal-permissions`) -- see
 `backend/tests/test_permissions.py::TestApiModuleCoveredByStructuralScan`
-for the structural proof.
+for the structural proof. That constraint is why `rtb.api.models`
+imports each robustness-config dataclass from its LEAF config module
+rather than its package `__init__`; see that module's own docstring.
 
 Exception handlers map domain errors to the HTTP status taxonomy design
 decision "HTTP Error Taxonomy": `ApprovedPackageNotFoundError` -> 404;
+`MissingLimitsError` / `InvalidCampaignWindowError` (campaign creation,
+both raised before any INSERT) -> 422;
 `TerminalModeRejectedError` (PR2, a KNOWN terminal id whose registry
 mode is not `audit_readonly`) -> 403; `TerminalNotInstalledError` /
 `TerminalConnectFailedError` -> 503; `AccountInfoUnavailableError` /
@@ -83,10 +89,8 @@ from __future__ import annotations
 import logging
 
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.exception_handlers import http_exception_handler as _default_http_exception_handler
-from fastapi.exception_handlers import (
-    request_validation_exception_handler as _default_request_validation_exception_handler,
-)
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
@@ -102,6 +106,8 @@ from rtb.mt5client.account import AccountInfoUnavailableError
 from rtb.mt5client.connection import TerminalConnectFailedError, TerminalNotInstalledError
 from rtb.mt5client.history import HistoryUnavailableError
 from rtb.mt5client.market import MarketDataUnavailableError
+from rtb.serialization import sanitize_non_finite
+from rtb.storage.errors import InvalidCampaignWindowError, MissingLimitsError
 
 __all__ = ["TerminalModeRejectedError", "create_app"]
 
@@ -164,9 +170,27 @@ async def _logging_validation_exception_handler(
 ) -> JSONResponse:
     """Bugfix, `jd-fix-round-1` FIX-A: logs every 422 `RequestValidationError`
     (e.g. a malformed/non-canonical audit window bound) server-side as an
-    `rtb.api` WARNING before delegating to FastAPI's own default handler
-    for the actual response -- the standard validation body/422 status are
-    completely unchanged."""
+    `rtb.api` WARNING before delegating to (a sanitized version of)
+    FastAPI's own default handler for the actual response -- the standard
+    validation body/422 status are otherwise unchanged.
+
+    Bugfix, change `campaign-config-bound-at-creation` Judgment Day fix
+    (completing the WARNING item on `CampaignCreateRequest.spec`): every
+    error FastAPI's own default handler builds echoes the RAW offending
+    value back in that error's `input` key -- when a rejected value
+    contains a live NaN/Infinity float anywhere inside it (e.g. a
+    `spec`/`monte_carlo` field a caller declared as `NaN`), Starlette's
+    `JSONResponse.render()` encodes with `allow_nan=False` and raises an
+    UNCAUGHT `ValueError`, turning the intended 422 into an unhandled 500
+    -- the exact outcome `rtb.api.models._reject_non_finite_numbers()`'s
+    own docstring says to avoid, just hit from the error-RESPONSE side
+    instead of the persistence side. `sanitize_non_finite()` (the same
+    helper this codebase already applies before every persisted
+    `json.dumps(..., allow_nan=False)`, see `rtb.serialization`) is
+    reused here for the identical reason: the client still gets a clean
+    422 with the offending value visible as `null`, and this response
+    body never carries a live non-finite float into a `json.dumps` call
+    that forbids one."""
     logger.warning(
         "%s %s -> 422 %s: %s",
         request.method,
@@ -174,7 +198,8 @@ async def _logging_validation_exception_handler(
         type(exc).__name__,
         exc.errors(),
     )
-    return await _default_request_validation_exception_handler(request, exc)
+    content = sanitize_non_finite(jsonable_encoder(exc.errors()))
+    return JSONResponse(status_code=422, content={"detail": content})
 
 
 def create_app(settings: ApiSettings) -> FastAPI:
@@ -194,6 +219,21 @@ def create_app(settings: ApiSettings) -> FastAPI:
 
     app.add_exception_handler(ApprovedPackageNotFoundError, _json_error_handler(404))
     app.add_exception_handler(TerminalModeRejectedError, _json_error_handler(403))
+    # Change `campaign-config-bound-at-creation`: the two typed refusals
+    # `CampaignRepository.create()` raises for a semantically-invalid
+    # campaign declaration (limits that are missing/non-positive/
+    # non-finite/fractional-where-integral; a window that is not canonical
+    # UTC or does not satisfy the train/validation/OOS ordering). Both are
+    # raised BEFORE that method's first INSERT, so a 422 here provably
+    # leaves no row behind -- which is why they map to 422 rather than
+    # 400: they are the same class of failure as pydantic's own
+    # request-validation 422, just expressed in rules that live in the
+    # repository instead of in the request model. `str(exc)` is preserved
+    # (4xx bodies stay descriptive per `_json_error_handler`), and it
+    # names only the offending KEYS/bounds -- never a filesystem path or
+    # any other server-side detail.
+    app.add_exception_handler(MissingLimitsError, _json_error_handler(422))
+    app.add_exception_handler(InvalidCampaignWindowError, _json_error_handler(422))
     app.add_exception_handler(
         TerminalNotInstalledError,
         _json_error_handler(503, public_detail=_AUDIT_TERMINAL_UNAVAILABLE_DETAIL),

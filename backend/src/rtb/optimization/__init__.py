@@ -19,6 +19,14 @@ Public surface: `OptimizationAxis`, `OptimizationConfig`,
 `Objective`, `mar_objective()`, `objective_from_config()`,
 `run_optimization()`, and the typed error hierarchy
 (`OptimizationError` and its subclasses).
+
+`run_optimization` is re-exported LAZILY (PEP 562, change
+`campaign-config-bound-at-creation`) for exactly the reason
+`rtb.walkforward.__init__` documents for `run_walk_forward` -- see that
+module's docstring; this package mirrors `rtb.sensitivity` and the
+treatment is identical. Public surface unchanged: `from rtb.optimization
+import run_optimization` still resolves, through `__getattr__` below, to
+the identical function object.
 """
 
 from __future__ import annotations
@@ -43,7 +51,11 @@ from rtb.optimization.objective import (
     mar_objective,
     objective_from_config,
 )
-from rtb.optimization.runner import run_optimization
+
+# The names resolved on demand from `rtb.optimization.runner` -- see the
+# module docstring. Kept as a frozenset so `__getattr__`/`__dir__` below
+# share ONE list and can never disagree about which names are lazy.
+_LAZY_RUNNER_ATTRS = frozenset({"run_optimization"})
 
 __all__ = [
     "DEFAULT_OBJECTIVE_NAME",
@@ -64,3 +76,25 @@ __all__ = [
     "objective_from_config",
     "run_optimization",
 ]
+
+
+def __getattr__(name: str) -> object:
+    """PEP 562 lazy module attribute lookup -- imports
+    `rtb.optimization.runner` (and, transitively, `rtb.tester`) only on
+    first access of one of `_LAZY_RUNNER_ATTRS`, not at
+    `rtb.optimization` package-import time. Every other attribute not
+    already bound above is a genuine `AttributeError`, matching normal
+    module behavior."""
+    if name in _LAZY_RUNNER_ATTRS:
+        from rtb.optimization import runner as _runner
+
+        return getattr(_runner, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    """Introspection-only (PEP 562): merges the module's own globals with
+    `_LAZY_RUNNER_ATTRS` so `dir(rtb.optimization)` surfaces the lazily
+    re-exported name too. No behavior change -- `__getattr__` above is
+    still the only thing that actually resolves it."""
+    return sorted(set(globals()) | _LAZY_RUNNER_ATTRS)

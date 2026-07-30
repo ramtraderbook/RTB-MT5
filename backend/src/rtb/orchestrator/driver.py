@@ -1544,9 +1544,11 @@ def run_candidate_pipeline(
     UNCHANGED and stops the drive before any candidate state is
     advanced -- neither is caught or retried here.
 
-    Residuals (documented, not closed by this seam -- identical in
-    shape to `CampaignRobustnessConfigRepository`'s own documented
-    residual): (1) the pin is opt-in -- a caller that does not pass
+    Residuals (documented, not closed by this seam -- the same shape
+    `CampaignRobustnessConfigRepository`'s residual had before change
+    `campaign-config-bound-at-creation` gave THAT binding a
+    creation-time declaration path; the tick pin still has none):
+    (1) the pin is opt-in -- a caller that does not pass
     `tick_pin_terminal_dir` gets today's behaviour, unchanged; closing
     that requires a campaign-creation-time declared terminal source,
     which does not exist. (2) the first pinned drive self-certifies --
@@ -1589,6 +1591,19 @@ def run_candidate_pipeline(
     # Judgment Day round-1 "Residual A" closure: persist THIS call's
     # `configs` as the campaign's own canonical robustness config,
     # write-once, BEFORE the dispatch loop below and OUTSIDE any
+    # transaction.
+    #
+    # Change `campaign-config-bound-at-creation` did NOT move or remove
+    # this call, deliberately. A campaign created through the production
+    # path (`POST /campaigns`) already carries its declared config, so
+    # this call is the verify-only no-op branch and refuses a drive whose
+    # `configs` disagree with the declaration -- which is exactly the
+    # binding check that must still run here. A campaign created WITHOUT
+    # a declared config (every campaign already in an existing database,
+    # and any in-process caller that omits it) is still bound by THIS
+    # call, unchanged. One call site, two entry conditions.
+    #
+    # (Original note, still accurate:) OUTSIDE any
     # transaction (`CampaignRobustnessConfigRepository.put_once()` opens
     # its own short transaction only for the first-ever write; every
     # later call for the SAME campaign -- one per candidate this

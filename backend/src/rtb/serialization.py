@@ -14,13 +14,36 @@ byte-identical across those six modules and deferred consolidation. Keep
 it dependency-free: the moment it imports from a sibling package, that
 cycle-freedom -- the only property that lets every layer share it -- is
 gone.
+
+`canonical_config_json()`/`canonical_monte_carlo_json()` moved here from
+`rtb.campaign.robustness_config_store` (change
+`campaign-config-bound-at-creation`), which now re-exports them so every
+existing call site is unchanged. The move is a placement change ONLY --
+both bodies are byte-identical to what that module held, so no persisted
+canonical string shifts. WHY it was needed: `rtb.api` must canonicalize a
+caller-declared robustness config at campaign-creation time, and
+importing ANY `rtb.campaign` submodule executes that package's eager
+`__init__`, which pulls `rtb.campaign.pipeline` -> `rtb.tester.report` ->
+the whole `rtb.tester` process-launch surface into the API process. Spec
+`terminal-permissions` requirement "rtb.api Never Imports rtb.tester"
+forbids exactly that, and `backend/tests/test_permissions.py::
+TestApiModuleCoveredByStructuralScan::
+test_importing_rtb_api_app_does_not_load_rtb_tester_at_runtime` pins it
+in a fresh subprocess. Both functions were already dependency-free (only
+`dataclasses` + `json`), so this leaf is where they always belonged; the
+WHY-they-exist prose stays in `robustness_config_store`'s own module
+docstring, which remains the place to read about the "Residual A"
+closure they implement.
 """
 
 from __future__ import annotations
 
+import dataclasses
+import json
 import math
+from typing import Any
 
-__all__ = ["sanitize_non_finite"]
+__all__ = ["canonical_config_json", "canonical_monte_carlo_json", "sanitize_non_finite"]
 
 
 def sanitize_non_finite(value: object) -> object:
@@ -53,3 +76,59 @@ def sanitize_non_finite(value: object) -> object:
     if isinstance(value, (list, tuple)):
         return [sanitize_non_finite(v) for v in value]
     return value
+
+
+def canonical_config_json(config: Any) -> str:
+    """The canonical JSON serialization of any frozen-dataclass
+    robustness config (`WalkForwardConfig`, `SensitivityConfig`,
+    `OptimizationConfig`) -- `dataclasses.asdict()` recurses through
+    nested frozen dataclasses/tuples, `sort_keys=True` makes key order
+    irrelevant, and the fixed `separators=(",", ":")` makes whitespace
+    irrelevant, so two config values built through DIFFERENT
+    construction order or keyword-vs-positional call shape still produce
+    byte-identical strings.
+
+    CORRECTED CLAIM (fix): the guarantee is byte-identical output for
+    STRUCTURALLY identical configs -- same field VALUES *and* the same
+    field TYPES/representations -- not for every pair of configs a human
+    would call "equal". This serialization is type/representation
+    sensitive: an `int` field holding `0` and a `float` field (or the
+    same field) holding `0.0` serialize as `0` vs `0.0` respectively
+    (`json.dumps` does not normalize numeric type), and IEEE-754
+    `-0.0`/`0.0` -- numerically `==` in Python -- also serialize as
+    distinct JSON literals (`-0.0` vs `0.0`). This is always safe,
+    though: `put_once()`/every gate's config-binding guard compares
+    canonical STRINGS, never deserialized values, so a representation
+    mismatch always fails CLOSED -- a hard reject, never a false pass --
+    it can only ever cause an honest, structurally-equal-by-value config
+    to be (correctly, conservatively) treated as different, never the
+    reverse. The honest driver's own single-call path
+    (`rtb.orchestrator.driver.run_candidate_pipeline()` builds one
+    `PipelineConfigs` per campaign drive and forwards the SAME config
+    object to both `put_once()` and every gate call) is immune to this
+    entirely: the identical Python object at persist-time and at
+    gate-time always canonicalizes to the identical string, regardless
+    of this function's type sensitivity.
+
+    The type sensitivity above is exactly why `rtb.api`'s
+    creation-time binding (change `campaign-config-bound-at-creation`)
+    builds the REAL engine dataclasses from its request body and
+    canonicalizes THOSE, instead of canonicalizing the decoded JSON
+    payload directly: only the dataclass path applies each field's
+    declared default and type, so a campaign bound through the API
+    canonicalizes identically to the same config loaded from a
+    `--config` file by `rtb.orchestrator.bootstrap.
+    load_pipeline_configs()`."""
+    return json.dumps(dataclasses.asdict(config), sort_keys=True, separators=(",", ":"))
+
+
+def canonical_monte_carlo_json(config: Any) -> str:
+    """The canonical JSON serialization of a `MonteCarloConfig`, with
+    `seed` forced to `None` before serializing -- see
+    `rtb.campaign.robustness_config_store`'s own module docstring for why
+    `seed` is deliberately dropped from the canonical identity (it is a
+    per-candidate derived value, never a fixed part of the campaign's own
+    declared config)."""
+    return json.dumps(
+        {**dataclasses.asdict(config), "seed": None}, sort_keys=True, separators=(",", ":")
+    )
