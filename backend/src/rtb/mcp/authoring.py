@@ -23,8 +23,13 @@ entirely.
 Every `FlowError`/`pydantic.ValidationError` the delegated
 `rtb.flow.authoring` call raises is caught here and mapped to a
 structured `{"status": "error", "error": "<ErrorType>", "message":
-"..."}` result -- no raw exception ever crosses the MCP tool boundary,
-and no partial success is ever returned. Two further, non-`FlowError`
+"...", "ok": false}` result -- no raw exception ever crosses the MCP
+tool boundary, and no partial success is ever returned. (`ok` is the
+uniform success discriminator every payload from this module carries;
+`_text_result()` stamps it, `rtb.mcp.outcome` defines it. It is what a
+consumer should branch on -- `status` alone cannot be, because
+`register_strategy_design`'s successful value is the DOMAIN STATE
+`"DRAFTED"`, not `"ok"`.) Two further, non-`FlowError`
 failure shapes are mapped the same way rather than left to cross the
 boundary raw: a missing required `arguments` key (`KeyError`, mapped to
 a clear "missing argument" `MissingArgumentError` result) and an
@@ -60,6 +65,7 @@ from rtb.flow.authoring import (
 )
 from rtb.flow.errors import FlowError
 from rtb.mcp.campaign_binding import BoundCampaign, CampaignBindingError
+from rtb.mcp.outcome import OK_CONTRACT_NOTE, with_ok
 from rtb.mcp.sqlite_errors import is_expected_sqlite_error
 from rtb.mt5client.connection import MT5Connection
 from rtb.storage.errors import StorageError
@@ -106,7 +112,14 @@ class AuthoringContext:
 
 
 def _text_result(payload: object) -> list[types.TextContent]:
-    return [types.TextContent(type="text", text=json.dumps(payload, default=str))]
+    """The ONE place this module builds a `TextContent`, and therefore
+    the choke point where the uniform `ok` success discriminator is
+    stamped (`rtb.mcp.outcome.with_ok()` -- see that module for what
+    `ok` means and why it is derived from `status` rather than written
+    by each handler). Every payload below -- the delegated success
+    returns AND the three error envelopes -- passes through here, so a
+    future tool added to this module cannot forget it."""
+    return [types.TextContent(type="text", text=json.dumps(with_ok(payload), default=str))]
 
 
 def _error_result(exc: Exception) -> list[types.TextContent]:
@@ -269,9 +282,12 @@ _REGISTER_TOOL = types.Tool(
         "Register a new strategy design's authoring workspace: validates the design's "
         "structured entry/exit intent, scaffolds a per-design MQL5 project workspace with "
         "the audited kernel copied and hash-pinned, and drafts the design's durable "
-        "identity row. campaign_id MUST be the campaign this server was launched against "
+        "identity row. On success `status` is the DOMAIN STATE \"DRAFTED\" (not the string "
+        "\"ok\") -- read `ok`, never `status == 'ok'`, to tell success from failure. "
+        "campaign_id MUST be the campaign this server was launched against "
         "(--campaign-id); any other campaign is refused. NON-TRADE: writes are confined to "
         "a per-design generation workspace, never a terminal/order-mutation surface."
+        + OK_CONTRACT_NOTE
     ),
     inputSchema={
         "type": "object",
@@ -297,6 +313,7 @@ _LIST_TOOL = types.Tool(
         "List every file (relative path) under a registered design's own authoring "
         "workspace -- read-only forensic inspection of the scaffolded kernel copy, "
         "manifests, and any generated entry/exit logic sources."
+        + OK_CONTRACT_NOTE
     ),
     inputSchema={
         "type": "object",
@@ -310,6 +327,7 @@ _READ_TOOL = types.Tool(
     description=(
         "Read one file's UTF-8 text from a registered design's own authoring workspace "
         "(read-only), confined to that design's own directory."
+        + OK_CONTRACT_NOTE
     ),
     inputSchema={
         "type": "object",
@@ -333,6 +351,7 @@ _WRITE_TOOL = types.Tool(
         "containment sandbox -- can never escape into a sibling design's workspace or "
         "tamper the audited kernel copy under Include/. Only allowed while the design's "
         "own record is still DRAFTED (not yet finalized)."
+        + OK_CONTRACT_NOTE
     ),
     inputSchema={
         "type": "object",
@@ -359,6 +378,7 @@ _CHECK_TOOL = types.Tool(
         "and how each ended (drafted / generated / generation-failed, and the minted "
         "candidate's current research state). Read-only; NEVER blocks or rejects -- a "
         "match is information, not a veto. NON-TRADE."
+        + OK_CONTRACT_NOTE
     ),
     inputSchema={
         "type": "object",

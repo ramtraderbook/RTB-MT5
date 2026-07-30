@@ -22,8 +22,15 @@ ignoring the MT5 connection entirely.
 Every `FlowError`/`pydantic.ValidationError` the delegated
 `rtb.flow.verification` call raises is caught here and mapped to a
 structured `{"status": "error", "error": "<ErrorType>", "message":
-"..."}` result -- no raw exception ever crosses the MCP tool boundary,
-and no partial success is ever returned. A missing required `arguments`
+"...", "ok": false}` result -- no raw exception ever crosses the MCP
+tool boundary, and no partial success is ever returned. (`ok` is the
+uniform success discriminator every payload from this module carries;
+`_text_result()` stamps it, `rtb.mcp.outcome` defines it. Note what it
+means for the two NEGATIVE-but-not-erroneous outcomes here:
+`compile_project`'s `"ok_false"` and `freeze_and_mint`'s `"rejected"`
+are both `ok: false` -- neither produced an artifact or a candidate --
+while a REFUTED `run_semantic` is `ok: true`, because producing a
+verdict is what that tool exists to do.) A missing required `arguments`
 key (`KeyError`) and an `OSError`/`UnicodeError`/`ValueError` a delegated
 call can still raise are mapped the same way. `CompileLaunchError` (an
 ENVIRONMENT/infrastructure fault, never a candidate defect) is mapped
@@ -85,6 +92,7 @@ from rtb.flow.verification import (
     verify_static,
 )
 from rtb.mcp.campaign_binding import BoundCampaign, CampaignBindingError
+from rtb.mcp.outcome import OK_CONTRACT_NOTE, with_ok
 from rtb.mcp.sqlite_errors import is_expected_sqlite_error
 from rtb.mt5client.connection import MT5Connection
 from rtb.storage.campaigns import Campaign
@@ -139,7 +147,18 @@ class VerificationContext:
 
 
 def _text_result(payload: object) -> list[types.TextContent]:
-    return [types.TextContent(type="text", text=json.dumps(payload, default=str))]
+    """The ONE place this module builds a `TextContent`, and therefore
+    the choke point where the uniform `ok` success discriminator is
+    stamped (`rtb.mcp.outcome.with_ok()` -- see that module for what
+    `ok` means and why it is derived from `status` rather than written
+    by each handler).
+
+    `verify_compile()` already returns its OWN `ok` key; `with_ok()`
+    leaves an existing one untouched rather than recomputing over it.
+    The derivation agrees with it on both branches (`status: "ok"` ->
+    `True`, `status: "ok_false"` -> `False`), which is pinned by a test
+    rather than assumed."""
+    return [types.TextContent(type="text", text=json.dumps(with_ok(payload), default=str))]
 
 
 def _error_result(exc: Exception) -> list[types.TextContent]:
@@ -304,8 +323,11 @@ _COMPILE_TOOL = types.Tool(
     name="compile_project",
     description=(
         "Compile a registered design's currently-authored entry/exit logic source into a "
-        ".ex5 artifact (research compile computation). NON-TRADE: reads/compiles a "
+        ".ex5 artifact (research compile computation). A compiler-rejected source returns "
+        "status \"ok_false\" with ok:false and no artifact -- that is a diagnosis, not a "
+        "tool fault. NON-TRADE: reads/compiles a "
         "per-design workspace file, never a terminal/order-mutation surface."
+        + OK_CONTRACT_NOTE
     ),
     inputSchema={
         "type": "object",
@@ -319,7 +341,9 @@ _STATIC_TOOL = types.Tool(
     description=(
         "Run pure static analysis over a registered design's currently-authored entry/exit "
         "logic source (no terminal effect) -- returns findings as data, never raises for a "
-        "failing source."
+        "failing source: a failing source is ok:true with passed:false, because reporting the "
+        "verdict IS this tool's job."
+        + OK_CONTRACT_NOTE
     ),
     inputSchema={
         "type": "object",
@@ -333,7 +357,9 @@ _SMOKE_TOOL = types.Tool(
     description=(
         "Run one sanity smoke backtest (research backtest computation) over a registered "
         "design's compiled artifact -- requires compile_project to have run first. "
-        "Advisory triage, not a minting gate."
+        "Advisory triage, not a minting gate: a failing smoke run is ok:true with "
+        "passed:false, because reporting the verdict IS this tool's job."
+        + OK_CONTRACT_NOTE
     ),
     inputSchema={
         "type": "object",
@@ -347,7 +373,10 @@ _SEMANTIC_TOOL = types.Tool(
     description=(
         "Run one diagnostic-mode backtest (research backtest computation) over a registered "
         "design's compiled artifact and evaluate the observed entry/exit evidence against its "
-        "declared acceptance examples -- requires compile_project to have run first."
+        "declared acceptance examples -- requires compile_project to have run first. A "
+        "REFUTED/inconclusive outcome is ok:true -- the run happened and produced a verdict; "
+        "read `outcome`, not `ok`, for the verdict itself."
+        + OK_CONTRACT_NOTE
     ),
     inputSchema={
         "type": "object",
@@ -364,8 +393,11 @@ _FREEZE_AND_MINT_TOOL = types.Tool(
         "a prior run_static_checks/run_semantic call), then mint a GENERATED candidate via the "
         "sole sanctioned candidate writer. campaign_id MUST be the campaign this server was "
         "launched against (--campaign-id); any other campaign is refused. Any rejection mints "
-        "nothing and leaves the design DRAFTED. NON-TRADE: writes a candidates row via the "
+        "nothing and leaves the design DRAFTED (status \"rejected\", ok:false -- a refusal "
+        "is not an error, but nothing was minted, so a caller must not proceed as if a "
+        "candidate now exists). NON-TRADE: writes a candidates row via the "
         "golden-hardened state machine, never a terminal/order-mutation surface."
+        + OK_CONTRACT_NOTE
     ),
     inputSchema={
         "type": "object",

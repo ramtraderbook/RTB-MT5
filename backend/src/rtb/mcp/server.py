@@ -106,6 +106,7 @@ from mcp import types
 from mcp.server.lowlevel import Server
 
 from rtb.mcp.authoring import AuthoringContext, build_authoring_tool_definitions
+from rtb.mcp.outcome import OK_CONTRACT_NOTE, with_ok
 from rtb.mcp.verification import (
     VerificationContext,
     build_mint_tool_definitions,
@@ -191,8 +192,13 @@ class _ToolDefinition(NamedTuple):
 
 def _text_result(payload: object) -> list[types.TextContent]:
     """Wrap a JSON-serializable payload as a single MCP text content
-    block."""
-    return [types.TextContent(type="text", text=json.dumps(payload, default=str))]
+    block, stamping the uniform `ok` success discriminator on the way
+    out (`rtb.mcp.outcome.with_ok()` -- see that module for what `ok`
+    means and why it is derived here rather than in each handler). This
+    is the ONLY place this module builds a `TextContent`, so every
+    payload it emits carries `ok`, including the ones built inside
+    `dispatch()` itself."""
+    return [types.TextContent(type="text", text=json.dumps(with_ok(payload), default=str))]
 
 
 def _handle_read_account(
@@ -332,7 +338,10 @@ _CAPABILITY_TOOL_DEFINITIONS: MappingProxyType[Capability, _ToolDefinition] = Ma
     Capability.READ_ACCOUNT: _ToolDefinition(
         tool=types.Tool(
             name="read_account",
-            description="Read the connected terminal's current account info (read-only).",
+            description=(
+                "Read the connected terminal's current account info (read-only)."
+                + OK_CONTRACT_NOTE
+            ),
             inputSchema={"type": "object", "properties": {}},
         ),
         handler=_handle_read_account,
@@ -342,6 +351,7 @@ _CAPABILITY_TOOL_DEFINITIONS: MappingProxyType[Capability, _ToolDefinition] = Ma
             name="read_history",
             description=(
                 "Read closed-deal and historical-order records for a date range (read-only)."
+                + OK_CONTRACT_NOTE
             ),
             inputSchema={
                 "type": "object",
@@ -358,6 +368,7 @@ _CAPABILITY_TOOL_DEFINITIONS: MappingProxyType[Capability, _ToolDefinition] = Ma
             name="read_market",
             description=(
                 "Read tradable symbols, open positions, and open orders (read-only snapshot)."
+                + OK_CONTRACT_NOTE
             ),
             inputSchema={"type": "object", "properties": {}},
         ),
@@ -370,6 +381,7 @@ _CAPABILITY_TOOL_DEFINITIONS: MappingProxyType[Capability, _ToolDefinition] = Ma
                 "Permission declaration only — not implemented as an MCP tool by "
                 "design. Research compilation runs through rtb.orchestrator.driver; "
                 "for design-scoped compilation use compile_project."
+                + OK_CONTRACT_NOTE
             ),
             inputSchema={"type": "object", "properties": {}},
         ),
@@ -382,6 +394,7 @@ _CAPABILITY_TOOL_DEFINITIONS: MappingProxyType[Capability, _ToolDefinition] = Ma
                 "Permission declaration only — not implemented as an MCP tool by "
                 "design. Research backtests run through rtb.orchestrator.driver; "
                 "for design-scoped test runs use run_smoke / run_semantic."
+                + OK_CONTRACT_NOTE
             ),
             inputSchema={"type": "object", "properties": {}},
         ),
@@ -394,6 +407,7 @@ _CAPABILITY_TOOL_DEFINITIONS: MappingProxyType[Capability, _ToolDefinition] = Ma
                 "Permission declaration only — not implemented as an MCP tool by "
                 "design. Research optimization runs through rtb.orchestrator.driver "
                 "over rtb.optimization; there is no design-scoped equivalent."
+                + OK_CONTRACT_NOTE
             ),
             inputSchema={"type": "object", "properties": {}},
         ),

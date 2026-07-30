@@ -342,6 +342,21 @@ class TestDispatchRoutesToFlowAuthoring:
         )
         assert read_result["content"] == "// entry/exit logic"
 
+        # `ok` (change `outcome-and-payload-ergonomics`) on REAL
+        # dispatched payloads, not on a hand-built dict. This is the
+        # exact consumer trap the discriminator closes: a caller testing
+        # `status == "ok"` reads the FIRST payload below -- a successful
+        # registration whose status is the DOMAIN STATE "DRAFTED" -- as a
+        # failure, and finds no `status` at all on the other three.
+        assert register_result["status"] == "DRAFTED"
+        assert register_result["ok"] is True
+        assert "status" not in write_result
+        assert write_result["ok"] is True
+        assert "status" not in list_result
+        assert list_result["ok"] is True
+        assert "status" not in read_result
+        assert read_result["ok"] is True
+
     def test_traversal_relpath_yields_mapped_error_result_not_a_raw_exception(
         self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
     ) -> None:
@@ -511,6 +526,12 @@ class TestNoRawExceptionCrossesTheBoundary:
         monkeypatch.setattr(mcp_authoring_module, "list_project_files", raise_database_error)
         payload = _result_payload(server.dispatch("list_project_files", {"design_id": "any"}))
         assert payload == {
+            # `ok` (change `outcome-and-payload-ergonomics`): the uniform
+            # success discriminator `_text_result()` stamps on EVERY payload
+            # this surface emits. Asserted as part of the exact envelope shape
+            # here, so an error envelope that ever stopped carrying `ok: False`
+            # -- or started carrying `ok: True` -- fails this test.
+            "ok": False,
             "status": "error",
             "error": "DatabaseError",
             "message": "database operation failed",
@@ -601,6 +622,12 @@ class TestAuthoringBoundaryFailureNormalization:
             )
         )
         assert payload == {
+            # `ok` (change `outcome-and-payload-ergonomics`): the uniform
+            # success discriminator `_text_result()` stamps on EVERY payload
+            # this surface emits. Asserted as part of the exact envelope shape
+            # here, so an error envelope that ever stopped carrying `ok: False`
+            # -- or started carrying `ok: True` -- fails this test.
+            "ok": False,
             "status": "error",
             "error": error_type.__name__,
             "message": "malformed nested value",
@@ -627,6 +654,12 @@ class TestAuthoringBoundaryFailureNormalization:
             )
         )
         assert payload == {
+            # `ok` (change `outcome-and-payload-ergonomics`): the uniform
+            # success discriminator `_text_result()` stamps on EVERY payload
+            # this surface emits. Asserted as part of the exact envelope shape
+            # here, so an error envelope that ever stopped carrying `ok: False`
+            # -- or started carrying `ok: True` -- fails this test.
+            "ok": False,
             "status": "error",
             "error": type(error).__name__,
             "message": str(error),
@@ -656,6 +689,12 @@ class TestAuthoringBoundaryFailureNormalization:
             )
         )
         assert payload == {
+            # `ok` (change `outcome-and-payload-ergonomics`): the uniform
+            # success discriminator `_text_result()` stamps on EVERY payload
+            # this surface emits. Asserted as part of the exact envelope shape
+            # here, so an error envelope that ever stopped carrying `ok: False`
+            # -- or started carrying `ok: True` -- fails this test.
+            "ok": False,
             "status": "error",
             "error": "StrategyDesignStateError",
             "message": "post-commit reload lost draft row",

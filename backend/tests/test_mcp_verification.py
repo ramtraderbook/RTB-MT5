@@ -537,6 +537,11 @@ class TestDispatchRoutesToFlowVerification:
 
         assert freeze_result["status"] == "minted"
         assert freeze_result["candidate_state"] == "GENERATED"
+        # `ok` (change `outcome-and-payload-ergonomics`): "minted" is an
+        # affirmative status -- a candidate now exists. Pinned on a REAL
+        # dispatched payload, alongside `compile_project`'s own
+        # pre-existing `ok` above, which `with_ok()` leaves untouched.
+        assert freeze_result["ok"] is True
 
     def test_dispatch_freeze_and_mint_rejection_yields_structured_result_not_raw_exception(
         self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
@@ -849,6 +854,12 @@ class TestDispatchFreezeAndMintMapsCampaignAndStorageErrors:
             )
         )
         assert payload == {
+            # `ok` (change `outcome-and-payload-ergonomics`): the uniform
+            # success discriminator `_text_result()` stamps on EVERY payload
+            # this surface emits. Asserted as part of the exact envelope shape
+            # here, so an error envelope that ever stopped carrying `ok: False`
+            # -- or started carrying `ok: True` -- fails this test.
+            "ok": False,
             "status": "error",
             "error": "StrategyDesignStateError",
             "message": "post-commit reload lost strategy design row",
@@ -910,6 +921,12 @@ class TestDatabaseErrorBoundary:
         monkeypatch.setattr(mcp_verification_module, "verify_static", raise_database_error)
         payload = _result_payload(server.dispatch("run_static_checks", {"design_id": "any"}))
         assert payload == {
+            # `ok` (change `outcome-and-payload-ergonomics`): the uniform
+            # success discriminator `_text_result()` stamps on EVERY payload
+            # this surface emits. Asserted as part of the exact envelope shape
+            # here, so an error envelope that ever stopped carrying `ok: False`
+            # -- or started carrying `ok: True` -- fails this test.
+            "ok": False,
             "status": "error",
             "error": "DatabaseError",
             "message": "database operation failed",
@@ -965,6 +982,12 @@ class TestVerificationBoundaryFailureNormalization:
             ).dispatch(tool_name, arguments)
         )
         assert payload == {
+            # `ok` (change `outcome-and-payload-ergonomics`): the uniform
+            # success discriminator `_text_result()` stamps on EVERY payload
+            # this surface emits. Asserted as part of the exact envelope shape
+            # here, so an error envelope that ever stopped carrying `ok: False`
+            # -- or started carrying `ok: True` -- fails this test.
+            "ok": False,
             "status": "error",
             "error": error_type.__name__,
             "message": "malformed nested value",
@@ -1012,6 +1035,12 @@ class TestVerificationBoundaryFailureNormalization:
             ).dispatch("compile_project", {"design_id": "x"})
         )
         assert payload == {
+            # `ok` (change `outcome-and-payload-ergonomics`): the uniform
+            # success discriminator `_text_result()` stamps on EVERY payload
+            # this surface emits. Asserted as part of the exact envelope shape
+            # here, so an error envelope that ever stopped carrying `ok: False`
+            # -- or started carrying `ok: True` -- fails this test.
+            "ok": False,
             "status": "error",
             "error": "CompileLaunchError",
             "message": "compiler unavailable",
