@@ -2432,6 +2432,68 @@ BEGIN
 END;
 """
 
+_MIGRATION_023_DEALS_APPEND_ONLY = """
+-- RAISE() messages in this migration must be a single string literal,
+-- never a `||`-concatenated expression -- see migration 018's comment.
+--
+-- Change `storage-deals-append-only`: additive on top of 001-022.
+-- CREATE TRIGGER only, names unused by any earlier migration.
+--
+-- WHY NOW, AFTER 021 AND 022 DELIBERATELY LEFT IT OUT. Both of those
+-- changes recorded `deals` as out of scope on the same honest ground:
+-- it carries no triggers and has never DECLARED itself write-once, so
+-- constraining it is a new mutability policy rather than the repair of
+-- a stated guarantee. That reasoning was right, and the policy has now
+-- been decided.
+--
+-- The evidence that decided it: `deals` rows are hashed into
+-- `audit_results.deals_sha256`, so audit verdicts already recorded
+-- depend on those rows not changing -- while nothing stopped them from
+-- changing. `UPDATE deals SET profit = 0` and `DELETE FROM deals` were
+-- both accepted, even through a connection this codebase opened. A
+-- per-deal row silently altered under a frozen `backtests` summary
+-- makes a stored audit hash attest to data that no longer exists.
+--
+-- WHY THIS BREAKS NOTHING. `deals` has exactly ONE writer anywhere
+-- under `backend/src/rtb` -- the `INSERT INTO deals` in
+-- `DealRepository` (single-row and `create_many` alike) -- and there is
+-- no `UPDATE deals` or `DELETE FROM deals` in the source at all, not
+-- even on a re-ingest path. Every insert omits the `id` column, so
+-- `NEW.id` is NULL in a BEFORE INSERT trigger and the rowid arm can
+-- never fire on a sanctioned write. This is the same append-only shape
+-- `candidates` and `transition_log` already carry.
+--
+-- ON DELETE CASCADE, and why the DELETE guard does not fight it.
+-- `deals.backtest_id` REFERENCES `backtests (id) ON DELETE CASCADE`, so
+-- deleting a backtest would cascade here. It cannot: `backtests` has
+-- carried `backtests_no_delete` since migration 014, so no sanctioned
+-- or unsanctioned DELETE of a parent row completes in the first place.
+-- The cascade is therefore unreachable, and this trigger never
+-- contends with it.
+--
+-- `baselines` is deliberately still NOT constrained. It is empty, it
+-- has no evidence hash depending on it, and approval provenance is
+-- already protected elsewhere -- restricting it would be symmetry
+-- rather than evidence.
+
+CREATE TRIGGER deals_no_update BEFORE UPDATE ON deals
+BEGIN SELECT RAISE(ABORT, 'deals are append-only: UPDATE forbidden'); END;
+
+CREATE TRIGGER deals_no_delete BEFORE DELETE ON deals
+BEGIN SELECT RAISE(ABORT, 'deals are append-only: DELETE forbidden'); END;
+
+CREATE TRIGGER deals_no_reinsert_existing
+BEFORE INSERT ON deals
+WHEN EXISTS (
+    SELECT 1 FROM deals
+    WHERE id = NEW.id OR (backtest_id = NEW.backtest_id AND seq = NEW.seq)
+)
+BEGIN
+    SELECT RAISE(ABORT,
+        'deals are append-only: a row with this identity already exists');
+END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -2455,6 +2517,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (20, _MIGRATION_020_CAMPAIGN_TICK_DATASETS),
     (21, _MIGRATION_021_WRITE_ONCE_REINSERT_GUARDS),
     (22, _MIGRATION_022_ROWID_REINSERT_GUARDS),
+    (23, _MIGRATION_023_DEALS_APPEND_ONLY),
 )
 
 
