@@ -95,13 +95,66 @@ filesystem side effect) -> [research only] kernel_root existence check
 (never created) + workspace_root creation (`parents=True`, announced on
 stderr -- `backend/var/` is gitignored, so the default is absent on a
 fresh clone) -> [research only] adapter construction, THEN `db.connect()`
-(idempotent migrations) and context construction -> MT5 connect (both
-modes; failing at startup beats failing on the first tool call) -> stdio
-serve, inside a `try`/`finally` that guarantees `connection.disconnect()`.
+(idempotent migrations) and context construction -> MT5 connection BUILT
+(and, for every mode except `research`, connected -- see Decision 8) ->
+stdio serve, inside a `try`/`finally` that guarantees
+`connection.disconnect()`.
 Follow-up round, finding W1: `db.connect()` used to run unconditionally
 for both modes; it is now `research`-only, because `audit_readonly`'s
 server never references the resulting connection at all (see
 `_connect_db_or_exit`'s own docstring).
+
+Decision 8 -- the MT5 IPC connection is LAZY for `research` mode only
+(end-to-end audit finding: "the research-mode MCP server cold-starts the
+terminal it then refuses to use"). `MT5Connection.connect()` calls
+`mt5.initialize(path=..., portable=True, ...)`, which COLD-STARTS
+`terminal64.exe` inside the `MetaTrader5` C extension, and
+`disconnect()` does not stop it (measured: the PID survives
+`disconnect()` + 15s). The tester launch guard (`rtb.tester.process`)
+tracks only PIDs its own `SubprocessRunner.run()` spawned, so that
+process is correctly FOREIGN and `run_backtest` refuses fail-closed --
+meaning this launcher's unconditional bootstrap `connect()` guaranteed
+that the research server's OWN `run_smoke`/`run_semantic` tools, and
+`freeze_and_mint` (which re-runs the semantic stage authoritatively),
+could never succeed. The orphan also outlived the server and then
+blocked `python -m rtb.orchestrator`. So for `research` the connection
+is BUILT but not connected; the three read handlers
+(`rtb.mcp.server._handle_read_*`) call `connection.ensure_connected()`
+themselves, which keeps them working identically in both modes.
+`audit_readonly` keeps the EAGER connect -- there the read tools are the
+entire surface, so an eager startup refusal is desirable. The launch
+guard is NOT weakened, and the MT5-launched PID is NOT registered as our
+own (the guard's own-PID branch WAITS for such a process to exit, and it
+never does).
+
+RESIDUAL, stated honestly: this makes the authoring -> verify -> mint
+path work, because that path never calls a read tool. It does NOT
+eliminate the collision. If a caller DOES invoke a read tool in research
+mode, the terminal starts and subsequent backtests against that same
+terminal are refused again until it is closed. What changed is that the
+residual is now caller-initiated, warned about at the moment it happens
+(`_warn_research_lazy_connect`, one `logging.WARNING` on the first lazy
+connect), and diagnosable -- instead of unconditional at startup.
+
+SECOND residual, stated equally honestly: `TerminalConnectFailedError`
+is a SUBCLASS of `TerminalNotInstalledError`
+(`rtb.mt5client.connection`), so the OLD eager `connect()`-at-bootstrap
+also refused at startup when `cfg.installed` was `True` but
+`initialize()` itself returned `False` (a bad path, an IPC failure, a
+corrupted install). `_build_connection_or_exit`'s lazy research branch
+reimplements only the `not cfg.installed` half of that old refusal --
+the `initialize()`-failure half is DELIBERATELY not preserved for
+research, because checking it means calling `connect()`, which is
+exactly the bootstrap cold-start Decision 8 removes. Consequence: a
+research terminal that is installed but broken is no longer detected at
+bootstrap, and since the authoring -> verify -> mint path never calls a
+read tool, it can go undetected for an entire session -- detection now
+happens only at the first `ensure_connected()` call inside a read-tool
+handler (`rtb.mcp.server._handle_read_*`), or never, if that session
+never calls one. See `_build_connection_or_exit`'s own docstring for the
+full reasoning, and
+`test_mcp_launcher.py::test_research_bootstrap_does_not_detect_broken_but_installed_terminal`
+for the characterization test pinning this as a deliberate deferral.
 
 Decision 6 -- stdout is protocol, stderr is the only log channel.
 `logging.basicConfig(stream=sys.stderr)` is EXPLICIT, not inherited by
@@ -123,9 +176,17 @@ this module is imported and used; no new `Capability` member and no
 
 Out of scope (change `campaign-usage-computation` proposal.md): the
 gated real-terminal E2E, including validating `make_real_diagnostic_fn`'s
-guessed log path; fixing `rtb.mcp.server`'s sync-in-async handlers
-(`server.py:490-496`, which block the stdio event loop under real load
--- tolerable for a single-operator tool, disclosed not repaired here);
+guessed log path; fixing `rtb.mcp.server`'s sync-in-async handlers --
+`dispatch()` (`server.py:482-510`) called synchronously from the async
+`_call_tool()` handler (`server.py:519-521`, registered inside
+`_register_handlers()`) -- which block the stdio event loop under real
+load; tolerable for a single-operator tool, disclosed not repaired here.
+That concern is now materially larger than when this note was first
+written: with lazy research-mode connect (Decision 8), `ensure_connected()`
+runs INSIDE those same synchronous handlers, so the FIRST research
+read-tool dispatch can perform a multi-second `mt5.initialize()`
+cold start on the event-loop thread -- a blocking call that previously
+only ever ran at bootstrap, before the async serving loop even existed.
 System B's MCP audit tool. Real campaign-usage computation from the DB
 -- formerly listed here as this module's own disclosed follow-up -- is
 now DONE (Decision 1 above).
@@ -157,7 +218,12 @@ from rtb.flow.verification import VerificationDeps, VerificationWorkspace
 from rtb.mcp.authoring import AuthoringContext
 from rtb.mcp.server import RtbMcpServer
 from rtb.mcp.verification import VerificationContext
-from rtb.mt5client.connection import MT5API, MT5Connection, TerminalNotInstalledError
+from rtb.mt5client.connection import (
+    MT5API,
+    MT5Connection,
+    TerminalNotInstalledError,
+    build_terminal_not_installed_message,
+)
 from rtb.mt5client.types import TerminalConnectionConfig
 from rtb.registry.loader import TerminalRegistry, load_registry
 from rtb.registry.models import Mode, TerminalConfig
@@ -572,16 +638,106 @@ def _connect_db_or_exit(path: Path) -> sqlite3.Connection:
         ) from exc
 
 
-def _connect_or_exit(
+def _connect_refusal_message(cfg: TerminalConfig, exc: BaseException) -> str:
+    """The ONE operator-facing wording for "this terminal could not be
+    connected", so the eager path and the research-mode installed-check
+    below cannot drift apart. Split out precisely because the lazy fix
+    made a second call site necessary -- duplicating the string is how
+    two refusals for the same condition end up reading differently."""
+    return (
+        f"python -m rtb.mcp: could not connect to terminal {cfg.id!r} at "
+        f"'{cfg.path}' ({type(exc).__name__}: {exc}) -- refusing to serve."
+    )
+
+
+def _warn_research_lazy_connect(cfg: TerminalConfig) -> None:
+    """Emitted at the moment a `research` terminal's IPC session is
+    actually attached -- deliberately NOT at bootstrap, because under
+    lazy connect bootstrap is exactly when this does NOT happen.
+
+    Fired by `MT5Connection.ensure_connected()`'s `on_lazy_connect` hook,
+    so it lands on the first read-tool call and (given a successful
+    connect) only that one. Says what the operator will otherwise
+    discover as an unexplained refusal several tool calls later."""
+    logger.warning(
+        "python -m rtb.mcp: attaching an MT5 IPC session to research terminal %r at '%s'. "
+        "mt5.initialize() COLD-STARTS terminal64.exe and disconnect() does not stop it, so "
+        "that process will keep running after this server exits. The tester launch guard "
+        "tracks only processes this system spawned itself, so every subsequent run_smoke / "
+        "run_semantic / freeze_and_mint / backtest dispatch against this same terminal will "
+        "be refused as a foreign already-running terminal until it is closed manually.",
+        cfg.id,
+        cfg.path,
+    )
+
+
+def _build_connection_or_exit(
     mt5_api_factory: Callable[[], MT5API], cfg: TerminalConfig
 ) -> MT5Connection:
-    """Connect to `cfg`'s terminal with the mode-derived `portable` flag
-    (design.md Decision 3), for BOTH modes -- failing at startup beats
-    failing on the first tool call, and the read tools need a live IPC
-    channel regardless of mode. `TerminalNotInstalledError` (raised for
-    either a genuinely-uninstalled terminal or a failed `initialize()`)
-    becomes an operator-facing `SystemExit`, and so does
-    `mt5_api_factory()` raising `ImportError` -- never a raw traceback."""
+    """Build the `MT5Connection` for `cfg` with the mode-derived
+    `portable` flag (design.md Decision 3), and connect it EAGERLY for
+    every mode EXCEPT `research` (design.md Decision 5 step 11, REVISED
+    -- end-to-end audit finding, "the research-mode MCP server
+    cold-starts the terminal it then refuses to use").
+
+    Why research is different. `MT5Connection.connect()` calls
+    `mt5.initialize(path=..., portable=True, ...)`, which COLD-STARTS
+    `C:\\MT5\\Research-NN\\terminal64.exe` inside the `MetaTrader5` C
+    extension; `disconnect()` does not stop it (measured: the PID
+    survives `disconnect()` + 15s). The tester launch guard
+    (`rtb.tester.process`) tracks only PIDs its own
+    `SubprocessRunner.run()` spawned, so a terminal started by the C
+    extension is correctly FOREIGN and `run_backtest` refuses fail-closed.
+    Connecting at bootstrap therefore guaranteed that this server's OWN
+    `run_smoke`/`run_semantic` tools -- and `freeze_and_mint`, which
+    re-runs the semantic stage authoritatively -- could never succeed.
+    A research terminal is a batch compute resource driven by spawned
+    subprocesses; holding a persistent IPC session to it is what breaks
+    the model. `audit_readonly` keeps the EAGER connect: there the read
+    tools are the entire surface, and an eager startup refusal is the
+    documented, desirable behaviour.
+
+    The launch guard is deliberately NOT touched. Its never-kill-a-foreign
+    -process rule is incident `rtb-mt5/terminal-isolation-process-kill`,
+    and registering the MT5-launched PID as "our own" would be worse than
+    the disease: the guard's own-PID branch bounded-poll-WAITS for that
+    process to exit, and it never does, turning a fast refusal into a
+    30-second timeout.
+
+    Which check carries the startup refusal, since `connect()` no longer
+    runs here for research: an UNINSTALLED terminal used to be caught by
+    `connect()` raising `TerminalNotInstalledError`. `rtb.tester.guard.
+    approve()` does NOT cover it -- it checks mode and path prefix only
+    (verified in `guard._validate`), and `TerminalConfig.installed` never
+    enters that decision. So the check is made explicit below, at the
+    SAME point in the startup ordering and through the SAME
+    `_connect_refusal_message()` wording, rather than being silently
+    dropped.
+
+    Only HALF of the old refusal is preserved this way, disclosed
+    plainly rather than left implicit: `TerminalConnectFailedError` is a
+    SUBCLASS of `TerminalNotInstalledError` (`rtb.mt5client.connection`),
+    so the old eager `except TerminalNotInstalledError` below ALSO used
+    to catch the case where `cfg.installed` is `True` but `initialize()`
+    itself returns `False` (a bad path, an IPC failure, a corrupted
+    install). That half is DELIBERATELY NOT reimplemented here for
+    research -- checking it would require calling `connect()`, which is
+    precisely the bootstrap cold-start this whole lazy change exists to
+    remove; re-adding it here would silently undo Decision 8. The
+    consequence is real: an installed-but-broken research terminal is no
+    longer detected at bootstrap. Detection now happens only where
+    `ensure_connected()` is first called -- inside a read-tool handler
+    (`rtb.mcp.server._handle_read_*`) -- and if a session never calls a
+    read tool (the authoring -> verify -> mint path does not), it may
+    never be detected at all for that session. This is a NARROWER
+    version of the RESIDUAL already disclosed in this module's own
+    docstring (Decision 8) for the `not cfg.installed` case, extended
+    here to the `initialize()`-failure case; see
+    `test_research_bootstrap_does_not_detect_broken_but_installed_terminal`
+    for the pinning test.
+
+    `mt5_api_factory()` is still called for BOTH modes, so the
+    `ImportError` -> `SystemExit` refusal is unaffected by laziness."""
     portable = _derive_portable(cfg.mode)
     try:
         api = mt5_api_factory()
@@ -591,17 +747,31 @@ def _connect_or_exit(
             f"({type(exc).__name__}: {exc}) -- refusing to serve; install it or run on a "
             "host where it is available."
         ) from exc
+    lazy = cfg.mode is Mode.RESEARCH
     connection = MT5Connection(
         api=api,
         cfg=TerminalConnectionConfig(path=cfg.path, installed=cfg.installed, portable=portable),
+        on_lazy_connect=(lambda: _warn_research_lazy_connect(cfg)) if lazy else None,
     )
-    try:
-        connection.connect()
-    except TerminalNotInstalledError as exc:
-        raise SystemExit(
-            f"python -m rtb.mcp: could not connect to terminal {cfg.id!r} at "
-            f"'{cfg.path}' ({type(exc).__name__}: {exc}) -- refusing to serve."
-        ) from exc
+    if not lazy:
+        try:
+            connection.connect()
+        except TerminalNotInstalledError as exc:
+            raise SystemExit(_connect_refusal_message(cfg, exc)) from exc
+        return connection
+
+    # Research, lazy: preserve the refusal `connect()` used to carry for
+    # an uninstalled terminal. Built via the SAME
+    # `build_terminal_not_installed_message()` function
+    # `MT5Connection.connect()` itself calls (rtb.mt5client.connection),
+    # rather than a hand-copied literal, so the message an operator sees
+    # is structurally guaranteed byte-identical to the eager path's,
+    # including the `TerminalNotInstalledError:` prefix -- this is the
+    # SAME condition and the SAME text `MT5Connection.connect()` itself
+    # would have produced, just reached without opening a session.
+    if not cfg.installed:
+        exc = TerminalNotInstalledError(build_terminal_not_installed_message(cfg.path))
+        raise SystemExit(_connect_refusal_message(cfg, exc)) from exc
     return connection
 
 
@@ -669,9 +839,18 @@ async def _serve(
 def _bootstrap(
     argv: list[str] | None, *, mt5_api_factory: Callable[[], MT5API]
 ) -> tuple[RtbMcpServer, MT5Connection]:
-    """Everything up to and including the MT5 `connect()` call (design.md
-    Decision 5, steps 1-11) -- every refusal fires here, before stdio
-    serving ever starts. Split out from `main()` purely for testability:
+    """Everything up to and including MT5 connection construction
+    (design.md Decision 5, steps 1-11) -- every refusal THIS FUNCTION
+    ITSELF can raise fires here, before stdio serving ever starts. That
+    is narrower than "every refusal fires here": for `research`, the
+    `initialize()`-failure half of the old eager `connect()` refusal is
+    deliberately NOT checked at this point (`_build_connection_or_exit`'s
+    own docstring), so an installed-but-broken research terminal produces
+    no refusal here at all -- it surfaces later, at the first
+    `ensure_connected()` call inside a read-tool handler, well after
+    stdio serving has started. For `research` the connection is built but
+    NOT connected (Decision 8); for every other mode this step still
+    connects eagerly. Split out from `main()` purely for testability:
     tests exercise this directly against fakes
     (`backend/tests/test_mcp_launcher.py`), never entering the real stdio
     event loop."""
@@ -715,7 +894,7 @@ def _bootstrap(
             usage_fn=make_usage_fn(conn),
         )
 
-    connection = _connect_or_exit(mt5_api_factory, cfg)
+    connection = _build_connection_or_exit(mt5_api_factory, cfg)
     try:
         server = RtbMcpServer(
             cfg,

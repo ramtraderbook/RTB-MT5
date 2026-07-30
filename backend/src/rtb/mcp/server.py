@@ -57,6 +57,28 @@ The authoring handlers ignore `connection` exactly like the
 declaration-only handlers -- the MT5 proxy and the authoring context are
 two disjoint, non-crossing capability paths.
 
+Lazy MT5 attach (end-to-end audit finding, "the research-mode MCP server
+cold-starts the terminal it then refuses to use"): the three read
+handlers each call `connection.ensure_connected()` before touching
+`mt5client`, rather than assuming the launcher already connected.
+`python -m rtb.mcp` used to `connect()` at bootstrap for EVERY mode,
+which cold-starts `terminal64.exe` inside the `MetaTrader5` C extension;
+that process is FOREIGN to the tester launch guard (it tracks only PIDs
+its own `SubprocessRunner.run()` spawned), so `run_smoke`/`run_semantic`
+-- and therefore `freeze_and_mint`, which re-runs the semantic stage
+authoritatively -- were refused fail-closed against the very terminal the
+server had just started. Research mode therefore no longer connects at
+bootstrap, and these calls are what keep the read tools working
+identically in BOTH modes. `ensure_connected()` is idempotent, so in
+`audit_readonly` (still eager) they are no-ops.
+
+This does NOT eliminate the collision, and must not be read as doing so:
+a read tool invoked in research mode still attaches an IPC session and
+still leaves `terminal64.exe` running, after which backtests against that
+same terminal are refused again until it is closed. What changed is that
+the collision is now caller-initiated, warned about at the moment it
+happens, and diagnosable -- instead of unconditional at startup.
+
 `verification_context` (change `rtb-flow-generation-front`, Slice 4b-ii,
 design-slice4b-ii.md § "The context-injection seam") is the SAME kind of
 optional, keyword-only, disjoint injected context, for the
@@ -179,6 +201,7 @@ def _handle_read_account(
     """Concrete read handler for `Capability.READ_ACCOUNT` — calls
     `mt5client.account.get_account_info()`. No other code path reaches
     this handler."""
+    connection.ensure_connected()  # see "Lazy MT5 attach" in the module docstring
     info = account.get_account_info(connection)
     return _text_result(asdict(info))
 
@@ -203,6 +226,7 @@ def _handle_read_history(
     through now plus one day. The upper bound is padded by a day so a
     local-vs-broker timezone skew can never silently drop the most recent
     deals from an audit window."""
+    connection.ensure_connected()  # see "Lazy MT5 attach" in the module docstring
     date_from = _parse_date(arguments, "date_from", datetime(1970, 1, 1))
     date_to = _parse_date(arguments, "date_to", datetime.now() + timedelta(days=1))
     deals = history.get_deals(connection, date_from, date_to)
@@ -221,6 +245,7 @@ def _handle_read_market(
     """Concrete read handler for `Capability.READ_MARKET` — calls
     `mt5client.market.list_symbols()`, `list_open_positions()`, and
     `list_open_orders()`. A read-only market/positions snapshot."""
+    connection.ensure_connected()  # see "Lazy MT5 attach" in the module docstring
     return _text_result(
         {
             "symbols": market.list_symbols(connection),

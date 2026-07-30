@@ -32,10 +32,11 @@ from rtb.mcp.server import (
 )
 from rtb.mcp.sqlite_errors import is_expected_sqlite_error
 from rtb.mcp.verification import VerificationContext
-from rtb.mt5client.connection import MT5Connection
+from rtb.mt5client.connection import MT5Connection, TerminalConnectFailedError
 from rtb.mt5client.types import TerminalConnectionConfig
 from rtb.registry.models import Mode, TerminalConfig
 from rtb.storage import db
+from tests.conftest import FakeMT5
 
 _MCP_PACKAGE_DIR = Path(__file__).resolve().parents[2] / "backend" / "src" / "rtb" / "mcp"
 
@@ -480,6 +481,66 @@ class TestReadToolsCallConcreteReadHandlers:
         assert "orders" in combined_text
         # the fake's sample deal (ticket 1, EURUSD) and order (ticket 2)
         assert "EURUSD" in combined_text
+
+
+class TestReadHandlersEnsureConnected:
+    """End-to-end audit finding, server half ("the research-mode MCP
+    server cold-starts the terminal it then refuses to use"): since the
+    launcher stopped connecting at bootstrap for `research` mode, the
+    read handlers can no longer assume a live IPC session. Each one
+    calls `connection.ensure_connected()` first, which keeps the read
+    tools working IDENTICALLY in both modes -- a no-op under
+    `audit_readonly`'s still-eager connect, the actual attach under
+    `research`.
+
+    Everything below builds a DELIBERATELY UNCONNECTED `MT5Connection`
+    (not the `_connected()` helper the rest of this file uses), because
+    an already-connected one cannot distinguish "the handler attached"
+    from "the fixture attached"."""
+
+    def _unconnected(self, fake_mt5) -> MT5Connection:
+        return MT5Connection(
+            api=fake_mt5, cfg=TerminalConnectionConfig(path=None, installed=True)
+        )
+
+    @pytest.mark.parametrize("tool_name", ["read_account", "read_history", "read_market"])
+    def test_read_tool_attaches_on_first_use(self, fake_mt5, tool_name: str) -> None:
+        cfg = _terminal_config(Mode.AUDIT_READONLY, "darwinex_demo")
+        connection = self._unconnected(fake_mt5)
+        server = RtbMcpServer(cfg, connection)
+        assert fake_mt5.initialize_calls == []
+
+        result = server.dispatch(tool_name, {})
+
+        assert result
+        assert len(fake_mt5.initialize_calls) == 1
+        assert connection.is_connected is True
+
+    def test_repeated_dispatch_initializes_exactly_once(self, fake_mt5) -> None:
+        """`ensure_connected()` is idempotent, so a second read tool call
+        must not open a second session -- otherwise every read tool call
+        would cost an `mt5.initialize()`."""
+        cfg = _terminal_config(Mode.AUDIT_READONLY, "darwinex_demo")
+        connection = self._unconnected(fake_mt5)
+        server = RtbMcpServer(cfg, connection)
+
+        server.dispatch("read_account", {})
+        server.dispatch("read_market", {})
+        server.dispatch("read_account", {})
+
+        assert len(fake_mt5.initialize_calls) == 1
+
+    def test_failing_initialize_still_fails_closed_through_the_handler(self) -> None:
+        """`ensure_connected()` adds no error handling of its own, so
+        `connect()`'s fail-closed contract is preserved verbatim: a
+        handler on a terminal whose `initialize()` returns `False` raises
+        `TerminalConnectFailedError`, it never proceeds to read."""
+        cfg = _terminal_config(Mode.AUDIT_READONLY, "darwinex_demo")
+        refusing = FakeMT5(initialize_result=False)
+        server = RtbMcpServer(cfg, self._unconnected(refusing))
+
+        with pytest.raises(TerminalConnectFailedError):
+            server.dispatch("read_account", {})
 
 
 class TestCapabilityToolDefinitionsAreImmutable:

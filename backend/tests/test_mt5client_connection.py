@@ -212,3 +212,129 @@ class TestInitializeFailureRaisesClearerSubtype:
             conn.connect()
 
         assert not isinstance(exc_info.value, TerminalConnectFailedError)
+
+
+class TestEnsureConnectedIsIdempotent:
+    """`ensure_connected()` (end-to-end audit finding: "the research-mode
+    MCP server cold-starts the terminal it then refuses to use").
+
+    `rtb.mcp.__main__` stopped connecting at bootstrap for `research`
+    mode, so `rtb.mcp.server`'s read handlers attach on first use
+    instead. That needs a connect that is safe to call on every handler
+    invocation, and it must not become a second, divergent connect path:
+    every failure mode and exception type of `connect()` is preserved
+    below, because `ensure_connected()` simply delegates to it."""
+
+    def test_first_call_connects(self, fake_mt5: FakeMT5) -> None:
+        conn = MT5Connection(api=fake_mt5, cfg=TerminalConnectionConfig(path=None))
+
+        conn.ensure_connected()
+
+        assert len(fake_mt5.initialize_calls) == 1
+        assert conn.is_connected is True
+
+    def test_repeated_calls_initialize_only_once(self, fake_mt5: FakeMT5) -> None:
+        conn = MT5Connection(api=fake_mt5, cfg=TerminalConnectionConfig(path=None))
+
+        conn.ensure_connected()
+        conn.ensure_connected()
+        conn.ensure_connected()
+
+        assert len(fake_mt5.initialize_calls) == 1
+
+    def test_no_op_after_an_explicit_connect(self, fake_mt5: FakeMT5) -> None:
+        """The `audit_readonly` shape: bootstrap connected eagerly, so
+        every later handler call must be a genuine no-op."""
+        conn = MT5Connection(api=fake_mt5, cfg=TerminalConnectionConfig(path=None))
+        conn.connect()
+
+        conn.ensure_connected()
+
+        assert len(fake_mt5.initialize_calls) == 1
+
+    def test_reconnects_after_disconnect(self, fake_mt5: FakeMT5) -> None:
+        conn = MT5Connection(api=fake_mt5, cfg=TerminalConnectionConfig(path=None))
+        conn.ensure_connected()
+        conn.disconnect()
+
+        conn.ensure_connected()
+
+        assert len(fake_mt5.initialize_calls) == 2
+
+    def test_not_installed_still_raises_the_base_error(self, fake_mt5: FakeMT5) -> None:
+        conn = MT5Connection(
+            api=fake_mt5,
+            cfg=TerminalConnectionConfig(path="C:/nope/terminal64.exe", installed=False),
+        )
+
+        with pytest.raises(TerminalNotInstalledError) as exc_info:
+            conn.ensure_connected()
+
+        assert not isinstance(exc_info.value, TerminalConnectFailedError)
+        assert fake_mt5.initialize_calls == []
+
+    def test_initialize_failure_still_raises_the_subtype_and_stays_unconnected(
+        self, fake_mt5: FakeMT5
+    ) -> None:
+        fake_mt5.initialize_result = False
+        conn = MT5Connection(api=fake_mt5, cfg=TerminalConnectionConfig(path=None))
+
+        with pytest.raises(TerminalConnectFailedError):
+            conn.ensure_connected()
+
+        # Not a retry policy: a failed attempt leaves the object
+        # unconnected, so the next call attempts again -- exactly what a
+        # direct `connect()` caller would get.
+        assert conn.is_connected is False
+        with pytest.raises(TerminalConnectFailedError):
+            conn.ensure_connected()
+        assert len(fake_mt5.initialize_calls) == 2
+
+
+class TestOnLazyConnectHook:
+    """The `on_lazy_connect` seam exists so the LAZY caller
+    (`rtb.mcp.__main__`, research mode) can log the operational
+    consequence of attaching an IPC session at the moment it happens,
+    without `rtb.mt5client` having to know anything about launch guards
+    or terminal modes."""
+
+    def test_hook_fires_once_for_a_successful_lazy_connect(self, fake_mt5: FakeMT5) -> None:
+        calls: list[int] = []
+        conn = MT5Connection(
+            api=fake_mt5,
+            cfg=TerminalConnectionConfig(path=None),
+            on_lazy_connect=lambda: calls.append(1),
+        )
+
+        conn.ensure_connected()
+        conn.ensure_connected()
+
+        assert calls == [1]
+
+    def test_hook_never_fires_when_connect_was_eager(self, fake_mt5: FakeMT5) -> None:
+        calls: list[int] = []
+        conn = MT5Connection(
+            api=fake_mt5,
+            cfg=TerminalConnectionConfig(path=None),
+            on_lazy_connect=lambda: calls.append(1),
+        )
+        conn.connect()
+
+        conn.ensure_connected()
+
+        assert calls == []
+
+    def test_hook_never_fires_from_connect_itself(self, fake_mt5: FakeMT5) -> None:
+        """Scope pin: the hook belongs to `ensure_connected()`, not to
+        `connect()`. A regression moving it into `connect()` would make
+        `audit_readonly`'s eager startup emit a research-only warning."""
+        calls: list[int] = []
+        conn = MT5Connection(
+            api=fake_mt5,
+            cfg=TerminalConnectionConfig(path=None),
+            on_lazy_connect=lambda: calls.append(1),
+        )
+
+        conn.connect()
+
+        assert calls == []

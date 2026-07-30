@@ -56,7 +56,11 @@ from rtb.flow.verification import VerificationDeps, VerificationWorkspace
 from rtb.mcp.authoring import AuthoringContext
 from rtb.mcp.server import RtbMcpServer
 from rtb.mcp.verification import VerificationContext
-from rtb.mt5client.connection import MT5Connection
+from rtb.mt5client.connection import (
+    MT5Connection,
+    TerminalNotInstalledError,
+    build_terminal_not_installed_message,
+)
 from rtb.mt5client.types import TerminalConnectionConfig
 from rtb.permissions.capabilities import MODE_CAPABILITIES, Capability
 from rtb.registry.loader import TerminalRegistry
@@ -932,6 +936,15 @@ class TestBootstrapResearch:
     def test_research_connection_is_portable_end_to_end(
         self, fake_mt5, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        """R3 still holds end-to-end for `research`, it just no longer
+        happens at bootstrap. Since the lazy-connect fix (Decision 8) the
+        research connection is BUILT and not connected, so the
+        `portable=True` derivation is observable only once something
+        actually attaches -- driven here through `ensure_connected()`,
+        the same call the read handlers make. Without this the derivation
+        would be pinned solely by `TestDerivePortable`'s pure-function
+        test, and a regression passing the wrong flag through to
+        `TerminalConnectionConfig` would go unnoticed."""
         cfg = _terminal_config(
             Mode.RESEARCH, "research_01", path="C:/MT5/Research-01/terminal64.exe", installed=True
         )
@@ -939,6 +952,7 @@ class TestBootstrapResearch:
         argv = _research_argv(db_path=rtb_db_path, workspace_root=tmp_path / "generation")
 
         _server, connection = mcp_main._bootstrap(argv, mt5_api_factory=lambda: fake_mt5)
+        connection.ensure_connected()
         connection.disconnect()
 
         assert fake_mt5.initialize_calls, "initialize() was never called"
@@ -1111,6 +1125,246 @@ class TestBootstrapResearch:
             mcp_main._bootstrap(argv, mt5_api_factory=lambda: (_ for _ in ()).throw(AssertionError))
 
         assert not workspace_root.exists()
+
+
+# ---------------------------------------------------------------------------
+# Decision 8: the MT5 IPC connection is LAZY for `research` mode only
+# ---------------------------------------------------------------------------
+
+
+class TestResearchModeDoesNotConnectAtBootstrap:
+    """End-to-end audit finding: "the research-mode MCP server
+    cold-starts the terminal it then refuses to use".
+
+    `MT5Connection.connect()` calls `mt5.initialize(path=...,
+    portable=True, ...)`, which cold-starts `terminal64.exe` inside the
+    `MetaTrader5` C extension; `disconnect()` does not stop it (measured
+    against a real terminal: the PID survives `disconnect()` + 15s). The
+    tester launch guard tracks only PIDs its own `SubprocessRunner.run()`
+    spawned, so that process is correctly FOREIGN and `run_backtest`
+    refuses fail-closed -- which meant this launcher's unconditional
+    bootstrap `connect()` guaranteed the research server's OWN
+    `run_smoke`/`run_semantic` tools, and therefore `freeze_and_mint`,
+    could never succeed.
+
+    These tests assert on the INJECTED fake API rather than on
+    `connection.is_connected`, because `initialize()` having been called
+    is what actually starts the terminal."""
+
+    def test_research_bootstrap_never_calls_initialize(
+        self, fake_mt5, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The regression test for the finding itself."""
+        cfg = _terminal_config(
+            Mode.RESEARCH, "research_01", path="C:/MT5/Research-01/terminal64.exe", installed=True
+        )
+        _patch_registry(monkeypatch, _registry(cfg))
+        argv = _research_argv(db_path=rtb_db_path, workspace_root=tmp_path / "generation")
+
+        server, connection = mcp_main._bootstrap(argv, mt5_api_factory=lambda: fake_mt5)
+        try:
+            assert fake_mt5.initialize_calls == []
+            assert connection.is_connected is False
+            # The server is fully wired regardless -- the whole point is
+            # that the generation surface works WITHOUT an IPC session.
+            assert server.tool_names == _FULL_RESEARCH_TOOL_NAMES
+        finally:
+            connection.disconnect()
+
+        # Teardown stays correct when connect() was never called: no
+        # shutdown() is issued for a session that was never opened.
+        assert fake_mt5.shutdown_called is False
+
+    def test_audit_readonly_bootstrap_still_connects_eagerly(
+        self, fake_mt5, rtb_db_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The other direction, unchanged behaviour: for
+        `audit_readonly` the read tools ARE the entire surface, so an
+        eager startup refusal is the documented, desirable behaviour.
+        Without this test a regression making BOTH modes lazy would pass
+        the whole suite."""
+        cfg = _terminal_config(
+            Mode.AUDIT_READONLY, "darwinex_demo", path="C:/MT5/Darwinex-Demo/terminal64.exe",
+            installed=True,
+        )
+        _patch_registry(monkeypatch, _registry(cfg))
+        argv = [
+            "--terminal-id", "darwinex_demo",
+            "--db", str(rtb_db_path),
+            "--registry", "unused.yaml",
+        ]
+
+        _server, connection = mcp_main._bootstrap(argv, mt5_api_factory=lambda: fake_mt5)
+        try:
+            assert len(fake_mt5.initialize_calls) == 1
+            assert connection.is_connected is True
+        finally:
+            connection.disconnect()
+
+    def test_uninstalled_research_terminal_still_refused_at_startup(
+        self, fake_mt5, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The refusal `connect()` used to carry must not be silently
+        dropped by making the connect lazy. `rtb.tester.guard.approve()`
+        does NOT cover this -- verified against `guard._validate`, which
+        checks mode and path prefix only and never reads
+        `TerminalConfig.installed` -- so `_build_connection_or_exit`
+        carries it explicitly for research, with the same message shape
+        `MT5Connection.connect()` itself would have produced."""
+        cfg = _terminal_config(
+            Mode.RESEARCH, "research_01", path="C:/MT5/Research-01/terminal64.exe", installed=False
+        )
+        _patch_registry(monkeypatch, _registry(cfg))
+        argv = _research_argv(db_path=rtb_db_path, workspace_root=tmp_path / "generation")
+
+        with pytest.raises(SystemExit) as exc_info:
+            mcp_main._bootstrap(argv, mt5_api_factory=lambda: fake_mt5)
+
+        message = str(exc_info.value)
+        assert "could not connect to terminal 'research_01'" in message
+        assert "TerminalNotInstalledError" in message
+        # Refused WITHOUT opening a session -- the whole point of the fix.
+        assert fake_mt5.initialize_calls == []
+
+    def test_uninstalled_research_message_equals_eager_connect_message(
+        self, fake_mt5, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Pins EQUALITY (not a substring check) between the lazy
+        research-mode installed-check's `SystemExit` text and what the
+        SAME condition produces through the eager `connect()` path --
+        proving `_connect_refusal_message()`'s docstring claim that the
+        two call sites "cannot drift apart" is now structurally true.
+        Before this fix, `_build_connection_or_exit`'s lazy branch built
+        its `TerminalNotInstalledError` from a hand-copied literal string
+        instead of `rtb.mt5client.connection.
+        build_terminal_not_installed_message()`; the two happened to
+        read the same, but nothing enforced it -- a future edit to
+        either copy could silently diverge. Both call sites now invoke
+        that SAME function, so this test would fail the moment either
+        one stopped calling it."""
+        path = "C:/MT5/Research-01/terminal64.exe"
+        cfg = _terminal_config(Mode.RESEARCH, "research_01", path=path, installed=False)
+        _patch_registry(monkeypatch, _registry(cfg))
+        argv = _research_argv(db_path=rtb_db_path, workspace_root=tmp_path / "generation")
+
+        with pytest.raises(SystemExit) as exc_info:
+            mcp_main._bootstrap(argv, mt5_api_factory=lambda: fake_mt5)
+        lazy_message = str(exc_info.value)
+
+        direct_cfg = TerminalConnectionConfig(path=path, installed=False)
+        direct_conn = MT5Connection(api=fake_mt5, cfg=direct_cfg)
+        with pytest.raises(TerminalNotInstalledError) as direct_exc_info:
+            direct_conn.connect()
+
+        # The inner exception text: built by the SAME shared function on
+        # both sides, so this is an equality check on the function's
+        # output, not a coincidence of two literals.
+        assert str(direct_exc_info.value) == build_terminal_not_installed_message(path)
+        # The full operator-facing SystemExit text: reconstructing it
+        # from the eagerly-raised exception via the SAME
+        # `_connect_refusal_message()` helper the lazy branch itself
+        # calls must reproduce `lazy_message` byte-for-byte.
+        assert lazy_message == mcp_main._connect_refusal_message(cfg, direct_exc_info.value)
+
+    def test_research_bootstrap_does_not_detect_broken_but_installed_terminal(
+        self, fake_mt5, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Characterizes a DELIBERATE deferral, not desired behaviour --
+        see `_build_connection_or_exit`'s own docstring and this module's
+        RESIDUAL disclosure for the full reasoning.
+
+        `TerminalConnectFailedError` is a subclass of
+        `TerminalNotInstalledError`, so the OLD eager
+        `connect()`-at-bootstrap also refused when `cfg.installed` is
+        `True` but `initialize()` itself returns `False` (a bad path, an
+        IPC failure, a corrupted install). The lazy research branch does
+        NOT reimplement that half: checking it would require calling
+        `connect()`, which is exactly the bootstrap cold-start Decision 8
+        removes. So bootstrap must SUCCEED here even though the injected
+        fake's `initialize()` is configured to fail, and `initialize()`
+        must never have been called at all.
+
+        What carries the detection instead: the first
+        `ensure_connected()` call inside a read-tool handler
+        (`rtb.mcp.server._handle_read_*`) -- NOT bootstrap. A session
+        that never calls a read tool (authoring -> verify -> mint) may
+        never detect the broken terminal at all."""
+        fake_mt5.initialize_result = False
+        cfg = _terminal_config(
+            Mode.RESEARCH, "research_01", path="C:/MT5/Research-01/terminal64.exe", installed=True
+        )
+        _patch_registry(monkeypatch, _registry(cfg))
+        argv = _research_argv(db_path=rtb_db_path, workspace_root=tmp_path / "generation")
+
+        server, connection = mcp_main._bootstrap(argv, mt5_api_factory=lambda: fake_mt5)
+        try:
+            assert fake_mt5.initialize_calls == []
+            assert connection.is_connected is False
+            assert server.tool_names == _FULL_RESEARCH_TOOL_NAMES
+        finally:
+            connection.disconnect()
+
+    def test_first_lazy_connect_warns_about_the_orphaned_terminal(
+        self,
+        fake_mt5,
+        rtb_db_path: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """The residual is caller-initiated and WARNED about, never
+        silent: a read tool in research mode does still start the
+        terminal, and every later smoke/semantic/backtest dispatch
+        against it is refused until it is closed. The warning fires where
+        the connect actually happens (the `on_lazy_connect` hook), not at
+        bootstrap -- bootstrap is precisely when it does NOT happen."""
+        cfg = _terminal_config(
+            Mode.RESEARCH, "research_01", path="C:/MT5/Research-01/terminal64.exe", installed=True
+        )
+        _patch_registry(monkeypatch, _registry(cfg))
+        argv = _research_argv(db_path=rtb_db_path, workspace_root=tmp_path / "generation")
+
+        _server, connection = mcp_main._bootstrap(argv, mt5_api_factory=lambda: fake_mt5)
+        with caplog.at_level("WARNING", logger="rtb.mcp"):
+            assert caplog.records == []
+            connection.ensure_connected()
+            connection.ensure_connected()
+        connection.disconnect()
+
+        warnings = [record for record in caplog.records if record.levelname == "WARNING"]
+        assert len(warnings) == 1
+        assert "terminal64.exe" in warnings[0].getMessage()
+        assert "launch guard" in warnings[0].getMessage()
+
+    def test_audit_readonly_eager_connect_emits_no_lazy_warning(
+        self,
+        fake_mt5,
+        rtb_db_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """`ensure_connected()` is a no-op once the eager connect ran, so
+        the hook must never fire for `audit_readonly` -- a warning about
+        a launch-guard collision would be actively misleading there
+        (audit terminals are never launched by the tester at all)."""
+        cfg = _terminal_config(
+            Mode.AUDIT_READONLY, "darwinex_demo", path="C:/MT5/Darwinex-Demo/terminal64.exe",
+            installed=True,
+        )
+        _patch_registry(monkeypatch, _registry(cfg))
+        argv = [
+            "--terminal-id", "darwinex_demo",
+            "--db", str(rtb_db_path),
+            "--registry", "unused.yaml",
+        ]
+
+        with caplog.at_level("WARNING", logger="rtb.mcp"):
+            _server, connection = mcp_main._bootstrap(argv, mt5_api_factory=lambda: fake_mt5)
+            connection.ensure_connected()
+            connection.disconnect()
+
+        assert [record for record in caplog.records if record.levelname == "WARNING"] == []
+        assert len(fake_mt5.initialize_calls) == 1
 
 
 # ---------------------------------------------------------------------------

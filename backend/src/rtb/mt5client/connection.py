@@ -40,6 +40,7 @@ intact — the proxy wraps whatever `api` object is passed in.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Protocol
 
 from rtb.mt5client.types import TerminalConnectionConfig
@@ -51,7 +52,21 @@ __all__ = [
     "TerminalConnectFailedError",
     "TerminalConnectionConfig",
     "TerminalNotInstalledError",
+    "build_terminal_not_installed_message",
 ]
+
+
+def build_terminal_not_installed_message(path: str | None) -> str:
+    """The exact `TerminalNotInstalledError` message text for the
+    `cfg.installed is False` case -- the ONE place that string is
+    written. `MT5Connection.connect()` below calls this, and
+    `rtb.mcp.__main__`'s research-mode lazy installed-check (which must
+    reproduce this exact failure without calling `connect()`, since
+    connecting is the cold-start the lazy fix exists to avoid) calls the
+    SAME function, so the two message texts are structurally guaranteed
+    to match rather than kept in sync by hand -- see
+    `test_mt5client_connection.py`'s equality pin."""
+    return f"Terminal at path={path!r} is not installed on this machine; refusing to connect."
 
 # The runtime allowlist: the ONLY attribute names `ReadOnlyMT5Proxy`
 # forwards to the wrapped object. READ operations and connection
@@ -193,16 +208,32 @@ class ReadOnlyMT5Proxy:
 class MT5Connection:
     """Dependency-injected wrapper around `mt5.initialize()` / `mt5.shutdown()`.
 
-    Exposes only `connect()`, `disconnect()`, `is_connected`, and `api`
-    (the injected read-only surface, wrapped in `ReadOnlyMT5Proxy`). No
-    order/trade method is defined on this class, and `api` never returns
-    the raw injected object — only the allowlist proxy.
+    Exposes only `connect()`, `ensure_connected()`, `disconnect()`,
+    `is_connected`, and `api` (the injected read-only surface, wrapped in
+    `ReadOnlyMT5Proxy`). No order/trade method is defined on this class,
+    and `api` never returns the raw injected object — only the allowlist
+    proxy.
     """
 
-    def __init__(self, api: MT5API, cfg: TerminalConnectionConfig) -> None:
+    def __init__(
+        self,
+        api: MT5API,
+        cfg: TerminalConnectionConfig,
+        *,
+        on_lazy_connect: Callable[[], None] | None = None,
+    ) -> None:
         self._api = ReadOnlyMT5Proxy(api)
         self._cfg = cfg
         self._connected = False
+        # Keyword-only, defaulting to `None` (no-op) so no existing
+        # caller's behavior changes. Invoked ONLY by `ensure_connected()`,
+        # and only when that method is about to perform a connect this
+        # object has not already made -- see its docstring. The hook
+        # exists so the LAZY-connect caller (`rtb.mcp.__main__`, research
+        # mode) can log the operational consequence of attaching an IPC
+        # session at that exact moment, without this module having to
+        # know anything about launch guards or terminal modes.
+        self._on_lazy_connect = on_lazy_connect
 
     @property
     def api(self) -> MT5API:
@@ -235,8 +266,7 @@ class MT5Connection:
         """
         if not self._cfg.installed:
             raise TerminalNotInstalledError(
-                f"Terminal at path={self._cfg.path!r} is not installed on this "
-                "machine; refusing to connect."
+                build_terminal_not_installed_message(self._cfg.path)
             )
 
         init_kwargs: dict[str, object] = {
@@ -259,8 +289,52 @@ class MT5Connection:
 
         self._connected = True
 
+    def ensure_connected(self) -> None:
+        """Idempotent `connect()`: attach if this object has not already
+        attached, no-op otherwise.
+
+        Added for the research-mode LAZY-connect fix (`rtb.mcp.__main__`,
+        Decision 8): `python -m rtb.mcp` used to `connect()` at bootstrap
+        for every mode, which COLD-STARTS `terminal64.exe` inside the
+        `MetaTrader5` C extension. `disconnect()` does not stop that
+        process, and the tester launch guard (`rtb.tester.process`)
+        correctly classifies a terminal it did not spawn itself as
+        FOREIGN and refuses to run against it. So the research server's
+        own smoke/semantic/backtest tools could never succeed. Research
+        mode therefore no longer connects at bootstrap, and the read
+        handlers call THIS method so they still work in both modes.
+
+        Delegates to `connect()` and adds NO error handling of its own:
+        every failure mode and exception type of `connect()` is preserved
+        exactly (`TerminalNotInstalledError`,
+        `TerminalConnectFailedError`, and anything the injected API
+        raises). It is not a RETRY policy either -- a `connect()` that
+        raised leaves `_connected` False, so a later call simply attempts
+        the connection again, exactly as a direct `connect()` call would.
+
+        `on_lazy_connect` (if supplied at construction) fires immediately
+        before each `connect()` attempt this method makes -- i.e. never
+        when this method no-ops. After a SUCCESSFUL connect every later
+        call is a no-op, so in the normal case it fires exactly once;
+        stated that way deliberately, because repeated FAILING attempts
+        would fire it once each.
+
+        Scope of `is_connected`, stated so no caller reads more into it:
+        it tracks whether THIS object performed a connect, not the
+        process-global MT5 initialize state. Two `MT5Connection` objects
+        in one process share the underlying library's single session;
+        this method deduplicates its own connects, not theirs."""
+        if self._connected:
+            return
+        if self._on_lazy_connect is not None:
+            self._on_lazy_connect()
+        self.connect()
+
     def disconnect(self) -> None:
-        """Detach from the terminal. Safe to call when not connected."""
+        """Detach from the terminal. Safe to call when not connected --
+        including the research-mode case where `connect()` was never
+        called at all, which is what keeps `rtb.mcp.__main__`'s
+        guaranteed-teardown path correct under lazy connect."""
         if self._connected:
             self._api.shutdown()
             self._connected = False
