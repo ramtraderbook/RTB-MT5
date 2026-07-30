@@ -187,6 +187,29 @@ def _database_error_result(exc: sqlite3.DatabaseError) -> list[types.TextContent
     )
 
 
+def _require_arguments(arguments: dict[str, object], names: tuple[str, ...]) -> None:
+    """Raise `KeyError(name)` for the FIRST of `names` absent from
+    `arguments`, so presence is established before anything else in a
+    handler runs. Structurally identical to
+    `rtb.mcp.authoring._require_arguments` -- duplicated per module for
+    the same reason `_text_result`/`_error_result`/
+    `_missing_argument_result` already are here, and that module's copy
+    carries the full reasoning.
+
+    In short: the campaign-binding check must run before the delegated
+    call, and reading `arguments["campaign_id"]` there moved that one key
+    ahead of every other required argument in evaluation order -- so a
+    call that both named the wrong campaign and omitted, say,
+    `design_id` reported the binding refusal and hid the missing
+    argument. A diagnostic-quality regression, not a correctness one:
+    both answers describe a genuinely malformed call. Raising `KeyError`
+    keeps the existing `_missing_argument_result()` envelope rather than
+    introducing a second shape for the same problem."""
+    for name in names:
+        if name not in arguments:
+            raise KeyError(name)
+
+
 def _map_database_error(handler: _VerificationToolHandler) -> _VerificationToolHandler:
     def wrapped(connection: MT5Connection, arguments: dict[str, object]) -> list[types.TextContent]:
         try:
@@ -283,15 +306,29 @@ def _make_freeze_and_mint_handler(ctx: VerificationContext) -> _VerificationTool
     ) -> list[types.TextContent]:
         del connection
         try:
-            # Agreement check FIRST, before `freeze_and_mint()` runs a
-            # single thing -- that call re-compiles nothing but DOES run
-            # a fresh diagnostic backtest and, on success, writes a
-            # `candidates` row through the sole sanctioned writer. A
-            # mismatch caught afterwards would already have spent the
-            # backtest and possibly minted into the wrong campaign.
-            # Reading `arguments["campaign_id"]` here keeps a genuinely
-            # ABSENT argument on the existing `KeyError` ->
-            # "missing required argument" path.
+            # PRESENCE first, in the same order the delegated call's own
+            # kwargs read them -- so a missing argument is always
+            # reported as a missing argument, never masked by the
+            # binding refusal below (see `_require_arguments`).
+            _require_arguments(
+                arguments,
+                (
+                    "design_id",
+                    "campaign_id",
+                    "candidate_id",
+                    "generation",
+                    "complexity_score",
+                ),
+            )
+            # Agreement check SECOND, but still before `freeze_and_mint()`
+            # runs a single thing -- that call re-compiles nothing but
+            # DOES run a fresh diagnostic backtest and, on success,
+            # writes a `candidates` row through the sole sanctioned
+            # writer. A mismatch caught afterwards would already have
+            # spent the backtest and possibly minted into the wrong
+            # campaign. By this point the call is known to be
+            # structurally well formed, so a binding refusal here is a
+            # statement about the campaign and nothing else.
             ctx.campaign.require_public_id(arguments["campaign_id"])
             result = freeze_and_mint(
                 ctx.workspace,

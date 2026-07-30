@@ -974,3 +974,42 @@ class TestRegisterStrategyDesignCampaignBinding:
 
         assert payload["error"] == "MissingArgumentError"
         assert "campaign_id" in payload["message"]
+
+    @pytest.mark.parametrize("omitted", ["design", "design_id"])
+    def test_a_missing_argument_is_reported_even_when_the_campaign_is_also_wrong(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path, omitted: str
+    ) -> None:
+        """A call that is BOTH missing a required argument AND naming the
+        wrong campaign must report the MISSING ARGUMENT -- the more basic
+        of the two problems, and the one the caller has to fix first.
+
+        Why this needed pinning. Before the binding check existed, every
+        required argument was read inside the delegated
+        `register_strategy_design(...)` call's own kwargs, so Python's
+        left-to-right argument evaluation reported the first missing one.
+        The binding check has to run BEFORE that call (it guards a
+        workspace scaffold and a write-once row), and reading
+        `arguments["campaign_id"]` there moved that ONE key ahead of the
+        others -- so this combination started answering
+        `CampaignBindingError` and hiding the omission. Both answers are
+        honest about a malformed call, which is why this was a
+        diagnostic-quality regression rather than a correctness defect,
+        and why nothing else would have caught it.
+
+        Parametrized over both remaining required arguments so the fix
+        cannot be a special case for whichever one happened to be tested."""
+        _make_campaign(conn)
+        server = _research_server(fake_mt5, conn, tmp_path, terminal_id="binding-both-wrong")
+
+        arguments: dict[str, object] = {
+            "design": _design_payload("binding-both-wrong"),
+            "design_id": "binding-both-wrong",
+            "campaign_id": _BOUND_CAMPAIGN.row_id + 1,
+        }
+        del arguments[omitted]
+
+        payload = _result_payload(server.dispatch("register_strategy_design", arguments))
+
+        assert payload["error"] == "MissingArgumentError"
+        assert omitted in payload["message"]
+        assert conn.execute("SELECT COUNT(*) FROM strategy_designs").fetchone()[0] == 0

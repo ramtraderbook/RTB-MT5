@@ -73,7 +73,7 @@ terminal's declared mode, never from a hardcoded constant or CLI flag:
 #### Scenario: research terminal connects portable
 
 - GIVEN a `research`-mode terminal is being launched
-- WHEN the launcher builds its `TerminalConnectionConfig` and connects
+- WHEN the launcher builds its `TerminalConnectionConfig`, and something later attaches the session
 - THEN `portable` is `True`
 
 #### Scenario: audit_readonly terminal connects non-portable
@@ -135,6 +135,121 @@ a `research` terminal that `rtb.tester.guard.approve()` refuses.
 - WHEN the launcher attempts to authorize research-only adapter wiring
 - THEN it exits with a message naming the refusal reason
 - AND no MT5 connection or server construction is attempted
+
+### Requirement: A `research` Launch Is Bound to Exactly One Campaign
+
+`--campaign-id` MUST follow the same mode-conditional discipline as every
+other research-only flag: REQUIRED for a `research` launch, and REFUSED
+(never silently ignored) for an `audit_readonly` one. The launcher MUST
+resolve it to a `campaigns` row over a READ-ONLY connection to `--db`,
+before any filesystem or database side effect, and MUST refuse an unknown
+campaign with an operator-facing message naming the flag and the value.
+
+The resolved campaign's two IMMUTABLE identity values — its integer row
+id and its public text id — MUST be carried into both the authoring and
+verification contexts, and `register_strategy_design` and
+`freeze_and_mint` MUST refuse any `campaign_id` argument that does not
+name that same campaign, before the delegated call runs. The `Campaign`
+row itself MUST NOT be carried, so no handler can read a `state` that has
+changed under the running server.
+
+This is an AGREEMENT check between the launcher's flag and the tool's
+argument. It asserts nothing about whether the bound campaign is `ACTIVE`,
+within its limits, or otherwise mintable — those checks already live
+downstream and are not duplicated here.
+
+#### Scenario: research launch without `--campaign-id` is refused
+
+- GIVEN `--terminal-id` names a `research`-mode terminal
+- WHEN the launcher validates cross-flag rules and `--campaign-id` was not supplied
+- THEN it exits with usage text naming `--campaign-id` among the missing required flags
+
+#### Scenario: audit_readonly launch carrying `--campaign-id` is refused
+
+- GIVEN `--terminal-id` names an `audit_readonly`-mode terminal
+- WHEN the launcher validates cross-flag rules and `--campaign-id` was supplied
+- THEN it exits with usage text naming `--campaign-id` as a research-only flag
+- AND the flag is not ignored, because an ignored flag would let an operator believe an audit server is bound to a campaign
+
+#### Scenario: unknown campaign is refused without mutating the database
+
+- GIVEN `--campaign-id` names no row in `--db`'s `campaigns` table
+- WHEN the launcher resolves the campaign
+- THEN it exits with a message naming `--campaign-id` and the rejected value
+- AND the database file is left byte-identical, because the resolution runs read-only and before the migrating open
+- AND `workspace_root` has not been created
+
+#### Scenario: register_strategy_design refuses another campaign
+
+- GIVEN a `research` server launched with `--campaign-id`
+- WHEN a client calls `register_strategy_design` with a `campaign_id` that is not the bound campaign's integer row id
+- THEN the call is refused before the delegated call runs
+- AND no `strategy_designs` row and no design workspace are created
+
+#### Scenario: freeze_and_mint refuses another campaign
+
+- GIVEN the same `research` server
+- WHEN a client calls `freeze_and_mint` with a `campaign_id` that is not the bound campaign's public text id
+- THEN the call is refused before any diagnostic backtest is spent
+- AND no `candidates` row is minted
+
+### Requirement: The Evidence Window May Not Overlap the Bound Campaign's Out-of-Sample Period
+
+`--from-date`/`--to-date` are bound into the smoke and diagnostic adapters
+at bootstrap and are therefore the window EVERY `run_smoke` /
+`run_semantic` / `freeze_and_mint` backtest runs over. The launcher MUST
+refuse to serve when that window intersects the bound campaign's
+`[oos_start_utc, oos_end_utc]` period, with BOTH intervals read as CLOSED
+(`--to-date` inclusive, `oos_end_utc` inclusive — the fail-closed reading
+for an overlap test, since a wider interval means more refusals).
+
+Disjointness is the entire rule. The launcher MUST NOT additionally
+require the window to sit inside the campaign's in-sample period: a window
+entirely before `train_start_utc`, or entirely after `oos_end_utc`, cannot
+show the author any bar the campaign's out-of-sample evaluation will score,
+so it MUST be allowed and merely announced. An inverted window
+(`--from-date` after `--to-date`) MUST be refused before the overlap test
+runs, since the test would otherwise answer "no overlap" for a pair of
+dates describing no interval at all. A campaign timestamp that cannot be
+read as UTC MUST be refused rather than skipped.
+
+What this guard does NOT claim: it does not confine evidence to the
+in-sample period, and it makes no claim of statistical similarity between
+a post-out-of-sample window and the out-of-sample period itself. It
+answers one question only — can this window show the author a bar the
+campaign's out-of-sample evaluation will also score.
+
+#### Scenario: window overlapping the out-of-sample period is refused at startup
+
+- GIVEN a `research` launch whose `--from-date`/`--to-date` window intersects the bound campaign's `[oos_start_utc, oos_end_utc]`
+- WHEN the launcher validates the window
+- THEN it exits with a message naming the campaign and its out-of-sample period
+- AND no MT5 API is constructed and no `workspace_root` is created
+
+#### Scenario: a window touching either out-of-sample boundary is refused
+
+- GIVEN a window that ends exactly on `oos_start_utc`, or one that starts exactly on `oos_end_utc`
+- WHEN the launcher validates the window
+- THEN both are refused, because `oos_start_utc` is the first out-of-sample day and `oos_end_utc` is read as inclusive
+
+#### Scenario: window disjoint from the out-of-sample period is served
+
+- GIVEN a window ending the day before `oos_start_utc`, or starting the day after `oos_end_utc`
+- WHEN the launcher validates the window
+- THEN it serves normally with the full research tool surface registered
+
+#### Scenario: window outside the in-sample period is announced, not refused
+
+- GIVEN a window that lies partly or wholly outside `[train_start_utc, oos_start_utc)` while still not touching the out-of-sample period
+- WHEN the launcher validates the window
+- THEN it serves, and announces on stderr that the evidence is not drawn from the period the campaign declared it would train on
+- AND no warning-level record is emitted, because this is allowed behavior rather than a degraded one
+
+#### Scenario: inverted window is refused
+
+- GIVEN `--from-date` is after `--to-date`
+- WHEN the launcher validates the window
+- THEN it exits with a message naming `--from-date` and `--to-date`, before any overlap test is attempted
 
 ### Requirement: The Campaign-Usage Seam Supplies Real Computed Usage
 

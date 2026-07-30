@@ -148,6 +148,38 @@ def _database_error_result(exc: sqlite3.DatabaseError) -> list[types.TextContent
     )
 
 
+def _require_arguments(arguments: dict[str, object], names: tuple[str, ...]) -> None:
+    """Raise `KeyError(name)` for the FIRST of `names` absent from
+    `arguments`, so presence is established before anything else in a
+    handler runs.
+
+    Why this exists at all, since a plain `arguments["x"]` already raises
+    the same `KeyError`. It does -- but only when it is REACHED. Python
+    evaluates a call's arguments left to right, so as long as every
+    required key was read inside the delegated call's own kwargs, the
+    first missing one was always the one reported. The campaign-binding
+    check (change `mcp-campaign-bound-window`) had to run BEFORE that
+    call -- it guards a workspace scaffold and a write-once row -- and
+    reading `arguments["campaign_id"]` there quietly moved that ONE key
+    to the front of the evaluation order. Consequence: a call that both
+    named the wrong campaign AND omitted another required argument got a
+    `CampaignBindingError` instead of the missing-argument diagnostic,
+    reporting the subtler problem and hiding the more basic one. Both
+    answers are honest about a genuinely malformed call, so this was
+    never a correctness defect -- it was a diagnostic-quality one, and
+    this helper restores the original ordering GUARANTEE rather than
+    merely reproducing it by luck of statement order.
+
+    Raises `KeyError`, not a bespoke error type, precisely so the
+    handlers' existing `except KeyError -> _missing_argument_result()`
+    clause keeps producing the SAME `MissingArgumentError` envelope. A
+    second error shape for "you left an argument out" would be a
+    regression of its own."""
+    for name in names:
+        if name not in arguments:
+            raise KeyError(name)
+
+
 def _map_database_error(handler: _AuthoringToolHandler) -> _AuthoringToolHandler:
     def wrapped(connection: MT5Connection, arguments: dict[str, object]) -> list[types.TextContent]:
         try:
@@ -166,14 +198,18 @@ def _make_register_handler(ctx: AuthoringContext) -> _AuthoringToolHandler:
     ) -> list[types.TextContent]:
         del connection  # authoring handlers never touch the MT5 connection
         try:
-            # Agreement check FIRST, before the delegated call runs --
-            # `register_strategy_design()` scaffolds a workspace on disk
-            # and drafts a write-once row, so a mismatch caught after it
-            # would already have left both behind. Reading
-            # `arguments["campaign_id"]` here also keeps a genuinely
-            # ABSENT argument on the existing `KeyError` ->
-            # "missing required argument" path rather than turning it
-            # into a binding refusal.
+            # PRESENCE first, in the same order the delegated call's own
+            # kwargs read them -- so a missing argument is always
+            # reported as a missing argument, never masked by the
+            # binding refusal below (see `_require_arguments`).
+            _require_arguments(arguments, ("design", "design_id", "campaign_id"))
+            # Agreement check SECOND, but still before the delegated call
+            # runs -- `register_strategy_design()` scaffolds a workspace
+            # on disk and drafts a write-once row, so a mismatch caught
+            # after it would already have left both behind. By this point
+            # the call is known to be structurally well formed, so a
+            # binding refusal here is a statement about the campaign and
+            # nothing else.
             ctx.campaign.require_row_id(arguments["campaign_id"])
             result = register_strategy_design(
                 ctx.workspace,

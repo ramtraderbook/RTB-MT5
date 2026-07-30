@@ -1215,3 +1215,53 @@ class TestFreezeAndMintCampaignBinding:
 
         assert payload["error"] == "MissingArgumentError"
         assert "campaign_id" in payload["message"]
+
+    @pytest.mark.parametrize(
+        "omitted", ["design_id", "candidate_id", "generation", "complexity_score"]
+    )
+    def test_a_missing_argument_is_reported_even_when_the_campaign_is_also_wrong(
+        self,
+        fake_mt5,
+        conn: sqlite3.Connection,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        omitted: str,
+    ) -> None:
+        """A call that is BOTH missing a required argument AND naming the
+        wrong campaign must report the MISSING ARGUMENT -- the same
+        ordering guarantee pinned for `register_strategy_design` in
+        `test_mcp_authoring.py`, restated here because the two handlers
+        share no code, only a convention.
+
+        Before the binding check existed, every required argument was read
+        inside the delegated `freeze_and_mint(...)` call's own kwargs, so
+        Python's left-to-right argument evaluation reported the first
+        missing one. The binding check has to run BEFORE that call (it
+        saves a diagnostic backtest and a possible mint into the wrong
+        campaign), and reading `arguments["campaign_id"]` there moved that
+        ONE key ahead of the other four -- so this combination began
+        answering `CampaignBindingError` and hiding the omission.
+
+        The delegate is still asserted unreachable: reporting the better
+        diagnostic must not come at the cost of running a backtest for a
+        call that cannot succeed either way."""
+
+        def _must_not_run(*args: object, **kwargs: object) -> object:
+            raise AssertionError("freeze_and_mint must not be reached on a malformed call")
+
+        monkeypatch.setattr(mcp_verification_module, "freeze_and_mint", _must_not_run)
+        server = _research_server(fake_mt5, conn, tmp_path, terminal_id="binding-both-wrong")
+
+        arguments: dict[str, object] = {
+            "design_id": "x",
+            "campaign_id": "some-other-campaign",
+            "candidate_id": "x",
+            "generation": 1,
+            "complexity_score": 1.0,
+        }
+        del arguments[omitted]
+
+        payload = _result_payload(server.dispatch("freeze_and_mint", arguments))
+
+        assert payload["error"] == "MissingArgumentError"
+        assert omitted in payload["message"]

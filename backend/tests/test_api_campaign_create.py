@@ -132,6 +132,43 @@ class TestCreateCampaignSuccess:
         assert record is not None
         assert record.recorded_at_utc == campaign.created_at_utc
 
+    def test_an_explicit_null_risk_of_ruin_ceiling_is_accepted(
+        self, client: TestClient, db_path: Path
+    ) -> None:
+        """The other half of the `risk_of_ruin_ceiling` finiteness rule
+        pinned in `TestInvalidInputIsRefusedFailClosed`, and the half worth
+        stating explicitly: a refusal that fires on a HEALTHY input is an
+        outage, not caution.
+
+        `null` is a legitimate value for this field, not a missing one --
+        `risk_of_ruin_ceiling: float | None` on the dataclass, and it is
+        one of the four fields the models module names as genuinely
+        `| None`-accepting when a client sends an explicit `null` rather
+        than omitting the key (`exclude_unset=True` means those two are NOT
+        the same request here). It means "this campaign declares no
+        risk-of-ruin ceiling", which is what
+        `rtb.campaign.montecarlo_gate` reads as "do not gate on it".
+
+        So the finiteness check must reject NaN/Infinity WITHOUT also
+        rejecting `None` -- and the persisted canonical JSON must carry the
+        `null` through, since the row is write-once and whatever binds here
+        is what every later drive is compared against."""
+        body = _body()
+        body["robustness_config"]["monte_carlo"]["risk_of_ruin_ceiling"] = None
+
+        response = client.post("/campaigns", json=body)
+
+        assert response.status_code == 201, response.text
+
+        conn = db.connect(db_path)
+        try:
+            campaign = CampaignRepository(conn).get("camp_api_001")
+            record = CampaignRobustnessConfigRepository(conn).get(campaign.id)
+        finally:
+            conn.close()
+        assert record is not None
+        assert json.loads(record.monte_carlo_json)["risk_of_ruin_ceiling"] is None
+
     def test_created_campaign_is_readable_through_the_existing_get(
         self, client: TestClient
     ) -> None:
@@ -460,6 +497,46 @@ class TestInvalidInputIsRefusedFailClosed:
         response = self._post_raw(client, body)
 
         assert response.status_code == 422, response.text
+        self._assert_nothing_written(db_path)
+
+    @pytest.mark.parametrize("literal", ["nan", "inf", "-inf"])
+    def test_a_non_finite_risk_of_ruin_ceiling_is_refused(
+        self, client: TestClient, db_path: Path, literal: str
+    ) -> None:
+        """Drives the `risk_of_ruin_ceiling` finiteness rule END TO END,
+        over the wire, which its unit tests
+        (`test_robustness_engine.py`) cannot: they construct
+        `MonteCarloConfig` directly and so never touch the three HTTP-layer
+        hops that decide whether the refusal actually reaches a client as a
+        422 rather than a 500.
+
+        The chain being pinned, in order: Starlette's stock `json.loads`
+        turns the wire literal `NaN`/`Infinity`/`-Infinity` into a live
+        Python float (see `_post_raw` below for why raw bytes are the only
+        way to send one); `_JsonNumber` (`StrictInt | StrictFloat`) ACCEPTS
+        it, because non-finite floats are still floats, so nothing at the
+        pydantic-field layer stops it; `MonteCarloConfig.__post_init__`
+        rejects it inside `RobustnessConfigRequest`'s `model_validator`;
+        and that `RobustnessError` -- which does NOT derive from
+        `ValueError` and would otherwise escape as a 500 -- is re-raised as
+        a `ValueError` and rendered as a 422.
+
+        `spec`'s own NaN tests above prove nothing about this path: `spec`
+        is guarded by the separate recursive `_reject_non_finite_numbers()`
+        walk, which never inspects `robustness_config` at all.
+
+        Why the value must not be allowed to bind: the row is write-once,
+        `risk_of_ruin_ceiling` is engine-inert, and a bound NaN is a
+        ceiling `rtb.campaign.montecarlo_gate` could never honestly compare
+        a computed `risk_of_ruin` against -- with no recovery path, since
+        the config cannot be rewritten."""
+        body = _body()
+        body["robustness_config"]["monte_carlo"]["risk_of_ruin_ceiling"] = float(literal)
+
+        response = self._post_raw(client, body)
+
+        assert response.status_code == 422, response.text
+        assert "RobustnessError" in response.text
         self._assert_nothing_written(db_path)
 
     def test_a_duplicate_campaign_id_is_refused_with_409(
