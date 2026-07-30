@@ -53,30 +53,111 @@ amount of wall-clock time. Raise this constant deliberately, with a
 reviewed reason, if a real use case needs more."""
 
 
+def _is_int(value: object) -> bool:
+    """A REAL int: `bool` is an `int` subclass in Python, and `True == 1`
+    slips through every numeric comparison below unnoticed."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_whole_number(value: object) -> bool:
+    """A real int, OR a float with no fractional part (`30.0`).
+
+    The looser admission is deliberate and is NOT a weakening: `.
+    is_integer()` is False for NaN and for both infinities, so this
+    still closes the entire fail-open class the strict check closes. It
+    differs only in accepting a value that ALREADY WORKED.
+
+    That distinction matters because of where these fields are used.
+    `min_fold_days` and `min_trades_per_fold` are only ever COMPARED
+    (`folds.py`'s `fold_length_days < config.min_fold_days`,
+    `runner.py`'s trade-count floor), so a float behaved identically to
+    the equivalent int and an operator config carrying `"min_fold_days":
+    30.0` drove campaigns correctly. Such a config was then pinned
+    VERBATIM into the write-once `campaign_robustness_configs` row, and
+    that pin is deliberately non-amendable (`docs/NON-GOALS.md` entry
+    6): a resume drive must supply a config canonicalizing to the same
+    JSON. Had this admission tightened to int-only, no constructible
+    config could ever reproduce `30.0` again, the drive would be refused
+    at `_load_configs` before any recovery path, and the campaign would
+    be strandable for good -- the exact wedge class change
+    `orchestrator-walkforward-preflight` exists to prevent, introduced
+    by the fix meant to harden this module. Raised by one of two blind
+    judges; the live database happens to carry no such row, which makes
+    it a near miss rather than an averted outage.
+
+    `n_folds` deliberately does NOT get this treatment: it reaches
+    `range(config.n_folds)`, so a float there was ALWAYS a `TypeError`
+    and no working campaign can have been pinned with one. Strict `int`
+    strands nobody there.
+    """
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return True
+    return isinstance(value, float) and value.is_integer()
+
+
+def _is_float(value: object) -> bool:
+    """A real numeric, non-bool value. Ints are accepted for the fraction
+    fields -- `min_profitable_fold_fraction=1` is a legitimate "every
+    fold must be profitable"."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def _validate(config: WalkForwardConfig) -> None:
-    if not (2 <= config.n_folds <= MAX_N_FOLDS):
+    # TYPE FIRST, then range -- change `walkforward-config-nan-hardening`,
+    # completing Judgment Day Phase-9 audit item CF4, which applied this
+    # exact discipline to `rtb.sensitivity.config.SensitivityConfig` and
+    # `rtb.optimization.config.OptimizationConfig` and left this sibling
+    # out.
+    #
+    # The mechanism, because it decides which checks were already safe:
+    # EVERY comparison against NaN is False. So the `not (a <= x <= b)`
+    # form used by the range checks REJECTS a NaN (the inner test is
+    # False, `not` makes it True), while a bare `x < k` ACCEPTS one --
+    # `float('nan') < 1` is False. That is why `n_folds` and the two
+    # fraction fields were already NaN-safe and `min_fold_days` /
+    # `min_trades_per_fold` were not: not a difference in care, a
+    # difference in comparison shape. Measured before this change:
+    # `min_fold_days=nan` constructed fine and then made
+    # `generate_fold_windows()` emit INVERTED (`from_date > to_date`)
+    # windows instead of the documented `FoldWindowError`, and
+    # `min_trades_per_fold=nan` vacated the per-fold evidence floor
+    # (`0 < nan` is False, so no fold is ever rejected) -- fail-open.
+    #
+    # An explicit int/float type check subsumes the whole class rather
+    # than the two spellings of it: an `int` can never be NaN, a `bool`
+    # can never masquerade as `1`, and `n_folds=5.0` can no longer reach
+    # `range()` and surface as an UNTYPED `TypeError` far downstream,
+    # which this module's own docstring promises cannot happen.
+    if not _is_int(config.n_folds) or not (2 <= config.n_folds <= MAX_N_FOLDS):
         raise WalkForwardError(
-            f"WalkForwardConfig.n_folds must be within [2, {MAX_N_FOLDS}], "
+            f"WalkForwardConfig.n_folds must be an int within [2, {MAX_N_FOLDS}], "
             f"got {config.n_folds!r}"
         )
-    if config.min_fold_days < 1:
+    if not _is_whole_number(config.min_fold_days) or config.min_fold_days < 1:
         raise WalkForwardError(
-            f"WalkForwardConfig.min_fold_days must be >= 1, got {config.min_fold_days!r}"
+            "WalkForwardConfig.min_fold_days must be a whole number >= 1, got "
+            f"{config.min_fold_days!r}"
         )
-    if config.min_trades_per_fold < 1:
+    if not _is_whole_number(config.min_trades_per_fold) or config.min_trades_per_fold < 1:
         raise WalkForwardError(
-            "WalkForwardConfig.min_trades_per_fold must be >= 1, got "
+            "WalkForwardConfig.min_trades_per_fold must be a whole number >= 1, got "
             f"{config.min_trades_per_fold!r}"
         )
-    if not (0.0 < config.min_profitable_fold_fraction <= 1.0):
+    if not _is_float(config.min_profitable_fold_fraction) or not (
+        0.0 < config.min_profitable_fold_fraction <= 1.0
+    ):
         raise WalkForwardError(
-            "WalkForwardConfig.min_profitable_fold_fraction must be within (0, 1], "
-            f"got {config.min_profitable_fold_fraction!r}"
+            "WalkForwardConfig.min_profitable_fold_fraction must be a non-bool "
+            f"number within (0, 1], got {config.min_profitable_fold_fraction!r}"
         )
-    if not (0.0 < config.max_fold_profit_share <= 1.0):
+    if not _is_float(config.max_fold_profit_share) or not (
+        0.0 < config.max_fold_profit_share <= 1.0
+    ):
         raise WalkForwardError(
-            "WalkForwardConfig.max_fold_profit_share must be within (0, 1], "
-            f"got {config.max_fold_profit_share!r}"
+            "WalkForwardConfig.max_fold_profit_share must be a non-bool number "
+            f"within (0, 1], got {config.max_fold_profit_share!r}"
         )
 
 

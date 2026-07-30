@@ -138,3 +138,126 @@ class TestDefaults:
         config = WalkForwardConfig()
         with pytest.raises(Exception):  # noqa: B017 -- FrozenInstanceError, dataclass-generic
             config.n_folds = 10  # type: ignore[misc]
+
+
+class TestNonFiniteAndTypeHardening:
+    """Change `walkforward-config-nan-hardening`, completing Judgment Day
+    Phase-9 audit item CF4 -- which applied this exact discipline to
+    `SensitivityConfig` and `OptimizationConfig` and left this sibling
+    out.
+
+    The mechanism decides which fields were already safe, so it is worth
+    stating: EVERY comparison against NaN is False. The `not (a <= x <=
+    b)` form used by the range checks therefore REJECTS a NaN, while a
+    bare `x < k` ACCEPTS one. `n_folds` and the two fractions used the
+    first form and were safe; `min_fold_days` and `min_trades_per_fold`
+    used the second and were not. Not a difference in care -- a
+    difference in comparison shape.
+    """
+
+    @pytest.mark.parametrize(
+        "field", ["n_folds", "min_fold_days", "min_trades_per_fold"]
+    )
+    @pytest.mark.parametrize(
+        "value",
+        [
+            float("nan"),
+            float("inf"),
+            float("-inf"),
+            2.5,     # a float with a fractional part
+            True,    # bool is an int subclass, and True == 1
+            "5",
+        ],
+        ids=["nan", "inf", "-inf", "fractional", "bool", "str"],
+    )
+    def test_integer_fields_reject_non_whole_values(
+        self, field: str, value: object
+    ) -> None:
+        with pytest.raises(WalkForwardError, match=f"WalkForwardConfig.{field}"):
+            WalkForwardConfig(**{field: value})
+
+    def test_n_folds_alone_refuses_a_whole_float(self) -> None:
+        """`n_folds` is the one integer field that reaches
+        `range(config.n_folds)`, so a float there was ALWAYS a
+        `TypeError` downstream and no working campaign can have been
+        pinned with one. Strict `int` strands nobody."""
+        with pytest.raises(WalkForwardError, match="must be an int"):
+            WalkForwardConfig(n_folds=5.0)
+
+    @pytest.mark.parametrize("field", ["min_fold_days", "min_trades_per_fold"])
+    def test_comparison_only_fields_still_accept_a_whole_float(self, field: str) -> None:
+        """The compatibility half, raised by a blind judge and worth more
+        than the tidiness it costs.
+
+        These two fields are only ever COMPARED, so a config carrying
+        `"min_fold_days": 30.0` drove campaigns correctly before this
+        change -- and was pinned VERBATIM into the write-once
+        `campaign_robustness_configs` row, which `docs/NON-GOALS.md`
+        entry 6 makes non-amendable. Tightening to int-only would have
+        left no constructible config able to reproduce that JSON, so the
+        resume drive would be refused and the campaign stranded for
+        good: the exact wedge class `orchestrator-walkforward-preflight`
+        exists to prevent, reintroduced by the fix meant to harden this
+        module.
+
+        Accepting a whole float weakens nothing -- `.is_integer()` is
+        False for NaN and both infinities, so the fail-open class stays
+        closed."""
+        WalkForwardConfig(**{field: 30.0})
+
+    @pytest.mark.parametrize(
+        "field", ["min_profitable_fold_fraction", "max_fold_profit_share"]
+    )
+    @pytest.mark.parametrize(
+        "value", [float("nan"), True, "0.5"], ids=["nan", "bool", "str"]
+    )
+    def test_fraction_fields_reject_non_numeric_and_bool(
+        self, field: str, value: object
+    ) -> None:
+        with pytest.raises(WalkForwardError, match=f"WalkForwardConfig.{field}"):
+            WalkForwardConfig(**{field: value})
+
+    def test_a_nan_min_fold_days_no_longer_reaches_fold_generation(self) -> None:
+        """The consequence this closes, pinned rather than described.
+
+        Before the type check, `min_fold_days=nan` constructed cleanly
+        (`nan < 1` is False) and `generate_fold_windows()` then emitted
+        INVERTED windows -- `from_date > to_date` -- instead of the
+        documented `FoldWindowError`, dispatching them to real
+        `run_backtest()` calls. The config can no longer be built, so
+        the module docstring's promise (an invalid config "can never
+        reach `generate_fold_windows()`") now holds.
+        """
+        with pytest.raises(WalkForwardError):
+            WalkForwardConfig(n_folds=5, min_fold_days=float("nan"))
+
+    def test_a_nan_min_trades_per_fold_can_no_longer_vacate_the_evidence_floor(
+        self,
+    ) -> None:
+        """The other consequence: `0 < nan` is False, so a NaN threshold
+        made the per-fold evidence floor accept every fold -- fail-open,
+        and silent."""
+        with pytest.raises(WalkForwardError):
+            WalkForwardConfig(min_trades_per_fold=float("nan"))
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {},
+            {"n_folds": 2},
+            {"n_folds": MAX_N_FOLDS},
+            {"min_fold_days": 1},
+            {"min_trades_per_fold": 1},
+            {"min_fold_days": 365},
+            # An INT is legitimate for a fraction field: 1 means "every
+            # fold must be profitable". Rejecting it would be an outage,
+            # not caution.
+            {"min_profitable_fold_fraction": 1},
+            {"max_fold_profit_share": 1.0},
+        ],
+    )
+    def test_healthy_configs_are_still_accepted(self, kwargs: dict) -> None:
+        """The other half of a guard's contract. A refusal that fires on
+        valid input is an outage; these are the boundary values a real
+        caller uses."""
+        WalkForwardConfig(**kwargs)
