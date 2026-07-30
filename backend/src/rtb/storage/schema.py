@@ -2467,17 +2467,25 @@ _MIGRATION_023_DEALS_APPEND_ONLY = """
 -- a stated guarantee. That reasoning was right, and the policy has now
 -- been decided.
 --
--- The evidence that decided it: every System-B audit RECOMPUTES its
--- baseline from these rows. `analytics.baseline.
--- compare_run_to_active_baseline()` calls `compute_deal_analytics()`
--- over `DealRepository.list_for_backtest(active.backtest_id)` on each
--- run, deliberately NOT trusting a persisted snapshot so comparisons
--- always reflect current analytics logic. Nothing stopped those rows
--- from changing: `UPDATE deals SET profit = 0` and `DELETE FROM deals`
--- were both accepted, even through a connection this codebase opened.
--- So a single altered deal silently moves the reference every FUTURE
--- audit verdict is measured against, and the deviation it produces is
--- indistinguishable from a real one.
+-- The evidence that decided it: these rows are never read as a stored
+-- RESULT, they are RECOMPUTED into decision evidence, on both systems,
+-- every time. Three call sites, all through
+-- `DealRepository.list_for_backtest()`:
+--
+--   * System B, `analytics.baseline.compare_run_to_active_baseline()`
+--     runs `compute_deal_analytics()` over the active baseline's deals
+--     on each audit, deliberately NOT trusting a persisted snapshot so
+--     comparisons always reflect current analytics logic.
+--   * System A, `campaign.montecarlo_gate` and the Monte Carlo binding
+--     in `orchestrator.driver`, both feed the OOS run's deals through
+--     `extract_pnl_series()` into the robustness verdict.
+--
+-- Nothing stopped those rows from changing: `UPDATE deals SET
+-- profit = 0` and `DELETE FROM deals` were both accepted, even through
+-- a connection this codebase opened. So a single altered deal silently
+-- moves a reference that FUTURE verdicts are measured against, on
+-- either system, and the deviation it produces is indistinguishable
+-- from a real one.
 --
 -- WHAT THIS IS NOT. `audit_results.deals_sha256` does NOT cover this
 -- table. It hashes the LIVE MT5 window (`mt5client.history.get_deals()`
@@ -2486,7 +2494,8 @@ _MIGRATION_023_DEALS_APPEND_ONLY = """
 -- `deals`. Stated explicitly because an earlier draft of this very
 -- migration claimed the opposite, and a reader who believes it would
 -- expect tampering here to be detectable against a stored hash. It is
--- not; the recompute path above is the whole exposure.
+-- not: the recompute paths above are the exposure, and none of them
+-- compares against a stored digest.
 --
 -- WHY THIS BREAKS NOTHING. `deals` has exactly ONE writer anywhere
 -- under `backend/src/rtb`: the single `INSERT INTO deals` inside
@@ -2507,10 +2516,26 @@ _MIGRATION_023_DEALS_APPEND_ONLY = """
 -- The cascade is therefore unreachable, and this trigger never
 -- contends with it.
 --
--- `baselines` is deliberately still NOT constrained. It is empty, it
--- has no evidence hash depending on it, and approval provenance is
--- already protected elsewhere -- restricting it would be symmetry
--- rather than evidence.
+-- `baselines` is deliberately still NOT constrained, and the reason is
+-- NOT that it is safe. It carries the same class of exposure one hop
+-- up: `compare_run_to_active_baseline()` picks WHICH backtest to
+-- recompute from by reading the active `baselines` row, and
+-- `audit.identity.compute_audit_hash()` takes
+-- `active_baseline_identity = str(Baseline.backtest_id)` from it. So
+-- repointing a baseline moves the same reference this migration
+-- protects the deals of.
+--
+-- It is excluded because the SHAPE here does not fit, not because the
+-- risk is absent. `BaselineRepository.approve()` legitimately issues
+-- `UPDATE baselines SET approved = 0` to retire the previous baseline,
+-- so an append-only rule of the kind above would refuse a sanctioned
+-- write. Constraining `baselines` needs a COLUMN-SCOPED guard that
+-- permits the `approved` flip and freezes the rest -- a different
+-- design, and its own change. Recorded here so the gap reads as a
+-- deferral with a known shape rather than as a table nobody looked at.
+-- (At the time of this migration the table is also still empty, which
+-- is why it was not urgent; that is a statement about deployment
+-- state, not about the design.)
 
 CREATE TRIGGER deals_no_update BEFORE UPDATE ON deals
 BEGIN SELECT RAISE(ABORT, 'deals are append-only: UPDATE forbidden'); END;

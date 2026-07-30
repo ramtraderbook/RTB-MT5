@@ -2,16 +2,24 @@
 
 ## Intent
 
-Every System-B audit **recomputes** its baseline from these rows.
-`compare_run_to_active_baseline()` runs `compute_deal_analytics()` over
-`DealRepository.list_for_backtest(active.backtest_id)` on each run,
-deliberately not trusting a persisted snapshot so comparisons always
-reflect current analytics logic. Nothing stopped those rows from
-changing: `UPDATE deals SET profit = 0` and `DELETE FROM deals` were
-both accepted, including through a connection this codebase opened.
+These rows are never read as a stored *result*. They are **recomputed**
+into decision evidence, on both systems, every time — three call sites,
+all through `DealRepository.list_for_backtest()`:
 
-So one altered deal silently moves the reference every **future** audit
-verdict is measured against, and the deviation it produces is
+- **System B** — `compare_run_to_active_baseline()` runs
+  `compute_deal_analytics()` over the active baseline's deals on each
+  audit, deliberately not trusting a persisted snapshot so comparisons
+  always reflect current analytics logic.
+- **System A** — `campaign.montecarlo_gate` and the Monte Carlo binding
+  in `orchestrator.driver` both feed the OOS run's deals through
+  `extract_pnl_series()` into the robustness verdict.
+
+Nothing stopped those rows from changing: `UPDATE deals SET profit = 0`
+and `DELETE FROM deals` were both accepted, including through a
+connection this codebase opened.
+
+So one altered deal silently moves a reference **future** verdicts are
+measured against, on either system, and the deviation it produces is
 indistinguishable from a real one.
 
 Migration 023 adds three triggers: `deals_no_update`, `deals_no_delete`
@@ -54,10 +62,21 @@ so."
 
 That test did its job — it failed the moment 023 landed, and the
 maintainer decision it was waiting for is what unblocked this change.
-`baselines` stays untriggered and stays pinned in that same test,
-because the evidence that decided `deals` does not exist for it: no hash
-depends on it, and approval provenance is protected elsewhere.
-Constraining it would be symmetry rather than a reason.
+`baselines` stays untriggered and stays pinned in that same test — but
+**not because it is safe**, which is what an earlier draft of this
+proposal claimed. It carries the same exposure one hop up: the active
+`baselines` row decides *which* backtest gets recomputed, and
+`compute_audit_hash()` takes `active_baseline_identity =
+str(Baseline.backtest_id)` from it — a value that is not a persisted
+`audit_results` column, so it lives only inside the opaque hash.
+
+What excludes it is the **shape**, not the risk.
+`BaselineRepository.approve()` legitimately issues `UPDATE baselines SET
+approved = 0` to retire the previous baseline, so an append-only rule of
+the kind added here would refuse a sanctioned write. Constraining
+`baselines` needs a column-scoped guard that permits the `approved` flip
+and freezes the rest. That is a different design and its own change —
+see the follow-up.
 
 ## Why this breaks nothing
 

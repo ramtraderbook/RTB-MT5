@@ -571,11 +571,15 @@ class TestMigration021ScopeIsDocumentedNotAccidental:
     moves to `test_storage_schema_migration_023.py`, which asserts the
     triggers positively.
 
-    `baselines` stays untriggered, and stays HERE, because that evidence
-    does not exist for it: nothing recomputes a verdict from its rows,
-    and approval provenance is protected elsewhere. Constraining it
-    would be symmetry with `deals` rather than a reason of its own --
-    which is exactly the reasoning this class exists to keep explicit.
+    `baselines` stays untriggered and stays HERE -- but NOT because it
+    is safe. It carries the same exposure one hop up: the active
+    `baselines` row decides WHICH backtest gets recomputed, and
+    `compute_audit_hash()` reads `Baseline.backtest_id` from it. What
+    excludes it is the SHAPE: `BaselineRepository.approve()`
+    legitimately runs `UPDATE baselines SET approved = 0`, so an
+    append-only rule would refuse a sanctioned write. It needs a
+    column-scoped guard permitting the `approved` flip -- a separate
+    design and its own change, not an omission.
     """
 
     def test_baselines_remains_untriggered(self, tmp_path: Path) -> None:

@@ -68,7 +68,7 @@ _PRIOR_GOLDENS: dict[int, str] = {
 }
 
 _MIGRATION_023_GOLDEN_SHA256 = (
-    "6ccd31d65658b371f02ea07cd54d6ee6feaf46e8971947f40f32e8b52d67e37c"
+    "f9bd97a0ef4090d7d645e902a6fa17636e24f40f5aa881d2c23af85be3a29866"
 )
 
 _TRIGGERS = (
@@ -323,13 +323,17 @@ class TestCascadeIsUnreachable:
 
     The message match is what makes the pin real, and it is not
     decoration. Both triggers raise `sqlite3.IntegrityError`, and both
-    leave the rows intact. If `backtests_no_delete` were dropped, the
-    DELETE would cascade into `deals`, `deals_no_delete` would abort it
-    with the SAME exception type, and a bare `pytest.raises` plus a row
-    count would still pass -- pinning nothing while claiming to pin the
-    ordering. Matching on the `backtests` message is the only thing here
-    that distinguishes "the parent DELETE never started" from "the
-    cascade was caught downstream".
+    leave the rows intact, so a bare `pytest.raises` plus a row count
+    would pin nothing while claiming to pin the ordering. Matching on
+    the `backtests` message is the only thing that distinguishes "the
+    parent DELETE never started" from "the cascade was caught
+    downstream".
+
+    That counterfactual is EXECUTED below rather than asserted --
+    `test_dropping_the_parent_guard_is_caught_downstream` actually drops
+    `backtests_no_delete` and shows which guard speaks. It was written
+    because a reviewer argued the opposite behaviour from documented
+    PRAGMA semantics, and prose cannot settle that.
     """
 
     def test_parent_delete_is_refused_before_any_cascade(self, tmp_path: Path) -> None:
@@ -340,6 +344,44 @@ class TestCascadeIsUnreachable:
             with pytest.raises(sqlite3.IntegrityError, match="backtests is write-once"):
                 conn.execute("DELETE FROM backtests WHERE id = 1")
             conn.rollback()
+            assert conn.execute("SELECT COUNT(*) FROM deals").fetchone()[0] == 1
+        finally:
+            conn.close()
+
+    def test_dropping_the_parent_guard_is_caught_downstream(
+        self, tmp_path: Path
+    ) -> None:
+        """Executes the counterfactual the class docstring rests on.
+
+        Drops `backtests_no_delete` on a throwaway database and shows
+        that the cascade then reaches `deals_no_delete`, raising the
+        SAME `sqlite3.IntegrityError` -- which is exactly why the test
+        above must match on the message.
+
+        It also pins a SQLite behaviour this codebase depends on and
+        does NOT get for free. An FK `ON DELETE CASCADE` action DOES
+        fire the child's BEFORE DELETE trigger with
+        `recursive_triggers` OFF. That is the opposite of `INSERT OR
+        REPLACE`, whose implicit conflict-resolution DELETE does NOT
+        fire BEFORE DELETE triggers under the same PRAGMA -- the very
+        bypass migrations 021 and 022 exist to close. Two
+        implicit deletes, two different answers, one PRAGMA: reasoning
+        by analogy from one to the other gives the wrong result, so this
+        asserts the FK case instead of inferring it.
+        """
+        conn = _raw_connect(tmp_path / "counterfactual.db", target_version=23)
+        try:
+            conn.execute("PRAGMA foreign_keys = ON")
+            assert conn.execute("PRAGMA recursive_triggers").fetchone()[0] == 0
+            _seed(conn)
+            conn.execute("DROP TRIGGER backtests_no_delete")
+
+            with pytest.raises(sqlite3.IntegrityError, match="deals are append-only"):
+                conn.execute("DELETE FROM backtests WHERE id = 1")
+            conn.rollback()
+
+            # The rows survive either way -- which is precisely why a
+            # row-count assertion cannot tell the two guards apart.
             assert conn.execute("SELECT COUNT(*) FROM deals").fetchone()[0] == 1
         finally:
             conn.close()
