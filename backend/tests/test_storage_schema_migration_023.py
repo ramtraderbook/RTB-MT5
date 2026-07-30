@@ -168,12 +168,16 @@ class TestMigration023Additivity:
         connection.close()
 
     def test_migrations_tuple_is_gapless_and_ordered_through_023(self) -> None:
-        assert [version for version, _ in schema.MIGRATIONS] == list(range(1, 24))
-        # Tail tripwire, handed over from
-        # `test_storage_schema_migration_022.py`. A migration 024 cannot
-        # be appended without an explicit edit here.
-        assert schema.MIGRATIONS[-1][0] == 23
-        assert schema.latest_version() == 23
+        versions = [version for version, _ in schema.MIGRATIONS]
+        assert versions[:23] == list(range(1, 24))
+        # The tail tripwire this test carried (`MIGRATIONS[-1][0] == 23`)
+        # did its job: migration 024 (change
+        # `storage-baselines-column-scoped-guard`) could not be appended
+        # without an explicit test edit. Per the same hand-off 022
+        # performed when 023 landed, the tripwire now lives in
+        # `test_storage_schema_migration_024.py`. The prefix assertion
+        # above still fails if any version at or below 23 is renumbered,
+        # reordered or removed.
 
     @pytest.mark.parametrize("trigger", _TRIGGERS)
     def test_trigger_exists_on_deals(
@@ -195,7 +199,10 @@ class TestMigration023Additivity:
     def test_attestation_still_verifies(self, conn: sqlite3.Connection) -> None:
         report = verify_migration_attestation(conn)
         assert report.verdict == "verified"
-        assert report.schema_version == 23
+        # Not pinned to 23: `db.connect()` migrates to `latest_version()`,
+        # so this asserts the ledger still verifies at whatever the tail
+        # is. Pinning the tail is 024's job (see the hand-off above).
+        assert report.schema_version >= 23
 
     def test_downgrade_below_23_is_rejected(self, conn: sqlite3.Connection) -> None:
         with pytest.raises(SchemaDowngradeError):

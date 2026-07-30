@@ -561,9 +561,21 @@ Migration 023 (change `storage-deals-append-only`) settles the `deals`
 half of that in the affirmative, so the paragraph above now describes
 021/022's scope at the time, not the current schema. `deals` carries
 `deals_no_update`, `deals_no_delete` and `deals_no_reinsert_existing`
-from 023 onward. `baselines` remains unconstrained, and remains pinned
-in that same 021 test, because the evidence that decided `deals` does
-not exist for it.
+from 023 onward.
+
+Migration 024 (change `storage-baselines-column-scoped-guard`) settles
+the other half. 023's own text said `baselines` was excluded because
+the SHAPE of an append-only rule did not fit it -- `approve()`
+legitimately runs `UPDATE baselines SET approved = 0` -- and NOT because
+the table was safe. That reasoning held; what resolved it was measuring
+the legitimate surface. Across production AND tests there is exactly
+ONE `UPDATE baselines` statement and ZERO deletes, and promotion is
+always a fresh INSERT rather than an UPDATE, so the entire sanctioned
+mutation surface is a single transition: `approved` 1 -> 0 with every
+other column unchanged. 024 permits exactly that and refuses everything
+else. Both deferred tables are therefore now decided, and 023's
+statement that `baselines` "is deliberately still NOT constrained"
+describes 023's scope at the time, not the current schema.
 
 A correction that belongs HERE rather than in 023's own text, because
 this docstring is the only editable surface once a migration is
@@ -2555,6 +2567,97 @@ BEGIN
 END;
 """
 
+_MIGRATION_024_BASELINES_COLUMN_SCOPED = """
+-- RAISE() messages in this migration must be a single string literal,
+-- never a `||`-concatenated expression -- see migration 018's comment.
+--
+-- Change `storage-baselines-column-scoped-guard`: additive on top of
+-- 001-023. CREATE TRIGGER only, names unused by any earlier migration.
+--
+-- WHY 021, 022 AND 023 ALL LEFT THIS TABLE ALONE, AND WHY THAT ENDS
+-- HERE. Each of those changes recorded `baselines` as out of scope, and
+-- 023 stated the reason precisely: NOT that the table is safe, but that
+-- the SHAPE of an append-only rule does not fit it. That was correct.
+-- `BaselineRepository.approve()` legitimately issues
+-- `UPDATE baselines SET approved = 0` to retire the previous baseline,
+-- so a blanket `*_no_update` trigger would refuse a sanctioned write.
+--
+-- What changed is not the risk, it is the measurement of the legitimate
+-- surface. Across the whole repository -- production AND tests -- there
+-- is exactly ONE `UPDATE baselines` statement and ZERO
+-- `DELETE FROM baselines`. Promotion is never an UPDATE: `approve()`
+-- demotes the incumbent and then INSERTs the new row as `approved = 1`,
+-- both inside one transaction. So the entire legitimate mutation
+-- surface of this table is a single transition, `approved` 1 -> 0, with
+-- every other column untouched. A rule that permits exactly that and
+-- nothing else is therefore expressible, which is what "the shape does
+-- not fit" was waiting on.
+--
+-- WHAT IS AT STAKE. The active `baselines` row decides WHICH backtest
+-- an audit recomputes from -- `analytics.baseline.
+-- compare_run_to_active_baseline()` resolves the active row, then runs
+-- `compute_deal_analytics()` over that backtest's deals. And
+-- `audit.identity.compute_audit_hash()` takes
+-- `active_baseline_identity = str(Baseline.backtest_id)` from the same
+-- row. That value is NOT a persisted `audit_results` column: it exists
+-- only inside the opaque hash, so a repointed baseline leaves no
+-- readable trace in the audit record it changed. Migration 023 froze
+-- the deals an audit recomputes; this freezes WHICH deals it recomputes.
+--
+-- WHY `analytics_json` IS FROZEN TOO, THOUGH NOTHING READS IT FOR THE
+-- VERDICT. The comparison recomputes from `deals` rather than trusting
+-- this column, so freezing it closes no verdict path today. It is
+-- frozen because a mutable column that LOOKS like the stored evidence
+-- invites exactly the mistaken belief that cost this program a
+-- Judgment Day round on migration 023 -- there, a reader would have
+-- concluded tampering was detectable against a stored hash when it was
+-- not. The sanctioned writer never updates this column, so freezing it
+-- costs nothing and removes the ambiguity.
+
+CREATE TRIGGER baselines_no_delete BEFORE DELETE ON baselines
+BEGIN SELECT RAISE(ABORT, 'baselines are write-once: DELETE forbidden'); END;
+
+-- The ONLY sanctioned UPDATE. Every column is NOT NULL (and `id` is the
+-- rowid alias), so each comparison below is a plain equality with no
+-- three-valued-logic trap: there is no NULL that could make the WHEN
+-- clause neither true nor false and let an edit through.
+CREATE TRIGGER baselines_update_only_demotes
+BEFORE UPDATE ON baselines
+WHEN NOT (
+    OLD.approved = 1
+    AND NEW.approved = 0
+    AND NEW.id = OLD.id
+    AND NEW.strategy_id = OLD.strategy_id
+    AND NEW.backtest_id = OLD.backtest_id
+    AND NEW.analytics_json = OLD.analytics_json
+    AND NEW.created_at_utc = OLD.created_at_utc
+)
+BEGIN
+    SELECT RAISE(ABORT,
+        'baselines accept only the demote: approved 1 -> 0, all else unchanged');
+END;
+
+-- Both conflict targets an INSERT OR REPLACE can hit: the rowid alias
+-- `id`, and the PARTIAL unique index
+-- `idx_baselines_one_active_per_strategy ON baselines (strategy_id)
+-- WHERE approved = 1` -- which is why the second arm tests BOTH sides'
+-- `approved`, not just the strategy. `approve()` demotes the incumbent
+-- BEFORE inserting, so no active row exists for that lineage at insert
+-- time and this arm never fires on the sanctioned path. Both writers
+-- omit `id`, so `NEW.id` is NULL and the rowid arm cannot fire either.
+CREATE TRIGGER baselines_no_reinsert_existing
+BEFORE INSERT ON baselines
+WHEN EXISTS (
+    SELECT 1 FROM baselines
+    WHERE id = NEW.id
+       OR (strategy_id = NEW.strategy_id AND approved = 1 AND NEW.approved = 1)
+)
+BEGIN
+    SELECT RAISE(ABORT,
+        'baselines are write-once: a row with this identity already exists');
+END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -2579,6 +2682,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (21, _MIGRATION_021_WRITE_ONCE_REINSERT_GUARDS),
     (22, _MIGRATION_022_ROWID_REINSERT_GUARDS),
     (23, _MIGRATION_023_DEALS_APPEND_ONLY),
+    (24, _MIGRATION_024_BASELINES_COLUMN_SCOPED),
 )
 
 
