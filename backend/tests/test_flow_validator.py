@@ -724,7 +724,7 @@ class TestConditionToleranceCeiling:
         design = _design_with_acceptance_examples((example,), schema_version=2)
         assert validate_strategy_design_for_registration(design) is None
 
-    def test_zero_centered_scale_ceiling_is_flat_point_one(self) -> None:
+    def test_zero_centered_scale_ceiling_is_point_one_near_zero(self) -> None:
         example = AcceptanceExample(
             example_id="ex1",
             given="g",

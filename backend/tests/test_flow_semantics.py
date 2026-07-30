@@ -15,6 +15,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from rtb.flow.diagnostics import (
     SignalDecision,
     SignalEvalRecord,
@@ -1755,3 +1757,156 @@ class TestNoNewRefutedMonotonicity:
 
         assert evaluation.example_verdicts["ex1"] is ExampleVerdict.NOT_OBSERVED
         assert evaluation.outcome is SemanticOutcome.INCONCLUSIVE
+
+
+class TestZeroCenteredCeilingIsMagnitudeAware:
+    """Change `flow-zero-centered-magnitude-aware`.
+
+    `zero_centered` used to return a FLAT ceiling that never consulted
+    the reading -- the only branch of
+    `_explicit_condition_tolerance_ceiling()` that did not -- which is
+    verbatim the property that retired `_INDICATOR_SCALE_CEILING` as
+    escalated finding P0-1.
+
+    The constant itself was never wrong; its SCOPE was. It is justified
+    for the near-zero regime, where proportionality has nothing to be
+    proportional to, and was applied at every magnitude. A reading of
+    30.0 is not near zero and admits proportional tolerance exactly as a
+    price of 30.0 does.
+
+    Note why the pre-existing tests did not catch this, because the
+    obvious explanation is wrong: a pre-existing cross-module sweep DOES
+    exercise `zero_centered` at 0.5, 27.0, 70.0 and beyond. It is blind
+    for a different reason -- it asserts only that `validator` and
+    `semantics` AGREE WITH EACH OTHER, and two mirrored copies of a
+    wrong ceiling agree perfectly. The only pre-existing tests asserting
+    a ceiling VALUE use a reading of `0.0`, inside the near-zero regime
+    where old and new are identical.
+
+    A test can sweep exactly the right inputs and still catch nothing,
+    if the property it asserts is symmetry between two implementations
+    rather than correctness of either.
+    """
+
+    @pytest.mark.parametrize(
+        "reading", [0.001, 0.01, 0.5, 1.0, 30.0, 70.0, 100.0, 500.0, -0.5, -30.0]
+    )
+    def test_away_from_zero_it_equals_failing_closed(self, reading: float) -> None:
+        """The correction. Declaring the scale must not buy a wider
+        window than declaring nothing at all."""
+        declared = _explicit_condition_tolerance_ceiling(
+            reading, scale=ConditionScale.ZERO_CENTERED
+        )
+        fail_closed = _explicit_condition_tolerance_ceiling(reading, scale=None)
+        assert declared == fail_closed
+
+    @pytest.mark.parametrize("reading", [0.0, 1e-6, 5e-4, -5e-4])
+    def test_near_zero_the_regime_it_exists_for_is_untouched(
+        self, reading: float
+    ) -> None:
+        """The other half: the change must not tighten the case
+        `zero_centered` was introduced to serve. Near zero the declared
+        and undeclared ceilings were ALREADY the same number, and still
+        are."""
+        assert _explicit_condition_tolerance_ceiling(
+            reading, scale=ConditionScale.ZERO_CENTERED
+        ) == pytest.approx(0.1)
+
+    @pytest.mark.parametrize(
+        "reading", [0.0, 1e-4, 0.001, 0.01, 0.5, 1.0, 30.0, 100.0, 500.0, 60000.0]
+    )
+    def test_it_is_never_looser_than_failing_closed(self, reading: float) -> None:
+        """The safety property `indicator`'s demotion established, now
+        pinned for `zero_centered` too: a DECLARATION may never buy more
+        tolerance than declaring nothing. Before this change it bought
+        up to 5000x more."""
+        declared = _explicit_condition_tolerance_ceiling(
+            reading, scale=ConditionScale.ZERO_CENTERED
+        )
+        fail_closed = _explicit_condition_tolerance_ceiling(reading, scale=None)
+        assert declared <= fail_closed
+
+    def test_the_specific_gap_that_was_reported(self) -> None:
+        """The measured defect, pinned as a regression guard with its
+        real numbers rather than described.
+
+        A `macd` reading declared at 0.01 used to buy a 0.1 window --
+        matching actual readings from 0.41 to 0.59 for an example
+        claiming 0.5, and at FX MACD-line scale (0.0004) accepting a
+        SIGN FLIP. It now buys 2e-05, which is what declaring nothing
+        always bought."""
+        assert _explicit_condition_tolerance_ceiling(
+            0.01, scale=ConditionScale.ZERO_CENTERED
+        ) == pytest.approx(2e-05)
+        assert _explicit_condition_tolerance_ceiling(
+            0.5, scale=ConditionScale.ZERO_CENTERED
+        ) == pytest.approx(0.001)
+
+    def test_the_two_modules_still_agree_exactly(self) -> None:
+        """`rtb.flow.validator` mirrors this ceiling and the two must
+        stay numerically identical -- registration admits on the
+        validator's copy and verification evaluates on this one, so a
+        divergence would admit a design that then cannot verify."""
+        from rtb.flow import validator as validator_module
+
+        for reading in (0.0, 1e-4, 0.001, 0.01, 0.5, 1.0, 30.0, 500.0, -30.0):
+            assert _explicit_condition_tolerance_ceiling(
+                reading, scale=ConditionScale.ZERO_CENTERED
+            ) == validator_module._explicit_condition_tolerance_ceiling(
+                reading, scale=ConditionScale.ZERO_CENTERED
+            )
+
+    @pytest.mark.parametrize("reading", [70.0, 100.0, 500.0, 60000.0, -100.0])
+    @pytest.mark.parametrize("stored_tolerance", [1e-4, 0.001, 0.05, 0.1])
+    def test_a_gate_admitted_design_never_widens_even_where_the_ceiling_rose(
+        self, reading: float, stored_tolerance: float
+    ) -> None:
+        """The read-back lemma, pinned because the obvious argument for
+        it is WRONG and a blind judge caught that.
+
+        This change is NOT a uniformly tightening clamp. Above roughly
+        |reading| = 50 the new ceiling is WIDER than the old flat 0.1 --
+        at 500.0 it is 1.0, ten times wider. So the monotonicity
+        contract pinned elsewhere (a stricter clamp may reach
+        `NOT_OBSERVED` but never `REFUTED`) does not cover this change's
+        shape by itself, and citing it alone would have been a proof of
+        the right conclusion by the wrong reasoning.
+
+        What actually holds is narrower and depends on the ADMISSION
+        GATE: the pre-change registration check refused any
+        `zero_centered` tolerance above 0.1, so every STORED design has
+        `explicit <= 0.1`. The effective tolerance is
+        `min(explicit, ceiling)`, and wherever the new ceiling rose it
+        rose to at least 0.1 -- so the `min` still selects `explicit`
+        and the effective window is byte-identical to what it was.
+        Widening is only reachable by a caller that bypassed the gate,
+        which `_condition_matches` itself documents as possible and
+        which no production path does.
+
+        This test pins that lemma directly instead of leaving it as
+        prose in a proposal."""
+        old_ceiling = 0.1
+        new_ceiling = _explicit_condition_tolerance_ceiling(
+            reading, scale=ConditionScale.ZERO_CENTERED
+        )
+        old_effective = min(stored_tolerance, old_ceiling)
+        new_effective = min(stored_tolerance, new_ceiling)
+
+        assert new_effective <= old_effective
+        # Stronger, and the point of the lemma: in the widened region the
+        # effective window does not merely fail to widen, it is exactly
+        # unchanged.
+        if new_ceiling >= old_ceiling:
+            assert new_effective == old_effective
+
+    def test_the_ceiling_genuinely_rises_above_the_old_flat_value(self) -> None:
+        """Guards the test above from becoming vacuous. If the ceiling
+        never exceeded 0.1 the lemma would be trivially true and would
+        stop testing anything; this pins that the widened region really
+        exists, which is exactly why the lemma is needed."""
+        assert (
+            _explicit_condition_tolerance_ceiling(
+                500.0, scale=ConditionScale.ZERO_CENTERED
+            )
+            > 0.1
+        )
