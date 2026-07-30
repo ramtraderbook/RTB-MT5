@@ -74,7 +74,12 @@ its bare `KeyError` into an operator-facing exit) and its owning campaign
 (read-only); (6) validating the candidate's persisted entry state against
 the driver's own supported entry-state contract; (7) canonicalizing and
 verify-comparing the supplied `--config` file against the campaign's
-already-persisted canonical robustness config, if one exists; (8)
+already-persisted canonical robustness config, if one exists, AND
+preflighting that config's buildable structures via
+`driver.verify_robustness_config_usable()` — the `optimization` and
+`sensitivity` grids against this candidate's own effective params, and
+the `walk_forward` fold geometry against the campaign's own immutable
+dates; (8)
 composing `CandidateArtifacts`, whose artifact-existence preflight is a
 pure `is_file()` check, and `CampaignUsage`, whose elapsed-runtime
 derivation is a pure clock comparison — both can REFUSE and both are
@@ -469,3 +474,69 @@ test's scan-target list.
 - GIVEN `backend/tests/test_permissions.py::TestNoTradeCapabilityExists` runs its whole-tree `rglob` scan
 - WHEN `backend/src/rtb/orchestrator/__main__.py` exists in the tree
 - THEN the scan includes it automatically and asserts it contains no forbidden trade/order-mutation symbol
+
+### Requirement: Fold Geometry Is Preflighted Before the Campaign Config Is Pinned
+
+`driver.verify_robustness_config_usable()` — the one predicate both
+`run_candidate_pipeline()` and this launcher apply before the campaign's
+write-once canonical robustness config is pinned — MUST refuse a drive
+whose `walk_forward` config cannot build fold windows for the campaign's
+own in-sample range, in addition to the `optimization` and `sensitivity`
+grid sections it already checks.
+
+The check MUST call `generate_fold_windows()` itself, with the same
+arguments the walk-forward step uses (`campaign.train_start_utc`,
+`campaign.oos_start_utc`, `configs.walk_forward`), rather than
+re-implementing its conditions, so the preflight cannot drift out of
+agreement with the step it guards.
+
+Unlike the two grid sections, this check takes NO candidate-specific
+input: fold geometry is a pure function of the campaign's own immutable
+dates and the config. A campaign that passes it therefore passes it for
+every candidate it will ever drive, and this section carries none of the
+campaign-wide-vs-candidate-specific residual the grid sections disclose.
+
+This section MUST be gated on entry states that still have to traverse
+`OUT_OF_SAMPLE_PASSED -> WALK_FORWARD_PASSED`, and MUST NOT be applied
+to a candidate resuming AT `WALK_FORWARD_PASSED` or later: such a
+candidate will never build fold windows again, so refusing its drive
+over a geometry it will never consult would be an outage rather than a
+guard.
+
+The `walk_forward` addition matters most to the refusal-ordering rule
+above because its failure, left unchecked, lands AFTER the campaign's
+single write-once out-of-sample look is spent — the one wedge that
+cannot be escaped even by abandoning the candidate.
+
+#### Scenario: an unbuildable fold geometry is refused before any write
+
+- GIVEN a campaign whose in-sample range is 90 days
+- AND the shipped default `WalkForwardConfig` (`n_folds=5`, `min_fold_days=30`, which needs 150 days)
+- AND a candidate at `BACKTESTED`
+- WHEN the drive is attempted
+- THEN it is refused with `UnusableRobustnessConfigError` naming the `walk_forward` section
+- AND no backtest is dispatched
+- AND no `campaign_robustness_configs` row is pinned
+- AND the candidate's state is unchanged, so a corrected config can still drive this campaign
+
+#### Scenario: a buildable fold geometry is not refused
+
+- GIVEN the same campaign and candidate
+- AND a `walk_forward` config whose folds fit the campaign's in-sample range
+- WHEN the predicate is applied
+- THEN it does not refuse
+
+#### Scenario: a candidate already past the walk-forward edge is not refused
+
+- GIVEN a candidate at `WALK_FORWARD_PASSED`
+- AND a `walk_forward` config that cannot build fold windows for its campaign
+- WHEN the predicate is applied
+- THEN it does not refuse, because that candidate will never build fold windows again
+
+#### Scenario: an unbuildable fold geometry is refused with no magic number allocated
+
+- GIVEN a first drive whose `--config` declares a `walk_forward` section that cannot build fold windows for the campaign's in-sample range
+- WHEN the launcher runs
+- THEN it exits in the REFUSED class
+- AND no magic number has been registered
+- AND no `campaign_robustness_configs` row exists for that campaign

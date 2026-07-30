@@ -118,7 +118,9 @@ A blessed genesis MUST excuse only the SPECIFIC deviation recorded when it was a
 
 ### Requirement: Ledger Rows Are Write-Once
 
-`schema_migrations` rows MUST be protected by a write-once trigger, per the project's existing write-once convention, so no row can be updated or deleted after insertion.
+`schema_migrations` rows MUST be protected such that no committed row can be updated, deleted, **or overwritten by re-inserting its own identity**, and this protection MUST hold irrespective of the connection's `recursive_triggers` setting.
+
+A `BEFORE UPDATE` + `BEFORE DELETE` trigger pair alone does NOT satisfy this requirement. `INSERT OR REPLACE` is DELETE+INSERT, and with `recursive_triggers` OFF — SQLite's default, and therefore the setting of every connection this codebase did not open — REPLACE's internal conflict-resolution DELETE does not fire `BEFORE DELETE` triggers. A `BEFORE INSERT ... WHEN EXISTS` guard is therefore REQUIRED as well: it fires while the prior row is still present, before REPLACE's DELETE, and so does not depend on the PRAGMA.
 
 #### Scenario: update attempt is refused
 
@@ -131,6 +133,130 @@ A blessed genesis MUST excuse only the SPECIFIC deviation recorded when it was a
 - GIVEN a `schema_migrations` row already committed
 - WHEN a `DELETE` targeting that row is attempted
 - THEN it is refused and the row remains
+
+#### Scenario: re-inserting a committed version is refused on a default connection
+
+- GIVEN a `schema_migrations` row already committed for version N
+- AND a raw connection whose `recursive_triggers` is at SQLite's default (OFF)
+- WHEN an `INSERT OR REPLACE` supplying version N is attempted
+- THEN it is refused with an explicit `RAISE(...)` message naming the write-once violation
+- AND that row's `script_sha256` and `schema_sha256` are unchanged
+
+#### Scenario: verification still reports verified after the guard is added
+
+- GIVEN a database migrated to the version that adds the guard
+- WHEN `verify_migration_attestation()` is called
+- THEN it returns `verified`, and the guard's own migration appears in the ledger as `executed` with its true script hash
+
+### Requirement: Every Self-Declared Write-Once Table Resists Identity Re-Insertion
+
+Every table this schema declares write-once or append-only MUST carry a `BEFORE INSERT` guard refusing an insert whose identity already exists, in addition to any `BEFORE UPDATE` / `BEFORE DELETE` triggers. The guard MUST cover the table's primary key **and every UNIQUE constraint**, because `INSERT OR REPLACE` overwrites on any uniqueness conflict — a guard covering only the primary key leaves the bypass open through the other constraints.
+
+The primary-key arm MUST test the table's REAL `INTEGER PRIMARY KEY` column, which is not always named `id` — `schema_migrations`' rowid alias is `version`. A guard that covers only a DOMAIN key (for example `(campaign_id, symbol)`) does NOT satisfy this requirement: an `INSERT OR REPLACE` supplying an existing rowid under a fresh domain key passes such a guard, collides on the primary key instead, and silently destroys the occupying row.
+
+An automated structural check MUST derive each table's primary-key column from the schema and assert the arm is present, so the set of guarded tables cannot drift as tables are added.
+
+**`deals` is within this requirement's scope.** It is append-only: no `UPDATE`, no `DELETE`, and no re-insertion of an existing identity, where identity means the rowid alias `id` **or** the `UNIQUE (backtest_id, seq)` pair.
+
+#### Scenario: a forged evidence row is refused
+
+- GIVEN a committed `backtests` row
+- AND a raw connection with `recursive_triggers` at its default (OFF)
+- WHEN an `INSERT OR REPLACE` re-supplies that row's `id` or its `run_hash` with a different `total_net_profit`
+- THEN it is refused and the stored metrics are unchanged
+
+#### Scenario: a UNIQUE constraint other than the primary key is also covered
+
+- GIVEN a committed `strategies` row
+- WHEN an `INSERT OR REPLACE` conflicts on `(strategy_id, version)` or on `magic_number` rather than on `id`
+- THEN it is refused
+
+#### Scenario: the append-only audit trail cannot be rewritten
+
+- GIVEN a committed `transition_log` row recording a state transition
+- WHEN an `INSERT OR REPLACE` re-supplies that row's `id` with a different `to_state`
+- THEN it is refused and the recorded transition is unchanged
+
+#### Scenario: a rowid collision under a fresh domain key is refused
+
+- GIVEN a committed row in a table whose existing guard tests only a domain key
+- AND a raw connection with `recursive_triggers` at its default (OFF)
+- WHEN an `INSERT OR REPLACE` supplies that row's rowid with a DIFFERENT domain key
+- THEN it is refused and the committed row is unchanged
+
+#### Scenario: the domain-key guard still owns its own invariant
+
+- GIVEN a committed row
+- WHEN a plain `INSERT` duplicates its domain key
+- THEN it is refused by the pre-existing domain-key guard, with that guard's own message
+
+#### Scenario: the guarded set cannot drift
+
+- GIVEN the schema at its latest version
+- WHEN every table carrying a `BEFORE INSERT` guard is enumerated
+- THEN each one's guard tests that table's own `INTEGER PRIMARY KEY` column, whatever it is named
+
+#### Scenario: an updated deal is refused
+
+- GIVEN a committed `deals` row
+- AND a raw connection with `recursive_triggers` at SQLite's default (OFF)
+- WHEN an `UPDATE` alters any of its columns
+- THEN it is refused with an explicit `RAISE(...)` message and the row is unchanged
+
+#### Scenario: a deleted deal is refused
+
+- GIVEN a committed `deals` row
+- WHEN a `DELETE` targeting it is attempted
+- THEN it is refused and the row remains
+
+#### Scenario: both of the deals conflict targets are covered
+
+- GIVEN a committed `deals` row
+- WHEN an `INSERT OR REPLACE` conflicts on its rowid `id` under a DIFFERENT `(backtest_id, seq)`
+- OR conflicts on its `(backtest_id, seq)` with the `id` column omitted
+- THEN each is refused, and the committed row is unchanged in both cases
+
+#### Scenario: the foreign-key cascade never reaches the deals guard
+
+- GIVEN `deals.backtest_id` REFERENCES `backtests (id) ON DELETE CASCADE`
+- AND `foreign_keys` is ON
+- WHEN a `DELETE FROM backtests` targeting the parent row is attempted
+- THEN it is refused by the parent's own write-once guard before any cascade begins
+- AND that ordering is asserted by matching the PARENT's refusal message, since both guards raise the same exception type and leave the rows intact
+
+#### Scenario: legitimate appends are unaffected
+
+- GIVEN any table within this requirement's scope
+- WHEN a row is inserted the way production inserts it — a plain `INSERT INTO` that omits the rowid, carrying a fresh identity
+- THEN the insert succeeds
+- AND for `deals`, a row reusing `seq` under a DIFFERENT `backtest_id` also succeeds, because the UNIQUE constraint is the PAIR
+
+#### Scenario: a duplicate plain insert still raises the same class of error
+
+- GIVEN a committed row
+- WHEN a plain `INSERT INTO` duplicates a UNIQUE constraint
+- THEN an integrity error is raised, as it was before the guard existed
+- AND callers that classify such a race by re-reading, rather than by matching the message text, behave identically
+
+### Requirement: Deliberate Exclusions Are Recorded With Their Actual Reason
+
+A table left outside the write-once/append-only scope MUST have its exclusion recorded together with the reason it is excluded, and that reason MUST be the true one. An exclusion justified by an absent risk, when the risk is in fact present, is worse than no record: it tells a future reader the table was assessed and found safe.
+
+`baselines` is excluded. The reason is NOT that it is safe — the active `baselines` row decides WHICH backtest gets recomputed, and `compute_audit_hash()` reads `Baseline.backtest_id` from it, a value that is not a persisted `audit_results` column and so exists only inside the opaque hash. Repointing a baseline therefore moves the same reference this requirement protects the deals of.
+
+`baselines` is excluded because the SHAPE of the guard does not fit: `BaselineRepository.approve()` legitimately issues `UPDATE baselines SET approved = 0` to retire the previous baseline, so an append-only rule would refuse a sanctioned write. Constraining it requires a column-scoped guard that permits the `approved` flip and freezes the rest — a separate design.
+
+#### Scenario: the exclusion is recorded where the decision is enforced
+
+- GIVEN `baselines` carries no write-once triggers
+- WHEN a reader asks why
+- THEN the schema and its tests state the shape mismatch and the sanctioned `approved` UPDATE, not an absence of risk
+
+#### Scenario: the exclusion is pinned, not merely written down
+
+- GIVEN a test asserting `baselines` carries no triggers
+- WHEN a future change constrains it
+- THEN that test fails, forcing the recorded reason to be revisited rather than silently outdated
 
 ### Requirement: Existing Write-Once Triggers Remain Unweakened
 

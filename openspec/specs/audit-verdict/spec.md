@@ -122,3 +122,35 @@ MUST pass unmodified.
 - GIVEN the schema at migration 008
 - WHEN migration 009 runs
 - THEN `schema_version` increments to 9, `audit_results` exists, and migrations 001-008's golden hashes are unchanged
+
+### Requirement: Windowed Audit Drawdown Is Computed From the Window's Own Opening Level
+
+A windowed audit MUST compute `max_drawdown`/`max_drawdown_percent` over a series that begins at the balance level the window opened at, not at the balance after its first in-window trading deal.
+
+The audit runner already derives that level to seed its cash-flow-excluded rebase; it MUST also supply it to the analytics computation. It MUST NOT supply an opening level when computing the backtest baseline's own analytics, which is a full history.
+
+(Previously: the level was used only as a running-sum seed and never entered the series. Because `max_drawdown_percent` is gated with `adverse="above"`, the resulting understatement could only ever read as an improvement — never a breach, never BLOCKED — making the defect fail-open on a gated metric. The runner's own documentation asserted the opposite, claiming the opening level WAS visible.)
+
+#### Scenario: a window opening mid-position reports its real drawdown
+
+- GIVEN an audit window whose first in-window trading deal closes a position opened before the window, at a loss
+- WHEN the audit runs
+- THEN the comparison payload's `max_drawdown_percent` reflects the decline from the window's opening level
+
+#### Scenario: the baseline is computed without an opening level
+
+- GIVEN an audit comparing a live window against a backtest baseline
+- WHEN the baseline's analytics are computed
+- THEN no opening level is supplied, so the stored baseline figures are unchanged
+
+### Requirement: The Documented Limitation States Only What Holds
+
+The runner's documentation of what a windowed audit cannot see MUST NOT claim visibility the computation does not have.
+
+(Previously: it said a windowed audit sees no peak from before the window "beyond the single absolute balance level the window opens at", asserting that opening level was visible when it was not.)
+
+#### Scenario: the remaining limitation is stated accurately
+
+- GIVEN the runner's documentation of windowed-audit limitations
+- THEN it states that a peak occurring strictly before the window is invisible
+- AND that the window's opening level is the floor of what the window can know
