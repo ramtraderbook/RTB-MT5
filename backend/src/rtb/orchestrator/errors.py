@@ -36,13 +36,33 @@ class UnsupportedEntryStateError(OrchestratorError):
 
 
 class UnusableRobustnessConfigError(OrchestratorError):
-    """One of the `--config` file's two parameter-grid sections --
-    `optimization` or `sensitivity` -- cannot generate its grid for THIS
-    candidate's effective parameters AS RESOLVED AT REFUSAL TIME, so the
-    step that consults it (`BACKTESTED -> OPTIMIZED` and
-    `WALK_FORWARD_PASSED -> SENSITIVITY_PASSED` respectively) is refused
-    up front rather than after the campaign has been committed to that
-    config.
+    """One of the `--config` file's sections cannot build the structure
+    the step that consults it needs, so that drive is refused up front
+    rather than after the campaign has been committed to that config.
+
+    THREE sections can raise this, and they do not all mean the same
+    thing. The two parameter-grid sections -- `optimization` and
+    `sensitivity`, whose steps are `BACKTESTED -> OPTIMIZED` and
+    `WALK_FORWARD_PASSED -> SENSITIVITY_PASSED` -- cannot generate their
+    grid for THIS candidate's effective parameters AS RESOLVED AT
+    REFUSAL TIME. The third, `walk_forward` (change
+    `orchestrator-walkforward-preflight`, step `OUT_OF_SAMPLE_PASSED ->
+    WALK_FORWARD_PASSED`), is not a grid and not candidate-specific at
+    all: it cannot build FOLD WINDOWS from the CAMPAIGN's own immutable
+    dates and this config.
+
+    The distinction matters to an operator reading the refusal, because
+    a `walk_forward` refusal may be unfixable by ANY `--config` edit --
+    an in-sample range shorter than the loosest constructible fold
+    geometry is a property of the campaign's own immutable dates, and
+    only a new campaign resolves it. The message says which case it is
+    rather than assuming; see `driver._fold_refusal_remedy()`. Note this
+    is a difference of DEGREE, not an absolute: a grid refusal can also
+    be unfixable by config alone (a candidate whose effective params
+    contain no numeric parameter can never build an optimization grid,
+    since `OptimizationConfig.axes` must be non-empty and every axis
+    must name a numeric base param). What is specific to `walk_forward`
+    is that the blocking input is the CAMPAIGN's, not the candidate's.
 
     For `optimization` the refusal is EXACT: the dispatch loop re-resolves
     the same effective params before `_step_backtested()`, with nothing
@@ -89,11 +109,26 @@ class UnusableRobustnessConfigError(OrchestratorError):
     trap turns on one decimal point.
 
     Scope, stated because it is narrower than the error name suggests:
-    the pinned config is CAMPAIGN-wide while this check is
-    CANDIDATE-specific, so it guarantees only that the campaign's first
-    driven candidate is compatible with the config being pinned. See
-    `driver.verify_robustness_config_usable()` for the residual that
-    leaves open, and why closing it is not attempted here."""
+    the pinned config is CAMPAIGN-wide while the two GRID checks are
+    CANDIDATE-specific, so for those the refusal guarantees only that
+    the campaign's first driven candidate is compatible with the config
+    being pinned. See `driver.verify_robustness_config_usable()` for the
+    residual that leaves open, and why closing it is not attempted here.
+
+    The `walk_forward` section (change
+    `orchestrator-walkforward-preflight`) is the exception and carries
+    NO such residual: fold geometry is a pure function of the campaign's
+    own immutable `train_start_utc`/`oos_start_utc` and the config, with
+    no candidate-specific input at all, so a campaign that passes it
+    passes it for every candidate it will ever drive. Its absence was
+    the worst of the three gaps, because `FoldWindowError` surfaces one
+    edge LATER than either grid error -- at `OUT_OF_SAMPLE_PASSED`,
+    after the campaign's single write-once out-of-sample look has
+    already been spent, so unlike the grid wedges it cannot be escaped
+    even by abandoning the candidate. And it needs no unusual input to
+    reach: the SHIPPED DEFAULT `WalkForwardConfig` (`n_folds=5`,
+    `min_fold_days=30`) is unbuildable for any in-sample range under
+    150 days."""
 
 
 class InputBindingError(OrchestratorError):

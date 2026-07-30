@@ -46,6 +46,7 @@ from rtb.optimization.grid import generate_optimization_grid
 from rtb.optimization.models import OptimizationPointResult, build_optimization_result
 from rtb.optimization.objective import objective_from_config
 from rtb.orchestrator.driver import (
+    _in_sample_upper_bound,
     _resolve_effective_params,
     run_candidate_pipeline,
     verify_robustness_config_usable,
@@ -93,6 +94,7 @@ from rtb.tester.errors import BacktestError
 from rtb.tester.guard import approve
 from rtb.tester.report import BacktestMetrics, BacktestReport, TesterDeal
 from rtb.walkforward.config import WalkForwardConfig
+from rtb.walkforward.errors import FoldWindowError
 from rtb.walkforward.folds import generate_fold_windows
 from rtb.walkforward.models import FoldResult, build_walk_forward_result
 
@@ -1458,7 +1460,7 @@ def _make_campaign_degenerate_single_day(conn: sqlite3.Connection, *, campaign_i
     )
 
 
-def test_backtested_step_with_degenerate_single_day_window_raises_input_binding_error(
+def test_backtested_step_with_degenerate_single_day_window_is_refused_before_dispatch(
     conn: sqlite3.Connection,
 ) -> None:
     """Judgment Day Phase-9 consolidated audit ROUND 2, item R1 (MUST):
@@ -1467,7 +1469,24 @@ def test_backtested_step_with_degenerate_single_day_window_raises_input_binding_
     `train_start == train_end == oos_start` shape) must raise
     `InputBindingError` from `_in_sample_upper_bound()` BEFORE any
     tester dispatch -- never send an inverted `from_date > to_date`
-    window to `deps.run_backtest_fn`."""
+    window to `deps.run_backtest_fn`.
+
+    Change `orchestrator-walkforward-preflight` moved WHICH refusal a
+    full drive of this campaign raises, and this test now pins the new
+    one. The degenerate shape (`oos_start == train_start`) leaves an
+    in-sample range of ZERO days, and `WalkForwardConfig` caps `n_folds`
+    at a minimum of 2, so no config can ever build fold windows for it;
+    the driver's fold preflight therefore refuses the drive with
+    `UnusableRobustnessConfigError` before `_in_sample_upper_bound()` is
+    ever reached. Both refusals are correct and both happen before any
+    dispatch -- the assertion that matters (`fake.calls == []`, state
+    unchanged) is unchanged, and the earlier refusal is strictly better
+    because it also lands before the campaign's write-once robustness
+    config is pinned.
+
+    Item R1's own protection is NOT lost by this: it is pinned directly,
+    against `_in_sample_upper_bound()` itself, by
+    `test_in_sample_upper_bound_refuses_a_collapsed_window` below."""
     campaign = _make_campaign_degenerate_single_day(conn, campaign_id="camp_degenerate")
     strategy = _register_strategy(conn, strategy_id="strat_degenerate", magic=930030)
     candidate = _make_candidate(
@@ -1480,7 +1499,7 @@ def test_backtested_step_with_degenerate_single_day_window_raises_input_binding_
     assert candidate.state == CandidateState.BACKTESTED.value
     fake = FakeTester([_optimization_probe_report()])
 
-    with pytest.raises(InputBindingError):
+    with pytest.raises(UnusableRobustnessConfigError):
         _run(conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps())
 
     assert fake.calls == []
@@ -1488,24 +1507,95 @@ def test_backtested_step_with_degenerate_single_day_window_raises_input_binding_
     assert reloaded.state == CandidateState.BACKTESTED.value
 
 
+def test_in_sample_upper_bound_refuses_a_collapsed_window() -> None:
+    """Item R1's protection, pinned directly rather than through a full
+    drive: `_in_sample_upper_bound()` must refuse a campaign whose
+    in-sample window has collapsed below its own `train_start` (the
+    degenerate `train_start == train_end == oos_start` shape), so no
+    caller can ever derive an inverted `from_date > to_date` window from
+    it.
+
+    This is a UNIT assertion on purpose. The driver-level test above can
+    no longer reach this helper for the degenerate shape -- the fold
+    preflight refuses that campaign earlier -- so pinning R1 through the
+    driver alone would have quietly stopped testing it."""
+    collapsed = Campaign(
+        id=1,
+        campaign_id="camp_collapsed",
+        spec_json="{}",
+        limits_json="{}",
+        train_start_utc="2020-06-29T00:00:00Z",
+        train_end_utc="2020-06-29T00:00:00Z",
+        validation_start_utc="2020-06-29T00:00:00Z",
+        validation_end_utc="2020-06-29T00:00:00Z",
+        oos_start_utc="2020-06-29T00:00:00Z",
+        oos_end_utc="2021-01-01T00:00:00Z",
+        state="ACTIVE",
+        created_at_utc="2020-01-01T00:00:00Z",
+    )
+    with pytest.raises(InputBindingError):
+        _in_sample_upper_bound(collapsed)
+
+
+def test_in_sample_upper_bound_accepts_a_single_day_training_window() -> None:
+    """Item P3's counterpart, likewise pinned directly: a single-day
+    TRAINING window (`train_start == train_end`) sits exactly ON the
+    floor, never before it, and must be accepted -- returning
+    `train_start` itself."""
+    single_day = Campaign(
+        id=1,
+        campaign_id="camp_single_day",
+        spec_json="{}",
+        limits_json="{}",
+        train_start_utc="2020-06-29T00:00:00Z",
+        train_end_utc="2020-06-29T00:00:00Z",
+        validation_start_utc="2020-06-30T00:00:00Z",
+        validation_end_utc="2020-12-30T00:00:00Z",
+        oos_start_utc="2020-12-31T00:00:00Z",
+        oos_end_utc="2021-06-01T00:00:00Z",
+        state="ACTIVE",
+        created_at_utc="2020-01-01T00:00:00Z",
+    )
+    assert _in_sample_upper_bound(single_day) == date(2020, 6, 29)
+
+
 def _make_campaign_legit_single_day(conn: sqlite3.Connection, *, campaign_id: str) -> Campaign:
-    """A GENUINELY LEGITIMATE single-day in-sample window
-    (`train_start_utc == train_end_utc`), with `oos_start_utc` the very
-    NEXT calendar day (a real gap, not degenerate) -- Judgment Day
-    Phase-9 consolidated audit ROUND 3, item P3: `_in_sample_upper_
-    bound()`'s floor-at-`train_start` guard (item R1) must NOT reject
-    this shape -- `is_upper == train_end == train_start` is exactly
-    equal to, never before, `train_start`."""
+    """A GENUINELY LEGITIMATE single-day TRAINING window
+    (`train_start_utc == train_end_utc`) -- Judgment Day Phase-9
+    consolidated audit ROUND 3, item P3: `_in_sample_upper_bound()`'s
+    floor-at-`train_start` guard (item R1) must NOT reject this shape --
+    `is_upper == train_end == train_start` is exactly equal to, never
+    before, `train_start`.
+
+    `oos_start_utc` moved 2020-06-30 -> 2020-12-31 by change
+    `orchestrator-walkforward-preflight`, and the reason is a real
+    property of the pipeline rather than a fixture convenience. The
+    driver now preflights fold geometry before pinning the campaign's
+    write-once robustness config, and `WalkForwardConfig` caps `n_folds`
+    at a MINIMUM of 2, so an in-sample range of `[train_start,
+    oos_start)` shorter than `2 * min_fold_days` can never build fold
+    windows under ANY config. The old one-day range was therefore not a
+    campaign the pipeline could ever complete: it was guaranteed to
+    wedge at the walk-forward step, one edge AFTER its single write-once
+    out-of-sample look had been spent.
+
+    The property under test is untouched by the move. `_in_sample_upper_
+    bound()` is the EARLIER of `train_end` and `oos_start - 1 day`; with
+    `train_end == train_start` it returns `train_start` either way, so
+    `is_upper` still sits exactly ON the floor and the guard is still
+    exercised at its boundary. The optimization grid still dispatches
+    `from_date == to_date == train_end`, which is what the assertions
+    below check."""
     return CampaignRepository(conn).create(
         campaign_id=campaign_id,
         spec_json="{}",
         limits=_GENEROUS_LIMITS,
         train_start_utc="2020-06-29T00:00:00Z",
         train_end_utc="2020-06-29T00:00:00Z",
-        validation_start_utc="2020-06-29T00:00:00Z",
-        validation_end_utc="2020-06-29T00:00:00Z",
-        oos_start_utc="2020-06-30T00:00:00Z",
-        oos_end_utc="2021-01-01T00:00:00Z",
+        validation_start_utc="2020-06-30T00:00:00Z",
+        validation_end_utc="2020-12-30T00:00:00Z",
+        oos_start_utc="2020-12-31T00:00:00Z",
+        oos_end_utc="2021-06-01T00:00:00Z",
         created_at_utc="2020-01-01T00:00:00Z",
     )
 
@@ -1785,6 +1875,232 @@ def test_unusable_sensitivity_config_refused_before_the_campaign_pin(
         )
 
     assert repo.get(campaign.id) is None
+
+
+# --- walk_forward section of the preflight (change
+# --- `orchestrator-walkforward-preflight`) ------------------------------
+
+
+def _unbuildable_fold_configs() -> PipelineConfigs:
+    """A `walk_forward` config whose fold geometry cannot be built for
+    `_make_campaign()`'s in-sample range. Nothing exotic: these are the
+    DEFAULT `WalkForwardConfig` values (`n_folds=5`, `min_fold_days=30`),
+    which need at least 150 in-sample days."""
+    return _configs(walk_forward=WalkForwardConfig(n_folds=5, min_fold_days=30))
+
+
+def _make_campaign_short_in_sample(conn: sqlite3.Connection, *, campaign_id: str) -> Campaign:
+    """90 in-sample days -- `90 // 5 = 18`, below the default
+    `min_fold_days=30`. This is the wedge in its plainest form: a
+    perfectly ordinary campaign shape plus the SHIPPED DEFAULT
+    walk-forward config."""
+    return CampaignRepository(conn).create(
+        campaign_id=campaign_id,
+        spec_json="{}",
+        limits=_GENEROUS_LIMITS,
+        train_start_utc="2021-01-01T00:00:00Z",
+        train_end_utc="2021-03-15T00:00:00Z",
+        validation_start_utc="2021-03-16T00:00:00Z",
+        validation_end_utc="2021-03-31T00:00:00Z",
+        oos_start_utc="2021-04-01T00:00:00Z",
+        oos_end_utc="2021-09-01T00:00:00Z",
+        created_at_utc="2020-01-01T00:00:00Z",
+    )
+
+
+def test_unbuildable_fold_geometry_is_refused_before_the_config_is_pinned(
+    conn: sqlite3.Connection,
+) -> None:
+    """The defect this section closes. Fold geometry is a pure function
+    of the campaign's own immutable dates and the config, so it is fully
+    knowable here -- yet it used to be checked only at the walk-forward
+    step, one edge AFTER the campaign's single write-once out-of-sample
+    look had been spent. `FoldWindowError` is non-retryable, so that
+    landing was permanent: the candidate could never advance,
+    `CampaignClosedError` blocked creating a replacement, and the pinned
+    config could never be amended.
+
+    Note the campaign is ordinary and the config is the SHIPPED DEFAULT.
+    Reaching this wedge required no unusual input at all."""
+    campaign = _make_campaign_short_in_sample(conn, campaign_id="camp_short_is")
+    strategy = _register_strategy(conn, strategy_id="strat_short_is", magic=930050)
+    candidate = _make_candidate(
+        conn, campaign=campaign, candidate_id="cand_short_is", strategy=strategy
+    )
+    candidate, _ = _advance_candidate(
+        conn, campaign=campaign, candidate=candidate, strategy=strategy,
+        target=CandidateState.BACKTESTED,
+    )
+    fake = FakeTester([])
+
+    with pytest.raises(UnusableRobustnessConfigError, match="'walk_forward'"):
+        _run(
+            conn, campaign=campaign, candidate=candidate, strategy=strategy,
+            deps=fake.deps(), configs=_unbuildable_fold_configs(),
+        )
+
+    # Refused before ANY dispatch and before ANY durable write: no
+    # canonical robustness config was pinned, so the campaign is still
+    # usable with a corrected config.
+    assert fake.calls == []
+    assert CampaignRobustnessConfigRepository(conn).get(campaign.id) is None
+    assert CandidateRepository(conn).get(candidate.candidate_id).state == (
+        CandidateState.BACKTESTED.value
+    )
+
+
+def test_the_refusal_attributes_a_campaign_shape_fault_to_the_campaign(
+    conn: sqlite3.Connection,
+) -> None:
+    """Two different faults reach this refusal and they need different
+    actions, so the message must not blame both on the config. A
+    non-positive in-sample range is a property of the CAMPAIGN, whose
+    dates are immutable -- no `--config` edit can ever satisfy it, and
+    telling an operator to go edit one sends them to a fault that is not
+    there. A merely-too-demanding config on a real range is the opposite:
+    editing it is exactly the fix.
+
+    This mirrors the discipline `_refuse()` already applies to its own
+    base/step hint, which was made conditional for the same reason."""
+    degenerate = _make_campaign_degenerate_single_day(conn, campaign_id="camp_attr_degen")
+    strategy = _register_strategy(conn, strategy_id="strat_attr_degen", magic=930080)
+    candidate = _make_candidate(
+        conn, campaign=degenerate, candidate_id="cand_attr_degen", strategy=strategy
+    )
+    candidate, _ = _advance_candidate(
+        conn, campaign=degenerate, candidate=candidate, strategy=strategy,
+        target=CandidateState.BACKTESTED,
+    )
+    with pytest.raises(UnusableRobustnessConfigError) as degenerate_exc:
+        verify_robustness_config_usable(conn, candidate=candidate, configs=_configs())
+    assert "CAMPAIGN's own shape" in str(degenerate_exc.value)
+    assert "No --config edit can satisfy it" in str(degenerate_exc.value)
+    assert "0 day(s)" in str(degenerate_exc.value)
+
+    short = _make_campaign_short_in_sample(conn, campaign_id="camp_attr_short")
+    strategy_b = _register_strategy(conn, strategy_id="strat_attr_short", magic=930090)
+    candidate_b = _make_candidate(
+        conn, campaign=short, candidate_id="cand_attr_short", strategy=strategy_b
+    )
+    candidate_b, _ = _advance_candidate(
+        conn, campaign=short, candidate=candidate_b, strategy=strategy_b,
+        target=CandidateState.BACKTESTED,
+    )
+    with pytest.raises(UnusableRobustnessConfigError) as short_exc:
+        verify_robustness_config_usable(
+            conn, candidate=candidate_b, configs=_unbuildable_fold_configs()
+        )
+    message = str(short_exc.value)
+    assert "CAMPAIGN's own shape" not in message
+    assert "in-sample range is 90 day(s)" in message
+    assert "editing this config to fit it" in message
+
+
+def test_a_one_day_in_sample_range_is_attributed_to_the_campaign(
+    conn: sqlite3.Connection,
+) -> None:
+    """The boundary the FIRST version of this attribution got wrong, and
+    the reason it is now a probe rather than an arithmetic threshold.
+
+    A 1-day in-sample range is NOT "non-positive", so a `<= 0` test
+    routes it to the config-blame branch -- but no legal config can
+    serve it: `WalkForwardConfig` validates `n_folds >= 2` and
+    `min_fold_days >= 1`, and `total_days // n_folds` is `1 // 2 == 0`,
+    below `min_fold_days`, for every constructible config. Telling an
+    operator to edit `--config` here sends them to a fault that is not
+    there.
+
+    The campaign shape is legitimate and persists cleanly
+    (`train_start == train_end`, `oos_start` the next day), so this
+    branch is genuinely reachable rather than theoretical."""
+    campaign = CampaignRepository(conn).create(
+        campaign_id="camp_one_day_is",
+        spec_json="{}",
+        limits=_GENEROUS_LIMITS,
+        train_start_utc="2020-06-29T00:00:00Z",
+        train_end_utc="2020-06-29T00:00:00Z",
+        validation_start_utc="2020-06-29T00:00:00Z",
+        validation_end_utc="2020-06-29T00:00:00Z",
+        oos_start_utc="2020-06-30T00:00:00Z",
+        oos_end_utc="2021-01-01T00:00:00Z",
+        created_at_utc="2020-01-01T00:00:00Z",
+    )
+    strategy = _register_strategy(conn, strategy_id="strat_one_day_is", magic=930100)
+    candidate = _make_candidate(
+        conn, campaign=campaign, candidate_id="cand_one_day_is", strategy=strategy
+    )
+    candidate, _ = _advance_candidate(
+        conn, campaign=campaign, candidate=candidate, strategy=strategy,
+        target=CandidateState.BACKTESTED,
+    )
+
+    with pytest.raises(UnusableRobustnessConfigError) as excinfo:
+        verify_robustness_config_usable(conn, candidate=candidate, configs=_configs())
+
+    message = str(excinfo.value)
+    assert "CAMPAIGN's own shape" in message
+    assert "1 day(s)" in message
+    assert "No --config edit can satisfy it" in message
+    # The precise wording that was wrong before: this campaign must NOT
+    # be told that editing the config resolves anything.
+    assert "editing this config to fit it" not in message
+
+
+def test_a_buildable_fold_geometry_is_not_refused(conn: sqlite3.Connection) -> None:
+    """The discrimination half. A guard that fired on every campaign
+    would pass the test above while being an outage; this pins that the
+    refusal tracks buildability and nothing else. Same campaign shape,
+    same candidate, a `walk_forward` config whose folds DO fit the
+    90-day range."""
+    campaign = _make_campaign_short_in_sample(conn, campaign_id="camp_short_ok")
+    strategy = _register_strategy(conn, strategy_id="strat_short_ok", magic=930060)
+    candidate = _make_candidate(
+        conn, campaign=campaign, candidate_id="cand_short_ok", strategy=strategy
+    )
+    candidate, _ = _advance_candidate(
+        conn, campaign=campaign, candidate=candidate, strategy=strategy,
+        target=CandidateState.BACKTESTED,
+    )
+
+    verify_robustness_config_usable(
+        conn,
+        candidate=candidate,
+        configs=_configs(walk_forward=WalkForwardConfig(n_folds=3, min_fold_days=15)),
+    )
+
+
+def test_a_candidate_past_the_walk_forward_edge_is_not_refused(
+    conn: sqlite3.Connection,
+) -> None:
+    """The over-strictness guard, and the reason
+    `_WALK_FORWARD_TRAVERSING_ENTRY_STATES` deliberately excludes
+    `WALK_FORWARD_PASSED`. A candidate resuming AT that state has
+    already crossed the edge and will never call
+    `generate_fold_windows()` again, so refusing its drive over a fold
+    geometry it will never build would be a fresh outage rather than
+    caution -- the failure mode this codebase has already paid for once.
+    The config passed below is unbuildable for this campaign
+    (`517 // 20 = 25` in-sample days per fold, against
+    `min_fold_days=100`), and the preflight must still accept the drive.
+
+    The candidate is advanced on the STANDARD campaign rather than the
+    short-in-sample one, because reaching `WALK_FORWARD_PASSED` at all
+    requires the walk-forward step to have built its folds -- which is
+    itself a neat confirmation that the geometry this preflight now
+    checks is genuinely load-bearing."""
+    campaign, candidate, _strategy, _ = _setup(
+        conn, name="past_wf", entry_state=CandidateState.WALK_FORWARD_PASSED
+    )
+    assert candidate.state == CandidateState.WALK_FORWARD_PASSED.value
+    unbuildable = WalkForwardConfig(n_folds=20, min_fold_days=100)
+    with pytest.raises(FoldWindowError):
+        generate_fold_windows(
+            campaign.train_start_utc, campaign.oos_start_utc, unbuildable
+        )
+
+    verify_robustness_config_usable(
+        conn, candidate=candidate, configs=_configs(walk_forward=unbuildable)
+    )
 
 
 def test_campaign_survives_the_refusal_and_a_corrected_config_drives_to_approved(
