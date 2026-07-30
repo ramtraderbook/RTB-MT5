@@ -146,13 +146,27 @@ class ApprovedTarget:
     can be reassigned or deleted after construction.
     """
 
-    __slots__ = ("_mode", "_path", "_terminal_id")
+    __slots__ = ("_mode", "_path", "_research_prefix", "_terminal_id")
 
     def __init__(self, terminal: TerminalConfig, *, research_prefix: str) -> None:
         canonical_path = _validate(terminal, research_prefix=research_prefix)
         object.__setattr__(self, "_terminal_id", terminal.id)
         object.__setattr__(self, "_path", canonical_path)
         object.__setattr__(self, "_mode", terminal.mode)
+        # Change `tester-write-containment`: the token now REMEMBERS the
+        # boundary it was approved against, instead of validating with it
+        # and discarding it.
+        #
+        # Downstream code that writes into the terminal's tree has to
+        # re-check that boundary against the FILESYSTEM-RESOLVED path,
+        # because `_validate()` above is deliberately LEXICAL only and a
+        # junction can satisfy it while resolving elsewhere. Without this
+        # field such code had two bad options: assume
+        # `DEFAULT_RESEARCH_PREFIX` -- wrong for any caller that approved
+        # against a different one, which is every test and any
+        # non-default deployment -- or thread the prefix through call
+        # chains that otherwise have no interest in it.
+        object.__setattr__(self, "_research_prefix", research_prefix)
 
     def __setattr__(self, name: str, value: object) -> None:
         raise AttributeError(
@@ -171,6 +185,14 @@ class ApprovedTarget:
     @property
     def path(self) -> str:
         return self._path
+
+    @property
+    def research_prefix(self) -> str:
+        """The boundary this token was approved against. Read by the
+        write-containment checks in `rtb.tester.backtest.run_backtest`
+        and `rtb.flow.adapters`, which must re-verify it against the
+        REALPATH before writing into the terminal's tree."""
+        return self._research_prefix
 
     @property
     def mode(self) -> Mode:

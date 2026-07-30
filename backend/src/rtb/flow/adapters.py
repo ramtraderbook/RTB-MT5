@@ -70,6 +70,7 @@ from rtb.flow.workspace_paths import reject_reserved_windows_device_name
 from rtb.tester.backtest import run_backtest
 from rtb.tester.compile import compile_ea
 from rtb.tester.guard import ApprovedTarget
+from rtb.tester.process import _is_realpath_within_prefix
 from rtb.tester.report import parse_report
 
 __all__ = [
@@ -268,6 +269,30 @@ def _stage_ex5_for_backtest(ex5_path: Path, approved: ApprovedTarget) -> tuple[P
     reject_reserved_windows_device_name(project_dir.name, error_type=GenerationConfigError)
 
     terminal_dir = Path(os.path.realpath(str(Path(approved.path).parent)))
+
+    # Change `tester-write-containment`: the terminal tree this stages
+    # into must itself BE the research tree.
+    #
+    # The containment check below is necessary but not sufficient on its
+    # own -- it proves the staged directory sits inside
+    # `experts_staging_root`, which is DERIVED from `terminal_dir`. If a
+    # junction redirects `terminal_dir` at a demo or live terminal, the
+    # whole staging root moves with it and that check still passes,
+    # relative to the redirected root. `guard.approve()` validates only
+    # lexically, so it cannot catch that either.
+    #
+    # Refused here, before the first `mkdir()`, for the same reason
+    # `run_backtest()` refuses before writing its `.set` file: a rejected
+    # target must leave nothing behind.
+    if not _is_realpath_within_prefix(str(terminal_dir), approved.research_prefix):
+        raise GenerationConfigError(
+            f"terminal {approved.terminal_id!r} at {approved.path!r} resolves to "
+            f"{terminal_dir}, which is NOT under the research prefix "
+            f"{approved.research_prefix!r}; refusing to stage into its tree -- `approve()` "
+            "checks the path lexically, so a junction or symlink can satisfy it "
+            "while resolving elsewhere."
+        )
+
     experts_staging_root = Path(
         os.path.realpath(str(terminal_dir / "MQL5" / "Experts" / _STAGING_SUBDIR))
     )

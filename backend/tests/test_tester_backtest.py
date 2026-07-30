@@ -36,6 +36,8 @@ terminal.
 
 from __future__ import annotations
 
+import os
+import subprocess
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -1662,3 +1664,118 @@ class TestLaunchFaultsAreDistinguishableFromGenuineFailures:
         RETRYABLE tuple, which lists `BacktestError` and therefore already
         covers the narrower type with no edit."""
         assert issubclass(BacktestLaunchError, BacktestError)
+
+
+class TestWriteContainmentPrecedesTheSpawnGuard:
+    """Change `tester-write-containment`.
+
+    `guard.approve()` validates LEXICALLY only, by design. The one
+    filesystem-resolving boundary check lived in `process.launch()`, at
+    SPAWN time. But `run_backtest()` writes the per-run `.set` file into
+    the terminal's own `MQL5/Profiles/Tester/` BEFORE it ever calls
+    `launch()` -- so a target whose realpath escapes the research prefix
+    had its spawn correctly refused while the WRITES had already landed
+    in a tree that is not the research one.
+
+    The comment above the `terminal_dir` computation said it performs
+    "the same computation `process.launch()` performs internally". That
+    was true, and is exactly how the gap survived review: it copied the
+    computation and not the REFUSAL that follows it.
+
+    These tests use a real directory junction, because that is the only
+    way to produce the actual condition -- a path that passes the lexical
+    check and resolves elsewhere. Passing a mismatched `research_prefix`
+    argument would NOT reproduce it: the check reads the boundary the
+    TOKEN was approved against, which is the correct source and cannot be
+    contradicted by a caller's argument.
+    """
+
+    @staticmethod
+    def _junction(link: Path, target: Path) -> bool:
+        """Create a Windows directory junction, or return False if this
+        platform/user cannot. Junctions need no elevation on Windows."""
+        if os.name != "nt":
+            return False
+        result = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+            capture_output=True,
+            check=False,
+        )
+        return result.returncode == 0 and link.exists()
+
+    def test_a_terminal_resolving_outside_the_prefix_is_refused(
+        self, tmp_path: Path
+    ) -> None:
+        research_root = tmp_path / "research"
+        research_root.mkdir()
+        # The tree the junction really points at -- stands in for a demo
+        # or live terminal install.
+        elsewhere = tmp_path / "Darwinex-Demo"
+        (elsewhere / "MQL5" / "Experts").mkdir(parents=True)
+
+        link = research_root / "Research-01"
+        if not self._junction(link, elsewhere):
+            pytest.skip("directory junctions unavailable on this platform/user")
+
+        exe_path = link / "terminal64.exe"
+        terminal = TerminalConfig(
+            id="research_01", path=str(exe_path), mode=Mode.RESEARCH, installed=True
+        )
+        # Passes `approve()`'s LEXICAL check: the path string really is
+        # under the research prefix.
+        approved = ApprovedTarget(terminal, research_prefix=str(research_root))
+
+        ex5_path = link / "MQL5" / "Experts" / "MyEA.ex5"
+        ex5_path.write_bytes(b"\x00")
+        fake_runner = FakeBacktestRunner(write_report=True, exit_code=0)
+
+        with pytest.raises(GuardRefusal, match="NOT under the research prefix"):
+            tester_backtest.run_backtest(
+                approved,
+                ex5_path,
+                symbol="EURUSD",
+                period="M15",
+                from_date=date(2024, 1, 1),
+                to_date=date(2024, 6, 1),
+                inputs={"StopLossPips": 50},
+                runner=fake_runner,
+                cwd=tmp_path / "job",
+                research_prefix=str(research_root),
+                timeout=30,
+            )
+
+        # The point of the change: refused BEFORE any write reached the
+        # tree the junction actually points at, not merely before the
+        # spawn.
+        assert fake_runner.calls == []
+        assert not (elsewhere / "MQL5" / "Profiles").exists(), (
+            "run_backtest created files inside the tree the junction resolves to -- "
+            "the refusal must precede the first write, or a rejected target still "
+            "leaves artefacts in a demo or live terminal's directory"
+        )
+
+    def test_a_terminal_inside_the_prefix_still_writes_and_runs(
+        self, tmp_path: Path
+    ) -> None:
+        """The discrimination half. A guard that refused every target
+        would pass the test above while being a total outage."""
+        approved, experts_dir = _research_terminal_under(tmp_path)
+        ex5_path = experts_dir / "MyEA.ex5"
+        ex5_path.write_bytes(b"\x00")
+        fake_runner = FakeBacktestRunner(write_report=True, exit_code=0)
+
+        tester_backtest.run_backtest(
+            approved,
+            ex5_path,
+            symbol="EURUSD",
+            period="M15",
+            from_date=date(2024, 1, 1),
+            to_date=date(2024, 6, 1),
+            inputs={"StopLossPips": 50},
+            runner=fake_runner,
+            cwd=tmp_path / "job",
+            research_prefix=str(tmp_path),
+            timeout=30,
+        )
+
+        assert len(fake_runner.calls) == 1
