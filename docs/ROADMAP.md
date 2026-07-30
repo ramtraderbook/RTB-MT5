@@ -794,7 +794,8 @@ before.
 > **Doc-vs-code reconciliation (updated 2026-07-27).** The phase
 > narratives above document the schema only through **migration 010**
 > (Phase 9b). The shipped `backend/src/rtb/storage/schema.py` is at
-> `user_version` **19**:
+> `user_version` **20** (measured, not asserted: a fresh `db.connect()`
+> reports `PRAGMA user_version = 20`):
 > four additional additive migrations (011-014) landed as post-hoc
 > audit-hardening **fix branches**, then RTB-Flow added **015**
 > (`strategy_designs`, SDD change `rtb-flow-generation-front`), **016**
@@ -1111,54 +1112,41 @@ E2E is gated and unexecuted, like the rest of the real-terminal paths.
   listed here because their inert `not_implemented` handlers read like an
   unfinished item and have been raised as one. Deleting them would fail a
   live `terminal-permissions` scenario.
-- **No MCP server process is shipped — one missing piece blocks it, and
-  one open question shapes it.** `rtb.mcp.RtbMcpServer` is a library
-  class: nothing under
-  `backend/src/` constructs it, there is no `__main__` or
-  `[project.scripts]` entry point for it, and the repo has no
-  `.mcp.json`. The only runnable entry point is `rtb.api.__main__`. So
-  RTB-Flow's "Model A — Claude Code drives the MCP tools" describes the
-  SERVER SIDE only. Same for `run_candidate_pipeline()`, which also has
-  no production call site (both verified by AST call-site analysis, not
-  by grep — the symbols appear in plenty of docstrings).
+- **Both process entry points are now SHIPPED — this item is CLOSED
+  (2026-07-28), and the three sub-claims it used to make are all false
+  today.** This bullet used to read "No MCP server process is shipped",
+  and it named one hard blocker plus one open question. Every one of
+  them landed:
 
-  Most of the composition root is mechanical and already available:
-  `AuthoringWorkspace`/`VerificationWorkspace` are `(conn,
-  workspace_root, kernel_root)`, `rtb.tester.guard.approve()` mints the
-  `ApprovedTarget`, `rtb.flow.adapters.make_real_{compile,smoke,
-  diagnostic}_fn` build `VerificationDeps`, and `rtb.api.__main__` is a
-  working argparse entry-point pattern to mirror. **Two things are not,
-  and they are not the same kind of problem — item 1 is a hard blocker,
-  item 2 is a default nobody has chosen:**
+  1. **`rtb.mcp.RtbMcpServer` has a process — CLOSED** (SDD change
+     `mcp-server-launcher`). `backend/src/rtb/mcp/__main__.py` is a real
+     composition root; `python -m rtb.mcp` runs the server. So RTB-Flow's
+     "Model A — Claude Code drives the MCP tools" now describes both
+     sides, not the server side only.
+  2. **`usage_fn` has a production implementation — CLOSED** (SDD change
+     `campaign-usage-computation`). `rtb.campaign.usage.
+     compute_campaign_usage()` / `make_usage_fn(conn)` derive real,
+     database-backed usage, wired at `mcp/__main__.py:715`. The
+     launcher's earlier honest refusal
+     (`CampaignUsageUnavailableError`) is retired. This was the item
+     recorded here as a HARD BLOCKER on any launcher existing at all —
+     it was answered in its own change, not folded into plumbing, which
+     is exactly what this entry asked for.
+  3. **`run_candidate_pipeline()` has a production call site — CLOSED**
+     (SDD change `system-a-driver-cli`). `backend/src/rtb/orchestrator/
+     __main__.py:856` calls it; `python -m rtb.orchestrator` drives one
+     minted candidate to a terminal outcome.
+  4. **The verify surface's backtest window — CLOSED, and no default was
+     invented.** The former "open question" (`VerificationContext.deps`
+     is fixed for a server's lifetime, so one process serves one window)
+     is answered the way this entry itself predicted: the window is
+     supplied as explicit launcher arguments
+     (`--symbol`/`--period`/`--from-date`/`--to-date`,
+     `mcp/__main__.py:254-270`). Nothing silently picked a default.
 
-  1. **BLOCKER — `usage_fn` has no production implementation, anywhere.**
-     `VerificationContext.usage_fn` is a required
-     `Callable[[Campaign, StrategyDesign], CampaignUsage]` that
-     `rtb.flow.verification` calls at `verification.py:1042`, feeding
-     `enforce_campaign_limits` — the gate that decides when minting is
-     REFUSED. `CampaignUsage` is constructed **zero** times under
-     `backend/src/` and no function returns one; only tests build it,
-     from hand-picked literals. Its own docstring
-     (`campaign/limits.py:163-168`) says computing usage is "the
-     caller's (PR3/PR4 service and integration layer's)
-     responsibility" — and that integration layer was never built.
-     Deciding how `candidate_count`/`generation`/`optimization_passes`/
-     `elapsed_runtime_seconds`/`parameter_count`/`complexity_score` are
-     derived from the database is a policy decision, not plumbing: get
-     it wrong toward zero and the campaign limits silently never bite.
-  2. **OPEN QUESTION — the verify surface's backtest window is pinned at
-     server start.** `make_real_smoke_fn`/`make_real_diagnostic_fn` take
-     `symbol`/`period`/`from_date`/`to_date` as construction arguments,
-     but `VerificationContext.deps` is fixed for the server's whole
-     lifetime — so one launcher process serves exactly one window.
-     Mechanically this is just launcher arguments; what is missing is
-     only the DEFAULT, which nothing in the repo currently states. It
-     does not block a launcher, it just cannot be silently invented.
-
-  **Not scoped to any phase yet, and deliberately not started.** Item 1
-  must be answered before a launcher exists — a launcher cannot be
-  written without it, and answering it inside a plumbing change is
-  exactly how a limit gate becomes inert.
+  **Still true, and deliberately so:** the repo has no `.mcp.json`. That
+  is a client-side registration file for whoever drives the server, not
+  a server-side gap — `python -m rtb.mcp` is the shipped interface.
 - First real-terminal validation **done (2026-07-20)**: the full
   approve→compile→backtest→parse chain PASSED against a real `research_01`
   terminal (`test_tester_e2e.py`, driven by `RtbSmokeTest.mq5`; 480
@@ -1188,15 +1176,27 @@ E2E is gated and unexecuted, like the rest of the real-terminal paths.
   the safety invariant structurally against a live terminal rather than
   only against fakes.
 
+  **RTB-Flow's gated E2E — now EXECUTED and GREEN (2026-07-29),** change
+  `rtb-flow-live-evidence-attribution`. It used to reach SEMANTIC and
+  stop at `ex-1: NOT_OBSERVED`, because `good.mq5` includes
+  `SignalLogger.mqh` but never calls `Signal_Log()`. Closed exactly the
+  way this entry prescribed: a NEW instrumented fixture
+  (`backend/tests/fixtures/mql5/signal_logging.mq5` — `good.mq5` is
+  untouched, it stays the canonical static-check fixture) that emits one
+  SIGNAL_EVAL record per closed bar, plus a `condition_scales` /
+  `schema_version=2` acceptance example in both live tests. Both now
+  pass against a real `research_01` terminal: the generation loop
+  reaches `GENERATED`, and the verify path reaches `VERIFIED` and MINTS.
+
+  The verification test was additionally self-contradictory and could
+  never have passed: it accepted `NOT_APPLICABLE` at the semantic stage
+  and then asserted `minted`, which the mint gate refuses for that very
+  outcome (audit finding F8). Its semantic assertion is now `VERIFIED`
+  exactly.
+
   **Remaining:** hedging classification against simultaneously-opposing
   positions needs an EA that holds both legs at once (the account
-  requirement is met — see Phase 2's note); RTB-Flow's own gated E2E now
-  reaches SEMANTIC verification and stops at `ex-1: NOT_OBSERVED`,
-  because its `good.mq5` fixture includes `SignalLogger.mqh` but never
-  calls `Signal_Log()` — closing it needs a NEW instrumented fixture
-  (`good.mq5` is the canonical static-check fixture and must not be
-  modified in place) plus a `condition_scales` / `schema_version=2`
-  acceptance example.
+  requirement is met — see Phase 2's note).
 - **Backtest report detection is not restart-safe (found 2026-07-27,
   NOT fixed).** If an MT5 LiveUpdate is pending, the spawned
   `terminal64.exe` can hand off to the updater and exit with code 0 in
@@ -1214,6 +1214,82 @@ E2E is gated and unexecuted, like the rest of the real-terminal paths.
   bounded loop instead of retrying. Deliberately left open: the fix
   (bounded report poll + a transient subtype) changes engine timing
   semantics for every backtest and needs its own change.
+- **Diagnostic-log evidence attribution — found and FIXED (2026-07-29),**
+  change `rtb-flow-live-evidence-attribution`. Found by actually running
+  the gated E2E rather than by reading the code, which is the only way
+  it was ever going to surface.
+
+  `make_real_diagnostic_fn` snapshots the tester log's `(size,
+  mtime_ns)` before the run to prove the file is THIS run's (#8). That
+  proves the file was TOUCHED; it never proved every record in it was
+  PRODUCED by this run — and on the "grew" branch the adapter returned
+  the WHOLE file. MT5 names its tester log by date (`YYYYMMDD.log`) and
+  APPENDS, so the second and every later diagnostic run on the same
+  calendar day inherited every earlier run's records as its own
+  evidence.
+
+  Measured, not inferred — two identical consecutive runs, same 30-day
+  EURUSD M15 window, against real `research_01`:
+
+  | | `records_observed` |
+  |---|---|
+  | before fix, run 1 | 13056 |
+  | before fix, run 2 | 15168 (+2112) |
+  | after fix, run 1 | 2112 |
+  | after fix, run 2 | 2112 (+0) |
+
+  `2112` is the window's own bar count computed independently (22
+  trading days x 96 M15 bars), so one run's real evidence is 2112
+  records and everything above that was carried in.
+
+  Why it mattered in BOTH directions: the carried-in records were
+  emitted by whatever EA ran earlier, usually a DIFFERENT design — so a
+  design could be VERIFIED on evidence it never earned, REFUTED by a bar
+  it never produced, or charged with another run's structural
+  violations. It also inflated the `records_observed` an operator reads.
+
+  Why it survived review: the accumulation is INVISIBLE in
+  `example_match_counts`, which counts DISTINCT `bar_time` values. Every
+  run covers the same window, so the same bars simply repeat — the count
+  held steady at `1007` across both pre-fix runs while
+  `records_observed` grew. Only the record total ever moved.
+
+  **Behaviour change to expect, and it is the intended direction:** a
+  diagnostic run whose own EA emits NOTHING (diagnostic mode not wired,
+  a fixture that never calls `Signal_Log()`) now correctly reports zero
+  records and lands on `NOT_OBSERVED`/`NOT_APPLICABLE`. It used to find
+  an earlier run's records still sitting in the same day's file and
+  could pass on them. A design that "regresses" to not-observed after
+  this change was never earning its verdict.
+
+  The fix is an ATTRIBUTION rule, not a freshness one:
+  `diagnostic_log_text_for_this_run()` returns only the bytes appended
+  past the pre-run size. Growth alone does not imply an append (a
+  rewrite that lands longer also grows, and there the prefix IS this
+  run's output), so the pre-run snapshot carries a content digest and
+  the two cases are DISTINGUISHED — append iff the surviving prefix
+  still hashes to the pre-run value — rather than assumed from whichever
+  is more common.
+
+  **Judgment Day then moved the decision entirely onto CONTENT** (two
+  blind judges, two bounded fix rounds). Neither `size` nor `mtime_ns`
+  is consulted any more: both are blind to an equal-length rewrite, and
+  mtime is additionally blind to one landing in the same
+  timer-resolution tick — a host condition `_snapshot_log()`'s own
+  docstring already recorded as CONFIRMED here. Gating on them
+  therefore DISCARDED a run's genuine evidence in exactly the cases they
+  cannot see, which is the failure direction OPPOSITE to the one the
+  change set out to fix. The digest sees all of them, so it decides
+  alone.
+
+  **Disclosed residual:** a run writing content byte-identical to what
+  the file already held is indistinguishable from a run that wrote
+  nothing. That is undecidable from the filesystem, so it refuses and
+  the caller raises — refusing evidence that may have been genuine,
+  which is the deliberate direction (the alternative is trusting bytes
+  this run may not have produced) and which fails LOUD rather than as a
+  silently wrong verdict. Not reachable through MT5's measured
+  append behaviour: a run that emits anything changes the content.
 - Add `backend/var/` to `.gitignore` — **done** (`chore: gitignore
   backend/var runtime artifacts`).
 - **Cross-gate aggregate-trust hardening — done** (SDD change

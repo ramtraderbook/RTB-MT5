@@ -49,6 +49,7 @@ from rtb.flow.deps import GenerationDeps, GenerationLimits
 from rtb.flow.generation import DEFAULT_KERNEL_ROOT, GenerationOutcomeKind, run_generation_loop
 from rtb.flow.models import (
     AcceptanceExample,
+    ConditionScale,
     EvaluationTiming,
     ExecutionSettings,
     MarketSpec,
@@ -80,7 +81,11 @@ _OPT_IN = os.environ.get("RTB_FLOW_E2E_OPT_IN") == "1"
 
 def _minimal_design() -> StrategyDesign:
     return StrategyDesign(
-        schema_version=1,
+        # `schema_version=2` is REQUIRED, not cosmetic: registration
+        # refuses a design that declares `condition_scales` at
+        # `schema_version=1` (change
+        # `rtb-flow-condition-scale-declaration`).
+        schema_version=2,
         strategy_id="flow-slice2-live-fixture",
         market=MarketSpec(symbol="EURUSD", timeframe="M15"),
         behavior="Minimal moving-average crossover fixture for the gated live E2E test.",
@@ -110,18 +115,46 @@ def _minimal_design() -> StrategyDesign:
         # diagnostic run to have observed. This fixture therefore carries
         # a STRUCTURED example.
         #
-        # WHOEVER FIRST OPENS THIS GATE: `conditions` below must name a
-        # key the generated EA actually emits in its `Signal_Log` payload,
-        # at the value its declared logic produces. It is a placeholder
-        # pinned to the fixture's own `FastPeriod` axis, never yet
-        # executed against a real terminal -- expect to re-tune it on the
-        # first real run rather than to trust it as-is.
+        # THE GATE IS NOW OPEN. The placeholder that used to sit here
+        # (`fast_ma_delta=0.0`) named a key NO fixture ever emitted, so
+        # the first real run landed on `ex-1: NOT_OBSERVED` and the loop
+        # failed at SEMANTIC -- which is the correct verdict for a claim
+        # nothing was ever logged about, not a bug in the stage.
+        #
+        # Two things changed to close it, and both had to change
+        # together:
+        #   1. `signal_logging.mq5` (the fixture this loop now
+        #      generates) actually CALLS `Signal_Log()`, emitting one
+        #      SIGNAL_EVAL record per closed bar. `good.mq5` includes
+        #      SignalLogger.mqh but never calls it, and it must stay
+        #      that way -- it is the canonical static-check fixture.
+        #   2. The condition below names `ma_cross_up`, a key that
+        #      fixture genuinely emits, at a value its declared logic
+        #      genuinely produces.
+        #
+        # `ma_cross_up` is a 0/1 reading. Reading and expectation are
+        # both exactly `1.0`, so the match is exact and the verdict tests
+        # the LOGIC rather than the width of a tolerance window -- the
+        # only other possible reading, `0.0`, sits far outside any
+        # tolerance in play.
+        #
+        # Be precise about what `condition_scales` does here: NOTHING for
+        # matching. `_condition_matches()` consults `scale` only inside
+        # its `explicit_tolerance is not None` branch
+        # (`semantics.py:499`), and no `condition_tolerances` entry is
+        # declared for this key, so matching runs on the default relative
+        # tolerance instead. The declaration's real effect is that it
+        # forces `schema_version=2` at registration. It is kept because
+        # the design genuinely IS a unit-interval reading and declaring
+        # it honestly is the point of the scheme -- not because it is
+        # what makes this example match.
         acceptance_examples=(
             AcceptanceExample(
                 example_id="ex-1",
-                given="a fast MA crossover",
-                expect="a market order",
-                conditions={"fast_ma_delta": 0.0},
+                given="the fast MA rose against the prior closed bar",
+                expect="a long signal, and not a short one",
+                conditions={"ma_cross_up": 1.0},
+                condition_scales={"ma_cross_up": ConditionScale.UNIT_INTERVAL},
                 expected_long_signal=True,
                 expected_short_signal=False,
             ),
@@ -166,10 +199,13 @@ class TestRealGenerationLoopEndToEnd:
 
         approved = approve(registry, _TERMINAL_ID, research_prefix=_RESEARCH_PREFIX)
 
-        good_source = (_FIXTURES_DIR / "good.mq5").read_text(encoding="utf-8")
+        # `signal_logging.mq5`, not `good.mq5`: the loop runs through
+        # SEMANTIC, which needs a fixture that actually emits
+        # SIGNAL_EVAL records (see `_minimal_design()`'s own comment).
+        instrumented_source = (_FIXTURES_DIR / "signal_logging.mq5").read_text(encoding="utf-8")
 
         def _fake_generate(design: StrategyDesign, feedback: tuple) -> str:
-            return good_source
+            return instrumented_source
 
         # `staging_root` is the research terminal's OWN root directory
         # (task 11 remediation) -- `make_real_compile_fn()` never stages

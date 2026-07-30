@@ -42,6 +42,7 @@ from rtb.flow.authoring import AuthoringWorkspace, register_strategy_design, wri
 from rtb.flow.generation import DEFAULT_KERNEL_ROOT
 from rtb.flow.models import (
     AcceptanceExample,
+    ConditionScale,
     EvaluationTiming,
     ExecutionSettings,
     MarketSpec,
@@ -88,7 +89,9 @@ _LIMITS = {
 
 def _minimal_design() -> StrategyDesign:
     return StrategyDesign(
-        schema_version=1,
+        # See `test_flow_generation_live._minimal_design()` for why this
+        # must be `2` once `condition_scales` is declared.
+        schema_version=2,
         strategy_id="flow-slice4b-ii-live-fixture",
         market=MarketSpec(symbol="EURUSD", timeframe="M15"),
         behavior="Minimal moving-average crossover fixture for the gated live E2E test.",
@@ -111,9 +114,31 @@ def _minimal_design() -> StrategyDesign:
             ),
         ),
         assumptions=(),
+        # This example used to be PROSE-ONLY (no `conditions`), which
+        # made it `UNCHECKED` and the whole evaluation
+        # `NOT_APPLICABLE` -- and `freeze_and_mint` rejects
+        # `NOT_APPLICABLE` (audit finding F8). So the test's own two
+        # assertions were mutually unsatisfiable: it tolerated
+        # `NOT_APPLICABLE` at the semantic stage and then demanded
+        # `minted` at the mint gate, which that same outcome forbids.
+        # A structured example is what makes BOTH reachable, and the
+        # semantic assertion below is tightened to `VERIFIED` to keep
+        # them from drifting apart again.
+        #
+        # Mirrors `test_flow_generation_live._minimal_design()`
+        # deliberately -- both live tests run the same instrumented
+        # fixture, so they must declare the same claim about it. See that
+        # function for what `condition_scales` does and does not do here
+        # (it drives the `schema_version=2` requirement, NOT the match).
         acceptance_examples=(
             AcceptanceExample(
-                example_id="ex-1", given="a fast MA crossover", expect="a market order"
+                example_id="ex-1",
+                given="the fast MA rose against the prior closed bar",
+                expect="a long signal, and not a short one",
+                conditions={"ma_cross_up": 1.0},
+                condition_scales={"ma_cross_up": ConditionScale.UNIT_INTERVAL},
+                expected_long_signal=True,
+                expected_short_signal=False,
             ),
         ),
     )
@@ -183,7 +208,10 @@ class TestRealVerifyMintEndToEnd:
 
         approved = approve(registry, _TERMINAL_ID, research_prefix=_RESEARCH_PREFIX)
 
-        good_source = (_FIXTURES_DIR / "good.mq5").read_text(encoding="utf-8")
+        # `signal_logging.mq5`, not `good.mq5` -- this path runs through
+        # SEMANTIC and then MINTS, both of which need real SIGNAL_EVAL
+        # evidence (see `_minimal_design()`'s own comment).
+        instrumented_source = (_FIXTURES_DIR / "signal_logging.mq5").read_text(encoding="utf-8")
 
         conn = db.connect(":memory:")
         campaign = _make_campaign(conn)
@@ -204,7 +232,7 @@ class TestRealVerifyMintEndToEnd:
             authoring_workspace,
             design_id=design_id,
             relpath=f"{design.strategy_id}.mq5",
-            content=good_source,
+            content=instrumented_source,
         )
 
         staging_root = Path(terminal.path).parent
@@ -241,7 +269,10 @@ class TestRealVerifyMintEndToEnd:
         assert smoke_result["passed"] is True
 
         semantic_result = verify_semantic(verification_workspace, deps, design_id=design_id)
-        assert semantic_result["outcome"] in ("VERIFIED", "NOT_APPLICABLE")
+        # `VERIFIED` exactly -- see `_minimal_design()`. Accepting
+        # `NOT_APPLICABLE` here contradicted the `minted` assertion
+        # below, because the mint gate rejects that very outcome.
+        assert semantic_result["outcome"] == "VERIFIED"
 
         freeze_result = freeze_and_mint(
             verification_workspace,
