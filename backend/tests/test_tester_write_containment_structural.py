@@ -58,27 +58,30 @@ _WRITE_CALLS = frozenset(
 )
 
 # Functions that legitimately write into a terminal tree WITHOUT the
-# guard, each with the reason it is sound. Anything not listed here must
+# guard, each with the reason it is sound. Keyed by MODULE::FUNCTION
+# (a blind judge caught the bare-name version: it would silently
+# exempt any future function that merely SHARES a name with one of
+# these, anywhere under rtb/). Anything not listed here must
 # call the guard; adding an entry is a deliberate, reviewable act.
 _EXEMPT: dict[str, str] = {
-    "_derive_metaeditor_target": (
+    "tester/compile.py::_derive_metaeditor_target": (
         "rtb.tester.compile -- performs its OWN realpath-vs-prefix check, "
         "which is the check this guard generalises; it predates the shared "
         "helper and is covered by its own tests"
     ),
-    "_await_report": "read-only poll; no write primitive of its own",
-    "launch": (
+    "tester/backtest.py::_await_report": "read-only poll; no write primitive of its own",
+    "tester/process.py::launch": (
         "rtb.tester.process -- its only write is the JOB directory, which "
         "derives from `cwd`/`jobs_root` and never from `approved.path`. It "
         "does re-check the executable realpath against the prefix at spawn "
         "time, which is a different obligation from this one"
     ),
-    "_diagnostic": (
+    "flow/adapters.py::_diagnostic": (
         "rtb.flow.adapters -- its only terminal-tree write is a `_safe_rmtree` "
         "of the directory `_stage_ex5_for_backtest()` just created, and that "
         "function calls the guard before creating it"
     ),
-    "make_real_diagnostic_fn": (
+    "flow/adapters.py::make_real_diagnostic_fn": (
         "rtb.flow.adapters -- same as `_diagnostic`: the cleanup it owns acts "
         "only on a path already validated at staging time"
     ),
@@ -139,7 +142,8 @@ def _offending_functions() -> list[str]:
         for node in ast.walk(tree):
             if not isinstance(node, ast.FunctionDef):
                 continue
-            if node.name in _EXEMPT:
+            qualified = f"{path.relative_to(_SOURCE_ROOT).as_posix()}::{node.name}"
+            if qualified in _EXEMPT:
                 continue
             if _function_writes_under_approved(node) and not _calls_guard(node):
                 offenders.append(f"{path.relative_to(_SOURCE_ROOT)}::{node.name}")
@@ -184,13 +188,11 @@ class TestEveryApprovedDerivedWritePassesTheGuard:
     def test_every_exemption_names_a_function_that_still_exists(self, name: str) -> None:
         """An exemption for a deleted or renamed function is a hole that
         looks like a decision."""
-        found = False
-        for path in _iter_module_files():
-            tree = ast.parse(path.read_text(encoding="utf-8"))
-            if any(
-                isinstance(node, ast.FunctionDef) and node.name == name
-                for node in ast.walk(tree)
-            ):
-                found = True
-                break
-        assert found, f"_EXEMPT names {name!r}, which no longer exists under rtb/"
+        module_part, _, function_name = name.partition("::")
+        module_path = _SOURCE_ROOT / module_part
+        assert module_path.is_file(), f"_EXEMPT names {name!r}, whose module is gone"
+        tree = ast.parse(module_path.read_text(encoding="utf-8"))
+        assert any(
+            isinstance(node, ast.FunctionDef) and node.name == function_name
+            for node in ast.walk(tree)
+        ), f"_EXEMPT names {name!r}, which no longer exists in that module"

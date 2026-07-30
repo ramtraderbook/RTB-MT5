@@ -1234,3 +1234,59 @@ class TestMq5PathIsAbsolutized:
         assert ex5_path == (source_dir / "MyEA.mq5").with_suffix(".ex5")
         assert ex5_path.is_absolute()
         assert ex5_path.exists()
+
+
+class TestCompileJobDirIsNotRequiredInsideTheResearchTree:
+    """Regression guard for a CRITICAL this suite failed to catch.
+
+    A revision of change `audit-queue-hardening` guarded BOTH unlink
+    targets with the write-containment helper, on a comment claiming
+    "both unlink targets sit INSIDE the terminal tree". Only `ex5_path`
+    does. `log_path` lives in the JOB directory, derived from
+    `cwd`/`jobs_root` and never from `approved.path` -- and the shipped
+    default jobs root is a repo-relative directory that can never
+    resolve under `C:/MT5/Research-`. Every production compile would
+    have been refused.
+
+    The suite stayed green because every other compile test places its
+    job directory under the SAME `tmp_path` it passes as the research
+    prefix, so the job dir was accidentally in-prefix. This test breaks
+    that coincidence deliberately: the job directory sits OUTSIDE the
+    research prefix, which is the production shape.
+    """
+
+    def test_a_job_dir_outside_the_research_prefix_still_compiles(
+        self, tmp_path: Path
+    ) -> None:
+        research_root = tmp_path / "research"
+        terminal_dir = research_root / "Research-01"
+        terminal_dir.mkdir(parents=True)
+        (terminal_dir / "metaeditor64.exe").write_bytes(b"\x00")
+
+        terminal = TerminalConfig(
+            id="research_01",
+            path=str(terminal_dir / "terminal64.exe"),
+            mode=Mode.RESEARCH,
+            installed=True,
+        )
+        approved = ApprovedTarget(terminal, research_prefix=str(research_root))
+
+        mq5_path = terminal_dir / "MyEA.mq5"
+        mq5_path.write_text("// source\n", encoding="utf-8")
+
+        # The job directory is deliberately NOT under the research
+        # prefix -- exactly where production puts it.
+        job_dir = tmp_path / "jobs" / "run-1"
+
+        fake_runner = FakeCompileRunner(log_content=_CLEAN_COMPILE_LOG, write_ex5=True)
+        result = tester_compile.compile_ea(
+            approved,
+            mq5_path,
+            runner=fake_runner,
+            cwd=job_dir,
+            research_prefix=str(research_root),
+            timeout=30,
+        )
+
+        assert result.exists()
+        assert not job_dir.is_relative_to(research_root)

@@ -379,9 +379,21 @@ def _validate_fold_windows_are_the_generated_ones(
     for -- the module's own docstring says it "never trusts the
     caller-supplied `result` blindly", and this is the part of that
     claim which was not yet true."""
-    expected = generate_fold_windows(
-        campaign.train_start_utc, campaign.oos_start_utc, config
-    )
+    # Laundered, like every sibling guard in this module: a campaign
+    # whose pinned config cannot build windows at all must not leak a
+    # `rtb.walkforward` error type out of a gate whose callers catch
+    # `CampaignError`. Unreachable via the honest driver, which
+    # preflights buildability -- but this gate is a public API.
+    try:
+        expected = generate_fold_windows(
+            campaign.train_start_utc, campaign.oos_start_utc, config
+        )
+    except WalkForwardError as exc:
+        raise WalkForwardEvidenceError(
+            f"campaign {campaign.campaign_id!r}'s pinned walk_forward config cannot "
+            f"build fold windows for its own dates ({exc}) -- no evidence can be "
+            "validated against a geometry that does not exist"
+        ) from exc
     actual = tuple(result.fold_windows)
     if len(actual) != len(expected) or any(
         (window.index, window.from_date, window.to_date)

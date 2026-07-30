@@ -30,7 +30,7 @@ __all__ = [
 
 
 class DuplicateTerminalPathError(ValueError):
-    """Two registry entries name the SAME physical terminal install.
+    r"""Two registry entries name the SAME physical terminal install.
 
     Change `audit-queue-hardening`. Only duplicate IDs were refused
     before, so one install could be registered twice under different
@@ -48,7 +48,8 @@ class DuplicateTerminalPathError(ValueError):
 
     Compared on a CASEFOLDED, `normpath`-canonicalized path, because
     Windows paths are case-insensitive and `C:/MT5/Research-01/..` names
-    the same file as `c:\mt5esearch-01\..`.
+    the same file as `c:\mt5
+esearch-01\..`.
     """
 
 
