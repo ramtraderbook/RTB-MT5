@@ -397,12 +397,28 @@ identical deterministic inputs could never produce a different
 outcome.
 
 A candidate-caused backtest failure does NOT belong here, and the
-question has been asked: `rtb.tester.errors.ProcessRanError` (a non-zero
-tester exit, or a timeout) can be the candidate's own fault, so moving
-it here would stop a deterministically broken EA from burning a retry.
-Deliberately not done -- that type is the AMBIGUOUS bucket, not a
-candidate verdict, and the cost of being wrong is asymmetric. See its
-own docstring for the full argument before reclassifying it.
+question has been asked, so here is the answer together with the trap in
+it. `rtb.tester.errors.ProcessRanError` (a non-zero tester exit, or a
+timeout) can be the candidate's own fault, which invites adding it to
+this tuple so a deterministically broken EA stops burning a retry.
+
+**Adding it here would be a silent no-op.** `_run_with_retry()`
+classifies on the type of the exception it actually catches, and
+`ProcessRanError` never reaches it: `rtb.tester.backtest.run_backtest()`
+catches it and re-raises the BASE `BacktestError`, so the driver only
+ever sees that. A name in this tuple that no raised exception can match
+changes nothing while looking like it changed something.
+
+The real levers, if this is ever revisited, are a RAN-ANYWAY
+`BacktestError` subtype that `run_backtest()` actually raises, or walking
+`__cause__` at the classification site. Neither exists today -- note that
+`BacktestLaunchError` is already a `BacktestError` subtype `run_backtest()
+raises, but it carries the opposite signal (never-started), so it is not
+the lever.
+
+And it should NOT be revisited without new evidence: `ProcessRanError` is
+the AMBIGUOUS bucket, not a candidate verdict, and the cost of being
+wrong is asymmetric. See its own docstring for that argument.
 
 `RobustnessError` (the whole `rtb.robustness` package's base error) is
 deliberately included here, in addition to its own leaf subclasses

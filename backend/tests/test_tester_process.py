@@ -2264,16 +2264,23 @@ class TestLaunchWithInjectedRealSubprocessRunnerNeverDeadlocks:
 
 
 class TestNonZeroExitIsItsOwnTypeNotAnEnvironmentFault:
-    """A non-zero exit is the ONE `ProcessLaunchError` condition where the
-    process actually RAN, so the fault may belong to whatever ran rather
-    than to the environment. Every other condition here means the process
-    could not be run at all.
+    """A non-zero exit is one of TWO `ProcessLaunchError` conditions where
+    the process actually RAN -- a timeout is the other -- so the fault may
+    belong to whatever ran rather than to the environment. Both share the
+    `ProcessRanError` base; everything else in this hierarchy means the
+    process could not be run at all.
 
-    `ProcessExitCodeError` isolates it so a caller can act on that
-    difference -- `rtb.tester.backtest.run_backtest()` maps launch faults
-    to `BacktestLaunchError` ("never a candidate defect") and must not
-    sweep this in with them. Both directions are pinned: this condition
-    gets the subtype, and a timeout does NOT."""
+    (An earlier version of this docstring called the non-zero exit "the
+    ONE" such condition. That was true only for the round that introduced
+    it, before `ProcessTimeoutError` joined the same base.)
+
+    `ProcessExitCodeError` gives the non-zero exit its own leaf so a
+    caller can tell the two ran-anyway conditions apart when it wants to:
+    they route identically at `rtb.tester.backtest.run_backtest()`, which
+    maps both to the base `BacktestError` and keeps `BacktestLaunchError`
+    for never-started faults only. What the tests below pin is the LEAF
+    boundary: a non-zero exit gets `ProcessExitCodeError`, and a timeout
+    does NOT."""
 
     def test_a_non_zero_exit_raises_the_exit_code_subtype(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

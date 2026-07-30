@@ -140,10 +140,7 @@ class ProcessLaunchError(TesterError):
 
 class ProcessRanError(ProcessLaunchError):
     """Base for the `ProcessLaunchError` conditions where the spawn
-    SUCCEEDED and the process actually RAN. That is the dividing line
-    that matters to callers: once the thing under test has executed, the
-    fault may be ITS OWN rather than the environment's, and no caller may
-    attribute it to infrastructure.
+    SUCCEEDED and the process actually RAN.
 
     Everything that stays on the plain `ProcessLaunchError` base means
     the process never started — a spawn failure, a foreign terminal
@@ -151,24 +148,56 @@ class ProcessRanError(ProcessLaunchError):
     unverifiable process list (`ProcessEnumerationError`). Those are
     infrastructure, unambiguously.
 
-    This split exists for one caller: `rtb.tester.backtest.run_backtest()`
-    narrows never-started conditions onto `BacktestLaunchError` and must
-    NOT sweep ran-anyway conditions in with them. See the two leaves for
-    what each one can be the candidate's fault FOR.
+    ## What "it ran" licenses, and for WHICH caller
+
+    Ran-anyway does not by itself mean the fault is the candidate's. It
+    means the process the caller spawned executed, so whether the FAULT
+    can be the thing-under-test's depends on what that process was doing
+    — which differs per caller, and this type deliberately does not
+    decide for them:
+
+    - `rtb.tester.backtest.run_backtest()` spawns a process that EXECUTES
+      CANDIDATE LOGIC. A ran-anyway fault there may be the candidate's,
+      so this caller narrows only never-started conditions onto
+      `BacktestLaunchError` and must NOT sweep ran-anyway ones in with
+      them. This split exists for that caller.
+    - `rtb.tester.compile.compile_ea()` spawns MetaEditor, which COMPILES
+      candidate source without running it. Candidate logic never executes,
+      so a ran-anyway fault there really is environmental — which is why
+      it legitimately maps its whole `ProcessLaunchError` catch, this type
+      included, onto `CompileLaunchError` ("never a genuine candidate
+      defect"). That is correct, not an inconsistency to be fixed.
+
+    So the rule is scoped, not universal: a caller whose spawned process
+    executes the thing under test may not attribute a ran-anyway fault to
+    infrastructure. A caller whose process does something else may. An
+    earlier draft of this docstring stated it universally and thereby
+    described `compile_ea()` as a bug.
+
+    See the two leaves for what each ran-anyway condition can be the
+    candidate's fault FOR.
 
     A subclass of `ProcessLaunchError`, so every existing caller that
     catches the base type — including `compile_ea()` — is unaffected.
 
-    ## Why this is still RETRYABLE, now that it COULD be classified
+    ## Why a candidate-caused failure is still RETRYABLE
 
-    Review raised the obvious next step: this type finally makes it
-    possible to mark a candidate-caused failure NONRETRYABLE, so a
-    deterministically broken EA would stop burning a bounded retry
-    (`orchestrator/models.py`'s `RETRYABLE`). Deliberately NOT done, and
-    the reason is what this type MEANS: `ProcessRanError` is the
-    AMBIGUOUS bucket. It says the fault MAY be the candidate's, never
-    that it IS — a slow or contended host produces the same timeout an
-    EA with a runaway loop does.
+    Review raised the obvious next step: name this type in
+    `orchestrator/models.py`'s `NONRETRYABLE_INCONCLUSIVE` so a
+    deterministically broken EA stops burning a bounded retry. Two
+    reasons that is wrong, and the FIRST one is mechanical:
+
+    This type never reaches the driver, so naming it there changes
+    nothing. `run_backtest()` catches it and re-raises the base
+    `BacktestError`; the driver classifies on the type it actually
+    catches. A name in that tuple which no raised exception can match is
+    a silent no-op that reads like a fix. (`models.py` records the same
+    trap at the tuple itself.)
+
+    The second reason is why it should not be done via a lever that DOES
+    work either: `ProcessRanError` is the AMBIGUOUS bucket. It says the
+    fault MAY be the candidate's, never that it IS — a slow or contended
+    host produces the same timeout an EA with a runaway loop does.
 
     So the choice is between two wrong answers, and the costs are not
     symmetric. Classifying it NONRETRYABLE turns one environment hiccup

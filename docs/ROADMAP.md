@@ -1222,10 +1222,10 @@ E2E is gated and unexecuted, like the rest of the real-terminal paths.
      `BacktestLaunchError(BacktestError)` is `CompileLaunchError`'s
      counterpart, NOT its mirror — narrower on both halves. It is raised
      where `run_backtest()` catches `ProcessLaunchError` for conditions
-     meaning the process could not be RUN (spawn failure, launch timeout,
-     foreign-terminal refusal, unverifiable process list), and not for
-     the additional pre-launch/post-exit conditions `compile.py` narrows
-     from its own several raise sites. Consult those sites rather than a
+     meaning the process never STARTED (spawn failure, foreign-terminal
+     refusal, unverifiable process list) — a timeout is NOT among them,
+     see below — and not for the additional pre-launch/post-exit
+     conditions `compile.py` narrows from its own several raise sites. Consult those sites rather than a
      count quoted here — an earlier draft of this entry quoted one and it
      was wrong.
 
