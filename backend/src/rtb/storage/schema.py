@@ -303,7 +303,13 @@ migration 013 -- it does not modify any prior migration script in any way
 (001-013 remain byte-identical). It adds five new triggers, NO new tables
 or columns. F-A makes `backtests` and `strategies` structurally write-once
 (`backtests_no_update`/`backtests_no_delete`/`strategies_no_update`/
-`strategies_no_delete`, mirroring `oos_results`'s own write-once triggers):
+`strategies_no_delete`, mirroring the UPDATE/DELETE half of `oos_results`'s
+own write-once triggers -- migration 014's inline comment says "exactly
+mirroring", which overstated it: `oos_results` also carries the BEFORE
+INSERT `oos_results_one_per_campaign`, and that is the only half that
+stops `INSERT OR REPLACE` under the default `recursive_triggers` OFF.
+Migration 021 supplies the missing half; 014's own text is frozen because
+the attestation ledger hashes it byte-for-byte):
 the freeze gate's F1 identity pin (`rtb.campaign.approval_gate.
 _validate_approval_evidence()`) reads a `backtests` row OUTSIDE the freeze
 transaction as the authoritative source of the strategy version the OOS
@@ -475,6 +481,53 @@ beyond migration time is a SEPARATE, explicit audit entry point,
 plain `db.connect()`. See `test_storage_schema_migration_019.py` and
 `design.md` (change `rtb-storage-migration-attestation`) for the full
 adoption/bless/race reasoning.
+
+Migration 021 (`user_version` 20->21, change
+`storage-write-once-replace-guard`) is additive on top of migrations
+001-020 (which remain byte-identical -- they must, because the ledger
+hashes each migration's own text). It adds four BEFORE INSERT triggers
+and NOTHING else: no new table, column, or index.
+
+It closes a gap this codebase had already diagnosed and only partly
+repaired. A `*_no_update` + `*_no_delete` PAIR does not make a table
+write-once: `INSERT OR REPLACE` is DELETE+INSERT, and with
+`recursive_triggers` OFF -- SQLite's DEFAULT, hence what every
+connection this codebase did not open uses -- REPLACE's internal
+conflict-resolution DELETE never fires `BEFORE DELETE` triggers.
+`rtb.storage.db.connect()` sets that PRAGMA ON -- and the comment above
+that statement already spelled this bypass out, which is why the
+mitigation chosen then was the PRAGMA; it binds only connections this
+codebase opens. (Cited by symbol rather than by line, for the same
+reason migration 021's own text is: line numbers in this file shift
+every time a migration is appended, and three such citations in this
+very change were already stale when it was written.) So the pair holds for
+this codebase's own connections and silently does not for a raw
+`sqlite3.connect()`. Migration 012's F4/F5 reached exactly this
+conclusion and added `candidates_no_reinsert_existing` /
+`campaigns_no_reinsert_existing`, whose comments state the mechanism
+verbatim. Four self-declared write-once tables had NO BEFORE INSERT
+guard at all -- `schema_migrations` (the attestation ledger itself),
+`backtests`, `strategies` and `transition_log` -- and migration 021
+supplies each one's missing half, covering that table's rowid AND every
+UNIQUE constraint.
+
+Read that scope precisely: after 021 no table declares itself
+write-once while lacking a BEFORE INSERT guard entirely. It does NOT
+mean every such guard in this schema is complete. `INSERT OR REPLACE`
+overwrites on ANY uniqueness conflict, so a guard that tests only its
+domain key -- `oos_results_one_per_campaign` and several siblings added
+by migrations 002-020 do exactly that -- still admits a REPLACE that
+reuses an existing rowid under a fresh domain key, conflicts on the
+primary key, and destroys the existing row. That residual is
+PRE-EXISTING, is deliberately NOT addressed here, and is recorded as a
+follow-up on change `storage-write-once-replace-guard`. It is stated in
+this docstring rather than left implicit precisely so the next reader
+does not infer from 021's existence that the class is fully closed.
+
+Deliberately NOT in scope: `deals` and `baselines` carry no triggers at
+all and have never declared themselves write-once, so constraining them
+is a new mutability policy rather than the repair of a stated
+guarantee. See `test_storage_schema_migration_021.py`.
 """
 
 from __future__ import annotations
@@ -2072,6 +2125,164 @@ BEGIN SELECT RAISE(ABORT,
     'campaign_tick_datasets is write-once: campaign/symbol dataset already recorded'); END;
 """
 
+_MIGRATION_021_WRITE_ONCE_REINSERT_GUARDS = """
+-- RAISE() messages in this migration (and every other migration) must be
+-- a single string literal, never a `||`-concatenated expression -- see
+-- migration 018's own comment for the exact reasoning (this project's
+-- supported floor is SQLite >= 3.45).
+--
+-- Change `storage-write-once-replace-guard`: additive on top of
+-- migrations 001-020 -- CREATE TRIGGER only, with names that appear in
+-- no earlier migration, so it supersedes no existing `sqlite_master`
+-- row and `_canonical_schema_sha256_after()` accepts its shape (see
+-- migration 020's own comment for why that constrains a migration's
+-- available DDL from version 19 onward).
+--
+-- WHAT THIS CLOSES. A `*_no_update` + `*_no_delete` trigger PAIR does
+-- NOT make a table write-once. `INSERT OR REPLACE` is DELETE+INSERT,
+-- and with `recursive_triggers` OFF -- SQLite's DEFAULT, and therefore
+-- what every connection this codebase did not open uses -- REPLACE's
+-- internal conflict-resolution DELETE does not fire `BEFORE DELETE`
+-- triggers at all. `rtb.storage.db.connect()` sets the PRAGMA ON --
+-- and its own comment there already documents this exact bypass, which
+-- is why the mitigation chosen then was the PRAGMA; that mitigation
+-- binds only connections this codebase opens. So the pair holds for
+-- THIS codebase's connections and silently does not
+-- for a raw `sqlite3.connect()` from the sqlite3 CLI, a DB browser, or
+-- any external tool. Tamper-resistance that only binds the party it is
+-- protecting against is not tamper-resistance.
+--
+-- This is not a newly discovered mechanism. Migration 012's F4/F5
+-- identified this exact class and closed it for `candidates` and
+-- `campaigns` with the `candidates_no_reinsert_existing` and
+-- `campaigns_no_reinsert_existing` guards, whose own comments state
+-- the reasoning verbatim: a `BEFORE INSERT ... WHEN EXISTS` guard
+-- fires while the old row is still present, BEFORE REPLACE's
+-- conflict-resolution DELETE, and is therefore independent of
+-- `recursive_triggers`. (Cited by trigger name, never by line number:
+-- this constant's text is sha256-attested in the write-once
+-- `schema_migrations` ledger, so a citation frozen here can never be
+-- corrected in place -- and line numbers in this very file shift as
+-- later migrations are appended.)
+--
+-- Four tables that declare themselves write-once were left out of that
+-- closure:
+--
+--   * `schema_migrations` (migration 019) -- the attestation ledger.
+--     Its comment claims it "mirrors this codebase's existing
+--     write-once trigger convention (`oos_results_no_update`/
+--     `_no_delete` ...)", but mirrored only the UPDATE/DELETE half.
+--     `oos_results` additionally carries `oos_results_one_per_campaign`,
+--     a BEFORE INSERT guard, and a BEFORE INSERT guard is the only
+--     shape that can block REPLACE at all. So a single statement could
+--     rewrite a committed `script_sha256` and defeat the ledger's
+--     entire reason for existing -- detecting that the migration bytes
+--     executed were not the ones this codebase defines.
+--   * `backtests` and `strategies` (migration 014) -- whose comment
+--     says the pair "exactly mirror[s] `oos_results`'s own write-once
+--     triggers" for the stated purpose of stopping a retro-laundering
+--     of evidence identity between the approval gate's out-of-
+--     transaction read and its later atomic write. REPLACE reopened
+--     precisely that window.
+--   * `transition_log` (created by migration 002 alongside `campaigns`,
+--     not by 001) -- the append-only campaign state-machine audit
+--     trail.
+--
+-- A GUARD IS ONLY AS COMPLETE AS ITS CONFLICT TARGETS, AND THE
+-- PRE-EXISTING ONES ARE NOT ALL COMPLETE. `INSERT OR REPLACE`
+-- overwrites on ANY uniqueness conflict, so a BEFORE INSERT guard must
+-- test the rowid AND every UNIQUE constraint. Each of 021's own four
+-- triggers below does. Several guards added by earlier migrations test
+-- only their domain key and omit the `id = NEW.id` arm --
+-- `oos_results_one_per_campaign` among them -- which leaves a NARROWER
+-- but real bypass: a REPLACE reusing an existing rowid under a fresh
+-- domain key passes the guard, conflicts on the primary key, and
+-- destroys the existing row. That is PRE-EXISTING and out of scope
+-- here; widening it is recorded as a follow-up in this change's
+-- proposal, and deliberately not folded in, because each of those
+-- tables has its own insert paths and preconditions and deserves its
+-- own reproduction and tests. Nothing in this comment should be read
+-- as claiming those tables are fully covered -- they are not.
+--
+-- WHY THIS BREAKS NO SANCTIONED PATH. No source file under
+-- `backend/src/rtb` contains `INSERT OR REPLACE`, `REPLACE INTO`,
+-- `INSERT OR IGNORE`, or `ON CONFLICT` in executable SQL -- every
+-- occurrence of those strings is prose in a comment. Each table is
+-- safe for a DIFFERENT reason, and the two must not be conflated:
+--
+--   * `backtests`, `strategies`, `transition_log` are written by plain
+--     `INSERT INTO` that OMITS the `id` column
+--     (`BacktestRepository.create`,
+--     `StrategyRepository.register`, and the `transition_log` writers
+--     in `rtb.storage.campaigns` and `rtb.campaign.service`), so
+--     `NEW.id` is NULL in a BEFORE INSERT trigger and the `id = NEW.id`
+--     arm is never true for a legitimate write.
+--   * `schema_migrations` is the EXCEPTION and is safe for another
+--     reason entirely. `version INTEGER PRIMARY KEY` on a rowid table
+--     IS the rowid alias, and `_ledger_insert_sql` in this module
+--     explicitly SUPPLIES it -- so `NEW.version` is never NULL here.
+--     The guard holds because `apply_migrations` only ever inserts a
+--     version it has just executed for the first time, which by
+--     definition has no prior row. Stating this separately matters:
+--     this text is sha256-attested and cannot be corrected later, and
+--     a blanket "every writer omits the rowid" would be simply false.
+--
+-- (All symbols above are cited by name, not line, for the reason given
+-- earlier.) In a BEFORE INSERT trigger
+-- `NEW.id` is NULL for every legitimate insert and `id = NEW.id` is
+-- never true. The non-rowid arms below are the tables' own existing
+-- UNIQUE constraints, which already refuse a duplicate plain INSERT --
+-- these guards change WHICH error a duplicate raises, never WHETHER
+-- one is raised. `StrategyRepository.register`'s race-recovery branch
+-- re-reads to classify rather than matching on the message text, so a
+-- trigger-raised `sqlite3.IntegrityError` is
+-- translated into the same typed `DuplicateStrategyVersionError` /
+-- `DuplicateMagicNumberError` it produced before.
+--
+-- DELIBERATELY OUT OF SCOPE: `deals` and `baselines` carry no triggers
+-- at all and never declared themselves write-once. Making them so is a
+-- new policy decision about mutability, not the repair of a guarantee
+-- the schema already states -- see this change's proposal for the
+-- follow-up.
+
+CREATE TRIGGER schema_migrations_no_reinsert_existing
+BEFORE INSERT ON schema_migrations
+WHEN EXISTS (SELECT 1 FROM schema_migrations WHERE version = NEW.version)
+BEGIN
+    SELECT RAISE(ABORT,
+        'schema_migrations rows are write-once: a row for this version already exists');
+END;
+
+CREATE TRIGGER backtests_no_reinsert_existing
+BEFORE INSERT ON backtests
+WHEN EXISTS (SELECT 1 FROM backtests WHERE id = NEW.id OR run_hash = NEW.run_hash)
+BEGIN
+    SELECT RAISE(ABORT,
+        'backtests is write-once: a row with this identity already exists');
+END;
+
+CREATE TRIGGER strategies_no_reinsert_existing
+BEFORE INSERT ON strategies
+WHEN EXISTS (
+    SELECT 1 FROM strategies
+    WHERE id = NEW.id
+       OR (strategy_id = NEW.strategy_id AND version = NEW.version)
+       OR magic_number = NEW.magic_number
+)
+BEGIN
+    SELECT RAISE(ABORT,
+        'strategies is write-once: a row with this identity already exists');
+END;
+
+CREATE TRIGGER transition_log_no_reinsert_existing
+BEFORE INSERT ON transition_log
+WHEN EXISTS (SELECT 1 FROM transition_log WHERE id = NEW.id)
+BEGIN
+    SELECT RAISE(ABORT,
+        'transition_log is append-only: a row with this id already exists');
+END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -2093,6 +2304,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (18, _MIGRATION_018_STRATEGY_DESIGNS_FINGERPRINT_WRITE_ONCE),
     (19, _MIGRATION_019_SCHEMA_MIGRATIONS_LEDGER),
     (20, _MIGRATION_020_CAMPAIGN_TICK_DATASETS),
+    (21, _MIGRATION_021_WRITE_ONCE_REINSERT_GUARDS),
 )
 
 

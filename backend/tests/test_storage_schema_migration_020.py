@@ -147,12 +147,16 @@ class TestMigration020Additivity:
     def test_migrations_tuple_is_gapless_and_ordered_through_020(self) -> None:
         versions = [version for version, _ in schema.MIGRATIONS]
         assert versions[:20] == list(range(1, 21))
-        # Tail tripwire carried forward from `test_storage_schema_
-        # migration_019.py` (which pinned `MIGRATIONS[-1][0] == 19`
-        # before 020 was appended): without this, nothing anywhere
-        # binds the tuple's LAST element, and a future migration 021
-        # would pass this whole suite with zero test edits.
-        assert schema.MIGRATIONS[-1][0] == 20
+        # The tail tripwire this test used to carry (`MIGRATIONS[-1][0]
+        # == 20`) did its job: migration 021 (change `storage-write-once-
+        # replace-guard`) could not be appended without an explicit test
+        # edit. Per the same hand-off `test_storage_schema_migration_
+        # 019.py:565-574` performed when 020 was appended, the exact-tail
+        # pin now moves to `test_storage_schema_migration_021.py` and
+        # this assertion becomes forward-compatible. Membership is still
+        # pinned exactly, so 020 cannot silently vanish from the tuple.
+        assert (20, schema._MIGRATION_020_CAMPAIGN_TICK_DATASETS) in schema.MIGRATIONS
+        assert schema.latest_version() >= 20
 
     def test_migration_020_adds_no_dropped_tables(self, conn: sqlite3.Connection) -> None:
         tables = {
