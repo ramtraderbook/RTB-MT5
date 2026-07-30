@@ -791,11 +791,11 @@ before.
 
 ## Post-phase security-hardening rounds — migrations 011-014  ✅
 
-> **Doc-vs-code reconciliation (updated 2026-07-27).** The phase
+> **Doc-vs-code reconciliation (updated 2026-07-30).** The phase
 > narratives above document the schema only through **migration 010**
 > (Phase 9b). The shipped `backend/src/rtb/storage/schema.py` is at
-> `user_version` **20** (measured, not asserted: a fresh `db.connect()`
-> reports `PRAGMA user_version = 20`):
+> `user_version` **23** (measured, not asserted: a fresh `db.connect()`
+> reports `PRAGMA user_version = 23`):
 > four additional additive migrations (011-014) landed as post-hoc
 > audit-hardening **fix branches**, then RTB-Flow added **015**
 > (`strategy_designs`, SDD change `rtb-flow-generation-front`), **016**
@@ -805,7 +805,12 @@ before.
 > DRAFTED-window gap where migration 017's own comment wrongly claimed the
 > column already inherited `design_json`'s protection profile — and audit
 > finding **R2-C7** added **019**, the `schema_migrations` attestation
-> ledger (SDD change `rtb-storage-migration-attestation`). The
+> ledger (SDD change `rtb-storage-migration-attestation`); change
+> `campaign-tick-data-pinning` added **020** (`campaign_tick_datasets`);
+> and three append-only rounds added **021** (`INSERT OR REPLACE` bypass
+> guards on four write-once tables), **022** (the rowid conflict target
+> those guards missed) and **023** (`deals` append-only) — each with its
+> own SDD change folder and `test_storage_schema_migration_0NN.py`. The
 > hardening ones are fix branches (not full SDD changes), so they have NO
 > folder under
 > `openspec/changes/archive/`. They are byte-additive (001-010 remain
@@ -931,6 +936,22 @@ silently compare measurements taken against two different worlds.
 | Mig. | `user_version` | Origin | What it adds |
 |---|---|---|---|
 | **020** | 19→20 | SDD change `campaign-tick-data-pinning` | New STRICT write-once table `campaign_tick_datasets(id, campaign_id, symbol, snapshot_json, snapshot_sha256, recorded_at_utc, UNIQUE(campaign_id, symbol))` + its `no_update`/`no_delete`/`one_per_campaign_symbol` triggers — the identical write-once-per-campaign shape migration 013's `campaign_robustness_configs` already established, keyed on `(campaign_id, symbol)` instead of `campaign_id` alone because a campaign's own symbol is a per-candidate value. `CREATE`-only: migration 019's additivity guard (`_canonical_schema_sha256_after()`) forbids any migration whose DDL supersedes an existing `sqlite_master` row, so `ALTER TABLE campaigns ADD COLUMN ...` was never an available shape here. |
+| **021** | 20→21 | SDD change `storage-write-once-replace-guard` | 4 `*_no_reinsert_existing` triggers on `schema_migrations`, `backtests`, `strategies`, `transition_log`. Closes the `INSERT OR REPLACE` bypass: REPLACE is DELETE + INSERT, and with `recursive_triggers` OFF — SQLite's DEFAULT, i.e. every connection this codebase did not open — the internal conflict-resolution DELETE fires no `BEFORE DELETE` trigger, so `*_no_update`/`*_no_delete` alone never saw the overwrite. A `BEFORE INSERT ... WHEN EXISTS` guard fires while the old row is still present and is therefore independent of the PRAGMA. Deliberately left `deals`/`baselines` alone and PINNED that omission in a test whose docstring said deciding otherwise later had to edit it — which is exactly what 023 did. |
+| **022** | 21→22 | SDD change `storage-rowid-reinsert-guards` | 8 `*_no_reinsert_rowid` triggers (`approved_packages`, `campaign_robustness_configs`, `campaign_tick_datasets`, `monte_carlo_results`, `oos_results`, `optimization_results`, `sensitivity_results`, `walk_forward_results`). REPLACE overwrites on ANY uniqueness conflict, so 021's domain-key guards still admitted a rowid-collision REPLACE. Note the rowid alias is not always named `id` — `schema_migrations`' is `version` — so the test derives the column from the DDL (`<col> INTEGER PRIMARY KEY`) and FAILS LOUDLY on a table it cannot read, rather than skipping it. |
+| **023** | 22→23 | SDD change `storage-deals-append-only` | 3 triggers making `deals` append-only: `deals_no_update`, `deals_no_delete`, and `deals_no_reinsert_existing` covering BOTH conflict targets in one `WHEN EXISTS` (the rowid alias `id` and the `UNIQUE (backtest_id, seq)`). Motivation, stated precisely because an earlier draft of the migration got it wrong: `audit_results.deals_sha256` does **not** hash this table — it hashes the live MT5 audit window. Stored deals matter because they are RECOMPUTED into decision evidence on both systems, every time (`compare_run_to_active_baseline` for System B; `campaign.montecarlo_gate` and `orchestrator.driver` → `extract_pnl_series` for System A), so one altered row silently moves a reference future verdicts are measured against. `baselines` stays unconstrained — not because it is safe (the active row decides which backtest gets recomputed, and `compute_audit_hash()` reads `Baseline.backtest_id` from it) but because the SHAPE does not fit: `BaselineRepository.approve()` legitimately runs `UPDATE baselines SET approved = 0`. A column-scoped guard is an open follow-up. |
+
+> **Two facts from the 021-023 rounds, both measured rather than
+> inferred.** An FK `ON DELETE CASCADE` **does** fire the child's
+> `BEFORE DELETE` trigger with `recursive_triggers` OFF (SQLite 3.50.4)
+> — the OPPOSITE of `REPLACE`'s implicit delete above, so reasoning by
+> analogy between the two gives the wrong answer; pinned by
+> `test_dropping_the_parent_guard_is_caught_downstream`. And from 019
+> onward the ledger hashes each migration's raw text, so **editing any
+> `_MIGRATION_0NN` constant breaks attestation on every existing
+> database** — corrections belong in `schema.py`'s module docstring,
+> never in the migration text. 023's own justification had to be
+> rewritten twice under Judgment Day, and both rewrites only landed
+> because no database had yet recorded row 23.
 
 **The snapshot primitive.** `rtb.tester.tickdata.snapshot_tick_dataset()`
 is a pure module (filesystem reads + `hashlib` only — no `subprocess`,

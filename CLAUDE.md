@@ -206,7 +206,7 @@ structural rather than documentary — the CHECK `(source='executed') =
 execution. Rows 1..18 are backfilled from schema equivalence and attest
 NOTHING about execution history; 019's own row is self-reported.
 
-The SQLite schema is at `PRAGMA user_version` **20** (001-014 hardening
+The SQLite schema is at `PRAGMA user_version` **23** (001-014 hardening
 ledger — see the ROADMAP's "Post-phase security-hardening rounds" — plus
 migration 015 `strategy_designs`, migration 016 minting/schema-integrity
 hardening, migration 017 the generation-memory fingerprint column,
@@ -218,7 +218,50 @@ not actually have during the DRAFTED window, migration 019 the
 `campaign-tick-data-pinning`) the write-once `campaign_tick_datasets`
 table pinning a campaign's tick dataset per `(campaign, symbol)` pair —
 see `docs/ROADMAP.md` "Migration 020" for the full snapshot-primitive
-and driver-seam writeup).
+and driver-seam writeup — plus the three append-only rounds below).
+
+**Migrations 021-023 — closing the `INSERT OR REPLACE` bypass, then
+`deals`.** A write-once table protected only by `*_no_update` /
+`*_no_delete` triggers was still overwritable: `REPLACE` is DELETE +
+INSERT, and with `recursive_triggers` OFF — SQLite's DEFAULT, hence
+every connection this codebase did not open — the internal
+conflict-resolution DELETE fires no `BEFORE DELETE` trigger. A
+`BEFORE INSERT ... WHEN EXISTS` guard fires while the old row is still
+present and is therefore independent of the PRAGMA.
+
+- **021** (`storage-write-once-replace-guard`) adds that guard to
+  `schema_migrations`, `backtests`, `strategies` and `transition_log`.
+- **022** (`storage-rowid-reinsert-guards`) closes the other conflict
+  target. `REPLACE` overwrites on ANY uniqueness conflict, so a guard
+  keyed only on a domain key admits a rowid-collision REPLACE; 022 adds
+  eight `*_no_reinsert_rowid` triggers. Note the rowid alias is not
+  always named `id` (`schema_migrations`' is `version`).
+- **023** (`storage-deals-append-only`) makes `deals` append-only.
+  Motivation, stated precisely because an earlier draft got it wrong:
+  `audit_results.deals_sha256` does **not** hash this table — it hashes
+  the live MT5 audit window. Stored deals matter because they are
+  RECOMPUTED into decision evidence on both systems, every time
+  (`compare_run_to_active_baseline` for System B; `montecarlo_gate` and
+  `orchestrator.driver` → `extract_pnl_series` for System A), so one
+  altered row silently moves a reference future verdicts are measured
+  against.
+
+`baselines` is deliberately still unconstrained, and **not** because it
+is safe: the active row decides which backtest gets recomputed, and
+`compute_audit_hash()` reads `Baseline.backtest_id` from it. It is
+excluded because the shape does not fit — `BaselineRepository.approve()`
+legitimately runs `UPDATE baselines SET approved = 0`, so an append-only
+rule would refuse a sanctioned write. A column-scoped guard is an open
+follow-up (`openspec/changes/storage-deals-append-only/tasks.md`, 6.1).
+
+Two facts worth carrying, both measured rather than inferred: an FK
+`ON DELETE CASCADE` **does** fire the child's `BEFORE DELETE` trigger
+with `recursive_triggers` OFF (SQLite 3.50.4) — the opposite of
+`REPLACE`'s implicit delete above, so reasoning by analogy between the
+two gives the wrong answer; and from 019 onward the ledger hashes each
+migration's raw text, so **editing any `_MIGRATION_0NN` constant breaks
+attestation on every existing database**. Corrections live in
+`schema.py`'s module docstring, never in the migration text.
 
 Remaining across the whole program: the gated real-terminal E2E runs (a
 hedging account for opposing-position classification, a real
