@@ -499,7 +499,14 @@ def run_backtest(
                 # redirecting this very path. `launch()`'s spawn-time
                 # check passes for that same reason, so a refusal there
                 # would arrive after this write.
-                assert_write_destination_approved(profile_set_path.parent, approved)
+                # The FILE, not just its parent. `realpath` resolves the
+                # existing chain and appends the leaf, so for a
+                # not-yet-created file the two are equivalent -- but a
+                # PRE-EXISTING symlink at this exact name would redirect
+                # the write while the parent still resolves in-prefix.
+                # Unexploitable today (the basename is a fresh uuid), and
+                # checking the file closes it for free.
+                assert_write_destination_approved(profile_set_path, approved)
                 profile_set_path.parent.mkdir(parents=True, exist_ok=True)
                 write_ea_set_file(effective_inputs, profile_set_path)
         except (ConfigError, ValueError) as exc:

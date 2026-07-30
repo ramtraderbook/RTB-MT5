@@ -741,17 +741,23 @@ def stage_candidate_artifacts(
             f"own dedicated root {staging_root}; refusing to stage."
         )
 
+    # Change `tester-write-containment`: the resolved DESTINATION, against
+    # the PREFIX. The `is_relative_to(terminal_dir)` checks above are
+    # computed from the same terminal directory, so a ROOT junction moves
+    # both sides together and they pass while the write lands in a demo or
+    # live tree. This is the PRODUCTION orchestrator path, which stages
+    # before any spawn guard can refuse.
+    #
+    # Placed before the `_safe_rmtree` below, not after it. Round-2 review
+    # caught that ordering: `_safe_rmtree` is DESTRUCTIVE, and its own
+    # containment cannot save it here -- `owned_root=staging_root` is the
+    # same redirected path, so it would delete inside the foreign tree and
+    # only then reach the refusal. The sibling site in `rtb.flow.adapters`
+    # already had this order; this one did not.
+    assert_write_destination_approved(staging_root, approved)
+
     if dedicated_root.exists():
         _safe_rmtree(dedicated_root, owned_root=staging_root)
-    # Change `tester-write-containment`: the resolved DESTINATION,
-    # against the PREFIX, immediately before it is created. The
-    # `is_relative_to(terminal_dir)` checks above are all computed from
-    # the same terminal directory, so a junction moves both sides
-    # together and they pass while the write lands in a demo or live
-    # tree. Found by a blind judge as the sibling of the same gap in
-    # `rtb.flow.adapters` -- this is the PRODUCTION orchestrator path,
-    # which stages before any spawn guard can refuse.
-    assert_write_destination_approved(staging_root, approved)
 
     staging_root.mkdir(parents=True, exist_ok=True)
 

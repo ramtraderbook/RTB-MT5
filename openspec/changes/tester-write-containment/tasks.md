@@ -117,3 +117,57 @@ Both judges converged. The premise held; the implementation did not.
   whose destination derives from `approved.path` passes through the
   helper would beat an enumerated list — the enumeration is exactly what
   was wrong twice.
+
+## 7. Judgment Day round 2 — verdict and what it cost
+
+Both judges: no CRITICAL. Judge A: "the rework is sound", all five
+round-1 findings genuinely resolved.
+
+Applied:
+
+- [x] 7.1 `bootstrap.stage_candidate_artifacts` ran a DESTRUCTIVE
+  `_safe_rmtree` BEFORE the new guard. Its own containment could not
+  save it: `owned_root=staging_root` is the same redirected path, so it
+  would delete inside the foreign tree and only then reach the refusal.
+  The sibling site in `rtb.flow.adapters` already had the right order;
+  this one did not. Guard moved ahead of the rmtree.
+- [x] 7.2 `run_backtest` checked `profile_set_path.parent` rather than
+  the file. Equivalent for a not-yet-created file, but a PRE-EXISTING
+  symlink at that exact name would redirect the write while the parent
+  resolved in-prefix. Unexploitable (fresh uuid basename) and free to
+  close, so closed.
+
+PROCESS ERROR, recorded because it is mine: round-2 corrections were
+applied while the second judge was still reviewing, so the target was
+not frozen. That judge detected the change itself, re-verified against
+the final state and confirmed it stable across three independent reads
+— its verdict therefore stands for the code as it is. But the final
+state carries one clean judge read plus one re-verified one, not two.
+Freeze the target until BOTH judges report.
+
+## 8. DEFERRED after round 2 (the budget is spent)
+
+- [ ] 8.1 Three of the four guarded sites have no real-junction test:
+  `make_real_compile_fn`, `_stage_ex5_for_backtest`,
+  `stage_candidate_artifacts`. Only `run_backtest` is covered that way.
+  A judge also found that the bootstrap test which LOOKS like it covers
+  this actually trips the OLDER `is_relative_to` check, not the new
+  helper — so it proves nothing about this change. Highest-value
+  follow-up, and the right shape is STRUCTURAL: assert that every write
+  whose destination derives from `approved.path` passes through
+  `assert_write_destination_approved`. The manual enumeration was wrong
+  twice in this change alone.
+- [ ] 8.2 PRE-EXISTING: `compile.py`'s artifact-containment loop is
+  vacuous in isolation under a ROOT junction (both sides derived from
+  the same redirected parent). It stays safe only because
+  `_derive_metaeditor_target()` — which does compare against the
+  independent prefix — runs immediately afterward and before any unlink
+  or spawn. Its docstring's "defense in depth" claim is therefore not
+  accurate in isolation, and the protection is ordering-dependent with
+  no test pinning that order.
+- [ ] 8.3 PRE-EXISTING: `run_backtest` validates the `.set` destination
+  against `approved.research_prefix` while `process.launch()` validates
+  against the separate `research_prefix` PARAMETER. Every caller passes
+  the same value to both, but nothing structurally enforces it.
+- [ ] 8.4 `driver.py`'s comment still says `ApprovedTarget` has an
+  "absent `research_prefix` attribute". This change adds it.
