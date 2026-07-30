@@ -563,17 +563,19 @@ class TestMigration021ScopeIsDocumentedNotAccidental:
 
     It worked as designed. `deals` was decided in the affirmative and is
     append-only from migration 023 (change `storage-deals-append-only`),
-    on evidence 021 did not have in front of it: `deals` rows are hashed
-    into `audit_results.deals_sha256`, so stored audit verdicts already
-    depended on rows that nothing kept from changing. That table's pin
+    on evidence 021 did not have in front of it: every System-B audit
+    RECOMPUTES its baseline analytics from those rows
+    (`compare_run_to_active_baseline()` over
+    `DealRepository.list_for_backtest()`), so one altered deal moves the
+    reference every future verdict is measured against. That table's pin
     moves to `test_storage_schema_migration_023.py`, which asserts the
     triggers positively.
 
-    `baselines` stays untriggered, and stays HERE, because the same
-    evidence does not exist for it: no hash depends on it, and approval
-    provenance is protected elsewhere. Constraining it would be symmetry
-    with `deals` rather than a reason of its own -- which is exactly the
-    reasoning this class exists to keep explicit.
+    `baselines` stays untriggered, and stays HERE, because that evidence
+    does not exist for it: nothing recomputes a verdict from its rows,
+    and approval provenance is protected elsewhere. Constraining it
+    would be symmetry with `deals` rather than a reason of its own --
+    which is exactly the reasoning this class exists to keep explicit.
     """
 
     def test_baselines_remains_untriggered(self, tmp_path: Path) -> None:

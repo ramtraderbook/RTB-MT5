@@ -552,10 +552,31 @@ covers the table's REAL `INTEGER PRIMARY KEY` column, and
 `test_storage_schema_migration_022.py` now asserts that structurally so
 the set cannot drift.
 
-Deliberately NOT in scope: `deals` and `baselines` carry no triggers at
-all and have never declared themselves write-once, so constraining them
-is a new mutability policy rather than the repair of a stated
-guarantee. See `test_storage_schema_migration_021.py`.
+Deliberately NOT in scope FOR 021 AND 022: `deals` and `baselines`
+carried no triggers at all and had never declared themselves write-once,
+so constraining them is a new mutability policy rather than the repair
+of a stated guarantee. See `test_storage_schema_migration_021.py`.
+
+Migration 023 (change `storage-deals-append-only`) settles the `deals`
+half of that in the affirmative, so the paragraph above now describes
+021/022's scope at the time, not the current schema. `deals` carries
+`deals_no_update`, `deals_no_delete` and `deals_no_reinsert_existing`
+from 023 onward. `baselines` remains unconstrained, and remains pinned
+in that same 021 test, because the evidence that decided `deals` does
+not exist for it.
+
+A correction that belongs HERE rather than in 023's own text, because
+this docstring is the only editable surface once a migration is
+attested: an EARLIER DRAFT of 023 justified itself by claiming `deals`
+rows are hashed into `audit_results.deals_sha256`. They are not — that
+column hashes the live MT5 audit window and never reads this table. The
+real exposure is that `analytics.baseline.
+compare_run_to_active_baseline()` RECOMPUTES baseline analytics from
+`DealRepository.list_for_backtest()` on every audit. The draft was
+corrected before 023 was ever applied to a database, so no attested
+ledger row carries the false claim; it is recorded here because the
+same mistaken belief would make a reader expect tampering to be
+detectable against a stored hash, and it is not.
 """
 
 from __future__ import annotations
@@ -2446,22 +2467,37 @@ _MIGRATION_023_DEALS_APPEND_ONLY = """
 -- a stated guarantee. That reasoning was right, and the policy has now
 -- been decided.
 --
--- The evidence that decided it: `deals` rows are hashed into
--- `audit_results.deals_sha256`, so audit verdicts already recorded
--- depend on those rows not changing -- while nothing stopped them from
--- changing. `UPDATE deals SET profit = 0` and `DELETE FROM deals` were
--- both accepted, even through a connection this codebase opened. A
--- per-deal row silently altered under a frozen `backtests` summary
--- makes a stored audit hash attest to data that no longer exists.
+-- The evidence that decided it: every System-B audit RECOMPUTES its
+-- baseline from these rows. `analytics.baseline.
+-- compare_run_to_active_baseline()` calls `compute_deal_analytics()`
+-- over `DealRepository.list_for_backtest(active.backtest_id)` on each
+-- run, deliberately NOT trusting a persisted snapshot so comparisons
+-- always reflect current analytics logic. Nothing stopped those rows
+-- from changing: `UPDATE deals SET profit = 0` and `DELETE FROM deals`
+-- were both accepted, even through a connection this codebase opened.
+-- So a single altered deal silently moves the reference every FUTURE
+-- audit verdict is measured against, and the deviation it produces is
+-- indistinguishable from a real one.
+--
+-- WHAT THIS IS NOT. `audit_results.deals_sha256` does NOT cover this
+-- table. It hashes the LIVE MT5 window (`mt5client.history.get_deals()`
+-- -> `audit.adapter.adapt_live_deals()` -> `_exclude_cash_flow_deals()`
+-- -> `audit.identity.compute_deals_sha256()`), which never reads
+-- `deals`. Stated explicitly because an earlier draft of this very
+-- migration claimed the opposite, and a reader who believes it would
+-- expect tampering here to be detectable against a stored hash. It is
+-- not; the recompute path above is the whole exposure.
 --
 -- WHY THIS BREAKS NOTHING. `deals` has exactly ONE writer anywhere
--- under `backend/src/rtb` -- the `INSERT INTO deals` in
--- `DealRepository` (single-row and `create_many` alike) -- and there is
--- no `UPDATE deals` or `DELETE FROM deals` in the source at all, not
--- even on a re-ingest path. Every insert omits the `id` column, so
--- `NEW.id` is NULL in a BEFORE INSERT trigger and the rowid arm can
--- never fire on a sanctioned write. This is the same append-only shape
--- `candidates` and `transition_log` already carry.
+-- under `backend/src/rtb`: the single `INSERT INTO deals` inside
+-- `DealRepository.create_many()`, which is the class's only insert
+-- method. There is no `UPDATE deals` or `DELETE FROM deals` in the
+-- source at all, not even on a re-ingest path -- `ingest_report()`
+-- short-circuits on `run_hash` before reaching any deal write. Every
+-- insert omits the `id` column, so `NEW.id` is NULL in a BEFORE INSERT
+-- trigger and the rowid arm can never fire on a sanctioned write. This
+-- is the same append-only shape `candidates` and `transition_log`
+-- already carry.
 --
 -- ON DELETE CASCADE, and why the DELETE guard does not fight it.
 -- `deals.backtest_id` REFERENCES `backtests (id) ON DELETE CASCADE`, so

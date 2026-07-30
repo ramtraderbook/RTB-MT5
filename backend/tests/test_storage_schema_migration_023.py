@@ -1,10 +1,19 @@
 """Migration 023 -- `deals` is append-only.
 
-Change `storage-deals-append-only`. `deals` rows are hashed into
-`audit_results.deals_sha256`, so recorded audit verdicts already depend
-on those rows not changing, while `UPDATE deals` and `DELETE FROM deals`
-were both accepted -- including through a connection this codebase
-opened. Migration 023 adds the three append-only triggers.
+Change `storage-deals-append-only`. Every System-B audit RECOMPUTES its
+baseline analytics from these rows -- `compare_run_to_active_baseline()`
+runs `compute_deal_analytics()` over `DealRepository.list_for_backtest()`
+on each run rather than trusting a persisted snapshot -- while `UPDATE
+deals` and `DELETE FROM deals` were both accepted, including through a
+connection this codebase opened. One altered deal silently moves the
+reference every future verdict is measured against. Migration 023 adds
+the three append-only triggers.
+
+`audit_results.deals_sha256` is NOT that mechanism: it hashes the live
+MT5 audit window and never reads this table. An earlier draft of the
+migration said otherwise; the distinction matters because believing the
+hash covers `deals` would make tampering here look detectable when it
+is not.
 
 The differential is what makes these tests worth having: every forgery
 below runs TWICE, once against a database stopped at version 22 (where
@@ -59,7 +68,7 @@ _PRIOR_GOLDENS: dict[int, str] = {
 }
 
 _MIGRATION_023_GOLDEN_SHA256 = (
-    "545cc3335aa9de75d942308b9868a4cc3ff884df4cc267c592a2a0d3ac5b3b30"
+    "6ccd31d65658b371f02ea07cd54d6ee6feaf46e8971947f40f32e8b52d67e37c"
 )
 
 _TRIGGERS = (
@@ -309,7 +318,18 @@ class TestCascadeIsUnreachable:
     `backtests_no_delete` (migration 014) refuses the parent DELETE
     first, so no cascade ever reaches `deals`. Pinned here so a future
     relaxation of that trigger surfaces as a failure in this file rather
-    than as a silent deletion of hashed audit evidence.
+    than as a silent loss of the rows every audit recomputes its
+    baseline from.
+
+    The message match is what makes the pin real, and it is not
+    decoration. Both triggers raise `sqlite3.IntegrityError`, and both
+    leave the rows intact. If `backtests_no_delete` were dropped, the
+    DELETE would cascade into `deals`, `deals_no_delete` would abort it
+    with the SAME exception type, and a bare `pytest.raises` plus a row
+    count would still pass -- pinning nothing while claiming to pin the
+    ordering. Matching on the `backtests` message is the only thing here
+    that distinguishes "the parent DELETE never started" from "the
+    cascade was caught downstream".
     """
 
     def test_parent_delete_is_refused_before_any_cascade(self, tmp_path: Path) -> None:
@@ -317,7 +337,7 @@ class TestCascadeIsUnreachable:
         try:
             conn.execute("PRAGMA foreign_keys = ON")
             _seed(conn)
-            with pytest.raises(sqlite3.IntegrityError):
+            with pytest.raises(sqlite3.IntegrityError, match="backtests is write-once"):
                 conn.execute("DELETE FROM backtests WHERE id = 1")
             conn.rollback()
             assert conn.execute("SELECT COUNT(*) FROM deals").fetchone()[0] == 1

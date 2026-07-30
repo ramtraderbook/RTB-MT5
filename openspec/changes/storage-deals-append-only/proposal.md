@@ -2,16 +2,44 @@
 
 ## Intent
 
-`deals` rows are hashed into `audit_results.deals_sha256`. Audit verdicts
-already recorded therefore depend on those rows not changing — while
-nothing stopped them from changing. `UPDATE deals SET profit = 0` and
-`DELETE FROM deals` were both accepted, including through a connection
-this codebase opened. A per-deal row silently altered under a frozen
-`backtests` summary makes a stored audit hash attest to data that no
-longer exists.
+Every System-B audit **recomputes** its baseline from these rows.
+`compare_run_to_active_baseline()` runs `compute_deal_analytics()` over
+`DealRepository.list_for_backtest(active.backtest_id)` on each run,
+deliberately not trusting a persisted snapshot so comparisons always
+reflect current analytics logic. Nothing stopped those rows from
+changing: `UPDATE deals SET profit = 0` and `DELETE FROM deals` were
+both accepted, including through a connection this codebase opened.
+
+So one altered deal silently moves the reference every **future** audit
+verdict is measured against, and the deviation it produces is
+indistinguishable from a real one.
 
 Migration 023 adds three triggers: `deals_no_update`, `deals_no_delete`
 and `deals_no_reinsert_existing`.
+
+### The justification this change first shipped with was wrong
+
+The initial draft — of the proposal, the migration text, and two test
+docstrings — claimed `deals` rows are hashed into
+`audit_results.deals_sha256`. They are not. That column hashes the LIVE
+MT5 audit window (`mt5client.history.get_deals()` →
+`adapt_live_deals()` → `_exclude_cash_flow_deals()` →
+`compute_deals_sha256()`) and never reads this table.
+
+A Judgment Day judge caught it; the claim was verified false directly
+against `audit/runner.py` before anything was rewritten. It is recorded
+here rather than quietly replaced for two reasons. First, the mistaken
+belief is actively harmful: a reader who holds it expects tampering with
+`deals` to be detectable against a stored hash, and it is not. Second,
+this is the repository's documented signature defect — prose
+overclaiming a protection the code does not provide — and it very nearly
+got frozen into an attested migration constant, where it could never
+have been corrected in place.
+
+It was caught because 023 had not yet been applied to any database, so
+the constant was still editable. The correction also lives in
+`schema.py`'s module docstring, which is the only editable surface once
+a migration is attested.
 
 ## Why this is a decision, not a bug report
 
@@ -33,20 +61,30 @@ Constraining it would be symmetry rather than a reason.
 
 ## Why this breaks nothing
 
-`deals` has exactly ONE writer anywhere under `backend/src/rtb` — the
-`INSERT INTO deals` in `DealRepository` (single-row and `create_many`
-alike). There is no `UPDATE deals` and no `DELETE FROM deals` in the
-source at all, not even on a re-ingest path. Every insert omits the `id`
-column, so `NEW.id` is NULL in a BEFORE INSERT trigger and the rowid arm
-of the reinsert guard cannot fire on a sanctioned write.
+`deals` has exactly ONE writer anywhere under `backend/src/rtb`: the
+single `INSERT INTO deals` inside `DealRepository.create_many()`, which
+is that class's only insert method. There is no `UPDATE deals` and no
+`DELETE FROM deals` in the source at all, not even on a re-ingest path —
+`ingest_report()` short-circuits on `run_hash` before reaching any deal
+write. Every insert omits the `id` column, so `NEW.id` is NULL in a
+BEFORE INSERT trigger and the rowid arm of the reinsert guard cannot
+fire on a sanctioned write.
 
-**The FK cascade does not fight the DELETE guard.**
+**The FK cascade does not fight the DELETE guard, and the pin that says
+so had to be made to discriminate.**
 `deals.backtest_id` REFERENCES `backtests (id) ON DELETE CASCADE`, so
 deleting a backtest would cascade here. It cannot: `backtests` has
 carried `backtests_no_delete` since migration 014, so the parent DELETE
-never completes in the first place. That unreachability is now pinned by
-a test, so a future relaxation of `backtests_no_delete` surfaces as a
-failure here rather than as a silent deletion of hashed evidence.
+never completes in the first place.
+
+The test asserting this originally used a bare `pytest.raises(
+sqlite3.IntegrityError)` plus a row count — which would have passed
+whether `backtests_no_delete` refused the parent or the cascade reached
+`deals` and `deals_no_delete` caught it. Same exception type, rows
+intact either way: a vector sitting exactly where the correct and the
+incorrect implementation are indistinguishable. It now matches on the
+`backtests` message, so relaxing that trigger surfaces here rather than
+silently changing which guard is doing the work.
 
 ## Conflict-target coverage
 
