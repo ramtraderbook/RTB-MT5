@@ -167,6 +167,7 @@ from rtb.campaign.errors import (
     CandidateOwnershipError,
     FoldConfinementError,
     IllegalTransitionError,
+    WalkForwardEvidenceError,
     _raise_if_aggregate_mismatch,
 )
 from rtb.campaign.limits import CampaignUsage, enforce_campaign_limits
@@ -187,7 +188,7 @@ from rtb.walkforward.config import (
     WalkForwardConfig,
 )
 from rtb.walkforward.errors import WalkForwardError
-from rtb.walkforward.folds import parse_utc_date
+from rtb.walkforward.folds import generate_fold_windows, parse_utc_date
 from rtb.walkforward.models import WalkForwardResult, build_walk_forward_result
 
 __all__ = [
@@ -343,6 +344,64 @@ def _validate_fold_confinement(campaign: Campaign, result: WalkForwardResult) ->
         ) from exc
 
 
+def _validate_fold_windows_are_the_generated_ones(
+    campaign: Campaign, config: WalkForwardConfig, result: WalkForwardResult
+) -> None:
+    """Regenerate the fold windows from the campaign's own immutable
+    dates plus the now-TRUSTED config, and require the caller's
+    `fold_windows` to equal them exactly (change
+    `audit-queue-hardening`).
+
+    WHAT THIS CLOSES. `_validate_fold_confinement()` above checks each
+    window is non-inverted and inside `[train_start, oos_start)`. It
+    never regenerates, and nothing checked fold COUNT, LENGTH,
+    DISJOINTNESS or COVERAGE. `build_walk_forward_result()` only pins
+    `fold_windows[i]` against `fold_results[i]`, not against the
+    campaign. So five copies of ONE cherry-picked in-sample week --
+    every window identical, `fraction=1.0`, `dominance=0.2` -- were
+    accepted as walk-forward evidence and drove a candidate to
+    `WALK_FORWARD_PASSED`, with the forged windows persisted verbatim
+    into `fold_windows_json`. Whatever that measures, it is not
+    walk-forward: the whole point is DISJOINT successive periods.
+
+    Mirrors `sensitivity_gate._validate_sensitivity_evidence()`'s FIX 2,
+    which closed the identical hole by calling
+    `generate_perturbation_grid()` and requiring exact equality. That
+    precedent is why this is a regenerate-and-compare rather than a
+    hand-written "are these disjoint?" predicate: the generator IS the
+    definition, so a re-implementation could drift from it, and any
+    property this check needs is one the generator already enforces.
+
+    Defense in depth only. The honest driver
+    (`orchestrator.driver._step_out_of_sample_passed`) always calls
+    `generate_fold_windows()` itself, so no sanctioned path can fail
+    this. That is exactly what a guard on caller-supplied evidence is
+    for -- the module's own docstring says it "never trusts the
+    caller-supplied `result` blindly", and this is the part of that
+    claim which was not yet true."""
+    expected = generate_fold_windows(
+        campaign.train_start_utc, campaign.oos_start_utc, config
+    )
+    actual = tuple(result.fold_windows)
+    if len(actual) != len(expected) or any(
+        (window.index, window.from_date, window.to_date)
+        != (reference.index, reference.from_date, reference.to_date)
+        for window, reference in zip(actual, expected, strict=True)
+    ):
+        raise WalkForwardEvidenceError(
+            f"walk-forward evidence for campaign {campaign.campaign_id!r} declares "
+            f"{len(actual)} fold window(s) that are not the ones this campaign's "
+            f"dates and its pinned config generate ({len(expected)} expected). "
+            "The windows are regenerated here rather than merely range-checked, "
+            "because confinement alone accepts repeated or overlapping windows -- "
+            "five copies of one cherry-picked week sit inside the in-sample range "
+            "just as happily as five disjoint ones, and only the second is "
+            "walk-forward evidence. "
+            f"expected={[(w.index, w.from_date, w.to_date) for w in expected]!r} "
+            f"got={[(w.index, w.from_date, w.to_date) for w in actual]!r}"
+        )
+
+
 def _validate_walk_forward_config_binding(
     conn: sqlite3.Connection, campaign: Campaign, config: WalkForwardConfig
 ) -> None:
@@ -477,6 +536,11 @@ def evaluate_walk_forward_gate(
     _validate_fold_confinement(campaign, result)
 
     _validate_walk_forward_config_binding(conn, campaign, config)
+
+    # Ordering is load-bearing: this runs AFTER the binding above, which
+    # is what makes `config` trusted. Regenerating from an unverified
+    # config would only prove the caller is self-consistent.
+    _validate_fold_windows_are_the_generated_ones(campaign, config, result)
 
     _validate_walk_forward_aggregates(candidate, result)
 

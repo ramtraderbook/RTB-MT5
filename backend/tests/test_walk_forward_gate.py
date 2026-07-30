@@ -19,6 +19,7 @@ from __future__ import annotations
 import dataclasses
 import math
 import sqlite3
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -29,6 +30,7 @@ from rtb.campaign.errors import (
     CandidateOwnershipError,
     FoldConfinementError,
     IllegalTransitionError,
+    WalkForwardEvidenceError,
 )
 from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.robustness_config_store import canonical_config_json, canonical_monte_carlo_json
@@ -877,7 +879,13 @@ class TestAggregateConsistencyGuard:
         "field, tamper",
         [
             ("n_folds", lambda r: r.n_folds + 1),
-            ("fold_windows", lambda r: r.fold_windows[:-1]),
+            # `fold_windows` is NOT in this table any more (change
+            # `audit-queue-hardening`): dropping a window no longer
+            # reaches the aggregate guard, because the earlier
+            # regenerate-and-compare guard recognises it as not the
+            # set this campaign generates and refuses with the more
+            # specific `WalkForwardEvidenceError`. That case is
+            # covered by `TestForgedFoldWindowsAreRefused` below.
             (
                 "fold_results",
                 lambda r: r.fold_results[:-1]
@@ -951,9 +959,18 @@ class TestAggregateConsistencyGuard:
         candidate = _make_candidate_at_out_of_sample_passed(
             conn, campaign.id, candidate_id="cand_wf_agg_empty_folds"
         )
+        # Change `audit-queue-hardening`: the windows must be the REAL
+        # generated ones. An empty `fold_windows` now trips the earlier
+        # regenerate-and-compare guard, which would leave this test
+        # asserting that guard instead of the laundering path it was
+        # written for. Empty `fold_results` alongside REAL windows still
+        # makes the recompute raise `FoldWindowError`, so the claim under
+        # test -- that it never leaks -- is exercised exactly as before.
         crafted_result = WalkForwardResult(
             n_folds=0,
-            fold_windows=(),
+            fold_windows=generate_fold_windows(
+                campaign.train_start_utc, campaign.oos_start_utc, _DEFAULT_WF_CONFIG
+            ),
             fold_results=(),
             total_net_profit=0.0,
             profitable_fold_fraction=0.0,
@@ -1375,3 +1392,76 @@ class TestGateEnforcesCampaignLimits:
         assert logs[0].candidate_id is None
         assert logs[0].reason == "limit:max_candidates"
         assert conn.in_transaction is False
+
+
+class TestForgedFoldWindowsAreRefused:
+    """Change `audit-queue-hardening`, mirroring
+    `sensitivity_gate`'s own FIX 2 regenerate-and-compare guard.
+
+    The confinement guard checks each window is non-inverted and inside
+    `[train_start, oos_start)`. It never regenerated, and nothing checked
+    fold COUNT, LENGTH, DISJOINTNESS or COVERAGE -- so five copies of ONE
+    cherry-picked in-sample week satisfied it perfectly and drove a
+    candidate to `WALK_FORWARD_PASSED`, with the forged windows persisted
+    verbatim. Whatever that measures, it is not walk-forward: the whole
+    point is DISJOINT successive periods.
+    """
+
+    def _forged(self, honest: tuple) -> tuple:
+        """Every window replaced by a copy of the FIRST one. Each is
+        individually confined and non-inverted, which is exactly why the
+        old guard let them through."""
+        first = honest[0]
+        return tuple(replace(first, index=i) for i in range(len(honest)))
+
+    def test_five_identical_windows_are_refused(self, conn: sqlite3.Connection) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_wf_forged")
+        candidate = _make_candidate_at_out_of_sample_passed(
+            conn, campaign.id, candidate_id="cand_wf_forged"
+        )
+        honest_result = _make_result()
+        honest = honest_result.fold_windows
+        forged = self._forged(honest)
+        # The forgery is individually confined -- the old guard's whole
+        # test -- and only its RELATIONSHIP to the campaign is wrong.
+        assert all(w.from_date <= w.to_date for w in forged)
+        assert len({(w.from_date, w.to_date) for w in forged}) == 1
+
+        crafted = replace(honest_result, fold_windows=forged)
+
+        with pytest.raises(WalkForwardEvidenceError, match="not the ones"):
+            evaluate_walk_forward_gate(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                result=crafted,
+                config=_DEFAULT_WF_CONFIG,
+                usage=_SAFE_USAGE,
+                now_utc="2020-06-01T00:00:00Z",
+            )
+
+        reloaded = CandidateRepository(conn).get("cand_wf_forged")
+        assert reloaded.state == CandidateState.OUT_OF_SAMPLE_PASSED.value
+        assert WalkForwardResultRepository(conn).get(candidate.id) is None
+
+    def test_the_honest_windows_are_still_accepted(self, conn: sqlite3.Connection) -> None:
+        """The discrimination half: a guard that refused every result
+        would pass the test above while blocking the real pipeline. The
+        honest driver always generates these exact windows."""
+        campaign = _make_campaign(conn, campaign_id="camp_wf_honest")
+        candidate = _make_candidate_at_out_of_sample_passed(
+            conn, campaign.id, candidate_id="cand_wf_honest"
+        )
+        evaluate_walk_forward_gate(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            result=_make_result(),
+            config=_DEFAULT_WF_CONFIG,
+            usage=_SAFE_USAGE,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+
+        assert CandidateRepository(conn).get("cand_wf_honest").state == (
+            CandidateState.WALK_FORWARD_PASSED.value
+        )

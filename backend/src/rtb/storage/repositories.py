@@ -114,6 +114,25 @@ class Deal:
     profit: float
     balance: float | None
     comment: str | None
+    position_id: int | None = None
+    """MT5's own position identifier, when the source provides one.
+
+    IN-MEMORY ONLY, and deliberately not persisted (change
+    `audit-queue-hardening`): the `deals` table has no such column and
+    this change adds no migration. Only the LIVE audit path populates it
+    -- `rtb.audit.adapter.adapt_live_deals()` reads it straight from the
+    same `history_deals_get()` payload every other field comes from --
+    and those `Deal` objects are analytics inputs that are never written
+    back. Rows loaded by `DealRepository` keep the default `None`.
+
+    `rtb.analytics.pairing.pair_deals()` uses it to attribute a close to
+    the position it actually closed. Without it, pairing is FIFO per
+    `(symbol, side)`, which misattributes on a HEDGING account holding
+    several legs on one side -- the exact limitation `pairing.py`
+    deferred with the stated reversal condition "fixing this requires a
+    position id in the source data, which the current tester report does
+    not provide". True for a backtest report; NOT true here, which is
+    why the deferral is closed for this path only."""
 
 
 @dataclass(frozen=True, slots=True)

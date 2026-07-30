@@ -91,7 +91,11 @@ from pathlib import Path
 from rtb.registry.models import TerminalConfig
 from rtb.tester import process
 from rtb.tester.errors import CompileError, CompileLaunchError, GuardRefusal, ProcessLaunchError
-from rtb.tester.guard import DEFAULT_RESEARCH_PREFIX, ApprovedTarget
+from rtb.tester.guard import (
+    DEFAULT_RESEARCH_PREFIX,
+    ApprovedTarget,
+    assert_write_destination_approved,
+)
 
 __all__ = ["compile_ea"]
 
@@ -381,6 +385,17 @@ def compile_ea(
     # same transient `CompileLaunchError` the post-launch IO guards use,
     # so the driver retries (bounded) instead of crashing uncaught
     # (re-judge finding).
+    # Change `audit-queue-hardening`: both unlink targets sit INSIDE the
+    # terminal tree, and until now this module's protection against a
+    # redirected tree was ordering-dependent -- its own artifact
+    # containment loop compares two paths derived from the SAME possibly
+    # redirected parent (so a ROOT junction moves both and it passes
+    # vacuously), and safety came only from `_derive_metaeditor_target()`
+    # happening to run first. A blind judge flagged exactly that. Calling
+    # the shared guard makes the protection explicit and independent of
+    # call order, which is what "defense in depth" was claiming.
+    assert_write_destination_approved(log_path, approved)
+    assert_write_destination_approved(ex5_path, approved)
     try:
         log_path.unlink(missing_ok=True)
         ex5_path.unlink(missing_ok=True)

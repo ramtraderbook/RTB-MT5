@@ -262,6 +262,17 @@ def adapt_live_deals(
                 profit=record.profit,
                 balance=running_balance,
                 comment=None,
+                # Change `audit-queue-hardening`: carried through instead
+                # of dropped. `DealRecord` has always had it -- it
+                # arrives on the same record as every other field here,
+                # from the same history read -- and this adapter silently
+                # discarded it, leaving `pair_deals()` to attribute
+                # closes FIFO.
+                # On a HEDGING account (which this broker's is) that
+                # mis-pairs every trade whose legs do not close in the
+                # order they opened, reporting a wrong entry price and
+                # duration while `pairing_ok` stays True.
+                position_id=record.position_id,
             )
         )
 
