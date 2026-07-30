@@ -200,14 +200,17 @@ class TestMigration021Additivity:
 
     def test_migrations_tuple_is_gapless_and_ordered_through_021(self) -> None:
         versions = [version for version, _ in schema.MIGRATIONS]
-        assert versions == list(range(1, 22))
-        # Tail tripwire, handed over from `test_storage_schema_migration_
-        # 020.py` (which pinned `MIGRATIONS[-1][0] == 20` until 021 was
-        # appended, and fired when it was). Without an assertion binding
-        # the tuple's LAST element, a future migration 022 would pass
-        # this whole suite with zero test edits.
-        assert schema.MIGRATIONS[-1][0] == 21
-        assert schema.latest_version() == 21
+        assert versions[:21] == list(range(1, 22))
+        # The tail tripwire this test carried (`MIGRATIONS[-1][0] == 21`)
+        # did its job: migration 022 (change
+        # `storage-rowid-reinsert-guards`) could not be appended without
+        # an explicit test edit. Per the same hand-off performed when 021
+        # was appended, the exact-tail pin now moves to
+        # `test_storage_schema_migration_022.py` and this assertion
+        # becomes forward-compatible. Membership is still pinned exactly,
+        # so 021 cannot silently vanish from the tuple.
+        assert (21, schema._MIGRATION_021_WRITE_ONCE_REINSERT_GUARDS) in schema.MIGRATIONS
+        assert schema.latest_version() >= 21
 
     def test_migration_021_adds_no_table_and_drops_none(
         self, conn: sqlite3.Connection
@@ -266,7 +269,11 @@ class TestMigration021Additivity:
     def test_attestation_still_verifies_after_021(self, conn: sqlite3.Connection) -> None:
         report = verify_migration_attestation(conn)
         assert report.verdict == "verified"
-        assert report.schema_version == 21
+        # `>=`, not `==`: a fresh connection always migrates to
+        # `latest_version()`, which keeps advancing as later migrations
+        # are appended (022 added the rowid arm to the pre-existing
+        # guards).
+        assert report.schema_version >= 21
 
     def test_downgrade_below_21_is_rejected(self, conn: sqlite3.Connection) -> None:
         with pytest.raises(SchemaDowngradeError):
@@ -284,7 +291,7 @@ class TestMigration021Additivity:
                 ).fetchone()
                 is None
             )
-        schema.apply_migrations(conn)
+        schema.apply_migrations(conn, target_version=21)
         assert schema.current_version(conn) == 21
         for trigger in _GUARDED_TABLES.values():
             assert (
