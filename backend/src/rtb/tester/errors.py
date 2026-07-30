@@ -53,13 +53,17 @@ from __future__ import annotations
 
 __all__ = [
     "BacktestError",
+    "BacktestLaunchError",
     "CompileError",
     "CompileLaunchError",
     "ConfigError",
     "ForeignTerminalRunningError",
     "GuardRefusal",
     "ProcessEnumerationError",
+    "ProcessExitCodeError",
     "ProcessLaunchError",
+    "ProcessRanError",
+    "ProcessTimeoutError",
     "ReportParseError",
     "TesterError",
     "TickDataError",
@@ -134,6 +138,112 @@ class ProcessLaunchError(TesterError):
     "Non-zero exit surfaced, not swallowed")."""
 
 
+class ProcessRanError(ProcessLaunchError):
+    """Base for the `ProcessLaunchError` conditions where the spawn
+    SUCCEEDED and the process actually RAN.
+
+    Everything that stays on the plain `ProcessLaunchError` base means
+    the process never started — a spawn failure, a foreign terminal
+    already holding the target (`ForeignTerminalRunningError`), an
+    unverifiable process list (`ProcessEnumerationError`). Those are
+    infrastructure, unambiguously.
+
+    ## What "it ran" licenses, and for WHICH caller
+
+    Ran-anyway does not by itself mean the fault is the candidate's. It
+    means the process the caller spawned executed, so whether the FAULT
+    can be the thing-under-test's depends on what that process was doing
+    — which differs per caller, and this type deliberately does not
+    decide for them:
+
+    - `rtb.tester.backtest.run_backtest()` spawns a process that EXECUTES
+      CANDIDATE LOGIC. A ran-anyway fault there may be the candidate's,
+      so this caller narrows only never-started conditions onto
+      `BacktestLaunchError` and must NOT sweep ran-anyway ones in with
+      them. This split exists for that caller.
+    - `rtb.tester.compile.compile_ea()` spawns MetaEditor, which COMPILES
+      candidate source without running it. Candidate logic never executes,
+      so a ran-anyway fault there really is environmental — which is why
+      it legitimately maps its whole `ProcessLaunchError` catch, this type
+      included, onto `CompileLaunchError` ("never a genuine candidate
+      defect"). That is correct, not an inconsistency to be fixed.
+
+    So the rule is scoped, not universal: a caller whose spawned process
+    executes the thing under test may not attribute a ran-anyway fault to
+    infrastructure. A caller whose process does something else may. An
+    earlier draft of this docstring stated it universally and thereby
+    described `compile_ea()` as a bug.
+
+    See the two leaves for what each ran-anyway condition can be the
+    candidate's fault FOR.
+
+    A subclass of `ProcessLaunchError`, so every existing caller that
+    catches the base type — including `compile_ea()` — is unaffected.
+
+    ## Why a candidate-caused failure is still RETRYABLE
+
+    Review raised the obvious next step: name this type in
+    `orchestrator/models.py`'s `NONRETRYABLE_INCONCLUSIVE` so a
+    deterministically broken EA stops burning a bounded retry. Two
+    reasons that is wrong, and the FIRST one is mechanical:
+
+    This type never reaches the driver, so naming it there changes
+    nothing. `run_backtest()` catches it and re-raises the base
+    `BacktestError`; the driver classifies on the type it actually
+    catches. A name in that tuple which no raised exception can match is
+    a silent no-op that reads like a fix. (`models.py` records the same
+    trap at the tuple itself.)
+
+    The second reason is why it should not be done via a lever that DOES
+    work either: `ProcessRanError` is the AMBIGUOUS bucket. It says the
+    fault MAY be the candidate's, never that it IS — a slow or contended
+    host produces the same timeout an EA with a runaway loop does.
+
+    So the choice is between two wrong answers, and the costs are not
+    symmetric. Classifying it NONRETRYABLE turns one environment hiccup
+    into a permanent verdict against a candidate that was never given a
+    second attempt. Leaving it RETRYABLE spends one extra backtest on a
+    candidate that was going to fail anyway. A wasted backtest is
+    minutes; a legitimate candidate discarded on a transient fault is
+    unrecoverable and invisible. Retry is the cheap-to-be-wrong
+    direction, so it stays.
+
+    Reclassifying would require evidence that separates the two causes,
+    which is exactly what this codebase does not have here — the same
+    wall this type's own leaves document."""
+
+
+class ProcessExitCodeError(ProcessRanError):
+    """The process ran and exited NON-ZERO (only reachable when the
+    caller left `check_exit_code=True`; `compile_ea()` passes `False` and
+    can never see this).
+
+    Why it cannot be called an environment fault: the research terminal's
+    exit code in tester mode IS a meaningful success/failure signal —
+    that is exactly why `run_backtest()` leaves the check enabled — and a
+    candidate EA that crashes the tester produces one."""
+
+
+class ProcessTimeoutError(ProcessRanError):
+    """The process ran and did not finish within the caller's `timeout`.
+
+    Why it cannot be called an environment fault either, which took a
+    third review round to get right: `run_backtest()`'s `timeout` bounds
+    the ENTIRE tester run, not just the spawn. A candidate EA with a
+    non-terminating loop exhausts that bound, so a timeout can be the
+    candidate hanging just as easily as the host being slow. An earlier
+    draft of this taxonomy listed "a timeout" among the never-started
+    conditions and asserted the resulting type was "never a candidate
+    defect" — false on both counts, and false by this codebase's own
+    standard, which had already refused a wall-clock discriminator
+    elsewhere precisely for resting on unestablished inference.
+
+    Kept distinct from `ProcessExitCodeError` rather than merged into
+    `ProcessRanError` because the two are diagnostically different for an
+    operator (one has an exit code and captured output, the other has
+    neither) even though both route the same way."""
+
+
 class ForeignTerminalRunningError(ProcessLaunchError):
     """Raised by `rtb.tester.process.launch()`'s already-running-terminal
     preflight when a process matching the launch's target executable is
@@ -168,6 +278,90 @@ class ProcessEnumerationError(ProcessLaunchError):
 class BacktestError(TesterError):
     """Raised when a backtest run fails or its report cannot be
     verified (wired in a later PR — backtest single run)."""
+
+
+class BacktestLaunchError(BacktestError):
+    """Raised when `run_backtest()`'s `process.launch()` failed in a way
+    that means the process NEVER STARTED — a spawn failure, a
+    foreign-terminal refusal (`ForeignTerminalRunningError`), or a
+    process-enumeration failure (`ProcessEnumerationError`). Nothing of
+    the candidate has executed in any of those, so they are
+    unambiguously environment/infrastructure faults, never a candidate
+    defect. That is also exactly what the name says: a LAUNCH error is a
+    failure to launch.
+
+    A subclass of `BacktestError`, so every existing caller that already
+    catches `BacktestError` is unaffected; a caller that needs to
+    distinguish a transient environment fault (worth retrying) from a
+    failure the candidate may have caused can catch this narrower type
+    first.
+
+    ## What it does NOT cover, and why the boundary is exactly here
+
+    Every condition where the process actually RAN is excluded and maps
+    to the base `BacktestError` via `ProcessRanError` — a non-zero tester
+    exit, and a timeout. Both are attributable to the candidate (see
+    those classes' own docstrings), and this boundary took three review
+    rounds to find: earlier drafts narrowed each of them in turn while
+    asserting the type was "never a candidate defect", which was an
+    unestablished guarantee — and one this codebase had already refused
+    to make elsewhere on the same evidentiary grounds.
+
+    ## It is the compile side's counterpart, NOT its mirror
+
+    `CompileLaunchError` is the precedent and the naming parent. Do not
+    reason from "counterpart" to "same coverage":
+
+    - **`CompileLaunchError` legitimately narrows conditions this type
+      cannot.** It covers its own launch timeout, because that bounds a
+      COMPILE rather than the execution of candidate logic, and it never
+      faces the exit-code question at all (`compile_ea()` launches with
+      `check_exit_code=False`).
+    - **It also narrows pre-launch and post-exit conditions this type
+      does not** — `compile.py` raises it from several sites beyond its
+      launch mapping (job-dir creation failure, stale-artifact clearing
+      failure, a missing/unreadable/inconclusive log, a vanished `.ex5`
+      after a clean compile). The backtest analogues all stay on the base
+      `BacktestError`; in particular the analogue of "no log produced" is
+      "no report produced", NOT narrowed here for the reason the next
+      section gives.
+
+    Consult `compile.py`'s own raise sites rather than trusting a count
+    quoted here; an earlier draft of this docstring quoted one and it was
+    wrong.
+
+    ## What this deliberately does NOT cover, and why
+
+    It is NOT raised for the "process exited cleanly but no report
+    appeared" case, even though that is the case the MT5-LiveUpdate
+    incident actually produced (`docs/ROADMAP.md`, "Backtest report
+    detection is not restart-safe"). That omission is the whole point of
+    this docstring, because the omission looks like a gap and is not:
+
+    once the process has exited zero and the bounded report poll
+    (`backtest.DEFAULT_REPORT_WAIT_SECONDS`, change
+    `backtest-restart-safe-report`) has expired, "the environment
+    restarted and is still catching up" and "the EA genuinely produced no
+    report" are INDISTINGUISHABLE from the evidence available. The two
+    candidate discriminators were both examined and both refused:
+
+    - **Enumerating processes** to see whether a new terminal appeared —
+      refused in that change's own design.md on THREE co-equal grounds,
+      not one: the per-call cost of the only enumeration primitive, the
+      fact that enumeration failure raises a type that would escape this
+      module's own error contract, and that nothing in this repo
+      establishes which process IMAGE the MT5 updater runs under (so the
+      detector might not see the handoff at all). Read that design.md
+      before revisiting the refusal; all three still hold.
+    - **A wall-clock threshold** on how fast the process exited — the
+      same class of unverified inference wearing a number instead of an
+      image name. No measurement in this repo establishes a duration
+      below which a tester run provably did not happen.
+
+    So the no-report case keeps raising the base `BacktestError`, and
+    that is an HONEST classification rather than a missing one. Do not
+    "complete" this subtype by classifying it on either signal above
+    without first establishing the fact each one assumes."""
 
 
 class ReportParseError(TesterError):

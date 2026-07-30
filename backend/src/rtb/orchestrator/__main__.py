@@ -46,10 +46,13 @@ a non-null value. Every other key is always present, `null` where
 inapplicable.
 
 **The hint can be wrong, and the operator must not treat it as
-authoritative.** `rtb.tester.errors` has no backtest-side transient
-subtype mirroring `CompileLaunchError`, so an environment fault (a
-terminal hiccup, a pending MT5 LiveUpdate) and a genuine no-report
-failure both collapse into the same `BacktestError`/`RETRYABLE`
+authoritative.** `rtb.tester.errors` gained a backtest-side transient
+subtype mirroring `CompileLaunchError` on 2026-07-29
+(`BacktestLaunchError`), and it does NOT make this hint trustworthy:
+it narrows a LAUNCH fault only, it subclasses `BacktestError`, and
+`models.py` lists `BacktestError` in `RETRYABLE` -- so a launch fault
+and a genuine no-report failure (the pending-MT5-LiveUpdate signature,
+deliberately left un-narrowed) still collapse into the same `RETRYABLE`
 classification inside the driver. `PipelineOutcome` does not carry that
 classification at all, so the hint is derived from `attempts >=
 max_attempts` -- and a NONRETRYABLE error preceded by retryable failures

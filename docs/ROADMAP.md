@@ -1197,23 +1197,106 @@ E2E is gated and unexecuted, like the rest of the real-terminal paths.
   **Remaining:** hedging classification against simultaneously-opposing
   positions needs an EA that holds both legs at once (the account
   requirement is met — see Phase 2's note).
-- **Backtest report detection is not restart-safe (found 2026-07-27,
-  NOT fixed).** If an MT5 LiveUpdate is pending, the spawned
-  `terminal64.exe` can hand off to the updater and exit with code 0 in
-  ~150 ms WITHOUT running the tester. `run_backtest()` treats a zero
-  exit code as "the tester ran", checks for the report exactly once,
-  and raises `BacktestError`; the caller's `finally` then removes the
-  staged `.ex5` seconds before the restarted terminal loads it, so the
-  tester log ends with `… .ex5 not found`. Proven timeline on
-  2026-07-27 (build 5833 → 6061): exit 0 at 18:51:21.091, staged `.ex5`
-  deleted at 18:51:21.220, new build started 18:51:25.175, `not found`
-  at 18:51:28.416. Compounding it, `rtb.tester.errors` has no
-  backtest-side transient subtype (no `BacktestLaunchError` mirroring
-  `CompileLaunchError`), so an environment fault is indistinguishable
-  from a genuine no-report failure and `rtb.flow.generation` aborts its
-  bounded loop instead of retrying. Deliberately left open: the fix
-  (bounded report poll + a transient subtype) changes engine timing
-  semantics for every backtest and needs its own change.
+- **Backtest report detection is not restart-safe — BOTH HALVES NOW
+  CLOSED.** The original entry (found 2026-07-27) described one bug with
+  two independent fixes and, until 2026-07-29, still read as though
+  neither had shipped. One had.
+
+  The bug: with an MT5 LiveUpdate pending, the spawned `terminal64.exe`
+  hands off to the updater and exits with code 0 in ~150 ms WITHOUT
+  running the tester. `run_backtest()` treated a zero exit code as "the
+  tester ran", checked for the report exactly once, and raised
+  `BacktestError`; the caller's `finally` then removed the staged `.ex5`
+  seconds before the restarted terminal loaded it, so the tester log
+  ended with `… .ex5 not found`. Proven timeline (build 5833 → 6061):
+  exit 0 at 18:51:21.091, staged `.ex5` deleted at 18:51:21.220, new
+  build started 18:51:25.175, `not found` at 18:51:28.416.
+
+  1. **The bounded report poll — shipped 2026-07-28** (SDD change
+     `backtest-restart-safe-report`, archived): `_await_report()` +
+     `DEFAULT_REPORT_WAIT_SECONDS = 45.0`. The staged `.ex5` now survives
+     long enough for a restarted terminal to load it, which is what
+     actually closes the incident above.
+  2. **The transient subtype — shipped 2026-07-29** (this change), the
+     half that change explicitly deferred as out of scope.
+     `BacktestLaunchError(BacktestError)` is `CompileLaunchError`'s
+     counterpart, NOT its mirror — narrower on both halves. It is raised
+     where `run_backtest()` catches `ProcessLaunchError` for conditions
+     meaning the process never STARTED (spawn failure, foreign-terminal
+     refusal, unverifiable process list) — a timeout is NOT among them,
+     see below — and not for the additional pre-launch/post-exit
+     conditions `compile.py` narrows from its own several raise sites. Consult those sites rather than a
+     count quoted here — an earlier draft of this entry quoted one and it
+     was wrong.
+
+     Being a SUBCLASS, every existing caller is unaffected — including
+     `orchestrator/models.py`'s `RETRYABLE` tuple, which needed no edit —
+     and the MCP boundary reports it as `"error": "BacktestLaunchError"`
+     with no edit either, since `_error_result()` already emits
+     `type(exc).__name__`.
+
+     **The coverage boundary is "did the process ever START", and
+     arriving at it took THREE review rounds — each one catching the same
+     mistake one condition further along.** The first draft narrowed every
+     `ProcessLaunchError` and asserted the resulting type is "never a
+     candidate defect". Round two removed the non-zero tester exit from
+     that set; round three removed the timeout. Both removals are the
+     same argument, and it is the change's OWN standard turned on itself:
+     it had refused a wall-clock discriminator for resting on unverified
+     inference while asserting an equally unestablished guarantee a few
+     lines away.
+
+     Why each ran condition had to go: `run_backtest()` deliberately
+     leaves `check_exit_code=True` because the tester's exit code carries
+     real signal, and an EA that crashes the tester produces a non-zero
+     one; and its `timeout` bounds the ENTIRE tester run, not the spawn,
+     so an EA with a non-terminating loop exhausts it. Either can be the
+     candidate's fault, so calling either infrastructure would send an
+     operator to retry the environment while the candidate is what broke.
+
+     `compile_ea()` is genuinely different on both counts and stays fully
+     narrowed: it launches with `check_exit_code=False`, so it never
+     faces the exit-code question, and its timeout bounds a COMPILE
+     rather than the execution of candidate logic.
+
+     Mechanism: new `ProcessRanError(ProcessLaunchError)` with leaves
+     `ProcessExitCodeError` and `ProcessTimeoutError` isolates the
+     ran-anyway conditions at the process layer, so `run_backtest()` maps
+     them to the base `BacktestError` and keeps `BacktestLaunchError` for
+     never-started conditions only — spawn failure, foreign-terminal
+     refusal, unverifiable process list. All additive subclasses, so
+     `compile_ea()` and every other `ProcessLaunchError` caller are
+     untouched. The name finally means what it says: a LAUNCH error is a
+     failure to launch.
+
+  **What the subtype deliberately does NOT cover, and why that is honest
+  rather than incomplete.** It is not raised for the "exited zero, no
+  report within the poll" case — the very signature the LiveUpdate
+  incident produced. Once the process has exited cleanly and the poll has
+  expired, "the environment restarted and is still catching up" and "the
+  EA genuinely produced no report" are indistinguishable from the
+  available evidence. Both candidate discriminators were examined and
+  refused: **enumerating processes** (refused in change
+  `backtest-restart-safe-report`'s own design.md on three co-equal
+  grounds — the per-call cost of the only enumeration primitive, the fact
+  that an enumeration failure raises a type which would escape
+  `run_backtest()`'s own error contract, and that nothing in this repo
+  establishes which process image the MT5 updater runs under, so the
+  detector might not see the handoff at all), and
+  **a wall-clock threshold** on how fast the process exited (the same
+  unverified inference wearing a number instead of an image name; no
+  measurement here establishes a duration below which a tester run
+  provably did not happen). So that case keeps raising the base
+  `BacktestError`. Do not "complete" the subtype on either signal without
+  first establishing the fact it assumes.
+
+  **Corrected claim.** The original entry said `rtb.flow.generation`
+  "aborts its bounded loop instead of retrying". That loop has **no
+  production call site** — the shipped front is Model A, where Claude
+  Code drives the MCP verify tools and each tool returns one structured
+  result it can act on. Propagating is therefore the correct behaviour
+  there, and the missing piece really was only the type, which is now
+  present.
 - **Diagnostic-log evidence attribution — found and FIXED (2026-07-29),**
   change `rtb-flow-live-evidence-attribution`. Found by actually running
   the gated E2E rather than by reading the code, which is the only way

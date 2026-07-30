@@ -37,10 +37,30 @@ introduce an alternate spawn path.
 - **End-to-end orchestration**: `run_research_pipeline` — composes
   approve -> compile -> backtest -> parse into one guarded call (see
   `rtb.tester.pipeline` for the full fail-closed composition contract).
-- **Errors**: the full `TesterError` hierarchy — `GuardRefusal`,
-  `ProcessLaunchError`, `CompileError`, `BacktestError`,
-  `ReportParseError`, `TickDataError`, `TickDataUnavailableError`,
-  `TickDataTooLargeError`.
+- **Errors**: exactly the nine names in this module's own `__all__` —
+  `TesterError`, `GuardRefusal`, `ProcessLaunchError`, `CompileError`,
+  `BacktestError`, `ReportParseError`, `TickDataError`,
+  `TickDataUnavailableError`, `TickDataTooLargeError`.
+
+  That set is NOT "the full hierarchy" (an earlier version of this list
+  claimed it was) and it is NOT "base types only" either (a correction
+  that claimed that was also wrong — `TickDataUnavailableError` and
+  `TickDataTooLargeError` are narrowing leaves of `TickDataError`, and
+  they are right there in the list). Do not try to summarise the set by
+  a rule; `rtb.tester.errors.__all__` is the whole hierarchy and this
+  `__all__` is what the facade happens to re-export. Diff the two if you
+  need the delta.
+
+  What IS a rule, and the only one worth relying on: every one of the 17
+  names in `rtb.tester.errors.__all__` descends from `TesterError`, which
+  is itself in the list above — so catching a listed type always works,
+  whether or not the caller knows a narrower one exists. Note that this
+  guarantee leans on `TesterError` being re-exported; for `ConfigError`
+  that is the ONLY listed ancestor, so do not read it as "every leaf has
+  a specific mid-level base here". Import a narrower type from
+  `rtb.tester.errors` when you specifically want it — the same way
+  `rtb.tester.backtest` and `rtb.tester.compile` do internally. Adding
+  names here is a deliberate choice, not a gap to be closed on sight.
 
 `config_gen` (the `.ini`/`.set` writers) stays an internal building
 block consumed by `backtest.py` — it is not re-exported here; callers
