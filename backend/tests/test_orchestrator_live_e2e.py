@@ -49,7 +49,10 @@ from rtb.campaign import machine
 from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.states import CandidateState
 from rtb.optimization.config import OptimizationAxis, OptimizationConfig
+from rtb.optimization.errors import NoSelectablePointError
 from rtb.optimization.grid import generate_optimization_grid
+from rtb.optimization.models import OptimizationPointResult, build_optimization_result
+from rtb.optimization.objective import DEFAULT_OBJECTIVE_NAME, objective_from_config
 from rtb.optimization.runner import run_optimization
 from rtb.orchestrator.driver import run_candidate_pipeline
 from rtb.orchestrator.models import CandidateArtifacts, OutcomeKind, PipelineConfigs, SmokeConfig
@@ -95,14 +98,24 @@ ever reaching a terminal -- a comment claiming "real operator supplies a
 genuinely compiled candidate here" sat directly above the placeholder
 that made supplying one impossible.
 
-OPERATOR NOTE, established by the first real run of this test: the EA
-must also yield at least one SELECTABLE grid point, or
-`build_optimization_result()` raises `NoSelectablePointError` after a
-genuine full-grid run. The repo's own `RtbSmokeTest.ex5` does NOT
-qualify -- it is deliberately unprofitable ("makes no attempt to be
-profitable"), so its non-positive `net_profit` excludes every point.
-That refusal is correct behaviour, not a defect; supply a candidate that
-actually trades profitably over the window below."""
+OPERATOR NOTE, and it is NOT "supply something profitable". The EA MUST
+declare an input literally named `period`, because that is the axis this
+test's grid varies and `write_ea_set_file()` emits the mapping key
+unchanged -- MT5 silently ignores a `.set` entry naming an input the EA
+does not have. `RtbSmokeTest.ex5` declares no such input, so every grid
+point ran with the compiled defaults and produced BYTE-IDENTICAL results
+(measured 2026-07-29: 2592 trades, net_profit -1435.62, max_drawdown
+1504.31, identical on all three points). That is the real disqualifier,
+and it is worse than being unprofitable: a test that passes on three
+tied points proves nothing about optimization, because `best_index` is
+arbitrary when every point ties.
+
+Profit is deliberately NOT required -- see this test's own body for why
+requiring it would make a live test depend on a strategy fitted to one
+historical window. `backend/tests/fixtures/mql5/
+optimization_axis_probe.mq5` is the in-repo fixture that satisfies the
+real requirement; compile it into the terminal's own `MQL5/Experts/` and
+point this variable at the resulting `.ex5`."""
 
 
 @pytest.mark.real_terminal
@@ -261,7 +274,50 @@ def test_run_optimization_against_a_real_research_terminal(tmp_path: Path) -> No
     supplied via the `RTB_LIVE_OPTIMIZATION_EX5_PATH` environment
     variable (see that constant's own docstring) -- SKIPPED, never a
     vacuous pass and never a spurious failure, when unset or the path
-    does not exist."""
+    does not exist.
+
+    WHY THIS INJECTS AN OBJECTIVE INSTEAD OF REQUIRING A PROFITABLE EA.
+    This test used to assert `best_index`/`best_params` under the DEFAULT
+    objective (`net_profit / max_drawdown`), which excludes every point
+    with `net_profit <= 0`. Satisfying that needs an EA that PROFITS over
+    one fixed historical window, and the only way to get one is to keep
+    adjusting a strategy until that particular window comes out positive.
+    The green would then measure the fit, not the optimizer -- and it
+    would break whenever the window, symbol, or broker's price history
+    changed. Two mechanisms were written and measured before this
+    conclusion was drawn, not instead of it (RSI mean reversion and a
+    Donchian breakout; both lost on all three points -- the numbers are
+    recorded in the fixture's own header).
+
+    The default objective is PURE PYTHON (`rtb.optimization.objective.
+    mar_objective()`), needs no terminal, and is already unit-tested
+    directly -- including its `net_profit <= 0` exclusion. A live run is
+    the ONLY place the following can be established, and none of them
+    depend on profit:
+
+      * each grid point's own `.set` file genuinely reached the EA, which
+        is proven by the points producing DIFFERENT measurements. The
+        previous version of this test asserted nothing of the kind, so it
+        would have passed identically against an EA that ignored the axis
+        entirely -- which is exactly what `RtbSmokeTest.ex5` did.
+      * real MT5 reports parse into per-point results that are attributed
+        to the RIGHT grid point (not permuted).
+      * selection over those real measurements picks the true argmax.
+
+    So the injected objective is `net_profit` itself, sign-agnostic and
+    subject to the same `min_trades_per_point` floor. That keeps
+    selection genuinely discriminating -- the best point is the one with
+    the highest measured profit, asserted against an independently
+    computed argmax below -- while removing the fitted dependency. The
+    default objective is still exercised on this same real data, at the
+    end, by re-aggregating the identical `point_results` through it: pure
+    aggregation, so it costs no second terminal run, and it pins the
+    documented refusal path (`NoSelectablePointError`) against genuine
+    measurements rather than synthetic ones.
+
+    A genuinely profitable candidate from the research factory satisfies
+    every assertion here too, so pointing the env var at one later needs
+    no edit to this test."""
     if not _RTB_LIVE_OPTIMIZATION_EX5_PATH:
         pytest.skip(
             "RTB_LIVE_OPTIMIZATION_EX5_PATH is not set; this genuine live test "
@@ -283,6 +339,14 @@ def test_run_optimization_against_a_real_research_terminal(tmp_path: Path) -> No
     config = OptimizationConfig(axes=(OptimizationAxis(name="period", step=1, n_steps=1),))
     grid = generate_optimization_grid(base_params, config)
 
+    def net_profit_objective(point: OptimizationPointResult) -> float | None:
+        """Sign-agnostic selection: the same `min_trades_per_point` floor
+        the default objective applies, but no profit filter -- see this
+        test's own docstring for why profit is not required here."""
+        if point.total_trades < config.min_trades_per_point:
+            return None
+        return point.net_profit
+
     result = run_optimization(
         approved,
         ex5_path,
@@ -294,8 +358,75 @@ def test_run_optimization_against_a_real_research_terminal(tmp_path: Path) -> No
         from_date=date(2023, 1, 1),
         to_date=date(2023, 6, 1),
         cwd=tmp_path / "optimization",
+        objective=net_profit_objective,
+        objective_name="net_profit_live_probe",
     )
 
     assert result.n_points == len(grid)
     assert result.best_index in range(len(grid))
     assert result.best_params
+
+    # Every point ran and produced a real, populated measurement.
+    assert len(result.point_results) == len(grid)
+    assert all(point.total_trades >= config.min_trades_per_point for point in result.point_results)
+
+    # The per-point `.set` files genuinely reached the EA. If the axis
+    # were ignored -- an EA with no `period` input, or one renamed -- MT5
+    # would run the compiled defaults every time and these measurements
+    # would be identical. This is the assertion whose absence let the
+    # earlier version of this test pass against an axis-blind EA.
+    measurements = {
+        (point.total_trades, point.net_profit, point.max_drawdown)
+        for point in result.point_results
+    }
+    assert len(measurements) > 1, (
+        f"all {len(grid)} grid points produced identical measurements "
+        f"({measurements!r}) -- the EA at {ex5_path} is not responding to the "
+        "'period' input, so this run proves nothing about optimization"
+    )
+
+    # Per-point results are attributed to the RIGHT grid point, and
+    # selection picks the true argmax -- computed here independently of
+    # `build_optimization_result()`'s own reduction.
+    assert [point.index for point in result.point_results] == list(range(len(grid)))
+    assert [dict(point.offsets) for point in result.point_results] == [
+        dict(grid_point.offsets) for grid_point in result.grid_points
+    ]
+    expected_best = max(
+        range(len(result.point_results)),
+        key=lambda index: result.point_results[index].net_profit,
+    )
+    assert result.best_index == expected_best
+    assert result.best_score == result.point_results[expected_best].net_profit
+    assert result.objective_name == "net_profit_live_probe"
+
+    # The DEFAULT objective, re-aggregated over these SAME real
+    # measurements. Pure aggregation, so no second terminal run: it pins
+    # the default objective's live behaviour either way, rather than
+    # assuming which way it falls. With an unprofitable probe every point
+    # is excluded and the documented refusal must fire; with a genuinely
+    # profitable candidate it must instead select a positive-profit point.
+    default_objective = objective_from_config(config)
+    profitable = [
+        point
+        for point in result.point_results
+        if default_objective(point) is not None
+    ]
+    if not profitable:
+        with pytest.raises(NoSelectablePointError):
+            build_optimization_result(
+                base_params,
+                result.grid_points,
+                result.point_results,
+                objective=default_objective,
+                objective_name=DEFAULT_OBJECTIVE_NAME,
+            )
+    else:
+        default_result = build_optimization_result(
+            base_params,
+            result.grid_points,
+            result.point_results,
+            objective=default_objective,
+            objective_name=DEFAULT_OBJECTIVE_NAME,
+        )
+        assert default_result.point_results[default_result.best_index].net_profit > 0

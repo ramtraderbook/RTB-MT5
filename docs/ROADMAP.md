@@ -1168,6 +1168,72 @@ E2E is gated and unexecuted, like the rest of the real-terminal paths.
   terminals: both `test_tester_e2e.py` cases, the
   `GENERATED→COMPILED→SMOKE_TEST_PASSED` front, the full
   `run_candidate_pipeline()` chain, and the System B account read.
+
+  **All eight now run GREEN (2026-07-29)**, change
+  `live-optimization-axis-probe`. RTB-Flow's two closed on 2026-07-29
+  (see the entry below); the last one,
+  `test_run_optimization_against_a_real_research_terminal`, closed here.
+  Its opt-in gate had been fixed above, so it no longer failed — but it
+  still could not PASS, and the reason was not the environment. The test
+  asserted a best point under the DEFAULT objective
+  (`net_profit / max_drawdown`), which excludes every point with
+  `net_profit <= 0`, so it required an EA that PROFITS over one fixed
+  historical window.
+
+  Reproduced first, against the current tree: with `RtbSmokeTest.ex5` the
+  grid ran genuinely (three real backtests, ~40s) and then raised
+  `NoSelectablePointError`. Instrumenting each point showed the refusal
+  was correct and named a SECOND, worse problem the test was blind to:
+
+  | point | `period` | trades | net_profit | max_dd |
+  |---|---|---|---|---|
+  | 0 | −1 | 2592 | −1435.62 | 1504.31 |
+  | 1 | 0 | 2592 | −1435.62 | 1504.31 |
+  | 2 | +1 | 2592 | −1435.62 | 1504.31 |
+
+  Byte-identical. `RtbSmokeTest` declares no `period` input, and MT5
+  silently ignores a `.set` entry naming an input the EA does not have,
+  so every point ran the compiled defaults. A test asserting only
+  `best_index in range(len(grid))` passes on three tied points while
+  proving nothing about optimization — `best_index` is arbitrary under a
+  tie. Being unprofitable merely blocked it; being axis-blind made it
+  vacuous.
+
+  **Both halves are fixed, and profit is deliberately NOT one of them.**
+  New in-repo fixture `backend/tests/fixtures/mql5/
+  optimization_axis_probe.mq5` declares a real `period` input, so the
+  points genuinely differ. The test now injects a sign-agnostic
+  `net_profit` objective and asserts what only a live run can establish:
+  that the per-point `.set` files reached the EA (measurements differ —
+  the assertion the old test lacked entirely), that per-point results are
+  attributed to the right grid point, and that selection picks an
+  independently computed argmax. The DEFAULT objective is still exercised
+  on the SAME real measurements by re-aggregating them through
+  `build_optimization_result()` — pure aggregation, so no second terminal
+  run — pinning its documented refusal either way rather than assuming
+  which way it falls.
+
+  Requiring profit was rejected on evidence, not preference. Two
+  mechanisms were written and measured (RSI mean reversion: 95/77/61
+  trades, net_profit −65.31/−200.21/−152.19; Donchian breakout: 25/25/25
+  trades, −494.53/−567.39/−781.99). The RSI variant lost ≈0.69 per trade
+  on 0.10 lots — about one spread — so its gross edge was ≈0 and the
+  result was transaction cost. Continuing to move thresholds until one
+  draw came out positive would have fitted a fixture to a window, and the
+  green would have measured that fit rather than the optimizer. The
+  default objective's profit filter is pure Python and is unit-tested
+  without a terminal.
+
+  Verified as a DIFFERENTIAL, not just green: the new
+  differing-measurements assertion FAILS against `RtbSmokeTest.ex5`
+  (naming the axis-blindness in its message) and PASSES against the probe
+  — so it discriminates instead of always holding. A genuinely profitable
+  candidate from the factory satisfies every assertion too, needing no
+  edit.
+
+  Noted, not fixed: `RtbSmokeTest.mq5` lives ONLY in the terminal tree,
+  outside version control. The new probe is in the repo precisely so it
+  cannot be lost or silently edited the same way.
 - **System B real-terminal validation — DONE (2026-07-27).** The
   `audit_readonly` MCP path was exercised against the real
   `C:/MT5/Darwinex-Demo` terminal (portable, demo login 3000105144). The
