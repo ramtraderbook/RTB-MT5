@@ -66,7 +66,7 @@ _PRIOR_GOLDENS: dict[int, str] = {
 }
 
 _MIGRATION_024_GOLDEN_SHA256 = (
-    "16b2cd50adf0a886a0f599b30bee4b315848abe2e448066fd68d6522ac407c10"
+    "62095db1ff4086462fb2b812356aebafb941cb83e7d94fed724d26dfa85630db"
 )
 
 _TRIGGERS = (
@@ -378,6 +378,142 @@ class TestTheSanctionedTransitionStillWorks:
                 ).fetchone()[0]
                 == 2
             )
+        finally:
+            conn.close()
+
+    def test_a_planted_placeholder_rowid_does_not_block_legitimate_inserts(
+        self, tmp_path: Path
+    ) -> None:
+        """The guard must not become the outage.
+
+        When an INSERT omits the rowid alias, `NEW.id` inside a BEFORE
+        INSERT trigger is neither NULL nor the eventual rowid: SQLite
+        3.50.4 reports **-1**, a placeholder. A bare `id = NEW.id` arm
+        would therefore compare every sanctioned insert against the
+        literal -1, so ONE planted row at that rowid -- legal, since
+        SQLite permits negative rowids -- would make the guard refuse
+        every subsequent legitimate insert forever.
+
+        Reachable by exactly the raw connection this guard exists to
+        resist, which is what makes it a denial of service rather than a
+        curiosity. `NEW.id > 0` is what prevents it.
+        """
+        conn = _raw_connect(tmp_path / "planted.db", target_version=24)
+        try:
+            _seed(conn)
+            conn.execute(
+                "INSERT INTO baselines (id, strategy_id, backtest_id, "
+                "analytics_json, approved, created_at_utc) VALUES "
+                "(-1, 'strat-a', 2, '{}', 0, '1999-01-01T00:00:00Z')"
+            )
+            conn.commit()
+
+            # The whole point: this must still succeed.
+            conn.execute(_INSERT_BASELINE, ("strat-a", 2, '{"net":3.0}', 0))
+            conn.commit()
+            assert conn.execute("SELECT COUNT(*) FROM baselines").fetchone()[0] == 3
+        finally:
+            conn.close()
+
+    def test_the_placeholder_is_what_this_rests_on(self, tmp_path: Path) -> None:
+        """Pins the SQLite behaviour the guard's `NEW.id > 0` depends on.
+
+        Asserted rather than assumed, because two independent reviewers
+        reached two different WRONG answers about it -- one said `NEW.id`
+        is NULL, the other said it is the about-to-be-assigned rowid. It
+        is a negative placeholder. If a future SQLite changes this, the
+        guard stays correct (a freshly assigned rowid matches no existing
+        row either), but this test tells whoever is reading that the
+        reasoning moved.
+        """
+        conn = _raw_connect(tmp_path / "placeholder.db", target_version=24)
+        try:
+            conn.execute("CREATE TABLE probe_t (id INTEGER PRIMARY KEY, v TEXT)")
+            conn.execute("CREATE TABLE probe_seen (raw)")
+            conn.execute(
+                "CREATE TRIGGER probe_tr BEFORE INSERT ON probe_t "
+                "BEGIN INSERT INTO probe_seen (raw) VALUES (NEW.id); END"
+            )
+            conn.execute("INSERT INTO probe_t (v) VALUES ('x')")
+            observed = conn.execute("SELECT raw FROM probe_seen").fetchone()[0]
+            assert observed is not None, (
+                "NEW.id was NULL -- the guard's `NEW.id > 0` still holds "
+                "(NULL > 0 is NULL, so the arm stays disabled), but the "
+                "migration comment's stated mechanism is now wrong"
+            )
+            assert observed <= 0, (
+                f"NEW.id was {observed!r}, a positive value. The guard is "
+                "still correct, but for the OTHER reason: a freshly "
+                "assigned rowid matches no existing row. Update the "
+                "migration comment's reasoning in the module docstring."
+            )
+        finally:
+            conn.close()
+
+    def test_a_null_is_refused_by_the_column_not_the_trigger(
+        self, tmp_path: Path
+    ) -> None:
+        """Pins the division of labour between the trigger and NOT NULL.
+
+        `NOT NULL` constrains STORED values; it says nothing about
+        `NEW.*` inside a BEFORE trigger, which runs before constraint
+        enforcement. A NULL therefore makes the `WHEN NOT (...)`
+        conjunction NULL, `NOT (NULL)` is NULL, and the trigger stays
+        SILENT. The write is refused anyway -- by the column. This
+        asserts which one speaks, so a future relaxation of a NOT NULL
+        surfaces here instead of as a silently widened trigger.
+        """
+        conn = _raw_connect(tmp_path / "nulls.db", target_version=24)
+        try:
+            _seed(conn)
+            with pytest.raises(sqlite3.IntegrityError, match="NOT NULL constraint"):
+                conn.execute(
+                    "UPDATE baselines SET approved = 0, analytics_json = NULL "
+                    "WHERE id = 1"
+                )
+            conn.rollback()
+            assert conn.execute(_SNAPSHOT).fetchall() == [
+                (1, "strat-a", 1, '{"net":10.0}', 1, "2024-05-01T00:00:00Z")
+            ]
+        finally:
+            conn.close()
+
+    @pytest.mark.parametrize(
+        ("label", "sql"),
+        [
+            (
+                "text_typed_approved",
+                "INSERT OR REPLACE INTO baselines (strategy_id, backtest_id, "
+                "analytics_json, approved, created_at_utc) VALUES "
+                "('strat-a', 2, '{}', '1', '1999-01-01T00:00:00Z')",
+            ),
+            (
+                "text_typed_rowid",
+                "INSERT OR REPLACE INTO baselines (id, strategy_id, backtest_id, "
+                "analytics_json, approved, created_at_utc) VALUES "
+                "('1', 'strat-a', 2, '{}', 0, '1999-01-01T00:00:00Z')",
+            ),
+        ],
+    )
+    def test_type_smuggling_does_not_evade_the_guard(
+        self, tmp_path: Path, label: str, sql: str
+    ) -> None:
+        """A reviewer hypothesised that a TEXT-typed value could make
+        `NEW.approved = 1` (or `id = NEW.id`) compare false, skip the
+        `WHEN EXISTS` arm, and let the REPLACE destroy the incumbent --
+        whose implicit DELETE also bypasses `baselines_no_delete` with
+        `recursive_triggers` OFF. Measured: affinity is applied before
+        the trigger observes `NEW`, so both are refused. Pinned because
+        the hypothesis was plausible and the failure would have been
+        silent."""
+        conn = _raw_connect(tmp_path / f"smuggle_{label}.db", target_version=24)
+        try:
+            _seed(conn)
+            before = conn.execute(_SNAPSHOT).fetchall()
+            with pytest.raises(sqlite3.IntegrityError, match="baselines"):
+                conn.execute(sql)
+            conn.rollback()
+            assert conn.execute(_SNAPSHOT).fetchall() == before
         finally:
             conn.close()
 

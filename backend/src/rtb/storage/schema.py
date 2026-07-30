@@ -2583,9 +2583,13 @@ _MIGRATION_024_BASELINES_COLUMN_SCOPED = """
 -- so a blanket `*_no_update` trigger would refuse a sanctioned write.
 --
 -- What changed is not the risk, it is the measurement of the legitimate
--- surface. Across the whole repository -- production AND tests -- there
--- is exactly ONE `UPDATE baselines` statement and ZERO
--- `DELETE FROM baselines`. Promotion is never an UPDATE: `approve()`
+-- surface. Across the whole repository there is exactly ONE SANCTIONED
+-- `UPDATE baselines` statement and ZERO sanctioned
+-- `DELETE FROM baselines`. The qualifier is load-bearing: this
+-- migration's own test file adds six UPDATEs and one DELETE as forgery
+-- probes, so a reader who re-runs the census unqualified will find
+-- more than one and think this sentence false.
+-- Promotion is never an UPDATE: `approve()`
 -- demotes the incumbent and then INSERTs the new row as `approved = 1`,
 -- both inside one transaction. So the entire legitimate mutation
 -- surface of this table is a single transition, `approved` 1 -> 0, with
@@ -2617,10 +2621,27 @@ _MIGRATION_024_BASELINES_COLUMN_SCOPED = """
 CREATE TRIGGER baselines_no_delete BEFORE DELETE ON baselines
 BEGIN SELECT RAISE(ABORT, 'baselines are write-once: DELETE forbidden'); END;
 
--- The ONLY sanctioned UPDATE. Every column is NOT NULL (and `id` is the
--- rowid alias), so each comparison below is a plain equality with no
--- three-valued-logic trap: there is no NULL that could make the WHEN
--- clause neither true nor false and let an edit through.
+-- The ONLY sanctioned UPDATE.
+--
+-- A NULL CAN reach this WHEN clause, and the clause does NOT catch it.
+-- `NOT NULL` constrains what may be STORED; it says nothing about what
+-- `NEW.*` holds inside a BEFORE trigger, which runs before constraint
+-- enforcement. So `UPDATE baselines SET approved = 0,
+-- analytics_json = NULL` presents a NULL, `NEW.analytics_json =
+-- OLD.analytics_json` evaluates to NULL, the conjunction is NULL,
+-- `NOT (NULL)` is NULL, and this trigger stays silent. Measured, not
+-- reasoned: the statement is refused, but by
+-- `NOT NULL constraint failed: baselines.analytics_json`.
+--
+-- That division of labour is the actual guarantee, and it is worth
+-- stating exactly because an earlier draft of this comment claimed the
+-- opposite -- that no NULL could let an edit through this clause. The
+-- column constraints reject a MALFORMED row; this trigger rejects a
+-- WELL-FORMED row whose shape is not the demote. Neither covers the
+-- other, and together they leave no accepted write outside the demote.
+-- `test_a_null_is_refused_by_the_column_not_the_trigger` pins which one
+-- speaks, so a future relaxation of a NOT NULL surfaces as a failure
+-- rather than as a silently widened trigger.
 CREATE TRIGGER baselines_update_only_demotes
 BEFORE UPDATE ON baselines
 WHEN NOT (
@@ -2643,13 +2664,33 @@ END;
 -- WHERE approved = 1` -- which is why the second arm tests BOTH sides'
 -- `approved`, not just the strategy. `approve()` demotes the incumbent
 -- BEFORE inserting, so no active row exists for that lineage at insert
--- time and this arm never fires on the sanctioned path. Both writers
--- omit `id`, so `NEW.id` is NULL and the rowid arm cannot fire either.
+-- time and this arm never fires on the sanctioned path.
+--
+-- `NEW.id > 0` IS LOad-BEARING, NOT DEFENSIVE PADDING. When an insert
+-- OMITS the rowid alias -- which both writers do -- `NEW.id` inside a
+-- BEFORE INSERT trigger is neither NULL nor the rowid the row will
+-- eventually get: SQLite 3.50.4 reports -1, a placeholder for
+-- "unassigned". Measured, not assumed. A bare `id = NEW.id` arm
+-- therefore compares every sanctioned insert against the literal -1,
+-- so ONE planted row at that rowid -- `INSERT INTO baselines (id, ...)
+-- VALUES (-1, ...)`, which SQLite permits since rowids may be negative
+-- -- makes the guard refuse EVERY subsequent legitimate insert. That is
+-- a denial of service on baseline approval, reachable by exactly the
+-- raw connection this guard exists to resist, and it is the failure
+-- mode where a guard becomes the outage.
+--
+-- Requiring `NEW.id > 0` restricts the arm to an insert that actually
+-- SUPPLIED a plausible rowid. It is correct under both readings of the
+-- placeholder question: if a future SQLite passed the real
+-- about-to-be-assigned rowid instead of -1, that value is by
+-- construction unused, so the arm still matches no existing row. No
+-- legitimate row here ever carries a non-positive rowid, because
+-- production never supplies one at all.
 CREATE TRIGGER baselines_no_reinsert_existing
 BEFORE INSERT ON baselines
 WHEN EXISTS (
     SELECT 1 FROM baselines
-    WHERE id = NEW.id
+    WHERE (NEW.id > 0 AND id = NEW.id)
        OR (strategy_id = NEW.strategy_id AND approved = 1 AND NEW.approved = 1)
 )
 BEGIN
