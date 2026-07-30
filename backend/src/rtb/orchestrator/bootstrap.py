@@ -96,7 +96,7 @@ from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
 from rtb.storage.campaigns import Campaign, Candidate, CandidateRepository
 from rtb.storage.errors import DuplicateMagicNumberError, DuplicateStrategyVersionError
 from rtb.storage.repositories import Strategy, StrategyRepository
-from rtb.tester.guard import ApprovedTarget
+from rtb.tester.guard import ApprovedTarget, assert_write_destination_approved
 from rtb.tester.report import BacktestMetrics
 from rtb.walkforward.config import WalkForwardConfig
 
@@ -743,6 +743,16 @@ def stage_candidate_artifacts(
 
     if dedicated_root.exists():
         _safe_rmtree(dedicated_root, owned_root=staging_root)
+    # Change `tester-write-containment`: the resolved DESTINATION,
+    # against the PREFIX, immediately before it is created. The
+    # `is_relative_to(terminal_dir)` checks above are all computed from
+    # the same terminal directory, so a junction moves both sides
+    # together and they pass while the write lands in a demo or live
+    # tree. Found by a blind judge as the sibling of the same gap in
+    # `rtb.flow.adapters` -- this is the PRODUCTION orchestrator path,
+    # which stages before any spawn guard can refuse.
+    assert_write_destination_approved(staging_root, approved)
+
     staging_root.mkdir(parents=True, exist_ok=True)
 
     try:

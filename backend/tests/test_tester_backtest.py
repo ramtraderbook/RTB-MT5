@@ -1754,6 +1754,67 @@ class TestWriteContainmentPrecedesTheSpawnGuard:
             "leaves artefacts in a demo or live terminal's directory"
         )
 
+    def test_a_junction_ONE_LEVEL_DOWN_is_also_refused(self, tmp_path: Path) -> None:
+        """The case the FIRST version of this guard missed, and the
+        reason it now resolves the DESTINATION rather than the terminal
+        root.
+
+        Here the terminal executable is genuinely inside the research
+        prefix -- its own realpath never leaves. Only `MQL5/` is a
+        junction into a demo tree. A root-based check passes, and so does
+        `process.launch()`'s spawn-time check, for exactly the same
+        reason: neither of them ever looks at where the write is
+        actually going. Both blind judges caught this; it is the whole
+        point of the rework.
+        """
+        research_root = tmp_path / "research"
+        terminal_root = research_root / "Research-01"
+        terminal_root.mkdir(parents=True)
+
+        elsewhere = tmp_path / "Darwinex-Demo"
+        (elsewhere / "Experts").mkdir(parents=True)
+        (elsewhere / "Profiles" / "Tester").mkdir(parents=True)
+
+        # ONLY `MQL5` is redirected. `terminal64.exe` itself stays put.
+        if not self._junction(terminal_root / "MQL5", elsewhere):
+            pytest.skip("directory junctions unavailable on this platform/user")
+
+        exe_path = terminal_root / "terminal64.exe"
+        terminal = TerminalConfig(
+            id="research_01", path=str(exe_path), mode=Mode.RESEARCH, installed=True
+        )
+        approved = ApprovedTarget(terminal, research_prefix=str(research_root))
+        # The executable really does resolve inside the prefix -- this is
+        # what made the root-based check useless here.
+        assert os.path.realpath(str(exe_path)).lower().startswith(
+            str(research_root).lower()
+        )
+
+        ex5_path = terminal_root / "MQL5" / "Experts" / "MyEA.ex5"
+        ex5_path.write_bytes(b"\x00")
+        fake_runner = FakeBacktestRunner(write_report=True, exit_code=0)
+
+        with pytest.raises(GuardRefusal, match="refusing to write at"):
+            tester_backtest.run_backtest(
+                approved,
+                ex5_path,
+                symbol="EURUSD",
+                period="M15",
+                from_date=date(2024, 1, 1),
+                to_date=date(2024, 6, 1),
+                inputs={"StopLossPips": 50},
+                runner=fake_runner,
+                cwd=tmp_path / "job",
+                research_prefix=str(research_root),
+                timeout=30,
+            )
+
+        assert fake_runner.calls == []
+        set_files = list((elsewhere / "Profiles" / "Tester").glob("*.set"))
+        assert set_files == [], (
+            f"a .set file reached the demo tree through a junction at MQL5/: {set_files}"
+        )
+
     def test_a_terminal_inside_the_prefix_still_writes_and_runs(
         self, tmp_path: Path
     ) -> None:

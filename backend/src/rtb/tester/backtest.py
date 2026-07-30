@@ -172,7 +172,11 @@ from rtb.tester.errors import (
     ProcessLaunchError,
     ProcessRanError,
 )
-from rtb.tester.guard import DEFAULT_RESEARCH_PREFIX, ApprovedTarget, GuardRefusal
+from rtb.tester.guard import (
+    DEFAULT_RESEARCH_PREFIX,
+    ApprovedTarget,
+    assert_write_destination_approved,
+)
 
 __all__ = [
     "DEFAULT_REPORT_WAIT_SECONDS",
@@ -402,42 +406,8 @@ def run_backtest(
     # where the terminal actually lives, never trusting a cached/stale
     # value (mirrors the FORWARD CONSTRAINT pattern from
     # `rtb-mt5/phase2-guard-hardening`).
-    real_terminal_path = os.path.realpath(approved.path)
-    terminal_dir = Path(real_terminal_path).parent
+    terminal_dir = Path(os.path.realpath(approved.path)).parent
 
-    # ...and the REFUSAL that follows that computation in `launch()`,
-    # which this module used to omit (change `tester-write-containment`).
-    #
-    # `guard.approve()` validates LEXICALLY only -- deliberately, see
-    # `guard.py` -- so a directory junction under the research prefix
-    # pointing at a demo or live terminal's tree passes it. The only
-    # filesystem-resolving boundary check lived in `process.launch()`,
-    # at SPAWN time. But this function writes into `terminal_dir` BEFORE
-    # it ever calls `launch()`: the per-run `.set` file below lands in
-    # the terminal's own `MQL5/Profiles/Tester/`. So the spawn was
-    # correctly refused while the WRITES had already happened, into a
-    # tree that is not the research one.
-    #
-    # The comment above was accurate about copying the COMPUTATION and
-    # silent about the guard that follows it -- which is exactly how the
-    # gap survived. `rtb.flow.adapters.make_real_compile_fn` already
-    # performs this same realpath containment check for its staging
-    # root; this closes the asymmetry.
-    #
-    # Refused BEFORE the first write into the tree, so a rejected target
-    # leaves nothing behind rather than a half-created directory.
-    # `approved.research_prefix` -- the boundary THIS token was approved
-    # against -- not the `research_prefix` argument, which callers may
-    # leave at its default while having approved against another.
-    if not process._is_realpath_within_prefix(real_terminal_path, approved.research_prefix):
-        raise GuardRefusal(
-            f"terminal {approved.terminal_id!r} at {approved.path!r} resolves to "
-            f"{real_terminal_path!r}, which is NOT under the research prefix "
-            f"{approved.research_prefix!r} -- refusing to write into its directory tree. "
-            "`approve()` checks the path lexically, so a junction or symlink can "
-            "satisfy it while resolving elsewhere; this run would otherwise create "
-            "files under a non-research terminal before the spawn guard refused it."
-        )
     expert_relative = _relativize_expert(ex5_path, terminal_dir)
 
     # Report-location resolution below is BRANCHED on `portable`
@@ -522,6 +492,14 @@ def run_backtest(
                     f"could not be written at {ini_path!r}: {exc}"
                 ) from exc
             if profile_set_path is not None:
+                # Change `tester-write-containment`: the DESTINATION is
+                # checked, resolved, immediately before it is created --
+                # not the terminal root, which a junction one level down
+                # (`MQL5/`, `Profiles/`) leaves genuinely in-prefix while
+                # redirecting this very path. `launch()`'s spawn-time
+                # check passes for that same reason, so a refusal there
+                # would arrive after this write.
+                assert_write_destination_approved(profile_set_path.parent, approved)
                 profile_set_path.parent.mkdir(parents=True, exist_ok=True)
                 write_ea_set_file(effective_inputs, profile_set_path)
         except (ConfigError, ValueError) as exc:
