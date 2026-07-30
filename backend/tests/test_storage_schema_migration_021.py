@@ -571,18 +571,32 @@ class TestMigration021ScopeIsDocumentedNotAccidental:
     moves to `test_storage_schema_migration_023.py`, which asserts the
     triggers positively.
 
-    `baselines` stays untriggered and stays HERE -- but NOT because it
-    is safe. It carries the same exposure one hop up: the active
-    `baselines` row decides WHICH backtest gets recomputed, and
+    `baselines` was decided next, and constrained by migration 024
+    (change `storage-baselines-column-scoped-guard`). Its exclusion was
+    never "it is safe" -- it carries the same exposure one hop up, since
+    the active row decides WHICH backtest gets recomputed and
     `compute_audit_hash()` reads `Baseline.backtest_id` from it. What
-    excludes it is the SHAPE: `BaselineRepository.approve()`
+    excluded it was the SHAPE: `BaselineRepository.approve()`
     legitimately runs `UPDATE baselines SET approved = 0`, so an
-    append-only rule would refuse a sanctioned write. It needs a
-    column-scoped guard permitting the `approved` flip -- a separate
-    design and its own change, not an omission.
+    append-only rule would have refused a sanctioned write. Measuring
+    the legitimate surface settled it -- across production AND tests
+    there is exactly ONE `UPDATE baselines` and ZERO deletes, so the
+    whole surface is a single transition and a rule permitting exactly
+    that is expressible. Its pin lives in
+    `test_storage_schema_migration_024.py`.
+
+    BOTH decisions are now made, so this class no longer pins an open
+    question. What remains is the record: it asserts the two tables are
+    constrained, so reverting either surfaces HERE, where the reasoning
+    that led to each is written down -- rather than only in the
+    migration test, which would say what was done but not why the
+    earlier scope excluded it.
     """
 
-    def test_baselines_remains_untriggered(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("table", ["deals", "baselines"])
+    def test_the_deferred_tables_were_both_decided_and_constrained(
+        self, tmp_path: Path, table: str
+    ) -> None:
         conn = db.connect(tmp_path / "rtb.db")
         try:
             triggers = [
@@ -590,9 +604,14 @@ class TestMigration021ScopeIsDocumentedNotAccidental:
                 for row in conn.execute(
                     "SELECT name FROM sqlite_master "
                     "WHERE type='trigger' AND tbl_name = ?",
-                    ("baselines",),
+                    (table,),
                 )
             ]
-            assert triggers == []
+            assert triggers, (
+                f"{table!r} carries no triggers. 021 deliberately deferred it "
+                "and 023/024 decided it; an empty set here means that decision "
+                "was reverted -- re-read this class's docstring before "
+                "'fixing' this assertion."
+            )
         finally:
             conn.close()
