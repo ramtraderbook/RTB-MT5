@@ -27,7 +27,7 @@ from rtb.campaign.pipeline import generate_candidate
 from rtb.campaign.states import CandidateState
 from rtb.optimization.config import OptimizationAxis, OptimizationConfig
 from rtb.orchestrator.driver import run_candidate_pipeline
-from rtb.orchestrator.errors import InputBindingError
+from rtb.orchestrator.errors import InputBindingError, UnusableRobustnessConfigError
 from rtb.orchestrator.models import (
     CandidateArtifacts,
     OutcomeKind,
@@ -746,7 +746,7 @@ def _make_campaign_degenerate_single_day(conn: sqlite3.Connection, *, campaign_i
     )
 
 
-def test_smoke_step_with_degenerate_single_day_window_raises_input_binding_error(
+def test_smoke_step_with_degenerate_single_day_window_is_refused_before_dispatch(
     conn: sqlite3.Connection,
 ) -> None:
     """Judgment Day Phase-9 consolidated audit ROUND 2, item R1 (MUST):
@@ -754,7 +754,19 @@ def test_smoke_step_with_degenerate_single_day_window_raises_input_binding_error
     at the `_step_compiled()` (`COMPILED -> SMOKE_TEST_PASSED`) entry
     point -- a degenerate single-day in-sample window must raise
     `InputBindingError` BEFORE any tester dispatch, never an inverted
-    `from_date > to_date` window sent to `deps.run_backtest_fn`."""
+    `from_date > to_date` window sent to `deps.run_backtest_fn`.
+
+    Change `orchestrator-walkforward-preflight` moved WHICH refusal this
+    drive raises, exactly as it did for the sibling test in
+    `test_orchestrator_driver.py`. The degenerate shape leaves a
+    ZERO-day in-sample range, and `WalkForwardConfig` caps `n_folds` at
+    a minimum of 2, so no config can ever build fold windows for this
+    campaign; the driver's fold preflight refuses first. Both refusals
+    are correct, both precede any dispatch, and the new one additionally
+    precedes the campaign's write-once config pin. Item R1's own claim
+    is pinned directly against `_in_sample_upper_bound()` by
+    `test_orchestrator_driver.py::
+    test_in_sample_upper_bound_refuses_a_collapsed_window`."""
     campaign = _make_campaign_degenerate_single_day(conn, campaign_id="camp_smoke_degenerate")
     strategy = _register_strategy(conn, strategy_id="strat_smoke_degenerate", magic=920017)
     candidate = _make_candidate_at_compiled(
@@ -762,7 +774,7 @@ def test_smoke_step_with_degenerate_single_day_window_raises_input_binding_error
     )
     tester = FakeTester([_make_report(n_trades=5)])
 
-    with pytest.raises(InputBindingError):
+    with pytest.raises(UnusableRobustnessConfigError):
         _run(conn, campaign=campaign, candidate=candidate, strategy=strategy, tester=tester)
 
     assert tester.calls == []

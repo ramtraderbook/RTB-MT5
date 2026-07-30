@@ -660,7 +660,12 @@ def _verify_robustness_config(
 ) -> None:
     """Read-only preflight of `--config`'s grid-building sections
     (`optimization`, `sensitivity`) against THIS candidate's own
-    effective params, via the driver's OWN
+    effective params, plus its `walk_forward` fold geometry against the
+    CAMPAIGN's own immutable dates (change
+    `orchestrator-walkforward-preflight` -- that third section needs no
+    candidate input and is the one whose failure would otherwise land
+    after the campaign's write-once out-of-sample look is spent), via
+    the driver's OWN
     `verify_robustness_config_usable()` (change
     `campaign-robustness-config-preflight`) -- the same predicate
     `run_candidate_pipeline()` applies before pinning that config to the
