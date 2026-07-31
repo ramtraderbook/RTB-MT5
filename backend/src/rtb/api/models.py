@@ -517,6 +517,17 @@ class AuditRunRequest(BaseModel):
 # the four genuinely `| None` fields (`min_value`, `max_value`, `seed`,
 # `risk_of_ruin_ceiling`) accept; anywhere else the dataclass refuses it,
 # which is the correct fail-closed answer.
+#
+# That last sentence is a claim about every optional field of every model
+# below, and it was FALSE for two of them until they got their type
+# guard (`rtb.sensitivity.config._validate()`, which reached a bare
+# `0.0 < None <= 1.0` and returned an unhandled 500 instead of a 422).
+# It is now pinned rather than asserted: `test_api_campaign_create.
+# _NULLABLE_SWEEP` DERIVES the complement of those four fields from these
+# request models and posts an explicit `null` into every one of them, so
+# a section that regains a bare comparison -- or a model that gains a
+# field -- fails loudly instead of quietly making this paragraph wrong
+# again.
 
 
 class WalkForwardConfigRequest(BaseModel):

@@ -88,6 +88,47 @@ _BODY = {
 }
 
 
+# The FOUR fields `rtb.api.models` names as genuinely `| None`-accepting:
+# an explicit `null` is a legitimate VALUE for each ("no declared bound",
+# "no declared ceiling"), not a malformed request. Everything else must be
+# refused, and `TestInvalidInputIsRefusedFailClosed` sweeps exactly that
+# complement. Shrinking this set is a REAL widening of what the API
+# refuses; growing it means a dataclass genuinely gained a `| None` field,
+# and the sweep below follows either way without being re-listed by hand.
+_GENUINELY_NULLABLE_FIELDS = frozenset({"min_value", "max_value", "seed", "risk_of_ruin_ceiling"})
+
+# Every request model reachable from a `robustness_config` body, each with
+# the list key its fields live under (`None` for a section's own fields).
+# The same six models `TestRequestModelsTrackTheirDataclasses` pins against
+# their dataclasses -- so a model that disappears from one list without the
+# other is already a loud failure there.
+_SWEPT_REQUEST_MODELS = [
+    ("walk_forward", None, WalkForwardConfigRequest),
+    ("sensitivity", None, SensitivityConfigRequest),
+    ("sensitivity", "perturbations", ParameterPerturbationRequest),
+    ("monte_carlo", None, MonteCarloConfigRequest),
+    ("optimization", None, OptimizationConfigRequest),
+    ("optimization", "axes", OptimizationAxisRequest),
+]
+
+_NULLABLE_SWEEP = [
+    (section, list_key, name)
+    for section, list_key, model in _SWEPT_REQUEST_MODELS
+    for name, field in model.model_fields.items()
+    if not field.is_required() and name not in _GENUINELY_NULLABLE_FIELDS
+]
+"""Every optional field of every request model, derived rather than listed.
+
+The NESTED models are swept explicitly rather than skipped. An earlier
+revision of this constant covered only the four section models and
+justified it by claiming the structural fields' own optional members were
+"exactly `min_value`/`max_value`" -- which was FALSE: `n_steps` is
+`_JsonNumber | None = None` on both nested models too. That claim was the
+same shape of defect this whole change exists to close (a comment
+asserting a protection instead of a test pinning it), so it is fixed by
+widening the sweep, never by narrowing the prose."""
+
+
 def _body(**overrides) -> dict:
     """A fresh deep-ish copy of `_BODY` with top-level overrides applied,
     so no test can mutate the shared literal out from under another."""
@@ -443,18 +484,9 @@ class TestInvalidInputIsRefusedFailClosed:
         assert response.json()["error"] == "InvalidCampaignWindowError"
         self._assert_nothing_written(db_path)
 
-    @pytest.mark.parametrize(
-        ("section", "field"),
-        [
-            ("monte_carlo", "n_simulations"),
-            ("monte_carlo", "min_trades"),
-            ("walk_forward", "n_folds"),
-            ("sensitivity", "max_grid_points"),
-            ("optimization", "max_grid_points"),
-        ],
-    )
+    @pytest.mark.parametrize(("section", "list_key", "field"), _NULLABLE_SWEEP)
     def test_a_null_numeric_field_is_refused_with_422_not_500(
-        self, client: TestClient, db_path: Path, section: str, field: str
+        self, client: TestClient, db_path: Path, section: str, list_key: str | None, field: str
     ) -> None:
         """CRITICAL Judgment Day fix (change
         `campaign-config-bound-at-creation`): `monte_carlo.n_simulations`/
@@ -462,11 +494,28 @@ class TestInvalidInputIsRefusedFailClosed:
         an unhandled 500 -- `MonteCarloConfig._validate()` had no type
         check, so `None <= 0` raised an uncaught `TypeError` that pydantic
         (`ValueError`-only conversion) and FastAPI (`ValidationError`-only
-        handling) both let through uncaught. The three sibling fields were
-        already fine; this parametrization pins all five as 422, so the
-        `monte_carlo` section can never again regress on its own."""
+        handling) both let through uncaught.
+
+        The parametrization used to be a HAND-WRITTEN list of five fields,
+        and that is precisely how it missed the next two: the fix swept
+        `rtb.robustness.config` and stopped at that module's boundary,
+        leaving `sensitivity.min_robust_point_fraction`/
+        `max_neighbor_profit_degradation` on bare comparisons and still
+        returning 500. A hand-maintained list cannot fail loudly about a
+        field nobody thought to add to it.
+
+        It is now DERIVED from the request models themselves
+        (`_NULLABLE_SWEEP`), so every optional field of every one of them
+        -- nested models included -- is covered the moment it exists, and
+        the claim `rtb.api.models` makes in prose (that only the four
+        genuinely `| None` fields accept an explicit `null` and "anywhere
+        else the dataclass refuses it") is pinned by a test instead of
+        asserted by a comment."""
         body = _body()
-        body["robustness_config"][section][field] = None
+        target = body["robustness_config"][section]
+        if list_key is not None:
+            target = target[list_key][0]
+        target[field] = None
 
         response = client.post("/campaigns", json=body)
 

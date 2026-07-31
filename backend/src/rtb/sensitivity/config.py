@@ -80,6 +80,16 @@ def _is_finite_number(value: object) -> bool:
         return False
 
 
+def _is_numeric(value: object) -> bool:
+    """A real int or float, never a bool -- guards a bare comparison
+    against a value it cannot accept (`None`, a string) raising an
+    UNCAUGHT `TypeError` instead of this module's own typed
+    `SensitivityError`. Same helper, same name and same reasoning as
+    `rtb.robustness.config._is_numeric()`, which already cites this
+    module's `_validate_bound()` below as its own precedent."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def _validate_bound(
     perturbation: ParameterPerturbation, *, bound_name: str, bound_value: object
 ) -> None:
@@ -201,12 +211,45 @@ def _validate_config(config: SensitivityConfig) -> None:
             f"SensitivityConfig.min_trades_per_point must be an int >= 1, got "
             f"{config.min_trades_per_point!r}"
         )
-    if not (0.0 < config.min_robust_point_fraction <= 1.0):
+    if not _is_numeric(config.min_robust_point_fraction) or not (
+        0.0 < config.min_robust_point_fraction <= 1.0
+    ):
+        # TYPE FIRST, then range -- the same sweep `rtb.robustness.config.
+        # _validate()` applied to every `MonteCarloConfig` numeric field
+        # (change `campaign-config-bound-at-creation`'s Judgment Day fix),
+        # which stopped at that module's boundary and left these two
+        # fields behind while the two checks ABOVE in this same function
+        # already carried their own type guard.
+        #
+        # The gap was reachable through `POST /campaigns`: `rtb.api.models.
+        # SensitivityConfigRequest` declares both fields `| None = None`,
+        # and `exclude_unset=True` means an explicitly-sent `null` is
+        # INCLUDED in the dump and forwarded here as `None`. A bare
+        # `0.0 < None <= 1.0` raises an UNCAUGHT `TypeError`, which is
+        # neither a `SensitivityError` (so `_validate_every_section_builds`
+        # does not catch it) nor a `ValueError` (so pydantic does not
+        # convert it) -- it escaped FastAPI entirely as an unhandled 500
+        # instead of the 422 every other numeric field in the four
+        # robustness sections returns. Measured before the fix by posting
+        # an explicit `null` into every optional field of the whole
+        # `robustness_config` body: these two were the ONLY ones that
+        # returned 500 -- deliberately stated without a denominator, since
+        # the field count moves whenever a config section gains a field
+        # and a number frozen into a comment would silently stop being
+        # true. `test_api_campaign_create._NULLABLE_SWEEP` is the live
+        # version of that measurement.
+        #
+        # NaN needs no separate arm: `0.0 < nan <= 1.0` is `False`, so this
+        # branch already raises on VALUE. The guard is only what stops the
+        # comparison from being attempted against a non-number at all.
         raise SensitivityError(
             "SensitivityConfig.min_robust_point_fraction must be within (0, 1], "
             f"got {config.min_robust_point_fraction!r}"
         )
-    if not (0.0 < config.max_neighbor_profit_degradation <= 1.0):
+    if not _is_numeric(config.max_neighbor_profit_degradation) or not (
+        0.0 < config.max_neighbor_profit_degradation <= 1.0
+    ):
+        # Same reasoning as `min_robust_point_fraction` directly above.
         raise SensitivityError(
             "SensitivityConfig.max_neighbor_profit_degradation must be within "
             f"(0, 1], got {config.max_neighbor_profit_degradation!r}"
