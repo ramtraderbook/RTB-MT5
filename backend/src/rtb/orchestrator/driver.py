@@ -91,7 +91,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from rtb.campaign.approval_gate import freeze_approved_package
-from rtb.campaign.errors import OOSWriteOnceViolationError
+from rtb.campaign.errors import CampaignClosedError, OOSWriteOnceViolationError
 from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.montecarlo_gate import evaluate_monte_carlo_gate
 from rtb.campaign.optimization_gate import evaluate_optimization_gate
@@ -107,7 +107,7 @@ from rtb.campaign.sensitivity_gate import (
     sensitivity_criterion_from_config,
 )
 from rtb.campaign.service import record_oos_result
-from rtb.campaign.states import CandidateState
+from rtb.campaign.states import CampaignState, CandidateState
 from rtb.campaign.walk_forward_gate import (
     evaluate_walk_forward_gate,
     walk_forward_criterion_from_config,
@@ -865,11 +865,21 @@ def _step_generated(
     # `mq5_path.with_suffix(".ex5")` (`ex5_path.unlink(missing_ok=True)`)
     # BEFORE ever spawning MetaEditor, so an out-of-tree `mq5_path`
     # would delete an ARBITRARY sibling `.ex5` file outside the research
-    # tree entirely. `approved.path` IS available at this call site (no
-    # new state needed, unlike `ApprovedTarget`'s absent
-    # `research_prefix` attribute) -- both paths must resolve
-    # (`os.path.realpath`, lexical, never requires the file to exist,
-    # mirroring `compile.py`'s own `_derive_metaeditor_target()` pattern)
+    # tree entirely. The boundary checked here is `approved.path`'s own
+    # TERMINAL directory, deliberately, not the token's
+    # `approved.research_prefix` (which does exist -- `guard.py`'s
+    # `ApprovedTarget.research_prefix` property): the prefix matches
+    # EVERY numbered research folder, so a `Research-02` artifact would
+    # satisfy it while being handed to `Research-01`'s MetaEditor. The
+    # per-terminal tree is the stricter of the two and the right one for
+    # a destructive unlink -- both paths must resolve
+    # (`os.path.realpath`, which DOES resolve symlinks/junctions -- it is
+    # not the lexical `normpath` `rtb.tester.guard` is careful to use, and
+    # an earlier version of this comment called it lexical, which was
+    # wrong; the P1 note below depends on it resolving. What is true is
+    # that it never requires the file to exist, so a not-yet-produced
+    # `.ex5` is checkable, mirroring `compile.py`'s own
+    # `_derive_metaeditor_target()` pattern)
     # under `approved.path`'s OWN terminal directory tree, checked via
     # `Path.is_relative_to` -- never merely a substring-prefix check,
     # which a `..` segment could walk out of (mirrors `rtb.tester.guard`'s
@@ -1037,6 +1047,55 @@ def _step_smoke_test_passed(
     )
 
 
+def _refuse_if_campaign_closed(
+    conn: sqlite3.Connection, *, campaign: Campaign, dispatch: str
+) -> None:
+    """Read-only: refuse to dispatch `dispatch` unless the campaign is
+    STILL `ACTIVE`, re-read FRESH from `conn` at the moment of the call.
+
+    The three steps that call this each run a WHOLE STRUCTURE of real
+    terminal backtests -- an optimization grid, a set of walk-forward
+    folds, an OAT perturbation grid -- before reaching the gate that
+    persists their result, and every one of those gates opens with the
+    same `SELECT state FROM campaigns` check. So a campaign closed
+    out-of-band (`CAMPAIGN_REJECTED`/`COMPLETED`) was discovered only
+    AFTER the runs were spent: N real backtests burned for a verdict
+    that could never be recorded. Nothing was corrupted -- the gates
+    fail closed correctly, which is why this is waste rather than a
+    correctness defect -- but the runs are hours, and the answer was
+    knowable before the first one.
+
+    Same shape as `verify_robustness_config_usable()` above: a read-only
+    precondition, checked where it is knowable, raising the SAME typed
+    refusal the guarded writer itself would raise. It is a preflight,
+    NOT a replacement for that writer's own check -- a campaign closed
+    between this call and the gate is still caught there, inside the
+    gate's own transaction, exactly as before.
+
+    FRESH from `conn`, never the passed `campaign.state`: the dispatch
+    loop does re-read the campaign per step, but `_run_with_retry()`
+    re-invokes the same bound step with that SAME snapshot on every
+    retry, so a snapshot read before a long failed attempt is exactly
+    the stale value this check must not trust.
+
+    A campaign row that has VANISHED is refused too, mirroring each
+    gate's own `fresh_campaign_state is None` arm -- never read as
+    "still active because nothing said otherwise"."""
+    try:
+        fresh_state: str | None = CampaignRepository(conn).get_by_row_id(campaign.id).state
+    except KeyError:
+        fresh_state = None
+
+    if fresh_state is None or CampaignState(fresh_state) is not CampaignState.ACTIVE:
+        raise CampaignClosedError(
+            f"campaign {campaign.campaign_id!r} is {fresh_state!r}, not ACTIVE: "
+            f"refusing to dispatch {dispatch} -- the gate that would "
+            "record the result checks this same state and would refuse it, so every "
+            "run dispatched here would be spent on a verdict that can never be "
+            "persisted"
+        )
+
+
 def _step_backtested(
     conn: sqlite3.Connection,
     *,
@@ -1087,7 +1146,16 @@ def _step_backtested(
     classification would otherwise match its `NoSelectablePointError`
     base in `NONRETRYABLE_INCONCLUSIVE` -- that inheritance is the
     fail-closed backstop for any OTHER path, deliberately left in
-    place."""
+    place.
+
+    Opens with `_refuse_if_campaign_closed()`: the whole grid is
+    dispatched before `evaluate_optimization_gate()` gets to check the
+    campaign is still `ACTIVE`, so a campaign closed out-of-band cost N
+    real backtests to discover. See that helper for why the check is a
+    fresh re-read rather than this call's own `campaign` snapshot."""
+    _refuse_if_campaign_closed(
+        conn, campaign=campaign, dispatch="an optimization grid of real backtests"
+    )
     train_start = _parse_date(campaign.train_start_utc)
     is_upper = _in_sample_upper_bound(campaign)
     grid = generate_optimization_grid(params, configs.optimization)
@@ -1268,6 +1336,9 @@ def _step_out_of_sample_passed(
     now_fn: Callable[[], str],
     deps: TesterDeps,
 ) -> None:
+    _refuse_if_campaign_closed(
+        conn, campaign=campaign, dispatch="a walk-forward run of real backtests"
+    )
     windows = generate_fold_windows(
         campaign.train_start_utc, campaign.oos_start_utc, configs.walk_forward
     )
@@ -1324,6 +1395,9 @@ def _step_walk_forward_passed(
     identically wedging the candidate at `WALK_FORWARD_PASSED` the way
     the un-clamped optimization dispatch wedged `BACKTESTED`), strictly
     BEFORE `oos_start`, never merely `train_end`."""
+    _refuse_if_campaign_closed(
+        conn, campaign=campaign, dispatch="an OAT sensitivity grid of real backtests"
+    )
     grid = generate_perturbation_grid(params, configs.sensitivity)
     cwd = artifacts.jobs_cwd / "sens" if artifacts.jobs_cwd is not None else None
     train_start = _parse_date(campaign.train_start_utc)

@@ -1430,10 +1430,14 @@ def test_stale_campaign_snapshot_does_not_mask_rejection_before_optimized_step(
     conn: sqlite3.Connection,
 ) -> None:
     """A campaign rejected OUT-OF-BAND between pipeline entry and the
-    plain `BACKTESTED -> OPTIMIZED` `transition()` call must be
-    detected at that step -- the driver's own entry-time `campaign`
-    snapshot (still `ACTIVE`) must never be what `transition()`'s
-    ACTIVE-ness guard sees."""
+    `BACKTESTED -> OPTIMIZED` step must be detected at that step -- the
+    driver's own entry-time `campaign` snapshot (still `ACTIVE`) must
+    never be what the ACTIVE-ness check sees.
+
+    (This docstring used to name `transition()`'s guard, which never was
+    the layer here: `_step_backtested()` goes through
+    `evaluate_optimization_gate()`, not `machine.transition()`. See the
+    comment in the body for which layer answers today.)"""
     campaign, candidate, strategy, _ = _setup(
         conn, name="stale_campaign", entry_state=CandidateState.BACKTESTED
     )
@@ -1444,11 +1448,22 @@ def test_stale_campaign_snapshot_does_not_mask_rejection_before_optimized_step(
         "UPDATE campaigns SET state = 'CAMPAIGN_REJECTED' WHERE id = ?", (campaign.id,)
     )
     conn.commit()
-    # The optimization grid itself must dispatch successfully (a
-    # selectable point) so execution actually reaches
-    # `evaluate_optimization_gate()`'s own fresh campaign-state guard --
-    # a zero-drawdown report would raise `NoSelectablePointError` before
-    # ever getting there.
+    # WHICH LAYER ANSWERS changed, and the distinction matters for what
+    # this test still proves. It used to be the gate: the grid dispatched
+    # in full and `evaluate_optimization_gate()`'s own in-transaction
+    # fresh-state guard refused. Since `_refuse_if_campaign_closed()` was
+    # added ahead of the dispatch, the refusal now comes from the driver
+    # step and the grid never runs -- so what this test pins today is the
+    # invariant "a stale ACTIVE snapshot never masks an out-of-band
+    # rejection", not which layer enforces it. The gate's own guard is
+    # pinned directly by
+    # `test_optimization_gate.py::TestClosedCampaignRefusedByTheGateItself`,
+    # which calls the gate with no driver in the way -- added when this
+    # test stopped being its only route.
+    #
+    # The report is still the probe (a selectable point, non-zero
+    # drawdown) so that reverting the preflight puts this test back on
+    # its original path instead of failing for an unrelated reason.
     fake = FakeTester([_optimization_probe_report()])
 
     with pytest.raises(CampaignClosedError):
@@ -2564,3 +2579,110 @@ def test_the_base_step_hint_is_stated_conditionally(
     assert "exceeds declared max_value" in message
     # ...and the typing hint is scoped, not asserted.
     assert "If (and only if) the message above names a base/step type mismatch" in message
+
+
+# --- Campaign-state preflight before a whole structure of backtests ----
+
+
+def _close_campaign(conn: sqlite3.Connection, campaign: Campaign) -> None:
+    """Close `campaign` OUT OF BAND, with the statement the gate FAIL
+    branches use verbatim (`walk_forward_gate`, `sensitivity_gate`,
+    `montecarlo_gate` and `service.record_oos_result` all issue this
+    exact `UPDATE campaigns SET state = 'CAMPAIGN_REJECTED' WHERE id`).
+    `rtb.campaign.limits.enforce_campaign_limits` reaches the same end
+    state through a compare-and-swap (`... AND state = 'ACTIVE'`, whose
+    `rowcount` it then branches on) -- a different statement, same
+    resulting row, and this helper deliberately does not imitate it.
+
+    Out of band is the whole scenario: the driver holds a snapshot read
+    before the close, and the question is what it does with it."""
+    conn.execute(
+        "UPDATE campaigns SET state = 'CAMPAIGN_REJECTED' WHERE id = ?", (campaign.id,)
+    )
+    conn.commit()
+
+
+class TestClosedCampaignRefusedBeforeAnyBacktestIsDispatched:
+    """The three steps that dispatch a whole STRUCTURE of real backtests
+    -- an optimization grid, walk-forward folds, an OAT perturbation grid
+    -- each did so before the gate that persists the result checked the
+    campaign was still `ACTIVE`. A campaign closed out of band was
+    therefore discovered only after N real terminal runs had been spent
+    on a verdict that could never be recorded.
+
+    Nothing was ever corrupted: the gates fail closed correctly, which is
+    exactly why this is waste rather than a correctness defect. But the
+    answer was knowable before the first run, and these runs are hours.
+
+    Each test asserts the SAME two things: the typed refusal, and that
+    `run_backtest_fn` was never called -- the second is the point. A
+    check that refused only after the dispatch would pass the first
+    assertion alone.
+    """
+
+    def test_the_optimization_grid_is_not_dispatched(self, conn: sqlite3.Connection) -> None:
+        campaign, candidate, strategy, _ = _setup(
+            conn, name="closed_grid", entry_state=CandidateState.BACKTESTED
+        )
+        _close_campaign(conn, campaign)
+        fake = FakeTester([_optimization_probe_report()])
+
+        with pytest.raises(CampaignClosedError, match="refusing to dispatch"):
+            _run(
+                conn, campaign=campaign, candidate=candidate, strategy=strategy,
+                deps=fake.deps(),
+            )
+
+        assert fake.calls == []
+        assert CandidateRepository(conn).get(candidate.candidate_id).state == (
+            CandidateState.BACKTESTED.value
+        )
+
+    def test_the_walk_forward_folds_are_not_dispatched(self, conn: sqlite3.Connection) -> None:
+        campaign, candidate, strategy, _ = _setup(
+            conn, name="closed_wf", entry_state=CandidateState.OUT_OF_SAMPLE_PASSED
+        )
+        _close_campaign(conn, campaign)
+        fake = FakeTester([_make_profitable_report()])
+
+        with pytest.raises(CampaignClosedError, match="refusing to dispatch"):
+            _run(
+                conn, campaign=campaign, candidate=candidate, strategy=strategy,
+                deps=fake.deps(),
+            )
+
+        assert fake.calls == []
+
+    def test_the_sensitivity_grid_is_not_dispatched(self, conn: sqlite3.Connection) -> None:
+        campaign, candidate, strategy, _ = _setup(
+            conn, name="closed_sens", entry_state=CandidateState.WALK_FORWARD_PASSED
+        )
+        _close_campaign(conn, campaign)
+        fake = FakeTester([_make_profitable_report()])
+
+        with pytest.raises(CampaignClosedError, match="refusing to dispatch"):
+            _run(
+                conn, campaign=campaign, candidate=candidate, strategy=strategy,
+                deps=fake.deps(),
+            )
+
+        assert fake.calls == []
+
+    def test_an_active_campaign_still_dispatches_the_whole_grid(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """The discrimination half. A preflight that refused every drive
+        would satisfy the three tests above while being a total outage --
+        this one pins that an ACTIVE campaign still runs every grid point
+        and reaches the gate."""
+        campaign, candidate, strategy, _ = _setup(
+            conn, name="open_grid", entry_state=CandidateState.BACKTESTED
+        )
+        fake = FakeTester([_optimization_probe_report()])
+
+        _run(conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps())
+
+        assert len(fake.calls) >= _OPTIMIZATION_GRID_SIZE
+        assert CandidateRepository(conn).get(candidate.candidate_id).state != (
+            CandidateState.BACKTESTED.value
+        )

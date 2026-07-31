@@ -25,6 +25,7 @@ import pytest
 
 from rtb.campaign.errors import (
     AggregateMismatchError,
+    CampaignClosedError,
     CampaignLimitExceededError,
     CandidateOwnershipError,
     IllegalTransitionError,
@@ -753,3 +754,44 @@ class TestParamsAndGridPointsJsonStrictJSON:
         assert "NaN" not in result_json
         parsed = json.loads(result_json)  # raises if not strict-valid JSON
         assert parsed["period"] is None
+
+
+class TestClosedCampaignRefusedByTheGateItself:
+    """The gate's OWN in-transaction campaign-state guard
+    (`optimization_gate.py`, the `SELECT state FROM campaigns` inside
+    `with transaction(conn)`), exercised directly.
+
+    It is written at this level deliberately. The guard used to be
+    reachable from the driver -- `test_orchestrator_driver.py::
+    test_stale_campaign_snapshot_does_not_mask_rejection_before_optimized_step`
+    dispatched the whole grid and let the gate refuse at the end. Change
+    `orchestrator-campaign-state-preflight` now refuses one layer
+    earlier, before the dispatch, which is the point of that change --
+    but it also meant nothing in the suite reached this guard any more,
+    so deleting it would have left every test green. A guard that no
+    test can reach is a guard nobody will notice losing.
+
+    Directly here, with no driver in the way, the coverage no longer
+    depends on which layer happens to answer first."""
+
+    def test_a_closed_campaign_is_refused_with_no_mutation(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_opt_closed")
+        candidate = _make_candidate_at_backtested(
+            conn, campaign.id, candidate_id="cand_opt_closed"
+        )
+        result = _make_result()
+        # Closed AFTER the caller's snapshot was taken -- `campaign` here
+        # still says ACTIVE, which is exactly the stale-snapshot case the
+        # guard exists for.
+        conn.execute(
+            "UPDATE campaigns SET state = 'CAMPAIGN_REJECTED' WHERE id = ?", (campaign.id,)
+        )
+        conn.commit()
+
+        with pytest.raises(CampaignClosedError, match="no optimization evaluation accepted"):
+            _evaluate(conn, campaign=campaign, candidate=candidate, result=result)
+
+        assert CandidateRepository(conn).get("cand_opt_closed").state == "BACKTESTED"
+        assert OptimizationResultRepository(conn).list_for_candidate(candidate.id) == ()

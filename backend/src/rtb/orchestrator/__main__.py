@@ -629,14 +629,31 @@ def _check_campaign_is_active(campaign: Campaign) -> None:
     is knowable at zero cost.
 
     SCOPE, stated so this is not mistaken for a broader claim. This
-    covers a campaign ALREADY closed when the launcher starts. It does
-    NOT cover an out-of-band closure MID-pipeline, which genuinely
-    cannot be pre-checked and whose late detection inside the gates is
-    deliberate -- pinned by `test_orchestrator_driver.py::
-    test_stale_campaign_snapshot_does_not_mask_rejection_before_optimized_step`,
-    whose comment requires the grid to dispatch so the gate's fresh
-    guard is reached. This adds a launcher-side preflight; it removes
-    nothing from the driver."""
+    covers a campaign ALREADY closed when the launcher starts, and it
+    removes nothing from the driver.
+
+    Its earlier companion sentence -- that an out-of-band closure
+    MID-pipeline "genuinely cannot be pre-checked" -- was too strong and
+    is now wrong: `driver._refuse_if_campaign_closed()` re-reads the
+    state fresh at the three step boundaries that dispatch a whole
+    STRUCTURE of real backtests (the optimization grid, the walk-forward
+    folds, the OAT sensitivity grid), so a closure landing between the
+    launcher's check and one of those steps is caught before the runs
+    are spent.
+
+    Do not read that as "mid-pipeline closure is now covered", which
+    would be the same overclaim one size smaller. Two cases remain, one
+    by nature and one by scope: a closure landing DURING a dispatch
+    already in flight can only surface inside the gate's own
+    transaction, and that late detection is deliberate; and every step
+    that dispatches a SINGLE unit of real terminal work carries no such
+    preflight (`_step_generated`'s MetaEditor compile, and the one
+    backtest each of `_step_compiled`, `_step_smoke_test_passed` and
+    `_step_optimized` dispatches), so a closure landing just before one
+    of them still costs that one run. `_step_optimized` is the notable one, because its run
+    is ingested into `backtests`/`deals` before `record_oos_result()`
+    looks at the campaign; extending the preflight there is a recorded
+    follow-up, not a claim this docstring already makes."""
     if campaign.state != CampaignState.ACTIVE.value:
         raise _Refusal(
             f"campaign {campaign.campaign_id!r} is {campaign.state!r}, not "
