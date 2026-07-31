@@ -146,6 +146,29 @@ def _approved(**kwargs: object) -> ApprovedTarget:
     return ApprovedTarget(_terminal(**kwargs), research_prefix=_RESEARCH_PREFIX)
 
 
+def _approved_for_this_interpreter() -> ApprovedTarget:
+    """An `ApprovedTarget` whose own boundary covers `sys.executable`.
+
+    The two real-spawn tests below monkeypatch `process.os.path.realpath`
+    to `sys.executable` so a genuine, spawnable process exists to launch
+    (the fake `C:/MT5/Research-01` path is not one). They used to widen
+    the launch by passing `research_prefix=<sys.executable's dir>` while
+    the token itself stayed approved against `_RESEARCH_PREFIX` -- the
+    exact two-source split change `tester-single-research-boundary`
+    closes, so `launch()` now refuses that combination.
+
+    The token is minted against the interpreter's own directory instead,
+    which is what the widening was reaching for anyway. Nothing else
+    about either test changes: `real_executable` is still
+    `sys.executable` (via the same monkeypatch), so the image name, the
+    per-target lock, and the PID registry key are all identical to
+    before."""
+    interpreter_dir = str(Path(sys.executable).parent)
+    return ApprovedTarget(
+        _terminal(path=sys.executable), research_prefix=interpreter_dir
+    )
+
+
 @dataclass
 class RecordedCall:
     command: list[str]
@@ -2151,18 +2174,18 @@ class TestFullLaunchRunUnregisterCycleCompletesWithoutDeadlock:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(process.os.path, "realpath", lambda path, **_kwargs: sys.executable)
-        approved = _approved()
+        # `real_executable` is monkeypatched to `sys.executable` above (a
+        # real, spawnable interpreter, unlike the fake `Research-01` test
+        # path), so the token itself is approved against the boundary
+        # that covers it -- see `_approved_for_this_interpreter()`.
+        approved = _approved_for_this_interpreter()
 
         result = process.launch(
             approved,
             args=["-c", "print('ok')"],
             cwd=tmp_path,
             timeout=10,
-            # `real_executable` is monkeypatched to `sys.executable`
-            # above (a real, spawnable interpreter, unlike the fake
-            # `Research-01` test path) -- the research-prefix
-            # re-verification must be widened to match it.
-            research_prefix=str(Path(sys.executable).parent),
+            research_prefix=approved.research_prefix,
             portable=False,
         )
 
@@ -2203,7 +2226,7 @@ class TestLaunchWithInjectedRealSubprocessRunnerNeverDeadlocks:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(process.os.path, "realpath", lambda path, **_kwargs: sys.executable)
-        approved = _approved()
+        approved = _approved_for_this_interpreter()
 
         # A bare, real `SubprocessRunner()` -- not a test double --
         # explicitly injected via `runner=`, exercising the
@@ -2219,7 +2242,7 @@ class TestLaunchWithInjectedRealSubprocessRunnerNeverDeadlocks:
                 args=["-c", "print('ok')"],
                 cwd=tmp_path,
                 timeout=10,
-                research_prefix=str(Path(sys.executable).parent),
+                research_prefix=approved.research_prefix,
                 portable=False,
             )
 
@@ -2328,3 +2351,52 @@ class TestNonZeroExitIsItsOwnTypeNotAnEnvironmentFault:
         """What keeps this additive: every existing `except
         ProcessLaunchError` -- notably `compile_ea()`'s -- is unaffected."""
         assert issubclass(ProcessExitCodeError, ProcessLaunchError)
+
+
+class TestOneResearchBoundaryPerToken:
+    """Change `tester-single-research-boundary`, at the choke point.
+
+    `launch()` re-verified the spawned executable's realpath against the
+    caller's `research_prefix` PARAMETER while every write-containment
+    check upstream read `approved.research_prefix`. Enforcing the match
+    HERE is what makes it structural: a future caller that never goes
+    through `run_backtest()`/`compile_ea()` cannot reintroduce the split,
+    because this is the only function in the codebase permitted to spawn.
+    """
+
+    def test_a_mismatched_prefix_is_refused_before_the_spawn(self) -> None:
+        approved = _approved()
+        runner = FakeRunner(
+            process.ProcessResult(exit_code=0, stdout="", stderr="", timed_out=False)
+        )
+
+        with pytest.raises(GuardRefusal, match="two disagreeing research boundaries"):
+            process.launch(
+                approved,
+                runner=runner,
+                cwd=Path("."),
+                timeout=5,
+                research_prefix="C:/",
+            )
+
+        assert runner.calls == []
+
+    def test_a_separator_variant_of_the_same_boundary_still_launches(
+        self, tmp_path: Path
+    ) -> None:
+        approved = _approved()
+        runner = FakeRunner(
+            process.ProcessResult(exit_code=0, stdout="", stderr="", timed_out=False)
+        )
+
+        result = process.launch(
+            approved,
+            runner=runner,
+            cwd=tmp_path,
+            timeout=5,
+            research_prefix=_RESEARCH_PREFIX.replace("/", "\\"),
+            process_lister=_FakeProcessLister(),
+        )
+
+        assert result.exit_code == 0
+        assert len(runner.calls) == 1

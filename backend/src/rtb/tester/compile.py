@@ -95,6 +95,7 @@ from rtb.tester.guard import (
     DEFAULT_RESEARCH_PREFIX,
     ApprovedTarget,
     assert_write_destination_approved,
+    resolve_research_prefix,
 )
 
 __all__ = ["compile_ea"]
@@ -263,23 +264,44 @@ def compile_ea(
     the candidate itself and is retried instead of rejected (spec
     `ea-compilation`, requirements "Successful compile verifies .ex5
     produced" and "Compile errors surfaced from logs"). Raises
-    `GuardRefusal` for TWO distinct reasons (item P4: a caller already
-    catching `GuardRefusal` for the derived-target reason below MUST
-    NOT be surprised the SAME exception type now also covers a rejected
-    SOURCE path) -- (1) if the derived MetaEditor path fails its
-    research-prefix re-check before anything is spawned (`runner.run`
-    is never invoked in that case), OR (2) if `mq5_path`/its `.ex5`
+    `GuardRefusal` -- and the RULE, not a list, is what a caller should
+    hold on to (item P4: a caller already catching `GuardRefusal` for the
+    derived-target reason below MUST NOT be surprised the SAME exception
+    type also covers a rejected SOURCE path; an earlier revision of this
+    paragraph tried to fix that by promising an exhaustive enumeration,
+    which promptly went stale — a count is the wrong shape for something
+    that grows). THE RULE: every RESEARCH-BOUNDARY guard this function
+    reaches raises `GuardRefusal` unwrapped, and no such refusal is
+    remapped into a `CompileError` — including the ones raised by shared
+    code rather than by this module (`assert_write_destination_approved()`
+    on the `.ex5` cleanup destination, and `process.launch()`'s own
+    spawn-time research-prefix re-check, which is NOT a
+    `ProcessLaunchError` and so passes straight through the handler
+    below). The quantifier is deliberately over BOUNDARY guards, not over
+    every guard: `launch()`'s already-running-terminal refusals
+    (`ForeignTerminalRunningError`/`ProcessEnumerationError`) ARE
+    `ProcessLaunchError`s and ARE remapped to `CompileLaunchError`, as
+    the paragraph further up already says. The reasons that live in THIS
+    function, in execution order: (0) the
+    `research_prefix` argument denotes a different boundary than the one
+    `approved` was approved against (change
+    `tester-single-research-boundary`, checked FIRST, before the derived
+    target is even minted), (1) `mq5_path`/its `.ex5`
     sibling does not resolve under `approved.path`'s own
     research-terminal directory tree (Judgment Day Phase-9 audit round
     2, item RC6, correcting item CF6's earlier "skip the unlink"
-    resolution) -- checked FIRST, before `job_dir.mkdir()`/any
+    resolution) -- checked before `job_dir.mkdir()`/any
     unlink/`process.launch()`, so an out-of-tree source is refused with
     ZERO filesystem mutation, never silently deleted (the
     destructive-unlink concern) and never silently returned as a
     false-success artifact this run never produced (a pre-existing
     out-of-tree stale `.ex5` satisfying the post-launch existence check
     -- the regression item CF6's "skip, don't refuse" resolution
-    introduced).
+    introduced), and (2) the derived MetaEditor path fails its
+    research-prefix re-check, which happens AFTER (1) because
+    `_derive_metaeditor_target()` is called after the confinement loop --
+    still before anything is spawned, so `runner.run` is never invoked in
+    that case either.
     """
     if not isinstance(approved, ApprovedTarget):
         raise TypeError(
@@ -287,6 +309,14 @@ def compile_ea(
             f"{type(approved).__name__!r}; obtain one via guard.approve() "
             "first."
         )
+
+    # ONE boundary per token (change `tester-single-research-boundary`),
+    # resolved BEFORE `_derive_metaeditor_target()` below re-checks the
+    # DERIVED MetaEditor path against it: that derivation used the
+    # caller's PARAMETER and then minted a synthetic `ApprovedTarget`
+    # carrying it, so a parameter disagreeing with `approved`'s own
+    # prefix propagated into a fresh token instead of being refused.
+    research_prefix = resolve_research_prefix(approved, research_prefix)
 
     # Absolutized (fix `phase-2-tester-hardening`, F3) BEFORE any
     # filesystem mutation below, so `mq5_path`/`ex5_path` (and every

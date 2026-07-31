@@ -24,7 +24,12 @@ import pytest
 from rtb.registry.loader import TerminalRegistry
 from rtb.registry.models import Mode, TerminalConfig
 from rtb.tester.errors import GuardRefusal
-from rtb.tester.guard import DEFAULT_RESEARCH_PREFIX, ApprovedTarget, approve
+from rtb.tester.guard import (
+    DEFAULT_RESEARCH_PREFIX,
+    ApprovedTarget,
+    approve,
+    resolve_research_prefix,
+)
 
 
 def _terminal(
@@ -291,3 +296,78 @@ class TestApprovedTargetIsImmutable:
 
         with pytest.raises(AttributeError):
             approved._mode = Mode.AUDIT_READONLY
+
+
+class TestResolveResearchPrefixIsTheSingleBoundary:
+    """Change `tester-single-research-boundary`.
+
+    `run_backtest()` checked its `.set` write destination against the
+    boundary the TOKEN was approved with, then handed `process.launch()`
+    the caller's `research_prefix` PARAMETER, which is what the spawned
+    executable's realpath was re-checked against. Two sources for one
+    fact. Every caller in this codebase passed the same value for both,
+    so nothing was ever exploited -- but nothing MADE them agree either,
+    and this is the safety boundary, so "all current callers behave" is
+    not the property to rely on.
+
+    `resolve_research_prefix()` returns the TOKEN's own prefix and
+    refuses an argument denoting a different boundary, so the callers
+    that thread it downstream have exactly one source from that line on.
+    """
+
+    @staticmethod
+    def _approved(prefix: str = "C:/MT5/Research-") -> ApprovedTarget:
+        return ApprovedTarget(_terminal("research_01", Mode.RESEARCH), research_prefix=prefix)
+
+    def test_the_matching_argument_resolves_to_the_tokens_own_prefix(self) -> None:
+        """The return value is the TOKEN's string, not the argument.
+        Pinned with an argument that is a VARIANT of the same boundary --
+        an identical argument could not tell the two apart, and an
+        implementation that returned the caller's value would pass."""
+        approved = self._approved("C:/MT5/Research-")
+
+        resolved = resolve_research_prefix(approved, "C:/MT5/Research-/")
+
+        assert resolved == "C:/MT5/Research-"
+        assert resolved is approved.research_prefix
+
+    def test_a_separator_and_case_variant_is_the_same_boundary(self) -> None:
+        """The discrimination half. The comparison is SEMANTIC -- the
+        same canonicalize-then-normalize the prefix checks themselves
+        use -- so a caller writing the identical boundary with Windows
+        separators (or different case) is NOT refused. Refusing it would
+        be an outage, not caution."""
+        approved = self._approved("C:/MT5/Research-")
+
+        assert resolve_research_prefix(approved, r"C:\MT5\Research-") == "C:/MT5/Research-"
+        assert resolve_research_prefix(approved, "c:/mt5/research-") == "C:/MT5/Research-"
+
+    def test_a_wider_argument_is_refused(self) -> None:
+        """The case that made this worth closing: a token confined to
+        the research tree, with a spawn-time re-check told `C:/` --
+        writes confined, launches not."""
+        approved = self._approved("C:/MT5/Research-")
+
+        with pytest.raises(GuardRefusal, match="two disagreeing research boundaries"):
+            resolve_research_prefix(approved, "C:/")
+
+    def test_a_narrower_argument_is_refused_too(self) -> None:
+        """Narrower is harmless on its own. It is still two sources
+        disagreeing about one fact, and no legitimate caller needs it --
+        refusing both directions is what makes this an invariant rather
+        than a heuristic about which way the mismatch happened to cut."""
+        approved = self._approved("C:/MT5/Research-")
+
+        with pytest.raises(GuardRefusal, match="two disagreeing research boundaries"):
+            resolve_research_prefix(approved, "C:/MT5/Research-01/")
+
+    def test_the_refusal_names_both_boundaries(self) -> None:
+        approved = self._approved("C:/MT5/Research-")
+
+        with pytest.raises(GuardRefusal) as excinfo:
+            resolve_research_prefix(approved, "C:/")
+
+        message = str(excinfo.value)
+        assert "'C:/'" in message
+        assert "'C:/MT5/Research-'" in message
+        assert "research_01" in message

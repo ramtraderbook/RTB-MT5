@@ -1290,3 +1290,70 @@ class TestCompileJobDirIsNotRequiredInsideTheResearchTree:
 
         assert result.exists()
         assert not job_dir.is_relative_to(research_root)
+
+
+class TestOneResearchBoundaryPerToken:
+    """Change `tester-single-research-boundary`, the compile-side half.
+
+    `_derive_metaeditor_target()` re-checked the DERIVED MetaEditor path
+    against the caller's `research_prefix` PARAMETER and then minted a
+    fresh `ApprovedTarget` carrying it -- so a parameter disagreeing with
+    `approved`'s own boundary did not merely bypass one check, it
+    propagated into a new token that every downstream check then trusted.
+    The refusal now lands before the derivation, and before the
+    destructive pre-launch `.ex5` unlink.
+    """
+
+    def test_a_mismatched_prefix_is_refused_before_any_mutation(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _identity_realpath(monkeypatch)
+        approved, experts_dir = _research_tree(tmp_path)
+        mq5_path = experts_dir / "MyEA.mq5"
+        mq5_path.write_text("// source", encoding="utf-8")
+        # A stale sibling artifact: `compile_ea()`'s pre-launch cleanup
+        # unlinks this unconditionally once it gets that far, so its
+        # survival is the evidence that the refusal preceded every
+        # filesystem mutation.
+        ex5_path = mq5_path.with_suffix(".ex5")
+        ex5_path.write_bytes(b"stale")
+        runner = FakeCompileRunner(log_content=_CLEAN_COMPILE_LOG, write_ex5=True)
+
+        with pytest.raises(GuardRefusal, match="two disagreeing research boundaries"):
+            tester_compile.compile_ea(
+                approved,
+                mq5_path,
+                runner=runner,
+                research_prefix=str(tmp_path.parent),
+                cwd=tmp_path / "job",
+                timeout=30,
+            )
+
+        assert runner.calls == []
+        assert ex5_path.read_bytes() == b"stale"
+
+    def test_a_separator_variant_of_the_same_boundary_still_compiles(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The discrimination half -- the same boundary spelled
+        differently must still compile. The variant is a TRAILING
+        SEPARATOR (which `os.path.normpath` strips on every platform),
+        not only a backslash-to-slash swap, which would be a no-op on
+        POSIX."""
+        _identity_realpath(monkeypatch)
+        approved, experts_dir = _research_tree(tmp_path)
+        mq5_path = experts_dir / "MyEA.mq5"
+        mq5_path.write_text("// source", encoding="utf-8")
+        runner = FakeCompileRunner(log_content=_CLEAN_COMPILE_LOG, write_ex5=True)
+
+        produced = tester_compile.compile_ea(
+            approved,
+            mq5_path,
+            runner=runner,
+            research_prefix=str(tmp_path).replace("\\", "/") + "/",
+            cwd=tmp_path / "job",
+            timeout=30,
+        )
+
+        assert produced == mq5_path.with_suffix(".ex5")
+        assert len(runner.calls) == 1

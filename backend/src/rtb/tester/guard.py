@@ -40,6 +40,7 @@ __all__ = [
     "ApprovedTarget",
     "approve",
     "assert_write_destination_approved",
+    "resolve_research_prefix",
 ]
 
 # Default research-terminal path prefix (design's "Path defense"
@@ -146,6 +147,60 @@ def assert_write_destination_approved(
             "elsewhere -- refused BEFORE the write, so nothing lands in a tree "
             "that is not the research one."
         )
+
+
+def resolve_research_prefix(approved: object, research_prefix: str) -> str:
+    """Return THE research boundary for `approved` — the one its token
+    was approved against — refusing a caller argument that denotes a
+    DIFFERENT boundary.
+
+    Exists because `run_backtest()`/`compile_ea()`/`launch()` each take a
+    `research_prefix` PARAMETER while the token they are handed already
+    carries its own (`ApprovedTarget.research_prefix`, added by change
+    `tester-write-containment`), and the two were checked independently:
+    `run_backtest()` validated the `.set` destination against the TOKEN's
+    prefix (`assert_write_destination_approved`) and then handed
+    `launch()` the PARAMETER, which is what the spawned executable's
+    realpath was re-checked against. Every caller in this codebase passes
+    the same value for both, so the split was latent rather than
+    exploited — but nothing MADE them agree, and an invariant that holds
+    only while every caller behaves is not an invariant. A caller that
+    approved against `C:/MT5/Research-` and then passed
+    `research_prefix="C:/"` would have had its writes confined to the
+    research tree and its SPAWN allowed from anywhere under `C:/`.
+
+    Resolving instead of merely comparing is the point: the return value
+    is the TOKEN's own string, so a caller that threads it downstream
+    (both `run_backtest()` and `compile_ea()` do) has exactly one source
+    for the boundary from that line on.
+
+    The comparison is SEMANTIC, never raw string equality — the same
+    canonicalize-then-normalize the prefix checks themselves use. A
+    caller passing `C:\\MT5\\Research-` for a token approved with
+    `C:/MT5/Research-` denotes the identical boundary, and refusing it
+    would be an outage rather than caution. What is refused is a
+    genuinely different boundary — wider OR narrower. Narrower is
+    harmless on its own, but it is still two sources disagreeing about
+    one fact, and there is no legitimate caller that needs it.
+
+    `approved` is typed loosely for the same reason
+    `assert_write_destination_approved` above is: to keep this defined
+    before `ApprovedTarget` itself. Every caller passes one."""
+    token_prefix: str = approved.research_prefix  # type: ignore[attr-defined]
+    if _normalize_for_comparison(_canonicalize(research_prefix)) != _normalize_for_comparison(
+        _canonicalize(token_prefix)
+    ):
+        raise GuardRefusal(
+            f"research_prefix {research_prefix!r} was supplied for terminal "
+            f"{approved.terminal_id!r}, whose ApprovedTarget was approved against "  # type: ignore[attr-defined]
+            f"{token_prefix!r} -- refusing to run with two disagreeing research "
+            "boundaries: the write-containment checks read the token's prefix while "
+            "the spawn-time re-check reads the argument, so a run under both would "
+            "confine its writes and its process launch to different trees. Pass the "
+            "prefix the token was approved with, or approve a fresh token for the "
+            "boundary you mean."
+        )
+    return token_prefix
 
 
 def _validate(terminal: TerminalConfig, *, research_prefix: str) -> str:

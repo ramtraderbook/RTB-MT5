@@ -1840,3 +1840,89 @@ class TestWriteContainmentPrecedesTheSpawnGuard:
         )
 
         assert len(fake_runner.calls) == 1
+
+
+class TestOneResearchBoundaryPerToken:
+    """Change `tester-single-research-boundary`.
+
+    `run_backtest()` validated the `.set` destination against
+    `approved.research_prefix` (the TOKEN's boundary) and then handed
+    `process.launch()` the `research_prefix` PARAMETER, which is what the
+    spawned executable's realpath was re-checked against. A caller
+    passing a different value for the parameter than the one its token
+    was approved with therefore ran the two halves of the same
+    confinement against two different trees.
+
+    Nothing in this codebase ever did that -- which is exactly why these
+    tests exist: an invariant that holds only because every caller
+    behaves is not an invariant. The refusal now lands BEFORE the `.set`
+    write, on the same fail-closed-before-mutation discipline as the
+    junction tests above.
+    """
+
+    def test_a_mismatched_prefix_is_refused_before_any_write_or_spawn(
+        self, tmp_path: Path
+    ) -> None:
+        approved, experts_dir = _research_terminal_under(tmp_path)
+        ex5_path = experts_dir / "MyEA.ex5"
+        ex5_path.write_bytes(b"\x00")
+        fake_runner = FakeBacktestRunner(write_report=True, exit_code=0)
+
+        with pytest.raises(GuardRefusal, match="two disagreeing research boundaries"):
+            tester_backtest.run_backtest(
+                approved,
+                ex5_path,
+                symbol="EURUSD",
+                period="M15",
+                from_date=date(2024, 1, 1),
+                to_date=date(2024, 6, 1),
+                inputs={"StopLossPips": 50},
+                runner=fake_runner,
+                cwd=tmp_path / "job",
+                # Wider than the boundary `approved` was minted against
+                # (`tmp_path`): the spawn-time re-check would have been
+                # told this, while the `.set` containment check kept
+                # reading the token's own.
+                research_prefix=str(tmp_path.parent),
+                timeout=30,
+            )
+
+        assert fake_runner.calls == []
+        profiles_dir = Path(approved.path).parent / "MQL5" / "Profiles"
+        assert not profiles_dir.exists(), (
+            "run_backtest wrote the per-run .set file before refusing the mismatched "
+            "research_prefix -- the refusal must precede the first write"
+        )
+
+    def test_a_separator_variant_of_the_same_boundary_still_runs(
+        self, tmp_path: Path
+    ) -> None:
+        """The discrimination half. The check is semantic, so the SAME
+        boundary spelled differently is not refused -- a guard that fired
+        here would be an outage, not caution.
+
+        The variant is a TRAILING SEPARATOR (plus the other separator
+        flavour), because `os.path.normpath` strips it on every platform.
+        A backslash-to-slash swap alone would be a no-op on POSIX, where
+        `str(tmp_path)` carries no backslash to swap."""
+        approved, experts_dir = _research_terminal_under(tmp_path)
+        ex5_path = experts_dir / "MyEA.ex5"
+        ex5_path.write_bytes(b"\x00")
+        fake_runner = FakeBacktestRunner(write_report=True, exit_code=0)
+
+        report = tester_backtest.run_backtest(
+            approved,
+            ex5_path,
+            symbol="EURUSD",
+            period="M15",
+            from_date=date(2024, 1, 1),
+            to_date=date(2024, 6, 1),
+            inputs={"StopLossPips": 50},
+            runner=fake_runner,
+            cwd=tmp_path / "job",
+            research_prefix=str(tmp_path).replace("\\", "/") + "/",
+            timeout=30,
+        )
+
+        assert report.exists()
+        assert len(fake_runner.calls) == 1

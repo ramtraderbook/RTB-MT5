@@ -195,7 +195,7 @@ from rtb.tester.errors import (
     ProcessLaunchError,
     ProcessTimeoutError,
 )
-from rtb.tester.guard import DEFAULT_RESEARCH_PREFIX, ApprovedTarget
+from rtb.tester.guard import DEFAULT_RESEARCH_PREFIX, ApprovedTarget, resolve_research_prefix
 
 __all__ = [
     "DEFAULT_JOBS_ROOT",
@@ -1220,11 +1220,22 @@ def launch(
       bypass").
     - Independently of whatever `guard.approve()` already checked when
       it minted `approved`, this function re-verifies AT SPAWN TIME
-      that `os.path.realpath(approved.path)` is still under
-      `research_prefix`. Any mismatch raises `GuardRefusal` and
+      that `os.path.realpath(approved.path)` is still under the
+      research boundary. Any mismatch raises `GuardRefusal` and
       `runner.run` is never called (FORWARD CONSTRAINT from
       `rtb-mt5/phase2-guard-hardening`: never trust that a token's
       path is still valid without re-checking).
+    - The boundary that check uses is the TOKEN's own
+      `approved.research_prefix`, never the caller's `research_prefix`
+      argument (change `tester-single-research-boundary`). The argument
+      is an ASSERTION about which boundary the caller believes it is
+      launching under: one denoting a different boundary raises
+      `GuardRefusal` before the spawn-time check runs, rather than
+      quietly winning over the boundary the upstream write-containment
+      checks use. Note the consequence for a caller holding a token
+      minted with a NON-default prefix: omitting the argument leaves it
+      at `DEFAULT_RESEARCH_PREFIX` and is refused as a disagreement --
+      pass `approved.research_prefix`.
     - The spawned executable is always `os.path.realpath(approved.path)`
       — there is no parameter through which a caller can supply a
       different executable path.
@@ -1288,6 +1299,15 @@ def launch(
             f"{type(approved).__name__!r}; there is no way to launch with "
             "a raw path/string — obtain a token via guard.approve() first."
         )
+
+    # ONE boundary per token (change `tester-single-research-boundary`):
+    # the token's own `research_prefix` is the authority, and a caller
+    # argument that denotes a different boundary is refused here rather
+    # than silently winning over the boundary the write-containment
+    # checks use. See `guard.resolve_research_prefix()` for why a split
+    # that every current caller happens to close is still worth making
+    # structural.
+    research_prefix = resolve_research_prefix(approved, research_prefix)
 
     real_executable = os.path.realpath(approved.path)
     if not _is_realpath_within_prefix(real_executable, research_prefix):

@@ -176,6 +176,7 @@ from rtb.tester.guard import (
     DEFAULT_RESEARCH_PREFIX,
     ApprovedTarget,
     assert_write_destination_approved,
+    resolve_research_prefix,
 )
 
 __all__ = [
@@ -382,10 +383,27 @@ def run_backtest(
     original one-shot check (what the tests that pin the no-report
     failure do, so they stay fast).
 
-    Raises `GuardRefusal` if `approved` was never actually
-    authorized for research mode (delegated to `guard.approve()`/
-    `ApprovedTarget.__init__`, both unmodified by this PR) before
-    `run_backtest()` is ever reached.
+    Raises `GuardRefusal`, and the RULE rather than a count is what a
+    caller should hold on to: every research-PREFIX guard on this path
+    raises it unwrapped, and none of them is remapped into
+    `BacktestError` (the qualifier is narrow on purpose --
+    `_relativize_expert()`'s own containment check, that `ex5_path` sits
+    under the terminal's `MQL5\\Experts`, is a different boundary and
+    fails closed as a `BacktestError`, as stated further up; note also
+    that `process.launch()`'s own
+    spawn-time re-check raises `GuardRefusal`, which is NOT a
+    `ProcessLaunchError` and so passes straight through the handlers
+    below). The guards, in the order they are reached: `approved` was
+    never authorized for research mode at all (delegated to
+    `guard.approve()`/`ApprovedTarget.__init__`, and therefore raised
+    before `run_backtest()` is ever entered); the `research_prefix`
+    argument denotes a different boundary than the one `approved` was
+    approved against (change `tester-single-research-boundary`, raised
+    HERE, before any write or spawn); the per-run `.set` destination
+    resolves outside that boundary (`assert_write_destination_approved`,
+    immediately before the write -- reached ONLY when `inputs` is
+    non-empty, since a run with no inputs writes no `.set` at all); and
+    the spawn-time realpath re-check inside `launch()`.
 
     See this module's docstring, "Real-terminal compatibility fixes",
     for the `Expert=` relativization, report-location resolution, and
@@ -397,6 +415,15 @@ def run_backtest(
             f"{type(approved).__name__!r}; obtain one via guard.approve() "
             "first."
         )
+
+    # ONE boundary per token (change `tester-single-research-boundary`),
+    # resolved BEFORE the `.set` write below and before `launch()`: this
+    # function used to check the write destination against the TOKEN's
+    # prefix while handing `launch()` the caller's PARAMETER, so the two
+    # halves of the same confinement could be told different things. From
+    # here on `research_prefix` IS the token's own, and a caller argument
+    # naming a different boundary has already been refused.
+    research_prefix = resolve_research_prefix(approved, research_prefix)
 
     job_dir = (Path(cwd) if cwd is not None else Path(jobs_root) / str(uuid.uuid4())).absolute()
     job_dir.mkdir(parents=True, exist_ok=True)
