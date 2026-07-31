@@ -89,6 +89,78 @@ non-goal with a guard test, and do not treat one as permanent.
   `py -3.14 -m venv .venv`, activate it, then `pip install -e ".[dev]"`.
   Run backend tooling via `./.venv/Scripts/python.exe` (Windows).
 
+## How to run the program (the three entry points)
+
+There are exactly three `__main__.py` composition roots on the BACKEND;
+everything else under `backend/src/rtb/` is a library the three of them
+wire together. The frontend is its own separately-run process
+(`cd frontend && npm run dev`) — `rtb.api` serves the JSON API only and
+mounts no static bundle, so the React shell does not come up by running
+any of the three below.
+
+```bash
+# 0. Create the database. This is the SANCTIONED, INTENDED way to produce one:
+#    serving never creates a database. It is NOT a structural guarantee that
+#    nothing else can -- `rtb/api/__main__.py`'s own docstring discloses the
+#    residual TOCTOU window, and research-mode `rtb.mcp` calls a migrating
+#    `db.connect()`, so a deleted --db path can still be recreated as a
+#    phantom EMPTY database. Read that docstring before relying on the claim.
+python -m rtb.api --db research.db --init-db
+
+# 1. Web API (Phase 8a) -- System B's operator surface (POST /audits/run,
+#    POST /campaigns) and the React shell's backend. Loopback only.
+python -m rtb.api --db research.db --registry config/terminals.yaml --port 8000
+
+# 2. MCP stdio server -- the RTB-Flow authoring/verification surface a
+#    research-mode client (Claude Code) drives. --terminal-id/--db/--registry
+#    are required for BOTH modes. The other seven below are
+#    `_RESEARCH_REQUIRED_FLAGS`: REQUIRED for a `research` terminal and
+#    REFUSED for `audit_readonly`. Omitting any one of the seven exits 2.
+python -m rtb.mcp --terminal-id research_01 --db research.db \
+  --registry config/terminals.yaml --campaign-id <public-campaign-id> \
+  --symbol EURUSD --period M15 --from-date <iso> --to-date <iso> \
+  --min-trades 30 --staging-root C:/MT5/Research-01/MQL5/Experts
+
+# 3. System-A driver -- drives ONE minted candidate to a terminal outcome.
+#    --config is required on EVERY invocation, first drive or resume alike.
+python -m rtb.orchestrator --candidate-id <public-candidate-id> \
+  --db research.db --registry config/terminals.yaml \
+  --terminal-id research_01 --config pipeline.json --symbol EURUSD --period M15
+```
+
+Read "The production path (System A, end to end) — traps" below before
+driving 2 or 3 for real. The short version: kill every `C:\MT5\*`
+terminal first, and the evidence window you give `rtb.mcp` must be
+DISJOINT from the bound campaign's out-of-sample period.
+
+## Package map (`backend/src/rtb/`)
+
+| Package | What it is |
+|---|---|
+| `mt5client` | Read-only MT5 access (connection, account, history, market). Contains no trade method, by construction. |
+| `registry` | Loads `config/terminals.yaml` into typed terminal entries. |
+| `permissions` | The `Capability` enum and `build_toolset()` — the single factory deciding what a terminal's `mode` may do. |
+| `tester` | Strategy Tester runner: compile, backtest, report parsing, process/launch guard, tick-data snapshots. |
+| `storage` | The SQLite store — schema + migrations 001-024, attestation ledger, rowid audit, repositories. |
+| `analytics` | Deterministic deal analytics, baselines, and position pairing. |
+| `campaign` | State machine, campaign limits/usage, approval-gate freezing, manifests, and EVERY gate module — the three robustness gates AND `optimization_gate.py`. A gate lives here, never in the engine package it scores. |
+| `robustness` | The Monte Carlo engine and its shared config/input models. |
+| `walkforward` | Walk-forward engine. |
+| `sensitivity` | Parameter-sensitivity engine. |
+| `optimization` | In-sample candidate optimization — grid, objective, runner (Phase 9b). The `OPTIMIZED` gate itself is in `campaign`. |
+| `orchestrator` | System-A driver `run_candidate_pipeline()` + its CLI. |
+| `flow` | RTB-Flow: `IDEA -> GENERATED` — contract, validator, static checks, semantic verification, minting. |
+| `mcp` | The MCP server, its stdio launcher, and the authoring/verification tool surfaces. |
+| `audit` | System B's on-demand audit (Phase 7) — PASS/FAIL/BLOCKED against the frozen envelope. |
+| `api` | FastAPI web API (Phase 8a). |
+| `tracking` | MLflow experiment tracking (Phase 8c). |
+| `portfolio` | skfolio portfolio selection (Phase 8d). |
+| `serialization.py` | Canonical-JSON leaf. It imports nothing from `rtb` — keep it that way; `rtb.api` may not load `rtb.tester`. |
+
+The audited MQL5 kernel lives at `backend/mql5/`, deliberately OUTSIDE
+`src/rtb` (it is sha256-pinned, not importable Python). Generation
+workspaces are written under `backend/var/generation/<design>/`.
+
 ## How to run tests
 
 ```bash
@@ -471,8 +543,8 @@ re-derived:
 ## The production path (System A, end to end) — traps
 
 The `IDEA -> APPROVED_FOR_DEMO` path was walked end to end for the first
-time on 2026-07-30. Two of the defects it found were invisible to 4122
-green tests AND to the gated live tests, for the same reason: two
+time on 2026-07-30. Two of the defects it found were invisible to the
+whole green suite AND to the gated live tests, for the same reason: two
 well-tested halves had never been exercised TOGETHER.
 `backend/tests/test_production_path_integration.py` now walks it with
 REAL wiring (real

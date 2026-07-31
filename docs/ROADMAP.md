@@ -1106,10 +1106,15 @@ layer, closing a real attack where mutating a DRAFTED design *before*
 `freeze_and_mint` reads it could silently disarm semantic verification).
 All findings were fixed to green before Slice 5 built on top.
 
-### Declared condition scales (audit finding R2-S2)  ⚠️ shipped, two items escalated
+### Declared condition scales (audit finding R2-S2)  ✅
 
 Tracked as SDD change `rtb-flow-condition-scale-declaration`, delivered
-as two chained slices (schema, then enforcement).
+as two chained slices (schema, then enforcement). It shipped ESCALATED on
+two items; both were decided on 2026-07-27, so this whole thread is now
+closed. Read this section as the decision record it is: the paragraphs
+down to the escalation note describe the change AS IT SHIPPED, and the
+THREE subsections after it state what supersedes them. Where they
+disagree, the later ones win.
 
 The semantic evaluator bounds a design-declared `condition_tolerances`
 value by a ceiling. That ceiling used to be one proportional factor,
@@ -1141,8 +1146,15 @@ So the discriminator moved into the design. Optional
 exactly 0.2%, unit-invariant, and deliberately WITHOUT an absolute outer
 clamp, which would reintroduce the quote-unit accident) | `indicator`
 (flat 1.0 — oscillator precision is absolute, so RSI 27 and RSI 70 get
-the same window) | `zero_centered` (flat 0.1, reusing the existing R2-C
-near-zero constant). An UNDECLARED key fails closed to the strict price
+the same window; **the flat CEILING is retired — the MEMBER is not, it is
+LEGACY: constructible forever, refused at registration. See "The
+indicator ceiling was retired" below, where the flat `1.0` is exactly
+what failed**) |
+`zero_centered` (flat 0.1, reusing the existing R2-C
+near-zero constant; **the flat CEILING is retired — the MEMBER is not, and
+is still the routing target for a zero-crossing reading. See
+"`zero_centered` stopped being flat" below**). An UNDECLARED key fails
+closed to the strict price
 grade. `StrategyDesign.schema_version` widened to `Literal[1, 2]`;
 registration requires `2` when any example declares scales.
 
@@ -1154,9 +1166,10 @@ keep mirrored copies (they must not import each other) and a drift guard
 now sweeps the ceiling FUNCTIONALLY across every scale x reading pair,
 not just constant equality.
 
-> **Escalated — two items shipped as documented, not fixed.** Judgment
-> Day (two blind judges, the applying model excluded) returned
-> ESCALATED on this change.
+> **Escalated — two items shipped as documented, not fixed. BOTH WERE
+> DECIDED ON 2026-07-27 by the change in the very next subsection; the
+> two after it carry the rest of the thread.** Judgment Day (two blind
+> judges, the applying model excluded) returned ESCALATED on this change.
 >
 > 1. `_INDICATOR_SCALE_CEILING` is a flat `1.0` that never consults the
 >    reading. The judges split on severity (one CRITICAL, one WARNING),
@@ -1196,6 +1209,133 @@ E2E is gated, like the rest of the real-terminal paths — it was also
 unexecuted when this was written, and ran green on 2026-07-29 (change
 `rtb-flow-live-evidence-attribution`, see "Standing follow-ups"). Gated
 is the standing limit; unexecuted was not.
+
+### The indicator ceiling was retired — declare the DOMAIN (2026-07-27)  ✅
+
+SDD change `rtb-flow-indicator-domain-declaration` (its own Judgment Day:
+no CRITICAL, two bounded fix rounds, both re-judgments CLEAN). It closes
+BOTH escalated items above.
+
+**Item 1 — `_INDICATOR_SCALE_CEILING` is GONE.** The decision is that the
+defect was an under-specified NAME sitting on an over-specified CONSTANT:
+"it is an indicator" says nothing about WHICH bounded family, so one flat
+number could not serve them all. So the declared thing is now the DOMAIN,
+and the ceiling is DERIVED from it —
+`_BOUNDED_DOMAIN_CEILING_FRACTION = 0.01`, 1% of the domain's own width:
+
+| member | domain | ceiling |
+|---|---|---|
+| `percent_0_100` | `[0, 100]` | `1.0` |
+| `unit_interval` | `[0, 1]` | `0.01` |
+| `correlation` | `[-1, 1]` | `0.02` |
+
+further clamped so the acceptance window stays INSIDE the domain. The
+domains are CODEBASE-OWNED: an author picks a member, never a range, so
+no declaration can widen a ceiling. Magnitude is still never used to
+GUESS a scale — it enters only as the distance to a boundary the author
+explicitly declared, which is a different operation from the banding
+heuristic R2-S2 refuted.
+
+`ConditionScale` therefore has SIX members today (`price`, `indicator`,
+`zero_centered`, `percent_0_100`, `unit_interval`, `correlation`), and
+`indicator` is LEGACY: still constructible forever (the R2-B read-back
+rule), REFUSED at registration, and fail-closed at evaluation to the
+strict price grade — never looser than the retired `1.0` (strictly
+stricter below `|expected| = 500`, exactly equal at and above, where the
+outer `_CONDITION_MAXIMUM_TOLERANCE` clamp meets it).
+
+Unbounded oscillators (CCI, MACD line) deliberately get NO member. A
+fabricated domain would be the codebase making the same false
+declaration this change exists to neutralise, and a hand-picked flat
+ceiling would just reintroduce `_INDICATOR_SCALE_CEILING`. `price`
+(unbounded, away from zero) and `zero_centered` (unbounded, crosses
+zero) already serve them, and both refusal messages route there.
+
+**Item 2 — `REFUTED -> VERIFIED` is INTENDED, not a defect.** A tolerance
+defines the SCOPE of an acceptance example's claim, so a bar outside the
+window is evidence for NEITHER side, and a bar dropped by a stricter
+clamp must leave BOTH roles. Using the retired wide window to refute
+while using the corrected narrow one to verify would make `tau` mean two
+different things depending on which way it cuts — the same incoherence
+R2-S2 exposed. The old `REFUTED` was a FALSE refutation. Safety is
+untouched: `* -> REFUTED` remains impossible, and no verdict is
+persisted — `verification.py` re-runs a fresh diagnostic backtest at each
+call site, so a verdict is a pure function of design + observed records,
+never of ceiling history. `TestNoNewRefutedMonotonicity` now states the
+full reachability table and pins the two-bar counterexample it had left
+unpinned.
+
+### `zero_centered` stopped being flat  ✅
+
+SDD change `flow-zero-centered-magnitude-aware`, recorded here because it
+is the THIRD member of the same family and was missing from this document
+entirely. `ConditionScale.ZERO_CENTERED` used to return
+`_ZERO_SCALE_CEILING` UNCONDITIONALLY — the only branch in the function
+that never consulted the reading, which is verbatim the property that got
+`_INDICATOR_SCALE_CEILING` retired as P0-1.
+
+The defect was the SCOPE, not the constant. `_ZERO_SCALE_CEILING` is
+justified in the NEAR-ZERO regime, where proportionality has nothing to
+be proportional to; `zero_centered` reused it at EVERY magnitude, so
+declaring the scale bought a WIDER window than failing closed for any
+reading in roughly `[1e-3, 50)`. Measured before the fix: `expected=0.01`
+bought `0.1` against an undeclared `2e-05` — **5000x** — with `0.5` at
+100x and `1.0` at 50x. A design could VERIFY on bars contradicting its
+own acceptance example. But a reading of `30.0` is not near zero by any
+reading of the word, and admits proportional tolerance exactly as a price
+of `30.0` does.
+
+So the branch falls through to the undeclared/legacy shape: flat only
+while the reading really is near zero, price-grade proportional above.
+The consequence, stated plainly rather than buried: `zero_centered` now
+buys NOTHING — it is exactly equal to failing closed, and a MACD line
+reading of `0.02` gets `4e-05`, not `0.1`. The member stays because it
+DECLARES intent about a family that crosses zero, not because it earns a
+wider window.
+
+### The earned ceiling and the evidence floor (2026-07-27)  ✅
+
+SDD change `rtb-flow-earned-ceiling-and-evidence-floor` (its own Judgment
+Day: no CRITICAL, two bounded fix rounds). It closes the two remainders
+the previous change left.
+
+1. **Misdeclaration now buys nothing — within the domain overlap.** The
+   bounded-domain width term is the narrowest codebase-owned domain the
+   READING is consistent with, not the declared one. The domains are
+   NESTED (`[0,1]` sits inside both `[0,100]` and `[-1,1]`), so a reading
+   of `0.72` is consistent with three members at once and the
+   declaration does not discriminate. This is NOT the refuted magnitude
+   heuristic: magnitude never chooses a family and never widens
+   anything, and `earned <= declared` is STRUCTURAL because the declared
+   domain always contains the reading. Measured: `0.99` misdeclared as
+   `percent_0_100` went from buying `0.99` to buying `0.01` — identical
+   to the honest `unit_interval` declaration. Honest readings outside the
+   overlap are untouched (`70.0 -> 1.0`, `-0.5 -> 0.02`).
+2. **Evidence quantity — a floor exists now.** `freeze_and_mint`
+   requires at least one VERIFIED example resting on
+   `MINIMUM_VERIFIED_MATCHING_BARS` (**2**) or more DISTINCT bars
+   (`rtb.flow.semantics`). Two is the smallest count that requires the
+   behaviour to REPEAT, and the claim is exactly that and no more: it
+   rules out minting on a single coincidental bar, it is NOT a claim of
+   statistical power. Counting is by distinct `bar_time`, never by
+   matched record — a `tick` design legitimately emits several records
+   per bar. `rtb.flow.generation`'s bounded loop shares the SAME
+   predicate so the loop gate agrees with the mint gate, which is audit
+   finding **F8**'s own contract and is what a mint-gate-only rule would
+   have reopened. Lattice untouched (G2.3 precedent).
+
+**Residual that REMAINS, disclosed — do not "fix" it by inference.**
+"Misdeclaration buys nothing" holds only WITHIN the domain overlap. A
+reading STATED as `1.01` and declared `percent_0_100` still earns the
+full `1.0`, because no narrower domain contains `1.01`. The stated
+reading is itself a declaration and nothing checks it against reality;
+closing that needs the magnitude inference this thread twice refuted.
+
+**Follow-up, not started.** Requiring EVERY VERIFIED example to be
+non-singleton (today only ONE must clear the floor). Deferred
+deliberately — the per-example distinct-bar counts now ship in both
+`verify_semantic`'s and `freeze_and_mint`'s payloads, so tightening later
+is a data-informed decision rather than a guess.
 
 ## The production path, walked end to end (2026-07-30)  ✅
 
@@ -1409,6 +1549,28 @@ field returned an unhandled 500 rather than the documented 422 —
 `MonteCarloConfig` compared without checking type, unlike its three
 siblings, so `None` reached `None <= 0`, and `TypeError` is converted by
 neither pydantic nor FastAPI.
+
+**The same class again, two fields further out — closed 2026-07-31**
+(`fix(sensitivity): guard the two fraction fields against a non-numeric
+value`). That Judgment Day sweep stopped at `MonteCarloConfig`'s module
+boundary, and `rtb.sensitivity.config` had the identical hole in
+`min_robust_point_fraction` and `max_neighbor_profit_degradation`: both
+declared `_JsonNumber | None` on the request model, both validated by a
+bare `0.0 < config.X <= 1.0`, and `model_dump(exclude_unset=True)`
+INCLUDES an explicitly-sent `null` — so `None` reached the comparison and
+the `TypeError` escaped FastAPI as a 500. It stopped MID-FUNCTION, in
+fact: `max_grid_points` and `min_trades_per_point` directly above already
+carried their own type guard. Fixed with `_is_numeric()` applied
+TYPE-FIRST, mirroring the helper of the same name in
+`rtb.robustness.config`; `bool` is newly refused, because
+`0.0 < True <= 1.0` is `True` and a boolean used to construct silently as
+a `1.0` threshold nobody declared. The lesson is about the TEST, not the
+guard: the API regression test was a hand-written five-field
+parametrization, which is exactly how it missed these two, and it is now
+DERIVED from all six request models (`_NULLABLE_SWEEP`, 21 cases) — so
+the claim `rtb.api.models` makes in prose, that only the four genuinely
+`| None` fields accept an explicit `null`, is pinned by a test instead of
+asserted by a comment.
 
 ### A losing verdict is no longer reported as missing evidence
 
