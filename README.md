@@ -7,7 +7,10 @@ truth for account, history, and market data.
 
 See `CLAUDE.md` for the full project orientation (architecture, safety
 invariant, how to run tests, phase status), `docs/ARCHITECTURE.md` for
-system design, and `docs/ROADMAP.md` for phase-by-phase status.
+system design, `docs/ROADMAP.md` for phase-by-phase status, and
+`docs/NON-GOALS.md` for the register of deliberate omissions — each with
+the condition that would reverse it, so re-raising one as a defect is
+only useful when that condition now holds.
 
 ## Quick start (development)
 

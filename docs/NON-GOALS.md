@@ -198,14 +198,30 @@ Boundary — Not a Live Portfolio Pipeline".
 ## 6. An amendable campaign robustness-config pin
 
 **Not built.** A campaign's canonical robustness config
-(`campaign_robustness_configs`) is written once, on the first drive, and
-is never amendable afterwards -- not even while no candidate has yet
-advanced under it. A campaign pinned to a config that no candidate can
-use is recovered by creating a NEW campaign, and by nothing else.
+(`campaign_robustness_configs`) is written once and is never amendable
+afterwards -- not even while no candidate has yet advanced under it. A
+campaign pinned to a config that no candidate can use is recovered by
+creating a NEW campaign, and by nothing else.
+
+**One qualification, because WHEN the pin happens changed and the
+non-goal did not.** The row used to be written only on the first drive,
+by whichever candidate happened to go first, with nobody declaring it and
+nobody told it had happened. It can now be DECLARED at campaign creation
+instead -- `CampaignRepository.create(robustness_config=...)`, exposed as
+`POST /campaigns`. That is the same INSERT at an explicit moment, on the
+same table with the same `UNIQUE(campaign_id)` and write-once triggers;
+no schema change was involved. A campaign created without one still binds
+on first drive, unchanged. What the operator gains is knowing, not
+amending: the pin is still write-once and a badly chosen grid still costs
+the campaign. This entry is about amendability, and amendability is still
+not built.
 
 **Where the behavior lives.**
 `backend/src/rtb/storage/campaigns.py` --
-`CampaignRobustnessConfigRepository.put_once()` (the write-once row);
+`CampaignRobustnessConfigRepository.put_once()` (the write-once row) and
+`CampaignRepository.create()`'s optional `robustness_config` argument
+(the declared-at-creation path, whose HTTP surface is
+`backend/src/rtb/api/routes/campaigns.py`'s `POST /campaigns`);
 `backend/src/rtb/orchestrator/driver.py` --
 `run_candidate_pipeline()`'s "Residual A closure" comment, which states
 why the row exists at all: the three robustness gates each bind their own

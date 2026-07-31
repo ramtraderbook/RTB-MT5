@@ -49,9 +49,10 @@ guarantee. Flag it back instead.
 `docs/NON-GOALS.md` is the register of things this codebase deliberately
 does not do — currently: unpaginated list endpoints, no IPv6 `[::1]` in
 the API `Host` allow-list, no terminal-id in 5xx log lines, no dedup on
-MLflow re-log, and no live/large-N portfolio construction. Each entry
-carries its evidence in the source and the condition that would reverse
-it, so re-raising one is only useful when that condition now holds.
+MLflow re-log, no live/large-N portfolio construction, and no amendable
+campaign robustness-config pin. Each entry carries its evidence in the
+source and the condition that would reverse it, so re-raising one is only
+useful when that condition now holds.
 
 Note the difference from the section above: those entries are decision
 records, **not** invariants, and no test pins them — on purpose. The
@@ -112,12 +113,15 @@ The lint gate is `ruff check` (`select = ["E", "F", "I", "UP", "B"]` in
 
 **`ruff format` was never adopted by this project.** There is no
 `[tool.ruff.format]` section and no CI workflow. Running
-`ruff format --check` on `main` therefore reports **127 files would be
-reformatted** — that number measures the codebase against a formatter it
-does not use, so it is noise, not debt, and it is not a regression any
-individual change introduced.
+`ruff format --check` on `main` therefore reports a large "would be
+reformatted" count — **155 files as of 2026-07-30**, up from the 127 this
+section first recorded, purely because the codebase grew. That number
+measures the codebase against a formatter it does not use, so it is
+noise, not debt, and it is not a regression any individual change
+introduced. Treat it as a measurement that drifts, never as a constant to
+compare against.
 
-Do not "fix" it. Reformatting 127 files would rewrite safety-reviewed
+Do not "fix" it. Reformatting every one of those files would rewrite safety-reviewed
 engine/gate code, invalidate every content-bound review receipt, and
 collide with in-flight work in other worktrees — all for zero enforced
 benefit. Adopting a formatter is a deliberate project decision that needs
@@ -135,8 +139,9 @@ likewise done and archived: **9a** (single-candidate System-A
 orchestrator driver), **9b** (in-sample candidate-optimization engine +
 `OPTIMIZED` gate, package `rtb.optimization` + migration 010), and
 **9-front** (the `GENERATED -> COMPILED -> SMOKE_TEST_PASSED` compile +
-smoke pipeline front). All Phase 9 work is coded and unit-tested but its
-live-E2E path stays gated (unexecuted).
+smoke pipeline front). Phase 9's live-E2E path is no longer merely coded:
+the whole `-m "mt5live or real_terminal"` selection now RUNS against real
+terminals — see "The gated E2E backlog is closed" below.
 
 **RTB-Flow generation front — DONE (SDD change `rtb-flow-generation-front`,
 package `rtb.flow`).** The previously-deferred `IDEA -> GENERATED` edge is
@@ -206,7 +211,7 @@ structural rather than documentary — the CHECK `(source='executed') =
 execution. Rows 1..18 are backfilled from schema equivalence and attest
 NOTHING about execution history; 019's own row is self-reported.
 
-The SQLite schema is at `PRAGMA user_version` **23** (001-014 hardening
+The SQLite schema is at `PRAGMA user_version` **24** (001-014 hardening
 ledger — see the ROADMAP's "Post-phase security-hardening rounds" — plus
 migration 015 `strategy_designs`, migration 016 minting/schema-integrity
 hardening, migration 017 the generation-memory fingerprint column,
@@ -218,10 +223,10 @@ not actually have during the DRAFTED window, migration 019 the
 `campaign-tick-data-pinning`) the write-once `campaign_tick_datasets`
 table pinning a campaign's tick dataset per `(campaign, symbol)` pair —
 see `docs/ROADMAP.md` "Migration 020" for the full snapshot-primitive
-and driver-seam writeup — plus the three append-only rounds below).
+and driver-seam writeup — plus the four append-only rounds below).
 
-**Migrations 021-023 — closing the `INSERT OR REPLACE` bypass, then
-`deals`.** A write-once table protected only by `*_no_update` /
+**Migrations 021-024 — closing the `INSERT OR REPLACE` bypass, then
+`deals`, then `baselines`.** A write-once table protected only by `*_no_update` /
 `*_no_delete` triggers was still overwritable: `REPLACE` is DELETE +
 INSERT, and with `recursive_triggers` OFF — SQLite's DEFAULT, hence
 every connection this codebase did not open — the internal
@@ -246,13 +251,56 @@ present and is therefore independent of the PRAGMA.
   altered row silently moves a reference future verdicts are measured
   against.
 
-`baselines` is deliberately still unconstrained, and **not** because it
-is safe: the active row decides which backtest gets recomputed, and
-`compute_audit_hash()` reads `Baseline.backtest_id` from it. It is
-excluded because the shape does not fit — `BaselineRepository.approve()`
-legitimately runs `UPDATE baselines SET approved = 0`, so an append-only
-rule would refuse a sanctioned write. A column-scoped guard is an open
-follow-up (`openspec/changes/storage-deals-append-only/tasks.md`, 6.1).
+- **024** (`storage-baselines-column-scoped-guard`) settles the other
+  half, and the way it got there is the transferable part. 023 excluded
+  `baselines` on a SHAPE mismatch — the risk was real (the active row
+  decides which backtest an audit recomputes from, and
+  `compute_audit_hash()` takes `active_baseline_identity` from
+  `Baseline.backtest_id`, a value that is in no persisted
+  `audit_results` column), but a blanket append-only rule would have
+  refused `BaselineRepository.approve()`'s legitimate
+  `UPDATE baselines SET approved = 0`. What discharged it was MEASURING
+  the sanctioned surface rather than assuming it unbounded: across
+  production and tests there is exactly one sanctioned `UPDATE baselines`
+  and zero sanctioned deletes, and promotion is always a fresh INSERT —
+  so the whole legitimate surface is one transition, `approved` 1 -> 0
+  with every other column unchanged. 024 permits exactly that
+  (`baselines_update_only_demotes`), refuses every DELETE, and covers
+  BOTH re-insert conflict targets (the rowid alias `id` and the PARTIAL
+  unique index on `(strategy_id) WHERE approved = 1`, whose arm must test
+  both sides' `approved` because an INACTIVE append under an
+  already-active lineage is legitimate). No table now carries a standing
+  exclusion from this scope.
+
+Two `baselines` details worth carrying because each cost a round: a NULL
+CAN reach `baselines_update_only_demotes`' `WHEN` clause and the clause
+does NOT catch it (`NOT NULL` constrains what may be STORED, not what
+`NEW.*` holds in a BEFORE trigger) — such a write is still refused, but
+by the column constraint, and
+`test_a_null_is_refused_by_the_column_not_the_trigger` pins which one
+speaks. And `NEW.id > 0` in the re-insert guard is load-bearing: see the
+next paragraph.
+
+**`NEW.<rowid alias>` is `-1`, not NULL — and that turns a guard into an
+outage** (change `storage-nonpositive-rowid-detection`, module
+`rtb.storage.rowid_audit`). Every `*_no_reinsert_*` arm written as
+`WHERE <alias> = NEW.<alias>` (migrations 011, 012, 021, 022, 023)
+evaluates `<alias> = -1` on every sanctioned insert, because production
+writers OMIT the rowid and SQLite 3.50.4 hands a BEFORE-INSERT trigger
+the placeholder `-1` (measured by a probe, not asserted). Normally
+nothing matches; but SQLite permits negative rowids, so ONE planted row
+at `-1` makes the guard refuse every subsequent legitimate insert, for
+that table, permanently. It ships as an AUDIT rather than a fix on
+purpose: no code path here can reach the state (no production `INSERT`
+under `backend/src/rtb` names a rowid column), and correcting the arms
+needs DROP + CREATE TRIGGER on objects an earlier migration created — the
+exact DDL shape 019's `_canonical_schema_sha256_after()` refuses. Call
+`audit_non_positive_rowids(conn)` explicitly (never from `db.connect()`,
+mirroring `rtb.storage.attestation`); it derives the affected set from
+the LIVE schema, so a corrected guard drops out on its own and reports
+`clean` / `incomplete` / the offending rows. If ingestion suddenly
+refuses everything with "a row with this identity already exists", this
+is the first thing to check — it reads like corruption and is not.
 
 Two facts worth carrying, both measured rather than inferred: an FK
 `ON DELETE CASCADE` **does** fire the child's `BEFORE DELETE` trigger
@@ -262,11 +310,6 @@ two gives the wrong answer; and from 019 onward the ledger hashes each
 migration's raw text, so **editing any `_MIGRATION_0NN` constant breaks
 attestation on every existing database**. Corrections live in
 `schema.py`'s module docstring, never in the migration text.
-
-Remaining across the whole program: the gated real-terminal E2E runs (a
-hedging account for opposing-position classification, a real
-`audit_readonly` demo terminal for System B, and RTB-Flow's own gated
-MetaEditor/backtest E2E).
 
 **Escalated, now DECIDED (2026-07-27).** Judgment Day (two blind judges,
 the applying model excluded from the panel) ran on both changes. R2-C7
@@ -376,3 +419,158 @@ because it lands in the replayed prefix rather than in `extra_ddl`. The
 helper is still not a general "any DDL" hasher: extend it (superseding
 rows rather than appending them) before adding a migration of that shape —
 the guard now makes that a loud failure instead of a silent wrong hash.
+
+## The gated E2E backlog is closed
+
+`pytest -m "mt5live or real_terminal"` selects **8 tests** and all 8 now
+RUN against real terminals: five green in the 2026-07-27 sweep (including
+System B's `audit_readonly` read path), and the last three on 2026-07-29
+— RTB-Flow's generation and verification E2E plus the optimization axis
+probe. Full narrative in `docs/ROADMAP.md`, "Standing follow-ups". They
+stay excluded by default via
+`addopts`; run them with the opt-in environment variables each test
+declares:
+
+```
+RTB_E2E_MQ5_PATH=C:/MT5/Research-01/MQL5/Experts/RtbSmokeTest.mq5
+RTB_E2E_TERMINAL_ID=research_01
+RTB_E2E_INPUT_NAME=InpLots  RTB_E2E_INPUT_VALUE_A=0.10  RTB_E2E_INPUT_VALUE_B=0.50
+RTB_FLOW_E2E_OPT_IN=1
+RTB_LIVE_E2E_MQ5_PATH=C:/MT5/Research-01/MQL5/Experts/RtbSmokeTest.mq5
+RTB_FRONT_LIVE_MQ5_PATH=C:/MT5/Research-01/MQL5/Experts/RtbSmokeTest.mq5
+RTB_LIVE_OPTIMIZATION_EX5_PATH=C:/MT5/Research-01/MQL5/Experts/optimization_axis_probe.ex5
+```
+
+Two facts that cost real time to establish, recorded so they are not
+re-derived:
+
+- The optimization live test's blocker was NOT that `RtbSmokeTest` is
+  unprofitable — that test injects its own sign-agnostic objective. It
+  needs an `.ex5` exposing an input literally named `period` whose value
+  genuinely CHANGES the metrics, because the test asserts distinct grid
+  points produce distinct measurements. The SOURCE is versioned here —
+  `backend/tests/fixtures/mql5/optimization_axis_probe.mq5`, deliberately
+  in-repo so it cannot be lost or silently edited the way
+  `RtbSmokeTest.mq5` can. What the env var points at is the COMPILED
+  `.ex5`, which necessarily lives in the terminal tree, compiled from that
+  fixture and named after it (`optimization_axis_probe.ex5`) — that is the
+  artifact already staged there, and the recipe above points at it. If you
+  compile the fixture under a different name, point the variable at that
+  name instead; do NOT author a second probe. One already exists, and a
+  duplicate is how the next reader ends up unsure which one the test
+  actually exercises.
+- **The one remaining program-level gap is opposing-position (hedging)
+  classification in `rtb.analytics.pairing`,** and it is NOT a gated
+  test. The demo account IS hedging (`margin_mode = 2`, confirmed live)
+  but has ZERO trades — its entire ten-year history is a single
+  opening-balance credit — so the pairing logic still has no real hedged
+  data. Coverage there is fake-only. Closing it needs a HUMAN to open
+  simultaneously-opposing positions, because this codebase structurally
+  has no trade capability and never will.
+
+## The production path (System A, end to end) — traps
+
+The `IDEA -> APPROVED_FOR_DEMO` path was walked end to end for the first
+time on 2026-07-30. Two of the defects it found were invisible to 4122
+green tests AND to the gated live tests, for the same reason: two
+well-tested halves had never been exercised TOGETHER.
+`backend/tests/test_production_path_integration.py` now walks it with
+REAL wiring (real
+`_bootstrap()`, real `RtbMcpServer.dispatch()`, real orchestrator to
+`APPROVED_FOR_DEMO`), faking only the external boundaries. Its coverage
+assertion is `set(results) == server.tool_names`, so EVERY tool the
+research toolset registers must dispatch end to end — including the
+declaration-only `compile`/`backtest`/`optimize`, asserted rather than
+excluded. Do not "simplify" it by calling `rtb.flow.*` directly; going
+through `dispatch()` is the whole point.
+
+What that surfaced, and what an operator has to know:
+
+- **`APPROVED_FOR_DEMO` used to be structurally unreachable for every
+  minted candidate.** `mint_generated_candidate()` wrote
+  `lineage_strategy_id = NULL`; `freeze_approved_package()` refuses NULL;
+  and the column sits inside migration 002's candidate-immutability
+  trigger, so it could never be backfilled. Each attempt reached the wall
+  only after irreversibly spending the campaign's one write-once
+  out-of-sample look. Fixed by writing `design.strategy_id` at INSERT —
+  which also WOKE migration 014's `oos_results` provenance trigger, since
+  that trigger is NULL-safe and had therefore never fired in production.
+- **Research-mode `python -m rtb.mcp` connects to MT5 LAZILY, and must.**
+  `MT5Connection.connect()` calls `mt5.initialize(path=...)`, which
+  cold-starts `terminal64.exe`; `disconnect()` does not release it
+  (measured: the PID survives disconnect + 15s). The tester launch guard
+  tracks only PIDs `SubprocessRunner.run()` spawned, so it correctly
+  refuses that terminal as FOREIGN — meaning an eager bootstrap connect
+  made the server refuse its own `run_smoke`/`run_semantic`/
+  `freeze_and_mint` tools, and orphaned a terminal that then blocked
+  `python -m rtb.orchestrator` too. Research mode therefore BUILDS the
+  connection without connecting; the three read handlers call
+  `ensure_connected()`. `audit_readonly` keeps the eager connect, where
+  the read tools are the entire surface. Residual, disclosed: invoking a
+  read tool in research mode still attaches a session and re-creates the
+  collision — now caller-initiated and warned, not unconditional.
+- **Kill every `C:\MT5\*` terminal between runs.** Following from the
+  above: any already-running terminal this process did not spawn makes
+  the launch guard refuse, fail-closed, with no override. A leftover
+  terminal is the single most common cause of a run that looks broken.
+- **`write_project_file(relpath=...)` takes a BARE FILENAME.** Not
+  `Experts/<name>.mq5` — write resolves under `design_root/Experts` while
+  `list_project_files`/`read_project_file` resolve under `design_root`,
+  so a directory component lands the bytes at `Experts/Experts/...`,
+  where nothing reads them, and reports success. Any relpath carrying a
+  directory component is now refused (both path flavours, so a Windows
+  backslash cannot slip through). A generated project is one single
+  statically-analysed translation unit; a subdirectory has no legitimate
+  use.
+- **The research-mode launcher REQUIRES `--campaign-id`, and the
+  evidence window must be DISJOINT from that campaign's OOS period.**
+  `[oos_start_utc, oos_end_utc]` is closed and checked at startup;
+  overlap is refused. Disjointness is required, containment in the
+  in-sample period is not — a window entirely before `train_start` or
+  after `oos_end` leaks nothing, and refusing it would be an outage
+  rather than caution. The reason is not the `oos_results` row (that is
+  already write-once) but the INFORMATION: without this, every
+  `run_smoke`/`run_semantic` iteration could show OOS behaviour to
+  whoever is authoring the strategy, before the campaign's single
+  sanctioned look was ever spent. Every design-keyed tool
+  (`list`/`read`/`write_project_file`, `compile_project`,
+  `run_static_checks`, `run_smoke`, `run_semantic`, `freeze_and_mint`)
+  additionally refuses a design whose own `strategy_designs.campaign_id`
+  is not the bound campaign's — the check is SERVER-SIDE, no tool's input
+  contract widened. `check_prior_attempts` is deliberately out of scope:
+  it is keyed by structural fingerprint and spans every campaign on
+  purpose.
+- **One campaign = one parameter family.** The campaign robustness config
+  (`campaign_robustness_configs`, migration 013) bundles the
+  `walk_forward`/`sensitivity`/`monte_carlo`/`optimization` JSONs, and
+  `OptimizationConfig.axes` — the parameter grid itself — is inside it.
+  The row is write-once per campaign and never amendable
+  (`docs/NON-GOALS.md` entry 6), so the first pin fixes which parameters
+  that campaign can ever search. It can now be DECLARED at campaign
+  creation (`CampaignRepository.create(robustness_config=...)`, exposed as
+  `POST /campaigns` — the first production caller `create()` ever had;
+  every campaign route before it was a GET) instead of being pinned by
+  whichever candidate happened to drive first. That does not make it
+  amendable: what changed is that the operator chooses knowingly and up
+  front instead of discovering afterwards that a pin happened. A campaign
+  pinned to an unusable config is recovered by creating a NEW campaign,
+  and by nothing else.
+- **A wholly unselectable candidate now reaches `CANDIDATE_REJECTED`.**
+  `AllPointsUnprofitableError` (a subclass of `NoSelectablePointError`,
+  so every existing catcher keeps working) splits a losing VERDICT —
+  every grid point at `net_profit <= 0`, which the factory genuinely
+  measured — from missing evidence (degenerate drawdown, insufficient
+  trades, non-finite score), which stays INCONCLUSIVE. Before it, a
+  definitively unselectable candidate sat at `BACKTESTED` forever under
+  unattended operation. A MIXED grid stays INCONCLUSIVE; the trades floor
+  in the predicate is load-bearing, since a zero-trade point reports
+  `net_profit == 0.0` and would otherwise read as unanimous failure.
+- **Every MCP tool payload carries a uniform `ok` boolean.** Strictly
+  additive — every existing `status` value is preserved verbatim, and
+  `"error"` was always a reliable failure marker, so no failure was ever
+  readable as a success. It exists because `status` carried five
+  unrelated vocabularies: a consumer testing `status == "ok"` reads
+  `register_strategy_design`'s SUCCESSFUL `"DRAFTED"` as a failure.
+  Branch on `ok`. Note `freeze_and_mint`'s `"rejected"` is `ok: false`
+  (nothing was minted), while a diagnostic reporter returning a NEGATIVE
+  verdict is `ok: true` (producing a verdict is what it exists to do).

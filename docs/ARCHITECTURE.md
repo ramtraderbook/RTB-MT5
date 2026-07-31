@@ -36,6 +36,36 @@ mode MCP client) drives the tools; this codebase is the server side, and
 the real MetaEditor/backtest steps are gated. So a design can now go
 from `IDEA` all the way to `APPROVED_FOR_DEMO`.
 
+#### Two composition properties of the research-mode MCP launcher
+
+Both were established by driving the production path rather than by
+reading the code, and both are structural rather than stylistic:
+
+1. **The MT5 IPC connection is LAZY for `research` mode only.**
+   `MT5Connection.connect()` calls `mt5.initialize(path=...)`, which
+   cold-starts `terminal64.exe`, and `disconnect()` does not stop it. The
+   tester launch guard (`rtb.tester.process`) tracks only PIDs its own
+   runner spawned, so a terminal started inside the MetaTrader5 C
+   extension is correctly FOREIGN and every tester launch refuses it
+   fail-closed. An eager bootstrap connect therefore made the server
+   refuse its own `run_smoke`/`run_semantic`/`freeze_and_mint` tools.
+   Research mode now BUILDS the connection without connecting; the three
+   read handlers call `MT5Connection.ensure_connected()`.
+   `audit_readonly` keeps the EAGER connect, because there the read tools
+   are the entire surface. The guard is deliberately not weakened to
+   accommodate this — registering the MT5-launched PID as our own would
+   turn a fast refusal into a timeout.
+2. **A research-mode server is bound to exactly one campaign.**
+   `--campaign-id` is REQUIRED for `research` and REFUSED for
+   `audit_readonly`. The launcher refuses at startup when the declared
+   evidence window overlaps that campaign's closed
+   `[oos_start_utc, oos_end_utc]` interval, and every design-keyed tool
+   refuses a design whose own `strategy_designs.campaign_id` is not the
+   bound one. This closes an INFORMATION channel the storage lock cannot
+   reach: the write-once OOS lock protects the `oos_results` row, not
+   what the design-iteration loop shows the author before the campaign's
+   single sanctioned look is spent.
+
 **Tick-data pinning is now BUILT** (SDD change
 `campaign-tick-data-pinning`, migration 020): `rtb.tester.tickdata`
 content-addresses the price-cache files a declared terminal data
@@ -52,10 +82,21 @@ opt-in at the driver (`run_candidate_pipeline(tick_pin_terminal_dir=...)`,
 the same reason the `tracking` seam is: no campaign-creation-time
 declared terminal-data-directory source exists yet.
 
-**Still deferred:** the gated real-terminal E2E runs (see
-`docs/ROADMAP.md` "Standing follow-ups"). RTB-Flow is otherwise COMPLETE
-(Slices 1-5, including the generation-memory anti-repetition
-fingerprint).
+**The gated real-terminal E2E runs are no longer deferred.** All eight
+`mt5live`/`real_terminal` tests run green against real terminals, and on
+2026-07-30 the whole `IDEA -> APPROVED_FOR_DEMO` path was driven end to
+end for the first time — which found, and closed, two defects that made
+the terminal state structurally unreachable in production (see
+`docs/ROADMAP.md`, "The production path, walked end to end"). Those tests
+remain GATED by default because they need a real MT5 install; gated and
+unexecuted are different words. RTB-Flow is COMPLETE (Slices 1-5,
+including the generation-memory anti-repetition fingerprint).
+
+One program-level gap survives, and it is not a gated test: hedged,
+simultaneously-opposing position classification in `rtb.analytics.pairing`
+has fake-only coverage, because the hedging demo account has zero trades
+and this codebase structurally cannot open any. See `docs/ROADMAP.md`,
+"Standing follow-ups".
 
 ### System B — user-controlled demo/real trading
 
@@ -121,7 +162,7 @@ Both systems read from MT5 terminals directly (`MetaTrader5` package,
 account/market state — reads go to the terminal itself. Persistence for
 research artifacts is the SQLite store `rtb.storage` (Phase 3+, stdlib
 `sqlite3` only — WAL, foreign keys, append-only `PRAGMA user_version`
-migrations, currently at `user_version` **23**; see `docs/ROADMAP.md`
+migrations, currently at `user_version` **24**; see `docs/ROADMAP.md`
 for the per-migration ledger), with deterministic deal analytics in
 `rtb.analytics`. It persists research artifacts (strategies, candidates,
 backtests, robustness evidence, approved packages, audit results), never

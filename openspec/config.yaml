@@ -1,5 +1,6 @@
 # OpenSpec configuration — RTB-MT5
-# Refreshed by sdd-init on 2026-07-28. Persistence mode: hybrid (Engram + OpenSpec).
+# Refreshed by sdd-init on 2026-07-28; measurements re-verified 2026-07-30.
+# Persistence mode: hybrid (Engram + OpenSpec).
 # Every value below was verified against the repository on the refresh date.
 
 context: |
@@ -7,7 +8,11 @@ context: |
   System A: unattended research factory (IDEA -> ... -> APPROVED_FOR_DEMO),
   research terminals only. System B: human-driven demo/real trading with
   on-demand audits, audit_readonly terminals only. Phases 1-9 and RTB-Flow
-  (Slices 1-5) are complete and archived; SQLite schema at user_version 20.
+  (Slices 1-5) are complete and archived; SQLite schema at user_version 24
+  (rtb.storage.schema.latest_version(), measured). The gated
+  mt5live/real_terminal suite (8 tests) runs green against real terminals,
+  and the whole IDEA -> APPROVED_FOR_DEMO path was walked end to end on
+  2026-07-30; see docs/ROADMAP.md, "The production path, walked end to end".
   SAFETY INVARIANT (structural, non-negotiable): no trade/order-mutation
   tool is EVER constructed for a research or audit_readonly terminal. The
   Capability enum has no trade member; MCP tools come exclusively from
@@ -17,19 +22,19 @@ context: |
 stack:
   language: python
   python: "3.14 (pinned; requires-python '>=3.14,<3.15', ruff py314 — SETTLED, do not widen)"
-  backend: [fastapi, uvicorn, mcp (official Python MCP SDK, in-house server), sqlite (user_version 20), pydantic>=2, PyYAML]
+  backend: [fastapi, uvicorn, mcp (official Python MCP SDK, in-house server), sqlite (user_version 24), pydantic>=2, PyYAML]
   mt5: [MetaTrader5 (official PyPI package)]
   analytics: [pandas, numpy, "mlflow>=3.1", "skfolio>=0.20,<0.21"]
   frontend: [react, vite, typescript, vitest]
 
-# Observed convention: tests always accompany changes (3600+ tests, structural
+# Observed convention: tests always accompany changes (4300+ tests, structural
 # safety-invariant pinning), but the repo documents no test-first mandate.
 strict_tdd: false
 
 testing:
   runner: pytest
   command: ./.venv/Scripts/python.exe -m pytest -q
-  baseline: "3622 passed, 8 deselected on main (3595 passed, 7 deselected with --ignore=backend/tests/test_mcp_server.py)"
+  baseline: "4298 passed, 8 deselected on main, measured 2026-07-30 (4266 passed, 7 deselected with --ignore=backend/tests/test_mcp_server.py)"
   config: "pyproject.toml: testpaths=[backend/tests], pythonpath=[backend/src, backend], addopts excludes markers mt5live and real_terminal (need a real MT5 terminal)"
   unit: pytest
   integration: pytest + httpx (FastAPI TestClient)
@@ -37,7 +42,7 @@ testing:
   coverage: not installed (no pytest-cov in dev extras)
   linter: ./.venv/Scripts/python.exe -m ruff check backend/src backend/tests  # clean on main; must stay clean
   type_checker: none
-  formatter: "NONE — ruff format was NEVER adopted (no [tool.ruff.format], no CI). Do not introduce it or 'fix' the 127-file ruff-format delta; it is noise, not debt."
+  formatter: "NONE — ruff format was NEVER adopted (no [tool.ruff.format], no CI). Do not introduce it or 'fix' the ruff-format delta (155 files on 2026-07-30, up from 127 purely because the codebase grew); it is noise, not debt, and the number drifts."
   frontend: "cd frontend && npm test (vitest run) — separate from pytest"
 
 safety:

@@ -14,10 +14,18 @@ file is updated as each phase's PRs land.
 | 6 | Approved-package freezing (`APPROVED_FOR_DEMO`) | `phase-6-approved-package-freezing` | **Done** |
 | 7 | Demo/real audit tooling (System B) | `phase-7-audit-tooling` | **Done** |
 | 8 | Frontend (React + FastAPI), MLflow, skfolio portfolio | `phase-8a-web-api` (+ 8b/8c/8d) | **Done** |
-| 9a | Single-candidate research-factory driver (System A orchestrator) | `phase-9a-orchestrator-driver` | **Done** (live E2E gated, unexecuted) |
-| 9b | Candidate optimization engine + gate (in-sample cross-product search) | `phase-9b-candidate-optimization` | **Done** (live E2E gated, unexecuted) |
-| 9-front | Compile + smoke-test pipeline front (`GENERATED -> COMPILED -> SMOKE_TEST_PASSED`) | `phase-9-compile-smoke-front` | **Done** (live E2E gated, unexecuted) |
-| RTB-Flow | Generation front `IDEA -> GENERATED` (contract, MQL5 kernel, verify loop, minting, MCP tools, generation memory) | `rtb-flow-generation-front` | **Done** (Slices 1-5; live E2E gated) |
+| 9a | Single-candidate research-factory driver (System A orchestrator) | `phase-9a-orchestrator-driver` | **Done** (live E2E gated, EXECUTED green) |
+| 9b | Candidate optimization engine + gate (in-sample cross-product search) | `phase-9b-candidate-optimization` | **Done** (live E2E gated, EXECUTED green) |
+| 9-front | Compile + smoke-test pipeline front (`GENERATED -> COMPILED -> SMOKE_TEST_PASSED`) | `phase-9-compile-smoke-front` | **Done** (live E2E gated, EXECUTED green) |
+| RTB-Flow | Generation front `IDEA -> GENERATED` (contract, MQL5 kernel, verify loop, minting, MCP tools, generation memory) | `rtb-flow-generation-front` | **Done** (Slices 1-5; live E2E gated, EXECUTED green) |
+
+> **"Gated" and "unexecuted" are two different words, and the four rows
+> above used to conflate them.** All eight `mt5live`/`real_terminal`
+> tests now RUN green against real terminals (2026-07-29 — see "Standing
+> follow-ups"). They remain GATED: `addopts` excludes them by default and
+> each needs its own environment opt-in, because they need a real MT5
+> install this repo cannot provision. Gated is permanent; unexecuted is
+> not, and stopped being true.
 
 > **Review policy** (see Engram `rtb-mt5/review-policy`): intense audit
 > EVERY phase. Before any phase closes it runs a full **Judgment Day**
@@ -699,9 +707,12 @@ whole-tree structural source scan
 (`TestOrchestratorModuleCoveredByStructuralScan`, mirroring the
 audit/api/portfolio precedent). Tested entirely against the fake-tester
 DI seam in default `pytest`; one genuine real-terminal end-to-end run
-(`test_orchestrator_live_e2e.py`, `@pytest.mark.real_terminal`) remains
-gated and UNEXECUTED in this environment, mirroring the existing
-`test_tester_e2e.py`/`real_terminal` precedent.
+(`test_orchestrator_live_e2e.py`, `@pytest.mark.real_terminal`) stays
+GATED — excluded by `addopts`, opt-in through `RTB_LIVE_E2E_MQ5_PATH` —
+mirroring the existing `test_tester_e2e.py`/`real_terminal` precedent. It
+was UNEXECUTED when this section was written and has since run green
+against a real `research_01` terminal (2026-07-27; see "Standing
+follow-ups", "Gated-E2E sweep done").
 
 ## Phase 9b — Candidate optimization engine + gate (System A)  ✅
 
@@ -794,8 +805,9 @@ before.
 > **Doc-vs-code reconciliation (updated 2026-07-30).** The phase
 > narratives above document the schema only through **migration 010**
 > (Phase 9b). The shipped `backend/src/rtb/storage/schema.py` is at
-> `user_version` **23** (measured, not asserted: a fresh `db.connect()`
-> reports `PRAGMA user_version = 23`):
+> `user_version` **24** (measured, not asserted:
+> `rtb.storage.schema.latest_version()` returns 24 and a fresh
+> `db.connect()` reports `PRAGMA user_version = 24`):
 > four additional additive migrations (011-014) landed as post-hoc
 > audit-hardening **fix branches**, then RTB-Flow added **015**
 > (`strategy_designs`, SDD change `rtb-flow-generation-front`), **016**
@@ -807,9 +819,11 @@ before.
 > finding **R2-C7** added **019**, the `schema_migrations` attestation
 > ledger (SDD change `rtb-storage-migration-attestation`); change
 > `campaign-tick-data-pinning` added **020** (`campaign_tick_datasets`);
-> and three append-only rounds added **021** (`INSERT OR REPLACE` bypass
+> and four append-only rounds added **021** (`INSERT OR REPLACE` bypass
 > guards on four write-once tables), **022** (the rowid conflict target
-> those guards missed) and **023** (`deals` append-only) — each with its
+> those guards missed), **023** (`deals` append-only) and **024**
+> (`baselines` constrained to the demote transition, discharging the
+> exclusion 021-023 all carried) — each with its
 > own SDD change folder and `test_storage_schema_migration_0NN.py`. The
 > hardening ones are fix branches (not full SDD changes), so they have NO
 > folder under
@@ -938,9 +952,10 @@ silently compare measurements taken against two different worlds.
 | **020** | 19→20 | SDD change `campaign-tick-data-pinning` | New STRICT write-once table `campaign_tick_datasets(id, campaign_id, symbol, snapshot_json, snapshot_sha256, recorded_at_utc, UNIQUE(campaign_id, symbol))` + its `no_update`/`no_delete`/`one_per_campaign_symbol` triggers — the identical write-once-per-campaign shape migration 013's `campaign_robustness_configs` already established, keyed on `(campaign_id, symbol)` instead of `campaign_id` alone because a campaign's own symbol is a per-candidate value. `CREATE`-only: migration 019's additivity guard (`_canonical_schema_sha256_after()`) forbids any migration whose DDL supersedes an existing `sqlite_master` row, so `ALTER TABLE campaigns ADD COLUMN ...` was never an available shape here. |
 | **021** | 20→21 | SDD change `storage-write-once-replace-guard` | 4 `*_no_reinsert_existing` triggers on `schema_migrations`, `backtests`, `strategies`, `transition_log`. Closes the `INSERT OR REPLACE` bypass: REPLACE is DELETE + INSERT, and with `recursive_triggers` OFF — SQLite's DEFAULT, i.e. every connection this codebase did not open — the internal conflict-resolution DELETE fires no `BEFORE DELETE` trigger, so `*_no_update`/`*_no_delete` alone never saw the overwrite. A `BEFORE INSERT ... WHEN EXISTS` guard fires while the old row is still present and is therefore independent of the PRAGMA. Deliberately left `deals`/`baselines` alone and PINNED that omission in a test whose docstring said deciding otherwise later had to edit it — which is exactly what 023 did. |
 | **022** | 21→22 | SDD change `storage-rowid-reinsert-guards` | 8 `*_no_reinsert_rowid` triggers (`approved_packages`, `campaign_robustness_configs`, `campaign_tick_datasets`, `monte_carlo_results`, `oos_results`, `optimization_results`, `sensitivity_results`, `walk_forward_results`). REPLACE overwrites on ANY uniqueness conflict, so 021's domain-key guards still admitted a rowid-collision REPLACE. Note the rowid alias is not always named `id` — `schema_migrations`' is `version` — so the test derives the column from the DDL (`<col> INTEGER PRIMARY KEY`) and FAILS LOUDLY on a table it cannot read, rather than skipping it. |
-| **023** | 22→23 | SDD change `storage-deals-append-only` | 3 triggers making `deals` append-only: `deals_no_update`, `deals_no_delete`, and `deals_no_reinsert_existing` covering BOTH conflict targets in one `WHEN EXISTS` (the rowid alias `id` and the `UNIQUE (backtest_id, seq)`). Motivation, stated precisely because an earlier draft of the migration got it wrong: `audit_results.deals_sha256` does **not** hash this table — it hashes the live MT5 audit window. Stored deals matter because they are RECOMPUTED into decision evidence on both systems, every time (`compare_run_to_active_baseline` for System B; `campaign.montecarlo_gate` and `orchestrator.driver` → `extract_pnl_series` for System A), so one altered row silently moves a reference future verdicts are measured against. `baselines` stays unconstrained — not because it is safe (the active row decides which backtest gets recomputed, and `compute_audit_hash()` reads `Baseline.backtest_id` from it) but because the SHAPE does not fit: `BaselineRepository.approve()` legitimately runs `UPDATE baselines SET approved = 0`. A column-scoped guard is an open follow-up. |
+| **023** | 22→23 | SDD change `storage-deals-append-only` | 3 triggers making `deals` append-only: `deals_no_update`, `deals_no_delete`, and `deals_no_reinsert_existing` covering BOTH conflict targets in one `WHEN EXISTS` (the rowid alias `id` and the `UNIQUE (backtest_id, seq)`). Motivation, stated precisely because an earlier draft of the migration got it wrong: `audit_results.deals_sha256` does **not** hash this table — it hashes the live MT5 audit window. Stored deals matter because they are RECOMPUTED into decision evidence on both systems, every time (`compare_run_to_active_baseline` for System B; `campaign.montecarlo_gate` and `orchestrator.driver` → `extract_pnl_series` for System A), so one altered row silently moves a reference future verdicts are measured against. `baselines` stays unconstrained — not because it is safe (the active row decides which backtest gets recomputed, and `compute_audit_hash()` reads `Baseline.backtest_id` from it) but because the SHAPE does not fit: `BaselineRepository.approve()` legitimately runs `UPDATE baselines SET approved = 0`. A column-scoped guard is an open follow-up — **closed by 024 below**; this cell describes 023's scope at the time, not the current schema. |
+| **024** | 23→24 | SDD change `storage-baselines-column-scoped-guard` | 3 triggers constraining `baselines`, discharging the exclusion 021, 022 and 023 all carried. What resolved it was MEASURING the sanctioned surface instead of assuming it unbounded: across production and tests there is exactly ONE sanctioned `UPDATE baselines` and ZERO sanctioned deletes, and promotion is always a fresh INSERT — so the entire legitimate surface is a single transition. `baselines_update_only_demotes` permits exactly `approved` 1 → 0 with `id`, `strategy_id`, `backtest_id`, `analytics_json` and `created_at_utc` all unchanged; `baselines_no_delete` refuses every DELETE; `baselines_no_reinsert_existing` covers BOTH conflict targets — the rowid alias `id` and the PARTIAL unique index `(strategy_id) WHERE approved = 1`, whose arm must test BOTH sides' `approved` because an INACTIVE append under an already-active lineage is legitimate. `analytics_json` is frozen even though no verdict reads it (the comparison recomputes from `deals`), precisely so a mutable column that LOOKS like stored evidence cannot invite the belief that tampering is detectable against it — the mistake 023's own first draft made. Two measured details: a NULL reaching the demote clause is refused by the column's `NOT NULL`, not by the trigger (`NOT NULL` constrains what may be STORED, not what `NEW.*` holds in a BEFORE trigger), pinned by `test_a_null_is_refused_by_the_column_not_the_trigger`; and the `NEW.id > 0` qualifier on the re-insert arm is load-bearing — see the planted-rowid note below. No table now carries a standing exclusion from this scope. |
 
-> **Two facts from the 021-023 rounds, both measured rather than
+> **Two facts from the 021-024 rounds, both measured rather than
 > inferred.** An FK `ON DELETE CASCADE` **does** fire the child's
 > `BEFORE DELETE` trigger with `recursive_triggers` OFF (SQLite 3.50.4)
 > — the OPPOSITE of `REPLACE`'s implicit delete above, so reasoning by
@@ -1001,6 +1016,60 @@ dataset — whatever it observes becomes canonical purely because it
 arrived first. Both are closed only by a future campaign-creation-time
 declared terminal source, which does not exist yet.
 
+### The planted-rowid block — DETECTED, deliberately not fixed  ✅
+
+Tracked as SDD change `storage-nonpositive-rowid-detection`, module
+`rtb.storage.rowid_audit`. The `*_no_reinsert_*` guards added by
+migrations 011, 012, 021, 022 and 023 each carry an arm shaped
+`WHERE <rowid alias> = NEW.<rowid alias>`, which is what stops an
+`INSERT OR REPLACE` from overwriting a committed row by re-supplying its
+rowid. It has a side effect its authors did not intend.
+
+When an `INSERT` OMITS the rowid alias — which every production writer in
+this codebase does — `NEW.<alias>` inside a `BEFORE INSERT` trigger is
+neither NULL nor the rowid the row will eventually receive: SQLite 3.50.4
+reports **-1**, a placeholder for "unassigned". Probed, not asserted
+(`test_storage_rowid_audit.py` measures it and explains what changed if
+it ever stops holding). So on every sanctioned insert that arm evaluates
+`<alias> = -1`; normally nothing matches, but SQLite permits negative
+rowids, so a SINGLE deliberately planted row makes the guard refuse every
+subsequent legitimate insert — permanently, for the whole table. Seven
+tables were reproduced vulnerable (`backtests`,
+`campaign_robustness_configs`, `campaign_tick_datasets`, `campaigns`,
+`deals`, `strategies`, `transition_log`); eleven others could not be
+demonstrated only because the probe could not satisfy their state
+preconditions, which is recorded as such and is NOT evidence they are
+safe.
+
+**Why an audit and not a fix, and why that is the honest trade.** No code
+path here can reach the state on its own — no production `INSERT` under
+`backend/src/rtb` names a rowid column, and SQLite's own assignment is
+always positive — so reaching it requires a deliberate raw-connection
+write by exactly the adversary the guards exist to resist. Correcting the
+arms means DROP + CREATE TRIGGER on objects an earlier migration created,
+the DDL shape migration 019's `_canonical_schema_sha256_after()`
+deliberately refuses with `UnsupportedMigrationShapeError`. Extending
+that helper is a change to the attestation engine every other storage
+guarantee rests on, and is not justified by a condition nothing can
+currently produce. It is best bundled with the first migration that
+genuinely needs the superseding shape (recorded as the change's own
+follow-up 5.1).
+
+What IS justified is making the condition DIAGNOSABLE:
+`audit_non_positive_rowids(conn)` is read-only (`SELECT` only, no
+transaction, no mutation), never called from `db.connect()` — mirroring
+`rtb.storage.attestation`'s discipline — and derives the affected set
+from the LIVE schema rather than a hand-written list, so a corrected
+guard drops out on its own and a new table with the vulnerable shape is
+picked up with no edit. Migration 024's `baselines_no_reinsert_existing`
+already writes the arm as `(NEW.id > 0 AND id = NEW.id)` and is reported
+`immune` — proven by planting a rowid and showing legitimate inserts
+still succeed, a measured property rather than a label. A single
+uncheckable table yields `incomplete`, never `clean`. Without this, the
+symptom is "ingestion suddenly refuses every write and the message says
+the row already exists", which reads as data corruption and sends you
+looking in the wrong place.
+
 ## RTB-Flow — generation front (`IDEA -> GENERATED`)  ✅
 
 Tracked as SDD change `rtb-flow-generation-front` (package `rtb.flow` +
@@ -1014,7 +1083,8 @@ machine (a separate generation lifecycle, never new candidate states), and
 the single-factory permission model. **Codegen = Model A:** Claude Code (a
 `research`-mode MCP client) drives the granular tools; this codebase builds
 the server side, unit-tested with fakes, with the real MetaEditor/backtest
-steps gated `@real_terminal` (unexecuted). Each slice cleared a full
+steps gated `@real_terminal` (unexecuted when the slices landed; executed
+green on 2026-07-29 — see "Standing follow-ups"). Each slice cleared a full
 **Judgment Day (2 blind judges) + 4R** with bounded fix rounds to green.
 
 | Slice | Scope | Status |
@@ -1122,9 +1192,303 @@ capabilities NON-TRADE + `research`-only (`audit_readonly` untouched),
 the closed-bar indicator-condition subset (stateful/multi-timeframe/
 `iCustom` logic falls back to structural + smoke coverage); generation is
 Claude-Code-ASSISTED, not lights-out; RTB-Flow's own MetaEditor/backtest
-E2E is gated and unexecuted, like the rest of the real-terminal paths.
+E2E is gated, like the rest of the real-terminal paths — it was also
+unexecuted when this was written, and ran green on 2026-07-29 (change
+`rtb-flow-live-evidence-attribution`, see "Standing follow-ups"). Gated
+is the standing limit; unexecuted was not.
 
-### Standing follow-ups (all phases)
+## The production path, walked end to end (2026-07-30)  ✅
+
+Everything above is a phase or a hardening round. This section is
+different in kind: it records what happened the first time the whole
+`IDEA -> APPROVED_FOR_DEMO` path was actually driven. The first two
+entries share one shape exactly — two halves of the system, each
+individually well tested, had never been exercised TOGETHER on the real
+production path — and 4122 green tests plus the gated real-terminal tests
+missed BOTH. The later entries are the gaps that walking the path then
+made visible.
+
+**The class, and the test that closes it.**
+`backend/tests/test_production_path_integration.py` composes the real
+server through `_bootstrap()` and drives every registered research tool
+through `RtbMcpServer.dispatch()` — never the `rtb.flow.*` functions
+behind them — with the real static checker and real semantic evaluator
+passing honestly, then takes the candidate it ACTUALLY minted, from the
+same database and workspace, and drives it through the real orchestrator
+to `APPROVED_FOR_DEMO`. Fakes are confined to the external boundaries
+(the MT5 API, the three flow adapters, `TesterDeps`, artifact staging).
+Three composition invariants carry the class rather than the instances:
+every registered research tool must be dispatchable end to end
+(`set(results) == server.tool_names`, so the declaration-only
+`compile`/`backtest`/`optimize` are asserted, not excluded); research
+bootstrap must open no MT5 session; and a candidate minted by the
+production writer must satisfy the approval gate's precondition at MINT
+time rather than nine states later. Both of the composition defects — the
+next two subsections — were REINTRODUCED to confirm the test detects
+them. Restoring the NULL lineage alone is not an honest control, because
+the writer's own post-write assertion fires first, so that one was also
+run with the assertion disabled and the NULL allowed to genuinely reach
+the gate.
+
+### `APPROVED_FOR_DEMO` was structurally unreachable for every minted candidate
+
+`mint_generated_candidate()` — the only sanctioned production candidate
+writer — passed `lineage_strategy_id=None`. `freeze_approved_package()`
+refuses NULL. And the column sits inside migration 002's
+`candidates_freeze_after_campaign_oos`, so it can never be backfilled
+(measured, not assumed: an UPDATE on a `MONTE_CARLO_PASSED` candidate is
+refused with "campaign OOS closed: candidate logic is immutable").
+Reaching that wall necessarily SPENDS the campaign's write-once,
+one-per-campaign out-of-sample look, so every attempt irreversibly burned
+a campaign's only OOS evaluation on a candidate that could never be
+approved, with no recovery inside that campaign. Observed end to end: a
+candidate cleared all nine states, every robustness gate passing, and
+died at the approval gate.
+
+Closed by change `flow-minting-lineage-strategy-id`: write
+`lineage_strategy_id = design.strategy_id` at INSERT. It invents nothing
+— the launcher already derives the strategy identity from the SAME
+`design_json["strategy_id"]` (design decision D4, chosen so the identity
+could not desync from the row), so the value the gate demands at step 9
+is already fixed at step 1, and writing it at INSERT keeps the documented
+immutability guarantee intact. A post-write assertion inside the same
+transaction verifies persistence fidelity ONLY — explicitly not
+provenance, since no `strategies` row need exist at mint time — and
+raises `RuntimeError`, this module's fail-loud bucket, rather than
+`MintingError`, whose subclasses all document caller-input refusals with
+no mutation.
+
+**This WAKES a dormant control.** Migration 014's
+`oos_results_backtest_matches_candidate_lineage` provenance trigger is
+NULL-safe, so with every production candidate carrying a NULL lineage it
+had never fired. Both directions are now tested through real drives
+rather than inferred: the healthy path still records its OOS row, and a
+mismatched backtest is still refused with the campaign's OOS look left
+unspent.
+
+Rejected alternatives, recorded so they are not re-proposed: making the
+column mutable (breaks the immutability guarantee, needs a migration) and
+letting the gate accept NULL (deletes a provenance control). The second
+is pinned by a discrimination test, so it cannot be silently adopted
+later.
+
+### Research-mode MCP cold-started the terminal its own tools then refused
+
+`python -m rtb.mcp` connected the MT5 IPC session at bootstrap for every
+mode. `MT5Connection.connect()` calls `mt5.initialize(path=...)`, which
+cold-starts `terminal64.exe`, and `disconnect()` never releases it
+(measured: the PID survives disconnect + 15s). The tester launch guard
+tracks only PIDs its own `SubprocessRunner.run()` spawned, so a terminal
+started inside the MetaTrader5 C extension is correctly FOREIGN and
+`run_backtest` refuses fail-closed. The server therefore refused its own
+tools: `run_smoke` and `run_semantic` could never succeed, and because
+`freeze_and_mint` re-runs the semantic stage authoritatively, it could
+never mint. The whole authoring-to-mint path was unreachable, and the
+orphaned terminal then blocked `python -m rtb.orchestrator` as well.
+
+Why the gated live tests never caught it: they build `make_real_smoke_fn`
+in-process and never start `python -m rtb.mcp`, so no IPC session ever
+exists; the launcher tests inject a fake MT5 API. Neither side was wrong
+on its own.
+
+Research mode no longer connects at bootstrap (launcher Decision 8). The
+three read handlers call a new idempotent
+`MT5Connection.ensure_connected()`, so they behave identically in both
+modes, and `audit_readonly` keeps its eager connect where the read tools
+are the entire surface. The launch guard is deliberately NOT touched:
+registering the MT5-launched PID as our own would make the guard wait for
+a process that never exits, turning a fast refusal into a timeout.
+Verified end to end after the change: `run_smoke` 496 trades,
+`run_semantic` VERIFIED over 12191 records, `freeze_and_mint` minted, and
+zero research terminals left running.
+
+Two residuals are disclosed rather than claimed closed. A read tool
+invoked in research mode still attaches a session and re-creates the
+collision — now caller-initiated, warned at the moment it happens, and
+diagnosable instead of unconditional. And the `initialize()`-failure half
+of the old startup refusal is deliberately not preserved for research,
+because checking it means connecting, which is the defect; it now
+surfaces at the first read-tool call. The uninstalled-terminal half IS
+preserved, through a message builder shared with `connection.py` so the
+two cannot drift.
+
+### The design-iteration evidence window is now bound to a campaign
+
+`python -m rtb.mcp` took its evidence window from free
+`--from-date`/`--to-date` flags and never read a campaign at all —
+grepping the launcher for `oos_start_utc` returned nothing. Nothing
+stopped an operator pointing the design-iteration loop at the campaign's
+own out-of-sample period, so every `run_smoke`/`run_semantic` iteration
+could show OOS behaviour to whoever was authoring the strategy, before
+the campaign's single sanctioned look was ever spent. **The write-once
+OOS lock protects the `oos_results` ROW; it says nothing about the
+information reaching the author.**
+
+Research mode now REQUIRES `--campaign-id`, resolves that campaign over a
+read-only connection, and refuses at startup when the window overlaps
+`[oos_start_utc, oos_end_utc]`. Disjointness is required; containment in
+the in-sample period is NOT — a window entirely before `train_start` or
+after `oos_end` leaks nothing about the OOS verdict, and refusing it
+would be an outage rather than caution. The closed interval matches
+exactly the days the sanctioned OOS backtest scores, so neither boundary
+is leaky or over-strict. `audit_readonly` REFUSES `--campaign-id`.
+
+A window guard alone would have been worth little, because the campaign a
+tool call writes into is still a per-call argument. The resolved
+campaign's two immutable identity values therefore travel into both
+contexts — an integer row id and a public text id, so both are carried —
+and only those two scalars travel, never the `Campaign` row, because
+`state` is mutable and a stale snapshot must be structurally unreachable.
+
+The residual that change disclosed is now also closed: the
+iteration-loop tools were keyed by `design_id` ALONE, so a server bound
+to campaign A, with a window lawfully disjoint from A's OOS period but
+overlapping campaign B's, could still author and run diagnostic backtests
+over a design registered under B. Every tool that reaches a design's
+workspace — `list`/`read`/`write_project_file`, `compile_project`,
+`run_static_checks`, `run_smoke`, `run_semantic`, plus `freeze_and_mint`
+— now refuses a design whose own `strategy_designs.campaign_id` is not
+the bound campaign's row id. No tool's input contract widened: the
+comparison is SERVER-SIDE, from a row that already carries its campaign.
+`freeze_and_mint` needed it too even though minting already refuses a
+campaign mismatch, because the flow layer spends a fresh diagnostic
+backtest BEFORE that check fires — the leak there is the backtest, not
+the mint, and an argument-level check cannot see it.
+`check_prior_attempts` stays out of scope deliberately: it is keyed by
+structural fingerprint, documented as spanning every campaign on purpose,
+takes a design payload rather than a `design_id`, and reaches no
+workspace.
+
+Two fall-throughs are deliberate, so a design that does not exist keeps
+its own error rather than being masked as a binding error — the same
+masking defect a later round fixed for missing arguments, where the
+binding check ran before the delegated call evaluated required
+arguments and reported the wrong problem first. Presence is now checked
+first through a helper raising a plain `KeyError`, reusing the existing
+missing-argument route; nothing refused before is accepted now, only
+which refusal is reported changed.
+
+### Declaring the robustness config at campaign creation
+
+The config was pinned write-once by whichever candidate happened to drive
+FIRST, inside `run_candidate_pipeline()`. Nobody declared it and nobody
+was told it had happened; it simply became canonical because a drive
+started. When a grid turned out to sit in a losing neighbourhood there
+was no recovery but to abandon the campaign, re-register the design under
+a new `design_id` (the old one is burned at `GENERATED`) and re-mint.
+
+`CampaignRepository.create()` now accepts an optional
+`robustness_config` and writes both rows in one transaction. **No schema
+change** — the table already has `UNIQUE(campaign_id)` and write-once
+triggers, so this is the same INSERT at an explicit moment. Campaigns
+created without one still bind on first drive, unchanged. `POST
+/campaigns` gives `CampaignRepository.create()` its first PRODUCTION
+caller; every campaign route was a GET, so campaigns had been created
+only by out-of-band SQL.
+
+Be clear about what this does NOT buy, because the non-goal is
+unchanged: write-once is still write-once, and a badly chosen grid still
+costs the campaign (`docs/NON-GOALS.md` entry 6). That is deliberate — a
+mid-campaign threshold swap is exactly the integrity problem the rule
+exists to prevent. What changes is that the operator chooses knowingly,
+up front, instead of discovering afterwards that a pin happened.
+
+Two things the change had to solve that were not obvious. `rtb.api` may
+not load `rtb.tester` (spec `terminal-permissions`, pinned by a
+fresh-subprocess test); rather than hide a deferred import inside the
+handler — which passes that test while defeating its intent — the two
+canonicalizers moved to the dependency-free `rtb.serialization` leaf and
+the three engine packages gained PEP-562 lazy runner re-exports. And the
+canonical config identity is a JSON STRING, so `0` and `0.0` are
+different bytes: request models use `StrictInt|StrictFloat`, otherwise a
+campaign declared through the API would not canonicalize identically to
+the same config in a `--config` file and its own first drive would be
+refused against its own declaration. Judgment Day found a CRITICAL,
+reproduced before fixing: a JSON `null` in any `monte_carlo` numeric
+field returned an unhandled 500 rather than the documented 422 —
+`MonteCarloConfig` compared without checking type, unlike its three
+siblings, so `None` reached `None <= 0`, and `TypeError` is converted by
+neither pydantic nor FastAPI.
+
+### A losing verdict is no longer reported as missing evidence
+
+`NoSelectablePointError` conflated four causes that are not the same kind
+of statement. "Every point failed to make money" is a VERDICT — the
+factory did its job and the candidate did not earn selection. "Degenerate
+drawdown", "insufficient trades" and "non-finite score" are genuinely
+inconclusive. Observed live: three different strategies each ran a full
+real optimization grid and stopped as INCONCLUSIVE at exit 4, leaving the
+candidate at `BACKTESTED`; under unattended operation, definitively
+unselectable candidates therefore accumulate in a non-terminal state.
+
+The per-point exclusion REASON is genuinely unavailable at the raise site
+(`Objective` returns `float | None`, and `None` carries no reason), so no
+such signal was invented. The verdict is re-derived from the raw
+per-point METRICS, which are present, by ONE shared predicate used by
+both the raise site and the writer that persists the rejection. The
+trades floor in that predicate is load-bearing rather than decorative: a
+zero-trade point reports `net_profit == 0.0`, which satisfies `<= 0`, so
+without it a grid that never traded would read as a unanimous failure. A
+MIXED grid stays INCONCLUSIVE — claiming a verdict you do not have is the
+worse error. Wording matters here and both judges flagged it: the
+comparison is `net_profit <= 0`, so an exactly-breakeven grid qualifies;
+the prose says "failed to make money", never "lost money".
+
+`AllPointsUnprofitableError` subclasses `NoSelectablePointError` so every
+existing catcher keeps working, and is deliberately NOT added to
+`NONRETRYABLE_INCONCLUSIVE` — a redundant entry there would be a silent
+no-op. What routes it is the step catching it before the retry wrapper;
+the inherited match stays as the fail-closed backstop. No state and no
+edge were invented: `BACKTESTED -> CANDIDATE_REJECTED` already existed.
+
+### Every MCP tool payload carries a uniform `ok` discriminator
+
+Across the research-mode tool surface `status` carried five unrelated
+vocabularies — `"error"`, `"ok"`/`"ok_false"`, the DOMAIN STATE
+`"DRAFTED"`, `"minted"`/`"rejected"`, and `"not_implemented"` — while
+seven tools omitted it entirely. A consumer testing `status == "ok"`
+reads `register_strategy_design`'s SUCCESSFUL `"DRAFTED"` as a failure.
+
+Note what this is and is not: `"error"` is a reliable failure marker, so
+no failure was ever readable as a success. It is a consumer trap, not a
+correctness defect, and the fix is correspondingly conservative —
+strictly additive, every existing `status` value preserved verbatim.
+`ok` is stamped at the three `_text_result()` functions, which a
+source-scan test pins as the only `types.TextContent` construction sites
+in the package, so a future tool cannot forget it. The readings a
+consumer must not have to guess are stated in the tool descriptions
+themselves: `freeze_and_mint`'s `"rejected"` is `ok: false`, because
+nothing was minted; a diagnostic reporter returning a NEGATIVE verdict is
+`ok: true`, because producing a verdict is what those tools exist to do —
+if `ok` restated per-tool verdicts it would stop being uniform. An
+unknown status is `false`, the fail-closed direction for a success
+discriminator; an absent status is `true`, resting on the verified
+invariant that every failure path emits `status: "error"`.
+
+### `write_project_file` takes a bare filename
+
+`write_project_file(relpath="Experts/<strategy_id>.mq5")` returned a
+success payload with a byte count and landed the bytes at
+`<design_root>/Experts/Experts/<strategy_id>.mq5` — a location no other
+tool reads. The next pipeline step then raised
+`SourceArtifactMissingError ... write_project_file must run first`,
+blaming the caller for a tool that had just reported success. Every guard
+passed honestly: write resolves `relpath` under `design_root/Experts`
+while `list_project_files`/`read_project_file` resolve under
+`design_root`, so the doubled prefix is genuinely contained, genuinely
+`.mq5`, and `mkdir(parents=True)` created the nested directory. That base
+asymmetry means the very string `list_project_files` hands back cannot be
+fed to `write_project_file`.
+
+Step 4b now refuses any relpath carrying a directory component — this
+module's own already-stated invariant, since a generated project is one
+single statically-analysed translation unit and a subdirectory has no
+legitimate use. Both path flavours are consulted, so a Windows backslash
+form cannot slip through, and the MCP tool description and its `relpath`
+schema now state the bare-filename rule, since that schema is what the
+Model-A caller actually reads.
+
+## Standing follow-ups (all phases)
 
 - The `compile`/`backtest`/`optimize` MCP tools are **decided, not
   pending** — declaration-only by design, with the real engines reached
@@ -1191,7 +1555,9 @@ E2E is gated and unexecuted, like the rest of the real-terminal paths.
   `run_candidate_pipeline()` chain, and the System B account read.
 
   **All eight now run GREEN (2026-07-29)**, change
-  `live-optimization-axis-probe`. RTB-Flow's two closed on 2026-07-29
+  `live-optimization-axis-probe`. `pytest -m "mt5live or real_terminal"`
+  selects exactly those 8; the environment-variable recipe that runs them
+  is in `CLAUDE.md`, "The gated E2E backlog is closed". RTB-Flow's two closed on 2026-07-29
   (see the entry below); the last one,
   `test_run_optimization_against_a_real_research_terminal`, closed here.
   Its opt-in gate had been fixed above, so it no longer failed — but it
@@ -1281,9 +1647,18 @@ E2E is gated and unexecuted, like the rest of the real-terminal paths.
   outcome (audit finding F8). Its semantic assertion is now `VERIFIED`
   exactly.
 
-  **Remaining:** hedging classification against simultaneously-opposing
-  positions needs an EA that holds both legs at once (the account
-  requirement is met — see Phase 2's note).
+  **Remaining, and it is the ONLY program-level gap left.** Hedging
+  classification in `rtb.analytics.pairing` still has no real hedged
+  data. Note precisely what is and is not blocking, because the account
+  half was already cleared (Phase 2's note) and it is easy to re-blame:
+  the demo account IS hedging (`margin_mode = 2`, confirmed live via
+  `detect_account_mode()`) but has ZERO trades — its entire ten-year
+  history is a single opening-balance credit. So the pairing logic's
+  opposing-position coverage is fake-only. This is NOT a gated test
+  waiting on an environment variable; closing it needs a HUMAN to open
+  simultaneously-opposing positions, because this codebase structurally
+  has no trade capability and never will. That is the safety invariant
+  working as designed, not an obstacle to route around.
 - **Backtest report detection is not restart-safe — BOTH HALVES NOW
   CLOSED.** The original entry (found 2026-07-27) described one bug with
   two independent fixes and, until 2026-07-29, still read as though
