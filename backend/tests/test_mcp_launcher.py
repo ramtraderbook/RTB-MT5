@@ -1599,6 +1599,44 @@ class TestCampaignBoundEvidenceWindow:
         with pytest.raises(SystemExit, match="--from-date"):
             mcp_main._bootstrap(argv, mt5_api_factory=lambda: None)
 
+    def test_a_campaign_timestamp_that_is_not_utc_is_refused_not_skipped(
+        self, rtb_db_path: Path, tmp_path: Path
+    ) -> None:
+        """The overlap test cannot be run against an out-of-sample period
+        it cannot locate on the calendar, so `_validate_evidence_window_
+        or_exit` refuses rather than skipping the check -- skipping would
+        serve a window that has been compared against nothing.
+
+        The corrupt row is written by RAW SQL on purpose:
+        `CampaignRepository.create()` already refuses a non-UTC offset
+        (`InvalidCampaignWindowError`), so this launcher check is
+        defence-in-depth against a row that arrived some other way -- a
+        direct write, or a database predating that validation. Raw SQL is
+        the only way to reach it, and reaching it is the point; a
+        defence-in-depth guard that no test can enter is a guard nobody
+        knows still works.
+
+        Window chosen to be otherwise VALID (the default, disjoint from
+        the campaign's real out-of-sample period), so the refusal can only
+        be the timestamp one."""
+        conn = db.connect(rtb_db_path)
+        try:
+            conn.execute(
+                "UPDATE campaigns SET oos_start_utc = ? WHERE campaign_id = ?",
+                ("2021-06-01T00:00:00+05:00", _LAUNCHER_CAMPAIGN_ID),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        argv = _research_argv(
+            db_path=rtb_db_path, workspace_root=tmp_path / "should-never-exist"
+        )
+
+        with pytest.raises(SystemExit, match="cannot read as UTC"):
+            mcp_main._bootstrap(argv, mt5_api_factory=lambda: None)
+
+        assert not (tmp_path / "should-never-exist").exists()
+
     def test_unknown_campaign_is_refused_without_migrating_the_database(
         self, rtb_db_path: Path, tmp_path: Path
     ) -> None:

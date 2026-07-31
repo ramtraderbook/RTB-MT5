@@ -62,6 +62,22 @@ OWN `except` clause rather than riding an unrelated one -- see that
 module's docstring for why the startup window check is worth nothing
 without it.
 
+AND ALL FIVE HANDLERS enforce the other half of that binding (change
+`mcp-bind-iteration-tools`): the DESIGN named by `design_id` must itself
+be registered under the bound campaign
+(`rtb.mcp.campaign_binding.require_bound_design()`, resolved server-side
+from the design's own row -- no tool argument was widened). The four
+VERIFY tools carry no `campaign_id` at all, so this is the ONLY campaign
+check they can have, and without it an A-bound server could run
+`run_smoke`/`run_semantic` over a design registered under B and show B's
+out-of-sample behaviour to the iteration loop. `freeze_and_mint` gets it
+too, on top of its `campaign_id` argument check: that argument can be
+perfectly honest (naming A) while `design_id` names a B design, and
+`freeze_and_mint()` spends a fresh diagnostic backtest before
+`mint_generated_candidate()`'s own independent design-campaign check
+ever runs. All five refusals precede every compile, backtest and
+workspace read in the delegated path.
+
 Nothing in this module issues an MT5 trade-mutation call; the whole-tree
 structural source scan
 (`backend/tests/test_permissions.py::TestNoTradeCapabilityExists`)
@@ -91,7 +107,11 @@ from rtb.flow.verification import (
     verify_smoke,
     verify_static,
 )
-from rtb.mcp.campaign_binding import BoundCampaign, CampaignBindingError
+from rtb.mcp.campaign_binding import (
+    BoundCampaign,
+    CampaignBindingError,
+    require_bound_design,
+)
 from rtb.mcp.outcome import OK_CONTRACT_NOTE, with_ok
 from rtb.mcp.sqlite_errors import is_expected_sqlite_error
 from rtb.mt5client.connection import MT5Connection
@@ -135,9 +155,14 @@ class VerificationContext:
     `deps.diagnostic_backtest_fn` was validated against. REQUIRED rather
     than defaulted, for the same reason as `AuthoringContext.campaign`:
     an optional binding is a binding a future composition root can
-    silently forget, leaving the check present but inert. The four
-    VERIFY tools take no `campaign_id` argument at all, so nothing in
-    this field's presence changes their behaviour."""
+    silently forget, leaving the check present but inert.
+
+    The four VERIFY tools still take no `campaign_id` argument -- but as
+    of change `mcp-bind-iteration-tools` this field DOES govern them:
+    each resolves its `design_id`'s own stored campaign and refuses when
+    it is not this one. (That sentence used to read "nothing in this
+    field's presence changes their behaviour", which was true then and
+    is not now.)"""
 
     workspace: VerificationWorkspace
     deps: VerificationDeps
@@ -210,6 +235,19 @@ def _require_arguments(arguments: dict[str, object], names: tuple[str, ...]) -> 
             raise KeyError(name)
 
 
+def _require_bound_design(ctx: VerificationContext, design_id: object) -> None:
+    """Refuse a `design_id` whose own `strategy_designs` row belongs to a
+    campaign other than the one this server is bound to (change
+    `mcp-bind-iteration-tools`) -- see `rtb.mcp.campaign_binding.
+    require_bound_design()` for what it refuses, what it deliberately
+    lets fall through, and the out-of-sample residual it closes.
+
+    Mirrors `rtb.mcp.authoring._require_bound_design` exactly, duplicated
+    per module for the same reason `_text_result`/`_error_result`/
+    `_require_arguments` already are."""
+    require_bound_design(ctx.workspace.conn, ctx.campaign, design_id)
+
+
 def _map_database_error(handler: _VerificationToolHandler) -> _VerificationToolHandler:
     def wrapped(connection: MT5Connection, arguments: dict[str, object]) -> list[types.TextContent]:
         try:
@@ -234,9 +272,20 @@ def _make_compile_handler(ctx: VerificationContext) -> _VerificationToolHandler:
     ) -> list[types.TextContent]:
         del connection  # verify/mint handlers never touch the MT5 connection
         try:
+            # PRESENCE first, then the campaign binding, both BEFORE
+            # the delegated call. With a single required argument the
+            # presence check changes no outcome -- the binding check's
+            # own `arguments["design_id"]` would raise the same
+            # `KeyError` -- but it is spelled out so the ordering
+            # GUARANTEE is stated rather than left to hold by accident
+            # of there being only one key today.
+            _require_arguments(arguments, ("design_id",))
+            _require_bound_design(ctx, arguments["design_id"])
             result = verify_compile(ctx.workspace, ctx.deps, design_id=arguments["design_id"])
         except KeyError as exc:
             return _missing_argument_result(exc)
+        except CampaignBindingError as exc:
+            return _error_result(exc)
         except (FlowError, ValidationError) as exc:
             return _error_result(exc)
         except (OSError, UnicodeError, ValueError, TypeError, AttributeError) as exc:
@@ -252,9 +301,20 @@ def _make_static_handler(ctx: VerificationContext) -> _VerificationToolHandler:
     ) -> list[types.TextContent]:
         del connection
         try:
+            # PRESENCE first, then the campaign binding, both BEFORE
+            # the delegated call. With a single required argument the
+            # presence check changes no outcome -- the binding check's
+            # own `arguments["design_id"]` would raise the same
+            # `KeyError` -- but it is spelled out so the ordering
+            # GUARANTEE is stated rather than left to hold by accident
+            # of there being only one key today.
+            _require_arguments(arguments, ("design_id",))
+            _require_bound_design(ctx, arguments["design_id"])
             result = verify_static(ctx.workspace, design_id=arguments["design_id"])
         except KeyError as exc:
             return _missing_argument_result(exc)
+        except CampaignBindingError as exc:
+            return _error_result(exc)
         except (FlowError, ValidationError) as exc:
             return _error_result(exc)
         except (OSError, UnicodeError, ValueError, TypeError, AttributeError) as exc:
@@ -270,9 +330,20 @@ def _make_smoke_handler(ctx: VerificationContext) -> _VerificationToolHandler:
     ) -> list[types.TextContent]:
         del connection
         try:
+            # PRESENCE first, then the campaign binding, both BEFORE
+            # the delegated call. With a single required argument the
+            # presence check changes no outcome -- the binding check's
+            # own `arguments["design_id"]` would raise the same
+            # `KeyError` -- but it is spelled out so the ordering
+            # GUARANTEE is stated rather than left to hold by accident
+            # of there being only one key today.
+            _require_arguments(arguments, ("design_id",))
+            _require_bound_design(ctx, arguments["design_id"])
             result = verify_smoke(ctx.workspace, ctx.deps, design_id=arguments["design_id"])
         except KeyError as exc:
             return _missing_argument_result(exc)
+        except CampaignBindingError as exc:
+            return _error_result(exc)
         except (FlowError, ValidationError) as exc:
             return _error_result(exc)
         except (OSError, UnicodeError, ValueError, TypeError, AttributeError) as exc:
@@ -288,9 +359,20 @@ def _make_semantic_handler(ctx: VerificationContext) -> _VerificationToolHandler
     ) -> list[types.TextContent]:
         del connection
         try:
+            # PRESENCE first, then the campaign binding, both BEFORE
+            # the delegated call. With a single required argument the
+            # presence check changes no outcome -- the binding check's
+            # own `arguments["design_id"]` would raise the same
+            # `KeyError` -- but it is spelled out so the ordering
+            # GUARANTEE is stated rather than left to hold by accident
+            # of there being only one key today.
+            _require_arguments(arguments, ("design_id",))
+            _require_bound_design(ctx, arguments["design_id"])
             result = verify_semantic(ctx.workspace, ctx.deps, design_id=arguments["design_id"])
         except KeyError as exc:
             return _missing_argument_result(exc)
+        except CampaignBindingError as exc:
+            return _error_result(exc)
         except (FlowError, ValidationError) as exc:
             return _error_result(exc)
         except (OSError, UnicodeError, ValueError, TypeError, AttributeError) as exc:
@@ -326,10 +408,27 @@ def _make_freeze_and_mint_handler(ctx: VerificationContext) -> _VerificationTool
             # writes a `candidates` row through the sole sanctioned
             # writer. A mismatch caught afterwards would already have
             # spent the backtest and possibly minted into the wrong
-            # campaign. By this point the call is known to be
-            # structurally well formed, so a binding refusal here is a
-            # statement about the campaign and nothing else.
+            # campaign. By this point all required keys are PRESENT --
+            # that is all `_require_arguments()` establishes; a
+            # present-but-null or wrongly-typed value passes it
+            # untouched -- so a binding refusal here can no longer be
+            # standing in for an omitted argument.
             ctx.campaign.require_public_id(arguments["campaign_id"])
+            # And the DESIGN's own stored campaign, THIRD (change
+            # `mcp-bind-iteration-tools`). Not redundant with the
+            # argument check above, and not redundant with
+            # `mint_generated_candidate()`'s own independent
+            # design-campaign check either. `freeze_and_mint()` runs a
+            # FRESH diagnostic backtest -- over this server's evidence
+            # window -- and only then reaches the writer that refuses a
+            # cross-campaign design. So a design registered under B,
+            # named on an A-bound server (whose `campaign_id` argument
+            # correctly says A), still got B's design run against a
+            # window validated only against A's out-of-sample period,
+            # with the evidence returned in the rejection payload. The
+            # argument check cannot see that: the argument is honest.
+            # The refusal has to key on the design.
+            _require_bound_design(ctx, arguments["design_id"])
             result = freeze_and_mint(
                 ctx.workspace,
                 ctx.deps,
@@ -363,7 +462,9 @@ _COMPILE_TOOL = types.Tool(
         ".ex5 artifact (research compile computation). A compiler-rejected source returns "
         "status \"ok_false\" with ok:false and no artifact -- that is a diagnosis, not a "
         "tool fault. NON-TRADE: reads/compiles a "
-        "per-design workspace file, never a terminal/order-mutation surface."
+        "per-design workspace file, never a terminal/order-mutation surface. Refused for a "
+        "design registered under a campaign other than the one this server was launched "
+        "against (--campaign-id)."
         + OK_CONTRACT_NOTE
     ),
     inputSchema={
@@ -379,7 +480,8 @@ _STATIC_TOOL = types.Tool(
         "Run pure static analysis over a registered design's currently-authored entry/exit "
         "logic source (no terminal effect) -- returns findings as data, never raises for a "
         "failing source: a failing source is ok:true with passed:false, because reporting the "
-        "verdict IS this tool's job."
+        "verdict IS this tool's job. Refused for a design registered under a campaign "
+        "other than the one this server was launched against (--campaign-id)."
         + OK_CONTRACT_NOTE
     ),
     inputSchema={
@@ -395,7 +497,9 @@ _SMOKE_TOOL = types.Tool(
         "Run one sanity smoke backtest (research backtest computation) over a registered "
         "design's compiled artifact -- requires compile_project to have run first. "
         "Advisory triage, not a minting gate: a failing smoke run is ok:true with "
-        "passed:false, because reporting the verdict IS this tool's job."
+        "passed:false, because reporting the verdict IS this tool's job. Refused for a "
+        "design registered under a campaign other than the one this server was launched "
+        "against (--campaign-id) -- this run uses that campaign's evidence window."
         + OK_CONTRACT_NOTE
     ),
     inputSchema={
@@ -412,7 +516,9 @@ _SEMANTIC_TOOL = types.Tool(
         "design's compiled artifact and evaluate the observed entry/exit evidence against its "
         "declared acceptance examples -- requires compile_project to have run first. A "
         "REFUTED/inconclusive outcome is ok:true -- the run happened and produced a verdict; "
-        "read `outcome`, not `ok`, for the verdict itself."
+        "read `outcome`, not `ok`, for the verdict itself. Refused for a design registered "
+        "under a campaign other than the one this server was launched against "
+        "(--campaign-id) -- this run uses that campaign's evidence window."
         + OK_CONTRACT_NOTE
     ),
     inputSchema={
@@ -429,7 +535,8 @@ _FREEZE_AND_MINT_TOOL = types.Tool(
         "(a fresh static check plus a fresh diagnostic-mode research backtest -- never trusts "
         "a prior run_static_checks/run_semantic call), then mint a GENERATED candidate via the "
         "sole sanctioned candidate writer. campaign_id MUST be the campaign this server was "
-        "launched against (--campaign-id); any other campaign is refused. Any rejection mints "
+        "launched against (--campaign-id); any other campaign is refused, and so is a design_id "
+        "whose own registered campaign is a different one. Any rejection mints "
         "nothing and leaves the design DRAFTED (status \"rejected\", ok:false -- a refusal "
         "is not an error, but nothing was minted, so a caller must not proceed as if a "
         "candidate now exists). NON-TRADE: writes a candidates row via the "

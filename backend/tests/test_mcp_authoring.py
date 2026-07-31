@@ -23,7 +23,7 @@ import pytest
 
 import rtb.mcp.authoring as mcp_authoring_module
 from rtb.campaign.limits import CampaignUsage
-from rtb.flow.authoring import AuthoringWorkspace
+from rtb.flow.authoring import AuthoringWorkspace, register_strategy_design
 from rtb.flow.generation import DEFAULT_KERNEL_ROOT
 from rtb.flow.verification import VerificationDeps, VerificationWorkspace
 from rtb.mcp.authoring import AuthoringContext
@@ -126,11 +126,16 @@ def _make_campaign(conn: sqlite3.Connection, *, campaign_id: str = "camp_mcp_aut
 # The campaign every context in this module is BOUND to (change
 # `mcp-campaign-bound-window`): `register_strategy_design` now refuses a
 # `campaign_id` argument that does not name it. Two literals rather than
-# a value threaded from `_make_campaign()`, because every test here opens
-# a FRESH in-memory database and creates at most ONE campaign through
-# that helper -- so the row id is always 1 and the public id is always
-# its default. A test that ever creates a second campaign, or overrides
-# `campaign_id`, MUST pass its own `campaign=` rather than rely on this.
+# a value threaded from `_make_campaign()`, because every test here that
+# relies on this default creates the BOUND campaign FIRST through that
+# helper -- so its row id is always 1 and its public id is always this
+# default's, even for a test that goes on to create a SECOND campaign
+# afterward (see `TestDesignKeyedToolsRefuseAnotherCampaignsDesign.
+# _two_campaigns` below, which does exactly that while still relying on
+# this default). A test only needs its own `campaign=` when the campaign
+# it wants BOUND is not the first one this helper creates -- e.g. it
+# overrides `campaign_id` on that first call, or it wants a later-created
+# campaign to be the bound one.
 _BOUND_CAMPAIGN = BoundCampaign(row_id=1, public_id="camp_mcp_authoring")
 
 
@@ -1013,3 +1018,226 @@ class TestRegisterStrategyDesignCampaignBinding:
         assert payload["error"] == "MissingArgumentError"
         assert omitted in payload["message"]
         assert conn.execute("SELECT COUNT(*) FROM strategy_designs").fetchone()[0] == 0
+
+
+def _snapshot_tree(root: Path) -> dict[str, bytes]:
+    """Every file under `root`, path -> bytes. Used to prove a refused
+    tool call left the workspace BYTE-IDENTICAL, rather than only
+    checking the one file the call named -- a refusal that wrote
+    somewhere else would pass the narrower assertion."""
+    if not root.is_dir():
+        return {}
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
+def _register_directly(
+    conn: sqlite3.Connection, tmp_path: Path, *, design_id: str, campaign_row_id: int
+) -> None:
+    """Register a design through the PURE `rtb.flow.authoring` function,
+    bypassing the MCP tool.
+
+    Deliberately not `server.dispatch("register_strategy_design", ...)`:
+    that tool already refuses a `campaign_id` argument naming an unbound
+    campaign, so the very state these tests need -- a design registered
+    under ANOTHER campaign, reachable by `design_id` from this server --
+    cannot be produced through it. That is the point. The state is
+    reachable in reality (a second, B-bound server registered it, or the
+    same database is served by more than one launcher over time), and
+    the whole question is what the design-keyed tools do when they meet
+    it."""
+    workspace = AuthoringWorkspace(
+        conn=conn, workspace_root=tmp_path / "generation", kernel_root=DEFAULT_KERNEL_ROOT
+    )
+    register_strategy_design(
+        workspace,
+        design=_design_payload(design_id),
+        design_id=design_id,
+        campaign_id=campaign_row_id,
+        created_at_utc="2020-02-01T00:00:00Z",
+    )
+
+
+class TestDesignKeyedToolsRefuseAnotherCampaignsDesign:
+    """Change `mcp-bind-iteration-tools`: `list_project_files`/
+    `read_project_file`/`write_project_file` take no `campaign_id`
+    argument, so they resolve the DESIGN's own stored campaign
+    server-side and refuse when it is not the bound one.
+
+    This closes the residual `rtb.mcp.__main__`'s Decision 9 disclosed:
+    the launcher validates its evidence window against the BOUND
+    campaign's out-of-sample period only, so reaching a design that
+    belongs to a DIFFERENT campaign runs the iteration loop over a
+    window nothing has checked against THAT campaign's OOS.
+
+    Every test here creates TWO campaigns, so row id 1 is the bound one
+    and row id 2 is not -- the module-level `_BOUND_CAMPAIGN` comment's
+    "a test that ever creates a second campaign" caveat is exactly this
+    class, and it stays valid only because the bound campaign is still
+    created FIRST."""
+
+    def _two_campaigns(self, conn: sqlite3.Connection) -> int:
+        """The bound campaign first (row id 1, matching
+        `_BOUND_CAMPAIGN`), then a second one. Returns the SECOND
+        campaign's row id, asserted to differ from the bound one so a
+        future change to id allocation cannot make these tests pass
+        vacuously by binding both names to the same row."""
+        _make_campaign(conn)
+        other = _make_campaign(conn, campaign_id="camp_other")
+        assert other.id != _BOUND_CAMPAIGN.row_id
+        return other.id
+
+    def test_list_project_files_refuses_a_design_registered_under_another_campaign(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        other_id = self._two_campaigns(conn)
+        _register_directly(conn, tmp_path, design_id="other-camp-list", campaign_row_id=other_id)
+        server = _research_server(fake_mt5, conn, tmp_path, terminal_id="bind-list")
+
+        payload = _result_payload(
+            server.dispatch("list_project_files", {"design_id": "other-camp-list"})
+        )
+
+        assert payload["ok"] is False
+        assert payload["error"] == "CampaignBindingError"
+        assert "other-camp-list" in payload["message"]
+        assert _BOUND_CAMPAIGN.public_id in payload["message"]
+
+    def test_read_project_file_refuses_a_design_registered_under_another_campaign(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        other_id = self._two_campaigns(conn)
+        _register_directly(conn, tmp_path, design_id="other-camp-read", campaign_row_id=other_id)
+        server = _research_server(fake_mt5, conn, tmp_path, terminal_id="bind-read")
+
+        payload = _result_payload(
+            server.dispatch(
+                "read_project_file",
+                {"design_id": "other-camp-read", "relpath": "params.json"},
+            )
+        )
+
+        assert payload["ok"] is False
+        assert payload["error"] == "CampaignBindingError"
+
+    def test_write_project_file_refuses_before_the_workspace_is_touched(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """The refusal must precede the SIDE EFFECT, not merely accompany
+        it: `write_project_file` is the one write-capable tool in the
+        iteration loop, so a check that ran after the write would leave
+        authored source inside another campaign's design workspace.
+
+        Proven by comparing the WHOLE workspace tree byte-for-byte rather
+        than only the file the call named -- a refusal that still wrote
+        somewhere else would slip past the narrower assertion."""
+        other_id = self._two_campaigns(conn)
+        _register_directly(conn, tmp_path, design_id="other-camp-write", campaign_row_id=other_id)
+        design_root = tmp_path / "generation" / "other-camp-write"
+        before = _snapshot_tree(design_root)
+        assert before, "the design workspace must be scaffolded for this test to mean anything"
+        server = _research_server(fake_mt5, conn, tmp_path, terminal_id="bind-write")
+
+        payload = _result_payload(
+            server.dispatch(
+                "write_project_file",
+                {
+                    "design_id": "other-camp-write",
+                    "relpath": "other-camp-write.mq5",
+                    "content": "// injected by an A-bound server into a B design\n",
+                },
+            )
+        )
+
+        assert payload["ok"] is False
+        assert payload["error"] == "CampaignBindingError"
+        assert _snapshot_tree(design_root) == before
+
+    @pytest.mark.parametrize(
+        ("tool", "arguments"),
+        [
+            ("list_project_files", {}),
+            ("read_project_file", {"relpath": "params.json"}),
+            ("write_project_file", {"relpath": "bound-ok.mq5", "content": "// authored\n"}),
+        ],
+    )
+    def test_a_design_under_the_bound_campaign_is_unaffected(
+        self,
+        fake_mt5,
+        conn: sqlite3.Connection,
+        tmp_path: Path,
+        tool: str,
+        arguments: dict[str, object],
+    ) -> None:
+        """OVER-STRICTNESS WOULD BE THE REGRESSION HERE: a refusal that
+        also fired on the legitimate, correctly-bound design would take
+        the whole authoring loop offline. Parametrized over all three
+        tools so a fix cannot be right for only whichever one happened
+        to be tested."""
+        self._two_campaigns(conn)
+        _register_directly(
+            conn, tmp_path, design_id="bound-ok", campaign_row_id=_BOUND_CAMPAIGN.row_id
+        )
+        server = _research_server(fake_mt5, conn, tmp_path, terminal_id=f"bound-ok-{tool}")
+
+        payload = _result_payload(server.dispatch(tool, {"design_id": "bound-ok", **arguments}))
+
+        assert payload["ok"] is True, payload
+
+    @pytest.mark.parametrize(
+        ("tool", "arguments", "expected_error"),
+        [
+            ("list_project_files", {}, "ProjectFileNotFoundError"),
+            ("read_project_file", {"relpath": "params.json"}, "ProjectFileNotFoundError"),
+            (
+                "write_project_file",
+                {"relpath": "nope.mq5", "content": "// x\n"},
+                "WorkspacePathError",
+            ),
+        ],
+    )
+    def test_a_design_that_does_not_exist_still_reports_its_own_not_found_error(
+        self,
+        fake_mt5,
+        conn: sqlite3.Connection,
+        tmp_path: Path,
+        tool: str,
+        arguments: dict[str, object],
+        expected_error: str,
+    ) -> None:
+        """A `design_id` with no `strategy_designs` row has no stored
+        campaign to disagree with, so the new check must fall THROUGH and
+        leave each tool's own not-found refusal exactly as it was.
+        Relabelling it a binding failure would report a campaign
+        disagreement that does not exist and hide the real problem --
+        the same masking defect the missing-argument ordering fix already
+        had to close once."""
+        self._two_campaigns(conn)
+        server = _research_server(fake_mt5, conn, tmp_path, terminal_id=f"absent-{tool}")
+
+        payload = _result_payload(
+            server.dispatch(tool, {"design_id": "never-registered", **arguments})
+        )
+
+        assert payload["error"] == expected_error
+
+    def test_a_missing_argument_is_reported_even_when_the_design_is_another_campaigns(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """Same ordering guarantee the `campaign_id`-argument check
+        already owes: presence of every required key is established
+        BEFORE the binding refusal, so a call that is both malformed and
+        cross-campaign reports the more basic problem."""
+        other_id = self._two_campaigns(conn)
+        _register_directly(conn, tmp_path, design_id="other-camp-both", campaign_row_id=other_id)
+        server = _research_server(fake_mt5, conn, tmp_path, terminal_id="bind-both")
+
+        payload = _result_payload(
+            server.dispatch("read_project_file", {"design_id": "other-camp-both"})
+        )
+
+        assert payload["error"] == "MissingArgumentError"
+        assert "relpath" in payload["message"]

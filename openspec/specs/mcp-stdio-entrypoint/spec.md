@@ -153,8 +153,27 @@ name that same campaign, before the delegated call runs. The `Campaign`
 row itself MUST NOT be carried, so no handler can read a `state` that has
 changed under the running server.
 
-This is an AGREEMENT check between the launcher's flag and the tool's
-argument. It asserts nothing about whether the bound campaign is `ACTIVE`,
+Every tool keyed by `design_id` alone — `write_project_file`,
+`list_project_files`, `read_project_file`, `compile_project`,
+`run_static_checks`, `run_smoke`, `run_semantic`, and `freeze_and_mint` —
+MUST additionally refuse a design whose own `strategy_designs.campaign_id`
+is not the bound campaign's row id, before it reads that design's
+workspace or spends a compile or a backtest. The design's campaign MUST be
+resolved SERVER-SIDE from its stored row: no tool's input contract may be
+widened with a `campaign_id` argument for this, because the row already
+carries it. `freeze_and_mint` MUST apply this check in addition to its
+`campaign_id`-argument check, since that argument can name the bound
+campaign honestly while `design_id` names a design belonging elsewhere.
+
+A `design_id` with no `strategy_designs` row MUST keep producing the
+tool's own pre-existing not-found refusal, never a campaign-binding one.
+`check_prior_attempts` is OUT of scope: it is keyed by a design's
+structural fingerprint rather than a `design_id`, reaches no workspace,
+and is deliberately global anti-repetition memory across every campaign.
+
+This is an AGREEMENT check — between the launcher's flag and the tool's
+argument, and between the launcher's flag and the design's stored
+campaign. It asserts nothing about whether the bound campaign is `ACTIVE`,
 within its limits, or otherwise mintable — those checks already live
 downstream and are not duplicated here.
 
@@ -192,6 +211,25 @@ downstream and are not duplicated here.
 - WHEN a client calls `freeze_and_mint` with a `campaign_id` that is not the bound campaign's public text id
 - THEN the call is refused before any diagnostic backtest is spent
 - AND no `candidates` row is minted
+
+#### Scenario: a design-keyed tool refuses another campaign's design
+
+- GIVEN a `research` server bound to campaign A, and a design registered under campaign B in the same database
+- WHEN a client calls `write_project_file`, `list_project_files`, `read_project_file`, `compile_project`, `run_static_checks`, `run_smoke`, or `run_semantic` naming that design
+- THEN the call is refused with the same campaign-binding error the argument checks raise
+- AND no compile runs, no backtest is spent, and the design's workspace is left byte-identical
+
+#### Scenario: freeze_and_mint refuses another campaign's design under an honest campaign_id
+
+- GIVEN the same server, and `campaign_id` correctly naming campaign A
+- WHEN a client calls `freeze_and_mint` with a `design_id` registered under campaign B
+- THEN the call is refused before the fresh diagnostic backtest runs, rather than after it by the minting writer's own check
+
+#### Scenario: an unregistered design still reports not-found
+
+- GIVEN a `design_id` with no `strategy_designs` row
+- WHEN a client calls any design-keyed tool
+- THEN the tool's own pre-existing not-found refusal is returned, not a campaign-binding refusal
 
 ### Requirement: The Evidence Window May Not Overlap the Bound Campaign's Out-of-Sample Period
 
@@ -250,6 +288,13 @@ campaign's out-of-sample evaluation will also score.
 - GIVEN `--from-date` is after `--to-date`
 - WHEN the launcher validates the window
 - THEN it exits with a message naming `--from-date` and `--to-date`, before any overlap test is attempted
+
+#### Scenario: a campaign timestamp that cannot be read as UTC is refused
+
+- GIVEN a bound campaign whose `oos_start_utc` carries a non-UTC offset (reachable only by a write that bypasses `CampaignRepository.create()`, which refuses one)
+- WHEN the launcher validates an otherwise-disjoint evidence window
+- THEN it exits with a message naming the campaign, rather than skipping the overlap test
+- AND no `workspace_root` is created
 
 ### Requirement: The Campaign-Usage Seam Supplies Real Computed Usage
 

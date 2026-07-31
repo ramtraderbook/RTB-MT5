@@ -37,6 +37,17 @@ a clear "missing argument" `MissingArgumentError` result) and an
 despite the pure layer's own guards (e.g. a lone-surrogate `content`
 string failing UTF-8 encode).
 
+CAMPAIGN BINDING, in two places rather than one (change
+`mcp-bind-iteration-tools`). `register_strategy_design` checks the
+`campaign_id` ARGUMENT against `ctx.campaign` (change
+`mcp-campaign-bound-window`); `list_project_files`/`read_project_file`/
+`write_project_file` take no such argument, so they instead resolve the
+design's OWN stored campaign server-side and refuse when it is not the
+bound one (`rtb.mcp.campaign_binding.require_bound_design()`). Both
+refusals run before the delegated call, and both raise the SAME
+`CampaignBindingError` into the same explicit `except` clause. No input
+contract widened: the design row already carries its campaign.
+
 `write_project_file`'s `content` argument is caller-supplied runtime
 data -- entry/exit logic text an authoring session drafts for a
 candidate's own `Experts/*.mq5` file. Nothing in this module issues an
@@ -64,7 +75,7 @@ from rtb.flow.authoring import (
     write_project_file,
 )
 from rtb.flow.errors import FlowError
-from rtb.mcp.campaign_binding import BoundCampaign, CampaignBindingError
+from rtb.mcp.campaign_binding import BoundCampaign, CampaignBindingError, require_bound_design
 from rtb.mcp.outcome import OK_CONTRACT_NOTE, with_ok
 from rtb.mcp.sqlite_errors import is_expected_sqlite_error
 from rtb.mt5client.connection import MT5Connection
@@ -180,6 +191,20 @@ def _require_arguments(arguments: dict[str, object], names: tuple[str, ...]) -> 
             raise KeyError(name)
 
 
+def _require_bound_design(ctx: AuthoringContext, design_id: object) -> None:
+    """Refuse a `design_id` whose own `strategy_designs` row belongs to a
+    campaign other than the one this server is bound to (change
+    `mcp-bind-iteration-tools`) -- see `rtb.mcp.campaign_binding.
+    require_bound_design()` for what it refuses, what it deliberately
+    lets fall through, and the out-of-sample residual it closes.
+
+    A two-line local wrapper, not a direct call at each site, only so the
+    `ctx.workspace.conn` / `ctx.campaign` pair is spelled out once per
+    module -- the same reason `_text_result`/`_error_result` are helpers
+    here rather than inline expressions."""
+    require_bound_design(ctx.workspace.conn, ctx.campaign, design_id)
+
+
 def _map_database_error(handler: _AuthoringToolHandler) -> _AuthoringToolHandler:
     def wrapped(connection: MT5Connection, arguments: dict[str, object]) -> list[types.TextContent]:
         try:
@@ -207,9 +232,11 @@ def _make_register_handler(ctx: AuthoringContext) -> _AuthoringToolHandler:
             # runs -- `register_strategy_design()` scaffolds a workspace
             # on disk and drafts a write-once row, so a mismatch caught
             # after it would already have left both behind. By this point
-            # the call is known to be structurally well formed, so a
-            # binding refusal here is a statement about the campaign and
-            # nothing else.
+            # all required keys are PRESENT -- that is all
+            # `_require_arguments()` establishes; a present-but-null or
+            # wrongly-typed value passes it untouched -- so a binding
+            # refusal here can no longer be standing in for an omitted
+            # argument.
             ctx.campaign.require_row_id(arguments["campaign_id"])
             result = register_strategy_design(
                 ctx.workspace,
@@ -237,9 +264,20 @@ def _make_list_handler(ctx: AuthoringContext) -> _AuthoringToolHandler:
     ) -> list[types.TextContent]:
         del connection
         try:
+            # PRESENCE first. With a single required argument this
+            # changes no outcome -- the binding check's own
+            # `arguments["design_id"]` would raise the same `KeyError` --
+            # but it is spelled out anyway so the ordering GUARANTEE is
+            # stated rather than left to hold by accident of there being
+            # only one key today. The same reasoning `_require_arguments`
+            # itself carries.
+            _require_arguments(arguments, ("design_id",))
+            _require_bound_design(ctx, arguments["design_id"])
             result = list_project_files(ctx.workspace, design_id=arguments["design_id"])
         except KeyError as exc:
             return _missing_argument_result(exc)
+        except CampaignBindingError as exc:
+            return _error_result(exc)
         except FlowError as exc:
             return _error_result(exc)
         except (OSError, UnicodeError, ValueError, TypeError, AttributeError) as exc:
@@ -255,6 +293,11 @@ def _make_read_handler(ctx: AuthoringContext) -> _AuthoringToolHandler:
     ) -> list[types.TextContent]:
         del connection
         try:
+            # PRESENCE first, in the same order the delegated call's own
+            # kwargs read them, so a missing argument is never masked by
+            # the binding refusal below (see `_require_arguments`).
+            _require_arguments(arguments, ("design_id", "relpath"))
+            _require_bound_design(ctx, arguments["design_id"])
             result = read_project_file(
                 ctx.workspace,
                 design_id=arguments["design_id"],
@@ -262,6 +305,8 @@ def _make_read_handler(ctx: AuthoringContext) -> _AuthoringToolHandler:
             )
         except KeyError as exc:
             return _missing_argument_result(exc)
+        except CampaignBindingError as exc:
+            return _error_result(exc)
         except FlowError as exc:
             return _error_result(exc)
         except (OSError, UnicodeError, ValueError, TypeError, AttributeError) as exc:
@@ -277,6 +322,16 @@ def _make_write_handler(ctx: AuthoringContext) -> _AuthoringToolHandler:
     ) -> list[types.TextContent]:
         del connection
         try:
+            # PRESENCE first, in the same order the delegated call's own
+            # kwargs read them, so a missing argument is never masked by
+            # the binding refusal below (see `_require_arguments`).
+            _require_arguments(arguments, ("design_id", "relpath", "content"))
+            # Binding SECOND, but still before `write_project_file()`
+            # mutates anything -- this is the only WRITE-capable tool in
+            # the iteration loop, so a refusal caught afterwards would
+            # already have authored source into another campaign's
+            # design workspace.
+            _require_bound_design(ctx, arguments["design_id"])
             result = write_project_file(
                 ctx.workspace,
                 design_id=arguments["design_id"],
@@ -285,6 +340,8 @@ def _make_write_handler(ctx: AuthoringContext) -> _AuthoringToolHandler:
             )
         except KeyError as exc:
             return _missing_argument_result(exc)
+        except CampaignBindingError as exc:
+            return _error_result(exc)
         except FlowError as exc:
             return _error_result(exc)
         except (OSError, UnicodeError, ValueError, TypeError, AttributeError) as exc:
@@ -348,7 +405,9 @@ _LIST_TOOL = types.Tool(
     description=(
         "List every file (relative path) under a registered design's own authoring "
         "workspace -- read-only forensic inspection of the scaffolded kernel copy, "
-        "manifests, and any generated entry/exit logic sources."
+        "manifests, and any generated entry/exit logic sources. Refused for a design "
+        "registered under a campaign other than the one this server was launched "
+        "against (--campaign-id)."
         + OK_CONTRACT_NOTE
     ),
     inputSchema={
@@ -362,7 +421,9 @@ _READ_TOOL = types.Tool(
     name="read_project_file",
     description=(
         "Read one file's UTF-8 text from a registered design's own authoring workspace "
-        "(read-only), confined to that design's own directory."
+        "(read-only), confined to that design's own directory. Refused for a design "
+        "registered under a campaign other than the one this server was launched "
+        "against (--campaign-id)."
         + OK_CONTRACT_NOTE
     ),
     inputSchema={
@@ -386,7 +447,9 @@ _WRITE_TOOL = types.Tool(
         "one does not). Confined to the design's own write base by a realpath-"
         "containment sandbox -- can never escape into a sibling design's workspace or "
         "tamper the audited kernel copy under Include/. Only allowed while the design's "
-        "own record is still DRAFTED (not yet finalized)."
+        "own record is still DRAFTED (not yet finalized), and only for a design "
+        "registered under the campaign this server was launched against "
+        "(--campaign-id)."
         + OK_CONTRACT_NOTE
     ),
     inputSchema={

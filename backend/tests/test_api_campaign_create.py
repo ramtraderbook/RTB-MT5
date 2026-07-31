@@ -146,13 +146,30 @@ class TestCreateCampaignSuccess:
         `| None`-accepting when a client sends an explicit `null` rather
         than omitting the key (`exclude_unset=True` means those two are NOT
         the same request here). It means "this campaign declares no
-        risk-of-ruin ceiling", which is what
-        `rtb.campaign.montecarlo_gate` reads as "do not gate on it".
+        risk-of-ruin ceiling".
 
-        So the finiteness check must reject NaN/Infinity WITHOUT also
-        rejecting `None` -- and the persisted canonical JSON must carry the
-        `null` through, since the row is write-once and whatever binds here
-        is what every later drive is compared against."""
+        What that does NOT mean, corrected here because the docstring used
+        to claim it: `rtb.campaign.montecarlo_gate` does not read this
+        field at all -- the string `risk_of_ruin_ceiling` appears nowhere
+        in that module, so there is no "do not gate on it" branch for a
+        `null` to select. The field is VALIDATED but UNCONSUMED today:
+        `rtb.robustness.config` checks it fail-closed at construction and
+        says outright that the engine never gates on it (it only computes
+        `risk_of_ruin` as an output statistic), and the ceiling enters
+        gating only when a caller explicitly builds
+        `monte_carlo_criterion_with_ruin_ceiling(<value>)` -- which no
+        production caller does; under `backend/src/rtb` it is only its
+        own definition, the `rtb.campaign` re-export, and one PROSE
+        mention in `walk_forward_gate.walk_forward_criterion()`'s
+        docstring (a naming-shape comparison, not a call). So the value
+        persisted here binds a declaration for a
+        future reader, not a live gate parameter.
+
+        That does not weaken what this test pins. The finiteness check
+        must reject NaN/Infinity WITHOUT also rejecting `None`, and the
+        persisted canonical JSON must carry the `null` through -- the row
+        is write-once, so whatever binds here is what every later drive is
+        compared against, consumed or not."""
         body = _body()
         body["robustness_config"]["monte_carlo"]["risk_of_ruin_ceiling"] = None
 
@@ -512,7 +529,7 @@ class TestInvalidInputIsRefusedFailClosed:
 
         The chain being pinned, in order: Starlette's stock `json.loads`
         turns the wire literal `NaN`/`Infinity`/`-Infinity` into a live
-        Python float (see `_post_raw` below for why raw bytes are the only
+        Python float (see `_post_raw` above for why raw bytes are the only
         way to send one); `_JsonNumber` (`StrictInt | StrictFloat`) ACCEPTS
         it, because non-finite floats are still floats, so nothing at the
         pydantic-field layer stops it; `MonteCarloConfig.__post_init__`

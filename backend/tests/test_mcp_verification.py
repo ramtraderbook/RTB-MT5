@@ -36,7 +36,7 @@ from rtb.flow.models import (
     SignalSpec,
     StrategyDesign,
 )
-from rtb.flow.verification import VerificationDeps, VerificationWorkspace
+from rtb.flow.verification import VerificationDeps, VerificationWorkspace, verify_compile
 from rtb.mcp.authoring import AuthoringContext
 from rtb.mcp.campaign_binding import BoundCampaign
 from rtb.mcp.server import RtbMcpServer, VerificationContextMissingError
@@ -165,11 +165,15 @@ def _make_campaign(
 # (change `mcp-campaign-bound-window`): `freeze_and_mint` now refuses a
 # `campaign_id` argument that does not name it. Two literals rather than
 # a value threaded from `_make_campaign()`, because every test here opens
-# a FRESH in-memory database and creates at most ONE campaign -- so the
-# row id is always 1. The public id is NOT always the default, though:
-# the two tests that override `_make_campaign(campaign_id=...)` pass
-# their own `campaign=_bind(campaign)`, which is exactly what this
-# default cannot cover.
+# a FRESH in-memory database and, when it relies on this default, creates
+# the BOUND campaign FIRST -- so its row id is always 1 even if the test
+# goes on to create further campaigns afterward (see
+# `TestDesignKeyedToolsRefuseAnotherCampaignsDesign._two_campaigns`, which
+# creates a second one while still relying on this default). The public
+# id is NOT always the default, though: the two tests that override
+# `_make_campaign(campaign_id=...)` for the FIRST campaign pass their own
+# `campaign=_bind(campaign)`, which is exactly what this default cannot
+# cover.
 _BOUND_CAMPAIGN = BoundCampaign(row_id=1, public_id="camp_mcp_verify")
 
 
@@ -1265,3 +1269,289 @@ class TestFreezeAndMintCampaignBinding:
 
         assert payload["error"] == "MissingArgumentError"
         assert omitted in payload["message"]
+
+
+def _never_called(*args: object, **kwargs: object) -> object:
+    """A `VerificationDeps` seam that must never run. Raises
+    `AssertionError`, deliberately: it is NOT in any `except` clause of
+    `rtb.mcp.verification`, so if a refusal ever landed AFTER the
+    delegated call it would surface as a loud test failure rather than
+    being folded into a structured error payload that looks like the
+    refusal working."""
+    raise AssertionError(
+        "a compile/backtest seam ran despite a campaign-binding refusal -- "
+        "the refusal must precede the side effect"
+    )
+
+
+class TestDesignKeyedToolsRefuseAnotherCampaignsDesign:
+    """Change `mcp-bind-iteration-tools`: the four VERIFY tools take no
+    `campaign_id` argument at all, so they resolve the DESIGN's own
+    stored campaign server-side and refuse when it is not the bound one.
+    `freeze_and_mint` gets the same check on top of its existing
+    argument check.
+
+    The residual this closes (`rtb.mcp.__main__` Decision 9): the
+    launcher validates `--from-date`/`--to-date` against the BOUND
+    campaign's out-of-sample period ONLY, so an A-bound server reaching a
+    B-registered design runs `run_smoke`/`run_semantic` over a window
+    nothing has checked against B's OOS -- and shows B's out-of-sample
+    behaviour to the iteration loop. No persisted metric is falsified,
+    which is exactly why nothing downstream could detect it.
+
+    Note on `freeze_and_mint` specifically: `rtb.flow.minting.
+    mint_generated_candidate()` ALREADY refuses a cross-campaign design,
+    but only after `freeze_and_mint()` has spent a fresh diagnostic
+    backtest. The refusal here is therefore not redundant with it -- the
+    leak is the backtest, not the mint."""
+
+    def _two_campaigns(self, conn: sqlite3.Connection) -> Campaign:
+        """The bound campaign first (row id 1, matching
+        `_BOUND_CAMPAIGN`), then a second one, which is returned.
+        Asserts the two differ so a future change to id allocation
+        cannot make these tests pass vacuously."""
+        _make_campaign(conn)
+        other = _make_campaign(conn, campaign_id="camp_other")
+        assert other.id != _BOUND_CAMPAIGN.row_id
+        return other
+
+    def _server_with_dead_seams(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path, *, terminal_id: str
+    ) -> RtbMcpServer:
+        return RtbMcpServer(
+            _terminal_config(Mode.RESEARCH, terminal_id),
+            _connected(fake_mt5),
+            authoring_context=_authoring_context(conn, tmp_path),
+            verification_context=_verification_context(
+                conn,
+                tmp_path,
+                compile_fn=_never_called,
+                smoke_fn=_never_called,
+                diagnostic_fn=_never_called,
+            ),
+        )
+
+    def _compile_directly(self, conn: sqlite3.Connection, tmp_path: Path, design_id: str) -> None:
+        """Compile through the PURE `rtb.flow.verification.verify_compile`,
+        bypassing the MCP tool -- which now refuses this design.
+
+        Load-bearing, not scaffolding. Without it a cross-campaign
+        `run_smoke`/`run_semantic`/`freeze_and_mint` stops at
+        `CompiledArtifactMissingError` LONG before reaching
+        `deps.smoke_fn`/`deps.diagnostic_backtest_fn`, so a
+        `_never_called` seam would sit un-reached and the test would
+        report "no backtest was spent" while proving only that the
+        design was never compiled. Measured: with the binding check
+        temporarily disabled, the un-compiled version of these tests
+        failed with `CompiledArtifactMissingError` rather than running a
+        backtest -- i.e. it was not testing the leak it claims to."""
+        workspace = VerificationWorkspace(
+            conn=conn, workspace_root=tmp_path / "generation", kernel_root=DEFAULT_KERNEL_ROOT
+        )
+
+        def _compile_fn(mq5_path: Path) -> Path:
+            ex5_path = mq5_path.with_suffix(".ex5")
+            ex5_path.write_bytes(b"fake-compiled-ex5-bytes")
+            return ex5_path
+
+        deps = VerificationDeps(
+            compile_fn=_compile_fn, smoke_fn=_never_called, diagnostic_backtest_fn=_never_called
+        )
+        assert verify_compile(workspace, deps, design_id=design_id)["ok"] is True
+
+    @pytest.mark.parametrize("tool", ["run_static_checks", "run_smoke", "run_semantic"])
+    def test_a_verify_tool_refuses_a_design_registered_under_another_campaign(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path, tool: str
+    ) -> None:
+        """The design is registered under the OTHER campaign and already
+        COMPILED, so every stage each tool would otherwise run is
+        genuinely reachable -- `deps.smoke_fn`/`deps.diagnostic_backtest_
+        fn` are one refused check away. Both are `_never_called`, so the
+        proof that no backtest is spent over the bound server's evidence
+        window is a real one rather than an artefact of stopping earlier.
+
+        `compile_project` has its own test below: it is the one tool
+        whose side effect is an artifact rather than a run, so it is
+        proven by the artifact's ABSENCE, which requires the design NOT
+        be pre-compiled."""
+        other = self._two_campaigns(conn)
+        design_id = f"bind-{tool.replace('_', '-')}"
+        design = _structured_design(strategy_id=design_id)
+        _register_and_author(conn, tmp_path, design=design, design_id=design_id, campaign=other)
+        self._compile_directly(conn, tmp_path, design_id)
+        server = self._server_with_dead_seams(
+            fake_mt5, conn, tmp_path, terminal_id=f"bind-{tool}"
+        )
+
+        payload = _result_payload(server.dispatch(tool, {"design_id": design_id}))
+
+        assert payload["ok"] is False
+        assert payload["error"] == "CampaignBindingError"
+        assert design_id in payload["message"]
+        assert _BOUND_CAMPAIGN.public_id in payload["message"]
+
+    def test_compile_project_refuses_before_any_artifact_is_produced(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """`compile_project`'s side effect is an `.ex5` written into the
+        design's workspace, so the "refuse before the side effect"
+        property is proven by that file never appearing -- on top of the
+        `_never_called` compile seam."""
+        other = self._two_campaigns(conn)
+        design = _structured_design(strategy_id="bind-compile")
+        _register_and_author(
+            conn, tmp_path, design=design, design_id="bind-compile", campaign=other
+        )
+        server = self._server_with_dead_seams(fake_mt5, conn, tmp_path, terminal_id="bind-compile")
+
+        payload = _result_payload(server.dispatch("compile_project", {"design_id": "bind-compile"}))
+
+        assert payload["ok"] is False
+        assert payload["error"] == "CampaignBindingError"
+        assert not list((tmp_path / "generation" / "bind-compile").rglob("*.ex5"))
+
+    def test_freeze_and_mint_refuses_an_honestly_named_campaign_with_another_campaigns_design(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """The `campaign_id` ARGUMENT is the bound campaign -- perfectly
+        honest, and the pre-existing argument check passes it. The design
+        is the one that belongs elsewhere. Without the design-side check
+        this call would run a fresh diagnostic backtest over the bound
+        server's evidence window and only then be refused by
+        `mint_generated_candidate()`; `_never_called` proves the backtest
+        no longer happens, and the candidate count proves nothing was
+        minted.
+
+        Pre-COMPILED for the reason `_compile_directly()` spells out: an
+        un-compiled design stops at `CompiledArtifactMissingError` before
+        the diagnostic backtest is ever reached, which would make the
+        `_never_called` seam prove nothing."""
+        other = self._two_campaigns(conn)
+        design = _structured_design(strategy_id="bind-freeze")
+        _register_and_author(
+            conn, tmp_path, design=design, design_id="bind-freeze", campaign=other
+        )
+        self._compile_directly(conn, tmp_path, "bind-freeze")
+        server = self._server_with_dead_seams(fake_mt5, conn, tmp_path, terminal_id="bind-freeze")
+
+        payload = _result_payload(
+            server.dispatch(
+                "freeze_and_mint",
+                {
+                    "design_id": "bind-freeze",
+                    "campaign_id": _BOUND_CAMPAIGN.public_id,
+                    "candidate_id": "cand-bind-freeze",
+                    "generation": 0,
+                    "complexity_score": 1.0,
+                },
+            )
+        )
+
+        assert payload["ok"] is False
+        assert payload["error"] == "CampaignBindingError"
+        assert conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0] == 0
+
+    @pytest.mark.parametrize(
+        "tool", ["compile_project", "run_static_checks", "run_smoke", "run_semantic"]
+    )
+    def test_a_design_under_the_bound_campaign_is_unaffected(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path, tool: str
+    ) -> None:
+        """OVER-STRICTNESS WOULD BE THE REGRESSION HERE: a check that
+        also fired on the correctly-bound design would take the whole
+        verify loop offline. Real (fake-backed) dep seams this time, and
+        `compile_project` runs first because `run_smoke`/`run_semantic`
+        require a compiled artifact."""
+        self._two_campaigns(conn)
+        design_id = f"ok-{tool.replace('_', '-')}"
+        design = _structured_design(strategy_id=design_id)
+        _register_and_author(
+            conn,
+            tmp_path,
+            design=design,
+            design_id=design_id,
+            campaign=CampaignRepository(conn).get(_BOUND_CAMPAIGN.public_id),
+        )
+        server = _research_server(fake_mt5, conn, tmp_path, terminal_id=f"ok-{tool}")
+        assert _result_payload(server.dispatch("compile_project", {"design_id": design_id}))["ok"]
+
+        payload = _result_payload(server.dispatch(tool, {"design_id": design_id}))
+
+        assert payload["ok"] is True, payload
+
+    @pytest.mark.parametrize(
+        ("tool", "expected_error"),
+        [
+            ("compile_project", "DesignNotFoundError"),
+            ("run_static_checks", "DesignNotFoundError"),
+            ("run_smoke", "DesignNotFoundError"),
+            ("run_semantic", "DesignNotFoundError"),
+        ],
+    )
+    def test_a_design_that_does_not_exist_still_reports_its_own_not_found_error(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path, tool: str, expected_error: str
+    ) -> None:
+        """A `design_id` with no `strategy_designs` row has no stored
+        campaign to disagree with, so the new check falls THROUGH and
+        leaves each tool's own not-found refusal exactly as it was.
+        Relabelling it a binding failure would report a campaign
+        disagreement that does not exist and hide the real problem."""
+        self._two_campaigns(conn)
+        server = self._server_with_dead_seams(
+            fake_mt5, conn, tmp_path, terminal_id=f"absent-{tool}"
+        )
+
+        payload = _result_payload(server.dispatch(tool, {"design_id": "never-registered"}))
+
+        assert payload["error"] == expected_error
+
+    def test_freeze_and_mint_reports_a_missing_design_exactly_as_before(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        self._two_campaigns(conn)
+        server = self._server_with_dead_seams(
+            fake_mt5, conn, tmp_path, terminal_id="absent-freeze"
+        )
+
+        payload = _result_payload(
+            server.dispatch(
+                "freeze_and_mint",
+                {
+                    "design_id": "never-registered",
+                    "campaign_id": _BOUND_CAMPAIGN.public_id,
+                    "candidate_id": "cand-absent",
+                    "generation": 0,
+                    "complexity_score": 1.0,
+                },
+            )
+        )
+
+        assert payload["error"] == "DesignNotDraftedError"
+
+    def test_a_missing_argument_is_reported_even_when_the_design_is_another_campaigns(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """Presence of every required key is established BEFORE the
+        binding refusal, so a call that is both malformed and
+        cross-campaign reports the more basic problem."""
+        other = self._two_campaigns(conn)
+        design = _structured_design(strategy_id="bind-missing-arg")
+        _register_and_author(
+            conn, tmp_path, design=design, design_id="bind-missing-arg", campaign=other
+        )
+        server = self._server_with_dead_seams(fake_mt5, conn, tmp_path, terminal_id="bind-marg")
+
+        payload = _result_payload(
+            server.dispatch(
+                "freeze_and_mint",
+                {
+                    "design_id": "bind-missing-arg",
+                    "campaign_id": _BOUND_CAMPAIGN.public_id,
+                    "candidate_id": "cand-x",
+                    "generation": 0,
+                },
+            )
+        )
+
+        assert payload["error"] == "MissingArgumentError"
+        assert "complexity_score" in payload["message"]

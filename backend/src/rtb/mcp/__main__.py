@@ -246,25 +246,50 @@ nothing about whether the bound campaign is ACTIVE or within limits --
 those checks already live downstream in `rtb.flow.minting` and are not
 duplicated here.
 
-RESIDUAL, disclosed rather than left implicit (Judgment Day round 1).
-The window is checked against the BOUND campaign only, and the
-iteration-loop tools (`write_project_file`, `compile_project`,
-`run_static_checks`, `run_smoke`, `run_semantic`) are keyed by
-`design_id` alone -- none of them verifies that the design's own stored
-campaign row is the bound one. So a server bound to campaign A, with a
-window that is lawfully disjoint from A's out-of-sample period but
-happens to overlap campaign B's, can still run diagnostic backtests over
-a design registered under B and show B's out-of-sample behaviour to the
-iteration loop. Minting into B still requires a separate B-bound
-relaunch, which the binding above refuses to combine with A.
+Decision 10 -- the DESIGN-KEYED tools are bound too (change
+`mcp-bind-iteration-tools`). Decision 9 shipped with a residual, found
+by a Judgment Day judge and disclosed here rather than left implicit:
+the window was checked against the BOUND campaign only, and the
+iteration-loop tools (`write_project_file`, `list_project_files`,
+`read_project_file`, `compile_project`, `run_static_checks`, `run_smoke`,
+`run_semantic`) are keyed by `design_id` alone, so none of them verified
+that the design's own stored campaign was the bound one. A server bound
+to campaign A, with a window lawfully disjoint from A's out-of-sample
+period but overlapping B's, could still run diagnostic backtests over a
+design registered under B and show B's out-of-sample behaviour to the
+iteration loop.
 
-That residual is PRE-EXISTING and strictly narrower than what it
-replaces -- before this change the window was bound to no campaign at
-all -- so this is a narrowing, not a new exposure. It is written down
-because a leakage control that is silent about what it does not cover
-invites the next reader to assume it covers everything. Closing it means
-resolving each design's own campaign inside the verify tools, which
-widens their contract; that is a separate decision, not a patch.
+That is now CLOSED. Every one of those seven tools resolves the design's
+own `strategy_designs.campaign_id` SERVER-SIDE and refuses when it is
+not the bound campaign's row id (`rtb.mcp.campaign_binding.
+require_bound_design()`, raising the same `CampaignBindingError` the
+argument checks raise). `freeze_and_mint` gets the same check on top of
+its existing `campaign_id` argument check -- the argument can be
+perfectly honest about A while `design_id` names a B design, and
+`freeze_and_mint()` spends a fresh diagnostic backtest before
+`rtb.flow.minting`'s own independent design-campaign check ever runs. No
+tool's input contract widened: the design row already carries its
+campaign, so asking the caller to restate it would have meant seven
+tools re-supplying a fact the database already holds.
+
+WHAT REMAINS, stated so this is not read as more than it is:
+
+- The check is an AGREEMENT check on a row id, not a window check. It
+  says the design belongs to the bound campaign; it says nothing about
+  whether `--from-date`/`--to-date` is a sensible window WITHIN that
+  campaign beyond the out-of-sample disjointness step 6b already
+  enforces.
+- A design with NO `strategy_designs` row falls through to each tool's
+  own pre-existing not-found refusal, deliberately (see
+  `require_bound_design()`'s docstring). Consequence: an ORPHANED
+  workspace directory -- one `scaffold_project()` created before a
+  `draft()` that then failed -- is still readable by
+  `list_project_files`/`read_project_file`. An orphan carries no
+  campaign at all, so it is not a design registered under B; this is
+  outside what the check claims rather than a hole in it.
+- Nothing here constrains what an operator does OUTSIDE this server.
+  The guard binds this process's tool surface; a second process launched
+  against B remains a separate, sanctioned thing.
 """
 
 from __future__ import annotations
