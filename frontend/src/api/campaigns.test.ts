@@ -1,7 +1,26 @@
 import { describe, expect, it } from "vitest";
-import { getCampaign, getCampaignCandidates, getCampaigns } from "./campaigns";
+import { createCampaign, getCampaign, getCampaignCandidates, getCampaigns } from "./campaigns";
 import { mockFetch } from "../test/mockFetch";
 import { campaignResponse, candidateResponse } from "../test/fixtures";
+import type { CampaignCreateRequest } from "./types";
+
+function createRequest(
+  overrides: Partial<CampaignCreateRequest> = {},
+): CampaignCreateRequest {
+  return {
+    campaign_id: "camp-1",
+    spec: {},
+    limits: { max_candidates: 10 },
+    train_start_utc: "2026-01-01T00:00:00Z",
+    train_end_utc: "2026-02-01T00:00:00Z",
+    validation_start_utc: "2026-02-01T00:00:00Z",
+    validation_end_utc: "2026-03-01T00:00:00Z",
+    oos_start_utc: "2026-03-01T00:00:00Z",
+    oos_end_utc: "2026-04-01T00:00:00Z",
+    robustness_config: { walk_forward: {}, sensitivity: {}, monte_carlo: {}, optimization: {} },
+    ...overrides,
+  };
+}
 
 describe("campaigns API", () => {
   it("getCampaigns fetches the campaigns list", async () => {
@@ -70,6 +89,59 @@ describe("campaigns API", () => {
   it("getCampaigns rejects a 200 list whose element is missing required campaign fields", async () => {
     mockFetch(200, [campaignResponse(), { id: 2, campaign_id: "camp-2" }]);
     expect(await getCampaigns()).toEqual({
+      kind: "backendError",
+      status: 0,
+      message: "Invalid response body",
+    });
+  });
+
+  it("createCampaign POSTs the request body as JSON to /campaigns", async () => {
+    mockFetch(201, campaignResponse());
+    const request = createRequest();
+    await createCampaign(request);
+    expect(globalThis.fetch).toHaveBeenCalledWith("/api/campaigns", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(request),
+    });
+  });
+
+  // The endpoint answers 201, not 200 -- `apiFetch` treats every non-error
+  // status through the same success branch, so this pins that a 201 is not
+  // accidentally routed anywhere else.
+  it("createCampaign returns ok for a 201 body", async () => {
+    const body = campaignResponse({ id: 7, campaign_id: "camp-7", state: "IDEA" });
+    mockFetch(201, body);
+    expect(await createCampaign(createRequest())).toEqual({ kind: "ok", data: body });
+  });
+
+  // A duplicate `campaign_id` -- the one 4xx this endpoint raises that is
+  // neither a 404 nor a 422. The server's generic detail must reach the
+  // operator verbatim, because "this id is taken" is the entire actionable
+  // content of that response.
+  it("createCampaign surfaces a 409 duplicate as a backend error carrying the server detail", async () => {
+    mockFetch(409, { detail: "campaign_id already exists" });
+    expect(await createCampaign(createRequest())).toEqual({
+      kind: "backendError",
+      status: 409,
+      error: undefined,
+      message: "campaign_id already exists",
+    });
+  });
+
+  it("createCampaign maps a 422 to field errors", async () => {
+    mockFetch(422, {
+      detail: [{ loc: ["body", "limits"], msg: "campaign limits missing required keys", type: "value_error" }],
+    });
+    expect(await createCampaign(createRequest())).toEqual({
+      kind: "validationError",
+      fieldErrors: [{ field: "limits", message: "campaign limits missing required keys" }],
+    });
+  });
+
+  it("createCampaign rejects a 201 body that is not a campaign", async () => {
+    mockFetch(201, { id: 1, campaign_id: "camp-1" });
+    expect(await createCampaign(createRequest())).toEqual({
       kind: "backendError",
       status: 0,
       message: "Invalid response body",

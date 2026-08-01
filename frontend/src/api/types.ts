@@ -153,3 +153,42 @@ export interface AuditRunRequest {
   window_start_utc: string;
   window_end_utc: string;
 }
+
+/** Request body for `POST /campaigns` — mirrors
+ * `rtb.api.models.CampaignCreateRequest`.
+ *
+ * The three object-valued fields are deliberately typed as open records
+ * rather than as a full client-side mirror of the backend's nested
+ * `RobustnessConfigRequest` (four sections, ~30 optional numeric fields,
+ * two arrays of axis objects). Two reasons, both about not owning a
+ * second copy of a contract this app does not validate:
+ *
+ *   * every one of those optional fields is `exclude_unset` on the
+ *     server, so an ABSENT key takes the engine's default while an
+ *     explicit `null` is a set value the engine dataclass then rejects.
+ *     A mirrored TypeScript interface invites exactly that null, because
+ *     an untouched form field is naturally serialized rather than
+ *     omitted;
+ *   * the defaults and the accepted key set are engine-owned
+ *     (`rtb.walkforward.config`, `rtb.sensitivity.config`,
+ *     `rtb.robustness.config`, `rtb.optimization.config`). Restating
+ *     them here would drift silently the moment an engine gains a field,
+ *     and the server's `extra="forbid"` already refuses an unknown key
+ *     with a 422 the form surfaces verbatim.
+ *
+ * So the operator declares this object as JSON and the server remains the
+ * single validator — the same division of labour `AuditRunRequest` uses
+ * (spec `frontend-shell`, "Audit-trigger form invokes the validated
+ * endpoint only"). */
+export interface CampaignCreateRequest {
+  campaign_id: string;
+  spec: Record<string, unknown>;
+  limits: Record<string, unknown>;
+  train_start_utc: string;
+  train_end_utc: string;
+  validation_start_utc: string;
+  validation_end_utc: string;
+  oos_start_utc: string;
+  oos_end_utc: string;
+  robustness_config: Record<string, unknown>;
+}
