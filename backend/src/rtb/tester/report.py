@@ -83,6 +83,21 @@ really are empty) and then SKIPPED — it never appears in the returned
 a non-empty `Symbol`) is refused with `ReportParseError` rather than
 silently guessed at.
 
+SKIPPED does NOT mean discarded, as of the operator-metric-table change.
+The row's `Balance` and `Time` cells are additionally parsed and returned
+on `BacktestReport.opening_balance` / `opening_balance_at` — the account's
+starting level and the moment the test opened. It is still not a deal and
+still never enters `deals`; what changed is that a consumer walking the
+balance series can now seed its running peak where the account actually
+began instead of at the first deal's POST-COMMISSION balance, which is
+already below it. Note the consequence for the failure contract above:
+those two cells are now parsed strictly, so a leading balance row with a
+malformed or empty `Balance`/`Time` is refused with `ReportParseError`
+where it previously parsed clean. That widening is deliberate and
+fail-closed — `_parse_balance_deal_row()` already demands a parseable
+`Balance` of every NON-leading balance row — but it is a widening, and it
+is recorded here rather than left for the next reader to discover.
+
 A `type="balance"` row that is NOT the leading row is a legitimate
 mid-run `TesterDeposit()`/`TesterWithdrawal()` operation, not the
 initial deposit — it is INCLUDED in the returned `deals` tuple as an
@@ -249,6 +264,21 @@ class BacktestReport:
 
     metrics: BacktestMetrics
     deals: tuple[TesterDeal, ...]
+    opening_balance: float | None = None
+    opening_balance_at: datetime | None = None
+    """The Deals table's LEADING `type="balance"` deposit row -- the
+    account's starting level and the moment the test opened.
+
+    That row is deliberately absent from `deals` (it is not a trade, and
+    that contract is unchanged), but a consumer walking the balance
+    series for a drawdown or a stagnation span needs where the account
+    STARTED: without it the running peak seeds at the first deal's
+    post-commission balance, which is already below the opening level, so
+    a decline from the real start is invisible. Both are `None` for a
+    report whose Deals table has no leading balance row -- optional with
+    a default so every existing `BacktestReport(...)` construction site
+    keeps working unchanged.
+    """
 
 
 class _TableHTMLParser(HTMLParser):
@@ -877,12 +907,34 @@ def parse_report(path: str | Path) -> BacktestReport:
     column_by_name = _parse_deals_header(rows[deals_marker_index + 1], path=path)
 
     deals: list[TesterDeal] = []
+    opening_balance: float | None = None
+    opening_balance_at: datetime | None = None
     deal_row_position = 0
     for row in rows[deals_marker_index + 2 :]:
         if len(row) == len(_DEAL_COLUMNS):
+            is_leading = deal_row_position == 0
             deal = _maybe_parse_deal_row(
-                row, column_by_name, path=path, is_leading=(deal_row_position == 0)
+                row, column_by_name, path=path, is_leading=is_leading
             )
+            if deal is None and is_leading:
+                # The leading `type="balance"` deposit row is still NOT a
+                # deal and still does not enter `deals` -- that contract is
+                # unchanged. But its LEVEL and TIME are the account's
+                # starting point, and a consumer walking the balance series
+                # for a drawdown or a stagnation span needs them: without
+                # the opening level the running peak starts at the FIRST
+                # DEAL's post-commission balance, which is already below
+                # where the account began, so a decline from the real start
+                # is invisible. Recorded here rather than reconstructed
+                # downstream, because the level is derivable from the first
+                # deal but the TIME is not -- and the elapsed span is half
+                # of what a stagnation figure means.
+                opening_balance = _parse_float(
+                    row[column_by_name["balance"]].strip(), field="balance", path=path
+                )
+                opening_balance_at = _parse_deal_time(
+                    row[column_by_name["time"]].strip(), path=path
+                )
             deal_row_position += 1
             if deal is not None:
                 deals.append(deal)
@@ -897,4 +949,9 @@ def parse_report(path: str | Path) -> BacktestReport:
             f"totals/spacer row with an empty first cell): {row!r}"
         )
 
-    return BacktestReport(metrics=metrics, deals=tuple(deals))
+    return BacktestReport(
+        metrics=metrics,
+        deals=tuple(deals),
+        opening_balance=opening_balance,
+        opening_balance_at=opening_balance_at,
+    )

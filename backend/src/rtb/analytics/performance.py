@@ -48,6 +48,40 @@ __all__ = [
 ]
 
 _SECONDS_PER_DAY = 86400.0
+"""A day is 24 hours of ELAPSED time here, never a calendar day.
+
+Spans come from `timedelta.total_seconds()`, so a series carrying
+tz-aware LOCAL timestamps across a DST transition reports a span that
+differs from the wall-clock day count by the offset shift. Supplying UTC
+(or naive UTC, which is what `rtb.tester.report.parse_report()` produces)
+avoids the question entirely. Not guarded, because a correct tz-aware
+UTC series and a correct tz-aware local series are indistinguishable
+from inside this function -- what IS guarded is mixing the two kinds,
+below.
+"""
+
+
+def _refuse_mixed_awareness(timestamps: Sequence[datetime], *, label: str) -> None:
+    """Refuse a series mixing naive and tz-aware `datetime`s.
+
+    Python raises a bare `TypeError` when the two are compared or
+    subtracted, which would escape any handler catching this package's
+    typed `AnalyticsError` -- the only input class in these functions
+    that otherwise fails untyped. Checked up front rather than caught
+    around the arithmetic so the message names the offending index.
+    """
+    if not timestamps:
+        return
+    first_is_aware = timestamps[0].tzinfo is not None
+    for index, timestamp in enumerate(timestamps):
+        if (timestamp.tzinfo is not None) != first_is_aware:
+            kind = "tz-aware" if first_is_aware else "naive"
+            raise AnalyticsError(
+                f"{label} must be consistently naive or consistently tz-aware: "
+                f"index 0 is {kind} but index {index} ({timestamp.isoformat()}) "
+                "is not -- comparing or subtracting the two raises an untyped "
+                "TypeError instead of this package's own error"
+            )
 
 
 def return_to_max_drawdown(*, net_profit: float, max_drawdown: float) -> float | None:
@@ -139,6 +173,8 @@ def max_stagnation_days(points: Sequence[tuple[datetime, float]]) -> float | Non
     if len(points) < 2:
         return None
 
+    _refuse_mixed_awareness([timestamp for timestamp, _ in points], label="points")
+
     peak_value: float | None = None
     peak_time: datetime | None = None
     previous_time: datetime | None = None
@@ -190,6 +226,16 @@ class PerformanceSummary:
     decision. Reading a deal count as a decision count is how a
     9-decisions-per-year strategy reads as 36 events.
 
+    `win_rate_percent` carries its unit IN THE NAME, and that is not
+    decoration: the pre-existing `DealAnalytics.win_rate` on this same
+    package's public surface is a FRACTION (`0.5`), while this one is a
+    PERCENT (`50.0`). Both are re-exported from `rtb.analytics`, so two
+    identically-named fields differing by a factor of 100 would sooner
+    or later be formatted with the wrong one and print `5000%`. The
+    older field cannot be renamed without breaking its persisted
+    `analytics_json` consumers, so the new one is the one that spells
+    itself out.
+
     `first_trade_at`/`last_trade_at` and
     `balance_series_starts_at`/`balance_series_ends_at` are likewise
     kept apart, and for the same class of reason. An MT5 deal series
@@ -215,7 +261,7 @@ class PerformanceSummary:
     max_drawdown_percent: float | None
     max_stagnation_days: float | None
     expected_payoff: float
-    win_rate: float | None
+    win_rate_percent: float | None
     average_win: float | None
     average_loss: float | None
     final_balance: float | None
@@ -260,10 +306,21 @@ def summarize_performance(
     the strategy waited to enter.
 
     Zero-profit closings are counted in neither `average_win` nor
-    `average_loss`, and are counted in the `win_rate` DENOMINATOR. A
-    scratch trade is a real trade that did not win, so folding it into
-    the wins would flatter the rate and dropping it from the denominator
-    would flatter it further.
+    `average_loss`, and are counted in the `win_rate_percent`
+    DENOMINATOR. A scratch trade is a real trade that did not win, so
+    folding it into the wins would flatter the rate and dropping it from
+    the denominator would flatter it further.
+
+    A NON-EMPTY `closing_profits` whose length disagrees with
+    `trade_count` is refused. The two come from different parts of a
+    tester report -- the summary grid and the deals table -- and a
+    disagreement means one of them was extracted wrongly, which would
+    otherwise surface as a table reading "18 trades, 50% win rate" where
+    the rate was computed over four samples. An EMPTY `closing_profits`
+    is still accepted for any `trade_count`: that is the caller saying
+    it did not extract per-trade results, and the derived trade
+    statistics come back `None` accordingly rather than being quietly
+    computed over nothing.
     """
     if not math.isfinite(expected_payoff):
         raise AnalyticsError(f"expected_payoff must be finite, got {expected_payoff!r}")
@@ -274,6 +331,27 @@ def summarize_performance(
     ):
         if not math.isfinite(value):
             raise AnalyticsError(f"{label} must be finite, got {value!r}")
+    # Carried through onto the frozen summary verbatim, and both are
+    # QUOTIENTS produced upstream (`gross_profit / abs(gross_loss)`,
+    # `max_dd / peak`), so a degenerate divide there reaches the operator
+    # table unflagged unless it is caught here. `None` is legitimate --
+    # it is how the upstream reports an undefined quotient -- but a
+    # non-finite float is not.
+    for label, optional in (
+        ("profit_factor", profit_factor),
+        ("max_drawdown_percent", max_drawdown_percent),
+    ):
+        if optional is not None and not math.isfinite(optional):
+            raise AnalyticsError(
+                f"{label} must be finite or None, got {optional!r} -- None is how an "
+                "undefined quotient is reported; a non-finite float is a miscomputed one"
+            )
+    if closing_profits and len(closing_profits) != trade_count:
+        raise AnalyticsError(
+            f"closing_profits has {len(closing_profits)} entries but trade_count is "
+            f"{trade_count} -- one entry per round-trip trade is the stated contract, "
+            "and a disagreement means one of the two was extracted wrongly"
+        )
     for index, profit in enumerate(closing_profits):
         if not math.isfinite(profit):
             raise AnalyticsError(
@@ -285,6 +363,7 @@ def summarize_performance(
     # refuses an unordered `balance_points`: sorting here would hide that
     # the caller extracted the timestamps in ticket order.
     if trade_times is not None:
+        _refuse_mixed_awareness(trade_times, label="trade_times")
         for index in range(1, len(trade_times)):
             if trade_times[index] < trade_times[index - 1]:
                 raise AnalyticsError(
@@ -296,7 +375,9 @@ def summarize_performance(
     wins = [profit for profit in closing_profits if profit > 0.0]
     losses = [profit for profit in closing_profits if profit < 0.0]
 
-    win_rate = (100.0 * len(wins) / len(closing_profits)) if closing_profits else None
+    win_rate_percent = (
+        (100.0 * len(wins) / len(closing_profits)) if closing_profits else None
+    )
     average_win = (sum(wins) / len(wins)) if wins else None
     average_loss = (sum(losses) / len(losses)) if losses else None
 
@@ -314,7 +395,7 @@ def summarize_performance(
         max_drawdown_percent=max_drawdown_percent,
         max_stagnation_days=max_stagnation_days(balance_points),
         expected_payoff=expected_payoff,
-        win_rate=win_rate,
+        win_rate_percent=win_rate_percent,
         average_win=average_win,
         average_loss=average_loss,
         final_balance=balance_points[-1][1] if balance_points else None,

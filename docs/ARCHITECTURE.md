@@ -180,6 +180,51 @@ enforce that distinction structurally rather than asserting it in a
 comment. `rtb.storage.attestation.verify_migration_attestation()` is the
 explicit audit call and is never reached from `db.connect()`.
 
+### Measurement is separate from decision
+
+Every stage of System A is a GATE: it answers PASS/FAIL against a
+threshold and discards the measurement it answered from.
+`rtb.flow.adapters.make_real_smoke_fn()` is the clearest case — it parses
+a complete `BacktestReport` and returns three fields, one of them a trade
+count. That is the right shape for a factory that decides unattended, and
+it is deliberately not changed.
+
+The consequence is that a HUMAN watching a run sees verdicts and no
+numbers, so the operator-facing measurement is a separate concern with
+its own surface: `rtb.analytics.performance.summarize_performance()`
+returns the full metric table as one frozen `PerformanceSummary`, and
+`rtb.tester.performance.summarize_backtest_report()` is the adapter from
+a parsed report.
+
+The dependency direction is deliberate. `rtb.analytics.performance` takes
+plain floats, ints and `(datetime, float)` pairs — never a model — so it
+serves both a freshly parsed tester report and persisted deals without
+`rtb.analytics` importing `rtb.tester`. The adapter lives in `rtb.tester`
+because that package owns `BacktestReport`, and it is NOT re-exported
+from that package's `__init__`: importing it loads the whole
+`rtb.analytics` package (Python runs a parent `__init__` before any
+submodule, and that one is eager), which brings `pandas`, `numpy` and
+`rtb.storage.repositories` with it. Keeping it off the facade is what
+stops every caller who only wanted `run_backtest()` from paying that.
+
+The balance series a drawdown or stagnation walk consumes must START at
+the account's opening level. `parse_report()` validates the Deals table's
+leading `type='balance'` deposit row and keeps it out of `deals` — it is
+not a trade — so `BacktestReport` carries it separately as
+`opening_balance`/`opening_balance_at`. Without it the running peak seeds
+at the first deal's post-commission balance, already below where the
+account began, and a decline from the real start is invisible; on this
+repo's captured real report that understated the stagnation span by
+roughly 38x.
+
+Degenerate values are reported as `None`, never as a substituted `0.0` or
+`inf` — a zero drawdown makes the return/drawdown ratio genuinely
+undefined, and an `inf` would sort a never-drawn-down one-trade candidate
+above every real one in any ranking. Stagnation is measured on the
+BALANCE curve, the only running level a tester report carries, so it
+understates a strategy sitting on a losing open position; closing that
+needs an equity series the report does not provide.
+
 ### Terminal isolation
 
 Each MT5 terminal installation is one entry in the registry

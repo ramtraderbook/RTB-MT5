@@ -1650,6 +1650,102 @@ form cannot slip through, and the MCP tool description and its `relpath`
 schema now state the bare-filename rule, since that schema is what the
 Model-A caller actually reads.
 
+## The operator's backtest metric table (2026-08-03)  ✅
+
+Two commits, `36783ec9` and its follow-up round. Packages
+`rtb.analytics.performance` and `rtb.tester.performance`.
+
+**The gap this closes.** This pipeline is a GATE MACHINE built for
+unattended operation: every stage reduces a backtest to PASS/FAIL and
+discards the measurement. `rtb.flow.adapters.make_real_smoke_fn()` parses
+a complete `BacktestReport` — net profit, profit factor, drawdown, every
+deal — and returns a `SmokeReport` carrying three fields, of which one is
+the trade count. That is correct for System A, which decides without a
+human. It also means an operator watching a run is handed verdicts and
+never numbers, and a session relaying pipeline output verbatim reproduces
+exactly that.
+
+**What shipped.** `summarize_performance()` returns the whole operator
+table as one frozen `PerformanceSummary`. Two of its fields existed
+nowhere in this codebase before: `return_to_max_drawdown` and
+`max_stagnation_days` (the longest span with no new balance high).
+`rtb.tester.performance.summarize_backtest_report()` is the production
+seam — `rtb.tester` owns `BacktestReport`, so it owns the adapter.
+`rtb.analytics` imports nothing from `rtb.tester`, so there is no cycle.
+
+**The seam's first version was wrong, and the way it was wrong is the
+transferable part.** It built the balance series from `report.deals`
+alone — but `parse_report()` validates the Deals table's leading
+`type='balance'` deposit row and keeps it OUT of `deals`, because it is
+not a trade. So the running peak seeded at the FIRST DEAL's
+post-commission balance, already below where the account began, and a
+decline from the true opening level was invisible. Measured on this
+repo's own captured real report: 0.027 stagnation days reported against
+1.030 actual, a 38x understatement. Two blind judges found it
+independently. `BacktestReport` therefore now carries
+`opening_balance`/`opening_balance_at`, parsed from the row the parser
+was already reading and discarding; `deals` is unchanged.
+
+What let it ship green is worth more than the fix: the test fixture put a
+leading balance row INSIDE `deals`, a tuple the parser can never produce,
+so three tests validated a contract production never reached. And the one
+test named for the seeding asserted the MAXIMUM stagnation span, which is
+dominated by the trailing wait and comes out identical either way. A
+fixture that cannot occur, plus an assertion on the one quantity that
+does not discriminate, is a green suite over a real defect.
+
+It is deliberately NOT re-exported from `rtb.tester.__init__`, and the
+reason corrects a claim an earlier revision of this section made. That
+revision asserted that importing `rtb.analytics.performance` as a
+SUBMODULE avoids pulling `pandas`, `numpy` and
+`rtb.storage.repositories`. It does not: Python runs a parent package's
+`__init__` before any submodule, and `rtb/analytics/__init__.py` is
+eager. The submodule form avoids nothing, so the import cost is real and
+the way to keep it off `rtb.tester`'s facade is to leave the adapter out
+of it. Import `rtb.tester.performance` directly. (`rtb.storage` solves
+the same problem the other way, with a PEP 562 lazy `__getattr__` — an
+option here only if the analytics package were reworked, which this
+change did not do.)
+
+**Three decisions worth carrying, each of which cost a review round.**
+
+1. **A zero drawdown returns `None`, not `inf`.** An `inf` ratio would
+   sort a never-drawn-down one-trade candidate above every real one in
+   any ranking. `None` says "not measurable", which is what it is —
+   matching the discipline `DealAnalytics.profit_factor` already applies.
+2. **`first_trade_at` must not come from the balance series.** An MT5
+   deal series opens with a `type='balance'` deposit row, so
+   `balance_points[0]` is the test start date, not a trade — for a
+   selective strategy those differ by months. But the opening row cannot
+   be dropped either, because `max_stagnation_days()` needs it as the
+   running-peak seed, exactly as `deals._max_drawdown(opening_balance=)`
+   documents. Resolution: an optional `trade_times`, `None` when omitted
+   and never backfilled, plus `balance_series_starts_at`/`_ends_at`
+   reported separately.
+3. **`win_rate_percent` carries its unit in the NAME.** The pre-existing
+   `DealAnalytics.win_rate` on the same public surface is a FRACTION
+   (`0.5`) while this one is a PERCENT (`50.0`), and both are re-exported
+   from `rtb.analytics`. The older field cannot be renamed without
+   breaking its persisted `analytics_json` consumers, so the new one
+   spells itself out.
+
+**Stagnation is measured on the BALANCE curve, and that is a stated
+limitation rather than an oversight.** A tester report's deal rows carry
+no equity level, so a strategy holding a losing open position across a
+flat stretch shows LESS stagnation than its true equity curve would
+justify. Closing that needs an equity series the report does not provide.
+
+**A documentation note that is really a process note.** Both bounded fix
+rounds of this change introduced NEW false claims while closing older
+ones — a wrong out-of-sample entry-state rule in `CLAUDE.md`, and an
+error message whose own text silently defeated the test assertion written
+to pin it. What finally held was wording the docstring as a PROPERTY
+("a non-finite level corrupts the result through at least one of three
+channels") rather than as an enumeration, because two successive
+enumerations were each falsified by a case they had missed. This is the
+same defect class the RTB-Flow audit program recorded, reproduced twice
+inside one change.
+
 ## Standing follow-ups (all phases)
 
 - The `compile`/`backtest`/`optimize` MCP tools are **decided, not

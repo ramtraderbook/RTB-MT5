@@ -11,7 +11,7 @@ enough to count, asserted against what the code returns.
 from __future__ import annotations
 
 from dataclasses import FrozenInstanceError
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -104,6 +104,26 @@ class TestMaxStagnationDays:
         moment = _at("2024-01-01")
         points = [(moment, 10000.0), (moment, 10050.0), (moment, 10020.0)]
         assert max_stagnation_days(points) == pytest.approx(0.0)
+
+    def test_mixed_naive_and_aware_timestamps_are_refused_with_a_typed_error(
+        self,
+    ) -> None:
+        """Python raises a bare `TypeError` when the two are compared,
+        which would escape any handler catching this package's own
+        error. Checked up front so the message names the index."""
+        points = [
+            (_at("2024-01-01"), 10000.0),
+            (datetime(2024, 1, 2, tzinfo=UTC), 10100.0),
+        ]
+        with pytest.raises(AnalyticsError, match="consistently naive or consistently"):
+            max_stagnation_days(points)
+
+    def test_a_consistently_aware_series_is_accepted(self) -> None:
+        points = [
+            (datetime(2024, 1, 1, tzinfo=UTC), 10000.0),
+            (datetime(2024, 1, 3, tzinfo=UTC), 9900.0),
+        ]
+        assert max_stagnation_days(points) == pytest.approx(2.0)
 
     def test_a_backwards_timestamp_is_refused_not_silently_sorted(self) -> None:
         points = [
@@ -270,23 +290,41 @@ class TestSummarizePerformance:
 
     def test_win_rate_and_averages(self) -> None:
         summary = self._summary()
-        assert summary.win_rate == pytest.approx(50.0)
+        assert summary.win_rate_percent == pytest.approx(50.0)
         assert summary.average_win == pytest.approx(21.5)
         assert summary.average_loss == pytest.approx(-30.5)
+
+    def test_the_win_rate_is_a_percent_not_a_fraction(self) -> None:
+        """`DealAnalytics.win_rate` on the same package surface is a
+        FRACTION (0.5 for the same 2-of-4). The unit lives in this
+        field's NAME so the two cannot be confused into a 5000% render.
+        """
+        summary = self._summary()
+        assert summary.win_rate_percent == pytest.approx(50.0)
+        assert not hasattr(summary, "win_rate")
 
     def test_a_scratch_trade_counts_against_the_win_rate(self) -> None:
         """Zero-profit closings sit in the denominator but in neither
         average: a scratch is a real trade that did not win."""
-        summary = self._summary(closing_profits=[10.0, 0.0])
-        assert summary.win_rate == pytest.approx(50.0)
+        summary = self._summary(closing_profits=[10.0, 0.0], trade_count=2)
+        assert summary.win_rate_percent == pytest.approx(50.0)
         assert summary.average_win == pytest.approx(10.0)
         assert summary.average_loss is None
 
     def test_no_closings_leaves_the_derived_trade_stats_none(self) -> None:
+        """An EMPTY `closing_profits` is accepted against any
+        `trade_count` -- it means the caller did not extract per-trade
+        results, so the derived stats are `None` rather than computed
+        over nothing. Only a NON-EMPTY disagreement is refused."""
         summary = self._summary(closing_profits=[])
-        assert summary.win_rate is None
+        assert summary.trade_count == 4
+        assert summary.win_rate_percent is None
         assert summary.average_win is None
         assert summary.average_loss is None
+
+    def test_a_closing_count_disagreeing_with_trade_count_is_refused(self) -> None:
+        with pytest.raises(AnalyticsError, match="but trade_count is"):
+            self._summary(closing_profits=[10.0, -5.0])
 
     def test_the_balance_series_range_is_reported_under_its_own_name(self) -> None:
         summary = self._summary()
@@ -326,15 +364,45 @@ class TestSummarizePerformance:
         assert summary.balance_series_ends_at is None
         assert summary.max_stagnation_days is None
 
-    @pytest.mark.parametrize("bad", [float("nan"), float("inf")])
+    @pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
     def test_a_non_finite_closing_profit_is_refused(self, bad: float) -> None:
         with pytest.raises(AnalyticsError, match=r"closing_profits\[1\]"):
-            self._summary(closing_profits=[10.0, bad])
+            self._summary(closing_profits=[10.0, bad], trade_count=2)
 
-    @pytest.mark.parametrize("bad", [float("nan"), float("inf")])
+    @pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
     def test_a_non_finite_expected_payoff_is_refused(self, bad: float) -> None:
         with pytest.raises(AnalyticsError, match="expected_payoff must be finite"):
             self._summary(expected_payoff=bad)
+
+    @pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+    def test_a_non_finite_net_or_gross_figure_is_refused(self, bad: float) -> None:
+        with pytest.raises(AnalyticsError, match="gross_profit must be finite"):
+            self._summary(gross_profit=bad)
+
+    @pytest.mark.parametrize(
+        "field", ["profit_factor", "max_drawdown_percent"]
+    )
+    @pytest.mark.parametrize("bad", [float("nan"), float("inf")])
+    def test_a_non_finite_pass_through_quotient_is_refused(
+        self, field: str, bad: float
+    ) -> None:
+        """Both are quotients computed upstream, carried onto the frozen
+        summary verbatim. `None` is legitimate (an undefined quotient);
+        a non-finite float is a miscomputed one and would reach the
+        operator table unflagged."""
+        with pytest.raises(AnalyticsError, match=f"{field} must be finite or None"):
+            self._summary(**{field: bad})
+
+    @pytest.mark.parametrize("field", ["profit_factor", "max_drawdown_percent"])
+    def test_none_is_still_accepted_for_the_pass_through_quotients(
+        self, field: str
+    ) -> None:
+        summary = self._summary(**{field: None})
+        assert getattr(summary, field) is None
+
+    def test_the_negative_drawdown_refusal_propagates_through_the_summary(self) -> None:
+        with pytest.raises(AnalyticsError, match="non-negative magnitude"):
+            self._summary(max_drawdown=-1.0)
 
     def test_the_summary_is_frozen(self) -> None:
         summary = self._summary()

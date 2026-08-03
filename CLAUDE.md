@@ -140,9 +140,9 @@ DISJOINT from the bound campaign's out-of-sample period.
 | `mt5client` | Read-only MT5 access (connection, account, history, market). Contains no trade method, by construction. |
 | `registry` | Loads `config/terminals.yaml` into typed terminal entries. |
 | `permissions` | The `Capability` enum and `build_toolset()` — the single factory deciding what a terminal's `mode` may do. |
-| `tester` | Strategy Tester runner: compile, backtest, report parsing, process/launch guard, tick-data snapshots. |
+| `tester` | Strategy Tester runner: compile, backtest, report parsing, process/launch guard, tick-data snapshots. `performance.py` adapts a parsed report into the operator metric table. |
 | `storage` | The SQLite store — schema + migrations 001-024, attestation ledger, rowid audit, repositories. |
-| `analytics` | Deterministic deal analytics, baselines, and position pairing. |
+| `analytics` | Deterministic deal analytics, baselines, and position pairing. `performance.py` is the operator metric table (`PerformanceSummary`); it takes primitives, never models, so it never imports `rtb.tester`. |
 | `campaign` | State machine, campaign limits/usage, approval-gate freezing, manifests, and EVERY gate module — the three robustness gates AND `optimization_gate.py`. A gate lives here, never in the engine package it scores. |
 | `robustness` | The Monte Carlo engine and its shared config/input models. |
 | `walkforward` | Walk-forward engine. |
@@ -618,16 +618,30 @@ fold — present this table in the same reply, without being asked:
 | Mathematical expectation | `BacktestMetrics.expected_payoff` |
 | Win rate | derived from closing deals |
 | Average win / average loss | derived from closing deals |
-| Final balance | last deal's `balance` |
+| Final balance | last point of the balance series (the opening level itself, for a report with no deals) |
 | Date range actually traded | first/last TRADE deal time |
 
-**Do not hand-compute any of these.** `rtb.analytics.summarize_performance()`
-returns the whole table as one `PerformanceSummary`; the two bold rows
-are its `return_to_max_drawdown` and `max_stagnation_days` fields, and it
-owns the degenerate cases (a zero drawdown is `None`, never `inf`; a
-negative drawdown or an out-of-order series is refused, never silently
-used). An ad-hoc recomputation bypasses those guards and drifts between
-runs.
+**Do not hand-compute any of these, and do not re-extract them either.**
+From a parsed tester report, call
+`rtb.tester.performance.summarize_backtest_report(report)` — imported
+from the SUBMODULE, not the `rtb.tester` facade, which deliberately does
+not re-export it. It applies every extraction rule (which rows are
+trades, which are closings, and that the opening deposit seeds the
+balance series while never counting as a trade) and returns the whole
+table as one `PerformanceSummary`. From primitives you already hold,
+`rtb.analytics.summarize_performance()` is the same table one level down.
+The two bold rows are its `return_to_max_drawdown` and
+`max_stagnation_days` fields.
+
+Both own the degenerate cases: a zero drawdown is `None`, never `inf`; a
+negative drawdown, a non-finite level, an out-of-order series, a mixed
+naive/aware timestamp series, and a `closing_profits` length disagreeing
+with `trade_count` are all refused rather than silently used. An ad-hoc
+recomputation bypasses every one of those and drifts between runs.
+
+The win-rate field is `win_rate_percent` (`50.0`), spelled that way
+because `DealAnalytics.win_rate` on the same package surface is a
+FRACTION (`0.5`).
 
 Two labels mean exactly what they say, because both have already been
 got wrong here. **Stagnation is measured on the BALANCE curve**, the only

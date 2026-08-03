@@ -34,6 +34,17 @@ introduce an alternate spawn path.
   real MT5 Strategy Tester report format, confirmed against a captured
   real-terminal report — see `rtb.tester.report`'s own docstring)
   report parsing; never launches anything.
+- **Operator metric table**: `rtb.tester.performance.
+  summarize_backtest_report` — adapts a parsed `BacktestReport` into
+  `rtb.analytics.performance.PerformanceSummary`, applying the
+  extraction rules in one place instead of at each call site. Pure;
+  launches nothing. Deliberately NOT re-exported here: it imports
+  `rtb.analytics`, whose package `__init__` eagerly pulls `pandas`,
+  `numpy` and `rtb.storage.repositories`, and importing this facade for
+  `run_backtest()` must not drag that stack in. Import the submodule
+  directly. It raises `rtb.analytics.errors.AnalyticsError`, which is
+  OUTSIDE the `TesterError` hierarchy described below — another reason
+  it is not part of this surface.
 - **End-to-end orchestration**: `run_research_pipeline` — composes
   approve -> compile -> backtest -> parse into one guarded call (see
   `rtb.tester.pipeline` for the full fail-closed composition contract).
