@@ -2744,37 +2744,44 @@ class TestTradeResultUncheckedDisclosedResiduals:
         assert all("\n" not in message for message in messages), messages
         assert messages[0].startswith("Trade_OpenLong()"), messages
 
-    def test_a_parenthesised_discard_is_classified_consumed(self) -> None:
-        """Judgment Day round 2: the third residual, and the one the
-        round-1 register wrongly implied did not exist.
-        `_call_is_in_statement_position` sees the wrapping `(`, hands off
-        to `_call_is_discarded_inside_open_group`, and that scan reads the
-        group's own `)` at depth zero as consumption.
+    def test_a_parenthesised_discard_is_now_detected(self) -> None:
+        """SUPERSEDES `test_a_parenthesised_discard_is_classified_consumed`,
+        which pinned this as the third disclosed residual and said that
+        fixing the predicate would make it fail — the intended signal,
+        not a regression. It fired, and this is what decided it.
 
-        Accepted rather than closed because the misclassification lives in
-        a predicate `COPYBUFFER_UNCHECKED` and `NEWBAR_GATE_MISSING` also
-        depend on: correcting it changes two unrelated codes' behaviour
-        and belongs in a change that names them."""
+        `_call_is_discarded_inside_open_group` returned CONSUMED whenever
+        the enclosing group closed without a top-level comma. That is
+        right for a KEYWORD's group, where `if(CALL())` hands the value
+        to the keyword, and wrong for a BARE grouping paren, which just
+        defers the question one level out. It now recurses for the bare
+        case, so `(CALL());` discards exactly as `CALL();` does."""
         source = "void f(){ (Trade_CloseAllOwn(g_ctx)); }"
 
-        assert StaticCheckCode.TRADE_RESULT_UNCHECKED not in self._codes(source)
+        assert StaticCheckCode.TRADE_RESULT_UNCHECKED in self._codes(source)
 
-    def test_the_same_predicate_gap_exists_for_copybuffer(self) -> None:
-        """Pins the residual as SHARED, which is the whole argument for
-        not closing it here. If a later round fixes the predicate, this
-        test fails alongside the one above and both get deleted together
-        -- which is the intended signal, not a regression."""
+    def test_the_fix_reached_the_sibling_checks_too(self) -> None:
+        """SUPERSEDES `test_the_same_predicate_gap_exists_for_copybuffer`.
+        The argument for not closing the gap under one code alone was
+        that it lived in a predicate three FAIL checks share; the fix
+        went into the predicate, so all three gain it together."""
         source = "void f(){ (CopyBuffer(g_ma_handle, 0, 0, 3, buf)); }"
 
-        assert StaticCheckCode.COPYBUFFER_UNCHECKED not in self._codes(source)
+        assert StaticCheckCode.COPYBUFFER_UNCHECKED in self._codes(source)
 
+    def test_a_keyword_group_still_consumes(self) -> None:
+        """The half that must NOT move. A recursion applied to keyword
+        groups as well would have turned `if((CALL()))` into a finding,
+        breaking every legitimate guarded call in the corpus."""
+        for source in (
+            "void f(){ if((Trade_CloseAllOwn(g_ctx))) return; }",
+            "void f(){ int n = (CopyBuffer(g_ma_handle, 0, 0, 3, buf)); }",
+            "void f(){ while((CopyBuffer(g_ma_handle, 0, 0, 3, buf))) break; }",
+        ):
+            codes = self._codes(source)
+            assert StaticCheckCode.TRADE_RESULT_UNCHECKED not in codes, source
+            assert StaticCheckCode.COPYBUFFER_UNCHECKED not in codes, source
 
-class TestExitExpectationUnreferencedCheck:
-    """Change `rtb-flow-exit-verification`, design § "Static check":
-    `EXIT_EXPECTATION_UNREFERENCED` (FAIL) gates a design that declares an
-    `expected_exit` acceptance example but whose generated source never
-    references the `exit` key at all -- such a declaration could never be
-    verified OR refuted, only silently starved of evidence forever."""
 
     def test_declared_and_unreferenced_fails(self) -> None:
         report = run_static_checks(_read_fixture("good.mq5"), _ONE_PARAM_DESIGN_WITH_EXPECTED_EXIT)

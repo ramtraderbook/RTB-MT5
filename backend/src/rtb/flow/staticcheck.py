@@ -1091,6 +1091,38 @@ def _is_call_argument_list_open_paren(text: str, open_index: int) -> bool:
     return text[word_start:word_end] not in _ARGUMENT_LIST_OPENING_EXCLUDED_KEYWORDS
 
 
+def _is_keyword_condition_open_paren(text: str, open_index: int) -> bool:
+    """`True` when `text[open_index] == '('` opens a keyword's own
+    parenthesised group — `if(`, `while(`, `return(`, … — as opposed to a
+    BARE grouping paren.
+
+    The distinction decides what happens to a call's value when its
+    enclosing group closes with nothing consuming it. A keyword's group
+    hands the value to the keyword, so `if(CALL())` CONSUMES it. A bare
+    group hands it to whatever encloses the GROUP, so `(CALL());`
+    discards it exactly as `CALL();` does — which is the case
+    `_call_is_discarded_inside_open_group()` used to get wrong.
+
+    Deliberately the complement of `_is_call_argument_list_open_paren()`
+    over a NARROWER question: that helper answers "is this a call's own
+    argument list", and returns `False` both for a keyword group and for
+    a bare group, lumping together the two cases that must now be told
+    apart."""
+    i = open_index - 1
+    while i >= 0 and text[i] in " \t\n\r":
+        i -= 1
+    if i < 0:
+        return False
+    ch = text[i]
+    if not (ch.isalnum() or ch == "_"):
+        return False
+    word_end = i + 1
+    word_start = word_end
+    while word_start > 0 and (text[word_start - 1].isalnum() or text[word_start - 1] == "_"):
+        word_start -= 1
+    return text[word_start:word_end] in _ARGUMENT_LIST_OPENING_EXCLUDED_KEYWORDS
+
+
 def _find_matching_close_paren(text: str, open_index: int) -> int | None:
     """Forward-scanning sibling of `_find_matching_open_paren()`: from
     `text[open_index] == '('`, tracking depth, returns the index of its
@@ -1163,7 +1195,25 @@ def _call_is_discarded_inside_open_group(
             depth += 1
         elif ch in ")]}":
             if depth == 0:
-                return False
+                # The enclosing group closed with nothing having consumed
+                # the call's value, so the GROUP now carries it and the
+                # same question applies one level out. Returning False
+                # here unconditionally -- which is what this branch used
+                # to do -- classified `(CALL());` as CONSUMED although it
+                # discards exactly as `CALL();` does, and the miss was
+                # shared by all three FAIL checks that lean on this
+                # predicate (COPYBUFFER_UNCHECKED, NEWBAR_GATE_MISSING,
+                # TRADE_RESULT_UNCHECKED).
+                #
+                # A KEYWORD's group is the exception and must stay
+                # CONSUMED: `if(CALL())` hands the value to the keyword.
+                # Only a BARE grouping paren defers the question outward,
+                # so only it recurses. `n = (CALL());` therefore stays
+                # consumed on the recursion's own `=` tail test, and
+                # `((CALL()));` unwinds through both groups.
+                if _is_keyword_condition_open_paren(code_view, enclosing_open):
+                    return False
+                return _call_is_in_statement_position(code_view, enclosing_open)
             depth -= 1
         elif depth == 0 and ch == ",":
             return True
@@ -2654,12 +2704,13 @@ def _check_trade_result_unchecked(code_view: str) -> list[StaticFinding]:
     `HANDLE_NOT_RELEASED`/`HANDLE_RELEASE_UNMATCHED` guard precedent
     applies only where two codes can genuinely name one defect).
 
-    THREE RESIDUALS, disclosed rather than left to be rediscovered
-    (Judgment Day rounds 1 and 2 -- round 1 registered two of them and
-    round 2 caught the register itself claiming to be complete at two,
-    which is the failure mode a disclosure register exists to prevent).
-    All three are pinned by tests that state why they are accepted, per
-    this module's convention for a deliberate gap:
+    TWO RESIDUALS, disclosed rather than left to be rediscovered. The
+    register was two, then three when round 2 caught it under-reporting
+    itself, and is two again now that the parenthesised-discard entry was
+    CLOSED rather than merely disclosed -- see
+    `_is_keyword_condition_open_paren()` and the superseding tests. Both
+    remaining entries are pinned by tests that state why they are
+    accepted, per this module's convention for a deliberate gap:
 
     1. This enforces that the return is READ, never that it is ACTED ON.
        `const int closed = Trade_CloseAllOwn(ctx); g_dir = 0;` is clean
@@ -2677,19 +2728,7 @@ def _check_trade_result_unchecked(code_view: str) -> list[StaticFinding]:
        has the identical alias hole; closing it for one code and not the
        other would be the worse outcome. Note the alias cannot smuggle in
        anything forbidden -- it can only hide a sanctioned call from THIS
-       check.
-    3. A parenthesised discard -- `(Trade_CloseAllOwn(ctx));` -- is
-       classified CONSUMED. `_call_is_in_statement_position` sees the
-       unclosed wrapping `(`, hands off to
-       `_call_is_discarded_inside_open_group`, and that scan meets the
-       group's own `)` at depth zero with no top-level comma, which it
-       reads as consumption. This is a MISCLASSIFICATION inside the
-       shared predicate, not a limitation of this check, and it is
-       pre-existing for `COPYBUFFER_UNCHECKED` and `NEWBAR_GATE_MISSING`
-       alike. Correcting it means changing a predicate three FAIL-
-       severity checks depend on, which is its own change with its own
-       evidence -- folding it in here would alter two unrelated codes'
-       behaviour under a commit that names neither."""
+       check."""
     return [
         StaticFinding(
             code=StaticCheckCode.TRADE_RESULT_UNCHECKED,
