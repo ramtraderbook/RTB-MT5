@@ -33,7 +33,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from rtb.reporting.assets import DEFAULT_THEME, load_page_assets
+from rtb.reporting.assets import load_page_assets
 from rtb.reporting.copy_es import COPY
 from rtb.reporting.document import embed_json, escape_html, inject_assets
 from rtb.reporting.models import BacktestAnalysis
@@ -260,12 +260,7 @@ def _document_title(analysis: BacktestAnalysis) -> str:
     return " · ".join(parts) if parts else _label("page_title")
 
 
-def render_backtest_page(
-    analysis: BacktestAnalysis,
-    *,
-    generated_at: datetime,
-    theme: str = DEFAULT_THEME,
-) -> str:
+def render_backtest_page(analysis: BacktestAnalysis, *, generated_at: datetime) -> str:
     """The whole self-contained page, as a string.
 
     `generated_at` is REQUIRED and injected. There is no default and no
@@ -273,12 +268,8 @@ def render_backtest_page(
     function would make the output non-reproducible and quietly defeat
     every golden-file test written against it.
 
-    `theme` selects the LOOK and nothing else. The same analysis rendered
-    in two themes produces two documents with the same numbers, the same
-    sections and the same DOM -- which is the point: it is what makes two
-    designs comparable rather than merely different.
     """
-    assets = load_page_assets(_PAGE, theme)
+    assets = load_page_assets(_PAGE)
     payload = embed_json(build_payload(analysis, generated_at))
     document = _SKELETON.format(
         title=escape_html(_document_title(analysis)),

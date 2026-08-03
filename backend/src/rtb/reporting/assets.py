@@ -14,25 +14,20 @@ font and image, and the failure is silent -- the page still renders, just
 unstyled and inert. So the files are read at generation time and written
 into the output document.
 
-## Two axes: the PAGE and the THEME
+    shared/  tokens.css, base.css, format.js, charts.js  -- every page
+    <page>/  page.js, and an optional page.css           -- one page
 
-A page (`backtest`, `grid`, `index`) decides WHAT is on screen: which
-sections exist, which numbers go in them, how a chart is drawn. A theme
-(`classic`, and whatever else is installed) decides how it LOOKS:
-colour, type, spacing, the visual weight of a panel.
-
-They are separate directories because they change for unrelated reasons
-and at unrelated times. Adding a section to the backtest report should
-not touch a stylesheet; restyling every page should not touch a line of
-rendering logic. It is also what makes two looks comparable: the same
-run, the same numbers, the same DOM, rendered twice.
-
-    shared/     format.js, charts.js  -- logic, theme-independent
-    themes/<t>/ tokens.css, base.css  -- the look
-                <page>.css            -- optional per-page rules
-    <page>/     page.js               -- what the page renders
-
-`load_page_assets(page, theme)` composes exactly that, in that order.
+ONE LOOK, ON PURPOSE. A selectable-theme axis briefly lived here so a
+proposed redesign could be rendered beside the approved design on
+identical data -- the same run, the same numbers, the same DOM, differing
+only in a stylesheet, which is the only honest way to judge two designs
+against each other rather than describe them. The operator compared the
+two and kept the approved one, so the axis came out along with the
+rejected theme: a one-value selector is machinery that reads like a
+choice and offers none, and every renderer, the writer and both
+composition roots would each have carried a parameter with exactly one
+legal argument. If a redesign is proposed again, reintroduce the split
+for the length of the comparison and collapse it on the decision.
 
 ## Two search locations, and why
 
@@ -56,11 +51,6 @@ file that opens, contains every number, and is unreadable. An operator
 would reasonably report that as "the report is broken" without any way
 to see why, and a `try`/`except` that degraded to an unstyled page would
 be the code choosing to ship that.
-
-An unknown THEME fails the same way rather than falling back to the
-default. A silent fallback would make "I rendered with the new theme"
-and "the new theme does not exist" produce identical output, which is
-precisely the comparison this structure exists to support.
 """
 
 from __future__ import annotations
@@ -70,26 +60,16 @@ from functools import cache
 from pathlib import Path
 
 __all__ = [
-    "DEFAULT_THEME",
     "AssetsUnavailableError",
     "PageAssets",
     "asset_search_paths",
-    "available_themes",
     "load_page_assets",
 ]
 
-DEFAULT_THEME = "classic"
-"""The look every report uses unless a caller asks for another.
-
-`classic` is the design the operator approved. It stays the default
-through any redesign: a new theme proves itself by being chosen, not by
-being installed.
-"""
-
 _SHARED_DIRECTORY = "shared"
-_THEMES_DIRECTORY = "themes"
-_THEME_STYLES: tuple[str, ...] = ("tokens.css", "base.css")
+_SHARED_STYLES: tuple[str, ...] = ("tokens.css", "base.css")
 _SHARED_SCRIPTS: tuple[str, ...] = ("format.js", "charts.js")
+_PAGE_STYLE = "page.css"
 _PAGE_SCRIPT = "page.js"
 
 
@@ -127,20 +107,6 @@ def asset_search_paths() -> tuple[Path, ...]:
     )
 
 
-def available_themes() -> tuple[str, ...]:
-    """Every theme installed, sorted.
-
-    Used by the failure message and by the tests, so a typo in a
-    `--report-theme` names what WAS available instead of only what was
-    not.
-    """
-    for root in asset_search_paths():
-        themes = root / _THEMES_DIRECTORY
-        if themes.is_dir():
-            return tuple(sorted(path.name for path in themes.iterdir() if path.is_dir()))
-    return ()
-
-
 def _read(path: Path) -> str:
     try:
         return path.read_text(encoding="utf-8")
@@ -150,49 +116,43 @@ def _read(path: Path) -> str:
         ) from error
 
 
-def _resolve_root(page: str, theme: str) -> Path:
+def _resolve_root(page: str) -> Path:
     searched = asset_search_paths()
     for root in searched:
-        if (
-            (root / _SHARED_DIRECTORY).is_dir()
-            and (root / page).is_dir()
-            and (root / _THEMES_DIRECTORY / theme).is_dir()
-        ):
+        if (root / _SHARED_DIRECTORY).is_dir() and (root / page).is_dir():
             return root
-    installed = available_themes()
     raise AssetsUnavailableError(
-        f"no presentation assets for page {page!r} in theme {theme!r}: looked for a "
-        f"directory containing {_SHARED_DIRECTORY!r}, {page!r} and "
-        f"{_THEMES_DIRECTORY}/{theme!r} in "
+        f"no presentation assets for page {page!r}: looked for a directory containing both "
+        f"{_SHARED_DIRECTORY!r} and {page!r} in "
         + ", ".join(str(root) for root in searched)
-        + (f" -- installed themes: {', '.join(installed)}" if installed else "")
-        + ". A page rendered without its stylesheet is still a valid HTML file and still "
-        "contains every number, which is exactly why this refuses rather than degrading."
+        + " -- a page rendered without its stylesheet is still a valid HTML file and still "
+        "contains every number, which is exactly why this refuses rather than degrading"
     )
 
 
 @cache
-def load_page_assets(page: str, theme: str = DEFAULT_THEME) -> PageAssets:
-    """The concatenated CSS and JS for `page` rendered in `theme`.
+def load_page_assets(page: str) -> PageAssets:
+    """The concatenated CSS and JS for `page` (`"backtest"`, `"grid"`,
+    `"index"`).
 
-    Cached on `(page, theme)`, because a driver run generates several
-    reports in one process and the assets do not change between them. An
-    edit to a stylesheet mid-process is NOT picked up, which is correct
-    for a batch run and is why the regeneration workflow is "re-run the
-    generator", not "hot reload".
+    Cached, because a driver run generates several reports in one process
+    and the assets do not change between them. An edit to a stylesheet
+    mid-process is NOT picked up, which is correct for a batch run and is
+    why the regeneration workflow is "re-run the generator", not "hot
+    reload".
     """
-    root = _resolve_root(page, theme)
+    root = _resolve_root(page)
     shared = root / _SHARED_DIRECTORY
-    theme_root = root / _THEMES_DIRECTORY / theme
     page_root = root / page
 
-    css_parts = [_read(theme_root / name) for name in _THEME_STYLES]
-    page_style = theme_root / f"{page}.css"
+    css_parts = [_read(shared / name) for name in _SHARED_STYLES]
+    page_style = page_root / _PAGE_STYLE
     if page_style.is_file():
-        # Optional, and it belongs to the THEME rather than to the page:
-        # a rule that exists only to make one page look right is a
-        # styling decision, and putting it beside the page's script would
-        # make it survive a theme switch that was supposed to replace it.
+        # Optional by design: the three pages that exist are fully served
+        # by the shared primitives. The hook is here so a page that
+        # genuinely needs its own rules -- the optimization, robustness
+        # and live-comparison pages that are planned -- can add them
+        # without pushing single-page rules into the shared base.
         css_parts.append(_read(page_style))
 
     js_parts = [_read(shared / name) for name in _SHARED_SCRIPTS]

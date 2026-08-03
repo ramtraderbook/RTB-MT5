@@ -328,7 +328,6 @@ from rtb.mt5client.connection import (
 from rtb.mt5client.types import TerminalConnectionConfig
 from rtb.registry.loader import TerminalRegistry, load_registry
 from rtb.registry.models import Mode, TerminalConfig
-from rtb.reporting.assets import DEFAULT_THEME
 from rtb.storage.campaigns import Campaign, CampaignRepository
 from rtb.storage.db import connect as db_connect
 from rtb.storage.errors import SchemaDowngradeError, StorageError
@@ -452,15 +451,6 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "Base URL of a running `python -m rtb.api`, used to print each report's "
             "shareable http link next to its file:// path."
-        ),
-    )
-    parser.add_argument(
-        "--report-theme",
-        default=DEFAULT_THEME,
-        help=(
-            "Look the generated reports are rendered in "
-            f"(default: {DEFAULT_THEME}). A theme changes only the appearance -- "
-            "same sections, same numbers, same markup."
         ),
     )
     parser.add_argument(
@@ -956,9 +946,9 @@ def _build_report_seam(args: argparse.Namespace) -> tuple[object | None, object 
         from rtb.reporting.assets import load_page_assets
 
         # Resolved at startup for the same reason the orchestrator does
-        # it: a mistyped theme would otherwise be swallowed per-tool and
+        # it: a missing asset would otherwise be swallowed per-tool and
         # surface as tools that quietly stop producing reports.
-        load_page_assets("backtest", args.report_theme)
+        load_page_assets("backtest")
     except ImportError:
         # NARROW, and logged. A blanket `except Exception` here swallowed
         # any defect inside the reporting package and disabled the whole
@@ -972,7 +962,7 @@ def _build_report_seam(args: argparse.Namespace) -> tuple[object | None, object 
         )
         return None, None
     return (
-        ReportWriter(public_base_url=args.report_base_url, theme=args.report_theme),
+        ReportWriter(public_base_url=args.report_base_url),
         RunIdentity(
             symbol=args.symbol,
             period=args.period,

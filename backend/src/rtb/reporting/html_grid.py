@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from rtb.reporting.assets import DEFAULT_THEME, load_page_assets
+from rtb.reporting.assets import load_page_assets
 from rtb.reporting.copy_es import COPY
 from rtb.reporting.document import embed_json, escape_html, inject_assets
 from rtb.reporting.models import GridSummary
@@ -111,19 +111,14 @@ def _document_title(summary: GridSummary) -> str:
     return " · ".join(parts)
 
 
-def render_grid_page(
-    summary: GridSummary,
-    *,
-    generated_at: datetime,
-    theme: str = DEFAULT_THEME,
-) -> str:
+def render_grid_page(summary: GridSummary, *, generated_at: datetime) -> str:
     """The whole self-contained aggregate page, as a string.
 
     `generated_at` is REQUIRED and injected, for the same reason
     `render_backtest_page()` states: a clock read inside the renderer
     makes the output non-reproducible and defeats golden-file testing.
     """
-    assets = load_page_assets(_PAGE, theme)
+    assets = load_page_assets(_PAGE)
     payload = embed_json(build_grid_payload(summary, generated_at))
     document = _SKELETON.format(
         title=escape_html(_document_title(summary)),

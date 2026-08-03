@@ -36,12 +36,7 @@ from rtb.reporting import (
     render_grid_page,
 )
 from rtb.reporting.analysis import _streaks
-from rtb.reporting.assets import (
-    DEFAULT_THEME,
-    AssetsUnavailableError,
-    available_themes,
-    load_page_assets,
-)
+from rtb.reporting.assets import AssetsUnavailableError, load_page_assets
 from rtb.reporting.document import (
     CSS_SLOT,
     JS_SLOT,
@@ -933,15 +928,16 @@ class TestReportIndexAndWebLink:
         assert "fetch(" not in render_backtest_page(analysis, generated_at=CLOCK)
 
 
-class TestThemes:
-    """Two looks, one set of numbers.
+class TestPresentationAssets:
+    """One look, and it must actually be inlined.
 
-    The whole reason the look is separable is so two designs can be
-    compared on identical data. These pin the properties that make the
-    comparison meaningful — and the one that makes it honest: an unknown
-    theme must fail, because a silent fallback would make "rendered with
-    the new theme" and "the new theme does not exist" produce the same
-    bytes.
+    A selectable-theme axis briefly existed so a proposed redesign could
+    be rendered beside the approved one on identical data. The operator
+    chose the approved design, so the axis was removed with the rejected
+    theme -- a one-value selector is machinery that reads like a choice
+    and offers none. What remains worth pinning is that the stylesheet is
+    really there, works in both themes of the VIEWER, and reaches no
+    network.
     """
 
     def _analysis(self):
@@ -953,124 +949,41 @@ class TestThemes:
             )
         return analyze_backtest_report(_report(deals, trades=12, net=12.0), IDENTITY)
 
-    def test_the_approved_look_is_the_default(self) -> None:
-        # A new theme earns the default by being chosen, not by existing.
-        assert DEFAULT_THEME == "classic"
-        analysis = self._analysis()
-        assert render_backtest_page(analysis, generated_at=CLOCK) == render_backtest_page(
-            analysis, generated_at=CLOCK, theme=DEFAULT_THEME
-        )
-
-    def test_every_installed_theme_renders_every_page(self) -> None:
-        """All three pages, actually rendered, in every theme.
-
-        An earlier version only asserted that `load_page_assets(...).css`
-        was truthy for `grid` and `index` -- which `tokens.css` alone
-        satisfies, so it would have passed against a theme whose
-        `base.css` had been emptied, and it never rendered those two
-        pages in a non-default theme at all.
-        """
-        from rtb.reporting.index_page import ReportEntry, render_index_page
-
-        analysis = self._analysis()
-        summary = GridSummary(
-            identity=IDENTITY, kind="optimization",
-            points=(_grid_point("10", -50.0), _grid_point("14", 120.0, selected=True)),
-            axis_names=("period",), selected_label="14", unselectable_reason=None,
-        )
-        entries = (
-            ReportEntry("cand-001", "in-sample-20260803-120000.html", "in-sample",
-                        "2026-08-03 12:00:00", 1024,
-                        "cand-001/in-sample-20260803-120000.html"),
-        )
-        for theme in available_themes():
-            for page in (
-                render_backtest_page(analysis, generated_at=CLOCK, theme=theme),
-                render_grid_page(summary, generated_at=CLOCK, theme=theme),
-                render_index_page(entries, generated_at=CLOCK, root_label="r", theme=theme),
-            ):
-                assert "<!doctype html>" in page
-                # The theme's layout primitives, not just its tokens: a
-                # `base.css` emptied of every rule would still leave the
-                # custom properties behind and pass a truthiness check.
-                assert ".panel" in page or "box-sizing" in page
-            css = load_page_assets("backtest", theme).css
+    def test_every_page_carries_the_shared_layout_primitives(self) -> None:
+        # Not merely "the css is truthy": `tokens.css` alone satisfies
+        # that, so an emptied `base.css` would have passed.
+        for page in ("backtest", "grid", "index"):
+            css = load_page_assets(page).css
             for primitive in (".panel", ".kpi", "thead th", ".chart", ".tip"):
-                assert primitive in css, (theme, primitive)
+                assert primitive in css, (page, primitive)
 
-    def test_two_themes_differ_in_look_and_agree_on_data(self) -> None:
-        # Same numbers, same sections, same DOM -- only the stylesheet
-        # differs. That is what makes the two comparable rather than two
-        # unrelated documents.
-        analysis = self._analysis()
-        pages = {
-            theme: render_backtest_page(analysis, generated_at=CLOCK, theme=theme)
-            for theme in ("classic", "instrument")
-        }
-        assert pages["classic"] != pages["instrument"]
-
-        payloads = {
-            theme: page.split('id="report-data"')[1].split("</script>")[0]
-            for theme, page in pages.items()
-        }
-        assert payloads["classic"] == payloads["instrument"]
-
-        skeletons = {
-            theme: page.split("</style>")[1].split('<script id="report-data"')[0]
-            for theme, page in pages.items()
-        }
-        assert skeletons["classic"] == skeletons["instrument"]
-
-    def test_an_unknown_theme_fails_and_names_what_is_installed(self) -> None:
+    def test_an_unknown_page_fails_and_names_every_path_searched(self) -> None:
         with pytest.raises(AssetsUnavailableError) as caught:
-            render_backtest_page(self._analysis(), generated_at=CLOCK, theme="no-such-theme")
-        message = str(caught.value)
-        assert "no-such-theme" in message
-        for theme in available_themes():
-            assert theme in message
+            load_page_assets("no-such-page")
+        assert "frontend" in str(caught.value)
 
-    def test_every_theme_carries_both_directions_of_the_theme_toggle(self) -> None:
-        # The viewer's toggle must beat the OS preference in BOTH
-        # directions, which a bare media query cannot do.
-        for theme in available_themes():
-            css = load_page_assets("backtest", theme).css
-            assert "prefers-color-scheme: dark" in css
-            assert ':root[data-theme="dark"]' in css
-            assert ':root[data-theme="light"]' in css
+    def test_the_viewer_toggle_wins_in_both_directions(self) -> None:
+        # A bare media query makes the toggle one-way.
+        css = load_page_assets("backtest").css
+        assert "prefers-color-scheme: dark" in css
+        assert ':root[data-theme="dark"]' in css
+        assert ':root[data-theme="light"]' in css
 
-    def test_no_theme_reaches_the_network(self) -> None:
+    def test_the_stylesheet_reaches_no_network(self) -> None:
         # A report is archival: it must render identically years later
-        # from a copied directory with no server anywhere.
-        for theme in available_themes():
-            css = load_page_assets("backtest", theme).css
-            # No `url()` of ANY kind and no `@font-face`. Enumerating the
-            # remote spellings (`http`, protocol-relative `//`, uppercase,
-            # `image-set`) is a losing game; these stylesheets legitimately
-            # need no URL at all, so the absence of the function is the
-            # stronger and simpler property. It also catches `url(data:)`
-            # and an inlined face, which reach no network but do blow up
-            # the size of every archived report.
-            compact = "".join(css.split()).lower()
-            for forbidden in ("url(", "@import", "@font-face", "image-set("):
-                assert forbidden not in compact, (theme, forbidden)
+        # from a copied directory with no server anywhere. Absence of the
+        # `url()` function is the stronger property than enumerating the
+        # remote spellings, and it also catches `url(data:)` and an
+        # inlined face, which bloat every archived report.
+        compact = "".join(load_page_assets("backtest").css.split()).lower()
+        for forbidden in ("url(", "@import", "@font-face", "image-set("):
+            assert forbidden not in compact, forbidden
 
-    def test_the_writer_emits_the_theme_it_was_given(self, tmp_path: Path) -> None:
+    def test_the_written_report_carries_the_stylesheet(self, tmp_path: Path) -> None:
         report = _report(_round_trip(1, profit=5.0, entry_day=2, exit_day=4), trades=1, net=5.0)
-        written = {}
-        for theme in ("classic", "instrument"):
-            writer = ReportWriter(root=tmp_path, clock=lambda: CLOCK, theme=theme)
-            written[theme] = writer.emit_backtest(report, IDENTITY).page_path.read_text(
-                encoding="utf-8"
-            )
-        # Both landed, neither overwrote the other, they differ -- and
-        # each file carries ITS OWN theme, which "they differ" alone does
-        # not establish.
-        assert written["classic"] != written["instrument"]
-        classic_only = load_page_assets("backtest", "classic").css
-        instrument_only = load_page_assets("backtest", "instrument").css
-        assert classic_only in written["classic"]
-        assert instrument_only in written["instrument"]
-        assert instrument_only not in written["classic"]
+        writer = ReportWriter(root=tmp_path, clock=lambda: CLOCK)
+        written = writer.emit_backtest(report, IDENTITY).page_path.read_text(encoding="utf-8")
+        assert load_page_assets("backtest").css in written
 
 
 class TestGridBuilders:

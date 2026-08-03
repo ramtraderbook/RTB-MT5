@@ -28,7 +28,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
-from rtb.reporting.assets import DEFAULT_THEME, load_page_assets
+from rtb.reporting.assets import load_page_assets
 from rtb.reporting.copy_es import COPY
 from rtb.reporting.document import embed_json, escape_html, inject_assets
 
@@ -75,7 +75,6 @@ def render_index_page(
     generated_at: datetime,
     root_label: str,
     api_path: str = DEFAULT_API_PATH,
-    theme: str = DEFAULT_THEME,
 ) -> str:
     """The whole index page, as a string.
 
@@ -88,7 +87,7 @@ def render_index_page(
     served over HTTP, and an absolute path in the body would make it the
     only response on that surface carrying the server's install layout.
     """
-    assets = load_page_assets(_PAGE, theme)
+    assets = load_page_assets(_PAGE)
     payload = embed_json(
         {
             "copy": COPY,

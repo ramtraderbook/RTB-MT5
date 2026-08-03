@@ -279,7 +279,6 @@ from rtb.orchestrator.models import (
     TrackingConfig,
 )
 from rtb.registry.loader import TerminalRegistry, load_registry
-from rtb.reporting.assets import DEFAULT_THEME
 from rtb.storage.campaigns import (
     Campaign,
     CampaignRepository,
@@ -434,16 +433,6 @@ def _build_parser() -> argparse.ArgumentParser:
             "backtest, and the optimization/walk-forward/sensitivity structures, write a "
             "self-contained HTML report under backend/var/reports/ and print its file:// "
             "path. Reporting never affects the pipeline's outcome."
-        ),
-    )
-    parser.add_argument(
-        "--report-theme",
-        default=DEFAULT_THEME,
-        help=(
-            "Look the generated reports are rendered in "
-            f"(default: {DEFAULT_THEME}). A theme changes only the appearance -- "
-            "same sections, same numbers, same markup -- so two themes over one "
-            "run are directly comparable."
         ),
     )
     parser.add_argument(
@@ -1156,21 +1145,17 @@ def _build_tester_deps(args: argparse.Namespace) -> TesterDeps:
 
     # RESOLVED HERE, WHERE IT CAN STILL BE REPORTED. Every emission point
     # in the driver swallows its own exceptions on purpose -- a rendering
-    # failure must never fail a pipeline run -- so a mistyped
-    # `--report-theme` would otherwise surface as a completed run that
+    # failure must never fail a pipeline run -- so missing or unreadable
+    # presentation assets would otherwise surface as a completed run that
     # wrote zero reports, with the reason only in a log line. Loading one
-    # page's assets up front turns that into an operator-facing refusal
-    # before the first backtest is dispatched.
+    # page up front turns that into an operator-facing refusal before the
+    # first backtest is dispatched.
     try:
-        load_page_assets("backtest", args.report_theme)
+        load_page_assets("backtest")
     except AssetsUnavailableError as exc:
         raise SystemExit(f"python -m rtb.orchestrator: {exc}") from exc
 
-    return TesterDeps(
-        report_sink=ReportWriter(
-            public_base_url=args.report_base_url, theme=args.report_theme
-        )
-    )
+    return TesterDeps(report_sink=ReportWriter(public_base_url=args.report_base_url))
 
 
 def main(argv: list[str] | None = None) -> None:

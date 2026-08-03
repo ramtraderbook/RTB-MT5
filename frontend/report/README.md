@@ -19,9 +19,8 @@ Three reasons, in order of weight:
    string literal inside a Python module is not reviewable, not editable
    with syntax highlighting, and not findable by anyone looking for "the
    frontend".
-2. **A shared design system.** `themes/<name>/` holds the tokens and
-   layout primitives; `shared/` holds the theme-independent kit
-   (formatting, charts). Every page reuses both, so a colour or a bar
+2. **A shared design system.** `shared/` holds the tokens, layout
+   primitives and chart kit. Every page reuses them, so a colour or a bar
    chart is defined once. That is what makes the pages look like one
    product rather than five unrelated documents.
 3. **Room for the pages that are coming.** Optimization results,
@@ -43,18 +42,16 @@ Practical consequences:
   `shared/` defines (`RTBFormat`, `RTBCharts`).
 - No build step, no transpiler, no `node_modules`. What is written here is
   what ships.
-- Fonts are system stacks only (`themes/<name>/tokens.css`).
+- Fonts are system stacks only (`shared/tokens.css`).
 
 ## Layout
 
 ```
 shared/
+  tokens.css   design tokens — colour, type, spacing. Light + dark.
+  base.css     layout primitives — masthead, panel, kpi, table, chart frame.
   format.js    es-AR number/date formatting. Exposes `RTBFormat`.
   charts.js    the chart kit. Exposes `RTBCharts`.
-themes/
-  classic/     tokens.css, base.css   the approved editorial look
-  instrument/  tokens.css, base.css   a second look, for comparison
-  <theme>/     <page>.css             optional per-page rules
 backtest/
   page.js      the single-run backtest report.
 grid/
@@ -63,26 +60,28 @@ index/
   page.js      the index of every generated report.
 ```
 
-## Pages and themes are two different axes
+## One look, and how to propose another
 
-A PAGE decides what is on screen: which sections exist, which numbers go
-in them, how a chart is drawn. A THEME decides how it looks: colour,
-type, spacing, the visual weight of a section. They live in separate
-directories because they change for unrelated reasons — adding a section
-should not touch a stylesheet, and restyling everything should not touch
-a line of rendering logic.
+There is a single design. A selectable-theme axis briefly existed here so
+a proposed redesign could be rendered beside the approved one on
+identical data — the same run, the same numbers, the same DOM, differing
+only in a stylesheet, which is the only honest way to judge two designs
+against each other rather than describe them. The operator compared them
+and kept the approved design, so the axis came out with the rejected
+theme: a one-value selector is machinery that reads like a choice and
+offers none.
 
-That separation is also what makes two designs comparable rather than
-merely different: the same run, the same numbers, the same DOM, rendered
-twice. Render one with `--report-theme classic` and one with
-`--report-theme instrument` and the two files sit side by side under the
-same candidate in the index.
+To propose a redesign again, do the same thing: split `shared/`'s
+`tokens.css` and `base.css` into `themes/<name>/`, thread a `theme`
+argument through `load_page_assets` and the three renderers, render the
+same run twice, and collapse the split again once a decision is made.
+The point of the exercise is the side-by-side, not the machinery.
 
-`classic` is the approved design and stays the default. A new theme
-earns the default by being chosen, not by being added. An unknown theme
-name is a hard failure, never a silent fallback — otherwise "I rendered
-with the new theme" and "the new theme does not exist" produce identical
-output, which defeats the comparison entirely.
+The composition roots resolve the presentation assets at STARTUP rather
+than at emission time. Every emission point deliberately swallows its own
+exceptions, so a rendering failure can never fail a pipeline run — which
+also means a missing stylesheet would otherwise surface as a completed
+run that wrote no reports, with the reason only in a log line.
 
 `index/page.js` is the ONE page here allowed to reach the network, and
 the exception is principled. A report is an archival artefact: it must
@@ -93,13 +92,11 @@ the next report is written. It therefore refreshes from `GET /reports`
 when `rtb.api` is serving it, and falls back to the snapshot embedded at
 generation time when opened from `file://`.
 
-`rtb.reporting.assets.load_page_assets(page, theme)` resolves
-`themes/<theme>/` plus `shared/` plus `<page>/`, and fails loudly with
-every path it looked in and every theme installed — a page that silently
-rendered without its stylesheet would still be a valid HTML file, just an
-unreadable one, and a theme name that silently fell back to the default
-would make "rendered with the new theme" and "the new theme does not
-exist" produce identical output.
+`rtb.reporting.assets.load_page_assets(page)` resolves `shared/` plus
+`<page>/`, and fails loudly with every path it looked in — a page that
+silently rendered without its stylesheet would still be a valid HTML
+file, just an unreadable one, which is exactly the failure an operator
+cannot diagnose from the file itself.
 
 ## Colour
 

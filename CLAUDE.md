@@ -177,16 +177,21 @@ DISJOINT from the bound campaign's out-of-sample period.
 
 The report's CSS/JS live in **`frontend/report/`**, not in Python string
 literals — one place for everything frontend, alongside the React shell.
-Two axes: `themes/<name>/` is the LOOK (tokens + layout primitives),
-`<page>/page.js` is WHAT is rendered, and `shared/` is the
-theme-independent kit. `rtb.reporting.assets` inlines them at generation
-time (the page must be self-contained), and `pyproject.toml`'s
-`force-include` copies them into the wheel.
+`shared/` holds the design tokens, layout primitives and chart kit;
+each page is a folder next to `backtest/`, `grid/` and `index/`.
+`rtb.reporting.assets` inlines them at generation time (the page must be
+self-contained), and `pyproject.toml`'s `force-include` copies them into
+the wheel.
 
-`classic` is the approved look and the default. `--report-theme` renders
-the same run in another one — same sections, same numbers, same markup —
-so two designs can be compared on identical data rather than described.
-An unknown theme fails loudly rather than falling back.
+ONE LOOK, deliberately. A selectable-theme axis briefly existed so a
+proposed redesign could be rendered beside the approved design on
+identical data; the operator compared the two, kept the approved one, and
+the axis came out with the rejected theme. Do not reintroduce a theme
+parameter to hold a single value — split `shared/` into `themes/<name>/`
+only for the length of a comparison, then collapse it again. The
+composition roots resolve the assets at STARTUP, because every emission
+point swallows its own exceptions and a missing stylesheet would
+otherwise produce a completed run that wrote no reports.
 
 The audited MQL5 kernel lives at `backend/mql5/`, deliberately OUTSIDE
 `src/rtb` (it is sha256-pinned, not importable Python). Generation
