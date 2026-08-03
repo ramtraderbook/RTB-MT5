@@ -1168,6 +1168,26 @@ def _call_is_discarded_inside_open_group(
     ALREADY-consumed trailing comma; a comma positioned AFTER the call
     was structurally invisible to it.
 
+    SUPERSEDED IN PART: the scan no longer always answers CONSUMED when
+    the group closes. Three outcomes now: a consuming operator at depth
+    zero before the group's `)` means CONSUMED; a comma operator there
+    means DISCARDED; and a group that simply CLOSES defers the question
+    outward -- CONSUMED for a keyword's group, and for a bare grouping
+    paren a recursion that asks the same question about the group.
+
+    TWO RESIDUALS of that recursion, both disclosed rather than
+    rediscovered. A consumer placed AFTER the group -- `(CALL()) ? a :
+    b;` -- is still reported DISCARDED, because the recursion looks
+    BACKWARD from the group and the consumer is forward; that is the
+    module's pre-existing "operator-statement discard" residual, which
+    the unparenthesised `CALL() ? a : b;` already had, now reachable
+    through one more shape. And the recursion is bounded only by input
+    nesting: roughly 500 nested bare groups raise `RecursionError` out of
+    `run_static_checks()` rather than returning a report. That direction
+    is fail-closed -- every caller aborts on the exception -- and no
+    generated Expert comes close, so it is recorded rather than capped
+    with a limit that would itself have to choose a number.
+
     The forward scan below is only attempted when `enclosing_open` is a
     `(` that is NOT a genuine function-call's own argument-list paren
     (`_is_call_argument_list_open_paren()`) -- verified against the base
@@ -1215,6 +1235,13 @@ def _call_is_discarded_inside_open_group(
                     return False
                 return _call_is_in_statement_position(code_view, enclosing_open)
             depth -= 1
+        elif depth == 0 and ch in _CONSUMING_TAIL_CHARS:
+            # A consuming operator sitting between the call's own `)` and
+            # the group's -- `(CALL() > 0)` -- reads the value before the
+            # group ever closes, so the recursion below must not run. The
+            # scan used to look only for a comma and would have recursed
+            # past this, reporting a genuinely-checked call as discarded.
+            return False
         elif depth == 0 and ch == ",":
             return True
         index += 1
@@ -1260,6 +1287,13 @@ def _call_is_in_statement_position(code_view: str, call_start: int) -> bool:
     Returns `True` when the call's result is discarded (dead/statement
     position -- what `NEWBAR_GATE_MISSING`/`COPYBUFFER_UNCHECKED`
     name), `False` when it is consumed.
+
+    AMENDED: step 2's "unclosed bracket -> CONSUMED" is now three
+    outcomes, not one, and `_call_is_discarded_inside_open_group()` owns
+    all three -- a comma operator discards, a consuming operator inside
+    the group consumes, and a BARE grouping paren defers the question one
+    level out, so `(CALL());` discards exactly as `CALL();` does. Read
+    that function's docstring for the two residuals the deferral carries.
 
     JD2-2 (EVASION, design-round4.md § JD2-2): step 2's "unclosed bracket
     -> unconditionally CONSUMED" used to be the WHOLE story. But a comma

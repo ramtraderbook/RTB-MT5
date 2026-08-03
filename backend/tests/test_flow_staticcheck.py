@@ -2783,6 +2783,12 @@ class TestTradeResultUncheckedDisclosedResiduals:
             assert StaticCheckCode.COPYBUFFER_UNCHECKED not in codes, source
 
 
+class TestExitExpectationUnreferencedCheck:
+    """Change `rtb-flow-exit-verification`, design § "Static check":
+    `EXIT_EXPECTATION_UNREFERENCED` (FAIL) gates a design that declares an
+    `expected_exit` acceptance example but whose generated source never
+    references the `exit` key at all -- such a declaration could never be
+    verified OR refuted, only silently starved of evidence forever."""
     def test_declared_and_unreferenced_fails(self) -> None:
         report = run_static_checks(_read_fixture("good.mq5"), _ONE_PARAM_DESIGN_WITH_EXPECTED_EXIT)
 
@@ -2817,3 +2823,61 @@ class TestTradeResultUncheckedDisclosedResiduals:
 
         codes = {finding.code for finding in report.findings}
         assert StaticCheckCode.EXIT_EXPECTATION_UNREFERENCED not in codes
+
+
+class TestBareGroupDeferralShapes:
+    """The bare-group recursion in `_call_is_discarded_inside_open_group`
+    carries more shapes than the three the fix commit pinned, and the
+    reliability review named them: multi-level unwinding and the C-style
+    void cast were delivered but asserted only in a comment, and a
+    consuming operator INSIDE the group was a live false positive.
+
+    Kept as one class because they are one mechanism seen from four
+    sides, and because a later round touching the predicate needs the
+    whole set to move together."""
+
+    def _codes(self, source: str) -> set[StaticCheckCode]:
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+        return {finding.code for finding in report.findings}
+
+    def test_nested_bare_groups_unwind_through_every_level(self) -> None:
+        source = "void f(){ ((Trade_CloseAllOwn(g_ctx))); }"
+
+        assert StaticCheckCode.TRADE_RESULT_UNCHECKED in self._codes(source)
+
+    def test_a_void_cast_discard_is_detected(self) -> None:
+        """`(void)(CALL());` is the C idiom for "I am deliberately
+        throwing this away". Before the deferral it read as CONSUMED,
+        which made it a clean way to silence the check while doing
+        exactly what the check exists to catch."""
+        source = "void f(){ (void)(Trade_CloseAllOwn(g_ctx)); }"
+
+        assert StaticCheckCode.TRADE_RESULT_UNCHECKED in self._codes(source)
+
+    def test_a_consuming_operator_inside_the_group_still_consumes(self) -> None:
+        """The false positive the review caught: `(CALL() > 0)` reads the
+        value before the group closes, so the deferral must not run. The
+        forward scan looked only for a comma and recursed past it,
+        reporting a genuinely-checked call as discarded."""
+        source = "void f(){ int d = 1; (Trade_CloseAllOwn(g_ctx) > 0) ? d = 0 : 0; }"
+
+        assert StaticCheckCode.TRADE_RESULT_UNCHECKED not in self._codes(source)
+
+    def test_the_comma_operator_evasion_stays_caught(self) -> None:
+        """The shape the whole forward scan was built for (JD2-2). It
+        must survive both the consuming-operator arm added above and the
+        deferral added below it."""
+        source = "void f(){ int y = 0; (Trade_CloseAllOwn(g_ctx), y); }"
+
+        assert StaticCheckCode.TRADE_RESULT_UNCHECKED in self._codes(source)
+
+    def test_a_consumer_after_the_group_is_the_disclosed_residual(self) -> None:
+        """`(CALL()) ? a : b;` is still reported, because the deferral
+        looks BACKWARD from the group while this consumer is forward.
+        Pinned as the module's pre-existing "operator-statement discard"
+        residual reached through one more shape -- the unparenthesised
+        `CALL() ? a : b;` already behaved this way. Stated so a later
+        round meets a decision rather than a surprise."""
+        source = "void f(){ int d = 1; (Trade_CloseAllOwn(g_ctx)) ? d = 0 : 0; }"
+
+        assert StaticCheckCode.TRADE_RESULT_UNCHECKED in self._codes(source)
