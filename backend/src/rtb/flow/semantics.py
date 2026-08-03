@@ -54,6 +54,7 @@ from rtb.flow.models import (
 
 __all__ = [
     "ANTI_LOOKAHEAD_VIOLATION_PREFIX",
+    "HOLDING_PERIOD_VIOLATION_PREFIX",
     "MINIMUM_VERIFIED_MATCHING_BARS",
     "RISK_SIZING_VIOLATION_PREFIX",
     "ExampleVerdict",
@@ -61,6 +62,7 @@ __all__ = [
     "SemanticOutcome",
     "evaluate_semantics",
     "example_match_counts",
+    "longest_observed_holding_bars",
     "reaches_the_evidence_floor",
     "verified_example_match_counts",
 ]
@@ -296,6 +298,7 @@ _MISSING = object()
 # could silently drift out of sync -- design § "Traceability").
 ANTI_LOOKAHEAD_VIOLATION_PREFIX = "anti-lookahead:"
 RISK_SIZING_VIOLATION_PREFIX = "risk-sizing consistency:"
+HOLDING_PERIOD_VIOLATION_PREFIX = "holding period:"
 
 
 class ExampleVerdict(StrEnum):
@@ -762,6 +765,74 @@ def _check_risk_sizing(
     )
 
 
+def longest_observed_holding_bars(records: tuple[SignalEvalRecord, ...]) -> int:
+    """The greatest number of DISTINCT bars across which `own_count`
+    stayed at or above 1 without interruption -- i.e. how long the
+    longest single uninterrupted holding period was, measured in the
+    only unit the telemetry actually carries.
+
+    Distinct `bar_time`, never record count: a `tick` design emits many
+    `SIGNAL_EVAL` records per bar, and counting records would report a
+    holding period tens of times longer than the one that happened.
+    Same counting rule as `_distinct_matched_bar_count`, for the same
+    reason.
+
+    Records are sorted by `sequence` first. The other structural checks
+    only ever FILTER, so input order is immaterial to them; a run-length
+    measurement is the one place it is load-bearing, and the emission
+    order of a diagnostic log is not something this module should be
+    trusting implicitly."""
+    ordered = sorted(records, key=lambda record: record.sequence)
+    longest = 0
+    run_bars: set[object] = set()
+    for record in ordered:
+        if record.own_count >= 1:
+            run_bars.add(record.bar_time)
+            continue
+        longest = max(longest, len(run_bars))
+        run_bars = set()
+    return max(longest, len(run_bars))
+
+
+def _check_holding_period(
+    design: StrategyDesign, records: tuple[SignalEvalRecord, ...]
+) -> str | None:
+    """Structural check 3: a position observed open across more distinct
+    bars than `design.execution.max_holding_bars` declares.
+
+    Inert when the ceiling is UNDECLARED, which is every design
+    registered before the field existed -- see
+    `ExecutionSettings.max_holding_bars`' own docstring for why that is
+    the correct default rather than a fail-open concession.
+
+    What this catches is a position that outlives its own exit rule: the
+    rule stops firing (a discarded close result, a disarmed guard, a
+    condition that can no longer be reached) and the position survives
+    until something external -- a stop loss -- ends it. Under
+    `max_positions = 1` that also silently suppresses every later entry,
+    so the damage is never confined to the one trade.
+
+    On the units, stated because the emission point is NOT pinned by any
+    contract: `own_count` may be the value before or after a given bar's
+    close executes, entirely at the generated Expert's discretion, so an
+    exactly-at-the-ceiling holding period can read one bar either way.
+    That ambiguity is immaterial to what this check is for -- it exists
+    to catch runaway holds, which miss their ceiling by orders of
+    magnitude, not to police an off-by-one. Authors declare against the
+    OBSERVABLE (bars on which a position is seen open), not against
+    their intended time stop."""
+    ceiling = design.execution.max_holding_bars
+    if ceiling is None:
+        return None
+    observed = longest_observed_holding_bars(records)
+    if observed <= ceiling:
+        return None
+    return (
+        f"{HOLDING_PERIOD_VIOLATION_PREFIX} a position stayed open across {observed} "
+        f"distinct bars, exceeding the declared execution.max_holding_bars of {ceiling}"
+    )
+
+
 def evaluate_semantics(
     design: StrategyDesign, records: tuple[SignalEvalRecord, ...]
 ) -> SemanticEvaluation:
@@ -785,6 +856,7 @@ def evaluate_semantics(
             _check_own_position_count(records),
             _check_own_position_telemetry(design, records),
             _check_risk_sizing(design, records),
+            _check_holding_period(design, records),
         )
         if message is not None
     )

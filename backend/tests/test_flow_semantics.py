@@ -39,11 +39,13 @@ from rtb.flow.models import (
     StrategyDesign,
 )
 from rtb.flow.semantics import (
+    HOLDING_PERIOD_VIOLATION_PREFIX,
     ExampleVerdict,
     SemanticOutcome,
     _condition_matches,
     _explicit_condition_tolerance_ceiling,
     evaluate_semantics,
+    longest_observed_holding_bars,
 )
 
 _FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures" / "diagnostics"
@@ -67,6 +69,7 @@ def _design(
     acceptance_examples: tuple[AcceptanceExample, ...] | None = None,
     evaluate_on: EvaluationTiming = EvaluationTiming.CLOSED_BAR,
     max_positions: int = 1,
+    max_holding_bars: int | None = None,
     risk: PositionSizing | None = None,
 ) -> StrategyDesign:
     return StrategyDesign(
@@ -76,7 +79,11 @@ def _design(
         behavior="Fixture design for rtb.flow.semantics tests.",
         signals=SignalSpec(entry_description="RSI(14) < 30", exit_description="RSI(14) > 70"),
         risk=risk or PositionSizing(mode=PositionSizingMode.FIXED_LOT, fixed_lot=0.10),
-        execution=ExecutionSettings(evaluate_on=evaluate_on, max_positions=max_positions),
+        execution=ExecutionSettings(
+            evaluate_on=evaluate_on,
+            max_positions=max_positions,
+            max_holding_bars=max_holding_bars,
+        ),
         required_capabilities=(
             CapabilityDefinition(name="iRSI", tier=CapabilityTier.NATIVE, rationale="indicator"),
         ),
@@ -1910,3 +1917,108 @@ class TestZeroCenteredCeilingIsMagnitudeAware:
             )
             > 0.1
         )
+
+
+class TestHoldingPeriodStructuralCheck:
+    """Structural check 3: a position observed open across more distinct
+    bars than `execution.max_holding_bars` declares.
+
+    Before it existed, a position that outlived its own exit rule was
+    invisible to every layer. `_check_own_position_count` fires only on
+    `own_count > max_positions`, and a stuck position sits at
+    `own_count == 1 == max_positions` -- perfectly legal. On a real
+    EURUSD D1 run three positions survived their exit rule that way, one
+    across 767 days, and the semantic run returned VERIFIED over 1557
+    records that contained the whole thing."""
+
+    def _held(self, own_counts: tuple[int, ...], *, bars_per_record: int = 1) -> tuple:
+        records = []
+        for index, own_count in enumerate(own_counts):
+            records.append(
+                _record(
+                    sequence=index + 1,
+                    bar_time=f"2024.01.{(index // bars_per_record) + 1:02d} 09:45:00",
+                    signal=SignalDecision.NONE,
+                    own_count=own_count,
+                )
+            )
+        return tuple(records)
+
+    def test_undeclared_ceiling_leaves_the_check_inert(self) -> None:
+        """Every design registered before the field existed carries
+        `None`. Refusing them on read-back would make stored designs
+        unconstructible, which R2-B forbids."""
+        evaluation = evaluate_semantics(_design(), self._held((1,) * 40))
+
+        assert evaluation.structural_violations == ()
+
+    def test_a_hold_within_the_declared_ceiling_is_clean(self) -> None:
+        evaluation = evaluate_semantics(
+            _design(max_holding_bars=12), self._held((0, 1, 1, 1, 0))
+        )
+
+        assert evaluation.structural_violations == ()
+
+    def test_a_hold_beyond_the_declared_ceiling_is_a_violation(self) -> None:
+        evaluation = evaluate_semantics(
+            _design(max_holding_bars=3), self._held((0, 1, 1, 1, 1, 1, 0))
+        )
+
+        assert any(
+            message.startswith(HOLDING_PERIOD_VIOLATION_PREFIX)
+            for message in evaluation.structural_violations
+        ), evaluation.structural_violations
+        assert evaluation.outcome is SemanticOutcome.REFUTED
+
+    def test_the_ceiling_itself_is_not_a_violation(self) -> None:
+        """Boundary pinned explicitly: the comparison is `>`, not `>=`.
+        A test vector sitting one bar off the tie point would not tell
+        which way this cuts."""
+        evaluation = evaluate_semantics(
+            _design(max_holding_bars=3), self._held((0, 1, 1, 1, 0))
+        )
+
+        assert evaluation.structural_violations == ()
+
+    def test_separate_holds_are_measured_separately_never_summed(self) -> None:
+        """Two three-bar holds under a three-bar ceiling are legal. A
+        check that accumulated instead of measuring runs would refuse a
+        design that never breached anything."""
+        evaluation = evaluate_semantics(
+            _design(max_holding_bars=3), self._held((1, 1, 1, 0, 1, 1, 1))
+        )
+
+        assert evaluation.structural_violations == ()
+
+    def test_a_tick_design_is_measured_in_bars_not_records(self) -> None:
+        """A `tick` design emits several records per bar. Counting
+        records would report a holding period several times longer than
+        the one that happened and refuse a compliant design."""
+        records = self._held((1,) * 12, bars_per_record=4)
+
+        assert longest_observed_holding_bars(records) == 3
+        assert (
+            evaluate_semantics(
+                _design(evaluate_on=EvaluationTiming.TICK, max_holding_bars=3), records
+            ).structural_violations
+            == ()
+        )
+
+    def test_measurement_does_not_depend_on_input_order(self) -> None:
+        """The run-length measurement is the one structural check where
+        input order is load-bearing -- the other three only filter -- so
+        it sorts by `sequence` rather than trusting log emission order."""
+        records = self._held((0, 1, 1, 1, 1, 0))
+
+        assert longest_observed_holding_bars(tuple(reversed(records))) == (
+            longest_observed_holding_bars(records)
+        )
+
+    def test_a_hold_running_to_the_end_of_the_stream_still_counts(self) -> None:
+        """The run never closes, so a loop that only measured on the
+        transition back to zero would score it zero -- which is exactly
+        the runaway case this check exists for."""
+        assert longest_observed_holding_bars(self._held((0, 1, 1, 1, 1))) == 4
+
+    def test_no_records_measures_zero(self) -> None:
+        assert longest_observed_holding_bars(()) == 0

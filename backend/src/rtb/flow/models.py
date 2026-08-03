@@ -359,11 +359,45 @@ class ExecutionSettings(BaseModel):
 
     evaluate_on: EvaluationTiming
     max_positions: int = Field(ge=1)
+    max_holding_bars: int | None = Field(default=None, ge=1)
 
     @field_validator("max_positions", mode="before")
     @classmethod
     def _max_positions_not_bool(cls, value: object) -> object:
         return _reject_bool(value, field_name="max_positions")
+
+    @field_validator("max_holding_bars", mode="before")
+    @classmethod
+    def _max_holding_bars_not_bool(cls, value: object) -> object:
+        """Optional DECLARED ceiling on how long one position may stay
+        open, in distinct bars, enforced by `rtb.flow.semantics`'
+        holding-period structural check.
+
+        Declared rather than inferred, for the reason the whole
+        condition-scale line of changes settled: nothing about a design
+        lets the codebase GUESS how long a position is allowed to live.
+        A trend follower legitimately holds for months; a mean-reversion
+        rule that exits "at the first close above the previous high"
+        cannot legitimately hold for two years. The two are
+        indistinguishable from the telemetry alone, so the author states
+        the bound and the checker enforces it.
+
+        UNDECLARED (`None`) leaves the check inert -- it is not a
+        fail-closed default, deliberately. Every design registered
+        before this field existed carries `None`, and refusing them on
+        read-back would make stored designs unconstructible, which the
+        R2-B read-back rule forbids.
+
+        No `schema_version` gate, and that departure from
+        `condition_scales`' precedent is intentional rather than an
+        oversight. The version gate exists there because a declared
+        scale CHANGES how an already-present field
+        (`condition_tolerances`) is interpreted, so an author had to
+        opt in to new semantics for old data. This field interprets
+        nothing that already exists: absent means no check, present
+        means the check the author just asked for. A second explicit
+        act would buy nothing."""
+        return _reject_bool(value, field_name="max_holding_bars")
 
 
 class MarketSpec(BaseModel):
