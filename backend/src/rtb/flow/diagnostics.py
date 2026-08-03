@@ -516,6 +516,32 @@ def _parse_reserved_int(fields: Mapping[str, str], key: str, *, sequence: int) -
 def _parse_optional_exit(fields: Mapping[str, str], *, sequence: int) -> bool | None:
     """Parse the optional reserved `exit` key (change
     `rtb-flow-exit-verification`, design § "Optionality on record").
+
+    SCOPED TO THE RECORD, NEVER TO THE BAR, and the distinction is not
+    pedantic. This states what had happened when the Expert WROTE the
+    line, so `exit=0` means "no release had occurred yet at that
+    moment", never "no release occurred on this bar". Nothing pins where
+    in a bar an Expert emits -- `Signal_Log` is a generic string emitter
+    and the emission point is the generated Expert's own choice -- so
+    for any design whose actions span the bar the two readings differ.
+
+    Measured, not hypothetical: an EURUSD D1 design whose close was
+    refused at the session boundary and succeeded on a retry later in
+    the same bar emitted `exit=0` on 12 bars, and the `expected_exit`
+    example matching them was REFUTED. That refutation was CORRECT --
+    the example claimed something wider than a record can support. The
+    author's remedy is to emit after the bar's actions settle, or to
+    narrow the example with an ordinary condition key of the Expert's
+    own; `conditions` is free-form, so this needs no further reserved
+    vocabulary.
+
+    This is the same unpinned-emission-point hazard the design
+    documented for `own_count` and set out to avoid by DECLARING the
+    exit instead of inferring it from ownership transitions. Declaring
+    removed the inference, but the declared value is still made at a
+    moment nothing pins, so the hazard survived the workaround -- which
+    is why it is stated here rather than left for a reader to
+    rediscover.
     Absent -> `None`; `"0"` -> `False`; `"1"` -> `True`; any other
     present value raises `DiagnosticParseError`. Strict literal
     comparison, not `int()`/truthiness coercion -- mirrors the reserved

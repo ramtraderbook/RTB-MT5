@@ -2357,3 +2357,92 @@ class TestContinuousExposureMeasuresExposureNotPositions:
         `own_count == 0`. Pinned so the merge behaviour above is not read
         as "runs never break"."""
         assert longest_continuous_exposure_bars(self._records((1, 2, 1, 0, 1, 1))) == 3
+
+
+class TestExitReportsTheRecordNotTheBar:
+    """The `exit` key states what had happened when the Expert WROTE the
+    record, never what the bar settled into. Nothing pins where in a bar
+    an Expert emits, so for a design whose actions span the bar the two
+    readings differ.
+
+    Measured on a real EURUSD D1 run: a design whose close was refused at
+    the session boundary and succeeded on a retry later inside the SAME
+    bar emitted `exit=0` on 12 of 26 matching bars, and its
+    `expected_exit=True` example was REFUTED. That refutation is correct
+    -- the example claimed something wider than a record can support.
+
+    These tests pin both halves: the refutation, and the AUTHOR'S REMEDY,
+    which needs no new reserved vocabulary because `conditions` is
+    free-form. Kept executable rather than left in prose so the next
+    author meets the remedy instead of rediscovering the problem."""
+
+    def _bars(self, blocked: tuple[bool, ...]) -> tuple:
+        """One matching bar per entry; `blocked` says whether execution
+        was still pending when that bar's record was written."""
+        return tuple(
+            _record(
+                sequence=index + 1,
+                bar_time=f"2024.01.{index + 1:02d} 09:45:00",
+                signal=SignalDecision.NONE,
+                own_count=1,
+                exit_reported=not is_blocked,
+                conditions={"pos_dir": 1.0, "broke_prev_high": 1.0,
+                            "exit_blocked": 1.0 if is_blocked else 0.0},
+            )
+            for index, is_blocked in enumerate(blocked)
+        )
+
+    _WIDE = AcceptanceExample(
+        example_id="claims-the-bar",
+        given="A long is open and the bar took out the previous high.",
+        expect="The position is released on that bar.",
+        conditions={"pos_dir": 1.0, "broke_prev_high": 1.0},
+        expected_exit=True,
+    )
+    _NARROW = AcceptanceExample(
+        example_id="claims-the-record",
+        given="A long is open, the bar took out the previous high, and nothing blocked execution.",
+        expect="The position is released, and the record says so.",
+        conditions={"pos_dir": 1.0, "broke_prev_high": 1.0, "exit_blocked": 0.0},
+        expected_exit=True,
+    )
+
+    def test_a_blocked_bar_refutes_the_wider_claim(self) -> None:
+        """Exactly the D1 shape: most bars release, some were still
+        pending when their record was written."""
+        evaluation = evaluate_semantics(
+            _design(acceptance_examples=(self._WIDE,)),
+            self._bars((False, False, True, False, True)),
+        )
+
+        assert evaluation.example_verdicts["claims-the-bar"] is ExampleVerdict.REFUTED
+        assert evaluation.outcome is SemanticOutcome.REFUTED
+
+    def test_narrowing_with_an_ordinary_condition_key_verifies(self) -> None:
+        """The remedy, and the point of the whole class: an ordinary
+        condition key of the Expert's own -- NOT a new reserved one --
+        scopes the claim to what the record can support. Same records,
+        same telemetry, honest verdict."""
+        evaluation = evaluate_semantics(
+            _design(acceptance_examples=(self._NARROW,)),
+            self._bars((False, False, True, False, True)),
+        )
+
+        assert evaluation.example_verdicts["claims-the-record"] is ExampleVerdict.VERIFIED
+        assert evaluation.outcome is SemanticOutcome.VERIFIED
+
+    def test_narrowing_does_not_hide_a_genuine_failure(self) -> None:
+        """The narrowing must not become a way to launder a real defect:
+        an unblocked bar that still reports no exit refutes the narrow
+        example exactly as it should."""
+        records = list(self._bars((False, False)))
+        records[1] = _record(
+            sequence=2, bar_time="2024.01.02 09:45:00", signal=SignalDecision.NONE,
+            own_count=1, exit_reported=False,
+            conditions={"pos_dir": 1.0, "broke_prev_high": 1.0, "exit_blocked": 0.0},
+        )
+        evaluation = evaluate_semantics(
+            _design(acceptance_examples=(self._NARROW,)), tuple(records)
+        )
+
+        assert evaluation.example_verdicts["claims-the-record"] is ExampleVerdict.REFUTED

@@ -14,6 +14,39 @@ ABSENT MUST parse to `None`; any other present value MUST raise
 diagnostic-log fixture predating this change MUST continue to parse
 unchanged.
 
+The key's meaning is scoped to the RECORD, never to the whole bar: it
+states what had happened **at the moment the Expert wrote this record**,
+not what the bar eventually settled into. `exit=0` therefore means "no
+release had occurred yet when this line was emitted" and MUST NOT be
+read as "no release occurred on this bar". Nothing in this contract
+pins WHERE in a bar an Expert emits its record — `Signal_Log` is a
+generic string emitter and the emission point is the generated Expert's
+own choice — so the two readings genuinely differ for any design whose
+actions span the bar, such as one that retries an order the broker
+refused. That is a real and measured case, not a hypothetical: a design
+whose close was refused at the session boundary and succeeded on a
+later retry inside the same bar correctly emits `exit=0`.
+
+Consequences an author MUST work with rather than around:
+
+- An `expected_exit` assertion is an assertion about the RECORD. A
+  design that wants to claim "the rule released the position on this
+  bar" regardless of execution delay must either emit its record after
+  the bar's actions have settled, or narrow the example with an ordinary
+  (non-reserved) condition key of its own — `conditions` is free-form,
+  so no further reserved vocabulary is needed for this.
+- A refutation arising from this timing is CORRECT, not a false
+  positive: the design claimed something wider than the record supports.
+
+#### Scenario: exit reports the record's moment, not the bar's outcome
+- GIVEN a design whose close is refused at the bar's first tick and
+  succeeds on a retry later within the same bar
+- WHEN that bar's SIGNAL_EVAL record is emitted before the retry lands
+- THEN `exit_reported` is `False`
+- AND an `expected_exit=True` example matching that bar is REFUTED
+- AND that refutation is correct, because the assertion was about the
+  record and the record is accurate
+
 #### Scenario: exit=1 parses to True
 - GIVEN a SIGNAL_EVAL payload carrying `exit=1`
 - WHEN it is parsed
