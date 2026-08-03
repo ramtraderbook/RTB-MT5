@@ -1,0 +1,74 @@
+# `frontend/report` — presentation layer for generated report pages
+
+This is the source of truth for how a generated RTB-MT5 report **looks**.
+It is deliberately separate from `frontend/src` (the React + Vite operator
+shell): those are two different frontends with two different runtimes.
+
+| | `frontend/src` | `frontend/report` |
+|---|---|---|
+| Runtime | React 19 + Vite dev/build | none — plain CSS + ES5-compatible JS |
+| Served by | `npm run dev` / a built bundle | nothing; it is **inlined** into a static `.html` file |
+| Consumer | a browser talking to `rtb.api` | a single self-contained file on disk, opened with `file://` |
+| Tests | Vitest | the Python golden-file tests in `backend/tests` |
+
+## Why the assets are files here instead of strings in Python
+
+Three reasons, in order of weight:
+
+1. **One place for everything frontend.** A stylesheet living as a 400-line
+   string literal inside a Python module is not reviewable, not editable
+   with syntax highlighting, and not findable by anyone looking for "the
+   frontend".
+2. **A shared design system.** `shared/` holds the tokens, layout
+   primitives and chart kit. Every page reuses them, so a colour or a bar
+   chart is defined once. That is what makes the pages look like one
+   product rather than five unrelated documents.
+3. **Room for the pages that are coming.** Optimization results,
+   sensitivity and robustness analysis, backtest-vs-paper-vs-live
+   comparison — each lands as a new folder next to `backtest/` and `grid/`,
+   reusing `shared/` unchanged.
+
+## The constraint every page must respect
+
+The generated file is **self-contained**: no CDN, no webfonts, no `fetch`,
+no external image. A strict CSP blocks all of it and the fallback is
+silent. So everything in this directory is inlined at generation time by
+`rtb.reporting.assets`, and the page's data is embedded in a
+`<script type="application/json">` block.
+
+Practical consequences:
+
+- No `import` / `export`. Each `page.js` is one IIFE and reads the globals
+  `shared/` defines (`RTBFormat`, `RTBCharts`).
+- No build step, no transpiler, no `node_modules`. What is written here is
+  what ships.
+- Fonts are system stacks only (`shared/tokens.css`).
+
+## Layout
+
+```
+shared/
+  tokens.css   design tokens — colour, type, spacing. Light + dark.
+  base.css     layout primitives — masthead, panel, kpi, table, chart frame.
+  format.js    es-AR number/date formatting. Exposes `RTBFormat`.
+  charts.js    the chart kit. Exposes `RTBCharts`.
+backtest/
+  page.js      the single-run backtest report.
+grid/
+  page.js      the aggregate report for a structure of backtests.
+```
+
+`rtb.reporting.assets.load_page_assets(<name>)` resolves `shared/` plus
+`<name>/`, and fails loudly with the path it looked in — a page that
+silently rendered without its stylesheet would still be a valid HTML file,
+just an unreadable one.
+
+## Colour
+
+The palette in `tokens.css` passes the `dataviz` skill's validator on all
+six checks in both light and dark. If you change a colour, re-run that
+validator — do not eyeball it. Chart rules that are not negotiable, because
+each one has already gone wrong here: one axis only (never a second scale),
+each bar's value in its **own right-hand column** (never at the bar's tip,
+where it collides with the category label), thin marks, recessive grid, and
+a legend only when there are two or more series.

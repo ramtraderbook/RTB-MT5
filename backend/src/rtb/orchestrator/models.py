@@ -308,11 +308,28 @@ class TesterDeps:
     `compile_ea_fn` (change `phase-9-compile-smoke-front`) is the same
     seam pattern for the `GENERATED -> COMPILED` step -- defaults to the
     real `rtb.tester.compile.compile_ea`, injectable for fakes exactly
-    like `run_backtest_fn`/`parse_report_fn`."""
+    like `run_backtest_fn`/`parse_report_fn`.
+
+    `report_sink` (change `backtest-reporting`) is the same seam again,
+    for OPERATOR REPORTING rather than for execution. `None` -- the
+    default -- means no report is generated and every step behaves
+    exactly as it did before this field existed; supplying an
+    `rtb.reporting.ReportSink` makes the steps that run a complete
+    backtest, and the step that runs the optimization grid, emit the
+    operator's metric block and a self-contained HTML page.
+
+    Typed loosely as `object | None` on purpose. `rtb.reporting` imports
+    `rtb.analytics`, which eagerly loads `pandas` and `numpy` -- so a
+    real annotation here would drag that whole stack into every `import
+    rtb.orchestrator`, including runs with reporting switched off. The
+    driver calls the sink through duck typing for the same reason (see
+    `rtb.orchestrator.driver._emit_backtest_report`).
+    """
 
     run_backtest_fn: RunBacktestFn = run_backtest
     parse_report_fn: ParseReportFn = parse_report
     compile_ea_fn: CompileFn = compile_ea
+    report_sink: object | None = None
 
 
 LogCandidateRunFn = Callable[..., str]

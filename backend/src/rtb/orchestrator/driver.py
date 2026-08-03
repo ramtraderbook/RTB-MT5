@@ -996,6 +996,16 @@ def _step_compiled(
         **artifacts.backtest_kwargs,
     )
     report = deps.parse_report_fn(report_path)
+    _emit_backtest_report(
+        deps,
+        report,
+        campaign=campaign,
+        candidate=candidate,
+        artifacts=artifacts,
+        stage="smoke",
+        window_from=train_start,
+        window_to=to_date,
+    )
     record_smoke_result(
         conn,
         campaign=campaign,
@@ -1041,10 +1051,129 @@ def _step_smoke_test_passed(
         **artifacts.backtest_kwargs,
     )
     report = deps.parse_report_fn(report_path)
+    _emit_backtest_report(
+        deps,
+        report,
+        campaign=campaign,
+        candidate=candidate,
+        artifacts=artifacts,
+        stage="in-sample",
+        window_from=_parse_date(campaign.train_start_utc),
+        window_to=_in_sample_upper_bound(campaign),
+    )
     ingest_report(conn, report, binding, ingested_at_utc=now_fn())
     record_backtest_result(
         conn, campaign=campaign, candidate=candidate, usage=usage, report=report, now_utc=now_fn()
     )
+
+
+def _report_identity(
+    *,
+    campaign: Campaign,
+    candidate: Candidate,
+    artifacts: CandidateArtifacts,
+    stage: str,
+    window_from: date | None = None,
+    window_to: date | None = None,
+) -> object:
+    """The identity block a generated report is headed with.
+
+    `window_from`/`window_to` are the dates THIS stage's backtest
+    actually ran over, and they are kept separate from the campaign's
+    declared in-sample span for a reason that cost a real defect: only
+    the in-sample stage runs over the train window. Smoke runs a clamped
+    prefix of it and out-of-sample runs the OOS span, so measuring
+    exposure or drawing the by-year axis against `train_start_utc` for
+    those two divides by a window they never covered.
+
+    Imported LOCALLY, and that is not laziness: `rtb.reporting` reaches
+    `rtb.analytics`, which eagerly loads `pandas` and `numpy`. A
+    module-level import here would make every `import rtb.orchestrator`
+    pay that cost, including the overwhelming majority of runs that
+    generate no report at all. The import happens only once a sink has
+    actually been supplied.
+    """
+    from rtb.reporting import RunIdentity
+
+    return RunIdentity(
+        symbol=artifacts.symbol,
+        period=artifacts.period,
+        campaign_id=campaign.public_id,
+        candidate_id=candidate.public_id,
+        design_id=candidate.strategy_id,
+        code_sha256=candidate.code_sha256,
+        stage=stage,
+        window_from=window_from.isoformat() if window_from is not None else None,
+        window_to=window_to.isoformat() if window_to is not None else None,
+        in_sample_from=campaign.train_start_utc,
+        in_sample_to=campaign.train_end_utc,
+        out_of_sample_from=campaign.oos_start_utc,
+        out_of_sample_to=campaign.oos_end_utc,
+    )
+
+
+def _emit_backtest_report(
+    deps: TesterDeps,
+    report: object,
+    *,
+    campaign: Campaign,
+    candidate: Candidate,
+    artifacts: CandidateArtifacts,
+    stage: str,
+    window_from: date | None = None,
+    window_to: date | None = None,
+) -> None:
+    """Emit the operator report for one completed backtest, if a sink was
+    supplied.
+
+    NO-OP WITHOUT A SINK, which is the whole point of the seam: with
+    `deps.report_sink` left at its `None` default this function returns
+    before importing or computing anything, and the step behaves exactly
+    as it did before reporting existed.
+
+    A FAILURE HERE NEVER FAILS THE RUN. Reporting is presentation layered
+    on top of a measurement that has already been taken and, in several
+    of these steps, already persisted -- so letting a rendering error
+    propagate would turn a completed pipeline stage into an
+    INCONCLUSIVE outcome and, worse, could strand a candidate whose
+    write-once out-of-sample look had just been spent. The exception is
+    logged with its stage rather than swallowed silently.
+    """
+    sink = deps.report_sink
+    if sink is None:
+        return
+    try:
+        outcome = sink.emit_backtest(
+            report,
+            _report_identity(
+                campaign=campaign,
+                candidate=candidate,
+                artifacts=artifacts,
+                stage=stage,
+                window_from=window_from,
+                window_to=window_to,
+            ),
+        )
+        _LOG.info("backtest report written: %s", outcome.page_path)
+    except Exception:
+        _LOG.exception("operator report generation failed for stage %s", stage)
+
+
+def _emit_grid_report(deps: TesterDeps, summary: object, *, stage: str) -> None:
+    """Emit the ONE aggregate report for a whole structure of backtests.
+
+    Same no-op-without-a-sink and never-fail-the-run discipline as
+    `_emit_backtest_report()`. One page for the entire grid, never one
+    per point -- see `rtb.reporting.html_grid`.
+    """
+    sink = deps.report_sink
+    if sink is None:
+        return
+    try:
+        outcome = sink.emit_grid(summary)
+        _LOG.info("grid report written: %s", outcome.page_path)
+    except Exception:
+        _LOG.exception("operator grid report generation failed for stage %s", stage)
 
 
 def _refuse_if_campaign_closed(
@@ -1184,6 +1313,21 @@ def _step_backtested(
         # instead of buying a rejection. (They are the same value on
         # every honest path -- `run_optimization()` threads this exact
         # config field into the builder.)
+        # THE UNSELECTABLE GRID STILL GETS ITS REPORT, and it is the one
+        # an operator most needs: every point was measured and every one
+        # lost money. Emitting only on the success path left the whole
+        # "no selectable point" branch of the page unreachable, so the
+        # single outcome the aggregate report exists to explain produced
+        # no report at all.
+        _emit_unselectable_grid(
+            deps,
+            exc,
+            campaign=campaign,
+            candidate=candidate,
+            artifacts=artifacts,
+            grid=grid,
+            base_params=params,
+        )
         record_optimization_rejection(
             conn,
             campaign=campaign,
@@ -1194,6 +1338,9 @@ def _step_backtested(
             now_utc=now_fn(),
         )
         return
+    _emit_optimization_grid(
+        deps, result, campaign=campaign, candidate=candidate, artifacts=artifacts
+    )
     evaluate_optimization_gate(
         conn,
         campaign=campaign,
@@ -1205,6 +1352,124 @@ def _step_backtested(
         usage=usage,
         now_utc=now_fn(),
     )
+
+
+def _emit_optimization_grid(
+    deps: TesterDeps,
+    result: object,
+    *,
+    campaign: Campaign,
+    candidate: Candidate,
+    artifacts: CandidateArtifacts,
+) -> None:
+    """The optimization grid's single aggregate report.
+
+    Emitted from HERE rather than from inside
+    `rtb.optimization.runner.run_optimization()`, deliberately. That
+    function is dispatched once per grid point and holds no parsed report
+    after scoring a point, so a hook there would either write one page
+    per point -- hundreds of files, multiplied run time -- or would need
+    to retain every point's deal table in memory. The driver already
+    holds the finished `OptimizationResult`, which carries exactly what
+    an aggregate page needs.
+    """
+    if deps.report_sink is None:
+        return
+    try:
+        from rtb.reporting.builders import grid_from_optimization
+
+        summary = grid_from_optimization(
+            result,  # type: ignore[arg-type]
+            _report_identity(
+                campaign=campaign,
+                candidate=candidate,
+                artifacts=artifacts,
+                stage="optimization",
+            ),  # type: ignore[arg-type]
+        )
+    except Exception:
+        _LOG.exception("could not build the optimization grid report")
+        return
+    _emit_grid_report(deps, summary, stage="optimization")
+
+
+def _emit_structure_grid(
+    deps: TesterDeps,
+    result: object,
+    *,
+    campaign: Campaign,
+    candidate: Candidate,
+    artifacts: CandidateArtifacts,
+    stage: str,
+) -> None:
+    """The ONE aggregate page for a walk-forward run or a sensitivity
+    sweep.
+
+    Dispatched on the result TYPE rather than on `stage`, so a caller
+    that renames a stage cannot silently route a sweep through the fold
+    builder and mislabel every row.
+    """
+    if deps.report_sink is None:
+        return
+    try:
+        from rtb.reporting.builders import grid_from_sensitivity, grid_from_walk_forward
+        from rtb.sensitivity.models import SensitivityResult
+        from rtb.walkforward.models import WalkForwardResult
+
+        identity = _report_identity(
+            campaign=campaign, candidate=candidate, artifacts=artifacts, stage=stage
+        )
+        if isinstance(result, WalkForwardResult):
+            summary = grid_from_walk_forward(result, identity)
+        elif isinstance(result, SensitivityResult):
+            summary = grid_from_sensitivity(result, identity)
+        else:
+            _LOG.warning("no aggregate report builder for %s", type(result).__name__)
+            return
+    except Exception:
+        _LOG.exception("could not build the %s aggregate report", stage)
+        return
+    _emit_grid_report(deps, summary, stage=stage)
+
+
+def _emit_unselectable_grid(
+    deps: TesterDeps,
+    error: AllPointsUnprofitableError,
+    *,
+    campaign: Campaign,
+    candidate: Candidate,
+    artifacts: CandidateArtifacts,
+    grid: object,
+    base_params: Mapping[str, object],
+) -> None:
+    """The aggregate page for a grid in which NO point was selectable.
+
+    `AllPointsUnprofitableError` carries the measured `point_results`, so
+    the grid is reported in full even though there is no winner -- which
+    is the whole value here. The rejection is a VERDICT the factory
+    genuinely measured, and an operator asked to accept it deserves the
+    numbers behind it rather than a bare state transition.
+    """
+    if deps.report_sink is None:
+        return
+    try:
+        from rtb.reporting.builders import grid_from_unselectable_points
+
+        summary = grid_from_unselectable_points(
+            error.point_results,
+            grid,
+            base_params,
+            _report_identity(
+                campaign=campaign,
+                candidate=candidate,
+                artifacts=artifacts,
+                stage="optimization",
+            ),
+        )
+    except Exception:
+        _LOG.exception("could not build the unselectable-grid report")
+        return
+    _emit_grid_report(deps, summary, stage="optimization")
 
 
 def _step_optimized(
@@ -1308,6 +1573,16 @@ def _step_optimized(
         **artifacts.backtest_kwargs,
     )
     report = deps.parse_report_fn(report_path)
+    _emit_backtest_report(
+        deps,
+        report,
+        campaign=campaign,
+        candidate=candidate,
+        artifacts=artifacts,
+        stage="out-of-sample",
+        window_from=_parse_date(campaign.oos_start_utc),
+        window_to=_parse_date(campaign.oos_end_utc),
+    )
     ingest = ingest_report(conn, report, binding, ingested_at_utc=now_fn())
     passed = bool(configs.oos_criterion(report.metrics))
     record_oos_result(
@@ -1355,6 +1630,14 @@ def _step_out_of_sample_passed(
         parse_report_fn=deps.parse_report_fn,
         cwd=cwd,
         **artifacts.backtest_kwargs,
+    )
+    _emit_structure_grid(
+        deps,
+        result,
+        campaign=campaign,
+        candidate=candidate,
+        artifacts=artifacts,
+        stage="walk-forward",
     )
     evaluate_walk_forward_gate(
         conn,
@@ -1415,6 +1698,14 @@ def _step_walk_forward_passed(
         parse_report_fn=deps.parse_report_fn,
         cwd=cwd,
         **artifacts.backtest_kwargs,
+    )
+    _emit_structure_grid(
+        deps,
+        result,
+        campaign=campaign,
+        candidate=candidate,
+        artifacts=artifacts,
+        stage="sensitivity",
     )
     evaluate_sensitivity_gate(
         conn,

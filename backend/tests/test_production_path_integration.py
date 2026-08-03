@@ -104,7 +104,6 @@ from rtb.flow.models import (
     StrategyDesign,
 )
 from rtb.mcp.server import RtbMcpServer
-from rtb.orchestrator.driver import run_candidate_pipeline
 from rtb.orchestrator.models import CandidateArtifacts, TesterDeps
 from rtb.registry.loader import TerminalRegistry
 from rtb.registry.models import Mode, TerminalConfig
@@ -710,13 +709,18 @@ def _patch_orchestrator_boundaries(
     itself, every preflight, `resolve_strategy_identity()`, the whole
     gate chain and the approval gate real.
 
-    `run_candidate_pipeline` has to be wrapped rather than left alone
-    because `__main__._drive()` calls it WITHOUT a `deps=` argument, so
-    it would take `driver._DEFAULT_TESTER_DEPS` -- the REAL
-    `rtb.tester.compile.compile_ea` / `run_backtest`. There is no CLI or
-    keyword seam for injecting `TesterDeps` into the launcher. The
-    wrapper adds `deps=` and forwards everything else untouched, so the
-    function that actually runs is the production one."""
+    `TesterDeps` is injected through the launcher's OWN seam,
+    `__main__._build_tester_deps()`, rather than by wrapping
+    `run_candidate_pipeline`. An earlier revision wrapped the pipeline
+    call and this docstring stated there was no seam to inject through --
+    true when it was written, and false since the launcher gained one to
+    turn operator reporting on. Patching the seam keeps the production
+    call site exactly as production runs it, which is the whole point of
+    this module.
+
+    Reporting is switched OFF here (`TesterDeps(...)` with no
+    `report_sink`) so the test asserts the pipeline's own behaviour and
+    writes no files; `test_reporting.py` covers the reporting path."""
     monkeypatch.setattr(orchestrator_main, "_load_registry", lambda path: _registry(
         _terminal_config()
     ))
@@ -730,12 +734,7 @@ def _patch_orchestrator_boundaries(
         compile_ea_fn=compiler.compile_ea_fn,
     )
 
-    def _pipeline_with_fake_tester(conn, **kwargs):
-        return run_candidate_pipeline(conn, deps=deps, **kwargs)
-
-    monkeypatch.setattr(
-        orchestrator_main, "run_candidate_pipeline", _pipeline_with_fake_tester
-    )
+    monkeypatch.setattr(orchestrator_main, "_build_tester_deps", lambda args: deps)
 
 
 class TestTheWholeProductionPath:

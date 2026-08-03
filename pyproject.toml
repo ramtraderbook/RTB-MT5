@@ -32,6 +32,15 @@ dev = [
 [tool.hatch.build.targets.wheel]
 packages = ["backend/src/rtb"]
 
+# The generated reports' presentation assets live in `frontend/report/`,
+# which sits OUTSIDE `packages` above -- deliberately, so that everything
+# frontend in this repository is in one place (see that directory's own
+# README). A wheel built without this would carry no CSS or JavaScript at
+# all, and `rtb.reporting.assets` would fail closed on every render.
+# `rtb/reporting/_assets` is the packaged fallback it looks in second.
+[tool.hatch.build.targets.wheel.force-include]
+"frontend/report" = "rtb/reporting/_assets"
+
 [tool.ruff]
 target-version = "py314"
 line-length = 100

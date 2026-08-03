@@ -25,6 +25,17 @@ This mirrors exactly what a caller who wired the four calls together by
 hand would get; `run_research_pipeline()` exists purely for
 convenience, not as an alternate/looser authorization path.
 
+## Operator reporting
+
+`report_sink` (change `backtest-reporting`) is an OPTIONAL injectable
+seam, defaulting to `None`. Supplied, it receives the parsed report and
+writes the operator's metric block plus a self-contained HTML page; left
+alone, nothing about this function changes. It is wired HERE rather than
+in `run_backtest()` because this is where a complete, parsed result
+exists and where a human is waiting for one -- `run_backtest()` returns
+a path and is called once per grid point by an optimization, hundreds of
+times per run.
+
 Each stage's own typed failure (`GuardRefusal`, `CompileError`,
 `BacktestError`, `ReportParseError`) propagates unchanged — this module
 never catches, swallows, or converts one of these into a
@@ -33,6 +44,7 @@ partial/default result.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from datetime import date
 from pathlib import Path
@@ -67,6 +79,8 @@ def run_research_pipeline(
     jobs_root: str | Path = DEFAULT_JOBS_ROOT,
     compile_timeout: float = 120,
     backtest_timeout: float = 300,
+    report_sink: object | None = None,
+    report_identity: object | None = None,
 ) -> BacktestReport:
     """Run ONE full research-terminal pipeline for `terminal_id` on
     `registry`: approve -> compile `mq5_path` -> backtest the resulting
@@ -121,4 +135,41 @@ def run_research_pipeline(
         timeout=backtest_timeout,
     )
 
-    return parse_report(report_path)
+    report = parse_report(report_path)
+    _emit_operator_report(report, report_sink, report_identity)
+    return report
+
+
+def _emit_operator_report(
+    report: BacktestReport, sink: object | None, identity: object | None
+) -> None:
+    """Emit the operator report for this run, when a sink was supplied.
+
+    NO-OP WITHOUT A SINK. With `report_sink` left at its `None` default
+    this returns immediately, so this function's presence changes
+    nothing for any existing caller: the return value, the signature's
+    required arguments and every failure path are untouched.
+
+    DUCK-TYPED, NEVER IMPORTED AT MODULE LEVEL. `rtb.reporting` reaches
+    `rtb.analytics`, which eagerly loads `pandas` and `numpy`, and this
+    module is re-exported by the `rtb.tester` facade -- so a module-level
+    import would make `import rtb.tester` pull that whole stack in for
+    every caller that only wanted `run_backtest`. The same reasoning
+    `rtb.tester.performance`'s own docstring records for why IT is not
+    re-exported from the facade.
+
+    A REPORTING FAILURE NEVER FAILS THE RUN. The measurement is already
+    complete and parsed by the time this is called; letting a rendering
+    error propagate would convert a successful pipeline run into a raised
+    exception, discarding a real result over a presentation problem.
+    """
+    if sink is None:
+        return
+    try:
+        from rtb.reporting import RunIdentity
+
+        sink.emit_backtest(report, identity if identity is not None else RunIdentity())
+    except Exception:
+        logging.getLogger(__name__).exception(
+            "operator report generation failed for this research pipeline run"
+        )

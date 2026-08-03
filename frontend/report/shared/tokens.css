@@ -1,0 +1,109 @@
+/* Design tokens for every generated report page.
+ *
+ * The viewer's theme toggle must win in BOTH directions, so each palette
+ * is declared three times: once as the default, once under the
+ * `prefers-color-scheme` media query, and once under an explicit
+ * `[data-theme]` attribute. The media-query block is scoped with
+ * `:where(:not([data-theme="light"]))` so that an explicit light choice is
+ * not overridden by a dark system preference -- a plain media query would
+ * make the toggle a one-way switch.
+ *
+ * Palette validated with the `dataviz` skill's validator: six checks, both
+ * themes. Do not adjust a value without re-running it. */
+
+:root {
+  color-scheme: light;
+
+  --ground: #eef0f2;
+  --panel: #fbfcfd;
+  --panel-2: #f5f7f8;
+
+  --ink: #0d1013;
+  --ink-2: #4e565c;
+  --ink-3: #89929a;
+
+  --rule: #dee3e7;
+  --rule-strong: #c6ced4;
+
+  --blue: #2a78d6;
+  --red: #e34948;
+
+  --good: #0ca30c;
+  --warn: #fab219;
+  --crit: #d03b3b;
+  --crit-wash: #fdf1f1;
+  --warn-wash: #fdf7e8;
+  --good-wash: #eef8ee;
+
+  --shadow: 0 1px 2px rgba(13, 16, 19, 0.05), 0 8px 24px -16px rgba(13, 16, 19, 0.28);
+
+  /* System stacks only. A webfont would be blocked by the CSP and the
+   * fallback is silent, so the page would quietly render in whatever the
+   * browser picked. */
+  --f-display: Constantia, Cambria, "Iowan Old Style", Georgia, "Times New Roman", serif;
+  --f-body: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", sans-serif;
+  --f-data: Consolas, "Cascadia Mono", ui-monospace, "SF Mono", "Liberation Mono", monospace;
+
+  --s1: 0.5rem;
+  --s2: 0.875rem;
+  --s3: 1.375rem;
+  --s4: 2.125rem;
+  --s5: 3.25rem;
+  --measure: 68ch;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) {
+    color-scheme: dark;
+    --ground: #0e1013;
+    --panel: #171a1d;
+    --panel-2: #1d2124;
+    --ink: #f1f4f6;
+    --ink-2: #a6afb6;
+    --ink-3: #6e777e;
+    --rule: #262b30;
+    --rule-strong: #394147;
+    --blue: #3987e5;
+    --red: #e66767;
+    --crit-wash: #241618;
+    --warn-wash: #241f12;
+    --good-wash: #13210f;
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.5), 0 8px 24px -16px rgba(0, 0, 0, 0.9);
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --ground: #0e1013;
+  --panel: #171a1d;
+  --panel-2: #1d2124;
+  --ink: #f1f4f6;
+  --ink-2: #a6afb6;
+  --ink-3: #6e777e;
+  --rule: #262b30;
+  --rule-strong: #394147;
+  --blue: #3987e5;
+  --red: #e66767;
+  --crit-wash: #241618;
+  --warn-wash: #241f12;
+  --good-wash: #13210f;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.5), 0 8px 24px -16px rgba(0, 0, 0, 0.9);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --ground: #eef0f2;
+  --panel: #fbfcfd;
+  --panel-2: #f5f7f8;
+  --ink: #0d1013;
+  --ink-2: #4e565c;
+  --ink-3: #89929a;
+  --rule: #dee3e7;
+  --rule-strong: #c6ced4;
+  --blue: #2a78d6;
+  --red: #e34948;
+  --crit-wash: #fdf1f1;
+  --warn-wash: #fdf7e8;
+  --good-wash: #eef8ee;
+  --shadow: 0 1px 2px rgba(13, 16, 19, 0.05), 0 8px 24px -16px rgba(13, 16, 19, 0.28);
+}

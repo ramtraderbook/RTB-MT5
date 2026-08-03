@@ -1,0 +1,704 @@
+/* The chart kit every report page draws with. Publishes `RTBCharts`.
+ *
+ * Hand-written SVG rather than a charting library, for one reason that is
+ * not preference: the generated page is self-contained and a strict CSP
+ * blocks every external script, so a library would have to be vendored in
+ * full into each file. These six primitives cover what the reports need
+ * at a fraction of the weight.
+ *
+ * RULES ENCODED HERE, each because it has already gone wrong in this
+ * project:
+ *
+ * - ONE axis. No chart in this kit accepts a second scale. A dual axis
+ *   lets any two series be made to look correlated by choosing the
+ *   ranges.
+ * - Every bar's value lives in its OWN right-hand column, never at the
+ *   bar's tip. At the tip it collides with the category label whenever
+ *   the bar is short or points the other way.
+ * - Empty categories are DRAWN, labelled as empty. Dropping them redraws
+ *   the axis around the data and implies a continuous series.
+ * - Thin marks, recessive grid, legend only with two or more series. */
+
+var RTBCharts = (function () {
+  "use strict";
+
+  var F = RTBFormat;
+
+  function tooltipFor(host) {
+    var node = F.html("div", "tip", host);
+    return {
+      show: function (x, y, text) {
+        node.textContent = text;
+        node.style.left = x + "px";
+        node.style.top = y + "px";
+        node.classList.add("on");
+      },
+      hide: function () {
+        node.classList.remove("on");
+      }
+    };
+  }
+
+  /* A drawing surface with a viewBox, margins and a tooltip.
+   *
+   * The SVG scales to its container, so pointer coordinates must be
+   * converted back into viewBox units before they can be compared against
+   * plotted positions -- `pointer()` below does that with the measured
+   * width ratio. Skipping the conversion makes every tooltip land at the
+   * wrong point on any screen whose width is not exactly `w`. */
+  function frame(hostId, options) {
+    options = options || {};
+    var width = options.w || 760;
+    var height = options.h || 300;
+    var margin = options.m || { t: 14, r: 16, b: 30, l: 52 };
+    var host = document.getElementById(hostId);
+    if (!host) return null;
+    host.textContent = "";
+    var svg = F.svg("svg", { viewBox: "0 0 " + width + " " + height, role: "img" }, host);
+    return {
+      host: host,
+      svg: svg,
+      w: width,
+      h: height,
+      m: margin,
+      iw: width - margin.l - margin.r,
+      ih: height - margin.t - margin.b,
+      tip: tooltipFor(host)
+    };
+  }
+
+  function pointer(frameRef, event) {
+    var rect = frameRef.host.getBoundingClientRect();
+    return {
+      x: event.clientX - rect.left,
+      y: event.clientY - rect.top,
+      scale: rect.width / frameRef.w
+    };
+  }
+
+  function nearest(points, target) {
+    var best = points[0];
+    for (var i = 1; i < points.length; i++) {
+      if (Math.abs(points[i].t - target) < Math.abs(best.t - target)) best = points[i];
+    }
+    return best;
+  }
+
+  /* ---------- horizontal diverging bars ---------- */
+
+  /* `items` are `{k, v, sub, empty}`. The value column sits at `w - 8`,
+   * right-aligned, outside the plot area entirely. */
+  function barChart(hostId, items, options) {
+    options = options || {};
+    var width = options.w || 430;
+    var height = options.h || 280;
+    var labelWidth = options.labelW || 86;
+    var format = options.fmt || function (v) { return F.sgn(v); };
+    var emptyText = options.emptyText || F.label("chart_empty_bucket");
+    var frameRef = frame(hostId, {
+      w: width,
+      h: height,
+      m: { t: 12, r: 80, b: 22, l: labelWidth }
+    });
+    if (!frameRef || !items.length) return frameRef;
+
+    var values = items.map(function (item) { return item.empty ? 0 : item.v; });
+    var limit =
+      Math.max(
+        Math.abs(Math.min.apply(null, values.concat([0]))),
+        Math.abs(Math.max.apply(null, values.concat([0])))
+      ) * 1.12 || 1;
+    var X = function (v) { return frameRef.m.l + ((v + limit) / (2 * limit)) * frameRef.iw; };
+    var slot = frameRef.ih / items.length;
+    var barHeight = Math.min(24, slot - 8);
+    var group = F.svg("g", {}, frameRef.svg);
+
+    F.svg("line", {
+      x1: X(0),
+      x2: X(0),
+      y1: frameRef.m.t - 4,
+      y2: frameRef.m.t + frameRef.ih,
+      class: "zero",
+      stroke: "var(--rule-strong)"
+    }, group);
+
+    items.forEach(function (item, index) {
+      var cy = frameRef.m.t + slot * index + slot / 2;
+      var label = F.svg("text", {
+        x: frameRef.m.l - 10,
+        y: cy + 4,
+        class: "lbl",
+        "text-anchor": "end"
+      }, group);
+      label.textContent = item.k;
+
+      var valueCell = F.svg("text", {
+        x: width - 8,
+        y: cy + 4,
+        class: "vcol",
+        "text-anchor": "end"
+      }, group);
+
+      if (item.empty) {
+        var marker = F.svg("text", { x: X(0) + 10, y: cy + 4, class: "tick" }, group);
+        marker.textContent = emptyText;
+        valueCell.textContent = F.DASH;
+        return;
+      }
+
+      valueCell.textContent = format(item.v);
+      var x0 = X(0);
+      var x1 = X(item.v);
+      F.svg("rect", {
+        x: Math.min(x0, x1),
+        y: cy - barHeight / 2,
+        width: Math.max(Math.abs(x1 - x0), 2),
+        height: barHeight,
+        rx: 3,
+        fill: item.v < 0 ? "var(--red)" : "var(--blue)"
+      }, group);
+
+      var hit = F.svg("rect", {
+        x: frameRef.m.l,
+        y: cy - slot / 2,
+        width: frameRef.iw,
+        height: slot,
+        fill: "transparent"
+      }, group);
+      hit.style.cursor = "pointer";
+      hit.addEventListener("pointermove", function (event) {
+        var p = pointer(frameRef, event);
+        frameRef.tip.show(
+          p.x,
+          cy * p.scale,
+          item.k + "\n" + format(item.v) + (item.sub ? "\n" + item.sub : "")
+        );
+      });
+      hit.addEventListener("pointerleave", function () { frameRef.tip.hide(); });
+    });
+    return frameRef;
+  }
+
+  /* ---------- time series with crosshair ---------- */
+
+  /* `points` are `{t, v, extra}` in milliseconds. `bands` are optional
+   * `{from, to, label}` shaded intervals. */
+  function timeSeries(hostId, points, options) {
+    options = options || {};
+    var frameRef = frame(hostId, {
+      w: options.w || 900,
+      h: options.h || 330,
+      m: options.m || { t: 16, r: 18, b: 34, l: 64 }
+    });
+    if (!frameRef || !points.length) return frameRef;
+
+    var t0 = options.t0 !== undefined ? options.t0 : points[0].t;
+    var t1 = options.t1 !== undefined ? options.t1 : points[points.length - 1].t;
+    if (!(t1 > t0)) { t1 = t0 + 1; }
+
+    var values = points.map(function (p) { return p.v; });
+    if (options.reference !== undefined && options.reference !== null) {
+      values = values.concat([options.reference]);
+    }
+    var vmin = Math.min.apply(null, values);
+    var vmax = Math.max.apply(null, values);
+    var pad = (vmax - vmin) * 0.18 || Math.max(Math.abs(vmax) * 0.05, 1);
+    var y0 = vmin - pad;
+    var y1 = vmax + pad;
+
+    var X = function (t) { return frameRef.m.l + ((t - t0) / (t1 - t0)) * frameRef.iw; };
+    var Y = function (v) {
+      return frameRef.m.t + (1 - (v - y0) / (y1 - y0)) * frameRef.ih;
+    };
+    var group = F.svg("g", {}, frameRef.svg);
+
+    if (options.bands && options.bands.length) {
+      var defs = F.svg("defs", {}, frameRef.svg);
+      var pattern = F.svg("pattern", {
+        id: hostId + "-hatch",
+        width: 7,
+        height: 7,
+        patternUnits: "userSpaceOnUse",
+        patternTransform: "rotate(45)"
+      }, defs);
+      F.svg("rect", {
+        width: 7, height: 7, fill: "var(--rule-strong)", "fill-opacity": 0.16
+      }, pattern);
+      F.svg("line", {
+        x1: 0, y1: 0, x2: 0, y2: 7,
+        stroke: "var(--rule-strong)", "stroke-width": 2.2, "stroke-opacity": 0.55
+      }, pattern);
+      options.bands.forEach(function (band) {
+        var a = X(band.from);
+        var b = X(band.to);
+        F.svg("rect", {
+          x: Math.min(a, b),
+          y: frameRef.m.t,
+          width: Math.max(Math.abs(b - a), 2),
+          height: frameRef.ih,
+          fill: "url(#" + hostId + "-hatch)"
+        }, group);
+      });
+    }
+
+    var gridGroup = F.svg("g", { class: "grid" }, group);
+    var step = (y1 - y0) / 4;
+    for (var i = 0; i <= 4; i++) {
+      var value = y0 + step * i;
+      var yy = Y(value);
+      F.svg("line", {
+        x1: frameRef.m.l, x2: frameRef.m.l + frameRef.iw, y1: yy, y2: yy
+      }, gridGroup);
+      var tickLabel = F.svg("text", {
+        x: frameRef.m.l - 9, y: yy + 3.5, class: "tick", "text-anchor": "end"
+      }, group);
+      tickLabel.textContent = F.nf(value, 0);
+    }
+
+    if (options.reference !== undefined && options.reference !== null) {
+      F.svg("line", {
+        x1: frameRef.m.l,
+        x2: frameRef.m.l + frameRef.iw,
+        y1: Y(options.reference),
+        y2: Y(options.reference),
+        class: "zero"
+      }, group);
+    }
+
+    yearTicks(frameRef, group, t0, t1, X);
+
+    var color = options.color || "var(--blue)";
+    var path = points.map(function (p, index) {
+      return (index ? "L" : "M") + X(p.t) + " " + Y(p.v);
+    }).join(" ");
+    F.svg("path", {
+      d: path +
+        " L" + X(points[points.length - 1].t) + " " + Y(y0) +
+        " L" + X(points[0].t) + " " + Y(y0) + " Z",
+      fill: color,
+      "fill-opacity": 0.1
+    }, group);
+    F.svg("path", {
+      d: path,
+      fill: "none",
+      stroke: color,
+      "stroke-width": 2,
+      "stroke-linejoin": "round",
+      "stroke-linecap": "round"
+    }, group);
+
+    attachCrosshair(frameRef, group, points, X, Y, color, options.describe, t0, t1);
+    return frameRef;
+  }
+
+  /* Under-water area: everything at or below zero. Shares `timeSeries`'
+   * geometry but pins the top of the scale at zero, because a drawdown
+   * chart whose axis floats would make a shallow decline look deep. */
+  function underwater(hostId, points, options) {
+    options = options || {};
+    var frameRef = frame(hostId, {
+      w: options.w || 900,
+      h: options.h || 190,
+      m: { t: 14, r: 18, b: 32, l: 64 }
+    });
+    if (!frameRef || !points.length) return frameRef;
+
+    var t0 = options.t0 !== undefined ? options.t0 : points[0].t;
+    var t1 = options.t1 !== undefined ? options.t1 : points[points.length - 1].t;
+    if (!(t1 > t0)) { t1 = t0 + 1; }
+    var deepest = Math.min.apply(null, points.map(function (p) { return p.v; }).concat([0]));
+    if (deepest === 0) deepest = -1;
+
+    var X = function (t) { return frameRef.m.l + ((t - t0) / (t1 - t0)) * frameRef.iw; };
+    var Y = function (v) { return frameRef.m.t + (v / deepest) * frameRef.ih; };
+    var group = F.svg("g", {}, frameRef.svg);
+    var gridGroup = F.svg("g", { class: "grid" }, group);
+
+    for (var i = 0; i <= 3; i++) {
+      var value = (deepest / 3) * i;
+      var yy = Y(value);
+      F.svg("line", {
+        x1: frameRef.m.l, x2: frameRef.m.l + frameRef.iw, y1: yy, y2: yy
+      }, gridGroup);
+      var label = F.svg("text", {
+        x: frameRef.m.l - 9, y: yy + 3.5, class: "tick", "text-anchor": "end"
+      }, group);
+      label.textContent = i === 0 ? "0" : F.nf(value, 0);
+    }
+    yearTicks(frameRef, group, t0, t1, X);
+
+    var path = points.map(function (p, index) {
+      return (index ? "L" : "M") + X(p.t) + " " + Y(p.v);
+    }).join(" ");
+    F.svg("path", {
+      d: path +
+        " L" + X(points[points.length - 1].t) + " " + Y(0) +
+        " L" + X(points[0].t) + " " + Y(0) + " Z",
+      fill: "var(--red)",
+      "fill-opacity": 0.16
+    }, group);
+    F.svg("path", {
+      d: path, fill: "none", stroke: "var(--red)", "stroke-width": 2, "stroke-linejoin": "round"
+    }, group);
+    F.svg("line", {
+      x1: frameRef.m.l, x2: frameRef.m.l + frameRef.iw, y1: Y(0), y2: Y(0),
+      stroke: "var(--rule-strong)"
+    }, group);
+
+    attachCrosshair(frameRef, group, points, X, Y, "var(--red)", options.describe, t0, t1);
+    return frameRef;
+  }
+
+  function yearTicks(frameRef, group, t0, t1, X) {
+    var startYear = new Date(t0).getUTCFullYear();
+    var endYear = new Date(t1).getUTCFullYear();
+    /* At most eleven labels: past that they overlap and the axis becomes
+     * unreadable. The stride is chosen so the first and last year always
+     * appear. */
+    var stride = Math.max(1, Math.ceil((endYear - startYear + 1) / 11));
+    for (var year = startYear; year <= endYear; year += stride) {
+      var t = Date.UTC(year, 0, 1);
+      if (t < t0 || t > t1) continue;
+      var x = X(t);
+      F.svg("line", {
+        x1: x, x2: x,
+        y1: frameRef.m.t + frameRef.ih, y2: frameRef.m.t + frameRef.ih + 4,
+        stroke: "var(--rule-strong)"
+      }, group);
+      var label = F.svg("text", {
+        x: x, y: frameRef.m.t + frameRef.ih + 17, class: "tick", "text-anchor": "middle"
+      }, group);
+      label.textContent = String(year);
+    }
+    F.svg("line", {
+      x1: frameRef.m.l, x2: frameRef.m.l + frameRef.iw,
+      y1: frameRef.m.t + frameRef.ih, y2: frameRef.m.t + frameRef.ih,
+      stroke: "var(--rule-strong)"
+    }, group);
+  }
+
+  /* `t0`/`t1` are the PLOTTED domain, and they must be the same bounds
+   * X() maps against. Inverting the pointer position against the
+   * points' own extremes instead put the highlighted point away from the
+   * cursor by exactly the gap between the declared window's edge and the
+   * first/last trade -- which on a strategy that waited months to enter
+   * is most of the chart. */
+  function attachCrosshair(frameRef, group, points, X, Y, color, describe, t0, t1) {
+    var cross = F.svg("line", {
+      y1: frameRef.m.t, y2: frameRef.m.t + frameRef.ih,
+      stroke: "var(--ink-3)", "stroke-width": 1, opacity: 0
+    }, group);
+    var marker = F.svg("circle", {
+      r: 5, fill: color, stroke: "var(--panel)", "stroke-width": 2, opacity: 0
+    }, group);
+    var hit = F.svg("rect", {
+      x: frameRef.m.l, y: frameRef.m.t,
+      width: frameRef.iw, height: frameRef.ih, fill: "transparent"
+    }, group);
+    hit.style.cursor = "crosshair";
+    hit.addEventListener("pointermove", function (event) {
+      var p = pointer(frameRef, event);
+      var domainX = (p.x / p.scale - frameRef.m.l) / frameRef.iw;
+      var low = t0 === undefined ? points[0].t : t0;
+      var high = t1 === undefined ? points[points.length - 1].t : t1;
+      var target = low + domainX * (high - low);
+      var best = nearest(points, target);
+      cross.setAttribute("x1", X(best.t));
+      cross.setAttribute("x2", X(best.t));
+      cross.setAttribute("opacity", 1);
+      marker.setAttribute("cx", X(best.t));
+      marker.setAttribute("cy", Y(best.v));
+      marker.setAttribute("opacity", 1);
+      frameRef.tip.show(
+        X(best.t) * p.scale,
+        Y(best.v) * p.scale,
+        describe ? describe(best) : F.isoDate(best.t) + "\n" + F.nf(best.v)
+      );
+    });
+    hit.addEventListener("pointerleave", function () {
+      cross.setAttribute("opacity", 0);
+      marker.setAttribute("opacity", 0);
+      frameRef.tip.hide();
+    });
+  }
+
+  /* ---------- histogram ---------- */
+
+  function histogram(hostId, bins, options) {
+    options = options || {};
+    var frameRef = frame(hostId, {
+      w: options.w || 430,
+      h: options.h || 262,
+      m: { t: 14, r: 14, b: 44, l: 34 }
+    });
+    if (!frameRef || !bins.length) return frameRef;
+
+    var peak = Math.max.apply(null, bins.map(function (bin) { return bin.n; })) || 1;
+    var binWidth = frameRef.iw / bins.length;
+    var group = F.svg("g", {}, frameRef.svg);
+    var gridGroup = F.svg("g", { class: "grid" }, group);
+
+    for (var i = 0; i <= 3; i++) {
+      var yy = frameRef.m.t + frameRef.ih - (frameRef.ih / 3) * i;
+      F.svg("line", {
+        x1: frameRef.m.l, x2: frameRef.m.l + frameRef.iw, y1: yy, y2: yy
+      }, gridGroup);
+      var label = F.svg("text", {
+        x: frameRef.m.l - 8, y: yy + 3.5, class: "tick", "text-anchor": "end"
+      }, group);
+      label.textContent = String(Math.round((peak / 3) * i));
+    }
+
+    bins.forEach(function (bin, index) {
+      var barHeight = (bin.n / peak) * frameRef.ih;
+      var x = frameRef.m.l + binWidth * index + 1.5;
+      if (bin.n) {
+        F.svg("rect", {
+          x: x,
+          y: frameRef.m.t + frameRef.ih - barHeight,
+          width: Math.max(binWidth - 3, 1),
+          height: barHeight,
+          rx: 3,
+          fill: bin.hi <= 0 ? "var(--red)" : "var(--blue)"
+        }, group);
+      }
+      var hit = F.svg("rect", {
+        x: frameRef.m.l + binWidth * index, y: frameRef.m.t,
+        width: binWidth, height: frameRef.ih, fill: "transparent"
+      }, group);
+      hit.style.cursor = "pointer";
+      hit.addEventListener("pointermove", function (event) {
+        var p = pointer(frameRef, event);
+        frameRef.tip.show(
+          p.x,
+          (frameRef.m.t + frameRef.ih - barHeight) * p.scale,
+          F.nf(bin.lo) + " " + F.label("range_join") + " " + F.nf(bin.hi) + "\n" +
+            bin.n + " " + F.label(bin.n === 1 ? "trade_one" : "trade_many")
+        );
+      });
+      hit.addEventListener("pointerleave", function () { frameRef.tip.hide(); });
+    });
+
+    F.svg("line", {
+      x1: frameRef.m.l, x2: frameRef.m.l + frameRef.iw,
+      y1: frameRef.m.t + frameRef.ih, y2: frameRef.m.t + frameRef.ih,
+      stroke: "var(--rule-strong)"
+    }, group);
+
+    /* The MIDPOINT VALUE of the axis, not the literal 0. The scale runs
+     * from bins[0].lo to the last bin's hi, and its centre is only zero
+     * when the range happens to be symmetric -- which a P&L distribution
+     * essentially never is. On the reference data (losses to -155, wins
+     * to +40) the centre is about -57 and was labelled "0", so every
+     * asymmetric histogram carried a mislabelled axis. */
+    var axisLow = bins[0].lo;
+    var axisHigh = bins[bins.length - 1].hi;
+    [
+      [0, axisLow, "start"],
+      [bins.length / 2, (axisLow + axisHigh) / 2, "middle"],
+      [bins.length, axisHigh, "end"]
+    ].forEach(function (entry) {
+      var label = F.svg("text", {
+        x: frameRef.m.l + binWidth * entry[0],
+        y: frameRef.m.t + frameRef.ih + 16,
+        class: "tick",
+        "text-anchor": entry[2]
+      }, group);
+      label.textContent = F.nf(entry[1], 0);
+    });
+
+    if (options.caption) {
+      var caption = F.svg("text", {
+        x: frameRef.m.l + frameRef.iw / 2,
+        y: frameRef.m.t + frameRef.ih + 34,
+        class: "tick",
+        "text-anchor": "middle"
+      }, group);
+      caption.textContent = options.caption;
+    }
+    return frameRef;
+  }
+
+  /* ---------- year x month matrix ---------- */
+
+  function matrix(hostId, years, cellByKey, options) {
+    options = options || {};
+    var frameRef = frame(hostId, {
+      w: options.w || 760,
+      h: options.h || Math.max(120, 34 + years.length * 26),
+      m: { t: 22, r: 14, b: 16, l: 52 }
+    });
+    if (!frameRef || !years.length) return frameRef;
+
+    var group = F.svg("g", {}, frameRef.svg);
+    var cellWidth = frameRef.iw / 12;
+    var cellHeight = frameRef.ih / years.length;
+    var magnitudes = Object.keys(cellByKey).map(function (key) {
+      return Math.abs(cellByKey[key].net);
+    });
+    var limit = magnitudes.length ? Math.max.apply(null, magnitudes) : 1;
+    if (!limit) limit = 1;
+
+    F.months().forEach(function (name, index) {
+      var label = F.svg("text", {
+        x: frameRef.m.l + cellWidth * index + cellWidth / 2,
+        y: frameRef.m.t - 8,
+        class: "tick",
+        "text-anchor": "middle"
+      }, group);
+      label.textContent = name;
+    });
+
+    years.forEach(function (year, row) {
+      var yearLabel = F.svg("text", {
+        x: frameRef.m.l - 10,
+        y: frameRef.m.t + cellHeight * row + cellHeight / 2 + 3.5,
+        class: "lbl",
+        "text-anchor": "end"
+      }, group);
+      yearLabel.textContent = String(year);
+
+      for (var month = 1; month <= 12; month++) {
+        var key = year + "-" + (month < 10 ? "0" + month : String(month));
+        var cell = cellByKey[key];
+        var x = frameRef.m.l + cellWidth * (month - 1) + 1;
+        var y = frameRef.m.t + cellHeight * row + 1;
+        var w = cellWidth - 2;
+        var h = cellHeight - 2;
+        if (!cell) {
+          F.svg("rect", {
+            x: x, y: y, width: w, height: h, rx: 2,
+            fill: "none", stroke: "var(--rule)", "stroke-width": 1
+          }, group);
+          continue;
+        }
+        var intensity = Math.min(1, Math.abs(cell.net) / limit);
+        F.svg("rect", {
+          x: x, y: y, width: w, height: h, rx: 2,
+          fill: cell.net < 0 ? "var(--red)" : "var(--blue)",
+          "fill-opacity": (0.18 + 0.82 * intensity).toFixed(3)
+        }, group);
+        attachCellTip(frameRef, group, x, y, w, h, cell, month, year);
+      }
+    });
+    return frameRef;
+  }
+
+  function attachCellTip(frameRef, group, x, y, w, h, cell, month, year) {
+    var hit = F.svg("rect", {
+      x: x, y: y, width: w, height: h, fill: "transparent"
+    }, group);
+    hit.style.cursor = "pointer";
+    hit.addEventListener("pointermove", function (event) {
+      var p = pointer(frameRef, event);
+      frameRef.tip.show(
+        p.x,
+        y * p.scale,
+        F.months()[month - 1] + " " + year + "\n" + F.sgn(cell.net) + "\n" +
+          cell.n + " " + F.label("trade_abbrev") + " · " +
+          cell.wins + " " + F.label("won_abbrev")
+      );
+    });
+    hit.addEventListener("pointerleave", function () { frameRef.tip.hide(); });
+  }
+
+  /* ---------- grid-point scatter ---------- */
+
+  /* One dot per measured point of a structure of backtests, ordered along
+   * the x axis by index. Used for optimization grids, walk-forward folds
+   * and sensitivity steps alike: the question is the same in all three --
+   * is the selected point a peak its neighbours support, or a spike. */
+  function pointScatter(hostId, points, options) {
+    options = options || {};
+    var frameRef = frame(hostId, {
+      w: options.w || 900,
+      h: options.h || 300,
+      m: { t: 16, r: 18, b: 42, l: 64 }
+    });
+    if (!frameRef || !points.length) return frameRef;
+
+    var values = points.map(function (p) { return p.v; });
+    var vmin = Math.min.apply(null, values.concat([0]));
+    var vmax = Math.max.apply(null, values.concat([0]));
+    var pad = (vmax - vmin) * 0.12 || 1;
+    var y0 = vmin - pad;
+    var y1 = vmax + pad;
+    var slot = frameRef.iw / points.length;
+
+    var X = function (index) { return frameRef.m.l + slot * index + slot / 2; };
+    var Y = function (v) { return frameRef.m.t + (1 - (v - y0) / (y1 - y0)) * frameRef.ih; };
+    var group = F.svg("g", {}, frameRef.svg);
+    var gridGroup = F.svg("g", { class: "grid" }, group);
+
+    for (var i = 0; i <= 4; i++) {
+      var value = y0 + ((y1 - y0) / 4) * i;
+      var yy = Y(value);
+      F.svg("line", {
+        x1: frameRef.m.l, x2: frameRef.m.l + frameRef.iw, y1: yy, y2: yy
+      }, gridGroup);
+      var label = F.svg("text", {
+        x: frameRef.m.l - 9, y: yy + 3.5, class: "tick", "text-anchor": "end"
+      }, group);
+      label.textContent = F.nf(value, 0);
+    }
+    F.svg("line", {
+      x1: frameRef.m.l, x2: frameRef.m.l + frameRef.iw, y1: Y(0), y2: Y(0), class: "zero"
+    }, group);
+
+    points.forEach(function (point, index) {
+      var cx = X(index);
+      var cy = Y(point.v);
+      F.svg("line", {
+        x1: cx, x2: cx, y1: Y(0), y2: cy,
+        stroke: point.v < 0 ? "var(--red)" : "var(--blue)",
+        "stroke-width": 1, "stroke-opacity": 0.4
+      }, group);
+      F.svg("circle", {
+        cx: cx,
+        cy: cy,
+        r: point.selected ? 6 : 3.5,
+        fill: point.selected ? "var(--good)" : point.v < 0 ? "var(--red)" : "var(--blue)",
+        stroke: point.selected ? "var(--panel)" : "none",
+        "stroke-width": point.selected ? 2 : 0
+      }, group);
+
+      var hit = F.svg("rect", {
+        x: frameRef.m.l + slot * index, y: frameRef.m.t,
+        width: slot, height: frameRef.ih, fill: "transparent"
+      }, group);
+      hit.style.cursor = "pointer";
+      hit.addEventListener("pointermove", function (event) {
+        var p = pointer(frameRef, event);
+        frameRef.tip.show(p.x, cy * p.scale, point.label + "\n" + (point.detail || F.sgn(point.v)));
+      });
+      hit.addEventListener("pointerleave", function () { frameRef.tip.hide(); });
+    });
+
+    F.svg("line", {
+      x1: frameRef.m.l, x2: frameRef.m.l + frameRef.iw,
+      y1: frameRef.m.t + frameRef.ih, y2: frameRef.m.t + frameRef.ih,
+      stroke: "var(--rule-strong)"
+    }, group);
+    if (options.caption) {
+      var caption = F.svg("text", {
+        x: frameRef.m.l + frameRef.iw / 2,
+        y: frameRef.m.t + frameRef.ih + 30,
+        class: "tick",
+        "text-anchor": "middle"
+      }, group);
+      caption.textContent = options.caption;
+    }
+    return frameRef;
+  }
+
+  return {
+    frame: frame,
+    pointer: pointer,
+    barChart: barChart,
+    timeSeries: timeSeries,
+    underwater: underwater,
+    histogram: histogram,
+    matrix: matrix,
+    pointScatter: pointScatter
+  };
+})();

@@ -155,7 +155,15 @@ DISJOINT from the bound campaign's out-of-sample period.
 | `api` | FastAPI web API (Phase 8a). |
 | `tracking` | MLflow experiment tracking (Phase 8c). |
 | `portfolio` | skfolio portfolio selection (Phase 8d). |
+| `reporting` | The operator report: the CLI metric block, the self-contained HTML page for one backtest, and the ONE aggregate page for a whole structure of backtests. Imports `rtb.tester` + `rtb.analytics`, so **`rtb.api` may never import it** — serve the written file instead. |
 | `serialization.py` | Canonical-JSON leaf. It imports nothing from `rtb` — keep it that way; `rtb.api` may not load `rtb.tester`. |
+
+The report's CSS/JS live in **`frontend/report/`**, not in Python string
+literals — one place for everything frontend, alongside the React shell.
+`shared/` holds the design tokens, layout primitives and chart kit; each
+page is a folder next to `backtest/` and `grid/`. `rtb.reporting.assets`
+inlines them at generation time (the page must be self-contained), and
+`pyproject.toml`'s `force-include` copies them into the wheel.
 
 The audited MQL5 kernel lives at `backend/mql5/`, deliberately OUTSIDE
 `src/rtb` (it is sha256-pinned, not importable Python). Generation
@@ -660,8 +668,46 @@ measurement to PASS/FAIL and discards the rest — `make_real_smoke_fn`
 parses a complete `BacktestReport` and keeps only `total_trades`, and
 `SmokeReport` carries three fields. That is correct for System A, which
 decides without a human. It means a session relaying pipeline output
-verbatim reports verdicts and never numbers. To recover the metrics,
-wrap `rtb.flow.adapters.parse_report` at the seam and keep the report.
+verbatim reports verdicts and never numbers.
+
+### The report is now a capability of the program, not a session chore
+
+`rtb.reporting` produces both outputs. Do NOT hand-assemble either.
+
+```python
+from rtb.reporting import ReportWriter, RunIdentity
+
+writer = ReportWriter()                      # default root: backend/var/reports/
+outcome = writer.emit_backtest(report, RunIdentity(symbol=..., candidate_id=...),
+                               journal_text=diagnostic_log_text)   # both optional
+print(outcome.cli_text)                      # the whole table + derived analysis
+print(outcome.page_path)                     # the self-contained HTML
+```
+
+Wire it into a driven run instead of calling it by hand:
+`TesterDeps(report_sink=ReportWriter())` makes the orchestrator emit at
+smoke, in-sample, out-of-sample and — as ONE aggregate page, never one
+per grid point — the optimization grid. `run_research_pipeline()`,
+`make_real_smoke_fn()` and `make_real_diagnostic_fn()` take the same
+optional `report_sink=`. Every one of them defaults to `None` and is a
+no-op without it, and a rendering failure is logged, never raised: the
+measurement is already taken by then.
+
+Pass the diagnostic log whenever you have one. It is what enables the
+decision-vs-trade cross-check and the rejected-order appendix — the two
+analyses that found the `[Market closed]` / disarmed-exit defect. Absent,
+both sections say so explicitly rather than being omitted.
+
+**Then publish the page, without being asked.** The program CANNOT mint a
+`claude.ai` URL — that is Claude Code's `Artifact` tool, which belongs to
+the harness, not to the library. There is no API to call; do not invent
+one and do not fabricate a link. The contract is two steps:
+
+1. the program writes the HTML and prints it as `file://…`;
+2. **you** publish that exact file with `Artifact` and give the operator
+   the link.
+
+Do step 2 every time you generate a report, in the same reply.
 
 ### A gate verdict and a measurement are separate facts
 

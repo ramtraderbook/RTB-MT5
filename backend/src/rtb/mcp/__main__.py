@@ -446,6 +446,15 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--db", required=True, help="Path to the SQLite database file.")
     parser.add_argument("--registry", required=True, help="Path to config/terminals.yaml.")
     parser.add_argument(
+        "--no-report",
+        action="store_true",
+        help=(
+            "Do not write operator reports. By default the smoke and diagnostic adapters "
+            "write a self-contained HTML report under backend/var/reports/ alongside their "
+            "verdict. Reporting never affects a tool's result."
+        ),
+    )
+    parser.add_argument(
         "--campaign-id",
         default=None,
         help=(
@@ -888,6 +897,59 @@ def _resolve_research_roots(args: argparse.Namespace) -> tuple[Path, Path]:
     return kernel_root, workspace_root
 
 
+def _build_report_seam(args: argparse.Namespace) -> tuple[object | None, object | None]:
+    """The operator-reporting sink for this research session, plus the
+    identity every report it writes is headed with.
+
+    ON BY DEFAULT. The adapters accept `report_sink=None` and behave
+    exactly as before without one, which is why this capability spent a
+    while being reachable from no production invocation -- wiring it here
+    is what makes `run_smoke` and `run_semantic` actually produce the
+    metric block and the page an operator reads.
+
+    The identity carries the MEASURED window (`--from-date`/`--to-date`,
+    the window these adapters actually run), never the campaign's
+    in-sample span: dividing time in market by a window the run did not
+    cover is the defect that correction closed.
+
+    KERNEL VERSION, disclosed rather than silently missing: the decision
+    cross-check needs `SIGNAL_EVAL` records, and parsing those requires
+    the kernel version the log was written by, which this root does not
+    currently hold. So `report_kernel_version` is not passed and the
+    cross-check is reported UNAVAILABLE by name. The rejected-order
+    appendix, which needs only the journal text, DOES run.
+    """
+    # A DIRECT attribute read, never a dynamic lookup. This package
+    # carries a standing structural guard
+    # (`test_mcp_server.TestNoGenericDispatchEntryPoint`) forbidding every
+    # dynamic-attribute-lookup form anywhere under `rtb/mcp/`, so that no
+    # tool can dispatch through one. The ban is deliberately blanket
+    # rather than scoped to dispatch: the narrower version it replaced was
+    # evadable by aliasing.
+    #
+    # It scans SOURCE TEXT, so even naming the forbidden call in a comment
+    # trips it -- which is why this paragraph describes it instead of
+    # spelling it. Measured, not guessed: the first draft of this comment
+    # failed the guard.
+    if args.no_report:
+        return None, None
+    try:
+        from rtb.reporting import ReportWriter, RunIdentity
+    except Exception:
+        return None, None
+    return (
+        ReportWriter(),
+        RunIdentity(
+            symbol=args.symbol,
+            period=args.period,
+            campaign_id=args.campaign_id,
+            stage="mcp",
+            window_from=args.from_date.isoformat(),
+            window_to=args.to_date.isoformat(),
+        ),
+    )
+
+
 def _build_research_adapters(
     approved: ApprovedTarget, args: argparse.Namespace
 ) -> tuple[CompileProjectFn, SmokeBacktestFn, DiagnosticBacktestFn]:
@@ -897,6 +959,7 @@ def _build_research_adapters(
     time (an out-of-tree `staging_root`, a non-positive `min_trades`) --
     any such refusal becomes an operator-facing `SystemExit` here, before
     any adapter is ever called."""
+    report_sink, report_identity = _build_report_seam(args)
     try:
         compile_fn = make_real_compile_fn(approved, args.staging_root)
         smoke_fn = make_real_smoke_fn(
@@ -906,6 +969,8 @@ def _build_research_adapters(
             from_date=args.from_date,
             to_date=args.to_date,
             min_trades=args.min_trades,
+            report_sink=report_sink,
+            report_identity=report_identity,
         )
         diagnostic_fn = make_real_diagnostic_fn(
             approved,
@@ -913,6 +978,8 @@ def _build_research_adapters(
             period=args.period,
             from_date=args.from_date,
             to_date=args.to_date,
+            report_sink=report_sink,
+            report_identity=report_identity,
         )
     except GenerationConfigError as exc:
         raise SystemExit(
