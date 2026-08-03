@@ -2,8 +2,9 @@
 `rtb-flow-generation-front`, Slice 3, design § "Verdict lattice").
 
 `evaluate_semantics()` is a PURE evaluation of a `StrategyDesign`'s
-`acceptance_examples` and three design-wide structural invariants
-(anti-lookahead, own-position bound, risk-sizing consistency) against
+`acceptance_examples` and five design-wide structural invariants
+(anti-lookahead, own-position bound, own-position telemetry,
+risk-sizing consistency, continuous exposure) against
 the parsed `SignalEvalRecord`s. Returns DATA (`SemanticEvaluation`),
 never raises for a "the design failed verification" outcome -- mirrors
 `rtb.flow.staticcheck`'s own findings-are-data discipline.
@@ -54,6 +55,7 @@ from rtb.flow.models import (
 
 __all__ = [
     "ANTI_LOOKAHEAD_VIOLATION_PREFIX",
+    "CONTINUOUS_EXPOSURE_VIOLATION_PREFIX",
     "MINIMUM_VERIFIED_MATCHING_BARS",
     "RISK_SIZING_VIOLATION_PREFIX",
     "ExampleVerdict",
@@ -61,6 +63,7 @@ __all__ = [
     "SemanticOutcome",
     "evaluate_semantics",
     "example_match_counts",
+    "longest_continuous_exposure_bars",
     "reaches_the_evidence_floor",
     "verified_example_match_counts",
 ]
@@ -296,6 +299,7 @@ _MISSING = object()
 # could silently drift out of sync -- design § "Traceability").
 ANTI_LOOKAHEAD_VIOLATION_PREFIX = "anti-lookahead:"
 RISK_SIZING_VIOLATION_PREFIX = "risk-sizing consistency:"
+CONTINUOUS_EXPOSURE_VIOLATION_PREFIX = "continuous exposure:"
 
 
 class ExampleVerdict(StrEnum):
@@ -762,10 +766,102 @@ def _check_risk_sizing(
     )
 
 
+def longest_continuous_exposure_bars(records: tuple[SignalEvalRecord, ...]) -> int:
+    """The greatest number of DISTINCT bars across which `own_count`
+    stayed at or above 1 without interruption -- the longest stretch of
+    UNINTERRUPTED MARKET EXPOSURE, measured in the only unit the
+    telemetry actually carries.
+
+    NOT a per-position holding period, and the difference is real rather
+    than terminological. `SignalEvalRecord` carries the AGGREGATE
+    `own_count` and no position identity whatsoever, so two positions
+    that overlap -- or that abut with no bar between them on which
+    nothing was open -- are indistinguishable from one long position and
+    are counted as a single run. Under `max_positions > 1` that is
+    routine. This function reports exposure, claims exposure, and is
+    named for exposure precisely so a caller cannot read a per-position
+    guarantee into a number that never carried one.
+
+    Distinct `bar_time`, never record count: a `tick` design emits many
+    `SIGNAL_EVAL` records per bar, and counting records would report a
+    holding period tens of times longer than the one that happened.
+    Same counting rule as `_distinct_matched_bar_count`, for the same
+    reason.
+
+    Records are sorted by `sequence` first. The other structural checks
+    only ever FILTER, so input order is immaterial to them; a run-length
+    measurement is the one place it is load-bearing, and the emission
+    order of a diagnostic log is not something this module should be
+    trusting implicitly."""
+    ordered = sorted(records, key=lambda record: record.sequence)
+    longest = 0
+    run_bars: set[object] = set()
+    for record in ordered:
+        if record.own_count >= 1:
+            run_bars.add(record.bar_time)
+            continue
+        longest = max(longest, len(run_bars))
+        run_bars = set()
+    return max(longest, len(run_bars))
+
+
+def _check_continuous_exposure(
+    design: StrategyDesign, records: tuple[SignalEvalRecord, ...]
+) -> str | None:
+    """Structural check 4: uninterrupted market exposure observed across
+    more distinct bars than `design.execution.max_continuous_exposure_bars`
+    declares. (Numbered 4 because `_check_risk_sizing` above is 3; the
+    module and `evaluate_semantics` docstrings said "three structural
+    invariants" while four already ran, and now say five.)
+
+    Inert when the ceiling is UNDECLARED, which is every design
+    registered before the field existed -- see
+    `ExecutionSettings.max_continuous_exposure_bars`' own docstring for why that is
+    the correct default rather than a fail-open concession.
+
+    What this catches is exposure that outlives the design's own exit
+    rule: the rule stops firing (a discarded close result, a disarmed
+    guard, a condition that can no longer be reached) and the position
+    survives until something external -- a stop loss -- ends it. Under
+    `max_positions = 1` that also silently suppresses every later entry,
+    so the damage is never confined to the one trade.
+
+    Three measurement caveats, all in the PERMISSIVE direction for a
+    ceiling, stated rather than left for a reader to rediscover:
+
+    1. The emission point is NOT pinned by any contract. `own_count` may
+       be the value before or after a given bar's close executes, at the
+       generated Expert's discretion, so an exactly-at-the-ceiling run
+       can read one bar either way.
+    2. A bar on which the Expert returns early without emitting (a
+       `CopyBuffer` shortfall, say) carries no record, so a run spanning
+       it is UNDERCOUNTED rather than split.
+    3. A run is broken only by an OBSERVED `own_count == 0`. An Expert
+       that stops emitting mid-run shrinks its own measured exposure.
+
+    None of the three matters for what this check is for: it catches
+    runaway exposure, which misses its ceiling by orders of magnitude,
+    not off-by-ones. Authors declare against the OBSERVABLE (bars on
+    which something is seen open), never against an intended time
+    stop."""
+    ceiling = design.execution.max_continuous_exposure_bars
+    if ceiling is None:
+        return None
+    observed = longest_continuous_exposure_bars(records)
+    if observed <= ceiling:
+        return None
+    return (
+        f"{CONTINUOUS_EXPOSURE_VIOLATION_PREFIX} something stayed open across {observed} "
+        f"consecutive bars of uninterrupted exposure, exceeding the declared "
+        f"execution.max_continuous_exposure_bars of {ceiling} (aggregate exposure, not one "
+        "position -- the telemetry carries no position identity)"
+    )
+
+
 def evaluate_semantics(
     design: StrategyDesign, records: tuple[SignalEvalRecord, ...]
 ) -> SemanticEvaluation:
-    """Evaluate every `design.acceptance_examples[i]` plus the three
+    """Evaluate every `design.acceptance_examples[i]` plus the five
     design-wide structural invariants against `records` (design §
     "Verdict lattice"). Pure, deterministic, no IO -- never raises for
     a failed-verification outcome."""
@@ -785,6 +881,7 @@ def evaluate_semantics(
             _check_own_position_count(records),
             _check_own_position_telemetry(design, records),
             _check_risk_sizing(design, records),
+            _check_continuous_exposure(design, records),
         )
         if message is not None
     )

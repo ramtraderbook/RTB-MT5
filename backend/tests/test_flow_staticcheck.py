@@ -2557,3 +2557,179 @@ class TestJD2SystematicSweeps:
         for operator in ("*", "/", "%"):
             source = f"void f(){{ {operand} {operator} CopyBuffer(g,0,0,3,b); }}"
             assert self._is_discarded(source, "CopyBuffer") is False, (operand, operator)
+
+
+class TestTradeResultUncheckedIsDetected:
+    """`TRADE_RESULT_UNCHECKED`: the four position-mutating kernel
+    wrappers carry the same "the return value IS the outcome" contract
+    `COPYBUFFER_UNCHECKED` already enforced for `CopyBuffer`, and until
+    this check landed nothing enforced it -- every fixture in this
+    directory, `good.mq5` included, discarded the result.
+
+    The defect is not a missed order in isolation. A generated Expert
+    that writes `Trade_CloseAllOwn(ctx); g_dir = 0;` desynchronises its
+    own state from a position that is still open, and its exit rule --
+    which reads `g_dir` -- can never fire again for that position. On a
+    real EURUSD D1 run that produced three positions outliving their own
+    exit rule, one for 767 days, holding 46% of the backtest window and
+    blocking every later entry under `max_positions = 1`."""
+
+    _MUTATING_CALLS = (
+        "Trade_OpenLong(g_ctx, lot, 0.0, 0.0)",
+        "Trade_OpenShort(g_ctx, lot, 0.0, 0.0)",
+        "Trade_CloseOwn(g_ctx, ticket)",
+        "Trade_CloseAllOwn(g_ctx)",
+    )
+
+    def _codes(self, source: str) -> set[StaticCheckCode]:
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+        return {finding.code for finding in report.findings}
+
+    def test_bad_fixture_fires_the_code_once_per_discarded_call(self) -> None:
+        report = run_static_checks(
+            _read_fixture("bad_trade_result_unchecked.mq5"), _ONE_PARAM_DESIGN
+        )
+
+        offenders = [
+            finding
+            for finding in report.findings
+            if finding.code is StaticCheckCode.TRADE_RESULT_UNCHECKED
+        ]
+        assert len(offenders) == 3, [finding.message for finding in offenders]
+        assert report.passed is False
+
+    def test_good_fixture_consumes_every_trade_result(self) -> None:
+        """The companion half of the fixture pair: `good.mq5` was updated
+        in the same commit to consume each return, so it must stay clean
+        under the new code -- otherwise the whole evasion corpus, which
+        derives its probes from `good.mq5`, would carry three spurious
+        findings into every one of its assertions."""
+        assert StaticCheckCode.TRADE_RESULT_UNCHECKED not in self._codes(
+            _read_fixture("good.mq5")
+        )
+
+    def test_every_mutating_wrapper_is_covered(self) -> None:
+        for call in self._MUTATING_CALLS:
+            source = f"void f(){{ const double lot = 0.1; ulong ticket = 1; {call}; }}"
+            assert StaticCheckCode.TRADE_RESULT_UNCHECKED in self._codes(source), call
+
+    def test_result_predicate_is_deliberately_not_covered(self) -> None:
+        """`Trade_ResultIsSuccess` is a pure predicate over a retcode.
+        Discarding it is dead code, not a state desynchronisation, so it
+        stays OUT of the set on purpose -- pinned here so a later round
+        does not read the omission as an oversight and widen the pattern
+        without deciding to."""
+        source = "void f(){ uint rc = 0; Trade_ResultIsSuccess(rc); }"
+        assert StaticCheckCode.TRADE_RESULT_UNCHECKED not in self._codes(source)
+
+    # -- consuming shapes must stay clean (false-positive controls) -------
+
+    def test_consuming_shapes_do_not_fire(self) -> None:
+        shapes = (
+            "if(!Trade_OpenLong(g_ctx, lot, 0.0, 0.0)) return;",
+            "if(Trade_OpenLong(g_ctx, lot, 0.0, 0.0)) g_dir = 1;",
+            "const bool ok = Trade_OpenShort(g_ctx, lot, 0.0, 0.0);",
+            "if(Trade_CloseAllOwn(g_ctx) < 1) return;",
+            "const int closed = Trade_CloseAllOwn(g_ctx);",
+        )
+        for shape in shapes:
+            source = f"void f(){{ double lot = 0.1; int g_dir = 0; {shape} }}"
+            assert StaticCheckCode.TRADE_RESULT_UNCHECKED not in self._codes(source), shape
+
+    # -- the two shapes that defeated the superseded line anchor ----------
+
+    def test_discard_after_a_prior_statement_on_the_same_line_fires(self) -> None:
+        """Reusing `_call_is_in_statement_position` rather than a
+        line-anchored pattern is what buys this: the old
+        `COPYBUFFER_UNCHECKED` anchor was blind to a call that was not
+        the first token on its physical line."""
+        source = "void f(){ double lot = 0.1; int z = 0; Trade_OpenLong(g_ctx, lot, 0.0, 0.0); }"
+        assert StaticCheckCode.TRADE_RESULT_UNCHECKED in self._codes(source)
+
+    def test_discard_inside_a_braceless_wrapper_fires(self) -> None:
+        source = "void f(){ double lot = 0.1; if(true) Trade_OpenShort(g_ctx, lot, 0.0, 0.0); }"
+        assert StaticCheckCode.TRADE_RESULT_UNCHECKED in self._codes(source)
+
+    def test_the_production_defect_shape_fires(self) -> None:
+        """The exact construct measured on the EURUSD D1 run: the close
+        result is discarded and the local direction flag is cleared
+        anyway, so a failed close leaves the position open with its exit
+        rule permanently disarmed."""
+        source = "void f(){ int g_dir = 1; Trade_CloseAllOwn(g_ctx); g_dir = 0; }"
+        assert StaticCheckCode.TRADE_RESULT_UNCHECKED in self._codes(source)
+
+
+class TestTradeResultUncheckedDisclosedResiduals:
+    """Judgment Day round 1: two accepted gaps in
+    `TRADE_RESULT_UNCHECKED`, pinned here with their rationale so a later
+    round neither rediscovers them as news nor "fixes" one without
+    deciding to. Both are documented in `_check_trade_result_unchecked`'s
+    own docstring."""
+
+    def _codes(self, source: str) -> set[StaticCheckCode]:
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+        return {finding.code for finding in report.findings}
+
+    def test_a_dead_store_silences_the_finding_without_fixing_anything(self) -> None:
+        """The check enforces that the return is READ, never that it is
+        ACTED ON. This shape desynchronises exactly as the bare call did
+        and is clean, so a repair loop can satisfy the finding without
+        repairing the defect. Closing it needs dataflow analysis, which
+        this module deliberately does not do -- every check here is a
+        shape check."""
+        source = (
+            "void f(){ int g_dir = 1; const int closed = Trade_CloseAllOwn(g_ctx); g_dir = 0; }"
+        )
+
+        assert StaticCheckCode.TRADE_RESULT_UNCHECKED not in self._codes(source)
+
+    def test_an_object_like_macro_alias_hides_the_call_site(self) -> None:
+        """Parity with `COPYBUFFER_UNCHECKED`, which has the identical
+        alias hole. `_check_define_alias` screens replacements against
+        the FORBIDDEN name sets, and these four wrappers are sanctioned,
+        so they are in none of them. The alias cannot smuggle anything
+        forbidden past the deny set -- it can only hide a sanctioned call
+        from THIS check."""
+        source = "#define RTB_DO Trade_CloseAllOwn\nvoid f(){ RTB_DO(g_ctx); }"
+
+        assert StaticCheckCode.TRADE_RESULT_UNCHECKED not in self._codes(source)
+
+    def test_a_wrapper_name_split_across_a_newline_is_reported_cleanly(self) -> None:
+        """The call-shape pattern's `\s*` admits a newline between the
+        name and its paren; the reported name must not carry it into the
+        message."""
+        source = "void f(){ double lot = 0.1; Trade_OpenLong\n(g_ctx, lot, 0.0, 0.0); }"
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        messages = [
+            finding.message
+            for finding in report.findings
+            if finding.code is StaticCheckCode.TRADE_RESULT_UNCHECKED
+        ]
+        assert messages, "the split-name call should still be detected"
+        assert all("\n" not in message for message in messages), messages
+        assert messages[0].startswith("Trade_OpenLong()"), messages
+
+    def test_a_parenthesised_discard_is_classified_consumed(self) -> None:
+        """Judgment Day round 2: the third residual, and the one the
+        round-1 register wrongly implied did not exist.
+        `_call_is_in_statement_position` sees the wrapping `(`, hands off
+        to `_call_is_discarded_inside_open_group`, and that scan reads the
+        group's own `)` at depth zero as consumption.
+
+        Accepted rather than closed because the misclassification lives in
+        a predicate `COPYBUFFER_UNCHECKED` and `NEWBAR_GATE_MISSING` also
+        depend on: correcting it changes two unrelated codes' behaviour
+        and belongs in a change that names them."""
+        source = "void f(){ (Trade_CloseAllOwn(g_ctx)); }"
+
+        assert StaticCheckCode.TRADE_RESULT_UNCHECKED not in self._codes(source)
+
+    def test_the_same_predicate_gap_exists_for_copybuffer(self) -> None:
+        """Pins the residual as SHARED, which is the whole argument for
+        not closing it here. If a later round fixes the predicate, this
+        test fails alongside the one above and both get deleted together
+        -- which is the intended signal, not a regression."""
+        source = "void f(){ (CopyBuffer(g_ma_handle, 0, 0, 3, buf)); }"
+
+        assert StaticCheckCode.COPYBUFFER_UNCHECKED not in self._codes(source)

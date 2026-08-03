@@ -114,14 +114,17 @@ void OnTick()
 
    if(ma_closed > ma_prior)
      {
-      Trade_OpenLong(g_ctx, lot, 0.0, 0.0);
+      if(!Trade_OpenLong(g_ctx, lot, 0.0, 0.0))
+         return;
      }
    else if(ma_closed < ma_prior)
      {
-      Trade_OpenShort(g_ctx, lot, 0.0, 0.0);
+      if(!Trade_OpenShort(g_ctx, lot, 0.0, 0.0))
+         return;
      }
    else
      {
-      Trade_CloseAllOwn(g_ctx);
+      if(Trade_CloseAllOwn(g_ctx) < 1)
+         return;
      }
   }

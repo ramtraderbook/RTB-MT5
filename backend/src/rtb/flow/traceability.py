@@ -30,9 +30,11 @@ from pathlib import Path
 from rtb.flow.models import EvaluationTiming, PositionSizingMode, StrategyDesign, TraceabilityEntry
 from rtb.flow.semantics import (
     ANTI_LOOKAHEAD_VIOLATION_PREFIX,
+    CONTINUOUS_EXPOSURE_VIOLATION_PREFIX,
     RISK_SIZING_VIOLATION_PREFIX,
     ExampleVerdict,
     SemanticEvaluation,
+    longest_continuous_exposure_bars,
 )
 from rtb.flow.staticcheck import StaticCheckReport, StaticSeverity
 
@@ -147,6 +149,44 @@ def _anti_lookahead_semantic_verdict(design: StrategyDesign, evaluation: Semanti
     return "VERIFIED"
 
 
+def _continuous_exposure_semantic_verdict(
+    design: StrategyDesign, evaluation: SemanticEvaluation
+) -> str:
+    """"VERIFIED"/"REFUTED"/"NOT_CHECKED" for the continuous-exposure
+    structural check specifically.
+
+    It needs its OWN row rather than folding into the
+    `execution.evaluate_on` row above: that row's verdict is computed by
+    `_anti_lookahead_semantic_verdict`, which consults only the
+    anti-lookahead prefix, so a design REFUTED purely on exposure would
+    have been reported there as VERIFIED -- the traceability file
+    contradicting the very outcome it exists to explain. The two are
+    also genuinely different requirements that happen to share the
+    `execution` namespace.
+
+    `NOT_CHECKED` when zero records were observed -- the same "nothing to
+    have evaluated" convention the risk row uses.
+
+    The UNDECLARED-ceiling guard is a defensive PRECONDITION, not a
+    reachable production branch (Judgment Day round 2): the caller omits
+    this row entirely rather than emitting a `NOT_CHECKED` one, so an
+    undeclared ceiling never reaches here through
+    `build_traceability_entries`. It is kept because dropping it would
+    make a direct call return `VERIFIED` for a check that never ran, and
+    it is exercised directly by a test so it is covered rather than
+    merely dead."""
+    if design.execution.max_continuous_exposure_bars is None:
+        return "NOT_CHECKED"
+    if not evaluation.records:
+        return "NOT_CHECKED"
+    if any(
+        message.startswith(CONTINUOUS_EXPOSURE_VIOLATION_PREFIX)
+        for message in evaluation.structural_violations
+    ):
+        return "REFUTED"
+    return "VERIFIED"
+
+
 def _example_evidence(verdict: ExampleVerdict, matched_ids: tuple[int, ...]) -> str:
     if verdict is ExampleVerdict.UNCHECKED:
         return "no acceptance evidence requested (prose-only example)"
@@ -255,6 +295,27 @@ def build_traceability_entries(
             verification_record_ids=all_ids,
         )
     )
+
+    exposure_ceiling = design.execution.max_continuous_exposure_bars
+    if exposure_ceiling is not None:
+        exposure_verdict = _continuous_exposure_semantic_verdict(design, semantic_evaluation)
+        observed_exposure = longest_continuous_exposure_bars(semantic_evaluation.records)
+        entries.append(
+            TraceabilityEntry(
+                requirement=(
+                    f"execution.max_continuous_exposure_bars={exposure_ceiling}"
+                ),
+                code_ref="execution.max_continuous_exposure_bars",
+                evidence=(
+                    f"{exposure_verdict}: longest uninterrupted exposure observed was "
+                    f"{observed_exposure} distinct bar(s) against a declared ceiling of "
+                    f"{exposure_ceiling}; {len(all_ids)} SIGNAL_EVAL record(s) observed"
+                ),
+                static_check_codes=None,
+                semantic_verdict=exposure_verdict,
+                verification_record_ids=all_ids,
+            )
+        )
 
     for example in design.acceptance_examples:
         verdict = semantic_evaluation.example_verdicts[example.example_id]

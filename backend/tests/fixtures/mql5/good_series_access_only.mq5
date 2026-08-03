@@ -47,10 +47,12 @@ void OnTick()
 
    if(close_0 > close_lag)
      {
-      Trade_OpenLong(g_ctx, lot, 0.0, 0.0);
+      if(!Trade_OpenLong(g_ctx, lot, 0.0, 0.0))
+         return;
      }
    else if(close_0 < close_lag)
      {
-      Trade_OpenShort(g_ctx, lot, 0.0, 0.0);
+      if(!Trade_OpenShort(g_ctx, lot, 0.0, 0.0))
+         return;
      }
   }

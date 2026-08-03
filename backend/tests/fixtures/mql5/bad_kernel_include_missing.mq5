@@ -52,10 +52,12 @@ void OnTick()
 
    if(ma_buffer[0] > ma_buffer[1])
      {
-      Trade_OpenLong(g_ctx, lot, 0.0, 0.0);
+      if(!Trade_OpenLong(g_ctx, lot, 0.0, 0.0))
+         return;
      }
    else if(ma_buffer[0] < ma_buffer[1])
      {
-      Trade_OpenShort(g_ctx, lot, 0.0, 0.0);
+      if(!Trade_OpenShort(g_ctx, lot, 0.0, 0.0))
+         return;
      }
   }

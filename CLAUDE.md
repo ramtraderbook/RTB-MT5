@@ -471,6 +471,69 @@ and a hand-picked flat ceiling would reintroduce the retired
 `zero_centered` (unbounded, crosses zero) already serve them; the enum
 docs and both refusal messages now route there.
 
+**The EXIT half of a design is now partly checkable (2026-08-03).** An
+end-to-end EURUSD run surfaced a defect class the whole verification
+pipeline was blind to: a position that outlives its own exit rule. Three
+positions did, one across **545 bars**, and the semantic run returned
+`VERIFIED` over 1557 records that contained the entire thing. Two gaps
+are closed; the third is escalated, below.
+
+- **`TRADE_RESULT_UNCHECKED`** (`staticcheck.py`). The module already
+  owned the rule "a call in statement position discards its return value,
+  and that is a defect" — and applied it to `CopyBuffer` alone. It now
+  also covers `Trade_OpenLong`/`OpenShort`/`CloseOwn`/`CloseAllOwn`,
+  whose return is the caller's only IN-BAND answer about what the order
+  actually did (the kernel also emits `trade_error` telemetry, and
+  `Trade_CloseAllOwn`'s own return answers "am I flat?" by ownership
+  recount rather than counting accepted orders — so "the only evidence"
+  would be an overclaim). The
+  failure mode is state desynchronisation, not a missed order:
+  `Trade_CloseAllOwn(ctx); g_dir = 0;` clears the flag whether or not the
+  close succeeded, and an exit rule reading that flag never fires again.
+  `Trade_ResultIsSuccess` is deliberately OUT (discarding a pure
+  predicate is dead code, not desynchronisation) and a test pins the
+  omission. Every MQL5 fixture discarded these returns — `good.mq5`
+  included — so all 17 were updated; the pre-change `good.mq5` survives
+  verbatim as `bad_trade_result_unchecked.mq5`, because what is worth
+  pinning is that the shape was the corpus-wide norm and passed clean.
+- **`execution.max_continuous_exposure_bars`** + a continuous-exposure
+  structural check (`semantics.py`), with its own traceability row.
+  It bounds UNINTERRUPTED MARKET EXPOSURE, not the lifetime of one
+  position, and the distinction is load-bearing: `SignalEvalRecord`
+  carries the AGGREGATE `own_count` and no position identity, so
+  overlapping or abutting positions merge into one run. An earlier draft
+  called itself a per-position holding ceiling — a claim the telemetry
+  cannot support, which falsely REFUTED designs whose every position
+  honoured the bound. DECLARED, never inferred — a trend follower
+  legitimately holds for months, a mean-reversion rule exiting at the
+  first close above the previous high cannot, and telemetry alone cannot
+  tell them apart. Undeclared leaves the check inert (R2-B read-back
+  safety), and there is deliberately NO `schema_version` gate: that gate
+  exists for `condition_scales` because a declared scale changes how an
+  already-present field is interpreted, whereas this field interprets
+  nothing that already exists. Measured in DISTINCT bars, never records
+  (a `tick` design emits many per bar), and sorted by `sequence` first —
+  the one structural check where input order is load-bearing.
+
+**ESCALATED, not built: acceptance examples still cannot assert an
+EXIT.** `SignalSpec.exit_description` is prose nothing verifies, and
+`AcceptanceExample` can express only `expected_long_signal` /
+`expected_short_signal`. Closing that is NOT additive: it would have to
+supersede a landed requirement — `openspec/specs/flow-kernel-trade-surface/spec.md`,
+"Exit Signal Vocabulary Stays Unchanged (Non-Goal)" — which states as a
+**MUST NOT** that no exit-expectation field is added to
+`AcceptanceExample` and that `SignalDecision` stays `none|long|short`. It
+also needs something that does not exist today: **nothing anywhere pins
+whether `own_count` is the value BEFORE or AFTER a bar's close
+executes.** `Signal_Log` is a generic string emitter, so the emission
+point is whatever the generated Expert chose, per candidate. Inferring
+"a position closed on this bar" from `own_count` transitions is
+therefore UNSOUND on the current contract. The holding-period check
+above is unaffected — a 545-bar run is not sensitive to a one-bar
+boundary — but any exit-level assertion is. Pinning the emission point
+is a contract change with a generator-prompt consequence, and it needs
+its own change, not a fold-in.
+
 **Residual that REMAINS, disclosed (not a defect, do not "fix" by
 inference).** "Misdeclaration buys nothing" holds only WITHIN the domain
 overlap. A reading STATED as `1.01` and declared `percent_0_100` still

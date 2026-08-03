@@ -359,11 +359,71 @@ class ExecutionSettings(BaseModel):
 
     evaluate_on: EvaluationTiming
     max_positions: int = Field(ge=1)
+    max_continuous_exposure_bars: int | None = Field(default=None, ge=1)
 
     @field_validator("max_positions", mode="before")
     @classmethod
     def _max_positions_not_bool(cls, value: object) -> object:
         return _reject_bool(value, field_name="max_positions")
+
+    @field_validator("max_continuous_exposure_bars", mode="before")
+    @classmethod
+    def _max_continuous_exposure_bars_not_bool(cls, value: object) -> object:
+        """Optional DECLARED ceiling on how many consecutive bars the
+        strategy may stay CONTINUOUSLY IN THE MARKET, enforced by
+        `rtb.flow.semantics`' continuous-exposure structural check.
+
+        Read the name literally: this bounds UNINTERRUPTED EXPOSURE, not
+        the lifetime of any individual position, and the distinction is
+        load-bearing rather than pedantic. `SignalEvalRecord` carries
+        only the AGGREGATE `own_count`; no position identity reaches the
+        semantic layer at all. So two positions that overlap, or that
+        abut without a bar in between on which nothing was open, are
+        indistinguishable from one long position and count as a single
+        exposure run. Under `max_positions > 1` that is the common case,
+        and it is the measurement behaving correctly -- an earlier draft
+        of this field called itself a per-position holding ceiling, which
+        the telemetry cannot support and which would have refused
+        designs whose every individual position honoured the bound.
+
+        The detection power that motivated the field is unaffected for
+        the designs it is meant for: a strategy whose exit rule has
+        stopped firing shows one uninterrupted run orders of magnitude
+        past any sane ceiling (545 bars, measured).
+
+        The converse is NOT that only a broken design produces a long
+        run. A legitimate always-in-market design -- stop-and-reverse,
+        say -- abuts every position against the next with no flat bar
+        between them, so its exposure run is the whole window while every
+        exit fires exactly as declared. Such a design should simply not
+        declare a ceiling; leaving it undeclared is the supported answer,
+        not a workaround.
+
+        Declared rather than inferred, for the reason the whole
+        condition-scale line of changes settled: nothing about a design
+        lets the codebase GUESS how long continuous exposure is allowed
+        to last. A trend follower legitimately stays in for months; a
+        mean-reversion rule that exits "at the first close above the
+        previous high" cannot legitimately stay in for two years. The
+        two are indistinguishable from the telemetry alone, so the
+        author states the bound and the checker enforces it.
+
+        UNDECLARED (`None`) leaves the check inert -- it is not a
+        fail-closed default, deliberately. Every design registered
+        before this field existed carries `None`, and refusing them on
+        read-back would make stored designs unconstructible, which the
+        R2-B read-back rule forbids.
+
+        No `schema_version` gate, and that departure from
+        `condition_scales`' precedent is intentional rather than an
+        oversight. The version gate exists there because a declared
+        scale CHANGES how an already-present field
+        (`condition_tolerances`) is interpreted, so an author had to
+        opt in to new semantics for old data. This field interprets
+        nothing that already exists: absent means no check, present
+        means the check the author just asked for. A second explicit
+        act would buy nothing."""
+        return _reject_bool(value, field_name="max_continuous_exposure_bars")
 
 
 class MarketSpec(BaseModel):
