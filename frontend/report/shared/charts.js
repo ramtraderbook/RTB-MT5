@@ -67,12 +67,27 @@ var RTBCharts = (function () {
     };
   }
 
+  /* Pointer position in the SVG's own coordinate space, plus the SVG's
+   * offset inside its host.
+   *
+   * MEASURED ON THE SVG, NOT THE HOST, and that distinction is a real
+   * bug rather than pedantry: a theme is free to give `.chart` padding
+   * or a border, and then the host is wider than the drawing. Deriving
+   * the scale from the host made every tooltip and crosshair land a few
+   * pixels off the point it named -- growing as the chart narrowed, and
+   * only in the theme that padded. `x`/`y` are relative to the SVG so
+   * the inverse mapping is exact; `dx`/`dy` carry the offset back,
+   * because the tooltip is absolutely positioned against the HOST and
+   * would otherwise inherit the same error in the other direction. */
   function pointer(frameRef, event) {
-    var rect = frameRef.host.getBoundingClientRect();
+    var host = frameRef.host.getBoundingClientRect();
+    var box = frameRef.svg.getBoundingClientRect();
     return {
-      x: event.clientX - rect.left,
-      y: event.clientY - rect.top,
-      scale: rect.width / frameRef.w
+      x: event.clientX - box.left,
+      y: event.clientY - box.top,
+      scale: (box.width || host.width) / frameRef.w,
+      dx: box.left - host.left,
+      dy: box.top - host.top
     };
   }
 
@@ -169,8 +184,8 @@ var RTBCharts = (function () {
       hit.addEventListener("pointermove", function (event) {
         var p = pointer(frameRef, event);
         frameRef.tip.show(
-          p.x,
-          cy * p.scale,
+          p.x + p.dx,
+          cy * p.scale + p.dy,
           item.k + "\n" + format(item.v) + (item.sub ? "\n" + item.sub : "")
         );
       });
@@ -410,8 +425,8 @@ var RTBCharts = (function () {
       marker.setAttribute("cy", Y(best.v));
       marker.setAttribute("opacity", 1);
       frameRef.tip.show(
-        X(best.t) * p.scale,
-        Y(best.v) * p.scale,
+        X(best.t) * p.scale + p.dx,
+        Y(best.v) * p.scale + p.dy,
         describe ? describe(best) : F.isoDate(best.t) + "\n" + F.nf(best.v)
       );
     });
@@ -470,8 +485,8 @@ var RTBCharts = (function () {
       hit.addEventListener("pointermove", function (event) {
         var p = pointer(frameRef, event);
         frameRef.tip.show(
-          p.x,
-          (frameRef.m.t + frameRef.ih - barHeight) * p.scale,
+          p.x + p.dx,
+          (frameRef.m.t + frameRef.ih - barHeight) * p.scale + p.dy,
           F.nf(bin.lo) + " " + F.label("range_join") + " " + F.nf(bin.hi) + "\n" +
             bin.n + " " + F.label(bin.n === 1 ? "trade_one" : "trade_many")
         );
@@ -592,8 +607,8 @@ var RTBCharts = (function () {
     hit.addEventListener("pointermove", function (event) {
       var p = pointer(frameRef, event);
       frameRef.tip.show(
-        p.x,
-        y * p.scale,
+        p.x + p.dx,
+        y * p.scale + p.dy,
         F.months()[month - 1] + " " + year + "\n" + F.sgn(cell.net) + "\n" +
           cell.n + " " + F.label("trade_abbrev") + " · " +
           cell.wins + " " + F.label("won_abbrev")
@@ -669,7 +684,7 @@ var RTBCharts = (function () {
       hit.style.cursor = "pointer";
       hit.addEventListener("pointermove", function (event) {
         var p = pointer(frameRef, event);
-        frameRef.tip.show(p.x, cy * p.scale, point.label + "\n" + (point.detail || F.sgn(point.v)));
+        frameRef.tip.show(p.x + p.dx, cy * p.scale + p.dy, point.label + "\n" + (point.detail || F.sgn(point.v)));
       });
       hit.addEventListener("pointerleave", function () { frameRef.tip.hide(); });
     });

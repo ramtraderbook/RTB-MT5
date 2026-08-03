@@ -49,6 +49,7 @@ from typing import Protocol
 
 from rtb.flow.diagnostics import SignalEvalRecord
 from rtb.reporting.analysis import assemble_analysis
+from rtb.reporting.assets import DEFAULT_THEME
 from rtb.reporting.cli import format_grid_measurement, format_measurement
 from rtb.reporting.html import render_backtest_page
 from rtb.reporting.html_grid import render_grid_page
@@ -192,6 +193,16 @@ class ReportWriter:
 
     root: Path = field(default_factory=default_reports_root)
     clock: object = datetime.now
+    theme: str = DEFAULT_THEME
+    """Which look every page this writer emits is rendered in.
+
+    A writer emits ONE theme. To compare two, construct two writers over
+    the same root and emit the same run through both -- the reports land
+    side by side under the same candidate and the index lists them
+    together, which is the whole point of keeping the look separable
+    from the content.
+    """
+
     public_base_url: str | None = None
     """Base URL of a running `rtb.api`, for the CLI's web link.
 
@@ -284,7 +295,7 @@ class ReportWriter:
         )
         path = self._write(
             self._target(identity, generated_at, "backtest"),
-            render_backtest_page(analysis, generated_at=generated_at),
+            render_backtest_page(analysis, generated_at=generated_at, theme=self.theme),
         )
         self._refresh_index(generated_at)
         return ReportOutcome(
@@ -299,7 +310,7 @@ class ReportWriter:
         generated_at = self._stamp()
         path = self._write(
             self._target(summary.identity, generated_at, summary.kind or "grid"),
-            render_grid_page(summary, generated_at=generated_at),
+            render_grid_page(summary, generated_at=generated_at, theme=self.theme),
         )
         self._refresh_index(generated_at)
         return ReportOutcome(
@@ -350,6 +361,7 @@ class ReportWriter:
                 # the grain of every other route, which keeps filesystem
                 # detail out of a response entirely.
                 root_label=self.root.name,
+                theme=self.theme,
             )
             self._write(self.root / "index.html", document, atomic=True)
         except Exception:

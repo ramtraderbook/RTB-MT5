@@ -1,0 +1,173 @@
+/* `instrument` — design tokens.
+ *
+ * A second look for the same reports, so two designs can be compared on
+ * identical data. `classic` is editorial: serif display, sections as
+ * cards, cool grey. This one goes to the subject's own world — the
+ * readout of a measuring instrument — and differs on four axes that
+ * together change the page far more than a colour swap would:
+ *
+ *   NEUTRALS ARE WARM, not cool. The single most legible difference at a
+ *   glance, and it suits paper-and-ink instrumentation.
+ *   HIERARCHY IS CARRIED BY WEIGHT, not by a second typeface. The
+ *   classic theme runs almost everything at 400 and leans on a serif for
+ *   contrast; here 400/500/600/700 do that work.
+ *   NO CARDS. Sections are separated by air and one hairline instead of
+ *   border + shadow + fill, which is the generic card signature.
+ *   DATA LEADS THE PROSE. Numbers sit in the mono face, larger and
+ *   heavier than the labels around them.
+ *
+ * WHAT IS DELIBERATELY UNCHANGED: the blue/red data pair. Those two are
+ * semantic — gain and loss — and they passed the `dataviz` validator on
+ * all six checks in both themes. Recolouring them for novelty would be
+ * worse design, not bolder design. What DOES change is the UI accent:
+ * links and selection move to ochre so they stop competing with the
+ * series blue, which in `classic` did double duty.
+ *
+ * NO WEBFONTS, and this is a hard constraint rather than a preference:
+ * a strict CSP blocks font CDNs and fails silently, and inlining a face
+ * as a data URI would add six figures of bytes to every report — of
+ * which this project writes one per stage per run. System stacks only.
+ *
+ * The viewer's toggle must win in BOTH directions, so each palette is
+ * declared three times: as the default, under `prefers-color-scheme`
+ * scoped with `:where(:not([data-theme="light"]))` so an explicit light
+ * choice is not overridden by a dark system preference, and under the
+ * explicit `[data-theme]` attributes. */
+
+:root {
+  color-scheme: light;
+
+  /* Warm paper. `--ground` is the page, `--panel` the reading surface,
+   * `--panel-2` a recessive fill for table headers and hover. */
+  --ground: #f2efe9;
+  --panel: #fbfaf7;
+  /* Also the hover background for every table row, which is why it is
+   * this light: the data colours and the link accent sit on it the
+   * moment a row is hovered, and the first pass measured them only
+   * against the resting panel. */
+  --panel-2: #f4f1eb;
+
+  /* One warm grey family, no cool greys mixed in. */
+  --ink: #17140f;
+  --ink-2: #554e44;
+  /* Measured, not eyeballed. `--ink-3` carries almost every repeated
+   * label on the page -- the eyebrow, the section kickers, both tile
+   * key rows, the chart ticks, the captions -- and all of them are
+   * 10-13px. At the first draft's #8d8578 that was 3.18:1 on the
+   * ground, which is the large-text threshold applied to the
+   * smallest text on the page. This value clears 4.5:1 against the
+   * ground, the panel AND the recessive fill, because the label
+   * appears on all three. */
+  --ink-3: #71695c;
+
+  --rule: #e2ddd2;
+  --rule-strong: #c7bfb0;
+
+  /* Data. Semantic and unchanged from `classic`: blue is gain, red is
+   * loss, and both are validated against these grounds. */
+  /* Both appear as 12.5px table cells, not only as large tile values,
+   * so both are held to the small-text threshold on the panel they
+   * sit on rather than to the 3:1 a headline could use. */
+  --blue: #276cc6;
+  --red: #c73836;
+
+  /* UI accent, separate from the data pair so a link never reads as a
+   * series. Ochre sits in the warm family without competing with red. */
+  --accent: #9a5f14;
+
+  --good: #2e7c31;
+  --warn: #966300;
+  --crit: #c0392f;
+  --crit-wash: #f7ebe8;
+  --warn-wash: #f7f0df;
+  --good-wash: #ebf2e9;
+
+  /* Shadows carry the ground's hue rather than pure black, so they read
+   * as light falling on paper instead of as a grey haze. Used sparingly:
+   * this theme separates with rules and space, not elevation. */
+  --shadow: 0 1px 0 rgba(103, 88, 62, 0.06);
+
+  /* System stacks. The mono face is load-bearing here rather than
+   * decorative — every number on the page is set in it. */
+  --f-display: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", sans-serif;
+  --f-body: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", sans-serif;
+  --f-data: Consolas, "Cascadia Mono", ui-monospace, "SF Mono", "Liberation Mono", monospace;
+
+  --s1: 0.5rem;
+  --s2: 0.875rem;
+  --s3: 1.375rem;
+  --s4: 2.125rem;
+  --s5: 3.25rem;
+  --measure: 66ch;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) {
+    color-scheme: dark;
+    --ground: #14120f;
+    --panel: #1b1916;
+    --panel-2: #24211d;
+    --ink: #f6f3ed;
+    --ink-2: #aca497;
+    --ink-3: #8e877c;
+    --rule: #2b2823;
+    --rule-strong: #423d36;
+    --blue: #4a90e2;
+    --red: #e2615e;
+    --accent: #d29a4a;
+    --good: #57a95a;
+    --warn: #d3a03a;
+    /* Lifted until the 9.5px tag on an orphan row clears 4.5:1 against
+     * `--crit-wash`, which is the ground that row actually paints --
+     * not the panel the first pass measured against. */
+    --crit: #e4695f;
+    --crit-wash: #261815;
+    --warn-wash: #241d10;
+    --good-wash: #15200f;
+    --shadow: 0 1px 0 rgba(0, 0, 0, 0.4);
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --ground: #14120f;
+  --panel: #1b1916;
+  --panel-2: #24211d;
+  --ink: #f6f3ed;
+  --ink-2: #aca497;
+  --ink-3: #8e877c;
+  --rule: #2b2823;
+  --rule-strong: #423d36;
+  --blue: #4a90e2;
+  --red: #e2615e;
+  --accent: #d29a4a;
+  --good: #57a95a;
+  --warn: #d3a03a;
+  --crit: #e4695f;
+  --crit-wash: #261815;
+  --warn-wash: #241d10;
+  --good-wash: #15200f;
+  --shadow: 0 1px 0 rgba(0, 0, 0, 0.4);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --ground: #f2efe9;
+  --panel: #fbfaf7;
+  --panel-2: #f4f1eb;
+  --ink: #17140f;
+  --ink-2: #554e44;
+  --ink-3: #71695c;
+  --rule: #e2ddd2;
+  --rule-strong: #c7bfb0;
+  --blue: #276cc6;
+  --red: #c73836;
+  --accent: #9a5f14;
+  --good: #2e7c31;
+  --warn: #966300;
+  --crit: #c0392f;
+  --crit-wash: #f7ebe8;
+  --warn-wash: #f7f0df;
+  --good-wash: #ebf2e9;
+  --shadow: 0 1px 0 rgba(103, 88, 62, 0.06);
+}
