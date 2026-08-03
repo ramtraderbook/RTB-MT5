@@ -99,29 +99,37 @@ mounts no static bundle, so the React shell does not come up by running
 any of the three below.
 
 ```bash
+# EVERY command below uses the venv interpreter, NOT a bare `python`.
+# `rtb` is installed ONLY in ./.venv (editable), so the system Python
+# answers `ModuleNotFoundError: No module named 'rtb'` -- which is what
+# it looks like when this is got wrong, and it looks nothing like a
+# path problem. Activate the venv once (.\.venv\Scripts\Activate.ps1)
+# and `python` works bare; otherwise spell the interpreter out.
+
 # 0. Create the database. This is the SANCTIONED, INTENDED way to produce one:
 #    serving never creates a database. It is NOT a structural guarantee that
 #    nothing else can -- `rtb/api/__main__.py`'s own docstring discloses the
 #    residual TOCTOU window, and research-mode `rtb.mcp` calls a migrating
 #    `db.connect()`, so a deleted --db path can still be recreated as a
 #    phantom EMPTY database. Read that docstring before relying on the claim.
-python -m rtb.api --db research.db --init-db
+./.venv/Scripts/python.exe -m rtb.api --db research.db --init-db
 
 # 1. Web API (Phase 8a) -- System B's operator surface (POST /audits/run,
 #    POST /campaigns), the React shell's backend, AND the generated backtest
 #    reports at GET /reports (+ /reports/index.html). Loopback only.
-#    8010 is the DEFAULT and is deliberate: port 8000 belongs permanently
-#    to a DIFFERENT repository on this machine. frontend/vite.config.ts
-#    proxies to the same port -- move both or neither.
+#    Listens on 8010 by DEFAULT (no --port needed) and that is deliberate:
+#    port 8000 belongs permanently to a DIFFERENT repository on this
+#    machine. frontend/vite.config.ts proxies to the same port -- move
+#    both or neither.
 #    --reports-root overrides where it reads them from; it never creates it.
-python -m rtb.api --db research.db --registry config/terminals.yaml --port 8010
+./.venv/Scripts/python.exe -m rtb.api --db research.db --registry config/terminals.yaml
 
 # 2. MCP stdio server -- the RTB-Flow authoring/verification surface a
 #    research-mode client (Claude Code) drives. --terminal-id/--db/--registry
 #    are required for BOTH modes. The other seven below are
 #    `_RESEARCH_REQUIRED_FLAGS`: REQUIRED for a `research` terminal and
 #    REFUSED for `audit_readonly`. Omitting any one of the seven exits 2.
-python -m rtb.mcp --terminal-id research_01 --db research.db \
+./.venv/Scripts/python.exe -m rtb.mcp --terminal-id research_01 --db research.db \
   --registry config/terminals.yaml --campaign-id <public-campaign-id> \
   --symbol EURUSD --period M15 --from-date <iso> --to-date <iso> \
   --min-trades 30 --staging-root C:/MT5/Research-01/MQL5/Experts
@@ -130,7 +138,7 @@ python -m rtb.mcp --terminal-id research_01 --db research.db \
 #    --config is required on EVERY invocation, first drive or resume alike.
 #    Operator reports are written by default; --no-report opts out and
 #    --report-base-url sets the host the printed http link points at.
-python -m rtb.orchestrator --candidate-id <public-candidate-id> \
+./.venv/Scripts/python.exe -m rtb.orchestrator --candidate-id <public-candidate-id> \
   --db research.db --registry config/terminals.yaml \
   --terminal-id research_01 --config pipeline.json --symbol EURUSD --period M15
 ```
