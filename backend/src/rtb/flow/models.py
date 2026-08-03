@@ -122,6 +122,14 @@ _STRATEGY_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{2,63}$")
 # value to catch drift between them.
 _RESERVED_DIAGNOSTIC_SENTINEL_KEY = "end"
 
+# `exit` (change `rtb-flow-exit-verification`, design § "`exit` as
+# condition name"): `rtb.flow.diagnostics`'s OPTIONAL reserved key
+# (`_OPTIONAL_SIGNAL_EVAL_KEYS`), excluded from that parser's `conditions`
+# loop exactly like `_RESERVED_DIAGNOSTIC_SENTINEL_KEY` above. Mirrors the
+# `end` refusal for the same reason: a condition literally named `exit`
+# would validate here but then never surface as a `conditions` reading.
+_RESERVED_EXIT_CONDITION_KEY = "exit"
+
 _MODEL_CONFIG = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
 
 
@@ -615,6 +623,25 @@ class AcceptanceExample(BaseModel):
     conditions: Mapping[str, float] | None = None
     expected_long_signal: bool | None = None
     expected_short_signal: bool | None = None
+    # `expected_exit` (change `rtb-flow-exit-verification`, design §
+    # "Design Contract Supports an Optional Exit Expectation"). Additive
+    # and optional, same class/shape rules as `expected_long_signal`/
+    # `expected_short_signal` above: joins `structured_intent` in
+    # `_check_structured_consistency` below, so `conditions` set with
+    # ONLY `expected_exit` set (no long/short expectation) is a valid,
+    # structured example, and `expected_exit` set without `conditions` is
+    # rejected exactly like its siblings.
+    #
+    # ROLLBACK GATE (design.md § "Migration / Rollout"): `model_config =
+    # _MODEL_CONFIG` above is `extra="forbid"` and `strategy_designs.
+    # design_json` is write-once (migration 016), so once ANY row is
+    # persisted with an `expected_exit` key, this field can never be
+    # removed -- only refused at registration (legacy-`indicator`
+    # precedent). Before removing it, run:
+    #   SELECT COUNT(*) FROM strategy_designs
+    #   WHERE design_json LIKE '%expected_exit%'
+    # A non-zero count means this field is already load-bearing.
+    expected_exit: bool | None = None
     condition_tolerances: Mapping[str, float] | None = None
     # `condition_scales` (change `rtb-flow-condition-scale-declaration`,
     # Slice A -- schema only, behavior-inert: no module under
@@ -710,6 +737,25 @@ class AcceptanceExample(BaseModel):
                 "rejected by every diagnostic-log parse forever, making this design "
                 "permanently unverifiable (Judgment Day fix round finding H1)"
             )
+        # `exit` (change `rtb-flow-exit-verification`, design §
+        # "`exit` as condition name"): mirrors the `end` refusal
+        # immediately above. `exit` is now `rtb.flow.diagnostics`'s
+        # OPTIONAL reserved key (`_OPTIONAL_SIGNAL_EVAL_KEYS`) -- a
+        # condition named `exit` would validate here but then never
+        # surface as a `conditions` reading (the parser excludes it from
+        # the conditions loop), making this design silently
+        # unverifiable rather than loudly rejected at authoring time. A
+        # future design wanting an indicator literally named `exit`
+        # cannot have one; the remedy is renaming (e.g. `exit_score`).
+        if value is not None and _RESERVED_EXIT_CONDITION_KEY in value:
+            raise ValueError(
+                f"AcceptanceExample.conditions must not use the key "
+                f"{_RESERVED_EXIT_CONDITION_KEY!r} -- it is rtb.flow.diagnostics's optional "
+                "reserved exit-signal key, never an ordinary indicator reading; a condition "
+                f"named {_RESERVED_EXIT_CONDITION_KEY!r} would validate here but then never "
+                "surface in a parsed record's conditions mapping, making this design "
+                "silently unverifiable"
+            )
         return value
 
     @field_validator("condition_tolerances", mode="before")
@@ -773,19 +819,26 @@ class AcceptanceExample(BaseModel):
 
     @model_validator(mode="after")
     def _check_structured_consistency(self) -> AcceptanceExample:
+        # `expected_exit` (change `rtb-flow-exit-verification`) joins
+        # `structured_intent` on equal footing with its long/short
+        # siblings -- `conditions` set with ONLY `expected_exit` set is a
+        # valid, structured, exit-only example.
         structured_intent = (
-            self.expected_long_signal is not None or self.expected_short_signal is not None
+            self.expected_long_signal is not None
+            or self.expected_short_signal is not None
+            or self.expected_exit is not None
         )
         if self.conditions is not None and not structured_intent:
             raise ValueError(
-                "AcceptanceExample.conditions is set but neither expected_long_signal nor "
-                "expected_short_signal is set -- conditions without an expectation is "
-                "meaningless (nothing to assert once a matching bar is found)"
+                "AcceptanceExample.conditions is set but none of expected_long_signal, "
+                "expected_short_signal, or expected_exit is set -- conditions without an "
+                "expectation is meaningless (nothing to assert once a matching bar is found)"
             )
         if structured_intent and self.conditions is None:
             raise ValueError(
-                "AcceptanceExample declares expected_long_signal/expected_short_signal but "
-                "conditions is None -- an expectation with nothing to locate matching bars by"
+                "AcceptanceExample declares expected_long_signal/expected_short_signal/"
+                "expected_exit but conditions is None -- an expectation with nothing to locate "
+                "matching bars by"
             )
         # B5 (cross-agent Judgment Day round 1, tasks.md 2.4) used to be
         # enforced HERE -- both `expected_long_signal`/`expected_short_

@@ -530,6 +530,68 @@ class TestAcceptanceExampleAdditiveExtension:
         assert rebuilt == example
 
 
+class TestAcceptanceExampleExpectedExitExtension:
+    """Change `rtb-flow-exit-verification`, spec § "Design Contract
+    Supports an Optional Exit Expectation". `expected_exit` is additive
+    and optional, joining `structured_intent` on equal footing with
+    `expected_long_signal`/`expected_short_signal` -- `conditions` set
+    with ONLY `expected_exit` set is a valid, exit-only structured
+    example."""
+
+    def test_expected_exit_without_conditions_is_rejected(self) -> None:
+        with pytest.raises(ValidationError):
+            AcceptanceExample(
+                example_id="ex1", given="g", expect="e", expected_exit=True
+            )
+
+    def test_conditions_with_only_expected_exit_set_is_valid(self) -> None:
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="a closing bar occurs",
+            expect="the position is closed",
+            conditions={"rsi": 27.0},
+            expected_exit=True,
+        )
+        assert example.expected_exit is True
+        assert example.expected_long_signal is None
+        assert example.expected_short_signal is None
+        assert example.is_structured is True
+
+    def test_condition_named_exit_is_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="optional reserved exit-signal key"):
+            AcceptanceExample(
+                example_id="ex1",
+                given="g",
+                expect="e",
+                conditions={"exit": 1.0},
+                expected_exit=True,
+            )
+
+    def test_pre_change_stored_design_lacking_expected_exit_still_constructs(self) -> None:
+        """A design registered before this change never carried
+        `expected_exit` in its stored `design_json` at all -- proves
+        `model_validate_json()` still loads such a payload cleanly,
+        defaulting the new field to `None`."""
+        pre_change_json = (
+            '{"example_id": "ex1", "given": "g", "expect": "e", '
+            '"conditions": {"rsi": 27.0}, "expected_long_signal": true}'
+        )
+        rebuilt = AcceptanceExample.model_validate_json(pre_change_json)
+        assert rebuilt.expected_exit is None
+        assert rebuilt.expected_long_signal is True
+
+    def test_structured_example_json_round_trip_with_expected_exit(self) -> None:
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"rsi": 27.0},
+            expected_exit=True,
+        )
+        rebuilt = AcceptanceExample.model_validate_json(example.model_dump_json())
+        assert rebuilt == example
+
+
 class TestAcceptanceExampleConditionsRejectsBool:
     """B4 (cross-agent Judgment Day round 1, tasks.md 2.3): `conditions=
     {"rsi": True}` used to coerce silently to `{"rsi": 1.0}` -- `bool` is

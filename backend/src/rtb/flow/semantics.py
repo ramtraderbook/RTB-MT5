@@ -62,6 +62,7 @@ __all__ = [
     "SemanticEvaluation",
     "SemanticOutcome",
     "evaluate_semantics",
+    "example_exit_evidence_counts",
     "example_match_counts",
     "longest_continuous_exposure_bars",
     "reaches_the_evidence_floor",
@@ -310,6 +311,18 @@ class ExampleVerdict(StrEnum):
     REFUTED = "REFUTED"
     NOT_OBSERVED = "NOT_OBSERVED"
     UNCHECKED = "UNCHECKED"
+    # Change `rtb-flow-exit-verification`, design § "Non-VERIFIED, non-
+    # REFUTED case": `expected_exit` is declared, matching bars exist
+    # (so this is NOT `NOT_OBSERVED`), but every one of them has
+    # `exit_reported is None` -- no record ever carried the `exit` key
+    # at all. Absence of counter-evidence is never evidence FOR the
+    # claim (this module's own "Honesty invariant"), so this is neither
+    # `VERIFIED` nor `REFUTED`. `evaluate_semantics()`'s outcome
+    # aggregation (`ExampleVerdict.REFUTED`/`VERIFIED` membership tests
+    # only) composes with this new member with ZERO change -- it behaves
+    # like `NOT_OBSERVED` there, falling through to `INCONCLUSIVE`
+    # exactly as an unchecked/unmatched example would.
+    EXIT_UNOBSERVED = "EXIT_UNOBSERVED"
 
 
 class SemanticOutcome(StrEnum):
@@ -336,6 +349,17 @@ class SemanticEvaluation:
     records_observed: int
     records: tuple[SignalEvalRecord, ...] = ()
     example_matched_sequences: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
+    # Change `rtb-flow-exit-verification`: an additive reference back to
+    # the `StrategyDesign` this evaluation was produced from, defaulting
+    # `None` so a hand-constructed `SemanticEvaluation` (e.g.
+    # `test_flow_traceability.py`'s directly-built fixture, bypassing
+    # `evaluate_semantics()`) stays valid unchanged.
+    # `_distinct_matched_bar_count()` uses this to look up whether a
+    # given example declared `expected_exit`, which restricts its
+    # matched-bar count to exit-bearing bars only (design § "Evidence
+    # floor"). `evaluate_semantics()` is the only production caller and
+    # always populates it.
+    design: StrategyDesign | None = None
 
 
 def _explicit_condition_tolerance_ceiling(
@@ -646,6 +670,26 @@ def _verdict_for_matches(
             and (record.signal is SignalDecision.SHORT) != example.expected_short_signal
         ):
             return ExampleVerdict.REFUTED
+        # Change `rtb-flow-exit-verification`, design § "Exit Verdict Is
+        # Fail-Closed": a matching record whose `exit_reported` is
+        # PRESENT and contradicts `expected_exit` refutes the whole
+        # example, exactly like the long/short checks above. A record
+        # whose `exit_reported` is `None` makes no claim either way and
+        # is never itself a contradiction.
+        if (
+            example.expected_exit is not None
+            and record.exit_reported is not None
+            and record.exit_reported != example.expected_exit
+        ):
+            return ExampleVerdict.REFUTED
+    # Absence of counter-evidence is never evidence FOR the claim (this
+    # module's own "Honesty invariant"): when `expected_exit` is declared
+    # and NONE of the matching records ever carried the `exit` key at
+    # all, this example is neither verified nor refuted.
+    if example.expected_exit is not None and not any(
+        record.exit_reported is not None for record in matches
+    ):
+        return ExampleVerdict.EXIT_UNOBSERVED
     return ExampleVerdict.VERIFIED
 
 
@@ -902,6 +946,7 @@ def evaluate_semantics(
         records_observed=len(records),
         records=records,
         example_matched_sequences=example_matched_sequences,
+        design=design,
     )
 
 
@@ -968,12 +1013,41 @@ def _distinct_matched_bar_count(evaluation: SemanticEvaluation, example_id: str)
     from the SAME record tuple, and `SignalEvalRecord.bar_time` is a
     required `str` -- but `SemanticEvaluation.records` defaults to `()`,
     so a future caller constructing one directly would otherwise inherit
-    the permissive arm silently."""
+    the permissive arm silently.
+
+    Change `rtb-flow-exit-verification`, design § "Evidence floor": when
+    the example identified by `example_id` declares `expected_exit`, the
+    counted sequences are additionally restricted to EXIT-BEARING matches
+    only (`SignalEvalRecord.exit_reported is not None`) -- a condition-
+    matching bar that never carried the `exit` key at all shows no exit
+    behaviour, so it cannot contribute evidence that a declared exit
+    claim REPEATS. `evaluation.design` (set by `evaluate_semantics()`,
+    `None` for a hand-constructed evaluation) is how this looks up the
+    example's own `expected_exit`; when `evaluation.design` is `None`, or
+    the example is not found there, or it declares no `expected_exit`,
+    this restriction never applies and behaviour is unchanged from
+    before this change."""
     sequence_to_bar_time = {record.sequence: record.bar_time for record in evaluation.records}
+    matched_sequences = evaluation.example_matched_sequences.get(example_id, ())
+    example = None
+    if evaluation.design is not None:
+        example = next(
+            (ex for ex in evaluation.design.acceptance_examples if ex.example_id == example_id),
+            None,
+        )
+    if example is not None and example.expected_exit is not None:
+        sequence_to_exit_reported = {
+            record.sequence: record.exit_reported for record in evaluation.records
+        }
+        matched_sequences = tuple(
+            sequence
+            for sequence in matched_sequences
+            if sequence_to_exit_reported.get(sequence) is not None
+        )
     return len(
         {
             sequence_to_bar_time[sequence]
-            for sequence in evaluation.example_matched_sequences.get(example_id, ())
+            for sequence in matched_sequences
             if sequence in sequence_to_bar_time
         }
     )
@@ -992,6 +1066,29 @@ def example_match_counts(evaluation: SemanticEvaluation) -> dict[str, int]:
     return {
         example_id: _distinct_matched_bar_count(evaluation, example_id)
         for example_id in evaluation.example_verdicts
+    }
+
+
+def example_exit_evidence_counts(evaluation: SemanticEvaluation) -> dict[str, int]:
+    """Change `rtb-flow-exit-verification`, design § "Surface per-example
+    exit-evidence counts": per-example DISTINCT exit-bearing matched-bar
+    count, for every example that declares `expected_exit` (regardless of
+    its verdict) -- the SAME restricted count `_distinct_matched_bar_
+    count` already applies to an exit-declared example's floor
+    contribution (design § "Evidence floor"), made explicitly VISIBLE
+    during ADVISORY triage (`verify_semantic`) and at the closing gate
+    (`freeze_and_mint`), rather than only implicitly shaping the
+    pass/fail decision. Mirrors `example_match_counts`'s own "surfaced in
+    both payloads" placement and additive-only discipline: a design with
+    no `expected_exit` examples at all yields an empty mapping, and
+    `evaluation.design is None` (a hand-constructed evaluation) likewise
+    yields an empty mapping rather than raising."""
+    if evaluation.design is None:
+        return {}
+    return {
+        example.example_id: _distinct_matched_bar_count(evaluation, example.example_id)
+        for example in evaluation.design.acceptance_examples
+        if example.expected_exit is not None
     }
 
 

@@ -138,15 +138,32 @@ re-copying over the mismatched file.
 ### Requirement: Exit Signal Vocabulary Stays Unchanged (Non-Goal)
 
 This change MUST NOT alter `SignalDecision` (remains `none | long |
-short`) or add an exit-expectation field to `AcceptanceExample`. A bar on
-which the EA closes a position via `Trade_CloseAllOwn` MUST still
-evaluate to `signal=none`, a non-event to the semantic layer.
+short`). A bar on which the EA closes a position via `Trade_CloseAllOwn`
+MUST still evaluate to `signal=none` -- closing a position is never
+itself a fourth `SignalDecision` value.
+
+(Change `rtb-flow-exit-verification` supersedes ONLY the other half this
+requirement previously stated -- "or add an exit-expectation field to
+`AcceptanceExample`", and that a closing bar's `SIGNAL_EVAL` line carries
+"no exit-specific field ... present or expected." See the ADDED
+`AcceptanceExample.expected_exit` field and the optional reserved `exit`
+SIGNAL_EVAL key in the `rtb-flow-authoring`/`rtb-flow-verification`
+deltas that change shipped. The `SignalDecision`-vocabulary half stated
+above is retained verbatim and unaffected.)
 
 #### Scenario: A closing bar is a semantic non-event
 
-- GIVEN a generated EA calls `Trade_CloseAllOwn(ctx)` on a given bar
+- GIVEN a generated EA calls `Trade_CloseAllOwn(ctx)` on a given bar,
+  whose `SIGNAL_EVAL` diagnostic line now carries `exit=1`
 - WHEN that bar's `SIGNAL_EVAL` diagnostic line is parsed
-- THEN `signal` is `none` and no exit-specific field is present or expected
+- THEN `signal` is `none` exactly as before
+- AND `exit`'s presence never implies a fourth `SignalDecision` value
+
+#### Scenario: SignalDecision vocabulary is unchanged
+
+- GIVEN the change has landed
+- WHEN `SignalDecision` is diffed against `main`
+- THEN it still has exactly three members: `none`, `long`, `short`
 
 ### Requirement: Safety Invariant Preserved
 

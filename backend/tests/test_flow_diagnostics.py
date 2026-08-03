@@ -42,6 +42,7 @@ from rtb.flow.diagnostics import (
 from rtb.flow.errors import DiagnosticParseError
 
 _FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures" / "diagnostics"
+_ALL_FIXTURE_LOGS = tuple(sorted(_FIXTURES_DIR.glob("*.log")))
 _KERNEL_VERSION = "1.0.0"
 
 # H3 (Judgment Day fix round, blind judge A): pins the real
@@ -701,6 +702,79 @@ class TestReservedSentinelKeyCannotLeakIntoConditions:
         records = parse_diagnostic_log(line, expected_kernel_version=_KERNEL_VERSION)
         signal_evals = extract_signal_evals(records)
         assert signal_evals[0].lot == 0.0
+
+
+class TestOptionalExitKey:
+    """Change `rtb-flow-exit-verification`, spec § "Optional Reserved
+    `exit` Key Parses to a Backward-Compatible Tri-State". `exit` is
+    OPTIONAL (`_OPTIONAL_SIGNAL_EVAL_KEYS`, distinct from the mandatory
+    `_RESERVED_SIGNAL_EVAL_KEYS`): its absence is never an error, and it
+    must never leak into `conditions` -- an early draft of this parser
+    slot risked exactly that (design § "Parser slot")."""
+
+    def _line(self, *, extra: str = "") -> str:
+        return (
+            f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;"
+            f"signal=long;own_count=0;max_positions=1;lot=0.10{extra};end=1"
+        )
+
+    def test_exit_1_parses_true(self) -> None:
+        records = parse_diagnostic_log(
+            self._line(extra=";exit=1"), expected_kernel_version=_KERNEL_VERSION
+        )
+        signal_evals = extract_signal_evals(records)
+        assert signal_evals[0].exit_reported is True
+
+    def test_exit_0_parses_false(self) -> None:
+        records = parse_diagnostic_log(
+            self._line(extra=";exit=0"), expected_kernel_version=_KERNEL_VERSION
+        )
+        signal_evals = extract_signal_evals(records)
+        assert signal_evals[0].exit_reported is False
+
+    def test_absent_exit_key_parses_as_none(self) -> None:
+        records = parse_diagnostic_log(self._line(), expected_kernel_version=_KERNEL_VERSION)
+        signal_evals = extract_signal_evals(records)
+        assert signal_evals[0].exit_reported is None
+
+    def test_malformed_exit_value_raises(self) -> None:
+        records = parse_diagnostic_log(
+            self._line(extra=";exit=maybe"), expected_kernel_version=_KERNEL_VERSION
+        )
+        with pytest.raises(DiagnosticParseError):
+            extract_signal_evals(records)
+
+    def test_exit_key_never_leaks_into_conditions(self) -> None:
+        records = parse_diagnostic_log(
+            self._line(extra=";exit=1;rsi=27.4"), expected_kernel_version=_KERNEL_VERSION
+        )
+        signal_evals = extract_signal_evals(records)
+        assert "exit" not in signal_evals[0].conditions
+        assert signal_evals[0].conditions == {"rsi": pytest.approx(27.4)}
+        assert signal_evals[0].exit_reported is True
+
+    def test_every_stored_diagnostic_fixture_still_parses_unchanged(self) -> None:
+        """Backward-compat proof (tasks.md 1.4): none of the stored
+        fixtures under `fixtures/diagnostics/` contains an `exit` key, so
+        every record that parses at all (the intentionally malformed
+        `bad_*.log` fixtures still raise exactly as before, for reasons
+        unrelated to `exit`) must report `exit_reported is None`."""
+        assert len(_ALL_FIXTURE_LOGS) > 0
+        exercised_at_least_one_signal_eval = False
+        for fixture_path in _ALL_FIXTURE_LOGS:
+            text = fixture_path.read_text(encoding="utf-8")
+            try:
+                records = parse_diagnostic_log(text, expected_kernel_version=_KERNEL_VERSION)
+                signal_evals = extract_signal_evals(records)
+            except DiagnosticParseError:
+                # The `bad_*.log` fixtures are deliberately malformed for
+                # reasons this change does not touch -- already covered
+                # by the dedicated tests above.
+                continue
+            for signal_eval in signal_evals:
+                assert signal_eval.exit_reported is None
+                exercised_at_least_one_signal_eval = True
+        assert exercised_at_least_one_signal_eval
 
 
 class TestReservedSentinelKeyStaysInSyncWithModelsShapeGate:

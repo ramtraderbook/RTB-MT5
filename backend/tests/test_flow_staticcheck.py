@@ -92,6 +92,40 @@ _ONE_PARAM_DESIGN = _base_design(parameters=(_FAST_PERIOD,))
 _TWO_PARAM_DESIGN = _base_design(parameters=(_FAST_PERIOD, _SLOW_PERIOD))
 
 
+def _design_with_expected_exit(*, parameters: tuple[ParameterDefinition, ...]) -> StrategyDesign:
+    """Change `rtb-flow-exit-verification`: identical shape to
+    `_base_design` above, except its one acceptance example declares
+    `expected_exit`, the shape `_check_exit_expectation_unreferenced`
+    gates on."""
+    return StrategyDesign(
+        schema_version=1,
+        strategy_id="flow-slice2-fixture-exit",
+        market=MarketSpec(symbol="EURUSD", timeframe="M15"),
+        behavior="Moving-average crossover fixture used only by static-check tests.",
+        signals=SignalSpec(
+            entry_description="Fast MA crosses above/below the prior bar's value.",
+            exit_description="Kernel-managed; no explicit exit signal in this fixture.",
+        ),
+        risk=PositionSizing(mode=PositionSizingMode.FIXED_LOT, fixed_lot=0.10),
+        execution=ExecutionSettings(evaluate_on=EvaluationTiming.CLOSED_BAR, max_positions=1),
+        required_capabilities=(),
+        parameters=parameters,
+        assumptions=(),
+        acceptance_examples=(
+            AcceptanceExample(
+                example_id="ex-exit",
+                given="a closing bar occurs",
+                expect="the position is closed",
+                conditions={"rsi": 27.0},
+                expected_exit=True,
+            ),
+        ),
+    )
+
+
+_ONE_PARAM_DESIGN_WITH_EXPECTED_EXIT = _design_with_expected_exit(parameters=(_FAST_PERIOD,))
+
+
 class TestGoodFixturePasses:
     def test_good_fixture_has_no_fail_severity_finding(self) -> None:
         report = run_static_checks(_read_fixture("good.mq5"), _ONE_PARAM_DESIGN)
@@ -2733,3 +2767,46 @@ class TestTradeResultUncheckedDisclosedResiduals:
         source = "void f(){ (CopyBuffer(g_ma_handle, 0, 0, 3, buf)); }"
 
         assert StaticCheckCode.COPYBUFFER_UNCHECKED not in self._codes(source)
+
+
+class TestExitExpectationUnreferencedCheck:
+    """Change `rtb-flow-exit-verification`, design § "Static check":
+    `EXIT_EXPECTATION_UNREFERENCED` (FAIL) gates a design that declares an
+    `expected_exit` acceptance example but whose generated source never
+    references the `exit` key at all -- such a declaration could never be
+    verified OR refuted, only silently starved of evidence forever."""
+
+    def test_declared_and_unreferenced_fails(self) -> None:
+        report = run_static_checks(_read_fixture("good.mq5"), _ONE_PARAM_DESIGN_WITH_EXPECTED_EXIT)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.EXIT_EXPECTATION_UNREFERENCED in codes
+        assert report.passed is False
+
+    def test_declared_and_referenced_has_no_finding(self) -> None:
+        """The `exit` key naturally appears inside a `Signal_Log(ctx,
+        event, payload)` call's own payload STRING (e.g. `"...;exit=%d;
+        ..."`), never as a bare code identifier -- this check therefore
+        runs against `comment_free_view` (comments blanked, string-
+        literal CONTENT preserved), exactly like `PARAM_UNREFERENCED`'s
+        own presence-not-dataflow spirit, but on the view that can
+        actually see a string literal's interior."""
+        source = _read_fixture("good.mq5").replace(
+            "void OnDeinit(const int reason)",
+            'void _emit_exit_evidence() { Signal_Log(g_ctx, "SIGNAL_EVAL", "exit=1"); }\n'
+            "void OnDeinit(const int reason)",
+        )
+
+        report = run_static_checks(source, _ONE_PARAM_DESIGN_WITH_EXPECTED_EXIT)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.EXIT_EXPECTATION_UNREFERENCED not in codes
+
+    def test_no_expected_exit_declared_never_fires(self) -> None:
+        """Control: a design with no `expected_exit` acceptance example
+        at all must never trigger this check, regardless of whether the
+        source happens to reference `exit`."""
+        report = run_static_checks(_read_fixture("good.mq5"), _ONE_PARAM_DESIGN)
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.EXIT_EXPECTATION_UNREFERENCED not in codes

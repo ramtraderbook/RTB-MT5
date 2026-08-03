@@ -46,6 +46,7 @@ from rtb.flow.semantics import (
     _explicit_condition_tolerance_ceiling,
     evaluate_semantics,
     longest_continuous_exposure_bars,
+    reaches_the_evidence_floor,
 )
 
 _FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures" / "diagnostics"
@@ -181,6 +182,148 @@ class TestExampleVerdictRefuted:
         )
         evaluation = evaluate_semantics(design, records)
         assert evaluation.example_verdicts["ex1"] is ExampleVerdict.REFUTED
+
+
+class TestExitVerdictLattice:
+    """Change `rtb-flow-exit-verification`, spec § "Exit Verdict Is
+    Fail-Closed -- Absence Is Evidence For Neither Side"."""
+
+    def test_contradicting_exit_reading_is_refuted(self) -> None:
+        example = _example(conditions={"rsi": 27.0}, expected_exit=True)
+        design = _design(acceptance_examples=(example,))
+        records = (_record(conditions={"rsi": 27.0}, exit_reported=False),)
+        evaluation = evaluate_semantics(design, records)
+        assert evaluation.example_verdicts["ex1"] is ExampleVerdict.REFUTED
+
+    def test_exit_key_absent_on_every_matching_record_is_exit_unobserved(self) -> None:
+        example = _example(conditions={"rsi": 27.0}, expected_exit=True)
+        design = _design(acceptance_examples=(example,))
+        records = (
+            _record(sequence=1, conditions={"rsi": 27.0}, exit_reported=None),
+            _record(sequence=2, conditions={"rsi": 27.0}, exit_reported=None),
+        )
+        evaluation = evaluate_semantics(design, records)
+        assert evaluation.example_verdicts["ex1"] is ExampleVerdict.EXIT_UNOBSERVED
+        assert evaluation.example_verdicts["ex1"] is not ExampleVerdict.VERIFIED
+        assert evaluation.example_verdicts["ex1"] is not ExampleVerdict.REFUTED
+
+    def test_at_least_one_agreeing_exit_reading_with_no_contradiction_is_verified(self) -> None:
+        example = _example(conditions={"rsi": 27.0}, expected_exit=True)
+        design = _design(acceptance_examples=(example,))
+        records = (
+            _record(sequence=1, conditions={"rsi": 27.0}, exit_reported=True),
+            _record(sequence=2, conditions={"rsi": 27.0}, exit_reported=None),
+        )
+        evaluation = evaluate_semantics(design, records)
+        assert evaluation.example_verdicts["ex1"] is ExampleVerdict.VERIFIED
+
+    def test_measured_eurusd_d1_overstay_episode_with_expected_exit_example_is_refuted(
+        self,
+    ) -> None:
+        """Regression (proposal.md's motivating measured episode,
+        tasks.md 3.6): a real EURUSD D1 run had three positions outlive
+        their own exit rule -- one for 545 bars -- and `run_semantic`
+        returned VERIFIED, because `AcceptanceExample` had no vocabulary
+        to express an exit claim at all. Replayed here with an
+        `expected_exit` example matching the overstay condition: the
+        exit rule's own condition holds on every one of these bars, but
+        `exit_reported=False` throughout (the position never actually
+        closes) -- this now REFUTES the example instead of leaving it
+        silently unaddressed."""
+        example = _example(
+            conditions={"bars_held": 500.0},
+            expected_exit=True,
+        )
+        design = _design(acceptance_examples=(example,))
+        records = tuple(
+            _record(sequence=i + 1, conditions={"bars_held": 500.0}, exit_reported=False)
+            for i in range(3)
+        )
+        evaluation = evaluate_semantics(design, records)
+        assert evaluation.example_verdicts["ex1"] is ExampleVerdict.REFUTED
+        assert evaluation.outcome is SemanticOutcome.REFUTED
+
+
+class TestExitEvidenceFloorSharedAcrossMintGateAndGenerationLoop:
+    """Change `rtb-flow-exit-verification`, design § "Evidence floor":
+    audit finding F8's contract -- `freeze_and_mint` (`rtb.flow.
+    verification`) and `rtb.flow.generation`'s bounded-generation loop
+    MUST both consult the ONE `reaches_the_evidence_floor()` predicate
+    this module defines, never a second, independently-maintained copy.
+    This change restricts that predicate's underlying bar-count for an
+    exit-declared example (`_distinct_matched_bar_count`) -- pinning that
+    BOTH modules still import the exact same function object proves the
+    restriction lands at both gates simultaneously, through the shared
+    predicate, rather than needing to be duplicated into a second copy
+    `rtb.flow.generation` would otherwise need to grow independently."""
+
+    def test_verification_and_generation_import_the_identical_function_object(self) -> None:
+        from rtb.flow import generation as flow_generation
+        from rtb.flow import semantics as flow_semantics
+        from rtb.flow import verification as flow_verification
+
+        assert (
+            flow_verification.reaches_the_evidence_floor
+            is flow_semantics.reaches_the_evidence_floor
+        )
+        assert (
+            flow_generation.reaches_the_evidence_floor is flow_semantics.reaches_the_evidence_floor
+        )
+
+
+class TestExitOnlyEvidenceFloor:
+    """Change `rtb-flow-exit-verification`, spec § "The Evidence Floor
+    Counts Exit-Bearing Bars Only, Through the Shared Predicate"."""
+
+    def test_two_distinct_exit_bearing_agreeing_bars_clear_the_floor(self) -> None:
+        example = _example(conditions={"rsi": 27.0}, expected_exit=True)
+        design = _design(acceptance_examples=(example,))
+        records = (
+            _record(
+                sequence=1,
+                bar_time="2024.01.02 09:45:00",
+                conditions={"rsi": 27.0},
+                exit_reported=True,
+            ),
+            _record(
+                sequence=2,
+                bar_time="2024.01.02 10:00:00",
+                conditions={"rsi": 27.0},
+                exit_reported=True,
+            ),
+        )
+        evaluation = evaluate_semantics(design, records)
+        assert evaluation.example_verdicts["ex1"] is ExampleVerdict.VERIFIED
+        assert reaches_the_evidence_floor(evaluation)
+
+    def test_condition_matching_bar_without_the_exit_key_does_not_count_toward_the_floor(
+        self,
+    ) -> None:
+        """One exit-bearing agreeing bar plus one condition-matching bar
+        that never carried the `exit` key at all: the example still
+        reaches `VERIFIED` (the non-exit-bearing bar makes no
+        contradiction), but the floor's DISTINCT-bar count is restricted
+        to exit-bearing matches only, so a single exit-bearing bar cannot
+        clear `MINIMUM_VERIFIED_MATCHING_BARS == 2`."""
+        example = _example(conditions={"rsi": 27.0}, expected_exit=True)
+        design = _design(acceptance_examples=(example,))
+        records = (
+            _record(
+                sequence=1,
+                bar_time="2024.01.02 09:45:00",
+                conditions={"rsi": 27.0},
+                exit_reported=True,
+            ),
+            _record(
+                sequence=2,
+                bar_time="2024.01.02 10:00:00",
+                conditions={"rsi": 27.0},
+                exit_reported=None,
+            ),
+        )
+        evaluation = evaluate_semantics(design, records)
+        assert evaluation.example_verdicts["ex1"] is ExampleVerdict.VERIFIED
+        assert not reaches_the_evidence_floor(evaluation)
 
 
 class TestSemanticOutcomeLattice:
@@ -1646,7 +1789,20 @@ class TestNoNewRefutedMonotonicity:
     unchanged). `test_multi_bar_refuted_becomes_verified_is_intended`
     (task 1.3) and `test_out_of_scope_bar_is_evidence_for_neither_side`
     (task 1.4) newly pin the previously-unpinned `REFUTED -> VERIFIED`
-    transition and its symmetry corollary."""
+    transition and its symmetry corollary.
+
+    ### Extension (change `rtb-flow-exit-verification`): `EXIT_UNOBSERVED`
+
+    `ExampleVerdict.EXIT_UNOBSERVED` composes into this same reachability
+    table exactly like `NOT_OBSERVED` does -- it is reached whenever a
+    ceiling narrowing drops the only EXIT-BEARING matching bar out of
+    scope, leaving behind a bar that still matches `conditions` but never
+    carried the `exit` key: `VERIFIED -> EXIT_UNOBSERVED` (the exit-
+    bearing agreeing bar drops out, a non-exit-bearing agreeing bar
+    remains) below. The safety-relevant half is unchanged by this
+    extension: `* -> REFUTED` stays unreachable regardless of whether the
+    dropped/retained bars carry exit evidence -- a subset can never gain
+    a contradicting bar a superset lacked."""
 
     def test_previously_verified_design_never_becomes_refuted_under_the_new_ceiling(self) -> None:
         """A design registered under the OLD flat-2% regime with
@@ -1763,6 +1919,74 @@ class TestNoNewRefutedMonotonicity:
         )
 
         assert evaluation.example_verdicts["ex1"] is ExampleVerdict.NOT_OBSERVED
+        assert evaluation.outcome is SemanticOutcome.INCONCLUSIVE
+
+    def test_exit_bearing_bar_dropping_out_of_scope_yields_exit_unobserved(self) -> None:
+        """`VERIFIED -> EXIT_UNOBSERVED`: bar A (`close=1.0855`, in scope
+        under the strict ceiling, `exit=1` agreeing) is the only bar that
+        would have made this example's exit claim VERIFIED. Bar B
+        (`close=1.0950`, 0.01 away -- out of scope under the strict
+        ceiling; would have matched under the retired wide ceiling) never
+        carried the `exit` key at all. Under the current strict ceiling,
+        only bar A matches `conditions`, and since it agrees with
+        `expected_exit`, this alone stays `VERIFIED` -- proving
+        `EXIT_UNOBSERVED` requires the SURVIVING matches to be
+        non-exit-bearing, not merely that some out-of-scope bar lacked
+        exit evidence."""
+        example = _example(
+            conditions={"close": 1.085},
+            expected_exit=True,
+            condition_tolerances={"close": 0.02},
+        )
+        design = _design(acceptance_examples=(example,))
+        bar_a_in_scope_exit_bearing_agreeing = _record(
+            sequence=1, conditions={"close": 1.0855}, exit_reported=True
+        )
+        bar_b_out_of_scope_under_the_strict_ceiling_no_exit_key = _record(
+            sequence=2, conditions={"close": 1.0950}, exit_reported=None
+        )
+
+        evaluation = evaluate_semantics(
+            design,
+            (
+                bar_a_in_scope_exit_bearing_agreeing,
+                bar_b_out_of_scope_under_the_strict_ceiling_no_exit_key,
+            ),
+        )
+
+        assert evaluation.example_verdicts["ex1"] is ExampleVerdict.VERIFIED
+
+    def test_only_surviving_bar_lacking_exit_evidence_yields_exit_unobserved(self) -> None:
+        """`VERIFIED -> EXIT_UNOBSERVED`, the actual transition: swap
+        which bar carries the exit-bearing evidence relative to the
+        ceiling. Bar A (`close=1.0855`, in scope, no `exit` key at all)
+        is the only bar that survives the strict ceiling; bar B
+        (`close=1.0950`, exit-bearing and agreeing, 0.01 away) is out of
+        scope under the strict ceiling. With only the non-exit-bearing
+        bar A left in scope, the exit claim is `EXIT_UNOBSERVED`, never
+        wrongly `VERIFIED` on evidence the surviving bar never carried."""
+        example = _example(
+            conditions={"close": 1.085},
+            expected_exit=True,
+            condition_tolerances={"close": 0.02},
+        )
+        design = _design(acceptance_examples=(example,))
+        bar_a_in_scope_no_exit_key = _record(
+            sequence=1, conditions={"close": 1.0855}, exit_reported=None
+        )
+        bar_b_out_of_scope_exit_bearing_agreeing = _record(
+            sequence=2, conditions={"close": 1.0950}, exit_reported=True
+        )
+
+        evaluation = evaluate_semantics(
+            design,
+            (
+                bar_a_in_scope_no_exit_key,
+                bar_b_out_of_scope_exit_bearing_agreeing,
+            ),
+        )
+
+        assert evaluation.example_verdicts["ex1"] is ExampleVerdict.EXIT_UNOBSERVED
         assert evaluation.outcome is SemanticOutcome.INCONCLUSIVE
 
 

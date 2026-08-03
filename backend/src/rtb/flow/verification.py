@@ -93,6 +93,7 @@ from rtb.flow.semantics import (
     MINIMUM_VERIFIED_MATCHING_BARS,
     SemanticOutcome,
     evaluate_semantics,
+    example_exit_evidence_counts,
     example_match_counts,
     reaches_the_evidence_floor,
     verified_example_match_counts,
@@ -806,6 +807,10 @@ def verify_semantic(
         # `freeze_and_mint`'s closing evidence floor. No existing key
         # above changes name, type or meaning.
         "example_match_counts": example_match_counts(evaluation),
+        # Change `rtb-flow-exit-verification`, design § "Surface per-
+        # example exit-evidence counts" -- ADDITIVE: per `expected_exit`
+        # example, the count of DISTINCT exit-bearing matching bars.
+        "example_exit_evidence_counts": example_exit_evidence_counts(evaluation),
     }
 
 
@@ -1006,6 +1011,8 @@ def freeze_and_mint(
             # § "2.4 Payload" -- ADDITIVE, visible even on THIS rejection so
             # an operator can see the evidence shape without a second call.
             "example_match_counts": example_match_counts(evaluation),
+            # Change `rtb-flow-exit-verification` -- ADDITIVE, same reason.
+            "example_exit_evidence_counts": example_exit_evidence_counts(evaluation),
         }
         if evaluation.outcome is SemanticOutcome.NOT_APPLICABLE:
             result["message"] = (
@@ -1046,6 +1053,8 @@ def freeze_and_mint(
             ),
             "verified_example_match_counts": verified_example_match_counts(evaluation),
             "example_match_counts": example_match_counts(evaluation),
+            # Change `rtb-flow-exit-verification` -- ADDITIVE, same reason.
+            "example_exit_evidence_counts": example_exit_evidence_counts(evaluation),
         }
 
     generation_result = GenerationResult(
@@ -1125,4 +1134,6 @@ def freeze_and_mint(
         # "2.4 Payload" -- ADDITIVE, same evaluation this mint already
         # cleared the evidence floor against.
         "example_match_counts": example_match_counts(evaluation),
+        # Change `rtb-flow-exit-verification` -- ADDITIVE, same reason.
+        "example_exit_evidence_counts": example_exit_evidence_counts(evaluation),
     }

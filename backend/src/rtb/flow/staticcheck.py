@@ -163,6 +163,10 @@ class StaticCheckCode(StrEnum):
     MALFORMED_INCLUDE_OPERAND = "MALFORMED_INCLUDE_OPERAND"
     JOURNAL_WRITE_BYPASS = "JOURNAL_WRITE_BYPASS"
     TRADE_RESULT_UNCHECKED = "TRADE_RESULT_UNCHECKED"
+    # Change `rtb-flow-exit-verification`, design § "Static check":
+    # FAIL-severity, mirroring `PARAM_UNREFERENCED`'s presence-not-
+    # dataflow spirit -- see `_check_exit_expectation_unreferenced`.
+    EXIT_EXPECTATION_UNREFERENCED = "EXIT_EXPECTATION_UNREFERENCED"
 
 
 class StaticSeverity(StrEnum):
@@ -3149,6 +3153,53 @@ def _check_param_unreferenced(
     return findings
 
 
+_EXIT_KEY_REFERENCE_PATTERN = re.compile(r"\bexit\b")
+
+
+def _check_exit_expectation_unreferenced(
+    comment_free_view: str, design: StrategyDesign
+) -> list[StaticFinding]:
+    """Change `rtb-flow-exit-verification`, design § "Static check":
+    FAIL-severity `EXIT_EXPECTATION_UNREFERENCED`, mirroring
+    `_check_param_unreferenced`'s presence-not-dataflow spirit (shape,
+    not dataflow: this checks whether the literal `exit` key is ever
+    REFERENCED at all in the comment-free view, exactly like
+    `PARAM_UNREFERENCED` checks whether a parameter NAME is ever
+    referenced, never whether the reference is reachable/correct).
+
+    A design that declares ANY `expected_exit` acceptance example but
+    whose generated source never references the `exit` key at all
+    condemns every one of those examples to `ExampleVerdict.
+    EXIT_UNOBSERVED` forever -- nothing in the source could ever emit
+    `Signal_Log`'s `exit=...` payload segment, so the declared claim can
+    never be verified OR refuted, only silently starved of evidence on
+    every future re-verification. FAIL (not WARN, unlike the two
+    existing WARNs `HANDLE_RELEASE_UNMATCHED`/non-optimizable `PARAM_
+    UNREFERENCED`, which mark degraded-but-honest states): this marks an
+    UNFULFILLABLE declaration, the same class `PARAM_UNREFERENCED`
+    reserves FAIL for when the parameter is `optimizable`.
+
+    Never fires when no acceptance example declares `expected_exit` --
+    a design with no exit claim has nothing this check could ever be
+    protecting."""
+    if not any(example.expected_exit is not None for example in design.acceptance_examples):
+        return []
+    if _EXIT_KEY_REFERENCE_PATTERN.search(comment_free_view):
+        return []
+    return [
+        StaticFinding(
+            code=StaticCheckCode.EXIT_EXPECTATION_UNREFERENCED,
+            severity=StaticSeverity.FAIL,
+            message=(
+                "design declares an expected_exit acceptance example, but the generated "
+                "source never references the 'exit' key -- every such example would remain "
+                "EXIT_UNOBSERVED forever, since nothing in the source could ever emit it"
+            ),
+            line=1,
+        )
+    ]
+
+
 def run_static_checks(source: str, design: StrategyDesign) -> StaticCheckReport:
     """Pure, no-IO analysis of one generated `.mq5` `source` against
     `design` — every check row in this module's docstring / design §
@@ -3202,6 +3253,7 @@ def run_static_checks(source: str, design: StrategyDesign) -> StaticCheckReport:
     findings.extend(_check_define_no_replacement(comment_free_view))
     findings.extend(_check_function_macro_define(comment_free_view))
     findings.extend(_check_param_unreferenced(code_view, decls, design))
+    findings.extend(_check_exit_expectation_unreferenced(comment_free_view, design))
 
     findings.sort(key=lambda finding: (finding.line, finding.code.value))
     return StaticCheckReport(findings=tuple(findings))

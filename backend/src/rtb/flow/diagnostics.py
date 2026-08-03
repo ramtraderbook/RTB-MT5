@@ -278,6 +278,20 @@ _RESERVED_SIGNAL_EVAL_KEYS: tuple[str, ...] = (
     "lot",
 )
 
+# Optional reserved keys (change `rtb-flow-exit-verification`, design §
+# "Parser slot"): recognized and extracted like `_RESERVED_SIGNAL_EVAL_
+# KEYS` above, but never REQUIRED -- a record missing one of these is not
+# a `DiagnosticParseError`. Deliberately a SEPARATE tuple rather than an
+# addition to `_RESERVED_SIGNAL_EVAL_KEYS`, which is the exact REQUIRED
+# set `extract_signal_evals()`'s `missing = [...]` check raises on
+# (line ~484); folding `exit` in there would make its ABSENCE an error,
+# the opposite of the tri-state (`True`/`False`/`None`) this key needs.
+# Still excluded from the `conditions` loop below, alongside the
+# required set -- left out entirely, `exit=1` would silently parse as a
+# `conditions` float named `exit` and corrupt condition matching instead
+# of surfacing as the reserved `exit_reported` field.
+_OPTIONAL_SIGNAL_EVAL_KEYS: tuple[str, ...] = ("exit",)
+
 
 class SignalDecision(StrEnum):
     """The decision one `SIGNAL_EVAL` evaluation reached (design §
@@ -317,6 +331,13 @@ class SignalEvalRecord:
     max_positions: int
     lot: float
     conditions: Mapping[str, float]
+    exit_reported: bool | None = None
+    """Optional reserved `exit` key (change `rtb-flow-exit-verification`).
+    Absent from the payload -> `None` (no claim either way -- absence is
+    never evidence). Present `exit=0` -> `False`; present `exit=1` ->
+    `True`. Any other present value raises `DiagnosticParseError` at
+    parse time; this field never silently coerces an unrecognized
+    value."""
 
 
 def _parse_finite_float(raw: str) -> float:
@@ -467,6 +488,28 @@ def _parse_reserved_int(fields: Mapping[str, str], key: str, *, sequence: int) -
     return int(raw)
 
 
+def _parse_optional_exit(fields: Mapping[str, str], *, sequence: int) -> bool | None:
+    """Parse the optional reserved `exit` key (change
+    `rtb-flow-exit-verification`, design § "Optionality on record").
+    Absent -> `None`; `"0"` -> `False`; `"1"` -> `True`; any other
+    present value raises `DiagnosticParseError`. Strict literal
+    comparison, not `int()`/truthiness coercion -- mirrors the reserved
+    integer/float fields' own plain-ASCII-decimal discipline, and
+    treating an unrecognized value as absent would silently manufacture
+    a false claim rather than fail closed."""
+    if "exit" not in fields:
+        return None
+    raw = fields["exit"]
+    if raw == "0":
+        return False
+    if raw == "1":
+        return True
+    raise DiagnosticParseError(
+        f"SIGNAL_EVAL record (sequence={sequence}) has a malformed 'exit' value {raw!r}: "
+        "expected exactly '0' or '1' when present"
+    )
+
+
 def extract_signal_evals(records: tuple[DiagnosticRecord, ...]) -> tuple[SignalEvalRecord, ...]:
     """Filter `records` to `event == "SIGNAL_EVAL"` and extract every
     reserved key, type-coerced, plus every other payload key as a
@@ -537,9 +580,11 @@ def extract_signal_evals(records: tuple[DiagnosticRecord, ...]) -> tuple[SignalE
                 "remains the kernel's legal do-not-trade sentinel)"
             )
 
+        exit_reported = _parse_optional_exit(record.fields, sequence=record.sequence)
+
         conditions: dict[str, float] = {}
         for key, value in record.fields.items():
-            if key in _RESERVED_SIGNAL_EVAL_KEYS:
+            if key in _RESERVED_SIGNAL_EVAL_KEYS or key in _OPTIONAL_SIGNAL_EVAL_KEYS:
                 continue
             try:
                 conditions[key] = _parse_finite_float(value)
@@ -560,6 +605,7 @@ def extract_signal_evals(records: tuple[DiagnosticRecord, ...]) -> tuple[SignalE
                 max_positions=max_positions,
                 lot=lot,
                 conditions=conditions,
+                exit_reported=exit_reported,
             )
         )
     return tuple(signal_evals)

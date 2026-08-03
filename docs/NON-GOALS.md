@@ -261,6 +261,50 @@ residual at the point where a reader would need it.
 
 ---
 
+## 7. A fourth `SignalDecision` member
+
+**Not built.** `SignalDecision` (`backend/src/rtb/flow/diagnostics.py:296`)
+remains exactly three-valued: `none`, `long`, `short`. Change
+`rtb-flow-exit-verification` added an exit-verification vocabulary
+(`AcceptanceExample.expected_exit`, the optional reserved `exit`
+SIGNAL_EVAL key, `ExampleVerdict.EXIT_UNOBSERVED`) entirely alongside this
+enum, never inside it -- a bar on which the EA closes a position via
+`Trade_CloseAllOwn` still evaluates to `signal=none`, exactly as before
+(`openspec/specs/flow-kernel-trade-surface/spec.md`, "Exit Signal
+Vocabulary Stays Unchanged (Non-Goal)").
+
+**Where the behavior lives.** `backend/src/rtb/flow/diagnostics.py`'s
+`SignalDecision` class declaration itself, and every call site that
+matches on it (`rtb.flow.semantics._verdict_for_matches`, which checks
+`record.signal is SignalDecision.LONG/.SHORT` and, independently, `record.
+exit_reported` -- two separate fields on `SignalEvalRecord`, never one
+combined vocabulary).
+
+**Why deliberate.** `signal` answers "did the EA open a new position on
+this bar, and in which direction" -- a claim about ENTRY. `exit` answers
+an orthogonal question, "did the EA's exit rule actually fire on this
+bar" -- a claim about EXIT, and unlike a direction, "exit" is not
+naturally three-valued: there is no long-exit/short-exit distinction the
+kernel's aggregate telemetry (`own_count`, no per-position identity) could
+even express. A single boolean reserved key is the smallest vocabulary
+that carries exactly this one claim, without overloading `signal` with a
+second, unrelated axis of meaning it was never designed to carry.
+
+**What would reopen it.** A design family that needs an exit claim
+distinguishable PER DIRECTION -- e.g. "close only the short leg" on a
+hedging surface where both a long and a short position may be open
+simultaneously. `exit_reported: bool | None` cannot express that: it is
+one channel, not one per direction. Reopening this would mean either a
+second reserved key (`exit_long`/`exit_short`) or widening `SignalDecision`
+itself -- and the latter is the change this non-goal exists to flag before
+someone reaches for it by habit.
+
+**Also declared in.**
+`openspec/specs/flow-kernel-trade-surface/spec.md`, requirement "Exit
+Signal Vocabulary Stays Unchanged (Non-Goal)".
+
+---
+
 ## Maintaining this register
 
 **Adding an entry.** A non-goal belongs here once it has been *decided* —
