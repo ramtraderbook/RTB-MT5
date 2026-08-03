@@ -1233,6 +1233,56 @@ class TestStructuredExpectationContradiction:
         assert validate_strategy_design_for_registration(design) is None
 
 
+class TestExitConditionKeyRefusedAtRegistration:
+    """Change `rtb-flow-exit-verification` -- ADMISSION policy, moved here
+    by Judgment Day CRITICAL 2 (bounded fix round): a design must not use
+    `exit` as an `AcceptanceExample.conditions` key. Originally a
+    `field_validator` on `AcceptanceExample` (`models.py`), which ran on
+    EVERY construction including read-back -- `test_flow_models.py`'s
+    `TestAcceptanceExampleExpectedExitExtension.
+    test_condition_named_exit_no_longer_rejected_at_shape_layer` now PINS
+    that the shape layer no longer rejects it, so this gates FIRST
+    registration only, never a read-back re-validation."""
+
+    def test_exit_condition_key_raises_at_registration(self) -> None:
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"exit": 1.0},
+            expected_exit=True,
+        )
+        design = _design_with_acceptance_examples((example,))
+        with pytest.raises(AcceptanceExamplePolicyError, match="'exit'"):
+            validate_strategy_design_for_registration(design)
+
+    def test_ordinary_condition_name_still_accepted(self) -> None:
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"rsi": 27.0},
+            expected_exit=True,
+        )
+        design = _design_with_acceptance_examples((example,))
+        assert validate_strategy_design_for_registration(design) is None
+
+    def test_structural_validate_does_not_reject_the_exit_key(self) -> None:
+        """R2-B-class rule: `validate_strategy_design()` (the STRUCTURAL
+        function `minting.py` re-runs defensively against an already-
+        registered design) must NOT reject `exit` as a conditions key --
+        only the ADMISSION-only registration gate does."""
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"exit": 1.0},
+            expected_exit=True,
+        )
+        design = _design_with_acceptance_examples((example,))
+        assert validate_strategy_design(design) is None
+
+
 class TestStructuredExpectationContradictionStructuralIsUnaffected:
     """R2-B: the structural `validate_strategy_design()` must NOT reject
     a design carrying `expected_long_signal=False, expected_short_

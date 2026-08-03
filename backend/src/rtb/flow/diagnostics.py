@@ -283,13 +283,34 @@ _RESERVED_SIGNAL_EVAL_KEYS: tuple[str, ...] = (
 # KEYS` above, but never REQUIRED -- a record missing one of these is not
 # a `DiagnosticParseError`. Deliberately a SEPARATE tuple rather than an
 # addition to `_RESERVED_SIGNAL_EVAL_KEYS`, which is the exact REQUIRED
-# set `extract_signal_evals()`'s `missing = [...]` check raises on
-# (line ~484); folding `exit` in there would make its ABSENCE an error,
-# the opposite of the tri-state (`True`/`False`/`None`) this key needs.
+# set `extract_signal_evals()`'s own `missing = [...]` check raises on
+# (named by FUNCTION rather than by line number, which drifts as the
+# module grows -- bounded fix round, item 8: a prior version of this
+# comment cited "line ~484", already stale before this fix at ~527);
+# folding `exit` in there would make its ABSENCE an error, the opposite
+# of the tri-state (`True`/`False`/`None`) this key needs.
 # Still excluded from the `conditions` loop below, alongside the
 # required set -- left out entirely, `exit=1` would silently parse as a
 # `conditions` float named `exit` and corrupt condition matching instead
 # of surfacing as the reserved `exit_reported` field.
+# RTB_KERNEL_VERSION was DELIBERATELY NOT bumped for this addition, and
+# the decision is recorded here rather than beside the `#define` because
+# it is a decision about THIS parser, not about the audited kernel --
+# the same reason schema.py's corrections live in its module docstring
+# and never in the migration text. Editing a sha256-pinned kernel file to
+# record Python-side prose also drifts every already-scaffolded
+# workspace's copy from its source of truth for no audited reason.
+#
+# The reasoning: `exit` is additive to the SIGNAL_EVAL grammar, and every
+# payload ever emitted before this change omitted the key entirely, so it
+# parses byte-identically to before. The one genuine behaviour change is
+# narrow -- a segment `exit=<value>` where the value is neither "0" nor
+# "1" now raises instead of becoming a `conditions` float. A version bump
+# would invalidate every staged workspace's kernel-hash pin and compile
+# receipt (`_copy_or_verify_kernel` / `_verify_kernel_integrity`), which
+# is a large blast radius for a narrow, backward-compatible addition. The
+# `end`-sentinel reservation is the precedent for reserving a key without
+# moving the version.
 _OPTIONAL_SIGNAL_EVAL_KEYS: tuple[str, ...] = ("exit",)
 
 
@@ -496,7 +517,20 @@ def _parse_optional_exit(fields: Mapping[str, str], *, sequence: int) -> bool | 
     comparison, not `int()`/truthiness coercion -- mirrors the reserved
     integer/float fields' own plain-ASCII-decimal discipline, and
     treating an unrecognized value as absent would silently manufacture
-    a false claim rather than fail closed."""
+    a false claim rather than fail closed.
+
+    DISCLOSED (bounded fix round, item 11): the reservation is an
+    EXACT-MATCH lowercase string comparison (`"exit" not in fields`),
+    same as `_RESERVED_SIGNAL_EVAL_KEYS`'s own membership tests. A
+    payload segment `EXIT=1` (or any other casing) is NOT recognized as
+    this reserved key at all -- the audited kernel's own `Signal_Log()`
+    call sites only ever emit lowercase `exit`, so this is not reachable
+    in practice, but nothing in this module case-folds a payload key
+    before comparing it. Such a segment falls through, unchanged, into
+    the ordinary `conditions` loop below and parses as an indicator
+    reading named literally `"EXIT"` (case preserved) -- silently
+    NOT the reserved exit-signal field this design § "Parser slot"
+    describes."""
     if "exit" not in fields:
         return None
     raw = fields["exit"]

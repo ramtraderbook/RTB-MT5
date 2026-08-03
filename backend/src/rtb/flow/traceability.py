@@ -194,6 +194,21 @@ def _example_evidence(verdict: ExampleVerdict, matched_ids: tuple[int, ...]) -> 
         return "0 matching bar(s) observed for this example's declared conditions"
     if verdict is ExampleVerdict.VERIFIED:
         return f"{len(matched_ids)}/{len(matched_ids)} matching bar(s) verified the expected signal"
+    if verdict is ExampleVerdict.EXIT_UNOBSERVED:
+        # Bounded fix round, CRITICAL 1: this verdict means condition-
+        # matching bars WERE observed (this is deliberately NOT
+        # `NOT_OBSERVED`) but none of them ever carried the `exit` key at
+        # all -- `rtb.flow.semantics._verdict_for_matches()`'s own
+        # "absence of counter-evidence is never evidence" invariant.
+        # Before this branch existed, `EXIT_UNOBSERVED` fell through to
+        # the catch-all below, which reads "at least one contradicted the
+        # expected signal" -- a fabricated contradiction that never
+        # happened, persisted verbatim into `traceability.json`. This
+        # branch states what was actually observed instead.
+        return (
+            f"{len(matched_ids)} matching bar(s) observed; none of them reported an exit "
+            "outcome, so the expected_exit claim is neither confirmed nor refuted"
+        )
     return (
         f"{len(matched_ids)} matching bar(s) observed; at least one contradicted the "
         "expected signal"

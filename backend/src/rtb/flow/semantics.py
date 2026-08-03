@@ -1015,35 +1015,15 @@ def _distinct_matched_bar_count(evaluation: SemanticEvaluation, example_id: str)
     so a future caller constructing one directly would otherwise inherit
     the permissive arm silently.
 
-    Change `rtb-flow-exit-verification`, design § "Evidence floor": when
-    the example identified by `example_id` declares `expected_exit`, the
-    counted sequences are additionally restricted to EXIT-BEARING matches
-    only (`SignalEvalRecord.exit_reported is not None`) -- a condition-
-    matching bar that never carried the `exit` key at all shows no exit
-    behaviour, so it cannot contribute evidence that a declared exit
-    claim REPEATS. `evaluation.design` (set by `evaluate_semantics()`,
-    `None` for a hand-constructed evaluation) is how this looks up the
-    example's own `expected_exit`; when `evaluation.design` is `None`, or
-    the example is not found there, or it declares no `expected_exit`,
-    this restriction never applies and behaviour is unchanged from
-    before this change."""
+    Bounded fix round, item 3 (this function used to ALSO apply the
+    exit-bearing restriction below, which leaked into `example_match_
+    counts()` -- see that function's own docstring for the full defect):
+    this is now the RAW, UNRESTRICTED distinct-bar count only. The
+    exit-bearing restriction lives in `_distinct_exit_bearing_matched_
+    bar_count()` below, applied only on the floor/exit-evidence path via
+    `_matched_bar_count_for_evidence()`."""
     sequence_to_bar_time = {record.sequence: record.bar_time for record in evaluation.records}
     matched_sequences = evaluation.example_matched_sequences.get(example_id, ())
-    example = None
-    if evaluation.design is not None:
-        example = next(
-            (ex for ex in evaluation.design.acceptance_examples if ex.example_id == example_id),
-            None,
-        )
-    if example is not None and example.expected_exit is not None:
-        sequence_to_exit_reported = {
-            record.sequence: record.exit_reported for record in evaluation.records
-        }
-        matched_sequences = tuple(
-            sequence
-            for sequence in matched_sequences
-            if sequence_to_exit_reported.get(sequence) is not None
-        )
     return len(
         {
             sequence_to_bar_time[sequence]
@@ -1051,6 +1031,71 @@ def _distinct_matched_bar_count(evaluation: SemanticEvaluation, example_id: str)
             if sequence in sequence_to_bar_time
         }
     )
+
+
+def _distinct_exit_bearing_matched_bar_count(
+    evaluation: SemanticEvaluation, example_id: str
+) -> int:
+    """Change `rtb-flow-exit-verification`, design § "Evidence floor":
+    the counted sequences are restricted to EXIT-BEARING matches only
+    (`SignalEvalRecord.exit_reported is not None`) -- a condition-
+    matching bar that never carried the `exit` key at all shows no exit
+    behaviour, so it cannot contribute evidence that a declared exit
+    claim REPEATS.
+
+    Extracted from `_distinct_matched_bar_count()` (bounded fix round,
+    item 3): the restriction used to live INSIDE that function and apply
+    unconditionally whenever the example declared `expected_exit`, which
+    made it fire for `example_match_counts()` too -- a payload key its
+    own docstring promises is the UNRESTRICTED count for every example.
+    Two bad consequences followed: `example_match_counts` silently
+    changed meaning for `expected_exit`-declared examples, and
+    `example_exit_evidence_counts()` became value-identical to it (the
+    raw count was surfaced nowhere). This function is now called ONLY
+    from `_matched_bar_count_for_evidence()` (the floor path) and
+    directly from `example_exit_evidence_counts()` (which only ever asks
+    about `expected_exit`-declared examples in the first place, so it
+    always wants this restricted count, never the raw one)."""
+    sequence_to_bar_time = {record.sequence: record.bar_time for record in evaluation.records}
+    matched_sequences = evaluation.example_matched_sequences.get(example_id, ())
+    sequence_to_exit_reported = {
+        record.sequence: record.exit_reported for record in evaluation.records
+    }
+    exit_bearing_sequences = tuple(
+        sequence
+        for sequence in matched_sequences
+        if sequence_to_exit_reported.get(sequence) is not None
+    )
+    return len(
+        {
+            sequence_to_bar_time[sequence]
+            for sequence in exit_bearing_sequences
+            if sequence in sequence_to_bar_time
+        }
+    )
+
+
+def _matched_bar_count_for_evidence(evaluation: SemanticEvaluation, example_id: str) -> int:
+    """The bar count the EVIDENCE FLOOR uses for one example (bounded fix
+    round, item 3): the exit-bearing-restricted count when the example
+    declares `expected_exit`, the raw/unrestricted count otherwise --
+    exactly `_distinct_matched_bar_count()`'s PRE-fix behaviour, now
+    named and scoped to the one caller (`verified_example_match_counts()`)
+    that legitimately needs the restriction. `evaluation.design` (set by
+    `evaluate_semantics()`, `None` for a hand-constructed evaluation) is
+    how this looks up the example's own `expected_exit`; when
+    `evaluation.design` is `None`, or the example is not found there, or
+    it declares no `expected_exit`, this falls through to the raw count,
+    unchanged from before change `rtb-flow-exit-verification`."""
+    example = None
+    if evaluation.design is not None:
+        example = next(
+            (ex for ex in evaluation.design.acceptance_examples if ex.example_id == example_id),
+            None,
+        )
+    if example is not None and example.expected_exit is not None:
+        return _distinct_exit_bearing_matched_bar_count(evaluation, example_id)
+    return _distinct_matched_bar_count(evaluation, example_id)
 
 
 def example_match_counts(evaluation: SemanticEvaluation) -> dict[str, int]:
@@ -1062,7 +1107,16 @@ def example_match_counts(evaluation: SemanticEvaluation) -> dict[str, int]:
     this). Surfaced in both `verify_semantic`'s and `freeze_and_mint`'s
     payloads so thin evidence is visible during ADVISORY triage, not only
     at the closing mint gate. Additive only -- a new key, never a change
-    to an existing one."""
+    to an existing one.
+
+    Bounded fix round, item 3: this is ALWAYS the raw, unrestricted
+    count, even for an `expected_exit`-declared example -- a condition-
+    matching bar that never carried the `exit` key still counts here
+    (only the evidence-floor path, `verified_example_match_counts()`,
+    restricts to exit-bearing bars). Before this fix, the restriction
+    leaked in here too, silently changing this key's meaning for
+    `expected_exit`-declared examples and making `example_exit_evidence_
+    counts()` value-identical to this one."""
     return {
         example_id: _distinct_matched_bar_count(evaluation, example_id)
         for example_id in evaluation.example_verdicts
@@ -1073,20 +1127,28 @@ def example_exit_evidence_counts(evaluation: SemanticEvaluation) -> dict[str, in
     """Change `rtb-flow-exit-verification`, design § "Surface per-example
     exit-evidence counts": per-example DISTINCT exit-bearing matched-bar
     count, for every example that declares `expected_exit` (regardless of
-    its verdict) -- the SAME restricted count `_distinct_matched_bar_
-    count` already applies to an exit-declared example's floor
-    contribution (design § "Evidence floor"), made explicitly VISIBLE
-    during ADVISORY triage (`verify_semantic`) and at the closing gate
-    (`freeze_and_mint`), rather than only implicitly shaping the
-    pass/fail decision. Mirrors `example_match_counts`'s own "surfaced in
-    both payloads" placement and additive-only discipline: a design with
-    no `expected_exit` examples at all yields an empty mapping, and
-    `evaluation.design is None` (a hand-constructed evaluation) likewise
-    yields an empty mapping rather than raising."""
+    its verdict) -- the SAME restricted count the evidence floor already
+    applies to an exit-declared example's floor contribution (design §
+    "Evidence floor"), made explicitly VISIBLE during ADVISORY triage
+    (`verify_semantic`) and at the closing gate (`freeze_and_mint`),
+    rather than only implicitly shaping the pass/fail decision. Mirrors
+    `example_match_counts`'s own "surfaced in both payloads" placement
+    and additive-only discipline: a design with no `expected_exit`
+    examples at all yields an empty mapping, and `evaluation.design is
+    None` (a hand-constructed evaluation) likewise yields an empty
+    mapping rather than raising.
+
+    Bounded fix round, item 3: calls `_distinct_exit_bearing_matched_bar_
+    count()` directly (never the raw `_distinct_matched_bar_count()`) --
+    every example iterated here already declares `expected_exit`, so the
+    restricted count is always the right one; this is now genuinely
+    DIFFERENT from `example_match_counts()`'s raw count whenever a
+    condition-matching bar never carried the `exit` key, closing the
+    "surfaced nowhere" gap the leaked restriction used to cause."""
     if evaluation.design is None:
         return {}
     return {
-        example.example_id: _distinct_matched_bar_count(evaluation, example.example_id)
+        example.example_id: _distinct_exit_bearing_matched_bar_count(evaluation, example.example_id)
         for example in evaluation.design.acceptance_examples
         if example.expected_exit is not None
     }
@@ -1099,9 +1161,15 @@ def verified_example_match_counts(evaluation: SemanticEvaluation) -> dict[str, i
     floor()` below checks against `MINIMUM_VERIFIED_MATCHING_BARS`, and
     the exact payload `freeze_and_mint`'s (and, since FIX 2, `rtb.flow.
     generation`'s loop's own) evidence-floor rejection reports so the
-    remedy (which example(s) are thin) is immediate."""
+    remedy (which example(s) are thin) is immediate.
+
+    Bounded fix round, item 3: uses `_matched_bar_count_for_evidence()`,
+    which restricts to exit-bearing bars ONLY for an `expected_exit`-
+    declared example -- the floor's own narrowing is unaffected by this
+    fix; only `example_match_counts()` (a different, sibling function)
+    stopped inheriting that restriction."""
     return {
-        example_id: _distinct_matched_bar_count(evaluation, example_id)
+        example_id: _matched_bar_count_for_evidence(evaluation, example_id)
         for example_id, verdict in evaluation.example_verdicts.items()
         if verdict is ExampleVerdict.VERIFIED
     }

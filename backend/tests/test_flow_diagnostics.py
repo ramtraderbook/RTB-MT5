@@ -33,6 +33,7 @@ from pathlib import Path
 import pytest
 
 from rtb.flow.diagnostics import (
+    _OPTIONAL_SIGNAL_EVAL_KEYS,
     _RESERVED_SENTINEL_KEY,
     DiagnosticRecord,
     SignalDecision,
@@ -753,6 +754,22 @@ class TestOptionalExitKey:
         assert signal_evals[0].conditions == {"rsi": pytest.approx(27.4)}
         assert signal_evals[0].exit_reported is True
 
+    def test_uppercase_exit_key_is_not_recognized_and_leaks_into_conditions(self) -> None:
+        """DISCLOSED (bounded fix round, item 11): the reservation is an
+        EXACT-MATCH lowercase comparison. `EXIT=1` is not recognized as
+        the reserved exit-signal key at all -- it falls through into the
+        ordinary `conditions` loop and parses as an indicator reading
+        literally named `"EXIT"`, and `exit_reported` stays `None`.
+        Not reachable via the audited kernel (`Signal_Log()` only ever
+        emits lowercase `exit`), but nothing in this parser case-folds a
+        payload key before comparing it."""
+        records = parse_diagnostic_log(
+            self._line(extra=";EXIT=1"), expected_kernel_version=_KERNEL_VERSION
+        )
+        signal_evals = extract_signal_evals(records)
+        assert signal_evals[0].exit_reported is None
+        assert signal_evals[0].conditions == {"EXIT": pytest.approx(1.0)}
+
     def test_every_stored_diagnostic_fixture_still_parses_unchanged(self) -> None:
         """Backward-compat proof (tasks.md 1.4): none of the stored
         fixtures under `fixtures/diagnostics/` contains an `exit` key, so
@@ -796,6 +813,25 @@ class TestReservedSentinelKeyStaysInSyncWithModelsShapeGate:
 
         assert flow_models._RESERVED_DIAGNOSTIC_SENTINEL_KEY == "end"
         assert flow_models._RESERVED_DIAGNOSTIC_SENTINEL_KEY == _RESERVED_SENTINEL_KEY
+
+
+class TestReservedExitConditionKeyStaysInSyncWithDiagnosticsOptionalKey:
+    """Bounded fix round, item 5: the sibling of
+    `TestReservedSentinelKeyStaysInSyncWithModelsShapeGate` above for the
+    `exit` reservation (change `rtb-flow-exit-verification`) -- this drift
+    risk was flagged for `end`/`_RESERVED_DIAGNOSTIC_SENTINEL_KEY` but had
+    no sibling test for `exit`/`_RESERVED_EXIT_CONDITION_KEY`, an
+    identically duplicated magic string. Pins `rtb.flow.models.
+    _RESERVED_EXIT_CONDITION_KEY` equal to the literal `"exit"` AND to
+    this module's own `_OPTIONAL_SIGNAL_EVAL_KEYS`'s one entry -- a future
+    edit to either constant alone fails this test loudly instead of the
+    two modules quietly disagreeing about which key is reserved."""
+
+    def test_models_and_diagnostics_exit_key_constants_agree(self) -> None:
+        from rtb.flow import models as flow_models
+
+        assert flow_models._RESERVED_EXIT_CONDITION_KEY == "exit"
+        assert _OPTIONAL_SIGNAL_EVAL_KEYS == (flow_models._RESERVED_EXIT_CONDITION_KEY,)
 
 
 class TestSignalSanitizeFieldMirrorMatchesAuditedSource:

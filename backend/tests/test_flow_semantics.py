@@ -244,6 +244,43 @@ class TestExitVerdictLattice:
         assert evaluation.outcome is SemanticOutcome.REFUTED
 
 
+class TestExitVerdictLatticeExpectedExitFalse:
+    """Bounded fix round, item 6: every `TestExitVerdictLattice` test
+    above uses `expected_exit=True` -- the `False` direction (a design
+    that explicitly claims the position stays OPEN, e.g. "no exit fires
+    on this bar") was never exercised. Mirrors each of that class's
+    scenarios with `expected_exit=False`."""
+
+    def test_contradicting_exit_reading_is_refuted(self) -> None:
+        example = _example(conditions={"rsi": 27.0}, expected_exit=False)
+        design = _design(acceptance_examples=(example,))
+        records = (_record(conditions={"rsi": 27.0}, exit_reported=True),)
+        evaluation = evaluate_semantics(design, records)
+        assert evaluation.example_verdicts["ex1"] is ExampleVerdict.REFUTED
+
+    def test_exit_key_absent_on_every_matching_record_is_exit_unobserved(self) -> None:
+        example = _example(conditions={"rsi": 27.0}, expected_exit=False)
+        design = _design(acceptance_examples=(example,))
+        records = (
+            _record(sequence=1, conditions={"rsi": 27.0}, exit_reported=None),
+            _record(sequence=2, conditions={"rsi": 27.0}, exit_reported=None),
+        )
+        evaluation = evaluate_semantics(design, records)
+        assert evaluation.example_verdicts["ex1"] is ExampleVerdict.EXIT_UNOBSERVED
+        assert evaluation.example_verdicts["ex1"] is not ExampleVerdict.VERIFIED
+        assert evaluation.example_verdicts["ex1"] is not ExampleVerdict.REFUTED
+
+    def test_at_least_one_agreeing_exit_reading_with_no_contradiction_is_verified(self) -> None:
+        example = _example(conditions={"rsi": 27.0}, expected_exit=False)
+        design = _design(acceptance_examples=(example,))
+        records = (
+            _record(sequence=1, conditions={"rsi": 27.0}, exit_reported=False),
+            _record(sequence=2, conditions={"rsi": 27.0}, exit_reported=None),
+        )
+        evaluation = evaluate_semantics(design, records)
+        assert evaluation.example_verdicts["ex1"] is ExampleVerdict.VERIFIED
+
+
 class TestExitEvidenceFloorSharedAcrossMintGateAndGenerationLoop:
     """Change `rtb-flow-exit-verification`, design § "Evidence floor":
     audit finding F8's contract -- `freeze_and_mint` (`rtb.flow.

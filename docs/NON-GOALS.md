@@ -263,8 +263,10 @@ residual at the point where a reader would need it.
 
 ## 7. A fourth `SignalDecision` member
 
-**Not built.** `SignalDecision` (`backend/src/rtb/flow/diagnostics.py:296`)
-remains exactly three-valued: `none`, `long`, `short`. Change
+**Not built.** `SignalDecision` (the class declaration itself, in
+`backend/src/rtb/flow/diagnostics.py` -- named by class, not line number,
+so this citation cannot rot as the module grows) remains exactly
+three-valued: `none`, `long`, `short`. Change
 `rtb-flow-exit-verification` added an exit-verification vocabulary
 (`AcceptanceExample.expected_exit`, the optional reserved `exit`
 SIGNAL_EVAL key, `ExampleVerdict.EXIT_UNOBSERVED`) entirely alongside this

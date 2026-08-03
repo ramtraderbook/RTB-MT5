@@ -85,6 +85,17 @@ def _read_fixture(name: str) -> str:
 
 _GOOD_SOURCE = _read_fixture("good.mq5")
 _STATIC_BAD_SOURCE = _read_fixture("bad_newbar_gate.mq5")
+# Change `rtb-flow-exit-verification`: `_check_exit_expectation_unreferenced`
+# (`rtb.flow.staticcheck`) FAILs whenever a design declares an
+# `expected_exit` acceptance example but its source never references the
+# literal `exit` key -- `good.mq5` alone never does. A string literal's
+# CONTENT survives into `comment_free_view` (unlike a comment), so this
+# satisfies `_EXIT_KEY_REFERENCE_PATTERN` (`\bexit\b`) without disturbing
+# any other static-check row `good.mq5` already passes.
+_GOOD_SOURCE_WITH_EXIT_REFERENCE = _GOOD_SOURCE.replace(
+    "input int FastPeriod = 10;",
+    'input int FastPeriod = 10;\n\nstring g_exit_note = "exit";',
+)
 
 _DEFAULT_DIAGNOSTIC_LOG = (
     f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;signal=none;"
@@ -2190,6 +2201,320 @@ class TestEvidenceFloorCountsDistinctBarsNotRecords:
 
         assert result["status"] == "minted"
         assert result["example_match_counts"] == {"ex-structured": 2}
+
+
+def _exit_structured_design(
+    *, strategy_id: str = "verify-exit-structured-design-01"
+) -> StrategyDesign:
+    """A design carrying one structured `acceptance_example` that ALSO
+    declares `expected_exit=True` (change `rtb-flow-exit-verification`)
+    -- used by `TestExampleExitEvidenceCountsSurfacedAtEveryPayloadSite`
+    below to prove `example_exit_evidence_counts()` (`rtb.flow.semantics`)
+    is wired into every operator-facing payload site (`verify_semantic`;
+    `freeze_and_mint`'s outcome-rejection branch, its evidence-floor-
+    rejection branch, and its minted-success branch), which shipped with
+    ZERO coverage at any of them (bounded fix round, item 4)."""
+    return StrategyDesign(
+        schema_version=1,
+        strategy_id=strategy_id,
+        market=MarketSpec(symbol="EURUSD", timeframe="M15"),
+        behavior="Moving-average crossover fixture used only by exit-evidence-count tests.",
+        signals=SignalSpec(
+            entry_description="Fast MA crosses above the prior bar's value.",
+            exit_description="Fast MA crosses back below the prior bar's value.",
+        ),
+        risk=PositionSizing(mode=PositionSizingMode.FIXED_LOT, fixed_lot=0.10),
+        execution=ExecutionSettings(evaluate_on=EvaluationTiming.CLOSED_BAR, max_positions=1),
+        required_capabilities=(),
+        parameters=(_parameter(),),
+        assumptions=(),
+        acceptance_examples=(
+            AcceptanceExample(
+                example_id="ex-structured",
+                given="fast MA crosses above the prior bar's value",
+                expect="opens long, and later reports an exit",
+                conditions={"fast_ma": 1.2345},
+                expected_long_signal=True,
+                expected_exit=True,
+            ),
+        ),
+    )
+
+
+def _exit_mixed_evidence_diagnostic_log() -> str:
+    """TWO matching records: one exit-bearing (agreeing), one condition-
+    matching but never carrying the `exit` key at all -- proves
+    `example_match_counts` (raw, UNRESTRICTED) and `example_exit_evidence_
+    counts` (restricted to exit-bearing bars only) diverge for the SAME
+    example (bounded fix round, item 3 -- the two used to be value-
+    identical because the restriction leaked into the raw helper)."""
+    return "\n".join(
+        (
+            f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;"
+            "signal=long;own_count=0;max_positions=1;lot=0.10;fast_ma=1.2345;exit=1;end=1",
+            f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 10:00:00;shift=1;"
+            "signal=long;own_count=0;max_positions=1;lot=0.10;fast_ma=1.2345;end=1",
+        )
+    )
+
+
+def _exit_refuted_diagnostic_log() -> str:
+    """ONE matching record whose `exit` reading CONTRADICTS
+    `expected_exit=True` -> `ExampleVerdict.REFUTED` -> overall
+    `SemanticOutcome.REFUTED`."""
+    return (
+        f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;signal=long;"
+        "own_count=0;max_positions=1;lot=0.10;fast_ma=1.2345;exit=0;end=1"
+    )
+
+
+def _exit_singleton_verifying_diagnostic_log() -> str:
+    """ONE matching, agreeing, exit-bearing record -> `ExampleVerdict.
+    VERIFIED`, but resting on a SINGLE exit-bearing bar -- clears the
+    verdict but not `MINIMUM_VERIFIED_MATCHING_BARS`."""
+    return (
+        f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;signal=long;"
+        "own_count=0;max_positions=1;lot=0.10;fast_ma=1.2345;exit=1;end=1"
+    )
+
+
+def _exit_two_bar_verifying_diagnostic_log() -> str:
+    """TWO matching, agreeing, exit-bearing records on two distinct bars
+    -> `VERIFIED`, clearing the evidence floor."""
+    return "\n".join(
+        (
+            f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;"
+            "signal=long;own_count=0;max_positions=1;lot=0.10;fast_ma=1.2345;exit=1;end=1",
+            f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 10:00:00;shift=1;"
+            "signal=long;own_count=0;max_positions=1;lot=0.10;fast_ma=1.2345;exit=1;end=1",
+        )
+    )
+
+
+class TestExampleExitEvidenceCountsSurfacedAtEveryPayloadSite:
+    """Bounded fix round, item 4: `example_exit_evidence_counts()` is
+    exported and wired into four operator-facing payload sites with ZERO
+    tests. One test per site."""
+
+    def test_verify_semantic_surfaces_it_and_distinguishes_it_from_the_raw_count(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _exit_structured_design(strategy_id="exit-verify-semantic-01")
+        _register_and_author(
+            conn, tmp_path, design=design, design_id="design-exit-verify-semantic-01"
+        )
+        _write_fake_ex5(tmp_path, "design-exit-verify-semantic-01", design.strategy_id)
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps(diagnostic_fn=lambda ex5_path: _exit_mixed_evidence_diagnostic_log())
+
+        result = verify_semantic(workspace, deps, design_id="design-exit-verify-semantic-01")
+
+        assert result["outcome"] == "VERIFIED"
+        # Raw, unrestricted count: BOTH matching bars, exit-bearing or not.
+        assert result["example_match_counts"] == {"ex-structured": 2}
+        # Restricted to exit-bearing bars only: ONE of the two.
+        assert result["example_exit_evidence_counts"] == {"ex-structured": 1}
+
+    def test_freeze_and_mint_outcome_rejection_branch_surfaces_it(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _exit_structured_design(strategy_id="exit-outcome-reject-01")
+        campaign = _register_and_author(
+            conn,
+            tmp_path,
+            design=design,
+            design_id="design-exit-outcome-reject-01",
+            source=_GOOD_SOURCE_WITH_EXIT_REFERENCE,
+        )
+        _write_fake_ex5(tmp_path, "design-exit-outcome-reject-01", design.strategy_id)
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps(diagnostic_fn=lambda ex5_path: _exit_refuted_diagnostic_log())
+
+        result = freeze_and_mint(
+            workspace,
+            deps,
+            design_id="design-exit-outcome-reject-01",
+            campaign_id=campaign.campaign_id,
+            candidate_id="cand-exit-outcome-reject-01",
+            generation=1,
+            complexity_score=1.0,
+            now_utc="2020-02-02T00:00:00Z",
+            usage_fn=_usage_fn,
+        )
+
+        assert result["status"] == "rejected"
+        assert result["outcome"] == "REFUTED"
+        assert result["example_exit_evidence_counts"] == {"ex-structured": 1}
+
+    def test_freeze_and_mint_evidence_floor_rejection_branch_surfaces_it(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _exit_structured_design(strategy_id="exit-floor-reject-01")
+        campaign = _register_and_author(
+            conn,
+            tmp_path,
+            design=design,
+            design_id="design-exit-floor-reject-01",
+            source=_GOOD_SOURCE_WITH_EXIT_REFERENCE,
+        )
+        _write_fake_ex5(tmp_path, "design-exit-floor-reject-01", design.strategy_id)
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps(
+            diagnostic_fn=lambda ex5_path: _exit_singleton_verifying_diagnostic_log()
+        )
+
+        result = freeze_and_mint(
+            workspace,
+            deps,
+            design_id="design-exit-floor-reject-01",
+            campaign_id=campaign.campaign_id,
+            candidate_id="cand-exit-floor-reject-01",
+            generation=1,
+            complexity_score=1.0,
+            now_utc="2020-02-02T00:00:00Z",
+            usage_fn=_usage_fn,
+        )
+
+        assert result["status"] == "rejected"
+        assert result["outcome"] == "VERIFIED"
+        assert result["verified_example_match_counts"] == {"ex-structured": 1}
+        assert result["example_exit_evidence_counts"] == {"ex-structured": 1}
+
+    def test_freeze_and_mint_minted_success_branch_surfaces_it(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _exit_structured_design(strategy_id="exit-minted-01")
+        campaign = _register_and_author(
+            conn,
+            tmp_path,
+            design=design,
+            design_id="design-exit-minted-01",
+            source=_GOOD_SOURCE_WITH_EXIT_REFERENCE,
+        )
+        _write_fake_ex5(tmp_path, "design-exit-minted-01", design.strategy_id)
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps(diagnostic_fn=lambda ex5_path: _exit_two_bar_verifying_diagnostic_log())
+
+        result = freeze_and_mint(
+            workspace,
+            deps,
+            design_id="design-exit-minted-01",
+            campaign_id=campaign.campaign_id,
+            candidate_id="cand-exit-minted-01",
+            generation=1,
+            complexity_score=1.0,
+            now_utc="2020-02-02T00:00:00Z",
+            usage_fn=_usage_fn,
+        )
+
+        assert result["status"] == "minted"
+        assert result["example_match_counts"] == {"ex-structured": 2}
+        assert result["example_exit_evidence_counts"] == {"ex-structured": 2}
+
+
+def _exit_and_entry_design(
+    *, strategy_id: str = "verify-exit-and-entry-design-01"
+) -> StrategyDesign:
+    """A design carrying TWO structured examples over DISJOINT condition
+    keys: `ex-entry` (an ordinary long-signal example, no exit claim) and
+    `ex-exit` (an exit-ONLY example, `expected_exit=True` and no
+    direction claim). Used by `TestMintDespiteAnUnobservedExitExpectation`
+    (bounded fix round, item 9's disclosed residual)."""
+    return StrategyDesign(
+        schema_version=1,
+        strategy_id=strategy_id,
+        market=MarketSpec(symbol="EURUSD", timeframe="M15"),
+        behavior="Two-example fixture: one ordinary entry example, one exit-only example.",
+        signals=SignalSpec(
+            entry_description="Fast MA crosses above the prior bar's value.",
+            exit_description="Slow MA crosses back below the prior bar's value.",
+        ),
+        risk=PositionSizing(mode=PositionSizingMode.FIXED_LOT, fixed_lot=0.10),
+        execution=ExecutionSettings(evaluate_on=EvaluationTiming.CLOSED_BAR, max_positions=1),
+        required_capabilities=(),
+        parameters=(_parameter(),),
+        assumptions=(),
+        acceptance_examples=(
+            AcceptanceExample(
+                example_id="ex-entry",
+                given="fast MA crosses above the prior bar's value",
+                expect="opens long",
+                conditions={"fast_ma": 1.2345},
+                expected_long_signal=True,
+            ),
+            AcceptanceExample(
+                example_id="ex-exit",
+                given="slow MA crosses back below the prior bar's value",
+                expect="the position is closed",
+                conditions={"slow_ma": 9.9999},
+                expected_exit=True,
+            ),
+        ),
+    )
+
+
+def _exit_unobserved_alongside_verified_entry_diagnostic_log() -> str:
+    """TWO records matching `ex-entry`'s condition (clears the floor for
+    THAT example alone) plus ONE record matching `ex-exit`'s condition
+    whose `exit` key is entirely absent -- `ex-exit` lands at
+    `EXIT_UNOBSERVED`, never `VERIFIED`/`REFUTED`."""
+    return "\n".join(
+        (
+            f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;"
+            "signal=long;own_count=0;max_positions=1;lot=0.10;fast_ma=1.2345;end=1",
+            f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 10:00:00;shift=1;"
+            "signal=long;own_count=0;max_positions=1;lot=0.10;fast_ma=1.2345;end=1",
+            f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 10:15:00;shift=1;"
+            "signal=none;own_count=0;max_positions=1;lot=0.10;slow_ma=9.9999;end=1",
+        )
+    )
+
+
+class TestMintDespiteAnUnobservedExitExpectation:
+    """Bounded fix round, item 9 -- DISCLOSED, not fixed: a design
+    declaring an `expected_exit` acceptance example can still MINT with
+    that expectation NEVER observed, as long as some OTHER example on the
+    same design clears the evidence floor on its own. Mirrors the
+    pre-existing, already-accepted `NOT_OBSERVED` precedent exactly, and
+    matches this change's own spec -- see `freeze_and_mint`'s own
+    docstring for the full rationale this test pins."""
+
+    def test_design_mints_while_its_only_exit_example_stays_exit_unobserved(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _exit_and_entry_design(strategy_id="exit-unobserved-still-mints-01")
+        campaign = _register_and_author(
+            conn,
+            tmp_path,
+            design=design,
+            design_id="design-exit-unobserved-still-mints-01",
+            source=_GOOD_SOURCE_WITH_EXIT_REFERENCE,
+        )
+        _write_fake_ex5(
+            tmp_path, "design-exit-unobserved-still-mints-01", design.strategy_id
+        )
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps(
+            diagnostic_fn=lambda ex5_path: (
+                _exit_unobserved_alongside_verified_entry_diagnostic_log()
+            )
+        )
+
+        result = freeze_and_mint(
+            workspace,
+            deps,
+            design_id="design-exit-unobserved-still-mints-01",
+            campaign_id=campaign.campaign_id,
+            candidate_id="cand-exit-unobserved-still-mints-01",
+            generation=1,
+            complexity_score=1.0,
+            now_utc="2020-02-02T00:00:00Z",
+            usage_fn=_usage_fn,
+        )
+
+        assert result["status"] == "minted"
+        assert result["example_match_counts"] == {"ex-entry": 2, "ex-exit": 1}
+        assert result["example_exit_evidence_counts"] == {"ex-exit": 0}
 
 
 class TestKernelIntegrityReVerifiedByEveryVerifyFunction:

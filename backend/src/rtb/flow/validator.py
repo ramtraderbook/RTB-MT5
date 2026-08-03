@@ -89,6 +89,7 @@ from rtb.flow.errors import (
     ParameterPolicyError,
 )
 from rtb.flow.models import (
+    _RESERVED_EXIT_CONDITION_KEY,
     CapabilityTier,
     ConditionScale,
     ParameterDefinition,
@@ -851,6 +852,50 @@ def _check_bounded_domain_reading_within_domain(design: StrategyDesign) -> None:
         )
 
 
+def _check_exit_condition_key_not_used_as_condition_name(design: StrategyDesign) -> None:
+    """Change `rtb-flow-exit-verification` -- ADMISSION policy (Judgment
+    Day CRITICAL 2, bounded fix round, resolving an R2-B-class violation):
+    `AcceptanceExample.conditions` must not use `exit` as a key.
+
+    Originally a `field_validator` on `AcceptanceExample` in `models.py`
+    (design § "`exit` as condition name"), which ran on EVERY
+    construction, INCLUDING `StrategyDesign.model_validate_json()`
+    read-back -- exactly the failure mode R2-B moved B1/B3/B5 out of the
+    shape layer to avoid: a design registered before this rule existed,
+    whose conditions legitimately used `exit` as an ordinary key name,
+    would become permanently unconstructible the moment it was next read
+    back, with no repair path once migration 016 made `design_json`
+    write-once. `end` (`_RESERVED_DIAGNOSTIC_SENTINEL_KEY`) correctly
+    stays a `models.py` construction-time refusal (H1) because it predates
+    every stored design this codebase has ever minted through RTB-Flow's
+    generation front and is a pre-existing decision this fix round does
+    not revisit -- `exit` is the new one this fix corrects. Moved here,
+    called ONLY from `validate_strategy_design_for_registration()`: new
+    designs are refused, an already-registered design still reads back
+    (verified empirically, as of this fix: zero stored designs currently
+    use `exit` as a conditions key).
+
+    `_RESERVED_EXIT_CONDITION_KEY` is imported from `models.py` (the shape
+    layer's own canonical copy of the literal, drift-guarded against
+    `rtb.flow.diagnostics._OPTIONAL_SIGNAL_EVAL_KEYS` by
+    `test_flow_diagnostics.py`'s `TestReservedExitConditionKeyStaysInSync
+    WithDiagnosticsOptionalKey`) rather than re-declared a third time
+    here."""
+    offending: list[str] = []
+    for example in design.acceptance_examples:
+        if example.conditions is not None and _RESERVED_EXIT_CONDITION_KEY in example.conditions:
+            offending.append(example.example_id)
+    if offending:
+        raise AcceptanceExamplePolicyError(
+            f"acceptance_example(s) {sorted(offending)!r} declare a condition named "
+            f"{_RESERVED_EXIT_CONDITION_KEY!r} -- it is rtb.flow.diagnostics's optional "
+            "reserved exit-signal key, never an ordinary indicator reading; a condition "
+            f"named {_RESERVED_EXIT_CONDITION_KEY!r} would construct but then never surface "
+            "in a parsed record's conditions mapping, making this design silently "
+            "unverifiable -- rename the condition (e.g. exit_score) instead"
+        )
+
+
 def validate_strategy_design_for_registration(design: StrategyDesign) -> None:
     """R2-B (CRITICAL, design-round2.md § R2-B): the FULL admission gate
     for a design's FIRST registration -- `validate_strategy_design()`'s
@@ -858,8 +903,10 @@ def validate_strategy_design_for_registration(design: StrategyDesign) -> None:
     re-fire against an already-registered design (B3's risk envelope,
     change `rtb-flow-indicator-domain-declaration`'s legacy-`indicator`
     refusal and out-of-domain-reading refusal, B1's tolerance ceiling,
-    B5's contradictory expectations, and change `rtb-flow-condition-
-    scale-declaration`'s `schema_version == 2`-when-scales rule; see this
+    B5's contradictory expectations, change `rtb-flow-condition-
+    scale-declaration`'s `schema_version == 2`-when-scales rule, and
+    change `rtb-flow-exit-verification`'s `exit`-as-condition-name
+    refusal (Judgment Day CRITICAL 2, bounded fix round); see this
     module's own top-of-file "STRUCTURAL vs ADMISSION policy" section for
     B4's deliberate exclusion). Called ONLY from `rtb.flow.authoring.
     register_strategy_design()` -- the authoring/registration boundary,
@@ -879,3 +926,4 @@ def validate_strategy_design_for_registration(design: StrategyDesign) -> None:
     _check_condition_tolerance_ceiling(design)
     _check_structured_expectation_contradiction(design)
     _check_schema_version_when_condition_scales_declared(design)
+    _check_exit_condition_key_not_used_as_condition_name(design)

@@ -536,7 +536,19 @@ class TestAcceptanceExampleExpectedExitExtension:
     and optional, joining `structured_intent` on equal footing with
     `expected_long_signal`/`expected_short_signal` -- `conditions` set
     with ONLY `expected_exit` set is a valid, exit-only structured
-    example."""
+    example.
+
+    The `exit`-as-condition-name refusal USED TO be pinned here too
+    (`test_condition_named_exit_is_rejected`) -- Judgment Day CRITICAL 2
+    (bounded fix round) moved it OUT of this shape layer and into
+    `rtb.flow.validator.validate_strategy_design_for_registration()`,
+    mirroring how R2-B already moved B1/B3/B5 out for the identical
+    read-back-bricking reason (`_conditions_nonempty_when_present()`'s
+    own comment in `models.py` has the full rationale). `test_flow_
+    validator.py`'s `TestExitConditionKeyRefusedAtRegistration` now owns
+    the REJECTION tests; this class instead PINS that the shape layer
+    accepts the key unconditionally (proving a grandfathered design
+    loads)."""
 
     def test_expected_exit_without_conditions_is_rejected(self) -> None:
         with pytest.raises(ValidationError):
@@ -557,15 +569,23 @@ class TestAcceptanceExampleExpectedExitExtension:
         assert example.expected_short_signal is None
         assert example.is_structured is True
 
-    def test_condition_named_exit_is_rejected(self) -> None:
-        with pytest.raises(ValidationError, match="optional reserved exit-signal key"):
-            AcceptanceExample(
-                example_id="ex1",
-                given="g",
-                expect="e",
-                conditions={"exit": 1.0},
-                expected_exit=True,
-            )
+    def test_condition_named_exit_no_longer_rejected_at_shape_layer(self) -> None:
+        """CRITICAL 2 (Judgment Day, bounded fix round): construction
+        alone must NOT reject this -- only `validate_strategy_design_
+        for_registration()` does, and only at the authoring/registration
+        boundary, never on read-back (a design predating this rule that
+        legitimately used `exit` as an ordinary condition name must still
+        load)."""
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"exit": 1.0},
+            expected_exit=True,
+        )
+        assert example.conditions == {"exit": 1.0}
+        rebuilt = AcceptanceExample.model_validate_json(example.model_dump_json())
+        assert rebuilt == example
 
     def test_pre_change_stored_design_lacking_expected_exit_still_constructs(self) -> None:
         """A design registered before this change never carried

@@ -125,9 +125,20 @@ _RESERVED_DIAGNOSTIC_SENTINEL_KEY = "end"
 # `exit` (change `rtb-flow-exit-verification`, design § "`exit` as
 # condition name"): `rtb.flow.diagnostics`'s OPTIONAL reserved key
 # (`_OPTIONAL_SIGNAL_EVAL_KEYS`), excluded from that parser's `conditions`
-# loop exactly like `_RESERVED_DIAGNOSTIC_SENTINEL_KEY` above. Mirrors the
-# `end` refusal for the same reason: a condition literally named `exit`
-# would validate here but then never surface as a `conditions` reading.
+# loop exactly like `_RESERVED_DIAGNOSTIC_SENTINEL_KEY` above. The
+# CONSTANT stays HERE (the shape layer owns the literal, drift-guarded
+# against `rtb.flow.diagnostics._OPTIONAL_SIGNAL_EVAL_KEYS` by
+# `test_flow_diagnostics.py`'s `TestReservedExitConditionKeyStaysInSync
+# WithDiagnosticsOptionalKey`) even though the REFUSAL that uses it does
+# not: unlike `_RESERVED_DIAGNOSTIC_SENTINEL_KEY`'s `end` refusal
+# immediately above (H1, deliberately kept at construction time), the
+# `exit` refusal moved to `rtb.flow.validator.
+# validate_strategy_design_for_registration()` (Judgment Day CRITICAL 2,
+# bounded fix round) -- see this file's `_conditions_nonempty_when_
+# present()` for why re-running it on every read-back would brick an
+# already-registered design, the identical R2-B failure mode B1/B3/B5
+# were moved out of this module to avoid. `rtb.flow.validator` imports
+# this constant directly rather than re-declaring a third copy.
 _RESERVED_EXIT_CONDITION_KEY = "exit"
 
 _MODEL_CONFIG = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
@@ -738,24 +749,24 @@ class AcceptanceExample(BaseModel):
                 "permanently unverifiable (Judgment Day fix round finding H1)"
             )
         # `exit` (change `rtb-flow-exit-verification`, design §
-        # "`exit` as condition name"): mirrors the `end` refusal
-        # immediately above. `exit` is now `rtb.flow.diagnostics`'s
-        # OPTIONAL reserved key (`_OPTIONAL_SIGNAL_EVAL_KEYS`) -- a
-        # condition named `exit` would validate here but then never
-        # surface as a `conditions` reading (the parser excludes it from
-        # the conditions loop), making this design silently
-        # unverifiable rather than loudly rejected at authoring time. A
-        # future design wanting an indicator literally named `exit`
-        # cannot have one; the remedy is renaming (e.g. `exit_score`).
-        if value is not None and _RESERVED_EXIT_CONDITION_KEY in value:
-            raise ValueError(
-                f"AcceptanceExample.conditions must not use the key "
-                f"{_RESERVED_EXIT_CONDITION_KEY!r} -- it is rtb.flow.diagnostics's optional "
-                "reserved exit-signal key, never an ordinary indicator reading; a condition "
-                f"named {_RESERVED_EXIT_CONDITION_KEY!r} would validate here but then never "
-                "surface in a parsed record's conditions mapping, making this design "
-                "silently unverifiable"
-            )
+        # "`exit` as condition name") USED TO be refused HERE, mirroring
+        # the `end` refusal immediately above -- but unlike `end`
+        # (H1, kept here deliberately: see that refusal's own comment),
+        # this one round-trips through EVERY `StrategyDesign.model_
+        # validate_json()` read-back exactly like B1/B3/B5 did (this
+        # module's own `_RESERVED_EXIT_CONDITION_KEY` above), which is
+        # the identical R2-B failure mode those three were moved out of
+        # `models.py` to avoid (Judgment Day CRITICAL 2, this bounded fix
+        # round): a design registered before this rule existed, whose
+        # conditions legitimately used `exit` as an ordinary key name,
+        # would become permanently unconstructible the moment it was
+        # next read back, with no repair path once migration 016 made
+        # `design_json` write-once. Moved to `rtb.flow.validator.
+        # validate_strategy_design_for_registration()` -- see that
+        # module's `_check_exit_condition_key_not_used_as_condition_
+        # name()` for the refusal itself. `test_flow_models.py`'s
+        # `TestAcceptanceExampleExpectedExitExtension` now PINS that
+        # construction alone no longer rejects this key.
         return value
 
     @field_validator("condition_tolerances", mode="before")

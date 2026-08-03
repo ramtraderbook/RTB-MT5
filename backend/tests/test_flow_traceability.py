@@ -295,6 +295,66 @@ class TestNotApplicableDesignProducesWellFormedEntries:
         assert execution_row.semantic_verdict == "NOT_CHECKED"
 
 
+class TestExampleEvidenceExitUnobserved:
+    """Judgment Day CRITICAL 1 (bounded fix round): `_example_evidence()`
+    had branches for UNCHECKED/NOT_OBSERVED/VERIFIED and a catch-all
+    ("at least one contradicted the expected signal") -- `ExampleVerdict.
+    EXIT_UNOBSERVED` (change `rtb-flow-exit-verification`) fell into that
+    catch-all, fabricating a contradiction that never happened: matching
+    bars were observed, they simply never carried the `exit` key at all.
+    This class pins the new dedicated branch, and that the fabricated
+    "contradicted" wording never appears for this verdict."""
+
+    def test_exit_unobserved_evidence_states_no_contradiction(self) -> None:
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="RSI drops below 30",
+            expect="opens long, then closes",
+            conditions={"rsi": 27.0},
+            expected_exit=True,
+        )
+        design = _design(acceptance_examples=(example,))
+        records = (
+            SignalEvalRecord(
+                sequence=1,
+                bar_time="2024.01.02 09:45:00",
+                shift=1,
+                signal=SignalDecision.LONG,
+                own_count=0,
+                max_positions=1,
+                lot=0.10,
+                conditions={"rsi": 27.0},
+                exit_reported=None,
+            ),
+            SignalEvalRecord(
+                sequence=2,
+                bar_time="2024.01.02 10:00:00",
+                shift=1,
+                signal=SignalDecision.LONG,
+                own_count=0,
+                max_positions=1,
+                lot=0.10,
+                conditions={"rsi": 27.0},
+                exit_reported=None,
+            ),
+        )
+        evaluation = evaluate_semantics(design, records)
+        assert evaluation.example_verdicts["ex1"] is ExampleVerdict.EXIT_UNOBSERVED
+
+        entries = build_traceability_entries(
+            design, static_report=_EMPTY_STATIC_REPORT, semantic_evaluation=evaluation
+        )
+        example_row = next(entry for entry in entries if entry.code_ref == "ex1")
+
+        assert example_row.semantic_verdict == "EXIT_UNOBSERVED"
+        assert "2 matching bar(s) observed" in example_row.evidence
+        assert "none of them reported an exit outcome" in example_row.evidence
+        assert "neither confirmed nor refuted" in example_row.evidence
+        # The defect this test guards against: the catch-all's fabricated
+        # wording must never appear for this verdict.
+        assert "contradicted" not in example_row.evidence
+
+
 class TestStructuralViolationPrefixSingleSource:
     """Pins the coupling between `rtb.flow.semantics`'s own structural-
     violation message prefixes (`RISK_SIZING_VIOLATION_PREFIX`,

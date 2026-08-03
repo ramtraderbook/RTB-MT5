@@ -49,10 +49,11 @@ guarantee. Flag it back instead.
 `docs/NON-GOALS.md` is the register of things this codebase deliberately
 does not do — currently: unpaginated list endpoints, no IPv6 `[::1]` in
 the API `Host` allow-list, no terminal-id in 5xx log lines, no dedup on
-MLflow re-log, no live/large-N portfolio construction, and no amendable
-campaign robustness-config pin. Each entry carries its evidence in the
-source and the condition that would reverse it, so re-raising one is only
-useful when that condition now holds.
+MLflow re-log, no live/large-N portfolio construction, no amendable
+campaign robustness-config pin, and no fourth `SignalDecision` member.
+Each entry carries its evidence in the source and the condition that
+would reverse it, so re-raising one is only useful when that condition
+now holds.
 
 Note the difference from the section above: those entries are decision
 records, **not** invariants, and no test pins them — on purpose. The
