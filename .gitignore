@@ -60,6 +60,35 @@ terminal.ini
 # --- Backend runtime artifacts (tester job dirs, per-fold/per-point reports) ---
 backend/var/
 
+# --- SQLite databases (the store the three entry points run against) ---
+# Never a repository artifact: a database is CREATED on demand by
+# `python -m rtb.api --db <path> --init-db`, and the schema that defines it
+# lives in `backend/src/rtb/storage/schema.py`, not in a checked-in file.
+#
+# Why this matters beyond tidiness: left untracked-but-unignored, a store is
+# collected by `gentle-ai review start` as `intended_untracked` and frozen into
+# the receipt, putting a live database inside an immutable review target.
+#
+# The `-shm`/`-wal` siblings are SQLite's write-ahead-log companions, and
+# `db.connect()` sets WAL unconditionally for an on-disk database, so they are
+# the normal case here rather than an exotic one. They are NOT merely
+# open-connection transients: an unclean exit leaves both on disk with nothing
+# connected. Do not read a leftover `-wal` as proof that something still holds
+# the database open.
+#
+# Both suffix families are listed because `--db` takes an arbitrary path and
+# nothing forces `.db` on an operator. This is coverage by convention, not a
+# guarantee: a store named outside these patterns is still swept in.
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
+
 # --- Frontend (placeholder, Phase 8 will expand) ---
 node_modules/
 frontend/dist/
