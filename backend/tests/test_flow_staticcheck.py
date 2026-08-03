@@ -2657,3 +2657,55 @@ class TestTradeResultUncheckedIsDetected:
         rule permanently disarmed."""
         source = "void f(){ int g_dir = 1; Trade_CloseAllOwn(g_ctx); g_dir = 0; }"
         assert StaticCheckCode.TRADE_RESULT_UNCHECKED in self._codes(source)
+
+
+class TestTradeResultUncheckedDisclosedResiduals:
+    """Judgment Day round 1: two accepted gaps in
+    `TRADE_RESULT_UNCHECKED`, pinned here with their rationale so a later
+    round neither rediscovers them as news nor "fixes" one without
+    deciding to. Both are documented in `_check_trade_result_unchecked`'s
+    own docstring."""
+
+    def _codes(self, source: str) -> set[StaticCheckCode]:
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+        return {finding.code for finding in report.findings}
+
+    def test_a_dead_store_silences_the_finding_without_fixing_anything(self) -> None:
+        """The check enforces that the return is READ, never that it is
+        ACTED ON. This shape desynchronises exactly as the bare call did
+        and is clean, so a repair loop can satisfy the finding without
+        repairing the defect. Closing it needs dataflow analysis, which
+        this module deliberately does not do -- every check here is a
+        shape check."""
+        source = (
+            "void f(){ int g_dir = 1; const int closed = Trade_CloseAllOwn(g_ctx); g_dir = 0; }"
+        )
+
+        assert StaticCheckCode.TRADE_RESULT_UNCHECKED not in self._codes(source)
+
+    def test_an_object_like_macro_alias_hides_the_call_site(self) -> None:
+        """Parity with `COPYBUFFER_UNCHECKED`, which has the identical
+        alias hole. `_check_define_alias` screens replacements against
+        the FORBIDDEN name sets, and these four wrappers are sanctioned,
+        so they are in none of them. The alias cannot smuggle anything
+        forbidden past the deny set -- it can only hide a sanctioned call
+        from THIS check."""
+        source = "#define RTB_DO Trade_CloseAllOwn\nvoid f(){ RTB_DO(g_ctx); }"
+
+        assert StaticCheckCode.TRADE_RESULT_UNCHECKED not in self._codes(source)
+
+    def test_a_wrapper_name_split_across_a_newline_is_reported_cleanly(self) -> None:
+        """The call-shape pattern's `\s*` admits a newline between the
+        name and its paren; the reported name must not carry it into the
+        message."""
+        source = "void f(){ double lot = 0.1; Trade_OpenLong\n(g_ctx, lot, 0.0, 0.0); }"
+        report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+        messages = [
+            finding.message
+            for finding in report.findings
+            if finding.code is StaticCheckCode.TRADE_RESULT_UNCHECKED
+        ]
+        assert messages, "the split-name call should still be detected"
+        assert all("\n" not in message for message in messages), messages
+        assert messages[0].startswith("Trade_OpenLong()"), messages

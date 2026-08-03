@@ -1186,3 +1186,35 @@ class TestAcceptanceExampleIdUniqueness:
             )
         )
         assert [example.example_id for example in design.acceptance_examples] == ["ex1", "ex2"]
+
+
+class TestExecutionSettingsContinuousExposureCeiling:
+    """`execution.max_continuous_exposure_bars` (2026-08-03) ships its own
+    bool rejection and a `ge=1` bound, mirroring `max_positions`. Judgment
+    Day round 1 flagged that neither had a model-level test -- coverage
+    existed only indirectly through the semantics suite, which never
+    passes a bool, a zero or a negative."""
+
+    def _execution(self, **overrides: object) -> ExecutionSettings:
+        fields: dict[str, object] = dict(
+            evaluate_on=EvaluationTiming.CLOSED_BAR, max_positions=1
+        )
+        fields.update(overrides)
+        return ExecutionSettings(**fields)
+
+    def test_defaults_to_undeclared(self) -> None:
+        assert self._execution().max_continuous_exposure_bars is None
+
+    def test_accepts_a_positive_ceiling(self) -> None:
+        assert self._execution(max_continuous_exposure_bars=12).max_continuous_exposure_bars == 12
+
+    def test_rejects_bool(self) -> None:
+        """`True` is an `int` in Python, so without the explicit
+        rejection it would silently become a ceiling of one bar."""
+        with pytest.raises(ValidationError, match="max_continuous_exposure_bars"):
+            self._execution(max_continuous_exposure_bars=True)
+
+    def test_rejects_zero_and_negative(self) -> None:
+        for value in (0, -1):
+            with pytest.raises(ValidationError):
+                self._execution(max_continuous_exposure_bars=value)

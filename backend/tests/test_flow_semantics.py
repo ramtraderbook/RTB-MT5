@@ -39,13 +39,13 @@ from rtb.flow.models import (
     StrategyDesign,
 )
 from rtb.flow.semantics import (
-    HOLDING_PERIOD_VIOLATION_PREFIX,
+    CONTINUOUS_EXPOSURE_VIOLATION_PREFIX,
     ExampleVerdict,
     SemanticOutcome,
     _condition_matches,
     _explicit_condition_tolerance_ceiling,
     evaluate_semantics,
-    longest_observed_holding_bars,
+    longest_continuous_exposure_bars,
 )
 
 _FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures" / "diagnostics"
@@ -69,7 +69,7 @@ def _design(
     acceptance_examples: tuple[AcceptanceExample, ...] | None = None,
     evaluate_on: EvaluationTiming = EvaluationTiming.CLOSED_BAR,
     max_positions: int = 1,
-    max_holding_bars: int | None = None,
+    max_continuous_exposure_bars: int | None = None,
     risk: PositionSizing | None = None,
 ) -> StrategyDesign:
     return StrategyDesign(
@@ -82,7 +82,7 @@ def _design(
         execution=ExecutionSettings(
             evaluate_on=evaluate_on,
             max_positions=max_positions,
-            max_holding_bars=max_holding_bars,
+            max_continuous_exposure_bars=max_continuous_exposure_bars,
         ),
         required_capabilities=(
             CapabilityDefinition(name="iRSI", tier=CapabilityTier.NATIVE, rationale="indicator"),
@@ -1921,7 +1921,7 @@ class TestZeroCenteredCeilingIsMagnitudeAware:
 
 class TestHoldingPeriodStructuralCheck:
     """Structural check 3: a position observed open across more distinct
-    bars than `execution.max_holding_bars` declares.
+    bars than `execution.max_continuous_exposure_bars` declares.
 
     Before it existed, a position that outlived its own exit rule was
     invisible to every layer. `_check_own_position_count` fires only on
@@ -1954,18 +1954,18 @@ class TestHoldingPeriodStructuralCheck:
 
     def test_a_hold_within_the_declared_ceiling_is_clean(self) -> None:
         evaluation = evaluate_semantics(
-            _design(max_holding_bars=12), self._held((0, 1, 1, 1, 0))
+            _design(max_continuous_exposure_bars=12), self._held((0, 1, 1, 1, 0))
         )
 
         assert evaluation.structural_violations == ()
 
     def test_a_hold_beyond_the_declared_ceiling_is_a_violation(self) -> None:
         evaluation = evaluate_semantics(
-            _design(max_holding_bars=3), self._held((0, 1, 1, 1, 1, 1, 0))
+            _design(max_continuous_exposure_bars=3), self._held((0, 1, 1, 1, 1, 1, 0))
         )
 
         assert any(
-            message.startswith(HOLDING_PERIOD_VIOLATION_PREFIX)
+            message.startswith(CONTINUOUS_EXPOSURE_VIOLATION_PREFIX)
             for message in evaluation.structural_violations
         ), evaluation.structural_violations
         assert evaluation.outcome is SemanticOutcome.REFUTED
@@ -1975,7 +1975,7 @@ class TestHoldingPeriodStructuralCheck:
         A test vector sitting one bar off the tie point would not tell
         which way this cuts."""
         evaluation = evaluate_semantics(
-            _design(max_holding_bars=3), self._held((0, 1, 1, 1, 0))
+            _design(max_continuous_exposure_bars=3), self._held((0, 1, 1, 1, 0))
         )
 
         assert evaluation.structural_violations == ()
@@ -1985,7 +1985,7 @@ class TestHoldingPeriodStructuralCheck:
         check that accumulated instead of measuring runs would refuse a
         design that never breached anything."""
         evaluation = evaluate_semantics(
-            _design(max_holding_bars=3), self._held((1, 1, 1, 0, 1, 1, 1))
+            _design(max_continuous_exposure_bars=3), self._held((1, 1, 1, 0, 1, 1, 1))
         )
 
         assert evaluation.structural_violations == ()
@@ -1996,10 +1996,10 @@ class TestHoldingPeriodStructuralCheck:
         the one that happened and refuse a compliant design."""
         records = self._held((1,) * 12, bars_per_record=4)
 
-        assert longest_observed_holding_bars(records) == 3
+        assert longest_continuous_exposure_bars(records) == 3
         assert (
             evaluate_semantics(
-                _design(evaluate_on=EvaluationTiming.TICK, max_holding_bars=3), records
+                _design(evaluate_on=EvaluationTiming.TICK, max_continuous_exposure_bars=3), records
             ).structural_violations
             == ()
         )
@@ -2010,15 +2010,84 @@ class TestHoldingPeriodStructuralCheck:
         it sorts by `sequence` rather than trusting log emission order."""
         records = self._held((0, 1, 1, 1, 1, 0))
 
-        assert longest_observed_holding_bars(tuple(reversed(records))) == (
-            longest_observed_holding_bars(records)
+        assert longest_continuous_exposure_bars(tuple(reversed(records))) == (
+            longest_continuous_exposure_bars(records)
         )
 
     def test_a_hold_running_to_the_end_of_the_stream_still_counts(self) -> None:
         """The run never closes, so a loop that only measured on the
         transition back to zero would score it zero -- which is exactly
         the runaway case this check exists for."""
-        assert longest_observed_holding_bars(self._held((0, 1, 1, 1, 1))) == 4
+        assert longest_continuous_exposure_bars(self._held((0, 1, 1, 1, 1))) == 4
 
     def test_no_records_measures_zero(self) -> None:
-        assert longest_observed_holding_bars(()) == 0
+        assert longest_continuous_exposure_bars(()) == 0
+
+
+class TestContinuousExposureMeasuresExposureNotPositions:
+    """Judgment Day round 1, CRITICAL (both blind judges, independently):
+    the check was introduced claiming to bound "how long ONE position may
+    stay open". It cannot. `SignalEvalRecord` carries the AGGREGATE
+    `own_count` and no position identity, so overlapping or abutting
+    positions merge into one run -- routine whenever `max_positions > 1`
+    -- and a design whose every individual position honoured its ceiling
+    was falsely REFUTED, which blocks `freeze_and_mint`.
+
+    The measurement was right and the NAME was wrong, so the name moved
+    to what is observable. These tests pin the merge as INTENDED
+    behaviour of a continuous-exposure bound, which is the only claim the
+    telemetry supports."""
+
+    def _records(self, own_counts: tuple[int, ...]) -> tuple:
+        return tuple(
+            _record(
+                sequence=index + 1,
+                bar_time=f"2024.01.{index + 1:02d} 09:45:00",
+                signal=SignalDecision.NONE,
+                own_count=own_count,
+                max_positions=2,
+            )
+            for index, own_count in enumerate(own_counts)
+        )
+
+    def test_overlapping_positions_count_as_one_exposure_run(self) -> None:
+        """The exact reproduction from the round-1 finding: position A
+        open bars 1-6, B opens bar 4 and runs to bar 12, no bar with
+        nothing open. Neither position exceeds 10 bars; the exposure does,
+        and saying so is now the documented contract rather than a
+        mislabelled per-position claim."""
+        records = self._records((1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 0))
+
+        assert longest_continuous_exposure_bars(records) == 12
+
+        evaluation = evaluate_semantics(
+            _design(max_positions=2, max_continuous_exposure_bars=10), records
+        )
+        assert any(
+            message.startswith(CONTINUOUS_EXPOSURE_VIOLATION_PREFIX)
+            for message in evaluation.structural_violations
+        )
+
+    def test_the_violation_message_never_claims_a_single_position(self) -> None:
+        """The message used to assert "a position stayed open across N
+        distinct bars", which is false for merged runs -- this repo's
+        signature defect is exactly a claim wider than what was
+        measured."""
+        evaluation = evaluate_semantics(
+            _design(max_positions=2, max_continuous_exposure_bars=3),
+            self._records((1, 2, 2, 1, 1, 0)),
+        )
+
+        message = next(
+            m
+            for m in evaluation.structural_violations
+            if m.startswith(CONTINUOUS_EXPOSURE_VIOLATION_PREFIX)
+        )
+        assert "a position stayed open" not in message
+        assert "exposure" in message
+
+    def test_a_bar_with_nothing_open_breaks_the_run(self) -> None:
+        """The only thing that separates two exposure runs is an observed
+        `own_count == 0`. Pinned so the merge behaviour above is not read
+        as "runs never break"."""
+        assert longest_continuous_exposure_bars(self._records((1, 2, 1, 0, 1, 1))) == 3

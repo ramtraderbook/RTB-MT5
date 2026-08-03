@@ -2626,6 +2626,13 @@ def _check_copybuffer(code_view: str) -> list[StaticFinding]:
     ]
 
 
+def _called_wrapper_name(call_text: str) -> str:
+    r"""The bare wrapper name out of a matched `Name\s*(` call shape.
+    `\s*` admits a NEWLINE between the name and its paren, which a
+    `rstrip("( 	")` would leave embedded in the finding message."""
+    return call_text.rstrip("(").strip()
+
+
 def _check_trade_result_unchecked(code_view: str) -> list[StaticFinding]:
     """Every position-mutating kernel wrapper call site is classified by
     `_call_is_in_statement_position` -- the SAME shared predicate
@@ -2641,15 +2648,37 @@ def _check_trade_result_unchecked(code_view: str) -> list[StaticFinding]:
     names are its sanctioned ALTERNATIVE -- the two sets are disjoint by
     construction, so a single source construct can never trip both (the
     `HANDLE_NOT_RELEASED`/`HANDLE_RELEASE_UNMATCHED` guard precedent
-    applies only where two codes can genuinely name one defect)."""
+    applies only where two codes can genuinely name one defect).
+
+    TWO RESIDUALS, disclosed rather than left to be rediscovered
+    (Judgment Day round 1). Both are pinned by tests that state why they
+    are accepted, per this module's convention for a deliberate gap:
+
+    1. This enforces that the return is READ, never that it is ACTED ON.
+       `const int closed = Trade_CloseAllOwn(ctx); g_dir = 0;` is clean
+       here and still desynchronises exactly as the bare call did. A
+       generation-repair loop told "return value is unused" can therefore
+       silence the finding with a dead store. Closing it needs dataflow,
+       which this module deliberately does not do -- every other check
+       here is a shape check too. The finding message says "unused", not
+       "unchecked", so it does not promise more than it delivers.
+    2. An object-like macro alias (`#define DO Trade_CloseAllOwn`, then
+       `DO(ctx);`) is invisible: the call site never spells the wrapper
+       name. `_check_define_alias` screens replacements against the
+       FORBIDDEN name sets, and these four are sanctioned, so they are in
+       none of them. This is parity with `COPYBUFFER_UNCHECKED`, which
+       has the identical alias hole; closing it for one code and not the
+       other would be the worse outcome. Note the alias cannot smuggle in
+       anything forbidden -- it can only hide a sanctioned call from THIS
+       check."""
     return [
         StaticFinding(
             code=StaticCheckCode.TRADE_RESULT_UNCHECKED,
             severity=StaticSeverity.FAIL,
             message=(
-                f"{match.group(0).rstrip('( \t')}() return value is unused "
-                "(statement-position call) -- it is the only signal that the "
-                "order reached the server"
+                f"{_called_wrapper_name(match.group(0))}() return value is "
+                "unused (statement-position call) -- it is the caller's only "
+                "in-band answer about what the order actually did"
             ),
             line=_line_of(code_view, match.start()),
         )

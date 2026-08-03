@@ -359,28 +359,47 @@ class ExecutionSettings(BaseModel):
 
     evaluate_on: EvaluationTiming
     max_positions: int = Field(ge=1)
-    max_holding_bars: int | None = Field(default=None, ge=1)
+    max_continuous_exposure_bars: int | None = Field(default=None, ge=1)
 
     @field_validator("max_positions", mode="before")
     @classmethod
     def _max_positions_not_bool(cls, value: object) -> object:
         return _reject_bool(value, field_name="max_positions")
 
-    @field_validator("max_holding_bars", mode="before")
+    @field_validator("max_continuous_exposure_bars", mode="before")
     @classmethod
-    def _max_holding_bars_not_bool(cls, value: object) -> object:
-        """Optional DECLARED ceiling on how long one position may stay
-        open, in distinct bars, enforced by `rtb.flow.semantics`'
-        holding-period structural check.
+    def _max_continuous_exposure_bars_not_bool(cls, value: object) -> object:
+        """Optional DECLARED ceiling on how many consecutive bars the
+        strategy may stay CONTINUOUSLY IN THE MARKET, enforced by
+        `rtb.flow.semantics`' continuous-exposure structural check.
+
+        Read the name literally: this bounds UNINTERRUPTED EXPOSURE, not
+        the lifetime of any individual position, and the distinction is
+        load-bearing rather than pedantic. `SignalEvalRecord` carries
+        only the AGGREGATE `own_count`; no position identity reaches the
+        semantic layer at all. So two positions that overlap, or that
+        abut without a bar in between on which nothing was open, are
+        indistinguishable from one long position and count as a single
+        exposure run. Under `max_positions > 1` that is the common case,
+        and it is the measurement behaving correctly -- an earlier draft
+        of this field called itself a per-position holding ceiling, which
+        the telemetry cannot support and which would have refused
+        designs whose every individual position honoured the bound.
+
+        The detection power that motivated the field is unaffected: a
+        strategy whose exit rule has stopped firing shows one
+        uninterrupted run orders of magnitude past any sane ceiling (545
+        bars, measured), which no amount of legitimate position overlap
+        produces.
 
         Declared rather than inferred, for the reason the whole
         condition-scale line of changes settled: nothing about a design
-        lets the codebase GUESS how long a position is allowed to live.
-        A trend follower legitimately holds for months; a mean-reversion
-        rule that exits "at the first close above the previous high"
-        cannot legitimately hold for two years. The two are
-        indistinguishable from the telemetry alone, so the author states
-        the bound and the checker enforces it.
+        lets the codebase GUESS how long continuous exposure is allowed
+        to last. A trend follower legitimately stays in for months; a
+        mean-reversion rule that exits "at the first close above the
+        previous high" cannot legitimately stay in for two years. The
+        two are indistinguishable from the telemetry alone, so the
+        author states the bound and the checker enforces it.
 
         UNDECLARED (`None`) leaves the check inert -- it is not a
         fail-closed default, deliberately. Every design registered
@@ -397,7 +416,7 @@ class ExecutionSettings(BaseModel):
         nothing that already exists: absent means no check, present
         means the check the author just asked for. A second explicit
         act would buy nothing."""
-        return _reject_bool(value, field_name="max_holding_bars")
+        return _reject_bool(value, field_name="max_continuous_exposure_bars")
 
 
 class MarketSpec(BaseModel):

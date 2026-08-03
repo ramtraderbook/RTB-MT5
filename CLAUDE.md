@@ -474,7 +474,11 @@ are closed; the third is escalated, below.
   owned the rule "a call in statement position discards its return value,
   and that is a defect" — and applied it to `CopyBuffer` alone. It now
   also covers `Trade_OpenLong`/`OpenShort`/`CloseOwn`/`CloseAllOwn`,
-  whose return is the ONLY evidence the order reached the server. The
+  whose return is the caller's only IN-BAND answer about what the order
+  actually did (the kernel also emits `trade_error` telemetry, and
+  `Trade_CloseAllOwn`'s own return answers "am I flat?" by ownership
+  recount rather than counting accepted orders — so "the only evidence"
+  would be an overclaim). The
   failure mode is state desynchronisation, not a missed order:
   `Trade_CloseAllOwn(ctx); g_dir = 0;` clears the flag whether or not the
   close succeeded, and an exit rule reading that flag never fires again.
@@ -484,8 +488,15 @@ are closed; the third is escalated, below.
   included — so all 17 were updated; the pre-change `good.mq5` survives
   verbatim as `bad_trade_result_unchecked.mq5`, because what is worth
   pinning is that the shape was the corpus-wide norm and passed clean.
-- **`execution.max_holding_bars`** + a holding-period structural check
-  (`semantics.py`). DECLARED, never inferred — a trend follower
+- **`execution.max_continuous_exposure_bars`** + a continuous-exposure
+  structural check (`semantics.py`), with its own traceability row.
+  It bounds UNINTERRUPTED MARKET EXPOSURE, not the lifetime of one
+  position, and the distinction is load-bearing: `SignalEvalRecord`
+  carries the AGGREGATE `own_count` and no position identity, so
+  overlapping or abutting positions merge into one run. An earlier draft
+  called itself a per-position holding ceiling — a claim the telemetry
+  cannot support, which falsely REFUTED designs whose every position
+  honoured the bound. DECLARED, never inferred — a trend follower
   legitimately holds for months, a mean-reversion rule exiting at the
   first close above the previous high cannot, and telemetry alone cannot
   tell them apart. Undeclared leaves the check inert (R2-B read-back
