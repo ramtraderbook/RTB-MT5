@@ -28,11 +28,17 @@ unverifiable against the reserved SIGNAL_EVAL key of the same name.
 - WHEN it is constructed
 - THEN construction succeeds
 
-#### Scenario: exit is refused as a condition key
-- GIVEN an `AcceptanceExample` construction with
-  `conditions={"exit": 1.0}`
+#### Scenario: exit is refused as a condition key at REGISTRATION, never at construction
+- GIVEN an `AcceptanceExample` with `conditions={"exit": 1.0}`
 - WHEN it is constructed
-- THEN construction raises a validation error
+- THEN construction SUCCEEDS, because construction is also the read-back
+  path and a stored design that already carried the key must stay
+  loadable — `design_json` is write-once, so a construction-time refusal
+  would brick such a row with no repair path
+- AND WHEN the design carrying it is submitted to
+  `validate_strategy_design_for_registration`
+- THEN registration is refused, naming the key and stating that the
+  remedy is renaming the condition
 
 #### Scenario: Pre-change stored designs remain constructible
 - GIVEN a stored design's `design_json` predates `expected_exit` and

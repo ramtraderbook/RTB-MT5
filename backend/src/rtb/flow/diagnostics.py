@@ -309,8 +309,12 @@ _RESERVED_SIGNAL_EVAL_KEYS: tuple[str, ...] = (
 # would invalidate every staged workspace's kernel-hash pin and compile
 # receipt (`_copy_or_verify_kernel` / `_verify_kernel_integrity`), which
 # is a large blast radius for a narrow, backward-compatible addition. The
-# `end`-sentinel reservation is the precedent for reserving a key without
-# moving the version.
+# There is NO precedent either way for reserving a key without moving the
+# version -- the `end` sentinel's own reservation shipped inside the
+# 1.2.0 -> 1.3.0 bump window (StrategyContext.mqh's changelog), so this
+# is the first reservation to stand on its own. The decision rests on
+# the two independent grounds above, not on a precedent it does not
+# have.
 _OPTIONAL_SIGNAL_EVAL_KEYS: tuple[str, ...] = ("exit",)
 
 
