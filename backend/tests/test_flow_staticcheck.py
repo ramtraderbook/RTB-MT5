@@ -2709,3 +2709,27 @@ class TestTradeResultUncheckedDisclosedResiduals:
         assert messages, "the split-name call should still be detected"
         assert all("\n" not in message for message in messages), messages
         assert messages[0].startswith("Trade_OpenLong()"), messages
+
+    def test_a_parenthesised_discard_is_classified_consumed(self) -> None:
+        """Judgment Day round 2: the third residual, and the one the
+        round-1 register wrongly implied did not exist.
+        `_call_is_in_statement_position` sees the wrapping `(`, hands off
+        to `_call_is_discarded_inside_open_group`, and that scan reads the
+        group's own `)` at depth zero as consumption.
+
+        Accepted rather than closed because the misclassification lives in
+        a predicate `COPYBUFFER_UNCHECKED` and `NEWBAR_GATE_MISSING` also
+        depend on: correcting it changes two unrelated codes' behaviour
+        and belongs in a change that names them."""
+        source = "void f(){ (Trade_CloseAllOwn(g_ctx)); }"
+
+        assert StaticCheckCode.TRADE_RESULT_UNCHECKED not in self._codes(source)
+
+    def test_the_same_predicate_gap_exists_for_copybuffer(self) -> None:
+        """Pins the residual as SHARED, which is the whole argument for
+        not closing it here. If a later round fixes the predicate, this
+        test fails alongside the one above and both get deleted together
+        -- which is the intended signal, not a regression."""
+        source = "void f(){ (CopyBuffer(g_ma_handle, 0, 0, 3, buf)); }"
+
+        assert StaticCheckCode.COPYBUFFER_UNCHECKED not in self._codes(source)

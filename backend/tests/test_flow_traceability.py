@@ -38,7 +38,11 @@ from rtb.flow.semantics import (
     evaluate_semantics,
 )
 from rtb.flow.staticcheck import StaticCheckCode, StaticCheckReport, StaticFinding, StaticSeverity
-from rtb.flow.traceability import build_traceability_entries, write_traceability
+from rtb.flow.traceability import (
+    _continuous_exposure_semantic_verdict,
+    build_traceability_entries,
+    write_traceability,
+)
 
 
 def _design(
@@ -46,6 +50,7 @@ def _design(
     acceptance_examples: tuple[AcceptanceExample, ...] | None = None,
     risk: PositionSizing | None = None,
     evaluate_on: EvaluationTiming = EvaluationTiming.CLOSED_BAR,
+    max_continuous_exposure_bars: int | None = None,
 ) -> StrategyDesign:
     return StrategyDesign(
         schema_version=1,
@@ -54,7 +59,11 @@ def _design(
         behavior="Fixture design for rtb.flow.traceability tests.",
         signals=SignalSpec(entry_description="RSI(14) < 30", exit_description="RSI(14) > 70"),
         risk=risk or PositionSizing(mode=PositionSizingMode.FIXED_LOT, fixed_lot=0.10),
-        execution=ExecutionSettings(evaluate_on=evaluate_on, max_positions=1),
+        execution=ExecutionSettings(
+            evaluate_on=evaluate_on,
+            max_positions=1,
+            max_continuous_exposure_bars=max_continuous_exposure_bars,
+        ),
         required_capabilities=(
             CapabilityDefinition(name="iRSI", tier=CapabilityTier.NATIVE, rationale="indicator"),
         ),
@@ -438,3 +447,90 @@ class TestNewbarGateNeverRunIsNeverReportedAsPassing:
         )
 
         assert execution_row.static_check_codes == ("NEWBAR_GATE_MISSING",)
+
+
+class TestContinuousExposureRow:
+    """Judgment Day round 2: the `execution.max_continuous_exposure_bars`
+    row and its verdict helper shipped in the round-1 fix commit with
+    ZERO coverage, in a file where every other structural-check row has
+    dedicated tests. It exists because the `execution.evaluate_on` row's
+    verdict is computed from the anti-lookahead prefix alone, so a design
+    REFUTED purely on exposure was reported there as VERIFIED."""
+
+    def _records(self, own_counts: tuple[int, ...]) -> tuple[SignalEvalRecord, ...]:
+        return tuple(
+            SignalEvalRecord(
+                sequence=index + 1,
+                bar_time=f"2024.01.{index + 1:02d} 09:45:00",
+                shift=1,
+                signal=SignalDecision.NONE,
+                own_count=own_count,
+                max_positions=1,
+                lot=0.0,
+                conditions={},
+            )
+            for index, own_count in enumerate(own_counts)
+        )
+
+    def _rows(self, design, records):
+        evaluation = evaluate_semantics(design, records)
+        entries = build_traceability_entries(
+            design, static_report=_EMPTY_STATIC_REPORT, semantic_evaluation=evaluation
+        )
+        return {entry.code_ref: entry for entry in entries}, evaluation
+
+    def test_no_row_when_the_ceiling_is_undeclared(self) -> None:
+        rows, _ = self._rows(_design(), self._records((1, 1, 1, 1, 0)))
+
+        assert "execution.max_continuous_exposure_bars" not in rows
+
+    def test_a_compliant_run_reports_verified_with_the_measurement(self) -> None:
+        rows, evaluation = self._rows(
+            _design(max_continuous_exposure_bars=10), self._records((0, 1, 1, 1, 0))
+        )
+
+        row = rows["execution.max_continuous_exposure_bars"]
+        assert row.semantic_verdict == "VERIFIED"
+        assert "3 distinct bar(s)" in row.evidence
+        assert "ceiling of 10" in row.evidence
+        assert evaluation.structural_violations == ()
+
+    def test_a_breach_reports_refuted_and_agrees_with_the_overall_outcome(self) -> None:
+        """The row can never contradict the design's own outcome: a
+        REFUTED verdict here requires a violation message, and any
+        structural violation forces the overall outcome to REFUTED."""
+        design = _design(max_continuous_exposure_bars=3)
+        rows, evaluation = self._rows(design, self._records((0, 1, 1, 1, 1, 1, 0)))
+
+        row = rows["execution.max_continuous_exposure_bars"]
+        assert row.semantic_verdict == "REFUTED"
+        assert evaluation.outcome is SemanticOutcome.REFUTED
+        assert "5 distinct bar(s)" in row.evidence
+
+    def test_the_evaluate_on_row_is_not_the_one_reporting_it(self) -> None:
+        """The defect this row exists to fix: before it, the execution
+        row said VERIFIED while the design was REFUTED on exposure."""
+        rows, _ = self._rows(
+            _design(max_continuous_exposure_bars=3), self._records((0, 1, 1, 1, 1, 1, 0))
+        )
+
+        assert rows["execution.evaluate_on"].semantic_verdict == "VERIFIED"
+        assert rows["execution.max_continuous_exposure_bars"].semantic_verdict == "REFUTED"
+
+    def test_zero_records_reports_not_checked(self) -> None:
+        rows, _ = self._rows(_design(max_continuous_exposure_bars=3), ())
+
+        assert rows["execution.max_continuous_exposure_bars"].semantic_verdict == "NOT_CHECKED"
+
+    def test_the_undeclared_guard_is_a_precondition_not_a_reachable_branch(self) -> None:
+        """`build_traceability_entries` omits the row entirely when the
+        ceiling is undeclared, so the helper's own `None` guard is
+        unreachable through production wiring. It is kept as a defensive
+        precondition -- dropping it would make a direct call return
+        VERIFIED for a check that never ran -- and exercised here so it is
+        covered rather than merely dead."""
+        verdict = _continuous_exposure_semantic_verdict(
+            _design(), evaluate_semantics(_design(), self._records((1, 1, 1)))
+        )
+
+        assert verdict == "NOT_CHECKED"

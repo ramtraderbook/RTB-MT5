@@ -1919,17 +1919,22 @@ class TestZeroCenteredCeilingIsMagnitudeAware:
         )
 
 
-class TestHoldingPeriodStructuralCheck:
-    """Structural check 3: a position observed open across more distinct
-    bars than `execution.max_continuous_exposure_bars` declares.
+class TestContinuousExposureStructuralCheck:
+    """Structural check 4: uninterrupted market exposure observed across
+    more distinct bars than `execution.max_continuous_exposure_bars`
+    declares.
 
-    Before it existed, a position that outlived its own exit rule was
+    Before it existed, exposure that outlived its own exit rule was
     invisible to every layer. `_check_own_position_count` fires only on
     `own_count > max_positions`, and a stuck position sits at
     `own_count == 1 == max_positions` -- perfectly legal. On a real
     EURUSD D1 run three positions survived their exit rule that way, one
-    across 767 days, and the semantic run returned VERIFIED over 1557
-    records that contained the whole thing."""
+    across 545 bars, and the semantic run returned VERIFIED over 1557
+    records that contained the whole thing.
+
+    (Round-2 note: this docstring carried the round-1 per-position claim
+    and the superseded check number for one commit after the source had
+    been corrected -- the exact drift the rename existed to end.)"""
 
     def _held(self, own_counts: tuple[int, ...], *, bars_per_record: int = 1) -> tuple:
         records = []

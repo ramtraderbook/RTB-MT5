@@ -164,10 +164,17 @@ def _continuous_exposure_semantic_verdict(
     also genuinely different requirements that happen to share the
     `execution` namespace.
 
-    `NOT_CHECKED` when the ceiling is UNDECLARED (the check is inert, so
-    there is nothing it could have concluded) or when zero records were
-    observed -- the same "nothing to have evaluated" convention the risk
-    row uses."""
+    `NOT_CHECKED` when zero records were observed -- the same "nothing to
+    have evaluated" convention the risk row uses.
+
+    The UNDECLARED-ceiling guard is a defensive PRECONDITION, not a
+    reachable production branch (Judgment Day round 2): the caller omits
+    this row entirely rather than emitting a `NOT_CHECKED` one, so an
+    undeclared ceiling never reaches here through
+    `build_traceability_entries`. It is kept because dropping it would
+    make a direct call return `VERIFIED` for a check that never ran, and
+    it is exercised directly by a test so it is covered rather than
+    merely dead."""
     if design.execution.max_continuous_exposure_bars is None:
         return "NOT_CHECKED"
     if not evaluation.records:

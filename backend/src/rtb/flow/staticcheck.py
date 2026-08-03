@@ -2650,9 +2650,12 @@ def _check_trade_result_unchecked(code_view: str) -> list[StaticFinding]:
     `HANDLE_NOT_RELEASED`/`HANDLE_RELEASE_UNMATCHED` guard precedent
     applies only where two codes can genuinely name one defect).
 
-    TWO RESIDUALS, disclosed rather than left to be rediscovered
-    (Judgment Day round 1). Both are pinned by tests that state why they
-    are accepted, per this module's convention for a deliberate gap:
+    THREE RESIDUALS, disclosed rather than left to be rediscovered
+    (Judgment Day rounds 1 and 2 -- round 1 registered two of them and
+    round 2 caught the register itself claiming to be complete at two,
+    which is the failure mode a disclosure register exists to prevent).
+    All three are pinned by tests that state why they are accepted, per
+    this module's convention for a deliberate gap:
 
     1. This enforces that the return is READ, never that it is ACTED ON.
        `const int closed = Trade_CloseAllOwn(ctx); g_dir = 0;` is clean
@@ -2670,7 +2673,19 @@ def _check_trade_result_unchecked(code_view: str) -> list[StaticFinding]:
        has the identical alias hole; closing it for one code and not the
        other would be the worse outcome. Note the alias cannot smuggle in
        anything forbidden -- it can only hide a sanctioned call from THIS
-       check."""
+       check.
+    3. A parenthesised discard -- `(Trade_CloseAllOwn(ctx));` -- is
+       classified CONSUMED. `_call_is_in_statement_position` sees the
+       unclosed wrapping `(`, hands off to
+       `_call_is_discarded_inside_open_group`, and that scan meets the
+       group's own `)` at depth zero with no top-level comma, which it
+       reads as consumption. This is a MISCLASSIFICATION inside the
+       shared predicate, not a limitation of this check, and it is
+       pre-existing for `COPYBUFFER_UNCHECKED` and `NEWBAR_GATE_MISSING`
+       alike. Correcting it means changing a predicate three FAIL-
+       severity checks depend on, which is its own change with its own
+       evidence -- folding it in here would alter two unrelated codes'
+       behaviour under a commit that names neither."""
     return [
         StaticFinding(
             code=StaticCheckCode.TRADE_RESULT_UNCHECKED,

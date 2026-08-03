@@ -386,11 +386,18 @@ class ExecutionSettings(BaseModel):
         the telemetry cannot support and which would have refused
         designs whose every individual position honoured the bound.
 
-        The detection power that motivated the field is unaffected: a
-        strategy whose exit rule has stopped firing shows one
-        uninterrupted run orders of magnitude past any sane ceiling (545
-        bars, measured), which no amount of legitimate position overlap
-        produces.
+        The detection power that motivated the field is unaffected for
+        the designs it is meant for: a strategy whose exit rule has
+        stopped firing shows one uninterrupted run orders of magnitude
+        past any sane ceiling (545 bars, measured).
+
+        The converse is NOT that only a broken design produces a long
+        run. A legitimate always-in-market design -- stop-and-reverse,
+        say -- abuts every position against the next with no flat bar
+        between them, so its exposure run is the whole window while every
+        exit fires exactly as declared. Such a design should simply not
+        declare a ceiling; leaving it undeclared is the supported answer,
+        not a workaround.
 
         Declared rather than inferred, for the reason the whole
         condition-scale line of changes settled: nothing about a design
