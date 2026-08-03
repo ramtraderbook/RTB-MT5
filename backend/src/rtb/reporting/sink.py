@@ -39,6 +39,8 @@ merely elsewhere.
 
 from __future__ import annotations
 
+import logging
+import os
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -50,30 +52,23 @@ from rtb.reporting.analysis import assemble_analysis
 from rtb.reporting.cli import format_grid_measurement, format_measurement
 from rtb.reporting.html import render_backtest_page
 from rtb.reporting.html_grid import render_grid_page
+from rtb.reporting.index_page import ReportEntry, render_index_page
 from rtb.reporting.integrity import OrphanPolicy, build_integrity_report
 from rtb.reporting.models import BacktestAnalysis, GridSummary, RunIdentity
 from rtb.reporting.trades import build_balance_curve, build_paired_trades, pair_report_deals
+from rtb.reports_root import default_reports_root, parse_report_stem
 from rtb.tester.performance import summarize_backtest_report
 from rtb.tester.report import BacktestReport
 
 __all__ = [
     "DEFAULT_REPORTS_ROOT",
+    "scan_reports",
     "ReportOutcome",
     "ReportSink",
     "ReportWriter",
     "analyze_backtest_report",
     "default_reports_root",
 ]
-
-
-def default_reports_root() -> Path:
-    """`backend/var/reports` under the repository root.
-
-    `backend/var/` is already this project's home for generated
-    artefacts and is already in `.gitignore`, so reports land beside the
-    tester jobs they came from and never enter version control.
-    """
-    return Path(__file__).resolve().parents[3] / "var" / "reports"
 
 
 DEFAULT_REPORTS_ROOT = default_reports_root()
@@ -197,6 +192,16 @@ class ReportWriter:
 
     root: Path = field(default_factory=default_reports_root)
     clock: object = datetime.now
+    public_base_url: str | None = None
+    """Base URL of a running `rtb.api`, for the CLI's web link.
+
+    `None` prints only the `file://` path. Supplied, the terminal block
+    ALSO prints `<base>/reports/<slug>/<name>`, which is what an operator
+    sends to someone else -- a `file://` path is useless off this
+    machine. The writer never checks whether anything is listening: it
+    composes a URL, and a link to a server that is not up is a far better
+    failure than no link at all.
+    """
 
     def _stamp(self) -> datetime:
         return self.clock()  # type: ignore[operator]
@@ -233,8 +238,24 @@ class ReportWriter:
             suffix += 1
         return candidate
 
-    def _write(self, path: Path, document: str) -> Path:
+    def _write(self, path: Path, document: str, *, atomic: bool = False) -> Path:
+        """Write `document` to `path`.
+
+        `atomic` writes to a temporary sibling and `os.replace`s it into
+        position, so a reader never observes a partial file. Used for the
+        INDEX, which is rewritten in place on every emission: truncating
+        it directly meant a process killed mid-write left a truncated
+        page behind, and a concurrent `GET /reports/index.html` could
+        read the file mid-truncation. A report is written once to a fresh
+        name and needs no such protection.
+        """
         path.parent.mkdir(parents=True, exist_ok=True)
+        if atomic:
+            temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+            with temporary.open("w", encoding="utf-8", newline="") as handle:
+                handle.write(document)
+            os.replace(temporary, path)
+            return path
         # newline="" so the exact bytes rendered are the bytes written:
         # Python's default text mode would translate every "\n" to
         # "\r\n" on Windows, which changes the file's digest without
@@ -265,9 +286,12 @@ class ReportWriter:
             self._target(identity, generated_at, "backtest"),
             render_backtest_page(analysis, generated_at=generated_at),
         )
+        self._refresh_index(generated_at)
         return ReportOutcome(
             page_path=path,
-            cli_text=format_measurement(analysis, page_path=path),
+            cli_text=format_measurement(
+                analysis, page_path=path, web_url=self._web_url(path)
+            ),
             analysis=analysis,
         )
 
@@ -277,8 +301,106 @@ class ReportWriter:
             self._target(summary.identity, generated_at, summary.kind or "grid"),
             render_grid_page(summary, generated_at=generated_at),
         )
+        self._refresh_index(generated_at)
         return ReportOutcome(
             page_path=path,
-            cli_text=format_grid_measurement(summary, page_path=path),
+            cli_text=format_grid_measurement(
+                summary, page_path=path, web_url=self._web_url(path)
+            ),
             grid=summary,
         )
+
+    def _web_url(self, path: Path) -> str | None:
+        """`<base>/reports/<slug>/<name>` for a written report."""
+        if not self.public_base_url:
+            return None
+        try:
+            relative = path.relative_to(self.root)
+        except ValueError:
+            # The report was written outside this writer's own root, so
+            # the API could not serve it under `/reports` either. No URL
+            # is the honest answer; a composed one would 404.
+            return None
+        return (
+            self.public_base_url.rstrip("/")
+            + "/reports/"
+            + "/".join(relative.parts)
+        )
+
+    def _refresh_index(self, generated_at: datetime) -> None:
+        """Rewrite `<root>/index.html` after every emission.
+
+        Regenerated rather than appended to, because the directory is the
+        source of truth: a report deleted by hand disappears from the
+        next index, and an index built by accumulating writes would keep
+        claiming it forever.
+
+        NEVER FAILS THE EMISSION. The report itself is already on disk by
+        the time this runs, and losing the whole run's output because a
+        listing could not be rebuilt would be a strictly worse trade.
+        """
+        try:
+            entries = scan_reports(self.root)
+            document = render_index_page(
+                entries,
+                generated_at=generated_at,
+                # The DIRECTORY NAME, never the absolute path. This page
+                # is served over HTTP, and it was the one body on that
+                # surface carrying the server's install path -- against
+                # the grain of every other route, which keeps filesystem
+                # detail out of a response entirely.
+                root_label=self.root.name,
+            )
+            self._write(self.root / "index.html", document, atomic=True)
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "the report index at %s could not be rebuilt; the reports "
+                "themselves are unaffected",
+                self.root,
+                exc_info=True,
+            )
+
+
+def scan_reports(root: Path) -> tuple[ReportEntry, ...]:
+    """Every report under `root`, newest first.
+
+    Shared with `rtb.api.routes.reports`, which answers `GET /reports`
+    with the same scan so the live listing and the embedded snapshot
+    cannot disagree about what a report IS.
+
+    A MISSING ROOT IS EMPTY, NOT AN ERROR: before the first report is
+    written the directory does not exist, and that is a legitimate state
+    rather than a misconfiguration. Nothing here creates it -- only the
+    writer does, so a reader can never leave an empty tree behind.
+
+    Only `<slug>/<name>.html` is listed. `index.html` sits at the root
+    and is excluded by the shape itself, and a stray file at any other
+    depth is ignored rather than guessed at.
+    """
+    if not root.is_dir():
+        return ()
+    entries: list[ReportEntry] = []
+    for directory in sorted(path for path in root.iterdir() if path.is_dir()):
+        for report in sorted(directory.glob("*.html")):
+            try:
+                size = report.stat().st_size
+            except OSError:
+                # `stat()` can fail on a file being written right now.
+                # Skipping one entry beats failing the whole listing.
+                continue
+            stage, generated_at = parse_report_stem(report.stem)
+            entries.append(
+                ReportEntry(
+                    slug=directory.name,
+                    name=report.name,
+                    stage=stage,
+                    generated_at=generated_at,
+                    size_bytes=size,
+                    url=f"{directory.name}/{report.name}",
+                )
+            )
+    # Newest first WITHIN each candidate; the page groups by candidate and
+    # relies on this order inside each group.
+    entries.sort(key=lambda entry: (entry.slug, entry.name), reverse=True)
+    entries.sort(key=lambda entry: entry.slug)
+    return tuple(entries)

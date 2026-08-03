@@ -435,6 +435,16 @@ def _build_parser() -> argparse.ArgumentParser:
             "path. Reporting never affects the pipeline's outcome."
         ),
     )
+    parser.add_argument(
+        "--report-base-url",
+        default=_DEFAULT_REPORT_BASE_URL,
+        help=(
+            "Base URL of a running `python -m rtb.api`, used to print each report's "
+            f"shareable http link next to its file:// path (default: {_DEFAULT_REPORT_BASE_URL}). "
+            "Nothing checks that a server is listening -- a link to a server that is "
+            "down is a better failure than no link."
+        ),
+    )
     parser.add_argument("--db", required=True, help="Path to the SQLite database file.")
     parser.add_argument("--registry", required=True, help="Path to config/terminals.yaml.")
     parser.add_argument(
@@ -1101,6 +1111,16 @@ def _drive(argv: list[str] | None) -> tuple[dict[str, object], int]:
         )
 
 
+_DEFAULT_REPORT_BASE_URL = "http://127.0.0.1:8000"
+"""Where `python -m rtb.api` listens by default.
+
+Loopback, matching the API's own `--port` default and its
+`TrustedHostMiddleware` allow-list. Composing this URL does not
+assume a server is up: the report is on disk either way, and the
+`file://` path is printed alongside it.
+"""
+
+
 def _build_tester_deps(args: argparse.Namespace) -> TesterDeps:
     """The tester seam, with operator reporting ON unless `--no-report`.
 
@@ -1119,7 +1139,7 @@ def _build_tester_deps(args: argparse.Namespace) -> TesterDeps:
         return TesterDeps()
     from rtb.reporting import ReportWriter
 
-    return TesterDeps(report_sink=ReportWriter())
+    return TesterDeps(report_sink=ReportWriter(public_base_url=args.report_base_url))
 
 
 def main(argv: list[str] | None = None) -> None:

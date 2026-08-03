@@ -56,7 +56,18 @@ backtest/
   page.js      the single-run backtest report.
 grid/
   page.js      the aggregate report for a structure of backtests.
+index/
+  page.js      the index of every generated report.
 ```
+
+`index/page.js` is the ONE page here allowed to reach the network, and
+the exception is principled. A report is an archival artefact: it must
+show the same numbers in a year, from a copied directory, with no server
+anywhere — so it embeds everything and fetches nothing. An index is a
+view of a directory, and a view that cannot refresh is wrong the moment
+the next report is written. It therefore refreshes from `GET /reports`
+when `rtb.api` is serving it, and falls back to the snapshot embedded at
+generation time when opened from `file://`.
 
 `rtb.reporting.assets.load_page_assets(<name>)` resolves `shared/` plus
 `<name>/`, and fails loudly with the path it looked in — a page that

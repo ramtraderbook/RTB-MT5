@@ -220,6 +220,15 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--port", type=int, default=8000, help="TCP port to listen on (default: 8000)."
     )
     parser.add_argument(
+        "--reports-root",
+        default=None,
+        help=(
+            "Directory of generated operator reports to serve at /reports "
+            "(default: backend/var/reports, where rtb.reporting writes them). "
+            "Serving is read-only; the directory is never created here."
+        ),
+    )
+    parser.add_argument(
         "--init-db",
         action="store_true",
         help=(
@@ -306,7 +315,11 @@ def main(argv: list[str] | None = None) -> None:
     if args.init_db:
         _init_db(args.db)
         return
-    settings = ApiSettings(db_path=args.db, registry_path=args.registry)
+    settings = ApiSettings(
+        db_path=args.db,
+        registry_path=args.registry,
+        **({} if args.reports_root is None else {"reports_root": args.reports_root}),
+    )
     # C1: fail closed on a mistyped/absent path BEFORE `create_app()` and
     # before any `sqlite3.connect()` can bring a phantom database into
     # existence. `SystemExit` (not a bare traceback) so the operator sees

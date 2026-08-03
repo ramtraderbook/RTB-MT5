@@ -446,6 +446,14 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--db", required=True, help="Path to the SQLite database file.")
     parser.add_argument("--registry", required=True, help="Path to config/terminals.yaml.")
     parser.add_argument(
+        "--report-base-url",
+        default="http://127.0.0.1:8000",
+        help=(
+            "Base URL of a running `python -m rtb.api`, used to print each report's "
+            "shareable http link next to its file:// path."
+        ),
+    )
+    parser.add_argument(
         "--no-report",
         action="store_true",
         help=(
@@ -935,10 +943,20 @@ def _build_report_seam(args: argparse.Namespace) -> tuple[object | None, object 
         return None, None
     try:
         from rtb.reporting import ReportWriter, RunIdentity
-    except Exception:
+    except ImportError:
+        # NARROW, and logged. A blanket `except Exception` here swallowed
+        # any defect inside the reporting package and disabled the whole
+        # capability for the session with no metric block, no page and no
+        # line anywhere saying why -- this project's own documented
+        # "a silent stub vacates the capability" pattern.
+        logging.getLogger(__name__).warning(
+            "operator reporting is unavailable: rtb.reporting could not be imported. "
+            "Tools will run normally and produce no report.",
+            exc_info=True,
+        )
         return None, None
     return (
-        ReportWriter(),
+        ReportWriter(public_base_url=args.report_base_url),
         RunIdentity(
             symbol=args.symbol,
             period=args.period,

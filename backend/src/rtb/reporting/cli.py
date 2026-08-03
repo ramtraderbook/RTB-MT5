@@ -162,8 +162,21 @@ def format_report_link(path: Path | str) -> str:
     return Path(path).resolve().as_uri()
 
 
-def format_measurement(analysis: BacktestAnalysis, *, page_path: Path | str | None = None) -> str:
-    """The operator's terminal block for one backtest."""
+def format_measurement(
+    analysis: BacktestAnalysis,
+    *,
+    page_path: Path | str | None = None,
+    web_url: str | None = None,
+) -> str:
+    """The operator's terminal block for one backtest.
+
+    `page_path` prints the `file://` path -- the report as it exists on
+    this machine. `web_url` prints the HTTP URL the same file is reachable
+    at through a running `rtb.api`, which is the one an operator can
+    actually send to someone else. Both are shown when both are known: a
+    `file://` link is useless off this host, and an HTTP link is useless
+    with no server up.
+    """
     summary = analysis.summary
     integrity = analysis.integrity
     extremes = analysis.extremes
@@ -271,11 +284,14 @@ def format_measurement(analysis: BacktestAnalysis, *, page_path: Path | str | No
 
     lines.extend(_integrity_lines(integrity, len(analysis.trades)))
 
-    if page_path is not None:
+    if page_path is not None or web_url is not None:
         lines.append("")
         lines.append(_rule(_label("cli_web_report")))
-        lines.append(f"  {format_report_link(page_path)}")
-        lines.extend(_wrap(_label("cli_publish_hint"), indent=2))
+        if web_url is not None:
+            lines.append(f"  {_label('cli_web_link')}")
+            lines.append(f"    {web_url}")
+        if page_path is not None:
+            lines.append(f"  {format_report_link(page_path)}")
 
     lines.append("")
     return "\n".join(lines)
@@ -457,7 +473,10 @@ def _wrap(text: str, *, indent: int) -> list[str]:
 
 
 def format_grid_measurement(
-    summary: GridSummary, *, page_path: Path | str | None = None
+    summary: GridSummary,
+    *,
+    page_path: Path | str | None = None,
+    web_url: str | None = None,
 ) -> str:
     """The operator's terminal block for a whole structure of backtests."""
     lines: list[str] = []
@@ -520,10 +539,14 @@ def format_grid_measurement(
             f"  {_number(point.score, 4)}"
         )
 
-    if page_path is not None:
+    if page_path is not None or web_url is not None:
         lines.append("")
         lines.append(_rule(_label("cli_web_report")))
-        lines.append(f"  {format_report_link(page_path)}")
+        if web_url is not None:
+            lines.append(f"  {_label('cli_web_link')}")
+            lines.append(f"    {web_url}")
+        if page_path is not None:
+            lines.append(f"  {format_report_link(page_path)}")
 
     lines.append("")
     return "\n".join(lines)

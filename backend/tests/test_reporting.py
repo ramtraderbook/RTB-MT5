@@ -51,6 +51,7 @@ from rtb.reporting.integrity import (
     UNAVAILABLE_TOO_FEW_TRADES,
 )
 from rtb.reporting.models import GridPoint, GridSummary
+from rtb.reporting.sink import scan_reports
 from rtb.reporting.trades import build_balance_curve
 from rtb.tester.report import BacktestMetrics, BacktestReport, TesterDeal
 
@@ -839,6 +840,92 @@ class TestSlotTokensCannotBeInjected:
         rendered = inject_assets(document, css="body{}", js="var a=1;", payload="{}")
         assert "body{}" in rendered and "var a=1;" in rendered
         assert CSS_SLOT not in rendered
+
+
+class TestReportIndexAndWebLink:
+    """The index page and the shareable http link.
+
+    A report is an archival artefact and reaches no network; the INDEX is
+    a view of a directory and must be refreshable. That asymmetry is
+    deliberate and is asserted here rather than left to the docstring.
+    """
+
+    def _writer(self, tmp_path: Path, **kwargs) -> ReportWriter:
+        return ReportWriter(root=tmp_path, clock=lambda: CLOCK, **kwargs)
+
+    def _report(self):
+        return _report(_round_trip(1, profit=5.0, entry_day=2, exit_day=4), trades=1, net=5.0)
+
+    def test_the_index_is_rebuilt_after_every_emission(self, tmp_path: Path) -> None:
+        writer = self._writer(tmp_path)
+        assert not (tmp_path / "index.html").exists()
+        writer.emit_backtest(self._report(), IDENTITY)
+        index = (tmp_path / "index.html").read_text(encoding="utf-8")
+        assert "cand-001" in index
+
+    def test_the_index_reflects_a_deleted_report(self, tmp_path: Path) -> None:
+        # Regenerated from the directory, never accumulated: a report
+        # removed by hand must disappear rather than be claimed forever.
+        writer = ReportWriter(root=tmp_path, clock=lambda: CLOCK)
+        outcome = writer.emit_backtest(self._report(), IDENTITY)
+        outcome.page_path.unlink()
+        writer.emit_backtest(
+            self._report(), RunIdentity(candidate_id="other", stage="smoke")
+        )
+        index = (tmp_path / "index.html").read_text(encoding="utf-8")
+        assert "other" in index
+        assert outcome.page_path.name not in index
+
+    def test_scan_reports_reads_a_missing_root_as_empty(self, tmp_path: Path) -> None:
+        assert scan_reports(tmp_path / "never-created") == ()
+
+    def test_scan_reports_never_creates_the_root(self, tmp_path: Path) -> None:
+        root = tmp_path / "never-created"
+        scan_reports(root)
+        assert not root.exists()
+
+    def test_no_web_link_without_a_base_url(self, tmp_path: Path) -> None:
+        outcome = self._writer(tmp_path).emit_backtest(self._report(), IDENTITY)
+        assert "http://" not in outcome.cli_text
+
+    def test_the_web_link_points_at_the_api_route(self, tmp_path: Path) -> None:
+        writer = self._writer(tmp_path, public_base_url="http://127.0.0.1:8000/")
+        outcome = writer.emit_backtest(self._report(), IDENTITY)
+        assert (
+            "http://127.0.0.1:8000/reports/cand-001/in-sample-20260803-120000.html"
+            in outcome.cli_text
+        )
+        # The file:// path stays too: one is useless off this host, the
+        # other is useless with no server up.
+        assert outcome.page_path.as_uri() in outcome.cli_text
+
+    def test_a_failed_index_rebuild_never_loses_the_report(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The report is already on disk when the index is rebuilt; losing
+        # the run's output over a listing would be the worse trade.
+        import rtb.reporting.sink as sink_module
+
+        monkeypatch.setattr(
+            sink_module, "render_index_page", lambda *a, **k: 1 / 0
+        )
+        outcome = self._writer(tmp_path).emit_backtest(self._report(), IDENTITY)
+        assert outcome.page_path.is_file()
+
+    def test_the_index_page_is_the_only_page_that_may_fetch(self) -> None:
+        from rtb.reporting.index_page import ReportEntry, render_index_page
+
+        index = render_index_page(
+            [ReportEntry("cand-001", "in-sample-20260803-120000.html",
+                         "in-sample", "2026-08-03 12:00:00", 1024,
+                         "cand-001/in-sample-20260803-120000.html")],
+            generated_at=CLOCK,
+            root_label="/tmp/reports",
+        )
+        assert "fetch(" in index
+        # ...and a REPORT still may not.
+        analysis = analyze_backtest_report(_report([], trades=0), IDENTITY)
+        assert "fetch(" not in render_backtest_page(analysis, generated_at=CLOCK)
 
 
 class TestGridBuilders:

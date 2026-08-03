@@ -101,6 +101,7 @@ from rtb.api.errors import TerminalModeRejectedError
 from rtb.api.routes.audits import router as audits_router
 from rtb.api.routes.campaigns import router as campaigns_router
 from rtb.api.routes.packages import router as packages_router
+from rtb.api.routes.reports import router as reports_router
 from rtb.audit.errors import ApprovedPackageNotFoundError
 from rtb.mt5client.account import AccountInfoUnavailableError
 from rtb.mt5client.connection import TerminalConnectFailedError, TerminalNotInstalledError
@@ -216,6 +217,7 @@ def create_app(settings: ApiSettings) -> FastAPI:
     app.include_router(campaigns_router)
     app.include_router(packages_router)
     app.include_router(audits_router)
+    app.include_router(reports_router)
 
     app.add_exception_handler(ApprovedPackageNotFoundError, _json_error_handler(404))
     app.add_exception_handler(TerminalModeRejectedError, _json_error_handler(403))

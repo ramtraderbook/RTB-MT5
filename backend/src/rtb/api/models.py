@@ -123,6 +123,30 @@ _FORBID_EXTRA = ConfigDict(extra="forbid")
 _JsonNumber = StrictInt | StrictFloat
 
 
+class ReportResponse(BaseModel):
+    """One generated operator report, as `GET /reports` lists it.
+
+    `url` is the API path this exact report is served at, composed by the
+    server rather than by the client: a client would have to reproduce
+    the route shape to build it, and a listing whose links are assembled
+    somewhere other than where the route is defined drifts the moment the
+    route changes.
+
+    `stage` and `generated_at` are `| None` because both are parsed out of
+    the FILENAME the writer minted. A file not carrying that shape --
+    copied in by hand, renamed -- is still listed and still servable; it
+    reports what could not be read as unknown rather than being hidden or
+    guessed at.
+    """
+
+    slug: str
+    name: str
+    stage: str | None
+    generated_at: str | None
+    size_bytes: int
+    url: str
+
+
 class CampaignResponse(BaseModel):
     id: int
     campaign_id: str

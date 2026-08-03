@@ -242,6 +242,45 @@ Terminals are isolated by MT5 data-path (`path` in the config); the
 registry does not require the path to exist on this machine to load
 (dev machines commonly lack some terminals installed).
 
+## Measurement is reported, not just gated
+
+The pipeline above is a gate machine: each stage reduces a backtest to
+PASS/FAIL so System A can decide unattended. That is correct, and it is
+also why an operator watching a run used to be handed verdicts and never
+numbers — the measurement was computed, consulted, and dropped.
+
+`rtb.reporting` closes that without touching the gates. It is a pure
+presentation layer hanging off an OPTIONAL injectable seam
+(`report_sink`), defaulting to `None`, wired at the points where a human
+expects a result: the research pipeline, the driver steps that run one
+complete backtest, and the MCP smoke/diagnostic adapters. A structure of
+backtests — an optimization grid, walk-forward folds, a sensitivity
+sweep — emits ONE aggregate page, never one per point, because a grid
+runs a backtest per point and a page per point would multiply run time
+to produce files nobody opens.
+
+Three outputs: the operator metric block for the terminal, a
+self-contained HTML report per run, and an index of every report
+generated. The reports are ARCHIVAL — everything inlined, no network,
+readable years later from a copied directory — which is why the
+presentation assets live as real files under `frontend/report/` and are
+inlined at generation time rather than linked.
+
+Serving them is `rtb.api`'s job (`GET /reports`), and it does so WITHOUT
+importing `rtb.reporting`: the API may not load `rtb.tester`, and the
+reporting package reaches it. The two share `rtb.reports_root`, a leaf
+importing nothing from `rtb`, which owns the directory location and the
+filename contract. That is the whole coupling, deliberately — the
+reports are static HTML on disk precisely so that serving them needs no
+knowledge of what produced them.
+
+The separation of measurement from decision (above) has a reporting
+corollary: a report states the VERDICT and the MEASUREMENT apart, and
+carries an integrity panel that says how far the numbers can be trusted.
+A run whose exit rule was disarmed for half the window still produces a
+well-formed metric table; the panel is what stops that from reading as a
+healthy result.
+
 ## Key guardrails (the safety invariant)
 
 **No trade/order-mutation tool is ever constructed for a `research` or

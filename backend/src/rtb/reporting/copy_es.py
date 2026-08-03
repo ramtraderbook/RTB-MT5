@@ -381,10 +381,6 @@ COPY: dict[str, object] = {
     "cli_gross_win_rate": "Aciertos sobre bruto",
     "cli_sides": "Largos / cortos",
     "cli_web_report": "Informe web",
-    "cli_publish_hint": (
-        "Publicalo con la herramienta Artifact de Claude Code para obtener el link "
-        "compartible; el programa no puede mintear una URL de claude.ai."
-    ),
     "cli_no_findings": (
         "Sin hallazgos. Los números de arriba miden lo que la estrategia declara."
     ),
@@ -416,6 +412,38 @@ COPY: dict[str, object] = {
     "cli_grid_pf": "PF",
     "cli_grid_ops": "ops",
     "cli_grid_score": "score",
+    # ---- report index --------------------------------------------------------
+    "index_eyebrow": "Informes generados · System A · RTB-MT5",
+    "index_title": "Informes de backtest",
+    "index_deck": (
+        "Todos los informes que el programa escribió, agrupados por candidato. "
+        "Cada uno es un archivo autocontenido: se abre sin servidor y sin red, "
+        "y sigue mostrando los mismos números dentro de un año."
+    ),
+    "index_root": "Directorio",
+    "index_foot_note": (
+        "Esta página es la única de la superficie de informes que consulta la red: "
+        "servida por rtb.api se refresca contra el directorio real; abierta desde "
+        "el disco muestra la instantánea del momento en que se escribió."
+    ),
+    "index_live": "lista en vivo",
+    "index_snapshot": "instantánea del momento de generación",
+    # {n}
+    "index_count_one": "{n} informe",
+    "index_count_many": "{n} informes",
+    "index_group_count": "{n} corrida(s)",
+    "index_empty": (
+        "Todavía no se generó ningún informe. Corré un backtest: el programa escribe "
+        "uno por cada etapa que mide una corrida completa."
+    ),
+    "index_col_stage": "Etapa",
+    "index_col_generated": "Generado",
+    "index_col_size": "Tamaño",
+    "index_size_unit": "kB",
+    "index_col_open": "Abrir",
+    "index_open": "ver informe",
+    # {url}
+    "cli_web_link": "Informe web (con rtb.api levantado):",
     "foot_candidate": "Candidato",
     "foot_design": "Diseño",
     "foot_stage": "Etapa",

@@ -62,6 +62,7 @@ from fastapi import Request
 
 from rtb.mt5client.connection import MT5API
 from rtb.registry.loader import TerminalRegistry, load_registry
+from rtb.reports_root import default_reports_root
 from rtb.storage.db import connect
 from rtb.storage.schema import latest_version
 
@@ -141,6 +142,21 @@ class ApiSettings:
     db_path: str | Path
     registry_path: str | Path
     mt5_api_factory: Callable[[], MT5API] = field(default=_default_mt5_api_factory)
+    reports_root: str | Path = field(default_factory=default_reports_root)
+    """Where `rtb.reporting` writes generated reports, for `GET /reports`.
+
+    Resolved from `rtb.reports_root` -- a leaf importing nothing from
+    `rtb` -- rather than from the reporting package, which reaches
+    `rtb.tester` and which this package may never load (`CLAUDE.md`,
+    package map). Serving those files needs no import of the code that
+    produces them, which is exactly why the reports are a directory of
+    static HTML rather than something rendered on demand.
+
+    Deliberately NOT covered by `validate_paths()`: a missing reports
+    directory is the normal state of an install where no backtest has run
+    yet, and refusing to start over it would make the API unusable on a
+    fresh checkout. `GET /reports` answers `[]` for it.
+    """
 
     def validate_paths(self) -> None:
         """Fail closed at STARTUP when `db_path` or `registry_path` is

@@ -108,7 +108,9 @@ any of the three below.
 python -m rtb.api --db research.db --init-db
 
 # 1. Web API (Phase 8a) -- System B's operator surface (POST /audits/run,
-#    POST /campaigns) and the React shell's backend. Loopback only.
+#    POST /campaigns), the React shell's backend, AND the generated backtest
+#    reports at GET /reports (+ /reports/index.html). Loopback only.
+#    --reports-root overrides where it reads them from; it never creates it.
 python -m rtb.api --db research.db --registry config/terminals.yaml --port 8000
 
 # 2. MCP stdio server -- the RTB-Flow authoring/verification surface a
@@ -123,6 +125,8 @@ python -m rtb.mcp --terminal-id research_01 --db research.db \
 
 # 3. System-A driver -- drives ONE minted candidate to a terminal outcome.
 #    --config is required on EVERY invocation, first drive or resume alike.
+#    Operator reports are written by default; --no-report opts out and
+#    --report-base-url sets the host the printed http link points at.
 python -m rtb.orchestrator --candidate-id <public-candidate-id> \
   --db research.db --registry config/terminals.yaml \
   --terminal-id research_01 --config pipeline.json --symbol EURUSD --period M15
@@ -157,6 +161,7 @@ DISJOINT from the bound campaign's out-of-sample period.
 | `portfolio` | skfolio portfolio selection (Phase 8d). |
 | `reporting` | The operator report: the CLI metric block, the self-contained HTML page for one backtest, and the ONE aggregate page for a whole structure of backtests. Imports `rtb.tester` + `rtb.analytics`, so **`rtb.api` may never import it** — serve the written file instead. |
 | `serialization.py` | Canonical-JSON leaf. It imports nothing from `rtb` — keep it that way; `rtb.api` may not load `rtb.tester`. |
+| `reports_root.py` | The second leaf, same rule. Owns WHERE reports live and the `<stage>-<date>-<time>.html` filename contract, shared by `rtb.reporting` (which writes them) and `rtb.api` (which serves them) — two packages that may not import each other. When each parsed that filename on its own they disagreed within a day. |
 
 The report's CSS/JS live in **`frontend/report/`**, not in Python string
 literals — one place for everything frontend, alongside the React shell.
@@ -761,16 +766,25 @@ decision-vs-trade cross-check and the rejected-order appendix — the two
 analyses that found the `[Market closed]` / disarmed-exit defect. Absent,
 both sections say so explicitly rather than being omitted.
 
-**Then publish the page, without being asked.** The program CANNOT mint a
-`claude.ai` URL — that is Claude Code's `Artifact` tool, which belongs to
-the harness, not to the library. There is no API to call; do not invent
-one and do not fabricate a link. The contract is two steps:
+**The report is served by this project, not by the harness.** The CLI
+block prints TWO links and both matter:
 
-1. the program writes the HTML and prints it as `file://…`;
-2. **you** publish that exact file with `Artifact` and give the operator
-   the link.
+- the `file://` path — the report as it exists on this machine. It opens
+  with no server and no network, and still shows the same numbers in a
+  year;
+- the `http://…/reports/<candidate>/<stage>-<stamp>.html` URL — the same
+  file through a running `python -m rtb.api`. That is the one an operator
+  can send to someone else, and `GET /reports/index.html` lists every
+  report generated so far, grouped by candidate.
 
-Do step 2 every time you generate a report, in the same reply.
+Relay both. Do NOT publish reports as Claude artifacts as a matter of
+course: the operator asked for a surface that belongs to this program,
+and the `Artifact` tool is the harness's, not the library's. Publish one
+only when the operator explicitly asks for a link they can open outside
+this machine without running the API.
+
+The program still cannot mint a `claude.ai` URL — there is no API to call
+for that. Do not invent one and never fabricate a link.
 
 ### A gate verdict and a measurement are separate facts
 

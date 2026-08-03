@@ -1746,6 +1746,89 @@ enumerations were each falsified by a case they had missed. This is the
 same defect class the RTB-Flow audit program recorded, reproduced twice
 inside one change.
 
+## The backtest report became a capability (2026-08-03)  ✅
+
+Commits `66ecebbf` (the package) and the `reports-web` follow-up.
+Packages `rtb.reporting` + `rtb.reports_root`, assets under
+`frontend/report/`, route `rtb.api.routes.reports`.
+
+**What it closes.** The metric-table section above codified WHAT to
+report; this makes the program produce it. After any backtest: the
+operator metric block plus a derived analysis in the CLI, and a
+self-contained HTML report on disk. A structure of backtests emits ONE
+aggregate page, never one per grid point.
+
+**The derived analysis is the point**, and each part came from a defect a
+verdict-only pipeline cannot see:
+
+- ORPHAN POSITIONS — a hold disproportionate to what the exit rule
+  permits, with attribution (days blocked, net explained, net without
+  them) and real-vs-nominal exposure. The threshold is DECLARED when the
+  caller knows the exit rule and otherwise `5x` the MEDIAN hold; below
+  ten trades it refuses to classify and says so, because "no orphans
+  found" and "orphans were never looked for" must never collapse.
+- DECISION RECONCILIATION — `SIGNAL_EVAL` entries against the report's
+  own trade count. This is the detector that found the disarmed exit
+  rule; both halves look healthy alone.
+- REJECTED ORDERS — the tester journal's `failed … [reason]` lines,
+  split by entry vs exit, since a rejected exit is worse.
+
+**Two arithmetic findings worth carrying.** The approved report this
+package reproduces compared a breakeven rate derived from NET payoff
+against a GROSS win rate — different bases; on net the gap is wider, not
+narrower, so `TradeExtremes` computes everything on net and carries the
+net hit rate explicitly. And every derived denominator originally used
+the campaign's IN-SAMPLE window for every stage: only the in-sample
+stage runs that window, so a six-month out-of-sample run reported its
+exposure an order of magnitude low. `RunIdentity.window_from/window_to`
+now carry the window the backtest actually ran.
+
+**Verified** against the approved EURUSD D1 report: fourteen figures
+matching to the cent, reproduced by an independent recomputation that
+does not import the package.
+
+### Serving the reports (`reports-web`)
+
+`GET /reports` lists them, `GET /reports/{slug}/{name}` serves one, and
+`GET /reports/index.html` serves a generated index grouped by candidate.
+The CLI prints the `http://` link next to the `file://` path.
+
+Two decisions worth keeping:
+
+- **`rtb.api` does not import `rtb.reporting`.** It may not load
+  `rtb.tester`, which the reporting package reaches. They share
+  `rtb.reports_root`, a leaf owning the directory location AND the
+  `<stage>-<date>-<time>.html` filename contract. That contract is
+  shared rather than duplicated because the first split disagreed with
+  itself immediately — one side read the stage of `smoke-20260803-133000`
+  as `smoke`, the other as `smoke-20260803`, and the operator saw the
+  wrong one.
+- **The index is the ONE page allowed to reach the network.** A report
+  is an archival artefact and must show the same numbers with no server
+  anywhere; an index is a view of a directory, and a view that cannot
+  refresh is wrong the moment the next report lands. Served over HTTP it
+  refreshes from `GET /reports`; opened from `file://` it falls back to
+  its embedded snapshot and labels itself as one.
+
+Path traversal is the real risk in a file-serving route. It has three
+COMPLEMENTARY gates -- not independent ones, and the distinction was a
+review finding: an allow-list segment pattern (the only gate that can see
+an encoding trick, because the others act on an already-assembled path),
+an `.html` suffix requirement (the only one bounding WHAT is served
+rather than where from), and a resolved-path containment check (the only
+one that can see a symlink, where the offending characters are in the
+filesystem rather than the request). The resolved path is what gets
+served, closing the window between validating one path and opening
+another.
+
+Two blind judges attacked it vector by vector -- encoded and
+double-encoded separators, backslashes, Windows device names, alternate
+data streams, 8.3 short names, UNC paths, junctions, a symlinked slug --
+and found no traversal. What they did find is that most HTTP-level
+probes prove nothing, because `httpx` normalises `..` client-side before
+the request is sent; the gates are therefore tested as functions, with
+the HTTP probes kept only as evidence that they are wired.
+
 ## Standing follow-ups (all phases)
 
 - The `compile`/`backtest`/`optimize` MCP tools are **decided, not
