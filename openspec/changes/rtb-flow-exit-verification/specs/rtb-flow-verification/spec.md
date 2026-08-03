@@ -29,12 +29,15 @@ later retry inside the same bar correctly emits `exit=0`.
 
 Consequences an author MUST work with rather than around:
 
-- An `expected_exit` assertion is an assertion about the RECORD. A
-  design that wants to claim "the rule released the position on this
-  bar" regardless of execution delay must either emit its record after
-  the bar's actions have settled, or narrow the example with an ordinary
-  (non-reserved) condition key of its own — `conditions` is free-form,
-  so no further reserved vocabulary is needed for this.
+- An `expected_exit` assertion is an assertion about the RECORD, and
+  an author MUST narrow the example until it claims only that. The
+  supported way is an ordinary (non-reserved) condition key of the
+  Expert's own — `conditions` is free-form, so no further reserved
+  vocabulary is needed. (An Expert may also choose to emit its record
+  only after the bar's actions have settled, which makes the two
+  readings coincide. That is an authoring option, NOT a requirement:
+  nothing observes where an Expert emits, so this specification does
+  not impose what it cannot check.)
 - A refutation arising from this timing is CORRECT, not a false
   positive: the design claimed something wider than the record supports.
 

@@ -357,6 +357,14 @@ class SignalEvalRecord:
     lot: float
     conditions: Mapping[str, float]
     exit_reported: bool | None = None
+    """Tri-state, and SCOPED TO THE RECORD rather than to the bar:
+    what had happened when the Expert wrote this line, never what the
+    bar settled into. `False` means "no release had occurred yet at
+    that moment". See `_parse_optional_exit` for why the two readings
+    differ for any design whose actions span the bar, and for the
+    author-facing remedy. Stated here as well as there because this
+    field, not the private parser, is the surface `rtb.flow.semantics`
+    and `rtb.flow.verification` actually consume."""
     """Optional reserved `exit` key (change `rtb-flow-exit-verification`).
     Absent from the payload -> `None` (no claim either way -- absence is
     never evidence). Present `exit=0` -> `False`; present `exit=1` ->

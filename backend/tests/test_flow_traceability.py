@@ -40,6 +40,7 @@ from rtb.flow.semantics import (
 from rtb.flow.staticcheck import StaticCheckCode, StaticCheckReport, StaticFinding, StaticSeverity
 from rtb.flow.traceability import (
     _continuous_exposure_semantic_verdict,
+    _example_evidence,
     build_traceability_entries,
     write_traceability,
 )
@@ -594,3 +595,36 @@ class TestContinuousExposureRow:
         )
 
         assert verdict == "NOT_CHECKED"
+
+
+class TestEvidenceNamesTheClaimThatWasActuallyJudged:
+    """`_example_evidence`'s VERIFIED and REFUTED strings said "the
+    expected signal" whatever the example asserted, so an `expected_exit`
+    example that was verified or contradicted had the wrong claim named
+    in a durable `traceability.json`.
+
+    Same class of false statement in a persisted artifact that the
+    `EXIT_UNOBSERVED` branch beside them was added to stop, left in the
+    two branches next to it. It stopped being hypothetical when a real
+    EURUSD D1 design produced 12 exit contradictions."""
+
+    def test_a_refuted_exit_example_names_the_exit_claim(self) -> None:
+        evidence = _example_evidence(ExampleVerdict.REFUTED, (1, 2), declares_exit=True)
+
+        assert "expected_exit claim" in evidence
+        assert "expected signal" not in evidence
+
+    def test_a_verified_exit_example_names_the_exit_claim(self) -> None:
+        evidence = _example_evidence(ExampleVerdict.VERIFIED, (1, 2), declares_exit=True)
+
+        assert "expected_exit claim" in evidence
+        assert "expected signal" not in evidence
+
+    def test_a_signal_example_still_names_the_signal(self) -> None:
+        """The default must not drift: an ordinary long/short example
+        keeps its original wording, so this is additive rather than a
+        rename of every existing evidence string."""
+        for verdict in (ExampleVerdict.VERIFIED, ExampleVerdict.REFUTED):
+            evidence = _example_evidence(verdict, (1, 2))
+            assert "expected signal" in evidence, verdict
+            assert "expected_exit" not in evidence, verdict

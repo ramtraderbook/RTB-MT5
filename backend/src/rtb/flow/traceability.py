@@ -187,13 +187,23 @@ def _continuous_exposure_semantic_verdict(
     return "VERIFIED"
 
 
-def _example_evidence(verdict: ExampleVerdict, matched_ids: tuple[int, ...]) -> str:
+def _example_evidence(
+    verdict: ExampleVerdict, matched_ids: tuple[int, ...], *, declares_exit: bool = False
+) -> str:
+    """`declares_exit` names WHICH claim the VERIFIED/REFUTED strings
+    are about. Without it both read "the expected signal" even when
+    an `expected_exit` example was the one verified or contradicted --
+    the same class of false statement in a durable artifact that the
+    `EXIT_UNOBSERVED` branch below was added to stop, left in the two
+    branches beside it. Exit refutations are no longer hypothetical:
+    a real EURUSD D1 design produced 12 of them."""
     if verdict is ExampleVerdict.UNCHECKED:
         return "no acceptance evidence requested (prose-only example)"
     if verdict is ExampleVerdict.NOT_OBSERVED:
         return "0 matching bar(s) observed for this example's declared conditions"
     if verdict is ExampleVerdict.VERIFIED:
-        return f"{len(matched_ids)}/{len(matched_ids)} matching bar(s) verified the expected signal"
+        claim = "expected_exit claim" if declares_exit else "expected signal"
+        return f"{len(matched_ids)}/{len(matched_ids)} matching bar(s) verified the {claim}"
     if verdict is ExampleVerdict.EXIT_UNOBSERVED:
         # Bounded fix round, CRITICAL 1: this verdict means condition-
         # matching bars WERE observed (this is deliberately NOT
@@ -209,9 +219,10 @@ def _example_evidence(verdict: ExampleVerdict, matched_ids: tuple[int, ...]) -> 
             f"{len(matched_ids)} matching bar(s) observed; none of them reported an exit "
             "outcome, so the expected_exit claim is neither confirmed nor refuted"
         )
+    claim = "expected_exit claim" if declares_exit else "expected signal"
     return (
         f"{len(matched_ids)} matching bar(s) observed; at least one contradicted the "
-        "expected signal"
+        f"{claim}"
     )
 
 
@@ -339,7 +350,9 @@ def build_traceability_entries(
             TraceabilityEntry(
                 requirement=f"{example.given} -> {example.expect}",
                 code_ref=example.example_id,
-                evidence=_example_evidence(verdict, matched_ids),
+                evidence=_example_evidence(
+                    verdict, matched_ids, declares_exit=example.expected_exit is not None
+                ),
                 static_check_codes=None,
                 semantic_verdict=verdict.value,
                 verification_record_ids=matched_ids,
