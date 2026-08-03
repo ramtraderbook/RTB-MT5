@@ -162,6 +162,7 @@ class StaticCheckCode(StrEnum):
     TELEMETRY_FORGERY = "TELEMETRY_FORGERY"
     MALFORMED_INCLUDE_OPERAND = "MALFORMED_INCLUDE_OPERAND"
     JOURNAL_WRITE_BYPASS = "JOURNAL_WRITE_BYPASS"
+    TRADE_RESULT_UNCHECKED = "TRADE_RESULT_UNCHECKED"
 
 
 class StaticSeverity(StrEnum):
@@ -1339,6 +1340,42 @@ _INDICATOR_RELEASE_PATTERN = re.compile(r"\bIndicatorRelease\s*\(")
 # closing `)`/`;` end up landing. That regression risk is covered by an
 # explicit test (design.md § A2).
 _COPYBUFFER_CALL_PATTERN = re.compile(r"\bCopyBuffer\s*\(")
+
+# TRADE_RESULT_UNCHECKED -- the same "the return value IS the outcome"
+# contract `COPYBUFFER_UNCHECKED` enforces, applied to the four kernel
+# wrappers that actually mutate position state. This module already
+# owned the CONCEPT and applied it to exactly one function: the one
+# reporting how many bars were copied. The four below report whether an
+# order reached the server at all, and until this check existed nothing
+# stopped generated logic from discarding that answer.
+#
+# The failure mode is not hypothetical and not merely "an order was
+# missed". A generated Expert that mirrors an assumed outcome into its
+# own local state -- `Trade_CloseAllOwn(ctx); g_dir = 0;` -- desynchronises
+# that state from the position that is still open, and every later
+# decision reads the wrong one. Measured on a real EURUSD D1 run: three
+# positions survived their own exit rule that way, one for 767 days,
+# holding 46% of the backtest window and blocking every subsequent entry
+# under `max_positions = 1`. The kernel already WARNS about this in
+# prose (`TradeManagement.mqh`: "a truthy CTrade call return value alone
+# is NOT sufficient", "return value alone does not mean the order was
+# filled") -- a documented contract with no enforcement, which is
+# precisely the shape of defect this module exists to close.
+#
+# `Trade_ResultIsSuccess` is deliberately NOT in the set. It is a pure
+# predicate over a retcode: discarding it is dead code, not a state
+# desynchronisation, and folding it in here would make a
+# trade-integrity code fire for a readability problem.
+#
+# Spelled literally rather than fragment-assembled (contrast
+# `_TRADE_BYPASS_PATTERN` above): these are the kernel's SANCTIONED
+# wrappers, not forbidden call shapes, so an adjacent literal of the
+# name carries none of the risk the deny set's assembly exists to
+# avoid -- the allowlist messages in `_check_trade_bypass` already
+# spell all five.
+_TRADE_RESULT_CALL_PATTERN = re.compile(
+    r"\bTrade_(?:OpenLong|OpenShort|CloseOwn|CloseAllOwn)\s*\("
+)
 
 _SECRET_LITERAL_PATTERN = re.compile(
     r"(?i)\b\w*(?:password|token|api[_-]?key|secret)\w*\s*=\s*\"[^\"]*\""
@@ -2589,6 +2626,38 @@ def _check_copybuffer(code_view: str) -> list[StaticFinding]:
     ]
 
 
+def _check_trade_result_unchecked(code_view: str) -> list[StaticFinding]:
+    """Every position-mutating kernel wrapper call site is classified by
+    `_call_is_in_statement_position` -- the SAME shared predicate
+    `_check_copybuffer` and `_check_newbar_gate` use. A call in
+    statement position discards its return value, which for these four
+    is the only evidence the caller ever gets that the order actually
+    reached the server; see `_TRADE_RESULT_CALL_PATTERN`'s own comment
+    for why that discard is a state-desynchronisation defect rather than
+    a style one.
+
+    No overlap guard is needed against `_check_trade_bypass`: that check
+    fires on the FORBIDDEN CTrade-family call shapes, and these four
+    names are its sanctioned ALTERNATIVE -- the two sets are disjoint by
+    construction, so a single source construct can never trip both (the
+    `HANDLE_NOT_RELEASED`/`HANDLE_RELEASE_UNMATCHED` guard precedent
+    applies only where two codes can genuinely name one defect)."""
+    return [
+        StaticFinding(
+            code=StaticCheckCode.TRADE_RESULT_UNCHECKED,
+            severity=StaticSeverity.FAIL,
+            message=(
+                f"{match.group(0).rstrip('( \t')}() return value is unused "
+                "(statement-position call) -- it is the only signal that the "
+                "order reached the server"
+            ),
+            line=_line_of(code_view, match.start()),
+        )
+        for match in _TRADE_RESULT_CALL_PATTERN.finditer(code_view)
+        if _call_is_in_statement_position(code_view, match.start())
+    ]
+
+
 def _check_secret_literal(comment_free_view: str) -> list[StaticFinding]:
     return [
         StaticFinding(
@@ -3079,6 +3148,7 @@ def run_static_checks(source: str, design: StrategyDesign) -> StaticCheckReport:
     findings.extend(_check_newbar_gate(code_view, design))
     findings.extend(_check_handle_release(code_view))
     findings.extend(_check_copybuffer(code_view))
+    findings.extend(_check_trade_result_unchecked(code_view))
     findings.extend(_check_secret_literal(comment_free_view))
     findings.extend(_check_telemetry_forgery(code_view, comment_free_view))
     findings.extend(_check_journal_write_bypass(code_view))
