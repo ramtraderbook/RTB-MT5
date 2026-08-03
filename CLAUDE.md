@@ -543,24 +543,51 @@ are closed; the third is escalated, below.
   (a `tick` design emits many per bar), and sorted by `sequence` first —
   the one structural check where input order is load-bearing.
 
-**ESCALATED, not built: acceptance examples still cannot assert an
-EXIT.** `SignalSpec.exit_description` is prose nothing verifies, and
-`AcceptanceExample` can express only `expected_long_signal` /
-`expected_short_signal`. Closing that is NOT additive: it would have to
-supersede a landed requirement — `openspec/specs/flow-kernel-trade-surface/spec.md`,
-"Exit Signal Vocabulary Stays Unchanged (Non-Goal)" — which states as a
-**MUST NOT** that no exit-expectation field is added to
-`AcceptanceExample` and that `SignalDecision` stays `none|long|short`. It
-also needs something that does not exist today: **nothing anywhere pins
-whether `own_count` is the value BEFORE or AFTER a bar's close
-executes.** `Signal_Log` is a generic string emitter, so the emission
-point is whatever the generated Expert chose, per candidate. Inferring
-"a position closed on this bar" from `own_count` transitions is
-therefore UNSOUND on the current contract. The holding-period check
-above is unaffected — a 545-bar run is not sensitive to a one-bar
-boundary — but any exit-level assertion is. Pinning the emission point
-is a contract change with a generator-prompt consequence, and it needs
-its own change, not a fold-in.
+**The EXIT side is now verifiable — change `rtb-flow-exit-verification`,
+archived 2026-08-03.** This paragraph used to say the opposite and record
+it as escalated; it is built and on `main`.
+
+- **An OPTIONAL reserved `exit` key** on the SIGNAL_EVAL payload, in its
+  own `_OPTIONAL_SIGNAL_EVAL_KEYS` tuple — deliberately NOT in
+  `_RESERVED_SIGNAL_EVAL_KEYS`, which is the REQUIRED set and raises on
+  absence. The separation buys two things: every Expert emitted before
+  the change still parses, and an emitted `exit=1` is EXTRACTED rather
+  than falling through to the unknown-key path, where it would have
+  become a `conditions` float named `exit` and corrupted condition
+  matching in silence instead of failing.
+- **`AcceptanceExample.expected_exit`**, additive, plus
+  `ExampleVerdict.EXIT_UNOBSERVED` and the FAIL-severity
+  `EXIT_EXPECTATION_UNREFERENCED` static check. Fail-closed: a matching
+  bar whose `exit` is present and contradicts REFUTES; a matching bar
+  whose `exit` is ABSENT is evidence for neither side and can never
+  verify. The evidence floor narrows to exit-bearing bars INSIDE the one
+  predicate the mint gate and the generation loop share — a
+  mint-gate-only rule would reopen audit finding F8.
+- **Declared, never inferred**, and that is the whole design. Nothing
+  pins whether `own_count` is the value before or after a bar's close
+  executes (`Signal_Log` is a generic string emitter, so the emission
+  point is each Expert's own choice), so reading a close out of
+  `own_count` transitions is unsound. The trust model did not move:
+  `own_count`, `lot` and `signal` were already EA-self-reported, so a
+  self-reported `exit` is not a new assumption.
+- Only HALF the old non-goal was superseded. `SignalDecision` stays
+  `none|long|short` — the exit is a separate key, not a fourth decision
+  value — and that surviving half is now `docs/NON-GOALS.md` entry 7,
+  carrying the reversal condition it never had.
+
+**`exit` is scoped to the RECORD, not to the bar, and this HAS bitten.**
+It states what had happened when the Expert wrote the line, so `exit=0`
+means "no release had occurred YET at that moment", never "no release
+occurred on this bar". For any design whose actions span the bar — one
+that retries an order the broker refused, say — the two differ.
+Measured: an EURUSD D1 design whose close was refused at the session
+boundary and landed on a retry inside the same bar emitted `exit=0` on
+12 of 26 matching bars and was correctly REFUTED. The remedy is NOT to
+loosen the example until it passes, which turns the gate into theatre.
+It is to narrow the claim with an ORDINARY condition key the Expert
+emits itself (`conditions` is free-form — no reserved vocabulary needed).
+Measured again: narrowing on an `exit_blocked` key took the same example
+from 26 matching bars to exactly the 14 that complied, and it verified.
 
 **Residual that REMAINS, disclosed (not a defect, do not "fix" by
 inference).** "Misdeclaration buys nothing" holds only WITHIN the domain
