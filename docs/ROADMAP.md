@@ -511,7 +511,7 @@ models), 7 pages (campaigns list → campaign detail + candidates → candidate
 detail with the full 4-block robustness-evidence chain → approved packages
 → audit results per-package + global → a fail-closed audit-trigger form for
 `POST /audits/run`), with loading/error/empty states throughout. Consumes
-the backend via a MANDATORY Vite dev-proxy (`/api → 127.0.0.1:8000`,
+the backend via a MANDATORY Vite dev-proxy (`/api → 127.0.0.1:8010`,
 `changeOrigin:false` + `rewrite` stripping `/api` — the backend routers are
 unprefixed and there is no CORS). The client maps the full HTTP taxonomy
 (200 incl. a BLOCKED verdict as a valid result; 403/404/422/502/503; the

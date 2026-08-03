@@ -41,7 +41,7 @@ DEFAULT_API_PATH = "/reports"
 
 RELATIVE on purpose. The generator does not know -- and must not have to
 know -- which host or port the API will be served on, and a page that
-baked in `http://127.0.0.1:8000` would break the moment an operator
+baked in `http://127.0.0.1:8010` would break the moment an operator
 served it anywhere else.
 """
 

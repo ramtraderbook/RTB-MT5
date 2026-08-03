@@ -1111,13 +1111,16 @@ def _drive(argv: list[str] | None) -> tuple[dict[str, object], int]:
         )
 
 
-_DEFAULT_REPORT_BASE_URL = "http://127.0.0.1:8000"
+_DEFAULT_REPORT_BASE_URL = "http://127.0.0.1:8010"
 """Where `python -m rtb.api` listens by default.
 
-Loopback, matching the API's own `--port` default and its
-`TrustedHostMiddleware` allow-list. Composing this URL does not
-assume a server is up: the report is on disk either way, and the
-`file://` path is printed alongside it.
+Loopback, and it tracks `rtb.api.__main__.DEFAULT_PORT` -- see that
+constant for why the port is 8010 and not 8000. Kept as a literal rather
+than imported: `rtb.orchestrator` has no other reason to load the web
+API, and this URL is composed whether or not anything is listening.
+
+Composing it assumes no server is up. The report is on disk either way
+and the `file://` path is printed alongside it.
 """
 
 

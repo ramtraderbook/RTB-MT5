@@ -1,5 +1,5 @@
 """Loopback-only entrypoint for `rtb.api` (change `phase-8a-web-api`,
-PR2). `python -m rtb.api --db <path> --registry <path> [--port 8000]`
+PR2). `python -m rtb.api --db <path> --registry <path> [--port 8010]`
 starts a plain `uvicorn` server.
 
 `_LOOPBACK_HOST` is a hardcoded module constant, NOT a CLI flag (design
@@ -203,6 +203,27 @@ def _configure_logging() -> None:
     logging.basicConfig(level=logging.INFO)
 
 
+DEFAULT_PORT = 8010
+"""The port `rtb.api` listens on unless told otherwise.
+
+NOT 8000, and the difference is not arbitrary: on this operator's machine
+port 8000 belongs permanently to a DIFFERENT repository (RTB-Flow, an
+order-flow backend for Binance futures). Defaulting there meant
+`python -m rtb.api` collided with a program that is not this one -- and,
+worse, that every report link this project printed pointed at that other
+API, where it 404s. A wrong link is worse than no link, because it reads
+as a defect in the report rather than as a server on the wrong port.
+
+Three other places track this value and must move with it:
+`rtb.orchestrator.__main__._DEFAULT_REPORT_BASE_URL`, `rtb.mcp`'s
+`--report-base-url` default, and `frontend/vite.config.ts`'s dev-proxy
+target. The proxy in particular is load-bearing -- this repository's own
+React shell reaches the backend through it and through nothing else, so a
+port change made here and not there sends every request from that shell
+to whatever else happens to be listening.
+"""
+
+
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="python -m rtb.api")
     parser.add_argument("--db", required=True, help="Path to the SQLite database file.")
@@ -217,7 +238,10 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Path to config/terminals.yaml. Required unless --init-db is given.",
     )
     parser.add_argument(
-        "--port", type=int, default=8000, help="TCP port to listen on (default: 8000)."
+        "--port",
+        type=int,
+        default=DEFAULT_PORT,
+        help=f"TCP port to listen on (default: {DEFAULT_PORT}).",
     )
     parser.add_argument(
         "--reports-root",

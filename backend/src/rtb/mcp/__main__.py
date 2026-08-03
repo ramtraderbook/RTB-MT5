@@ -447,7 +447,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--registry", required=True, help="Path to config/terminals.yaml.")
     parser.add_argument(
         "--report-base-url",
-        default="http://127.0.0.1:8000",
+        default="http://127.0.0.1:8010",
         help=(
             "Base URL of a running `python -m rtb.api`, used to print each report's "
             "shareable http link next to its file:// path."

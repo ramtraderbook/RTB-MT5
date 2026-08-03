@@ -346,3 +346,46 @@ class TestIndexRoute:
         tmp_path.mkdir(parents=True, exist_ok=True)
         (tmp_path / "other.html").write_text("<p>other</p>", encoding="utf-8")
         assert _client(tmp_path).get("/reports/other.html").status_code == 404
+
+
+class TestTheDefaultPort:
+    """8000 is not available to this project, and that must stay pinned.
+
+    Port 8000 belongs permanently to a DIFFERENT repository on this
+    operator's machine. Defaulting there did two things, and the second
+    was the worse one: `python -m rtb.api` collided with a running
+    program that is not this one, and every report link this project
+    printed pointed at that other API, where it 404s. A wrong link reads
+    as a defect in the report rather than as a server on the wrong port.
+
+    Pinned rather than left to a comment because the value is duplicated
+    across four places by necessity -- the API root, the two composition
+    roots that compose report URLs, and the Vite dev-proxy that is the
+    ONLY way this repository's own React shell reaches the backend.
+    """
+
+    def test_the_api_does_not_default_to_port_8000(self) -> None:
+        from rtb.api.__main__ import DEFAULT_PORT, _parse_args
+
+        assert DEFAULT_PORT != 8000
+        assert _parse_args(["--db", "x", "--registry", "y"]).port == DEFAULT_PORT
+
+    def test_every_report_url_default_tracks_the_api_port(self) -> None:
+        # A base URL pointing at a port the API does not listen on is a
+        # link that 404s against whatever else is there -- the exact
+        # failure this default exists to avoid.
+        from rtb.api.__main__ import DEFAULT_PORT
+        from rtb.orchestrator.__main__ import _DEFAULT_REPORT_BASE_URL
+
+        assert _DEFAULT_REPORT_BASE_URL.endswith(f":{DEFAULT_PORT}")
+
+    def test_the_vite_dev_proxy_tracks_the_api_port(self) -> None:
+        # The shell reaches the backend through this proxy and through
+        # nothing else, so a port moved here and not there sends every
+        # request to whatever happens to be listening instead.
+        from rtb.api.__main__ import DEFAULT_PORT
+
+        config = (
+            Path(__file__).resolve().parents[2] / "frontend" / "vite.config.ts"
+        ).read_text(encoding="utf-8")
+        assert f"127.0.0.1:{DEFAULT_PORT}" in config

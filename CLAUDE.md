@@ -110,8 +110,11 @@ python -m rtb.api --db research.db --init-db
 # 1. Web API (Phase 8a) -- System B's operator surface (POST /audits/run,
 #    POST /campaigns), the React shell's backend, AND the generated backtest
 #    reports at GET /reports (+ /reports/index.html). Loopback only.
+#    8010 is the DEFAULT and is deliberate: port 8000 belongs permanently
+#    to a DIFFERENT repository on this machine. frontend/vite.config.ts
+#    proxies to the same port -- move both or neither.
 #    --reports-root overrides where it reads them from; it never creates it.
-python -m rtb.api --db research.db --registry config/terminals.yaml --port 8000
+python -m rtb.api --db research.db --registry config/terminals.yaml --port 8010
 
 # 2. MCP stdio server -- the RTB-Flow authoring/verification surface a
 #    research-mode client (Claude Code) drives. --terminal-id/--db/--registry
