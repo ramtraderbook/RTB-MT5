@@ -14,6 +14,13 @@ of its own and never touches `sqlite3` directly.
   long/short bias, monthly breakdown) over one backtest run's deals.
 - `models.py`: frozen, JSON-serializable dataclasses (`Trade`,
   `PairingResult`, `MonthlyMetrics`, `DealAnalytics`) shared by both.
+- `performance.py`: `summarize_performance()` -- the operator-facing
+  metric table required after every backtest (`CLAUDE.md`, "Operator
+  protocol"), including the two metrics that existed nowhere before it,
+  `return_to_max_drawdown()` and `max_stagnation_days()`. Takes plain
+  primitives rather than a model, so it serves both a freshly parsed
+  tester report and persisted deals without `rtb.analytics` importing
+  `rtb.tester`.
 - `baseline.py` (PR4): `compare_to_baseline()` -- per-metric raw +
   percentage deviation between two `DealAnalytics`, NO pass/fail
   threshold (Phase 7 audit-policy scope); `compare_run_to_active_baseline()`
@@ -36,6 +43,12 @@ from rtb.analytics.deals import compute_deal_analytics
 from rtb.analytics.errors import AnalyticsError, NoActiveBaselineError
 from rtb.analytics.models import DealAnalytics, MonthlyMetrics, PairingResult, Trade
 from rtb.analytics.pairing import pair_deals
+from rtb.analytics.performance import (
+    PerformanceSummary,
+    max_stagnation_days,
+    return_to_max_drawdown,
+    summarize_performance,
+)
 
 __all__ = [
     "AnalyticsError",
@@ -45,9 +58,13 @@ __all__ = [
     "MonthlyMetrics",
     "NoActiveBaselineError",
     "PairingResult",
+    "PerformanceSummary",
     "Trade",
     "compare_run_to_active_baseline",
     "compare_to_baseline",
     "compute_deal_analytics",
+    "max_stagnation_days",
     "pair_deals",
+    "return_to_max_drawdown",
+    "summarize_performance",
 ]

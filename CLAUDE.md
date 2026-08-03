@@ -540,6 +540,127 @@ re-derived:
   simultaneously-opposing positions, because this codebase structurally
   has no trade capability and never will.
 
+## Operator protocol — driving a strategy end to end
+
+This section governs HOW a session drives work for the operator, not what
+the code does. It is binding on any Claude Code session in this
+repository.
+
+### Default: run the whole pipeline, stop only at a real decision
+
+Given a strategy idea, drive it as far as it will go without asking:
+campaign creation, design registration, source authoring, compile,
+static checks, smoke, semantic verification, and minting — the whole
+RTB-Flow front, up to a candidate sitting at `GENERATED`. Do not narrate
+a plan and wait for approval on steps that have an obvious correct
+answer.
+
+Stop and ask ONLY when the next action is genuinely the operator's call:
+
+- **A write-once, unamendable pin.** Chiefly the campaign robustness
+  config (`campaign_robustness_configs`), which fixes the optimization
+  axes for that campaign forever — recovery is a NEW campaign and nothing
+  else (`docs/NON-GOALS.md` entry 6).
+- **Changing the operator's own declared logic.** Tuning an undeclared
+  parameter is the session's job; altering a rule the operator stated
+  (an entry threshold, a stop distance, a filter they named) is not.
+- **Spending the campaign's single out-of-sample look.** Write-once, and
+  the whole campaign contract rests on it.
+
+**The third stop is a hard boundary on `python -m rtb.orchestrator`, not
+a checkpoint inside it.** `run_candidate_pipeline()` walks the candidate
+state machine in ONE loop, and the real order is `BACKTESTED` →
+`OPTIMIZED` → **`OUT_OF_SAMPLE_PASSED`** → `WALK_FORWARD_PASSED` →
+`SENSITIVITY_PASSED` → `MONTE_CARLO_PASSED` → `APPROVED_FOR_DEMO`
+(`rtb.campaign.states.CandidateState`). The out-of-sample look sits
+THIRD, before every robustness stage — `_step_optimized()` dispatches the
+one locked-OOS backtest and calls `record_oos_result()`, the sole
+sanctioned writer of that write-once row, with no pause and no opt-in.
+The entry state does NOT protect you, and getting this backwards is how
+the look gets spent by accident. `run_candidate_pipeline()` returns only
+on `CANDIDATE_REJECTED`, on `APPROVED_FOR_DEMO`, or on an inconclusive
+stop — every other state falls through to the next iteration. So an
+invocation entering at `GENERATED`, `COMPILED`, `SMOKE_TEST_PASSED` or
+`BACKTESTED` (all of them `_ENTRY_STATES`) walks straight through
+`_step_optimized()` in that same call and spends the look. The rule is
+therefore about the candidate's state, not the entry point: **any
+invocation on a candidate not yet past `OUT_OF_SAMPLE_PASSED` will spend
+it.** Past that state it will not, because a completed write-once step is
+never re-executed.
+
+Ask BEFORE any such invocation. There is no way to ask during one, and
+"run the robustness stages but not the OOS" is not a reachable request —
+the OOS runs first.
+
+Everything else — filling in an under-specified parameter, choosing a
+warmup window, fitting a grid under its ceiling — is decided in-session
+and reported, not asked.
+
+If the operator instead asks for a specific ordering ("build the EA
+first, then backtest, show me the results, then continue"), honour that
+ordering exactly: run to the named checkpoint, present the metrics table
+below, and only then resume the remaining stages.
+
+### Every backtest reports its numbers, unprompted
+
+**Never report a gate verdict without the measurement behind it.** After
+ANY backtest — smoke, diagnostic, optimization grid point, walk-forward
+fold — present this table in the same reply, without being asked:
+
+| Field | Source |
+|---|---|
+| Net profit | `BacktestMetrics.total_net_profit` |
+| Profit factor | `BacktestMetrics.profit_factor` |
+| **Return / max drawdown** | `return_to_max_drawdown()` |
+| Trade count (and deal count — they differ) | `total_trades` / `total_deals` |
+| Max drawdown, absolute and percent | `BacktestMetrics.max_drawdown*` |
+| **Stagnation — longest days without a new BALANCE high** | `max_stagnation_days()` |
+| Mathematical expectation | `BacktestMetrics.expected_payoff` |
+| Win rate | derived from closing deals |
+| Average win / average loss | derived from closing deals |
+| Final balance | last deal's `balance` |
+| Date range actually traded | first/last TRADE deal time |
+
+**Do not hand-compute any of these.** `rtb.analytics.summarize_performance()`
+returns the whole table as one `PerformanceSummary`; the two bold rows
+are its `return_to_max_drawdown` and `max_stagnation_days` fields, and it
+owns the degenerate cases (a zero drawdown is `None`, never `inf`; a
+negative drawdown or an out-of-order series is refused, never silently
+used). An ad-hoc recomputation bypasses those guards and drifts between
+runs.
+
+Two labels mean exactly what they say, because both have already been
+got wrong here. **Stagnation is measured on the BALANCE curve**, the only
+running level a tester report's deal rows carry — a strategy holding a
+losing open position through a flat stretch will show LESS stagnation
+than its true equity curve would justify. And the **traded** range comes
+from real trade timestamps (`trade_times`), never from the balance
+series' endpoints: an MT5 deal series opens with a `type='balance'`
+deposit row at the test start, so using it would report the deposit date
+as the first trade. `PerformanceSummary` reports the balance-series
+range separately, under its own name.
+
+Why this is mandatory rather than courteous: the pipeline is a GATE
+MACHINE built for unattended operation, so every stage reduces a full
+measurement to PASS/FAIL and discards the rest — `make_real_smoke_fn`
+parses a complete `BacktestReport` and keeps only `total_trades`, and
+`SmokeReport` carries three fields. That is correct for System A, which
+decides without a human. It means a session relaying pipeline output
+verbatim reports verdicts and never numbers. To recover the metrics,
+wrap `rtb.flow.adapters.parse_report` at the seam and keep the report.
+
+### A gate verdict and a measurement are separate facts
+
+State them separately. A stage can fail its gate on healthy numbers, or
+pass it on terrible ones. And note the envelope trap, which has already
+caused one fabricated report: **every MCP tool payload carries `ok`, and
+for a verdict-reporting tool `ok: true` means the TOOL RAN, not that the
+gate passed.** `run_smoke` returns `{"ok": true, "status": "ok",
+"passed": false, ...}` for a failing smoke. Branch on the named verdict
+field (`passed`, `outcome`, `verdict`), never on `ok` or `status`, and
+print the whole payload rather than a chosen subset — a summary printer
+showing only preselected fields is how a misread survives.
+
 ## The production path (System A, end to end) — traps
 
 The `IDEA -> APPROVED_FOR_DEMO` path was walked end to end for the first
