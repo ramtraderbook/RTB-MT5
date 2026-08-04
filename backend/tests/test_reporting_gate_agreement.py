@@ -1,0 +1,440 @@
+"""The panels must AGREE with the gates. Checked, not asserted in prose.
+
+`rtb.reporting.criteria`'s module docstring has always said the page and
+the gate may never disagree. That was an aspiration and it was wrong
+within one review round: two blind judges independently found that all
+THREE panels restated their gate from memory and all three restatements
+were wrong.
+
+- walk-forward omitted the fixed `total_net_profit > 0` term, so folds
+  netting `[+10, +10, +10, -40]` rendered a green `cumple 3/3` for a run
+  the gate rejected;
+- sensitivity omitted the fixed `baseline_net_profit > 0` term (same
+  false PASS) AND scored the worst single point against a band the gate
+  applies to a FRACTION of points (a false FAIL, in the other direction);
+- Monte Carlo compared the real drawdown against `dd_p95` while
+  `default_monte_carlo_criterion` -- the one the driver installs, by
+  passing no `criterion=` at all -- compares against `dd_p90`. On the
+  reference numbers the page printed `cumple` with a +25.90 margin
+  directly beneath a headline correctly reading "supera el p90".
+
+Correcting three thresholds would leave the same restatement, one round
+younger. So this module runs the REAL gate criterion and the panel over
+the SAME result and asserts they reach the same verdict -- including on
+both sides of every boundary, which is where a restatement drifts first.
+
+## What "the panel's verdict" means here
+
+The pages compute it as `RTBCriteria.tally()`: judged = criteria with a
+non-None `passed`, and the stage is clean when every judged one passed.
+`_panel_verdict()` below is that same rule in Python. If the JS and this
+diverge the page lies again, which is why `test_the_tally_rule_matches_
+the_page` pins the JS source against it.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+
+import pytest
+
+from rtb.campaign.montecarlo_gate import default_monte_carlo_criterion
+from rtb.campaign.sensitivity_gate import sensitivity_criterion_from_config
+from rtb.campaign.walk_forward_gate import walk_forward_criterion_from_config
+from rtb.reporting.models import RunIdentity
+from rtb.reporting.robustness import (
+    monte_carlo_view,
+    sensitivity_view,
+    walk_forward_view,
+)
+from rtb.robustness.config import MonteCarloConfig
+from rtb.robustness.models import MonteCarloResult
+from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
+from rtb.sensitivity.models import (
+    GridPoint,
+    GridPointResult,
+    build_sensitivity_result,
+)
+from rtb.walkforward.config import WalkForwardConfig
+from rtb.walkforward.models import FoldResult, FoldWindow, build_walk_forward_result
+
+IDENTITY = RunIdentity(symbol="EURUSD", period="D1", candidate_id="cand-001")
+
+
+def _panel_verdict(view: object) -> bool:
+    """The page's own rule, in Python.
+
+    `frontend/report/shared/criteria.js`: a criterion counts as JUDGED
+    when `passed` is not null, and the stage reads clean when there is at
+    least one judged criterion and every one of them passed.
+    """
+    judged = [c for c in view.criteria if c.passed is not None]
+    return bool(judged) and all(c.passed for c in judged)
+
+
+# --------------------------------------------------------------------------
+# walk-forward
+# --------------------------------------------------------------------------
+
+
+def _fold(index: int, net: float, trades: int = 30) -> FoldResult:
+    return FoldResult(
+        index=index,
+        from_date=f"{2018 + index}-01-01",
+        to_date=f"{2018 + index}-12-31",
+        net_profit=net,
+        profit_factor=1.2,
+        expected_payoff=net / max(trades, 1),
+        total_trades=trades,
+        max_drawdown=100.0,
+        max_drawdown_percent=1.0,
+    )
+
+
+def _walk_forward(nets: list[float]):
+    results = tuple(_fold(i + 1, net) for i, net in enumerate(nets))
+    windows = tuple(
+        FoldWindow(index=r.index, from_date=r.from_date, to_date=r.to_date) for r in results
+    )
+    return build_walk_forward_result(windows, results)
+
+
+WALK_FORWARD_CASES = [
+    pytest.param([40.0, 50.0, 60.0, -10.0, 30.0], id="healthy"),
+    # THE ONE THE OMISSION LET THROUGH. Profitable fraction 0.75 and
+    # concentration 0.33 both clear comfortably; the total is -10.
+    pytest.param([10.0, 10.0, 10.0, -40.0], id="clears-both-but-loses-money"),
+    pytest.param([10.0, 10.0, 10.0, -30.0], id="nets-exactly-zero"),
+    pytest.param([-80.0, -10.0, -10.0], id="every-fold-loses"),
+    pytest.param([200.0, 5.0, 5.0, 5.0, 5.0], id="one-fold-carries-it"),
+    pytest.param([1.0, 1.0, 1.0, -1.0, -1.0], id="fraction-exactly-at-the-floor"),
+    # CONCENTRATION EXACTLY AT THE 0.65 CEILING: 65 / (65+35) = 0.65.
+    # Without this case, setting `strict=True` on `wf_c_profit_share` --
+    # the exact error class this module exists to catch -- leaves the
+    # whole suite green. The prose claimed "both sides of every boundary"
+    # before this case existed, which was an overclaim about the guard.
+    pytest.param([65.0, 20.0, 15.0], id="concentration-exactly-at-the-ceiling"),
+    pytest.param([66.0, 20.0, 14.0], id="concentration-just-past-the-ceiling"),
+    pytest.param([100.0], id="single-fold"),
+]
+
+
+class TestWalkForwardAgrees:
+    @pytest.mark.parametrize("nets", WALK_FORWARD_CASES)
+    def test_the_panel_reaches_the_gates_verdict(self, nets):
+        config = WalkForwardConfig()
+        result = _walk_forward(nets)
+        gate = walk_forward_criterion_from_config(config)(result)
+        panel = _panel_verdict(walk_forward_view(result, config, IDENTITY))
+        assert panel is gate
+
+    def test_the_concentration_kpi_is_the_gates_own_statistic(self):
+        """The KPI naming the fold and the criterion scoring it must be
+        the SAME NUMBER. They were not: one divided by the gross profit
+        and the other by the absolute total, so the reference fold set
+        put 170,5 % in the KPI beside 72,7 % in the criteria row."""
+        result = _walk_forward([42.1, -88.4, 112.0])
+        view = walk_forward_view(result, WalkForwardConfig(), IDENTITY)
+        assert view.concentration_fold is not None
+        assert view.concentration_fold.share_of_total == pytest.approx(
+            result.max_fold_profit_share
+        )
+        assert view.concentration_fold.index == 3
+
+    def test_a_losing_fold_has_no_share_of_the_profit(self):
+        view = walk_forward_view(_walk_forward([42.1, -88.4, 112.0]), WalkForwardConfig(), IDENTITY)
+        assert view.folds[1].share_of_total is None
+
+    def test_an_all_losing_run_names_no_largest_contributor(self):
+        """The inversion the old signed denominator carried: shares
+        `[-0.80, -0.10, -0.10]` made a signed `max()` name the fold that
+        lost the LEAST as the largest contributor."""
+        result = _walk_forward([-80.0, -10.0, -10.0])
+        view = walk_forward_view(result, WalkForwardConfig(), IDENTITY)
+        assert view.concentration_fold is None
+        assert all(fold.share_of_total is None for fold in view.folds)
+
+
+# --------------------------------------------------------------------------
+# sensitivity
+# --------------------------------------------------------------------------
+
+SENSITIVITY_CONFIG = SensitivityConfig(
+    perturbations=(ParameterPerturbation(name="period", step=1.0, n_steps=2),)
+)
+
+
+def _sensitivity(baseline: float, neighbours: list[float]):
+    points = [GridPoint(index=0, param_name=None, offset=0, params={"period": 14})]
+    results = [
+        GridPointResult(
+            index=0,
+            param_name=None,
+            offset=0,
+            net_profit=baseline,
+            profit_factor=1.3,
+            expected_payoff=baseline / 40.0,
+            total_trades=40,
+            max_drawdown=180.0,
+            max_drawdown_percent=1.8,
+        )
+    ]
+    for position, net in enumerate(neighbours, start=1):
+        offset = position if position % 2 else -position
+        points.append(
+            GridPoint(
+                index=position, param_name="period", offset=offset, params={"period": 14 + offset}
+            )
+        )
+        results.append(
+            GridPointResult(
+                index=position,
+                param_name="period",
+                offset=offset,
+                net_profit=net,
+                profit_factor=1.1,
+                expected_payoff=net / 40.0,
+                total_trades=40,
+                max_drawdown=200.0,
+                max_drawdown_percent=2.0,
+            )
+        )
+    return build_sensitivity_result(
+        base_params={"period": 14},
+        grid_points=tuple(points),
+        point_results=tuple(results),
+        max_neighbor_profit_degradation=SENSITIVITY_CONFIG.max_neighbor_profit_degradation,
+    )
+
+
+SENSITIVITY_CASES = [
+    pytest.param(155.3, [140.0, 150.0, 160.0, 145.0], id="healthy"),
+    # THE FALSE PASS: a losing baseline makes every degradation None, so
+    # the panel used to score a clean sweep on a rejected candidate.
+    pytest.param(-50.0, [30.0, 30.0, 30.0, 30.0], id="baseline-loses-money"),
+    pytest.param(0.0, [30.0, 30.0, 30.0, 30.0], id="baseline-exactly-zero"),
+    # THE FALSE FAIL: one point far outside the band, but the FRACTION
+    # inside it still clears, which is what the gate scores.
+    pytest.param(100.0, [95.0, 95.0, 95.0, 95.0, 95.0, 95.0, 95.0, 95.0, 95.0, 5.0],
+                 id="one-bad-point-fraction-still-clears"),
+    pytest.param(100.0, [10.0, 10.0, 10.0, 10.0], id="collapses-off-the-peak"),
+    pytest.param(100.0, [200.0, 190.0, 180.0, 170.0], id="neighbours-all-beat-the-centre"),
+    # ROBUST FRACTION EXACTLY AT THE 0.70 FLOOR: 7 of 10 inside the band.
+    # Same reason as the walk-forward ceiling case above.
+    pytest.param(100.0, [95.0] * 7 + [5.0] * 3, id="fraction-exactly-at-the-floor"),
+    pytest.param(100.0, [95.0] * 6 + [5.0] * 4, id="fraction-just-under-the-floor"),
+]
+
+
+class TestSensitivityAgrees:
+    @pytest.mark.parametrize("baseline,neighbours", [p.values for p in SENSITIVITY_CASES],
+                             ids=[p.id for p in SENSITIVITY_CASES])
+    def test_the_panel_reaches_the_gates_verdict(self, baseline, neighbours):
+        result = _sensitivity(baseline, neighbours)
+        gate = sensitivity_criterion_from_config(SENSITIVITY_CONFIG)(result)
+        panel = _panel_verdict(sensitivity_view(result, SENSITIVITY_CONFIG, IDENTITY))
+        assert panel is gate
+
+    def test_the_worst_point_is_shown_but_never_scored(self):
+        """It stays on the page -- it is a real and useful number -- and
+        it carries no threshold, because the gate does not apply the
+        degradation band to it."""
+        result = _sensitivity(100.0, [95.0] * 9 + [5.0])
+        view = sensitivity_view(result, SENSITIVITY_CONFIG, IDENTITY)
+        worst = next(c for c in view.criteria if c.key == "sn_c_degradation")
+        assert worst.measured == pytest.approx(0.95)
+        assert worst.threshold is None
+        assert worst.passed is None
+
+
+# --------------------------------------------------------------------------
+# monte carlo
+# --------------------------------------------------------------------------
+
+
+def _monte_carlo(*, dd_p90: float, dd_p95: float, ruin: float = 0.0) -> MonteCarloResult:
+    return MonteCarloResult(
+        n_simulations=1000,
+        seed=8134729,
+        methods=("cost", "reorder"),
+        starting_balance=10000.0,
+        dd_p50=142.0,
+        dd_p80=196.0,
+        dd_p90=dd_p90,
+        dd_p95=dd_p95,
+        profit_p10=-58.0,
+        profit_p50=151.0,
+        profit_p90=372.0,
+        losing_streak_p50=5.0,
+        losing_streak_p90=8.0,
+        losing_streak_max=13,
+        risk_of_ruin=ruin,
+        expectancy_ci_low=-0.09,
+        expectancy_ci_mid=1.16,
+        expectancy_ci_high=2.41,
+        prob_end_negative=0.21,
+    )
+
+
+MONTE_CARLO_CASES = [
+    pytest.param(150.0, 0.0, id="comfortably-inside"),
+    # THE ONE THE p95 RESTATEMENT GOT WRONG: between p90 and p95.
+    pytest.param(215.10, 0.0, id="between-p90-and-p95"),
+    pytest.param(208.0, 0.0, id="exactly-on-p90"),
+    pytest.param(260.0, 0.0, id="past-p95"),
+    # A ruin ceiling breach the INSTALLED criterion does not evaluate.
+    pytest.param(150.0, 0.30, id="ruin-breach-that-the-gate-ignores"),
+]
+
+
+class TestMonteCarloAgrees:
+    @pytest.mark.parametrize("real_dd,ruin", [p.values for p in MONTE_CARLO_CASES],
+                             ids=[p.id for p in MONTE_CARLO_CASES])
+    def test_the_panel_reaches_the_gates_verdict(self, real_dd, ruin):
+        result = _monte_carlo(dd_p90=208.0, dd_p95=241.0, ruin=ruin)
+        gate = default_monte_carlo_criterion(result, real_dd)
+        panel = _panel_verdict(
+            monte_carlo_view(
+                result, MonteCarloConfig(), IDENTITY, real_max_drawdown=real_dd
+            )
+        )
+        assert panel is gate
+
+    def test_the_drawdown_row_names_p90_and_compares_against_it(self):
+        result = _monte_carlo(dd_p90=208.0, dd_p95=241.0)
+        view = monte_carlo_view(
+            result, MonteCarloConfig(), IDENTITY, real_max_drawdown=215.10
+        )
+        row = next(c for c in view.criteria if c.key == "mc_c_real_vs_p90")
+        assert row.threshold == pytest.approx(208.0)
+        assert row.passed is False
+        assert not any(c.key == "mc_c_real_vs_p95" for c in view.criteria)
+
+    def test_the_ruin_ceiling_is_context_because_the_driver_does_not_install_it(self):
+        view = monte_carlo_view(
+            _monte_carlo(dd_p90=208.0, dd_p95=241.0, ruin=0.30),
+            MonteCarloConfig(),
+            IDENTITY,
+            real_max_drawdown=150.0,
+        )
+        row = next(c for c in view.criteria if c.key == "mc_c_risk_of_ruin")
+        assert row.measured == pytest.approx(0.30)
+        assert row.threshold is None
+        assert row.passed is None
+
+
+class TestTheMonteCarloPanelAgreesToo:
+    """The Monte Carlo page does NOT call `tally()`.
+
+    Its outcome panel is a statement about ONE comparison -- the real
+    drawdown against the rung the gate refuses on -- so `_panel_verdict`
+    above does not describe what that page renders, and a re-judgment
+    caught the panel disagreeing with the gate on the boundary while the
+    tally test stayed green. `drawdown_verdict` is the value the page
+    actually branches on, so it is what has to agree.
+    """
+
+    @pytest.mark.parametrize(
+        "real_dd,expected",
+        [
+            (150.0, "within"),
+            (207.99, "within"),
+            # THE BOUNDARY. `observed_percentile_label` is inclusive and
+            # returns "p90" here, which is what used to paint the panel
+            # amber -- while the gate's `<=` passes the candidate.
+            (208.0, "within"),
+            (208.01, "beyond"),
+            (215.10, "beyond"),
+            (260.0, "beyond"),
+        ],
+    )
+    def test_the_panels_tone_follows_the_gate_across_the_boundary(self, real_dd, expected):
+        result = _monte_carlo(dd_p90=208.0, dd_p95=241.0)
+        view = monte_carlo_view(
+            result, MonteCarloConfig(), IDENTITY, real_max_drawdown=real_dd
+        )
+        assert view.drawdown_verdict == expected
+        assert (view.drawdown_verdict == "within") is default_monte_carlo_criterion(
+            result, real_dd
+        )
+
+    def test_an_unsupplied_drawdown_is_absent_not_ordinary(self):
+        """"Nobody passed the real drawdown" and "the real drawdown was
+        ordinary" are different statements, and `real_max_drawdown` is
+        optional on this view. Collapsing them printed a confident,
+        flattering claim about a comparison that never happened."""
+        view = monte_carlo_view(
+            _monte_carlo(dd_p90=208.0, dd_p95=241.0), MonteCarloConfig(), IDENTITY
+        )
+        assert view.drawdown_verdict == "absent"
+
+
+class TestTheExpectancyVerdictPartitionsTheInterval:
+    """The Python half of the fix that C4 produced, which had no test.
+
+    Reverting `expectancy_verdict` to the two-valued form left every
+    Python AND every JavaScript suite green -- the page tests inject the
+    verdict string into their payload rather than deriving it, so the
+    only thing that could have caught a regression was this.
+    """
+
+    @pytest.mark.parametrize(
+        "low,high,expected",
+        [
+            (0.20, 2.40, "above"),
+            (-0.09, 2.41, "crosses"),
+            # THE ONE A BOOLEAN COULD NOT CARRY.
+            (-2.40, -0.20, "below"),
+            # Both boundaries belong to `crosses`: an interval touching
+            # zero has not excluded it.
+            (0.0, 2.40, "crosses"),
+            (-2.40, 0.0, "crosses"),
+            (0.0, 0.0, "crosses"),
+        ],
+    )
+    def test_every_interval_lands_in_exactly_one_branch(self, low, high, expected):
+        result = dataclasses.replace(
+            _monte_carlo(dd_p90=208.0, dd_p95=241.0),
+            expectancy_ci_low=low,
+            expectancy_ci_mid=(low + high) / 2.0,
+            expectancy_ci_high=high,
+        )
+        view = monte_carlo_view(result, MonteCarloConfig(), IDENTITY)
+        assert view.expectancy_verdict == expected
+
+    def test_below_is_never_reported_as_above(self):
+        """The specific regression, stated on its own so a future reader
+        sees the failure rather than the taxonomy."""
+        result = dataclasses.replace(
+            _monte_carlo(dd_p90=208.0, dd_p95=241.0),
+            expectancy_ci_low=-2.40,
+            expectancy_ci_mid=-1.10,
+            expectancy_ci_high=-0.20,
+        )
+        assert monte_carlo_view(
+            result, MonteCarloConfig(), IDENTITY
+        ).expectancy_verdict != "above"
+
+
+class TestTheTallyRuleMatchesThePage:
+    """`_panel_verdict` is only meaningful if it IS the page's rule.
+
+    A source-text check, and the weakest thing in this module -- naming a
+    symbol is not running it. It is here because the three page tests
+    already EXECUTE `RTBCriteria.tally()` under jsdom; what this adds is
+    that the Python mirror above cannot drift from the JS silently.
+    """
+
+    def test_the_js_counts_judged_as_passed_not_null(self):
+        from pathlib import Path
+
+        source = (
+            Path(__file__).resolve().parents[2]
+            / "frontend"
+            / "report"
+            / "shared"
+            / "criteria.js"
+        ).read_text(encoding="utf-8")
+        # The two halves of the rule `_panel_verdict` mirrors.
+        assert "item.passed !== null" in source
+        assert "judged" in source and "passed" in source
