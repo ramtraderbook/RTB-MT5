@@ -54,11 +54,20 @@ the whole safety of the subcommand, because `db.connect()` MIGRATES and
 would create a phantom empty database behind a typo'd path. Read
 `_read_only_connection`'s own docstring before changing any of it.
 
-One measured caveat, so the word "read-only" is not read wider than it
-holds: opening a WAL database read-only can still leave `-shm`/`-wal`
-sidecars beside it (measured in `test_mcp_launcher.py`), and every
-database this reads is WAL-mode. No row is ever written; the directory is
-not perfectly untouched.
+ONE MEASURED CAVEAT, so the word "read-only" is not read wider than it
+holds: on a database that was CLOSED CLEANLY, the read creates a 0-byte
+`-wal` and a scratch `-shm` beside it, and they outlive the connection.
+No row is written and neither file carries data, but the directory is not
+perfectly untouched.
+
+It is not avoidable, and that was measured rather than assumed. The only
+switch that suppresses them is `immutable=1`, which tells SQLite the file
+cannot change and disables locking and change detection -- against a live
+writer it returned STALE ROWS in a direct test, silently missing a
+committed transaction. For this command that means rendering a page from
+rows that omit the most recent verdict a gate recorded, which is far
+worse than a scratch file. And when a campaign IS running the sidecars
+already exist, so the read creates nothing at all.
 """
 
 from __future__ import annotations

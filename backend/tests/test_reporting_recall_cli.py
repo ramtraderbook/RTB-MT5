@@ -142,14 +142,118 @@ class TestTheDatabaseIsOpenedReadOnlyOrNotAtAll:
 
     def test_a_run_leaves_the_database_file_unchanged(self, campaign_db: Path):
         """Weaker than the test above and kept as a companion to it: it
-        cannot see a `-wal` sidecar, which the module docstring already
-        discloses. It still catches a whole-file rewrite."""
+        cannot see a `-wal` sidecar. It still catches a whole-file
+        rewrite."""
         before = campaign_db.read_bytes()
         assert _run(
             "--db", str(campaign_db), "--candidate-id", "cand-recall",
             "--reports-root", str(campaign_db.parent / "reports"),
         ) == 0
         assert campaign_db.read_bytes() == before
+
+    def test_it_leaves_an_empty_wal_beside_a_cleanly_closed_database(
+        self, campaign_db: Path
+    ):
+        """THE DISCLOSED CAVEAT, PINNED AS THE MEASUREMENT IT IS.
+
+        The module docstring says a read of a cleanly-closed WAL database
+        CREATES a 0-byte `-wal` and a scratch `-shm` that outlive the
+        connection. Asserted unconditionally, in both directions: they
+        exist, and the `-wal` is empty.
+
+        AN EARLIER VERSION OF THIS TEST WAS WORTHLESS, and the way it
+        failed is worth keeping. It asserted the size only `if
+        wal.exists()`, with a docstring saying that a non-empty `-wal`
+        would be the signal if this path ever started writing. Measured:
+        a read-WRITE connection that writes and closes cleanly
+        CHECKPOINTS and UNLINKS the `-wal`, so under exactly that
+        regression `wal.exists()` is False, the assertion is skipped, and
+        the test passes green.
+
+        The write regression is caught by the two tests around this one
+        -- SQLite refusing the UPDATE, and the main file's bytes being
+        unchanged (a checkpointed write lands there). This one pins the
+        caveat's own claim and nothing more, which is all it was ever
+        able to do.
+        """
+        assert _run(
+            "--db", str(campaign_db), "--candidate-id", "cand-recall",
+            "--reports-root", str(campaign_db.parent / "reports"),
+        ) == 0
+        wal = campaign_db.with_name(campaign_db.name + "-wal")
+        shm = campaign_db.with_name(campaign_db.name + "-shm")
+        assert wal.exists(), "the docstring claims a -wal is created; it was not"
+        assert shm.exists(), "the docstring claims a -shm is created; it was not"
+        assert wal.stat().st_size == 0, "the read-only path put bytes in the WAL"
+
+    def test_a_read_creates_nothing_when_a_campaign_is_already_running(
+        self, campaign_db: Path
+    ):
+        """The other half of the same paragraph: when a writer already
+        holds the database the sidecars exist, so the read adds nothing.
+
+        This is the case an operator actually hits -- reading a campaign
+        mid-drive -- and the caveat is about the OTHER one.
+        """
+        writer = db.connect(campaign_db)
+        try:
+            before = sorted(p.name for p in campaign_db.parent.iterdir())
+            assert _run(
+                "--db", str(campaign_db), "--candidate-id", "cand-recall",
+                "--reports-root", str(campaign_db.parent / "reports-live"),
+            ) == 0
+            after = sorted(p.name for p in campaign_db.parent.iterdir())
+            created = set(after) - set(before)
+            assert created <= {"reports-live"}, f"the read created {created}"
+        finally:
+            writer.close()
+
+    def test_immutable_would_be_the_only_way_to_avoid_them_and_it_lies(
+        self, tmp_path: Path
+    ):
+        """WHY THE CAVEAT IS NOT A TODO.
+
+        `immutable=1` is the one switch that suppresses the sidecars. It
+        tells SQLite the file cannot change and disables locking and
+        change detection -- so against a live writer it silently returns
+        STALE ROWS. For this command that would mean rendering a page
+        from rows that omit the most recent verdict a gate recorded,
+        which is far worse than a scratch file.
+
+        Its own scratch database, deliberately: the property under test
+        is SQLite's, not this campaign schema's, and a real campaign
+        locks against new candidates once its OOS row exists.
+
+        Pinned because `immutable=1` is exactly what a future reader
+        would 'close' the caveat with.
+        """
+        path = tmp_path / "wal.db"
+        writer = sqlite3.connect(path)
+        writer.execute("PRAGMA journal_mode = WAL")
+        writer.execute("CREATE TABLE t (x TEXT)")
+        writer.execute("INSERT INTO t VALUES ('before')")
+        writer.commit()
+        # CHECKPOINTED, so the schema and the first row live in the main
+        # file. Without this `immutable=1` cannot even see the table --
+        # a louder version of the same lie, but it would make the
+        # assertion below about a missing TABLE rather than about a
+        # missing committed ROW, which is the case that matters here.
+        writer.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+        uri = path.resolve().as_uri()
+        stale = sqlite3.connect(f"{uri}?mode=ro&immutable=1", uri=True)
+        honest = sqlite3.connect(f"{uri}?mode=ro", uri=True)
+        try:
+            writer.execute("INSERT INTO t VALUES ('committed-after-open')")
+            writer.commit()
+            rows = "SELECT count(*) FROM t"
+            assert honest.execute(rows).fetchone()[0] == 2
+            # THE LIE. Same file, same instant, one committed row missing.
+            assert stale.execute(rows).fetchone()[0] == 1
+        finally:
+            stale.close()
+            honest.close()
+            writer.close()
 
 
 class TestTheStagesAreWrittenAndTheAbsencesNamed:
