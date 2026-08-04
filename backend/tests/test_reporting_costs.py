@@ -18,12 +18,28 @@ schedule rather than copied.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 
 import pytest
 
-from rtb.reporting import RunIdentity, analyze_backtest_report
-from rtb.reporting.costs import SIDES_PER_ROUND_TRIP, CostModel, adjust_for_costs
+from rtb.reporting import (
+    RunIdentity,
+    analyze_backtest_report,
+    build_comparison,
+    format_comparison_measurement,
+    format_measurement,
+)
+from rtb.reporting.costs import (
+    SIDES_PER_ROUND_TRIP,
+    CostModel,
+    adjust_for_costs,
+    is_chargeable_volume,
+)
+from rtb.reporting.document import embed_json
+from rtb.reporting.payloads import adjustment_payload
+from rtb.tester.errors import ReportParseError
+from rtb.tester.report import _parse_float
 from tests.reporting_builders import build_report
 
 IDENTITY = RunIdentity(symbol="EURUSD", period="D1", candidate_id="cand-001")
@@ -244,8 +260,107 @@ class TestTheModel:
     def test_a_malformed_volume_costs_one_row_not_the_panel(self):
         model = _model()
         assert model.cost_for_volume(float("nan")) == 0.0
+        assert model.cost_for_volume(float("inf")) == 0.0
         assert model.cost_for_volume(-1.0) == 0.0
         assert model.cost_for_volume(0.0) == 0.0
+
+    def test_zero_lots_is_charged_correctly_rather_than_skipped(self):
+        """Zero volume costs zero. That is arithmetic, not a fallback.
+
+        Folding it in with the unusable volumes would count a correctly
+        charged row among the ones the model gave up on, and the panel
+        would warn about a shortfall it does not have.
+        """
+        assert is_chargeable_volume(0.0) is True
+        assert _model().cost_for_volume(0.0) == 0.0
+
+    def test_the_charge_and_the_count_share_one_decision(self):
+        """A row the model declined to charge and a row the adjustment
+        counted as declined must be the SAME row.
+
+        Driven through `adjust_for_costs()` rather than through the
+        predicate alone, and that distinction is the finding: asserting
+        the predicate against itself is a tautology, and it would pass
+        unchanged if the count were ever re-derived as
+        `not (isfinite and > 0)` -- the shape the OLD guard had, which
+        would warn about a shortfall on every zero-volume row.
+        """
+        model = _model()
+        volumes = [-1.0, -0.0, 0.0, 0.0001, 1.0, float("nan"), float("inf"), 9e307]
+        clean = build_report([1.0] * len(volumes), volume=REFERENCE_VOLUME)
+        trades = tuple(
+            dataclasses.replace(trade, volume=volume)
+            for trade, volume in zip(_trades(clean), volumes, strict=True)
+        )
+        adjustment = adjust_for_costs(trades, model)
+
+        declined = [volume for volume in volumes if not model.can_charge(volume)]
+        assert adjustment.trades_with_unchargeable_volume == len(declined)
+        for volume in volumes:
+            charged_nothing = model.cost_for_volume(volume) == 0.0
+            if not model.can_charge(volume):
+                assert charged_nothing, volume
+            elif volume > 0.0:
+                assert not charged_nothing, volume
+
+    def test_a_zero_volume_row_is_charged_and_NOT_counted(self):
+        """The headline property, asserted where it can actually break.
+
+        `is_chargeable_volume(0.0)` being True is the predicate's claim;
+        this is the CONSEQUENCE, and only this would catch a count
+        re-derived as `volume > 0` -- which reads perfectly reasonable and
+        would make every zero-lot row warn about a shortfall that never
+        happened.
+        """
+        clean = build_report([1.0, 1.0], volume=REFERENCE_VOLUME)
+        trades = tuple(
+            dataclasses.replace(trade, volume=volume)
+            for trade, volume in zip(_trades(clean), (0.0, REFERENCE_VOLUME), strict=True)
+        )
+        adjustment = adjust_for_costs(trades, _model())
+        assert adjustment.trades_with_unchargeable_volume == 0
+        assert adjustment.has_unchargeable_volume is False
+        assert adjustment.total_cost == pytest.approx(0.30)
+
+    def test_a_zero_charge_is_never_a_negative_zero(self):
+        """`-0.0` compares equal to `0.0` and formats as "-0,0000".
+
+        A signed zero in a money column for a row that cost nothing reads
+        as a defect, and the equality that hides it is exactly why a
+        by-value check misses this: the two ARE equal.
+        """
+        model = _model()
+        for volume in (0.0, -0.0):
+            charge = model.cost_for_volume(volume)
+            assert charge == 0.0
+            assert math.copysign(1.0, charge) > 0.0, f"{volume!r} produced a signed zero"
+
+    def test_an_overflowing_charge_costs_its_row_and_not_the_report(self):
+        """A FINITE volume can still overflow once multiplied.
+
+        9e307 is finite, positive, and survives both upstream guards, so
+        an input-only predicate admits it -- and the product is `inf`,
+        which `embed_json(allow_nan=False)` refuses, taking the WHOLE
+        page down rather than one cell. This module's stated rule is that
+        an unusable row costs its own adjustment and never the panel.
+        """
+        model = _model()
+        assert math.isfinite(9e307)
+        assert not math.isfinite(2 * 0.5 * 10.0 * 9e307)
+        assert model.can_charge(9e307) is False
+        assert model.cost_for_volume(9e307) == 0.0
+
+        clean = build_report([1.0, 1.0], volume=REFERENCE_VOLUME)
+        trades = tuple(
+            dataclasses.replace(trade, volume=volume)
+            for trade, volume in zip(_trades(clean), (9e307, REFERENCE_VOLUME), strict=True)
+        )
+        adjustment = adjust_for_costs(trades, model)
+        assert adjustment.trades_with_unchargeable_volume == 1
+        # Every aggregate stays finite, so the payload still serialises.
+        assert math.isfinite(adjustment.total_cost)
+        assert math.isfinite(adjustment.adjusted_net_profit)
+        embed_json(adjustment_payload(adjustment))
 
     def test_the_charge_scales_with_the_trades_own_volume(self):
         """A flat per-trade charge would misprice every risk-sized design,
@@ -260,3 +375,201 @@ class TestTheModel:
         assert adjustment.trade_count == 0
         assert adjustment.mean_cost_per_trade is None
         assert math.isclose(adjustment.total_cost, 0.0)
+
+
+# --------------------------------------------------------------------------
+# the uncharged-row count, and the two guards it exists behind
+# --------------------------------------------------------------------------
+
+
+class TestUnchargeableVolumeIsCountedNotSwallowed:
+    def test_a_clean_run_reports_no_shortfall(self):
+        report = build_report([5.0, -3.0], volume=REFERENCE_VOLUME)
+        adjustment = adjust_for_costs(_trades(report), _model())
+        assert adjustment.trades_with_unchargeable_volume == 0
+        assert adjustment.has_unchargeable_volume is False
+
+    def test_an_unusable_volume_is_counted_and_the_charge_becomes_a_floor(self):
+        """The failure is SILENT and points the flattering way.
+
+        An uncharged row moves the adjusted column toward the reported
+        one, which reads as "costs make little difference" -- the exact
+        conclusion this module exists to stop a reader drawing for the
+        wrong reason. So the count travels beside the numbers it
+        undermines.
+        """
+        clean = build_report([5.0, -3.0, 7.0], volume=REFERENCE_VOLUME)
+        trades = list(_trades(clean))
+        broken = [
+            dataclasses.replace(trades[0], volume=-REFERENCE_VOLUME),
+            dataclasses.replace(trades[1], volume=float("nan")),
+            trades[2],
+        ]
+        adjustment = adjust_for_costs(broken, _model())
+
+        assert adjustment.trades_with_unchargeable_volume == 2
+        assert adjustment.has_unchargeable_volume is True
+        # Only the one usable row was charged, so the total is a floor.
+        assert adjustment.total_cost == pytest.approx(0.30)
+        assert adjustment.total_cost < adjust_for_costs(trades, _model()).total_cost
+
+    def test_the_count_reaches_the_page_payload(self):
+        clean = build_report([5.0, -3.0], volume=REFERENCE_VOLUME)
+        trades = list(_trades(clean))
+        broken = [dataclasses.replace(trades[0], volume=-1.0), trades[1]]
+        payload = adjustment_payload(adjust_for_costs(broken, _model()))
+        assert payload["trades_with_unchargeable_volume"] == 1
+        assert payload["has_unchargeable_volume"] is True
+
+
+class TestTheGuardsThisCountSitsBehind:
+    """The two upstream refusals that make the shortfall unreachable.
+
+    Pinned here, in the package that DEPENDS on them, because the
+    guarantee is the conjunction of two guards living in two other
+    packages and neither is this one's to keep. An earlier note in
+    `costs.py` credited the parser alone, which is wrong -- it accepts a
+    negative volume perfectly happily. If either guard is ever weakened
+    these fail, instead of the cost panel quietly under-charging.
+    """
+
+    def test_the_parser_refuses_a_non_finite_volume(self):
+        for text in ("nan", "inf", "-inf", "infinity"):
+            with pytest.raises(ReportParseError):
+                _parse_float(text, field="deal volume", path="probe")
+
+    def test_the_parser_does_not_refuse_a_negative_volume(self):
+        """The half the original note got wrong, pinned as the fact it is.
+
+        Not a defect in the parser -- a signed decimal is a legitimate
+        shape for most of the fields it reads. It means the parser is not
+        what protects this module, and a reader tracing the guarantee
+        needs to know where to actually look.
+        """
+        assert _parse_float("-0.50", field="deal volume", path="probe") == -0.5
+
+    def test_pairing_refuses_a_negative_volume_deal(self):
+        """`pair_deals()` is what actually protects this module.
+
+        A negative-volume deal is dropped before matching, so no
+        `PairedTrade` can carry one -- which is why the count above reads
+        zero on every real run.
+        """
+        clean = build_report([5.0, -3.0, 7.0], volume=REFERENCE_VOLUME)
+        deals = list(clean.deals)
+        deals[0] = dataclasses.replace(deals[0], volume=-REFERENCE_VOLUME)
+        deals[1] = dataclasses.replace(deals[1], volume=-REFERENCE_VOLUME)
+        corrupted = dataclasses.replace(clean, deals=tuple(deals))
+
+        analysis = analyze_backtest_report(corrupted, IDENTITY)
+        assert all(trade.volume > 0.0 for trade in analysis.trades)
+        # The corrupted round trip did not become a trade at all.
+        assert len(analysis.trades) == 2
+
+    def test_end_to_end_a_real_report_never_triggers_the_warning(self):
+        """The two guards together, on the path this module sits on."""
+        report = build_report([5.0, -3.0, 7.0], volume=REFERENCE_VOLUME)
+        analysis = analyze_backtest_report(report, IDENTITY)
+        adjustment = adjust_for_costs(analysis.trades, _model())
+        assert adjustment.has_unchargeable_volume is False
+
+
+class TestTheTerminalBlockSaysItToo:
+    """The page is not the surface an operator reads first.
+
+    A warning that exists only on the HTML would be invisible to the
+    person watching a run finish in a terminal, which is where every
+    driven run reports.
+    """
+
+    def _analysis(self, volumes):
+        clean = build_report([5.0, -3.0, 7.0], volume=REFERENCE_VOLUME)
+        analysis = analyze_backtest_report(clean, IDENTITY)
+        trades = tuple(
+            dataclasses.replace(trade, volume=volume)
+            for trade, volume in zip(analysis.trades, volumes, strict=True)
+        )
+        return dataclasses.replace(analysis, trades=trades)
+
+    def test_it_warns_when_a_row_went_uncharged(self):
+        block = format_measurement(
+            self._analysis([-1.0, REFERENCE_VOLUME, REFERENCE_VOLUME]),
+            cost_model=_model(),
+        )
+        assert "no se les pudo cobrar el costo" in block
+        assert "PISO" in block
+
+    def test_it_stays_silent_on_a_clean_run(self):
+        block = format_measurement(
+            self._analysis([REFERENCE_VOLUME] * 3), cost_model=_model()
+        )
+        assert "no se les pudo cobrar" not in block
+        # The cost block itself is still there -- silence is about the
+        # warning, not about the panel.
+        assert "Costos" in block
+
+
+class TestTheComparisonTerminalBlock:
+    """The per-side cost block, which shipped with no test at all.
+
+    Both blind judges raised it, and the defect they raised alongside it
+    was invisible without one: the warning carried no side label while
+    every neighbouring line did.
+    """
+
+    def _report(self, base_volumes, variant_volumes):
+        def analysis(volumes):
+            clean = build_report([5.0, -3.0], volume=REFERENCE_VOLUME)
+            analysed = analyze_backtest_report(clean, IDENTITY)
+            return dataclasses.replace(
+                analysed,
+                trades=tuple(
+                    dataclasses.replace(trade, volume=volume)
+                    for trade, volume in zip(analysed.trades, volumes, strict=True)
+                ),
+            )
+
+        return build_comparison(
+            analysis(base_volumes),
+            analysis(variant_volumes),
+            identity=IDENTITY,
+            base_label="Base",
+            variant_label="Optimizada",
+            cost_model=_model(),
+        )
+
+    def test_it_renders_both_sides_reported_and_adjusted(self):
+        block = format_comparison_measurement(
+            self._report([REFERENCE_VOLUME] * 2, [REFERENCE_VOLUME] * 2)
+        )
+        assert "Base · Beneficio neto" in block
+        assert "Optimizada · Beneficio neto" in block
+        assert "reportado" in block and "con slippage" in block
+
+    def test_the_warning_names_the_side_it_belongs_to(self):
+        """A shortfall on one side printed unattributed directly above
+        the other side's first row."""
+        block = format_comparison_measurement(
+            self._report([-1.0, REFERENCE_VOLUME], [REFERENCE_VOLUME] * 2)
+        )
+        warnings = [
+            line for line in block.splitlines() if "no se les pudo cobrar" in line
+        ]
+        assert len(warnings) == 1
+        assert "Base" in warnings[0]
+        assert "Optimizada" not in warnings[0]
+
+    def test_it_stays_silent_when_both_sides_are_clean(self):
+        block = format_comparison_measurement(
+            self._report([REFERENCE_VOLUME] * 2, [REFERENCE_VOLUME] * 2)
+        )
+        assert "no se les pudo cobrar" not in block
+
+    def test_every_character_survives_the_cp1252_console(self):
+        """`print()` raises on anything outside cp1252 on this project's
+        Windows hosts, which would turn a finished run into a traceback
+        at the moment it reported its results."""
+        block = format_comparison_measurement(
+            self._report([-1.0, REFERENCE_VOLUME], [float("nan"), REFERENCE_VOLUME])
+        )
+        block.encode("cp1252")

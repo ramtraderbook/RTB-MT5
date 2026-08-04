@@ -621,6 +621,38 @@ def _cost_lines(analysis: BacktestAnalysis, model: CostModel) -> list[str]:
                 indent=2,
             )
         )
+    lines.extend(_unchargeable_lines(adjustment, indent=2))
+    return lines
+
+
+def _unchargeable_lines(
+    adjustment, *, indent: int, label: str | None = None
+) -> list[str]:
+    """The uncharged-rows warning, or nothing at all.
+
+    ONLY WHEN THERE IS SOMETHING TO SAY. The check always runs -- it is a
+    count over the trades already in hand -- so an absent warning cannot
+    be read as a check that did not happen, and printing a standing zero
+    would be noise on a block that has to stay scannable.
+
+    `label` NAMES THE SIDE, and is required wherever two runs share one
+    block. Every other line in the comparison block prefixes the side it
+    belongs to; this one did not, so a base-side shortfall printed
+    unattributed directly above the variant's first row -- on the one
+    surface whose whole job is telling two runs apart. The page had it
+    right and the terminal did not.
+    """
+    if not adjustment.has_unchargeable_volume:
+        return []
+    lines = [
+        " " * (indent - 2)
+        + "  [!] "
+        + (f"{label} · " if label else "")
+        + _label("cost_unchargeable_headline").replace(
+            "{count}", str(adjustment.trades_with_unchargeable_volume)
+        )
+    ]
+    lines.extend(_wrap(_label("cost_unchargeable_body"), indent=indent + 4))
     return lines
 
 
@@ -762,6 +794,7 @@ def format_comparison_measurement(
                         indent=4,
                     )
                 )
+            lines.extend(_unchargeable_lines(adjustment, indent=4, label=label))
 
     for label, significance in (
         (report.base_label, report.base_significance),

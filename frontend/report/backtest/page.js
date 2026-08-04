@@ -751,6 +751,21 @@
         K.survives === null ? "" : K.survives ? "pos" : "neg"]
     ], 6);
 
+    /* AN UNCHARGED ROW MAKES THE ADJUSTED COLUMN A FLOOR, so the panel
+     * says so before the table rather than after it. Rendered only when
+     * there is something to report: this check always runs, so its
+     * absence cannot be mistaken for a check that did not. */
+    if (K.has_unchargeable_volume) {
+      var warning = F.html("p", "note tight", document.getElementById("panel-costs"));
+      warning.id = "costs-unchargeable";
+      warning.textContent =
+        F.label("cost_unchargeable_headline")
+          .replace("{count}", String(K.trades_with_unchargeable_volume)) +
+        " " + F.label("cost_unchargeable_body");
+      var panel = document.getElementById("panel-costs");
+      panel.insertBefore(warning, document.getElementById("costs-kpis"));
+    }
+
     F.table(
       document.getElementById("tbl-costs"),
       [

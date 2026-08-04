@@ -435,6 +435,23 @@
         }, []))
     });
 
+    /* SAME WARNING, ONE PER SIDE. A shortfall on one run and not the
+     * other would otherwise be invisible here, and this is the page
+     * whose whole job is telling two runs apart. */
+    [
+      [D.base_label, D.costs.base],
+      [D.variant_label, D.costs.variant]
+    ].forEach(function (entry) {
+      if (!entry[1].has_unchargeable_volume) return;
+      var warning = F.html("p", "note tight", document.getElementById("panel-costs"));
+      warning.className = "note tight unchargeable";
+      warning.textContent =
+        entry[0] + " · " +
+        F.label("cost_unchargeable_headline")
+          .replace("{count}", String(entry[1].trades_with_unchargeable_volume)) +
+        " " + F.label("cost_unchargeable_body");
+    });
+
     F.table(document.getElementById("tbl-costs"), columns, rows);
   })();
 })();

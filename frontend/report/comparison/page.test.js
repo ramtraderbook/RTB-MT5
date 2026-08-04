@@ -145,6 +145,8 @@ const COPY = {
   cost_m_total: "Costo total",
   cost_m_per_trade: "Costo por operación",
   cost_m_flipped: "Ganadoras que pasan a perdedoras",
+  cost_unchargeable_headline: "A {count} operación(es) no se les pudo cobrar el costo",
+  cost_unchargeable_body: "La columna ajustada es un piso, no una estimación.",
 };
 
 function significance(overrides = {}) {
@@ -359,6 +361,59 @@ describe("the comparison page", () => {
     expect(header.filter((text) => text.includes("Ajustado"))).toHaveLength(2);
   });
 
+  it("warns, per side, when a row could not be charged", () => {
+    /* An uncharged row makes the adjusted column a FLOOR, and the
+     * failure points the flattering way: it moves adjusted toward
+     * reported, which reads as "costs make little difference". On the
+     * one page whose job is telling two runs apart, a shortfall on one
+     * side and not the other has to be visible. */
+    const base = costSide(62.85, 23.85);
+    base.trades_with_unchargeable_volume = 4;
+    base.has_unchargeable_volume = true;
+    render(
+      payload({
+        costs: {
+          model: {
+            slippage_pips_per_side: 0.5,
+            pip_value_per_lot: 10,
+            commission_per_lot_per_order: 2.5,
+            declared_spread_pips: 0.5,
+            is_free: false,
+          },
+          base,
+          variant: costSide(155.3, 115.2),
+        },
+      })
+    );
+    const warnings = [...document.querySelectorAll("#panel-costs .unchargeable")];
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0].textContent).toContain("Base");
+    expect(warnings[0].textContent).toContain("4");
+    expect(warnings[0].textContent).not.toContain("Optimizada");
+  });
+
+  it("stays silent when every row was charged", () => {
+    /* The check always runs, so an absent warning cannot be read as a
+     * check that did not happen -- and a standing zero would be noise on
+     * every healthy report, which is all of them. */
+    render(
+      payload({
+        costs: {
+          model: {
+            slippage_pips_per_side: 0.5,
+            pip_value_per_lot: 10,
+            commission_per_lot_per_order: 2.5,
+            declared_spread_pips: 0.5,
+            is_free: false,
+          },
+          base: costSide(62.85, 23.85),
+          variant: costSide(155.3, 115.2),
+        },
+      })
+    );
+    expect(document.querySelectorAll("#panel-costs .unchargeable")).toHaveLength(0);
+  });
+
   it("never renders a missing copy key or an unsubstituted placeholder", () => {
     render(payload());
     const text = document.querySelector(".wrap").textContent;
@@ -392,6 +447,8 @@ function costSide(reported, adjusted) {
     adjusted_payoff_ratio: 0.57,
     adjusted_breakeven_win_rate_percent: 63.7,
     trades_flipped_to_loss: 3,
+    trades_with_unchargeable_volume: 0,
+    has_unchargeable_volume: false,
     expectancy_cost_share_percent: 25.8,
     survives: true,
     significance: significance(),

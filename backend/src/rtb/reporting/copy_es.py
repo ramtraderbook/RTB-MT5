@@ -762,6 +762,24 @@ COPY: dict[str, object] = {
     "cost_m_per_trade": "Costo medio por operación",
     "cost_m_flipped": "Ganadoras que pasan a perdedoras",
     "cost_flipped_sub": "operaciones cuya ganancia era menor que su costo",
+    # {count}
+    #
+    # El aviso se muestra SÓLO si el conteo es mayor que cero. Esta
+    # verificación siempre corre —es un conteo sobre las operaciones que
+    # ya se tienen en la mano—, así que la ausencia del aviso no se puede
+    # confundir con una verificación que no se hizo.
+    "cost_unchargeable_headline": (
+        "A {count} operación(es) no se les pudo cobrar el costo"
+    ),
+    "cost_unchargeable_body": (
+        "El modelo no pudo calcular el costo de esas operaciones —volumen negativo, "
+        "no finito, o tan grande que el producto se desborda— y las dejó en cero. "
+        "La columna ajustada es entonces un PISO, no una estimación: el "
+        "costo real es mayor. Se avisa porque el error apunta hacia el lado que "
+        "favorece: una fila sin cobrar acerca lo ajustado a lo reportado, que es "
+        "justo la lectura «los costos no cambian nada» que este panel existe para "
+        "que nadie saque por el motivo equivocado."
+    ),
     # {share}
     "cost_share_headline": "El costo se come el {share} de la expectativa",
     "cost_share_body": (

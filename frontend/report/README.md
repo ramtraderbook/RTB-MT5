@@ -9,9 +9,9 @@ shell): those are two different frontends with two different runtimes.
 | Runtime | React 19 + Vite dev/build | none — plain CSS + ES5-compatible JS |
 | Served by | `npm run dev` / a built bundle | nothing; it is **inlined** into a static `.html` file |
 | Consumer | a browser talking to `rtb.api` | a single self-contained file on disk, opened with `file://` |
-| Tests | Vitest | Python golden-file tests, **plus** Vitest for `index/` and `comparison/` |
+| Tests | Vitest | Python golden-file tests, **plus** Vitest for every page |
 
-### Testing: two pages are EXECUTED, the rest are read
+### Testing: every page is EXECUTED
 
 The pages here render into a document the Python side assembles, so for
 most of them a test can only assert that the renderer NAMES a field —
@@ -39,9 +39,16 @@ metric's DECLARED DIRECTION, never by its sign. That rule is one helper
 away from silently inverting, and a page painting a deepened drawdown
 green would render perfectly.
 
-`backtest/` and `grid/` are still read rather than run. Add a runtime
-test here for any page that acquires control flow a reader cannot verify
-by eye.
+`grid/page.test.js` and `backtest/page.test.js` followed, each after a
+blind review round asked for the same thing about the same class of
+change. Every page in this directory now has one, and the criterion for
+the next page is not "is it easy to test" but the same one that produced
+these three: control flow a reader cannot verify by eye.
+
+Two of them earn it immediately rather than in principle. The grid test
+pins a colour scale that shipped WRONG in a screenshot — derived from the
+scored cells while filling every measured one — and the backtest test
+caught eight missing copy keys in its own fixture on the first run.
 
 ## Why the assets are files here instead of strings in Python
 

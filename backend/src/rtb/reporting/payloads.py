@@ -103,6 +103,11 @@ def adjustment_payload(adjustment: CostAdjustment) -> dict[str, object]:
             adjustment.adjusted_breakeven_win_rate_percent
         ),
         "trades_flipped_to_loss": adjustment.trades_flipped_to_loss,
+        # A SHORTFALL IN THE CHARGE, not a property of the strategy. Both
+        # the count and the boolean travel: the pages render the warning
+        # off the boolean, and the sentence quotes the count.
+        "trades_with_unchargeable_volume": adjustment.trades_with_unchargeable_volume,
+        "has_unchargeable_volume": adjustment.has_unchargeable_volume,
         "expectancy_cost_share_percent": adjustment.expectancy_cost_share_percent,
         "survives": adjustment.survives,
         "significance": significance_payload(adjustment.significance),
