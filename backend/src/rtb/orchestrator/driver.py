@@ -1469,43 +1469,81 @@ def _emit_optimization_grid(
     _emit_grid_report(deps, summary, stage="optimization")
 
 
-def _emit_structure_grid(
+def _emit_robustness_page(
     deps: TesterDeps,
     result: object,
     *,
+    config: object,
     campaign: Campaign,
     candidate: Candidate,
     artifacts: CandidateArtifacts,
     stage: str,
+    real_max_drawdown: float | None = None,
+    real_net_profit: float | None = None,
 ) -> None:
-    """The ONE aggregate page for a walk-forward run or a sensitivity
-    sweep.
+    """The dedicated page for ONE robustness stage.
 
-    Dispatched on the result TYPE rather than on `stage`, so a caller
-    that renames a stage cannot silently route a sweep through the fold
-    builder and mislabel every row.
+    This REPLACED the generic aggregate grid page these two stages used
+    to emit. That page draws a structure of backtests as an
+    undifferentiated point cloud, which is the wrong reading for both: a
+    fold's subject is TIME and a perturbation's is DISTANCE FROM THE
+    CENTRE, and neither survives being sorted by result. Emitting both
+    would also put two rows on the index for one measurement.
+
+    `rtb.reporting.builders.grid_from_walk_forward` and
+    `grid_from_sensitivity` therefore now have NO production caller --
+    `python -m rtb.reporting grid` reaches only `grid_from_optimization`,
+    since its `--result` argument takes an `OptimizationResult.to_json()`
+    payload. They are kept, tested, for a caller holding one of those
+    results in-process, and that is the whole justification. An earlier
+    version of this docstring claimed the CLI reached them, which was
+    false and would have sent the next reader to a subcommand that does
+    not accept those results.
+
+    Dispatched on `stage`, not on the result type, because the three
+    view builders take DIFFERENT arguments -- a type switch would still
+    need the branch, and would then carry a second way to be wrong.
+    Same never-fail-the-run discipline as every other emission point:
+    the measurement is already taken by the time this runs, and a
+    rendering fault must not cost the gate.
     """
-    if deps.report_sink is None:
+    sink = deps.report_sink
+    if sink is None:
         return
     try:
-        from rtb.reporting.builders import grid_from_sensitivity, grid_from_walk_forward
-        from rtb.sensitivity.models import SensitivityResult
-        from rtb.walkforward.models import WalkForwardResult
+        from rtb.reporting.robustness import (
+            monte_carlo_view,
+            sensitivity_view,
+            walk_forward_view,
+        )
 
         identity = _report_identity(
             campaign=campaign, candidate=candidate, artifacts=artifacts, stage=stage
         )
-        if isinstance(result, WalkForwardResult):
-            summary = grid_from_walk_forward(result, identity)
-        elif isinstance(result, SensitivityResult):
-            summary = grid_from_sensitivity(result, identity)
+        if stage == "walk-forward":
+            outcome = sink.emit_walk_forward(
+                walk_forward_view(result, config, identity)  # type: ignore[arg-type]
+            )
+        elif stage == "sensitivity":
+            outcome = sink.emit_sensitivity(
+                sensitivity_view(result, config, identity)  # type: ignore[arg-type]
+            )
+        elif stage == "monte-carlo":
+            outcome = sink.emit_monte_carlo(
+                monte_carlo_view(
+                    result,
+                    config,
+                    identity,  # type: ignore[arg-type]
+                    real_max_drawdown=real_max_drawdown,
+                    real_net_profit=real_net_profit,
+                )
+            )
         else:
-            _LOG.warning("no aggregate report builder for %s", type(result).__name__)
+            _LOG.warning("no robustness report builder for stage %s", stage)
             return
+        _LOG.info("%s report written: %s", stage, outcome.page_path)
     except Exception:
-        _LOG.exception("could not build the %s aggregate report", stage)
-        return
-    _emit_grid_report(deps, summary, stage=stage)
+        _LOG.exception("operator %s report generation failed", stage)
 
 
 def _emit_unselectable_grid(
@@ -1707,9 +1745,10 @@ def _step_out_of_sample_passed(
         cwd=cwd,
         **artifacts.backtest_kwargs,
     )
-    _emit_structure_grid(
+    _emit_robustness_page(
         deps,
         result,
+        config=configs.walk_forward,
         campaign=campaign,
         candidate=candidate,
         artifacts=artifacts,
@@ -1775,9 +1814,10 @@ def _step_walk_forward_passed(
         cwd=cwd,
         **artifacts.backtest_kwargs,
     )
-    _emit_structure_grid(
+    _emit_robustness_page(
         deps,
         result,
+        config=configs.sensitivity,
         campaign=campaign,
         candidate=candidate,
         artifacts=artifacts,
@@ -1803,10 +1843,18 @@ def _step_sensitivity_passed(
     *,
     campaign: Campaign,
     candidate: Candidate,
+    artifacts: CandidateArtifacts,
     configs: PipelineConfigs,
     usage: CampaignUsage,
     now_fn: Callable[[], str],
+    deps: TesterDeps,
 ) -> None:
+    """Drive `SENSITIVITY_PASSED -> MONTE_CARLO_PASSED`.
+
+    `artifacts` and `deps` are used ONLY to emit the operator report --
+    this step dispatches no backtest of its own, it resamples the deals
+    the locked out-of-sample look already produced.
+    """
     oos = OOSResultRepository(conn).get(campaign.id)
     if oos is None or oos.candidate_id != candidate.id or oos.backtest_id is None:
         raise InputBindingError(
@@ -1823,7 +1871,21 @@ def _step_sensitivity_passed(
         )
     series = extract_pnl_series(deals, mc_config)
     result = run_monte_carlo(series, mc_config)
-    real_max_drawdown = BacktestRepository(conn).get(oos.backtest_id).max_drawdown
+    oos_backtest = BacktestRepository(conn).get(oos.backtest_id)
+    real_max_drawdown = oos_backtest.max_drawdown
+    # BEFORE the gate, like every other stage's emission, so a gate that
+    # raises still leaves the operator the measurement behind it.
+    _emit_robustness_page(
+        deps,
+        result,
+        config=mc_config,
+        campaign=campaign,
+        candidate=candidate,
+        artifacts=artifacts,
+        stage="monte-carlo",
+        real_max_drawdown=real_max_drawdown,
+        real_net_profit=oos_backtest.total_net_profit,
+    )
     evaluate_monte_carlo_gate(
         conn,
         campaign=campaign,
@@ -2324,9 +2386,11 @@ def run_candidate_pipeline(
                         conn,
                         campaign=fresh_campaign,
                         candidate=current,
+                        artifacts=artifacts,
                         configs=configs,
                         usage=fresh_usage,
                         now_fn=now_fn,
+                        deps=deps,
                     ),
                     retry_policy,
                 )
