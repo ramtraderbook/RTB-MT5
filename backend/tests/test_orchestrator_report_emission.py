@@ -1,0 +1,502 @@
+"""The operator reports `run_candidate_pipeline()` actually writes.
+
+Drives ONE candidate from `COMPILED` to `APPROVED_FOR_DEMO` with a REAL
+`rtb.reporting.ReportWriter` rooted under `tmp_path`, faking only the
+external boundaries (the tester and the terminal) through the same
+`TesterDeps` DI seam `test_orchestrator_integration.py` and
+`test_orchestrator_driver_front.py` already use. Campaign/candidate
+setup helpers and the tester fake are DUPLICATED locally rather than
+imported across test files, per this suite's own stated convention.
+
+Why it drives the whole pipeline instead of calling `_report_identity()`
+with hand-built objects: the defect this file exists to catch was
+`_report_identity()` reading four attributes that do not exist on the
+objects the driver actually holds (`campaign.public_id`,
+`candidate.public_id`, `candidate.strategy_id`,
+`candidate.code_sha256`; the real names are `campaign.campaign_id`,
+`candidate.candidate_id`, `candidate.lineage_strategy_id` and
+`artifacts.code_sha256`). A test built on duck-typed doubles would have
+satisfied every one of those spellings and proved nothing. Hand-building
+the REAL rows would have caught the four names -- both classes are
+`slots=True` dataclasses -- but only for the fields such a test happened
+to set, and never that each stage actually EMITS, which is the half the
+log-and-continue handler hides.
+
+Why it asserts POSITIVELY that reports exist: `_emit_backtest_report()`
+and `_emit_grid_report()` wrap the emission in a bare `except Exception`
+that logs and continues -- deliberately, so a rendering error can never
+strand a candidate whose write-once out-of-sample look was just spent.
+That handler also means a totally broken emitter is INVISIBLE from the
+outside: every stage still transitioned, the pipeline still returned
+`APPROVED`, and zero reports were produced. Only counting the emissions
+and the files on disk turns that back into a failure.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from datetime import datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+from rtb.campaign import machine
+from rtb.campaign.limits import CampaignUsage
+from rtb.campaign.pipeline import generate_candidate
+from rtb.campaign.states import CandidateState
+from rtb.optimization.config import OptimizationAxis, OptimizationConfig
+from rtb.orchestrator.driver import run_candidate_pipeline
+from rtb.orchestrator.models import (
+    CandidateArtifacts,
+    OutcomeKind,
+    PipelineConfigs,
+    RetryPolicy,
+    SmokeConfig,
+    TesterDeps,
+)
+from rtb.registry.loader import TerminalRegistry
+from rtb.registry.models import Mode, TerminalConfig
+from rtb.reporting import ReportWriter
+from rtb.robustness.config import MonteCarloConfig
+from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
+from rtb.storage import db
+from rtb.storage.campaigns import Campaign, CampaignRepository, Candidate
+from rtb.storage.repositories import Strategy, StrategyRepository
+from rtb.tester.guard import approve
+from rtb.tester.report import BacktestMetrics, BacktestReport, TesterDeal
+from rtb.walkforward.config import WalkForwardConfig
+
+_GENEROUS_LIMITS = {
+    "max_candidates": 1000,
+    "max_generations": 1000,
+    "max_optimization_passes": 1000,
+    "max_campaign_runtime_seconds": 1_000_000,
+    "max_parameter_count": 1000,
+    "max_strategy_complexity_score": 1000.0,
+}
+
+_SAFE_USAGE = CampaignUsage(
+    candidate_count=1,
+    generation=1,
+    optimization_passes=1,
+    elapsed_runtime_seconds=1.0,
+    parameter_count=1,
+    complexity_score=1.0,
+)
+
+_CODE_SHA256 = "b" * 64
+
+_OPTIMIZATION_GRID_SIZE = 3
+"""The number of grid points `_configs()`'s own `optimization` axis
+generates (`2*n_steps+1 = 3`)."""
+
+_BACKTEST_REPORT_STAGES = ("smoke", "in-sample", "out-of-sample")
+"""Every stage that runs ONE complete backtest and therefore emits ONE
+backtest report -- the three `_emit_backtest_report()` call sites in
+`rtb.orchestrator.driver`, in the order the driver reaches them.
+
+Pinned as a set rather than a count so a stage that stops emitting is
+named by the failure rather than showing up as an off-by-one."""
+
+_GRID_REPORT_STAGES = ("optimization", "walk-forward", "sensitivity")
+"""Every structure of backtests that emits ONE aggregate report -- the
+`_emit_grid_report()` call sites reached on the happy path. The
+optimization grid is the one this file's motivating defect also broke,
+because `_emit_optimization_grid()` builds its identity through the same
+`_report_identity()` helper."""
+
+
+def _make_campaign(conn: sqlite3.Connection, *, campaign_id: str) -> Campaign:
+    return CampaignRepository(conn).create(
+        campaign_id=campaign_id,
+        spec_json="{}",
+        limits=_GENEROUS_LIMITS,
+        train_start_utc="2020-01-01T00:00:00Z",
+        train_end_utc="2021-01-01T00:00:00Z",
+        validation_start_utc="2021-01-01T00:00:00Z",
+        validation_end_utc="2021-06-01T00:00:00Z",
+        oos_start_utc="2021-06-01T00:00:00Z",
+        oos_end_utc="2022-01-01T00:00:00Z",
+        created_at_utc="2020-01-01T00:00:00Z",
+    )
+
+
+def _register_strategy(conn: sqlite3.Connection, *, strategy_id: str, magic: int) -> Strategy:
+    return StrategyRepository(conn).register(
+        strategy_id=strategy_id,
+        version=1,
+        magic_number=magic,
+        symbol="EURUSD",
+        timeframe="M15",
+        created_at_utc="2020-01-01T00:00:00Z",
+    )
+
+
+def _make_candidate_at_compiled(
+    conn: sqlite3.Connection, *, campaign: Campaign, candidate_id: str, strategy: Strategy
+) -> Candidate:
+    """A candidate parked at `COMPILED`, so ONE drive crosses every
+    reporting stage: smoke, in-sample, the optimization grid, and the
+    out-of-sample look."""
+    candidate = generate_candidate(
+        conn,
+        campaign=campaign,
+        usage=_SAFE_USAGE,
+        candidate_id=candidate_id,
+        params_json='{"period": 14}',
+        generation=1,
+        parameter_count=1,
+        complexity_score=1.0,
+        created_at_utc="2020-01-02T00:00:00Z",
+        lineage_strategy_id=strategy.strategy_id,
+    )
+    for target_state in (CandidateState.GENERATED, CandidateState.COMPILED):
+        candidate = machine.transition(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            target_state=target_state,
+            now_utc="2020-01-03T00:00:00Z",
+            usage=_SAFE_USAGE,
+        )
+    return candidate
+
+
+def _now_fn_factory(start: str = "2020-03-01T00:00:00Z"):
+    base = datetime.fromisoformat(start.replace("Z", "+00:00"))
+    counter = {"n": 0}
+
+    def _now() -> str:
+        counter["n"] += 1
+        return (base + timedelta(seconds=counter["n"])).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    return _now
+
+
+def _clock_factory(start: datetime = datetime(2020, 3, 1, 12, 0, 0)):
+    """A monotonic stand-in for `ReportWriter`'s injected `datetime.now`.
+
+    One second per emission, so every page lands on its own stamped
+    filename instead of relying on the writer's collision suffix -- which
+    exists for exactly this case, but makes an on-disk assertion read
+    like an accident rather than a contract."""
+    counter = {"n": 0}
+
+    def _clock() -> datetime:
+        counter["n"] += 1
+        return start + timedelta(seconds=counter["n"])
+
+    return _clock
+
+
+def _approved_target():
+    terminal = TerminalConfig(
+        id="research_01",
+        path="C:/MT5/Research-01/terminal64.exe",
+        mode=Mode.RESEARCH,
+        installed=True,
+    )
+    return approve(TerminalRegistry([terminal]), "research_01")
+
+
+_DESIGN_ID = "20260804-design-report-emission-001"
+
+
+def _artifacts(**overrides: object) -> CandidateArtifacts:
+    kwargs: dict[str, object] = {
+        "ex5_path": Path("fake.ex5"),
+        "symbol": "EURUSD",
+        "period": "M15",
+        "code_sha256": _CODE_SHA256,
+        # Deliberadamente != strategy_id: para un candidato minteado son dos
+        # strings distintos, y nombrar el equivocado en el reporte fue
+        # exactamente lo que una ronda de revision cazo.
+        "design_id": _DESIGN_ID,
+    }
+    kwargs.update(overrides)
+    return CandidateArtifacts(**kwargs)  # type: ignore[arg-type]
+
+
+def _configs(**overrides: object) -> PipelineConfigs:
+    kwargs: dict[str, object] = {
+        "walk_forward": WalkForwardConfig(),
+        "sensitivity": SensitivityConfig(
+            perturbations=(ParameterPerturbation(name="period", step=1, n_steps=2),)
+        ),
+        "monte_carlo": MonteCarloConfig(n_simulations=100, seed=None),
+        "optimization": OptimizationConfig(
+            axes=(OptimizationAxis(name="period", step=1, n_steps=1),)
+        ),
+        "smoke": SmokeConfig(window_days=30),
+    }
+    kwargs.update(overrides)
+    return PipelineConfigs(**kwargs)  # type: ignore[arg-type]
+
+
+def _make_profitable_report(n_trades: int = 40, max_drawdown: float = 0.0) -> BacktestReport:
+    """Round-turn trades at +25.0 net each, zero drawdown by default --
+    passes every default robustness criterion deterministically."""
+    deals: list[TesterDeal] = []
+    ticket = 1
+    base_time = datetime(2020, 1, 1)
+    for i in range(n_trades):
+        deals.append(
+            TesterDeal(
+                time=base_time + timedelta(hours=2 * i), deal=ticket, symbol="EURUSD",
+                type="buy", direction="in", volume=1.0, price=1.1000, order=ticket,
+                commission=0.0, swap=0.0, profit=0.0, balance=10000.0, comment="",
+            )
+        )
+        ticket += 1
+        deals.append(
+            TesterDeal(
+                time=base_time + timedelta(hours=2 * i + 1), deal=ticket, symbol="EURUSD",
+                type="sell", direction="out", volume=1.0, price=1.1025, order=ticket,
+                commission=0.0, swap=0.0, profit=25.0, balance=10000.0 + 25.0 * (i + 1),
+                comment="",
+            )
+        )
+        ticket += 1
+    metrics = BacktestMetrics(
+        total_net_profit=25.0 * n_trades, gross_profit=25.0 * n_trades, gross_loss=0.0,
+        profit_factor=999.0, expected_payoff=25.0, total_trades=n_trades,
+        max_drawdown=max_drawdown, max_drawdown_percent=0.1 if max_drawdown else 0.0,
+    )
+    return BacktestReport(metrics=metrics, deals=tuple(deals))
+
+
+def _optimization_probe_report(n_trades: int = 40) -> BacktestReport:
+    """A profitable report with a small POSITIVE drawdown, for the
+    optimization grid's own per-point dispatch only: the default MAR-like
+    objective is non-selectable for `max_drawdown <= 0`."""
+    return _make_profitable_report(n_trades=n_trades, max_drawdown=10.0)
+
+
+class FakeTester:
+    """Fakes `run_backtest_fn`/`parse_report_fn` at the `TesterDeps`
+    seam. `script` is consumed one entry per call, in order; once
+    exhausted, the LAST entry repeats forever."""
+
+    def __init__(self, script: list[BacktestReport]) -> None:
+        self._script = list(script)
+        self.calls: list[SimpleNamespace] = []
+
+    def _entry_for(self, call_number: int) -> BacktestReport:
+        return self._script[min(call_number, len(self._script) - 1)]
+
+    def run_backtest_fn(
+        self, approved, ex5_path, *, symbol, period, from_date, to_date, inputs=None, cwd=None,
+        **kwargs,
+    ) -> Path:
+        call_number = len(self.calls)
+        self.calls.append(
+            SimpleNamespace(
+                symbol=symbol, period=period, from_date=from_date, to_date=to_date,
+                inputs=dict(inputs or {}), cwd=cwd,
+            )
+        )
+        return Path(f"fake-report-{call_number}.htm")
+
+    def parse_report_fn(self, path: Path) -> BacktestReport:
+        return self._entry_for(int(path.stem.rsplit("-", 1)[-1]))
+
+
+def _happy_fake() -> FakeTester:
+    """Smoke, in-sample, the 3-point optimization grid, then the OOS
+    report repeated forever (the walk-forward folds and the sensitivity
+    sweep reuse it) -- drives a candidate to `APPROVED_FOR_DEMO`."""
+    return FakeTester(
+        [_make_profitable_report(n_trades=30), _make_profitable_report(n_trades=40)]
+        + [_optimization_probe_report()] * _OPTIMIZATION_GRID_SIZE
+        + [_make_profitable_report(n_trades=55)]
+    )
+
+
+class TappedReportWriter:
+    """A REAL `ReportWriter` with a tap on the two emit methods.
+
+    Deliberately a delegating wrapper rather than a recording double: the
+    pages, the metric sidecars and the index are genuinely rendered and
+    genuinely written under `tmp_path`, so the whole emission path is
+    exercised, while the tap keeps each `RunIdentity` addressable without
+    re-parsing HTML.
+
+    Recording happens BEFORE delegating, on purpose. The identity is
+    built by the caller as an ARGUMENT to `emit_backtest()`, so an
+    emitter that raises while composing it never reaches this object at
+    all -- which is exactly the shape of the defect this file pins. The
+    on-disk assertions cover the other direction (a recorded call whose
+    writer then failed)."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self._writer = ReportWriter(root=root, clock=_clock_factory())
+        self.backtest_identities: list[object] = []
+        self.grid_identities: list[object] = []
+
+    def emit_backtest(self, report, identity, **kwargs):
+        self.backtest_identities.append(identity)
+        return self._writer.emit_backtest(report, identity, **kwargs)
+
+    def emit_grid(self, summary):
+        self.grid_identities.append(summary.identity)
+        return self._writer.emit_grid(summary)
+
+    def emit_comparison(self, report, **kwargs):
+        return self._writer.emit_comparison(report, **kwargs)
+
+
+def _pages_for(root: Path, *, slug: str, stage: str) -> list[Path]:
+    """The HTML pages written for one stage under one candidate's slug.
+
+    `ReportWriter._target()` names a page `<stage>-<stamp>.html`, so the
+    stage prefix is the only handle a caller has on which page is which
+    without reading the file."""
+    directory = root / slug
+    if not directory.is_dir():
+        return []
+    return sorted(directory.glob(f"{stage}-*.html"))
+
+
+class TestEveryReportingStageWritesItsReport:
+    """`_report_identity()` built its `RunIdentity` from four attributes
+    that do not exist -- `campaign.public_id`, `candidate.public_id`,
+    `candidate.strategy_id`, `candidate.code_sha256` -- so every one of
+    the driver's report-emitting stages raised `AttributeError` before it
+    ever reached the sink.
+
+    Nothing failed. `_emit_backtest_report()`/`_emit_grid_report()` log
+    and continue by design, so a full pipeline run reached
+    `APPROVED_FOR_DEMO` while producing ZERO reports, and no test in the
+    suite touched the path -- the function had never once executed
+    successfully.
+
+    This pins the outcome rather than the function: with a real
+    `ReportWriter` under `tmp_path`, every stage must produce a page on
+    disk, and every page's identity must carry the campaign's public id,
+    the candidate's public id and the code digest -- the exact values
+    that were wrong."""
+
+    def test_a_full_drive_writes_a_page_for_every_reporting_stage(
+        self, tmp_path: Path
+    ) -> None:
+        conn = db.connect(":memory:")
+        campaign = _make_campaign(conn, campaign_id="camp_report_emission")
+        strategy = _register_strategy(
+            conn, strategy_id="strat_report_emission", magic=970001
+        )
+        candidate = _make_candidate_at_compiled(
+            conn,
+            campaign=campaign,
+            candidate_id="cand_report_emission",
+            strategy=strategy,
+        )
+        reports_root = tmp_path / "reports"
+        sink = TappedReportWriter(reports_root)
+        fake = _happy_fake()
+
+        outcome = run_candidate_pipeline(
+            conn,
+            approved=_approved_target(),
+            campaign=campaign,
+            candidate=candidate,
+            strategy=strategy,
+            artifacts=_artifacts(),
+            configs=_configs(),
+            usage=_SAFE_USAGE,
+            now_fn=_now_fn_factory(),
+            deps=TesterDeps(
+                run_backtest_fn=fake.run_backtest_fn,
+                parse_report_fn=fake.parse_report_fn,
+                report_sink=sink,
+            ),
+            retry_policy=RetryPolicy(),
+        )
+
+        # The pipeline itself succeeding is the PRECONDITION, never the
+        # assertion: it succeeded just as happily while emitting nothing.
+        assert outcome.kind is OutcomeKind.APPROVED
+        assert outcome.final_state == CandidateState.APPROVED_FOR_DEMO.value
+
+        # Every stage that runs one complete backtest reached the sink,
+        # exactly once each, and no other stage did.
+        assert [
+            identity.stage for identity in sink.backtest_identities
+        ] == list(_BACKTEST_REPORT_STAGES)
+        # ... and every structure of backtests emitted its one aggregate.
+        assert [
+            identity.stage for identity in sink.grid_identities
+        ] == list(_GRID_REPORT_STAGES)
+
+        # The identity is built from the REAL persisted rows. These four
+        # fields are the ones the defect read off attributes that do not
+        # exist; every emission carries them, backtest and grid alike.
+        for identity in sink.backtest_identities + sink.grid_identities:
+            assert identity.campaign_id == "camp_report_emission"
+            assert identity.candidate_id == "cand_report_emission"
+            assert identity.code_sha256 == _CODE_SHA256
+            # El id del DISEÑO, no el de la estrategia. Que difieran es el
+            # punto: `lineage_strategy_id` seria "strat_report_emission".
+            assert identity.design_id == _DESIGN_ID
+            assert identity.symbol == "EURUSD"
+            assert identity.period == "M15"
+
+        # And the pages are really on disk, under the candidate's own
+        # slug. This is the half a recording double cannot give: the
+        # emission was not merely attempted, it rendered and was written.
+        for stage in _BACKTEST_REPORT_STAGES + _GRID_REPORT_STAGES:
+            pages = _pages_for(reports_root, slug="cand_report_emission", stage=stage)
+            assert len(pages) == 1, f"no page written for stage {stage!r}"
+            assert pages[0].read_text(encoding="utf-8").strip() != ""
+
+        # The window each backtest report declares is the window THAT
+        # stage ran over, never the campaign's train span -- the smoke
+        # prefix (`train_start + smoke.window_days`), the in-sample span
+        # clamped to `min(train_end, oos_start - 1 day)`, and the OOS span
+        # are three different ranges, and reporting one for another is
+        # what the `window_from`/`window_to` fields exist to prevent.
+        by_stage = {identity.stage: identity for identity in sink.backtest_identities}
+        assert by_stage["smoke"].window_from == "2020-01-01"
+        assert by_stage["smoke"].window_to == "2020-01-31"
+        assert by_stage["in-sample"].window_from == "2020-01-01"
+        assert by_stage["in-sample"].window_to == "2021-01-01"
+        assert by_stage["out-of-sample"].window_from == "2021-06-01"
+        assert by_stage["out-of-sample"].window_to == "2022-01-01"
+
+    def test_no_sink_writes_nothing_and_still_approves(self, tmp_path: Path) -> None:
+        """The seam's OFF default, pinned alongside the ON path so the
+        assertion above cannot be satisfied by an emitter that fires
+        unconditionally: with `report_sink` left at `None` the same drive
+        reaches `APPROVED_FOR_DEMO` and the reports root is never even
+        created."""
+        conn = db.connect(":memory:")
+        campaign = _make_campaign(conn, campaign_id="camp_report_off")
+        strategy = _register_strategy(conn, strategy_id="strat_report_off", magic=970002)
+        candidate = _make_candidate_at_compiled(
+            conn, campaign=campaign, candidate_id="cand_report_off", strategy=strategy
+        )
+        fake = _happy_fake()
+
+        outcome = run_candidate_pipeline(
+            conn,
+            approved=_approved_target(),
+            campaign=campaign,
+            candidate=candidate,
+            strategy=strategy,
+            artifacts=_artifacts(),
+            configs=_configs(),
+            usage=_SAFE_USAGE,
+            now_fn=_now_fn_factory(),
+            deps=TesterDeps(
+                run_backtest_fn=fake.run_backtest_fn, parse_report_fn=fake.parse_report_fn
+            ),
+            retry_policy=RetryPolicy(),
+        )
+
+        assert outcome.kind is OutcomeKind.APPROVED
+        # NOT `assert not reports_root.exists()`: that path is never handed
+        # to anything under test, so a regression that fell back to a default
+        # `ReportWriter` would write under `default_reports_root()` and the
+        # assertion would still pass. What this control genuinely establishes
+        # is that the drive reaches APPROVED with no sink at all -- so the
+        # sibling test's stage list is evidence of emission, not a side effect
+        # of the pipeline running.

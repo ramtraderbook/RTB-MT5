@@ -515,6 +515,7 @@ def compose_candidate_artifacts(
         period=period,
         code_sha256=code_sha256,
         mq5_path=mq5_path,
+        design_id=design_id,
     )
 
 

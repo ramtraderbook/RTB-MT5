@@ -1098,10 +1098,19 @@ def _report_identity(
     return RunIdentity(
         symbol=artifacts.symbol,
         period=artifacts.period,
-        campaign_id=campaign.public_id,
-        candidate_id=candidate.public_id,
-        design_id=candidate.strategy_id,
-        code_sha256=candidate.code_sha256,
+        campaign_id=campaign.campaign_id,
+        candidate_id=candidate.candidate_id,
+        # The REAL design id, carried on the artifacts. An earlier round of
+        # this fix substituted `candidate.lineage_strategy_id` and called it
+        # "the closest identity available" -- which was only true because
+        # `compose_candidate_artifacts()` was dropping the design id it
+        # already receives. Those are two different strings for a minted
+        # candidate, so the report would have named the wrong one, and
+        # `RunIdentity`'s own docstring is explicit that an invented
+        # identity on a report an operator judges a strategy by is worse
+        # than a visibly missing one. Absent, it renders as a dash.
+        design_id=artifacts.design_id,
+        code_sha256=artifacts.code_sha256,
         stage=stage,
         window_from=window_from.isoformat() if window_from is not None else None,
         window_to=window_to.isoformat() if window_to is not None else None,

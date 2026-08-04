@@ -195,6 +195,20 @@ class CandidateArtifacts:
     jobs_cwd: Path | None = None
     backtest_kwargs: Mapping[str, object] = field(default_factory=dict)
     mq5_path: Path | None = None
+    design_id: str | None = None
+    """The design this candidate was minted from.
+
+    Carried purely so a generated report can name it. `compose_candidate_
+    artifacts()` already RECEIVES it -- it is the folder component of
+    every path built here -- and used to drop it on the floor, which left
+    `rtb.orchestrator.driver._report_identity()` with only the
+    candidate's `lineage_strategy_id` to put in a field named for the
+    design. Those are two different strings for a minted candidate, so
+    the report named the wrong one.
+
+    Optional because the driver's own tests construct this directly and a
+    required field would force them to invent a value; `RunIdentity`
+    renders an absent id as an explicit dash rather than a guess."""
 
 
 @dataclass(frozen=True, slots=True)
