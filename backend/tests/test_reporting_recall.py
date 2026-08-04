@@ -1,0 +1,396 @@
+"""Rebuilding the three robustness pages from the persisted rows.
+
+Every fixture here is written by the REAL repositories into a REAL
+database, because the whole point of this path is that the rows are all
+that survives: a campaign that finished before the emitters existed
+cannot be re-run to produce them (walk-forward and sensitivity would
+spend a fresh set of real backtests, and Monte Carlo resamples the deals
+of a write-once out-of-sample look).
+
+The two behaviours worth the most here are refusals:
+
+- the rebuilt aggregates must match the ones the row stores beside the
+  per-item metrics, and
+- the panel's own verdict must match the `passed` the gate recorded.
+
+Both raise rather than render. For a finished campaign that row is the
+only surviving record of what the pipeline decided, so a page quietly
+disagreeing with it has no second source to be checked against.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+
+import pytest
+
+from rtb.campaign.pipeline import generate_candidate
+from rtb.reporting.models import RunIdentity
+from rtb.reporting.recall import (
+    MalformedRow,
+    RecallError,
+    recall_monte_carlo,
+    recall_sensitivity,
+    recall_view,
+    recall_walk_forward,
+)
+from rtb.storage import db
+from rtb.storage.campaigns import CampaignRepository, CampaignRobustnessConfigRepository
+from tests.recall_fixtures import (
+    _LIMITS,
+    _MONTE_CARLO_CONFIG,
+    _MONTE_CARLO_RESULT,
+    _SENSITIVITY_CONFIG,
+    _USAGE,
+    _insert_monte_carlo,
+    _insert_sensitivity,
+    _insert_walk_forward,
+    _seed_campaign,
+)
+
+
+@pytest.fixture
+def conn() -> sqlite3.Connection:
+    connection = db.connect(":memory:")
+    _seed_campaign(connection)
+    return connection
+
+
+class TestWalkForwardComesBackWhole:
+    def test_the_folds_and_their_windows_survive_the_round_trip(self, conn):
+        _insert_walk_forward(conn, nets=[42.1, -20.0, 60.0])
+        view = recall_walk_forward(conn, "cand-recall")
+        assert [fold.index for fold in view.folds] == [1, 2, 3]
+        assert view.folds[0].from_date == "2019-01-01"
+        assert view.total_net_profit == pytest.approx(82.1)
+
+    def test_the_thresholds_come_from_the_campaigns_pinned_config(self, conn):
+        _insert_walk_forward(conn, nets=[42.1, -20.0, 60.0])
+        view = recall_walk_forward(conn, "cand-recall")
+        by_key = {item.key: item for item in view.criteria}
+        assert by_key["wf_c_profitable_fraction"].threshold == pytest.approx(0.6)
+        assert by_key["wf_c_profit_share"].threshold == pytest.approx(0.65)
+
+    def test_the_concentration_share_is_the_engines_own_statistic(self, conn):
+        """Rebuilt through `build_walk_forward_result`, never read out of
+        the stored column -- reading it would put a second implementation
+        of that denominator in a presentation path, and the two would
+        drift."""
+        _insert_walk_forward(conn, nets=[42.1, -20.0, 60.0])
+        view = recall_walk_forward(conn, "cand-recall")
+        assert view.concentration_fold.index == 3
+        assert view.concentration_fold.share_of_total == pytest.approx(60.0 / 102.1)
+        # And the losing fold contributed no share OF PROFIT at all.
+        assert view.folds[1].share_of_total is None
+
+    def test_the_identity_is_read_from_the_rows(self, conn):
+        _insert_walk_forward(conn, nets=[42.1, -20.0, 60.0])
+        view = recall_walk_forward(conn, "cand-recall")
+        assert view.identity.campaign_id == "camp-recall"
+        assert view.identity.candidate_id == "cand-recall"
+        assert view.identity.stage == "walk-forward"
+
+    def test_a_caller_may_supply_the_symbol_the_schema_does_not_carry(self, conn):
+        _insert_walk_forward(conn, nets=[42.1, -20.0, 60.0])
+        view = recall_walk_forward(
+            conn, "cand-recall", identity=RunIdentity(symbol="EURUSD", period="D1")
+        )
+        assert view.identity.symbol == "EURUSD"
+        assert view.identity.period == "D1"
+
+
+class TestARowThatDisagreesIsRefused:
+    def test_a_stored_aggregate_that_does_not_match_the_metrics(self, conn):
+        """The row carries the per-fold metrics AND the derived share. If
+        the two disagree the row was edited or written by something that
+        computed the share differently, and a page drawn from it would
+        state a number the pipeline never produced."""
+        _insert_walk_forward(conn, nets=[42.1, -20.0, 60.0], share=0.99)
+        with pytest.raises(RecallError, match="profit share"):
+            recall_walk_forward(conn, "cand-recall")
+
+    def test_a_panel_that_disagrees_with_the_recorded_verdict(self, conn):
+        """THE ONE THAT MATTERS. For a finished campaign this row is the
+        only surviving record of what the gate decided, so a page that
+        disagrees with it has no second source to be checked against."""
+        _insert_walk_forward(conn, nets=[42.1, -20.0, 60.0], passed=False)
+        with pytest.raises(RecallError, match="disagree"):
+            recall_walk_forward(conn, "cand-recall")
+
+    def test_a_losing_run_agrees_when_the_row_says_it_failed(self, conn):
+        """The other side of the same check: the panel must FAIL when the
+        gate failed, which is what makes the assertion above meaningful
+        rather than a one-directional rubber stamp."""
+        _insert_walk_forward(conn, nets=[10.0, 10.0, 10.0, -40.0], passed=False)
+        view = recall_walk_forward(conn, "cand-recall")
+        by_key = {item.key: item for item in view.criteria}
+        assert by_key["wf_c_total_net"].passed is False
+
+
+class TestAMissingThresholdIsRefusedRatherThanDefaulted:
+    def test_a_config_without_a_declared_line(self, conn):
+        """An absent threshold makes its criterion an unscored context
+        row, which changes how many criteria the panel judges and
+        therefore what verdict it reaches. Defaulting would be a silent
+        downgrade on the surface the operator uses to check the row.
+
+        A SECOND CAMPAIGN rather than an edited one: the config table is
+        write-once and refuses UPDATE outright, which is the guarantee
+        that makes a pinned config worth reading back at all.
+        """
+        campaign = CampaignRepository(conn).create(
+            campaign_id="camp-partial",
+            spec_json="{}",
+            limits=_LIMITS,
+            train_start_utc="2020-01-01T00:00:00Z",
+            train_end_utc="2021-01-01T00:00:00Z",
+            validation_start_utc="2021-01-01T00:00:00Z",
+            validation_end_utc="2021-06-01T00:00:00Z",
+            oos_start_utc="2021-06-01T00:00:00Z",
+            oos_end_utc="2022-01-01T00:00:00Z",
+            created_at_utc="2020-01-01T00:00:00Z",
+        )
+        CampaignRobustnessConfigRepository(conn).put_once(
+            campaign.id,
+            walk_forward_json=json.dumps({"max_fold_profit_share": 0.65}),
+            sensitivity_json=json.dumps(_SENSITIVITY_CONFIG, sort_keys=True),
+            monte_carlo_json=json.dumps(_MONTE_CARLO_CONFIG, sort_keys=True),
+            optimization_json="{}",
+            recorded_at_utc="2026-08-04T00:00:00Z",
+        )
+        generate_candidate(
+            conn,
+            campaign=campaign,
+            usage=_USAGE,
+            candidate_id="cand-partial",
+            params_json='{"period": 14}',
+            generation=1,
+            parameter_count=1,
+            complexity_score=1.0,
+            created_at_utc="2020-01-02T00:00:00Z",
+        )
+        conn.commit()
+        _insert_walk_forward(
+            conn, nets=[42.1, -20.0, 60.0],
+            campaign_id="camp-partial", candidate_id="cand-partial",
+        )
+        with pytest.raises(RecallError, match="min_profitable_fold_fraction"):
+            recall_walk_forward(conn, "cand-partial")
+
+
+class TestSensitivityComesBackWhole:
+    def test_the_perturbed_value_survives_on_the_grid_point(self, conn):
+        """`GridPoint.params` is the only carrier of the value, and it is
+        a different JSON column from the metrics every other cell in the
+        row comes from."""
+        _insert_sensitivity(conn, baseline=155.3, neighbours=[140.0, 150.0])
+        view = recall_sensitivity(conn, "cand-recall")
+        assert len(view.curves) == 1
+        assert [point.value for point in view.curves[0].points] == ["12", "15"]
+
+    def test_the_baseline_is_counted_but_belongs_to_no_curve(self, conn):
+        _insert_sensitivity(conn, baseline=155.3, neighbours=[140.0, 150.0])
+        view = recall_sensitivity(conn, "cand-recall")
+        assert view.curve_point_count == 2
+        assert view.measured_count == 3
+
+    def test_a_losing_baseline_fails_the_fixed_term(self, conn):
+        _insert_sensitivity(conn, baseline=-50.0, neighbours=[30.0, 30.0], passed=False)
+        view = recall_sensitivity(conn, "cand-recall")
+        by_key = {item.key: item for item in view.criteria}
+        assert by_key["sn_c_baseline_profit"].passed is False
+
+
+class TestMonteCarloComesBackWhole:
+    def test_the_bands_and_the_real_drawdown_survive(self, conn):
+        _insert_monte_carlo(conn, real_drawdown=150.0)
+        view = recall_monte_carlo(conn, "cand-recall")
+        assert [point[1] for point in view.drawdown.points] == [142.0, 196.0, 208.0, 241.0]
+        assert view.drawdown.observed == pytest.approx(150.0)
+        assert view.drawdown_verdict == "within"
+
+    def test_methods_comes_back_a_tuple_not_a_list(self, conn):
+        """JSON has no tuple, and the model is a frozen slots dataclass:
+        a list here builds an object that compares unequal to the one the
+        engine produced."""
+        _insert_monte_carlo(conn, real_drawdown=150.0)
+        view = recall_monte_carlo(conn, "cand-recall")
+        assert view.methods == ("cost", "reorder")
+
+    def test_a_drawdown_past_p90_agrees_with_a_failed_row(self, conn):
+        _insert_monte_carlo(conn, real_drawdown=215.10, passed=False)
+        view = recall_monte_carlo(conn, "cand-recall")
+        assert view.drawdown_verdict == "beyond"
+        assert view.drawdown.observed_percentile_label == "p90"
+
+    def test_a_result_json_missing_a_field_names_it(self, conn):
+        broken = dict(_MONTE_CARLO_RESULT)
+        del broken["dd_p90"]
+        _insert_monte_carlo(conn, real_drawdown=150.0, result=broken)
+        with pytest.raises(RecallError, match="MonteCarloResult"):
+            recall_monte_carlo(conn, "cand-recall")
+
+
+class TestTheAbsencesAreNamed:
+    def test_an_unknown_candidate(self, conn):
+        with pytest.raises(RecallError, match="no candidate"):
+            recall_walk_forward(conn, "cand-nope")
+
+    def test_a_stage_the_candidate_never_reached(self, conn):
+        with pytest.raises(RecallError, match="no walk_forward_results row"):
+            recall_walk_forward(conn, "cand-recall")
+
+    def test_an_unknown_stage_is_named_with_the_valid_ones(self, conn):
+        with pytest.raises(RecallError, match="walk-forward, sensitivity, monte-carlo"):
+            recall_view(conn, "cand-recall", "montecarlo")
+
+
+class TestTheFixRoundsOwnBehavioursArePinned:
+    """Four things the correction round added and did not cover.
+
+    Each is a path a re-judgment found unreachable from any test, which
+    in this repository is the shape a defect survives in: a guard whose
+    absence nothing notices.
+    """
+
+    def test_a_config_without_a_ruin_threshold_is_refused(self, conn):
+        """It does not change the panel's verdict -- which is what an
+        earlier draft justified DEFAULTING it on -- but it is RENDERED:
+        the page prints "tocar el {pct} del balance inicial", and an
+        absent key fell through to 0.0, stating that ruin meant touching
+        0 % of the initial balance."""
+        _seed_campaign(
+            conn, campaign_id="camp-noruin", candidate_id="cand-noruin",
+            monte_carlo={},
+        )
+        _insert_monte_carlo(
+            conn, real_drawdown=150.0, campaign_id="camp-noruin",
+            candidate_id="cand-noruin",
+        )
+        with pytest.raises(RecallError, match="ruin_threshold_pct"):
+            recall_monte_carlo(conn, "cand-noruin")
+
+    def test_methods_that_is_json_null_is_refused(self, conn):
+        """THE ONE THE GUARD'S OWN COMMENT NAMES. An earlier revision
+        guarded with `is not None and not isinstance(...)`, which let
+        null through to a `MonteCarloResult(methods=None)` rendering a
+        page that says the simulation used no resampling methods."""
+        broken = dict(_MONTE_CARLO_RESULT, methods=None)
+        _insert_monte_carlo(conn, real_drawdown=150.0, result=broken)
+        with pytest.raises(MalformedRow, match="methods"):
+            recall_monte_carlo(conn, "cand-recall")
+
+    def test_methods_that_is_a_string_is_refused_not_exploded(self, conn):
+        """`tuple("cost")` is `('c','o','s','t')` -- four fabricated
+        method names rendered on the page with no refusal at all."""
+        broken = dict(_MONTE_CARLO_RESULT, methods="cost")
+        _insert_monte_carlo(conn, real_drawdown=150.0, result=broken)
+        with pytest.raises(MalformedRow, match="methods"):
+            recall_monte_carlo(conn, "cand-recall")
+
+    def test_an_ambiguous_lineage_renders_dashes_rather_than_a_guess(self, conn):
+        """`strategies` is UNIQUE(strategy_id, version), and a new
+        version may declare a different symbol or timeframe. `candidates`
+        carries no version, so nothing can say which row a recalled run
+        belongs to -- and a bare LIMIT 1 would label the page with
+        whichever row SQLite returned first."""
+        from rtb.storage.repositories import StrategyRepository
+
+        for version, (symbol, timeframe) in enumerate(
+            (("EURUSD", "M15"), ("GBPUSD", "H1")), start=1
+        ):
+            StrategyRepository(conn).register(
+                strategy_id="strat-two",
+                version=version,
+                magic_number=990100 + version,
+                symbol=symbol,
+                timeframe=timeframe,
+                created_at_utc="2020-01-01T00:00:00Z",
+            )
+        _seed_campaign(
+            conn, campaign_id="camp-two", candidate_id="cand-two",
+            lineage_strategy_id="strat-two",
+        )
+        _insert_walk_forward(
+            conn, nets=[42.1, -20.0, 60.0],
+            campaign_id="camp-two", candidate_id="cand-two",
+        )
+        view = recall_walk_forward(conn, "cand-two")
+        assert view.identity.symbol is None
+        assert view.identity.period is None
+
+    def test_one_version_is_unambiguous_and_is_used(self, conn):
+        """The other side, so the refusal above is a real discrimination
+        rather than a blanket refusal to read the column at all."""
+        from rtb.storage.repositories import StrategyRepository
+
+        StrategyRepository(conn).register(
+            strategy_id="strat-one", version=1, magic_number=990200,
+            symbol="EURUSD", timeframe="D1",
+            created_at_utc="2020-01-01T00:00:00Z",
+        )
+        _seed_campaign(
+            conn, campaign_id="camp-one", candidate_id="cand-one",
+            lineage_strategy_id="strat-one",
+        )
+        _insert_walk_forward(
+            conn, nets=[42.1, -20.0, 60.0],
+            campaign_id="camp-one", candidate_id="cand-one",
+        )
+        view = recall_walk_forward(conn, "cand-one")
+        assert view.identity.symbol == "EURUSD"
+        assert view.identity.period == "D1"
+
+
+class TestTheProfitMarkerComesFromTheOosBacktest:
+    """`real_net_profit` was never supplied, so the recalled page showed
+    LESS than the page it claims to reproduce.
+
+    Every fixture wrote `backtest_id=None`, which made the join
+    unreachable from any test -- the shape a defect survives in.
+    """
+
+    def _with_backtest(self, conn, net: float) -> int:
+        from rtb.storage.repositories import BacktestRepository
+
+        return BacktestRepository(conn).create(
+            run_hash="hash-recall",
+            strategy_id="strat-recall",
+            strategy_version=1,
+            magic_number=990300,
+            symbol="EURUSD",
+            timeframe="D1",
+            ingested_at_utc="2026-08-04T00:00:00Z",
+            total_net_profit=net,
+            gross_profit=net + 100.0,
+            gross_loss=-100.0,
+            profit_factor=1.4,
+            expected_payoff=net / 40.0,
+            total_trades=40,
+            max_drawdown=215.10,
+            max_drawdown_percent=2.15,
+        ).id
+
+    def test_the_profit_band_carries_the_real_runs_net(self, conn):
+        from rtb.storage.repositories import StrategyRepository
+
+        StrategyRepository(conn).register(
+            strategy_id="strat-recall", version=1, magic_number=990300,
+            symbol="EURUSD", timeframe="D1",
+            created_at_utc="2020-01-01T00:00:00Z",
+        )
+        backtest_id = self._with_backtest(conn, 151.0)
+        # 150.0 clears dd_p90 = 208, so `passed=True` is the truth --
+        # `_check_verdict` refuses a fixture that claims otherwise, which
+        # it did on the first draft of this test.
+        _insert_monte_carlo(conn, real_drawdown=150.0, backtest_id=backtest_id)
+        view = recall_monte_carlo(conn, "cand-recall")
+        assert view.profit.observed == pytest.approx(151.0)
+
+    def test_a_row_with_no_backtest_id_renders_without_the_marker(self, conn):
+        """Absent, never a fabricated zero -- which is what the band's
+        `observed=None` already means to the view."""
+        _insert_monte_carlo(conn, real_drawdown=150.0)
+        view = recall_monte_carlo(conn, "cand-recall")
+        assert view.profit.observed is None
