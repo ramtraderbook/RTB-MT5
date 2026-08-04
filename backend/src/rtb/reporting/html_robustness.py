@@ -1,0 +1,451 @@
+"""The three self-contained robustness pages.
+
+Walk-forward, sensitivity and Monte Carlo, in one module because they
+share the half that matters: a CRITERIA panel built from
+`rtb.reporting.criteria`, showing each declared requirement, what was
+measured against it, and the margin. Three modules would have meant three
+copies of that, and the first one to drift would be the one nobody
+noticed.
+
+What they do not share is the chart, and that is the whole reason they
+are three pages instead of one generic aggregate. See
+`rtb.reporting.robustness` for why: folds are ordered in TIME, a
+sensitivity sweep is one curve PER PARAMETER, and a Monte Carlo result is
+a DISTRIBUTION with the real run's position in it. A shared scatter plot
+answers none of those three questions.
+
+Shares `rtb.reporting.html`'s skeleton machinery -- same two-phase
+substitution, same JSON embedding that cannot terminate its own
+`<script>`, same injected-clock purity.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from rtb.reporting.assets import load_page_assets
+from rtb.reporting.copy_es import COPY
+from rtb.reporting.criteria import Criterion
+from rtb.reporting.document import embed_json, escape_html, inject_assets
+from rtb.reporting.models import RunIdentity
+from rtb.reporting.robustness import (
+    MonteCarloView,
+    PercentileBand,
+    SensitivityView,
+    WalkForwardView,
+)
+
+__all__ = [
+    "build_monte_carlo_payload",
+    "build_sensitivity_payload",
+    "build_walk_forward_payload",
+    "render_monte_carlo_page",
+    "render_sensitivity_page",
+    "render_walk_forward_page",
+]
+
+
+def _label(key: str) -> str:
+    value = COPY.get(key)
+    return value if isinstance(value, str) else f"?{key}"
+
+
+def _identity(identity: RunIdentity) -> dict[str, object]:
+    return {
+        "symbol": identity.symbol,
+        "period": identity.period,
+        "campaign_id": identity.campaign_id,
+        "candidate_id": identity.candidate_id,
+        "design_id": identity.design_id,
+        "stage": identity.stage,
+    }
+
+
+def _criteria(criteria: tuple[Criterion, ...]) -> list[dict[str, object]]:
+    """The criteria table, with every derived judgement already made.
+
+    `passed`, `margin` and `margin_share` are computed in Python rather
+    than in the page script, so a golden file pins the comparison rather
+    than an input the page then reinterprets -- and so the AT_MOST sign
+    flip lives in exactly one place.
+    """
+    return [
+        {
+            "key": item.key,
+            "measured": item.measured,
+            "threshold": item.threshold,
+            "direction": item.direction,
+            "unit": item.unit,
+            "digits": item.digits,
+            "margin": item.margin,
+            "margin_share": item.margin_share,
+            "passed": item.passed,
+        }
+        for item in criteria
+    ]
+
+
+# --------------------------------------------------------------------------
+# walk-forward
+# --------------------------------------------------------------------------
+
+
+def build_walk_forward_payload(view: WalkForwardView, generated_at: datetime) -> dict[str, object]:
+    return {
+        "copy": COPY,
+        "generated_at": generated_at.isoformat(sep=" ", timespec="seconds"),
+        "identity": _identity(view.identity),
+        "criteria": _criteria(view.criteria),
+        "total_net_profit": view.total_net_profit,
+        "profitable_count": view.profitable_count,
+        "concentration_fold": (
+            view.concentration_fold.index if view.concentration_fold else None
+        ),
+        "folds": [
+            {
+                "index": fold.index,
+                "from_date": fold.from_date,
+                "to_date": fold.to_date,
+                "net_profit": fold.net_profit,
+                "profit_factor": fold.profit_factor,
+                "expected_payoff": fold.expected_payoff,
+                "total_trades": fold.total_trades,
+                "max_drawdown": fold.max_drawdown,
+                "max_drawdown_percent": fold.max_drawdown_percent,
+                "share_of_total": fold.share_of_total,
+                "profitable": fold.profitable,
+            }
+            for fold in view.folds
+        ],
+    }
+
+
+def render_walk_forward_page(view: WalkForwardView, *, generated_at: datetime) -> str:
+    assets = load_page_assets("walkforward")
+    document = _WALK_FORWARD.format(
+        title=escape_html(" · ".join(
+            part for part in (_label("wf_title"), view.identity.symbol,
+                              view.identity.candidate_id) if part
+        )),
+        sec_timeline=escape_html(_label("sec_wf_timeline")),
+        sec_timeline_note=escape_html(_label("sec_wf_timeline_note")),
+        sec_criteria=escape_html(_label("sec_criteria")),
+        sec_criteria_note=escape_html(_label("sec_criteria_note")),
+        sec_table=escape_html(_label("sec_wf_table")),
+        sec_table_note=escape_html(_label("sec_wf_table_note")),
+        crit_note=escape_html(_label("crit_note")),
+        crit_verdict_note=escape_html(_label("crit_verdict_note")),
+        concentration_note=escape_html(_label("wf_concentration_note")),
+        crumb_all=escape_html(_label("crumb_all_reports")),
+        crumb_here=escape_html(_label("crumb_walk_forward")),
+        foot_candidate=escape_html(_label("foot_candidate")),
+        foot_generated=escape_html(_label("foot_generated")),
+        foot_note=escape_html(_label("foot_note")),
+    )
+    return inject_assets(
+        document,
+        css=assets.css,
+        js=assets.js,
+        payload=embed_json(build_walk_forward_payload(view, generated_at)),
+    )
+
+
+# --------------------------------------------------------------------------
+# sensitivity
+# --------------------------------------------------------------------------
+
+
+def build_sensitivity_payload(view: SensitivityView, generated_at: datetime) -> dict[str, object]:
+    return {
+        "copy": COPY,
+        "generated_at": generated_at.isoformat(sep=" ", timespec="seconds"),
+        "identity": _identity(view.identity),
+        "criteria": _criteria(view.criteria),
+        "baseline_net_profit": view.baseline_net_profit,
+        "measured_count": view.measured_count,
+        "curves": [
+            {
+                "param_name": curve.param_name,
+                "points": [
+                    {
+                        "offset": point.offset,
+                        "value": point.value,
+                        "net_profit": point.net_profit,
+                        "profit_factor": point.profit_factor,
+                        "total_trades": point.total_trades,
+                        "max_drawdown": point.max_drawdown,
+                        "degradation": point.degradation,
+                    }
+                    for point in curve.points
+                ],
+            }
+            for curve in view.curves
+        ],
+    }
+
+
+def render_sensitivity_page(view: SensitivityView, *, generated_at: datetime) -> str:
+    assets = load_page_assets("sensitivity")
+    document = _SENSITIVITY.format(
+        title=escape_html(" · ".join(
+            part for part in (_label("sn_title"), view.identity.symbol,
+                              view.identity.candidate_id) if part
+        )),
+        sec_curves=escape_html(_label("sec_sn_curves")),
+        sec_curves_note=escape_html(_label("sec_sn_curves_note")),
+        sec_criteria=escape_html(_label("sec_criteria")),
+        sec_criteria_note=escape_html(_label("sec_criteria_note")),
+        sec_table=escape_html(_label("sec_sn_table")),
+        sec_table_note=escape_html(_label("sec_sn_table_note")),
+        crit_note=escape_html(_label("crit_note")),
+        crit_verdict_note=escape_html(_label("crit_verdict_note")),
+        degradation_note=escape_html(_label("sn_degradation_note")),
+        crumb_all=escape_html(_label("crumb_all_reports")),
+        crumb_here=escape_html(_label("crumb_sensitivity")),
+        foot_candidate=escape_html(_label("foot_candidate")),
+        foot_generated=escape_html(_label("foot_generated")),
+        foot_note=escape_html(_label("foot_note")),
+    )
+    return inject_assets(
+        document,
+        css=assets.css,
+        js=assets.js,
+        payload=embed_json(build_sensitivity_payload(view, generated_at)),
+    )
+
+
+# --------------------------------------------------------------------------
+# monte carlo
+# --------------------------------------------------------------------------
+
+
+def _band(band: PercentileBand) -> dict[str, object]:
+    """The ladder's DRAWABLE shape, and nothing else.
+
+    `band.key` and `band.unit` are deliberately NOT emitted. Each band
+    already sits under its own section heading (`sec_mc_drawdown` /
+    `sec_mc_profit` / `sec_mc_streak`), so a second title would be the
+    same words twice, and `unit` never reaches a formatting decision --
+    `percentileLadder` scales by `digits` alone. They were emitted for
+    one review round and read by nothing, which is how the three
+    `mc_band_*` copy keys came to exist without ever reaching a page.
+    """
+    return {
+        "digits": band.digits,
+        "points": [list(point) for point in band.points],
+        "observed": band.observed,
+        "observed_percentile_label": band.observed_percentile_label,
+    }
+
+
+def build_monte_carlo_payload(view: MonteCarloView, generated_at: datetime) -> dict[str, object]:
+    return {
+        "copy": COPY,
+        "generated_at": generated_at.isoformat(sep=" ", timespec="seconds"),
+        "identity": _identity(view.identity),
+        "criteria": _criteria(view.criteria),
+        "n_simulations": view.n_simulations,
+        "seed": view.seed,
+        "methods": list(view.methods),
+        "starting_balance": view.starting_balance,
+        "ruin_threshold_pct": view.ruin_threshold_pct,
+        "risk_of_ruin": view.risk_of_ruin,
+        "prob_end_negative": view.prob_end_negative,
+        "drawdown": _band(view.drawdown),
+        "profit": _band(view.profit),
+        "losing_streak": _band(view.losing_streak),
+        "expectancy_low": view.expectancy_low,
+        "expectancy_mid": view.expectancy_mid,
+        "expectancy_high": view.expectancy_high,
+        "expectancy_verdict": view.expectancy_verdict,
+        "drawdown_verdict": view.drawdown_verdict,
+    }
+
+
+def render_monte_carlo_page(view: MonteCarloView, *, generated_at: datetime) -> str:
+    assets = load_page_assets("montecarlo")
+    document = _MONTE_CARLO.format(
+        title=escape_html(" · ".join(
+            part for part in (_label("mc_title"), view.identity.symbol,
+                              view.identity.candidate_id) if part
+        )),
+        sec_drawdown=escape_html(_label("sec_mc_drawdown")),
+        sec_drawdown_note=escape_html(_label("sec_mc_drawdown_note")),
+        sec_profit=escape_html(_label("sec_mc_profit")),
+        sec_profit_note=escape_html(_label("sec_mc_profit_note")),
+        sec_streak=escape_html(_label("sec_mc_streak")),
+        sec_streak_note=escape_html(_label("sec_mc_streak_note")),
+        sec_expectancy=escape_html(_label("sec_mc_expectancy")),
+        sec_expectancy_note=escape_html(_label("sec_mc_expectancy_note")),
+        sec_criteria=escape_html(_label("sec_criteria")),
+        sec_criteria_note=escape_html(_label("sec_criteria_note")),
+        crit_note=escape_html(_label("crit_note")),
+        crit_verdict_note=escape_html(_label("crit_verdict_note")),
+        no_curve_note=escape_html(_label("mc_no_curve_note")),
+        crumb_all=escape_html(_label("crumb_all_reports")),
+        crumb_here=escape_html(_label("crumb_monte_carlo")),
+        foot_candidate=escape_html(_label("foot_candidate")),
+        foot_generated=escape_html(_label("foot_generated")),
+        foot_note=escape_html(_label("foot_note")),
+    )
+    return inject_assets(
+        document,
+        css=assets.css,
+        js=assets.js,
+        payload=embed_json(build_monte_carlo_payload(view, generated_at)),
+    )
+
+
+# --------------------------------------------------------------------------
+# skeletons
+# --------------------------------------------------------------------------
+
+_HEAD = """<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+<style>
+@@RTB_CSS@@
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <nav class="crumbs" aria-label="{crumb_all}">
+    <a href="../index.html">&#8592; {crumb_all}</a>
+    <span class="sep">/</span>
+    <span>{crumb_here}</span>
+  </nav>
+
+  <header class="masthead">
+    <div class="eyebrow" id="page-eyebrow"></div>
+    <h1 id="page-title"></h1>
+    <p class="deck" id="page-deck"></p>
+    <div class="idstrip" id="idstrip"></div>
+  </header>
+
+  <section class="panel verdict" id="outcome" aria-labelledby="outcome-headline">
+    <header>
+      <span class="flag"><span class="dot" id="outcome-dot" aria-hidden="true"></span
+      ><span id="outcome-flag"></span></span>
+      <h2 id="outcome-headline"></h2>
+    </header>
+    <p class="note" id="outcome-body"></p>
+    <div class="kpis" id="kpis"></div>
+  </section>
+
+  <section class="panel" id="panel-criteria" aria-labelledby="criteria-h">
+    <header>
+      <h2 id="criteria-h">{sec_criteria}</h2>
+      <p class="note">{sec_criteria_note}</p>
+    </header>
+    <div class="scroll nocap"><table id="tbl-criteria"></table></div>
+    <p class="note tight">{crit_note}</p>
+    <p class="note tight">{crit_verdict_note}</p>
+  </section>
+"""
+
+_FOOT = """
+  <p class="foot">
+    {foot_candidate} <code id="f-candidate"></code> ·
+    {foot_generated} <code id="f-generated"></code>. {foot_note}
+  </p>
+
+</div>
+
+<script id="report-data" type="application/json">@@RTB_PAYLOAD@@</script>
+<script>
+@@RTB_JS@@
+</script>
+</body>
+</html>
+"""
+
+_WALK_FORWARD = _HEAD + """
+  <section class="panel" id="panel-timeline" aria-labelledby="timeline-h">
+    <header>
+      <h2 id="timeline-h">{sec_timeline}</h2>
+      <p class="note">{sec_timeline_note}</p>
+    </header>
+    <figure><div class="chart" id="c-timeline"></div></figure>
+    <p class="absent" id="timeline-absent" hidden></p>
+    <p class="note tight">{concentration_note}</p>
+  </section>
+
+  <section class="panel" id="panel-table" aria-labelledby="table-h">
+    <header>
+      <h2 id="table-h">{sec_table}</h2>
+      <p class="note">{sec_table_note}</p>
+    </header>
+    <div class="scroll nocap"><table id="tbl-folds"></table></div>
+  </section>
+""" + _FOOT
+
+_SENSITIVITY = _HEAD + """
+  <section class="panel" id="panel-curves" aria-labelledby="curves-h">
+    <header>
+      <h2 id="curves-h">{sec_curves}</h2>
+      <p class="note">{sec_curves_note}</p>
+    </header>
+    <div class="grid2" id="curves"></div>
+    <p class="absent" id="curves-absent" hidden></p>
+    <p class="note tight">{degradation_note}</p>
+  </section>
+
+  <section class="panel" id="panel-table" aria-labelledby="table-h">
+    <header>
+      <h2 id="table-h">{sec_table}</h2>
+      <p class="note">{sec_table_note}</p>
+    </header>
+    <div class="scroll nocap"><table id="tbl-points"></table></div>
+  </section>
+""" + _FOOT
+
+_MONTE_CARLO = _HEAD + """
+  <section class="panel" id="panel-drawdown" aria-labelledby="drawdown-h">
+    <header>
+      <h2 id="drawdown-h">{sec_drawdown}</h2>
+      <p class="note">{sec_drawdown_note}</p>
+    </header>
+    <figure><div class="chart" id="c-drawdown"></div></figure>
+    <p class="note tight" id="drawdown-verdict"></p>
+  </section>
+
+  <section class="panel" id="panel-expectancy" aria-labelledby="expectancy-h">
+    <header>
+      <h2 id="expectancy-h">{sec_expectancy}</h2>
+      <p class="note">{sec_expectancy_note}</p>
+    </header>
+    <div class="verdict" id="exp-verdict">
+      <header>
+        <span class="flag"><span class="dot" id="exp-dot" aria-hidden="true"></span
+        ><span id="exp-flag"></span></span>
+        <h3 id="exp-headline"></h3>
+      </header>
+      <p class="note" id="exp-body"></p>
+    </div>
+    <figure><div class="chart" id="c-expectancy"></div></figure>
+  </section>
+
+  <div class="grid2">
+    <section class="panel" id="panel-profit" aria-labelledby="profit-h">
+      <header>
+        <h2 id="profit-h">{sec_profit}</h2>
+        <p class="note">{sec_profit_note}</p>
+      </header>
+      <figure><div class="chart" id="c-profit"></div></figure>
+    </section>
+
+    <section class="panel" id="panel-streak" aria-labelledby="streak-h">
+      <header>
+        <h2 id="streak-h">{sec_streak}</h2>
+        <p class="note">{sec_streak_note}</p>
+      </header>
+      <figure><div class="chart" id="c-streak"></div></figure>
+    </section>
+  </div>
+
+  <p class="note tight">{no_curve_note}</p>
+""" + _FOOT

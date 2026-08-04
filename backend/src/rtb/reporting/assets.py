@@ -68,7 +68,20 @@ __all__ = [
 
 _SHARED_DIRECTORY = "shared"
 _SHARED_STYLES: tuple[str, ...] = ("tokens.css", "base.css")
-_SHARED_SCRIPTS: tuple[str, ...] = ("format.js", "charts.js")
+_SHARED_SCRIPTS: tuple[str, ...] = ("format.js", "charts.js", "criteria.js")
+"""Load order is load-bearing and this is the whole reason the tuple is
+here rather than three reads at the call site.
+
+`format.js` publishes `RTBFormat`, which `charts.js` and `criteria.js`
+both read at definition time; `criteria.js` also calls `RTBFormat.table`.
+A page script comes last and reads all three globals.
+
+`criteria.js` is loaded for EVERY page, including the two that do not
+draw a criteria table. That costs them a few dozen bytes and buys one
+definition of the margin rendering instead of three -- and the margin's
+sign is the one thing in that table which can be subtly wrong in only
+one copy.
+"""
 _PAGE_STYLE = "page.css"
 _PAGE_SCRIPT = "page.js"
 

@@ -899,11 +899,264 @@ COPY: dict[str, object] = {
     "m_last_trade": "Última operación",
     "m_balance_starts": "Inicio de la serie de balance",
     "m_balance_ends": "Fin de la serie de balance",
+    # ---- robustness stages: shared ------------------------------------------------
+    "rb_eyebrow": "Robustez · System A · RTB-MT5",
+    "sec_criteria": "Lo que la campaña exigía, y por cuánto se cumplió",
+    "sec_criteria_note": (
+        "Cada criterio con su medición, el umbral que la campaña declaró y el MARGEN "
+        "entre los dos. El margen es el número sobre el que se decide: una etapa que "
+        "pasó raspando y una que pasó con holgura son hechos distintos sobre el mismo "
+        "veredicto, y sólo uno de los dos merece que el candidato avance."
+    ),
+    "crit_col_name": "Criterio",
+    "crit_col_measured": "Medido",
+    "crit_col_threshold": "Umbral",
+    "crit_col_margin": "Margen",
+    "crit_col_share": "Sobre el umbral",
+    "crit_no_threshold": "el gate no lo evalúa",
+    "crit_passed": "cumple",
+    "crit_failed": "no cumple",
+    # NOT "no medible". The tag is about the VERDICT, not the
+    # measurement, and after the demotions it sits on rows that show a
+    # real number -- the worst point's caída at 60,0 %, the risk of ruin
+    # at 0,0300. Calling those "not measurable" beside their own value is
+    # a plain contradiction on the row.
+    "crit_unknown": "sin veredicto",
+    "crit_note": (
+        "Un margen POSITIVO siempre quiere decir que se cumplió, en los dos sentidos. "
+        "Para un criterio de techo —drawdown, degradación— la resta cruda da el signo "
+        "opuesto, así que un techo superado con holgura se leería como el peor número "
+        "de la columna. Acá el signo dice cumplimiento, no dirección."
+    ),
+    "crit_verdict_note": (
+        "Estos criterios NO son el veredicto: son la aritmética detrás del que el "
+        "gate ya emitió y guardó. Si alguna vez no coincidieran, la página está mal "
+        "y hay que arreglarla — que es mejor falla que una página repitiendo un "
+        "veredicto que no verificó. Que no coincidan es lo que se chequea en "
+        "test_reporting_gate_agreement.py, corriendo el criterio real del gate "
+        "contra el recuento de esta tabla."
+    ),
+    "crit_context_note": (
+        "Las filas SIN UMBRAL son CONTEXTO: se miden y se muestran, pero no entran "
+        "en el recuento. Algunas no tienen umbral en ningún lado —el peor fold, el "
+        "peor punto, la probabilidad de terminar en negativo—. Otras SÍ tienen uno "
+        "declarado en la config y el criterio instalado no lo aplica: el techo de "
+        "riesgo de ruina es opcional y el driver no lo activa, y la banda de "
+        "degradación mide qué FRACCIÓN de puntos queda dentro, nunca el peor punto "
+        "suelto. Los pisos de operaciones tampoco se puntúan: el runner corta antes "
+        "de que un fold o un punto por debajo del piso llegue a un resultado, así "
+        "que puntuarlos sólo agregaría un aprobado garantizado. Puntuar cualquiera "
+        "de ellas sería reprobar una etapa que el pipeline aprobó."
+    ),
+    # ---- walk-forward -------------------------------------------------------------
+    "wf_title": "Walk-forward",
+    "wf_deck": (
+        "La pregunta de esta etapa es si el resultado se sostiene A LO LARGO DEL "
+        "TIEMPO. Sus folds son ventanas consecutivas, así que la lectura es una línea "
+        "de tiempo: un total bueno construido sobre folds que se contradicen no es "
+        "evidencia de robustez, es un promedio."
+    ),
+    # {passed} {judged} -- el cuerpo del veredicto NO repite el deck. Una
+    # sesion anterior lo hizo y la pagina mostraba el mismo parrafo dos
+    # veces seguidas, a tres centimetros de distancia.
+    "rb_tally_body": (
+        "{passed} de {judged} criterios que el gate evalúa se cumplieron. Los demás "
+        "se informan igual: no gatean nada —algunos no tienen umbral en ningún lado, "
+        "otros tienen uno declarado en la config que el criterio instalado no "
+        "aplica— pero cambian de opinión sobre una corrida que pasó todos los que sí."
+    ),
+    "sec_wf_timeline": "Los folds sobre el tiempo real",
+    "sec_wf_timeline_note": (
+        "Cada fold ocupa el ancho de su propia ventana, no un lugar igual en una "
+        "fila. Una espiga angosta y una meseta ancha con el mismo neto son cosas "
+        "distintas, y una lista ordenada por resultado no las distingue."
+    ),
+    "sec_wf_table": "Todos los folds",
+    "sec_wf_table_note": "La ventana de cada fold y lo que la estrategia hizo adentro.",
+    "wf_c_total_net": "Neto total de la corrida",
+    "wf_c_profitable_fraction": "Fracción de folds en positivo",
+    "wf_c_profit_share": "Concentración: mayor aporte de un fold",
+    "wf_c_min_trades": "Operaciones en el fold más flaco",
+    "wf_c_worst_fold": "Peor fold",
+    "wf_m_folds": "Folds medidos",
+    "wf_m_folds_sub": "ventanas consecutivas",
+    "wf_m_profitable": "En positivo",
+    # {share}
+    "wf_m_profitable_sub": "el {share} de los folds",
+    "wf_m_total": "Neto total",
+    "wf_m_total_sub": "suma de todos los folds",
+    "wf_m_worst": "Peor fold",
+    "wf_m_worst_sub": "la ventana que más perdió",
+    "wf_m_concentration": "Mayor aporte",
+    # {fold}
+    "wf_m_concentration_sub": "del fold {fold}",
+    "wf_concentration_note": (
+        "Un walk-forward cuyo resultado entero salió de un fold no demostró "
+        "estabilidad en el tiempo: demostró un buen mes. Por eso la campaña declara "
+        "un techo de concentración y no sólo un piso de folds ganadores."
+    ),
+    "wf_col_fold": "Fold",
+    "wf_col_window": "Ventana",
+    "wf_col_share": "Aporte",
+    # {index} {from} {to} {net} {trades} {share}
+    "wf_tip": "fold {index}\n{from} → {to}\nneto {net} · {trades} ops\naporte {share}",
+    "wf_absent": (
+        "Esta corrida no registró ningún fold, así que no hay línea de tiempo que "
+        "dibujar. Se declara la ausencia en lugar de mostrar un eje vacío."
+    ),
+    # ---- sensitivity --------------------------------------------------------------
+    "sn_title": "Sensibilidad",
+    "sn_deck": (
+        "La pregunta de esta etapa es si el resultado sobrevive a MOVER UN PARÁMETRO. "
+        "El barrido es de a uno por vez, así que la lectura es una curva por "
+        "parámetro contra la línea base: una meseta es robustez, un acantilado es un "
+        "borde contra el que el optimizador se estacionó, y un pico en el centro es "
+        "un ajuste a la muestra."
+    ),
+    "sec_sn_curves": "Una curva por parámetro",
+    "sec_sn_curves_note": (
+        "Cada punto es un paso desde la línea base, en su propio eje de offsets. La "
+        "línea punteada horizontal es la base: el barrido no la contiene como punto "
+        "—el offset 0 es la corrida sin perturbar y no pertenece a ninguna curva—, "
+        "así que se dibuja como referencia. La FORMA es la lectura, y una lista "
+        "ordenada por resultado no la muestra."
+    ),
+    "sec_sn_table": "Todos los puntos perturbados",
+    "sec_sn_table_note": (
+        "El barrido completo, sin recortar. La LÍNEA BASE no está acá: no movió "
+        "ningún parámetro, así que no pertenece a ninguna curva. Está contada en "
+        "«Puntos medidos» arriba, que cuenta backtests despachados, y su resultado "
+        "es el KPI «Línea base»."
+    ),
+    "sn_c_baseline_profit": "Neto de la línea base",
+    "sn_c_robust_fraction": "Fracción de puntos robustos",
+    "sn_c_degradation": "Peor caída de un punto",
+    "sn_c_min_trades": "Operaciones en el punto más flaco",
+    "sn_c_worst_point": "Peor punto",
+    "sn_m_points": "Puntos medidos",
+    "sn_m_points_sub": "backtests despachados, base incluida",
+    "sn_m_params": "Parámetros barridos",
+    "sn_m_params_sub": "una curva cada uno",
+    "sn_m_baseline": "Línea base",
+    "sn_m_baseline_sub": "el punto sin perturbar",
+    "sn_m_worst": "Peor punto",
+    "sn_m_worst_sub": "de todo el barrido",
+    # {param}
+    "sn_curve_caption": "parámetro {param}",
+    "sn_col_param": "Parámetro",
+    "sn_col_offset": "Offset",
+    "sn_col_value": "Valor",
+    "sn_col_degradation": "Caída",
+    # {offset} {value} {net} {degradation}
+    "sn_tip": "offset {offset}\nvalor {value}\nneto {net}\ncaída {degradation}",
+    "sn_degradation_note": (
+        "La caída se mide contra la línea base y puede ser NEGATIVA: eso significa "
+        "que el vecino rindió MÁS que el centro, y vale verlo — un barrido cuyos "
+        "vecinos le ganan al centro está diciendo que la optimización se quedó corta, "
+        "no que la estrategia sea robusta. Con una base que no ganó dinero la caída "
+        "no es una proporción y se declara no medible."
+    ),
+    "sn_absent": (
+        "Este barrido no registró ningún punto perturbado, así que no hay curva que "
+        "dibujar."
+    ),
+    # ---- monte carlo --------------------------------------------------------------
+    "mc_title": "Monte Carlo",
+    "mc_deck": (
+        "La pregunta de esta etapa es qué habrían producido LAS MISMAS operaciones en "
+        "otro orden, con otro costo, o faltando algunas. La lectura es distribucional, "
+        "y la comparación que importa es dónde cae la corrida REAL dentro de lo "
+        "simulado."
+    ),
+    "sec_mc_drawdown": "El drawdown real contra el simulado",
+    "sec_mc_drawdown_note": (
+        "La escalera es contexto; la marca es la corrida que tenés en la mano. El "
+        "gate refuse en el p90 —`default_monte_carlo_criterion` compara "
+        "`drawdown real <= dd_p90`— así que ése es el peldaño que decide. Si el "
+        "drawdown real ya está más allá, la corrida fue más afortunada que su propia "
+        "cola: el peor caso que viviste es de los que la simulación considera "
+        "extremos. Los peldaños de arriba y de abajo se dibujan para que el p90 "
+        "tenga escala, no porque gaten algo."
+    ),
+    "sec_mc_profit": "El resultado simulado",
+    "sec_mc_profit_note": (
+        "Percentiles del beneficio acumulado final entre simulaciones. El cero está "
+        "marcado: si el p10 queda por debajo, una reordenación de estas mismas "
+        "operaciones podía terminar perdiendo."
+    ),
+    "sec_mc_streak": "Racha perdedora",
+    "sec_mc_streak_note": (
+        "Operaciones perdedoras seguidas. Es el número que dice cuánta paciencia hay "
+        "que tener antes de concluir que la estrategia se rompió."
+    ),
+    "sec_mc_expectancy": "¿La ventaja simulada se distingue de cero?",
+    "sec_mc_expectancy_note": (
+        "Intervalo de confianza del 95 % de la expectativa por operación entre "
+        "simulaciones. La misma conclusión que el bloque de significancia saca sobre "
+        "la tasa de aciertos, aplicada a otra estimación."
+    ),
+    "mc_m_simulations": "Simulaciones",
+    "mc_m_simulations_sub": "sobre las mismas operaciones",
+    "mc_m_seed": "Semilla",
+    "mc_m_seed_sub": "la corrida es reproducible",
+    "mc_m_ruin": "Riesgo de ruina",
+    # {pct}
+    "mc_m_ruin_sub": "tocar el {pct} del balance inicial",
+    "mc_m_negative": "Terminan en negativo",
+    "mc_m_negative_sub": "de todas las simulaciones",
+    "mc_m_methods": "Métodos",
+    "mc_m_methods_sub": "cómo se reordenaron las operaciones",
+    "mc_m_balance": "Balance inicial",
+    "mc_m_balance_sub": "declarado por la campaña",
+    "mc_c_risk_of_ruin": "Riesgo de ruina",
+    "mc_c_real_vs_p90": "Drawdown real contra el p90 simulado",
+    "mc_c_prob_negative": "Probabilidad de terminar en negativo",
+    "mc_c_simulations": "Simulaciones corridas",
+    # {label}
+    "mc_observed_beyond": "el drawdown real supera el {label} simulado",
+    "mc_observed_within": "el drawdown real queda dentro de lo corriente",
+    "mc_observed_absent": "no se informó el drawdown real de la corrida",
+    "mc_observed_absent_body": (
+        "La escalera simulada está completa, pero nadie pasó el drawdown medido "
+        "contra el que compararla, así que esta página no hace esa comparación. No "
+        "es lo mismo que quede dentro de lo corriente: es que no se miró."
+    ),
+    "mc_expectancy_crosses": "El intervalo de la expectativa contiene el cero",
+    "mc_expectancy_crosses_body": (
+        "Una reordenación de estas mismas operaciones podía plausiblemente no dejar "
+        "ninguna ventaja. Eso no dice que la estrategia sea mala: dice que este "
+        "conjunto de operaciones no alcanza para afirmar que sea buena."
+    ),
+    "mc_expectancy_clear": "El intervalo de la expectativa queda por encima del cero",
+    "mc_expectancy_clear_body": (
+        "El intervalo del 95 % queda entero por encima del cero. Eso es lo que dice "
+        "el intervalo, y no más: el resultado guarda tres percentiles (2,5 / 50 / "
+        "97,5), no las simulaciones, así que del 5 % que queda fuera del intervalo "
+        "no se sabe nada."
+    ),
+    "mc_expectancy_below": "El intervalo de la expectativa queda por debajo del cero",
+    "mc_expectancy_below_body": (
+        "El intervalo del 95 % queda entero por debajo del cero. Es el caso más "
+        "severo de los tres: no es que la ventaja no se distinga de cero, es que el "
+        "intervalo entero está del lado de la pérdida. Con la misma salvedad que el "
+        "caso opuesto: el resultado guarda tres percentiles, no las simulaciones, "
+        "así que del 5 % que queda fuera no se afirma nada."
+    ),
+    "mc_no_curve_note": (
+        "NO HAY CONO DE EQUITY NI HISTOGRAMA acá, y es una propiedad de la entrada, "
+        "no de esta página. MonteCarloResult guarda percentiles: el motor arma la "
+        "matriz completa de simulaciones, la reduce y la descarta. Trazar una curva "
+        "por cuatro percentiles sería dibujar una distribución que nadie midió. Los "
+        "escalones dicen exactamente lo que se computó y nada más."
+    ),
     # ---- breadcrumbs, on every generated page -------------------------------------
     "crumb_all_reports": "Todos los informes",
     "crumb_backtest": "Backtest",
     "crumb_grid": "Estructura de backtests",
     "crumb_comparison": "Comparación",
+    "crumb_walk_forward": "Walk-forward",
+    "crumb_sensitivity": "Sensibilidad",
+    "crumb_monte_carlo": "Monte Carlo",
     "cmp_source_base": "ver informe de la base",
     "cmp_source_variant": "ver informe de la variante",
     # ---- terminal block ----------------------------------------------------------
