@@ -56,15 +56,22 @@ from rtb.reporting.cli import (
     format_comparison_measurement,
     format_grid_measurement,
     format_measurement,
+    format_robustness_measurement,
 )
 from rtb.reporting.comparison import ComparisonReport
 from rtb.reporting.costs import CostModel
 from rtb.reporting.html import render_backtest_page
 from rtb.reporting.html_comparison import render_comparison_page
 from rtb.reporting.html_grid import render_grid_page
+from rtb.reporting.html_robustness import (
+    render_monte_carlo_page,
+    render_sensitivity_page,
+    render_walk_forward_page,
+)
 from rtb.reporting.index_page import ReportEntry, render_index_page
 from rtb.reporting.integrity import OrphanPolicy, build_integrity_report
 from rtb.reporting.models import BacktestAnalysis, GridSummary, RunIdentity
+from rtb.reporting.robustness import MonteCarloView, SensitivityView, WalkForwardView
 from rtb.reporting.trades import (
     build_balance_curve,
     build_paired_trades,
@@ -110,6 +117,16 @@ class ReportOutcome:
     analysis: BacktestAnalysis | None = None
     grid: GridSummary | None = None
     comparison: ComparisonReport | None = None
+    robustness: object | None = None
+    """The walk-forward, sensitivity or Monte Carlo view this emission
+    rendered.
+
+    One field for the three rather than three fields, because a caller
+    holds exactly one of them and already knows which -- it just called
+    the method. Typed `object` for the same reason `TesterDeps.report_sink`
+    is: naming the union here would make `rtb.reporting.sink` the place
+    every future stage has to be registered.
+    """
 
 
 class ReportSink(Protocol):
@@ -141,6 +158,12 @@ class ReportSink(Protocol):
         base_page: Path | None = ...,
         variant_page: Path | None = ...,
     ) -> ReportOutcome: ...
+
+    def emit_walk_forward(self, view: WalkForwardView) -> ReportOutcome: ...
+
+    def emit_sensitivity(self, view: SensitivityView) -> ReportOutcome: ...
+
+    def emit_monte_carlo(self, view: MonteCarloView) -> ReportOutcome: ...
 
 
 def analyze_backtest_report(
@@ -371,6 +394,48 @@ class ReportWriter:
                 report, page_path=path, web_url=self._web_url(path)
             ),
             comparison=report,
+        )
+
+    def emit_walk_forward(self, view: WalkForwardView) -> ReportOutcome:
+        """Write the walk-forward page."""
+        return self._emit_robustness(view, "walk-forward", render_walk_forward_page)
+
+    def emit_sensitivity(self, view: SensitivityView) -> ReportOutcome:
+        """Write the sensitivity page."""
+        return self._emit_robustness(view, "sensitivity", render_sensitivity_page)
+
+    def emit_monte_carlo(self, view: MonteCarloView) -> ReportOutcome:
+        """Write the Monte Carlo page."""
+        return self._emit_robustness(view, "monte-carlo", render_monte_carlo_page)
+
+    def _emit_robustness(self, view: object, stage: str, render) -> ReportOutcome:
+        """One path for the three robustness pages.
+
+        NO METRIC SIDECAR, and for the same reason a grid that selected
+        nothing writes none: a robustness stage does not produce a run
+        with a profit factor and a drawdown of its own. Walk-forward has
+        five folds, sensitivity has a sweep, and Monte Carlo has a
+        distribution -- there is no single measured backtest for the five
+        headline numbers to be about, and picking one would be the
+        fabrication the sidecar contract exists to prevent.
+
+        The index therefore shows these rows with dashes in the metric
+        columns, which is the honest reading: the report is there, and it
+        is not the kind of report those columns describe.
+        """
+        generated_at = self._stamp()
+        identity = getattr(view, "identity", RunIdentity())
+        path = self._write(
+            self._target(identity, generated_at, stage),
+            render(view, generated_at=generated_at),
+        )
+        self._refresh_index(generated_at)
+        return ReportOutcome(
+            page_path=path,
+            cli_text=format_robustness_measurement(
+                view, stage, page_path=path, web_url=self._web_url(path)
+            ),
+            robustness=view,
         )
 
     @staticmethod

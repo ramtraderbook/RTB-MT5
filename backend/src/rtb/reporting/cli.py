@@ -45,6 +45,7 @@ __all__ = [
     "format_grid_measurement",
     "format_measurement",
     "format_report_link",
+    "format_robustness_measurement",
 ]
 
 _DASH = "—"
@@ -861,7 +862,16 @@ def format_grid_measurement(
                     _label("grid_m_spread"),
                     _number(None if best is None else best - worst),
                 ),
-                (_label("cli_grid_discarded"), str(surface.discarded_count)),
+                # `excluded_count`, NOT the raw `discarded_count`. The raw
+                # field counts points with no score, which for a
+                # NON-SCORING structure is every point -- so the terminal
+                # printed "descartados: 5" for a healthy five-fold run
+                # while the page, which already used the property,
+                # correctly rendered an absence. `None` prints as a dash.
+                (
+                    _label("cli_grid_discarded"),
+                    _DASH if surface.excluded_count is None else str(surface.excluded_count),
+                ),
                 (_label("grid_m_selected"), summary.selected_label or _DASH),
             ]
         )
@@ -904,3 +914,150 @@ def format_grid_measurement(
 
     lines.append("")
     return "\n".join(lines)
+
+def format_robustness_measurement(
+    view: object,
+    stage: str,
+    *,
+    page_path: Path | str | None = None,
+    web_url: str | None = None,
+) -> str:
+    """The operator's terminal block for one robustness stage.
+
+    ONE BLOCK FOR THE THREE, because what they share is the part a
+    terminal can carry: the criteria, each with its measurement, the
+    threshold the campaign declared, and the margin. The charts are what
+    differ between them, and a chart is exactly what a terminal cannot
+    show -- so the block reports the comparison and points at the page
+    for the shape.
+
+    NO VERDICT IS PRINTED. Each row says whether it cleared its own
+    threshold, and nothing aggregates that into PASS/FAIL: the gate owns
+    the verdict and prints it itself, next to this block. `CLAUDE.md`'s
+    "a gate verdict and a measurement are separate facts" applies here
+    exactly as it does to `format_measurement()`.
+    """
+    identity = getattr(view, "identity", None)
+    lines: list[str] = []
+    header = " · ".join(
+        part
+        for part in (
+            _label(_STAGE_TITLES.get(stage, "sec_criteria")),
+            getattr(identity, "symbol", None),
+            getattr(identity, "candidate_id", None),
+        )
+        if part
+    )
+    lines.append(_rule(header))
+    lines.append("")
+    lines.append(
+        "  "
+        + _label("crit_col_name").ljust(38)
+        + _label("crit_col_measured").rjust(14)
+        + _label("crit_col_threshold").rjust(12)
+        + _label("crit_col_margin").rjust(14)
+    )
+    for item in getattr(view, "criteria", ()):
+        # THE MARKER, NOT THE SIGN. A terminal has no colour, and the
+        # margin is already normalised so that positive means cleared --
+        # so the marker restates the verdict rather than re-deriving it.
+        marker = " " if item.passed is None else ("*" if item.passed else "!")
+        label = _label(item.key)
+        values = (
+            f"{_criterion_value(item.measured, item).rjust(14)}"
+            f"{_criterion_value(item.threshold, item).rjust(12)}"
+            f"{_criterion_margin(item.margin, item).rjust(14)}"
+        )
+        # A LABEL TOO LONG FOR ITS COLUMN GETS ITS OWN LINE, NEVER AN
+        # ELLIPSIS -- `_rows()` states that rule for this module and this
+        # block broke it, slicing at [:36]. That ate four labels mid-word
+        # and left an unbalanced open parenthesis, and since a context
+        # row's threshold column is only an em dash, the terminal lost
+        # every in-band explanation of why the row was unscored.
+        if len(label) > _CRITERION_LABEL_WIDTH:
+            lines.append(f"  {marker}{label}")
+            lines.append(" " * (3 + _CRITERION_LABEL_WIDTH) + values)
+        else:
+            lines.append(f"  {marker}{label.ljust(_CRITERION_LABEL_WIDTH + 1)}{values}")
+    lines.extend(_wrap(_label("crit_note"), indent=2))
+    lines.extend(_wrap(_label("crit_context_note"), indent=2))
+
+    if page_path is not None or web_url is not None:
+        lines.append("")
+        lines.append(_rule(_label("cli_web_report")))
+        if web_url is not None:
+            lines.append(f"  {_label('cli_web_link')}")
+            lines.append(f"    {web_url}")
+        if page_path is not None:
+            lines.append(f"  {format_report_link(page_path)}")
+
+    lines.append("")
+    return "\n".join(lines)
+
+
+_CRITERION_LABEL_WIDTH = 36
+"""Width of the criterion-name column in the terminal block.
+
+A label longer than this takes its own line rather than being cut; see
+`format_robustness_measurement`. Named rather than inlined because the
+value appears in three places in that function and they must agree, which
+they did not when it was a bare `[:36]` beside a `.ljust(37)`.
+"""
+
+
+_STAGE_TITLES = {
+    "walk-forward": "wf_title",
+    "sensitivity": "sn_title",
+    "monte-carlo": "mc_title",
+}
+"""Stage key to its page title's copy key.
+
+An unknown stage falls back to the criteria heading rather than
+rendering `?wf_title_whatever` into the terminal -- the same deliberate
+fallback `html_grid.KNOWN_KINDS` makes, and for the same reason: a
+missing structure title costs specificity, while a missing metric label
+would mean a number is mislabelled.
+"""
+
+
+def _criterion_value(value: float | None, item: object) -> str:
+    """A criterion's value in its declared unit.
+
+    A `fraction` arrives as 0..1 and prints as a percentage: the campaign
+    declares "60% of folds", and reading `0,60` against that costs the
+    operator a conversion on every row. Mirrors `RTBCriteria.value()` on
+    the page side, which is the same decision for the same reason.
+    """
+    if value is None:
+        return _DASH
+    unit = getattr(item, "unit", "")
+    if unit == "fraction":
+        return _percent(value * 100.0, 1)
+    if unit == "percent":
+        return _percent(value, getattr(item, "digits", 2))
+    if unit == "count":
+        return _number(value, 0)
+    return _number(value, getattr(item, "digits", 2))
+
+
+def _criterion_margin(value: float | None, item: object) -> str:
+    """A criterion's MARGIN, in the same unit, with an explicit sign.
+
+    Same reason as `_criterion_value` and the same reason its page-side
+    twin `RTBCriteria.signedValue()` exists: a margin is a difference in
+    the criterion's own unit, so printing it raw beside two scaled values
+    puts three numbers on two scales in one row. A `fraction` row read
+    "Medido 72,7 % / Umbral 65,0 % / Margen -0,08" for a visible gap of
+    7,7 points.
+    """
+    if value is None:
+        return _DASH
+    unit = getattr(item, "unit", "")
+    sign = "+" if value > 0 else ""
+    if unit == "fraction":
+        return sign + _percent(value * 100.0, 1)
+    if unit == "percent":
+        return sign + _percent(value, getattr(item, "digits", 2))
+    if unit == "count":
+        return _signed(value, 0)
+    return _signed(value, getattr(item, "digits", 2))
