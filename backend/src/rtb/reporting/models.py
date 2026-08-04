@@ -286,6 +286,20 @@ class IntegrityReport:
     journal_available: bool
     pairing_ok: bool
     ambiguous_deal_count: int
+    concurrent_same_side_closes: int
+    """Closes that happened while more than one leg was open on their side.
+
+    A DIFFERENT failure mode from `ambiguous_deal_count`, and the two must
+    not be read as one. An ambiguous deal is one pairing REFUSED to match;
+    this counts deals pairing matched confidently and might have matched
+    to the wrong leg, because a tester report carries no MT5 position id
+    and FIFO then picks the oldest candidate rather than the targeted one.
+
+    Zero is a real guarantee rather than an absence of evidence: with at
+    most one leg open per side, FIFO and position-targeted attribution
+    cannot disagree. Anything above zero means the trade list may be
+    right and cannot be shown to be.
+    """
 
     @property
     def has_findings(self) -> bool:
@@ -293,6 +307,7 @@ class IntegrityReport:
             self.orphans
             or self.rejected_orders
             or not self.pairing_ok
+            or self.concurrent_same_side_closes
             or (self.reconciliation is not None and not self.reconciliation.reconciled)
         )
 
@@ -472,6 +487,26 @@ class GridPoint:
     selected: bool = False
     window_from: str | None = None
     window_to: str | None = None
+
+    expected_payoff: float | None = None
+    win_rate_percent: float | None = None
+    max_stagnation_days: float | None = None
+    gross_profit: float | None = None
+    gross_loss: float | None = None
+    """Per-point detail, when the caller kept it.
+
+    All `| None` because availability depends on the STRUCTURE rather
+    than on the run: an optimization can supply them — its runner holds
+    each point's parsed report for a moment and now offers it to an
+    observer — while a walk-forward fold and a sensitivity step carry
+    only what their own result type recorded. `None` renders as an
+    explicit dash, never as a zero, so a missing column reads as "not
+    kept" rather than as "measured and empty".
+
+    Per-point DEAL detail is still deliberately absent: a trade list, a
+    balance curve, an integrity pass. Those grow with the grid; these are
+    a fixed handful of scalars, which is what makes them affordable.
+    """
 
 
 @dataclass(frozen=True, slots=True)

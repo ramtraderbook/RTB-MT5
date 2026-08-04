@@ -410,6 +410,21 @@ def _integrity_lines(integrity, trade_count: int) -> list[str]:
             _wrap(_label("cli_rejected_reasons").replace("{reasons}", ", ".join(reasons)), indent=6)
         )
 
+    if integrity.concurrent_same_side_closes:
+        # A DIFFERENT finding from a degraded pairing, and printed as its
+        # own line for that reason: pairing succeeded on these deals and
+        # may have matched the wrong leg, which is not the same as
+        # refusing to match at all.
+        lines.append(f"  [!] {_label('sec_integrity_overlap')}")
+        lines.extend(
+            _wrap(
+                _label("cli_overlap").replace(
+                    "{count}", str(integrity.concurrent_same_side_closes)
+                ),
+                indent=6,
+            )
+        )
+
     if not integrity.pairing_ok:
         lines.append(
             "  [!] "

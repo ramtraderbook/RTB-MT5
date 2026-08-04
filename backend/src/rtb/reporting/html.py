@@ -146,6 +146,7 @@ def _integrity_payload(analysis: BacktestAnalysis) -> dict[str, object]:
         "fully_analysed": integrity.fully_analysed,
         "pairing_ok": integrity.pairing_ok,
         "ambiguous_deal_count": integrity.ambiguous_deal_count,
+        "concurrent_same_side_closes": integrity.concurrent_same_side_closes,
     }
 
 

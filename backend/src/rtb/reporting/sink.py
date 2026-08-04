@@ -55,7 +55,12 @@ from rtb.reporting.html_grid import render_grid_page
 from rtb.reporting.index_page import ReportEntry, render_index_page
 from rtb.reporting.integrity import OrphanPolicy, build_integrity_report
 from rtb.reporting.models import BacktestAnalysis, GridSummary, RunIdentity
-from rtb.reporting.trades import build_balance_curve, build_paired_trades, pair_report_deals
+from rtb.reporting.trades import (
+    build_balance_curve,
+    build_paired_trades,
+    count_concurrent_same_side,
+    pair_report_deals,
+)
 from rtb.reports_root import default_reports_root, parse_report_stem
 from rtb.tester.performance import summarize_backtest_report
 from rtb.tester.report import BacktestReport
@@ -140,6 +145,7 @@ def analyze_backtest_report(
         trades,
         pairing_ok=pairing.pairing_ok,
         ambiguous_deal_count=pairing.ambiguous_deal_count,
+        concurrent_same_side_closes=count_concurrent_same_side(report),
         policy=orphan_policy,
         # The window THIS backtest ran over -- never the campaign's
         # in-sample span, which is only the same thing for the in-sample

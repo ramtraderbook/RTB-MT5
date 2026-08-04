@@ -259,6 +259,7 @@ def build_integrity_report(
     *,
     pairing_ok: bool,
     ambiguous_deal_count: int,
+    concurrent_same_side_closes: int,
     policy: OrphanPolicy | None = None,
     window_from: datetime | None = None,
     window_to: datetime | None = None,
@@ -276,6 +277,14 @@ def build_integrity_report(
     sections are reported as unavailable and named as such -- never
     omitted silently, which would let a run with no diagnostic log look
     like a run whose decisions all reconciled.
+
+    `concurrent_same_side_closes` is REQUIRED and deliberately has no
+    default. It briefly defaulted to `0`, which under this field's own
+    semantics is not "not measured" but the strong claim that FIFO
+    attribution cannot have picked the wrong leg anywhere in this run. A
+    caller that simply forgot the argument would have asserted that
+    guarantee on its behalf. There is no honest default here, so there
+    is none: pass `count_concurrent_same_side(report)`.
     """
     policy = policy or OrphanPolicy()
     holds = [trade.hold_days for trade in trades]
@@ -369,6 +378,7 @@ def build_integrity_report(
             journal_available=journal_text is not None,
             pairing_ok=pairing_ok,
             ambiguous_deal_count=ambiguous_deal_count,
+            concurrent_same_side_closes=concurrent_same_side_closes,
         ),
         marked,
     )

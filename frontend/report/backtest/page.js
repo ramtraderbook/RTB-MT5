@@ -154,6 +154,26 @@
       });
     }
 
+    /* A DIFFERENT finding from the one above, and it must appear even
+     * when pairing succeeded. Pairing matched these deals confidently;
+     * the question is whether it matched them to the right leg, which a
+     * tester report cannot answer because it carries no position id.
+     *
+     * Rendered here because the alternative is worse than an omission:
+     * `IntegrityReport.has_findings` counts this field and the CLI
+     * prints its own line for it, so a page that ignored it would show
+     * the clean panel for a run the terminal had just flagged. The page
+     * and the terminal disagreeing about the same run is how an operator
+     * stops trusting both. */
+    if (I.concurrent_same_side_closes) {
+      findings.push({
+        severity: "warn",
+        headline: F.label("integrity_overlap_headline")
+          .replace("{count}", String(I.concurrent_same_side_closes)),
+        body: F.label("integrity_overlap_body")
+      });
+    }
+
     /* The clean panel requires I.fully_analysed, not merely an empty
      * findings list. A run with no diagnostic log and no journal
      * contributes no finding from either absent check, so gating on
