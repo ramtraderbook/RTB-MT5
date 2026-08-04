@@ -142,6 +142,35 @@ any of the three below.
 #    happens to be listening on the machine; one test did exactly that
 #    and now takes an OS-assigned free port, like every test that reaches
 #    the serve path should.
+#
+#    TO REPLACE A RUNNING PAIR, use the dev launcher rather than killing
+#    by hand -- it is the ONLY thing here that stops a process:
+#
+#      ./.venv/Scripts/python.exe scripts/dev.py            # restart both
+#      ./.venv/Scripts/python.exe scripts/dev.py --status   # look only
+#      ./.venv/Scripts/python.exe scripts/dev.py --only api
+#
+#    IT NEVER KILLS BY PORT, and that is not caution in the abstract: on
+#    the first run it found port 5173 held by RTB-Flow-v1.0's dev server,
+#    reported it, and left it alone. It matches the process COMMAND LINE
+#    anchored to this repo's path, so a sibling checkout's API or vite is
+#    a different string and survives. `scripts/dev.py` is NOT a fifth
+#    composition root: it imports nothing from `rtb` and only spawns the
+#    two commands an operator would type.
+#
+#    THE REACT SHELL IS PINNED TO 5183, not vite's 5173 default, for the
+#    same reason the API sits on 8010 -- RTB-Flow-v1.0 already holds 5173
+#    on this machine, and left on the default vite silently
+#    auto-increments, so "our" port was whatever happened to be spare.
+#    `strictPort: true` makes a collision fail instead of moving.
+#
+#    AND THE TWO ARE REACHED AT DIFFERENT HOSTS. `rtb.api` binds IPv4
+#    loopback and deliberately does not listen on `[::1]`
+#    (docs/NON-GOALS.md); vite binds `::1` ONLY. So the API answers at
+#    http://127.0.0.1:8010 and the shell at http://localhost:5183 --
+#    127.0.0.1:5183 refuses the connection. Measured, after a draft of
+#    the launcher printed 127.0.0.1 for both and handed over one dead
+#    link.
 ./.venv/Scripts/python.exe -m rtb.api --db research.db --registry config/terminals.yaml
 
 # 2. MCP stdio server -- the RTB-Flow authoring/verification surface a

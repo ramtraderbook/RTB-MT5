@@ -370,6 +370,9 @@ def _refuse_if_port_is_taken(port: int) -> None:
                         f"    http://{_LOOPBACK_HOST}:{port}/reports/index.html",
                         "  To see what holds the port:",
                         f"    netstat -ano | findstr :{port}",
+                        "  To REPLACE a previous instance of this API (and the "
+                        "React shell):",
+                        "    ./.venv/Scripts/python.exe scripts/dev.py",
                         "  Port 8010 is deliberate -- 8000 belongs to another repository "
                         "on this machine and frontend/vite.config.ts proxies to 8010, "
                         "so move both or neither (see CLAUDE.md).",
