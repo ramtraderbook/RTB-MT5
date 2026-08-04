@@ -6,6 +6,20 @@ import react from "@vitejs/plugin-react";
 export default defineConfig({
   plugins: [react()],
   server: {
+    // 5183, NOT vite's 5173 default, and pinned for the same reason the
+    // backend sits on 8010 rather than 8000: this operator's machine
+    // runs more than one checkout, and RTB-Flow-v1.0's own dev server
+    // already holds 5173. Left on the default, vite silently
+    // auto-increments to whatever is free, so "our" port was whatever
+    // happened to be spare at the time — and a script that reports a URL,
+    // or an operator with a bookmark, was reading a number nobody chose.
+    //
+    // `strictPort` makes a collision FAIL instead of moving, which is the
+    // same discipline `rtb.api` applies to 8010: a port that quietly
+    // relocates is worse than one that refuses, because everything
+    // pointing at it keeps pointing at the old number.
+    port: 5183,
+    strictPort: true,
     proxy: {
       // Backend routers (`rtb.api`) are mounted UNPREFIXED (`/campaigns`,
       // not `/api/campaigns`) — the rewrite below is load-bearing, not
