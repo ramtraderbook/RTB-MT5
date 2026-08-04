@@ -1787,6 +1787,134 @@ now carry the window the backtest actually ran.
 matching to the cent, reproduced by an independent recomputation that
 does not import the package.
 
+#### The three follow-ups it shipped with — CLOSED (2026-08-03)
+
+Change `close-reporting-followups`. Each one turned out to be a different
+KIND of problem, which is the part worth carrying.
+
+1. **The decision cross-check from the MCP surface — the recorded reason
+   was FALSE.** It was filed as "the kernel version never reaches that
+   root", which implies a server flag should carry it. The version is a
+   property of the DESIGN: it is read from that workspace's own copied
+   `Include/RTB/StrategyContext.mqh`, which is what the `.ex5` was built
+   against, so a server-lifetime flag could never have supplied it
+   correctly for more than one design. `make_real_diagnostic_fn` now
+   derives `design_root` from the `.ex5` path it already receives and
+   reads the version itself; the dead `report_kernel_version` flag is
+   gone. The read goes through a new PUBLIC
+   `read_workspace_kernel_version()` alias rather than the private name,
+   so the exception is visible: it is the one caller allowed to read the
+   version without first proving kernel integrity, and an unverified
+   version there can only cost the cross-check
+   (`parse_diagnostic_log()` refuses, the report declares it
+   unavailable), never produce a wrong verdict. The private function's
+   docstring, which pinned "only ever called from `verify_semantic` and
+   `freeze_and_mint`" and asked not to be let drift, was corrected in the
+   same change rather than left to rot.
+
+2. **The FIFO limitation under hedging — DETECTED, not resolved, and
+   deliberately kept out of every gate.** A tester report carries no MT5
+   position id, so pairing attributes each close to the OLDEST leg on its
+   `(symbol, side)`; with two same-side legs open, a close targeting the
+   newer one lands on the older and the trade carries the wrong entry
+   price, time and duration while `pairing_ok` stays `True`. Resolving
+   that needs data the report does not have. DETECTING it does not — two
+   legs open on one side at one instant is visible in the deal stream —
+   so `count_concurrent_same_side()` counts those closes and the report
+   declares them (`IntegrityReport.concurrent_same_side_closes`, its own
+   integrity line, its own page section). Zero is a real guarantee rather
+   than an absence of evidence: with one leg per side, FIFO and a
+   position-targeted close cannot disagree.
+
+   The obvious move — widening `pairing_ok` — was refused on measurement,
+   not taste: `rtb/robustness/input.py:94` REFUSES to build a Monte Carlo
+   input when that flag is `False`, so flipping it in more cases would
+   make the Monte Carlo gate reject runs it accepts today, changing
+   verdicts on already-recorded data in order to report a presentation
+   caveat. The detection therefore lives in `rtb.reporting`, which no
+   gate consumes. Counting CLOSES rather than legs is also deliberate: an
+   extra leg sitting open does no harm until something closes against it,
+   and the operator's question is how many rows of the trade table could
+   be wrong.
+
+3. **Per-point detail in the aggregate report — through an observer, not
+   a widened result.** The engines drop each point's parsed report once
+   it is scored, which is right: holding an arbitrarily large grid's deal
+   tables is exactly the cost the one-aggregate-page design avoids. But
+   the operator metric table is a fixed handful of scalars per point, and
+   that is affordable. `run_optimization()` gained an optional
+   `on_point_report` observer that sees each parsed report while it is
+   still in hand; the driver's `_PointSummaryCollector` keeps one
+   `PerformanceSummary` per point and hands the map to
+   `grid_from_optimization(point_summaries=…)`. `OptimizationPointResult`
+   was NOT widened — it feeds the optimization gate's exact-equality
+   evidence guard, and a presentation concern does not belong inside a
+   verdict. The observer cannot influence the grid: its return value is
+   ignored and its exceptions are caught and logged, because the
+   measurement is already taken by the time it runs and losing a whole
+   optimization to a reporting callback would be the worse trade by a
+   wide margin. A structure that does not supply the detail drops those
+   columns entirely rather than drawing five columns of dashes that would
+   read as five measurements that came back blank.
+
+   Still NOT carried, and this is a decision rather than an omission: a
+   deal table or an equity curve per grid point. That is the retention
+   cost above, and the single-page design exists to avoid it.
+
+   **What Judgment Day found, because it is the more useful record than
+   the feature description above.** Two blind judges hit the SAME
+   blocker independently: `_DETAIL_FIELDS` named `profit_factor`, which
+   the builder also passed explicitly, so `GridPoint(**detail)` raised
+   `TypeError: got multiple values for keyword argument` on every point
+   that HAD a summary — that is, on exactly the runs the feature exists
+   for. `_emit_optimization_grid`'s `except Exception` then swallowed it,
+   so the aggregate page was silently never written and the change
+   REGRESSED a report that worked before it.
+
+   Three things made that survivable long enough to ship, and each is
+   worth carrying:
+
+   - the unit tests built `GridPoint` by hand and called the private
+     `_detail()` in isolation, so nothing exercised the one call site
+     that assembles them. A seam that both halves are tested around is
+     not tested;
+   - a broad `except Exception` around a rendering call converted a hard
+     failure into a missing artefact. That swallow is still correct —
+     reporting must not fail a pipeline — which is precisely why the
+     path under it needs its own test rather than relying on the
+     exception surfacing;
+   - the fix is structural, not a rename. The builder now merges one
+     `fields` dict instead of mixing explicit kwargs with a `**` splat,
+     so adding a name to `_DETAIL_FIELDS` can never collide again. The
+     summary's measured value wins, because the grid's own point result
+     does not carry a profit factor at all.
+
+   The judges also caught `count_concurrent_same_side()` counting whole
+   legs while `pair_deals()` consumes `remaining_volume`: on `open 1.0 /
+   close 0.5 / open 1.0 / close 0.5` the matcher still holds two
+   candidates at the last close and the counter reported zero — an
+   under-count, which for this number is the dangerous direction, since
+   its whole value is that zero is a guarantee. It now mirrors the
+   matcher with a FIFO queue of remaining volumes and shares the
+   matcher's `_VOLUME_TOLERANCE` by import rather than by restatement.
+
+   **A residual, stated precisely because the loose version of it was
+   nearly written into this document as a fact.** The draft claimed a
+   walk-forward fold "has no per-point metric table, and never will".
+   That is FALSE and was caught by checking it: `WalkForwardResult`'s
+   `FoldResult` and `SensitivityResult`'s `GridPointResult` both carry
+   `expected_payoff`. What is true is narrower — `grid_from_walk_forward`
+   and `grid_from_sensitivity` do not MAP it into `GridPoint` today, so
+   those two reports render with `has_detail` false. Mapping it is not a
+   one-line change either, and the reason is the flag's shape: it is
+   all-or-nothing across the five columns, so a fold supplying expectancy
+   alone would light up hit-rate, stagnation and gross profit/loss as
+   full columns of dashes — the exact failure the flag exists to prevent.
+   Closing it properly means making the gate per-column. Deferred rather
+   than bolted on: the follow-up as recorded was about the OPTIMIZATION
+   grid, and widening the mechanism mid-review would have put untested
+   machinery under a judgement of something else.
+
 ### Serving the reports (`reports-web`)
 
 `GET /reports` lists them, `GET /reports/{slug}/{name}` serves one, and

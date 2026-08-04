@@ -98,6 +98,30 @@ silently rendered without its stylesheet would still be a valid HTML
 file, just an unreadable one, which is exactly the failure an operator
 cannot diagnose from the file itself.
 
+## A column that may not exist is not a column full of dashes
+
+`grid/page.js` draws the per-point metric detail (expectancy, hit rate,
+stagnation) only when the payload says `has_detail`. That is not an
+optimisation — it is the difference between two statements the operator
+must not confuse.
+
+An empty cell means "measured, and there is nothing there". A structure
+that does not supply the field at all would render five columns of
+dashes, which reads as five measurements that came back blank. Dropping
+the columns says the honest thing: this report never had them.
+
+Today only the optimization grid supplies them, so walk-forward and
+sensitivity reports render without those columns. Note the flag is
+all-or-nothing across the five, which is why it cannot simply be widened:
+a structure supplying one of the five would light the other four as full
+columns of dashes. See `docs/ROADMAP.md`, the reporting follow-ups, for
+what closing that properly requires.
+
+The same rule governs every individual value inside those columns. `null`
+in the payload means NOT MEASURABLE and renders as an em dash, never as
+zero. `RTBFormat` is what enforces it; do not format a number by hand in
+a `page.js`.
+
 ## Colour
 
 The palette in `tokens.css` passes the `dataviz` skill's validator on all

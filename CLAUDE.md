@@ -666,6 +666,12 @@ re-derived:
   simultaneously-opposing positions, because this codebase structurally
   has no trade capability and never will.
 
+  Do not read `rtb.reporting`'s `concurrent_same_side_closes` as closing
+  this. That counts the moments where FIFO attribution COULD be wrong and
+  says so in the report; this entry is about whether the pairing logic
+  itself has ever been measured against real hedged data. Detecting an
+  ambiguity is not the same as validating the code that resolves it.
+
 ## Operator protocol — driving a strategy end to end
 
 This section governs HOW a session drives work for the operator, not what
@@ -805,7 +811,22 @@ print(outcome.page_path)                     # the self-contained HTML
 Wire it into a driven run instead of calling it by hand:
 `TesterDeps(report_sink=ReportWriter())` makes the orchestrator emit at
 smoke, in-sample, out-of-sample and — as ONE aggregate page, never one
-per grid point — the optimization grid. `run_research_pipeline()`,
+per grid point — the optimization grid. That aggregate page now carries
+per-point METRIC DETAIL (expectancy, hit rate, stagnation, gross
+profit/loss) alongside net/PF/trades/drawdown. It does NOT carry a deal
+table per point, and never will: retaining every point's deals is exactly
+the cost the single-aggregate-page design exists to avoid, while the
+metric table is a fixed handful of scalars. The detail arrives through
+`run_optimization(on_point_report=…)`, a purely observational optional
+callback whose exceptions are caught — `OptimizationPointResult` was NOT
+widened, because it feeds the optimization gate's exact-equality evidence
+guard and a presentation concern has no business inside a verdict. A
+structure that does not supply the detail drops those columns entirely
+rather than drawing them full of dashes — today that means walk-forward
+and sensitivity, whose builders do not map it even though `FoldResult`
+and `GridPointResult` do carry `expected_payoff`. That gap is recorded in
+`docs/ROADMAP.md`, not closed here.
+`run_research_pipeline()`,
 `make_real_smoke_fn()` and `make_real_diagnostic_fn()` take the same
 optional `report_sink=`. Every one of them defaults to `None` and is a
 no-op without it, and a rendering failure is logged, never raised: the
@@ -815,6 +836,55 @@ Pass the diagnostic log whenever you have one. It is what enables the
 decision-vs-trade cross-check and the rejected-order appendix — the two
 analyses that found the `[Market closed]` / disarmed-exit defect. Absent,
 both sections say so explicitly rather than being omitted.
+
+**The cross-check now runs from the MCP surface too, and the reason it
+did not is worth carrying because the recorded reason was WRONG.** It was
+filed as "the kernel version never reaches that root", implying a server
+flag had to carry it. The version is a property of the DESIGN, not of the
+server — it is read from that workspace's own copied
+`Include/RTB/StrategyContext.mqh`, which is what the `.ex5` was actually
+built against — so no flag could ever have supplied it correctly.
+`make_real_diagnostic_fn` derives `design_root` from the `.ex5` path it
+is already given and reads the version itself, through the public
+`read_workspace_kernel_version()` alias. That alias is the ONE caller
+allowed to read the version without first proving the kernel is the
+audited one, and its docstring says why: an unverified version there can
+only cost the cross-check (`parse_diagnostic_log` refuses and the report
+declares it unavailable), never produce a wrong verdict.
+
+**The FIFO limitation under hedging is now DETECTED rather than merely
+disclosed.** A tester report carries no MT5 position id, so pairing
+attributes each close to the OLDEST leg on its `(symbol, side)`; with two
+same-side legs open, a close targeting the newer one lands on the older
+and the trade shows the wrong entry price, time and duration.
+*Resolving* that still needs data the report does not have. *Detecting*
+it does not, so `count_concurrent_same_side()` counts the closes that
+happened with more than one leg open on their own side, and the report
+declares them (`IntegrityReport.concurrent_same_side_closes`). Zero is a
+real guarantee, not an absence of evidence: with one leg per side, FIFO
+and a position-targeted close cannot disagree.
+
+Note what this deliberately does NOT do: widen `pairing_ok`.
+`rtb.robustness.input` refuses to build a Monte Carlo input when that
+flag is `False`, so flipping it in more cases would make the Monte Carlo
+gate reject runs it accepts today — changing verdicts on already-recorded
+data in order to report a presentation caveat. The detection lives in
+`rtb.reporting`, which no gate consumes.
+
+It counts remaining VOLUME, not legs, because `pair_deals()` does. A
+partial close leaves its leg in the matcher's queue; a leg counter drops
+it and then sees one candidate where the matcher still sees two — an
+under-count, which for this number is the dangerous direction. `open 1.0
+/ close 0.5 / open 1.0 / close 0.5` is the sequence that proves it.
+
+**A finding counted by `has_findings` must be rendered on BOTH surfaces.**
+This field shipped folded into `IntegrityReport.has_findings` and printed
+by the CLI while the page's JS never read it, so a run whose only issue
+was an overlap showed the clean panel and the terminal showed a warning —
+for the same run. `TestThePageAndTheTerminalAgree` now pins that every
+field `has_findings` counts is named in the page source, and pins its own
+list against `has_findings`'s source so the check cannot silently narrow.
+Add a finding to one surface and you owe it to the other.
 
 **The report is served by this project, not by the harness.** The CLI
 block prints TWO links and both matter:
