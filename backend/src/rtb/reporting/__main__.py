@@ -21,13 +21,14 @@ The orchestrator already emits an aggregate page for every grid it runs.
 An optimization run OUTSIDE it leaves twenty-five measured points and no
 report at all -- which is exactly what happened to the reference grid on
 this machine, and is why the operator could see a backtest and never an
-optimization. Two subcommands close that:
+optimization. Three subcommands close that:
 
     python -m rtb.reporting compare --base A.htm --optimized B.htm
     python -m rtb.reporting grid --result optimization.json
+    python -m rtb.reporting robustness --db research.db --candidate-id C
 
-Both write into the SAME tree, through the SAME `ReportWriter`, and land
-in the SAME index as everything the orchestrator produces. Nothing here
+All three write into the SAME tree, through the SAME `ReportWriter`, and
+land in the SAME index as everything the orchestrator produces. Nothing here
 is a parallel pipeline: this module parses arguments and calls the
 library, and every rendering decision belongs to the modules that already
 own it.
@@ -37,16 +38,33 @@ then the comparison, cross-linked to both. That is deliberate: a
 comparison whose rows an operator cannot drill into is a summary, and the
 question a delta raises is almost always "show me the trades".
 
-## Read-only, structurally
+## Read-only, and for the database that is ENFORCED rather than intended
 
-Nothing here opens a database, connects to MT5, or launches a terminal.
-It parses tester reports that already exist on disk and writes HTML. The
-safety invariant is untouched and is not even in reach.
+Nothing here connects to MT5 or launches a terminal. The safety invariant
+is untouched and is not even in reach.
+
+THIS DOES OPEN A DATABASE NOW. These three lines said it never did, and
+went on saying it after `robustness` landed -- the correction was written
+into `CLAUDE.md` and not into the file `CLAUDE.md` was quoting, which is
+this repository's signature defect appearing in the paragraph about it.
+
+`robustness` opens `--db` through `_read_only_connection()`:
+`file:...?mode=ro`, never `rtb.storage.db.connect()`. That distinction is
+the whole safety of the subcommand, because `db.connect()` MIGRATES and
+would create a phantom empty database behind a typo'd path. Read
+`_read_only_connection`'s own docstring before changing any of it.
+
+One measured caveat, so the word "read-only" is not read wider than it
+holds: opening a WAL database read-only can still leave `-shm`/`-wal`
+sidecars beside it (measured in `test_mcp_launcher.py`), and every
+database this reads is WAL-mode. No row is ever written; the directory is
+not perfectly untouched.
 """
 
 from __future__ import annotations
 
 import argparse
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -55,6 +73,13 @@ from rtb.reporting.comparison import build_comparison
 from rtb.reporting.costs import CostModel
 from rtb.reporting.loaders import OptimizationPayloadError, load_optimization_result
 from rtb.reporting.models import RunIdentity
+from rtb.reporting.recall import (
+    STAGES,
+    CandidateNotFound,
+    RecallError,
+    StageNotRecorded,
+    recall_view,
+)
 from rtb.reporting.sink import ReportWriter, analyze_backtest_report
 from rtb.tester.errors import ReportParseError
 from rtb.tester.report import parse_report
@@ -63,6 +88,20 @@ __all__ = ["main"]
 
 _EXIT_USAGE = 2
 _EXIT_INPUT = 3
+_EXIT_REFUSED = 4
+"""A stage was REFUSED, not merely absent.
+
+A candidate with no sensitivity row never reached that stage, which is
+ordinary. A row whose rebuilt aggregate contradicts the one stored beside
+it, or whose panel contradicts the `passed` the gate recorded, is the
+failure this whole subcommand exists to surface -- and it exited 0
+whenever any other stage happened to render, so a script could not tell
+the two apart.
+"""
+
+
+class _DatabaseRefusal(RuntimeError):
+    """`--db` is not something this command will read, and why."""
 
 
 def _identity_arguments(parser: argparse.ArgumentParser) -> None:
@@ -180,6 +219,32 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     _identity_arguments(grid)
     _writer_arguments(grid)
+
+    robustness = subparsers.add_parser(
+        "robustness",
+        help="the walk-forward / sensitivity / monte-carlo pages, from the database",
+    )
+    robustness.add_argument(
+        "--db",
+        type=Path,
+        required=True,
+        help="the campaign database, opened STRICTLY READ-ONLY (never created)",
+    )
+    robustness.add_argument(
+        "--candidate-id",
+        required=True,
+        help="the public candidate id whose recorded results to render",
+    )
+    robustness.add_argument(
+        "--stage",
+        choices=(*STAGES, "all"),
+        default="all",
+        help="which stage to render (default: every one that has a recorded result)",
+    )
+    robustness.add_argument("--symbol")
+    robustness.add_argument("--period")
+    robustness.add_argument("--design-id")
+    _writer_arguments(robustness)
     return parser
 
 
@@ -345,6 +410,152 @@ def _run_grid(args: argparse.Namespace) -> int:
     return 0
 
 
+_BUSY_TIMEOUT_MS = 5000
+"""How long to wait for a database another process is writing.
+
+`rtb.storage.db.connect()` sets the same value. Without it, running this
+while a campaign drive holds a write lock raises `database is locked`
+immediately -- and reading a campaign that is STILL RUNNING is a
+first-class use of this subcommand, not an edge case.
+"""
+
+
+def _read_only_connection(path: Path) -> sqlite3.Connection:
+    """Open `path` STRICTLY READ-ONLY, and prove it is a database.
+
+    NOT `rtb.storage.db.connect()`, and that is the single most important
+    line in the subcommand. That function MIGRATES: handed a path that
+    does not exist it creates one, runs every migration, and returns a
+    connection to a brand-new empty database -- so a typo'd `--db` would
+    leave a phantom database on disk and this command would then report,
+    correctly and uselessly, that it holds no such candidate. `CLAUDE.md`
+    already records that exact failure for research-mode `rtb.mcp`.
+
+    A STATEMENT IS EXECUTED HERE, because `sqlite3.connect()` does not
+    read the file's header -- it opens lazily, so `--db pipeline.json`
+    connects happily and then raises `file is not a database` from the
+    first SELECT, several frames away, past this function's own error
+    handling. `rtb.orchestrator.__main__._preflight_db_path()` runs
+    `PRAGMA user_version` inside its try for exactly this reason and this
+    mirrors it, including the 0-byte case (SQLite accepts an empty file
+    as a valid empty database) and the foreign-schema case (a real
+    SQLite file from another project opens fine and has no `candidates`).
+
+    `.as_uri()` rather than string concatenation, matching the three
+    other read-only openers in this repository: it percent-encodes, and
+    an unescaped `#` in a path is read by SQLite as a fragment separator,
+    silently truncating the filename.
+    """
+    if not path.is_file():
+        raise _DatabaseRefusal(
+            f"{path} is not a file -- refusing to open a database that does not "
+            "already exist, because creating one here would leave a phantom empty "
+            "database behind a typo'd --db and this command would then report, "
+            "correctly and uselessly, that it holds no such candidate"
+        )
+    if path.stat().st_size == 0:
+        raise _DatabaseRefusal(
+            f"{path} is a 0-byte file -- SQLite would accept it as a valid EMPTY "
+            "database, so this refuses rather than reporting that a campaign's "
+            "results are missing from a file that never held any"
+        )
+    uri = f"{path.resolve().as_uri()}?mode=ro"
+    conn = sqlite3.connect(uri, uri=True)
+    try:
+        conn.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS}")
+        conn.execute("PRAGMA user_version").fetchone()
+        has_candidates = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'candidates'"
+        ).fetchone()
+    except sqlite3.DatabaseError as error:
+        # CLOSED ON EVERY REFUSAL PATH. The sibling branch below already
+        # did; this one did not, which is the asymmetry that makes a leak
+        # easy to miss. `_preflight_db_path()`, which this mirrors, uses
+        # try/finally for the same reason.
+        conn.close()
+        raise _DatabaseRefusal(f"{path} could not be read as a SQLite database: {error}") from error
+    if has_candidates is None:
+        conn.close()
+        raise _DatabaseRefusal(
+            f"{path} is a SQLite database but holds no 'candidates' table, so it was "
+            "not created by this project -- refusing rather than reporting an empty "
+            "result for a database that was never a campaign"
+        )
+    return conn
+
+
+def _run_robustness(args: argparse.Namespace) -> int:
+    stages = STAGES if args.stage == "all" else (args.stage,)
+    overrides = RunIdentity(
+        symbol=args.symbol, period=args.period, design_id=args.design_id
+    )
+    try:
+        conn = _read_only_connection(args.db)
+    except _DatabaseRefusal as error:
+        print(f"could not open {args.db} read-only: {error}", file=sys.stderr)
+        return _EXIT_INPUT
+
+    writer = _writer(args)
+    emit = {
+        "walk-forward": writer.emit_walk_forward,
+        "sensitivity": writer.emit_sensitivity,
+        "monte-carlo": writer.emit_monte_carlo,
+    }
+    written = 0
+    refused = 0
+    try:
+        for stage in stages:
+            try:
+                view = recall_view(conn, args.candidate_id, stage, identity=overrides)
+            except CandidateNotFound as error:
+                # NOT per-stage. The candidate or its campaign config is
+                # missing, so every remaining stage would raise the same
+                # thing -- reporting it three times and then exiting with
+                # the code that means "a row disagrees with itself" is a
+                # far more alarming statement than "check the id".
+                print(f"{error}", file=sys.stderr)
+                return _EXIT_INPUT
+            except StageNotRecorded as error:
+                # ORDINARY. A candidate rejected at walk-forward has no
+                # sensitivity row and never will, so `--stage all` should
+                # still write the page it does have and say why the rest
+                # are absent.
+                print(f"{stage}: {error}", file=sys.stderr)
+                continue
+            except RecallError as error:
+                # NOT ORDINARY. A row exists and contradicts itself, or
+                # its campaign pinned no threshold to measure it against.
+                # Counted separately because it decides the exit code:
+                # this is the failure the whole subcommand exists to
+                # surface, and it used to exit 0 whenever some other
+                # stage happened to render.
+                print(f"{stage}: REFUSED -- {error}", file=sys.stderr)
+                refused += 1
+                continue
+            outcome = emit[stage](view)
+            print(outcome.cli_text)
+            written += 1
+    finally:
+        conn.close()
+
+    if refused:
+        print(
+            f"{refused} stage(s) refused for candidate {args.candidate_id!r} -- "
+            "a persisted row disagrees with itself or with the verdict the gate "
+            "recorded, and this writes no page for it",
+            file=sys.stderr,
+        )
+        return _EXIT_REFUSED
+    if written == 0:
+        print(
+            f"nothing written for candidate {args.candidate_id!r}: no recorded "
+            "results for any requested stage",
+            file=sys.stderr,
+        )
+        return _EXIT_INPUT
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -352,6 +563,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_compare(args)
     if args.command == "grid":
         return _run_grid(args)
+    if args.command == "robustness":
+        return _run_robustness(args)
     parser.error(f"unknown command {args.command!r}")
     return _EXIT_USAGE
 
