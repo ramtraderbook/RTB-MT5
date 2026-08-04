@@ -151,7 +151,16 @@ any of the three below.
 # 4. Operator reports for work that did NOT go through a driver. Read-only:
 #    parses tester reports that already exist and writes HTML into the SAME
 #    tree, through the SAME ReportWriter, into the SAME index. It never
-#    opens the database, never connects to MT5 and never launches a terminal.
+#    connects to MT5 and never launches a terminal.
+#
+#    IT DOES OPEN THE DATABASE NOW, and this line said it never did until the
+#    `robustness` subcommand landed. STRICTLY READ-ONLY, enforced rather than
+#    intended: `sqlite3.connect("file:...?mode=ro", uri=True)`, never
+#    `rtb.storage.db.connect()`. That distinction is the whole safety of the
+#    subcommand -- `db.connect()` MIGRATES, so handed a typo'd path it creates
+#    a brand-new empty database and this command would then report, correctly
+#    and uselessly, that it holds no such candidate. A path that is not
+#    already a file is refused before SQLite is ever asked.
 #
 #    `compare` writes THREE pages -- each side's own full backtest report and
 #    then the comparison, cross-linked to both. Slippage is the ONLY cost it
@@ -162,6 +171,32 @@ any of the three below.
   --symbol EURUSD --period D1 --candidate-id <public-candidate-id> \
   --slippage-pips 0.5 --pip-value-per-lot 10 \
   --commission-per-lot 2.5 --spread-pips 0.5
+
+#    `robustness` renders the walk-forward / sensitivity / monte-carlo pages
+#    from what a campaign ALREADY PERSISTED. This is the only way to get them
+#    for a campaign that finished before those emitters existed: the
+#    measurements are not recoverable by re-running, since walk-forward and
+#    sensitivity would spend a fresh set of real backtests and Monte Carlo
+#    resamples the deals of a write-once out-of-sample look.
+#
+#    It REFUSES rather than renders on any disagreement -- if the aggregate
+#    rebuilt from the persisted per-item metrics does not match the one stored
+#    beside them, or if the panel's own verdict does not match the `passed`
+#    the gate recorded. For a finished campaign that row is the only surviving
+#    record of what the pipeline decided, so a page quietly disagreeing with
+#    it has no second source to be checked against. A stage with no row is
+#    reported and skipped, never invented; `--stage all` still writes the
+#    pages that do exist. THE EXIT CODE SEPARATES THE TWO: 0 when
+#    something was written, 3 when the candidate/database is not usable
+#    or no stage had a recorded result, and 4 when a stage was REFUSED --
+#    a row that disagrees with itself or with the verdict the gate
+#    recorded. A refusal used to exit 0 whenever some other stage
+#    happened to render, so a script could not tell "never reached that
+#    stage" from "this row contradicts the pipeline".
+./.venv/Scripts/python.exe -m rtb.reporting robustness \
+  --db research.db --candidate-id <public-candidate-id> \
+  --symbol EURUSD --period D1 \
+  --stage walk-forward          # or sensitivity | monte-carlo | all (default)
 
 #    `grid` renders one aggregate page from an OptimizationResult serialised
 #    with its own `to_json()`. This is the gap it closes: an optimization run
@@ -1309,6 +1344,59 @@ gate passed.** `run_smoke` returns `{"ok": true, "status": "ok",
 field (`passed`, `outcome`, `verdict`), never on `ok` or `status`, and
 print the whole payload rather than a chosen subset — a summary printer
 showing only preselected fields is how a misread survives.
+
+### A VERIFICATION run is not a MEASUREMENT run
+
+The third member of the same family, and the one that has actually
+reached an operator as a false report (2026-08-04, campaign
+`20260804-xauusd-m5-macd-rsi-001`). The two previous sections separate a
+verdict from a number; this one separates a number from *the number the
+operator asked for*.
+
+**Every backtest a session runs belongs to exactly one of two classes,
+and the reply must say which.**
+
+- A **verification** run — `run_smoke`, `run_semantic`, and every
+  diagnostic backtest behind them — exists to produce TELEMETRY that
+  proves the design does what it claims. It runs over the MCP launcher's
+  EVIDENCE WINDOW (`--from-date`/`--to-date`), which is chosen for
+  iteration speed and evidence density and is bounded only by the
+  requirement that it be DISJOINT from the campaign's OOS period. It is
+  routinely a fraction of the in-sample and it is nobody's performance
+  estimate.
+- A **measurement** run exists to answer "is this strategy any good". It
+  runs over the campaign's OWN declared window (`train_start_utc` ..
+  `train_end_utc` for in-sample) at the operator's OWN declared capital.
+
+The failure is not mislabelling — the window WAS stated. It is that a
+`PerformanceSummary` table printed under a heading reads as the verdict
+whatever the caption says, because that table is the artifact this
+protocol mandates for exactly that purpose. **So do not print the
+mandated metric table for a verification run at all.** Report what a
+verification run is for: the gate outcome, the example verdicts, the
+match counts, the structural violations. If a number from it is genuinely
+useful (trade count, a skip rate the operator asked for), give that
+number alone, in a sentence, never as the table.
+
+Measured, on the same candidate and the same code, to show the size of
+the gap: the 6-month evidence window reported PF 0.88 / net −2 813.54 /
+DD 39.38% / stagnation 176 d; the real 2-year in-sample reported PF 0.91
+/ net −8 661.87 / DD **9.63%** / stagnation **726 d**. Same strategy.
+The drawdown moved by a factor of four and the stagnation by a factor of
+four in the OTHER direction. Neither table is wrong; only one of them is
+an answer.
+
+**And the account is part of that gap.** `BacktestConfig.deposit`
+defaults to **10 000** (`tester/pipeline.py`, `tester/backtest.py`) and
+`rtb.flow.adapters` NEVER overrides it, so every smoke and diagnostic run
+is on a 10 000 account no matter what the operator declared.
+`StrategyDesign` has no `reference_capital` field at all — the one on
+`StrategyRequest` (`flow/models.py`) is read by nothing downstream — so a
+declared capital survives only as documentation in the campaign's
+`spec_json`. With `fixed_cash_risk` sizing the lot, and therefore every
+ABSOLUTE figure, is unaffected; every PERCENT is scaled by the ratio.
+Pass `deposit=` explicitly on any measurement run and say what account
+the percentages are against.
 
 ## The production path (System A, end to end) — traps
 
