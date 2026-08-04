@@ -291,6 +291,37 @@ class TestTheReaderDegradesOneFieldAtATime:
 # --------------------------------------------------------------------------
 
 
+def _grid(*, selected: bool, sparse: bool = False) -> GridSummary:
+    """One measured optimization point, optionally unselected or sparse.
+
+    `sparse` drops the fields a grid only has when its caller kept each
+    point's parsed report -- the shape `python -m rtb.reporting grid`
+    produces from a serialised result, where the per-point summaries were
+    never retained.
+    """
+    point = GridPoint(
+        label="period=2",
+        parameters=(("period", "2"),),
+        net_profit=80.0,
+        profit_factor=None if sparse else 3.0,
+        trade_count=2,
+        max_drawdown=40.0,
+        return_to_max_drawdown=2.0,
+        score=2.0,
+        selected=selected,
+        max_stagnation_days=None if sparse else 12.0,
+        max_drawdown_percent=None if sparse else 4.0,
+    )
+    return GridSummary(
+        identity=_identity(stage="optimization"),
+        kind="optimization",
+        points=(point,),
+        axis_names=("period",),
+        selected_label="period=2" if selected else None,
+        unselectable_reason=None if selected else "all_points_unprofitable",
+    )
+
+
 class TestTheWriterEmitsWhatItMeasured:
     def test_a_backtest_emission_writes_a_sidecar(self, tmp_path: Path) -> None:
         outcome = _writer(tmp_path).emit_backtest(_report(), _identity())
@@ -342,33 +373,72 @@ class TestTheWriterEmitsWhatItMeasured:
         )
         assert set(payload) == set(METRIC_FIELDS)
 
-    def test_a_grid_emission_writes_none(self, tmp_path: Path) -> None:
-        # A structure of backtests has no single profit factor. Picking a
-        # point's would be a fabricated number on the surface an operator
-        # judges strategies from, and the aggregate grid page already
-        # answers the same question the same way.
-        summary = GridSummary(
-            identity=_identity(stage="optimization"),
-            kind="optimization",
-            points=(
-                GridPoint(
-                    label="period=2",
-                    parameters=(("period", "2"),),
-                    net_profit=80.0,
-                    profit_factor=3.0,
-                    trade_count=2,
-                    max_drawdown=40.0,
-                    return_to_max_drawdown=2.0,
-                    score=2.0,
-                    selected=True,
-                ),
-            ),
-            axis_names=("period",),
-            selected_label="period=2",
-            unselectable_reason=None,
+    def test_a_grid_emission_writes_the_selected_points_metrics(
+        self, tmp_path: Path
+    ) -> None:
+        """DECISION CHANGED, and by whom: the operator.
+
+        This pinned the opposite. The reasoning was "a structure of
+        backtests has no single profit factor, so picking a point's would
+        be a fabricated number on the surface an operator judges
+        strategies from" -- and the operator, looking at a real index
+        showing five dashes on the optimization row, asked why the
+        results of the point that was SELECTED were not there.
+
+        They were right and the reasoning was over-applied. The first
+        clause is true; the conclusion skipped a step. A grid does
+        produce one thing -- the point it chose -- that point is a real
+        measured backtest, and it is what advances to every later stage
+        of the pipeline. What makes a number fabricated is standing for
+        something it did not measure, not being one of many.
+        """
+        summary = _grid(selected=True)
+        outcome = _writer(tmp_path).emit_grid(summary)
+        payload = json.loads(
+            metrics_path_for(outcome.page_path).read_text(encoding="utf-8")
         )
+        assert set(payload) == set(METRIC_FIELDS)
+        assert payload["profit_factor"] == 3.0
+        assert payload["return_to_max_drawdown"] == 2.0
+        assert payload["trade_count"] == 2
+
+    def test_a_grid_that_selected_nothing_still_writes_none(
+        self, tmp_path: Path
+    ) -> None:
+        """THE HALF OF THE OLD RULE THAT SURVIVES, and now for its reason
+        rather than as a blanket convention.
+
+        A grid whose every point the objective rejected has no chosen
+        point for any number to be about. Dashes are the honest answer
+        there, and this is what keeps the new behaviour from becoming
+        "always pick something".
+        """
+        summary = _grid(selected=False)
         outcome = _writer(tmp_path).emit_grid(summary)
         assert not metrics_path_for(outcome.page_path).exists()
+
+    def test_a_grid_reports_only_the_fields_its_points_kept(
+        self, tmp_path: Path
+    ) -> None:
+        """An optimization whose caller kept no per-point summary
+        genuinely never measured the profit factor or the stagnation.
+
+        Those arrive as `null` and the index renders them as dashes --
+        the same field-at-a-time rule a backtest sidecar already gets.
+        Filling them from anywhere else is the fabrication the original
+        rule was guarding against, and this is where that guard now
+        lives.
+        """
+        summary = _grid(selected=True, sparse=True)
+        outcome = _writer(tmp_path).emit_grid(summary)
+        payload = json.loads(
+            metrics_path_for(outcome.page_path).read_text(encoding="utf-8")
+        )
+        assert payload["profit_factor"] is None
+        assert payload["max_stagnation_days"] is None
+        # What the point DID measure is still there.
+        assert payload["return_to_max_drawdown"] == 2.0
+        assert payload["trade_count"] == 2
 
     def test_two_reports_in_one_second_get_two_sidecars(
         self, tmp_path: Path

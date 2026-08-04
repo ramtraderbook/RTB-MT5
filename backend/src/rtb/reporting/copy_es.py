@@ -490,7 +490,10 @@ COPY: dict[str, object] = {
     # rather than being them; the tooltips are the expansions.
     "index_metric_legend": (
         "Las columnas de métricas van abreviadas para que la tabla entre en "
-        "pantalla. Pasá el cursor por encima de cada cabecera para ver qué mide."
+        "pantalla. Pasá el cursor por encima de cada cabecera para ver qué mide. "
+        "En una fila de optimización las métricas son las del PUNTO ELEGIDO —el "
+        "que pasa a las etapas siguientes—, no las de la grilla entera; una guión "
+        "quiere decir que esa corrida no conservó esa medición."
     ),
     # {url}
     "cli_web_link": "Informe web (con rtb.api levantado):",

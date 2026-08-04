@@ -989,12 +989,14 @@ class TestPresentationAssets:
 
 
 class _FakeSummaryFields:
-    """Shaped like `PerformanceSummary` for the five detail fields."""
+    """Shaped like `PerformanceSummary` for the detail fields a caller
+    may keep while a grid runs."""
 
     profit_factor = 1.4
     expected_payoff = 3.0
     win_rate_percent = 55.0
     max_stagnation_days = 12.5
+    max_drawdown_percent = 2.5
     gross_profit = 400.0
     gross_loss = -280.0
 
@@ -1239,6 +1241,58 @@ class TestGridPointDetail:
         compact = render_grid_page(summary, generated_at=CLOCK).replace(" ", "")
         assert '"has_detail":true' in compact
         assert '"expected_payoff":3.0' in compact
+
+    def test_the_drawdown_percentage_travels_with_the_rest_of_the_detail(
+        self,
+    ) -> None:
+        """It exists so the INDEX row for an optimization can carry it.
+
+        The point result holds an ABSOLUTE drawdown and turning that into
+        a percentage needs the account level, which lives in the parsed
+        report the observer kept and nowhere in the grid. Without it the
+        selected point's sidecar leaves that column dashed even on a run
+        that measured everything else.
+        """
+        from rtb.reporting.builders import grid_from_optimization
+
+        summary = grid_from_optimization(
+            _optimization_result(), IDENTITY, point_summaries={0: _fake_summary()}
+        )
+        by_label = {point.label: point for point in summary.points}
+        assert by_label["#0"].max_drawdown_percent == 2.5
+        assert by_label["#1"].max_drawdown_percent is None
+
+    def test_the_selected_point_is_the_one_marked_selected(self) -> None:
+        """The single thing a grid produces that one set of numbers can
+        honestly stand for.
+
+        `GridSummary.selected_point` is what the sidecar is written from,
+        so a summary that marked the wrong point -- or none -- would put
+        another point's measurements on the index row under the label of
+        the stage that chose this one.
+        """
+        from rtb.reporting.builders import grid_from_optimization
+
+        summary = grid_from_optimization(
+            _optimization_result(), IDENTITY, point_summaries={0: _fake_summary()}
+        )
+        chosen = summary.selected_point
+        assert chosen is not None
+        assert chosen.selected is True
+        assert chosen.label == summary.selected_label
+
+    def test_a_structure_that_chose_nothing_has_no_selected_point(self) -> None:
+        """Which is what keeps the index honest for an unselectable grid:
+        no chosen point, no sidecar, dashes -- for the reason rather than
+        as a blanket rule about structures."""
+        from rtb.reporting.builders import grid_from_unselectable_points
+
+        result = _optimization_result()
+        summary = grid_from_unselectable_points(
+            result.point_results, result.grid_points, result.base_params, IDENTITY
+        )
+        assert summary.selected_label is None
+        assert summary.selected_point is None
 
     def test_the_seam_without_summaries_still_builds(self) -> None:
         from rtb.reporting.builders import grid_from_optimization

@@ -76,6 +76,12 @@ _DETAIL_FIELDS: tuple[str, ...] = (
     "expected_payoff",
     "win_rate_percent",
     "max_stagnation_days",
+    # Carried so the INDEX row for an optimization can show the selected
+    # point's drawdown percentage. The point result itself has only the
+    # absolute figure, and turning that into a percentage needs the
+    # account level, which lives in the parsed report the observer kept
+    # and nowhere in the grid.
+    "max_drawdown_percent",
     "gross_profit",
     "gross_loss",
 )

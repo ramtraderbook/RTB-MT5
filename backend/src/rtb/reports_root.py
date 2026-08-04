@@ -83,13 +83,22 @@ inside each report's embedded payload, several hundred kB down. Reading
 every report on every listing would make a page load scale with the
 archive; a sidecar is a few dozen bytes and is read in full.
 
-Written ONLY by `rtb.reporting.sink.ReportWriter.emit_backtest()`, which
-holds the parsed summary already. A structure of backtests (an
-optimization grid, a walk-forward sweep) writes none, deliberately: it
-has no single profit factor to report, and inventing one by picking a
-point would be a fabricated number on the surface an operator judges
-strategies from. Its rows show no metric columns at all rather than a
-row of dashes -- the same rule the grid page itself already follows.
+Written by `ReportWriter.emit_backtest()` from the run's own summary,
+and by `emit_grid()` from the structure's SELECTED POINT when it has one.
+
+THE SECOND CASE WAS A DEFERRAL DRESSED AS A RULE. This module used to say
+a structure writes no sidecar because it "has no single profit factor,
+and inventing one by picking a point would be a fabricated number". The
+first clause is true; the conclusion skipped a step. A grid does produce
+one thing -- the point it selected -- and that point is a real measured
+backtest which advances to every later stage. What makes a number
+fabricated is standing for something it did not measure, not being one
+of many; the row's own stage column says `optimization`, and the index
+says once what an optimization row's metrics are.
+
+A structure that selected NOTHING still writes none, and now for the
+reason rather than by convention: there is no chosen point for the
+numbers to be about.
 
 NOT SERVABLE, and that falls out of the existing gates rather than
 needing a new one: `rtb.api.routes.reports` lists and serves `.html`

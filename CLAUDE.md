@@ -1054,20 +1054,49 @@ reason (`rtb.api` may not import `rtb.reporting`, so a second reader
 would be a second contract). The numbers are COPIED from
 `PerformanceSummary`, never recomputed.
 
-Two things have no sidecar, and neither is a fault: a report written
-before 2026-08-04, and an aggregate GRID page — deliberately, since a
-structure of backtests has no single profit factor and picking a point's
-would be a fabricated number on the surface strategies are judged from.
+**A GRID PAGE'S SIDECAR IS ITS SELECTED POINT'S, and the rule it
+replaced is worth recording because it was a deferral dressed as a
+principle.** This section used to say a structure of backtests writes no
+sidecar, "since it has no single profit factor and picking a point's
+would be a fabricated number on the surface strategies are judged from".
+The first clause is true and the conclusion skipped a step, which the
+operator caught by looking at a real index: the optimization row showed
+five dashes, and they asked why the results of the point that was
+SELECTED were not there.
+
+They were right. A grid does produce one thing — the point it chose —
+that point is a real measured backtest, and it is what advances to every
+later stage. What makes a number fabricated is standing for something it
+did not measure, not being one of many; the row's stage column says
+`optimization` and the index states once what an optimization row's
+metrics are. So `emit_grid()` now writes a sidecar from
+`GridSummary.selected_point`, and the two rows an operator most wants to
+compare — the base's in-sample run and the winner — finally sit adjacent
+with comparable numbers.
+
+A structure that selected NOTHING still writes none, and now for the
+reason rather than by convention: there is no chosen point for the
+numbers to be about. So does a report written before 2026-08-04.
+
+WHICHEVER OF THE FIVE THE POINT KEPT, and no more. An optimization whose
+caller kept no per-point summary — which is what `python -m rtb.reporting
+grid` produces from a serialised result — carries the trade count and the
+return ratio and genuinely never measured the rest, so those stay `null`
+and render as dashes. The orchestrator path keeps them
+(`run_optimization(on_point_report=…)`), and `max_drawdown_percent` was
+added to `builders._DETAIL_FIELDS` so that path fills all five: the point
+result holds an ABSOLUTE drawdown, and turning it into a percentage needs
+the account level, which lives only in the parsed report the observer
+kept.
 
 The columns are dropped PER CANDIDATE, not per row, and the difference
-shows up constantly: a candidate driven through the orchestrator has
-backtest pages WITH sidecars and an optimization page without, all under
-one slug, so that grid row renders four dashes while its neighbours
-render numbers. That is the intended reading — the dash says "this row
-has no such number" against a column its neighbours give meaning to.
-Dropping the columns for the whole candidate because one row lacks them
-would hide real measurements, which is strictly worse. Only a candidate
-where NOTHING carries a metric loses the columns entirely.
+still shows up: a walk-forward or sensitivity page writes no sidecar at
+all, so its row renders dashes while its neighbours render numbers. That
+is the intended reading — the dash says "this row has no such number"
+against a column its neighbours give meaning to. Dropping the columns for
+the whole candidate because one row lacks them would hide real
+measurements, which is strictly worse. Only a candidate where NOTHING
+carries a metric loses the columns entirely.
 
 Presence is "any of the four is non-null", never one nominated field.
 `trade_count` looks like the natural signal — it is the only one

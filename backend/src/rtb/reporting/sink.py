@@ -398,6 +398,7 @@ class ReportWriter:
             self._target(summary.identity, generated_at, summary.kind or "grid"),
             render_grid_page(summary, generated_at=generated_at),
         )
+        self._write_grid_metrics(path, summary)
         self._refresh_index(generated_at)
         return ReportOutcome(
             page_path=path,
@@ -405,6 +406,41 @@ class ReportWriter:
                 summary, page_path=path, web_url=self._web_url(path)
             ),
             grid=summary,
+        )
+
+    def _write_grid_metrics(self, report_path: Path, summary: GridSummary) -> None:
+        """Write the sidecar for a STRUCTURE, from the point it selected.
+
+        A grid has twenty-five profit factors and none of its own, which
+        used to be the whole argument for writing nothing. That skipped a
+        step: the grid also has exactly ONE selected point, that point is
+        a real measured backtest, and it is what advances to every later
+        stage of the pipeline. An index row showing five dashes for an
+        optimization hid the only outcome of that stage an operator needs.
+
+        A structure that selected NOTHING still writes no sidecar, and now
+        for the reason rather than by convention -- there is no chosen
+        point for the numbers to be about, so dashes are the honest
+        answer.
+
+        WHICHEVER OF THE FIVE THE POINT KEPT, and no more. An optimization
+        whose caller kept no per-point summary carries the trade count and
+        the return ratio and genuinely never measured the rest, so those
+        arrive as `null` and the index renders them as dashes -- the same
+        field-at-a-time rule it already applies to a backtest sidecar.
+        Filling them from anywhere else is the fabrication this seam is
+        careful about.
+        """
+        point = summary.selected_point
+        if point is None:
+            return
+        self._write_metric_payload(
+            report_path,
+            profit_factor=point.profit_factor,
+            return_to_max_drawdown=point.return_to_max_drawdown,
+            max_drawdown_percent=point.max_drawdown_percent,
+            max_stagnation_days=point.max_stagnation_days,
+            trade_count=point.trade_count,
         )
 
     def _write_metrics(self, report_path: Path, summary: PerformanceSummary) -> None:
@@ -428,13 +464,41 @@ class ReportWriter:
         runs, and losing a whole run's output because a decoration could
         not be written would be a strictly worse trade.
         """
+        self._write_metric_payload(
+            report_path,
+            profit_factor=summary.profit_factor,
+            return_to_max_drawdown=summary.return_to_max_drawdown,
+            max_drawdown_percent=summary.max_drawdown_percent,
+            max_stagnation_days=summary.max_stagnation_days,
+            trade_count=summary.trade_count,
+        )
+
+    def _write_metric_payload(
+        self,
+        report_path: Path,
+        *,
+        profit_factor: float | None,
+        return_to_max_drawdown: float | None,
+        max_drawdown_percent: float | None,
+        max_stagnation_days: float | None,
+        trade_count: int | None,
+    ) -> None:
+        """Serialise the five headline numbers beside a written report.
+
+        ONE WRITER FOR BOTH SOURCES. A backtest supplies them from its
+        `PerformanceSummary` and a structure from its selected point, and
+        the two have to produce the same file shape --
+        `read_report_metrics()` is one reader and the index one renderer,
+        so a second spelling here would be a second contract nothing
+        enforces.
+        """
         try:
             payload = {
-                "profit_factor": _finite(summary.profit_factor),
-                "return_to_max_drawdown": _finite(summary.return_to_max_drawdown),
-                "max_drawdown_percent": _finite(summary.max_drawdown_percent),
-                "max_stagnation_days": _finite(summary.max_stagnation_days),
-                "trade_count": summary.trade_count,
+                "profit_factor": _finite(profit_factor),
+                "return_to_max_drawdown": _finite(return_to_max_drawdown),
+                "max_drawdown_percent": _finite(max_drawdown_percent),
+                "max_stagnation_days": _finite(max_stagnation_days),
+                "trade_count": trade_count,
             }
             self._write(
                 metrics_path_for(report_path),

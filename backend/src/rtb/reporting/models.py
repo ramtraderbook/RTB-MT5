@@ -491,6 +491,7 @@ class GridPoint:
     expected_payoff: float | None = None
     win_rate_percent: float | None = None
     max_stagnation_days: float | None = None
+    max_drawdown_percent: float | None = None
     gross_profit: float | None = None
     gross_loss: float | None = None
     """Per-point detail, when the caller kept it.
@@ -521,7 +522,10 @@ class GridSummary:
 
     `selected_label` is `None` when nothing was selectable, which is a
     real and reportable outcome (`AllPointsUnprofitableError`), not a
-    missing value. That outcome is reported through
+    missing value. It is also what `selected_point` below keys on: a
+    structure that chose nothing has no point whose metrics could stand
+    for it, and the index shows dashes for exactly that reason rather
+    than as a blanket rule about structures. That outcome is reported through
     `rtb.reporting.builders.grid_from_unselectable_points()`, which the
     driver calls on the rejection path -- an earlier revision emitted
     only on the success path, which left this entire branch unreachable
@@ -541,6 +545,28 @@ class GridSummary:
     axis_names: tuple[str, ...]
     selected_label: str | None
     unselectable_reason: str | None
+
+    @property
+    def selected_point(self) -> GridPoint | None:
+        """The point this structure CHOSE, if it chose one.
+
+        The one thing a grid produces that a single set of numbers can
+        honestly stand for. A grid has twenty-five profit factors and no
+        profit factor of its own -- but it has exactly one selected
+        point, that point is a real measured backtest, and it is the
+        thing that advances to every later stage of the pipeline. An
+        index row that showed nothing for an optimization was hiding the
+        only outcome the operator needed from it.
+
+        `None` when nothing was selected, which is a different statement
+        and renders differently: a grid whose every point the objective
+        rejected has no result to summarise, and dashes are then the
+        honest answer rather than a convention.
+        """
+        for point in self.points:
+            if point.selected:
+                return point
+        return None
 
     @property
     def measured_count(self) -> int:
