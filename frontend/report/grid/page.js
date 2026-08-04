@@ -207,9 +207,20 @@
       { label: F.label("m_profit_factor") },
       { label: F.label("m_trades") },
       { label: F.label("m_max_dd") },
-      { label: F.label("m_return_dd") },
-      { label: F.label("grid_col_score") }
+      { label: F.label("m_return_dd") }
     );
+    /* The detail columns exist only when SOME point kept them. Drawing
+     * five columns of dashes for a structure that does not supply them
+     * would read as five measurements that came back blank. Today only
+     * the optimization grid supplies them. */
+    if (D.has_detail) {
+      columns.push(
+        { label: F.label("grid_col_expectancy") },
+        { label: F.label("grid_col_win_rate") },
+        { label: F.label("grid_col_stagnation") }
+      );
+    }
+    columns.push({ label: F.label("grid_col_score") });
 
     F.table(
       document.getElementById("tbl-points"),
@@ -235,9 +246,16 @@
           { text: F.nf(point.profit_factor) },
           { text: String(point.trade_count) },
           { text: F.nf(point.max_drawdown) },
-          { text: F.nf(point.return_to_max_drawdown) },
-          { text: F.nf(point.score, 4) }
+          { text: F.nf(point.return_to_max_drawdown) }
         );
+        if (D.has_detail) {
+          cells.push(
+            { text: F.sgn(point.expected_payoff) },
+            { text: F.pct(point.win_rate_percent, 1) },
+            { text: F.nf(point.max_stagnation_days, 1) }
+          );
+        }
+        cells.push({ text: F.nf(point.score, 4) });
         return {
           className: point.selected ? "selected" : null,
           tag: point.selected

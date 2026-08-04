@@ -1289,6 +1289,11 @@ def _step_backtested(
     is_upper = _in_sample_upper_bound(campaign)
     grid = generate_optimization_grid(params, configs.optimization)
     cwd = artifacts.jobs_cwd / "optimization" if artifacts.jobs_cwd is not None else None
+    point_summaries = _point_summary_collector(deps)
+    # `None` when no sink is wired, which is what actually makes an
+    # unreported run pay nothing: `run_optimization` skips the callback
+    # entirely rather than calling a collector whose result is discarded.
+    on_point_report = point_summaries.observe if point_summaries is not None else None
     try:
         result = run_optimization(
             approved,
@@ -1302,6 +1307,7 @@ def _step_backtested(
             to_date=is_upper,
             run_backtest_fn=deps.run_backtest_fn,
             parse_report_fn=deps.parse_report_fn,
+            on_point_report=on_point_report,
             cwd=cwd,
             **artifacts.backtest_kwargs,
         )
@@ -1339,7 +1345,14 @@ def _step_backtested(
         )
         return
     _emit_optimization_grid(
-        deps, result, campaign=campaign, candidate=candidate, artifacts=artifacts
+        deps,
+        result,
+        campaign=campaign,
+        candidate=candidate,
+        artifacts=artifacts,
+        point_summaries=(
+            point_summaries.summaries if point_summaries is not None else None
+        ),
     )
     evaluate_optimization_gate(
         conn,
@@ -1354,6 +1367,58 @@ def _step_backtested(
     )
 
 
+@dataclasses.dataclass(slots=True)
+class _PointSummaryCollector:
+    """Keeps one operator metric table per optimization grid point.
+
+    Fed by `rtb.optimization.runner`'s optional observer, which sees each
+    point's parsed report while it is still in hand. Only a FIXED handful
+    of scalars is retained per point -- never the deal table, which is
+    what would make memory grow with the grid and is the cost the single
+    aggregate report exists to avoid.
+
+    An unreported run pays NOTHING, and the mechanism is
+    `_point_summary_collector()` returning `None` rather than anything
+    this class does. A previous version of this docstring claimed the
+    saving while the call site wired `observe` unconditionally, so a run
+    with no sink summarised every grid point and threw the results away.
+    If you change either side, change both -- the claim is only true for
+    as long as the factory really refuses to build a collector.
+    """
+
+    summaries: dict[int, object] = dataclasses.field(default_factory=dict)
+
+    def observe(self, point: object, report: object) -> None:
+        # `summarize_backtest_report()` REFUSES a report whose summary grid
+        # disagrees with its deal rows -- correctly, since that means one of
+        # them was extracted wrongly. Here that must cost this point's detail
+        # columns and nothing else: the grid's own measurement is already
+        # recorded, and a refusal to summarise must never propagate into it.
+        try:
+            from rtb.tester.performance import summarize_backtest_report
+
+            self.summaries[point.index] = summarize_backtest_report(report)
+        except Exception:
+            _LOG.debug(
+                "no per-point metric detail for grid point %s",
+                getattr(point, "index", "?"),
+                exc_info=True,
+            )
+
+
+def _point_summary_collector(deps: TesterDeps) -> _PointSummaryCollector | None:
+    """A collector only when something will read what it collects.
+
+    `None` when no report sink is wired. The gate belongs HERE rather
+    than at the emission point, because by the time
+    `_emit_optimization_grid()` checks the same condition every point has
+    already been summarised -- the work would be done and discarded.
+    """
+    if deps.report_sink is None:
+        return None
+    return _PointSummaryCollector()
+
+
 def _emit_optimization_grid(
     deps: TesterDeps,
     result: object,
@@ -1361,6 +1426,7 @@ def _emit_optimization_grid(
     campaign: Campaign,
     candidate: Candidate,
     artifacts: CandidateArtifacts,
+    point_summaries: dict[int, object] | None = None,
 ) -> None:
     """The optimization grid's single aggregate report.
 
@@ -1386,6 +1452,7 @@ def _emit_optimization_grid(
                 artifacts=artifacts,
                 stage="optimization",
             ),  # type: ignore[arg-type]
+            point_summaries=point_summaries,
         )
     except Exception:
         _LOG.exception("could not build the optimization grid report")

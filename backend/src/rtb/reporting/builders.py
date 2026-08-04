@@ -71,17 +71,52 @@ def _coordinates(params: Mapping[str, object], axes: Sequence[str]) -> tuple[tup
     return tuple((axis, str(params[axis])) for axis in axes if axis in params)
 
 
+_DETAIL_FIELDS: tuple[str, ...] = (
+    "profit_factor",
+    "expected_payoff",
+    "win_rate_percent",
+    "max_stagnation_days",
+    "gross_profit",
+    "gross_loss",
+)
+
+
+def _detail(summaries: Mapping[int, object] | None, index: int) -> dict[str, object]:
+    """The per-point detail columns for one point, or all-absent.
+
+    Read by NAME off whatever the caller kept, so this does not import
+    `rtb.analytics.performance` merely to type an argument it only ever
+    reads attributes from. A summary missing a field contributes `None`
+    for it rather than raising: the columns are independent, and one
+    absent field must not blank the other five.
+    """
+    if not summaries:
+        return {}
+    summary = summaries.get(index)
+    if summary is None:
+        return {}
+    return {field: getattr(summary, field, None) for field in _DETAIL_FIELDS}
+
+
 def grid_from_optimization(
     result: OptimizationResult,
     identity: RunIdentity,
     *,
     unselectable_reason: str | None = None,
+    point_summaries: Mapping[int, object] | None = None,
 ) -> GridSummary:
     """One optimization grid as a single aggregate report.
 
     Axis names come from `base_params` rather than from any one point, so
     the column set is the grid's declared parameter family and stays
     stable even if a point happens to omit a key.
+
+    `point_summaries` maps a point's `index` to the
+    `rtb.analytics.performance.PerformanceSummary` a caller kept while
+    the grid ran (see `rtb.optimization.runner.OnPointReportFn`). Absent,
+    every per-point detail column renders as an explicit dash -- the
+    honest rendering of "not kept", which is not the same as "measured
+    and zero".
     """
     axes = tuple(result.base_params.keys())
     selected_label = None
@@ -92,21 +127,36 @@ def grid_from_optimization(
         label = f"#{point_result.index}"
         if is_selected:
             selected_label = label
-        points.append(
-            GridPoint(
-                label=label,
-                parameters=_coordinates(grid_point.params, axes),
-                net_profit=point_result.net_profit,
-                profit_factor=None,
-                trade_count=point_result.total_trades,
-                max_drawdown=point_result.max_drawdown,
-                return_to_max_drawdown=_ratio(
-                    point_result.net_profit, point_result.max_drawdown
-                ),
-                score=result.scores[position] if position < len(result.scores) else None,
-                selected=is_selected,
-            )
-        )
+        # Built as ONE dict rather than as explicit kwargs plus a `**`
+        # splat, and that is a fix rather than a style choice. The splat
+        # form raised `TypeError: got multiple values for keyword
+        # argument 'profit_factor'` on every point that HAD a summary --
+        # `profit_factor` is both a field this builder sets from the
+        # point result and a field the kept summary supplies. The
+        # exception then vanished into `_emit_optimization_grid`'s
+        # `except Exception`, so the aggregate page was silently never
+        # written on exactly the runs the detail exists for.
+        #
+        # A merged dict makes the collision impossible to reintroduce by
+        # adding a field to `_DETAIL_FIELDS`: the summary's value wins
+        # where both sides have one, which is the right precedence
+        # because the summary MEASURED it and the grid's own result does
+        # not carry it at all.
+        fields: dict[str, object] = {
+            "label": label,
+            "parameters": _coordinates(grid_point.params, axes),
+            "net_profit": point_result.net_profit,
+            "profit_factor": None,
+            "trade_count": point_result.total_trades,
+            "max_drawdown": point_result.max_drawdown,
+            "return_to_max_drawdown": _ratio(
+                point_result.net_profit, point_result.max_drawdown
+            ),
+            "score": result.scores[position] if position < len(result.scores) else None,
+            "selected": is_selected,
+        }
+        fields.update(_detail(point_summaries, point_result.index))
+        points.append(GridPoint(**fields))  # type: ignore[arg-type]
     return GridSummary(
         identity=identity,
         kind="optimization",

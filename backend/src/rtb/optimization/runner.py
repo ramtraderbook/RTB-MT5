@@ -56,6 +56,7 @@ anywhere, ever."""
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Mapping
 from datetime import date
 from pathlib import Path
@@ -79,6 +80,36 @@ __all__ = ["run_optimization"]
 RunBacktestFn = Callable[..., Path]
 ParseReportFn = Callable[[Path], BacktestReport]
 
+OnPointReportFn = Callable[[OptimizationGridPoint, BacktestReport], None]
+"""An optional observer of each grid point's PARSED report.
+
+Exists because `OptimizationPointResult` deliberately carries only the
+three fields the objective needs, and the parsed report is dropped as
+soon as a point is scored. That is right for the engine -- holding an
+arbitrarily large grid's deal tables in memory is exactly the cost the
+single-aggregate-page design avoids -- but it left the aggregate report
+with no per-point detail at all.
+
+An observer sees the report while it is still in hand and may keep
+whatever fixed-size summary it wants. It cannot influence the grid: its
+return value is ignored and its exceptions are caught.
+"""
+
+OnPointReportFn = Callable[[OptimizationGridPoint, BacktestReport], None]
+"""An optional observer of each grid point's PARSED report.
+
+Exists because `OptimizationPointResult` deliberately carries only the
+three fields the objective needs, and the parsed report is dropped as
+soon as a point is scored. That is right for the engine -- holding an
+arbitrarily large grid's deal tables in memory is exactly the cost the
+single-aggregate-page design avoids -- but it left the aggregate report
+with no per-point detail at all.
+
+An observer sees the report while it is still in hand and may keep
+whatever fixed-size summary it wants. It cannot influence the grid: its
+return value is ignored and its exceptions are caught.
+"""
+
 
 def run_optimization(
     approved: ApprovedTarget,
@@ -95,6 +126,7 @@ def run_optimization(
     objective_name: str = DEFAULT_OBJECTIVE_NAME,
     run_backtest_fn: RunBacktestFn = run_backtest,
     parse_report_fn: ParseReportFn = parse_report,
+    on_point_report: OnPointReportFn | None = None,
     **backtest_kwargs: object,
 ) -> OptimizationResult:
     """Run ONE deterministic `run_backtest()` call per point in `grid`
@@ -191,6 +223,35 @@ def run_optimization(
                 total_trades=report.metrics.total_trades,
             )
         )
+
+        if on_point_report is not None:
+            # PURELY OBSERVATIONAL, and isolated. This exists so a caller
+            # can keep a per-point summary for REPORTING; the scored
+            # result is unchanged whether or not anyone is watching.
+            #
+            # DELIBERATELY AFTER THE APPEND, not before. `BacktestReport`
+            # and `BacktestMetrics` are frozen, so an ordinary observer
+            # cannot mutate what it is handed -- but reading the metrics
+            # into the point result FIRST means the recorded evidence is
+            # already fixed before any third-party code touches the
+            # report at all, which does not depend on that frozenness
+            # holding forever. The ordering is the guarantee; the
+            # frozenness is a second lock on the same door.
+            #
+            # Wrapped because an observer must never be able to fail a
+            # grid: the measurement is taken and recorded by the time it
+            # runs, and losing a whole optimization to a reporting
+            # callback would be the worse trade by a wide margin.
+            try:
+                on_point_report(point, report)
+            except Exception:
+                logging.getLogger(__name__).warning(
+                    "the per-point report observer raised for grid point %s; the "
+                    "optimization is unaffected and that point will simply carry no "
+                    "detail in the aggregate report",
+                    point.index,
+                    exc_info=True,
+                )
 
     return build_optimization_result(
         base_params,

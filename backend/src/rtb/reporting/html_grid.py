@@ -78,6 +78,21 @@ def build_grid_payload(summary: GridSummary, generated_at: datetime) -> dict[str
         "selected_label": summary.selected_label,
         "unselectable_reason": summary.unselectable_reason,
         "has_windows": any(point.window_from or point.window_to for point in summary.points),
+        # Whether ANY point kept detail. The columns are dropped entirely
+        # rather than drawn full of dashes when a structure does not
+        # supply them, because five empty columns would read as five
+        # measurements that came back blank.
+        #
+        # ALL-OR-NOTHING ACROSS THE FIVE, and that is why it cannot just
+        # be widened to cover walk-forward and sensitivity: their
+        # per-fold/per-point results do carry `expected_payoff`, but not
+        # the other four, so mapping what they have would light four
+        # columns of dashes -- the exact failure this flag prevents.
+        # Closing that needs a per-column gate; see `docs/ROADMAP.md`.
+        "has_detail": any(
+            point.expected_payoff is not None or point.win_rate_percent is not None
+            for point in summary.points
+        ),
         "points": [
             {
                 "label": point.label,
@@ -88,6 +103,11 @@ def build_grid_payload(summary: GridSummary, generated_at: datetime) -> dict[str
                 "max_drawdown": point.max_drawdown,
                 "return_to_max_drawdown": point.return_to_max_drawdown,
                 "score": point.score,
+                "expected_payoff": point.expected_payoff,
+                "win_rate_percent": point.win_rate_percent,
+                "max_stagnation_days": point.max_stagnation_days,
+                "gross_profit": point.gross_profit,
+                "gross_loss": point.gross_loss,
                 "selected": point.selected,
                 "window_from": point.window_from,
                 "window_to": point.window_to,
@@ -128,6 +148,7 @@ def render_grid_page(summary: GridSummary, *, generated_at: datetime) -> str:
         sec_axes_note=escape_html(_label("sec_grid_axes_note")),
         sec_table=escape_html(_label("sec_grid_table")),
         sec_table_note=escape_html(_label("sec_grid_table_note")),
+        grid_detail_note=escape_html(_label("grid_detail_note")),
         foot_candidate=escape_html(_label("foot_candidate")),
         foot_generated=escape_html(_label("foot_generated")),
         foot_note=escape_html(_label("foot_note")),
@@ -187,6 +208,7 @@ _SKELETON = """<!doctype html>
       <p class="note">{sec_table_note}</p>
     </header>
     <div class="scroll"><table id="tbl-points"></table></div>
+    <p class="note tight">{grid_detail_note}</p>
   </section>
 
   <p class="foot">

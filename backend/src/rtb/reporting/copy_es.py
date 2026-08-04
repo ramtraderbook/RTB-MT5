@@ -167,6 +167,19 @@ COPY: dict[str, object] = {
     ),
     "integrity_pairing_headline": "El emparejado de deals quedó degradado",
     # {count}
+    "integrity_overlap_headline": (
+        "{count} cierre(s) ocurrieron con más de una posición abierta del mismo lado"
+    ),
+    "integrity_overlap_body": (
+        "El reporte del Strategy Tester no trae el identificador de posición de MT5, "
+        "así que cuando hay varias posiciones abiertas del mismo lado el emparejado "
+        "asigna cada cierre a la MÁS VIEJA. Si el cierre apuntaba a otra, la operación "
+        "que ves tiene el precio, la hora y la duración de entrada equivocados. No es "
+        "que el emparejado haya fallado: es que no se puede demostrar que acertó. Con "
+        "cero de estos cierres la lista es exacta, porque con una sola posición por "
+        "lado no hay dos candidatas entre las que elegir."
+    ),
+    # {count}
     "integrity_pairing_body": (
         "{count} deal(s) no se pudieron emparejar sin ambigüedad, así que la lista "
         "de operaciones es parcial y toda métrica por operación quedó degradada. "
@@ -403,6 +416,11 @@ COPY: dict[str, object] = {
         "{count} órdenes rechazadas por el bróker ({entries} entrada · {exits} salida)"
     ),
     "cli_rejected_reasons": "motivos: {reasons}",
+    "sec_integrity_overlap": "Atribución de entradas no demostrable",
+    "cli_overlap": (
+        "{count} cierre(s) con más de una posición abierta del mismo lado; la entrada "
+        "de esas operaciones puede estar mal atribuida"
+    ),
     "cli_pairing_degraded": (
         "emparejado degradado: {count} deal(s) ambiguos; la lista de operaciones "
         "es parcial"
@@ -541,4 +559,13 @@ COPY: dict[str, object] = {
     "grid_col_point": "Punto",
     "grid_col_window": "Ventana",
     "grid_col_score": "Score",
+    "grid_col_expectancy": "Expectativa",
+    "grid_col_win_rate": "Aciertos",
+    "grid_col_stagnation": "Estancamiento",
+    "grid_detail_note": (
+        "Las columnas de detalle salen de la tabla de métricas de cada punto, "
+        "conservada mientras la grilla corría. No hay lista de operaciones ni curva "
+        "por punto: eso sería la tabla de deals de cada corrida, y retenerlas es "
+        "justamente el costo que este informe único evita."
+    ),
 }
