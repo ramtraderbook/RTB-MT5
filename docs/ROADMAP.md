@@ -1959,29 +1959,28 @@ the HTTP probes kept only as evidence that they are wired.
 
 ## Standing follow-ups (all phases)
 
-- **`design_id` and `candidate_id` do not carry the sortable date prefix
-  that `campaign_id` now does.** `rtb.campaign_naming` gates
-  `POST /campaigns` (change `feat/rr-dd-column-and-campaign-id`,
-  2026-08-04), so campaigns sort chronologically wherever they are
-  listed. The other two identifiers are chosen at the
-  `register_strategy_design` and `freeze_and_mint` MCP calls and still
-  take the old undated slug, so `backend/var/generation/` lists
-  `meanrev-z-h1-001` (1 Aug) above `rtb-sma-cross-h1-001` (28 Jul) — the
-  disorder the prefix exists to remove.
+- **CLOSED (2026-08-04): all three human-chosen identifiers now carry
+  the sortable date prefix.** This entry used to say `design_id` and
+  `candidate_id` did not. `rtb.identifiers` is now the one rule, applied
+  at `POST /campaigns`, `register_strategy_design` and `freeze_and_mint`.
 
-  Not folded into that change because of its SIZE, measured rather than
-  guessed: 239 calls to those two tools across ten test files, on the
-  safety-reviewed RTB-Flow front. The seam is the same one the campaign
-  gate uses — enforce at the MCP tool surface (the production authoring
-  path under Model A), leave `rtb.flow.*` permissive exactly as
-  `CampaignRepository.create()` stays permissive, so only tests driving
-  the real tool surface move. Note `_DESIGN_ID_PATTERN` already exists,
-  duplicated in three modules by this codebase's stated per-module
-  convention; the date prefix layers on top of it rather than replacing
-  it, because that pattern is also a path-containment check.
+  Worth carrying: the cost forecast was WRONG BY A FACTOR OF SEVEN, and
+  in the useful direction. It read "239 call sites across ten test
+  files" — that is how many times those two tools are CALLED, not how
+  many break. The gates live at the MCP handler while most of those
+  calls go straight to `rtb.flow.*`, which stays permissive, so the
+  measured breakage was **36 tests in 4 files**. Counting call sites is
+  not counting failures; run the suite before forecasting the size of a
+  gate.
 
-  Designs already on disk keep their names: `strategy_designs.design_id`
-  is write-once and the workspace directory is named after it.
+  One consequence that mass-editing test ids nearly hid: a blanket
+  prefix of the quoted literal also hit `terminal_id=` and
+  `strategy_id=`, which merely reuse the same slug and are neither
+  directories nor sortable alongside campaigns. Reverted. And one test
+  (`test_malformed_direct_dispatch_failures_are_structured_for_every_handler`)
+  passes `design_id="x"` with the delegated call monkeypatched to raise
+  — an unprefixed id there does not fail an assertion, it silently stops
+  the test reaching the code it exists to exercise.
 
 - **A non-ASCII identifier produces a report that is listed and then
   404s.** `RunIdentity.slug` sanitises with `character.isalnum()`, which

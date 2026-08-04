@@ -1126,7 +1126,7 @@ class TestBootstrapResearch:
                     {
                         "design_id": design_id,
                         "campaign_id": campaign.campaign_id,
-                        "candidate_id": "candidate-launcher-bootstrap-usage-01",
+                        "candidate_id": "20260804-candidate-launcher-bootstrap-usage-01",
                         "generation": 0,
                         "complexity_score": 1.0,
                     },
@@ -1745,7 +1745,7 @@ class TestToolArgumentsMustNameTheBoundCampaign:
                         "design": json.loads(
                             _structured_design(strategy_id="launcher-bound-01").model_dump_json()
                         ),
-                        "design_id": "design-launcher-bound-01",
+                        "design_id": "20260804-design-launcher-bound-01",
                         "campaign_id": other.id,
                     },
                 )
@@ -1758,7 +1758,7 @@ class TestToolArgumentsMustNameTheBoundCampaign:
         assert _LAUNCHER_CAMPAIGN_ID in payload["message"]
         # Nothing was scaffolded and nothing was drafted: the check runs
         # before `register_strategy_design()` touches disk or the DB.
-        assert not (workspace_root / "design-launcher-bound-01").exists()
+        assert not (workspace_root / "20260804-design-launcher-bound-01").exists()
         check_conn = db.connect(rtb_db_path)
         try:
             assert check_conn.execute("SELECT COUNT(*) FROM strategy_designs").fetchone()[0] == 0
@@ -1789,7 +1789,7 @@ class TestToolArgumentsMustNameTheBoundCampaign:
                         "design": json.loads(
                             _structured_design(strategy_id="launcher-bound-ok-01").model_dump_json()
                         ),
-                        "design_id": "design-launcher-bound-ok-01",
+                        "design_id": "20260804-design-launcher-bound-ok-01",
                         "campaign_id": bound.id,
                     },
                 )
@@ -1818,7 +1818,7 @@ class TestToolArgumentsMustNameTheBoundCampaign:
             setup_conn,
             tmp_path,
             design=_structured_design(strategy_id="launcher-bound-mint-01"),
-            design_id="design-launcher-bound-mint-01",
+            design_id="20260804-design-launcher-bound-mint-01",
             campaign=CampaignRepository(setup_conn).get(_LAUNCHER_CAMPAIGN_ID),
         )
         setup_conn.close()
@@ -1830,9 +1830,9 @@ class TestToolArgumentsMustNameTheBoundCampaign:
                 server.dispatch(
                     "freeze_and_mint",
                     {
-                        "design_id": "design-launcher-bound-mint-01",
+                        "design_id": "20260804-design-launcher-bound-mint-01",
                         "campaign_id": other.campaign_id,
-                        "candidate_id": "cand-launcher-bound-mint-01",
+                        "candidate_id": "20260804-cand-launcher-bound-mint-01",
                         "generation": 0,
                         "complexity_score": 1.0,
                     },
@@ -2055,7 +2055,7 @@ class TestFreezeAndMintRealUsage:
             conn,
             tmp_path,
             design=design,
-            design_id="design-launcher-freeze-01",
+            design_id="20260804-design-launcher-freeze-01",
             # `_launcher_verification_context`'s now_fn is a fixed
             # "2020-02-02T00:00:00Z" -- an 8-day gap from this campaign's
             # created_at_utc keeps elapsed_runtime_seconds (691200) safely
@@ -2072,7 +2072,7 @@ class TestFreezeAndMintRealUsage:
         )
 
         compile_result = _result_payload(
-            server.dispatch("compile_project", {"design_id": "design-launcher-freeze-01"})
+            server.dispatch("compile_project", {"design_id": "20260804-design-launcher-freeze-01"})
         )
         assert compile_result["ok"] is True
 
@@ -2082,9 +2082,9 @@ class TestFreezeAndMintRealUsage:
             server.dispatch(
                 "freeze_and_mint",
                 {
-                    "design_id": "design-launcher-freeze-01",
+                    "design_id": "20260804-design-launcher-freeze-01",
                     "campaign_id": campaign.campaign_id,
-                    "candidate_id": "candidate-launcher-freeze-01",
+                    "candidate_id": "20260804-candidate-launcher-freeze-01",
                     "generation": 0,
                     "complexity_score": 1.0,
                 },
@@ -2114,7 +2114,7 @@ class TestFreezeAndMintRealUsage:
             conn,
             tmp_path,
             design=design,
-            design_id="design-launcher-freeze-mismatch-01",
+            design_id="20260804-design-launcher-freeze-mismatch-01",
             campaign_created_at_utc="2020-01-25T00:00:00Z",
         )
         cfg = _terminal_config(Mode.RESEARCH, "research_freeze_mismatch_01")
@@ -2141,7 +2141,8 @@ class TestFreezeAndMintRealUsage:
         )
 
         compile_result = _result_payload(
-            server.dispatch("compile_project", {"design_id": "design-launcher-freeze-mismatch-01"})
+            server.dispatch("compile_project",
+                {"design_id": "20260804-design-launcher-freeze-mismatch-01"})
         )
         assert compile_result["ok"] is True
 
@@ -2149,9 +2150,9 @@ class TestFreezeAndMintRealUsage:
             server.dispatch(
                 "freeze_and_mint",
                 {
-                    "design_id": "design-launcher-freeze-mismatch-01",
+                    "design_id": "20260804-design-launcher-freeze-mismatch-01",
                     "campaign_id": campaign.campaign_id,
-                    "candidate_id": "candidate-launcher-freeze-mismatch-01",
+                    "candidate_id": "20260804-candidate-launcher-freeze-mismatch-01",
                     "generation": 0,
                     "complexity_score": 1.0,
                 },
@@ -2166,7 +2167,7 @@ class TestFreezeAndMintRealUsage:
     ) -> None:
         conn = db.connect(":memory:")
         design = _structured_design(strategy_id="launcher-unaffected-01")
-        design_id = "design-launcher-unaffected-01"
+        design_id = "20260804-design-launcher-unaffected-01"
         campaign = _make_campaign(conn, campaign_id="camp_launcher_unaffected")
         cfg = _terminal_config(Mode.RESEARCH, "research_unaffected_01")
         # This test names its campaign explicitly, so the contexts must
@@ -2214,7 +2215,8 @@ class TestFreezeAndMintRealUsage:
         assert "status" not in write_result or write_result.get("status") != "error"
 
         list_result = _result_payload(
-            server.dispatch("list_project_files", {"design_id": "design-launcher-unaffected-01"})
+            server.dispatch("list_project_files",
+                {"design_id": "20260804-design-launcher-unaffected-01"})
         )
         assert "status" not in list_result or list_result.get("status") != "error"
 
@@ -2222,7 +2224,7 @@ class TestFreezeAndMintRealUsage:
             server.dispatch(
                 "read_project_file",
                 {
-                    "design_id": "design-launcher-unaffected-01",
+                    "design_id": "20260804-design-launcher-unaffected-01",
                     "relpath": f"Experts/{design.strategy_id}.mq5",
                 },
             )
@@ -2239,22 +2241,24 @@ class TestFreezeAndMintRealUsage:
 
         # The 4 verify tools.
         static_result = _result_payload(
-            server.dispatch("run_static_checks", {"design_id": "design-launcher-unaffected-01"})
+            server.dispatch("run_static_checks",
+                {"design_id": "20260804-design-launcher-unaffected-01"})
         )
         assert static_result["passed"] is True
 
         compile_result = _result_payload(
-            server.dispatch("compile_project", {"design_id": "design-launcher-unaffected-01"})
+            server.dispatch("compile_project",
+                {"design_id": "20260804-design-launcher-unaffected-01"})
         )
         assert compile_result["ok"] is True
 
         smoke_result = _result_payload(
-            server.dispatch("run_smoke", {"design_id": "design-launcher-unaffected-01"})
+            server.dispatch("run_smoke", {"design_id": "20260804-design-launcher-unaffected-01"})
         )
         assert smoke_result["passed"] is True
 
         semantic_result = _result_payload(
-            server.dispatch("run_semantic", {"design_id": "design-launcher-unaffected-01"})
+            server.dispatch("run_semantic", {"design_id": "20260804-design-launcher-unaffected-01"})
         )
         assert semantic_result["outcome"] == "VERIFIED"
 

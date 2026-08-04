@@ -107,6 +107,7 @@ from rtb.flow.verification import (
     verify_smoke,
     verify_static,
 )
+from rtb.identifiers import validate_identifier
 from rtb.mcp.campaign_binding import (
     BoundCampaign,
     CampaignBindingError,
@@ -402,6 +403,20 @@ def _make_freeze_and_mint_handler(ctx: VerificationContext) -> _VerificationTool
                     "complexity_score",
                 ),
             )
+            # SHAPE of the id being MINTED, before anything runs. Only
+            # `candidate_id` is checked here: `design_id` is not being
+            # created by this call, it names a row that already exists
+            # and was gated at `register_strategy_design`, so validating
+            # it again would refuse every design registered before that
+            # gate landed -- a read refusing data that is legitimately on
+            # disk, which is the outage shape rather than the guard.
+            #
+            # Placed above the binding checks because it is the cheapest
+            # refusal and the clearest diagnostic: a malformed
+            # `candidate_id` has nothing to do with which campaign the
+            # design belongs to, and reporting it as a binding failure
+            # sends the reader to the wrong place.
+            validate_identifier(arguments["candidate_id"], kind="candidate_id")
             # Agreement check SECOND, but still before `freeze_and_mint()`
             # runs a single thing -- that call re-compiles nothing but
             # DOES run a fresh diagnostic backtest and, on success,

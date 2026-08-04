@@ -626,9 +626,9 @@ class TestStageOneAuthoringThroughMint:
             results = _walk_authoring_to_mint(
                 server,
                 design=design,
-                design_id="design-production-path",
+                design_id="20260804-design-production-path",
                 campaign=campaign,
-                candidate_id="cand-production-path",
+                candidate_id="20260804-cand-production-path",
             )
         finally:
             connection.disconnect()
@@ -639,12 +639,12 @@ class TestStageOneAuthoringThroughMint:
         assert results["run_smoke"]["passed"] is True
         assert results["run_semantic"]["outcome"] == "VERIFIED"
         assert results["freeze_and_mint"]["status"] == "minted"
-        assert results["freeze_and_mint"]["candidate_id"] == "cand-production-path"
+        assert results["freeze_and_mint"]["candidate_id"] == "20260804-cand-production-path"
         assert results["freeze_and_mint"]["candidate_state"] == CandidateState.GENERATED.value
 
         conn = db.connect(rtb_db_path)
         try:
-            candidate = CandidateRepository(conn).get("cand-production-path")
+            candidate = CandidateRepository(conn).get("20260804-cand-production-path")
             assert candidate.state == CandidateState.GENERATED.value
             design_record = StrategyDesignRepository(conn).get_by_candidate(candidate.id)
             assert design_record is not None
@@ -747,8 +747,8 @@ class TestTheWholeProductionPath:
         campaign = _seed_campaign(rtb_db_path, campaign_id="camp_whole_path")
         design = _design(strategy_id="whole-path-strategy")
         workspace_root = tmp_path / "generation"
-        design_id = "design-whole-path"
-        candidate_id = "cand-whole-path"
+        design_id = "20260804-design-whole-path"
+        candidate_id = "20260804-cand-whole-path"
 
         # --- Stage 1: the real MCP server, through dispatch ------------
         server, connection = _bootstrap_research_server(
@@ -830,9 +830,9 @@ class TestTheWholeProductionPath:
             mint = _walk_authoring_to_mint(
                 server,
                 design=design,
-                design_id="design-main-path",
+                design_id="20260804-design-main-path",
                 campaign=campaign,
-                candidate_id="cand-main-path",
+                candidate_id="20260804-cand-main-path",
             )
         finally:
             connection.disconnect()
@@ -890,9 +890,9 @@ class TestNoRegisteredToolIsStructurallyUnreachable:
             results = _walk_authoring_to_mint(
                 server,
                 design=design,
-                design_id="design-tool-surface",
+                design_id="20260804-design-tool-surface",
                 campaign=campaign,
-                candidate_id="cand-tool-surface",
+                candidate_id="20260804-cand-tool-surface",
             )
             # The 3 read tools. These are what ATTACH the IPC session in
             # research mode (`_handle_read_*` -> `ensure_connected()`),
@@ -957,9 +957,9 @@ class TestResearchBootstrapOpensNoMt5Session:
             results = _walk_authoring_to_mint(
                 server,
                 design=design,
-                design_id="design-no-session",
+                design_id="20260804-design-no-session",
                 campaign=campaign,
-                candidate_id="cand-no-session",
+                candidate_id="20260804-cand-no-session",
             )
             assert results["freeze_and_mint"]["status"] == "minted"
             assert fake_mt5.initialize_calls == []
@@ -1007,9 +1007,9 @@ class TestMintSatisfiesTheApprovalGatePreconditionAtMintTime:
             results = _walk_authoring_to_mint(
                 server,
                 design=design,
-                design_id="design-lineage",
+                design_id="20260804-design-lineage",
                 campaign=campaign,
-                candidate_id="cand-lineage",
+                candidate_id="20260804-cand-lineage",
             )
         finally:
             connection.disconnect()
@@ -1017,7 +1017,7 @@ class TestMintSatisfiesTheApprovalGatePreconditionAtMintTime:
 
         conn = db.connect(rtb_db_path)
         try:
-            candidate = CandidateRepository(conn).get("cand-lineage")
+            candidate = CandidateRepository(conn).get("20260804-cand-lineage")
             design_record = StrategyDesignRepository(conn).get_by_candidate(candidate.id)
             assert design_record is not None
             launcher_strategy_id = orchestrator_main._design_strategy_id(design_record)

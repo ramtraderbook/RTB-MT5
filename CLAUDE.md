@@ -678,43 +678,77 @@ This section governs HOW a session drives work for the operator, not what
 the code does. It is binding on any Claude Code session in this
 repository.
 
-### Naming a campaign: date first
+### Naming anything: date first
 
-A campaign's public id is minted `YYYYMMDD-<symbol>-<period>-<idea>-<nnn>`
-— `20260804-eurusd-d1-rsi2-connors-001`. The date is the campaign's
-CREATION day, not a window bound, and it goes first so that every
-alphabetical listing of these identifiers is also a chronological one:
-`ls backend/var/reports`, a `GET /reports` response, a `SELECT` ordered
-by `campaign_id`. The rest of the id keeps the shape it already had.
+**Every public identifier a human chooses** — `campaign_id`, `design_id`
+and `candidate_id` — is `YYYYMMDD-<symbol>-<period>-<idea>-<nnn>`, e.g.
+`20260804-eurusd-d1-rsi2-connors-001`. The date is the CREATION day, not
+a window bound, and it goes first so that every alphabetical listing is
+also a chronological one: `ls backend/var/reports`,
+`ls backend/var/generation`, a `GET /reports` response, a `SELECT`
+ordered by any of the three. The rest of the id keeps the shape it
+already had.
 
-**ENFORCED, at `POST /campaigns`.** `rtb.campaign_naming` owns the rule;
-`CampaignCreateRequest` applies it, so the React form and every HTTP
-client are refused a campaign without the prefix, before any INSERT.
-`mint_campaign_id("eurusd-d1-rsi2-connors-001")` builds one for an
-in-process caller. The form prefills today's prefix.
+`design_id` matters most for the folder question, because it NAMES the
+generation workspace directory. Before this, `backend/var/generation/`
+listed `meanrev-z-h1-001` (1 Aug) above `rtb-sma-cross-h1-001` (28 Jul).
 
-`CampaignRepository.create()` still accepts any non-empty string, and
-that asymmetry is deliberate rather than an omission: every campaign in
-every existing test names itself `camp-001`, and a refusal that fires on
-inputs already correct for their purpose is an outage, not a guard. The
-rule sits at the surface a human creates campaigns through.
+**ENFORCED, at the three production creation surfaces and nowhere
+else.** `rtb.identifiers` owns the rule; `validate_identifier(value,
+kind=...)` applies it at:
 
-The module is a LEAF at `rtb/campaign_naming.py`, not `rtb/campaign/
-naming.py`, and that is measured rather than aesthetic —
-`rtb/campaign/__init__.py` eagerly re-exports the gates, which reach
-`rtb.tester`, so importing it from `rtb.api.models` broke the layering
-invariant in a real subprocess. Same failure and same remedy as
-`rtb.serialization` and `rtb.reports_root`.
+| Identifier | Gate |
+|---|---|
+| `campaign_id` | `POST /campaigns` (`CampaignCreateRequest`) |
+| `design_id` | the `register_strategy_design` MCP tool |
+| `candidate_id` | the `freeze_and_mint` MCP tool |
 
-**The other two identifiers are NOT yet gated**, and saying so is the
-point. `design_id` (which names `backend/var/generation/<design_id>/`)
-and `candidate_id` are chosen at the `register_strategy_design` and
-`freeze_and_mint` MCP calls, and both still accept the old undated
-slug — so the generation folder listing is still alphabetical, which is
-to say arbitrary. Applying the same gate there is a change of its own
-size: 239 call sites across ten test files, on the safety-reviewed flow
-front. Until it lands, mint those ids with `mint_campaign_id`'s format
-by hand. Tracked in `docs/ROADMAP.md`.
+`mint_identifier("eurusd-d1-rsi2-connors-001")` builds one for an
+in-process caller; the React campaign form prefills today's prefix.
+
+`CampaignRepository.create()`, `rtb.flow.authoring` and
+`rtb.flow.minting` all still accept any old slug, and that asymmetry is
+deliberate rather than an omission: hundreds of existing tests name
+their fixtures `camp-001`/`des-001`, and a refusal that fires on inputs
+already correct for their purpose is an outage, not a guard. The two MCP
+tools are the production authoring path under Model A, so they stand to
+`rtb.flow.*` exactly as `POST /campaigns` stands to the repository.
+
+Two orderings inside those handlers are load-bearing and pinned. A
+MISSING argument still outranks the shape check, so a call that is both
+incomplete and badly named reports the more basic problem. And the shape
+check precedes the campaign-binding check, because a malformed id
+refused as "no such design in this campaign" is a true statement that
+sends the reader hunting the wrong problem. `freeze_and_mint`'s
+placement also means a refused name spends no diagnostic backtest —
+counted by a test, not assumed.
+
+`freeze_and_mint` validates only `candidate_id`, never `design_id`: that
+one names a row that already exists, so re-checking it on a read path
+would refuse every design registered before the gate landed.
+
+The module is a LEAF at `rtb/identifiers.py`, and that is measured
+rather than aesthetic — `rtb/campaign/__init__.py` eagerly re-exports
+the gates, which reach `rtb.tester`, so importing a campaign-scoped
+version from `rtb.api.models` broke the layering invariant in a real
+subprocess. Same failure and same remedy as `rtb.serialization` and
+`rtb.reports_root`.
+
+ASCII is part of the rule, not a style note: `RunIdentity.slug` sanitises
+with `str.isalnum()`, which is Unicode-aware, while `_SAFE_SEGMENT` is
+ASCII-only and applied when SERVING — so an accented id yields a report
+the index lists with a clickable link that 404s. The rule also excludes
+`_`, which `_DESIGN_ID_PATTERN` permits, so one separator appears in
+these ids: `a_b` and `a-b` land on opposite sides of every digit in
+ASCII, and a mixture sorts as neither.
+
+**What is NOT gated, deliberately.** `_DESIGN_ID_PATTERN` stays exactly
+as it is — it is a path-containment check applied downstream and at read
+time, and the date rule is a strict subset layered on top, never a
+replacement. And nothing already on disk is renamed: `campaign_id` and
+`design_id` are write-once, the generation directory is named after the
+design id, so the ten existing folders keep their names. The new order
+starts from the next thing created.
 
 Two things to know, and the first is a limit on what the convention buys:
 

@@ -52,7 +52,7 @@ from pydantic import (
 )
 
 from rtb.audit.window import InvalidWindowBoundError, parse_canonical_utc
-from rtb.campaign_naming import validate_campaign_id
+from rtb.identifiers import validate_identifier
 from rtb.optimization.config import OptimizationAxis, OptimizationConfig
 from rtb.optimization.errors import OptimizationError
 from rtb.robustness.config import MonteCarloConfig
@@ -865,7 +865,7 @@ class CampaignCreateRequest(BaseModel):
         # `rtb.storage`, so a badly-named campaign is recovered by
         # creating a new one and by nothing else -- which makes the
         # creation gate the only moment this can be caught at all.
-        return validate_campaign_id(value)
+        return validate_identifier(value, kind="campaign_id")
 
     @field_validator("spec")
     @classmethod

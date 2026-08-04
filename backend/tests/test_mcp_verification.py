@@ -449,7 +449,8 @@ class TestDispatchRoutesToFlowVerification:
         self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
     ) -> None:
         design = _design(strategy_id="mcp-static-happy-01")
-        _register_and_author(conn, tmp_path, design=design, design_id="design-mcp-static-happy-01")
+        _register_and_author(conn, tmp_path, design=design,
+            design_id="20260804-design-mcp-static-happy-01")
         cfg = _terminal_config(Mode.RESEARCH, "research_verify_03")
         actx = _authoring_context(conn, tmp_path)
         vctx = _verification_context(conn, tmp_path)
@@ -458,7 +459,8 @@ class TestDispatchRoutesToFlowVerification:
         )
 
         result = _result_payload(
-            server.dispatch("run_static_checks", {"design_id": "design-mcp-static-happy-01"})
+            server.dispatch("run_static_checks",
+                {"design_id": "20260804-design-mcp-static-happy-01"})
         )
 
         assert result["passed"] is True
@@ -467,7 +469,8 @@ class TestDispatchRoutesToFlowVerification:
         self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
     ) -> None:
         design = _design(strategy_id="mcp-compile-smoke-01")
-        _register_and_author(conn, tmp_path, design=design, design_id="design-mcp-compile-smoke-01")
+        _register_and_author(conn, tmp_path, design=design,
+            design_id="20260804-design-mcp-compile-smoke-01")
         cfg = _terminal_config(Mode.RESEARCH, "research_verify_04")
         actx = _authoring_context(conn, tmp_path)
         vctx = _verification_context(conn, tmp_path)
@@ -476,12 +479,13 @@ class TestDispatchRoutesToFlowVerification:
         )
 
         compile_result = _result_payload(
-            server.dispatch("compile_project", {"design_id": "design-mcp-compile-smoke-01"})
+            server.dispatch("compile_project",
+                {"design_id": "20260804-design-mcp-compile-smoke-01"})
         )
         assert compile_result["ok"] is True
 
         smoke_result = _result_payload(
-            server.dispatch("run_smoke", {"design_id": "design-mcp-compile-smoke-01"})
+            server.dispatch("run_smoke", {"design_id": "20260804-design-mcp-compile-smoke-01"})
         )
         assert smoke_result["passed"] is True
 
@@ -495,7 +499,8 @@ class TestDispatchRoutesToFlowVerification:
             cfg, _connected(fake_mt5), authoring_context=actx, verification_context=vctx
         )
 
-        result = server.dispatch("run_static_checks", {"design_id": "design-never-registered"})
+        result = server.dispatch("run_static_checks",
+            {"design_id": "20260804-design-never-registered"})
 
         payload = _result_payload(result)
         assert payload["status"] == "error"
@@ -510,7 +515,7 @@ class TestDispatchRoutesToFlowVerification:
         # it.
         design = _structured_design(strategy_id="mcp-freeze-success-01")
         campaign = _register_and_author(
-            conn, tmp_path, design=design, design_id="design-mcp-freeze-success-01"
+            conn, tmp_path, design=design, design_id="20260804-design-mcp-freeze-success-01"
         )
         cfg = _terminal_config(Mode.RESEARCH, "research_verify_06")
         actx = _authoring_context(conn, tmp_path)
@@ -522,7 +527,8 @@ class TestDispatchRoutesToFlowVerification:
         )
 
         compile_result = _result_payload(
-            server.dispatch("compile_project", {"design_id": "design-mcp-freeze-success-01"})
+            server.dispatch("compile_project",
+                {"design_id": "20260804-design-mcp-freeze-success-01"})
         )
         assert compile_result["ok"] is True
 
@@ -530,9 +536,9 @@ class TestDispatchRoutesToFlowVerification:
             server.dispatch(
                 "freeze_and_mint",
                 {
-                    "design_id": "design-mcp-freeze-success-01",
+                    "design_id": "20260804-design-mcp-freeze-success-01",
                     "campaign_id": campaign.campaign_id,
-                    "candidate_id": "cand-mcp-freeze-success-01",
+                    "candidate_id": "20260804-cand-mcp-freeze-success-01",
                     "generation": 1,
                     "complexity_score": 1.0,
                 },
@@ -552,7 +558,7 @@ class TestDispatchRoutesToFlowVerification:
     ) -> None:
         design = _design(strategy_id="mcp-freeze-reject-01")
         campaign = _register_and_author(
-            conn, tmp_path, design=design, design_id="design-mcp-freeze-reject-01"
+            conn, tmp_path, design=design, design_id="20260804-design-mcp-freeze-reject-01"
         )
         cfg = _terminal_config(Mode.RESEARCH, "research_verify_07")
         actx = _authoring_context(conn, tmp_path)
@@ -567,9 +573,9 @@ class TestDispatchRoutesToFlowVerification:
         result = server.dispatch(
             "freeze_and_mint",
             {
-                "design_id": "design-mcp-freeze-reject-01",
+                "design_id": "20260804-design-mcp-freeze-reject-01",
                 "campaign_id": campaign.campaign_id,
-                "candidate_id": "cand-mcp-freeze-reject-01",
+                "candidate_id": "20260804-cand-mcp-freeze-reject-01",
                 "generation": 1,
                 "complexity_score": 1.0,
             },
@@ -598,7 +604,7 @@ class TestDispatchFreezeAndMintMapsCampaignAndStorageErrors:
         # at the semantic stage first.
         design = _structured_design(strategy_id="mcp-freeze-campaign-closed-01")
         campaign = _register_and_author(
-            conn, tmp_path, design=design, design_id="design-mcp-freeze-campaign-closed-01"
+            conn, tmp_path, design=design, design_id="20260804-design-mcp-freeze-campaign-closed-01"
         )
         cfg = _terminal_config(Mode.RESEARCH, "research_verify_09")
         actx = _authoring_context(conn, tmp_path)
@@ -611,7 +617,7 @@ class TestDispatchFreezeAndMintMapsCampaignAndStorageErrors:
 
         compile_result = _result_payload(
             server.dispatch(
-                "compile_project", {"design_id": "design-mcp-freeze-campaign-closed-01"}
+                "compile_project", {"design_id": "20260804-design-mcp-freeze-campaign-closed-01"}
             )
         )
         assert compile_result["ok"] is True
@@ -625,9 +631,9 @@ class TestDispatchFreezeAndMintMapsCampaignAndStorageErrors:
         result = server.dispatch(
             "freeze_and_mint",
             {
-                "design_id": "design-mcp-freeze-campaign-closed-01",
+                "design_id": "20260804-design-mcp-freeze-campaign-closed-01",
                 "campaign_id": campaign.campaign_id,
-                "candidate_id": "cand-mcp-freeze-campaign-closed-01",
+                "candidate_id": "20260804-cand-mcp-freeze-campaign-closed-01",
                 "generation": 1,
                 "complexity_score": 1.0,
             },
@@ -637,7 +643,9 @@ class TestDispatchFreezeAndMintMapsCampaignAndStorageErrors:
         assert payload["status"] == "error"
         assert payload["error"] == "CampaignClosedError"
 
-        design_record = StrategyDesignRepository(conn).get("design-mcp-freeze-campaign-closed-01")
+        design_record = StrategyDesignRepository(conn).get(
+            "20260804-design-mcp-freeze-campaign-closed-01"
+        )
         assert design_record.status == "DRAFTED"
         after_candidates = conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
         assert after_candidates == before_candidates
@@ -663,7 +671,7 @@ class TestDispatchFreezeAndMintMapsCampaignAndStorageErrors:
         # gate must PASS to reach the usage/limit check under test.
         design = _structured_design(strategy_id="mcp-freeze-limit-exceeded-01")
         campaign = _register_and_author(
-            conn, tmp_path, design=design, design_id="design-mcp-freeze-limit-exceeded-01"
+            conn, tmp_path, design=design, design_id="20260804-design-mcp-freeze-limit-exceeded-01"
         )
         cfg = _terminal_config(Mode.RESEARCH, "research_verify_10")
         actx = _authoring_context(conn, tmp_path)
@@ -678,7 +686,8 @@ class TestDispatchFreezeAndMintMapsCampaignAndStorageErrors:
         )
 
         compile_result = _result_payload(
-            server.dispatch("compile_project", {"design_id": "design-mcp-freeze-limit-exceeded-01"})
+            server.dispatch("compile_project",
+                {"design_id": "20260804-design-mcp-freeze-limit-exceeded-01"})
         )
         assert compile_result["ok"] is True
 
@@ -687,9 +696,9 @@ class TestDispatchFreezeAndMintMapsCampaignAndStorageErrors:
         result = server.dispatch(
             "freeze_and_mint",
             {
-                "design_id": "design-mcp-freeze-limit-exceeded-01",
+                "design_id": "20260804-design-mcp-freeze-limit-exceeded-01",
                 "campaign_id": campaign.campaign_id,
-                "candidate_id": "cand-mcp-freeze-limit-exceeded-01",
+                "candidate_id": "20260804-cand-mcp-freeze-limit-exceeded-01",
                 # Matches the over-limit usage the fake reports: the mint
                 # now refuses a usage that does not describe the
                 # candidate BEFORE the limit check, so an inconsistent
@@ -704,7 +713,9 @@ class TestDispatchFreezeAndMintMapsCampaignAndStorageErrors:
         assert payload["status"] == "error"
         assert payload["error"] == "CampaignLimitExceededError"
 
-        design_record = StrategyDesignRepository(conn).get("design-mcp-freeze-limit-exceeded-01")
+        design_record = StrategyDesignRepository(conn).get(
+            "20260804-design-mcp-freeze-limit-exceeded-01"
+        )
         assert design_record.status == "DRAFTED"
         after_candidates = conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
         assert after_candidates == before_candidates
@@ -733,7 +744,7 @@ class TestDispatchFreezeAndMintMapsCampaignAndStorageErrors:
             conn,
             tmp_path,
             design=design,
-            design_id="design-mcp-freeze-runtime-ordering-01",
+            design_id="20260804-design-mcp-freeze-runtime-ordering-01",
             campaign=campaign,
         )
         cfg = _terminal_config(Mode.RESEARCH, "research_verify_runtime_ordering")
@@ -753,7 +764,7 @@ class TestDispatchFreezeAndMintMapsCampaignAndStorageErrors:
 
         compile_result = _result_payload(
             server.dispatch(
-                "compile_project", {"design_id": "design-mcp-freeze-runtime-ordering-01"}
+                "compile_project", {"design_id": "20260804-design-mcp-freeze-runtime-ordering-01"}
             )
         )
         assert compile_result["ok"] is True
@@ -761,9 +772,9 @@ class TestDispatchFreezeAndMintMapsCampaignAndStorageErrors:
         result = server.dispatch(
             "freeze_and_mint",
             {
-                "design_id": "design-mcp-freeze-runtime-ordering-01",
+                "design_id": "20260804-design-mcp-freeze-runtime-ordering-01",
                 "campaign_id": campaign.campaign_id,
-                "candidate_id": "cand-mcp-freeze-runtime-ordering-01",
+                "candidate_id": "20260804-cand-mcp-freeze-runtime-ordering-01",
                 "generation": 1,
                 "complexity_score": 1.0,
             },
@@ -789,7 +800,7 @@ class TestDispatchFreezeAndMintMapsCampaignAndStorageErrors:
             conn,
             tmp_path,
             design=design,
-            design_id="design-mcp-freeze-unparseable-created-01",
+            design_id="20260804-design-mcp-freeze-unparseable-created-01",
             campaign=campaign,
         )
         cfg = _terminal_config(Mode.RESEARCH, "research_verify_unparseable_created")
@@ -809,7 +820,8 @@ class TestDispatchFreezeAndMintMapsCampaignAndStorageErrors:
 
         compile_result = _result_payload(
             server.dispatch(
-                "compile_project", {"design_id": "design-mcp-freeze-unparseable-created-01"}
+                "compile_project",
+                    {"design_id": "20260804-design-mcp-freeze-unparseable-created-01"}
             )
         )
         assert compile_result["ok"] is True
@@ -817,9 +829,9 @@ class TestDispatchFreezeAndMintMapsCampaignAndStorageErrors:
         result = server.dispatch(
             "freeze_and_mint",
             {
-                "design_id": "design-mcp-freeze-unparseable-created-01",
+                "design_id": "20260804-design-mcp-freeze-unparseable-created-01",
                 "campaign_id": campaign.campaign_id,
-                "candidate_id": "cand-mcp-freeze-unparseable-created-01",
+                "candidate_id": "20260804-cand-mcp-freeze-unparseable-created-01",
                 "generation": 1,
                 "complexity_score": 1.0,
             },
@@ -844,14 +856,14 @@ class TestDispatchFreezeAndMintMapsCampaignAndStorageErrors:
             _research_server(fake_mt5, conn, tmp_path, terminal_id="reload-loss").dispatch(
                 "freeze_and_mint",
                 {
-                    "design_id": "design-reload-lost",
+                    "design_id": "20260804-design-reload-lost",
                     # The bound campaign, not an arbitrary id: this
                     # test is about a StorageError from the delegated
                     # call being normalized rather than mislabelled a
                     # missing argument, which it can only reach once
                     # the binding check has passed.
                     "campaign_id": _BOUND_CAMPAIGN.public_id,
-                    "candidate_id": "candidate-reload-lost",
+                    "candidate_id": "20260804-candidate-reload-lost",
                     "generation": 1,
                     "complexity_score": 1.0,
                 },
@@ -876,7 +888,7 @@ class TestVerifyMintHandlersNeverTouchMT5Connection:
     ) -> None:
         design = _design(strategy_id="mcp-spy-verify-01")
         campaign = _register_and_author(
-            conn, tmp_path, design=design, design_id="design-mcp-spy-verify-01"
+            conn, tmp_path, design=design, design_id="20260804-design-mcp-spy-verify-01"
         )
         cfg = _terminal_config(Mode.RESEARCH, "research_verify_08")
         actx = _authoring_context(conn, tmp_path)
@@ -888,16 +900,16 @@ class TestVerifyMintHandlersNeverTouchMT5Connection:
 
         calls_after_connect = spy.call_count
 
-        server.dispatch("compile_project", {"design_id": "design-mcp-spy-verify-01"})
-        server.dispatch("run_static_checks", {"design_id": "design-mcp-spy-verify-01"})
-        server.dispatch("run_smoke", {"design_id": "design-mcp-spy-verify-01"})
-        server.dispatch("run_semantic", {"design_id": "design-mcp-spy-verify-01"})
+        server.dispatch("compile_project", {"design_id": "20260804-design-mcp-spy-verify-01"})
+        server.dispatch("run_static_checks", {"design_id": "20260804-design-mcp-spy-verify-01"})
+        server.dispatch("run_smoke", {"design_id": "20260804-design-mcp-spy-verify-01"})
+        server.dispatch("run_semantic", {"design_id": "20260804-design-mcp-spy-verify-01"})
         server.dispatch(
             "freeze_and_mint",
             {
-                "design_id": "design-mcp-spy-verify-01",
+                "design_id": "20260804-design-mcp-spy-verify-01",
                 "campaign_id": campaign.campaign_id,
-                "candidate_id": "cand-mcp-spy-verify-01",
+                "candidate_id": "20260804-cand-mcp-spy-verify-01",
                 "generation": 1,
                 "complexity_score": 1.0,
             },
@@ -923,7 +935,8 @@ class TestDatabaseErrorBoundary:
             raise sqlite3.DatabaseError("internal database detail")
 
         monkeypatch.setattr(mcp_verification_module, "verify_static", raise_database_error)
-        payload = _result_payload(server.dispatch("run_static_checks", {"design_id": "any"}))
+        payload = _result_payload(server.dispatch("run_static_checks",
+            {"design_id": "20260804-any"}))
         assert payload == {
             # `ok` (change `outcome-and-payload-ergonomics`): the uniform
             # success discriminator `_text_result()` stamps on EVERY payload
@@ -941,23 +954,23 @@ class TestVerificationBoundaryFailureNormalization:
     @pytest.mark.parametrize(
         ("function_name", "tool_name", "arguments"),
         [
-            ("verify_compile", "compile_project", {"design_id": "x"}),
-            ("verify_static", "run_static_checks", {"design_id": "x"}),
-            ("verify_smoke", "run_smoke", {"design_id": "x"}),
-            ("verify_semantic", "run_semantic", {"design_id": "x"}),
+            ("verify_compile", "compile_project", {"design_id": "20260804-x"}),
+            ("verify_static", "run_static_checks", {"design_id": "20260804-x"}),
+            ("verify_smoke", "run_smoke", {"design_id": "20260804-x"}),
+            ("verify_semantic", "run_semantic", {"design_id": "20260804-x"}),
             (
                 "freeze_and_mint",
                 "freeze_and_mint",
                 {
-                    "design_id": "x",
+                    "design_id": "20260804-x",
                     # Must name `_BOUND_CAMPAIGN` (change
                     # `mcp-campaign-bound-window`); it used to be an
-                    # arbitrary "x". This case normalizes a failure
+                    # arbitrary "20260804-x". This case normalizes a failure
                     # raised by the DELEGATED call, so it has to get
                     # past the binding check first -- otherwise it
                     # would quietly start testing the binding refusal.
                     "campaign_id": _BOUND_CAMPAIGN.public_id,
-                    "candidate_id": "x",
+                    "candidate_id": "20260804-x",
                     "generation": 1,
                     "complexity_score": 1.0,
                 },
@@ -1015,7 +1028,7 @@ class TestVerificationBoundaryFailureNormalization:
         with pytest.raises(type(error), match=str(error)):
             _research_server(
                 fake_mt5, conn, tmp_path, terminal_id="verification-unlisted"
-            ).dispatch("run_static_checks", {"design_id": "x"})
+            ).dispatch("run_static_checks", {"design_id": "20260804-x"})
 
     def test_documented_compile_launch_error_is_structured(
         self,
@@ -1036,7 +1049,7 @@ class TestVerificationBoundaryFailureNormalization:
         payload = _result_payload(
             _research_server(
                 fake_mt5, conn, tmp_path, terminal_id="verification-compile-launch"
-            ).dispatch("compile_project", {"design_id": "x"})
+            ).dispatch("compile_project", {"design_id": "20260804-x"})
         )
         assert payload == {
             # `ok` (change `outcome-and-payload-ergonomics`): the uniform
@@ -1077,7 +1090,8 @@ class TestBacktestEnvironmentFaultsReachTheOperatorAsTheirOwnType:
         self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
     ) -> None:
         design = _design(strategy_id="mcp-launch-fault-01")
-        _register_and_author(conn, tmp_path, design=design, design_id="design-mcp-launch-fault-01")
+        _register_and_author(conn, tmp_path, design=design,
+            design_id="20260804-design-mcp-launch-fault-01")
 
         def _smoke_fn_hits_an_environment_fault(ex5_path):
             del ex5_path
@@ -1095,10 +1109,10 @@ class TestBacktestEnvironmentFaultsReachTheOperatorAsTheirOwnType:
         # ever reaches `smoke_fn`; without this the handler fails earlier
         # with `CompiledArtifactMissingError` and the test would prove
         # nothing about backtest error typing.
-        server.dispatch("compile_project", {"design_id": "design-mcp-launch-fault-01"})
+        server.dispatch("compile_project", {"design_id": "20260804-design-mcp-launch-fault-01"})
 
         payload = _result_payload(
-            server.dispatch("run_smoke", {"design_id": "design-mcp-launch-fault-01"})
+            server.dispatch("run_smoke", {"design_id": "20260804-design-mcp-launch-fault-01"})
         )
 
         assert payload["status"] == "error"
@@ -1112,7 +1126,7 @@ class TestBacktestEnvironmentFaultsReachTheOperatorAsTheirOwnType:
         renamed."""
         design = _design(strategy_id="mcp-genuine-failure-01")
         _register_and_author(
-            conn, tmp_path, design=design, design_id="design-mcp-genuine-failure-01"
+            conn, tmp_path, design=design, design_id="20260804-design-mcp-genuine-failure-01"
         )
 
         def _smoke_fn_fails_genuinely(ex5_path):
@@ -1125,10 +1139,10 @@ class TestBacktestEnvironmentFaultsReachTheOperatorAsTheirOwnType:
         server = RtbMcpServer(
             cfg, _connected(fake_mt5), authoring_context=actx, verification_context=vctx
         )
-        server.dispatch("compile_project", {"design_id": "design-mcp-genuine-failure-01"})
+        server.dispatch("compile_project", {"design_id": "20260804-design-mcp-genuine-failure-01"})
 
         payload = _result_payload(
-            server.dispatch("run_smoke", {"design_id": "design-mcp-genuine-failure-01"})
+            server.dispatch("run_smoke", {"design_id": "20260804-design-mcp-genuine-failure-01"})
         )
 
         assert payload["status"] == "error"
@@ -1157,9 +1171,9 @@ class TestFreezeAndMintCampaignBinding:
             server.dispatch(
                 "freeze_and_mint",
                 {
-                    "design_id": "x",
+                    "design_id": "20260804-x",
                     "campaign_id": "some-other-campaign",
-                    "candidate_id": "x",
+                    "candidate_id": "20260804-x",
                     "generation": 1,
                     "complexity_score": 1.0,
                 },
@@ -1187,9 +1201,9 @@ class TestFreezeAndMintCampaignBinding:
             server.dispatch(
                 "freeze_and_mint",
                 {
-                    "design_id": "x",
+                    "design_id": "20260804-x",
                     "campaign_id": 1,
-                    "candidate_id": "x",
+                    "candidate_id": "20260804-x",
                     "generation": 1,
                     "complexity_score": 1.0,
                 },
@@ -1209,8 +1223,8 @@ class TestFreezeAndMintCampaignBinding:
             server.dispatch(
                 "freeze_and_mint",
                 {
-                    "design_id": "x",
-                    "candidate_id": "x",
+                    "design_id": "20260804-x",
+                    "candidate_id": "20260804-x",
                     "generation": 1,
                     "complexity_score": 1.0,
                 },
@@ -1257,9 +1271,9 @@ class TestFreezeAndMintCampaignBinding:
         server = _research_server(fake_mt5, conn, tmp_path, terminal_id="binding-both-wrong")
 
         arguments: dict[str, object] = {
-            "design_id": "x",
+            "design_id": "20260804-x",
             "campaign_id": "some-other-campaign",
-            "candidate_id": "x",
+            "candidate_id": "20260804-x",
             "generation": 1,
             "complexity_score": 1.0,
         }
@@ -1400,15 +1414,16 @@ class TestDesignKeyedToolsRefuseAnotherCampaignsDesign:
         other = self._two_campaigns(conn)
         design = _structured_design(strategy_id="bind-compile")
         _register_and_author(
-            conn, tmp_path, design=design, design_id="bind-compile", campaign=other
+            conn, tmp_path, design=design, design_id="20260804-bind-compile", campaign=other
         )
         server = self._server_with_dead_seams(fake_mt5, conn, tmp_path, terminal_id="bind-compile")
 
-        payload = _result_payload(server.dispatch("compile_project", {"design_id": "bind-compile"}))
+        payload = _result_payload(server.dispatch("compile_project",
+            {"design_id": "20260804-bind-compile"}))
 
         assert payload["ok"] is False
         assert payload["error"] == "CampaignBindingError"
-        assert not list((tmp_path / "generation" / "bind-compile").rglob("*.ex5"))
+        assert not list((tmp_path / "generation" / "20260804-bind-compile").rglob("*.ex5"))
 
     def test_freeze_and_mint_refuses_an_honestly_named_campaign_with_another_campaigns_design(
         self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
@@ -1429,18 +1444,18 @@ class TestDesignKeyedToolsRefuseAnotherCampaignsDesign:
         other = self._two_campaigns(conn)
         design = _structured_design(strategy_id="bind-freeze")
         _register_and_author(
-            conn, tmp_path, design=design, design_id="bind-freeze", campaign=other
+            conn, tmp_path, design=design, design_id="20260804-bind-freeze", campaign=other
         )
-        self._compile_directly(conn, tmp_path, "bind-freeze")
+        self._compile_directly(conn, tmp_path, "20260804-bind-freeze")
         server = self._server_with_dead_seams(fake_mt5, conn, tmp_path, terminal_id="bind-freeze")
 
         payload = _result_payload(
             server.dispatch(
                 "freeze_and_mint",
                 {
-                    "design_id": "bind-freeze",
+                    "design_id": "20260804-bind-freeze",
                     "campaign_id": _BOUND_CAMPAIGN.public_id,
-                    "candidate_id": "cand-bind-freeze",
+                    "candidate_id": "20260804-cand-bind-freeze",
                     "generation": 0,
                     "complexity_score": 1.0,
                 },
@@ -1501,7 +1516,7 @@ class TestDesignKeyedToolsRefuseAnotherCampaignsDesign:
             fake_mt5, conn, tmp_path, terminal_id=f"absent-{tool}"
         )
 
-        payload = _result_payload(server.dispatch(tool, {"design_id": "never-registered"}))
+        payload = _result_payload(server.dispatch(tool, {"design_id": "20260804-never-registered"}))
 
         assert payload["error"] == expected_error
 
@@ -1517,9 +1532,9 @@ class TestDesignKeyedToolsRefuseAnotherCampaignsDesign:
             server.dispatch(
                 "freeze_and_mint",
                 {
-                    "design_id": "never-registered",
+                    "design_id": "20260804-never-registered",
                     "campaign_id": _BOUND_CAMPAIGN.public_id,
-                    "candidate_id": "cand-absent",
+                    "candidate_id": "20260804-cand-absent",
                     "generation": 0,
                     "complexity_score": 1.0,
                 },
@@ -1537,7 +1552,7 @@ class TestDesignKeyedToolsRefuseAnotherCampaignsDesign:
         other = self._two_campaigns(conn)
         design = _structured_design(strategy_id="bind-missing-arg")
         _register_and_author(
-            conn, tmp_path, design=design, design_id="bind-missing-arg", campaign=other
+            conn, tmp_path, design=design, design_id="20260804-bind-missing-arg", campaign=other
         )
         server = self._server_with_dead_seams(fake_mt5, conn, tmp_path, terminal_id="bind-marg")
 
@@ -1545,10 +1560,123 @@ class TestDesignKeyedToolsRefuseAnotherCampaignsDesign:
             server.dispatch(
                 "freeze_and_mint",
                 {
-                    "design_id": "bind-missing-arg",
+                    "design_id": "20260804-bind-missing-arg",
                     "campaign_id": _BOUND_CAMPAIGN.public_id,
-                    "candidate_id": "cand-x",
+                    "candidate_id": "20260804-cand-x",
                     "generation": 0,
+                },
+            )
+        )
+
+        assert payload["error"] == "MissingArgumentError"
+        assert "complexity_score" in payload["message"]
+
+
+class TestTheCandidateIdMustSortChronologically:
+    """`freeze_and_mint` MINTS a candidate, so it is where that id's
+    shape is decided -- the same relation `register_strategy_design` has
+    to `design_id` and `POST /campaigns` has to `campaign_id`.
+
+    Only `candidate_id` is checked here. `design_id` names a row that
+    ALREADY EXISTS and was gated when it was registered; re-validating it
+    on this read path would refuse every design created before that gate
+    landed, which is a read refusing data legitimately on disk.
+    """
+
+    def _server(self, fake_mt5, conn, tmp_path, terminal_id):
+        cfg = _terminal_config(Mode.RESEARCH, terminal_id)
+        return RtbMcpServer(
+            cfg,
+            _connected(fake_mt5),
+            authoring_context=_authoring_context(conn, tmp_path),
+            verification_context=_verification_context(conn, tmp_path),
+        )
+
+    def test_an_undated_candidate_id_is_refused(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="cand-id-shape-01")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="20260804-design-cand-id-shape-01"
+        )
+        server = self._server(fake_mt5, conn, tmp_path, "research_cand_id_01")
+
+        payload = _result_payload(
+            server.dispatch(
+                "freeze_and_mint",
+                {
+                    "design_id": "20260804-design-cand-id-shape-01",
+                    "campaign_id": campaign.campaign_id,
+                    "candidate_id": "cand-001",
+                    "generation": 1,
+                    "complexity_score": 1.0,
+                },
+            )
+        )
+
+        assert payload["ok"] is False
+        assert payload["error"] == "InvalidIdentifierError"
+        assert "candidate_id" in payload["message"]
+
+    def test_no_diagnostic_backtest_runs_when_the_id_is_refused(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        # THE REASON THE CHECK IS ORDERED FIRST. `freeze_and_mint` runs a
+        # FRESH diagnostic backtest before it reaches any writer, so a
+        # refusal placed after it would have spent a real tester run to
+        # reject a name. Counted rather than assumed.
+        design = _design(strategy_id="cand-id-shape-02")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="20260804-design-cand-id-shape-02"
+        )
+        calls: list[object] = []
+
+        def _counting_diagnostic(ex5_path):
+            calls.append(ex5_path)
+            return ""
+
+        cfg = _terminal_config(Mode.RESEARCH, "research_cand_id_02")
+        server = RtbMcpServer(
+            cfg,
+            _connected(fake_mt5),
+            authoring_context=_authoring_context(conn, tmp_path),
+            verification_context=_verification_context(
+                conn, tmp_path, diagnostic_fn=_counting_diagnostic
+            ),
+        )
+
+        server.dispatch(
+            "freeze_and_mint",
+            {
+                "design_id": "20260804-design-cand-id-shape-02",
+                "campaign_id": campaign.campaign_id,
+                "candidate_id": "cand-002",
+                "generation": 1,
+                "complexity_score": 1.0,
+            },
+        )
+
+        assert calls == []
+
+    def test_a_missing_argument_still_outranks_the_shape_check(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        # Presence first, exactly as this handler already guaranteed. The
+        # shape check slots in after it, never in front.
+        design = _design(strategy_id="cand-id-shape-03")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="20260804-design-cand-id-shape-03"
+        )
+        server = self._server(fake_mt5, conn, tmp_path, "research_cand_id_03")
+
+        payload = _result_payload(
+            server.dispatch(
+                "freeze_and_mint",
+                {
+                    "design_id": "20260804-design-cand-id-shape-03",
+                    "campaign_id": campaign.campaign_id,
+                    "candidate_id": "cand-003",
+                    "generation": 1,
                 },
             )
         )

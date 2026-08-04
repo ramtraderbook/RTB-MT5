@@ -314,8 +314,8 @@ class TestDispatchRoutesToFlowAuthoring:
             server.dispatch(
                 "register_strategy_design",
                 {
-                    "design": _design_payload("mcp-roundtrip-01"),
-                    "design_id": "mcp-roundtrip-01",
+                    "design": _design_payload("20260804-mcp-roundtrip-01"),
+                    "design_id": "20260804-mcp-roundtrip-01",
                     "campaign_id": campaign.id,
                 },
             )
@@ -326,7 +326,7 @@ class TestDispatchRoutesToFlowAuthoring:
             server.dispatch(
                 "write_project_file",
                 {
-                    "design_id": "mcp-roundtrip-01",
+                    "design_id": "20260804-mcp-roundtrip-01",
                     "relpath": "MyEA.mq5",
                     "content": "// entry/exit logic",
                 },
@@ -335,14 +335,14 @@ class TestDispatchRoutesToFlowAuthoring:
         assert write_result["relpath"] == "MyEA.mq5"
 
         list_result = _result_payload(
-            server.dispatch("list_project_files", {"design_id": "mcp-roundtrip-01"})
+            server.dispatch("list_project_files", {"design_id": "20260804-mcp-roundtrip-01"})
         )
         assert "Experts/MyEA.mq5" in list_result["files"]
 
         read_result = _result_payload(
             server.dispatch(
                 "read_project_file",
-                {"design_id": "mcp-roundtrip-01", "relpath": "Experts/MyEA.mq5"},
+                {"design_id": "20260804-mcp-roundtrip-01", "relpath": "Experts/MyEA.mq5"},
             )
         )
         assert read_result["content"] == "// entry/exit logic"
@@ -376,8 +376,8 @@ class TestDispatchRoutesToFlowAuthoring:
         server.dispatch(
             "register_strategy_design",
             {
-                "design": _design_payload("mcp-traversal-01"),
-                "design_id": "mcp-traversal-01",
+                "design": _design_payload("20260804-mcp-traversal-01"),
+                "design_id": "20260804-mcp-traversal-01",
                 "campaign_id": campaign.id,
             },
         )
@@ -385,7 +385,7 @@ class TestDispatchRoutesToFlowAuthoring:
         result = server.dispatch(
             "write_project_file",
             {
-                "design_id": "mcp-traversal-01",
+                "design_id": "20260804-mcp-traversal-01",
                 "relpath": "../../evil.txt",
                 "content": "// tampered",
             },
@@ -409,16 +409,16 @@ class TestDispatchRoutesToFlowAuthoring:
             cfg, _connected(fake_mt5), authoring_context=ctx, verification_context=vctx
         )
 
-        design_payload = _design_payload("mcp-sensitive-01")
+        design_payload = _design_payload("20260804-mcp-sensitive-01")
         design_payload["required_capabilities"] = [
-            {"name": "WebRequest", "tier": "sensitive", "rationale": "x"}
+            {"name": "WebRequest", "tier": "sensitive", "rationale": "20260804-x"}
         ]
 
         result = server.dispatch(
             "register_strategy_design",
             {
                 "design": design_payload,
-                "design_id": "mcp-sensitive-01",
+                "design_id": "20260804-mcp-sensitive-01",
                 "campaign_id": campaign.id,
             },
         )
@@ -443,15 +443,15 @@ class TestNoRawExceptionCrossesTheBoundary:
         server.dispatch(
             "register_strategy_design",
             {
-                "design": _design_payload("mcp-missing-key-01"),
-                "design_id": "mcp-missing-key-01",
+                "design": _design_payload("20260804-mcp-missing-key-01"),
+                "design_id": "20260804-mcp-missing-key-01",
                 "campaign_id": campaign.id,
             },
         )
 
         result = server.dispatch(
             "write_project_file",
-            {"design_id": "mcp-missing-key-01", "content": "// entry/exit logic"},
+            {"design_id": "20260804-mcp-missing-key-01", "content": "// entry/exit logic"},
         )
 
         payload = _result_payload(result)
@@ -502,8 +502,8 @@ class TestNoRawExceptionCrossesTheBoundary:
         result = server.dispatch(
             "register_strategy_design",
             {
-                "design": _design_payload("mcp-junction-01"),
-                "design_id": "mcp-junction-01",
+                "design": _design_payload("20260804-mcp-junction-01"),
+                "design_id": "20260804-mcp-junction-01",
                 "campaign_id": campaign.id,
             },
         )
@@ -511,7 +511,7 @@ class TestNoRawExceptionCrossesTheBoundary:
         payload = _result_payload(result)
         assert payload["status"] == "error"
         assert payload["error"] == "ProjectLayoutError"
-        assert not (real_target / "mcp-junction-01").exists()
+        assert not (real_target / "20260804-mcp-junction-01").exists()
 
     def test_database_error_is_sanitized_at_the_mcp_boundary(
         self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -529,7 +529,8 @@ class TestNoRawExceptionCrossesTheBoundary:
             raise sqlite3.DatabaseError("internal database detail")
 
         monkeypatch.setattr(mcp_authoring_module, "list_project_files", raise_database_error)
-        payload = _result_payload(server.dispatch("list_project_files", {"design_id": "any"}))
+        payload = _result_payload(server.dispatch("list_project_files",
+            {"design_id": "20260804-any"}))
         assert payload == {
             # `ok` (change `outcome-and-payload-ergonomics`): the uniform
             # success discriminator `_text_result()` stamps on EVERY payload
@@ -556,8 +557,8 @@ class TestNoRawExceptionCrossesTheBoundary:
         server.dispatch(
             "register_strategy_design",
             {
-                "design": _design_payload("mcp-surrogate-01"),
-                "design_id": "mcp-surrogate-01",
+                "design": _design_payload("20260804-mcp-surrogate-01"),
+                "design_id": "20260804-mcp-surrogate-01",
                 "campaign_id": campaign.id,
             },
         )
@@ -565,7 +566,7 @@ class TestNoRawExceptionCrossesTheBoundary:
         result = server.dispatch(
             "write_project_file",
             {
-                "design_id": "mcp-surrogate-01",
+                "design_id": "20260804-mcp-surrogate-01",
                 "relpath": "MyEA.mq5",
                 "content": "\ud800",
             },
@@ -588,14 +589,15 @@ class TestAuthoringBoundaryFailureNormalization:
                 # the delegated call, so it has to get past the binding
                 # check first -- otherwise it would silently start
                 # testing the binding refusal instead.
-                {"design": {}, "design_id": "x", "campaign_id": 1},
+                {"design": {}, "design_id": "20260804-x", "campaign_id": 1},
             ),
-            ("list_project_files", "list_project_files", {"design_id": "x"}),
-            ("read_project_file", "read_project_file", {"design_id": "x", "relpath": "x"}),
+            ("list_project_files", "list_project_files", {"design_id": "20260804-x"}),
+            ("read_project_file", "read_project_file", {"design_id": "20260804-x",
+                "relpath": "20260804-x"}),
             (
                 "write_project_file",
                 "write_project_file",
-                {"design_id": "x", "relpath": "x", "content": "x"},
+                {"design_id": "20260804-x", "relpath": "20260804-x", "content": "20260804-x"},
             ),
             # The fifth authoring handler. Its own `except (OSError,
             # UnicodeError, ValueError, TypeError, AttributeError)` clause
@@ -655,7 +657,7 @@ class TestAuthoringBoundaryFailureNormalization:
         monkeypatch.setattr(mcp_authoring_module, "list_project_files", raise_storage)
         payload = _result_payload(
             _research_server(fake_mt5, conn, tmp_path, terminal_id="authoring-storage").dispatch(
-                "list_project_files", {"design_id": "x"}
+                "list_project_files", {"design_id": "20260804-x"}
             )
         )
         assert payload == {
@@ -687,8 +689,8 @@ class TestAuthoringBoundaryFailureNormalization:
             ).dispatch(
                 "register_strategy_design",
                 {
-                    "design": _design_payload("authoring-reload-loss"),
-                    "design_id": "authoring-reload-loss",
+                    "design": _design_payload("20260804-authoring-reload-loss"),
+                    "design_id": "20260804-authoring-reload-loss",
                     "campaign_id": 1,
                 },
             )
@@ -720,7 +722,7 @@ class TestAuthoringBoundaryFailureNormalization:
         monkeypatch.setattr(mcp_authoring_module, "read_project_file", raise_unlisted)
         with pytest.raises(type(error), match=str(error)):
             _research_server(fake_mt5, conn, tmp_path, terminal_id="authoring-unlisted").dispatch(
-                "read_project_file", {"design_id": "x", "relpath": "x"}
+                "read_project_file", {"design_id": "20260804-x", "relpath": "20260804-x"}
             )
 
 
@@ -767,8 +769,8 @@ class TestCheckPriorAttemptsTool:
         server.dispatch(
             "register_strategy_design",
             {
-                "design": _design_payload("check-match-first"),
-                "design_id": "check-match-first",
+                "design": _design_payload("20260804-check-match-first"),
+                "design_id": "20260804-check-match-first",
                 "campaign_id": campaign.id,
             },
         )
@@ -777,12 +779,12 @@ class TestCheckPriorAttemptsTool:
             "check_prior_attempts",
             # A different design_id/strategy_id but IDENTICAL structural
             # fields -- same fingerprint, matches the first registration.
-            {"design": _design_payload("check-match-first")},
+            {"design": _design_payload("20260804-check-match-first")},
         )
 
         payload = _result_payload(result)
         assert len(payload["prior_attempts"]) == 1
-        assert payload["prior_attempts"][0]["design_id"] == "check-match-first"
+        assert payload["prior_attempts"][0]["design_id"] == "20260804-check-match-first"
         assert payload["prior_attempts"][0]["generation_outcome"] == "DRAFTED"
         # Advisory only -- no error/exception shape, registration is untouched.
         assert "status" not in payload or payload.get("status") != "error"
@@ -833,7 +835,7 @@ class TestCheckPriorAttemptsTool:
         server = _research_server(fake_mt5, conn, tmp_path, terminal_id="check-shape-only")
         design_payload = _design_payload("check-shape-only-design")
         design_payload["required_capabilities"] = [
-            {"name": "WebRequest", "tier": "sensitive", "rationale": "x"}
+            {"name": "WebRequest", "tier": "sensitive", "rationale": "20260804-x"}
         ]
 
         result = server.dispatch("check_prior_attempts", {"design": design_payload})
@@ -861,20 +863,21 @@ class TestAuthoringHandlersNeverTouchMT5Connection:
         server.dispatch(
             "register_strategy_design",
             {
-                "design": _design_payload("mcp-spy-01"),
-                "design_id": "mcp-spy-01",
+                "design": _design_payload("20260804-mcp-spy-01"),
+                "design_id": "20260804-mcp-spy-01",
                 "campaign_id": campaign.id,
             },
         )
         server.dispatch(
             "write_project_file",
-            {"design_id": "mcp-spy-01", "relpath": "MyEA.mq5", "content": "// entry/exit logic"},
+            {"design_id": "20260804-mcp-spy-01", "relpath": "MyEA.mq5",
+                "content": "// entry/exit logic"},
         )
-        server.dispatch("list_project_files", {"design_id": "mcp-spy-01"})
+        server.dispatch("list_project_files", {"design_id": "20260804-mcp-spy-01"})
         server.dispatch(
-            "read_project_file", {"design_id": "mcp-spy-01", "relpath": "Experts/MyEA.mq5"}
+            "read_project_file", {"design_id": "20260804-mcp-spy-01", "relpath": "Experts/MyEA.mq5"}
         )
-        server.dispatch("check_prior_attempts", {"design": _design_payload("mcp-spy-01")})
+        server.dispatch("check_prior_attempts", {"design": _design_payload("20260804-mcp-spy-01")})
 
         assert spy.call_count == calls_after_connect
 
@@ -896,8 +899,8 @@ class TestRegisterStrategyDesignCampaignBinding:
             server.dispatch(
                 "register_strategy_design",
                 {
-                    "design": _design_payload("binding-wrong-id"),
-                    "design_id": "binding-wrong-id",
+                    "design": _design_payload("20260804-binding-wrong-id"),
+                    "design_id": "20260804-binding-wrong-id",
                     # A row id that is not the bound one. Refused even
                     # though no campaign row carries it -- the check is
                     # agreement with the launcher, not existence.
@@ -909,7 +912,7 @@ class TestRegisterStrategyDesignCampaignBinding:
         assert payload["status"] == "error"
         assert payload["error"] == "CampaignBindingError"
         assert conn.execute("SELECT COUNT(*) FROM strategy_designs").fetchone()[0] == 0
-        assert not (tmp_path / "generation" / "binding-wrong-id").exists()
+        assert not (tmp_path / "generation" / "20260804-binding-wrong-id").exists()
 
     def test_boolean_campaign_id_is_refused_rather_than_treated_as_one(
         self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
@@ -925,8 +928,8 @@ class TestRegisterStrategyDesignCampaignBinding:
             server.dispatch(
                 "register_strategy_design",
                 {
-                    "design": _design_payload("binding-bool"),
-                    "design_id": "binding-bool",
+                    "design": _design_payload("20260804-binding-bool"),
+                    "design_id": "20260804-binding-bool",
                     "campaign_id": True,
                 },
             )
@@ -950,8 +953,8 @@ class TestRegisterStrategyDesignCampaignBinding:
             server.dispatch(
                 "register_strategy_design",
                 {
-                    "design": _design_payload("binding-str"),
-                    "design_id": "binding-str",
+                    "design": _design_payload("20260804-binding-str"),
+                    "design_id": "20260804-binding-str",
                     "campaign_id": str(_BOUND_CAMPAIGN.row_id),
                 },
             )
@@ -973,7 +976,8 @@ class TestRegisterStrategyDesignCampaignBinding:
         payload = _result_payload(
             server.dispatch(
                 "register_strategy_design",
-                {"design": _design_payload("binding-absent"), "design_id": "binding-absent"},
+                {"design": _design_payload("20260804-binding-absent"),
+                    "design_id": "20260804-binding-absent"},
             )
         )
 
@@ -1007,8 +1011,8 @@ class TestRegisterStrategyDesignCampaignBinding:
         server = _research_server(fake_mt5, conn, tmp_path, terminal_id="binding-both-wrong")
 
         arguments: dict[str, object] = {
-            "design": _design_payload("binding-both-wrong"),
-            "design_id": "binding-both-wrong",
+            "design": _design_payload("20260804-binding-both-wrong"),
+            "design_id": "20260804-binding-both-wrong",
             "campaign_id": _BOUND_CAMPAIGN.row_id + 1,
         }
         del arguments[omitted]
@@ -1094,29 +1098,31 @@ class TestDesignKeyedToolsRefuseAnotherCampaignsDesign:
         self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
     ) -> None:
         other_id = self._two_campaigns(conn)
-        _register_directly(conn, tmp_path, design_id="other-camp-list", campaign_row_id=other_id)
+        _register_directly(conn, tmp_path, design_id="20260804-other-camp-list",
+            campaign_row_id=other_id)
         server = _research_server(fake_mt5, conn, tmp_path, terminal_id="bind-list")
 
         payload = _result_payload(
-            server.dispatch("list_project_files", {"design_id": "other-camp-list"})
+            server.dispatch("list_project_files", {"design_id": "20260804-other-camp-list"})
         )
 
         assert payload["ok"] is False
         assert payload["error"] == "CampaignBindingError"
-        assert "other-camp-list" in payload["message"]
+        assert "20260804-other-camp-list" in payload["message"]
         assert _BOUND_CAMPAIGN.public_id in payload["message"]
 
     def test_read_project_file_refuses_a_design_registered_under_another_campaign(
         self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
     ) -> None:
         other_id = self._two_campaigns(conn)
-        _register_directly(conn, tmp_path, design_id="other-camp-read", campaign_row_id=other_id)
+        _register_directly(conn, tmp_path, design_id="20260804-other-camp-read",
+            campaign_row_id=other_id)
         server = _research_server(fake_mt5, conn, tmp_path, terminal_id="bind-read")
 
         payload = _result_payload(
             server.dispatch(
                 "read_project_file",
-                {"design_id": "other-camp-read", "relpath": "params.json"},
+                {"design_id": "20260804-other-camp-read", "relpath": "params.json"},
             )
         )
 
@@ -1135,8 +1141,9 @@ class TestDesignKeyedToolsRefuseAnotherCampaignsDesign:
         than only the file the call named -- a refusal that still wrote
         somewhere else would slip past the narrower assertion."""
         other_id = self._two_campaigns(conn)
-        _register_directly(conn, tmp_path, design_id="other-camp-write", campaign_row_id=other_id)
-        design_root = tmp_path / "generation" / "other-camp-write"
+        _register_directly(conn, tmp_path, design_id="20260804-other-camp-write",
+            campaign_row_id=other_id)
+        design_root = tmp_path / "generation" / "20260804-other-camp-write"
         before = _snapshot_tree(design_root)
         assert before, "the design workspace must be scaffolded for this test to mean anything"
         server = _research_server(fake_mt5, conn, tmp_path, terminal_id="bind-write")
@@ -1145,7 +1152,7 @@ class TestDesignKeyedToolsRefuseAnotherCampaignsDesign:
             server.dispatch(
                 "write_project_file",
                 {
-                    "design_id": "other-camp-write",
+                    "design_id": "20260804-other-camp-write",
                     "relpath": "other-camp-write.mq5",
                     "content": "// injected by an A-bound server into a B design\n",
                 },
@@ -1179,11 +1186,12 @@ class TestDesignKeyedToolsRefuseAnotherCampaignsDesign:
         to be tested."""
         self._two_campaigns(conn)
         _register_directly(
-            conn, tmp_path, design_id="bound-ok", campaign_row_id=_BOUND_CAMPAIGN.row_id
+            conn, tmp_path, design_id="20260804-bound-ok", campaign_row_id=_BOUND_CAMPAIGN.row_id
         )
         server = _research_server(fake_mt5, conn, tmp_path, terminal_id=f"bound-ok-{tool}")
 
-        payload = _result_payload(server.dispatch(tool, {"design_id": "bound-ok", **arguments}))
+        payload = _result_payload(server.dispatch(tool, {"design_id": "20260804-bound-ok",
+            **arguments}))
 
         assert payload["ok"] is True, payload
 
@@ -1219,7 +1227,7 @@ class TestDesignKeyedToolsRefuseAnotherCampaignsDesign:
         server = _research_server(fake_mt5, conn, tmp_path, terminal_id=f"absent-{tool}")
 
         payload = _result_payload(
-            server.dispatch(tool, {"design_id": "never-registered", **arguments})
+            server.dispatch(tool, {"design_id": "20260804-never-registered", **arguments})
         )
 
         assert payload["error"] == expected_error
@@ -1232,12 +1240,139 @@ class TestDesignKeyedToolsRefuseAnotherCampaignsDesign:
         BEFORE the binding refusal, so a call that is both malformed and
         cross-campaign reports the more basic problem."""
         other_id = self._two_campaigns(conn)
-        _register_directly(conn, tmp_path, design_id="other-camp-both", campaign_row_id=other_id)
+        _register_directly(conn, tmp_path, design_id="20260804-other-camp-both",
+            campaign_row_id=other_id)
         server = _research_server(fake_mt5, conn, tmp_path, terminal_id="bind-both")
 
         payload = _result_payload(
-            server.dispatch("read_project_file", {"design_id": "other-camp-both"})
+            server.dispatch("read_project_file", {"design_id": "20260804-other-camp-both"})
         )
 
         assert payload["error"] == "MissingArgumentError"
         assert "relpath" in payload["message"]
+
+
+class TestTheDesignIdMustSortChronologically:
+    """`design_id` NAMES the generation workspace directory, so its shape
+    decides whether `backend/var/generation/` lists in any useful order.
+
+    It used to take any lowercase slug, and the result was a folder
+    listing where `meanrev-z-h1-001` (1 Aug) sat above
+    `rtb-sma-cross-h1-001` (28 Jul): alphabetical order carries no time.
+    `register_strategy_design` is the production authoring path under
+    Model A, so it is where the rule is applied -- `rtb.flow.authoring`
+    stays permissive exactly as `CampaignRepository.create()` does, and
+    for the same reason.
+    """
+
+    def test_an_undated_design_id_is_refused(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        campaign = _make_campaign(conn)
+        server = _research_server(fake_mt5, conn, tmp_path, terminal_id="id-shape-01")
+
+        payload = _result_payload(
+            server.dispatch(
+                "register_strategy_design",
+                {
+                    "design": _design_payload("rsi2-connors-d1-004"),
+                    "design_id": "rsi2-connors-d1-004",
+                    "campaign_id": campaign.id,
+                },
+            )
+        )
+
+        assert payload["ok"] is False
+        assert payload["error"] == "InvalidIdentifierError"
+        assert "design_id" in payload["message"]
+
+    def test_nothing_is_scaffolded_when_the_id_is_refused(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        # The refusal is ordered BEFORE the delegated call precisely
+        # because that call scaffolds a workspace on disk and drafts a
+        # write-once row. A directory left behind for a name the gate
+        # rejected is an orphan nothing will ever clean up.
+        campaign = _make_campaign(conn)
+        server = _research_server(fake_mt5, conn, tmp_path, terminal_id="id-shape-02")
+
+        server.dispatch(
+            "register_strategy_design",
+            {
+                "design": _design_payload("rsi2-connors-d1-005"),
+                "design_id": "rsi2-connors-d1-005",
+                "campaign_id": campaign.id,
+            },
+        )
+
+        assert not list(tmp_path.rglob("rsi2-connors-d1-005"))
+        rows = conn.execute(
+            "SELECT COUNT(*) FROM strategy_designs WHERE design_id = ?",
+            ("rsi2-connors-d1-005",),
+        ).fetchone()
+        assert rows[0] == 0
+
+    def test_a_dated_design_id_is_admitted(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        # The other side, so the refusal above is not merely a blanket
+        # rejection of everything.
+        campaign = _make_campaign(conn)
+        server = _research_server(fake_mt5, conn, tmp_path, terminal_id="id-shape-03")
+
+        payload = _result_payload(
+            server.dispatch(
+                "register_strategy_design",
+                {
+                    "design": _design_payload("20260804-rsi2-connors-d1-006"),
+                    "design_id": "20260804-rsi2-connors-d1-006",
+                    "campaign_id": campaign.id,
+                },
+            )
+        )
+
+        assert payload["status"] == "DRAFTED"
+
+    def test_the_shape_is_refused_before_the_campaign_binding_is_consulted(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        # ORDERING, and it is about the diagnostic rather than about
+        # safety. Both refusals are correct here -- the id is malformed
+        # AND the campaign row id is wrong -- but "no such design in this
+        # campaign" would send the reader hunting a binding problem that
+        # is not the one they have.
+        _make_campaign(conn)
+        server = _research_server(fake_mt5, conn, tmp_path, terminal_id="id-shape-04")
+
+        payload = _result_payload(
+            server.dispatch(
+                "register_strategy_design",
+                {
+                    "design": _design_payload("rsi2-connors-d1-007"),
+                    "design_id": "rsi2-connors-d1-007",
+                    "campaign_id": 999_999,
+                },
+            )
+        )
+
+        assert payload["error"] == "InvalidIdentifierError"
+
+    def test_a_missing_argument_still_outranks_the_shape_check(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        # The ordering guarantee this handler already owed: presence of
+        # every required key is established FIRST, so a call that is both
+        # incomplete and badly named reports the more basic problem. The
+        # shape check slots in after that, never in front of it.
+        _make_campaign(conn)
+        server = _research_server(fake_mt5, conn, tmp_path, terminal_id="id-shape-05")
+
+        payload = _result_payload(
+            server.dispatch(
+                "register_strategy_design",
+                {"design": _design_payload("undated"), "design_id": "undated"},
+            )
+        )
+
+        assert payload["error"] == "MissingArgumentError"
+        assert "campaign_id" in payload["message"]

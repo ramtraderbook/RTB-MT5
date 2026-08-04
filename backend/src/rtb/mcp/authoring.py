@@ -75,6 +75,7 @@ from rtb.flow.authoring import (
     write_project_file,
 )
 from rtb.flow.errors import FlowError
+from rtb.identifiers import validate_identifier
 from rtb.mcp.campaign_binding import BoundCampaign, CampaignBindingError, require_bound_design
 from rtb.mcp.outcome import OK_CONTRACT_NOTE, with_ok
 from rtb.mcp.sqlite_errors import is_expected_sqlite_error
@@ -228,6 +229,21 @@ def _make_register_handler(ctx: AuthoringContext) -> _AuthoringToolHandler:
             # reported as a missing argument, never masked by the
             # binding refusal below (see `_require_arguments`).
             _require_arguments(arguments, ("design", "design_id", "campaign_id"))
+            # SHAPE of the id, before the binding check consults the
+            # campaign and long before anything is created. Ordered here
+            # for the diagnostic rather than for safety: a malformed
+            # `design_id` refused by the binding check would be reported
+            # as "no such design in this campaign", which is true and
+            # useless. This is also the cheapest and most local refusal
+            # -- it reads one argument and touches nothing.
+            #
+            # This value BECOMES A DIRECTORY under
+            # `backend/var/generation/`, so the date prefix is what makes
+            # that folder listing chronological. It does not replace
+            # `_DESIGN_ID_PATTERN`, which is a path-containment check
+            # applied downstream and at read time; this is a strict
+            # subset of it.
+            validate_identifier(arguments["design_id"], kind="design_id")
             # Agreement check SECOND, but still before the delegated call
             # runs -- `register_strategy_design()` scaffolds a workspace
             # on disk and drafts a write-once row, so a mismatch caught

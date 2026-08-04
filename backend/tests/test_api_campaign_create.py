@@ -76,7 +76,7 @@ _ROBUSTNESS_CONFIG = {
 
 _BODY = {
     # `<YYYYMMDD>-<name>`, because `CampaignCreateRequest` now enforces it
-    # (`rtb.campaign_naming`). It used to read `camp_api_001`, which the
+    # (`rtb.identifiers`). It used to read `camp_api_001`, which the
     # gate refuses: the API's contract moved and this body tracks it.
     # `CampaignRepository.create()` still accepts the old shape, so every
     # test that goes straight to the repository is untouched.
