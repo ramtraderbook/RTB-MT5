@@ -1397,6 +1397,121 @@ class TestEntrypointRefusesMissingPaths:
         assert "could not be loaded" in message
 
 
+class TestEntrypointRefusesAnOccupiedPort:
+    """`python -m rtb.api` says the port is taken BEFORE building the app.
+
+    Uvicorn already refuses, correctly. What it does not do is say so
+    legibly: it builds the app first, so the operator reads
+
+        INFO:     Application startup complete.
+        ERROR:    [Errno 10048] error while attempting to bind ...
+
+    top to bottom -- a successful start followed by an errno. The
+    observed reaction is to run the command again, which prints the same
+    two lines. That is what prompted this guard.
+
+    Almost always the cause is an instance of this very command already
+    serving, in which case nothing is wrong and the answer is to open the
+    URL. The message leads with that.
+    """
+
+    @pytest.fixture
+    def occupied(self):
+        """A real listening socket on an OS-assigned free port.
+
+        Port 0 rather than a hard-coded one: a fixed port would make this
+        test fail for whoever happens to be running something there, and
+        this suite must not depend on the machine's port map.
+        """
+        import socket
+
+        holder = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        holder.bind((api_main._LOOPBACK_HOST, 0))
+        holder.listen(1)
+        try:
+            yield holder.getsockname()[1]
+        finally:
+            holder.close()
+
+    def test_it_refuses_before_the_app_is_ever_built(
+        self, occupied: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """BEFORE `create_app()`, which opens the database and resolves
+        the presentation assets. None of that is worth doing for a
+        process that cannot listen -- and a `create_app` reached here
+        would mean the check moved below it."""
+
+        def _must_not_build(*args: object, **kwargs: object) -> None:
+            raise AssertionError("create_app() was reached despite an occupied port")
+
+        monkeypatch.setattr(api_main, "create_app", _must_not_build)
+        monkeypatch.setattr(
+            api_main.uvicorn,
+            "run",
+            lambda *a, **k: (_ for _ in ()).throw(
+                AssertionError("uvicorn.run() was reached despite an occupied port")
+            ),
+        )
+        db_path = tmp_path / "research.db"
+        db.connect(db_path).close()
+        registry_path = tmp_path / "terminals.yaml"
+        registry_path.write_text(
+            yaml.safe_dump({"terminals": []}, sort_keys=False), encoding="utf-8"
+        )
+
+        with pytest.raises(SystemExit) as excinfo:
+            api_main.main(
+                [
+                    "--db", str(db_path),
+                    "--registry", str(registry_path),
+                    "--port", str(occupied),
+                ]
+            )
+        message = str(excinfo.value)
+        assert f"{api_main._LOOPBACK_HOST}:{occupied} is already in use" in message
+        # The sentence an operator acts on, not merely the errno.
+        assert "ALREADY RUNNING" in message
+        assert f"http://{api_main._LOOPBACK_HOST}:{occupied}/reports/index.html" in message
+
+    def test_a_free_port_is_not_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The other side, so the guard is a discrimination rather than a
+        refusal to start at all.
+
+        `SO_REUSEADDR` is deliberately unset in the probe: on Windows it
+        lets a bind SUCCEED against an actively listening socket, which
+        would make the check above pass silently in exactly the case it
+        exists for. This test would not notice that; the one above is
+        what pins it, by holding a real listener.
+        """
+        import socket
+
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as finder:
+            finder.bind((api_main._LOOPBACK_HOST, 0))
+            free_port = finder.getsockname()[1]
+
+        served: dict[str, object] = {}
+        monkeypatch.setattr(
+            api_main.uvicorn, "run", lambda app, **kwargs: served.update(kwargs)
+        )
+        db_path = tmp_path / "research.db"
+        db.connect(db_path).close()
+        registry_path = tmp_path / "terminals.yaml"
+        registry_path.write_text(
+            yaml.safe_dump({"terminals": []}, sort_keys=False), encoding="utf-8"
+        )
+
+        api_main.main(
+            [
+                "--db", str(db_path),
+                "--registry", str(registry_path),
+                "--port", str(free_port),
+            ]
+        )
+        assert served["port"] == free_port
+
+
 class TestEntrypointInitDb:
     """`phase-8-round2` C3: `--init-db` is the shipped, explicit way to
     create the initial database.
@@ -1441,7 +1556,21 @@ class TestEntrypointInitDb:
     ) -> None:
         """The point of the whole flag: what `--init-db` produces is
         exactly what `validate_paths()` demands. Without this, C1's
-        refusal would point at a command whose output it also refused."""
+        refusal would point at a command whose output it also refused.
+
+        `--port` IS SUPPLIED, and must be by any test that drives the
+        serve path. `main()` now probes the port before building the app,
+        so a test relying on the 8010 default would pass or fail
+        depending on what happens to be listening on the machine -- this
+        one did, the moment that probe landed. A test that calls `main()`
+        owns its port exactly as it owns its `--db`.
+        """
+        import socket
+
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as finder:
+            finder.bind((api_main._LOOPBACK_HOST, 0))
+            free_port = finder.getsockname()[1]
+
         new_db = tmp_path / "rtb.db"
         served: list[object] = []
         monkeypatch.setattr(
@@ -1449,7 +1578,13 @@ class TestEntrypointInitDb:
         )
 
         api_main.main(["--db", str(new_db), "--init-db"])
-        api_main.main(["--db", str(new_db), "--registry", str(registry_path)])
+        api_main.main(
+            [
+                "--db", str(new_db),
+                "--registry", str(registry_path),
+                "--port", str(free_port),
+            ]
+        )
 
         assert len(served) == 1
 
