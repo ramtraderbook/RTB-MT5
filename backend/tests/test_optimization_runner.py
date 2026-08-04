@@ -476,6 +476,113 @@ class TestDeterminism:
         assert result_a.to_json() == result_b.to_json()
 
 
+class TestPerPointReportObserver:
+    """`on_point_report` is observational and cannot reach the verdict.
+
+    The observer exists so the aggregate report can carry per-point
+    metric detail. `OptimizationPointResult` was deliberately NOT
+    widened for it: that model is recomputed by exact equality in
+    `optimization_gate` and serialized as the gate's evidence, so a
+    presentation field there would move evidence bytes.
+    """
+
+    def _run(self, observer, *, profits=(300.0, -50.0, 200.0)):
+        grid, config, base_params = _grid(n_steps=1)
+        fake = _FakeTester([_metrics(net_profit=p) for p in profits])
+        return run_optimization(
+            _APPROVED,
+            _EX5_PATH,
+            grid,
+            config,
+            base_params=base_params,
+            symbol="EURUSD",
+            period="H1",
+            from_date=_FROM_DATE,
+            to_date=_TO_DATE,
+            run_backtest_fn=fake.run_backtest_fn,
+            parse_report_fn=fake.parse_report_fn,
+            on_point_report=observer,
+        )
+
+    def test_it_fires_exactly_once_per_grid_point(self) -> None:
+        # Pins the COUNT, not merely that it fires. A duplicated observer
+        # block would double every point's work while leaving every
+        # assertion about the RESULT green -- the collector is keyed by
+        # index, so the second call silently overwrites the first.
+        seen: list[int] = []
+        result = self._run(lambda point, report: seen.append(point.index))
+        assert seen == [point.index for point in result.grid_points]
+
+    def test_it_sees_the_report_that_produced_its_own_point(self) -> None:
+        pairs: list[tuple[int, float]] = []
+        self._run(
+            lambda point, report: pairs.append(
+                (point.index, report.metrics.total_net_profit)
+            )
+        )
+        assert pairs == [(0, 300.0), (1, -50.0), (2, 200.0)]
+
+    def test_a_raising_observer_does_not_fail_the_grid(self) -> None:
+        def explode(point: object, report: object) -> None:
+            raise RuntimeError("reporting is not allowed to cost a measurement")
+
+        quiet = self._run(None)
+        loud = self._run(explode)
+        assert [p.to_dict() for p in loud.point_results] == [
+            p.to_dict() for p in quiet.point_results
+        ]
+        assert loud.best_index == quiet.best_index
+
+    def test_the_point_result_is_recorded_before_the_observer_runs(self) -> None:
+        # The ordering IS the guarantee. `BacktestReport`/`BacktestMetrics`
+        # are frozen today, so an observer cannot mutate what it is handed
+        # -- but recording first means the evidence is fixed before any
+        # third-party code touches the report at all, which does not
+        # depend on that frozenness surviving a future refactor.
+        source = inspect.getsource(run_optimization)
+        assert source.index("point_results.append(") < source.index(
+            "on_point_report(point, report)"
+        )
+
+    def test_the_report_handed_over_is_frozen(self) -> None:
+        # The second lock on the same door, pinned so that unfreezing
+        # either model fails HERE rather than silently widening what an
+        # observer can reach.
+        import dataclasses
+
+        captured: list[BacktestReport] = []
+        self._run(lambda point, report: captured.append(report))
+        assert captured
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            captured[0].metrics.total_net_profit = -1.0  # type: ignore[misc]
+
+    def test_omitting_the_observer_changes_nothing(self) -> None:
+        # It defaults to None and every existing caller omits it, so the
+        # no-observer path must stay byte-identical to the pre-change
+        # behaviour.
+        grid, config, base_params = _grid(n_steps=1)
+        profits = [300.0, -50.0, 200.0]
+
+        def _call(**extra: object):
+            fake = _FakeTester([_metrics(net_profit=p) for p in profits])
+            return run_optimization(
+                _APPROVED,
+                _EX5_PATH,
+                grid,
+                config,
+                base_params=base_params,
+                symbol="EURUSD",
+                period="H1",
+                from_date=_FROM_DATE,
+                to_date=_TO_DATE,
+                run_backtest_fn=fake.run_backtest_fn,
+                parse_report_fn=fake.parse_report_fn,
+                **extra,
+            )
+
+        assert _call().to_json() == _call(on_point_report=None).to_json()
+
+
 class TestPerPointCwdIsolation:
     def test_shared_cwd_is_split_into_a_per_point_subdirectory(self) -> None:
         grid, config, base_params = _grid(n_steps=1)  # 3 points
