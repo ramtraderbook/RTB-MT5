@@ -136,6 +136,101 @@ class TestBuildSensitivityResultRejectsLengthMismatch:
             build_sensitivity_result({}, (), (), max_neighbor_profit_degradation=0.5)
 
 
+class TestBuildSensitivityResultRejectsPositionalMismatch:
+    """Same length, wrong pairing -- the case the length check cannot see.
+
+    This builder's docstring promised the two tuples "MUST correspond
+    point-for-point" while comparing only their lengths, for as long as
+    both existed. Its walk-forward sibling has checked index and both
+    dates at every position since FIX 5a.
+
+    Every SCORED number survives a mis-joined grid -- they come from
+    `point_results` alone -- so the verdict, the robust fraction and
+    every threshold comparison stay correct. A page wrong only about
+    WHAT it measured, with every number on it right, is harder to catch
+    than one that is obviously broken.
+
+    What each shape actually costs was MEASURED by rendering it, not
+    reasoned about, and the first draft of this class got it wrong: a
+    pure reordering renders correctly (the page joins by index, not by
+    position), a disagreeing `param_name` draws a phantom curve full of
+    dashes, and only a REPEATED INDEX prints a wrong number. See
+    `TestBuildSensitivityResultRejectsDuplicateIndices`.
+    """
+
+    def test_a_swapped_pair_is_rejected(self) -> None:
+        base_params = {"period": 14}
+        points = (
+            _point(0, None, 0, **base_params),
+            _point(1, "period", -1, period=13),
+            _point(2, "period", 1, period=15),
+        )
+        # The results are the SAME THREE, in a different order: same
+        # length, same set, and every aggregate identical.
+        results = (
+            _point_result(0, None, 0, 100.0),
+            _point_result(2, "period", 1, 90.0),
+            _point_result(1, "period", -1, 80.0),
+        )
+        with pytest.raises(GridSpecError, match="offset"):
+            build_sensitivity_result(
+                base_params, points, results, max_neighbor_profit_degradation=0.5
+            )
+
+    def test_a_disagreeing_param_name_is_rejected(self) -> None:
+        base_params = {"period": 14}
+        points = (_point(0, None, 0, **base_params), _point(1, "period", 1, period=15))
+        results = (
+            _point_result(0, None, 0, 100.0),
+            _point_result(1, "threshold", 1, 90.0),
+        )
+        with pytest.raises(GridSpecError, match="param_name"):
+            build_sensitivity_result(
+                base_params, points, results, max_neighbor_profit_degradation=0.5
+            )
+
+    def test_a_reordering_is_refused_even_though_it_would_render_right(self) -> None:
+        """Stated so the refusal is not mistaken for a rendering fix.
+
+        Rendering the swapped pair above produces a CORRECT page --
+        measured. It is refused anyway: two lists that disagree about
+        which point is which are evidence the row was not written by this
+        pipeline, and nothing downstream should have to guess which list
+        to trust.
+        """
+        base_params = {"period": 14}
+        points = (
+            _point(0, None, 0, **base_params),
+            _point(1, "period", -1, period=13),
+            _point(2, "period", 1, period=15),
+        )
+        results = (
+            _point_result(0, None, 0, 100.0),
+            _point_result(2, "period", 1, 90.0),
+            _point_result(1, "period", -1, 80.0),
+        )
+        with pytest.raises(GridSpecError):
+            build_sensitivity_result(
+                base_params, points, results, max_neighbor_profit_degradation=0.5
+            )
+
+    def test_an_agreeing_grid_is_untouched(self) -> None:
+        """The other side, so the check above is a real discrimination
+        and not a builder that refuses every grid. The live runner
+        appends one result per grid point copying those three fields
+        straight across, so nothing the pipeline writes can trip it."""
+        base_params = {"period": 14}
+        points = (_point(0, None, 0, **base_params), _point(1, "period", 1, period=15))
+        results = (
+            _point_result(0, None, 0, 100.0),
+            _point_result(1, "period", 1, 90.0),
+        )
+        aggregate = build_sensitivity_result(
+            base_params, points, results, max_neighbor_profit_degradation=0.5
+        )
+        assert aggregate.n_points == 2
+
+
 class TestAggregationHandDerivedOracle:
     """Independent hand-derived oracle cases (never golden-only)."""
 
@@ -262,3 +357,58 @@ class TestSensitivityResultIsFrozen:
         assert isinstance(aggregate, SensitivityResult)
         with pytest.raises(Exception):  # noqa: B017
             aggregate.baseline_net_profit = 0.0  # type: ignore[misc]
+
+
+class TestBuildSensitivityResultRejectsDuplicateIndices:
+    """THE ONE THAT PRINTS A WRONG NUMBER.
+
+    `rtb.reporting.robustness` joins the two lists with
+    `{point.index: point}` and looks up by the result's index, so a
+    repeated index is LAST-WINS. A grid carrying index 1 twice -- offset
+    -1 with `period=8`, offset +1 with `period=12` -- agrees at every
+    position on index, param_name and offset, so the positional check
+    passes it, and the page then renders BOTH curve points labelled 12.
+
+    Measured before this check existed: `[(-1, '12'), (1, '12')]` where
+    the first should read `'8'`. A parameter value the run never used,
+    printed on the axis a reader judges the shape by, with every scored
+    number on the page correct.
+
+    `generate_perturbation_grid` increments a counter (`grid.py`), so no
+    grid it builds can trip this.
+    """
+
+    def test_a_repeated_index_is_rejected(self) -> None:
+        base_params = {"period": 14}
+        points = (
+            _point(0, None, 0, **base_params),
+            _point(1, "period", -1, period=8),
+            _point(1, "period", 1, period=12),
+        )
+        results = (
+            _point_result(0, None, 0, 100.0),
+            _point_result(1, "period", -1, 80.0),
+            _point_result(1, "period", 1, 90.0),
+        )
+        with pytest.raises(GridSpecError, match="unique"):
+            build_sensitivity_result(
+                base_params, points, results, max_neighbor_profit_degradation=0.5
+            )
+
+    def test_the_positional_check_alone_would_have_passed_it(self) -> None:
+        """Why the uniqueness check is a SEPARATE loop rather than a
+        stricter version of the positional one: the two lists agree at
+        every position on all three fields, so no pairwise comparison of
+        them can tell these apart."""
+        points = (
+            _point(1, "period", -1, period=8),
+            _point(1, "period", 1, period=12),
+        )
+        results = (
+            _point_result(1, "period", -1, 80.0),
+            _point_result(1, "period", 1, 90.0),
+        )
+        for point, result in zip(points, results, strict=True):
+            assert point.index == result.index
+            assert point.param_name == result.param_name
+            assert point.offset == result.offset

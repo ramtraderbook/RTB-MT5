@@ -153,13 +153,49 @@ def build_sensitivity_result(
     calling this.
 
     Raises `GridSpecError` -- a typed, fail-closed error, NEVER a bare
-    `ZeroDivisionError` -- if `point_results` is empty, or if
-    `grid_points` and `point_results` do not have the same length
-    (mirrors `rtb.walkforward.models.build_walk_forward_result()`'s
-    length-correspondence hardening: the two tuples MUST correspond
-    point-for-point, or a caller could construct a `SensitivityResult`
-    whose persisted `grid_points_json` and `grid_metrics_json` disagree
-    structurally)."""
+    `ZeroDivisionError` -- if `point_results` is empty, if `grid_points`
+    and `point_results` do not have the same length, or if they disagree
+    at any POSITION on `index`/`param_name`/`offset`.
+
+    THE POSITIONAL CHECK IS THE ONE THIS DOCSTRING USED TO PROMISE AND
+    NOT PERFORM. It said the two tuples "MUST correspond point-for-point"
+    while only their lengths were compared -- exactly the shape of claim
+    this repository keeps getting wrong. Its walk-forward sibling has
+    checked index and both dates at every position since FIX 5a; this now
+    mirrors it properly rather than in name.
+
+    WHAT EACH FAILURE ACTUALLY COSTS, measured by rendering it rather
+    than reasoned about -- an earlier version of this docstring claimed
+    all three produce "the wrong x-axis labels", and only one of them
+    does:
+
+    - a pure REORDERING renders CORRECTLY. `rtb.reporting.robustness`
+      joins by `{point.index: point}` and looks up by the result's own
+      index, so order does not enter. It is still refused, because two
+      lists that disagree about which point is which are evidence the
+      row was not written by this pipeline, and nothing downstream
+      should have to guess which list to trust.
+    - a disagreeing `param_name` produces a PHANTOM CURVE: the page
+      groups by the result's name, finds no such key in the point's
+      `params`, and draws a curve titled `threshold` whose every value
+      is a dash.
+    - a REPEATED INDEX is the one that prints a wrong number, and the
+      positional loop cannot see it -- which is why the uniqueness check
+      above it exists.
+
+    Every SCORED number survives all three: they are computed from
+    `point_results` alone, so the verdict, the robust fraction and every
+    threshold comparison stay correct. That is exactly what makes this
+    worth refusing -- a page wrong only about WHAT it measured, with
+    every number on it right, is harder to catch than one that is
+    obviously broken.
+
+    The live runner cannot produce such a pair (it appends one
+    `GridPointResult` per grid point, copying those three fields
+    straight across), so this refuses nothing the pipeline writes. It
+    guards the OTHER constructors: a hand-edited row, and
+    `rtb.reporting.recall`, which rebuilds both tuples from two separate
+    JSON columns."""
     if not point_results:
         raise GridSpecError(
             "build_sensitivity_result() requires at least one GridPointResult; "
@@ -172,6 +208,46 @@ def build_sensitivity_result(
             f"{len(point_results)} point result(s) -- refusing to aggregate a "
             "structurally inconsistent grid"
         )
+    # UNIQUE INDICES FIRST, and this is the check that closes the
+    # wrong-VALUE class -- measured, after a review round showed the
+    # positional check below does not. `rtb.reporting.robustness` joins
+    # the two lists with `{point.index: point}` and looks up by the
+    # result's index, so a repeated index is LAST-WINS: a grid carrying
+    # index 1 twice (offset -1 with period=8, offset +1 with period=12)
+    # passes every positional comparison and then renders BOTH curve
+    # points labelled 12. That is a parameter value the run never used,
+    # printed on the axis a reader judges the shape by.
+    #
+    # `generate_perturbation_grid` increments a counter, so no grid it
+    # builds can trip this.
+    seen: set[int] = set()
+    for point in grid_points:
+        if point.index in seen:
+            raise GridSpecError(
+                f"build_sensitivity_result() requires grid point indices to be "
+                f"unique; index {point.index} appears more than once -- refusing to "
+                "aggregate a grid whose points cannot be told apart, because every "
+                "consumer that joins the two lists by index would silently keep "
+                "only the last one"
+            )
+        seen.add(point.index)
+    for point, result in zip(grid_points, point_results, strict=True):
+        if (
+            point.index != result.index
+            or point.param_name != result.param_name
+            or point.offset != result.offset
+        ):
+            raise GridSpecError(
+                f"build_sensitivity_result() requires grid_points[i] and "
+                f"point_results[i] to agree on index/param_name/offset at every "
+                f"position; got grid point {point.index} "
+                f"({point.param_name!r}, offset {point.offset}) paired with point "
+                f"result {result.index} ({result.param_name!r}, offset "
+                f"{result.offset}) -- refusing to aggregate a positionally "
+                "inconsistent grid, which would draw every degradation curve "
+                "against the wrong parameter values while leaving each number on "
+                "the page correct"
+            )
 
     baseline_net_profit = point_results[0].net_profit
     neighbors = point_results[1:]
