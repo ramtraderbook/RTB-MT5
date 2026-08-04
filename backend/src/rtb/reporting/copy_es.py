@@ -580,4 +580,311 @@ COPY: dict[str, object] = {
         "por punto: eso sería la tabla de deals de cada corrida, y retenerlas es "
         "justamente el costo que este informe único evita."
     ),
+    # ---- optimization surface ---------------------------------------------------
+    "sec_grid_surface": "La superficie de la grilla",
+    "sec_grid_surface_note": (
+        "Cada punto en su lugar sobre sus propios ejes, no en orden de medición. "
+        "Ésta es la pregunta que una lista ordenada no puede contestar: si el punto "
+        "elegido es una CRESTA que sus vecinos sostienen o una celda con suerte. Una "
+        "cresta se ve como una fila o una columna consistente; el ruido se ve como "
+        "manchas aisladas."
+    ),
+    # {axis}
+    "grid_surface_rows": "filas: {axis}",
+    # {axis}
+    "grid_surface_cols": "columnas: {axis}",
+    "grid_surface_legend_selected": "punto elegido",
+    "grid_surface_legend_discarded": "descartado por el objetivo",
+    "grid_surface_legend_hole": "sin medir",
+    "grid_surface_discard_note": (
+        "Una celda rayada NO es un punto malo: es un punto que el objetivo apartó "
+        "por falta de evidencia —pocas operaciones, drawdown degenerado o score no "
+        "finito—. Se midió y se dejó de lado. Pintarla en el extremo de la escala "
+        "de color pondría un punto que nadie evaluó en el medio de la cresta que se "
+        "está leyendo."
+    ),
+    # {axis}
+    "grid_surface_panel": "{axis}",
+    "grid_surface_unavailable_no_axes": (
+        "Esta estructura no tiene ejes de parámetros, así que no hay superficie que "
+        "dibujar. La coordenada de un fold de walk-forward es su ventana, no un "
+        "parámetro."
+    ),
+    # {panels} {maximum}
+    "grid_surface_unavailable_too_many_panels": (
+        "Con estos ejes harían falta {panels} paneles y el máximo legible es "
+        "{maximum}. Más allá de eso los paneles quedan tan chicos que dicen menos "
+        "que la tabla de abajo. Se declara la ausencia en lugar de dibujar una parte "
+        "y presentarla como el todo."
+    ),
+    # {count}
+    "grid_surface_unplaced": (
+        "{count} punto(s) no se pudieron ubicar en la superficie porque les falta "
+        "alguna coordenada de los ejes elegidos. Están en la tabla completa de abajo."
+    ),
+    "grid_m_median_score": "Score mediano",
+    "grid_m_median_score_sub": "la mitad de la grilla queda por debajo",
+    "grid_m_median_net": "Neto mediano",
+    "grid_m_median_net_sub": "lo que rinde la familia, no el mejor",
+    "grid_m_search": "Puntos medidos",
+    # {selectable}
+    #
+    # NOT "el máximo salió de esta cantidad". Se midieron todos, pero el
+    # objetivo descarta puntos, así que el máximo se eligió entre los
+    # SELECCIONABLES. Decir lo otro exagera el denominador justo en el
+    # panel que existe para exponerlo.
+    "grid_m_search_sub": "corridas completas; {selectable} seleccionables",
+    # Para una estructura SIN objetivo —folds de walk-forward, pasos de
+    # un barrido— no hay selección de la que hablar, así que la frase se
+    # cae entera en lugar de informar cero seleccionables sobre algo que
+    # nunca se seleccionó.
+    "grid_m_search_sub_unscored": "corridas completas",
+    "grid_m_discarded": "Descartados",
+    "grid_m_discarded_sub": "sin score, no evaluados",
+    "cost_unknown_headline": "No se puede decir si el resultado sobrevive al costo",
+    "cost_unknown_sub": "no hay operaciones que medir",
+    "grid_search_note": (
+        "El mejor de 25 puntos y el mejor de 3 no son la misma afirmación sobre el "
+        "mismo mejor. Cuantos más puntos se prueban, más alto llega el máximo por "
+        "razones que no tienen nada que ver con la estrategia: es el máximo de una "
+        "muestra. Por eso acá van la MEDIANA y la cantidad medida al lado del "
+        "máximo — la mediana dice cuánto rinde la familia de parámetros, el máximo "
+        "dice cuánto rindió el punto más afortunado de la búsqueda. Ojo con los dos "
+        "denominadores: se MIDIERON todos los puntos, pero el máximo se eligió sólo "
+        "entre los que el objetivo pudo puntuar."
+    ),
+    "sec_grid_axes_mean_note": (
+        "Para cada valor de cada eje, el neto MEDIO de todos los puntos que lo "
+        "comparten y cuántos de ellos terminaron en positivo. La media y no la suma: "
+        "una suma es un conteo disfrazado, y un valor presente en más puntos acumula "
+        "más de todo por razones aritméticas. Un eje cuyo resultado no cambia entre "
+        "valores no está aportando capacidad de decisión."
+    ),
+    # {positive} {total}
+    "grid_axis_positive": "{positive} de {total} en positivo",
+    "grid_col_mean_net": "Neto medio",
+    "grid_col_positive": "En positivo",
+    # ---- significance -----------------------------------------------------------
+    "sec_significance": "¿El resultado se distingue de cero?",
+    "sec_significance_note": (
+        "Un porcentaje de aciertos no dice si hay ventaja: 66,9 % sobre 130 "
+        "operaciones y 66,9 % sobre 13 son el mismo número y evidencia "
+        "completamente distinta. Lo que sigue es el error de muestreo de ese "
+        "porcentaje, y la única conclusión que se puede sacar de él."
+    ),
+    "sig_payoff": "Ratio de pago",
+    "sig_payoff_sub": "media neta ganada / perdida",
+    "sig_breakeven": "Aciertos para empatar",
+    "sig_breakeven_sub": "que exige ese ratio",
+    "sig_observed": "Aciertos observados",
+    # {wins} {total}
+    "sig_observed_sub": "{wins} de {total} operaciones",
+    "sig_margin": "Margen",
+    "sig_margin_sub": "puntos porcentuales de ventaja",
+    "sig_error": "Error estándar",
+    "sig_error_sub": "raíz de p(1−p)/n",
+    "sig_margin_errors": "Margen en errores estándar",
+    "sig_margin_errors_sub": "cuántos errores mide la ventaja",
+    "sig_interval": "Intervalo de confianza 95 %",
+    # {low} {high}
+    "sig_interval_sub": "de {low} a {high}",
+    "sig_flag_crosses": "Ventaja indistinguible de cero",
+    "sig_flag_clear": "Ventaja fuera del intervalo",
+    "sig_flag_unavailable": "Ventaja no medible",
+    # {breakeven}
+    "sig_crosses_headline": "El intervalo cruza el punto de equilibrio",
+    "sig_crosses_body": (
+        "El intervalo de confianza del 95 % de la tasa de aciertos contiene el "
+        "{breakeven} que la estrategia necesita para empatar. Con esta cantidad de "
+        "operaciones, la ventaja medida NO se distingue de cero: una estrategia sin "
+        "ninguna ventaja produciría este resultado con una frecuencia perfectamente "
+        "corriente. Eso no dice que la estrategia sea mala; dice que este backtest "
+        "no alcanza para afirmar que sea buena."
+    ),
+    "sig_clear_headline": "El intervalo queda por encima del punto de equilibrio",
+    # {breakeven}
+    "sig_clear_body": (
+        "El intervalo de confianza del 95 % de la tasa de aciertos queda entero por "
+        "encima del {breakeven} necesario para empatar. Eso es evidencia de ventaja "
+        "sobre ESTA ventana; no es una predicción, y no cubre el riesgo de que la "
+        "ventana in-sample haya sido elegida junto con los parámetros."
+    ),
+    "sig_unavailable_headline": "No se puede medir el error de muestreo",
+    "sig_unavailable_body": (
+        "Hace falta al menos una operación ganadora y una perdedora para tener un "
+        "ratio de pago, y un porcentaje de aciertos distinto de 0 y de 100 para "
+        "tener un error estándar. Sin eso el intervalo colapsaría en un punto, que "
+        "es la falla clásica de esta aproximación: ninguna muestra sostiene un "
+        "intervalo de ancho cero."
+    ),
+    "sig_approximation_thin": (
+        "Aviso: la aproximación normal se apoya en al menos 5 aciertos y 5 fallos "
+        "esperados, y acá no llega. El intervalo se muestra igual —no mostrarlo "
+        "dejaría al lector con un porcentaje y ningún error de muestreo— pero es más "
+        "grosero de lo que su ancho sugiere."
+    ),
+    "sig_independence_note": (
+        "El intervalo trata cada operación como una observación independiente, y no "
+        "lo son: entradas superpuestas o concentradas en un mismo régimen valen "
+        "menos que su cantidad. El intervalo real es entonces más ANCHO que éste, "
+        "nunca más angosto."
+    ),
+    # ---- costs -------------------------------------------------------------------
+    "sec_costs": "Qué queda después de los costos",
+    "sec_costs_note": (
+        "El Strategy Tester ya aplica el spread del bróker y la comisión de la "
+        "cuenta: las dos están adentro de cada número de arriba. Lo que NO modela es "
+        "el slippage. Acá se le cobra a cada operación el slippage declarado y se "
+        "muestra el resultado ajustado AL LADO del que reportó el tester, nunca en "
+        "su lugar."
+    ),
+    # {slippage} {pip} {commission} {spread}
+    "cost_assumption": (
+        "Supuesto declarado por el operador: {slippage} pips de slippage por lado, "
+        "con un valor de pip de {pip} por lote. Se cobra en las DOS puntas de cada "
+        "operación, escalado por el volumen de esa operación. La comisión de "
+        "{commission} y el spread de {spread} se declaran para que se vea qué cree "
+        "el informe que ya está adentro de los números; no se vuelven a cobrar acá, "
+        "porque el tester ya los cobró."
+    ),
+    "cost_assumption_none": "No se declaró ningún costo, así que no hay ajuste que mostrar.",
+    "cost_col_metric": "Métrica",
+    "cost_col_reported": "Como lo reportó el tester",
+    "cost_col_adjusted": "Con el slippage cobrado",
+    "cost_col_delta": "Diferencia",
+    "cost_m_net": "Beneficio neto",
+    "cost_m_expectancy": "Expectativa por operación",
+    "cost_m_profit_factor": "Factor de beneficio (sobre neto)",
+    "cost_m_win_rate": "Aciertos (sobre neto)",
+    "cost_m_payoff": "Ratio de pago",
+    "cost_m_breakeven": "Aciertos para empatar",
+    "cost_m_total": "Costo total cobrado",
+    "cost_m_per_trade": "Costo medio por operación",
+    "cost_m_flipped": "Ganadoras que pasan a perdedoras",
+    "cost_flipped_sub": "operaciones cuya ganancia era menor que su costo",
+    # {share}
+    "cost_share_headline": "El costo se come el {share} de la expectativa",
+    "cost_share_body": (
+        "Ésa es la parte de la ventaja por operación que el slippage declarado "
+        "consume. Es el tipo de número que decide si una estrategia existe, y hasta "
+        "ahora no se veía en ningún lado."
+    ),
+    "cost_survives_headline": "El resultado sigue en positivo con el costo cobrado",
+    "cost_fails_headline": "El resultado pasa a negativo con el costo cobrado",
+    "cost_base_note": (
+        "Las dos columnas se calculan sobre el NETO de cada operación —resultado más "
+        "comisión y swap de las dos patas—, así que son comparables entre sí. NO son "
+        "los campos de la tabla de métricas de arriba: el factor de beneficio y los "
+        "aciertos que publica el Strategy Tester salen del bruto de cada deal de "
+        "cierre. Contrastar una de estas filas contra aquella tabla compara dos "
+        "bases distintas."
+    ),
+    # ---- comparison page ---------------------------------------------------------
+    "cmp_eyebrow": "Comparación · System A · RTB-MT5",
+    "cmp_title": "Original contra optimizada",
+    "cmp_deck": (
+        "Dos backtests completos, uno al lado del otro. Esta página NO declara "
+        "ganadora: muestra las dos columnas, la diferencia, y qué tan distinguible "
+        "de cero es la ventaja de cada una. La decisión es del operador, y hace "
+        "falta ver el error de muestreo antes de tomarla."
+    ),
+    "cmp_flag": "Comparación · sin veredicto",
+    "cmp_headline": "Las dos mediciones, sin declarar ganadora",
+    "cmp_body": (
+        "Un cartel de «MEJOR» sobre una diferencia que ninguna muestra sostiene "
+        "sería exactamente el error que este informe existe para no cometer. Cada "
+        "métrica trae su dirección —más beneficio es mejor, más drawdown es peor, "
+        "más estancamiento es peor—, su diferencia absoluta y esa diferencia medida "
+        "contra el tamaño de la cuenta. Pesar el conjunto es tarea del que lee."
+    ),
+    "cmp_id_base": "Base",
+    "cmp_id_variant": "Variante",
+    "cmp_id_account": "Cuenta de referencia",
+    "cmp_col_metric": "Métrica",
+    "cmp_col_delta": "Diferencia",
+    "cmp_col_relative": "Sobre la base",
+    "cmp_col_account": "Sobre la cuenta",
+    "sec_cmp_table": "Las dos mediciones, campo por campo",
+    "sec_cmp_table_note": (
+        "Los diecinueve campos de la tabla de métricas, incluidos los que no se "
+        "mueven y los que no tienen diferencia. Mostrar sólo lo que cambió sería "
+        "decidir por el lector qué campos importan."
+    ),
+    "cmp_direction_note": (
+        "El color sigue la DIRECCIÓN de cada métrica, no el signo del número: en "
+        "drawdown y estancamiento, subir es empeorar. Las métricas neutras "
+        "—cantidad de operaciones, cantidad de deals, fechas— no se pintan, porque "
+        "operar más no es ni mejor ni peor: es otra estrategia."
+    ),
+    "cmp_relative_note": (
+        "Una diferencia sin tamaño no se puede leer. La columna «sobre la cuenta» "
+        "mide la diferencia contra el nivel con el que arrancó la corrida, "
+        "reconstruido del propio reporte: sobre 100.000 y siete años, un cambio de "
+        "+92,45 es 0,09 %."
+    ),
+    "sec_cmp_curves": "Las dos curvas de balance",
+    "sec_cmp_curves_note": (
+        "Misma escala, mismo eje temporal, un solo cursor para las dos. Es la "
+        "comparación más informativa que hay: dos netos parecidos pueden esconder "
+        "recorridos completamente distintos."
+    ),
+    "sec_cmp_dist": "Distribución del resultado por operación",
+    "sec_cmp_dist_note": (
+        "Los dos histogramas sobre LOS MISMOS tramos, calculados una sola vez sobre "
+        "la unión de las dos series. Con tramos calculados por separado se compara "
+        "el binning tanto como los datos. Dice si la mejora vino de ganar más o de "
+        "perder menos."
+    ),
+    "sec_cmp_edge": "¿Alguna de las dos tiene ventaja demostrable?",
+    "sec_cmp_edge_note": (
+        "El mismo error de muestreo aplicado a cada lado. Una diferencia entre dos "
+        "estimaciones que por separado no se distinguen de cero tampoco se distingue "
+        "de cero."
+    ),
+    "sec_cmp_costs": "Las dos, después de los costos",
+    "sec_cmp_costs_note": (
+        "El slippage declarado cobrado a cada operación de cada lado. Ajustado al "
+        "lado del reportado, nunca en su lugar."
+    ),
+    "cmp_absent_curve": (
+        "Una de las dos corridas no tiene suficientes operaciones cerradas para "
+        "dibujar una curva. Se declara la ausencia en lugar de superponer un "
+        "gráfico vacío."
+    ),
+    # ---- metric labels the comparison adds ---------------------------------------
+    "m_max_dd_percent": "Drawdown máximo %",
+    "m_deals": "Deals",
+    "m_first_trade": "Primera operación",
+    "m_last_trade": "Última operación",
+    "m_balance_starts": "Inicio de la serie de balance",
+    "m_balance_ends": "Fin de la serie de balance",
+    # ---- breadcrumbs, on every generated page -------------------------------------
+    "crumb_all_reports": "Todos los informes",
+    "crumb_backtest": "Backtest",
+    "crumb_grid": "Estructura de backtests",
+    "crumb_comparison": "Comparación",
+    "cmp_source_base": "ver informe de la base",
+    "cmp_source_variant": "ver informe de la variante",
+    # ---- terminal block ----------------------------------------------------------
+    "cli_significance": "Significancia",
+    "cli_costs": "Costos",
+    "cli_comparison": "Comparación",
+    "cli_cmp_base": "base",
+    "cli_cmp_variant": "variante",
+    "cli_cmp_delta": "dif.",
+    "cli_sig_interval": "IC 95 %",
+    "cli_sig_crosses": (
+        "el intervalo cruza el punto de equilibrio: la ventaja no se distingue de cero"
+    ),
+    "cli_sig_clear": "el intervalo queda por encima del punto de equilibrio",
+    "cli_sig_unavailable": "no medible: hace falta al menos una ganadora y una perdedora",
+    "cli_cost_none": "sin costo declarado",
+    # Short column heads for the fixed-width terminal block. The page's
+    # own heads ("Como lo reportó el tester") are 25 characters and would
+    # not fit a 16-wide numeric column.
+    "cli_cost_reported": "reportado",
+    "cli_cost_adjusted": "con slippage",
+    "cli_grid_median": "score mediano",
+    "cli_grid_search": "puntos buscados",
+    "cli_grid_discarded": "descartados",
 }

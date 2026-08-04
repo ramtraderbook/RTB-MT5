@@ -67,9 +67,22 @@ from rtb.reporting.analysis import (
     payoff_ratio,
 )
 from rtb.reporting.assets import AssetsUnavailableError, load_page_assets
-from rtb.reporting.cli import format_grid_measurement, format_measurement, format_report_link
+from rtb.reporting.cli import (
+    format_comparison_measurement,
+    format_grid_measurement,
+    format_measurement,
+    format_report_link,
+)
+from rtb.reporting.comparison import (
+    ComparisonReport,
+    ComparisonRow,
+    MetricSpec,
+    build_comparison,
+)
 from rtb.reporting.copy_es import COPY
+from rtb.reporting.costs import CostAdjustment, CostModel, adjust_for_costs
 from rtb.reporting.html import build_payload, render_backtest_page
+from rtb.reporting.html_comparison import build_comparison_payload, render_comparison_page
 from rtb.reporting.html_grid import build_grid_payload, render_grid_page
 from rtb.reporting.integrity import (
     OrphanPolicy,
@@ -77,6 +90,7 @@ from rtb.reporting.integrity import (
     harvest_rejected_orders,
     reconcile_decisions,
 )
+from rtb.reporting.loaders import OptimizationPayloadError, load_optimization_result
 from rtb.reporting.models import (
     AnalysisBucket,
     BacktestAnalysis,
@@ -92,6 +106,12 @@ from rtb.reporting.models import (
     RunIdentity,
     TradeExtremes,
 )
+from rtb.reporting.significance import (
+    SignificanceReport,
+    assess_edge,
+    assess_net_results,
+    significance_of,
+)
 from rtb.reporting.sink import (
     DEFAULT_REPORTS_ROOT,
     ReportOutcome,
@@ -100,6 +120,13 @@ from rtb.reporting.sink import (
     analyze_backtest_report,
     default_reports_root,
 )
+from rtb.reporting.surface import (
+    AxisAggregate,
+    GridSurface,
+    SurfaceCell,
+    SurfacePanel,
+    build_surface,
+)
 from rtb.reporting.trades import (
     build_balance_curve,
     build_paired_trades,
@@ -107,17 +134,25 @@ from rtb.reporting.trades import (
 )
 
 __all__ = [
-    "COPY",
-    "DEFAULT_REPORTS_ROOT",
     "AnalysisBucket",
     "AssetsUnavailableError",
+    "AxisAggregate",
     "BacktestAnalysis",
+    "COPY",
+    "ComparisonReport",
+    "ComparisonRow",
+    "CostAdjustment",
+    "CostModel",
+    "DEFAULT_REPORTS_ROOT",
     "DecisionReconciliation",
     "GridPoint",
     "GridSummary",
+    "GridSurface",
     "HistogramBin",
     "IntegrityReport",
+    "MetricSpec",
     "MonthCell",
+    "OptimizationPayloadError",
     "OrphanPolicy",
     "OrphanSpan",
     "PairedTrade",
@@ -126,25 +161,38 @@ __all__ = [
     "ReportSink",
     "ReportWriter",
     "RunIdentity",
+    "SignificanceReport",
+    "SurfaceCell",
+    "SurfacePanel",
     "TradeExtremes",
+    "adjust_for_costs",
     "analyze_backtest_report",
     "assemble_analysis",
+    "assess_edge",
+    "assess_net_results",
     "breakeven_win_rate_percent",
     "build_balance_curve",
+    "build_comparison",
+    "build_comparison_payload",
     "build_grid_payload",
     "build_histogram",
     "build_integrity_report",
     "build_paired_trades",
     "build_payload",
+    "build_surface",
     "default_reports_root",
+    "format_comparison_measurement",
     "format_grid_measurement",
     "format_measurement",
     "format_report_link",
     "harvest_rejected_orders",
+    "load_optimization_result",
     "load_page_assets",
     "pair_report_deals",
     "payoff_ratio",
     "reconcile_decisions",
     "render_backtest_page",
+    "render_comparison_page",
     "render_grid_page",
+    "significance_of",
 ]

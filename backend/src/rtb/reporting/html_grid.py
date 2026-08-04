@@ -27,6 +27,7 @@ from rtb.reporting.assets import load_page_assets
 from rtb.reporting.copy_es import COPY
 from rtb.reporting.document import embed_json, escape_html, inject_assets
 from rtb.reporting.models import GridSummary
+from rtb.reporting.surface import MAXIMUM_PANELS, GridSurface, build_surface
 
 __all__ = ["build_grid_payload", "render_grid_page"]
 
@@ -64,6 +65,11 @@ def build_grid_payload(summary: GridSummary, generated_at: datetime) -> dict[str
     identity = summary.identity
     return {
         "copy": COPY,
+        # THE SURFACE IS DERIVED IN PYTHON, not in the page script. It is
+        # the one section of this report that answers the question the
+        # grid exists for -- ridge or spike -- and a layout the script
+        # computed for itself would be a layout no golden file pins.
+        "surface": _surface(build_surface(summary)),
         "generated_at": generated_at.isoformat(sep=" ", timespec="seconds"),
         "kind": _resolved_kind(summary.kind),
         "identity": {
@@ -117,6 +123,78 @@ def build_grid_payload(summary: GridSummary, generated_at: datetime) -> dict[str
     }
 
 
+def _surface(surface: GridSurface) -> dict[str, object]:
+    """The laid-out grid, flattened for the page script.
+
+    Cells carry their ROW AND COLUMN INDICES rather than their values, so
+    the script positions by arithmetic instead of by looking a label up
+    in an array -- a lookup that silently mis-places every cell the
+    moment two axis values render to the same string.
+    """
+    row_index = {value: index for index, value in enumerate(surface.row_values)}
+    column_index = {value: index for index, value in enumerate(surface.column_values)}
+    return {
+        "layout": surface.layout,
+        "row_axis": surface.row_axis,
+        "column_axis": surface.column_axis,
+        "panel_axes": list(surface.panel_axes),
+        "row_values": list(surface.row_values),
+        "column_values": list(surface.column_values),
+        "maximum_panels": MAXIMUM_PANELS,
+        "required_panel_count": surface.required_panel_count,
+        # `scoring` decides whether the SELECTION reading applies at all.
+        # `selectable_count` and `excluded_count` are null for a
+        # structure with no objective, and the page renders an absence
+        # rather than a zero -- "not applicable" is not "none survived".
+        "scoring": surface.scoring,
+        "selectable_count": surface.selectable_count,
+        "excluded_count": surface.excluded_count,
+        "unavailable_reason": surface.unavailable_reason,
+        "unplaced_count": surface.unplaced_count,
+        "measured_count": surface.measured_count,
+        "profitable_count": surface.profitable_count,
+        "discarded_count": surface.discarded_count,
+        "profitable_share_percent": surface.profitable_share_percent,
+        "median_score": surface.median_score,
+        "median_net_profit": surface.median_net_profit,
+        "search_cost": surface.search_cost,
+        "panels": [
+            {
+                "coordinates": [list(pair) for pair in panel.coordinates],
+                "cells": [
+                    {
+                        "row": row_index.get(cell.row_value or "", 0),
+                        "col": column_index.get(cell.column_value or "", 0),
+                        "row_value": cell.row_value,
+                        "column_value": cell.column_value,
+                        "label": cell.point_label,
+                        "score": cell.score,
+                        "net_profit": cell.net_profit,
+                        "trade_count": cell.trade_count,
+                        "selected": cell.selected,
+                        "measured": cell.measured,
+                        "discarded": cell.discarded,
+                    }
+                    for cell in panel.cells
+                ],
+            }
+            for panel in surface.panels
+        ],
+        "axis_aggregates": [
+            {
+                "axis": aggregate.axis,
+                "value": aggregate.value,
+                "point_count": aggregate.point_count,
+                "positive_count": aggregate.positive_count,
+                "mean_net_profit": aggregate.mean_net_profit,
+                "median_net_profit": aggregate.median_net_profit,
+                "mean_score": aggregate.mean_score,
+            }
+            for aggregate in surface.axis_aggregates
+        ],
+    }
+
+
 def _document_title(summary: GridSummary) -> str:
     identity = summary.identity
     parts = [
@@ -149,6 +227,12 @@ def render_grid_page(summary: GridSummary, *, generated_at: datetime) -> str:
         sec_table=escape_html(_label("sec_grid_table")),
         sec_table_note=escape_html(_label("sec_grid_table_note")),
         grid_detail_note=escape_html(_label("grid_detail_note")),
+        crumb_aria=escape_html(_label("crumb_all_reports")),
+        crumb_all=escape_html(_label("crumb_all_reports")),
+        grid_search_note=escape_html(_label("grid_search_note")),
+        sec_surface=escape_html(_label("sec_grid_surface")),
+        sec_surface_note=escape_html(_label("sec_grid_surface_note")),
+        crumb_here=escape_html(_label("crumb_grid")),
         foot_candidate=escape_html(_label("foot_candidate")),
         foot_generated=escape_html(_label("foot_generated")),
         foot_note=escape_html(_label("foot_note")),
@@ -169,6 +253,12 @@ _SKELETON = """<!doctype html>
 <body>
 <div class="wrap">
 
+  <nav class="crumbs" aria-label="{crumb_aria}">
+    <a href="../index.html">&#8592; {crumb_all}</a>
+    <span class="sep">/</span>
+    <span>{crumb_here}</span>
+  </nav>
+
   <header class="masthead">
     <div class="eyebrow" id="page-eyebrow"></div>
     <h1 id="page-title"></h1>
@@ -184,6 +274,17 @@ _SKELETON = """<!doctype html>
     </header>
     <p class="note" id="outcome-body"></p>
     <div class="kpis" id="kpis"></div>
+    <p class="note tight">{grid_search_note}</p>
+  </section>
+
+  <section class="panel" id="panel-surface" aria-labelledby="surface-h">
+    <header>
+      <h2 id="surface-h">{sec_surface}</h2>
+      <p class="note">{sec_surface_note}</p>
+    </header>
+    <div id="surface"></div>
+    <div class="legend" id="surface-legend"></div>
+    <p class="note tight" id="surface-note"></p>
   </section>
 
   <section class="panel" id="panel-points" aria-labelledby="points-h">
@@ -197,7 +298,7 @@ _SKELETON = """<!doctype html>
   <section class="panel" id="panel-axes" aria-labelledby="axes-h">
     <header>
       <h2 id="axes-h">{sec_axes}</h2>
-      <p class="note">{sec_axes_note}</p>
+      <p class="note" id="axes-note">{sec_axes_note}</p>
     </header>
     <div class="grid2" id="axes"></div>
   </section>

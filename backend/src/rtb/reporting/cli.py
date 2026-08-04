@@ -32,11 +32,20 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from rtb.reporting.comparison import ComparisonReport
 from rtb.reporting.copy_es import COPY
+from rtb.reporting.costs import CostModel, adjust_for_costs
 from rtb.reporting.integrity import THRESHOLD_DECLARED
 from rtb.reporting.models import AnalysisBucket, BacktestAnalysis, GridSummary
+from rtb.reporting.significance import SignificanceReport, significance_of
+from rtb.reporting.surface import build_surface
 
-__all__ = ["format_grid_measurement", "format_measurement", "format_report_link"]
+__all__ = [
+    "format_comparison_measurement",
+    "format_grid_measurement",
+    "format_measurement",
+    "format_report_link",
+]
 
 _DASH = "—"
 _WIDTH = 78
@@ -57,6 +66,18 @@ _WIDTH = 78
 # them are inside cp1252.
 _RULE_CHARACTER = "-"
 _ARROW = "->"
+
+_COST_LABEL_WIDTH = 42
+"""Room for a side name AND a metric name in the cost block's first
+column.
+
+The metric tables elsewhere in this module label a row with the metric
+alone and fit in thirty. The cost block prefixes each row with which side
+it belongs to, and `Optimizada · Expectativa por operación` is
+thirty-eight characters -- so a thirty-wide column silently pushed both
+value columns out of alignment on exactly the rows the operator reads
+this block for.
+"""
 
 
 def _label(key: str) -> str:
@@ -167,6 +188,7 @@ def format_measurement(
     *,
     page_path: Path | str | None = None,
     web_url: str | None = None,
+    cost_model: CostModel | None = None,
 ) -> str:
     """The operator's terminal block for one backtest.
 
@@ -281,6 +303,11 @@ def format_measurement(
     lines.append("")
     lines.append(_rule(_label("cli_sides")))
     lines.extend(_bucket_lines(analysis.by_side, lambda bucket: _label("side_" + bucket.key)))
+
+    lines.extend(_significance_lines(significance_of(analysis)))
+
+    if cost_model is not None and not cost_model.is_free:
+        lines.extend(_cost_lines(analysis, cost_model))
 
     lines.extend(_integrity_lines(integrity, len(analysis.trades)))
 
@@ -487,6 +514,276 @@ def _wrap(text: str, *, indent: int) -> list[str]:
     return out
 
 
+def _significance_lines(significance: SignificanceReport) -> list[str]:
+    """The sampling-error block, or an honest statement that it could not
+    be measured.
+
+    UNCONDITIONAL, unlike the cost block below. Every number it needs is
+    already in the analysis, so omitting it would leave the operator with
+    a hit rate and no sense of how much sample stands behind it -- which
+    is presenting an estimate as a measurement.
+    """
+    lines = ["", _rule(_label("cli_significance"))]
+    if not significance.measurable or significance.crosses_breakeven is None:
+        lines.append("  [·] " + _label("cli_sig_unavailable"))
+        return lines
+    lines.extend(
+        _rows(
+            [
+                (_label("s_payoff"), _number(significance.payoff_ratio, 3)),
+                (
+                    _label("sig_breakeven"),
+                    _percent(significance.breakeven_win_rate_percent, 2),
+                ),
+                (
+                    _label("sig_observed"),
+                    _percent(significance.observed_win_rate_percent, 2),
+                ),
+                (_label("sig_margin"), _signed(significance.margin_percentage_points, 2)),
+                (
+                    _label("sig_error"),
+                    _number(significance.standard_error_percentage_points, 2),
+                ),
+                (
+                    _label("sig_margin_errors"),
+                    _signed(significance.margin_in_standard_errors, 2),
+                ),
+                (
+                    _label("cli_sig_interval"),
+                    f"{_percent(significance.confidence_low_percent)} "
+                    f"{_ARROW} {_percent(significance.confidence_high_percent)}",
+                ),
+            ]
+        )
+    )
+    marker = "[!]" if significance.crosses_breakeven else "[ok]"
+    key = "cli_sig_crosses" if significance.crosses_breakeven else "cli_sig_clear"
+    lines.append(f"  {marker} {_label(key)}")
+    if significance.normal_approximation_adequate is False:
+        lines.extend(_wrap(_label("sig_approximation_thin"), indent=6))
+    return lines
+
+
+def _cost_lines(analysis: BacktestAnalysis, model: CostModel) -> list[str]:
+    """The cost-adjusted reading, ALWAYS beside the reported one.
+
+    Every row prints both values. A terminal block that showed only the
+    adjusted figure would be stating an assumption in the same typeface
+    as a measurement, which is the one thing `rtb.reporting.costs` exists
+    to prevent.
+    """
+    adjustment = adjust_for_costs(analysis.trades, model)
+    lines = ["", _rule(_label("cli_costs"))]
+    lines.extend(
+        _wrap(
+            _label("cost_assumption")
+            .replace("{slippage}", _number(model.slippage_pips_per_side, 2))
+            .replace("{pip}", _number(model.pip_value_per_lot, 2))
+            .replace("{commission}", _number(model.commission_per_lot_per_order, 2))
+            .replace("{spread}", _number(model.declared_spread_pips, 2)),
+            indent=2,
+        )
+    )
+    for label_key, reported, adjusted, digits in (
+        ("cost_m_net", adjustment.reported_net_profit, adjustment.adjusted_net_profit, 2),
+        (
+            "cost_m_expectancy",
+            adjustment.reported_expectancy,
+            adjustment.adjusted_expectancy,
+            3,
+        ),
+        (
+            "cost_m_profit_factor",
+            adjustment.reported_profit_factor,
+            adjustment.adjusted_profit_factor,
+            3,
+        ),
+    ):
+        lines.append(
+            f"  {_label(label_key).ljust(34)}"
+            f"{_signed(reported, digits).rjust(14)}"
+            f"{_signed(adjusted, digits).rjust(16)}"
+        )
+    lines.append(
+        f"  {_label('cost_m_per_trade').ljust(34)}"
+        f"{_DASH.rjust(14)}{_number(adjustment.mean_cost_per_trade, 4).rjust(16)}"
+    )
+    lines.append(
+        f"  {_label('cost_m_flipped').ljust(34)}"
+        f"{_DASH.rjust(14)}{str(adjustment.trades_flipped_to_loss).rjust(16)}"
+    )
+    if adjustment.expectancy_cost_share_percent is not None:
+        lines.extend(
+            _wrap(
+                _label("cost_share_headline").replace(
+                    "{share}", _percent(adjustment.expectancy_cost_share_percent, 1)
+                ),
+                indent=2,
+            )
+        )
+    return lines
+
+
+def format_comparison_measurement(
+    report: ComparisonReport,
+    *,
+    page_path: Path | str | None = None,
+    web_url: str | None = None,
+) -> str:
+    """The operator's terminal block for two backtests read side by side.
+
+    NO WINNER IS DECLARED HERE EITHER. The block prints both columns, the
+    delta and each side's sampling error, and stops -- the page's rule
+    would be worth nothing if the terminal the operator actually reads
+    first announced a winner instead.
+    """
+    lines: list[str] = []
+    header = " · ".join(
+        part
+        for part in (
+            _label("cli_comparison"),
+            report.identity.symbol,
+            report.identity.candidate_id,
+        )
+        if part
+    )
+    lines.append(_rule(header))
+    lines.append("")
+    lines.append(
+        "  "
+        + _label("cmp_col_metric").ljust(30)
+        + report.base_label[:14].rjust(14)
+        + report.variant_label[:14].rjust(16)
+        + _label("cli_cmp_delta").rjust(14)
+    )
+    for row in report.rows:
+        if row.unit == "timestamp":
+            continue
+        # THE DIRECTION MARKER, not the sign. `+` on a drawdown that grew
+        # is arithmetically right and reads as an improvement, which is
+        # the exact confusion the page's colour rule exists to prevent --
+        # a terminal has no colour, so it gets a marker instead.
+        marker = ""
+        if row.improved is True:
+            marker = " +"
+        elif row.improved is False:
+            marker = " -"
+        lines.append(
+            f"  {_label(row.key).ljust(30)}"
+            f"{_number(row.base, row.digits).rjust(14)}"
+            f"{_number(row.variant, row.digits).rjust(16)}"
+            f"{(_signed(row.delta, row.digits) + marker).rjust(14)}"
+        )
+
+    # THE TIMESTAMP ROWS GET THEIR OWN FULL-WIDTH LINES. A stamp is
+    # sixteen characters and the value columns above are fourteen, so
+    # putting them in the table truncated every one of them to
+    # `2017-10-18 00:` -- which is not a shorter rendering of a date, it
+    # is a date with the time cut off. This module's own rule (`_rows()`)
+    # already settled that a value too long for a column gets its own
+    # line and never an ellipsis.
+    timestamps = [row for row in report.rows if row.unit == "timestamp"]
+    if timestamps:
+        lines.append("")
+        for row in timestamps:
+            lines.append(
+                f"  {_label(row.key)}: {row.base_text or _DASH} "
+                f"{_ARROW} {row.variant_text or _DASH}"
+            )
+
+    # THE `is_free` GUARD, matching `format_measurement()`'s own. A model
+    # declaring zero slippage produces an adjusted column identical to
+    # the reported one, and two identical columns read as "costs make no
+    # difference" -- a claim nothing here measured. `CostModel.is_free`
+    # exists to let a caller say "no cost was declared" instead, and the
+    # comparison block was the one surface that had not asked.
+    if report.cost_model is not None and report.cost_model.is_free:
+        lines.append("")
+        lines.append(_rule(_label("cli_costs")))
+        lines.append(f"  [·] {_label('cli_cost_none')}")
+    elif report.cost_model is not None and report.base_costs and report.variant_costs:
+        lines.append("")
+        lines.append(_rule(_label("cli_costs")))
+        lines.extend(
+            _wrap(
+                _label("cost_assumption")
+                .replace("{slippage}", _number(report.cost_model.slippage_pips_per_side, 2))
+                .replace("{pip}", _number(report.cost_model.pip_value_per_lot, 2))
+                .replace(
+                    "{commission}",
+                    _number(report.cost_model.commission_per_lot_per_order, 2),
+                )
+                .replace("{spread}", _number(report.cost_model.declared_spread_pips, 2)),
+                indent=2,
+            )
+        )
+        # A WIDER LABEL COLUMN THAN THE TABLE ABOVE, because these labels
+        # carry the side's name as well as the metric's -- and a column
+        # too narrow for its content does not shorten it, it pushes every
+        # value on that row out of alignment.
+        lines.append(
+            "  "
+            + _label("cost_col_metric").ljust(_COST_LABEL_WIDTH)
+            + _label("cli_cost_reported").rjust(16)
+            + _label("cli_cost_adjusted").rjust(20)
+        )
+        for label, adjustment in (
+            (report.base_label, report.base_costs),
+            (report.variant_label, report.variant_costs),
+        ):
+            for key, reported, adjusted, digits in (
+                (
+                    "cost_m_net",
+                    adjustment.reported_net_profit,
+                    adjustment.adjusted_net_profit,
+                    2,
+                ),
+                (
+                    "cost_m_expectancy",
+                    adjustment.reported_expectancy,
+                    adjustment.adjusted_expectancy,
+                    3,
+                ),
+            ):
+                lines.append(
+                    f"  {(label + ' · ' + _label(key)).ljust(_COST_LABEL_WIDTH)}"
+                    f"{_signed(reported, digits).rjust(16)}"
+                    f"{_signed(adjusted, digits).rjust(20)}"
+                )
+            if adjustment.expectancy_cost_share_percent is not None:
+                lines.extend(
+                    _wrap(
+                        label
+                        + ": "
+                        + _label("cost_share_headline").replace(
+                            "{share}",
+                            _percent(adjustment.expectancy_cost_share_percent, 1),
+                        ),
+                        indent=4,
+                    )
+                )
+
+    for label, significance in (
+        (report.base_label, report.base_significance),
+        (report.variant_label, report.variant_significance),
+    ):
+        lines.append("")
+        lines.append(_rule(f"{_label('cli_significance')} · {label}"))
+        lines.extend(_significance_lines(significance)[2:])
+
+    if page_path is not None or web_url is not None:
+        lines.append("")
+        lines.append(_rule(_label("cli_web_report")))
+        if web_url is not None:
+            lines.append(f"  {_label('cli_web_link')}")
+            lines.append(f"    {web_url}")
+        if page_path is not None:
+            lines.append(f"  {format_report_link(page_path)}")
+
+    lines.append("")
+    return "\n".join(lines)
+
+
 def format_grid_measurement(
     summary: GridSummary,
     *,
@@ -512,17 +809,26 @@ def format_grid_measurement(
     nets = [point.net_profit for point in summary.points]
     best = max(nets) if nets else None
     worst = min(nets) if nets else None
+    # THE MEDIAN AND THE SEARCH COUNT SIT WITH THE MAXIMUM. A best point
+    # is a maximum over a sample and rises with the number of draws, so a
+    # block reporting only the best states the flattering half of the
+    # measurement. `build_surface()` owns both, so the terminal and the
+    # page cannot report different medians for one grid.
+    surface = build_surface(summary)
     lines.extend(
         _rows(
             [
-                (_label("grid_m_points"), str(summary.measured_count)),
+                (_label("cli_grid_search"), str(surface.search_cost)),
                 (_label("grid_m_profitable"), str(summary.profitable_count)),
+                (_label("cli_grid_median"), _number(surface.median_score, 4)),
+                (_label("grid_m_median_net"), _signed(surface.median_net_profit)),
                 (_label("grid_m_best"), _signed(best)),
                 (_label("grid_m_worst"), _signed(worst)),
                 (
                     _label("grid_m_spread"),
                     _number(None if best is None else best - worst),
                 ),
+                (_label("cli_grid_discarded"), str(surface.discarded_count)),
                 (_label("grid_m_selected"), summary.selected_label or _DASH),
             ]
         )

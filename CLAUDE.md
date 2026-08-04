@@ -90,11 +90,16 @@ non-goal with a guard test, and do not treat one as permanent.
   `py -3.14 -m venv .venv`, activate it, then `pip install -e ".[dev]"`.
   Run backend tooling via `./.venv/Scripts/python.exe` (Windows).
 
-## How to run the program (the three entry points)
+## How to run the program (the four entry points)
 
-There are exactly three `__main__.py` composition roots on the BACKEND;
-everything else under `backend/src/rtb/` is a library the three of them
-wire together. The frontend is its own separately-run process
+There are exactly FOUR `__main__.py` composition roots on the BACKEND;
+everything else under `backend/src/rtb/` is a library they wire
+together. The fourth (`rtb.reporting`) is read-only and was added rather
+than folded into an existing root because neither candidate could host
+it: `rtb.api` may not import `rtb.reporting` at all, and attaching a
+reporting subcommand to `rtb.orchestrator` would put a harmless read
+behind the one entry point that spends the campaign's out-of-sample
+look. The frontend is its own separately-run process
 (`cd frontend && npm run dev`) — `rtb.api` serves the JSON API only and
 mounts no static bundle, so the React shell does not come up by running
 any of the three below.
@@ -142,6 +147,28 @@ any of the three below.
 ./.venv/Scripts/python.exe -m rtb.orchestrator --candidate-id <public-candidate-id> \
   --db research.db --registry config/terminals.yaml \
   --terminal-id research_01 --config pipeline.json --symbol EURUSD --period M15
+
+# 4. Operator reports for work that did NOT go through a driver. Read-only:
+#    parses tester reports that already exist and writes HTML into the SAME
+#    tree, through the SAME ReportWriter, into the SAME index. It never
+#    opens the database, never connects to MT5 and never launches a terminal.
+#
+#    `compare` writes THREE pages -- each side's own full backtest report and
+#    then the comparison, cross-linked to both. Slippage is the ONLY cost it
+#    charges; the commission and spread flags are disclosure, because the
+#    tester already applied both and charging them again would double them.
+./.venv/Scripts/python.exe -m rtb.reporting compare \
+  --base <tester-report.htm> --optimized <tester-report.htm> \
+  --symbol EURUSD --period D1 --candidate-id <public-candidate-id> \
+  --slippage-pips 0.5 --pip-value-per-lot 10 \
+  --commission-per-lot 2.5 --spread-pips 0.5
+
+#    `grid` renders one aggregate page from an OptimizationResult serialised
+#    with its own `to_json()`. This is the gap it closes: an optimization run
+#    outside the orchestrator leaves measured points and NO report, which is
+#    exactly what happened to the first real grid this project ran.
+./.venv/Scripts/python.exe -m rtb.reporting grid --result <result.json> \
+  --symbol EURUSD --period D1 --candidate-id <public-candidate-id>
 ```
 
 Read "The production path (System A, end to end) — traps" below before
@@ -1048,6 +1075,92 @@ Presence is "any of the four is non-null", never one nominated field.
 the WRITER emits, not about what a READER finds: `read_report_metrics()`
 drops unreadable keys one at a time, so a sidecar can legitimately yield
 three good numbers and a null trade count.
+
+**Two views the operator could not reach before, and one rule they
+share.** The program could show ONE backtest. It could not show the
+result of an OPTIMIZATION, and it could not compare a strategy against
+its optimized self. Both now exist, both emit through the same
+`ReportWriter` into the same tree and the same index, and both are
+reachable without a driver via `python -m rtb.reporting` (root 4 above).
+
+- **The optimization surface** (`rtb.reporting.surface`, rendered into
+  the existing grid page). Points laid out on their own AXES instead of
+  in measurement order, because the question a grid exists to answer is
+  whether the winner sits on a ridge or on a lucky cell, and a ranked
+  list cannot show a neighbourhood. Two axes give a matrix, one gives a
+  strip, three or more give small multiples — capped at 12 panels, past
+  which the layout is declared unavailable rather than silently
+  truncated. Cells are coloured by NET, which every point has, and
+  EXCLUSION is a second, separate mark: a point the objective set aside
+  is hatched and outlined, never blanked. An earlier revision blanked
+  them and erased 16 of the reference grid's 25 cells — the whole shape
+  the section exists to reveal. The headline now carries the MEDIAN
+  score and net and the SEARCH COUNT beside the maximum, because a best
+  point is a maximum over a sample and rises with the number of draws.
+  On the reference EURUSD D1 grid: best +155.30, median **−46.69**, 9 of
+  25 profitable.
+- **The comparison page** (`rtb.reporting.comparison`, page
+  `comparison/`). All nineteen `PerformanceSummary` fields side by side
+  with the delta, the two balance curves overlaid on ONE scale, the two
+  per-trade distributions on ONE set of shared bins, and each side's
+  sampling error. A test pins `METRIC_SPECS` against
+  `dataclasses.fields(PerformanceSummary)`, so a field added upstream and
+  forgotten cannot vanish from the page silently.
+
+The shared rule is that **a delta has a DIRECTION and a SIZE, and the
+page declares no winner.** Direction is declared per metric and never
+inferred from a sign — more drawdown is worse, more stagnation is worse,
+and a page painting every increase green states the opposite in the only
+language a colour has. Size is reported twice, against the base value and
+against the ACCOUNT (derived from `final_balance - net_profit`, a
+measurement, in preference to any declared deposit): +92.45 on a 100 000
+account over seven years is 0.09%. And nothing aggregates the per-metric
+judgements into a verdict — on the reference run the "winner" more than
+triples its return-on-drawdown ratio and its edge is still not
+distinguishable from zero.
+
+**Significance is now reported unprompted, on every backtest page and
+both sides of a comparison** (`rtb.reporting.significance`). A hit rate
+with no sampling error presents an estimate as a measurement: 66.9% over
+130 trades and 66.9% over 13 are the same number and completely
+different evidence. The block reports the payoff ratio, the breakeven
+hit rate it demands, the margin, the standard error, the margin in
+standard errors and the 95% Wald interval, and states the one
+conclusion: **if the interval contains the breakeven rate, the edge is
+indistinguishable from zero.**
+
+Everything is computed on NET, for the reason `TradeExtremes` documents
+at length. THE OPERATOR'S OWN WORKED EXAMPLE USED GROSS, and the
+difference is worth knowing rather than papering over: 66.92% observed
+against a 62.58% requirement, +1.05 standard errors, interval
+[58.8%, 75.0%]. Those figures are reproduced exactly by
+`TestTheOperatorsWorkedExample`, which is an independent check of the
+ARITHMETIC and deliberately not an endorsement of the basis — the net
+reading of the same run is 65.38% against 62.63%, +0.66 standard errors,
+[57.2%, 73.6%]. Both cross. The conclusion is the same and the numbers
+are not, so do not quote one set as the other.
+
+**Costs are DECLARED, applied to slippage only, and always shown beside
+the unadjusted figure** (`rtb.reporting.costs`). The tester already
+charges the spread and the commission — measured at ~0.147 per trade on
+~0.03 lots, which is exactly `2.5 x 2 orders x 0.03` — and
+`PairedTrade.net` already carries both legs of the commission, so folding
+the declared schedule into the per-trade cost would DOUBLE it.
+`CostModel.commission_per_lot_per_order` and `declared_spread_pips` are
+therefore disclosure only and nothing multiplies by either; a test pins
+that by asserting a tenfold commission changes nothing. Slippage is
+charged on both fills, scaled by each trade's own volume. On the
+reference run 0.5 pips a side at 10 per pip per lot on 0.03 lots is 0.30
+per trade, which consumes **25.8%** of the optimized run's +1.19 edge and
+62.1% of the base's +0.50.
+
+**Every generated page links back to the index**, with a RELATIVE
+`../index.html` that resolves identically from disk and through
+`rtb.api`. The comparison page additionally links to both reports it
+compares; those URLs are computed by `ReportWriter.emit_comparison()`,
+the only layer that knows where all three files landed, and passed into
+the renderer as data so it stays pure. A report an operator cannot
+navigate away from is a loose file.
 
 **`stage` names the RUN, never the surface that launched it.** The MCP
 launcher used to stamp every identity it built with a flat `"mcp"`, so a

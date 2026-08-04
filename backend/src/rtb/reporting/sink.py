@@ -52,8 +52,15 @@ from typing import Protocol
 from rtb.analytics.performance import PerformanceSummary
 from rtb.flow.diagnostics import SignalEvalRecord
 from rtb.reporting.analysis import assemble_analysis
-from rtb.reporting.cli import format_grid_measurement, format_measurement
+from rtb.reporting.cli import (
+    format_comparison_measurement,
+    format_grid_measurement,
+    format_measurement,
+)
+from rtb.reporting.comparison import ComparisonReport
+from rtb.reporting.costs import CostModel
 from rtb.reporting.html import render_backtest_page
+from rtb.reporting.html_comparison import render_comparison_page
 from rtb.reporting.html_grid import render_grid_page
 from rtb.reporting.index_page import ReportEntry, render_index_page
 from rtb.reporting.integrity import OrphanPolicy, build_integrity_report
@@ -102,6 +109,7 @@ class ReportOutcome:
     cli_text: str
     analysis: BacktestAnalysis | None = None
     grid: GridSummary | None = None
+    comparison: ComparisonReport | None = None
 
 
 class ReportSink(Protocol):
@@ -121,9 +129,18 @@ class ReportSink(Protocol):
         signal_evals: Sequence[SignalEvalRecord] | None = ...,
         journal_text: str | None = ...,
         orphan_policy: OrphanPolicy | None = ...,
+        cost_model: CostModel | None = ...,
     ) -> ReportOutcome: ...
 
     def emit_grid(self, summary: GridSummary) -> ReportOutcome: ...
+
+    def emit_comparison(
+        self,
+        report: ComparisonReport,
+        *,
+        base_page: Path | None = ...,
+        variant_page: Path | None = ...,
+    ) -> ReportOutcome: ...
 
 
 def analyze_backtest_report(
@@ -287,6 +304,7 @@ class ReportWriter:
         signal_evals: Sequence[SignalEvalRecord] | None = None,
         journal_text: str | None = None,
         orphan_policy: OrphanPolicy | None = None,
+        cost_model: CostModel | None = None,
     ) -> ReportOutcome:
         generated_at = self._stamp()
         analysis = analyze_backtest_report(
@@ -298,17 +316,81 @@ class ReportWriter:
         )
         path = self._write(
             self._target(identity, generated_at, "backtest"),
-            render_backtest_page(analysis, generated_at=generated_at),
+            render_backtest_page(
+                analysis, generated_at=generated_at, cost_model=cost_model
+            ),
         )
         self._write_metrics(path, analysis.summary)
         self._refresh_index(generated_at)
         return ReportOutcome(
             page_path=path,
             cli_text=format_measurement(
-                analysis, page_path=path, web_url=self._web_url(path)
+                analysis,
+                page_path=path,
+                web_url=self._web_url(path),
+                cost_model=cost_model,
             ),
             analysis=analysis,
         )
+
+    def emit_comparison(
+        self,
+        report: ComparisonReport,
+        *,
+        base_page: Path | None = None,
+        variant_page: Path | None = None,
+    ) -> ReportOutcome:
+        """Write the paired reading of two backtests.
+
+        `base_page`/`variant_page` are the already-written reports of the
+        two sides. They are turned into RELATIVE links so the comparison
+        is not a dead end: a reader who sees the drawdown move wants the
+        trade list behind it, and the only other route is the index and a
+        guess at which filename is which side. Relative because the same
+        file is opened both from disk and through `rtb.api`, and an
+        absolute path works in exactly one of those.
+
+        NO METRIC SIDECAR, deliberately, for the same reason a grid page
+        writes none: a comparison has TWO profit factors and picking one
+        would put a fabricated number on the index -- the surface the
+        operator judges strategies from.
+        """
+        generated_at = self._stamp()
+        path = self._target(report.identity, generated_at, "comparison")
+        document = render_comparison_page(
+            report,
+            generated_at=generated_at,
+            base_page_url=self._relative_url(path, base_page),
+            variant_page_url=self._relative_url(path, variant_page),
+        )
+        self._write(path, document)
+        self._refresh_index(generated_at)
+        return ReportOutcome(
+            page_path=path,
+            cli_text=format_comparison_measurement(
+                report, page_path=path, web_url=self._web_url(path)
+            ),
+            comparison=report,
+        )
+
+    @staticmethod
+    def _relative_url(page: Path, target: Path | None) -> str | None:
+        """`target` as a URL relative to `page`'s own directory.
+
+        `None` when there is no target or when the two live on different
+        Windows drives, which `os.path.relpath` refuses -- a case that
+        costs one link rather than the whole page. Separators are
+        normalised to `/`: a Windows backslash is a legal CHARACTER in a
+        URL path segment rather than a separator, so a relative path
+        spelled with backslashes resolves to one nonexistent segment.
+        """
+        if target is None:
+            return None
+        try:
+            relative = os.path.relpath(target, page.parent)
+        except ValueError:
+            return None
+        return relative.replace("\\", "/")
 
     def emit_grid(self, summary: GridSummary) -> ReportOutcome:
         generated_at = self._stamp()

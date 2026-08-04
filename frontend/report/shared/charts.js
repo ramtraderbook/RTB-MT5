@@ -706,6 +706,295 @@ var RTBCharts = (function () {
     return frameRef;
   }
 
+  /* ---------- two series on ONE scale ---------- */
+
+  /* `series` are `{label, color, points:[{t, v}]}`. Every series shares
+   * one value axis and one time axis, and that is the whole point: this
+   * is the primitive the comparison page overlays two balance curves
+   * with, and the comparison is only honest if neither curve gets its own
+   * scale. The kit's standing "ONE axis" rule is not relaxed here -- it is
+   * the reason this function exists instead of a dual-axis chart.
+   *
+   * The legend lives in the page's own `.legend` block rather than inside
+   * the SVG, so it wraps with the layout at narrow widths. */
+  function multiSeries(hostId, series, options) {
+    options = options || {};
+    var frameRef = frame(hostId, {
+      w: options.w || 900,
+      h: options.h || 340,
+      m: options.m || { t: 16, r: 18, b: 34, l: 68 }
+    });
+    var drawable = (series || []).filter(function (s) { return s.points && s.points.length; });
+    if (!frameRef || !drawable.length) return frameRef;
+
+    var allT = [];
+    var allV = [];
+    drawable.forEach(function (s) {
+      s.points.forEach(function (p) { allT.push(p.t); allV.push(p.v); });
+    });
+    var t0 = options.t0 !== undefined ? options.t0 : Math.min.apply(null, allT);
+    var t1 = options.t1 !== undefined ? options.t1 : Math.max.apply(null, allT);
+    if (!(t1 > t0)) { t1 = t0 + 1; }
+
+    var vmin = Math.min.apply(null, allV);
+    var vmax = Math.max.apply(null, allV);
+    var pad = (vmax - vmin) * 0.14 || Math.max(Math.abs(vmax) * 0.05, 1);
+    var y0 = vmin - pad;
+    var y1 = vmax + pad;
+
+    var X = function (t) { return frameRef.m.l + ((t - t0) / (t1 - t0)) * frameRef.iw; };
+    var Y = function (v) { return frameRef.m.t + (1 - (v - y0) / (y1 - y0)) * frameRef.ih; };
+    var group = F.svg("g", {}, frameRef.svg);
+    var gridGroup = F.svg("g", { class: "grid" }, group);
+
+    for (var i = 0; i <= 4; i++) {
+      var value = y0 + ((y1 - y0) / 4) * i;
+      var yy = Y(value);
+      F.svg("line", {
+        x1: frameRef.m.l, x2: frameRef.m.l + frameRef.iw, y1: yy, y2: yy
+      }, gridGroup);
+      var tickLabel = F.svg("text", {
+        x: frameRef.m.l - 9, y: yy + 3.5, class: "tick", "text-anchor": "end"
+      }, group);
+      tickLabel.textContent = F.nf(value, 0);
+    }
+
+    if (options.reference !== undefined && options.reference !== null) {
+      F.svg("line", {
+        x1: frameRef.m.l, x2: frameRef.m.l + frameRef.iw,
+        y1: Y(options.reference), y2: Y(options.reference), class: "zero"
+      }, group);
+    }
+
+    yearTicks(frameRef, group, t0, t1, X);
+
+    drawable.forEach(function (s) {
+      var path = s.points.map(function (p, index) {
+        return (index ? "L" : "M") + X(p.t) + " " + Y(p.v);
+      }).join(" ");
+      F.svg("path", {
+        d: path,
+        fill: "none",
+        stroke: s.color,
+        "stroke-width": 2,
+        "stroke-dasharray": s.dashed ? "5 4" : "none",
+        "stroke-linejoin": "round",
+        "stroke-linecap": "round"
+      }, group);
+    });
+
+    /* ONE crosshair for BOTH series, reporting each one's own nearest
+     * point at the pointer's instant. Two independent crosshairs would
+     * let the reader compare two different moments, which is the one
+     * mistake an overlay is supposed to make impossible. */
+    var cross = F.svg("line", {
+      y1: frameRef.m.t, y2: frameRef.m.t + frameRef.ih,
+      stroke: "var(--ink-3)", "stroke-width": 1, opacity: 0
+    }, group);
+    var markers = drawable.map(function (s) {
+      return F.svg("circle", {
+        r: 4.5, fill: s.color, stroke: "var(--panel)", "stroke-width": 2, opacity: 0
+      }, group);
+    });
+    var hit = F.svg("rect", {
+      x: frameRef.m.l, y: frameRef.m.t,
+      width: frameRef.iw, height: frameRef.ih, fill: "transparent"
+    }, group);
+    hit.style.cursor = "crosshair";
+    hit.addEventListener("pointermove", function (event) {
+      var p = pointer(frameRef, event);
+      var domainX = (p.x / p.scale - frameRef.m.l) / frameRef.iw;
+      var target = t0 + domainX * (t1 - t0);
+      var lines = [F.isoDate(target)];
+      var anchorY = frameRef.m.t;
+      drawable.forEach(function (s, index) {
+        var best = nearest(s.points, target);
+        markers[index].setAttribute("cx", X(best.t));
+        markers[index].setAttribute("cy", Y(best.v));
+        markers[index].setAttribute("opacity", 1);
+        lines.push(s.label + ": " + F.nf(best.v));
+        if (!index) anchorY = Y(best.v);
+      });
+      cross.setAttribute("x1", X(target));
+      cross.setAttribute("x2", X(target));
+      cross.setAttribute("opacity", 1);
+      frameRef.tip.show(X(target) * p.scale + p.dx, anchorY * p.scale + p.dy, lines.join("\n"));
+    });
+    hit.addEventListener("pointerleave", function () {
+      cross.setAttribute("opacity", 0);
+      markers.forEach(function (marker) { marker.setAttribute("opacity", 0); });
+      frameRef.tip.hide();
+    });
+    return frameRef;
+  }
+
+  /* ---------- parameter surface ---------- */
+
+  /* One cell per measured grid point, laid out on its own axes.
+   *
+   * `spec` is `{rowLabels, colLabels, rowAxis, colAxis, cells}` where each
+   * cell is `{row, col, value, label, detail, selected, measured,
+   * discarded}` and `row`/`col` are INDICES into the label arrays.
+   *
+   * TWO INDEPENDENT ENCODINGS, because there are two independent facts:
+   *
+   * - the FILL carries the measured value -- red or blue by sign,
+   *   opacity by magnitude, the same encoding the monthly matrix already
+   *   uses, so a reader who has seen one page has learned this one;
+   * - a HATCH OVERLAY plus a dashed outline carries EXCLUSION. The
+   *   objective set that point aside for lack of evidence, which is a
+   *   fact about the scoring rather than about the result.
+   *
+   * A cell with no point at all gets an empty outline: a hole in the
+   * grid, not a zero. */
+  function surfaceMatrix(hostId, spec, options) {
+    options = options || {};
+    var rows = spec.rowLabels && spec.rowLabels.length ? spec.rowLabels : [""];
+    var cols = spec.colLabels || [];
+    var cellW = options.cellW || 88;
+    var cellH = options.cellH || 46;
+    var labelW = options.labelW || (spec.rowAxis ? 84 : 12);
+    var frameRef = frame(hostId, {
+      w: labelW + cols.length * cellW + 16,
+      h: 34 + rows.length * cellH + 20,
+      m: { t: 30, r: 16, b: 20, l: labelW }
+    });
+    if (!frameRef || !cols.length) return frameRef;
+
+    var group = F.svg("g", {}, frameRef.svg);
+    /* THE SCALE COVERS EVERY CELL THE FILL COVERS, discarded included.
+     *
+     * The fill is applied to every MEASURED cell, so deriving its limit
+     * from the non-discarded subset put the two out of step: any
+     * discarded cell whose magnitude exceeded the largest scored one
+     * clamped to full saturation. Not hypothetical -- on the reference
+     * grid the worst point (-718) is discarded and the largest scored
+     * magnitude is 155, so five different losses all rendered as the
+     * same maximum red and the surface stopped distinguishing a bad
+     * neighbourhood from a catastrophic one. */
+    var magnitudes = spec.cells
+      .filter(function (cell) { return cell.measured && isFinite(cell.value); })
+      .map(function (cell) { return Math.abs(cell.value); });
+    var limit = magnitudes.length ? Math.max.apply(null, magnitudes) : 1;
+    if (!limit) limit = 1;
+
+    cols.forEach(function (name, index) {
+      var label = F.svg("text", {
+        x: frameRef.m.l + cellW * index + cellW / 2,
+        y: frameRef.m.t - 10,
+        class: "tick",
+        "text-anchor": "middle"
+      }, group);
+      label.textContent = name;
+    });
+
+    rows.forEach(function (name, index) {
+      if (!spec.rowAxis) return;
+      var label = F.svg("text", {
+        x: frameRef.m.l - 10,
+        y: frameRef.m.t + cellH * index + cellH / 2 + 4,
+        class: "lbl",
+        "text-anchor": "end"
+      }, group);
+      label.textContent = name;
+    });
+
+    var defs = F.svg("defs", {}, frameRef.svg);
+    var hatch = F.svg("pattern", {
+      id: hostId + "-discard",
+      width: 6, height: 6,
+      patternUnits: "userSpaceOnUse",
+      patternTransform: "rotate(45)"
+    }, defs);
+    F.svg("line", {
+      x1: 0, y1: 0, x2: 0, y2: 6,
+      stroke: "var(--rule-strong)", "stroke-width": 2
+    }, hatch);
+
+    spec.cells.forEach(function (cell) {
+      var x = frameRef.m.l + cellW * cell.col + 2;
+      var y = frameRef.m.t + cellH * cell.row + 2;
+      var w = cellW - 4;
+      var h = cellH - 4;
+
+      if (!cell.measured) {
+        F.svg("rect", {
+          x: x, y: y, width: w, height: h, rx: 3,
+          fill: "none", stroke: "var(--rule)", "stroke-width": 1
+        }, group);
+        return;
+      }
+
+      /* EVERY MEASURED CELL IS FILLED AND LABELLED, discarded or not.
+       *
+       * An earlier revision drew a discarded cell as a bare hatch with a
+       * dash where its number should be -- and on the reference grid
+       * that blanked sixteen of twenty-five cells, which erased the very
+       * shape the surface exists to show. The point WAS measured: the
+       * objective set it aside for lack of evidence, and "we did not
+       * score this" is not "we did not measure this".
+       *
+       * So the fill carries the measured result and a SECOND, separate
+       * encoding carries the exclusion: a hatch overlay and a dashed
+       * outline. Two facts, two marks, neither standing in for the
+       * other. */
+      var intensity = Math.min(1, Math.abs(cell.value) / limit);
+      F.svg("rect", {
+        x: x, y: y, width: w, height: h, rx: 3,
+        fill: cell.value < 0 ? "var(--red)" : "var(--blue)",
+        "fill-opacity": (0.14 + 0.8 * intensity).toFixed(3)
+      }, group);
+
+      if (cell.discarded) {
+        F.svg("rect", {
+          x: x, y: y, width: w, height: h, rx: 3,
+          fill: "url(#" + hostId + "-discard)",
+          "fill-opacity": 0.5
+        }, group);
+        F.svg("rect", {
+          x: x, y: y, width: w, height: h, rx: 3,
+          fill: "none",
+          stroke: "var(--ink-3)",
+          "stroke-width": 1.2,
+          "stroke-dasharray": "4 3"
+        }, group);
+      }
+
+      if (cell.selected) {
+        F.svg("rect", {
+          x: x - 1.5, y: y - 1.5, width: w + 3, height: h + 3, rx: 4,
+          fill: "none", stroke: "var(--good)", "stroke-width": 2.5
+        }, group);
+      }
+
+      /* THE VALUE SITS ON TOP OF ITS OWN FILL, so it needs a halo rather
+       * than a colour. A muted ink reads fine on a pale cell and
+       * disappears on a saturated one -- and the saturated cells are the
+       * extremes, which are exactly the numbers a reader is looking for.
+       * `paint-order: stroke` draws a panel-coloured outline behind the
+       * glyphs, so the same label is legible over every step of the
+       * scale in both themes without the fill having to be weakened. */
+      var caption = F.svg("text", {
+        x: x + w / 2,
+        y: y + h / 2 + 4,
+        class: "cell-value",
+        "text-anchor": "middle"
+      }, group);
+      caption.textContent = F.nf(cell.value, options.digits);
+
+      var hit = F.svg("rect", {
+        x: x, y: y, width: w, height: h, fill: "transparent"
+      }, group);
+      hit.style.cursor = "pointer";
+      hit.addEventListener("pointermove", function (event) {
+        var p = pointer(frameRef, event);
+        frameRef.tip.show(p.x + p.dx, y * p.scale + p.dy, cell.detail || cell.label || "");
+      });
+      hit.addEventListener("pointerleave", function () { frameRef.tip.hide(); });
+    });
+    return frameRef;
+  }
+
   return {
     frame: frame,
     pointer: pointer,
@@ -714,6 +1003,8 @@ var RTBCharts = (function () {
     underwater: underwater,
     histogram: histogram,
     matrix: matrix,
-    pointScatter: pointScatter
+    multiSeries: multiSeries,
+    pointScatter: pointScatter,
+    surfaceMatrix: surfaceMatrix
   };
 })();

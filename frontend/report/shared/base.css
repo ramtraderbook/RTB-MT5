@@ -440,6 +440,120 @@ figcaption {
   border: 1px solid var(--rule-strong);
 }
 
+/* A dashed swatch for the series drawn with a dashed stroke. IDENTITY IS
+ * NEVER COLOUR ALONE on this page: the two overlaid curves differ by hue
+ * AND by stroke pattern, so the pair survives a colour-vision difference,
+ * a greyscale print and a forced-colors mode. */
+.sw.dash {
+  height: 0;
+  border-top: 2px dashed currentColor;
+  border-radius: 0;
+}
+
+/* ---------- breadcrumbs ---------- */
+
+/* EVERY GENERATED PAGE CARRIES ONE. A report an operator cannot navigate
+ * away from is a loose file: they arrive from the index, read one run,
+ * and then have nothing but the browser's back button to relate it to
+ * the rest of the archive.
+ *
+ * The link is RELATIVE (`../index.html`), because the identical file is
+ * opened two ways -- from disk under the reports root, and over HTTP
+ * under rtb.api's own reports route -- and one relative path resolves
+ * correctly in both. An absolute one works in exactly one of them.
+ *
+ * NO ABSOLUTE URL MAY APPEAR IN THIS FILE, not even inside a comment.
+ * Every asset here is inlined verbatim into the generated document, and
+ * `test_the_page_makes_no_network_request` whitelists exactly one URL in
+ * the whole page so a real CDN reference cannot hide behind a plausible
+ * neighbour. An illustrative one in a comment is indistinguishable from
+ * a live one to that check, and weakening the check to allow it would
+ * cost the guarantee. */
+.crumbs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.55rem;
+  font-family: var(--f-data);
+  font-size: 12px;
+  color: var(--ink-3);
+  margin-bottom: var(--s2);
+}
+
+.crumbs a {
+  text-decoration: none;
+  border-bottom: 1px solid transparent;
+}
+
+.crumbs a:hover {
+  border-bottom-color: currentColor;
+}
+
+.crumbs .sep {
+  color: var(--rule-strong);
+}
+
+/* ---------- a card inside a panel ---------- */
+
+/* Used where one panel holds two parallel readings -- the comparison
+ * page's per-side sampling error. A nested panel rather than two loose
+ * stacks, so the eye can tell which numbers belong to which side without
+ * reading the headings. */
+.panel-inset {
+  background: var(--panel-2);
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  padding: var(--s2);
+}
+
+.panel-inset h3 {
+  font-family: var(--f-display);
+  font-size: 15px;
+  font-weight: 600;
+  margin-bottom: var(--s1);
+  color: var(--ink);
+}
+
+/* THE FACTS GRID INSIDE AN INSET IS NARROWER THAN THE VIEWPORT SAYS.
+ * `.facts` steps up to six columns at a 900px VIEWPORT, and an inset
+ * inside `.grid2` is about 460px wide at that viewport -- so the six
+ * columns were laid out in half the room and the last fact spilled out
+ * of the card entirely. A media query cannot see its container, so the
+ * override is a plain descendant rule, which outranks the query's own
+ * single-class selector regardless of source order. */
+.panel-inset .facts {
+  grid-template-columns: repeat(2, 1fr);
+  border-top: 0;
+  padding-top: 0;
+}
+
+/* A value printed ON a filled cell, legible over every step of the
+ * scale. The halo is a panel-coloured stroke painted BEHIND the glyphs;
+ * without it the extreme cells -- the ones a reader is hunting for --
+ * were the only illegible ones, because they carry the strongest fill. */
+.cell-value {
+  font-family: var(--f-data);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  fill: var(--ink);
+  stroke: var(--panel);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+  paint-order: stroke fill;
+}
+
+/* ---------- an uncapped scroller ---------- */
+
+/* `.scroll` caps its height at 560px, which is right for a trade list of
+ * several hundred rows and wrong for a fixed-length table. The
+ * comparison's metric table has exactly nineteen rows -- one per
+ * `PerformanceSummary` field -- and the cap hid the last four behind a
+ * scrollbar on a page whose whole claim is that it shows every field. */
+.scroll.nocap {
+  max-height: none;
+  overflow-y: visible;
+}
+
 /* ---------- tables ---------- */
 
 .scroll {

@@ -628,4 +628,155 @@
         .replace("{exits}", String(countExits()))
     );
   })();
+
+  /* ---------------- sampling error ---------------- */
+
+  /* ALWAYS RENDERED, never behind a flag. A report that leads with a hit
+   * rate and no sampling error presents an estimate as a measurement:
+   * 66,9 % over 130 trades and 66,9 % over 13 are the same number and
+   * completely different evidence. Every quantity here arrives already
+   * computed from `rtb.reporting.significance`; this only places it. */
+
+  (function () {
+    var G = D.significance;
+    var verdict = document.getElementById("sig-verdict");
+    var dot = document.getElementById("sig-dot");
+
+    if (!G.measurable || G.crosses_breakeven === null) {
+      verdict.className = "verdict warn";
+      dot.className = "dot w";
+      text("sig-flag", F.label("sig_flag_unavailable"));
+      text("sig-headline", F.label("sig_unavailable_headline"));
+      text("sig-body", F.label("sig_unavailable_body"));
+      document.getElementById("sig-facts").textContent = "";
+      text("sig-caveat", "");
+      return;
+    }
+
+    /* CROSSING IS THE WARNING, not the good case. An interval containing
+     * the breakeven rate means a strategy with no edge at all would
+     * produce this result with perfectly ordinary frequency. */
+    verdict.className = "verdict " + (G.crosses_breakeven ? "warn" : "good");
+    dot.className = "dot " + (G.crosses_breakeven ? "w" : "g");
+    text("sig-flag", F.label(G.crosses_breakeven ? "sig_flag_crosses" : "sig_flag_clear"));
+    text(
+      "sig-headline",
+      F.label(G.crosses_breakeven ? "sig_crosses_headline" : "sig_clear_headline")
+    );
+    text(
+      "sig-body",
+      F.label(G.crosses_breakeven ? "sig_crosses_body" : "sig_clear_body")
+        .replace("{breakeven}", F.pct(G.breakeven_win_rate_percent, 2))
+    );
+
+    F.facts(document.getElementById("sig-facts"), [
+      [F.label("sig_payoff"), F.nf(G.payoff_ratio, 3), F.label("sig_payoff_sub")],
+      [F.label("sig_breakeven"), F.pct(G.breakeven_win_rate_percent, 2),
+        F.label("sig_breakeven_sub")],
+      [F.label("sig_observed"), F.pct(G.observed_win_rate_percent, 2),
+        F.label("sig_observed_sub")
+          .replace("{wins}", F.intOr(G.win_count))
+          .replace("{total}", String(G.trade_count))],
+      [F.label("sig_margin"), F.sgn(G.margin_percentage_points, 2), F.label("sig_margin_sub")],
+      [F.label("sig_error"), F.nf(G.standard_error_percentage_points, 2),
+        F.label("sig_error_sub")],
+      [F.label("sig_margin_errors"), F.sgn(G.margin_in_standard_errors, 2),
+        F.label("sig_margin_errors_sub")],
+      [F.label("sig_interval"),
+        F.pct(G.confidence_low_percent, 1) + " · " + F.pct(G.confidence_high_percent, 1),
+        F.label("sig_interval_sub")
+          .replace("{low}", F.pct(G.confidence_low_percent, 1))
+          .replace("{high}", F.pct(G.confidence_high_percent, 1))]
+    ]);
+
+    var caveat = F.label("sig_independence_note");
+    if (G.normal_approximation_adequate === false) {
+      caveat = F.label("sig_approximation_thin") + " " + caveat;
+    }
+    text("sig-caveat", caveat);
+  })();
+
+  /* ---------------- costs ---------------- */
+
+  /* PRESENT ONLY WHEN A COST WAS DECLARED. The slippage is the operator's
+   * assumption about their own broker, not something this codebase can
+   * measure, so with none supplied the panel is absent rather than
+   * showing an adjustment against zero -- which would read as "costs
+   * change nothing". */
+
+  (function () {
+    var K = D.costs;
+    if (!K) return;
+    show("panel-costs");
+
+    var model = K.model;
+    text(
+      "costs-assumption",
+      F.label("cost_assumption")
+        .replace("{slippage}", F.nf(model.slippage_pips_per_side, 2))
+        .replace("{pip}", F.nf(model.pip_value_per_lot, 2))
+        .replace("{commission}", F.nf(model.commission_per_lot_per_order, 2))
+        .replace("{spread}", F.nf(model.declared_spread_pips, 2)) +
+        " " + F.label("cost_base_note")
+    );
+
+    F.kpis(document.getElementById("costs-kpis"), [
+      [F.label("cost_m_net"), F.sgn(K.adjusted_net_profit, 2),
+        F.label("cost_col_reported") + " " + F.sgn(K.reported_net_profit, 2),
+        F.tone(K.adjusted_net_profit)],
+      [F.label("cost_m_expectancy"), F.sgn(K.adjusted_expectancy, 3),
+        F.label("cost_col_reported") + " " + F.sgn(K.reported_expectancy, 3),
+        F.tone(K.adjusted_expectancy)],
+      [F.label("cost_m_per_trade"), F.nf(K.mean_cost_per_trade, 4),
+        F.label("cost_m_total") + " " + F.nf(K.total_cost, 2), ""],
+      [F.label("cost_m_flipped"), String(K.trades_flipped_to_loss),
+        F.label("cost_flipped_sub"), K.trades_flipped_to_loss ? "neg" : ""],
+      [K.expectancy_cost_share_percent === null
+        ? F.label("cost_m_expectancy")
+        : F.label("cost_share_headline").replace(
+          "{share}", F.pct(K.expectancy_cost_share_percent, 1)
+        ),
+        F.pct(K.expectancy_cost_share_percent, 1),
+        F.label("cost_share_body"), ""],
+      /* THREE STATES, NOT TWO. `survives` is null for a run with no
+       * trades, and a truthiness test collapsed that into the FAILURE
+       * headline with a red tone -- turning "there was nothing to
+       * measure" into "the costs killed it". Exactly the null-as-false
+       * substitution this package refuses everywhere else. */
+      [F.label(K.survives === null
+        ? "cost_unknown_headline"
+        : K.survives ? "cost_survives_headline" : "cost_fails_headline"),
+        F.sgn(K.adjusted_net_profit, 2),
+        F.label(K.survives === null ? "cost_unknown_sub" : "cost_m_net"),
+        K.survives === null ? "" : K.survives ? "pos" : "neg"]
+    ], 6);
+
+    F.table(
+      document.getElementById("tbl-costs"),
+      [
+        { label: F.label("cost_col_metric"), left: true },
+        { label: F.label("cost_col_reported") },
+        { label: F.label("cost_col_adjusted") }
+      ],
+      [
+        ["cost_m_net", "reported_net_profit", "adjusted_net_profit", 2],
+        ["cost_m_expectancy", "reported_expectancy", "adjusted_expectancy", 3],
+        ["cost_m_profit_factor", "reported_profit_factor", "adjusted_profit_factor", 3],
+        ["cost_m_win_rate", "reported_win_rate_percent", "adjusted_win_rate_percent", 2],
+        ["cost_m_payoff", "reported_payoff_ratio", "adjusted_payoff_ratio", 3],
+        ["cost_m_breakeven", "reported_breakeven_win_rate_percent",
+          "adjusted_breakeven_win_rate_percent", 2]
+      ].map(function (metric) {
+        return {
+          className: null,
+          tag: null,
+          cells: [
+            { text: F.label(metric[0]), className: "l" },
+            { text: F.nf(K[metric[1]], metric[3]) },
+            { text: F.nf(K[metric[2]], metric[3]), className: "ink" }
+          ]
+        };
+      })
+    );
+  })();
 })();

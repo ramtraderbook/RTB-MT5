@@ -28,6 +28,18 @@
   --blue: #2a78d6;
   --red: #e34948;
 
+  /* The SECOND categorical series hue, for the two-series overlays the
+   * comparison page draws. Paired with --blue and validated with the
+   * dataviz palette validator against BOTH surfaces: all six checks pass
+   * (CVD separation 26.1 protan / 25.5 tritan light, 26.3 / 26.0 dark;
+   * normal-vision 29.2 / 29.9). Blue-vs-orange is the canonical
+   * colour-vision-safe pair, which is why it beat the violet and teal
+   * candidates that were measured alongside it.
+   *
+   * NOT A STATUS COLOUR. --warn is #fab219 and is reserved for state;
+   * this is a series identity and never means "caution". */
+  --amber: #b8641c;
+
   --good: #0ca30c;
   --warn: #fab219;
   --crit: #d03b3b;
@@ -65,6 +77,7 @@
     --rule-strong: #394147;
     --blue: #3987e5;
     --red: #e66767;
+    --amber: #cf7d2c;
     --crit-wash: #241618;
     --warn-wash: #241f12;
     --good-wash: #13210f;
@@ -84,6 +97,7 @@
   --rule-strong: #394147;
   --blue: #3987e5;
   --red: #e66767;
+  --amber: #cf7d2c;
   --crit-wash: #241618;
   --warn-wash: #241f12;
   --good-wash: #13210f;
@@ -102,6 +116,7 @@
   --rule-strong: #c6ced4;
   --blue: #2a78d6;
   --red: #e34948;
+  --amber: #b8641c;
   --crit-wash: #fdf1f1;
   --warn-wash: #fdf7e8;
   --good-wash: #eef8ee;

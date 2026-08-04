@@ -35,8 +35,11 @@ from datetime import datetime
 
 from rtb.reporting.assets import load_page_assets
 from rtb.reporting.copy_es import COPY
+from rtb.reporting.costs import CostModel, adjust_for_costs
 from rtb.reporting.document import embed_json, escape_html, inject_assets
 from rtb.reporting.models import BacktestAnalysis
+from rtb.reporting.payloads import adjustment_payload, significance_payload
+from rtb.reporting.significance import significance_of
 
 __all__ = ["build_payload", "render_backtest_page"]
 
@@ -164,18 +167,45 @@ def _buckets(buckets) -> list[dict[str, object]]:
     ]
 
 
-def build_payload(analysis: BacktestAnalysis, generated_at: datetime) -> dict[str, object]:
+def build_payload(
+    analysis: BacktestAnalysis,
+    generated_at: datetime,
+    *,
+    cost_model: CostModel | None = None,
+) -> dict[str, object]:
     """The complete data block the page script reads.
 
     Exposed (rather than private) so a test can assert against the DATA
     without parsing HTML. A payload assertion that fails tells you which
     number is wrong; an HTML assertion that fails tells you the string
     changed.
+
+    `cost_model` is the operator's DECLARED trading cost, and it is
+    optional because it is an assumption rather than a measurement: with
+    none supplied -- or with one declaring no cost at all -- the `costs`
+    block is `null` and the panel is absent, which is the honest
+    rendering of "nobody declared one".
+
+    The MODEL ITSELF IS NOT EMITTED SEPARATELY. An earlier revision put
+    it in its own payload key that no page script ever read, which is the
+    same defect `GridSummary`'s removed `unselectable_detail` field was:
+    a field nothing consumes reads as data and is not. The declared
+    assumption travels inside the `costs` block, where it is rendered.
+
+    The SIGNIFICANCE block has no such switch -- every number it needs is
+    already in the analysis, so a report that omitted it would be
+    presenting an estimate as a measurement.
     """
     identity = analysis.identity
     return {
         "copy": COPY,
         "generated_at": generated_at.isoformat(sep=" ", timespec="seconds"),
+        "significance": significance_payload(significance_of(analysis)),
+        "costs": (
+            adjustment_payload(adjust_for_costs(analysis.trades, cost_model))
+            if cost_model is not None and not cost_model.is_free
+            else None
+        ),
         "identity": {
             "symbol": identity.symbol,
             "period": identity.period,
@@ -261,7 +291,12 @@ def _document_title(analysis: BacktestAnalysis) -> str:
     return " · ".join(parts) if parts else _label("page_title")
 
 
-def render_backtest_page(analysis: BacktestAnalysis, *, generated_at: datetime) -> str:
+def render_backtest_page(
+    analysis: BacktestAnalysis,
+    *,
+    generated_at: datetime,
+    cost_model: CostModel | None = None,
+) -> str:
     """The whole self-contained page, as a string.
 
     `generated_at` is REQUIRED and injected. There is no default and no
@@ -271,7 +306,7 @@ def render_backtest_page(analysis: BacktestAnalysis, *, generated_at: datetime) 
 
     """
     assets = load_page_assets(_PAGE)
-    payload = embed_json(build_payload(analysis, generated_at))
+    payload = embed_json(build_payload(analysis, generated_at, cost_model=cost_model))
     document = _SKELETON.format(
         title=escape_html(_document_title(analysis)),
         sec_metrics=escape_html(_label("sec_metrics")),
@@ -304,6 +339,13 @@ def render_backtest_page(analysis: BacktestAnalysis, *, generated_at: datetime) 
         foot_stage=escape_html(_label("foot_stage")),
         foot_generated=escape_html(_label("foot_generated")),
         foot_note=escape_html(_label("foot_note")),
+        crumb_aria=escape_html(_label("crumb_all_reports")),
+        crumb_all=escape_html(_label("crumb_all_reports")),
+        sec_significance=escape_html(_label("sec_significance")),
+        sec_significance_note=escape_html(_label("sec_significance_note")),
+        sec_costs=escape_html(_label("sec_costs")),
+        sec_costs_note=escape_html(_label("sec_costs_note")),
+        crumb_here=escape_html(_label("crumb_backtest")),
     )
     return inject_assets(document, css=assets.css, js=assets.js, payload=payload)
 
@@ -322,6 +364,12 @@ _SKELETON = """<!doctype html>
 </head>
 <body>
 <div class="wrap">
+
+  <nav class="crumbs" aria-label="{crumb_aria}">
+    <a href="../index.html">&#8592; {crumb_all}</a>
+    <span class="sep">/</span>
+    <span>{crumb_here}</span>
+  </nav>
 
   <header class="masthead">
     <div class="eyebrow" id="page-eyebrow"></div>
@@ -344,6 +392,33 @@ _SKELETON = """<!doctype html>
     <header><h3 id="metrics-h">{sec_metrics}</h3></header>
     <div class="kpis" id="kpis"></div>
     <p class="note tight">{sec_metrics_note}</p>
+  </section>
+
+  <section class="panel" id="panel-significance" aria-labelledby="significance-h">
+    <header>
+      <h2 id="significance-h">{sec_significance}</h2>
+      <p class="note">{sec_significance_note}</p>
+    </header>
+    <div class="verdict" id="sig-verdict">
+      <header>
+        <span class="flag"><span class="dot" id="sig-dot" aria-hidden="true"></span
+        ><span id="sig-flag"></span></span>
+        <h3 id="sig-headline"></h3>
+      </header>
+      <p class="note" id="sig-body"></p>
+    </div>
+    <div class="facts" id="sig-facts"></div>
+    <p class="note tight" id="sig-caveat"></p>
+  </section>
+
+  <section class="panel" id="panel-costs" aria-labelledby="costs-h" hidden>
+    <header>
+      <h2 id="costs-h">{sec_costs}</h2>
+      <p class="note">{sec_costs_note}</p>
+    </header>
+    <p class="note tight" id="costs-assumption"></p>
+    <div class="kpis" id="costs-kpis"></div>
+    <div class="scroll nocap"><table id="tbl-costs"></table></div>
   </section>
 
   <section class="panel" id="panel-equity" aria-labelledby="equity-h">

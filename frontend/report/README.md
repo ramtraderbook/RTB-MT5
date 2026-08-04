@@ -9,9 +9,9 @@ shell): those are two different frontends with two different runtimes.
 | Runtime | React 19 + Vite dev/build | none — plain CSS + ES5-compatible JS |
 | Served by | `npm run dev` / a built bundle | nothing; it is **inlined** into a static `.html` file |
 | Consumer | a browser talking to `rtb.api` | a single self-contained file on disk, opened with `file://` |
-| Tests | Vitest | Python golden-file tests, **plus** Vitest for `index/` |
+| Tests | Vitest | Python golden-file tests, **plus** Vitest for `index/` and `comparison/` |
 
-### Testing: the index page is EXECUTED, the rest are read
+### Testing: two pages are EXECUTED, the rest are read
 
 The pages here render into a document the Python side assembles, so for
 most of them a test can only assert that the renderer NAMES a field —
@@ -27,11 +27,21 @@ passed, because it does appear. **Naming a symbol is not running it.**
 
 `index/page.test.js` therefore runs `index/page.js` for real, under the
 jsdom environment `vite.config.ts` already configures, against the same
-`RTBFormat` global the generated document inlines. This page can be
-executed honestly because it needs no SVG layout, no chart geometry and
-no measured element sizes — `backtest/` and `grid/` do, which is why
-they are still read rather than run. Add a runtime test here for any
-page that acquires control flow a reader cannot verify by eye.
+`RTBFormat` global the generated document inlines.
+
+`comparison/page.test.js` does the same, and it earns the cost even
+though that page DOES draw charts. jsdom has no layout, so the SVG comes
+out with zero measured size — which turns out not to matter, because
+every geometry read in the chart kit happens inside a pointer handler and
+a test that moves no pointer never reaches one. What the test is actually
+for is the rule that page exists to enforce: a delta is coloured by its
+metric's DECLARED DIRECTION, never by its sign. That rule is one helper
+away from silently inverting, and a page painting a deepened drawdown
+green would render perfectly.
+
+`backtest/` and `grid/` are still read rather than run. Add a runtime
+test here for any page that acquires control flow a reader cannot verify
+by eye.
 
 ## Why the assets are files here instead of strings in Python
 
@@ -45,10 +55,11 @@ Three reasons, in order of weight:
    primitives and chart kit. Every page reuses them, so a colour or a bar
    chart is defined once. That is what makes the pages look like one
    product rather than five unrelated documents.
-3. **Room for the pages that are coming.** Optimization results,
-   sensitivity and robustness analysis, backtest-vs-paper-vs-live
-   comparison — each lands as a new folder next to `backtest/` and `grid/`,
-   reusing `shared/` unchanged.
+3. **Room for the pages that are coming.** `comparison/` was the first to
+   arrive that way, and it reused `shared/` unchanged except for two
+   additions it genuinely needed: a second categorical series hue and a
+   two-series overlay primitive. Robustness analysis and a
+   backtest-vs-paper-vs-live view land the same way.
 
 ## The constraint every page must respect
 
@@ -76,11 +87,30 @@ shared/
   charts.js    the chart kit. Exposes `RTBCharts`.
 backtest/
   page.js      the single-run backtest report.
+comparison/
+  page.js      two complete backtests side by side. Declares no winner.
+  page.test.js executed under jsdom; see above.
 grid/
   page.js      the aggregate report for a structure of backtests.
 index/
   page.js      the index of every generated report.
+  page.test.js executed under jsdom; see above.
 ```
+
+## Every page links back
+
+Each generated page opens with a `.crumbs` bar carrying a RELATIVE link
+to `../index.html`. Relative because the identical file is opened two
+ways — `file://<root>/<slug>/<name>.html` from disk and
+`http://host/reports/<slug>/<name>.html` through `rtb.api` — and that one
+path resolves correctly in both. An absolute path works in exactly one.
+
+The comparison page goes further and links to the two reports it
+compares. Those URLs are computed by `ReportWriter.emit_comparison()`,
+the only layer that knows where all three files landed, and are passed
+into the renderer as data so it stays a pure function of its arguments.
+A comparison whose rows an operator cannot drill into is a summary, and
+the question a delta raises is almost always "show me the trades".
 
 ## One look, and how to propose another
 
@@ -148,8 +178,26 @@ a `page.js`.
 
 The palette in `tokens.css` passes the `dataviz` skill's validator on all
 six checks in both light and dark. If you change a colour, re-run that
-validator — do not eyeball it. Chart rules that are not negotiable, because
-each one has already gone wrong here: one axis only (never a second scale),
-each bar's value in its **own right-hand column** (never at the bar's tip,
-where it collides with the category label), thin marks, recessive grid, and
-a legend only when there are two or more series.
+validator — do not eyeball it.
+
+`--amber` is the SECOND categorical series hue, added for the comparison
+page's two-curve overlay and validated as a pair with `--blue` against
+both surfaces: worst colour-vision separation ΔE 26, normal-vision 29.
+Blue-versus-orange is the canonical colour-vision-safe pair, which is why
+it beat the violet and teal candidates measured alongside it — both of
+those FAILED the adjacent-pair check against blue. It is **not** a status
+colour: `--warn` is `#fab219` and means caution; this means "series two".
+
+Chart rules that are not negotiable, because each one has already gone
+wrong here: one axis only (never a second scale — `multiSeries()` draws
+two curves on ONE shared scale, which is why it exists instead of a dual
+axis), each bar's value in its **own right-hand column** (never at the
+bar's tip, where it collides with the category label), thin marks,
+recessive grid, and a legend whenever there are two or more series —
+paired with a second, non-colour encoding, which for the overlay is a
+dashed stroke on the base series.
+
+A value printed ON a filled cell wears `.cell-value`, which paints a
+panel-coloured halo behind the glyphs. Without it the STRONGEST cells —
+the extremes, the ones a reader is hunting for — were the only
+illegible ones.
