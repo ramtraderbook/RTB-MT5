@@ -9,7 +9,29 @@ shell): those are two different frontends with two different runtimes.
 | Runtime | React 19 + Vite dev/build | none — plain CSS + ES5-compatible JS |
 | Served by | `npm run dev` / a built bundle | nothing; it is **inlined** into a static `.html` file |
 | Consumer | a browser talking to `rtb.api` | a single self-contained file on disk, opened with `file://` |
-| Tests | Vitest | the Python golden-file tests in `backend/tests` |
+| Tests | Vitest | Python golden-file tests, **plus** Vitest for `index/` |
+
+### Testing: the index page is EXECUTED, the rest are read
+
+The pages here render into a document the Python side assembles, so for
+most of them a test can only assert that the renderer NAMES a field —
+`backend/tests/test_reporting.py::TestThePageAndTheTerminalAgree` is the
+established shape, and it catches the class it was written for (a field
+counted on one surface and never drawn on the other).
+
+It does not catch a page that throws. On 2026-08-04 a `var` declared
+below the `render()` call that read it shipped an index that drew its
+heading, its report count and one group header and then stopped — while
+the source-text test asserting `"METRIC_KEYS.some"` appears in the file
+passed, because it does appear. **Naming a symbol is not running it.**
+
+`index/page.test.js` therefore runs `index/page.js` for real, under the
+jsdom environment `vite.config.ts` already configures, against the same
+`RTBFormat` global the generated document inlines. This page can be
+executed honestly because it needs no SVG layout, no chart geometry and
+no measured element sizes — `backtest/` and `grid/` do, which is why
+they are still read rather than run. Add a runtime test here for any
+page that acquires control flow a reader cannot verify by eye.
 
 ## Why the assets are files here instead of strings in Python
 

@@ -563,9 +563,22 @@ class TestTheScannersAgree:
 class TestThePageDrawsWhatThePayloadCarries:
     """A field carried and never rendered is the defect this repository
     already has a name for -- `TestThePageAndTheTerminalAgree` pins the
-    same class on the backtest page. These pages have no JS runner (see
-    `frontend/report/README.md`), so what can be asserted is that the
-    renderer NAMES the field at all; that catches the whole class.
+    same class on the backtest page. What is asserted here is that the
+    renderer NAMES the field at all, which catches that whole class
+    across the language boundary these two files sit either side of.
+
+    IT DOES NOT CATCH A PAGE THAT THROWS, and this class shipped one. A
+    `var` declared below the `render()` call that read it left the index
+    drawing its heading, its report count and one group header before
+    stopping dead -- while the source-text assertion for that very
+    symbol passed, because the symbol is right there in the file. Naming
+    a symbol is not running it.
+
+    `frontend/report/index/page.test.js` now EXECUTES the page under
+    jsdom and is the guard that catches that. These assertions stay
+    because they are the only ones that can see the Python payload and
+    the JavaScript renderer at once; they are a cross-language wiring
+    check, never evidence that the page runs.
     """
 
     def test_every_metric_field_is_read_by_the_page(self) -> None:

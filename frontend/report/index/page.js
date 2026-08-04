@@ -21,6 +21,26 @@
   var D = JSON.parse(document.getElementById("report-data").textContent);
   var F = RTBFormat;
 
+  /* DECLARED BEFORE THE FIRST RENDER, and that placement is the whole
+   * point. It began life next to `hasMetrics` at the bottom of this
+   * file, where a `function` declaration is hoisted whole but a `var`
+   * assignment is not -- so by the time `render()` ran, forty lines
+   * above it, `METRIC_KEYS` was `undefined` and `.some` threw. The page
+   * drew its heading, its report count and one group header, then
+   * stopped: a listing that reported "9 informes" and showed one
+   * candidate with no table.
+   *
+   * It shipped because the test for it asserted that the SOURCE TEXT
+   * contains "METRIC_KEYS.some". It does. Naming a symbol is not
+   * running it, and this is the one page in this directory whose JS a
+   * Vitest suite can actually execute -- so it now does. */
+  var METRIC_KEYS = [
+    "profit_factor",
+    "max_drawdown_percent",
+    "max_stagnation_days",
+    "trade_count"
+  ];
+
   F.applyCopy(D.copy);
 
   function text(id, value) {
@@ -224,13 +244,6 @@
    * reader drops corrupt keys individually, so a sidecar whose trade
    * count alone was unreadable still yields three real measurements, and
    * the narrow test hid all three. */
-  var METRIC_KEYS = [
-    "profit_factor",
-    "max_drawdown_percent",
-    "max_stagnation_days",
-    "trade_count"
-  ];
-
   function hasMetrics(report) {
     return METRIC_KEYS.some(function (key) {
       return report[key] !== null && report[key] !== undefined;
