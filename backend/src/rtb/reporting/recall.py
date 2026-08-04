@@ -31,17 +31,24 @@ quietly disagrees with the stored verdict is the exact defect two blind
 judges found in the live emitters -- and here it would be worse, because
 the row is the only record left of what the pipeline decided.
 
-WHAT THE CHECKS DO NOT COVER, stated rather than left to be discovered.
-Every stored AGGREGATE column is checked -- those are all the columns the
-two records carry. `grid_points_json` is not: it is joined to the metrics
-BY INDEX, and `build_sensitivity_result` validates the two lists' LENGTH
-without validating per-index correspondence, unlike its walk-forward
-sibling which checks the index and both dates. So a grid-point list whose
-`params` no longer line up with the metrics they describe renders the
-wrong PARAMETER VALUE on every degradation curve, and no aggregate
-depends on that value, so nothing notices. The verdict and every number
-scored against a threshold remain correct; the x-axis labels would not
-be. Nothing this codebase writes can produce that row.
+WHAT THE CHECKS COVER. Every stored aggregate is compared against its
+rebuilt twin. Not every column: `sensitivity_results` also carries
+`evaluation_from_utc`/`evaluation_to_utc`, which nothing here compares
+because nothing here renders them -- `_identity()` builds a
+`RunIdentity` with no window, so an evaluation span that disagreed with
+the points would not reach a page to be wrong on. The
+per-item lists are checked by the ENGINE's own builders, which refuse a
+pair that disagrees at any position: `build_walk_forward_result()` on
+index and both dates, `build_sensitivity_result()` on index, param_name
+and offset.
+
+That second one was added FOR this module. Until then it compared only
+the two tuples' lengths while its docstring promised they "MUST
+correspond point-for-point", and a mis-joined `grid_points_json` would
+have drawn every degradation curve against the wrong parameter values
+with every scored number on the page still correct -- the live path
+cannot produce such a row, but this module rebuilds the two tuples from
+two SEPARATE JSON columns, which is precisely how they could come apart.
 
 **THE THRESHOLDS COME FROM THE CAMPAIGN'S OWN PINNED CONFIG**, read as a
 MAPPING and never reconstructed into a config dataclass.

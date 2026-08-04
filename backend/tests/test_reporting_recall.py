@@ -26,6 +26,7 @@ import sqlite3
 import pytest
 
 from rtb.campaign.pipeline import generate_candidate
+from rtb.campaign.states import CandidateState
 from rtb.reporting.models import RunIdentity
 from rtb.reporting.recall import (
     MalformedRow,
@@ -36,17 +37,23 @@ from rtb.reporting.recall import (
     recall_walk_forward,
 )
 from rtb.storage import db
-from rtb.storage.campaigns import CampaignRepository, CampaignRobustnessConfigRepository
+from rtb.storage.campaigns import (
+    CampaignRepository,
+    CampaignRobustnessConfigRepository,
+    CandidateRepository,
+)
 from tests.recall_fixtures import (
     _LIMITS,
     _MONTE_CARLO_CONFIG,
     _MONTE_CARLO_RESULT,
     _SENSITIVITY_CONFIG,
     _USAGE,
+    _at_state,
     _insert_monte_carlo,
     _insert_sensitivity,
     _insert_walk_forward,
     _seed_campaign,
+    _seed_out_of_sample,
 )
 
 
@@ -394,3 +401,78 @@ class TestTheProfitMarkerComesFromTheOosBacktest:
         _insert_monte_carlo(conn, real_drawdown=150.0)
         view = recall_monte_carlo(conn, "cand-recall")
         assert view.profit.observed is None
+
+
+class TestAPositionallyInconsistentRowIsRefusedThroughRecall:
+    """The engine's grid checks, reached through the path they were
+    added for.
+
+    `build_sensitivity_result`'s positional and uniqueness checks live in
+    `rtb.sensitivity.models` and are pinned there. What is pinned HERE is
+    the boundary: that a persisted row tripping them surfaces as this
+    module's own `MalformedRow` -- which the CLI reports as a per-stage
+    REFUSED with exit 4 -- rather than as a `GridSpecError` escaping
+    every handler and aborting the whole run.
+
+    The live path cannot write such a row. This module rebuilds the two
+    lists from two SEPARATE JSON columns, which is how they could come
+    apart, and is why the checks were added.
+    """
+
+    def _row_with(self, conn, grid_points):
+        from rtb.storage.campaigns import SensitivityResultRepository
+
+        _insert_sensitivity(conn, baseline=100.0, neighbours=[80.0, 90.0])
+        # Write a SECOND campaign's row rather than editing this one:
+        # `sensitivity_results` is write-once and refuses UPDATE.
+        _seed_campaign(conn, campaign_id="camp-bad", candidate_id="cand-bad")
+        _seed_out_of_sample(conn, "camp-bad", "cand-bad")
+        _insert_walk_forward(
+            conn, nets=[40.0, 50.0, 60.0],
+            campaign_id="camp-bad", candidate_id="cand-bad",
+        )
+        _at_state(conn, CandidateState.WALK_FORWARD_PASSED, "cand-bad")
+        metrics = [
+            {"index": 0, "param_name": None, "offset": 0, "net_profit": 100.0,
+             "profit_factor": 1.3, "expected_payoff": 2.5, "total_trades": 40,
+             "max_drawdown": 180.0, "max_drawdown_percent": 1.8},
+            {"index": 1, "param_name": "period", "offset": -1, "net_profit": 80.0,
+             "profit_factor": 1.1, "expected_payoff": 2.0, "total_trades": 40,
+             "max_drawdown": 200.0, "max_drawdown_percent": 2.0},
+            {"index": 2, "param_name": "period", "offset": 1, "net_profit": 90.0,
+             "profit_factor": 1.2, "expected_payoff": 2.2, "total_trades": 40,
+             "max_drawdown": 190.0, "max_drawdown_percent": 1.9},
+        ]
+        SensitivityResultRepository(conn).insert(
+            candidate_id=CandidateRepository(conn).get("cand-bad").id,
+            base_params_json=json.dumps({"period": 14}),
+            grid_points_json=json.dumps(grid_points),
+            grid_metrics_json=json.dumps(metrics),
+            robust_point_fraction=1.0,
+            baseline_net_profit=100.0,
+            evaluation_from_utc="2020-01-01T00:00:00Z",
+            evaluation_to_utc="2021-01-01T00:00:00Z",
+            passed=True,
+            recorded_at_utc="2026-08-04T00:00:00Z",
+        )
+        conn.commit()
+
+    def test_a_mis_joined_grid_becomes_a_named_refusal(self, conn):
+        self._row_with(conn, [
+            {"index": 0, "param_name": None, "offset": 0, "params": {"period": 14}},
+            {"index": 2, "param_name": "period", "offset": 1, "params": {"period": 15}},
+            {"index": 1, "param_name": "period", "offset": -1, "params": {"period": 13}},
+        ])
+        with pytest.raises(MalformedRow, match="could not be read back"):
+            recall_sensitivity(conn, "cand-bad")
+
+    def test_a_repeated_index_becomes_a_named_refusal(self, conn):
+        """The shape that renders a wrong parameter value, and the one
+        the positional comparison alone cannot see."""
+        self._row_with(conn, [
+            {"index": 0, "param_name": None, "offset": 0, "params": {"period": 14}},
+            {"index": 1, "param_name": "period", "offset": -1, "params": {"period": 8}},
+            {"index": 1, "param_name": "period", "offset": 1, "params": {"period": 12}},
+        ])
+        with pytest.raises(MalformedRow, match="could not be read back"):
+            recall_sensitivity(conn, "cand-bad")
