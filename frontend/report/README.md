@@ -50,6 +50,42 @@ pins a colour scale that shipped WRONG in a screenshot — derived from the
 scored cells while filling every measured one — and the backtest test
 caught eight missing copy keys in its own fixture on the first run.
 
+The three robustness pages ship with their own, and they share
+`shared/robustness-fixture.js` — the skeleton head, the copy table and
+one `renderPage()`. Three copies of that skeleton would drift the moment
+one page gained a field, and a drifted fixture is a test that passes
+against a document the generator no longer emits. Each still owns the one
+rule its own page cannot be eyeballed for:
+
+| Page | The rule the test exists for |
+|---|---|
+| `walkforward/` | folds stay in WINDOW order, never sorted by result — time is the subject, and a table ranked by net destroys it |
+| `sensitivity/` | the degradation column's tone is INVERTED — a fall is positive, so the sign that paints every neighbouring column green has to be flipped for that one |
+| `montecarlo/` | the drawdown panel warns past **p90**, the rung `default_monte_carlo_criterion` actually refuses on — and the expectancy panel branches THREE ways, because an interval entirely below zero does not contain zero either |
+
+Note what the fixture is NOT: it does not parse the skeleton out of
+`rtb.reporting.html_robustness`. If the two drift, these fail with a
+null-node error, which is the correct outcome — the page would be equally
+broken in a browser.
+
+**The panels are checked against the gates, not trusted to restate them.**
+`backend/tests/test_reporting_gate_agreement.py` runs the REAL gate
+criterion the driver installs and the panel's own tally over the same
+result, and asserts they agree — on both sides of every boundary. It
+exists because all three panels shipped a wrong restatement in the first
+review round, each one rendering a green page for a candidate the
+pipeline had rejected. Correcting three thresholds would have left the
+same restatement, one round younger.
+
+Backend-side, `backend/tests/test_reporting_robustness_assembly.py` is the
+other half. Those three views read their inputs by `getattr`, and a
+namespace answers every attribute you ask it for — including the ones the
+real dataclass spells differently. So the assembly test builds the ACTUAL
+`WalkForwardResult` / `SensitivityResult` / `MonteCarloResult` and asserts
+on the fields only a real model can supply. It caught the one that
+matters: a perturbed parameter's value lives on `GridPoint.params`, one
+model away from the `GridPointResult` every other column comes from.
+
 ## Why the assets are files here instead of strings in Python
 
 Three reasons, in order of weight:
@@ -92,6 +128,12 @@ shared/
   base.css     layout primitives — masthead, panel, kpi, table, chart frame.
   format.js    es-AR number/date formatting. Exposes `RTBFormat`.
   charts.js    the chart kit. Exposes `RTBCharts`.
+  criteria.js  the pass/fail criteria table shared by the three
+               robustness pages. Exposes `RTBCriteria`.
+  robustness-fixture.js
+               test-only: the skeleton, copy table and `renderPage()`
+               the three robustness page tests share. NOT a `.test.js`,
+               so Vitest does not try to run it.
 backtest/
   page.js      the single-run backtest report.
 comparison/
@@ -102,7 +144,36 @@ grid/
 index/
   page.js      the index of every generated report.
   page.test.js executed under jsdom; see above.
+walkforward/
+  page.js      folds on a real time axis, plus the concentration fold.
+  page.test.js executed under jsdom; see above.
+sensitivity/
+  page.js      one degradation curve per swept parameter.
+  page.test.js executed under jsdom; see above.
+montecarlo/
+  page.js      the percentile ladders and the expectancy interval.
+  page.test.js executed under jsdom; see above.
 ```
+
+### The three robustness pages, and one thing they deliberately do not draw
+
+`walkforward/`, `sensitivity/` and `montecarlo/` cover the stages after
+`OUT_OF_SAMPLE_PASSED`. They replaced the generic aggregate `grid/` page
+for the first two: that page draws a structure of backtests as an
+undifferentiated point cloud, and neither stage's reading survives it — a
+fold's subject is TIME, a perturbation's is DISTANCE FROM THE CENTRE.
+
+The Monte Carlo page draws no equity cone and no outcome histogram, and
+that is a limit of the data rather than an omission. `MonteCarloResult`
+carries PERCENTILES ONLY — `dd_p50/p80/p90/p95`, `profit_p10/p50/p90`,
+the streak rungs — never the simulation matrix. A cone drawn from four
+numbers would be an interpolation presented as a measurement, on the
+surface strategies are judged from. The page states the limit instead.
+
+For the same reason `observed_percentile_label` is a LABEL, not a
+percentile: with four rungs, a real drawdown of 215.10 against
+`p90 = 208` and `p95 = 241` is reported as "past p90", never as a
+computed 92nd percentile.
 
 ## Every page links back
 

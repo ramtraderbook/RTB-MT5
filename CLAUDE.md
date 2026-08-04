@@ -960,10 +960,25 @@ callback whose exceptions are caught — `OptimizationPointResult` was NOT
 widened, because it feeds the optimization gate's exact-equality evidence
 guard and a presentation concern has no business inside a verdict. A
 structure that does not supply the detail drops those columns entirely
-rather than drawing them full of dashes — today that means walk-forward
-and sensitivity, whose builders do not map it even though `FoldResult`
-and `GridPointResult` do carry `expected_payoff`. That gap is recorded in
-`docs/ROADMAP.md`, not closed here.
+rather than drawing them full of dashes.
+
+**Walk-forward and sensitivity no longer emit that aggregate page at
+all** — they have their own, below — so the optimization grid is now the
+aggregate page's only producer. `grid_from_walk_forward` and
+`grid_from_sensitivity` have NO production caller at all now: `python -m
+rtb.reporting grid` reaches only `grid_from_optimization`, because its
+`--result` takes an `OptimizationResult.to_json()` payload. They are kept
+and tested for an in-process caller holding one of those results. Do not
+restore the claim that the CLI reaches them — it does not, and this
+paragraph said it did for one review round.
+
+The column-dropping case is still very much REACHABLE, and a draft of
+this paragraph claimed otherwise — a correction that overshot into a
+second false statement. Both `python -m rtb.reporting grid` and the
+driver's `_emit_unselectable_grid()` build a `GridSummary` with no
+per-point summary, so `has_detail` is `False` and the columns drop. Only
+`run_optimization(on_point_report=…)` fills them.
+
 `run_research_pipeline()`,
 `make_real_smoke_fn()` and `make_real_diagnostic_fn()` take the same
 optional `report_sink=`. Every one of them defaults to `None` and is a
@@ -974,6 +989,87 @@ Pass the diagnostic log whenever you have one. It is what enables the
 decision-vs-trade cross-check and the rejected-order appendix — the two
 analyses that found the `[Market closed]` / disarmed-exit defect. Absent,
 both sections say so explicitly rather than being omitted.
+
+### The three robustness stages have their own pages
+
+`WALK_FORWARD_PASSED`, `SENSITIVITY_PASSED` and `MONTE_CARLO_PASSED` each
+emit a dedicated page (`emit_walk_forward` / `emit_sensitivity` /
+`emit_monte_carlo` on the sink, built by `rtb.reporting.robustness`'s
+three `*_view()` functions, rendered by `html_robustness`). The driver
+calls them through `_emit_robustness_page()`, BEFORE the gate, like every
+other emission point — so a gate that raises still leaves the operator
+the measurement behind its verdict.
+
+They REPLACED the generic aggregate grid page for the first two rather
+than joining it. That page draws a structure of backtests as an
+undifferentiated point cloud, and neither reading survives it: a fold's
+subject is TIME, a perturbation's is DISTANCE FROM THE CENTRE. Emitting
+both would also put two rows on the index for one measurement.
+
+The spine is `rtb.reporting.criteria.Criterion`, and the one thing to
+know about it is that **`margin` is DIRECTION-AWARE: positive always
+means CLEARED, for `at_least` and `at_most` alike.** A plain subtraction
+renders a breached ceiling as the most comfortable row on the page, and a
+reader scanning a column of margins acts on it. `passed` is three-way —
+`True` / `False` / `None` — and `None` is not `False`: a criterion the
+INSTALLED GATE does not evaluate still shows its measurement rather than
+being scored against a fabricated zero.
+
+Read that phrasing precisely, because "the campaign declared no
+threshold" is the weaker claim it replaced and two of these rows falsify
+it. The ruin ceiling and the neighbour-degradation band ARE declared in
+the campaign's config; they carry `threshold=None` because the criterion
+the driver installs never reads them — the ruin ceiling is opt-in and the
+driver does not opt in, and the degradation band scores what FRACTION of
+points stay inside it, never the worst point alone. Scoring either one
+failed the panel on a stage the pipeline passed, which is the same defect
+as the omissions below, pointing the other way.
+
+**`strict` exists for the two comparisons that EXCLUDE their boundary.**
+`total_net_profit > 0` and `baseline_net_profit > 0` are fixed terms no
+campaign can configure away, so a run netting exactly 0.00 is rejected
+and a panel drawing that line inclusively would print `cumple` beside a
+rejection.
+
+**And the whole restatement is CHECKED, not trusted.**
+`backend/tests/test_reporting_gate_agreement.py` runs the real criterion
+the driver installs and the panel's own tally over the same result and
+asserts they agree, on both sides of every boundary. It exists because
+all three panels shipped a wrong restatement: walk-forward omitted
+`total_net_profit > 0`, sensitivity omitted `baseline_net_profit > 0`,
+and Monte Carlo compared the real drawdown to `dd_p95` while
+`default_monte_carlo_criterion` uses `dd_p90` — each rendering a green
+page for a candidate the pipeline had rejected. The Monte Carlo page's
+own panel is checked separately (`drawdown_verdict`), because that page
+does not use the tally and disagreed with the gate on the p90 boundary
+after the first correction.
+
+**No metric sidecar is written for these three**, so their index rows
+show dashes in the metric columns. Note the boundary precisely, because
+the neighbouring case goes the OTHER way: an optimization grid DOES write
+one now, from its selected point, since that point is a real measured
+backtest and it is what advances to the next stage. A robustness stage
+has no such point — five folds, a sweep, a distribution — so it lands
+with the grid that selected NOTHING, which is the case that still writes
+none. Dashes here are the honest reading: the report exists, and it is
+not the kind of report those columns describe.
+
+**The Monte Carlo page draws no equity cone and no outcome histogram.**
+`MonteCarloResult` carries PERCENTILES ONLY (`dd_p50/p80/p90/p95`,
+`profit_p10/p50/p90`, the streak rungs) and never the simulation matrix,
+so a cone would be an interpolation presented as a measurement. For the
+same reason `observed_percentile_label` is a LABEL, not a percentile: a
+real drawdown of 215.10 against `p90 = 208` and `p95 = 241` is reported
+as "past p90", never as a computed 92nd percentile. The page states the
+limit rather than filling it in.
+
+`SCORING_KINDS` exists for the sibling error. `GridSurface`'s
+`selectable_count` / `discarded_count` count points whose `score is
+None`, which means "the objective rejected it" for an optimization grid
+and means nothing at all for a walk-forward set — a healthy five-fold run
+read "0 seleccionables / Descartados: 5". Those counts are now `None` for
+a non-scoring kind, never `0`: a not-applicable count rendered as zero is
+a false statement.
 
 **The cross-check now runs from the MCP surface too, and the reason it
 did not is worth carrying because the recorded reason was WRONG.** It was
