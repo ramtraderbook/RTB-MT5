@@ -99,6 +99,7 @@ server-side, by the two scanners, and nowhere else.
 
 METRIC_FIELDS = (
     "profit_factor",
+    "return_to_max_drawdown",
     "max_drawdown_percent",
     "max_stagnation_days",
     "trade_count",

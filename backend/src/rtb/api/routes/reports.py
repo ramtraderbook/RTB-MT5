@@ -73,7 +73,7 @@ from fastapi.responses import FileResponse, Response
 
 from rtb.api.deps import get_settings
 from rtb.api.models import ReportResponse
-from rtb.reports_root import parse_report_stem, read_report_metrics
+from rtb.reports_root import METRIC_FIELDS, parse_report_stem, read_report_metrics
 
 router = APIRouter()
 
@@ -146,10 +146,13 @@ def list_reports(settings: object = Depends(get_settings)) -> list[ReportRespons
                     generated_at=generated_at,
                     size_bytes=size,
                     url=f"/reports/{directory.name}/{report.name}",
-                    profit_factor=metrics.get("profit_factor"),
-                    max_drawdown_percent=metrics.get("max_drawdown_percent"),
-                    max_stagnation_days=metrics.get("max_stagnation_days"),
-                    trade_count=metrics.get("trade_count"),
+                    # Expanded from `METRIC_FIELDS` rather than re-listed:
+                    # one tuple defines what a sidecar carries, and both
+                    # this route and the generated index build their rows
+                    # from it. Re-listing the names made adding a metric a
+                    # multi-file edit that failed SILENTLY -- a forgotten
+                    # file just stopped carrying the value.
+                    **{field: metrics.get(field) for field in METRIC_FIELDS},
                 )
             )
     # Newest first WITHIN a candidate. Sorted on the PARSED stamp rather

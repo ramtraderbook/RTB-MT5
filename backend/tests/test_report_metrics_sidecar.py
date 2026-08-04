@@ -310,11 +310,13 @@ class TestTheWriterEmitsWhatItMeasured:
         payload = json.loads(
             metrics_path_for(outcome.page_path).read_text(encoding="utf-8")
         )
+        # Derived from `METRIC_FIELDS` rather than re-listed, so adding a
+        # metric extends this assertion instead of leaving it silently
+        # checking a subset. The field names are identical on both sides
+        # by design -- that is what makes `getattr` the right tool here
+        # and not a shortcut.
         assert payload == {
-            "profit_factor": expected.profit_factor,
-            "max_drawdown_percent": expected.max_drawdown_percent,
-            "max_stagnation_days": expected.max_stagnation_days,
-            "trade_count": expected.trade_count,
+            field: getattr(expected, field) for field in METRIC_FIELDS
         }
 
     def test_the_arithmetic_is_verifiable_by_hand(self, tmp_path: Path) -> None:

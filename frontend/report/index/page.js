@@ -36,6 +36,7 @@
    * Vitest suite can actually execute -- so it now does. */
   var METRIC_KEYS = [
     "profit_factor",
+    "return_to_max_drawdown",
     "max_drawdown_percent",
     "max_stagnation_days",
     "trade_count"
@@ -171,6 +172,7 @@
       ];
       if (withMetrics) {
         columns.push({ label: F.label("index_col_profit_factor") });
+        columns.push({ label: F.label("index_col_return_dd") });
         columns.push({ label: F.label("index_col_drawdown") });
         columns.push({ label: F.label("index_col_stagnation") });
         columns.push({ label: F.label("index_col_trades") });
@@ -190,6 +192,7 @@
           ];
           if (withMetrics) {
             cells.push({ text: F.nf(report.profit_factor, 2) });
+            cells.push({ text: F.nf(report.return_to_max_drawdown, 2) });
             cells.push({ text: F.nf(report.max_drawdown_percent, 2) });
             cells.push({ text: F.nf(report.max_stagnation_days, 1) });
             cells.push({ text: F.nf(report.trade_count, 0) });

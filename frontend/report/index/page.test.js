@@ -73,6 +73,7 @@ const COPY = {
   index_col_open: "Abrir",
   index_open: "ver informe",
   index_col_profit_factor: "F. ganancia",
+  index_col_return_dd: "RR/DD máx",
   index_col_drawdown: "DD máx %",
   index_col_stagnation: "Estancam.",
   index_col_trades: "Ops.",
@@ -88,6 +89,7 @@ function report(overrides = {}) {
     size_bytes: 128_000,
     url: "cand-001/in-sample-20260803-120000.html",
     profit_factor: null,
+    return_to_max_drawdown: null,
     max_drawdown_percent: null,
     max_stagnation_days: null,
     trade_count: null,
@@ -129,6 +131,18 @@ function headsOf(panelIndex = 0) {
   return Array.from(panel.querySelectorAll("thead th")).map(
     (th) => th.textContent,
   );
+}
+
+/* A row's cells keyed by their own column heading.
+ *
+ * Positional slices were the first shape here and they were wrong: they
+ * made adding one metric column break three assertions that had nothing
+ * to do with it, and every fix was an off-by-one waiting to be made. A
+ * test should say "the profit-factor cell", not "index 2". */
+function cellsByHead(rowIndex = 0, panelIndex = 0) {
+  const heads = headsOf(panelIndex);
+  const row = rowsOf(panelIndex)[rowIndex];
+  return Object.fromEntries(heads.map((head, index) => [head, row[index]]));
 }
 
 beforeEach(() => {
@@ -182,6 +196,7 @@ describe("the metric columns", () => {
     renderPage([
       report({
         profit_factor: 0.6,
+        return_to_max_drawdown: 1.71,
         max_drawdown_percent: 0.35,
         max_stagnation_days: 2619.0,
         trade_count: 55,
@@ -191,6 +206,7 @@ describe("the metric columns", () => {
       "Etapa",
       "Generado",
       "F. ganancia",
+      "RR/DD máx",
       "DD máx %",
       "Estancam.",
       "Ops.",
@@ -200,7 +216,13 @@ describe("the metric columns", () => {
     // es-AR: comma decimal, POINT thousands separator. Pinned as the
     // locale actually renders it rather than as a naive reading would
     // guess -- `2.619,0` is four digits of stagnation, not 2.619 days.
-    expect(rowsOf()[0].slice(2, 6)).toEqual(["0,60", "0,35", "2.619,0", "55"]);
+    expect(cellsByHead()).toMatchObject({
+      "F. ganancia": "0,60",
+      "RR/DD máx": "1,71",
+      "DD máx %": "0,35",
+      "Estancam.": "2.619,0",
+      "Ops.": "55",
+    });
   });
 
   it("are omitted entirely when nothing in the group has any", () => {
@@ -224,7 +246,12 @@ describe("the metric columns", () => {
       }),
     ]);
     expect(headsOf()).toContain("F. ganancia");
-    expect(rowsOf()[0].slice(2, 6)).toEqual(["3,00", "0,40", "12,0", "—"]);
+    expect(cellsByHead()).toMatchObject({
+      "F. ganancia": "3,00",
+      "DD máx %": "0,40",
+      "Estancam.": "12,0",
+      "Ops.": "—",
+    });
   });
 
   it("draw a dash for a row without metrics beside one that has them", () => {
@@ -236,7 +263,13 @@ describe("the metric columns", () => {
       report({ stage: "in-sample", trade_count: 55, profit_factor: 0.6 }),
       report({ stage: "optimization", name: "optimization-20260803-110000.html" }),
     ]);
-    expect(rowsOf()[1].slice(2, 6)).toEqual(["—", "—", "—", "—"]);
+    expect(cellsByHead(1)).toMatchObject({
+      "F. ganancia": "—",
+      "RR/DD máx": "—",
+      "DD máx %": "—",
+      "Estancam.": "—",
+      "Ops.": "—",
+    });
   });
 });
 
@@ -256,7 +289,7 @@ describe("the open link", () => {
     );
     expect(anchor.textContent).toBe("ver informe");
     // The trade count is still where it belongs.
-    expect(rowsOf()[0][5]).toBe("55");
+    expect(cellsByHead()["Ops."]).toBe("55");
   });
 
   it("is left aligned like its own heading", () => {

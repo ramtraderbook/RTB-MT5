@@ -687,13 +687,34 @@ alphabetical listing of these identifiers is also a chronological one:
 `ls backend/var/reports`, a `GET /reports` response, a `SELECT` ordered
 by `campaign_id`. The rest of the id keeps the shape it already had.
 
-A CONVENTION, NOT A GATE, and the distinction is deliberate rather than
-an omission. `CampaignRepository.create()` accepts any non-empty string
-and nothing validates the shape, so a session honours this by choosing
-the name — there is no refusal to hit. Enforcing it would be an outage
-in the shape this project already has a name for: every campaign created
-before 2026-08-04 fails the pattern, and a rule that refuses identifiers
-already in the database buys nothing a naming habit does not.
+**ENFORCED, at `POST /campaigns`.** `rtb.campaign_naming` owns the rule;
+`CampaignCreateRequest` applies it, so the React form and every HTTP
+client are refused a campaign without the prefix, before any INSERT.
+`mint_campaign_id("eurusd-d1-rsi2-connors-001")` builds one for an
+in-process caller. The form prefills today's prefix.
+
+`CampaignRepository.create()` still accepts any non-empty string, and
+that asymmetry is deliberate rather than an omission: every campaign in
+every existing test names itself `camp-001`, and a refusal that fires on
+inputs already correct for their purpose is an outage, not a guard. The
+rule sits at the surface a human creates campaigns through.
+
+The module is a LEAF at `rtb/campaign_naming.py`, not `rtb/campaign/
+naming.py`, and that is measured rather than aesthetic —
+`rtb/campaign/__init__.py` eagerly re-exports the gates, which reach
+`rtb.tester`, so importing it from `rtb.api.models` broke the layering
+invariant in a real subprocess. Same failure and same remedy as
+`rtb.serialization` and `rtb.reports_root`.
+
+**The other two identifiers are NOT yet gated**, and saying so is the
+point. `design_id` (which names `backend/var/generation/<design_id>/`)
+and `candidate_id` are chosen at the `register_strategy_design` and
+`freeze_and_mint` MCP calls, and both still accept the old undated
+slug — so the generation folder listing is still alphabetical, which is
+to say arbitrary. Applying the same gate there is a change of its own
+size: 239 call sites across ten test files, on the safety-reviewed flow
+front. Until it lands, mint those ids with `mint_campaign_id`'s format
+by hand. Tracked in `docs/ROADMAP.md`.
 
 Two things to know, and the first is a limit on what the convention buys:
 

@@ -1959,6 +1959,30 @@ the HTTP probes kept only as evidence that they are wired.
 
 ## Standing follow-ups (all phases)
 
+- **`design_id` and `candidate_id` do not carry the sortable date prefix
+  that `campaign_id` now does.** `rtb.campaign_naming` gates
+  `POST /campaigns` (change `feat/rr-dd-column-and-campaign-id`,
+  2026-08-04), so campaigns sort chronologically wherever they are
+  listed. The other two identifiers are chosen at the
+  `register_strategy_design` and `freeze_and_mint` MCP calls and still
+  take the old undated slug, so `backend/var/generation/` lists
+  `meanrev-z-h1-001` (1 Aug) above `rtb-sma-cross-h1-001` (28 Jul) — the
+  disorder the prefix exists to remove.
+
+  Not folded into that change because of its SIZE, measured rather than
+  guessed: 239 calls to those two tools across ten test files, on the
+  safety-reviewed RTB-Flow front. The seam is the same one the campaign
+  gate uses — enforce at the MCP tool surface (the production authoring
+  path under Model A), leave `rtb.flow.*` permissive exactly as
+  `CampaignRepository.create()` stays permissive, so only tests driving
+  the real tool surface move. Note `_DESIGN_ID_PATTERN` already exists,
+  duplicated in three modules by this codebase's stated per-module
+  convention; the date prefix layers on top of it rather than replacing
+  it, because that pattern is also a path-containment check.
+
+  Designs already on disk keep their names: `strategy_designs.design_id`
+  is write-once and the workspace directory is named after it.
+
 - **A non-ASCII identifier produces a report that is listed and then
   404s.** `RunIdentity.slug` sanitises with `character.isalnum()`, which
   is UNICODE-AWARE: it rewrites punctuation to `-` but passes `ñ`, `é`

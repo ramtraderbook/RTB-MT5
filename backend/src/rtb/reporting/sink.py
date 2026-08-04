@@ -349,6 +349,7 @@ class ReportWriter:
         try:
             payload = {
                 "profit_factor": _finite(summary.profit_factor),
+                "return_to_max_drawdown": _finite(summary.return_to_max_drawdown),
                 "max_drawdown_percent": _finite(summary.max_drawdown_percent),
                 "max_stagnation_days": _finite(summary.max_stagnation_days),
                 "trade_count": summary.trade_count,

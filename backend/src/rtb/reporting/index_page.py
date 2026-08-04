@@ -31,6 +31,7 @@ from datetime import datetime
 from rtb.reporting.assets import load_page_assets
 from rtb.reporting.copy_es import COPY
 from rtb.reporting.document import embed_json, escape_html, inject_assets
+from rtb.reports_root import METRIC_FIELDS
 
 __all__ = ["ReportEntry", "render_index_page"]
 
@@ -102,18 +103,21 @@ def _row(entry: ReportEntry) -> dict[str, object]:
     whole sidecar and wrongly for a partial one.
     """
     metrics = entry.metrics or {}
-    return {
+    row: dict[str, object] = {
         "slug": entry.slug,
         "name": entry.name,
         "stage": entry.stage,
         "generated_at": entry.generated_at,
         "size_bytes": entry.size_bytes,
         "url": entry.url,
-        "profit_factor": metrics.get("profit_factor"),
-        "max_drawdown_percent": metrics.get("max_drawdown_percent"),
-        "max_stagnation_days": metrics.get("max_stagnation_days"),
-        "trade_count": metrics.get("trade_count"),
     }
+    # DERIVED FROM `METRIC_FIELDS`, never re-listed. Spelling the four --
+    # now five -- names again here made adding one a three-file edit with
+    # nothing failing if a file was missed: the row would simply stop
+    # carrying it and the column would render empty. The reader, this
+    # payload and `ReportResponse` now all trace to one tuple.
+    row.update({field: metrics.get(field) for field in METRIC_FIELDS})
+    return row
 
 
 def render_index_page(

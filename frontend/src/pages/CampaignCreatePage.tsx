@@ -29,8 +29,28 @@ import { KeyValueTable } from "../components/KeyValueTable";
  * that already fails closed. This mirrors the audit form's rule (spec
  * `frontend-shell`, "Audit-trigger form invokes the validated endpoint
  * only"). */
+/** Today as `YYYYMMDD-`, the prefix a campaign id must start with.
+ *
+ * A DEFAULT VALUE, not a validation. This page deliberately does not
+ * re-state server rules (see the note above), and prefilling breaks none
+ * of that: the server still decides, and an operator who clears or edits
+ * the prefix gets the server's refusal rather than a second opinion from
+ * here. What it removes is the need to remember the format and to look
+ * up today's date, which is the whole reason ids went unprefixed.
+ *
+ * Local date, not UTC: it stamps when the OPERATOR created the campaign,
+ * and `toISOString()` would show them yesterday for an evening session
+ * west of Greenwich. The campaign's own windows carry UTC and are a
+ * different thing entirely. */
+function todayPrefix(): string {
+  const now = new Date();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${now.getFullYear()}${month}${day}-`;
+}
+
 export function CampaignCreatePage() {
-  const [campaignId, setCampaignId] = useState("");
+  const [campaignId, setCampaignId] = useState(todayPrefix);
   const [trainStart, setTrainStart] = useState("");
   const [trainEnd, setTrainEnd] = useState("");
   const [validationStart, setValidationStart] = useState("");
@@ -118,6 +138,16 @@ export function CampaignCreatePage() {
           Campaign ID
           <input value={campaignId} onChange={(event) => setCampaignId(event.target.value)} />
         </label>
+        {/* OUTSIDE the label, deliberately. A `<small>` nested inside it
+            becomes part of the field's accessible name, so the control
+            stops answering to "Campaign ID" — for a screen reader and,
+            identically, for `getByLabelText`. Ten tests said so. */}
+        <small>
+          <code>YYYYMMDD-name</code>, lowercase ASCII letters, digits and hyphens — for
+          example <code>20260804-eurusd-d1-rsi2-connors-001</code>. The date prefix is what
+          makes campaigns sort chronologically wherever they are listed. The id is
+          write-once: a badly-named campaign is replaced, not renamed.
+        </small>
         <label>
           Train start (UTC)
           <input value={trainStart} onChange={(event) => setTrainStart(event.target.value)} />

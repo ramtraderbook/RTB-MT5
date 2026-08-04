@@ -75,7 +75,12 @@ _ROBUSTNESS_CONFIG = {
 }
 
 _BODY = {
-    "campaign_id": "camp_api_001",
+    # `<YYYYMMDD>-<name>`, because `CampaignCreateRequest` now enforces it
+    # (`rtb.campaign_naming`). It used to read `camp_api_001`, which the
+    # gate refuses: the API's contract moved and this body tracks it.
+    # `CampaignRepository.create()` still accepts the old shape, so every
+    # test that goes straight to the repository is untouched.
+    "campaign_id": "20260804-camp-api-001",
     "spec": {"strategy": "dual_ma"},
     "limits": _LIMITS,
     "train_start_utc": "2020-01-01T00:00:00Z",
@@ -86,6 +91,12 @@ _BODY = {
     "oos_end_utc": "2022-01-01T00:00:00Z",
     "robustness_config": _ROBUSTNESS_CONFIG,
 }
+
+# Read back OFF the body rather than re-typed at each assertion. The
+# id was spelled out in seven places, so the creation-gate change
+# broke five tests that had nothing to do with it -- and would have
+# again on the next rename.
+_CAMPAIGN_ID = _BODY["campaign_id"]
 
 
 # The FOUR fields `rtb.api.models` names as genuinely `| None`-accepting:
@@ -160,13 +171,13 @@ class TestCreateCampaignSuccess:
 
         assert response.status_code == 201, response.text
         payload = response.json()
-        assert payload["campaign_id"] == "camp_api_001"
+        assert payload["campaign_id"] == _CAMPAIGN_ID
         assert payload["spec"] == {"strategy": "dual_ma"}
         assert payload["state"] == "ACTIVE"
 
         conn = db.connect(db_path)
         try:
-            campaign = CampaignRepository(conn).get("camp_api_001")
+            campaign = CampaignRepository(conn).get(_CAMPAIGN_ID)
             record = CampaignRobustnessConfigRepository(conn).get(campaign.id)
         finally:
             conn.close()
@@ -220,7 +231,7 @@ class TestCreateCampaignSuccess:
 
         conn = db.connect(db_path)
         try:
-            campaign = CampaignRepository(conn).get("camp_api_001")
+            campaign = CampaignRepository(conn).get(_CAMPAIGN_ID)
             record = CampaignRobustnessConfigRepository(conn).get(campaign.id)
         finally:
             conn.close()
@@ -235,7 +246,7 @@ class TestCreateCampaignSuccess:
         `GET /campaigns/{id}` already returns, not a parallel model."""
         created = client.post("/campaigns", json=_body()).json()
 
-        fetched = client.get("/campaigns/camp_api_001")
+        fetched = client.get(f"/campaigns/{_CAMPAIGN_ID}")
         assert fetched.status_code == 200
         assert fetched.json() == created
 
@@ -307,7 +318,7 @@ class TestDeclaredConfigCanonicalizesLikeTheDriversOwn:
 
         conn = db.connect(db_path)
         try:
-            campaign = CampaignRepository(conn).get("camp_api_001")
+            campaign = CampaignRepository(conn).get(_CAMPAIGN_ID)
             record = CampaignRobustnessConfigRepository(conn).get(campaign.id)
         finally:
             conn.close()
@@ -622,7 +633,7 @@ class TestInvalidInputIsRefusedFailClosed:
         conn = db.connect(db_path)
         try:
             assert conn.execute("SELECT COUNT(*) FROM campaigns").fetchone()[0] == 1
-            campaign = CampaignRepository(conn).get("camp_api_001")
+            campaign = CampaignRepository(conn).get(_CAMPAIGN_ID)
             assert json.loads(campaign.spec_json) == {"strategy": "dual_ma"}
             assert (
                 conn.execute("SELECT COUNT(*) FROM campaign_robustness_configs").fetchone()[0] == 1

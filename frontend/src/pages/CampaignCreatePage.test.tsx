@@ -45,7 +45,25 @@ async function pasteInto(
   await user.paste(text);
 }
 
+/** Today as `YYYYMMDD-`, computed INDEPENDENTLY of the page.
+ *
+ * Deliberately not imported from `CampaignCreatePage`: a test that took
+ * the value from the code under test would agree with the page even if
+ * the page built the prefix wrongly — from a UTC date, say, which shows
+ * an evening session west of Greenwich tomorrow's stamp. Two
+ * implementations that must produce the same string is the point. */
+function todayPrefix(): string {
+  const now = new Date();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${now.getFullYear()}${month}${day}-`;
+}
+
 async function fillForm(user: ReturnType<typeof userEvent.setup>) {
+  // TYPED ONTO THE PREFILL, not into an empty box: the field opens
+  // carrying today's `YYYYMMDD-` so the operator supplies only the name
+  // part. Asserting the SUBMITTED id below therefore asserts the prefix
+  // reached the request, which is the whole point of prefilling.
   await user.type(screen.getByLabelText("Campaign ID"), "camp-1");
   await user.type(screen.getByLabelText("Train start (UTC)"), "2026-01-01T00:00:00Z");
   await user.type(screen.getByLabelText("Train end (UTC)"), "2026-02-01T00:00:00Z");
@@ -73,7 +91,7 @@ describe("CampaignCreatePage", () => {
 
     expect(globalThis.fetch).toHaveBeenCalledTimes(1);
     expect(submittedBody()).toEqual({
-      campaign_id: "camp-1",
+      campaign_id: `${todayPrefix()}camp-1`,
       spec: {},
       limits: JSON.parse(LIMITS_JSON),
       train_start_utc: "2026-01-01T00:00:00Z",

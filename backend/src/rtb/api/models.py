@@ -52,6 +52,7 @@ from pydantic import (
 )
 
 from rtb.audit.window import InvalidWindowBoundError, parse_canonical_utc
+from rtb.campaign_naming import validate_campaign_id
 from rtb.optimization.config import OptimizationAxis, OptimizationConfig
 from rtb.optimization.errors import OptimizationError
 from rtb.robustness.config import MonteCarloConfig
@@ -138,11 +139,13 @@ class ReportResponse(BaseModel):
     reports what could not be read as unknown rather than being hidden or
     guessed at.
 
-    The four metric fields come from the report's `.metrics.json`
-    sidecar, read through `rtb.reports_root` -- the same leaf this route
-    already takes the root path and the filename contract from, and for
-    the same reason: `rtb.api` may not import `rtb.reporting`, so a
-    second reader here would be a second contract.
+    The metric fields come from the report's `.metrics.json` sidecar,
+    read through `rtb.reports_root` -- the same leaf this route already
+    takes the root path and the filename contract from, and for the same
+    reason: `rtb.api` may not import `rtb.reporting`, so a second reader
+    here would be a second contract. They are declared here and expanded
+    from `METRIC_FIELDS` at the call site, so the tuple that says what a
+    sidecar carries is the one place a metric is added.
 
     They are `| None` for THREE distinguishable reasons, and the listing
     does not pretend to tell them apart: no sidecar (a report predating
@@ -155,10 +158,10 @@ class ReportResponse(BaseModel):
     sidecar was read. It does not. The reader drops unreadable keys ONE
     AT A TIME, so a sidecar can yield three good numbers with
     `trade_count` null; a client testing that one field would conclude
-    "no metrics" for a row this route is serving three measurements on,
+    "no metrics" for a row this route is serving real measurements on,
     which is the two-surfaces-disagree defect this project already pins
     elsewhere. A client wanting the same test the index page makes should
-    ask whether ANY of the four is non-null.
+    ask whether ANY metric field is non-null.
     """
 
     slug: str
@@ -168,6 +171,7 @@ class ReportResponse(BaseModel):
     size_bytes: int
     url: str
     profit_factor: float | None = None
+    return_to_max_drawdown: float | None = None
     max_drawdown_percent: float | None = None
     max_stagnation_days: float | None = None
     trade_count: int | None = None
@@ -834,6 +838,15 @@ class CampaignCreateRequest(BaseModel):
     model_config = _FORBID_EXTRA
 
     campaign_id: StrictStr
+    """`<YYYYMMDD>-<name>`, validated below.
+
+    The ONE creation surface that enforces the shape.
+    `CampaignRepository.create()` still accepts any non-empty string --
+    see `rtb.campaign.naming` for why refusing there would be an outage
+    rather than a guard -- so this is where a human-created campaign gets
+    a name that sorts chronologically.
+    """
+
     spec: dict[str, Any]
     limits: dict[str, _JsonNumber]
     train_start_utc: StrictStr
@@ -843,6 +856,16 @@ class CampaignCreateRequest(BaseModel):
     oos_start_utc: StrictStr
     oos_end_utc: StrictStr
     robustness_config: RobustnessConfigRequest
+
+    @field_validator("campaign_id")
+    @classmethod
+    def _validate_campaign_id_is_date_first(cls, value: str) -> str:
+        # Refused BEFORE any INSERT, like every other rule on this
+        # request. The id is write-once with no rename path anywhere in
+        # `rtb.storage`, so a badly-named campaign is recovered by
+        # creating a new one and by nothing else -- which makes the
+        # creation gate the only moment this can be caught at all.
+        return validate_campaign_id(value)
 
     @field_validator("spec")
     @classmethod
