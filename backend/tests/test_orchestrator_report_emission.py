@@ -97,12 +97,29 @@ backtest report -- the three `_emit_backtest_report()` call sites in
 Pinned as a set rather than a count so a stage that stops emitting is
 named by the failure rather than showing up as an off-by-one."""
 
-_GRID_REPORT_STAGES = ("optimization", "walk-forward", "sensitivity")
+_GRID_REPORT_STAGES = ("optimization",)
 """Every structure of backtests that emits ONE aggregate report -- the
 `_emit_grid_report()` call sites reached on the happy path. The
 optimization grid is the one this file's motivating defect also broke,
 because `_emit_optimization_grid()` builds its identity through the same
-`_report_identity()` helper."""
+`_report_identity()` helper.
+
+It used to also list walk-forward and sensitivity. Those two now emit
+their own dedicated pages instead (see `_ROBUSTNESS_REPORT_STAGES`): the
+aggregate page draws a structure of backtests as an undifferentiated
+point cloud, which is the wrong reading for a fold set ordered in TIME
+and for a sweep measured by DISTANCE FROM THE CENTRE. Emitting both would
+have put two rows on the index for one measurement."""
+
+_ROBUSTNESS_REPORT_STAGES = ("walk-forward", "sensitivity", "monte-carlo")
+"""Every stage emitting a dedicated robustness page -- the
+`_emit_robustness_page()` call sites, in driver order.
+
+Monte Carlo is the one worth noting: it emitted NOTHING before, so this
+file's guarantee ("every reporting stage really writes a page") did not
+previously extend to it. It runs through the same `_report_identity()`
+helper as the rest, so it is exposed to the same defect this module
+exists to pin."""
 
 
 def _make_campaign(conn: sqlite3.Connection, *, campaign_id: str) -> Campaign:
@@ -332,6 +349,7 @@ class TappedReportWriter:
         self._writer = ReportWriter(root=root, clock=_clock_factory())
         self.backtest_identities: list[object] = []
         self.grid_identities: list[object] = []
+        self.robustness_identities: list[object] = []
 
     def emit_backtest(self, report, identity, **kwargs):
         self.backtest_identities.append(identity)
@@ -343,6 +361,24 @@ class TappedReportWriter:
 
     def emit_comparison(self, report, **kwargs):
         return self._writer.emit_comparison(report, **kwargs)
+
+    # THE THREE ROBUSTNESS EMITTERS. A method missing from this tap does
+    # NOT surface as an obvious failure: `_emit_robustness_page()` catches
+    # everything it raises, so the drive still reports APPROVED and the
+    # only trace is a log line -- the exact silence this whole module was
+    # written about. The stage assertion below is what turns that back
+    # into a test failure.
+    def emit_walk_forward(self, view):
+        self.robustness_identities.append(view.identity)
+        return self._writer.emit_walk_forward(view)
+
+    def emit_sensitivity(self, view):
+        self.robustness_identities.append(view.identity)
+        return self._writer.emit_sensitivity(view)
+
+    def emit_monte_carlo(self, view):
+        self.robustness_identities.append(view.identity)
+        return self._writer.emit_monte_carlo(view)
 
 
 def _pages_for(root: Path, *, slug: str, stage: str) -> list[Path]:
@@ -426,11 +462,17 @@ class TestEveryReportingStageWritesItsReport:
         assert [
             identity.stage for identity in sink.grid_identities
         ] == list(_GRID_REPORT_STAGES)
+        # ... and each robustness stage emitted its own dedicated page.
+        assert [
+            identity.stage for identity in sink.robustness_identities
+        ] == list(_ROBUSTNESS_REPORT_STAGES)
 
         # The identity is built from the REAL persisted rows. These four
         # fields are the ones the defect read off attributes that do not
         # exist; every emission carries them, backtest and grid alike.
-        for identity in sink.backtest_identities + sink.grid_identities:
+        for identity in (
+            sink.backtest_identities + sink.grid_identities + sink.robustness_identities
+        ):
             assert identity.campaign_id == "camp_report_emission"
             assert identity.candidate_id == "cand_report_emission"
             assert identity.code_sha256 == _CODE_SHA256
@@ -443,7 +485,9 @@ class TestEveryReportingStageWritesItsReport:
         # And the pages are really on disk, under the candidate's own
         # slug. This is the half a recording double cannot give: the
         # emission was not merely attempted, it rendered and was written.
-        for stage in _BACKTEST_REPORT_STAGES + _GRID_REPORT_STAGES:
+        for stage in (
+            _BACKTEST_REPORT_STAGES + _GRID_REPORT_STAGES + _ROBUSTNESS_REPORT_STAGES
+        ):
             pages = _pages_for(reports_root, slug="cand_report_emission", stage=stage)
             assert len(pages) == 1, f"no page written for stage {stage!r}"
             assert pages[0].read_text(encoding="utf-8").strip() != ""
