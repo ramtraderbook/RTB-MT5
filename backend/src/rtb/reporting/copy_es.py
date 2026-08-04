@@ -465,12 +465,32 @@ COPY: dict[str, object] = {
     "index_col_drawdown": "DD máx %",
     "index_col_stagnation": "Estancam.",
     "index_col_trades": "Ops.",
-    # Shown under the group heading when at least one run in it carries a
-    # sidecar, so the abbreviated column heads above stay short enough to
-    # keep the table readable on a laptop without becoming cryptic.
+    # The metric column heads are abbreviated so the table fits a laptop
+    # screen. Each abbreviation carries its OWN expansion, attached to its
+    # own `<th>` as a tooltip -- one string per column, next to the thing
+    # it explains.
+    #
+    # An earlier revision put all five in a single run-on line under every
+    # candidate heading. Nobody could tell it was a key: it sat where a
+    # description of the CANDIDATE belongs, nothing tied each phrase to a
+    # column, and it repeated identically on every group.
+    "index_col_profit_factor_full": "Factor de ganancia: bruto ganado / bruto perdido",
+    "index_col_return_dd_full": (
+        "Retorno sobre drawdown máximo: cuánto rindió por unidad de la peor caída"
+    ),
+    "index_col_drawdown_full": "Drawdown máximo, como porcentaje de la cuenta",
+    "index_col_stagnation_full": (
+        "Estancamiento: días sin un nuevo máximo de BALANCE (no de equity)"
+    ),
+    "index_col_trades_full": (
+        "Operaciones cerradas, no deals: un viaje de ida y vuelta son dos deals"
+    ),
+    # ONE line, ONCE, at the top of the page -- and only when some run on
+    # it actually carries metrics. It says where to find the expansions
+    # rather than being them; the tooltips are the expansions.
     "index_metric_legend": (
-        "Factor de ganancia · Retorno sobre drawdown máximo · Drawdown máximo % · "
-        "Estancamiento en días sin nuevo máximo de BALANCE · Operaciones (no deals)"
+        "Las columnas de métricas van abreviadas para que la tabla entre en "
+        "pantalla. Pasá el cursor por encima de cada cabecera para ver qué mide."
     ),
     # {url}
     "cli_web_link": "Informe web (con rtb.api levantado):",

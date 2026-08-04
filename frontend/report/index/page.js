@@ -25,21 +25,31 @@
    * point. It began life next to `hasMetrics` at the bottom of this
    * file, where a `function` declaration is hoisted whole but a `var`
    * assignment is not -- so by the time `render()` ran, forty lines
-   * above it, `METRIC_KEYS` was `undefined` and `.some` threw. The page
+   * above it, this list (then called `METRIC_KEYS`) was `undefined` and
+   * `.some` threw. The page
    * drew its heading, its report count and one group header, then
    * stopped: a listing that reported "9 informes" and showed one
    * candidate with no table.
    *
    * It shipped because the test for it asserted that the SOURCE TEXT
-   * contains "METRIC_KEYS.some". It does. Naming a symbol is not
-   * running it, and this is the one page in this directory whose JS a
-   * Vitest suite can actually execute -- so it now does. */
-  var METRIC_KEYS = [
-    "profit_factor",
-    "return_to_max_drawdown",
-    "max_drawdown_percent",
-    "max_stagnation_days",
-    "trade_count"
+   * contained "METRIC_KEYS.some". It did. Naming a symbol is not
+   * running it, and every page in this directory is now executed by one.
+   *
+   * ONE ROW PER METRIC COLUMN, and everything about that column comes
+   * from it: the payload field the presence check reads, the copy key
+   * for its abbreviated head, the copy key for the expansion attached to
+   * that head, and the decimals its cells carry. Those used to be three
+   * separate lists in three places with nothing forcing them to agree,
+   * so a sixth metric could arrive with a head and no expansion, or a
+   * cell and no head. Note the return ratio's copy key (`return_dd`) is
+   * deliberately shorter than its field (`return_to_max_drawdown`) --
+   * exactly the kind of mismatch a reader would "fix" into a bug. */
+  var METRIC_COLUMNS = [
+    { field: "profit_factor", copy: "profit_factor", digits: 2 },
+    { field: "return_to_max_drawdown", copy: "return_dd", digits: 2 },
+    { field: "max_drawdown_percent", copy: "drawdown", digits: 2 },
+    { field: "max_stagnation_days", copy: "stagnation", digits: 1 },
+    { field: "trade_count", copy: "trades", digits: 0 }
   ];
 
   F.applyCopy(D.copy);
@@ -107,6 +117,13 @@
     if (!reports.length) {
       var empty = F.html("p", "absent", host);
       empty.textContent = F.label("index_empty");
+      /* THE EARLY RETURN HAS TO DECIDE THE LEGEND TOO. This page renders
+       * TWICE -- once from the embedded snapshot, then again from a live
+       * `GET /reports` -- and a first render that showed the legend
+       * followed by a live refresh returning nothing left the page
+       * telling the reader to hover over column headers that no longer
+       * existed. Every exit path sets it; none inherits it. */
+      applyLegend(false);
       return;
     }
 
@@ -144,6 +161,12 @@
       return a < b ? -1 : a > b ? 1 : 0;
     });
 
+    /* Whether ANY group carries metrics, which is what decides the one
+     * page-level line. Accumulated across the loop rather than tested
+     * again afterwards: the per-group answer is already computed there,
+     * and a second pass would be a second rule that could disagree. */
+    var anyMetrics = false;
+
     order.forEach(function (slug) {
       var section = F.html("section", "panel", host);
       var header = F.html("header", null, section);
@@ -161,21 +184,24 @@
        * applicable"; the aggregate grid page already resolves the same
        * question the same way. */
       var withMetrics = groups[slug].some(hasMetrics);
-      if (withMetrics) {
-        var legend = F.html("p", "note tight", header);
-        legend.textContent = F.label("index_metric_legend");
-      }
+      if (withMetrics) anyMetrics = true;
 
       var columns = [
         { label: F.label("index_col_stage"), left: true },
         { label: F.label("index_col_generated"), left: true }
       ];
       if (withMetrics) {
-        columns.push({ label: F.label("index_col_profit_factor") });
-        columns.push({ label: F.label("index_col_return_dd") });
-        columns.push({ label: F.label("index_col_drawdown") });
-        columns.push({ label: F.label("index_col_stagnation") });
-        columns.push({ label: F.label("index_col_trades") });
+        /* EACH ABBREVIATION CARRIES ITS OWN EXPANSION, on the head it
+         * explains. The previous shape put all five in one run-on line
+         * under the candidate's name, where a reader looks for a
+         * description of the CANDIDATE -- so it read as noise, nothing
+         * tied a phrase to a column, and it repeated on every group. */
+        METRIC_COLUMNS.forEach(function (column) {
+          columns.push({
+            label: F.label("index_col_" + column.copy),
+            title: F.label("index_col_" + column.copy + "_full")
+          });
+        });
       }
       columns.push({ label: F.label("index_col_size") });
       columns.push({ label: F.label("index_col_open"), left: true });
@@ -191,11 +217,9 @@
             { text: report.generated_at || F.DASH, className: "l" }
           ];
           if (withMetrics) {
-            cells.push({ text: F.nf(report.profit_factor, 2) });
-            cells.push({ text: F.nf(report.return_to_max_drawdown, 2) });
-            cells.push({ text: F.nf(report.max_drawdown_percent, 2) });
-            cells.push({ text: F.nf(report.max_stagnation_days, 1) });
-            cells.push({ text: F.nf(report.trade_count, 0) });
+            METRIC_COLUMNS.forEach(function (column) {
+              cells.push({ text: F.nf(report[column.field], column.digits) });
+            });
           }
           cells.push({
             text: F.nf(report.size_bytes / 1024, 0) + " " + F.label("index_size_unit")
@@ -226,6 +250,23 @@
         anchor.setAttribute("rel", "noopener");
       });
     });
+
+    applyLegend(anyMetrics);
+  }
+
+  /* ONE LINE, ONCE, and only when some run on the page actually carries
+   * metrics. It points at the tooltips rather than repeating them: five
+   * phrases in a row under a candidate's name is what the operator could
+   * not identify as a key in the first place.
+   *
+   * A function rather than a block at the end of `render()`, because
+   * `render()` has two exits and the state must not survive from one
+   * call into the next. */
+  function applyLegend(anyMetrics) {
+    var legend = document.getElementById("metric-legend");
+    if (!legend) return;
+    legend.textContent = F.label("index_metric_legend");
+    legend.hidden = !anyMetrics;
   }
 
   /* The newest stamp in a group, or "" when none of its reports carry
@@ -248,8 +289,9 @@
    * count alone was unreadable still yields three real measurements, and
    * the narrow test hid all three. */
   function hasMetrics(report) {
-    return METRIC_KEYS.some(function (key) {
-      return report[key] !== null && report[key] !== undefined;
+    return METRIC_COLUMNS.some(function (column) {
+      var value = report[column.field];
+      return value !== null && value !== undefined;
     });
   }
 })();

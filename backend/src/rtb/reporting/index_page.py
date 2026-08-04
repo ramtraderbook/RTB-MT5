@@ -178,6 +178,7 @@ _SKELETON = """<!doctype html>
       <div id="index-count"></div>
       <div id="freshness" hidden></div>
     </div>
+    <p class="note tight" id="metric-legend" hidden></p>
   </header>
 
   <div id="index-body"></div>

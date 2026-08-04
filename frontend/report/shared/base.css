@@ -542,6 +542,25 @@ figcaption {
   paint-order: stroke fill;
 }
 
+/* ---------- an abbreviated column head ---------- */
+
+/* A TOOLTIP NOBODY KNOWS ABOUT IS NOT A TOOLTIP. The expansion lives in
+ * the head's `title`, which costs nothing, works with no server and is
+ * read out by assistive technology — but it is invisible until someone
+ * happens to hover, so the head has to say that it will answer. A dotted
+ * underline and a help cursor are the two conventions a reader already
+ * knows for exactly this.
+ *
+ * Applied only where an abbreviation genuinely needs expanding. A head
+ * that explains itself gets no marker: decorating every head trains the
+ * reader to ignore all of them, which is how the run-on legend this
+ * replaced became invisible. */
+.abbr {
+  text-decoration: underline dotted var(--rule-strong);
+  text-underline-offset: 3px;
+  cursor: help;
+}
+
 /* ---------- an uncapped scroller ---------- */
 
 /* `.scroll` caps its height at 560px, which is right for a trade list of

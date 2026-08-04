@@ -49,6 +49,7 @@ const SKELETON = `
         <div id="index-count"></div>
         <div id="freshness" hidden></div>
       </div>
+      <p class="note tight" id="metric-legend" hidden></p>
     </header>
     <div id="index-body"></div>
     <p class="foot"><code id="f-root"></code><code id="f-generated"></code></p>
@@ -77,7 +78,12 @@ const COPY = {
   index_col_drawdown: "DD máx %",
   index_col_stagnation: "Estancam.",
   index_col_trades: "Ops.",
-  index_metric_legend: "leyenda",
+  index_metric_legend: "Pasá el cursor por cada cabecera para ver qué mide.",
+  index_col_profit_factor_full: "Factor de ganancia: bruto ganado / bruto perdido",
+  index_col_return_dd_full: "Retorno sobre drawdown máximo",
+  index_col_drawdown_full: "Drawdown máximo, como porcentaje de la cuenta",
+  index_col_stagnation_full: "Estancamiento: días sin nuevo máximo de BALANCE",
+  index_col_trades_full: "Operaciones cerradas, no deals",
 };
 
 function report(overrides = {}) {
@@ -322,5 +328,159 @@ describe("group order", () => {
       document.querySelectorAll("#index-body .panel h2"),
     ).map((h) => h.textContent);
     expect(headings).toEqual(["stamped", "unstamped"]);
+  });
+});
+
+describe("the metric legend", () => {
+  /* It used to be five phrases in a run-on line under EVERY candidate
+   * heading. The operator highlighted it in a screenshot and asked what
+   * it was for, which is the reaction of someone who cannot tell it is a
+   * key: it sat where a description of the CANDIDATE belongs, nothing
+   * tied a phrase to a column, and it repeated on every group. */
+
+  function heads() {
+    return Array.from(document.querySelectorAll("#index-body thead th"));
+  }
+
+  /* The default fixture carries no metrics at all, which is the case the
+   * columns are DROPPED for. These tests are about the columns, so they
+   * have to ask for them. */
+  function measured(overrides = {}) {
+    return report({
+      profit_factor: 1.05,
+      return_to_max_drawdown: 0.22,
+      max_drawdown_percent: 0.28,
+      max_stagnation_days: 1770.0,
+      trade_count: 126,
+      ...overrides,
+    });
+  }
+
+  it("attaches each expansion to the head it explains", () => {
+    renderPage([measured()]);
+    const byLabel = {};
+    heads().forEach((th) => {
+      byLabel[th.textContent] = th.getAttribute("title");
+    });
+    expect(byLabel["F. ganancia"]).toBe(
+      "Factor de ganancia: bruto ganado / bruto perdido",
+    );
+    expect(byLabel["Estancam."]).toBe(
+      "Estancamiento: días sin nuevo máximo de BALANCE",
+    );
+    expect(byLabel["Ops."]).toBe("Operaciones cerradas, no deals");
+  });
+
+  it("leaves the non-metric heads untouched", () => {
+    /* Only an ABBREVIATION earns a tooltip. "Etapa" explains itself, and
+     * a title on every head trains the reader to ignore all of them. */
+    renderPage([measured()]);
+    const plain = heads().filter((th) => th.textContent === "Etapa")[0];
+    expect(plain.getAttribute("title")).toBeNull();
+    expect(plain.classList.contains("abbr")).toBe(false);
+  });
+
+  it("states the page-level line once, not once per candidate", () => {
+    renderPage([
+      measured({ slug: "cand-a" }),
+      measured({ slug: "cand-b" }),
+      measured({ slug: "cand-c" }),
+    ]);
+    expect(document.querySelectorAll("#index-body .panel h2")).toHaveLength(3);
+    const legend = document.getElementById("metric-legend");
+    expect(legend.hidden).toBe(false);
+    expect(legend.textContent).toContain("Pasá el cursor");
+    // And nowhere inside the groups.
+    expect(document.getElementById("index-body").textContent).not.toContain(
+      "Pasá el cursor",
+    );
+  });
+
+  it("stays hidden when nothing on the page carries a metric", () => {
+    /* A key to columns that are not drawn is an instruction to hover
+     * over something that is not there. */
+    renderPage([report({ slug: "grid-only" })]);
+    expect(document.getElementById("metric-legend").hidden).toBe(true);
+    expect(heads().map((th) => th.textContent)).not.toContain("F. ganancia");
+  });
+});
+
+describe("copy coverage", () => {
+  it("never renders a missing copy key or an unsubstituted placeholder", () => {
+    /* `?key` is `RTBFormat.label`'s documented fallback and it reaches
+     * the operator verbatim. The same assertion on the backtest page
+     * caught eight keys missing from its own fixture on the first run,
+     * which is the other thing it is good for: it keeps these fixtures
+     * honest as the page grows. */
+    renderPage([
+      report({ slug: "with-metrics", profit_factor: 1.05, trade_count: 126 }),
+      report({ slug: "no-metrics" }),
+    ]);
+    const text = document.querySelector(".wrap").textContent;
+    expect(text).not.toMatch(/\?[a-z][a-z_]{3,}/);
+    expect(text).not.toMatch(/\{[a-z_]+\}/);
+  });
+});
+
+describe("the legend across a live refresh", () => {
+  /* THIS PAGE RENDERS TWICE: once from the embedded snapshot, then again
+   * from `GET /reports` when a server is serving it. State that survives
+   * from the first render into the second is the failure mode, and the
+   * legend had it — `render()` has two exits and only one of them was
+   * deciding. */
+
+  function renderTwice(first, second) {
+    document.body.innerHTML = SKELETON;
+    document.getElementById("report-data").textContent = JSON.stringify({
+      copy: COPY,
+      generated_at: "2026-08-04 07:51:02",
+      root: "reports",
+      api_path: "/reports",
+      reports: first,
+    });
+    /* `GET /reports` answers with a bare ARRAY, and `refresh()` refuses
+     * anything else (`if (!Array.isArray(live)) throw`). Wrapping it in
+     * an object would send this harness down the catch path and test the
+     * SNAPSHOT instead of the refresh — silently, since both render. */
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve(second) })),
+    );
+    globalThis.RTBFormat = new Function(`${FORMAT_JS}\nreturn RTBFormat;`)();
+    new Function(PAGE_JS)();
+    return flush();
+  }
+
+  /* `refresh()` chains two `.then`s over the `json()` promise, so a
+   * single microtask tick lands before the second render. */
+  function flush() {
+    return Promise.resolve()
+      .then(() => {})
+      .then(() => {})
+      .then(() => {})
+      .then(() => {});
+  }
+
+  const measured = (slug) =>
+    report({ slug, profit_factor: 1.05, trade_count: 126 });
+
+  it("hides the legend when a refresh returns an empty listing", async () => {
+    /* The early return for an empty listing skipped the legend
+     * entirely, so a page that had shown it went on telling the reader
+     * to hover over column headers that no longer existed. */
+    await renderTwice([measured("cand-001")], []);
+    expect(document.getElementById("index-count").textContent).toBe("0 informes");
+    expect(document.getElementById("metric-legend").hidden).toBe(true);
+  });
+
+  it("hides the legend when a refresh returns only metric-less reports", async () => {
+    await renderTwice([measured("cand-001")], [report({ slug: "grid-only" })]);
+    expect(document.getElementById("metric-legend").hidden).toBe(true);
+  });
+
+  it("shows the legend when a refresh brings metrics the snapshot lacked", async () => {
+    /* The other direction, which a hide-only fix would leave broken. */
+    await renderTwice([report({ slug: "grid-only" })], [measured("cand-001")]);
+    expect(document.getElementById("metric-legend").hidden).toBe(false);
   });
 });

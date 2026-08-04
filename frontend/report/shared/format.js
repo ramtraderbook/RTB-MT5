@@ -125,10 +125,17 @@ var RTBFormat = (function () {
 
   /* Fill a table from a header spec and a row builder.
    *
-   * `columns` entries are `{label, left}`; `left` marks a text column so
-   * it aligns left while every numeric column stays right-aligned and
-   * tabular. Mixing the two by hand at each call site is how a report ends
-   * up with one column of digits that does not line up. */
+   * `columns` entries are `{label, left, title}`; `left` marks a text
+   * column so it aligns left while every numeric column stays
+   * right-aligned and tabular. Mixing the two by hand at each call site is
+   * how a report ends up with one column of digits that does not line up.
+   *
+   * `title` is the head's own expansion, shown on hover and read out by a
+   * screen reader. It exists because an abbreviated head is only
+   * cryptic UNTIL you can ask it what it means, and asking has to work
+   * with no server and no network -- which a native tooltip does and a
+   * scripted popover would not. It is attached to the head it explains,
+   * so nothing has to map a list of phrases back onto a row of columns. */
   function table(node, columns, rows) {
     node.textContent = "";
     var thead = html("thead", null, node);
@@ -136,6 +143,16 @@ var RTBFormat = (function () {
     columns.forEach(function (column) {
       var cell = html("th", column.left ? "l" : null, headRow);
       cell.textContent = column.label;
+      if (column.title) {
+        /* `title` is the part assistive technology and a hover both
+         * read. The class is PURELY PRESENTATIONAL -- it draws the
+         * dotted underline and the help cursor that make the tooltip
+         * discoverable, and carries no semantics of its own. An earlier
+         * comment here claimed it marked the head as an abbreviation for
+         * assistive technology, which a CSS class cannot do. */
+        cell.setAttribute("title", column.title);
+        cell.classList.add("abbr");
+      }
     });
     var tbody = html("tbody", null, node);
     rows.forEach(function (row) {

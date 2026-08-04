@@ -28,6 +28,7 @@ each one has a precedent in this repository:
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -562,6 +563,35 @@ class TestTheScannersAgree:
 # --------------------------------------------------------------------------
 
 
+_METRIC_COLUMN_PATTERN = re.compile(
+    r'\{\s*field:\s*"([a-z_]+)"\s*,\s*copy:\s*"([a-z_]+)"'
+)
+
+
+def _declared_metric_columns() -> list[tuple[str, str]]:
+    """The index page's own metric-column table, as `(field, copy_key)`.
+
+    Read STRUCTURALLY out of the page's declaration rather than matched
+    as loose literals anywhere in the file. That distinction is the point
+    of this helper: a bare `"METRIC_KEYS" in page` is satisfied by a
+    comment, and this project has now been bitten by exactly that -- the
+    string survived a rename only inside the block comment describing the
+    incident, and the test went green on it.
+
+    An empty result is refused rather than returned. A regex that silently
+    matches nothing turns every caller into a vacuous loop, which is the
+    same failure one layer up.
+    """
+    page = PAGE_JS.read_text(encoding="utf-8")
+    columns = _METRIC_COLUMN_PATTERN.findall(page)
+    assert columns, (
+        "no metric-column declaration found in the index page: this test "
+        "reads `{ field: \"...\", copy: \"...\" }` entries, and finding none "
+        "means the page was restructured and this check is now vacuous"
+    )
+    return columns
+
+
 class TestThePageDrawsWhatThePayloadCarries:
     """A field carried and never rendered is the defect this repository
     already has a name for -- `TestThePageAndTheTerminalAgree` pins the
@@ -591,33 +621,62 @@ class TestThePageDrawsWhatThePayloadCarries:
             "never reads them, so the columns would render empty for every run"
         )
 
-    def test_every_metric_column_has_a_label(self) -> None:
-        # A label the renderer asks for and the copy table lacks renders
-        # as `?index_col_...` in the heading -- `_label`'s documented
-        # fallback, visible to the operator.
+    def test_every_metric_column_has_a_label_and_an_expansion(self) -> None:
+        """Every copy key the page CAN ask for exists in the dictionary.
+
+        A key the renderer asks for and the table lacks renders as
+        `?index_col_...` in the heading -- `_label`'s documented
+        fallback, visible to the operator.
+
+        READ FROM THE PAGE'S DECLARATION, not from a list of literals.
+        The earlier version asserted that the string
+        `"index_col_profit_factor"` appeared somewhere in `page.js`, and
+        it broke the moment the page started BUILDING that key from a
+        declaration table -- a refactor that unified three parallel lists
+        and could not have made the wiring worse. A test that fails on an
+        improvement is testing the spelling, not the contract.
+        """
         from rtb.reporting.copy_es import COPY
 
-        page = PAGE_JS.read_text(encoding="utf-8")
-        for key in (
-            "index_col_profit_factor",
-            "index_col_drawdown",
-            "index_col_stagnation",
-            "index_col_trades",
-            "index_metric_legend",
-        ):
-            assert key in page
-            assert key in COPY
+        columns = _declared_metric_columns()
+        assert len(columns) == len(METRIC_FIELDS), (
+            f"the index page declares {len(columns)} metric columns and the "
+            f"payload carries {len(METRIC_FIELDS)} fields"
+        )
+        for _field, copy_key in columns:
+            for key in (f"index_col_{copy_key}", f"index_col_{copy_key}_full"):
+                assert key in COPY, (
+                    f"the index page asks for {key!r} and rtb.reporting.copy_es "
+                    "has no such key, so the operator sees a literal ?key"
+                )
+        assert "index_metric_legend" in COPY
 
-    def test_presence_is_any_of_the_four_not_one_nominated_field(self) -> None:
-        # `trade_count` alone read correctly for a whole sidecar and
-        # wrongly for a partial one: the reader drops corrupt keys one at
-        # a time, so a sidecar whose trade count alone is unreadable
-        # still yields three real measurements -- and the narrow test
-        # threw all three away, rendering the group as having no metrics
-        # while `GET /reports` served them. Two surfaces disagreeing
-        # about a number that WAS read is this project's named defect.
+    def test_presence_is_any_of_the_five_not_one_nominated_field(self) -> None:
+        """The presence rule spans every metric field, not a chosen one.
+
+        `trade_count` alone read correctly for a whole sidecar and
+        wrongly for a partial one: the reader drops corrupt keys one at a
+        time, so a sidecar whose trade count alone is unreadable still
+        yields three real measurements -- and the narrow rule threw all
+        three away, rendering the group as having no metrics while
+        `GET /reports` served them. Two surfaces disagreeing about a
+        number that WAS read is this project's named defect.
+
+        THE OLD ASSERTION WAS `"METRIC_KEYS.some" in page`, AND IT ENDED
+        UP PASSING OFF A COMMENT. When the declaration was renamed, the
+        only remaining occurrence of that string in the file was inside
+        the block comment narrating the very incident this class exists
+        to prevent -- so the test went green on prose about naming a
+        symbol not being running it. Checking the declared FIELD SET
+        instead cannot be satisfied by a comment.
+        """
+        declared = [field for field, _copy in _declared_metric_columns()]
+        assert declared == list(METRIC_FIELDS), (
+            "the index page's metric columns and the sidecar's fields have "
+            f"drifted: page declares {declared}, sidecar carries "
+            f"{list(METRIC_FIELDS)}"
+        )
         page = PAGE_JS.read_text(encoding="utf-8")
-        assert "METRIC_KEYS.some" in page
         assert "report.trade_count !== null" not in page
 
     def test_the_open_link_is_left_aligned_like_its_heading(self) -> None:
