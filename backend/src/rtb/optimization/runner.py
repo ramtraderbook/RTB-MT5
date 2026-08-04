@@ -56,10 +56,12 @@ anywhere, ever."""
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 from collections.abc import Callable, Mapping
 from datetime import date
 from pathlib import Path
+from types import MappingProxyType
 
 from rtb.optimization.config import OptimizationConfig
 from rtb.optimization.errors import OptimizationGridError, OptimizationPointExecutionError
@@ -91,24 +93,43 @@ single-aggregate-page design avoids -- but it left the aggregate report
 with no per-point detail at all.
 
 An observer sees the report while it is still in hand and may keep
-whatever fixed-size summary it wants. It cannot influence the grid: its
-return value is ignored and its exceptions are caught.
+whatever fixed-size summary it wants.
+
+IT CANNOT INFLUENCE THE GRID, and the claim is bounded by three
+mechanisms rather than by good intentions. Its return value is ignored
+and its exceptions are caught. It runs AFTER this point's
+`OptimizationPointResult` is appended, so the recorded evidence is
+already fixed. And the `OptimizationGridPoint` it receives is a COPY
+whose `params`/`offsets` are read-only views -- without that third one
+the claim was an overclaim, because `OptimizationGridPoint` is frozen
+but its mappings are ordinary dicts ALIASED into `result.grid_points`,
+which `optimization_gate` recomputes over and serializes as evidence.
+`point.params[axis] = x` needs no bypass at all.
 """
 
-OnPointReportFn = Callable[[OptimizationGridPoint, BacktestReport], None]
-"""An optional observer of each grid point's PARSED report.
 
-Exists because `OptimizationPointResult` deliberately carries only the
-three fields the objective needs, and the parsed report is dropped as
-soon as a point is scored. That is right for the engine -- holding an
-arbitrarily large grid's deal tables in memory is exactly the cost the
-single-aggregate-page design avoids -- but it left the aggregate report
-with no per-point detail at all.
+def _observable(point: OptimizationGridPoint) -> OptimizationGridPoint:
+    """The same grid point, safe to hand to third-party code.
 
-An observer sees the report while it is still in hand and may keep
-whatever fixed-size summary it wants. It cannot influence the grid: its
-return value is ignored and its exceptions are caught.
-"""
+    `OptimizationGridPoint` is a frozen dataclass, which stops an
+    observer rebinding `point.params` -- and stops nothing else, because
+    the mapping it is bound to is an ordinary `dict` created in
+    `rtb.optimization.grid` and aliased, uncopied, into the `grid` tuple
+    this function aggregates into `OptimizationResult.grid_points`.
+    `rtb.campaign.optimization_gate` recomputes the grid and compares it
+    for exact equality, then serializes it as the gate's evidence. So a
+    plain `point.params[axis] = x` inside a reporting callback would
+    corrupt a verdict's evidence, with no bypass and no warning.
+
+    Copying first and wrapping in `MappingProxyType` closes it twice
+    over: the write raises rather than succeeding, and what it would have
+    written to is a copy this function never reads again.
+    """
+    return dataclasses.replace(
+        point,
+        offsets=MappingProxyType(dict(point.offsets)),
+        params=MappingProxyType(dict(point.params)),
+    )
 
 
 def run_optimization(
@@ -238,12 +259,24 @@ def run_optimization(
             # holding forever. The ordering is the guarantee; the
             # frozenness is a second lock on the same door.
             #
+            # AND THE POINT IS HANDED OVER AS A COPY, because frozen does
+            # not mean deeply immutable: `OptimizationGridPoint.params`
+            # and `.offsets` are ordinary dicts, and the very same dict
+            # objects are aliased into `grid` -> `result.grid_points`,
+            # which `optimization_gate` recomputes over and serializes as
+            # its evidence. `point.params[axis] = x` needs no bypass at
+            # all, so without this an observer could rewrite the recorded
+            # grid in place. `MappingProxyType` turns that into a
+            # `TypeError` the wrapper below already catches, and the copy
+            # underneath means even a proxy defeated by some future route
+            # reaches no object this function will use again.
+            #
             # Wrapped because an observer must never be able to fail a
             # grid: the measurement is taken and recorded by the time it
             # runs, and losing a whole optimization to a reporting
             # callback would be the worse trade by a wide margin.
             try:
-                on_point_report(point, report)
+                on_point_report(_observable(point), report)
             except Exception:
                 logging.getLogger(__name__).warning(
                     "the per-point report observer raised for grid point %s; the "

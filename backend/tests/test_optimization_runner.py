@@ -7,6 +7,7 @@ no real MT5 terminal is ever spawned by this file."""
 
 from __future__ import annotations
 
+import dataclasses
 import inspect
 from datetime import date
 from pathlib import Path
@@ -513,6 +514,39 @@ class TestPerPointReportObserver:
         result = self._run(lambda point, report: seen.append(point.index))
         assert seen == [point.index for point in result.grid_points]
 
+    def test_an_observer_cannot_rewrite_the_recorded_grid(self) -> None:
+        """The channel a re-judgment found, closed and pinned.
+
+        `OptimizationGridPoint` is frozen, which stops an observer
+        REBINDING `point.params` and stops nothing else: the mapping
+        underneath is an ordinary dict, and the same dict object is
+        aliased into `grid` -> `OptimizationResult.grid_points`, which
+        `optimization_gate` recomputes for exact equality and serializes
+        as the gate's evidence. `point.params[axis] = x` needs no bypass.
+        """
+        attempts: list[Exception] = []
+
+        def vandal(point: object, report: object) -> None:
+            try:
+                point.params["period"] = 999.0  # type: ignore[index]
+            except Exception as exc:  # noqa: BLE001 -- the refusal IS the assertion
+                attempts.append(exc)
+                raise
+
+        result = self._run(vandal)
+        assert attempts, "the observer's write neither raised nor was attempted"
+        assert all(isinstance(exc, TypeError) for exc in attempts)
+        assert all(
+            dict(point.params).get("period") != 999.0 for point in result.grid_points
+        )
+
+    def test_the_observer_still_sees_the_real_coordinates(self) -> None:
+        # The copy must not cost the observer what it came for: a report
+        # keyed by a point whose parameters were hidden is useless.
+        seen: list[dict] = []
+        result = self._run(lambda point, report: seen.append(dict(point.params)))
+        assert seen == [dict(point.params) for point in result.grid_points]
+
     def test_it_sees_the_report_that_produced_its_own_point(self) -> None:
         pairs: list[tuple[int, float]] = []
         self._run(
@@ -539,10 +573,26 @@ class TestPerPointReportObserver:
         # -- but recording first means the evidence is fixed before any
         # third-party code touches the report at all, which does not
         # depend on that frozenness surviving a future refactor.
+        # Anchored on the CALL, not on its argument list -- a first
+        # version matched `on_point_report(point, report)` literally and
+        # broke the moment the point started being copied on the way out,
+        # which is a change to what is handed over, not to the ordering
+        # this test exists to pin.
         source = inspect.getsource(run_optimization)
-        assert source.index("point_results.append(") < source.index(
-            "on_point_report(point, report)"
-        )
+        assert source.index("point_results.append(") < source.index("on_point_report(")
+
+    def test_the_ordering_pin_above_is_a_source_check_and_here_is_why(self) -> None:
+        # Stated rather than hidden: with `BacktestReport` frozen and the
+        # point handed over as a copy, an observer has NO channel through
+        # which a before-vs-after ordering could change an observable
+        # value -- which is the point of those two locks. So there is no
+        # behavioural discriminator left to write, and a source check is
+        # the honest remaining tool. If a future change gives the
+        # observer a mutable channel, THAT is when a behavioural test
+        # becomes both possible and necessary.
+        report = _FakeTester([_metrics(net_profit=1.0)]).parse_report_fn(Path("x"))
+        assert dataclasses.is_dataclass(report)
+        assert report.__dataclass_params__.frozen  # type: ignore[attr-defined]
 
     def test_the_report_handed_over_is_frozen(self) -> None:
         # The second lock on the same door, pinned so that unfreezing

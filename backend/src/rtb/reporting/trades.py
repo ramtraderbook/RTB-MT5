@@ -95,6 +95,17 @@ def _is_closing(deal: TesterDeal) -> bool:
     imported, because importing it would make this module depend on a
     PRIVATE name in another package; the rule itself is stated in
     `performance.py`'s docstring and the two must not drift.
+
+    THE OPPOSITE CHOICE IS MADE FOR `_VOLUME_TOLERANCE` above, and a
+    reviewer rightly asked why one module holds both rules. The
+    difference is what drift COSTS. If this predicate drifted from
+    `performance.py`'s, the balance curve and the trade table would stop
+    agreeing with the metric block on the same page -- loud, and visible
+    to anyone reading the report. If the tolerance drifted from
+    `pair_deals()`', `count_concurrent_same_side()` would silently see a
+    different set of candidate legs than the matcher does, and report a
+    clean number for a run that is not clean. A silent wrong COUNT earns
+    the private import; a visible disagreement does not.
     """
     return _CLOSING_DIRECTION_MARKER in deal.direction.strip().casefold()
 
