@@ -660,7 +660,6 @@ def make_real_diagnostic_fn(
     to_date: date,
     report_sink: object | None = None,
     report_identity: object | None = None,
-    report_kernel_version: str | None = None,
 ) -> DiagnosticBacktestFn:
     """Returns a `DiagnosticBacktestFn` (change `rtb-flow-generation-
     front`, Slice 3, design-slice3.md § "Real adapter seam") that runs a
@@ -763,7 +762,7 @@ def make_real_diagnostic_fn(
                     stage="diagnostic",
                     report_path=report_path,
                     journal_text=text,
-                    kernel_version=report_kernel_version,
+                    design_root=Path(ex5_path).parent.parent,
                 )
                 return text
         raise GenerationConfigError(
@@ -788,7 +787,7 @@ def _emit_operator_report(
     stage: str,
     report_path: Path | None = None,
     journal_text: str | None = None,
-    kernel_version: str | None = None,
+    design_root: Path | None = None,
 ) -> None:
     """Emit the operator report for one adapter run, when a sink was
     supplied.
@@ -816,14 +815,23 @@ def _emit_operator_report(
     - the DECISION CROSS-CHECK needs the `SIGNAL_EVAL` records, and
       parsing those requires the kernel version the log was written by
       (`parse_diagnostic_log(..., expected_kernel_version=)` refuses a
-      mismatch rather than guessing). This adapter does not know it, so
-      `report_kernel_version` is an explicit opt-in: supplied, the
-      cross-check runs; omitted, it is reported UNAVAILABLE by name.
+      mismatch rather than guessing).
 
-    Stated this precisely because an earlier revision of this docstring
-    claimed passing the journal was what made the cross-check possible.
-    It is not sufficient on its own, and a blind judge caught the
-    overclaim.
+    THAT VERSION IS A PROPERTY OF THE DESIGN, NOT OF THE SERVER, which
+    is why an earlier attempt to pass it in from the composition root
+    was the wrong shape and left the cross-check permanently
+    unavailable: there is no design bound at bootstrap, so the root has
+    nothing to pass. It is read here instead, at call time, from the
+    workspace's own `Include/RTB/StrategyContext.mqh` -- the same file
+    and the same reader `rtb.flow.verification` uses, so the two cannot
+    disagree about what version a run was built against.
+
+    No integrity claim is made on it. Proving the workspace kernel is
+    the audited one is `_verify_kernel_integrity()`'s job and this
+    adapter does not run it; a tampered or stale copy makes the parse
+    REFUSE, and the report then declares the cross-check unavailable.
+    The version can cost the cross-check; it cannot buy a wrong
+    verdict.
 
     A PARSE FAILURE DOWNGRADES, NEVER RAISES. A log this parser cannot
     read still yields a valid rejected-order appendix, so the
@@ -849,7 +857,7 @@ def _emit_operator_report(
             parsed,
             resolved,
             journal_text=journal_text,
-            signal_evals=_signal_evals_for_report(journal_text, kernel_version),
+            signal_evals=_signal_evals_for_report(journal_text, design_root),
         )
     except Exception:
         logging.getLogger(__name__).exception(
@@ -857,30 +865,40 @@ def _emit_operator_report(
         )
 
 
-def _signal_evals_for_report(journal_text: str | None, kernel_version: str | None):
+def _signal_evals_for_report(journal_text: str | None, design_root: Path | None):
     """The `SIGNAL_EVAL` records in `journal_text`, or `None`.
 
     `None` means the cross-check could not run and the report says so;
     an empty tuple would mean "the log was read and contained no
-    decision", which is a different and much stronger claim.
+    decision", which is a different and much stronger claim. The
+    distinction is honoured all the way to the page.
 
-    Returns `None` rather than raising on a parse failure: the report's
-    other sections are unaffected by a log this parser cannot read, and
-    losing the whole report over one unreadable section would be the
-    worse trade.
+    The kernel version is read from `design_root`'s own workspace copy,
+    the same file `rtb.flow.verification` reads -- see
+    `make_real_diagnostic_fn`'s docstring for why it belongs here rather
+    than on a server flag, and for why reading it makes no integrity
+    claim.
+
+    Returns `None` rather than raising on ANY failure: an unreadable
+    workspace, a version mismatch, a malformed log. The report's other
+    sections are unaffected by a log this parser cannot read, and losing
+    a whole report over one unreadable section would be the worse trade.
     """
-    if not journal_text or not kernel_version:
+    if not journal_text or design_root is None:
         return None
     try:
         from rtb.flow.diagnostics import extract_signal_evals, parse_diagnostic_log
+        from rtb.flow.verification import read_workspace_kernel_version
 
+        kernel_version = read_workspace_kernel_version(design_root)
         return extract_signal_evals(
             parse_diagnostic_log(journal_text, expected_kernel_version=kernel_version)
         )
     except Exception:
         logging.getLogger(__name__).warning(
-            "diagnostic log could not be parsed for the decision cross-check; "
-            "the report will declare that section unavailable",
+            "the decision cross-check could not read %s's kernel version or parse its "
+            "diagnostic log; the report will declare that section unavailable",
+            design_root,
             exc_info=True,
         )
         return None

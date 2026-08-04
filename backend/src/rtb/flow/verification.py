@@ -420,6 +420,28 @@ def _require_fresh_receipt(
         )
 
 
+def read_workspace_kernel_version(design_root: Path) -> str:
+    """Public alias of `_read_kernel_version_from_workspace`.
+
+    Exposed for `rtb.flow.adapters`, which needs the version to PARSE a
+    diagnostic log and makes no integrity claim on it. Deliberately an
+    alias rather than a move: every caller inside this module reaches the
+    private name through the integrity discipline the private
+    docstring describes, and renaming it would make that reasoning
+    harder to follow at those call sites.
+
+    THE CALLER OUTSIDE THIS MODULE MAKES NO INTEGRITY CLAIM, and that is
+    the whole reason it may use this. `_verify_kernel_integrity()` is
+    what proves the workspace copy is the audited kernel, and the
+    adapter does not run it. It only needs the version string to decide
+    how to read a log: a workspace whose version disagrees with the log
+    makes `parse_diagnostic_log()` refuse, and the report then declares
+    the cross-check unavailable. A wrong version can therefore cost the
+    cross-check; it cannot produce a wrong verdict.
+    """
+    return _read_kernel_version_from_workspace(design_root)
+
+
 def _read_kernel_version_from_workspace(design_root: Path) -> str:
     """Read `RTB_KERNEL_VERSION` from the WORKSPACE'S OWN copied
     `Include/RTB/StrategyContext.mqh` -- what the compiled `.ex5` was
@@ -431,15 +453,25 @@ def _read_kernel_version_from_workspace(design_root: Path) -> str:
     agree" -- FALSE at the time it was written: only `verify_compile`
     and `freeze_and_mint` called `_verify_kernel_integrity`, so
     `verify_semantic` called THIS function and evaluated evidence from a
-    kernel copy it never proved was the audited one. This function is
-    only ever called from `verify_semantic` and `freeze_and_mint`
+    kernel copy it never proved was the audited one. Inside THIS module
+    it is called only from `verify_semantic` and `freeze_and_mint`
     (`verify_compile` never reads the kernel version at all); as of this
     fix BOTH of those callers call `_verify_kernel_integrity` immediately
     before calling this function (`verify_static`/`verify_smoke` also
     now call `_verify_kernel_integrity`, though neither of them calls
     this particular function). That is what now actually guarantees the
     version read here matches `kernel_root`'s source of truth; do not let
-    this docstring drift out of sync with that fact again."""
+    this docstring drift out of sync with that fact again.
+
+    ONE CALLER REACHES THIS WITHOUT THAT GUARANTEE, through the public
+    `read_workspace_kernel_version()` alias above: `rtb.flow.adapters`,
+    which needs the version only to PARSE a diagnostic log for the
+    report. It is a deliberate exception rather than a hole in the
+    discipline, and the alias exists so that it is visible as one --
+    reread its docstring for why an unverified version there can cost
+    the decision cross-check but cannot produce a wrong verdict. Every
+    caller that turns this version into a VERDICT still verifies the
+    kernel first."""
     context_path = design_root / "Include" / "RTB" / "StrategyContext.mqh"
     text = context_path.read_text(encoding="utf-8")
     match = _KERNEL_VERSION_PATTERN.search(text)

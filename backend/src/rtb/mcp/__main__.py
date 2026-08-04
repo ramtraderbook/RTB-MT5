@@ -920,12 +920,13 @@ def _build_report_seam(args: argparse.Namespace) -> tuple[object | None, object 
     in-sample span: dividing time in market by a window the run did not
     cover is the defect that correction closed.
 
-    KERNEL VERSION, disclosed rather than silently missing: the decision
-    cross-check needs `SIGNAL_EVAL` records, and parsing those requires
-    the kernel version the log was written by, which this root does not
-    currently hold. So `report_kernel_version` is not passed and the
-    cross-check is reported UNAVAILABLE by name. The rejected-order
-    appendix, which needs only the journal text, DOES run.
+    THE DECISION CROSS-CHECK RUNS. It needs the kernel version the
+    diagnostic log was written by, which is a property of the DESIGN
+    rather than of this server -- so it is read by the adapter at call
+    time from the workspace it is running, not passed from here. An
+    earlier revision tried to pass it from this root, which is why the
+    cross-check was permanently unavailable: there is no design bound at
+    bootstrap for a root to read it from.
     """
     # A DIRECT attribute read, never a dynamic lookup. This package
     # carries a standing structural guard
