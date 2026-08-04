@@ -995,15 +995,334 @@ var RTBCharts = (function () {
     return frameRef;
   }
 
+  /* ---------- walk-forward fold timeline ---------- */
+
+  /* `folds` are `{from, to, v, label, detail}` with `from`/`to` in
+   * milliseconds. Each fold is drawn as a BAND ON A REAL TIME AXIS, at a
+   * width proportional to its own window.
+   *
+   * That is why this exists rather than reusing the grid scatter. A
+   * walk-forward fold is not an anonymous point: it is a period, the
+   * periods are consecutive, and the question the stage exists to answer
+   * -- did this hold up across time -- is only visible when they are laid
+   * out in time. A scatter draws five equal dots and throws the axis
+   * away. */
+  function foldTimeline(hostId, folds, options) {
+    options = options || {};
+    var frameRef = frame(hostId, {
+      w: options.w || 900,
+      h: options.h || 300,
+      m: { t: 16, r: 18, b: 44, l: 64 }
+    });
+    if (!frameRef || !folds.length) return frameRef;
+
+    var t0 = Math.min.apply(null, folds.map(function (f) { return f.from; }));
+    var t1 = Math.max.apply(null, folds.map(function (f) { return f.to; }));
+    if (!(t1 > t0)) { t1 = t0 + 1; }
+
+    var values = folds.map(function (f) { return f.v; });
+    var limit = Math.max(
+      Math.abs(Math.min.apply(null, values.concat([0]))),
+      Math.abs(Math.max.apply(null, values.concat([0])))
+    ) * 1.15 || 1;
+
+    var X = function (t) { return frameRef.m.l + ((t - t0) / (t1 - t0)) * frameRef.iw; };
+    var Y = function (v) {
+      return frameRef.m.t + (1 - (v + limit) / (2 * limit)) * frameRef.ih;
+    };
+    var group = F.svg("g", {}, frameRef.svg);
+    var gridGroup = F.svg("g", { class: "grid" }, group);
+
+    for (var i = 0; i <= 4; i++) {
+      var value = -limit + (2 * limit / 4) * i;
+      var yy = Y(value);
+      F.svg("line", {
+        x1: frameRef.m.l, x2: frameRef.m.l + frameRef.iw, y1: yy, y2: yy
+      }, gridGroup);
+      var tick = F.svg("text", {
+        x: frameRef.m.l - 9, y: yy + 3.5, class: "tick", "text-anchor": "end"
+      }, group);
+      tick.textContent = F.nf(value, 0);
+    }
+    F.svg("line", {
+      x1: frameRef.m.l, x2: frameRef.m.l + frameRef.iw, y1: Y(0), y2: Y(0), class: "zero"
+    }, group);
+
+    folds.forEach(function (fold) {
+      var x0 = X(fold.from);
+      var x1 = X(fold.to);
+      var width = Math.max(x1 - x0 - 3, 2);
+      var top = Math.min(Y(fold.v), Y(0));
+      var height = Math.max(Math.abs(Y(fold.v) - Y(0)), 2);
+      F.svg("rect", {
+        x: x0 + 1.5, y: top, width: width, height: height, rx: 3,
+        fill: fold.v < 0 ? "var(--red)" : "var(--blue)",
+        "fill-opacity": 0.85
+      }, group);
+      /* The window's own extent, drawn at the zero line, so a fold that
+       * made almost nothing still shows how long it ran. A bar two pixels
+       * tall would otherwise be indistinguishable from a gap. */
+      F.svg("line", {
+        x1: x0 + 1.5, x2: x0 + 1.5 + width, y1: Y(0), y2: Y(0),
+        stroke: "var(--rule-strong)", "stroke-width": 2
+      }, group);
+
+      var label = F.svg("text", {
+        x: x0 + 1.5 + width / 2,
+        y: frameRef.m.t + frameRef.ih + 30,
+        class: "tick",
+        "text-anchor": "middle"
+      }, group);
+      label.textContent = fold.label;
+
+      var hit = F.svg("rect", {
+        x: x0, y: frameRef.m.t, width: Math.max(x1 - x0, 4), height: frameRef.ih,
+        fill: "transparent"
+      }, group);
+      hit.style.cursor = "pointer";
+      hit.addEventListener("pointermove", function (event) {
+        var p = pointer(frameRef, event);
+        frameRef.tip.show(p.x + p.dx, top * p.scale + p.dy, fold.detail || fold.label);
+      });
+      hit.addEventListener("pointerleave", function () { frameRef.tip.hide(); });
+    });
+
+    yearTicks(frameRef, group, t0, t1, X);
+    return frameRef;
+  }
+
+  /* ---------- sensitivity degradation curve ---------- */
+
+  /* `points` are `{k, v, detail}` in offset order, with
+   * `options.baseline` the value the sweep is a deviation FROM.
+   *
+   * THE BASELINE IS A LINE, NEVER A POINT, and that is a fact about the
+   * data rather than a drawing choice: the unperturbed run carries
+   * `param_name = null` and belongs to no parameter's curve, so no curve
+   * can contain an offset-0 point. An earlier revision drew a larger
+   * "centre" marker on `point.offset === 0` and the copy told the reader
+   * to look for it — a landmark that could never render.
+   *
+   * One curve per parameter, and the SHAPE is the reading: a flat line is
+   * robustness, a cliff on one side is a boundary the optimizer parked
+   * against, and a peak that falls away on both sides is a fit to the
+   * sample. A ranked list of the same numbers shows none of the three,
+   * which is what the generic aggregate page drew. */
+  function degradationCurve(hostId, points, options) {
+    options = options || {};
+    var frameRef = frame(hostId, {
+      w: options.w || 430,
+      h: options.h || 240,
+      m: { t: 16, r: 16, b: 34, l: 56 }
+    });
+    if (!frameRef || !points.length) return frameRef;
+
+    var values = points.map(function (p) { return p.v; });
+    if (options.baseline !== undefined && options.baseline !== null) {
+      values = values.concat([options.baseline]);
+    }
+    var vmin = Math.min.apply(null, values.concat([0]));
+    var vmax = Math.max.apply(null, values.concat([0]));
+    var pad = (vmax - vmin) * 0.16 || 1;
+    var y0 = vmin - pad;
+    var y1 = vmax + pad;
+    var slot = frameRef.iw / Math.max(points.length - 1, 1);
+
+    var X = function (index) {
+      return points.length === 1
+        ? frameRef.m.l + frameRef.iw / 2
+        : frameRef.m.l + slot * index;
+    };
+    var Y = function (v) { return frameRef.m.t + (1 - (v - y0) / (y1 - y0)) * frameRef.ih; };
+    var group = F.svg("g", {}, frameRef.svg);
+    var gridGroup = F.svg("g", { class: "grid" }, group);
+
+    for (var i = 0; i <= 3; i++) {
+      var value = y0 + ((y1 - y0) / 3) * i;
+      var yy = Y(value);
+      F.svg("line", {
+        x1: frameRef.m.l, x2: frameRef.m.l + frameRef.iw, y1: yy, y2: yy
+      }, gridGroup);
+      var tick = F.svg("text", {
+        x: frameRef.m.l - 8, y: yy + 3.5, class: "tick", "text-anchor": "end"
+      }, group);
+      tick.textContent = F.nf(value, 0);
+    }
+    F.svg("line", {
+      x1: frameRef.m.l, x2: frameRef.m.l + frameRef.iw, y1: Y(0), y2: Y(0), class: "zero"
+    }, group);
+
+    /* THE BASELINE IS A REFERENCE LINE, not a second series. It is a
+     * constant, so drawing it as a curve would need a legend for
+     * something that never varies -- and the sweep is only meaningful as
+     * a deviation from it. */
+    if (options.baseline !== undefined && options.baseline !== null) {
+      F.svg("line", {
+        x1: frameRef.m.l, x2: frameRef.m.l + frameRef.iw,
+        y1: Y(options.baseline), y2: Y(options.baseline),
+        stroke: "var(--amber)", "stroke-width": 1.5, "stroke-dasharray": "5 4"
+      }, group);
+    }
+
+    var path = points.map(function (p, index) {
+      return (index ? "L" : "M") + X(index) + " " + Y(p.v);
+    }).join(" ");
+    F.svg("path", {
+      d: path, fill: "none", stroke: "var(--blue)", "stroke-width": 2,
+      "stroke-linejoin": "round", "stroke-linecap": "round"
+    }, group);
+
+    points.forEach(function (p, index) {
+      F.svg("circle", {
+        cx: X(index), cy: Y(p.v), r: 3.5, fill: "var(--blue)"
+      }, group);
+      var label = F.svg("text", {
+        x: X(index), y: frameRef.m.t + frameRef.ih + 16,
+        class: "tick", "text-anchor": "middle"
+      }, group);
+      label.textContent = p.k;
+
+      var hit = F.svg("rect", {
+        x: X(index) - slot / 2, y: frameRef.m.t,
+        width: Math.max(slot, 8), height: frameRef.ih, fill: "transparent"
+      }, group);
+      hit.style.cursor = "pointer";
+      hit.addEventListener("pointermove", function (event) {
+        var pt = pointer(frameRef, event);
+        frameRef.tip.show(pt.x + pt.dx, Y(p.v) * pt.scale + pt.dy, p.detail || p.k);
+      });
+      hit.addEventListener("pointerleave", function () { frameRef.tip.hide(); });
+    });
+    return frameRef;
+  }
+
+  /* ---------- percentile ladder ---------- */
+
+  /* `points` are `[label, value]` in increasing order, with an optional
+   * `options.observed` marker.
+   *
+   * A LADDER RATHER THAN A CURVE, and that is the honest shape for the
+   * input. `MonteCarloResult` carries four drawdown percentiles and no
+   * simulation series, so joining them with a line would draw a
+   * distribution nobody measured. Discrete rungs say exactly what was
+   * computed and no more.
+   *
+   * The observed marker is the point of the chart: a simulated ladder is
+   * context, and the question is where the run the operator is actually
+   * holding falls on it. */
+  function percentileLadder(hostId, points, options) {
+    options = options || {};
+    var frameRef = frame(hostId, {
+      w: options.w || 430,
+      h: options.h || 190,
+      m: { t: 62, r: 28, b: 48, l: 28 }
+    });
+    if (!frameRef || !points.length) return frameRef;
+
+    var values = points.map(function (p) { return p[1]; });
+    if (options.observed !== undefined && options.observed !== null) {
+      values = values.concat([options.observed]);
+    }
+    var lo = Math.min.apply(null, values.concat([0]));
+    var hi = Math.max.apply(null, values.concat([0]));
+    var pad = (hi - lo) * 0.12 || 1;
+    lo -= pad;
+    hi += pad;
+
+    var X = function (v) { return frameRef.m.l + ((v - lo) / (hi - lo)) * frameRef.iw; };
+    var group = F.svg("g", {}, frameRef.svg);
+    var axisY = frameRef.m.t + frameRef.ih / 2;
+
+    F.svg("line", {
+      x1: frameRef.m.l, x2: frameRef.m.l + frameRef.iw, y1: axisY, y2: axisY,
+      stroke: "var(--rule-strong)", "stroke-width": 2
+    }, group);
+    if (lo <= 0 && hi >= 0) {
+      F.svg("line", {
+        x1: X(0), x2: X(0), y1: axisY - 14, y2: axisY + 14, class: "zero"
+      }, group);
+    }
+
+    var digits = options.digits === undefined ? 0 : options.digits;
+
+    /* LABELS STAGGER WHEN THEY WOULD COLLIDE, rather than overprinting.
+     *
+     * Percentiles cluster: a p80 of 196 and a p90 of 208 land a few
+     * pixels apart on any real scale, and both their names and their
+     * values then render on top of each other -- which reads as one
+     * corrupt number rather than as two close ones. Measured on the
+     * reference run, where `196,00` and `208,00` came out as
+     * `196,0208,00`.
+     *
+     * The width is ESTIMATED from the character count rather than
+     * measured, because `getBBox()` returns zeros in a headless document
+     * and this chart has to lay out correctly in one. The estimate is
+     * deliberately generous: a label pushed to the second row when it
+     * would have fitted costs nothing, and one left on the first row
+     * when it does not fit costs the number. */
+    var CHAR_WIDTH = 6.2;
+    var lastRight = { top: -Infinity, bottom: -Infinity };
+    var rows = { top: [axisY - 15, axisY - 29], bottom: [axisY + 26, axisY + 39] };
+
+    points.forEach(function (entry) {
+      var x = X(entry[1]);
+      var name = entry[0];
+      var shown = F.nf(entry[1], digits);
+
+      F.svg("line", {
+        x1: x, x2: x, y1: axisY - 9, y2: axisY + 9,
+        stroke: "var(--blue)", "stroke-width": 2
+      }, group);
+
+      var nameHalf = (name.length * CHAR_WIDTH) / 2;
+      var nameRow = x - nameHalf < lastRight.top ? 1 : 0;
+      if (nameRow === 0) lastRight.top = x + nameHalf;
+      var nameNode = F.svg("text", {
+        x: x, y: rows.top[nameRow], class: "tick", "text-anchor": "middle"
+      }, group);
+      nameNode.textContent = name;
+
+      var valueHalf = (shown.length * CHAR_WIDTH) / 2;
+      var valueRow = x - valueHalf < lastRight.bottom ? 1 : 0;
+      if (valueRow === 0) lastRight.bottom = x + valueHalf;
+      var valueNode = F.svg("text", {
+        x: x, y: rows.bottom[valueRow], class: "tick", "text-anchor": "middle"
+      }, group);
+      valueNode.textContent = shown;
+    });
+
+    if (options.observed !== undefined && options.observed !== null) {
+      var ox = X(options.observed);
+      F.svg("line", {
+        x1: ox, x2: ox, y1: axisY - 22, y2: axisY + 22,
+        stroke: "var(--amber)", "stroke-width": 2.5
+      }, group);
+      /* ABOVE BOTH NAME ROWS. The staggered percentile names occupy
+       * axisY-15 and axisY-29, and an observed marker drawn at -28 sat
+       * exactly on the second one -- which hid whichever percentile had
+       * been pushed down, and that percentile is by definition the one
+       * NEXT TO the observed value. The label that mattered most was the
+       * one it erased. */
+      var mark = F.svg("text", {
+        x: ox, y: axisY - 43, class: "cell-value", "text-anchor": "middle"
+      }, group);
+      mark.textContent = options.observedLabel || F.nf(options.observed, digits);
+    }
+    return frameRef;
+  }
+
   return {
     frame: frame,
     pointer: pointer,
     barChart: barChart,
+    degradationCurve: degradationCurve,
+    foldTimeline: foldTimeline,
     timeSeries: timeSeries,
     underwater: underwater,
     histogram: histogram,
     matrix: matrix,
     multiSeries: multiSeries,
+    percentileLadder: percentileLadder,
     pointScatter: pointScatter,
     surfaceMatrix: surfaceMatrix
   };
