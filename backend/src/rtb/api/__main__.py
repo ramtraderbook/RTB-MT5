@@ -79,6 +79,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import socket
 import sqlite3
 from pathlib import Path
 
@@ -330,6 +331,53 @@ def _init_db(db_path: str) -> None:
     )
 
 
+def _refuse_if_port_is_taken(port: int) -> None:
+    """Fail with ONE readable line when something already holds `port`.
+
+    Uvicorn already refuses, correctly -- but it prints "Application
+    startup complete." and only THEN the bind error, because it builds
+    the app before it opens the socket. An operator reading that top to
+    bottom sees a successful start followed by an errno, and the usual
+    reaction is to run the command again, which produces the same two
+    lines. That happened; this exists because of it.
+
+    Almost always the cause is an instance of this very command already
+    serving, in which case nothing is wrong and the answer is to open the
+    URL rather than to start anything. So the message says that first.
+
+    NOT A GUARANTEE, and the docstring will not pretend otherwise: the
+    probe socket is closed before `uvicorn.run()` opens its own, so a
+    process that grabs the port in between still reaches uvicorn's error.
+    This turns the COMMON case into a sentence, it does not remove the
+    race.
+
+    `SO_REUSEADDR` is deliberately NOT set. On Windows it does not mean
+    what it means on Unix -- it lets a bind SUCCEED against a port
+    another socket is actively listening on, which would make this
+    preflight silently pass in exactly the situation it exists to catch.
+    """
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        try:
+            probe.bind((_LOOPBACK_HOST, port))
+        except OSError as exc:
+            raise SystemExit(
+                "\n".join(
+                    (
+                        f"python -m rtb.api: {_LOOPBACK_HOST}:{port} is already in use "
+                        f"({exc.strerror or exc}).",
+                        "  Most likely this API is ALREADY RUNNING and there is nothing "
+                        "to start:",
+                        f"    http://{_LOOPBACK_HOST}:{port}/reports/index.html",
+                        "  To see what holds the port:",
+                        f"    netstat -ano | findstr :{port}",
+                        "  Port 8010 is deliberate -- 8000 belongs to another repository "
+                        "on this machine and frontend/vite.config.ts proxies to 8010, "
+                        "so move both or neither (see CLAUDE.md).",
+                    )
+                )
+            ) from exc
+
+
 def main(argv: list[str] | None = None) -> None:
     args = _parse_args(argv)
     _configure_logging()
@@ -356,6 +404,10 @@ def main(argv: list[str] | None = None) -> None:
         settings.validate_paths()
     except ApiSettingsPathError as exc:
         raise SystemExit(f"python -m rtb.api: {exc}") from exc
+    # BEFORE `create_app()`, so a port collision costs nothing: building
+    # the app opens the database and resolves the presentation assets,
+    # and none of that is worth doing for a process that cannot listen.
+    _refuse_if_port_is_taken(args.port)
     app = create_app(settings)
     uvicorn.run(app, host=_LOOPBACK_HOST, port=args.port)
 
