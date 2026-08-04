@@ -460,6 +460,17 @@ COPY: dict[str, object] = {
     "index_size_unit": "kB",
     "index_col_open": "Abrir",
     "index_open": "ver informe",
+    "index_col_profit_factor": "F. ganancia",
+    "index_col_drawdown": "DD máx %",
+    "index_col_stagnation": "Estancam.",
+    "index_col_trades": "Ops.",
+    # Shown under the group heading when at least one run in it carries a
+    # sidecar, so the abbreviated column heads above stay short enough to
+    # keep the table readable on a laptop without becoming cryptic.
+    "index_metric_legend": (
+        "Factor de ganancia · Drawdown máximo % · Estancamiento en días sin nuevo "
+        "máximo de BALANCE · Operaciones (no deals)"
+    ),
     # {url}
     "cli_web_link": "Informe web (con rtb.api levantado):",
     "foot_candidate": "Candidato",

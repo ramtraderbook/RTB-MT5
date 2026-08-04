@@ -1959,6 +1959,27 @@ the HTTP probes kept only as evidence that they are wired.
 
 ## Standing follow-ups (all phases)
 
+- **A non-ASCII identifier produces a report that is listed and then
+  404s.** `RunIdentity.slug` sanitises with `character.isalnum()`, which
+  is UNICODE-AWARE: it rewrites punctuation to `-` but passes `ñ`, `é`
+  and every other Unicode letter through unchanged.
+  `rtb.api.routes.reports._SAFE_SEGMENT` is ASCII-only
+  (`[A-Za-z0-9._-]`) and is applied at SERVE time only — `list_reports`
+  echoes `directory.name` with no such gate. So a campaign or candidate
+  id carrying an accent yields a directory the index lists with a
+  clickable URL that `get_report` refuses. Measured:
+  `20260804-eurusd-d1-señal-001` survives `slug` byte-for-byte and fails
+  `_SAFE_SEGMENT.fullmatch`.
+
+  PRE-EXISTING, and unrelated to the metric-sidecar work that surfaced
+  it (2026-08-04) — the traversal gate is doing its job; the two sides
+  simply disagree about what an identifier may contain. Not closed there
+  because the fix is a behaviour decision with two defensible shapes
+  (widen the route's class to match `slug`, or narrow `slug` to ASCII
+  and change directory names for ids already on disk), and picking one
+  inside an unrelated change is how a rename lands by accident. Held
+  down for now by convention: `CLAUDE.md`, "Naming a campaign: date
+  first", requires ASCII ids.
 - The `compile`/`backtest`/`optimize` MCP tools are **decided, not
   pending** — declaration-only by design, with the real engines reached
   through `rtb.orchestrator.driver` and the operator-facing half shipped

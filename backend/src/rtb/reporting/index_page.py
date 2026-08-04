@@ -24,7 +24,7 @@ view of a directory, and a view that cannot be refreshed is not a view.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -54,6 +54,18 @@ class ReportEntry:
     so the same file works both from the API route and from the
     directory on disk -- an absolute URL would resolve only under
     whichever of the two it was written for.
+
+    `metrics` is the `.metrics.json` sidecar's contents, or `None` when
+    there is no readable sidecar -- a report written before the sidecar
+    existed, or a grid page, which has no single profit factor to state.
+
+    THE PAGE DOES NOT SEE THAT DISTINCTION, and a draft of this docstring
+    claimed it did. `_row()` collapses `None` and an empty mapping alike
+    to four nulls, and the page decides per CANDIDATE: it draws the
+    metric columns when any row in the group carries any metric, and a
+    row without one then renders four dashes beside its siblings' real
+    numbers. Only a candidate where nothing carries a metric loses the
+    columns.
     """
 
     slug: str
@@ -62,11 +74,46 @@ class ReportEntry:
     generated_at: str | None
     size_bytes: int
     url: str
+    metrics: Mapping[str, float | int] | None = None
 
 
 def _label(key: str) -> str:
     value = COPY.get(key)
     return value if isinstance(value, str) else f"?{key}"
+
+
+def _row(entry: ReportEntry) -> dict[str, object]:
+    """One embedded row, in the SAME SHAPE `GET /reports` answers with.
+
+    FLAT, and the four metrics sit alongside the rest rather than nested
+    under a `metrics` object, because this payload and
+    `rtb.api.models.ReportResponse` are consumed by the ONE renderer in
+    `frontend/report/index/page.js` -- it draws the embedded snapshot
+    first and then redraws from the live listing. Two shapes there would
+    mean a table that changes columns the instant the fetch lands, and
+    the flat form is the one a Pydantic response model can state
+    directly. `parse_report_stem` earned this lesson already: two sides
+    reading one contract each their own way disagreed within a day.
+
+    A missing sidecar and a missing key both render as `null`, and the
+    page deliberately does not try to tell them apart: it draws the
+    metric columns when ANY of the four is present and omits them when
+    none is. Nominating one field as the signal reads correctly for a
+    whole sidecar and wrongly for a partial one.
+    """
+    metrics = entry.metrics or {}
+    return {
+        "slug": entry.slug,
+        "name": entry.name,
+        "stage": entry.stage,
+        "generated_at": entry.generated_at,
+        "size_bytes": entry.size_bytes,
+        "url": entry.url,
+        "profit_factor": metrics.get("profit_factor"),
+        "max_drawdown_percent": metrics.get("max_drawdown_percent"),
+        "max_stagnation_days": metrics.get("max_stagnation_days"),
+        "trade_count": metrics.get("trade_count"),
+    }
 
 
 def render_index_page(
@@ -94,17 +141,7 @@ def render_index_page(
             "generated_at": generated_at.isoformat(sep=" ", timespec="seconds"),
             "root": root_label,
             "api_path": api_path,
-            "reports": [
-                {
-                    "slug": entry.slug,
-                    "name": entry.name,
-                    "stage": entry.stage,
-                    "generated_at": entry.generated_at,
-                    "size_bytes": entry.size_bytes,
-                    "url": entry.url,
-                }
-                for entry in entries
-            ],
+            "reports": [_row(entry) for entry in entries],
         }
     )
     document = _SKELETON.format(

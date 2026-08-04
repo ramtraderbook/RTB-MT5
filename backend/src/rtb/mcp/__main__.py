@@ -968,7 +968,15 @@ def _build_report_seam(args: argparse.Namespace) -> tuple[object | None, object 
             symbol=args.symbol,
             period=args.period,
             campaign_id=args.campaign_id,
-            stage="mcp",
+            # NO STAGE. This root builds ONE identity and hands it to both
+            # the smoke adapter and the diagnostic adapter, so any stage
+            # named here is wrong for at least one of them -- and the flat
+            # `"mcp"` it used to carry was wrong for both. That string
+            # named the SURFACE the process was launched from, not the
+            # measurement, so every report from this server landed as
+            # `mcp-<stamp>.html` and the index could not tell a smoke run
+            # from a semantic verification. The adapters name it instead;
+            # they are the only things that know.
             window_from=args.from_date.isoformat(),
             window_to=args.to_date.isoformat(),
         ),

@@ -39,7 +39,9 @@ merely elsewhere.
 
 from __future__ import annotations
 
+import json
 import logging
+import math
 import os
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -47,6 +49,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Protocol
 
+from rtb.analytics.performance import PerformanceSummary
 from rtb.flow.diagnostics import SignalEvalRecord
 from rtb.reporting.analysis import assemble_analysis
 from rtb.reporting.cli import format_grid_measurement, format_measurement
@@ -61,7 +64,12 @@ from rtb.reporting.trades import (
     count_concurrent_same_side,
     pair_report_deals,
 )
-from rtb.reports_root import default_reports_root, parse_report_stem
+from rtb.reports_root import (
+    default_reports_root,
+    metrics_path_for,
+    parse_report_stem,
+    read_report_metrics,
+)
 from rtb.tester.performance import summarize_backtest_report
 from rtb.tester.report import BacktestReport
 
@@ -292,6 +300,7 @@ class ReportWriter:
             self._target(identity, generated_at, "backtest"),
             render_backtest_page(analysis, generated_at=generated_at),
         )
+        self._write_metrics(path, analysis.summary)
         self._refresh_index(generated_at)
         return ReportOutcome(
             page_path=path,
@@ -315,6 +324,46 @@ class ReportWriter:
             ),
             grid=summary,
         )
+
+    def _write_metrics(self, report_path: Path, summary: PerformanceSummary) -> None:
+        """Write the headline-metric sidecar beside a written report.
+
+        COPIED FROM THE SUMMARY, NEVER RECOMPUTED. `CLAUDE.md` is explicit
+        that hand-deriving any of these bypasses the extraction rules
+        `rtb.tester.performance` owns and drifts between runs; this
+        method's entire job is to move four already-measured numbers to a
+        file the index can read cheaply.
+
+        NON-FINITE IS WRITTEN AS `null`. `json.dumps` emits the bare
+        tokens `NaN` and `Infinity`, which no other JSON reader accepts,
+        so `allow_nan=False` would raise here and cost the sidecar
+        instead. An undefined ratio is exactly what `None` already means
+        on every one of these fields, so the degenerate case joins the
+        absent case rather than inventing a third rendering.
+
+        NEVER FAILS THE EMISSION, for the same reason `_refresh_index`
+        does not: the report itself is already on disk by the time this
+        runs, and losing a whole run's output because a decoration could
+        not be written would be a strictly worse trade.
+        """
+        try:
+            payload = {
+                "profit_factor": _finite(summary.profit_factor),
+                "max_drawdown_percent": _finite(summary.max_drawdown_percent),
+                "max_stagnation_days": _finite(summary.max_stagnation_days),
+                "trade_count": summary.trade_count,
+            }
+            self._write(
+                metrics_path_for(report_path),
+                json.dumps(payload, indent=2, sort_keys=True) + "\n",
+            )
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "the metric sidecar for %s could not be written; the report "
+                "itself is unaffected and the index will show no metrics for it",
+                report_path,
+                exc_info=True,
+            )
 
     def _web_url(self, path: Path) -> str | None:
         """`<base>/reports/<slug>/<name>` for a written report."""
@@ -367,6 +416,22 @@ class ReportWriter:
             )
 
 
+def _finite(value: float | None) -> float | None:
+    """`value`, or `None` when it is absent or not a finite number.
+
+    The sidecar's single normalisation point. `PerformanceSummary`
+    already refuses to invent a number for a degenerate run -- a zero
+    drawdown yields `None` rather than `inf` -- so in practice this only
+    ever forwards. It stands because `json.dumps` would happily write the
+    bare token `Infinity` if one ever did arrive, producing a file no
+    conforming JSON reader accepts, and because "no measurement" already
+    has a rendering here: the same `None` every absent field uses.
+    """
+    if value is None or not math.isfinite(value):
+        return None
+    return value
+
+
 def scan_reports(root: Path) -> tuple[ReportEntry, ...]:
     """Every report under `root`, newest first.
 
@@ -381,7 +446,9 @@ def scan_reports(root: Path) -> tuple[ReportEntry, ...]:
 
     Only `<slug>/<name>.html` is listed. `index.html` sits at the root
     and is excluded by the shape itself, and a stray file at any other
-    depth is ignored rather than guessed at.
+    depth is ignored rather than guessed at. The `.metrics.json` sidecar
+    beside each report falls out of the same glob -- it is READ for the
+    entry it belongs to and never listed as an entry of its own.
     """
     if not root.is_dir():
         return ()
@@ -403,6 +470,7 @@ def scan_reports(root: Path) -> tuple[ReportEntry, ...]:
                     generated_at=generated_at,
                     size_bytes=size,
                     url=f"{directory.name}/{report.name}",
+                    metrics=read_report_metrics(report),
                 )
             )
     # Newest first WITHIN each candidate; the page groups by candidate and

@@ -104,6 +104,25 @@
       groups[report.slug].push(report);
     });
 
+    /* MOST RECENTLY WORKED-ON CANDIDATE FIRST. The server returns groups
+     * in slug order, which is alphabetical and therefore arbitrary with
+     * respect to what an operator is actually doing: the candidate they
+     * ran ten minutes ago could sit at the bottom of the page behind six
+     * they abandoned last month.
+     *
+     * Keyed on the group's NEWEST stamp, compared as a string --
+     * `generated_at` is `YYYY-MM-DD HH:MM:SS`, zero-padded and
+     * fixed-width, so lexicographic order IS chronological order and no
+     * date parsing is involved. A group whose every report is unstamped
+     * keys on "" and sinks to the bottom; slug breaks the tie so the
+     * order is stable rather than dependent on sort implementation. */
+    order.sort(function (a, b) {
+      var newestA = newestStamp(groups[a]);
+      var newestB = newestStamp(groups[b]);
+      if (newestA !== newestB) return newestA < newestB ? 1 : -1;
+      return a < b ? -1 : a > b ? 1 : 0;
+    });
+
     order.forEach(function (slug) {
       var section = F.html("section", "panel", host);
       var header = F.html("header", null, section);
@@ -113,34 +132,69 @@
       note.textContent = F.label("index_group_count")
         .replace("{n}", String(groups[slug].length));
 
+      /* Metric columns are drawn only where there is something to put in
+       * them. A grid page has no single profit factor -- it summarises a
+       * whole structure of backtests -- and a report written before the
+       * sidecar existed has none either. Both would render as a block of
+       * dashes, which reads as "measured and empty" rather than as "not
+       * applicable"; the aggregate grid page already resolves the same
+       * question the same way. */
+      var withMetrics = groups[slug].some(hasMetrics);
+      if (withMetrics) {
+        var legend = F.html("p", "note tight", header);
+        legend.textContent = F.label("index_metric_legend");
+      }
+
+      var columns = [
+        { label: F.label("index_col_stage"), left: true },
+        { label: F.label("index_col_generated"), left: true }
+      ];
+      if (withMetrics) {
+        columns.push({ label: F.label("index_col_profit_factor") });
+        columns.push({ label: F.label("index_col_drawdown") });
+        columns.push({ label: F.label("index_col_stagnation") });
+        columns.push({ label: F.label("index_col_trades") });
+      }
+      columns.push({ label: F.label("index_col_size") });
+      columns.push({ label: F.label("index_col_open"), left: true });
+
       var scroll = F.html("div", "scroll", section);
       var table = F.html("table", null, scroll);
       F.table(
         table,
-        [
-          { label: F.label("index_col_stage"), left: true },
-          { label: F.label("index_col_generated"), left: true },
-          { label: F.label("index_col_size") },
-          { label: F.label("index_col_open"), left: true }
-        ],
+        columns,
         groups[slug].map(function (report) {
-          return {
-            cells: [
-              { text: report.stage || F.DASH, className: "l" },
-              { text: report.generated_at || F.DASH, className: "l" },
-              { text: F.nf(report.size_bytes / 1024, 0) + " " + F.label("index_size_unit") },
-              { text: "" }
-            ]
-          };
+          var cells = [
+            { text: report.stage || F.DASH, className: "l" },
+            { text: report.generated_at || F.DASH, className: "l" }
+          ];
+          if (withMetrics) {
+            cells.push({ text: F.nf(report.profit_factor, 2) });
+            cells.push({ text: F.nf(report.max_drawdown_percent, 2) });
+            cells.push({ text: F.nf(report.max_stagnation_days, 1) });
+            cells.push({ text: F.nf(report.trade_count, 0) });
+          }
+          cells.push({
+            text: F.nf(report.size_bytes / 1024, 0) + " " + F.label("index_size_unit")
+          });
+          /* `l` so the link lines up under its own heading. Without it the
+           * cell inherited the numeric right alignment while the `Abrir`
+           * head stayed left, and the two sat at opposite ends of the
+           * column. */
+          cells.push({ text: "", className: "l" });
+          return { cells: cells };
         })
       );
 
       /* `F.table` renders text cells; the open column needs a real
        * anchor, so it is filled here rather than by teaching the shared
-       * table helper about links it has no other use for. */
+       * table helper about links it has no other use for. Addressed as
+       * the LAST cell rather than by a literal index: the metric columns
+       * move that position, and a hardcoded one silently overwrote the
+       * trade count on exactly the groups this change added columns to. */
       var rows = table.querySelectorAll("tbody tr");
       groups[slug].forEach(function (report, rowIndex) {
-        var cell = rows[rowIndex].children[3];
+        var cell = rows[rowIndex].lastElementChild;
         cell.textContent = "";
         var anchor = F.html("a", null, cell);
         anchor.href = report.url;
@@ -148,6 +202,38 @@
         anchor.setAttribute("target", "_blank");
         anchor.setAttribute("rel", "noopener");
       });
+    });
+  }
+
+  /* The newest stamp in a group, or "" when none of its reports carry
+   * one. Used only as a sort key, never displayed. */
+  function newestStamp(reports) {
+    var newest = "";
+    reports.forEach(function (report) {
+      var stamp = report.generated_at || "";
+      if (stamp > newest) newest = stamp;
+    });
+    return newest;
+  }
+
+  /* Whether a row carries any metric worth drawing a column for.
+   *
+   * ANY OF THE FOUR, not one nominated field. Keying this on
+   * `trade_count` alone -- the only one the writer always emits -- read
+   * correctly for a whole sidecar and wrongly for a partial one: the
+   * reader drops corrupt keys individually, so a sidecar whose trade
+   * count alone was unreadable still yields three real measurements, and
+   * the narrow test hid all three. */
+  var METRIC_KEYS = [
+    "profit_factor",
+    "max_drawdown_percent",
+    "max_stagnation_days",
+    "trade_count"
+  ];
+
+  function hasMetrics(report) {
+    return METRIC_KEYS.some(function (key) {
+      return report[key] !== null && report[key] !== undefined;
     });
   }
 })();

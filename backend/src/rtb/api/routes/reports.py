@@ -24,7 +24,11 @@ when each side parsed `<stage>-<date>-<time>.html` with its own code they
 immediately disagreed -- one read the stage of `smoke-20260803-133000` as
 `smoke`, the other as `smoke-20260803`, and the operator saw the wrong
 one. `rtb.reports_root.parse_report_stem()` is now the single reader, in
-the same leaf both packages already share for the root path.
+the same leaf both packages already share for the root path. The
+`.metrics.json` sidecar follows the same rule and for the same reason:
+`read_report_metrics()` lives in that leaf, so the numbers this route
+lists and the numbers the generated index embeds are read by ONE
+function rather than by two that agree until one is edited.
 
 ## Path traversal
 
@@ -69,7 +73,7 @@ from fastapi.responses import FileResponse, Response
 
 from rtb.api.deps import get_settings
 from rtb.api.models import ReportResponse
-from rtb.reports_root import parse_report_stem
+from rtb.reports_root import parse_report_stem, read_report_metrics
 
 router = APIRouter()
 
@@ -133,6 +137,7 @@ def list_reports(settings: object = Depends(get_settings)) -> list[ReportRespons
                 # beats failing the whole listing.
                 continue
             stage, generated_at = parse_report_stem(report.stem)
+            metrics = read_report_metrics(report) or {}
             reports.append(
                 ReportResponse(
                     slug=directory.name,
@@ -141,6 +146,10 @@ def list_reports(settings: object = Depends(get_settings)) -> list[ReportRespons
                     generated_at=generated_at,
                     size_bytes=size,
                     url=f"/reports/{directory.name}/{report.name}",
+                    profit_factor=metrics.get("profit_factor"),
+                    max_drawdown_percent=metrics.get("max_drawdown_percent"),
+                    max_stagnation_days=metrics.get("max_stagnation_days"),
+                    trade_count=metrics.get("trade_count"),
                 )
             )
     # Newest first WITHIN a candidate. Sorted on the PARSED stamp rather

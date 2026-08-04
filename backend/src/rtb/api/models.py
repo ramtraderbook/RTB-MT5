@@ -137,6 +137,28 @@ class ReportResponse(BaseModel):
     copied in by hand, renamed -- is still listed and still servable; it
     reports what could not be read as unknown rather than being hidden or
     guessed at.
+
+    The four metric fields come from the report's `.metrics.json`
+    sidecar, read through `rtb.reports_root` -- the same leaf this route
+    already takes the root path and the filename contract from, and for
+    the same reason: `rtb.api` may not import `rtb.reporting`, so a
+    second reader here would be a second contract.
+
+    They are `| None` for THREE distinguishable reasons, and the listing
+    does not pretend to tell them apart: no sidecar (a report predating
+    it, or a grid page, which has no single profit factor), a sidecar
+    key that could not be read, or a genuinely undefined measurement (a
+    profit factor with no losing trades).
+
+    NO SINGLE FIELD IS THE PRESENCE SIGNAL, and a draft of this docstring
+    claimed otherwise -- that `trade_count` being non-null meant a real
+    sidecar was read. It does not. The reader drops unreadable keys ONE
+    AT A TIME, so a sidecar can yield three good numbers with
+    `trade_count` null; a client testing that one field would conclude
+    "no metrics" for a row this route is serving three measurements on,
+    which is the two-surfaces-disagree defect this project already pins
+    elsewhere. A client wanting the same test the index page makes should
+    ask whether ANY of the four is non-null.
     """
 
     slug: str
@@ -145,6 +167,10 @@ class ReportResponse(BaseModel):
     generated_at: str | None
     size_bytes: int
     url: str
+    profit_factor: float | None = None
+    max_drawdown_percent: float | None = None
+    max_stagnation_days: float | None = None
+    trade_count: int | None = None
 
 
 class CampaignResponse(BaseModel):

@@ -62,6 +62,7 @@ import hashlib
 import logging
 import os
 import shutil
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 
@@ -852,7 +853,26 @@ def _emit_operator_report(
             if report_path is None:
                 return
             parsed = parse_report(report_path)
-        resolved = identity if identity is not None else RunIdentity()
+        # THE ADAPTER NAMES THE STAGE, because the adapter is the only
+        # thing that knows which one ran. This used to be dropped on the
+        # floor -- `stage` reached the log message below and nothing
+        # else -- while the MCP launcher stamped every identity it built
+        # with a flat `"mcp"`. So a smoke run and a semantic verification
+        # produced reports named `mcp-<stamp>.html` and were
+        # indistinguishable in the index, on the one column that exists
+        # to tell them apart. `"mcp"` was never a stage either: it named
+        # the SURFACE that launched the process, a property of the server
+        # rather than of the measurement, which is the same category
+        # error `make_real_diagnostic_fn` documents for the kernel
+        # version.
+        #
+        # AUTHORITATIVE, not a fallback for an absent value. The launcher
+        # no longer declares a stage at all, so there is nothing to
+        # override in practice; stating it this way keeps the field with
+        # exactly one writer, at the point of the fact.
+        resolved = replace(
+            identity if identity is not None else RunIdentity(), stage=stage
+        )
         sink.emit_backtest(
             parsed,
             resolved,

@@ -678,6 +678,62 @@ This section governs HOW a session drives work for the operator, not what
 the code does. It is binding on any Claude Code session in this
 repository.
 
+### Naming a campaign: date first
+
+A campaign's public id is minted `YYYYMMDD-<symbol>-<period>-<idea>-<nnn>`
+— `20260804-eurusd-d1-rsi2-connors-001`. The date is the campaign's
+CREATION day, not a window bound, and it goes first so that every
+alphabetical listing of these identifiers is also a chronological one:
+`ls backend/var/reports`, a `GET /reports` response, a `SELECT` ordered
+by `campaign_id`. The rest of the id keeps the shape it already had.
+
+A CONVENTION, NOT A GATE, and the distinction is deliberate rather than
+an omission. `CampaignRepository.create()` accepts any non-empty string
+and nothing validates the shape, so a session honours this by choosing
+the name — there is no refusal to hit. Enforcing it would be an outage
+in the shape this project already has a name for: every campaign created
+before 2026-08-04 fails the pattern, and a rule that refuses identifiers
+already in the database buys nothing a naming habit does not.
+
+Two things to know, and the first is a limit on what the convention buys:
+
+- **MOST REPORT DIRECTORIES ARE NOT NAMED AFTER THE CAMPAIGN.**
+  `RunIdentity.slug` falls back candidate → design → campaign → symbol,
+  and the orchestrator's `_report_identity()` supplies `candidate_id`,
+  so every System-A report — smoke, in-sample, out-of-sample,
+  walk-forward, sensitivity — lands in a directory named after the
+  CANDIDATE. Only the MCP authoring adapters, which run before any
+  candidate exists, produce a campaign-named one. Both shapes are
+  visible in a real tree: `rsi2-connors-d1-c001` beside
+  `eurusd-d1-rsi2-connors-001`. So the date prefix orders CAMPAIGNS, not
+  the report tree; ordering the tree is the index page's job, and it
+  sorts candidate groups by their most recent run.
+
+- **KEEP THE ID ASCII**, and the reason is a real dead link rather than
+  tidiness. `RunIdentity.slug` sanitises with `character.isalnum()`,
+  which is UNICODE-AWARE, so it rewrites punctuation to `-` but passes
+  `ñ`, `é` and every other Unicode letter through untouched.
+  `_SAFE_SEGMENT` in `rtb.api.routes.reports` is ASCII-only
+  (`[A-Za-z0-9._-]`) and is applied at SERVE time, not at list time. So
+  a campaign `20260804-eurusd-d1-señal-001` — entirely plausible in a
+  Spanish-language project, and `CampaignRepository.create()` validates
+  nothing about the shape — produces a directory `GET /reports` lists
+  happily and `GET /reports/<slug>/<name>` then 404s. Measured, not
+  reasoned: that id survives `slug` unchanged and `_SAFE_SEGMENT`
+  refuses it.
+
+  The underlying mismatch between `slug`'s Unicode scope and the route's
+  ASCII scope is PRE-EXISTING and is not closed here — see
+  `docs/ROADMAP.md`, "Standing follow-ups". Two earlier drafts of this
+  very paragraph asserted the case was impossible, in two different
+  ways, and both were false; it is written out in full so a third draft
+  does not have to rediscover it.
+
+- it is UNAMENDABLE once created. The row is write-once and there is no
+  rename path anywhere in `rtb.storage`, so a campaign named the old way
+  keeps that name for its whole life. Recovery is a new campaign, and
+  for a name alone that is not worth it.
+
 ### Default: run the whole pipeline, stop only at a real decision
 
 Given a strategy idea, drive it as far as it will go without asking:
@@ -905,6 +961,49 @@ this machine without running the API.
 
 The program still cannot mint a `claude.ai` URL — there is no API to call
 for that. Do not invent one and never fabricate a link.
+
+**The index now carries four headline numbers per run, and they come
+from a SIDECAR.** Profit factor, max drawdown %, stagnation days and
+trade count sit in `<stem>.metrics.json` beside each report, written by
+`ReportWriter.emit_backtest()` and read back by BOTH directory scanners
+through `rtb.reports_root.read_report_metrics()` — the same leaf that
+already owns the root path and the filename contract, for the same
+reason (`rtb.api` may not import `rtb.reporting`, so a second reader
+would be a second contract). The numbers are COPIED from
+`PerformanceSummary`, never recomputed.
+
+Two things have no sidecar, and neither is a fault: a report written
+before 2026-08-04, and an aggregate GRID page — deliberately, since a
+structure of backtests has no single profit factor and picking a point's
+would be a fabricated number on the surface strategies are judged from.
+
+The columns are dropped PER CANDIDATE, not per row, and the difference
+shows up constantly: a candidate driven through the orchestrator has
+backtest pages WITH sidecars and an optimization page without, all under
+one slug, so that grid row renders four dashes while its neighbours
+render numbers. That is the intended reading — the dash says "this row
+has no such number" against a column its neighbours give meaning to.
+Dropping the columns for the whole candidate because one row lacks them
+would hide real measurements, which is strictly worse. Only a candidate
+where NOTHING carries a metric loses the columns entirely.
+
+Presence is "any of the four is non-null", never one nominated field.
+`trade_count` looks like the natural signal — it is the only one
+`PerformanceSummary` types non-optional — but that is a fact about what
+the WRITER emits, not about what a READER finds: `read_report_metrics()`
+drops unreadable keys one at a time, so a sidecar can legitimately yield
+three good numbers and a null trade count.
+
+**`stage` names the RUN, never the surface that launched it.** The MCP
+launcher used to stamp every identity it built with a flat `"mcp"`, so a
+smoke run and a semantic verification both landed as `mcp-<stamp>.html`
+and the index's stage column could not tell apart the two things it
+exists to tell apart. The adapters always knew — `stage="smoke"` /
+`"diagnostic"` reached a log message and nothing else. The adapter is
+now authoritative and the launcher declares nothing, because it hands
+ONE identity to both adapters and any stage named there is wrong for at
+least one of them. Same category error as the kernel version: a property
+of the measurement, not of the server.
 
 ### A gate verdict and a measurement are separate facts
 
