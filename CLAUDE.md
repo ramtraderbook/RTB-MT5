@@ -128,6 +128,20 @@ any of the three below.
 #    machine. frontend/vite.config.ts proxies to the same port -- move
 #    both or neither.
 #    --reports-root overrides where it reads them from; it never creates it.
+#
+#    "ALREADY IN USE" ALMOST ALWAYS MEANS IT IS ALREADY RUNNING. The port
+#    is checked BEFORE the app is built, so the refusal is one readable
+#    line naming the URL to open instead of starting anything. Uvicorn
+#    also refuses, correctly, but it prints "Application startup
+#    complete." and only THEN the bind errno -- which reads top to bottom
+#    like a successful start, and the usual reaction is to run the
+#    command again and get the same two lines.
+#
+#    A TEST THAT DRIVES main() MUST PASS --port. Since the probe landed,
+#    relying on the 8010 default makes a test pass or fail on whatever
+#    happens to be listening on the machine; one test did exactly that
+#    and now takes an OS-assigned free port, like every test that reaches
+#    the serve path should.
 ./.venv/Scripts/python.exe -m rtb.api --db research.db --registry config/terminals.yaml
 
 # 2. MCP stdio server -- the RTB-Flow authoring/verification surface a
