@@ -132,6 +132,100 @@ one-field-at-a-time rule at the layer above it.
 """
 
 
+PIPELINE_STAGES = frozenset(
+    {
+        "smoke",
+        "in-sample",
+        "optimization",
+        "out-of-sample",
+        "walk-forward",
+        "sensitivity",
+        "monte-carlo",
+    }
+)
+"""The stage names `rtb.orchestrator.driver` emits, and no others.
+
+RESERVED. Every one of these is written by the campaign state machine
+after a gate ran; anything else in a report's stage position is a name a
+HUMAN chose for a hand-driven run. That distinction is the whole reason
+this set exists: on this operator's machine one candidate accumulated 66
+reports of which exactly ONE was a pipeline stage, and the index drew all
+66 identically -- so 65 exploratory tanteos and one gated measurement
+looked like the same kind of evidence.
+
+Lives in this leaf because BOTH scanners need it and neither package may
+import the other, exactly like the filename contract above it. A second
+copy would be a second contract, which `parse_report_stem` already taught
+this project costs about a day.
+"""
+
+PROVENANCE_PIPELINE = "pipeline"
+PROVENANCE_EXPLORATORY = "exploratory"
+PROVENANCE_KEY = "provenance"
+"""How a sidecar records WHO emitted the report.
+
+The name set above classifies correctly for every report already on
+disk, which is why it is the fallback and not the afterthought. What it
+cannot see is a hand-driven run that BORROWED a reserved name -- `python
+-m rtb.reporting ... --stage in-sample` produces a report the name rule
+calls a pipeline stage while no gate ever ran. Only the emitter knows,
+so the emitter records it.
+
+Deliberately NOT in `METRIC_FIELDS`: that tuple is derived from in three
+places and means "a number copied from `PerformanceSummary`". Provenance
+is neither a number nor a measurement.
+"""
+
+
+def read_report_provenance(report_path: Path) -> str | None:
+    """Who emitted `report_path`, or `None` when the sidecar cannot say.
+
+    `None` is the COMMON case and is not a failure: robustness pages
+    write no sidecar at all, a grid that selected nothing writes none,
+    and every report generated before this key existed has one without
+    it. Each of those falls back to the name rule, which is what the name
+    rule is for.
+
+    Fail-soft in the same way and for the same reason as
+    `read_report_metrics()`: an unreadable sidecar costs a badge on a
+    listing, and a listing that raises is worth less than one that is
+    imprecise.
+    """
+    try:
+        raw = metrics_path_for(report_path).read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return None
+    try:
+        payload = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    value = payload.get(PROVENANCE_KEY)
+    if value in (PROVENANCE_PIPELINE, PROVENANCE_EXPLORATORY):
+        return value
+    return None
+
+
+def classify_report(stage: str | None, provenance: str | None) -> str:
+    """`pipeline` or `exploratory`, preferring what the emitter recorded.
+
+    TWO LAYERS, IN THIS ORDER, and the order is the point. Recorded
+    provenance is authoritative because only the emitter can know it. The
+    reserved-name set is the fallback because it works RETROACTIVELY: it
+    classifies every report already on disk without re-running anything,
+    which recorded provenance by definition cannot.
+
+    An unknown stage with no provenance is `exploratory`, which is the
+    fail-safe direction: calling a hand-driven run a pipeline stage
+    lends it authority it does not have, and the reverse merely
+    understates a report whose name already says what it is.
+    """
+    if provenance in (PROVENANCE_PIPELINE, PROVENANCE_EXPLORATORY):
+        return provenance
+    return PROVENANCE_PIPELINE if stage in PIPELINE_STAGES else PROVENANCE_EXPLORATORY
+
+
 def metrics_path_for(report_path: Path) -> Path:
     """The sidecar beside `report_path`.
 
