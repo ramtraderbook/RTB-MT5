@@ -415,10 +415,24 @@ class ReportWriter:
     def emit_approval(self, view: object) -> ReportOutcome:
         """The approved-for-demo summary.
 
-        NO METRIC SIDECAR, for the same reason the robustness pages have
-        none: this summarises SEVERAL measured runs and has no profit
-        factor of its own. Its index row shows dashes, which is the
-        honest reading.
+        A SIDECAR FROM ITS OUT-OF-SAMPLE WINDOW, and the first version of
+        this method wrote none. The reasoning was the robustness pages':
+        "this summarises SEVERAL measured runs and has no profit factor of
+        its own." That is the same over-application the operator already
+        corrected once, on the grid page -- and they caught it again here,
+        looking at a row of five dashes on the one page a demo decision is
+        made from.
+
+        The first clause is true and the conclusion skips a step. This
+        page HAS a single measurement that stands for it: the
+        out-of-sample run, one real measured backtest, the one the
+        approval rests on and the number an operator judges by. What
+        makes a number fabricated is standing for something it did not
+        measure, not being one of many.
+
+        A view with no out-of-sample window writes none, and now for the
+        reason rather than by convention -- there is no measured run for
+        the numbers to be about.
         """
         from rtb.reporting.html_approval import render_approval_page
 
@@ -428,6 +442,14 @@ class ReportWriter:
             self._target(identity, generated_at, "approved-for-demo"),
             render_approval_page(view, generated_at=generated_at),  # type: ignore[arg-type]
         )
+        window = getattr(view, "out_of_sample", None)
+        summary = getattr(window, "summary", None) if window is not None else None
+        if summary is not None:
+            # FROM THE IDENTITY, like every other call site, rather than a
+            # hardcoded True. `approval_view` sets `driven` itself and a
+            # literal here would agree with it by luck: two ways of
+            # saying one thing is how they come apart.
+            self._write_metrics(path, summary, driven=bool(identity.driven))
         self._refresh_index(generated_at)
         return ReportOutcome(
             page_path=path,
