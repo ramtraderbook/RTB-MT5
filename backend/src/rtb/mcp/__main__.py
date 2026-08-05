@@ -621,11 +621,33 @@ def _apply_active_binding_or_exit(
     the operator forgot they wrote is exactly as confusing as one bound
     from a stale `.mcp.json`, which is the confusion this exists to end.
     """
-    if getattr(args, "no_active_binding", False):
+    # READ THROUGH `vars(args)`, NEVER A DYNAMIC ATTRIBUTE LOOKUP. A
+    # structural test (`TestNoGenericDispatchEntryPoint`) forbids every
+    # bare dynamic-lookup call anywhere under `rtb.mcp`, so that no tool
+    # can ever be reached by name instead of through an explicit
+    # hand-written handler. That ban
+    # is deliberately absolute: the moment it admits one benign
+    # exception, every later reader has to re-litigate which uses are
+    # safe, and that judgement is the thing the ban exists to remove.
+    #
+    # These four reads are parsed CLI values, not dispatch -- but the
+    # honest way to say so is to not use the banned construct rather
+    # than to argue for an exemption. `vars()` on an `argparse.Namespace`
+    # is a plain dict of what the parser produced; it cannot reach a
+    # callable by name, which is the whole hazard. `.get()` keeps the
+    # missing-key defaults the previous form had, so a hand-built
+    # Namespace in a test behaves exactly as before.
+    #
+    # AND THE SCAN READS SOURCE TEXT, NOT SYNTAX: spelling the banned
+    # call in a comment trips it too. That is not a flaw to work around
+    # -- a tripwire that cannot be talked past is the point -- but it is
+    # why this paragraph names the construct in prose instead.
+    parsed = vars(args)
+    if parsed.get("no_active_binding", False):
         return
-    named_explicitly = getattr(args, "active_binding", None) is not None
+    named_explicitly = parsed.get("active_binding") is not None
     nothing_missing = all(
-        getattr(args, dest, None) is not None for _flag, dest in _RESEARCH_REQUIRED_FLAGS
+        parsed.get(dest) is not None for _flag, dest in _RESEARCH_REQUIRED_FLAGS
     )
     if nothing_missing and not named_explicitly:
         # NOTHING IS MISSING AND NO FILE WAS NAMED, so nothing is read.
@@ -645,7 +667,7 @@ def _apply_active_binding_or_exit(
         return
     path = (
         Path(args.active_binding)
-        if getattr(args, "active_binding", None)
+        if parsed.get("active_binding")
         else default_binding_path(_REPO_ROOT)
     )
     try:
