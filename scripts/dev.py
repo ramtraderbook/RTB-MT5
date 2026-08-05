@@ -141,10 +141,14 @@ def _port_holder(port: int) -> int | None:
 
 
 def _kill(process: Process) -> bool:
-    """Kill `process` and its children, and wait for the port to clear.
+    """Kill `process` and its children, and wait for the PID to go.
+
+    It waits on the process, NOT on the port -- an earlier docstring said
+    otherwise and this function never queries a port at all. The port is
+    checked once, later, before launching.
 
     `/T` takes the TREE: `npm run dev` spawns vite as a child, and
-    killing npm alone leaves vite holding 5173 -- which would make this
+    killing npm alone leaves vite holding 5183 -- which would make this
     script's own next step fail in the most confusing way available.
     """
     subprocess.run(
@@ -243,7 +247,8 @@ def main(argv: list[str] | None = None) -> int:
         if holder is not None:
             print(
                 f"refusing to start [{kind}]: port {port} is still held by pid "
-                f"{holder}, which is not one of ours",
+                f"{holder} -- either a process that is not ours, or one of ours "
+                f"that would not die above",
                 file=sys.stderr,
             )
             return 3
