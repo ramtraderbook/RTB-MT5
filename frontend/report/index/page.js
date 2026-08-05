@@ -35,18 +35,14 @@
    * contained "METRIC_KEYS.some". It did. Naming a symbol is not
    * running it, and every page in this directory is now executed by one.
    *
-   * ONE ROW PER METRIC COLUMN, and everything about that column comes
-   * from it: the payload field the presence check reads, the copy key
-   * for its abbreviated head, the copy key for the expansion attached to
-   * that head, and the decimals its cells carry. Those used to be three
-   * separate lists in three places with nothing forcing them to agree,
-   * so a sixth metric could arrive with a head and no expansion, or a
-   * cell and no head. Note the return ratio's copy key (`return_dd`) is
-   * deliberately shorter than its field (`return_to_max_drawdown`) --
-   * exactly the kind of mismatch a reader would "fix" into a bug. */
-  /* The seven stage names the driver emits. A COPY of
-   * `rtb.reports_root.PIPELINE_STAGES`, and the only place this page is
-   * allowed to hold one -- see `isPipeline` for why it must. */
+   * Both lists below live up here for that reason. */
+
+  /* The stage names the driver emits, `approved-for-demo` included. A
+   * COPY of `rtb.reports_root.PIPELINE_STAGES`, and the only place this
+   * page is allowed to hold one -- see `isPipeline` for why it must.
+   * `test_reporting_index_stages.py` pins it against the definition, so
+   * a stage added there and not here fails rather than filing a gated
+   * run under exploration. */
   var PIPELINE_STAGES = [
     "smoke",
     "in-sample",
@@ -58,6 +54,15 @@
     "approved-for-demo"
   ];
 
+  /* ONE ROW PER METRIC COLUMN, and everything about that column comes
+   * from it: the payload field the presence check reads, the copy key
+   * for its abbreviated head, the copy key for the expansion attached to
+   * that head, and the decimals its cells carry. Those used to be three
+   * separate lists in three places with nothing forcing them to agree,
+   * so a sixth metric could arrive with a head and no expansion, or a
+   * cell and no head. Note the return ratio's copy key (`return_dd`) is
+   * deliberately shorter than its field (`return_to_max_drawdown`) --
+   * exactly the kind of mismatch a reader would "fix" into a bug. */
   var METRIC_COLUMNS = [
     { field: "profit_factor", copy: "profit_factor", digits: 2 },
     { field: "return_to_max_drawdown", copy: "return_dd", digits: 2 },

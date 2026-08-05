@@ -557,6 +557,23 @@ describe("pipeline stages and exploration are different claims", () => {
     ]);
   });
 
+  it("files the terminal summary in the gated block without a kind", () => {
+    /* `approved-for-demo` is the stage the operator asked for by name and
+     * the one page that summarises a whole approved candidate. It reached
+     * the reserved set later than the other seven, so it is the entry the
+     * page's own copy of that list was most likely to be missing — and
+     * missing it would have put the summary beside hand-driven tanteos,
+     * exactly where nobody looks for it. */
+    renderPage([
+      report({ name: "a.html", stage: "approved-for-demo", kind: undefined }),
+      report({ name: "b.html", stage: "sig-long-only", kind: undefined }),
+    ]);
+    expect(blocksOf().map((b) => [b[0], b[1]])).toEqual([
+      ["Del pipeline", 1],
+      ["Exploración", 1],
+    ]);
+  });
+
   it("classifies on `kind`, never on the stage name", () => {
     /* A loose run stamped `in-sample` carries a name the reserved set
      * accepts and a provenance that contradicts it. The server already
