@@ -30,6 +30,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -2268,6 +2269,137 @@ class TestFreezeAndMintRealUsage:
 # ---------------------------------------------------------------------------
 
 
+def _stdout_written_by(
+    capsys: pytest.CaptureFixture[str], run: Callable[[], None]
+) -> str:
+    """What reached the real stdout WHILE `run()` was executing.
+
+    NOT "what `run()` wrote", and the distinction is the whole honesty
+    of this helper: `capsys` attributes by TIME, never by writer, so
+    anything a finalizer or a worker thread emits concurrently with
+    `run()` lands in this return value too. What the drain buys is that
+    everything written BEFORE `run()` cannot.
+
+    That is worth having because the alternative charges an action with
+    every byte the process wrote since the test began, and the most
+    dangerous writer is not in this file: a garbage collection finalising
+    an object from some earlier test, at a moment nothing controls.
+
+    It lives in a helper rather than inline so that
+    `TestTheStdoutClaimIsScopedToTheSession` can pin it. Inline, deleting
+    the drain broke nothing any test could see -- which is how a guard
+    becomes decoration.
+    """
+    capsys.readouterr()
+    run()
+    return capsys.readouterr().out
+
+
+class TestTheStdoutClaimIsScopedToTheSession:
+    """Unrelated stdout noise must not implicate the server.
+
+    `TestFullStdioSessionStdoutPurity` asserts that the session writes
+    JSON-RPC only to the stream it was handed. Reading `capsys` after the
+    session WITHOUT clearing it first judges the server on everything the
+    process wrote since the test began -- and the most dangerous writer
+    is not in this file at all: a garbage collection finalising an object
+    from some earlier test, at a moment nothing controls.
+
+    Nothing under `backend/src/rtb` has a `__del__`, an `atexit` hook or
+    a bare `print` -- checked. But by the time that test runs, the
+    process has imported every dependency the suite touches, and GC
+    timing is not deterministic. That is the exact profile of a failure
+    that appears once in a full run and then survives fifty attempts to
+    reproduce it, which is what happened.
+
+    This pins the scoping so the `capsys.readouterr()` that closes it
+    cannot be removed as redundant. Without it, the assertion reports
+    "something wrote to the real stdout during the session, which
+    corrupts the JSON-RPC channel" -- naming the one component that
+    provably did not.
+    """
+
+    def test_noise_before_an_action_is_not_charged_to_it(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        import gc
+
+        class _PrintsWhenFinalised:
+            def __del__(self) -> None:
+                print("noise from an unrelated finalizer")
+
+        doomed = _PrintsWhenFinalised()
+        del doomed
+        gc.collect()
+
+        # THE NOISE MUST ACTUALLY HAVE BEEN EMITTED, or this test passes
+        # with no signal at all: a `__del__` that never ran and a drain
+        # that works produce the same empty capture. Asserted through the
+        # helper's own first drain would be circular, so it is read here.
+        assert "noise from an unrelated finalizer" in capsys.readouterr().out
+
+        doomed_again = _PrintsWhenFinalised()
+        del doomed_again
+        gc.collect()
+
+        # THE SAME HELPER THE REAL SESSION GOES THROUGH. That is what
+        # makes this a pin rather than a demonstration: delete the drain
+        # inside `_stdout_written_by` and this fails, because the
+        # finalizer's line is still sitting in the capture when the
+        # silent action runs.
+        assert _stdout_written_by(capsys, lambda: None) == ""
+
+
+class TestConstructionIsAlsoStdoutSilent:
+    """Building the server must not print either, and that had stopped
+    being checked.
+
+    Narrowing the session test's window to the session -- correct, and
+    the reason is in its own comment -- silently gave up the only
+    assertion covering `RtbMcpServer` construction and
+    `_configure_logging()`. That is not a technicality: in production
+    `rtb/mcp/__main__.py` runs both BEFORE the first JSON-RPC byte, on
+    the same file descriptor the protocol then uses, so one stray line
+    there corrupts the client's line-delimited parse exactly as a stray
+    line mid-session would.
+
+    Its window is those two calls. The connection is built OUTSIDE it --
+    an earlier draft evaluated `_connected(fake_mt5)` in the argument
+    list, which put `MT5Connection.connect()` inside the measured window
+    for no reason; the session test already had the smaller shape.
+    """
+
+    def test_building_the_server_writes_nothing_to_stdout(
+        self, fake_mt5, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        import logging
+
+        root = logging.getLogger()
+        original_handlers = list(root.handlers)
+        original_level = root.level
+        for handler in original_handlers:
+            root.removeHandler(handler)
+        try:
+            cfg = _terminal_config(Mode.AUDIT_READONLY, "darwinex_demo")
+            connection = _connected(fake_mt5)
+
+            def _build() -> None:
+                RtbMcpServer(cfg, connection)
+                mcp_main._configure_logging()
+
+            stray = _stdout_written_by(capsys, _build)
+            assert stray == "", (
+                "building the MCP server wrote to the real stdout, which in "
+                f"production precedes and shares the JSON-RPC channel: {stray!r}"
+            )
+        finally:
+            for handler in list(root.handlers):
+                root.removeHandler(handler)
+            for handler in original_handlers:
+                root.addHandler(handler)
+            root.setLevel(original_level)
+
+
 class TestFullStdioSessionStdoutPurity:
     def test_full_audit_mode_session_emits_no_stray_stdout_bytes(
         self, fake_mt5, capsys: pytest.CaptureFixture[str]
@@ -2276,14 +2408,26 @@ class TestFullStdioSessionStdoutPurity:
 
         # Follow-up round, W9: `_configure_logging()` uses `force=True`,
         # which tears down and replaces whatever handlers the root logger
-        # already had. Without saving/restoring them (the SAME discipline
-        # `TestConfigureLogging` already applies), this test would leave
-        # a handler bound to the `capsys`-captured stream, which pytest
-        # closes at fixture teardown -- an order-dependent pollution
-        # hazard for whichever test runs next.
+        # already had. Without saving/restoring them, this test would
+        # leave a handler bound to the `capsys`-captured stream, which
+        # pytest closes at fixture teardown -- an order-dependent
+        # pollution hazard for whichever test runs next.
+        #
+        # THE HANDLERS COME OFF BEFORE THE CALL, NOT AFTER. This claimed
+        # to apply "the SAME discipline `TestConfigureLogging` already
+        # applies" and did not: that test DETACHES them first, this one
+        # left them attached, and `basicConfig(force=True)` does not
+        # merely remove pre-existing handlers -- it CLOSES them.
+        # Measured: pytest's own root handlers include a `_FileHandler`
+        # whose stream came back `None` after the call, and the restore
+        # below then re-attached that closed object for the remaining
+        # ~2900 tests of the session. Detaching first leaves `force=True`
+        # nothing to close, so what is restored is what was saved.
         root = logging.getLogger()
         original_handlers = list(root.handlers)
         original_level = root.level
+        for handler in original_handlers:
+            root.removeHandler(handler)
         try:
             cfg = _terminal_config(Mode.AUDIT_READONLY, "darwinex_demo")
             server = RtbMcpServer(cfg, _connected(fake_mt5))
@@ -2342,7 +2486,31 @@ class TestFullStdioSessionStdoutPurity:
                     await mcp_main._serve(server.mcp_server, fake_stdin, fake_stdout)
                 deadline_expired = scope.cancelled_caught
 
-            anyio.run(_run_one_round_trip)
+            # THE WINDOW IS THE SESSION, NOT THE TEST.
+            #
+            # The claim here is that the SERVER writes JSON-RPC only to
+            # the stream it was handed. Reading capsys after the session
+            # without clearing it first judges the server on everything
+            # the process wrote since the test began -- `RtbMcpServer`
+            # construction, and, far worse, whatever a garbage collection
+            # happens to finalise while this test holds the capture.
+            # Nothing under `backend/src/rtb` has a `__del__`, an
+            # `atexit` hook or a bare `print`, but by the time this runs
+            # the process has imported every dependency the suite
+            # touches, and GC timing is not deterministic -- the exact
+            # profile of a failure that appears once and then refuses to
+            # reproduce.
+            #
+            # NARROWED, NOT CLOSED, and the difference matters. A
+            # finalizer running DURING `anyio.run` is still charged to
+            # the session, and that window is not quiet: `stdio_server`
+            # drives its reads and writes through anyio worker threads,
+            # so it allocates. What this buys is that the ~40 lines of
+            # setup before it can no longer implicate the server. The
+            # residual is not closable from inside this test -- capsys
+            # attributes by time, and nothing here can attribute by
+            # writer.
+            stray_stdout = _stdout_written_by(capsys, lambda: anyio.run(_run_one_round_trip))
 
             assert not deadline_expired, (
                 "the stdio session did not finish within 30s. This bounds the "
@@ -2351,19 +2519,18 @@ class TestFullStdioSessionStdoutPurity:
                 "an idle box"
             )
 
-            captured = capsys.readouterr()
             # the REAL process stdout must stay byte-empty -- and when it
             # is not, the bytes ARE the diagnosis. An earlier version
             # asserted emptiness and threw away the one piece of evidence
             # that names the writer.
-            assert captured.out == "", (
+            assert stray_stdout == "", (
                 "something wrote to the real stdout during the session, which "
-                f"corrupts the JSON-RPC channel: {captured.out!r}"
+                f"corrupts the JSON-RPC channel: {stray_stdout!r}"
             )
 
             # Everything written must parse as JSON-RPC, AND the tools/list
             # reply (id=2) must actually be among them -- else a hung/broken
-            # handshake (silently swallowed by `move_on_after(5)`) would leave
+            # handshake (silently swallowed by the deadline) would leave
             # the buffer empty and this test would pass vacuously.
             replies_by_id: dict[object, dict] = {}
             for line in fake_stdout_buffer.getvalue().splitlines():
