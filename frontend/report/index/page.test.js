@@ -539,6 +539,24 @@ describe("pipeline stages and exploration are different claims", () => {
     expect(blocksOf().map((b) => b[0])).toEqual(["Del pipeline"]);
   });
 
+  it("falls back to the stage name when the payload carries no kind", () => {
+    /* THE DEFECT THIS CAUGHT. The page fetches a live listing, and an
+     * `rtb.api` process older than this page sends no `kind` at all.
+     * Treating absent as `"exploratory"` put every gated stage in the
+     * exploratory block, so a candidate driven cleanly through the whole
+     * pipeline displayed as nine hand-driven tanteos. Seen in a real
+     * screenshot before it was fixed. */
+    renderPage([
+      report({ name: "a.html", stage: "in-sample", kind: undefined }),
+      report({ name: "b.html", stage: "monte-carlo", kind: undefined }),
+      report({ name: "c.html", stage: "sig-long-only", kind: undefined }),
+    ]);
+    expect(blocksOf().map((b) => [b[0], b[1]])).toEqual([
+      ["Del pipeline", 2],
+      ["Exploración", 1],
+    ]);
+  });
+
   it("classifies on `kind`, never on the stage name", () => {
     /* A loose run stamped `in-sample` carries a name the reserved set
      * accepts and a provenance that contradicts it. The server already

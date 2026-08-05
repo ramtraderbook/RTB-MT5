@@ -44,6 +44,19 @@
    * cell and no head. Note the return ratio's copy key (`return_dd`) is
    * deliberately shorter than its field (`return_to_max_drawdown`) --
    * exactly the kind of mismatch a reader would "fix" into a bug. */
+  /* The seven stage names the driver emits. A COPY of
+   * `rtb.reports_root.PIPELINE_STAGES`, and the only place this page is
+   * allowed to hold one -- see `isPipeline` for why it must. */
+  var PIPELINE_STAGES = [
+    "smoke",
+    "in-sample",
+    "optimization",
+    "out-of-sample",
+    "walk-forward",
+    "sensitivity",
+    "monte-carlo"
+  ];
+
   var METRIC_COLUMNS = [
     { field: "profit_factor", copy: "profit_factor", digits: 2 },
     { field: "return_to_max_drawdown", copy: "return_dd", digits: 2 },
@@ -200,7 +213,25 @@
   }
 
   function isPipeline(report) {
-    return report.kind === "pipeline";
+    /* `kind` WHEN THE PAYLOAD HAS IT, the name rule when it does not.
+     *
+     * The server resolves the two-layer rule and this must not re-decide
+     * a `kind` it was given -- but ABSENT is not the same as
+     * `"exploratory"`, and treating it so shipped a real defect: the
+     * page fetches a live listing, and an `rtb.api` process older than
+     * this page sends no `kind` at all. Every gated stage then landed in
+     * the exploratory block, so a candidate driven cleanly through the
+     * whole pipeline displayed as nine hand-driven tanteos -- the exact
+     * confusion this split exists to remove, inverted.
+     *
+     * The fallback is the same reserved-name rule the server uses when
+     * it has no recorded provenance, so the two agree by construction on
+     * everything except a borrowed name, which only the server can see
+     * anyway. */
+    if (report.kind === "pipeline" || report.kind === "exploratory") {
+      return report.kind === "pipeline";
+    }
+    return PIPELINE_STAGES.indexOf(report.stage) !== -1;
   }
 
   /* THE COST OF THE SEARCH, stated beside the search.
