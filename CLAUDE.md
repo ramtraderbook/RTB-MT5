@@ -160,8 +160,10 @@ any of the three below.
 #    reported it, and left it alone. It matches the process COMMAND LINE
 #    anchored to this repo's path, so a sibling checkout's API or vite is
 #    a different string and survives. `scripts/dev.py` is NOT a fifth
-#    composition root: it imports nothing from `rtb` and only spawns the
-#    two commands an operator would type.
+#    composition root: it spawns the two commands an operator would type,
+#    and imports exactly ONE leaf (`rtb.research_binding`, which itself
+#    imports nothing from `rtb`) so `--bind-campaign` shares the binding
+#    rule instead of copying it -- a copy that had already drifted.
 #
 #    THE REACT SHELL IS PINNED TO 5183, not vite's 5173 default, for the
 #    same reason the API sits on 8010 -- RTB-Flow-v1.0 already holds 5173
@@ -1172,8 +1174,9 @@ information to design against.
 
 ### The trial count is what makes a good-looking result honest
 
-`family_memory.trial_count_for_deflation` (prior attempts + the run
-being assessed) feeds
+`family_memory.trial_count_for_deflation` (every parameter
+CONFIGURATION the family has evaluated, plus the run being assessed)
+feeds
 `rtb.analytics.sharpe.deflated_sharpe_ratio(returns, trial_count=...)`.
 
 A best result is a MAXIMUM over a sample, and a maximum rises with the
@@ -1203,13 +1206,20 @@ which this project deliberately does not retain — retaining it would be
 the leak the section above exists to prevent. It is per-trade, never
 annualized. Say both wherever you print one.
 
-**And its net bias is UNKNOWN, not conservative.** Three effects push in
-mixed directions: it over-corrects when the current run is short and the
-prior ones were long, over-corrects on designs drafted and never
-measured, and under-corrects — by the largest margin — because one
-optimization pass over up to 100 measured grid points counts as ONE
-trial. Treat the output as an indicator that the search cost something,
-never as a calibrated p-value, and never as a gate.
+**And its net bias is UNKNOWN, not conservative.** It over-corrects when
+the current run is short and the prior ones were long, and over-corrects
+on designs drafted and never measured. The largest effect used to point
+the other way — one optimization pass over a whole grid counted as a
+single trial — and that one is closed: the count now sums parameter
+CONFIGURATIONS, so a pass over 1400 cells arrives as 1400. A design that
+swept nothing still counts as 1, so a family that never optimized reads
+exactly as it did before.
+
+What remains on the flattering side: the run being assessed contributes
+1 even when it is itself a grid's selected point, because its own pass
+is not recorded yet when the report is written. Treat the output as an
+indicator that the search cost something, never as a calibrated p-value,
+and never as a gate.
 
 **It is now WIRED, and this paragraph said the opposite for one
 commit.** `rtb.reporting.search_cost` renders a "Costo de la búsqueda"

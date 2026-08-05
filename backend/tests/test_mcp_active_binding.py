@@ -24,12 +24,30 @@ from types import SimpleNamespace
 
 import pytest
 
-from rtb.mcp.active_binding import (
+from rtb.research_binding import (
     ActiveBindingError,
     default_binding_path,
     load_active_binding,
     merge_into,
 )
+from tests.test_mcp_launcher import (
+    _patch_registry,
+    _registry,
+    _terminal_config,
+)
+from tests.test_mcp_launcher import (
+    rtb_db_path as _rtb_db_path,
+)
+
+rtb_db_path = _rtb_db_path
+"""Re-exported so pytest resolves it as a fixture in this module.
+
+The assembly-point test needs a MIGRATED database holding the campaign a
+research launch resolves at bootstrap, and `test_mcp_launcher` already
+builds exactly that. Importing it beats a second copy that would drift
+the moment either file learned something new about what a bootstrap
+needs.
+"""
 
 _COMPLETE = {
     "campaign_id": "20260805-eurusd-h1-turtle-donchian-001",
@@ -172,7 +190,7 @@ class TestTheFieldSetTracksTheFlagSet:
         which reads to the operator as the file simply not working. Pinned
         rather than trusted to review."""
         from rtb.mcp.__main__ import _RESEARCH_REQUIRED_FLAGS
-        from rtb.mcp.active_binding import _FIELDS
+        from rtb.research_binding import _FIELDS
 
         assert set(_FIELDS) == {dest for _flag, dest in _RESEARCH_REQUIRED_FLAGS}
 
@@ -201,21 +219,222 @@ class TestTheSafetyGatesAreUnCHANGED:
         with pytest.raises(SystemExit):
             _validate_cross_flags(parser, args, Mode.RESEARCH)
 
-    def test_an_audit_terminal_still_refuses_a_flag_the_FILE_supplied(
-        self, tmp_path: Path
+    def test_an_audit_terminal_still_refuses_a_flag_passed_EXPLICITLY(
+        self,
     ) -> None:
-        """THE ONE THAT MATTERS MOST. A standing file must not silently
-        grant a research-only flag to a terminal whose mode forbids it --
-        which is why the merge runs BEFORE the mode check, so the rule
-        judges the resolved values rather than the command line alone."""
+        """The mode rule, untouched. An `audit_readonly` invocation that
+        names a research flag on the command line is refused, which is
+        the case that rule was written for."""
         from rtb.mcp.__main__ import _build_parser, _validate_cross_flags
         from rtb.registry.models import Mode
 
         parser = _build_parser()
         args = parser.parse_args(
-            ["--terminal-id", "darwinex_demo", "--db", "x", "--registry", "y"]
+            [
+                "--terminal-id", "darwinex_demo", "--db", "x", "--registry", "y",
+                "--campaign-id", "c-1",
+            ]
         )
-        merge_into(args, load_active_binding(_write(tmp_path, _COMPLETE)))
 
         with pytest.raises(SystemExit):
             _validate_cross_flags(parser, args, Mode.AUDIT_READONLY)
+
+
+class TestTheLauncherReadsItAtTheAssemblyPoint:
+    """Driven through `_bootstrap`, not through hand-orchestrated calls.
+
+    Every other test here exercises `merge_into` and
+    `_validate_cross_flags` directly, which proves the pieces and NOT the
+    wiring: deleting the `_apply_active_binding_or_exit` call, or moving
+    it after the mode check, would fail none of them. This repository
+    records that exact defect class as "test the assembly point", and
+    both judges named it.
+    """
+
+    def test_a_research_server_starts_bound_entirely_from_the_file(
+        self, tmp_path: Path, fake_mt5, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from rtb.mcp import __main__ as mcp_main
+
+        binding = _write(tmp_path, _COMPLETE)
+        monkeypatch.setattr(mcp_main, "default_binding_path", lambda _root: binding)
+
+        parser = mcp_main._build_parser()
+        args = parser.parse_args(
+            ["--terminal-id", "research_01", "--db", "x", "--registry", "y"]
+        )
+        mcp_main._apply_active_binding_or_exit(parser, args)
+
+        assert args.campaign_id == _COMPLETE["campaign_id"]
+        assert args.from_date == date(2017, 10, 10)
+        # AND THE MODE RULE THEN PASSES on the resolved values, which is
+        # the whole point of the merge running before it.
+        from rtb.registry.models import Mode
+
+        mcp_main._validate_cross_flags(parser, args, Mode.RESEARCH)
+
+    def test_an_audit_terminal_starts_WITH_the_file_present(
+        self,
+        fake_mt5,
+        rtb_db_path: Path,  # noqa: F811
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """THE CRITICAL THIS PINS, driven through the real `_bootstrap`.
+
+        A first version merged the file for EVERY mode and let the mode
+        rule judge the result -- so once `POST /campaigns` started writing
+        that file on every campaign creation, every `audit_readonly` start
+        on the machine exited 2, refusing seven flags the operator never
+        passed. System B's audit surface, denied by a research
+        convenience. Measured against the real `darwinex_demo` terminal
+        before the fix.
+
+        An earlier attempt at this test replicated the launcher's own
+        `if mode is RESEARCH` inside the test body, which proves nothing
+        about the launcher -- exactly the "test the assembly point"
+        defect the judges named. This one calls `_bootstrap`.
+        """
+        from rtb.mcp import __main__ as mcp_main
+        from rtb.registry.models import Mode
+
+        binding = _write(tmp_path, _COMPLETE)
+        monkeypatch.setattr(mcp_main, "default_binding_path", lambda _root: binding)
+
+        cfg = _terminal_config(
+            Mode.AUDIT_READONLY,
+            "darwinex_demo",
+            path="C:/MT5/Darwinex-Demo/terminal64.exe",
+            installed=True,
+        )
+        _patch_registry(monkeypatch, _registry(cfg))
+
+        server, connection = mcp_main._bootstrap(
+            [
+                "--terminal-id", "darwinex_demo",
+                "--db", str(rtb_db_path),
+                "--registry", "unused.yaml",
+            ],
+            mt5_api_factory=lambda: fake_mt5,
+        )
+        try:
+            # It STARTED, and with exactly System B's three read tools --
+            # the safety invariant is untouched by the binding feature.
+            assert server.tool_names == {"read_account", "read_history", "read_market"}
+        finally:
+            connection.disconnect()
+
+    def test_a_fully_flagged_invocation_ignores_a_corrupt_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """"An explicit invocation is unchanged" has to be true, not
+        nearly true. A first version loaded the file unconditionally and
+        turned any `ActiveBindingError` into exit 2 -- so a corrupt
+        standing file broke every `.mcp.json` written before this feature
+        existed, which could not previously be affected by any file."""
+        from rtb.mcp import __main__ as mcp_main
+
+        corrupt = tmp_path / "active-research.json"
+        corrupt.write_text("{not json", encoding="utf-8")
+        monkeypatch.setattr(mcp_main, "default_binding_path", lambda _root: corrupt)
+
+        parser = mcp_main._build_parser()
+        args = parser.parse_args(
+            [
+                "--terminal-id", "research_01", "--db", "x", "--registry", "y",
+                "--campaign-id", "c-1", "--symbol", "EURUSD", "--period", "H1",
+                "--from-date", "2020-01-01", "--to-date", "2020-06-01",
+                "--min-trades", "30", "--staging-root", "C:/x",
+            ]
+        )
+        mcp_main._apply_active_binding_or_exit(parser, args)  # must not exit
+
+        assert args.campaign_id == "c-1"
+
+
+class TestTheDerivedWindowEndsBeforeTheOutOfSample:
+    """THE CRITICAL BOTH JUDGES FOUND, and it was measured before it was
+    fixed.
+
+    `CampaignRepository._validate_window` explicitly ALLOWS
+    `train_end_utc == oos_start_utc` and calls it this codebase's own
+    standard campaign shape. A first version derived
+    `to_date = train_end`, which for that shape lands on the FIRST
+    out-of-sample day -- `_validate_evidence_window_or_exit` refused it,
+    and the API had already reported `activated: true`.
+    """
+
+    def test_the_adjacent_shape_survives_the_launchers_own_check(self) -> None:
+        from types import SimpleNamespace
+
+        from rtb.mcp.__main__ import _validate_evidence_window_or_exit
+        from rtb.research_binding import binding_for_campaign
+
+        campaign = SimpleNamespace(
+            campaign_id="c-adjacent",
+            train_start_utc="2024-01-01T00:00:00Z",
+            train_end_utc="2024-06-01T00:00:00Z",
+            oos_start_utc="2024-06-01T00:00:00Z",
+            oos_end_utc="2024-07-01T00:00:00Z",
+        )
+        values = binding_for_campaign(
+            campaign_id=campaign.campaign_id,
+            spec_json='{"symbol": "EURUSD", "timeframe": "H1"}',
+            train_start_utc=campaign.train_start_utc,
+            train_end_utc=campaign.train_end_utc,
+            oos_start_utc=campaign.oos_start_utc,
+            staging_root="C:/x",
+        )
+
+        assert values["to_date"] == "2024-05-31"  # NOT 2024-06-01
+        # The assertion that matters: the launcher accepts it.
+        _validate_evidence_window_or_exit(
+            campaign,
+            from_date=date.fromisoformat(str(values["from_date"])),
+            to_date=date.fromisoformat(str(values["to_date"])),
+        )
+
+    def test_a_campaign_with_no_room_before_oos_is_refused(self) -> None:
+        """Refused rather than given an inverted window. A campaign whose
+        out-of-sample starts on its own first training day leaves no
+        evidence to iterate on."""
+        from rtb.research_binding import CampaignBindingError, binding_for_campaign
+
+        with pytest.raises(CampaignBindingError, match="no evidence window"):
+            binding_for_campaign(
+                campaign_id="c-none",
+                spec_json='{"symbol": "EURUSD", "timeframe": "H1"}',
+                train_start_utc="2024-01-01T00:00:00Z",
+                train_end_utc="2024-01-01T00:00:00Z",
+                oos_start_utc="2024-01-01T00:00:00Z",
+                staging_root="C:/x",
+            )
+
+
+class TestTheWriterCannotProduceWhatTheReaderRefuses:
+    def test_a_value_the_converter_rejects_is_never_written(
+        self, tmp_path: Path
+    ) -> None:
+        """`load_active_binding` validates keys and nulls and no VALUE, so
+        a round-trip through it alone would happily write
+        `min_trades: "thirty"` -- refused at the next server start while
+        the writer reported success."""
+        from rtb.research_binding import ActiveBindingError, write_binding
+
+        path = tmp_path / "active-research.json"
+        with pytest.raises(ActiveBindingError):
+            write_binding(path, {**_COMPLETE, "min_trades": "thirty"})
+
+        assert not path.exists()
+        assert list(tmp_path.glob("*.tmp")) == [], "no litter left behind"
+
+    def test_a_float_min_trades_is_refused_rather_than_truncated(
+        self, tmp_path: Path
+    ) -> None:
+        """`int(30.7)` is 30 and raises nothing, while argparse's
+        `type=int` on `"30.7"` exits 2. The file must not silently alter
+        a value the flag would reject."""
+        from rtb.research_binding import ActiveBindingError, write_binding
+
+        with pytest.raises(ActiveBindingError):
+            write_binding(tmp_path / "b.json", {**_COMPLETE, "min_trades": 30.7})

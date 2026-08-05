@@ -176,26 +176,29 @@ is a fact about call sites rather than a structural guarantee, and it is
 stated here rather than papered over.
 
 WHAT THE COUNT COUNTS, EXACTLY: registered DESIGNS sharing a structural
-fingerprint. It is not the number of parameter configurations the search
-maximised over, and the two differ by a large factor in the direction
-that FLATTERS a run -- one design's optimization pass sweeps a full
-cross-product grid of up to `MAX_GRID_POINTS` (100) measured points, and
-contributes 1. It also counts in the opposite direction: a design
-drafted and abandoned without a single backtest also contributes 1.
-`rtb.analytics.sharpe` consumes this count and documents the same
-limitation from its own side; neither module claims the resulting
-statistic is the canonical one.
+fingerprint. It is deliberately NOT what the deflated Sharpe consumes --
+`FamilyMemory.deflation_trial_count` sums parameter CONFIGURATIONS
+instead, because a design's optimization pass sweeps a whole
+cross-product grid and keeps the best cell, so counting the design as
+one trial understates the search by the size of the grid. The ceiling on
+that grid is 2000 points, so the understatement was not a rounding
+error.
 
-The configuration count is PARTLY RECOVERABLE inside the coverage
-boundary, and `PriorAttempt.declared_grid_points` exposes it: `n_steps`
-is a declaration in the write-once config already read here, so
-`prod(2 * n_steps + 1)` needs no measurement. It is offered beside the
-design count rather than substituted for it -- see that property for
-why -- and this paragraph says so instead of calling the honest count
-unavailable, which would have documented a choice as a structural limit.
+Both numbers stay on the object because they answer different
+questions. `prior_trial_count` is how many times this STRUCTURE was
+registered -- the anti-repetition question an operator asks. The
+configuration sum is how many parameter settings were evaluated -- the
+multiple-testing question a statistic asks. Neither is a substitute for
+the other, and `rtb.analytics.sharpe` documents from its own side which
+one it consumes.
 
-`prior_trial_count` -- not the grid-point count above, which nothing
-consumes -- is the only value in this module that any statistic reads.
+The configuration count is recoverable inside the coverage boundary
+because `n_steps` is a DECLARATION in the write-once config already read
+here: `prod(2 * n_steps + 1)` needs no measurement.
+
+`configuration_count` -- the sum of those grid sizes -- is the value
+every statistic in this project reads. `prior_trial_count` stays beside
+it as the anti-repetition answer, and nothing statistical consumes it.
 
 READ-ONLY, AND NEVER A GATE
 ===========================
@@ -572,6 +575,20 @@ class PriorAttempt:
         return state in _MEASURED_STATES
 
     @property
+    def search_breadth(self) -> int:
+        """How many parameter configurations this attempt evaluated, for
+        multiple-testing purposes: its grid size when a sweep is known to
+        have happened, else `1`.
+
+        NEVER ZERO. An attempt that swept nothing still looked at the
+        family once -- it chose a structure, ran it and stopped -- and a
+        zero would erase it from the count entirely. `FamilyMemory.
+        deflation_trial_count` sums this, so a floor of one is what makes
+        the sum degrade to the old design count when no grid ever ran
+        rather than to nothing at all."""
+        return self.declared_grid_points or 1
+
+    @property
     def declared_grid_points(self) -> int | None:
         """How many parameter configurations this attempt's campaign
         DECLARED its grid would visit: `prod(2 * n_steps + 1)` over the
@@ -584,9 +601,9 @@ class PriorAttempt:
         a grid that did not run visited nothing.
 
         WHY THIS IS HERE. `prior_trial_count` counts registered DESIGNS,
-        and the module docstring records that as the largest bias in the
-        deflated statistic: one pass over a hundred measured cells
-        arrives as `1`. A draft of that docstring implied the honest
+        and one pass over a grid arrives as `1` under that reading --
+        the largest bias the deflated statistic used to carry, since the
+        ceiling on a grid is 2000 cells. A draft of that docstring implied the honest
         count was unobtainable inside the coverage boundary. It is
         partly obtainable, and saying otherwise would document a CHOICE
         as a structural limit -- this repository's signature defect,
@@ -594,11 +611,14 @@ class PriorAttempt:
         write-once config this module already reads; no measurement is
         involved.
 
-        It is exposed rather than folded into `deflation_trial_count`
-        because that would change a published statistic's semantics with
-        no production consumer to validate the change against. Which
-        count the deflation should use is a decision for whoever wires
-        the first consumer, and both numbers are on the table for it."""
+        IT IS NOW FOLDED IN. This paragraph used to say the opposite --
+        that exposing it beside the design count was right until a
+        production consumer existed to validate the choice. The consumer
+        arrived (the operator's report), the choice was made, and
+        `FamilyMemory.configuration_count` sums this across the family.
+        The property stays public because a per-attempt breadth is worth
+        reading on its own; it is no longer an alternative awaiting a
+        decision."""
         if not self.declared_axes or not self.reached_optimization:
             return None
         per_pass = 1
@@ -641,30 +661,91 @@ class PriorAttempt:
 class FamilyMemory:
     """Everything known about one structural family, as one object.
 
-    `prior_trial_count` counts `strategy_designs` rows, which is a
-    superset of `attempts` only in the degenerate case where a row
-    somehow lost its campaign row; in practice the two agree, and the
-    count is derived independently anyway (module docstring, "why the
-    trial count is a COUNT(*)") so that it cannot be quietly narrowed by
-    a filter applied to the attempt list."""
+    `prior_trial_count` counts `strategy_designs` rows and is derived
+    independently of `attempts`, so no filter on that list can narrow
+    it.
+
+    `configuration_count` NO LONGER HAS THAT PROPERTY, and the sentence
+    here used to claim it for both. It sums over `attempts`, which comes
+    from a query that INNER-JOINs `campaigns` -- so a design row whose
+    campaign row does not resolve is counted by `prior_trial_count` and
+    absent from the sum. The two can therefore disagree, and the
+    disagreement runs in the FLATTERING direction: fewer configurations
+    means a lower selection bar. Nothing in production produces that
+    state (a design's `campaign_id` is a foreign key set at draft time),
+    but a future filter on `attempts` would silently lower a statistic's
+    bar, which is exactly what the independence property existed to
+    prevent."""
 
     fingerprint: str
     prior_trial_count: int
     attempts: tuple[PriorAttempt, ...]
 
     @property
+    def configuration_count(self) -> int:
+        """Every parameter configuration this family has already
+        evaluated -- each attempt's grid size, or 1 where it swept
+        nothing.
+
+        THE BARE SUM, with no allowance for the run being assessed. It
+        stands to `deflation_trial_count` exactly as `prior_trial_count`
+        stands to it, and for the same reason: whether the current run
+        is already IN the attempts list depends on WHEN you ask.
+
+        `rtb.flow.authoring` reads the memory BEFORE drafting its row,
+        so nothing represents the design being registered and
+        `deflation_trial_count` adds it back. `rtb.orchestrator.driver`
+        reads it at REPORT time, when the row exists and its breadth is
+        already inside this sum -- so it must use THIS property, and
+        adding one there would charge the same design twice."""
+        return sum(attempt.search_breadth for attempt in self.attempts)
+
+    @property
     def deflation_trial_count(self) -> int:
         """The `trial_count` to hand
-        `rtb.analytics.sharpe.deflated_sharpe_ratio()`: the prior
-        attempts PLUS the one being assessed.
+        `rtb.analytics.sharpe.deflated_sharpe_ratio()`: every parameter
+        CONFIGURATION this family has evaluated, plus the run being
+        assessed.
 
-        Exposed as a property rather than left to each call site because
-        the off-by-one is silent and always in the flattering direction
-        -- deflating a first-ever run against `trial_count = 0` returns
-        `None` (there is no maximum over an empty search), and deflating
-        the fifth attempt against 4 understates the selection bar. The
-        run being measured is itself a draw from the search."""
-        return self.prior_trial_count + 1
+        COUNTS CONFIGURATIONS, NOT DESIGNS, and that change is the whole
+        point of this property. A design's optimization pass sweeps a
+        full cross-product grid and keeps the best cell, so counting the
+        design as one trial is counting a hundred hands of cards as one
+        visit to the casino. The deflated figure was documented as
+        under-correcting for exactly this reason, and the gap grows with
+        the grid: at the old 100-point ceiling it understated the search
+        a hundredfold, and the ceiling is now 2000.
+
+        Each prior attempt contributes `declared_grid_points` when its
+        grid is known to have run, and `1` otherwise -- a design drafted,
+        or compiled and abandoned, is still one look at the family even
+        though it swept nothing. `declared_grid_points` is `None` both
+        when no grid ran AND when whether one ran is unknowable, and both
+        collapse to 1 here. That is the EVIDENTIAL reading, not the
+        conservative one, and calling it conservative -- as a first
+        draft did -- gets the direction backwards: for a selection BAR,
+        counting fewer configurations LOWERS the bar, which flatters the
+        run. The justification is about evidence rather than caution:
+        deflating against configurations nobody can show were evaluated
+        would charge a search that may never have happened. The cost is
+        real and is disclosed here rather than dressed as prudence --
+        the unknowable case is precisely the one this module documents
+        as a possibly-fully-dispatched grid that left no transition
+        row.
+
+        The `+ 1` for the run being assessed survives unchanged, and the
+        reason it is a property rather than each call site's arithmetic
+        also survives: the off-by-one is silent and always flatters.
+        Deflating a first-ever run against `0` returns `None` (there is
+        no maximum over an empty search), and the run being measured is
+        itself a draw.
+
+        STILL AN UNDERCOUNT, disclosed rather than claimed closed. The
+        run being assessed contributes 1 even when it is itself the
+        selected point of a grid that has just been swept, because at
+        report time its own pass is not yet recorded. `rtb.analytics.
+        sharpe` documents the remaining biases and their mixed sign."""
+        return self.configuration_count + 1
 
     @property
     def attempt_count(self) -> int:

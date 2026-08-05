@@ -785,9 +785,10 @@ COPY: dict[str, object] = {
     ),
     "sc_caveat": (
         "Aproximación, no el estadístico canónico: la dispersión entre intentos se "
-        "estima bajo la hipótesis nula en vez de medirse, y el conteo cuenta diseños "
-        "registrados, no puntos de grilla. Tres sesgos de signo mixto — leerlo como "
-        "indicio de que la búsqueda costó algo, nunca como un p-valor calibrado."
+        "estima bajo la hipótesis nula en vez de medirse, y la corrida evaluada aporta "
+        "un intento aunque sea el punto elegido de su propia grilla. Sesgos de signo "
+        "mixto — leerlo como indicio de que la búsqueda costó algo, nunca como un "
+        "p-valor calibrado."
     ),
     "sig_flag_crosses": "Ventaja indistinguible de cero",
     "sig_flag_above": "Ventaja fuera del intervalo",

@@ -51,7 +51,8 @@ WHAT THIS BLOCK MAY NOT BE READ AS
 
 The deflated figure is an INDICATOR that the search had a cost, not a
 calibrated p-value, and `rtb.analytics.sharpe` documents the three
-biases (two over-correcting, one under-correcting, net sign unknown)
+biases and their mixed signs, including the one this correction traded
+for another -- grid cells are now counted but are not independent draws
 that make it one. `SearchCostReport.approximate` carries that forward so
 no surface can render the number without the caveat, and
 `copy_es`'s own wording says it on the page.

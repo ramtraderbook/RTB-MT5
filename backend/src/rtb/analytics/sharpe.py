@@ -45,10 +45,22 @@ trust, so it is replaced by the three known effects and their signs:
 - **Over-corrects on abandoned work.** `prior_trial_count` counts
   registered designs, and a design drafted and never measured counts as
   a search.
-- **Under-corrects on grids, and this is the big one.** One design's
-  optimization pass sweeps a cross-product of up to 100 measured points
-  and the run being assessed is normally the MAXIMUM over that grid --
-  yet the whole pass contributes 1 to the count.
+- **Grids are now counted, and that TRADED one bias for another.** A
+  design's optimization pass sweeps a cross-product and the run being
+  assessed is normally the MAXIMUM over that grid; the pass once
+  contributed 1 regardless, which understated the search by the grid
+  size. `rtb.storage.attempt_memory` now supplies the configuration
+  count, so that understatement is gone -- and a new OVER-correction
+  takes its place, disclosed here rather than quietly banked as a win.
+  `expected_maximum_sharpe()` below models `trial_count` INDEPENDENT
+  draws. Neighbouring cells of one grid are not independent: they
+  re-measure the same price series under near-identical parameters, so
+  a 1400-cell sweep is worth far fewer than 1400 independent looks. The
+  bar therefore now sits too HIGH for a wide grid, where it used to sit
+  too low.
+- **The run being assessed still contributes 1** even when it is itself
+  a grid's selected point, because at report time its own pass is not
+  yet recorded. That one flatters.
 
 Three effects of mixed sign, so the result is an INDICATOR that the
 search has a cost, not a calibrated p-value. Report it beside the
@@ -259,10 +271,17 @@ def expected_maximum_sharpe(*, trial_count: int, sharpe_dispersion: float) -> fl
 
     `trial_count` is a plain argument and this module validates nothing
     about where it came from -- it imports nothing from `rtb` at all.
-    When `rtb.storage.attempt_memory` supplies it, it is a COUNT over
-    append-only `strategy_designs` rows rather than a maintained
-    counter, so no row that HAS a fingerprint can drop out of it without
-    a delete the database refuses.
+
+    The integrity argument that used to sit here described a COUNT over
+    append-only `strategy_designs` rows, and no longer describes what is
+    passed: `rtb.storage.attempt_memory` now supplies a configuration
+    SUM, a product over the write-once robustness config's axes times
+    `candidates.optimization_passes` -- a column the optimization gate
+    UPDATEs. The append-only argument does not transfer to it. What
+    survives is weaker and worth stating plainly: the axes come from a
+    write-once row, and the pass count is written only by the gate, so
+    the sum is not something a caller can retune -- but it is not
+    delete-proof in the way a row count was.
 
     That is narrower than "cannot be under-reported", which an earlier
     draft of this paragraph claimed and which is false twice over: a
@@ -376,10 +395,11 @@ def deflated_sharpe_ratio(
        that their net sign is unknown: treat the output as an indicator
        that the search cost something, not as a calibrated p-value.
 
-    `trial_count` counts registered DESIGNS when it comes from
-    `rtb.storage.attempt_memory`, not grid points -- so one prior
-    optimization pass over a hundred measured cells arrives as `1`.
-    That is the largest of the three biases and it flatters the run.
+    `trial_count` counts parameter CONFIGURATIONS when it comes from
+    `rtb.storage.attempt_memory` -- a prior optimization pass over a
+    hundred measured cells arrives as 100, not as 1. An attempt that
+    swept nothing still contributes 1, so a family that never optimized
+    degrades to the old design count rather than to zero.
     4. `probabilistic_sharpe_ratio()` against that bar (`deflated`) and
        against zero (`undeflated`).
 

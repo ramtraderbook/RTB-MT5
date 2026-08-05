@@ -243,10 +243,13 @@ def _family_memory_payload(memory: FamilyMemory) -> dict[str, object]:
     that feeds the multiple-testing correction, the stage each rejection
     happened at, and the grid coverage already spent.
 
-    `trial_count_for_deflation` is spelled out rather than left as
-    arithmetic on `prior_trial_count`, because the off-by-one is silent
-    and always flatters the run being assessed (see
-    `FamilyMemory.deflation_trial_count`).
+    `trial_count_for_deflation` is a DIFFERENT NUMBER from
+    `prior_trial_count`, not that count plus one: it sums each attempt's
+    parameter configurations, so a family with one 625-cell sweep
+    reports 626 against a `prior_trial_count` of 1. Both are published
+    because they answer different questions -- how many times this
+    STRUCTURE was registered, versus how many parameter settings were
+    evaluated (see `FamilyMemory.deflation_trial_count`).
 
     ONE FIELD APPEARS TWICE IN THIS RESPONSE WITH TWO SPELLINGS, and it
     is deliberate rather than an oversight. `prior_attempts[i].

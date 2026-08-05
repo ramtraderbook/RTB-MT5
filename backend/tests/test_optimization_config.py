@@ -11,7 +11,12 @@ from __future__ import annotations
 
 import pytest
 
-from rtb.optimization.config import MAX_GRID_POINTS, OptimizationAxis, OptimizationConfig
+from rtb.optimization.config import (
+    DEFAULT_GRID_POINTS,
+    MAX_GRID_POINTS,
+    OptimizationAxis,
+    OptimizationConfig,
+)
 from rtb.optimization.errors import OptimizationError
 
 
@@ -153,8 +158,35 @@ class TestOptimizationConfigValidation:
 
     def test_valid_config_constructs_with_defaults(self) -> None:
         config = OptimizationConfig(axes=(OptimizationAxis(name="period", step=1.0),))
-        assert config.max_grid_points == MAX_GRID_POINTS
+        assert config.max_grid_points == DEFAULT_GRID_POINTS
         assert config.min_trades_per_point == 10
+
+    def test_the_default_is_not_the_ceiling(self) -> None:
+        """The two are SEPARATE constants and must stay separate.
+
+        While one served as both, raising the ceiling raised every
+        undeclared config's budget with it -- a spec refused today at 101
+        points would quietly start spending 101 real terminal backtests
+        that nobody asked for. Each grid point is a full sequential
+        backtest over the whole in-sample window, so the budget is
+        measured in hours; a campaign that wants the bigger search says
+        so explicitly.
+
+        This test is the pin. If a later edit collapses them back into
+        one constant, it fails here rather than in someone's afternoon."""
+        assert DEFAULT_GRID_POINTS < MAX_GRID_POINTS
+        assert DEFAULT_GRID_POINTS == 100
+        assert MAX_GRID_POINTS == 2000
+
+    def test_a_declared_budget_above_the_default_is_accepted(self) -> None:
+        """The whole point of raising the ceiling: a four-axis design is
+        ordinary and 100 does not hold one. 1400 points was refused
+        outright before this change -- zero measurements, not a partial
+        search."""
+        config = OptimizationConfig(
+            axes=(OptimizationAxis(name="period", step=1.0),), max_grid_points=1400
+        )
+        assert config.max_grid_points == 1400
 
     def test_no_seed_field_exists(self) -> None:
         """Determinism (design decision "Determinism"): no randomness

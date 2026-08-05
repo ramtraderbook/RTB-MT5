@@ -17,7 +17,7 @@ The axes to search MUST be declared explicitly by the caller, using the `Paramet
 
 ### Requirement: Hard Grid-Point Ceiling Fails Closed Before Any Backtest
 
-Total grid points MUST be bounded by a hard `MAX_GRID_POINTS` ceiling (100). A declared axis set whose cross-product size exceeds the ceiling MUST fail closed with a typed error BEFORE any point is generated or any backtest dispatched.
+Total grid points MUST be bounded by the config's declared `max_grid_points`, itself bounded by a hard `MAX_GRID_POINTS` ceiling (2000, raised from 100 by change `grid-ceiling-and-honest-count`; a config that declares nothing gets `DEFAULT_GRID_POINTS`, 100). A declared axis set whose cross-product size exceeds the ceiling MUST fail closed with a typed error BEFORE any point is generated or any backtest dispatched.
 
 #### Scenario: Within ceiling proceeds
 - GIVEN axes whose cross-product size is at or below `MAX_GRID_POINTS`

@@ -195,6 +195,16 @@ class ReportResponse(BaseModel):
 
 
 class CampaignResponse(BaseModel):
+    activated: bool | None = None
+    """Whether creating this campaign also made it the ACTIVE research
+    binding.
+
+    `None` on every read path -- a listing says nothing about activation,
+    and defaulting it to `False` there would report every existing
+    campaign as "not active", which is a different and false claim. Only
+    `POST /campaigns` sets it.
+    """
+
     id: int
     campaign_id: str
     spec: dict[str, Any]
@@ -209,8 +219,11 @@ class CampaignResponse(BaseModel):
     created_at_utc: str
 
     @classmethod
-    def from_campaign(cls, campaign: Campaign) -> CampaignResponse:
+    def from_campaign(
+        cls, campaign: Campaign, *, activated: bool | None = None
+    ) -> CampaignResponse:
         return cls(
+            activated=activated,
             id=campaign.id,
             campaign_id=campaign.campaign_id,
             spec=json.loads(campaign.spec_json),
@@ -854,6 +867,32 @@ class CampaignCreateRequest(BaseModel):
 
     model_config = _FORBID_EXTRA
 
+    symbol: StrictStr | None = None
+    """The instrument this campaign researches, e.g. `EURUSD`.
+
+    OPTIONAL HERE, REQUIRED IN PRACTICE, and the asymmetry is the same
+    one `campaign_id`'s date rule already lives with: the production
+    creation surface tightens what the repository leaves permissive.
+
+    It exists because creating a campaign also ACTIVATES it for research,
+    and the research server needs a symbol. Every campaign on this
+    machine already declares one inside the free-form `spec` -- by
+    CONVENTION, with nothing enforcing it -- so naming it here makes the
+    convention a field the form can present and the route can rely on,
+    without changing a write-once row's schema or refusing the in-process
+    callers and the hundreds of tests that pass a bare spec.
+
+    When given, it is merged into `spec`; when absent, `spec["symbol"]`
+    is used if the caller put it there, and activation reports `False`
+    if neither did.
+    """
+
+    timeframe: StrictStr | None = None
+    """The period this campaign researches, e.g. `H1`. Same rule as
+    `symbol` above, and spelled `timeframe` because that is what the
+    campaigns already on disk call it -- `period` is the MCP flag's
+    name for the same thing."""
+
     campaign_id: StrictStr
     """`<YYYYMMDD>-<name>`, validated below.
 
@@ -889,3 +928,20 @@ class CampaignCreateRequest(BaseModel):
     def _validate_spec_has_no_non_finite_numbers(cls, value: dict[str, Any]) -> dict[str, Any]:
         _reject_non_finite_numbers(value)
         return value
+
+
+class ResearchBindingResponse(BaseModel):
+    """What the NEXT research server start will bind to.
+
+    `campaign_id` is `| None` for a checkout where nothing has been
+    activated yet -- a real state, not an error.
+    """
+
+    path: str
+    campaign_id: str | None = None
+    symbol: str | None = None
+    period: str | None = None
+    from_date: str | None = None
+    to_date: str | None = None
+    min_trades: int | None = None
+    staging_root: str | None = None

@@ -5,7 +5,10 @@
     ./.venv/Scripts/python.exe scripts/dev.py --only api
 
 NOT A COMPOSITION ROOT. `CLAUDE.md` says there are exactly FOUR on the
-backend and this is not a fifth: it imports nothing from `rtb`, decides
+backend and this is not a fifth: it imports exactly ONE leaf from `rtb`
+(`rtb.research_binding`, which itself imports nothing from `rtb`, so
+`--bind-campaign` shares the binding rule instead of copying it -- a copy
+that had already drifted), decides
 nothing about the pipeline, and only spawns the same two commands an
 operator would type. It lives under `scripts/` for that reason.
 
@@ -215,32 +218,35 @@ def _bind_campaign(args: argparse.Namespace) -> int:
     """Write `config/active-research.json` so the NEXT MCP server start
     binds to this campaign.
 
-    WHY THIS EXISTS. An MCP stdio server is spawned by its CLIENT, which
-    reads `.mcp.json` once when the agent session opens and holds that
-    argument vector for the session's life. So editing `.mcp.json` does
-    nothing to an open session, and killing the server brings it back
-    from the cached spec -- still on the old campaign. Both measured.
-    Switching campaigns therefore meant editing JSON and restarting every
-    agent session.
+    ONE ARGUMENT: the campaign id. Symbol, timeframe and the evidence
+    window come from the campaign row -- asking the operator to retype
+    what the campaign already declares is asking them to get it right a
+    second time, with nothing checking the two against each other.
 
-    With the campaign in this file instead, `python -m rtb.mcp` reads it
-    at process start: a reconnect picks up the new binding with no file
-    editing and no session restart.
+    RARELY NEEDED. `POST /campaigns` activates the campaign it creates,
+    so this is for going BACK to an older one.
 
-    IT VALIDATES AGAINST THE DATABASE, read-only, and refuses an unknown
-    campaign. Writing a name nothing matches would only move the failure
-    to the next server start, where the operator is no longer looking.
+    WHY THIS IMPORTS FROM `rtb` AND THE REST OF THIS FILE DOES NOT.
+    `rtb.research_binding` is a LEAF -- it imports nothing from `rtb` --
+    so pulling it in does not drag the package or make this a fifth
+    composition root; it stays a script that spawns commands. The
+    alternative was reimplementing the derivation here, and a first
+    version did: it read `symbol` from the spec, ignored `timeframe`
+    entirely and defaulted `--period` to `H1`, so re-activating a D1
+    campaign silently wrote `period: H1` and every subsequent
+    smoke/diagnostic backtest would have run on the wrong timeframe. Two
+    copies of one rule, disagreeing on their first day.
 
-    THE WINDOW DEFAULTS TO THE CAMPAIGN'S OWN TRAINING PERIOD, which is
-    disjoint from its out-of-sample period by construction -- so the
-    evidence-window check the server performs at startup cannot refuse
-    what this wrote. Override with --from/--to when a narrower window is
-    wanted; the server still checks it.
-
-    This script imports nothing from `rtb` and that is preserved here: it
-    reads two columns with plain `sqlite3` in read-only mode. It creates
-    no database and migrates nothing.
+    The database is read READ-ONLY with plain `sqlite3`: this creates no
+    database and migrates nothing.
     """
+    sys.path.insert(0, str(REPO_ROOT / "backend" / "src"))
+    from rtb.research_binding import (
+        CampaignBindingError,
+        binding_for_campaign,
+        write_binding,
+    )
+
     db = REPO_ROOT / "research.db"
     if not db.is_file():
         print(f"no database at {db}", file=sys.stderr)
@@ -248,8 +254,8 @@ def _bind_campaign(args: argparse.Namespace) -> int:
     connection = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
     try:
         row = connection.execute(
-            "SELECT train_start_utc, train_end_utc, spec_json FROM campaigns "
-            "WHERE campaign_id = ?",
+            "SELECT spec_json, train_start_utc, train_end_utc, oos_start_utc "
+            "FROM campaigns WHERE campaign_id = ?",
             (args.bind_campaign,),
         ).fetchone()
     finally:
@@ -261,41 +267,22 @@ def _bind_campaign(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
-    train_start, train_end, spec_json = row
-    # The symbol lives inside `spec_json`, not in a column -- checked
-    # against the live schema rather than assumed, after a first version
-    # of this function selected a `campaigns.symbol` that does not exist.
-    # Absent or unreadable simply means `--symbol` is required, which the
-    # missing-field check below reports.
-    campaign_symbol = None
-    try:
-        spec = json.loads(spec_json) if spec_json else {}
-        if isinstance(spec, dict):
-            value = spec.get("symbol")
-            if isinstance(value, str) and value:
-                campaign_symbol = value
-    except ValueError:
-        campaign_symbol = None
 
-    values = {
-        "campaign_id": args.bind_campaign,
-        "symbol": args.symbol or campaign_symbol,
-        "period": args.period,
-        "from_date": args.from_date or str(train_start)[:10],
-        "to_date": args.to_date or str(train_end)[:10],
-        "min_trades": args.min_trades,
-        "staging_root": args.staging_root,
-    }
-    missing = [name for name in _BINDING_FIELDS if values[name] in (None, "")]
-    if missing:
-        print(f"still need: {', '.join('--' + m.replace('_', '-') for m in missing)}",
-              file=sys.stderr)
+    spec_json, train_start, train_end, oos_start = row
+    try:
+        values = binding_for_campaign(
+            campaign_id=args.bind_campaign,
+            spec_json=spec_json,
+            train_start_utc=train_start,
+            train_end_utc=train_end,
+            oos_start_utc=oos_start,
+            staging_root=args.staging_root,
+        )
+        write_binding(ACTIVE_BINDING, values)
+    except CampaignBindingError as error:
+        print(str(error), file=sys.stderr)
         return 2
 
-    ACTIVE_BINDING.parent.mkdir(parents=True, exist_ok=True)
-    ACTIVE_BINDING.write_text(
-        json.dumps(values, indent=2, sort_keys=True) + chr(10), encoding="utf-8"
-    )
     print(f"wrote {ACTIVE_BINDING}")
     for name in _BINDING_FIELDS:
         print(f"  {name:<14} {values[name]}")
@@ -304,8 +291,9 @@ def _bind_campaign(args: argparse.Namespace) -> int:
     print("  Claude Code : /mcp  (or open a new session)")
     print("  other agents: restart the session")
     print()
-    print("A server already running keeps its OLD binding until it respawns --")
-    print("its arguments were fixed when its agent session opened.")
+    print("A server already running keeps its OLD binding until its client")
+    print("respawns it -- the argument vector was fixed when that agent")
+    print("session opened, and editing files does not reach it.")
     return 0
 
 
@@ -336,19 +324,10 @@ def main(argv: list[str] | None = None) -> int:
             "binds to this campaign, then exit. Starts and stops nothing."
         ),
     )
-    parser.add_argument("--symbol", help="with --bind-campaign (default: the campaign's own)")
-    parser.add_argument("--period", default="H1", help="with --bind-campaign (default: H1)")
-    parser.add_argument(
-        "--from", dest="from_date", help="evidence window start (default: train start)"
-    )
-    parser.add_argument(
-        "--to", dest="to_date", help="evidence window end (default: train end)"
-    )
-    parser.add_argument("--min-trades", type=int, default=30, help="with --bind-campaign")
     parser.add_argument(
         "--staging-root",
         default="C:/MT5/Research-01/MQL5/Experts",
-        help="with --bind-campaign",
+        help="with --bind-campaign: where the terminal stages Experts",
     )
     args = parser.parse_args(argv)
 

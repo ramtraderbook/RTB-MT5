@@ -32,7 +32,12 @@ the identical function object.
 
 from __future__ import annotations
 
-from rtb.optimization.config import MAX_GRID_POINTS, OptimizationAxis, OptimizationConfig
+from rtb.optimization.config import (
+    DEFAULT_GRID_POINTS,
+    MAX_GRID_POINTS,
+    OptimizationAxis,
+    OptimizationConfig,
+)
 from rtb.optimization.errors import (
     AllPointsUnprofitableError,
     NoSelectablePointError,
@@ -63,6 +68,7 @@ _LAZY_RUNNER_ATTRS = frozenset({"run_optimization"})
 __all__ = [
     "DEFAULT_OBJECTIVE_NAME",
     "AllPointsUnprofitableError",
+    "DEFAULT_GRID_POINTS",
     "MAX_GRID_POINTS",
     "NoSelectablePointError",
     "Objective",

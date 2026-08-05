@@ -315,12 +315,6 @@ from rtb.flow.deps import CompileProjectFn, DiagnosticBacktestFn, SmokeBacktestF
 from rtb.flow.errors import GenerationConfigError
 from rtb.flow.generation import DEFAULT_KERNEL_ROOT, DEFAULT_WORKSPACE_ROOT
 from rtb.flow.verification import VerificationDeps, VerificationWorkspace
-from rtb.mcp.active_binding import (
-    ActiveBindingError,
-    default_binding_path,
-    load_active_binding,
-    merge_into,
-)
 from rtb.mcp.authoring import AuthoringContext
 from rtb.mcp.campaign_binding import BoundCampaign
 from rtb.mcp.server import RtbMcpServer
@@ -334,6 +328,12 @@ from rtb.mt5client.connection import (
 from rtb.mt5client.types import TerminalConnectionConfig
 from rtb.registry.loader import TerminalRegistry, load_registry
 from rtb.registry.models import Mode, TerminalConfig
+from rtb.research_binding import (
+    ActiveBindingError,
+    default_binding_path,
+    load_active_binding,
+    merge_into,
+)
 from rtb.storage.campaigns import Campaign, CampaignRepository
 from rtb.storage.db import connect as db_connect
 from rtb.storage.errors import SchemaDowngradeError, StorageError
@@ -622,6 +622,26 @@ def _apply_active_binding_or_exit(
     from a stale `.mcp.json`, which is the confusion this exists to end.
     """
     if getattr(args, "no_active_binding", False):
+        return
+    named_explicitly = getattr(args, "active_binding", None) is not None
+    nothing_missing = all(
+        getattr(args, dest, None) is not None for _flag, dest in _RESEARCH_REQUIRED_FLAGS
+    )
+    if nothing_missing and not named_explicitly:
+        # NOTHING IS MISSING AND NO FILE WAS NAMED, so nothing is read.
+        # Without this, a corrupt or typo'd STANDING file broke every
+        # fully-flagged invocation -- including every `.mcp.json` written
+        # before this feature existed, which could not previously be
+        # affected by any file. The module docstring promises "an
+        # explicit invocation is unchanged"; this is what makes that true
+        # rather than nearly true.
+        #
+        # A FILE NAMED ON THE COMMAND LINE IS DIFFERENT and is still
+        # read: `--active-binding <path>` is the operator saying "use
+        # this", and silently ignoring a file they pointed at -- corrupt
+        # or not -- is the kind of quiet no-op this codebase refuses. It
+        # can contribute no VALUE when nothing is missing, so what it
+        # buys is the refusal.
         return
     path = (
         Path(args.active_binding)
@@ -1346,7 +1366,7 @@ def _bootstrap(
     registry = _load_registry_or_exit(args.registry)
     cfg = _resolve_terminal_or_exit(registry, args.terminal_id)
 
-    # THE STANDING BINDING, BEFORE THE MODE CHECK AND NOT AFTER.
+    # THE STANDING BINDING, FOR A RESEARCH TERMINAL AND ONLY THAT.
     #
     # An MCP stdio server is spawned by its CLIENT, which reads
     # `.mcp.json` once when the agent session opens and then holds that
@@ -1357,13 +1377,22 @@ def _bootstrap(
     # respawn picks up the current campaign with no file editing and no
     # session restart.
     #
-    # The merge runs before `_validate_cross_flags` deliberately, so the
-    # mode rule judges the RESOLVED values: a research terminal missing a
-    # value from both sources still exits 2 naming it, and an
-    # `audit_readonly` terminal still REFUSES a research-only flag that
-    # a stray file tried to supply. Where a value may come from changed;
-    # whether it is allowed did not.
-    _apply_active_binding_or_exit(parser, args)
+    # SCOPED BY MODE, and a first version was not -- which broke System
+    # B outright. It merged for every mode and let `_validate_cross_flags`
+    # judge the result, on the reasoning that a stray file must not
+    # silently grant a research-only flag to a terminal whose mode
+    # forbids it. True, and the consequence was worse than the risk:
+    # `POST /campaigns` writes that file on every campaign creation, so
+    # from the first campaign onward EVERY `audit_readonly` start on the
+    # machine exited 2, refusing seven flags the operator never passed.
+    # Measured against `darwinex_demo`.
+    #
+    # The file is a RESEARCH binding. A non-research terminal does not
+    # read it, and the mode rule is untouched: an `audit_readonly`
+    # invocation that passes a research flag EXPLICITLY is still refused,
+    # which is the case that rule was written for.
+    if cfg.mode is Mode.RESEARCH:
+        _apply_active_binding_or_exit(parser, args)
     _validate_cross_flags(parser, args, cfg.mode)
 
     authoring_context: AuthoringContext | None = None
