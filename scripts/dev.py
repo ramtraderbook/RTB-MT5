@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 import subprocess
 import sys
 import time
@@ -197,6 +198,117 @@ def _launch(kind: str) -> subprocess.Popen[bytes]:
     )
 
 
+ACTIVE_BINDING = REPO_ROOT / "config" / "active-research.json"
+
+_BINDING_FIELDS = (
+    "campaign_id",
+    "symbol",
+    "period",
+    "from_date",
+    "to_date",
+    "min_trades",
+    "staging_root",
+)
+
+
+def _bind_campaign(args: argparse.Namespace) -> int:
+    """Write `config/active-research.json` so the NEXT MCP server start
+    binds to this campaign.
+
+    WHY THIS EXISTS. An MCP stdio server is spawned by its CLIENT, which
+    reads `.mcp.json` once when the agent session opens and holds that
+    argument vector for the session's life. So editing `.mcp.json` does
+    nothing to an open session, and killing the server brings it back
+    from the cached spec -- still on the old campaign. Both measured.
+    Switching campaigns therefore meant editing JSON and restarting every
+    agent session.
+
+    With the campaign in this file instead, `python -m rtb.mcp` reads it
+    at process start: a reconnect picks up the new binding with no file
+    editing and no session restart.
+
+    IT VALIDATES AGAINST THE DATABASE, read-only, and refuses an unknown
+    campaign. Writing a name nothing matches would only move the failure
+    to the next server start, where the operator is no longer looking.
+
+    THE WINDOW DEFAULTS TO THE CAMPAIGN'S OWN TRAINING PERIOD, which is
+    disjoint from its out-of-sample period by construction -- so the
+    evidence-window check the server performs at startup cannot refuse
+    what this wrote. Override with --from/--to when a narrower window is
+    wanted; the server still checks it.
+
+    This script imports nothing from `rtb` and that is preserved here: it
+    reads two columns with plain `sqlite3` in read-only mode. It creates
+    no database and migrates nothing.
+    """
+    db = REPO_ROOT / "research.db"
+    if not db.is_file():
+        print(f"no database at {db}", file=sys.stderr)
+        return 2
+    connection = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+    try:
+        row = connection.execute(
+            "SELECT train_start_utc, train_end_utc, spec_json FROM campaigns "
+            "WHERE campaign_id = ?",
+            (args.bind_campaign,),
+        ).fetchone()
+    finally:
+        connection.close()
+    if row is None:
+        print(
+            f"no campaign {args.bind_campaign!r} in {db.name} -- "
+            "create it first (POST /campaigns)",
+            file=sys.stderr,
+        )
+        return 2
+    train_start, train_end, spec_json = row
+    # The symbol lives inside `spec_json`, not in a column -- checked
+    # against the live schema rather than assumed, after a first version
+    # of this function selected a `campaigns.symbol` that does not exist.
+    # Absent or unreadable simply means `--symbol` is required, which the
+    # missing-field check below reports.
+    campaign_symbol = None
+    try:
+        spec = json.loads(spec_json) if spec_json else {}
+        if isinstance(spec, dict):
+            value = spec.get("symbol")
+            if isinstance(value, str) and value:
+                campaign_symbol = value
+    except ValueError:
+        campaign_symbol = None
+
+    values = {
+        "campaign_id": args.bind_campaign,
+        "symbol": args.symbol or campaign_symbol,
+        "period": args.period,
+        "from_date": args.from_date or str(train_start)[:10],
+        "to_date": args.to_date or str(train_end)[:10],
+        "min_trades": args.min_trades,
+        "staging_root": args.staging_root,
+    }
+    missing = [name for name in _BINDING_FIELDS if values[name] in (None, "")]
+    if missing:
+        print(f"still need: {', '.join('--' + m.replace('_', '-') for m in missing)}",
+              file=sys.stderr)
+        return 2
+
+    ACTIVE_BINDING.parent.mkdir(parents=True, exist_ok=True)
+    ACTIVE_BINDING.write_text(
+        json.dumps(values, indent=2, sort_keys=True) + chr(10), encoding="utf-8"
+    )
+    print(f"wrote {ACTIVE_BINDING}")
+    for name in _BINDING_FIELDS:
+        print(f"  {name:<14} {values[name]}")
+    print()
+    print("Reconnect the MCP server for this to take effect:")
+    print("  Claude Code : /mcp  (or open a new session)")
+    print("  other agents: restart the session")
+    print()
+    print("A server already running keeps its OLD binding until it respawns --")
+    print("its arguments were fixed when its agent session opened.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="scripts/dev.py",
@@ -216,7 +328,32 @@ def main(argv: list[str] | None = None) -> int:
         choices=("api", "web"),
         help="restart just one of the two",
     )
+    parser.add_argument(
+        "--bind-campaign",
+        metavar="CAMPAIGN_ID",
+        help=(
+            "write config/active-research.json so the next MCP server start "
+            "binds to this campaign, then exit. Starts and stops nothing."
+        ),
+    )
+    parser.add_argument("--symbol", help="with --bind-campaign (default: the campaign's own)")
+    parser.add_argument("--period", default="H1", help="with --bind-campaign (default: H1)")
+    parser.add_argument(
+        "--from", dest="from_date", help="evidence window start (default: train start)"
+    )
+    parser.add_argument(
+        "--to", dest="to_date", help="evidence window end (default: train end)"
+    )
+    parser.add_argument("--min-trades", type=int, default=30, help="with --bind-campaign")
+    parser.add_argument(
+        "--staging-root",
+        default="C:/MT5/Research-01/MQL5/Experts",
+        help="with --bind-campaign",
+    )
     args = parser.parse_args(argv)
+
+    if args.bind_campaign:
+        return _bind_campaign(args)
 
     if sys.platform != "win32":
         print("scripts/dev.py is Windows-only (Get-CimInstance/taskkill)", file=sys.stderr)

@@ -130,3 +130,7 @@ frontend/build/
 !backend/tests/fixtures/
 !backend/tests/fixtures/diagnostics/
 !backend/tests/fixtures/diagnostics/*.log
+
+# Per-machine research binding: which campaign the MCP server binds to.
+# Machine state, like .mcp.json above it, not a project decision.
+config/active-research.json
