@@ -560,7 +560,8 @@ def verify_robustness_config_usable(
     wedges.
 
     Cost is bounded by construction, not by sampling: the optimization
-    grid is capped at `OptimizationConfig.max_grid_points` (<= 100) and
+    grid is capped at `OptimizationConfig.max_grid_points` (<= 2000 since change
+    `grid-ceiling-and-honest-count`; 100 by default) and
     each perturbation grid at `SensitivityConfig.max_grid_points`
     (<= 50), both validated before any point is generated, both pure.
 
@@ -693,10 +694,14 @@ def verify_robustness_config_usable(
     # the split is message attribution, spelled out below.
     #
     # Bounded by construction, not by a sampling cap: the optimization
-    # grid is capped at `OptimizationConfig.max_grid_points` (<= 100)
-    # and each perturbation grid at `SensitivityConfig.max_grid_points`
-    # (<= 50), and both builders are pure functions that validate before
-    # generating. The worst case is 100 bounded, side-effect-free calls.
+    # grid is capped at `OptimizationConfig.max_grid_points` -- 100 for a
+    # config that declares nothing, up to `MAX_GRID_POINTS` (2000 since
+    # change `grid-ceiling-and-honest-count`) for one that declares the
+    # ceiling -- and each perturbation grid at
+    # `SensitivityConfig.max_grid_points` (<= 50), and both builders are
+    # pure functions that validate before generating. The worst case is
+    # therefore `max_grid_points` bounded, side-effect-free calls: 100 by
+    # default, 2000 for a campaign that asked for the bigger search.
     sensitivity_bases: list[tuple[str, Mapping[str, object]]] = []
 
     if checks_optimization:
@@ -1157,9 +1162,11 @@ def _search_trial_count(
     rather than an oversight. `rtb.flow.authoring` reads the memory
     BEFORE drafting its own row, so `FamilyMemory.deflation_trial_count`
     adds the run being assessed back. By report time that row exists and
-    `prior_trial_count()` already counts it; adding one would charge the
-    same design twice, and the error would be invisible -- a slightly
-    harsher bar that nobody could tell from a correct one.
+    its breadth is already inside `configuration_count`; adding one
+    would charge the same design twice, and the error would be
+    invisible -- a slightly harsher bar that nobody could tell from a
+    correct one. That is why this reads `configuration_count` and not
+    the `+ 1` sibling.
 
     `None` on any failure, and every failure is swallowed. This feeds a
     REPORT, and `_emit_backtest_report()` below may not fail a run whose
@@ -1173,7 +1180,13 @@ def _search_trial_count(
         design = StrategyDesignRepository(conn).get(design_id)
         if design is None or design.fingerprint is None:
             return None
-        return AttemptMemoryRepository(conn).prior_trial_count(design.fingerprint)
+        # CONFIGURATIONS, not designs. A design's optimization pass
+        # sweeps a whole cross-product grid and keeps the best cell, so
+        # charging the design as one trial understates the search by the
+        # grid size -- and the ceiling on that grid is 2000.
+        return AttemptMemoryRepository(conn).family_memory(
+            design.fingerprint
+        ).configuration_count
     except Exception:
         _LOG.exception("could not read the search trial count for design %s", design_id)
         return None

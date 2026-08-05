@@ -843,6 +843,116 @@ class TestMeasuredCount:
         assert memory.measured_count == 1
 
 
+class TestTheDeflationCountCountsConfigurations:
+    """`deflation_trial_count` counts parameter CONFIGURATIONS, not
+    designs.
+
+    Nothing tested this against a grid-bearing family before, which is
+    how the count sat at "one design = one trial" while a single design
+    swept up to a hundred cells and kept the best. That is the casino
+    arithmetic the deflated Sharpe exists to charge for, and counting
+    designs made the correction understate the search by the size of the
+    grid.
+    """
+
+    def test_the_count_matches_a_hand_computation(self, conn: sqlite3.Connection) -> None:
+        """Independent check, derived on paper rather than from the code.
+
+        Two prior attempts on one family:
+          A — swept, axes at n_steps 2 and 1, one pass
+              -> (2*2+1) * (2*1+1) = 5 * 3 = 15 configurations
+          B — drafted and never driven
+              -> 1 (it looked at the family once and swept nothing)
+        Plus the run being assessed, which is itself one draw -> +1
+
+        TOTAL = 15 + 1 + 1 = 17.
+
+        Under the old design-counting rule the same family gave
+        2 + 1 = 3, so the assertion below fails against the previous
+        implementation rather than merely restating the new one."""
+        campaign = _campaign(conn, "20260805-eurusd-d1-macd-001")
+        candidate = _candidate(conn, campaign, "cand-001", {"a": 1.0, "b": 2.0})
+        _robustness_config(
+            conn,
+            campaign,
+            [
+                {"name": "a", "step": 1.0, "n_steps": 2},
+                {"name": "b", "step": 1.0, "n_steps": 1},
+            ],
+        )
+        _design(conn, campaign, "design-swept", FINGERPRINT)
+        _design(conn, campaign, "design-drafted", FINGERPRINT)
+        _mint(conn, "design-swept", candidate)
+        _optimize(conn, candidate, {"a": 3.0, "b": 2.0})
+        conn.commit()
+
+        memory = AttemptMemoryRepository(conn).family_memory(FINGERPRINT)
+        assert memory.attempts[0].declared_grid_points == 15
+        assert memory.attempts[0].search_breadth == 15
+        assert memory.attempts[1].search_breadth == 1
+        assert memory.deflation_trial_count == 17
+        # The design count is still available and still says 2 — the two
+        # answer different questions and both stay on the object.
+        assert memory.prior_trial_count == 2
+
+    def test_a_family_that_never_swept_degrades_to_the_design_count(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """The floor is what makes the change safe: with no grid anywhere
+        the sum is one per attempt, i.e. exactly what counting designs
+        gave. Nothing gets harsher without a measured sweep behind it."""
+        campaign = _campaign(conn, "20260805-eurusd-d1-macd-001")
+        for index in range(3):
+            _design(conn, campaign, f"design-{index}", FINGERPRINT)
+        conn.commit()
+
+        memory = AttemptMemoryRepository(conn).family_memory(FINGERPRINT)
+        assert memory.deflation_trial_count == memory.prior_trial_count + 1 == 4
+
+    def test_a_never_seen_family_still_deflates_against_one(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """The run being assessed is itself a draw. Zero would make
+        `expected_maximum_sharpe()` refuse (no maximum over an empty
+        search) and the block would report the search as uncounted."""
+        memory = AttemptMemoryRepository(conn).family_memory(FINGERPRINT)
+        assert memory.deflation_trial_count == 1
+
+    def test_a_wider_grid_charges_more(self, conn: sqlite3.Connection) -> None:
+        """The property the whole change buys, asserted as a COMPARISON.
+
+        One design either way; only the sweep differs. Under the old
+        design-counting rule both families returned 2, so the relation
+        this test names did not exist. A first version built only the
+        wide family and asserted a single pair, which pins a value but
+        never the relation in its own name."""
+        narrow_conn = connect(":memory:")
+        wide_conn = conn
+        counts = {}
+        for label, target, n_steps in (
+            ("narrow", narrow_conn, 1),
+            ("wide", wide_conn, 25),
+        ):
+            campaign = _campaign(target, "20260805-eurusd-d1-macd-001")
+            candidate = _candidate(target, campaign, "cand-001", {"a": 1.0})
+            _robustness_config(
+                target, campaign, [{"name": "a", "step": 1.0, "n_steps": n_steps}]
+            )
+            _design(target, campaign, f"design-{label}", FINGERPRINT)
+            _mint(target, f"design-{label}", candidate)
+            _optimize(target, candidate, {"a": 3.0})
+            target.commit()
+            memory = AttemptMemoryRepository(target).family_memory(FINGERPRINT)
+            assert memory.prior_trial_count == 1, label
+            counts[label] = memory.deflation_trial_count
+        narrow_conn.close()
+
+        # 2*1+1 = 3 configurations against 2*25+1 = 51, plus the run.
+        assert counts["narrow"] == 4
+        assert counts["wide"] == 52
+        assert counts["wide"] > counts["narrow"]
+
+
 class TestMultiPassOptimization:
     def test_the_grid_count_scales_with_the_pass_count(
         self, conn: sqlite3.Connection

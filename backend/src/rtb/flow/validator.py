@@ -364,10 +364,19 @@ axis count; 8 keeps downstream Phase-5/9b engines tractable."""
 
 MAX_TOTAL_GRID_COMBINATIONS = 10_000
 """Product-over-optimizable-axes value-count ceiling (design §
-"Validator", cap 4c) -- 100x `rtb.optimization.config.MAX_GRID_POINTS`
-(100), leaving headroom for MT5's own genetic optimizer while staying
-finite (AgentQuant lesson: an unbounded search space is overfitting
-fuel)."""
+"Validator", cap 4c), leaving headroom for MT5's own genetic optimizer
+while staying finite (AgentQuant lesson: an unbounded search space is
+overfitting fuel).
+
+The figure was originally derived as 100x
+`rtb.optimization.config.MAX_GRID_POINTS`, which was then 100. That
+ceiling is now 2000 (change `grid-ceiling-and-honest-count`), so the
+multiple is 5x. The 10_000 was deliberately NOT re-derived: it bounds a
+DIFFERENT thing -- how many values a design may declare as optimizable
+at all, which is a shape check at registration -- and re-deriving it
+from a moving constant would make an admission rule drift every time
+the wall-clock budget is retuned. The relationship is historical; the
+number stands on its own."""
 
 RESERVED_INPUT_NAMES: frozenset[str] = frozenset(
     {"InpMagicNumber", "InpMaxPositions", "InpRiskPerTrade", "InpFixedLot", "InpDiagnosticMode"}

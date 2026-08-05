@@ -25,17 +25,62 @@ from dataclasses import dataclass
 
 from rtb.optimization.errors import OptimizationError
 
-__all__ = ["MAX_GRID_POINTS", "OptimizationAxis", "OptimizationConfig"]
+__all__ = [
+    "DEFAULT_GRID_POINTS",
+    "MAX_GRID_POINTS",
+    "OptimizationAxis",
+    "OptimizationConfig",
+]
 
-MAX_GRID_POINTS = 100
-"""Fail-closed wall-clock ceiling for an optimization spec's total
-CROSS-PRODUCT grid point count (mirrors `rtb.sensitivity.config.
-MAX_GRID_POINTS`'s reasoning, set higher (100 vs 50) per this change's
-proposal -- each grid point is still a FULL sequential terminal backtest
-over the whole in-sample window). `OptimizationConfig.max_grid_points`
-is configurable in `[2, MAX_GRID_POINTS]`; `rtb.optimization.grid.
+MAX_GRID_POINTS = 2000
+"""The CEILING a campaign may declare for an optimization spec's total
+CROSS-PRODUCT grid point count. `OptimizationConfig.max_grid_points` is
+configurable in `[2, MAX_GRID_POINTS]`, and `rtb.optimization.grid.
 generate_optimization_grid()` fail-closes the spec's formula total
-against it BEFORE any point is generated or dispatched."""
+against whatever that config declared, BEFORE any point is generated or
+dispatched -- it REFUSES, it never truncates to the cap.
+
+RAISED FROM 100 (change `grid-ceiling-and-honest-count`) because a
+four-axis design is ordinary and 100 does not hold one.
+
+THE ARITHMETIC IS ODD-ONLY, and getting that wrong is easy: each axis
+contributes `2 * n_steps + 1` values, so every factor is an odd integer
+>= 3 and every grid size is a product of odd numbers. A four-axis grid
+at the default `n_steps = 2` is `5**4 = 625` -- refused under the old
+ceiling, allowed now. At `n_steps = 3` it is `7**4 = 2401`, still
+refused, which is the intended shape: 2000 buys the ordinary four-axis
+case and still stops a spec nobody costed.
+
+An even total such as 1400 is not reachable at all. A first draft of
+this docstring cited one, taken from a design's per-axis VALUE counts
+rather than from this formula.
+
+AND THE RETRY DOUBLES IT. `OptimizationPointExecutionError` is
+RETRYABLE and a retry re-dispatches the WHOLE grid -- no partial-point
+reuse -- so the worst case for one optimization step is two full
+sweeps. At the ceiling that is 4000 sequential terminal backtests.
+The campaign runtime limit cannot interrupt either: it is evaluated at
+gate boundaries, and the gate runs after the grid.
+
+WHAT THE CEILING BOUNDS IS WALL CLOCK, not statistics. Every grid point
+is a FULL sequential terminal backtest over the whole in-sample window,
+so a 1400-point spec is 1400 tester runs per optimization pass per
+candidate -- hours, not minutes. Contrast `rtb.robustness.config`'s
+default of 1000 Monte Carlo simulations, which cost nothing because they
+resample an already-measured deal series and never open a terminal. The
+two numbers look comparable and are not."""
+
+DEFAULT_GRID_POINTS = 100
+"""What a config that declares nothing gets, deliberately left at the
+OLD ceiling rather than raised with it.
+
+Splitting the two is the point of this change. When one constant served
+as both, raising the ceiling would have silently raised every
+undeclared config's budget by twentyfold -- a spec that is refused today
+at 101 points would quietly start spending 101 real backtests, with
+nobody having asked for it. A campaign that wants the bigger search now
+says so, which is the right shape for a decision measured in hours of
+terminal time."""
 
 
 def _is_finite_number(value: object) -> bool:
@@ -169,7 +214,7 @@ def _validate_config(config: OptimizationConfig) -> None:
 @dataclass(frozen=True, slots=True)
 class OptimizationConfig:
     axes: tuple[OptimizationAxis, ...]
-    max_grid_points: int = MAX_GRID_POINTS
+    max_grid_points: int = DEFAULT_GRID_POINTS
     min_trades_per_point: int = 10
     # NO seed field -- no randomness exists anywhere in optimization
     # orchestration (design decision "Determinism").
