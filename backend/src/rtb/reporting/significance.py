@@ -239,8 +239,29 @@ def assess_edge(
     whole panel, and every field it could not compute renders as an
     explicit dash.
     """
-    ratio = payoff_ratio(average_win, average_loss)
-    breakeven = breakeven_win_rate_percent(ratio)
+    # BOTH derived quantities are cleaned, not just the supplied rate.
+    #
+    # `payoff_ratio` and `breakeven_win_rate_percent` guard against None
+    # and against the `ratio <= -1.0` pole, but neither rejects a NaN:
+    # under IEEE-754 `nan <= -1.0` is False, so a non-finite ratio sails
+    # through and `100.0 / (1.0 + nan)` is `nan`. Everything downstream
+    # then fails OPEN rather than closed -- `low <= nan <= high` is False
+    # rather than None, so `crosses_breakeven` became False, `measurable`
+    # stayed True, and `verdict` fell to BELOW. The panel rendered in the
+    # critical tier announcing a loss distinguishable from zero, beside a
+    # row of dashes. The docstring above has always promised the opposite;
+    # this is what makes the promise true.
+    # Guarded at the INPUTS, which is what the docstring promises, and not
+    # merely at the derived ratio. The two are not the same test:
+    # `payoff_ratio(20.0, -inf)` is `20/inf` = `0.0`, perfectly finite, so
+    # a ratio-only guard admits it and the report then states that the
+    # strategy needs a 100% hit rate -- an arithmetically consistent
+    # conclusion drawn from an input that means nothing.
+    finite_inputs = all(
+        value is None or math.isfinite(value) for value in (average_win, average_loss)
+    )
+    ratio = payoff_ratio(average_win, average_loss) if finite_inputs else None
+    breakeven = _clean_rate(breakeven_win_rate_percent(ratio))
 
     observed = _clean_rate(observed_win_rate_percent)
     margin = (
