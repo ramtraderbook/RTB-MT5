@@ -2001,15 +2001,29 @@ the HTTP probes kept only as evidence that they are wired.
   `20260804-eurusd-d1-señal-001` survives `slug` byte-for-byte and fails
   `_SAFE_SEGMENT.fullmatch`.
 
-  PRE-EXISTING, and unrelated to the metric-sidecar work that surfaced
-  it (2026-08-04) — the traversal gate is doing its job; the two sides
-  simply disagree about what an identifier may contain. Not closed there
-  because the fix is a behaviour decision with two defensible shapes
-  (widen the route's class to match `slug`, or narrow `slug` to ASCII
-  and change directory names for ids already on disk), and picking one
-  inside an unrelated change is how a rename lands by accident. Held
-  down for now by convention: `CLAUDE.md`, "Naming a campaign: date
-  first", requires ASCII ids.
+  **CLOSED (2026-08-05), and the decision was to narrow the WRITER.**
+  The two defensible shapes were widening the route's class to match
+  `slug`, or narrowing `slug` to ASCII. Widening lost: the route's class
+  is a traversal ALLOW-list, so admitting Unicode means admitting every
+  character a decoder might normalise into a separator — trading a dead
+  link for a security question. Narrowing cost nothing measurable:
+  `rtb.identifiers` already requires ASCII at all three creation
+  surfaces, so no minted identifier changes, and every directory already
+  on disk is ASCII and comes back byte-identical (pinned by
+  `test_an_ascii_identifier_is_untouched`). NOTHING WAS RENAMED.
+
+  The rule now lives ONCE, as `rtb.reports_root.is_servable_segment` —
+  the leaf `rtb.api` and `rtb.reporting` already share for the root path
+  and the filename contract, for exactly the reason recorded there: when
+  each parsed the same thing on its own they disagreed within a day.
+  `slug` sanitises against it and the route defers to it.
+
+  What remains, disclosed rather than hidden: an accent is REWRITTEN, so
+  `señal` becomes `se-al` and two ids differing only in accents would
+  collide. That is why `rtb.identifiers` still REFUSES a non-ASCII id at
+  creation rather than relying on the rewrite — the convention keeps the
+  identifier and its directory the same string, which the rewrite alone
+  cannot.
 - The `compile`/`backtest`/`optimize` MCP tools are **decided, not
   pending** — declaration-only by design, with the real engines reached
   through `rtb.orchestrator.driver` and the operator-facing half shipped
