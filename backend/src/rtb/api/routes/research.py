@@ -56,6 +56,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import ValidationError
 
 from rtb.api.deps import get_settings
 from rtb.api.models import ResearchBindingResponse
@@ -86,7 +87,17 @@ def read_binding(settings: object = Depends(get_settings)) -> ResearchBindingRes
         # the reason matters more than the code -- a shell showing "the
         # binding file is invalid: <why>" is actionable.
         raise HTTPException(status_code=409, detail=str(error)) from error
-    return ResearchBindingResponse(path=str(path), **_as_response(binding.values))
+    try:
+        return ResearchBindingResponse(path=str(path), **_as_response(binding.values))
+    except ValidationError as error:
+        # `load_active_binding` checks keys and nulls, never VALUES, so a
+        # hand-edited `min_trades: "thirty"` reaches here and would fail
+        # response serialization as a 500. The file is the operator's and
+        # the fix is theirs; 409 with the reason is the answer this route
+        # already gives for every other way it can be unusable.
+        raise HTTPException(
+            status_code=409, detail=f"{path} holds a value of the wrong type: {error}"
+        ) from error
 
 
 def _as_response(values: dict[str, object]) -> dict[str, object]:

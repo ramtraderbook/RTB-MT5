@@ -623,6 +623,14 @@ def _apply_active_binding_or_exit(
     """
     if getattr(args, "no_active_binding", False):
         return
+    if all(getattr(args, dest, None) is not None for _flag, dest in _RESEARCH_REQUIRED_FLAGS):
+        # NOTHING IS MISSING, so nothing is read. Without this, a corrupt
+        # or typo'd standing file broke every fully-flagged invocation --
+        # including every `.mcp.json` written before this feature existed,
+        # which could not previously be affected by any file. The module
+        # docstring promises "an explicit invocation is unchanged"; this
+        # is what makes that true rather than nearly true.
+        return
     path = (
         Path(args.active_binding)
         if getattr(args, "active_binding", None)
@@ -1346,7 +1354,7 @@ def _bootstrap(
     registry = _load_registry_or_exit(args.registry)
     cfg = _resolve_terminal_or_exit(registry, args.terminal_id)
 
-    # THE STANDING BINDING, BEFORE THE MODE CHECK AND NOT AFTER.
+    # THE STANDING BINDING, FOR A RESEARCH TERMINAL AND ONLY THAT.
     #
     # An MCP stdio server is spawned by its CLIENT, which reads
     # `.mcp.json` once when the agent session opens and then holds that
@@ -1357,13 +1365,22 @@ def _bootstrap(
     # respawn picks up the current campaign with no file editing and no
     # session restart.
     #
-    # The merge runs before `_validate_cross_flags` deliberately, so the
-    # mode rule judges the RESOLVED values: a research terminal missing a
-    # value from both sources still exits 2 naming it, and an
-    # `audit_readonly` terminal still REFUSES a research-only flag that
-    # a stray file tried to supply. Where a value may come from changed;
-    # whether it is allowed did not.
-    _apply_active_binding_or_exit(parser, args)
+    # SCOPED BY MODE, and a first version was not -- which broke System
+    # B outright. It merged for every mode and let `_validate_cross_flags`
+    # judge the result, on the reasoning that a stray file must not
+    # silently grant a research-only flag to a terminal whose mode
+    # forbids it. True, and the consequence was worse than the risk:
+    # `POST /campaigns` writes that file on every campaign creation, so
+    # from the first campaign onward EVERY `audit_readonly` start on the
+    # machine exited 2, refusing seven flags the operator never passed.
+    # Measured against `darwinex_demo`.
+    #
+    # The file is a RESEARCH binding. A non-research terminal does not
+    # read it, and the mode rule is untouched: an `audit_readonly`
+    # invocation that passes a research flag EXPLICITLY is still refused,
+    # which is the case that rule was written for.
+    if cfg.mode is Mode.RESEARCH:
+        _apply_active_binding_or_exit(parser, args)
     _validate_cross_flags(parser, args, cfg.mode)
 
     authoring_context: AuthoringContext | None = None

@@ -189,10 +189,28 @@ def _spec_with_instrument(request: CampaignCreateRequest) -> dict[str, object]:
     reader would assume authoritative.
     """
     spec = dict(request.spec)
-    if request.symbol:
-        spec["symbol"] = request.symbol
-    if request.timeframe:
-        spec["timeframe"] = request.timeframe
+    for field, value in (("symbol", request.symbol), ("timeframe", request.timeframe)):
+        if not value:
+            continue
+        declared = spec.get(field)
+        if declared is not None and declared != value:
+            # REFUSED, NOT RESOLVED. `spec_json` is write-once and there
+            # is no rename path anywhere in `rtb.storage`, so silently
+            # keeping one of two contradicting declarations records a
+            # disagreement permanently. `python -m rtb.reporting
+            # robustness` sets the precedent this follows: it refuses
+            # rather than renders when two records of the same fact
+            # disagree. Nothing legitimate is lost -- an honest request
+            # has the two agreeing or names the field once.
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"{field} is declared twice and the two disagree: "
+                    f"{field}={value!r} and spec[{field!r}]={declared!r}. "
+                    "spec_json is write-once, so name it once."
+                ),
+            )
+        spec[field] = value
     return spec
 
 
@@ -205,8 +223,16 @@ def _activate_or_log(settings: object, campaign: Campaign) -> bool:
     tail wagging the dog. Logged rather than swallowed silently, and
     reported in the response so the operator is never told a campaign is
     active when it is not.
+
+    `ActiveBindingError` IS IN THE TUPLE, and a first version omitted it
+    while claiming "never raises". `write_binding` round-trips what it
+    wrote through the reader, which raises exactly that -- so an
+    already-committed campaign could have come back as an unhandled 500,
+    telling the client the creation failed for a campaign that exists and
+    turning the retry into a 409.
     """
     from rtb.research_binding import (
+        ActiveBindingError,
         CampaignBindingError,
         binding_for_campaign,
         write_binding,
@@ -218,10 +244,11 @@ def _activate_or_log(settings: object, campaign: Campaign) -> bool:
             spec_json=campaign.spec_json,
             train_start_utc=campaign.train_start_utc,
             train_end_utc=campaign.train_end_utc,
+            oos_start_utc=campaign.oos_start_utc,
             staging_root=str(settings.staging_root),  # type: ignore[attr-defined]
         )
         write_binding(Path(str(settings.research_binding_path)), values)  # type: ignore[attr-defined]
-    except (CampaignBindingError, OSError, ValueError) as error:
+    except (ActiveBindingError, CampaignBindingError, OSError, ValueError) as error:
         logger.warning(
             "POST /campaigns campaign_id=%r created, but the research binding "
             "was not updated: %s",

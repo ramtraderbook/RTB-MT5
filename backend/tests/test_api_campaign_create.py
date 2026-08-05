@@ -739,13 +739,34 @@ class TestCreationActivatesTheCampaign:
         assert response.json()["activated"] is False
         assert client.get(f"/campaigns/{_CAMPAIGN_ID}").status_code == 200
 
-    def test_the_explicit_field_wins_over_a_colliding_spec_key(
+    def test_a_colliding_declaration_is_REFUSED_not_resolved(
         self, client: TestClient
     ) -> None:
-        """The form presents `symbol`; a reader would assume it
-        authoritative over a key buried in the free-form spec."""
+        """UPDATED, and what decided it: a first version let the explicit
+        field win, on the reasoning that the form presents it and a
+        reader would assume it authoritative.
+
+        `spec_json` is WRITE-ONCE and `rtb.storage` has no rename path,
+        so quietly keeping one of two contradicting declarations records
+        the disagreement permanently. `python -m rtb.reporting
+        robustness` sets the precedent: it refuses rather than renders
+        when two records of the same fact disagree. Nothing legitimate is
+        lost -- an honest request either agrees or names the field once.
+        """
         body = _body() | {"symbol": "EURUSD", "timeframe": "H1"}
         body["spec"] = {**body["spec"], "symbol": "XAUUSD"}
-        created = client.post("/campaigns", json=body).json()
 
-        assert created["spec"]["symbol"] == "EURUSD"
+        response = client.post("/campaigns", json=body)
+
+        assert response.status_code == 422
+        assert "disagree" in response.json()["detail"]
+        # AND NOTHING WAS PERSISTED: the refusal precedes the INSERT.
+        assert client.get(f"/campaigns/{_CAMPAIGN_ID}").status_code == 404
+
+    def test_agreeing_declarations_are_accepted(self, client: TestClient) -> None:
+        """The discrimination, so the refusal above is not simply "never
+        name it twice"."""
+        body = _body() | {"symbol": "EURUSD", "timeframe": "H1"}
+        body["spec"] = {**body["spec"], "symbol": "EURUSD"}
+
+        assert client.post("/campaigns", json=body).status_code == 201

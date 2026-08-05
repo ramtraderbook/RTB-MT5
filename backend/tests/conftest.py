@@ -236,7 +236,7 @@ def _no_machine_wide_research_binding(monkeypatch: pytest.MonkeyPatch) -> None:
     because production WANTS the file; only the suite must not see it.
 
     A test that means to exercise the binding passes an explicit path or
-    calls `rtb.mcp.active_binding` directly, neither of which this
+    calls `rtb.research_binding` directly, neither of which this
     touches.
     """
     nowhere = Path("this-path-does-not-exist") / "active-research.json"

@@ -76,9 +76,12 @@ says which campaign; nothing guesses.
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
+from types import SimpleNamespace
+from uuid import uuid4
 
 __all__ = [
     "ACTIVE_BINDING_FILENAME",
@@ -94,13 +97,28 @@ __all__ = [
 
 ACTIVE_BINDING_FILENAME = "active-research.json"
 
+
+def _strict_int(value: object) -> int:
+    """`int`, but refusing what `argparse type=int` would refuse.
+
+    Plain `int` accepts a float and TRUNCATES it: `int(30.7)` is 30 and
+    raises nothing, while argparse `type=int` on the string `"30.7"`
+    exits 2. A file that silently alters a value the flag would reject is
+    not "reproducing what the parser would have done to it", which is
+    what the table below claims to do.
+    """
+    if isinstance(value, bool) or isinstance(value, float):
+        raise ValueError(f"expected a whole number, got {value!r}")
+    return int(value)
+
+
 _CONVERTERS: dict[str, object] = {
     "campaign_id": str,
     "symbol": str,
     "period": str,
     "from_date": date.fromisoformat,
     "to_date": date.fromisoformat,
-    "min_trades": int,
+    "min_trades": _strict_int,
     "staging_root": str,
 }
 """The seven fields, EACH WITH THE CONVERTER ITS FLAG DECLARES.
@@ -255,6 +273,7 @@ def binding_for_campaign(
     spec_json: str | None,
     train_start_utc: str | None,
     train_end_utc: str | None,
+    oos_start_utc: str | None,
     staging_root: str,
     min_trades: int = DEFAULT_MIN_TRADES,
 ) -> dict[str, object]:
@@ -267,12 +286,27 @@ def binding_for_campaign(
     since nothing checked them against it. Every campaign in this
     database declares both in `spec_json`.
 
-    THE EVIDENCE WINDOW DEFAULTS TO THE TRAINING PERIOD, and that is a
-    safety property rather than a convenience: `python -m rtb.mcp`
-    refuses at startup if the window overlaps the campaign's
-    out-of-sample period, and the training period is disjoint from it by
-    construction. So a derived binding cannot be refused for the one
-    reason a hand-written one usually is.
+    THE EVIDENCE WINDOW ENDS STRICTLY BEFORE `oos_start`, never merely at
+    `train_end`, and a first version got exactly this wrong.
+
+    It claimed the training period is "disjoint from the out-of-sample by
+    construction". It is NOT. `CampaignRepository._validate_window`
+    explicitly ALLOWS `train_end_utc == oos_start_utc` and calls it "this
+    codebase own standard campaign shape" -- so for the ordinary
+    adjacent campaign the derived `to_date` landed on the FIRST
+    out-of-sample day, `_validate_evidence_window_or_exit` refused it,
+    and `POST /campaigns` had already reported `activated: true`. The
+    operator would have been told activation succeeded and then watched
+    the next server start exit 2. Measured, not reasoned.
+
+    The clamp is `min(train_end, oos_start - 1 day)`, which is the SAME
+    rule `rtb.orchestrator.driver._in_sample_upper_bound()` already
+    applies for the same reason -- its own docstring records that passing
+    `train_end` straight through "bled one day into OOS territory" and
+    wedged candidates permanently. Two places, deliberately not shared:
+    that one takes a `Campaign` row and this module imports nothing from
+    `rtb`. The rule is restated with its provenance rather than
+    re-derived.
 
     REFUSES rather than guesses when the campaign does not declare what
     it must. A binding invented for a campaign that named no symbol would
@@ -302,6 +336,7 @@ def binding_for_campaign(
             ("timeframe", period),
             ("train_start_utc", train_start_utc),
             ("train_end_utc", train_end_utc),
+            ("oos_start_utc", oos_start_utc),
         )
         if not value
     ]
@@ -311,12 +346,32 @@ def binding_for_campaign(
             "research binding cannot be derived -- supply the value explicitly"
         )
 
+    try:
+        start = date.fromisoformat(str(train_start_utc)[:10])
+        train_end = date.fromisoformat(str(train_end_utc)[:10])
+        oos_start = date.fromisoformat(str(oos_start_utc)[:10])
+    except ValueError as error:
+        # PARSED, NEVER SLICED. A `[:10]` on a basic-format timestamp
+        # (`20200101T000000Z`, which `_validate_window` accepts) yields
+        # `20200101T0`, and the launcher refuses that -- so slicing could
+        # write a binding this module own reader rejects.
+        raise CampaignBindingError(
+            f"campaign {campaign_id} has an unparsable window boundary: {error}"
+        ) from error
+
+    last_evidence_day = min(train_end, oos_start - timedelta(days=1))
+    if last_evidence_day < start:
+        raise CampaignBindingError(
+            f"campaign {campaign_id} leaves no evidence window before its "
+            f"out-of-sample period starts on {oos_start.isoformat()}"
+        )
+
     return {
         "campaign_id": campaign_id,
         "symbol": str(symbol),
         "period": str(period),
-        "from_date": str(train_start_utc)[:10],
-        "to_date": str(train_end_utc)[:10],
+        "from_date": start.isoformat(),
+        "to_date": last_evidence_day.isoformat(),
         "min_trades": int(min_trades),
         "staging_root": staging_root,
     }
@@ -332,18 +387,31 @@ def write_binding(path: Path, values: dict[str, object]) -> None:
     at least loud, but the operator would be looking at a button they
     just pressed rather than at a server log.
 
-    Validated by round-tripping it through `load_active_binding` before
-    it replaces anything: this module owns what a valid binding is, and
-    a writer that can produce one its own reader rejects is a writer
-    nobody can trust.
+    Validated by round-tripping it through BOTH halves of the read path
+    -- `load_active_binding` AND the per-field converters `merge_into`
+    applies. A first version checked only the first half, which
+    validates keys and nulls and no VALUE: it would happily write
+    `from_date: "20200101T0"` or `min_trades: "thirty"`, and the launcher
+    would refuse them at the next start while the writer reported
+    success. A writer that can produce a binding its own reader rejects
+    is a writer nobody can trust.
+
+    THE TEMPORARY NAME IS UNIQUE PER WRITE. A fixed `<name>.tmp` is
+    shared by every concurrent writer -- and `POST /campaigns` is a
+    synchronous FastAPI handler, so two requests really do run on two OS
+    threads -- which lets one writer round-trip read another half-written
+    bytes. It is removed on EVERY failure, so a failed activation leaves
+    no litter beside the file the server reads.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     document = json.dumps(values, indent=2, sort_keys=True) + chr(10)
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(document, encoding="utf-8")
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.{uuid4().hex}.tmp")
     try:
-        load_active_binding(temporary)
-    except ActiveBindingError:
+        temporary.write_text(document, encoding="utf-8")
+        merge_into(
+            SimpleNamespace(**dict.fromkeys(_FIELDS)), load_active_binding(temporary)
+        )
+        temporary.replace(path)
+    except BaseException:
         temporary.unlink(missing_ok=True)
         raise
-    temporary.replace(path)
