@@ -160,8 +160,10 @@ any of the three below.
 #    reported it, and left it alone. It matches the process COMMAND LINE
 #    anchored to this repo's path, so a sibling checkout's API or vite is
 #    a different string and survives. `scripts/dev.py` is NOT a fifth
-#    composition root: it imports nothing from `rtb` and only spawns the
-#    two commands an operator would type.
+#    composition root: it spawns the two commands an operator would type,
+#    and imports exactly ONE leaf (`rtb.research_binding`, which itself
+#    imports nothing from `rtb`) so `--bind-campaign` shares the binding
+#    rule instead of copying it -- a copy that had already drifted.
 #
 #    THE REACT SHELL IS PINNED TO 5183, not vite's 5173 default, for the
 #    same reason the API sits on 8010 -- RTB-Flow-v1.0 already holds 5173

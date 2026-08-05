@@ -351,10 +351,20 @@ def binding_for_campaign(
         train_end = date.fromisoformat(str(train_end_utc)[:10])
         oos_start = date.fromisoformat(str(oos_start_utc)[:10])
     except ValueError as error:
-        # PARSED, NEVER SLICED. A `[:10]` on a basic-format timestamp
-        # (`20200101T000000Z`, which `_validate_window` accepts) yields
-        # `20200101T0`, and the launcher refuses that -- so slicing could
-        # write a binding this module own reader rejects.
+        # SLICED AND THEN PARSED, and the parse is what matters. A bare
+        # `[:10]` on a basic-format timestamp (`20200101T000000Z`, which
+        # `_parse_utc_calendar_date` accepts, so such a campaign is
+        # storable) yields `20200101T0` -- which the launcher's
+        # `--from-date` refuses. Parsing here means such a value is
+        # refused HERE, where the operator is looking, instead of being
+        # written into a binding the next server start rejects.
+        #
+        # RESIDUAL, disclosed: a campaign stored with basic-format
+        # boundaries therefore cannot be auto-activated at all. Refusing
+        # is the fail-closed direction and nothing on this machine has
+        # such a campaign, but "activation is unavailable for that shape"
+        # is the honest statement rather than "every campaign
+        # activates".
         raise CampaignBindingError(
             f"campaign {campaign_id} has an unparsable window boundary: {error}"
         ) from error

@@ -623,13 +623,25 @@ def _apply_active_binding_or_exit(
     """
     if getattr(args, "no_active_binding", False):
         return
-    if all(getattr(args, dest, None) is not None for _flag, dest in _RESEARCH_REQUIRED_FLAGS):
-        # NOTHING IS MISSING, so nothing is read. Without this, a corrupt
-        # or typo'd standing file broke every fully-flagged invocation --
-        # including every `.mcp.json` written before this feature existed,
-        # which could not previously be affected by any file. The module
-        # docstring promises "an explicit invocation is unchanged"; this
-        # is what makes that true rather than nearly true.
+    named_explicitly = getattr(args, "active_binding", None) is not None
+    nothing_missing = all(
+        getattr(args, dest, None) is not None for _flag, dest in _RESEARCH_REQUIRED_FLAGS
+    )
+    if nothing_missing and not named_explicitly:
+        # NOTHING IS MISSING AND NO FILE WAS NAMED, so nothing is read.
+        # Without this, a corrupt or typo'd STANDING file broke every
+        # fully-flagged invocation -- including every `.mcp.json` written
+        # before this feature existed, which could not previously be
+        # affected by any file. The module docstring promises "an
+        # explicit invocation is unchanged"; this is what makes that true
+        # rather than nearly true.
+        #
+        # A FILE NAMED ON THE COMMAND LINE IS DIFFERENT and is still
+        # read: `--active-binding <path>` is the operator saying "use
+        # this", and silently ignoring a file they pointed at -- corrupt
+        # or not -- is the kind of quiet no-op this codebase refuses. It
+        # can contribute no VALUE when nothing is missing, so what it
+        # buys is the refusal.
         return
     path = (
         Path(args.active_binding)

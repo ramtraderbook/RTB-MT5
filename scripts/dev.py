@@ -5,7 +5,10 @@
     ./.venv/Scripts/python.exe scripts/dev.py --only api
 
 NOT A COMPOSITION ROOT. `CLAUDE.md` says there are exactly FOUR on the
-backend and this is not a fifth: it imports nothing from `rtb`, decides
+backend and this is not a fifth: it imports exactly ONE leaf from `rtb`
+(`rtb.research_binding`, which itself imports nothing from `rtb`, so
+`--bind-campaign` shares the binding rule instead of copying it -- a copy
+that had already drifted), decides
 nothing about the pipeline, and only spawns the same two commands an
 operator would type. It lives under `scripts/` for that reason.
 
