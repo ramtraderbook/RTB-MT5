@@ -109,6 +109,7 @@ def build_approval_payload(view: ApprovalView, generated_at: datetime) -> dict[s
         "in_sample": _window(view.in_sample),
         "out_of_sample": _window(view.out_of_sample),
         "in_sample_absent_reason": view.in_sample_absent_reason,
+        "out_of_sample_measured": view.out_of_sample_measured,
         "optimization": {
             "available": view.optimization.available,
             "point_count": view.optimization.point_count,

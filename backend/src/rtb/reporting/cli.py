@@ -1033,7 +1033,24 @@ def format_approval_measurement(
     lines.append(_rule(_label("ap_series_oos")))
     lines.append("")
     if summary is None:
-        lines.extend(_wrap(_label("ap_curve_absent"), indent=2))
+        # THE WINDOW, NOT THE SUMMARY. Branching on the summary printed
+        # "no persisted deals" for a run whose deals exist and whose page
+        # draws their curve -- the terminal and the page contradicting
+        # each other about one run.
+        #
+        # THREE STATES, the same three the page names, because narrowing
+        # the contradiction is not closing it: an earlier version of this
+        # branch still printed "ninguna de las dos ventanas" whenever the
+        # out-of-sample half was gone, which is false for every candidate
+        # whose in-sample half IS drawn beside it.
+        points = getattr(oos, "points", ()) if oos is not None else ()
+        if points:
+            key = "ap_oos_unmeasured"
+        elif getattr(view, "in_sample", None) is not None:
+            key = "ap_oos_absent"
+        else:
+            key = "ap_curve_absent"
+        lines.extend(_wrap(_label(key), indent=2))
     else:
         lines.extend(
             _rows(

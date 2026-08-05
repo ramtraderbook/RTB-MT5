@@ -119,6 +119,21 @@ class ApprovalView:
     optimization: OptimizationSection
     gates: tuple[GateSection, ...]
 
+    out_of_sample_measured: bool = True
+    """Whether the out-of-sample window produced a SUMMARY.
+
+    Its curve can be drawable while its metric table is not:
+    `summarize_performance` refuses a degenerate series, and
+    `rtb.tester.performance` records that `len(closing_profits) ==
+    trade_count` is an ASSUMPTION a reversal-heavy report can break.
+
+    Separate from the window being absent entirely, and stated because
+    the page must not look complete without it. The in-sample half has
+    named its absence since the first version; this half is the one the
+    whole approval turns on and had neither a reason nor a notice --
+    four dashed KPIs and a green verdict panel above them.
+    """
+
     in_sample_absent_reason: str | None = None
     """Why the in-sample half of the curve is missing, when it is.
 
@@ -171,7 +186,68 @@ def _balance_points(
     balance: list[tuple[datetime, float]] = []
     closing: list[float] = []
     trades: list[datetime] = []
-    for deal in DealRepository(conn).list_for_backtest(backtest_id):
+    rows = list(DealRepository(conn).list_for_backtest(backtest_id))
+
+    # THE ACCOUNT'S OPENING BALANCE, DERIVED. `parse_report()` puts the
+    # leading `type='balance'` row into `opening_balance` rather than into
+    # `deals`, and `ingest_report()` persists only `deals` -- so the
+    # opening level reaches the database NOWHERE, and a series read back
+    # from `deals` alone starts one deal late.
+    #
+    # `max_stagnation_days` takes its `peak_value is None` arm at the
+    # first point it is given, so without the seed the first peak is the
+    # balance AFTER the first deal instead of the level the account
+    # opened at.
+    #
+    # THE SHAPE WHERE THAT CHANGES THE NUMBER is narrow and worth naming
+    # exactly, because an earlier version of this comment named a
+    # different one that does not: the first deal must LOSE, and the
+    # account must later rise above the post-first-deal level WITHOUT
+    # regaining the opening level. The unseeded series reads that as a
+    # new balance high and resets the stagnation clock; the seeded one
+    # knows the account is still under water. Measured on
+    # `[10000 @ d0, 9800 @ d1, 9950 @ d60, 9900 @ d214]`: seeded 214.0,
+    # unseeded 154.0.
+    #
+    # It is NOT a general correction factor. On all five backtests in the
+    # operator's own database the two agree to the digit, because in each
+    # the opening level is the running maximum anyway. The seed is here
+    # so the series STARTS where the account started -- which is what
+    # `rtb.tester.performance` does from `opening_balance` -- not because
+    # the numbers routinely move.
+    #
+    # `balance` is a RUNNING level, so the opening is exact arithmetic
+    # backwards from the first row: it is that row's balance minus what
+    # that row itself moved. On the operator's own out-of-sample run this
+    # recovers 10000.00 to the cent from 9999.64 and a -0.36 commission.
+    #
+    # THE LEVEL IS DERIVABLE, THE TIME IS NOT, and that residual is
+    # disclosed rather than papered over. `parse_report()` keeps
+    # `opening_balance_at` -- the deposit's own timestamp -- and
+    # `ingest_report()` persists neither the row nor that time, so the
+    # seed is stamped at the FIRST DEAL's time. Against a report whose
+    # deposit predates its first trade, this page therefore measures the
+    # opening stretch from the first trade while the backtest page
+    # measures it from the deposit, and the two stagnation figures can
+    # differ by that gap. `rtb.tester.report` records the same limit.
+    #
+    # Absent when the first row carries no balance -- derived from
+    # nothing is worse than a series that starts late and says so through
+    # the metric it feeds.
+    if rows:
+        first = rows[0]
+        if first.balance is not None:
+            opening = (
+                float(first.balance)
+                - float(first.profit)
+                - float(first.commission)
+                - float(first.swap)
+            )
+            when = _parse(first.time_utc)
+            if when is not None:
+                balance.append((when, opening))
+
+    for deal in rows:
         when = _parse(deal.time_utc)
         if when is not None and deal.balance is not None:
             balance.append((when, float(deal.balance)))
@@ -472,4 +548,8 @@ def approval_view(
         optimization=_optimization(conn, candidate.id),
         gates=_gates(conn, candidate.candidate_id),
         in_sample_absent_reason=absent,
+        out_of_sample_measured=next(
+            (w.summary is not None for w in windows if w.label == "out-of-sample"),
+            False,
+        ),
     )

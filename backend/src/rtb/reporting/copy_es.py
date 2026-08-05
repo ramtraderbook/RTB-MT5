@@ -1242,6 +1242,19 @@ COPY: dict[str, object] = {
         "Falta la mitad IN-SAMPLE: la fila apunta a un backtest cuyos deals ya no "
         "están. Lo que ves es sólo out-of-sample."
     ),
+    "ap_oos_unmeasured": (
+        "La corrida out-of-sample TIENE deals y su curva se dibuja, pero su tabla "
+        "de métricas no se pudo calcular: la serie es degenerada para "
+        "summarize_performance (por ejemplo, la cantidad de cierres no coincide "
+        "con las operaciones que el tester informó). Los números de esta ventana "
+        "faltan; la curva y los gates no."
+    ),
+    "ap_oos_absent": (
+        "Falta la mitad OUT-OF-SAMPLE entera: la campaña no tiene su corrida "
+        "registrada con un backtest legible, así que lo que ves es sólo "
+        "in-sample — la ventana con la que la estrategia fue ajustada, y la "
+        "única sobre la que una aprobación NO se apoya."
+    ),
     "sec_ap_metrics": "Las dos ventanas, lado a lado",
     "sec_ap_metrics_note": (
         "La comparación que decide. Un in-sample bueno con un out-of-sample flojo "
