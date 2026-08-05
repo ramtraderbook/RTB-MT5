@@ -2785,6 +2785,110 @@ BEGIN
 END;
 """
 
+_MIGRATION_026_BACKTEST_OPENINGS = """
+-- Migration 026 -- `backtest_openings`: the account's opening level AND
+-- the time it was recorded at.
+--
+-- RAISE() messages in this migration must be a single string literal,
+-- never a `||`-concatenated expression -- see migration 018's comment.
+--
+-- Change `storage-persist-opening-balance`: additive on top of 001-025.
+-- CREATE TABLE + CREATE TRIGGER only, on a name no earlier migration
+-- uses, so `_canonical_schema_sha256_after()`'s append-only shape holds.
+--
+-- WHAT THIS CLOSES. `parse_report()` reads the tester's leading
+-- `type='balance'` deposit row into `BacktestReport.opening_balance` and
+-- `opening_balance_at`, and its own comment states exactly why both:
+-- "the level is derivable from the first deal but the TIME is not -- and
+-- the elapsed span is half of what a stagnation figure means".
+-- `ingest_report()` then persisted NEITHER. So every consumer reading a
+-- balance series back out of `deals` -- the approved-for-demo summary is
+-- the one that found this -- had to derive the level arithmetically and
+-- could not derive the time at all, and stamped its seed at the FIRST
+-- DEAL's timestamp instead. For a report whose deposit predates its
+-- first trade, that page and the backtest page then measured the opening
+-- stretch from two different instants and reported two different
+-- stagnation figures for one run.
+--
+-- WHY A NEW TABLE AND NOT TWO COLUMNS ON `backtests`. Three reasons, and
+-- the third is the one that decides it:
+--
+--   * `backtests` is write-once (migration 014's `backtests_no_update`),
+--     so an ADD COLUMN would leave every already-ingested row NULL
+--     forever with no backfill path -- the `lineage_strategy_id` trap
+--     `CLAUDE.md` records, which made `APPROVED_FOR_DEMO` structurally
+--     unreachable for every minted candidate.
+--   * The two values are meaningless apart. `summarize_backtest_report`
+--     REFUSES a report carrying one half of the pair rather than
+--     dropping it, because a level with no time cannot seed a series and
+--     a time with no level cannot either. A row that exists or does not
+--     enforces "both or neither" structurally; two nullable columns
+--     would restate it as a check somebody has to remember to write.
+--   * `ALTER TABLE ... ADD COLUMN` makes SQLite REWRITE the owning
+--     table's `sqlite_master.sql`, and `_canonical_schema_sha256_after()`
+--     REFUSES that shape as `extra_ddl` -- it would merge the same table
+--     twice and write a permanently wrong hash into a write-once ledger
+--     row. Its docstring says to extend it before adding a migration of
+--     that shape; a new table needs no such extension, and extending the
+--     attestation hasher to buy two columns would put the trust root at
+--     risk to save a join.
+--
+-- ONE ROW PER BACKTEST, and both columns NOT NULL: absence is the
+-- report having had no leading balance row, which is a real case
+-- (`parse_report` leaves both `None`) and is represented by no row.
+
+CREATE TABLE backtest_openings (
+    id INTEGER PRIMARY KEY,
+    backtest_id INTEGER NOT NULL UNIQUE REFERENCES backtests (id),
+    opening_balance REAL NOT NULL,
+    opening_balance_at_utc TEXT NOT NULL
+) STRICT;
+
+-- WRITE-ONCE, by the same three-part rule migrations 021/022 established
+-- and for the same reason: `*_no_update`/`*_no_delete` alone are NOT
+-- enough, because `INSERT OR REPLACE` is DELETE + INSERT and with
+-- `recursive_triggers` OFF -- SQLite's default -- the internal
+-- conflict-resolution DELETE fires no BEFORE DELETE trigger. A
+-- `BEFORE INSERT ... WHEN EXISTS` guard runs while the old row is still
+-- present and is therefore independent of that PRAGMA.
+--
+-- It is write-once for the same reason `backtests` is: this pair is the
+-- START of the balance series every drawdown and stagnation figure is
+-- measured over, so moving it retroactively moves numbers a gate already
+-- recorded a verdict against.
+
+CREATE TRIGGER backtest_openings_no_update BEFORE UPDATE ON backtest_openings
+BEGIN SELECT RAISE(ABORT, 'backtest_openings is write-once: UPDATE forbidden'); END;
+
+CREATE TRIGGER backtest_openings_no_delete BEFORE DELETE ON backtest_openings
+BEGIN SELECT RAISE(ABORT, 'backtest_openings is write-once: DELETE forbidden'); END;
+
+CREATE TRIGGER backtest_openings_one_per_backtest
+BEFORE INSERT ON backtest_openings
+WHEN EXISTS (
+    SELECT 1 FROM backtest_openings WHERE backtest_id = NEW.backtest_id
+)
+BEGIN
+    SELECT RAISE(ABORT,
+        'backtest_openings is write-once: this backtest already has an opening');
+END;
+
+-- THE ROWID ARM, and `NEW.id > 0` in it is load-bearing rather than
+-- defensive. `rtb.storage.rowid_audit` records the measurement: SQLite
+-- hands a BEFORE INSERT trigger the placeholder rowid -1 when the writer
+-- omits the column, and negative rowids are legal, so one planted row at
+-- -1 would make an arm written as `WHERE id = NEW.id` refuse every
+-- subsequent legitimate insert into this table, permanently.
+
+CREATE TRIGGER backtest_openings_no_reinsert_rowid
+BEFORE INSERT ON backtest_openings
+WHEN NEW.id > 0 AND EXISTS (SELECT 1 FROM backtest_openings WHERE id = NEW.id)
+BEGIN
+    SELECT RAISE(ABORT,
+        'backtest_openings is write-once: a row with this id already exists');
+END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -2811,6 +2915,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (23, _MIGRATION_023_DEALS_APPEND_ONLY),
     (24, _MIGRATION_024_BASELINES_COLUMN_SCOPED),
     (25, _MIGRATION_025_CANDIDATE_BACKTESTS),
+    (26, _MIGRATION_026_BACKTEST_OPENINGS),
 )
 
 

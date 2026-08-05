@@ -74,8 +74,10 @@ def _deals(conn: sqlite3.Connection, backtest_id: int, rows: list[tuple[str, str
 
     NO `type='balance'` ROW, and that is the fixture's whole point.
     `parse_report()` diverts the tester's leading deposit row into
-    `opening_balance` and `ingest_report()` persists only `deals`, so the
-    opening level reaches `deals` NOWHERE. An earlier version of this
+    `opening_balance`, so the opening level never reaches `deals` --
+    migration 026 records it in `backtest_openings` instead, which is a
+    different table this fixture deliberately leaves empty so the
+    DERIVATION below is what gets exercised. An earlier version of this
     helper wrote one anyway, which made every assertion below hold on a
     shape the production writer cannot produce -- including the one that
     was supposed to prove the opening balance is recovered.
@@ -184,10 +186,13 @@ class TestTheClosingDealRuleIsTheSanctionedOne:
 class TestTheOpeningBalanceIsDerived:
     """The account's opening level, recovered by arithmetic.
 
-    It is in no persisted row: `parse_report()` diverts the deposit into
-    `opening_balance` and `ingest_report()` writes only `deals`. On the
-    operator's own out-of-sample run the first row reads 9999.64 after a
-    -0.36 commission, and the derivation recovers 10000.00 to the cent.
+    It is in no `deals` row: `parse_report()` diverts the deposit into
+    `opening_balance`. Migration 026 persists it in `backtest_openings`,
+    so this class exercises the FALLBACK -- what every backtest ingested
+    before that migration still gets, and the operator's whole database
+    is such rows. On their out-of-sample run the first deal reads 9999.64
+    after a -0.36 commission, and the derivation recovers 10000.00 to the
+    cent.
     """
 
     def test_the_series_starts_at_the_level_before_the_first_deal(self, conn):

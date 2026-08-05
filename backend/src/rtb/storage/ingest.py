@@ -84,7 +84,12 @@ from dataclasses import dataclass
 
 from rtb.storage.db import transaction
 from rtb.storage.errors import StrategyBindingMismatchError
-from rtb.storage.repositories import BacktestRepository, DealRepository, StrategyRepository
+from rtb.storage.repositories import (
+    BacktestOpeningRepository,
+    BacktestRepository,
+    DealRepository,
+    StrategyRepository,
+)
 from rtb.tester.report import BacktestReport, TesterDeal
 
 __all__ = ["IngestResult", "StrategyBinding", "ingest_report", "run_hash"]
@@ -267,6 +272,7 @@ def ingest_report(
     """
     backtests = BacktestRepository(conn)
     deals_repo = DealRepository(conn)
+    openings_repo = BacktestOpeningRepository(conn)
     strategies = StrategyRepository(conn)
 
     hash_value = run_hash(report, binding)
@@ -329,6 +335,59 @@ def ingest_report(
             )
             if deal_rows:
                 deals_repo.create_many(backtest.id, deal_rows)
+            # THE OPENING PAIR, inside the same transaction as the row it
+            # belongs to.
+            #
+            # THIS MAKES INGESTION REQUIRE SCHEMA >= 26, and that is
+            # deliberate rather than overlooked -- a test written to
+            # exercise a schema-25 database found it. `db.connect()`
+            # always migrates to `latest_version()`, so a schema below 26
+            # is not a state production can be in; the state production
+            # DOES have is rows ingested before 026 existed, which is a
+            # READ-side concern and is handled there. Guarding the write
+            # against a schema nobody runs would only hide a genuine
+            # migration failure. `parse_report()` reads the leading
+            # `type='balance'` deposit row into `opening_balance` /
+            # `opening_balance_at` and its own comment says why both are
+            # kept: "the level is derivable from the first deal but the
+            # TIME is not -- and the elapsed span is half of what a
+            # stagnation figure means". Ingestion then dropped both, so
+            # every consumer reading a balance series back out of `deals`
+            # had to re-derive the level and could not derive the time at
+            # all.
+            #
+            # BOTH OR NEITHER, checked rather than assumed.
+            # `parse_report()` always writes the two together, but
+            # `BacktestReport` declares them as independent optionals and
+            # `summarize_backtest_report` REFUSES a half-populated pair
+            # rather than dropping it.
+            #
+            # Migration 026 declares both columns NOT NULL, so writing one
+            # half raises `sqlite3.IntegrityError` INSIDE this
+            # transaction. MEASURED, because a first version of this
+            # comment guessed and guessed wrong: it does NOT get swallowed
+            # by the `except sqlite3.IntegrityError` below -- the rollback
+            # leaves no row for the re-read to find, so it re-raises. What
+            # it actually costs is worse and simpler. The whole ingest
+            # fails with "NOT NULL constraint failed:
+            # backtest_openings.opening_balance_at_utc", and the
+            # `backtests` row and all of its deals roll back with it
+            # (verified: 0 rows in each). A run's entire evidence lost
+            # over half a presentational fact.
+            #
+            # So the pair is tested BEFORE the write, and a half-populated
+            # report simply records no opening: absence is already the
+            # honest reading for a report whose deals table had no leading
+            # balance row.
+            if (
+                report.opening_balance is not None
+                and report.opening_balance_at is not None
+            ):
+                openings_repo.record(
+                    backtest_id=backtest.id,
+                    opening_balance=report.opening_balance,
+                    opening_balance_at_utc=report.opening_balance_at.isoformat(),
+                )
     except sqlite3.IntegrityError:
         # The check above (`get_by_run_hash`) and the `create()` inside
         # the transaction are check-then-act, not atomic: a concurrent

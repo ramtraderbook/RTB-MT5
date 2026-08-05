@@ -188,11 +188,27 @@ def _balance_points(
     trades: list[datetime] = []
     rows = list(DealRepository(conn).list_for_backtest(backtest_id))
 
-    # THE ACCOUNT'S OPENING BALANCE, DERIVED. `parse_report()` puts the
-    # leading `type='balance'` row into `opening_balance` rather than into
-    # `deals`, and `ingest_report()` persists only `deals` -- so the
-    # opening level reaches the database NOWHERE, and a series read back
-    # from `deals` alone starts one deal late.
+    # THE ACCOUNT'S OPENING BALANCE. `parse_report()` puts the leading
+    # `type='balance'` row into `opening_balance`/`opening_balance_at`
+    # rather than into `deals`, so a series read back from `deals` alone
+    # starts one deal late.
+    #
+    # TWO SOURCES, IN THIS ORDER, and the order is the whole point.
+    # Migration 026 persists the pair the parser read, so for anything
+    # ingested since, BOTH halves are recorded and the seed carries the
+    # deposit's OWN timestamp -- the same instant `rtb.tester.performance`
+    # seeds at, so this page and that backtest's own report now measure
+    # the opening stretch from the same place.
+    #
+    # For a backtest ingested BEFORE 026 there is no such row and never
+    # will be, so the level is derived arithmetically and stamped at the
+    # first deal's time. That is the residual this codebase carried
+    # everywhere until 026 and it is now confined to old rows: the LEVEL
+    # is exact either way, the TIME is not, and a run whose deposit
+    # predates its first trade will report a shorter opening stretch here
+    # than on its own backtest page. Kept rather than dropped, because
+    # dropping it would take the seed away from every candidate approved
+    # before this migration -- an outage in exchange for a caveat.
     #
     # `max_stagnation_days` takes its `peak_value is None` arm at the
     # first point it is given, so without the seed the first peak is the
@@ -221,20 +237,36 @@ def _balance_points(
     # that row itself moved. On the operator's own out-of-sample run this
     # recovers 10000.00 to the cent from 9999.64 and a -0.36 commission.
     #
-    # THE LEVEL IS DERIVABLE, THE TIME IS NOT, and that residual is
-    # disclosed rather than papered over. `parse_report()` keeps
-    # `opening_balance_at` -- the deposit's own timestamp -- and
-    # `ingest_report()` persists neither the row nor that time, so the
-    # seed is stamped at the FIRST DEAL's time. Against a report whose
-    # deposit predates its first trade, this page therefore measures the
-    # opening stretch from the first trade while the backtest page
-    # measures it from the deposit, and the two stagnation figures can
-    # differ by that gap. `rtb.tester.report` records the same limit.
+    # ON THE FALLBACK PATH ONLY, the level is derivable and the TIME is
+    # not, so that seed carries the FIRST DEAL's time. Against a report
+    # whose deposit predates its first trade, such a row therefore
+    # measures the opening stretch from the first trade while the
+    # backtest page measures it from the deposit. Measured on this
+    # repository's captured report -- deposit 2024-01-01 00:00, first
+    # deal 2024-01-02 00:04 -- that is 0.027 days against 1.030, a factor
+    # of 38. `rtb.tester.report` records the same limit, and migration
+    # 026 is what stops it applying to anything ingested since.
+    #
+    # AND THE RECORDED SEED IS CHECKED AGAINST THE SERIES IT SEEDS. A
+    # recorded time LATER than the first deal would make the points
+    # decrease, which `summarize_performance` refuses outright -- so a
+    # page that worked before would lose its metric table. The
+    # derivation could never do that (it stamps AT the first deal, so at
+    # worst it ties, which the ordering check tolerates); the recorded
+    # pair can, because `parse_report` takes the leading row
+    # POSITIONALLY and nothing cross-checks its time. Out-of-order falls
+    # back rather than being trusted.
     #
     # Absent when the first row carries no balance -- derived from
     # nothing is worse than a series that starts late and says so through
     # the metric it feeds.
-    if rows:
+    recorded = _recorded_opening(conn, backtest_id)
+    first_deal_at = _parse(rows[0].time_utc) if rows else None
+    if recorded is not None and not (
+        first_deal_at is not None and recorded[0] > first_deal_at
+    ):
+        balance.append(recorded)
+    elif rows:
         first = rows[0]
         if first.balance is not None:
             opening = (
@@ -258,6 +290,54 @@ def _balance_points(
         if _is_closing(deal):
             closing.append(float(deal.profit))
     return balance, closing, trades
+
+
+def _recorded_opening(
+    conn: sqlite3.Connection, backtest_id: int
+) -> tuple[datetime, float] | None:
+    """The opening pair as `ingest_report()` recorded it, or `None`.
+
+    `None` for a backtest ingested before migration 026, and equally for
+    a report whose deals table carried no leading balance row -- the two
+    are indistinguishable here and want the same treatment, so the caller
+    falls back to the derivation either way.
+
+    A DATABASE WITHOUT THE TABLE IS NOT AN ERROR. This page is emitted at
+    the moment of approval and must not be able to fail it, and a
+    missing `backtest_openings` is exactly the
+    schema-predates-the-migration case migration 025 already taught this
+    module to catch rather than propagate.
+
+    EVERY OTHER `OperationalError` IS RE-RAISED, and the narrowing is
+    load-bearing rather than tidy. A bare catch turns "the database was
+    locked past the busy timeout" into "no opening was recorded", and
+    that silently produces the seed-at-the-first-deal series whose
+    stagnation this migration exists to correct by a factor of 38 -- the
+    "I could not look" / "there is nothing there" substitution this
+    codebase refuses everywhere else, made invisible because the wrong
+    answer looks exactly like the right one.
+
+    An unparseable timestamp is declined rather than guessed: the
+    derivation produces a seed with a defensible time, which beats one
+    with a wrong one.
+    """
+    from rtb.storage.repositories import BacktestOpeningRepository
+
+    try:
+        opening = BacktestOpeningRepository(conn).get(backtest_id)
+    except sqlite3.OperationalError as error:
+        # Matched on the MESSAGE because SQLite reports a missing table
+        # as plain SQLITE_ERROR, which `sqlite_errorname` cannot tell
+        # apart from a syntax error or a missing column.
+        if "no such table" not in str(error):
+            raise
+        return None
+    if opening is None:
+        return None
+    when = _parse(opening.opening_balance_at_utc)
+    if when is None:
+        return None
+    return (when, float(opening.opening_balance))
 
 
 _BALANCE_DEAL_TYPE = "balance"

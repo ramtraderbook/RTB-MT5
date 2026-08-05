@@ -642,7 +642,7 @@
     var verdict = document.getElementById("sig-verdict");
     var dot = document.getElementById("sig-dot");
 
-    if (!G.measurable || G.crosses_breakeven === null) {
+    if (!G.measurable || !G.verdict) {
       verdict.className = "verdict warn";
       dot.className = "dot w";
       text("sig-flag", F.label("sig_flag_unavailable"));
@@ -653,19 +653,33 @@
       return;
     }
 
-    /* CROSSING IS THE WARNING, not the good case. An interval containing
+    /* THREE states, read from `verdict`, never from `crosses_breakeven`.
+     *
+     * CROSSING IS THE WARNING, not the good case: an interval containing
      * the breakeven rate means a strategy with no edge at all would
-     * produce this result with perfectly ordinary frequency. */
-    verdict.className = "verdict " + (G.crosses_breakeven ? "warn" : "good");
-    dot.className = "dot " + (G.crosses_breakeven ? "w" : "g");
-    text("sig-flag", F.label(G.crosses_breakeven ? "sig_flag_crosses" : "sig_flag_clear"));
-    text(
-      "sig-headline",
-      F.label(G.crosses_breakeven ? "sig_crosses_headline" : "sig_clear_headline")
-    );
+     * produce this result with perfectly ordinary frequency.
+     *
+     * But an interval can miss the requirement from EITHER side, and the
+     * boolean cannot say which. Branching on it alone gave `good` and a
+     * sentence claiming the interval sat above breakeven to a strategy
+     * whose interval sat entirely BELOW it -- a loss distinguishable from
+     * zero, painted green. BELOW takes the bare `verdict`/`dot` classes,
+     * which are already the critical tier in base.css. */
+    /* The fallback is not decoration. A bare map lookup returns undefined
+     * for any verdict outside the three, and dereferencing it throws --
+     * which aborts this IIFE and every top-level block after it, so a
+     * future fourth enum member would turn a mislabelled panel into a
+     * blank page. Falling back to the critical tier keeps the page
+     * rendering and errs toward the unfavourable reading. */
+    var TIERS = { above: ["good", "g"], crosses: ["warn", "w"], below: ["", ""] };
+    var V = TIERS[G.verdict] || TIERS.below;
+    verdict.className = ("verdict " + V[0]).trim();
+    dot.className = ("dot " + V[1]).trim();
+    text("sig-flag", F.label("sig_flag_" + G.verdict));
+    text("sig-headline", F.label("sig_" + G.verdict + "_headline"));
     text(
       "sig-body",
-      F.label(G.crosses_breakeven ? "sig_crosses_body" : "sig_clear_body")
+      F.label("sig_" + G.verdict + "_body")
         .replace("{breakeven}", F.pct(G.breakeven_win_rate_percent, 2))
     );
 

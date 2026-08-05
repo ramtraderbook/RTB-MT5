@@ -107,17 +107,18 @@ class TestMigration025GoldenHashPin:
 
 
 class TestMigration025Additivity:
-    def test_migrations_tuple_is_gapless_and_ordered_through_025(self) -> None:
+    def test_migrations_tuple_is_gapless_and_ordered_through_026(self) -> None:
         # A LITERAL, not `latest_version()`. Deriving it would make this
         # agree with whatever the tuple says, which is the one thing it
         # must not do: adding a migration has to be a decision someone
-        # takes, not a number that follows along.
-        assert [version for version, _ in schema.MIGRATIONS] == list(range(1, 26))
-        # THE TAIL TRIPWIRE, handed over from
-        # `test_storage_schema_migration_024.py`. The next migration takes
-        # it from here.
-        assert schema.MIGRATIONS[-1][0] == 25
-        assert schema.latest_version() == 25
+        # takes, not a number that follows along. Bumped to 26 by
+        # `storage-persist-opening-balance`.
+        assert [version for version, _ in schema.MIGRATIONS] == list(range(1, 27))
+        # THE TAIL TRIPWIRE MOVED ON, to
+        # `test_storage_schema_migration_026.py`, exactly as 024 handed it
+        # here. What stays is this file's own claim: 025 is where it was,
+        # and nothing reordered the tuple underneath it.
+        assert schema.MIGRATIONS[24][0] == 25
 
     def test_it_adds_exactly_one_table_and_drops_none(
         self, conn: sqlite3.Connection
@@ -163,7 +164,12 @@ class TestMigration025Additivity:
     def test_attestation_still_verifies(self, conn: sqlite3.Connection) -> None:
         report = verify_migration_attestation(conn)
         assert report.verdict == "verified"
-        assert report.schema_version == 25
+        # AT LEAST 25, not exactly. This file's claim is that 025 is in a
+        # verifying ledger; pinning the HEAD version here duplicated the
+        # tail tripwire, and `storage-persist-opening-balance` made it
+        # fail on a database that had simply moved on to 026 -- a test
+        # reporting a defect in the migration it is not about.
+        assert report.schema_version >= 25
 
 
 class TestItIsWriteOnce:
