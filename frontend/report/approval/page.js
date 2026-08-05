@@ -64,7 +64,12 @@
     var clean =
       D.gates.length > 0 &&
       D.gates_available === D.gates.length &&
-      D.gates_passed === D.gates_available;
+      D.gates_passed === D.gates_available &&
+      /* AND THE MEASUREMENT THE APPROVAL RESTS ON HAS TO BE THERE.
+       * Without this the panel read green over four dashed KPIs: the
+       * out-of-sample curve can be drawable while its metric table is
+       * not, and that is the one window the decision turns on. */
+      D.out_of_sample_measured !== false;
 
     /* THE TONE FOLLOWS THE GATES, NOT THE PROFIT. A candidate reaches
      * this page only by passing every gate, so `warn` here means a gate
@@ -121,13 +126,32 @@
       return;
     }
 
-    /* THE MISSING HALF IS NAMED, never silently omitted. A curve drawn
-     * from the out-of-sample alone looks exactly like a complete one,
-     * and the reader has no way to tell which they are looking at. */
+    /* EVERY MISSING HALF IS NAMED, never silently omitted. A curve drawn
+     * from one window alone looks exactly like a complete one, and the
+     * reader has no way to tell which they are looking at.
+     *
+     * COLLECTED, NOT CHAINED. These two were an `if / else if` writing
+     * one element, so a candidate approved before migration 025 whose
+     * out-of-sample summary was also refused stated the in-sample
+     * absence and said NOTHING about the window the approval actually
+     * rests on. They are independent facts and both are reachable at
+     * once. */
+    var notices = [];
     if (!D.in_sample && D.in_sample_absent_reason) {
+      notices.push(F.label("ap_is_absent_" + D.in_sample_absent_reason));
+    }
+    /* TWO REASONS FOR THE OTHER HALF, kept apart. A window that is absent
+     * entirely and one whose curve draws while `summarize_performance`
+     * refuses its metrics are different facts, and the second message
+     * asserts the curve IS drawn — saying that about a window with no
+     * points would be a false statement about the evidence. */
+    if (!D.out_of_sample || !D.out_of_sample.metrics) {
+      notices.push(F.label(D.out_of_sample ? "ap_oos_unmeasured" : "ap_oos_absent"));
+    }
+    if (notices.length) {
       var note = document.getElementById("curve-absent");
       note.hidden = false;
-      note.textContent = F.label("ap_is_absent_" + D.in_sample_absent_reason);
+      note.textContent = notices.join(" ");
     }
 
     C.multiSeries("c-curve", series, { yLabel: F.label("ap_axis_balance") });

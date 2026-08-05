@@ -117,6 +117,8 @@ const COPY = {
   ap_is_absent_schema_predates_025: "Falta la mitad IN-SAMPLE: base anterior a la migración 025.",
   ap_is_absent_not_recorded: "Falta la mitad IN-SAMPLE: no hay fila en candidate_backtests.",
   ap_is_absent_no_deals: "Falta la mitad IN-SAMPLE: los deals ya no están.",
+  ap_oos_unmeasured: "La ventana out-of-sample dibuja su curva pero no sus métricas.",
+  ap_oos_absent: "Falta la ventana out-of-sample entera.",
   ap_col_metric: "Métrica",
   ap_opt_absent: "Sin pasada de optimización aprobada.",
   ap_m_points: "Puntos medidos",
@@ -215,6 +217,7 @@ function payload(overrides = {}) {
     in_sample: window_("in-sample"),
     out_of_sample: window_("out-of-sample"),
     in_sample_absent_reason: null,
+    out_of_sample_measured: true,
     optimization: {
       available: true,
       point_count: 9,
@@ -298,6 +301,61 @@ describe("the approved-for-demo page", () => {
     expect(notice.hidden).toBe(false);
     expect(notice.textContent).toBe("No hay deals para dibujar ninguna ventana.");
     expect(document.querySelectorAll("#c-curve svg")).toHaveLength(0);
+  });
+
+  it("names an out-of-sample half whose numbers could not be computed", () => {
+    /* THE CURVE CAN DRAW WHILE THE TABLE CANNOT. `summarize_performance`
+     * refuses a degenerate series and the window keeps its points, so the
+     * page showed four dashed KPIs under a green panel with nothing said.
+     * The half the whole approval rests on is the last one allowed to go
+     * missing quietly. */
+    render(
+      payload({
+        out_of_sample: { ...window_("out-of-sample"), metrics: null },
+        out_of_sample_measured: false,
+      }),
+    );
+    const notice = document.getElementById("curve-absent");
+    expect(notice.hidden).toBe(false);
+    expect(notice.textContent).toContain("out-of-sample");
+    expect(document.getElementById("outcome").className).toContain("warn");
+  });
+
+  it("states BOTH absences when both halves are compromised at once", () => {
+    /* THE DEFECT THIS CAUGHT. The two notices were an `if / else if`
+     * writing one element, so a candidate approved before migration 025
+     * whose out-of-sample summary was ALSO refused named the in-sample
+     * absence and said nothing at all about the window the approval
+     * actually rests on. They are independent facts and this pair is
+     * reachable — `test_the_window_keeps_its_curve_when_the_summary_is_
+     * refused` builds exactly it. */
+    render(
+      payload({
+        in_sample: null,
+        in_sample_absent_reason: "not_recorded",
+        out_of_sample: { ...window_("out-of-sample"), metrics: null },
+        out_of_sample_measured: false,
+      }),
+    );
+    const notice = document.getElementById("curve-absent").textContent;
+    expect(notice).toContain("IN-SAMPLE");
+    expect(notice).toContain("out-of-sample");
+  });
+
+  it("says something different when that half is missing entirely", () => {
+    /* An absent window and an unmeasurable one are different facts, and
+     * the unmeasured message asserts the curve IS drawn -- which would be
+     * a false statement about the evidence for a window with no points. */
+    render(payload({ out_of_sample: null, out_of_sample_measured: false }));
+    const absent = document.getElementById("curve-absent").textContent;
+
+    render(
+      payload({
+        out_of_sample: { ...window_("out-of-sample"), metrics: null },
+        out_of_sample_measured: false,
+      }),
+    );
+    expect(document.getElementById("curve-absent").textContent).not.toBe(absent);
   });
 
   it("keeps the tone on the GATES, not on the profit", () => {
