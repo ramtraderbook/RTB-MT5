@@ -188,6 +188,36 @@ any of the three below.
   --symbol EURUSD --period M15 --from-date <iso> --to-date <iso> \
   --min-trades 30 --staging-root C:/MT5/Research-01/MQL5/Experts
 
+#    THE SEVEN RESEARCH FLAGS MAY NOW COME FROM A FILE, and for most
+#    work they should. An MCP stdio server is spawned by its CLIENT,
+#    which reads `.mcp.json` ONCE when the agent session opens and holds
+#    that argument vector for the session's life. Measured: editing
+#    `.mcp.json` does nothing to an open session, and killing the server
+#    brings it back from the CACHED spec, still on the old campaign --
+#    four sessions were found bound to a campaign the file had not named
+#    for a day. So switching campaigns meant editing JSON and restarting
+#    every agent session.
+#
+#    Instead, keep `.mcp.json` campaign-agnostic (terminal, db, registry)
+#    and declare the rest once:
+#
+#      ./.venv/Scripts/python.exe scripts/dev.py #        --bind-campaign <public-campaign-id> --symbol EURUSD --period H1
+#
+#    That writes `config/active-research.json` (per-machine, gitignored),
+#    validating the campaign against the database read-only and
+#    defaulting the evidence window to the campaign's own TRAINING
+#    period -- disjoint from its out-of-sample by construction, so the
+#    startup check cannot refuse what it wrote. Then reconnect the MCP
+#    (`/mcp`, or a new session). The server reads the file at process
+#    start, so a respawn picks up the new campaign with no file editing.
+#
+#    Nothing about the refusals moved: a research terminal with neither
+#    a flag nor a file entry still exits 2 naming what is missing, and
+#    `audit_readonly` still REFUSES every research-only flag from either
+#    source -- the merge runs BEFORE the mode check so the rule judges
+#    the resolved values. `--no-active-binding` ignores the file for an
+#    invocation that means to be self-contained.
+
 # 3. System-A driver -- drives ONE minted candidate to a terminal outcome.
 #    --config is required on EVERY invocation, first drive or resume alike.
 #    Operator reports are written by default; --no-report opts out and

@@ -315,6 +315,12 @@ from rtb.flow.deps import CompileProjectFn, DiagnosticBacktestFn, SmokeBacktestF
 from rtb.flow.errors import GenerationConfigError
 from rtb.flow.generation import DEFAULT_KERNEL_ROOT, DEFAULT_WORKSPACE_ROOT
 from rtb.flow.verification import VerificationDeps, VerificationWorkspace
+from rtb.mcp.active_binding import (
+    ActiveBindingError,
+    default_binding_path,
+    load_active_binding,
+    merge_into,
+)
 from rtb.mcp.authoring import AuthoringContext
 from rtb.mcp.campaign_binding import BoundCampaign
 from rtb.mcp.server import RtbMcpServer
@@ -385,6 +391,17 @@ _TABLE_NAMES_SQL = (
 # still refused if an operator passes them to an `audit_readonly`
 # invocation (design.md: "an audit invocation passing ANY research-only
 # flag is REFUSED, not ignored").
+_REPO_ROOT = Path(__file__).resolve().parents[4]
+"""The checkout this server belongs to.
+
+Derived from this file rather than from `--db`'s parent or the
+process CWD: an MCP client spawns the server with whatever `cwd`
+`.mcp.json` declares, and `--db` is routinely an absolute path
+somewhere else. `backend/src/rtb/mcp/__main__.py` sits four directories
+below the root (`mcp`/`rtb`/`src`/`backend`), and that is a fact about this repository rather
+than about the invocation.
+"""
+
 _RESEARCH_REQUIRED_FLAGS: tuple[tuple[str, str], ...] = (
     ("--campaign-id", "campaign_id"),
     ("--symbol", "symbol"),
@@ -442,6 +459,23 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m rtb.mcp")
     parser.add_argument(
         "--terminal-id", required=True, help="Id of the terminal to serve, from --registry."
+    )
+    parser.add_argument(
+        "--active-binding",
+        default=None,
+        help=(
+            "Path to a JSON file supplying research flags this invocation "
+            "omits (default: config/active-research.json in the checkout)."
+        ),
+    )
+    parser.add_argument(
+        "--no-active-binding",
+        action="store_true",
+        help=(
+            "Ignore the active-binding file entirely. For an invocation that "
+            "means to be self-contained and must not pick up a standing "
+            "default left on disk."
+        ),
     )
     parser.add_argument("--db", required=True, help="Path to the SQLite database file.")
     parser.add_argument("--registry", required=True, help="Path to config/terminals.yaml.")
@@ -569,6 +603,45 @@ def _validate_cross_flags(
         parser.error(
             "--terminal-id names an audit_readonly-mode terminal, which must not receive "
             f"the research-only flag(s): {', '.join(forbidden)}"
+        )
+
+
+def _apply_active_binding_or_exit(
+    parser: argparse.ArgumentParser, args: argparse.Namespace
+) -> None:
+    """Fill absent research flags from `config/active-research.json`.
+
+    `--active-binding` overrides where that file is looked for, and
+    `--no-active-binding` skips it entirely -- an invocation that means
+    to be self-contained should not be able to pick up a standing default
+    left on disk by someone else.
+
+    ANNOUNCED ON STDERR, never silently. stdout is the JSON-RPC channel,
+    so this is the only place it can go; and a server bound from a file
+    the operator forgot they wrote is exactly as confusing as one bound
+    from a stale `.mcp.json`, which is the confusion this exists to end.
+    """
+    if getattr(args, "no_active_binding", False):
+        return
+    path = (
+        Path(args.active_binding)
+        if getattr(args, "active_binding", None)
+        else default_binding_path(_REPO_ROOT)
+    )
+    try:
+        binding = load_active_binding(path)
+    except ActiveBindingError as error:
+        # REFUSED, not ignored. A file that exists and cannot be used is
+        # a statement the operator made and this could not honour; the
+        # silent fallback would leave them reading a file that plainly
+        # names the campaign while the server says it is missing.
+        parser.error(str(error))
+        return
+    taken = merge_into(args, binding)
+    if taken:
+        print(
+            f"[rtb.mcp] bound from {binding.path}: {', '.join(taken)}",
+            file=sys.stderr,
         )
 
 
@@ -1272,6 +1345,25 @@ def _bootstrap(
 
     registry = _load_registry_or_exit(args.registry)
     cfg = _resolve_terminal_or_exit(registry, args.terminal_id)
+
+    # THE STANDING BINDING, BEFORE THE MODE CHECK AND NOT AFTER.
+    #
+    # An MCP stdio server is spawned by its CLIENT, which reads
+    # `.mcp.json` once when the agent session opens and then holds that
+    # argument vector for the session's whole life -- so editing the file
+    # does nothing to an open session, and killing the process brings it
+    # back from the CACHED spec, still bound to the old campaign. Both
+    # measured. Reading `config/active-research.json` HERE means a
+    # respawn picks up the current campaign with no file editing and no
+    # session restart.
+    #
+    # The merge runs before `_validate_cross_flags` deliberately, so the
+    # mode rule judges the RESOLVED values: a research terminal missing a
+    # value from both sources still exits 2 naming it, and an
+    # `audit_readonly` terminal still REFUSES a research-only flag that
+    # a stray file tried to supply. Where a value may come from changed;
+    # whether it is allowed did not.
+    _apply_active_binding_or_exit(parser, args)
     _validate_cross_flags(parser, args, cfg.mode)
 
     authoring_context: AuthoringContext | None = None
