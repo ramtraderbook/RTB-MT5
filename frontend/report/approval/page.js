@@ -55,7 +55,16 @@
 
   (function () {
     var oos = D.out_of_sample && D.out_of_sample.metrics;
-    var clean = D.gates_available > 0 && D.gates_passed === D.gates_available;
+    /* CLEAN MEANS EVERY GATE WAS RE-READ AND EVERY ONE PASSED.
+     *
+     * `gates_passed === gates_available` alone is not it, and the test
+     * caught that: with one gate unreadable that comparison is 2 === 2
+     * and the panel went green, silently understating an expediente with
+     * a hole in it. The total is what the comparison has to be against. */
+    var clean =
+      D.gates.length > 0 &&
+      D.gates_available === D.gates.length &&
+      D.gates_passed === D.gates_available;
 
     /* THE TONE FOLLOWS THE GATES, NOT THE PROFIT. A candidate reaches
      * this page only by passing every gate, so `warn` here means a gate

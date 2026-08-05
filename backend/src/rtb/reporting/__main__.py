@@ -254,6 +254,26 @@ def _build_parser() -> argparse.ArgumentParser:
     robustness.add_argument("--period")
     robustness.add_argument("--design-id")
     _writer_arguments(robustness)
+
+    approval = subparsers.add_parser(
+        "approval",
+        help="the approved-for-demo expediente, from the database",
+    )
+    approval.add_argument(
+        "--db",
+        type=Path,
+        required=True,
+        help="the campaign database, opened STRICTLY READ-ONLY (never created)",
+    )
+    approval.add_argument(
+        "--candidate-id",
+        required=True,
+        help="the public candidate id, which must be APPROVED_FOR_DEMO",
+    )
+    approval.add_argument("--symbol")
+    approval.add_argument("--period")
+    approval.add_argument("--design-id")
+    _writer_arguments(approval)
     return parser
 
 
@@ -565,6 +585,64 @@ def _run_robustness(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_approval(args: argparse.Namespace) -> int:
+    """The expediente for a candidate that is ALREADY approved.
+
+    The driver writes this automatically at the moment of approval. This
+    exists for the candidates approved BEFORE that emitter did -- their
+    approval already happened and cannot happen again, so the page has to
+    be generated from the rows it left.
+
+    Refuses a candidate that is not `APPROVED_FOR_DEMO`: this page's
+    whole claim is that a candidate cleared every gate, and rendering it
+    for one that did not would be the most authoritative-looking false
+    statement this program could make.
+    """
+    from rtb.reporting.approval import approval_view
+
+    try:
+        conn = _read_only_connection(args.db)
+    except _DatabaseRefusal as error:
+        print(f"could not open {args.db} read-only: {error}", file=sys.stderr)
+        return _EXIT_INPUT
+
+    try:
+        state = conn.execute(
+            "SELECT state FROM candidates WHERE candidate_id = ?",
+            (args.candidate_id,),
+        ).fetchone()
+        if state is None:
+            print(
+                f"no candidate {args.candidate_id!r} in {args.db}", file=sys.stderr
+            )
+            return _EXIT_INPUT
+        if state[0] != "APPROVED_FOR_DEMO":
+            print(
+                f"candidate {args.candidate_id!r} is {state[0]}, not "
+                "APPROVED_FOR_DEMO -- refusing to write an approval summary for a "
+                "candidate that was never approved",
+                file=sys.stderr,
+            )
+            return _EXIT_REFUSED
+        try:
+            view = approval_view(
+                conn,
+                args.candidate_id,
+                identity=RunIdentity(
+                    symbol=args.symbol, period=args.period, design_id=args.design_id
+                ),
+            )
+        except RecallError as error:
+            print(f"could not assemble the summary: {error}", file=sys.stderr)
+            return _EXIT_REFUSED
+    finally:
+        conn.close()
+
+    outcome = _writer(args).emit_approval(view)
+    print(outcome.cli_text)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -574,6 +652,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_grid(args)
     if args.command == "robustness":
         return _run_robustness(args)
+    if args.command == "approval":
+        return _run_approval(args)
     parser.error(f"unknown command {args.command!r}")
     return _EXIT_USAGE
 
