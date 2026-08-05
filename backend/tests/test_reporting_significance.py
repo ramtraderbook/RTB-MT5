@@ -445,3 +445,77 @@ class TestEveryVerdictKeyExistsInTheRealDictionary:
         )
         assert above.verdict is SignificanceVerdict.ABOVE
         assert "[ok]" in _significance_lines(above)[-1]
+
+
+class TestANonFiniteInputFailsClosed:
+    """`assess_edge`'s docstring has always promised that a non-finite
+    input yields an unmeasurable report. It did not.
+
+    Under IEEE-754 `nan <= -1.0` is False, so a NaN payoff ratio sailed
+    past `breakeven_win_rate_percent`'s pole guard and `100.0 / (1.0 +
+    nan)` is `nan`. Everything downstream then failed OPEN rather than
+    closed: `low <= nan <= high` is False rather than None, so
+    `crosses_breakeven` became False, `measurable` stayed True, and
+    `verdict` fell through to BELOW -- the panel rendered in the critical
+    tier announcing a loss distinguishable from zero, beside a row of
+    dashes.
+    """
+
+    @pytest.mark.parametrize(
+        ("label", "average_win", "average_loss"),
+        [
+            ("win is NaN", float("nan"), -50.0),
+            ("loss is NaN", 20.0, float("nan")),
+            ("win is +inf", float("inf"), -50.0),
+            ("loss is -inf", 20.0, float("-inf")),
+            ("both NaN", float("nan"), float("nan")),
+        ],
+    )
+    def test_it_is_unmeasurable_rather_than_a_confident_loss(
+        self, label, average_win, average_loss
+    ):
+        report = assess_edge(
+            trade_count=100,
+            win_count=40,
+            observed_win_rate_percent=40.0,
+            average_win=average_win,
+            average_loss=average_loss,
+        )
+        assert report.payoff_ratio is None, label
+        assert report.breakeven_win_rate_percent is None, label
+        assert report.margin_percentage_points is None, label
+        assert report.crosses_breakeven is None, label
+        assert report.verdict is None, label
+        assert report.measurable is False, label
+
+    def test_the_panel_declares_an_absence_instead_of_a_verdict(self):
+        from rtb.reporting.cli import _significance_lines
+
+        lines = _significance_lines(
+            assess_edge(
+                trade_count=100,
+                win_count=40,
+                observed_win_rate_percent=40.0,
+                average_win=float("nan"),
+                average_loss=-50.0,
+            )
+        )
+        rendered = "\n".join(lines)
+        assert "no medible" in rendered
+        for claim in ("DEBAJO", "por encima", "[ok]", "[!]"):
+            assert claim not in rendered, f"a non-finite input must assert nothing, found {claim!r}"
+
+    def test_a_finite_input_is_completely_unaffected(self):
+        """The guard must not cost a real reading. 40% observed against a
+        71.43% requirement is a genuine, correctly-signed BELOW."""
+        report = assess_edge(
+            trade_count=100,
+            win_count=40,
+            observed_win_rate_percent=40.0,
+            average_win=20.0,
+            average_loss=-50.0,
+        )
+        assert report.payoff_ratio == pytest.approx(0.4)
+        assert report.breakeven_win_rate_percent == pytest.approx(71.4285714, abs=1e-6)
+        assert report.measurable is True
+        assert report.verdict is SignificanceVerdict.BELOW
