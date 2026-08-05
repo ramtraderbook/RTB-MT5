@@ -520,6 +520,88 @@ class DealRepository:
         return tuple(Deal(*row) for row in rows)
 
 
+@dataclass(frozen=True, slots=True)
+class BacktestOpening:
+    """The account level a backtest started at, and when.
+
+    BOTH, ALWAYS. `summarize_backtest_report` refuses a `BacktestReport`
+    carrying one half of the pair rather than dropping it, because a
+    level with no time cannot seed a balance series and a time with no
+    level cannot either. Migration 026 makes both columns `NOT NULL`, so
+    here the pair is a row that exists or does not -- there is no shape
+    in which one half is present.
+    """
+
+    id: int
+    backtest_id: int
+    opening_balance: float
+    opening_balance_at_utc: str
+
+
+class BacktestOpeningRepository:
+    """Repository for the `backtest_openings` table (migration 026).
+
+    WHY IT IS NOT A COLUMN ON `backtests`, restated here because a reader
+    holding this class will wonder: `backtests` is write-once, so an
+    `ALTER TABLE ... ADD COLUMN` would leave every already-ingested row
+    NULL forever with no backfill path -- and that shape is additionally
+    refused by `_canonical_schema_sha256_after()`, which would merge the
+    rewritten table row twice and write a permanently wrong hash into the
+    write-once attestation ledger.
+    """
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    def record(
+        self,
+        *,
+        backtest_id: int,
+        opening_balance: float,
+        opening_balance_at_utc: str,
+    ) -> BacktestOpening:
+        """Write the opening pair for `backtest_id`. Write-once.
+
+        Joins an outer `transaction()` when there is one -- `ingest_report`
+        writes this inside the same transaction as the `backtests` row and
+        its deals, so a report never lands with an opening that its own
+        deals were rolled back from.
+        """
+        with transaction(self._conn):
+            self._conn.execute(
+                "INSERT INTO backtest_openings "
+                "(backtest_id, opening_balance, opening_balance_at_utc) "
+                "VALUES (?, ?, ?)",
+                (backtest_id, opening_balance, opening_balance_at_utc),
+            )
+        # After the COMMIT when this call OWNS the transaction, inside
+        # the caller's when it joined one -- `transaction()` commits on
+        # block exit only for the owner. The assert holds either way:
+        # the table is write-once with no sanctioned delete, so a row
+        # just inserted cannot be gone by the time it is read back.
+        recorded = self.get(backtest_id)
+        assert recorded is not None
+        return recorded
+
+    def get(self, backtest_id: int) -> BacktestOpening | None:
+        """The recorded opening, or `None`.
+
+        `None` means NOT RECORDED, and that is genuinely two situations
+        this table cannot tell apart: a report whose deals table carried
+        no leading `type='balance'` row, and a backtest ingested before
+        migration 026 existed. Both are handled the same way downstream --
+        derive what is derivable and say the rest is not -- so collapsing
+        them here costs nothing. A caller that needs to distinguish them
+        has `schema_migrations` to ask.
+        """
+        row = self._conn.execute(
+            "SELECT id, backtest_id, opening_balance, opening_balance_at_utc "
+            "FROM backtest_openings WHERE backtest_id = ?",
+            (backtest_id,),
+        ).fetchone()
+        return BacktestOpening(*row) if row is not None else None
+
+
 class BaselineRepository:
     """Repository for the `baselines` table.
 

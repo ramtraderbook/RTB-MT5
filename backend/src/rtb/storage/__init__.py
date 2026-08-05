@@ -69,6 +69,8 @@ from rtb.storage.errors import (
 )
 from rtb.storage.repositories import (
     Backtest,
+    BacktestOpening,
+    BacktestOpeningRepository,
     BacktestRepository,
     Baseline,
     BaselineRepository,
@@ -88,6 +90,8 @@ _LAZY_INGEST_ATTRS = frozenset({"IngestResult", "StrategyBinding", "ingest_repor
 
 __all__ = [
     "Backtest",
+    "BacktestOpening",
+    "BacktestOpeningRepository",
     "BacktestRepository",
     "Baseline",
     "BaselineLineageMismatchError",
