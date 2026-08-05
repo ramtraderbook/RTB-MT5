@@ -48,6 +48,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from rtb.analytics.errors import AnalyticsError
 from rtb.analytics.performance import PerformanceSummary, summarize_performance
 from rtb.reporting.criteria import Criterion
 from rtb.reporting.models import RunIdentity
@@ -174,16 +175,50 @@ def _balance_points(
         when = _parse(deal.time_utc)
         if when is not None and deal.balance is not None:
             balance.append((when, float(deal.balance)))
-        if deal.type == "balance":
+        if not _is_trade(deal):
             continue
         if when is not None:
             trades.append(when)
-        # A CLOSING deal is the one that realises a result. `entry`
-        # is not on this row, so the proxy is a non-zero profit, which is
-        # what `rtb.analytics` uses for the same purpose.
-        if deal.profit:
+        if _is_closing(deal):
             closing.append(float(deal.profit))
     return balance, closing, trades
+
+
+_BALANCE_DEAL_TYPE = "balance"
+_CLOSING_DIRECTION_MARKER = "out"
+
+
+def _is_trade(deal: object) -> bool:
+    """A deal that moved a position, not a balance-type row.
+
+    THE SAME RULE `rtb.tester.performance._is_trade()` APPLIES, spelled
+    the same way: casefolded, and a `balance`-vs-anything-else split
+    rather than an enumeration of MT5's trade types. This module reads
+    the PERSISTED deal rather than the parsed one, so it cannot import
+    that predicate, but re-deriving the rule differently is how the two
+    would come apart.
+    """
+    return (deal.type or "").strip().casefold() != _BALANCE_DEAL_TYPE
+
+
+def _is_closing(deal: object) -> bool:
+    """A deal that CLOSED a position, i.e. realised a result.
+
+    SUBSTRING-MATCHED ON `out`, exactly as
+    `rtb.tester.performance._is_closing()` does, so every direction MT5
+    spells with `out` counts: plain `out`, `in/out` for a reversal, and
+    `out by` for a close-by.
+
+    A FIRST VERSION USED `if deal.profit:` AS A PROXY and claimed in a
+    comment that this was what `rtb.analytics` did. It was not, and the
+    proxy is measurably wrong in two directions: it DROPS a closing deal
+    whose realised result is exactly 0.00 -- a scratch trade is a closed
+    trade, and losing it understates the trade count the win rate and the
+    average win/loss are computed over -- and it would count any
+    non-closing row that happened to carry a profit. The persisted row
+    has `direction`, so the sanctioned rule was available all along.
+    """
+    return _CLOSING_DIRECTION_MARKER in (deal.direction or "").strip().casefold()
 
 
 def _parse(text: str | None) -> datetime | None:
@@ -235,12 +270,21 @@ def _window(
             balance_points=balance,
             trade_times=trades,
         )
-    except (ValueError, ZeroDivisionError):
+    except AnalyticsError:
         # `summarize_performance` refuses a degenerate series rather than
         # inventing one -- an out-of-order series, a non-finite level, a
-        # closing-profit count disagreeing with the trades. The CURVE is
-        # still drawable and still true, so the window keeps its points
-        # and reports no summary instead of losing both.
+        # closing-profit count disagreeing with the trades -- and it
+        # raises `AnalyticsError`, which is NOT a `ValueError`.
+        #
+        # A first version caught `(ValueError, ZeroDivisionError)` and
+        # therefore caught NOTHING this function can raise. Combined with
+        # the closing-deal proxy that shipped beside it, one trade closed
+        # at exactly 0.00 anywhere in the run made this propagate all the
+        # way to the driver's log-and-continue handler: a correctly
+        # approved candidate silently got no expediente at all.
+        #
+        # The CURVE is still drawable and still true, so the window keeps
+        # its points and reports no summary rather than losing both.
         summary = None
     return StageWindow(
         label=label,
