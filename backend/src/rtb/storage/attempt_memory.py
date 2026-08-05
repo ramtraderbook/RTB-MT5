@@ -42,7 +42,8 @@ The queries below name FIVE tables and no others:
     campaigns                    the public campaign_id and the DECLARED
                                  in-sample window
     candidates                   the public candidate_id, the state, and the
-                                 optimization PASS COUNT (a count of searches)
+                                 optimization PASS COUNT (see below --
+                                 it counts PASSED gates, not searches run)
     transition_log               which stage a rejection happened at
     campaign_robustness_configs  the DECLARED optimization axes
 
@@ -131,7 +132,13 @@ writes, on `CANDIDATE_REJECTED` transitions:
     optimization:rejected:all_points_unprofitable:points={n}:min_trades={m}
     backtest:trades={total_trades}:net_profit={total_net_profit}
 
-That last one puts net profit in an audit row this module joins. The
+The first two are written on `CANDIDATE_REJECTED` transitions and ARE
+read by this module's subqueries. The third is written on the
+`SMOKE_TEST_PASSED -> BACKTESTED` edge, so it never reaches here -- an
+earlier version of this paragraph cited it as the proof and was wrong
+about which transition carries it. It is kept as the illustration it
+is: the project puts net profit in reason strings, so the guard is not
+hypothetical. The
 caller-supplied override (`reason or "<stage>:<verdict>"` in every gate)
 is a second channel on top, not the only one.
 
@@ -342,6 +349,19 @@ tests only), which is exactly why an allow-list is cheap now and awkward
 later: whatever eventually writes it will be written against whatever
 this accepts."""
 
+_POST_OPTIMIZATION_STAGE_TOKENS = frozenset(
+    {"optimization", "oos", "walkforward", "walk_forward", "sensitivity", "montecarlo", "approval"}
+)
+"""Rejection stages a candidate can only reach once its grid has run.
+
+`optimization` is the one that matters most -- that rejection leaves
+from `BACKTESTED`, so the state cannot answer -- but the other six are
+reachable ONLY from post-optimization states, and keying on
+`optimization` alone made `reached_optimization` answer `None` for a
+Monte Carlo rejection whose `from_state` was missing or was dropped by
+`_classify_state()`. That is the under-count direction on the stop
+predicate, for the most-driven population this memory holds."""
+
 _MEASURED_STATES = frozenset({"BACKTESTED"}) | _POST_OPTIMIZATION_STATES
 """States reachable only once a real in-sample backtest has run.
 
@@ -496,7 +516,9 @@ class PriorAttempt:
             # 'optimization'` beside it: one object, two contradictory
             # answers. The stage is the authority here precisely because
             # the state cannot be.
-            if self.rejected_at_stage == "optimization":
+            if self.rejected_at_stage in _POST_OPTIMIZATION_STAGE_TOKENS:
+                return True
+            if self.optimization_passes > 0:
                 return True
             if self.rejected_from_state is None:
                 return None
@@ -580,14 +602,30 @@ class PriorAttempt:
         # self-edge is taken. Reporting one pass's worth for an attempt
         # that ran three understates the search by a factor of three --
         # in the flattering direction, which is the one this whole
-        # property exists to correct. `candidates.optimization_passes`
-        # is a COUNT of searches on an already-sanctioned table, not a
-        # result.
+        # property exists to correct.
         #
-        # `max(1, ...)` because an attempt can be past `OPTIMIZED` with
-        # the column still at 0 when the rejection came through
-        # `record_optimization_rejection()`, which never increments it:
-        # the grid was measured, so one pass is the floor, never zero.
+        # WHAT THAT COLUMN ACTUALLY COUNTS, stated precisely because a
+        # first version of this comment called it "a count of searches"
+        # and it is not: `optimization_gate.py`'s single writer sits in
+        # the PASSING path, so it counts optimization gates that PASSED.
+        # A grid that ran and was rejected outright contributes zero --
+        # which is why the floor below exists rather than being caution.
+        #
+        # It is still coverage rather than a result, and the reason is
+        # that the pass/fail distinction is ALREADY in this payload:
+        # `rejected_at_stage == "optimization"` says every measured point
+        # was unprofitable, and `candidate_state` says so for every
+        # attempt that was not rejected. The count adds how many times,
+        # never how well.
+        #
+        # `max(1, ...)` covers the attempt that never reached `OPTIMIZED`
+        # at all: `record_optimization_rejection()` drives
+        # `BACKTESTED -> CANDIDATE_REJECTED` and increments nothing, so a
+        # fully measured grid sits at 0. Not "past OPTIMIZED with the
+        # column at 0", which an earlier version of this comment said and
+        # which cannot happen -- the gate writes the state and the count
+        # in one UPDATE. One pass is the floor because we only reach here
+        # when `reached_optimization` is already true.
         return per_pass * max(1, self.optimization_passes)
 
 
@@ -745,7 +783,13 @@ def _classify_failure_stage(stage: str | None) -> str | None:
     gap the next writer walks through."""
     if stage is None:
         return None
-    return stage if stage.strip().lower() in _KNOWN_FAILURE_STAGES else None
+    normalized = stage.strip().lower()
+    # The NORMALIZED value is returned, not the original. `_classify_stage()`
+    # one function up already does this, and returning the original here
+    # would let `" SMOKE "` pass the allow-list and then be published as a
+    # value that is not a member of it -- two guards added for one stated
+    # reason behaving differently.
+    return normalized if normalized in _KNOWN_FAILURE_STAGES else None
 
 
 def _coerce_number(value: object) -> float | None:

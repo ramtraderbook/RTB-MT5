@@ -359,8 +359,18 @@ describe("the search-cost panel", () => {
     render(
       payload({ search_cost: searchCost({ verdict: "clears", confident: false }) })
     );
-    expect(document.getElementById("sc-verdict").className).toBe("verdict");
+    expect(document.getElementById("sc-verdict").className).toBe("verdict info");
     expect(document.getElementById("sc-headline").textContent).toBe("Supera la barra");
+  });
+
+  it("does not paint an unconfident clear worse than an uncounted search", () => {
+    /* The bare `verdict` class is the CRITICAL wash. A run that beat the
+     * bar at 90% must not look more severe than one whose search was
+     * never counted, which takes the amber `warn` tier. */
+    render(
+      payload({ search_cost: searchCost({ verdict: "clears", confident: false }) })
+    );
+    expect(document.getElementById("sc-verdict").className).not.toBe("verdict");
   });
 
   it("keeps an unknown search context visible instead of hiding the panel", () => {

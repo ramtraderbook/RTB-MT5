@@ -999,7 +999,9 @@ measured" about exactly that population.
 
 `measured_count` is the honest predicate: attempts that reached
 `BACKTESTED` or beyond, by state or by the stage their rejection came
-from. A design that never got past static checks is not in it. Name the date, the prior `design_id`, what the
+from. A design that never got past static checks is not in it.
+
+**Then report it and stop.** Name the date, the prior `design_id`, what the
 structure shares with the one at hand, how it ended, and the windows
 already swept — then stop. Shape:
 
@@ -1065,10 +1067,17 @@ died at compile still DECLARES them. Quote the swept list at an
 operator — telling them a window was "ya barrida" when the only attempt
 naming it never ran a grid makes them skip work nobody did.
 
-**`generation_failed_count` and `rejected_at_stage` are the two fields
-to actually reuse.** A prior attempt that died in static checks or
-compile tells you something about the CODE and carries no market
-information at all. Reuse that freely.
+**`generation_failed_count` is the field to reuse freely.** A prior
+attempt that died in static checks or compile tells you something about
+the CODE and carries no market information at all.
+
+`rejected_at_stage` is only PARTLY in that category, and this section
+used to lump the two together. Its `compile`/`static`/`smoke` tokens are
+code facts; `optimization` means every measured grid point was
+unprofitable, and `oos`/`montecarlo`/`sensitivity`/`walkforward` are
+verdicts on measurements. Those four are legitimate to REPORT to the
+operator — they are why the stop exists — but they are not free
+information to design against.
 
 ### The trial count is what makes a good-looking result honest
 
@@ -1148,12 +1157,11 @@ Stop and ask ONLY when the next action is genuinely the operator's call:
   the whole campaign contract rests on it.
 - **Re-running a structural family the factory already MEASURED**, when
   `check_prior_attempts` returns a `family_memory` whose
-  `rejected_count` or `approved_count` is non-zero. NOT on
-  `prior_trial_count`, which counts every registered design including
-  ones that never compiled — stopping on those would make the session
-  interrupt the operator about its own failed retry from ten minutes
-  earlier, and the section above tells you to reuse exactly those
-  freely. See
+  `measured_count` is non-zero. NOT `prior_trial_count`, which counts
+  every registered design including ones that never compiled, and NOT
+  `rejected_count`/`approved_count`, which are terminal-only and miss an
+  attempt parked past the out-of-sample look — the two ways this
+  predicate has already been got wrong, in opposite directions. See
   "Before authoring: ask the memory" above for what to report and the
   caveat that the fingerprint is coarse. This is the newest of the four
   and the only one that is not write-once — it is here because

@@ -646,12 +646,36 @@ class TestTheUnvalidatedColumnsAreClassified:
         candidate = _candidate(conn, campaign, "cand-001", {"a": 1.0})
         _design(conn, campaign, "design-a", FINGERPRINT)
         _mint(conn, "design-a", candidate)
-        _reject(conn, campaign, candidate, "net_profit=-8661.87", "montecarlo:rejected")
+        _reject(conn, campaign, candidate, "net_profit=-8661.87", "compile:rejected")
         conn.commit()
 
         attempt = AttemptMemoryRepository(conn).family_memory(FINGERPRINT).attempts[0]
         assert attempt.rejected_from_state is None
         assert attempt.reached_optimization is None
+
+    def test_a_post_optimization_stage_survives_a_dropped_from_state(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """The stage rescues what the dropped state cannot answer.
+
+        Every token in `_POST_OPTIMIZATION_STAGE_TOKENS` is reachable
+        only from a state past the grid, so a `montecarlo` rejection
+        proves the sweep happened even when the `from_state` beside it
+        is junk and gets filtered away. Keying on `optimization` alone
+        answered `None` here -- the under-count direction, on the
+        most-driven population this memory holds."""
+        campaign = _campaign(conn, "20260805-eurusd-d1-macd-001")
+        candidate = _candidate(conn, campaign, "cand-001", {"a": 1.0})
+        _design(conn, campaign, "design-a", FINGERPRINT)
+        _mint(conn, "design-a", candidate)
+        _reject(conn, campaign, candidate, "net_profit=-8661.87", "montecarlo:rejected")
+        conn.commit()
+
+        attempt = AttemptMemoryRepository(conn).family_memory(FINGERPRINT).attempts[0]
+        assert attempt.rejected_from_state is None
+        assert attempt.rejected_at_stage == "montecarlo"
+        assert attempt.reached_optimization is True
+        assert attempt.spent_measurement is True
 
     def test_a_real_state_survives(self, conn: sqlite3.Connection) -> None:
         campaign = _campaign(conn, "20260805-eurusd-d1-macd-001")

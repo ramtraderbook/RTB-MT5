@@ -447,6 +447,49 @@ class TestCheckPriorAttempts:
         assert memory["trial_count_for_deflation"] == 1
         assert memory["attempts"] == []
 
+    def test_the_per_attempt_contract_is_pinned_too(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """The half the test above CANNOT reach, and a reviewer caught
+        that it did not.
+
+        That test asserts the top-level key set against an EMPTY
+        `attempts` list, so every per-attempt key -- `reached_optimization`,
+        `declared_grid_points`, `optimization_passes`, the campaign
+        window -- stayed deletable with the whole suite green, which is
+        exactly the gap its own docstring claimed to close. This one
+        registers a design and then queries the same fingerprint, so
+        there is a real attempt to inspect."""
+        workspace, _campaign, design, _result = _register(
+            conn, tmp_path, design_id="design-per-attempt"
+        )
+
+        memory = check_prior_attempts(workspace, design=design)["family_memory"]
+        attempts = memory["attempts"]
+        assert isinstance(attempts, list) and len(attempts) == 1
+        assert set(attempts[0]) == {
+            "design_id",
+            "campaign_id",
+            "campaign_train_start_utc",
+            "campaign_train_end_utc",
+            "generation_outcome",
+            "failure_stage",
+            "candidate_id",
+            "candidate_state",
+            "rejected_from_state",
+            "rejected_at_stage",
+            "reached_optimization",
+            "optimization_passes",
+            "declared_grid_points",
+            "recorded_at",
+            "declared_axes",
+        }
+        assert memory["prior_trial_count"] == 1
+        assert memory["measured_count"] == 0
+        # Drafted and never driven: the question does not apply.
+        assert attempts[0]["reached_optimization"] is None
+        assert attempts[0]["declared_grid_points"] is None
+
     def test_the_family_memory_names_no_measurement_key(
         self, conn: sqlite3.Connection, tmp_path: Path
     ) -> None:

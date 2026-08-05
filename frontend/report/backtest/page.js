@@ -674,7 +674,15 @@
      * affirmative colour on a coin flip. `confident` is computed in
      * Python (`SearchCostReport.confident`) so this script cannot carry
      * a threshold of its own that drifts from the terminal block's. */
-    if (S.verdict === "clears" && !S.confident) V = TIERS.below;
+    /* NOT the `below` tier, which base.css paints as the CRITICAL wash.
+     * A clear under the threshold still SAYS "supera la barra de
+     * selección" in its headline and flag, so painting it red put a red
+     * panel beside an affirmative sentence -- and ranked it MORE severe
+     * than `uncharged`, i.e. a run that measurably beat the bar at 90%
+     * looked worse than one whose search was never counted. `info` is
+     * the neutral tier this stylesheet already keeps for a statement
+     * about the EVIDENCE rather than a warning about the strategy. */
+    if (S.verdict === "clears" && !S.confident) V = ["info", ""];
     verdict.className = ("verdict " + V[0]).trim();
     dot.className = ("dot " + V[1]).trim();
     text("sc-flag", F.label("sc_flag_" + S.verdict));
