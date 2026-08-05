@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from rtb.analytics.performance import PerformanceSummary
+from rtb.reports_root import is_servable_segment
 
 __all__ = [
     "AnalysisBucket",
@@ -117,17 +118,54 @@ class RunIdentity:
         before giving up, because the five call sites populate different
         subsets and an empty path segment would silently write every
         report from every candidate into one shared directory.
+
+        ASCII, AND THAT IS A NARROWING. This used to sanitise with
+        `str.isalnum()`, which is UNICODE-AWARE: it rewrote punctuation to
+        `-` and passed every Unicode LETTER through untouched. The route
+        that serves these directories gates on an ASCII allow-list, so a
+        campaign id carrying an accent produced a directory the index
+        listed with a clickable link that then 404'd. Measured:
+        `20260804-eurusd-d1-senal-001` (with the tilde) survived this
+        function byte-for-byte and failed `is_servable_segment`.
+
+        The two rules are now ONE rule, in `rtb.reports_root` -- the leaf
+        `rtb.api` and `rtb.reporting` already share for exactly this
+        reason. The writer is what narrowed, because the reader's class
+        is a traversal allow-list and widening it to Unicode would trade
+        a dead link for a security question.
+
+        Nothing already on disk is renamed: `rtb.identifiers` requires
+        ASCII at all three creation surfaces, so no minted identifier is
+        affected, and the directories that exist are ASCII too.
         """
         for value in (self.candidate_id, self.design_id, self.campaign_id, self.symbol):
             if value:
                 cleaned = "".join(
-                    character if character.isalnum() or character in "-_" else "-"
+                    character if is_servable_character(character) else "-"
                     for character in value
                 ).strip("-")
-                if cleaned:
+                if cleaned and is_servable_segment(cleaned):
                     return cleaned
         return "unidentified"
 
+
+
+def is_servable_character(character: str) -> bool:
+    """One character of a directory OR filename segment, against the
+    shared rule.
+
+    Spelled per-character rather than by testing the whole value, because
+    the point is to REWRITE what does not fit rather than reject it -- a
+    report that refuses to be written because its id has a dot is an
+    outage, not a guard.
+
+    `rtb.reporting.sink` uses it for the filename's stage segment too.
+    That segment had its own copy of the OLD Unicode-aware rule, so
+    `--stage senal` (with the tilde) minted a file the index listed and
+    the route refused -- the directory half of this defect was fixed
+    while the filename half survived.
+    """
+    return is_servable_segment(character) and character != "."
 
 @dataclass(frozen=True, slots=True)
 class PairedTrade:
