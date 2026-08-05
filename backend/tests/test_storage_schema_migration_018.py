@@ -193,6 +193,12 @@ class TestMigration018Additivity:
             # change `campaign-tick-data-pinning` (migration 020): same
             # reasoning as the migration-019 note above.
             "campaign_tick_datasets",
+            # Migration 025 added `candidate_backtests`: the in-sample
+            # backtest of a candidate was UNATTRIBUTABLE, so this set
+            # grows by one. An exact-set assertion is the right shape
+            # here -- it is what makes a new table a decision rather
+            # than a side effect.
+            "candidate_backtests",
         }
 
     def test_strategy_designs_column_set_unchanged(self, conn: sqlite3.Connection) -> None:

@@ -142,6 +142,12 @@ class TestLedgerAdditivity:
             # change `campaign-tick-data-pinning` (migration 020): same
             # reasoning as the migration-019 note below.
             "campaign_tick_datasets",
+            # Migration 025 added `candidate_backtests`: the in-sample
+            # backtest of a candidate was UNATTRIBUTABLE, so this set
+            # grows by one. An exact-set assertion is the right shape
+            # here -- it is what makes a new table a decision rather
+            # than a side effect.
+            "candidate_backtests",
             "campaigns",
             "candidates",
             "deals",

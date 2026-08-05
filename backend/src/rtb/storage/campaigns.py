@@ -1712,6 +1712,55 @@ class OptimizationResultRepository:
         )
 
 
+class CandidateBacktestRepository:
+    """Which backtest was a candidate's run of a given pipeline stage.
+
+    `oos_results.backtest_id` has always recorded this for the one
+    out-of-sample look, because that backtest is evidence. The in-sample
+    run is evidence in the same sense and nothing recorded it --
+    `backtests` carries neither a candidate nor a stage, so a candidate's
+    own in-sample run was UNATTRIBUTABLE. Migration 025 closes that.
+
+    WRITE-ONCE per `(candidate, stage)`, enforced by triggers rather than
+    by this class: the pipeline runs each stage exactly once, and a
+    second row would mean two different backtests both claiming to be the
+    same measurement.
+    """
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    def record(
+        self,
+        *,
+        candidate_id: int,
+        stage: str,
+        backtest_id: int,
+        recorded_at_utc: str,
+    ) -> None:
+        self._conn.execute(
+            "INSERT INTO candidate_backtests "
+            "(candidate_id, stage, backtest_id, recorded_at_utc) "
+            "VALUES (?, ?, ?, ?)",
+            (candidate_id, stage, backtest_id, recorded_at_utc),
+        )
+
+    def get(self, candidate_id: int, stage: str) -> int | None:
+        """The backtest id for one stage, or `None` if never recorded.
+
+        `None` is ordinary rather than an error: every candidate approved
+        before migration 025 has no rows here at all, and a reader must
+        degrade rather than refuse -- which is what the approved-for-demo
+        page does when it cannot draw the in-sample half of its curve.
+        """
+        row = self._conn.execute(
+            "SELECT backtest_id FROM candidate_backtests "
+            "WHERE candidate_id = ? AND stage = ?",
+            (candidate_id, stage),
+        ).fetchone()
+        return int(row[0]) if row is not None else None
+
+
 class CampaignRobustnessConfigRepository:
     """Repository for the additive, write-once `campaign_robustness_
     configs` table (migration 013, Judgment Day round-1 "Residual A"

@@ -142,6 +142,7 @@ from rtb.storage.campaigns import (
     CampaignRobustnessConfigRepository,
     CampaignTickDatasetRepository,
     Candidate,
+    CandidateBacktestRepository,
     CandidateRepository,
     MonteCarloResultRepository,
     OOSResultRepository,
@@ -1061,7 +1062,21 @@ def _step_smoke_test_passed(
         window_from=_parse_date(campaign.train_start_utc),
         window_to=_in_sample_upper_bound(campaign),
     )
-    ingest_report(conn, report, binding, ingested_at_utc=now_fn())
+    ingested = ingest_report(conn, report, binding, ingested_at_utc=now_fn())
+    # THE IN-SAMPLE BACKTEST, RECORDED AGAINST THE CANDIDATE. `backtests`
+    # carries no candidate and no stage, so without this row nothing can
+    # say which of a strategy's backtests was THIS candidate's in-sample
+    # run -- and the approved-for-demo summary could draw the
+    # out-of-sample half of its equity curve and not the other.
+    # Migration 025's table is write-once; a resumed drive that re-enters
+    # this step would collide, so an existing row is left alone.
+    if CandidateBacktestRepository(conn).get(candidate.id, "in-sample") is None:
+        CandidateBacktestRepository(conn).record(
+            candidate_id=candidate.id,
+            stage="in-sample",
+            backtest_id=ingested.backtest_id,
+            recorded_at_utc=now_fn(),
+        )
     record_backtest_result(
         conn, campaign=campaign, candidate=candidate, usage=usage, report=report, now_utc=now_fn()
     )

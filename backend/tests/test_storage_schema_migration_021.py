@@ -242,6 +242,12 @@ class TestMigration021Additivity:
             "strategy_designs",
             "schema_migrations",
             "campaign_tick_datasets",
+            # Migration 025 added `candidate_backtests`: the in-sample
+            # backtest of a candidate was UNATTRIBUTABLE, so this set
+            # grows by one. An exact-set assertion is the right shape
+            # here -- it is what makes a new table a decision rather
+            # than a side effect.
+            "candidate_backtests",
         }
 
     @pytest.mark.parametrize(("table", "trigger"), sorted(_GUARDED_TABLES.items()))
