@@ -176,82 +176,157 @@
       note.textContent = F.label("index_group_count")
         .replace("{n}", String(groups[slug].length));
 
-      /* Metric columns are drawn only where there is something to put in
-       * them. A grid page has no single profit factor -- it summarises a
-       * whole structure of backtests -- and a report written before the
-       * sidecar existed has none either. Both would render as a block of
-       * dashes, which reads as "measured and empty" rather than as "not
-       * applicable"; the aggregate grid page already resolves the same
-       * question the same way. */
-      var withMetrics = groups[slug].some(hasMetrics);
-      if (withMetrics) anyMetrics = true;
+      /* TWO BLOCKS, NOT ONE TABLE, and this is the whole point of the
+       * `kind` field. A pipeline stage stands behind a gate; an
+       * exploratory run is a hand-named tanteo that gated nothing. One
+       * candidate on this machine accumulated 66 reports of which
+       * exactly ONE was a pipeline stage, and drawing all 66 alike made
+       * 65 tanteos look like evidence.
+       *
+       * The pipeline block comes first because it is the answer; the
+       * exploratory block is how the question was arrived at. */
+      var pipeline = groups[slug].filter(isPipeline);
+      var exploratory = groups[slug].filter(function (r) { return !isPipeline(r); });
 
-      var columns = [
-        { label: F.label("index_col_stage"), left: true },
-        { label: F.label("index_col_generated"), left: true }
-      ];
-      if (withMetrics) {
-        /* EACH ABBREVIATION CARRIES ITS OWN EXPANSION, on the head it
-         * explains. The previous shape put all five in one run-on line
-         * under the candidate's name, where a reader looks for a
-         * description of the CANDIDATE -- so it read as noise, nothing
-         * tied a phrase to a column, and it repeated on every group. */
-        METRIC_COLUMNS.forEach(function (column) {
-          columns.push({
-            label: F.label("index_col_" + column.copy),
-            title: F.label("index_col_" + column.copy + "_full")
-          });
-        });
+      if (renderBlock(section, pipeline, "index_block_pipeline", null)) {
+        anyMetrics = true;
       }
-      columns.push({ label: F.label("index_col_size") });
-      columns.push({ label: F.label("index_col_open"), left: true });
-
-      var scroll = F.html("div", "scroll", section);
-      var table = F.html("table", null, scroll);
-      F.table(
-        table,
-        columns,
-        groups[slug].map(function (report) {
-          var cells = [
-            { text: report.stage || F.DASH, className: "l" },
-            { text: report.generated_at || F.DASH, className: "l" }
-          ];
-          if (withMetrics) {
-            METRIC_COLUMNS.forEach(function (column) {
-              cells.push({ text: F.nf(report[column.field], column.digits) });
-            });
-          }
-          cells.push({
-            text: F.nf(report.size_bytes / 1024, 0) + " " + F.label("index_size_unit")
-          });
-          /* `l` so the link lines up under its own heading. Without it the
-           * cell inherited the numeric right alignment while the `Abrir`
-           * head stayed left, and the two sat at opposite ends of the
-           * column. */
-          cells.push({ text: "", className: "l" });
-          return { cells: cells };
-        })
-      );
-
-      /* `F.table` renders text cells; the open column needs a real
-       * anchor, so it is filled here rather than by teaching the shared
-       * table helper about links it has no other use for. Addressed as
-       * the LAST cell rather than by a literal index: the metric columns
-       * move that position, and a hardcoded one silently overwrote the
-       * trade count on exactly the groups this change added columns to. */
-      var rows = table.querySelectorAll("tbody tr");
-      groups[slug].forEach(function (report, rowIndex) {
-        var cell = rows[rowIndex].lastElementChild;
-        cell.textContent = "";
-        var anchor = F.html("a", null, cell);
-        anchor.href = report.url;
-        anchor.textContent = F.label("index_open");
-        anchor.setAttribute("target", "_blank");
-        anchor.setAttribute("rel", "noopener");
-      });
+      if (renderBlock(section, exploratory, "index_block_exploratory", searchCost(exploratory))) {
+        anyMetrics = true;
+      }
     });
 
     applyLegend(anyMetrics);
+  }
+
+  function isPipeline(report) {
+    return report.kind === "pipeline";
+  }
+
+  /* THE COST OF THE SEARCH, stated beside the search.
+   *
+   * A best-of-N is a MAXIMUM OVER N DRAWS and rises with N alone, so a
+   * profit factor of 2,91 chosen from 66 variants is half a fact. The
+   * median says what the neighbourhood looks like: on this operator's
+   * 66-run sweep it was 1,03, with 37 of 66 above 1 -- i.e. half the
+   * search sitting in the noise, which the maximum alone hides
+   * completely.
+   *
+   * The optimization surface page already reports exactly this pair for
+   * a driven grid. This brings the same reading to a sweep driven by
+   * hand, which is where it is easiest to fool yourself.
+   *
+   * `null` when nothing in the block carries a profit factor -- there is
+   * no search to cost. */
+  function searchCost(reports) {
+    var factors = [];
+    reports.forEach(function (report) {
+      var value = report.profit_factor;
+      if (value !== null && value !== undefined && isFinite(value)) factors.push(value);
+    });
+    if (!factors.length) return null;
+    factors.sort(function (a, b) { return a - b; });
+    var middle = Math.floor(factors.length / 2);
+    return {
+      count: reports.length,
+      measured: factors.length,
+      best: factors[factors.length - 1],
+      median: factors.length % 2
+        ? factors[middle]
+        : (factors[middle - 1] + factors[middle]) / 2,
+      above: factors.filter(function (v) { return v > 1; }).length
+    };
+  }
+
+  /* One titled block of rows. Returns whether it drew metric columns, so
+   * the caller can decide the legend the same way it always did.
+   *
+   * Empty blocks are SKIPPED rather than drawn with a "0 corridas" note:
+   * a candidate driven straight through the pipeline has no exploratory
+   * runs at all, and an empty heading there is noise. */
+  function renderBlock(section, reports, titleKey, cost) {
+    if (!reports.length) return false;
+
+    var head = F.html("div", "blockhead", section);
+    F.html("h3", null, head).textContent = F.label(titleKey);
+    var sub = F.html("p", "note tight", head);
+    if (cost) {
+      sub.textContent = F.label("index_search_cost")
+        .replace("{n}", String(cost.count))
+        .replace("{best}", F.nf(cost.best, 2))
+        .replace("{median}", F.nf(cost.median, 2))
+        .replace("{above}", String(cost.above))
+        .replace("{measured}", String(cost.measured));
+    } else {
+      sub.textContent = F.label(titleKey + "_note");
+    }
+
+    var withMetrics = reports.some(hasMetrics);
+
+    var columns = [
+      { label: F.label("index_col_stage"), left: true },
+      { label: F.label("index_col_generated"), left: true }
+    ];
+    if (withMetrics) {
+      /* EACH ABBREVIATION CARRIES ITS OWN EXPANSION, on the head it
+       * explains. The previous shape put all five in one run-on line
+       * under the candidate's name, where a reader looks for a
+       * description of the CANDIDATE -- so it read as noise, nothing
+       * tied a phrase to a column, and it repeated on every group. */
+      METRIC_COLUMNS.forEach(function (column) {
+        columns.push({
+          label: F.label("index_col_" + column.copy),
+          title: F.label("index_col_" + column.copy + "_full")
+        });
+      });
+    }
+    columns.push({ label: F.label("index_col_size") });
+    columns.push({ label: F.label("index_col_open"), left: true });
+
+    var scroll = F.html("div", "scroll", section);
+    var table = F.html("table", null, scroll);
+    F.table(
+      table,
+      columns,
+      reports.map(function (report) {
+        var cells = [
+          { text: report.stage || F.DASH, className: "l" },
+          { text: report.generated_at || F.DASH, className: "l" }
+        ];
+        if (withMetrics) {
+          METRIC_COLUMNS.forEach(function (column) {
+            cells.push({ text: F.nf(report[column.field], column.digits) });
+          });
+        }
+        cells.push({
+          text: F.nf(report.size_bytes / 1024, 0) + " " + F.label("index_size_unit")
+        });
+        /* `l` so the link lines up under its own heading. Without it the
+         * cell inherited the numeric right alignment while the `Abrir`
+         * head stayed left, and the two sat at opposite ends of the
+         * column. */
+        cells.push({ text: "", className: "l" });
+        return { cells: cells };
+      })
+    );
+
+    /* `F.table` renders text cells; the open column needs a real anchor,
+     * so it is filled here rather than by teaching the shared table
+     * helper about links it has no other use for. Addressed as the LAST
+     * cell rather than by a literal index: the metric columns move that
+     * position, and a hardcoded one silently overwrote the trade count on
+     * exactly the groups that gained columns. */
+    var rows = table.querySelectorAll("tbody tr");
+    reports.forEach(function (report, rowIndex) {
+      var cell = rows[rowIndex].lastElementChild;
+      cell.textContent = "";
+      var anchor = F.html("a", null, cell);
+      anchor.href = report.url;
+      anchor.textContent = F.label("index_open");
+      anchor.setAttribute("target", "_blank");
+      anchor.setAttribute("rel", "noopener");
+    });
+    return withMetrics;
   }
 
   /* ONE LINE, ONCE, and only when some run on the page actually carries
