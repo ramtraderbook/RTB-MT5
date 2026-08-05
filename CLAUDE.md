@@ -450,7 +450,7 @@ structural rather than documentary — the CHECK `(source='executed') =
 execution. Rows 1..18 are backfilled from schema equivalence and attest
 NOTHING about execution history; 019's own row is self-reported.
 
-The SQLite schema is at `PRAGMA user_version` **24** (001-014 hardening
+The SQLite schema is at `PRAGMA user_version` **26** (001-014 hardening
 ledger — see the ROADMAP's "Post-phase security-hardening rounds" — plus
 migration 015 `strategy_designs`, migration 016 minting/schema-integrity
 hardening, migration 017 the generation-memory fingerprint column,
@@ -462,7 +462,8 @@ not actually have during the DRAFTED window, migration 019 the
 `campaign-tick-data-pinning`) the write-once `campaign_tick_datasets`
 table pinning a campaign's tick dataset per `(campaign, symbol)` pair —
 see `docs/ROADMAP.md` "Migration 020" for the full snapshot-primitive
-and driver-seam writeup — plus the four append-only rounds below).
+and driver-seam writeup — plus the four append-only rounds below, and
+migrations 025-026 at the end of this section).
 
 **Migrations 021-024 — closing the `INSERT OR REPLACE` bypass, then
 `deals`, then `baselines`.** A write-once table protected only by `*_no_update` /
@@ -519,6 +520,50 @@ by the column constraint, and
 `test_a_null_is_refused_by_the_column_not_the_trigger` pins which one
 speaks. And `NEW.id > 0` in the re-insert guard is load-bearing: see the
 next paragraph.
+
+**Migrations 025-026 — attributing a candidate's in-sample run, and
+recording where the account started.** Both are additive `CREATE TABLE` +
+`CREATE TRIGGER` on names no earlier migration uses, which is the shape
+`_canonical_schema_sha256_after()` accepts; both carry the full
+three-part write-once rule 021/022 established, rowid arm included.
+
+- **025** (`candidate-backtest-provenance`) adds `candidate_backtests`.
+  `oos_results.backtest_id` records WHICH backtest a campaign's one
+  out-of-sample look was, because that backtest is evidence. The
+  in-sample run is evidence in the same sense and NOTHING recorded it:
+  `backtests` carries no candidate and no stage, so a candidate's own
+  in-sample run was UNATTRIBUTABLE. Found by trying to build the
+  approved-for-demo summary page, whose curve is meant to span both
+  halves; the OOS half was reachable and the in-sample half was not.
+
+- **026** (`storage-persist-opening-balance`) adds `backtest_openings`.
+  `parse_report()` reads the tester's leading `type='balance'` deposit
+  row into `opening_balance` AND `opening_balance_at`, and says why it
+  keeps both: "the level is derivable from the first deal but the TIME
+  is not". `ingest_report()` persisted neither, so a balance series read
+  back out of `deals` started one deal late and every consumer had to
+  derive the level and could not derive the time at all. Measured on the
+  captured report: the approval page reported **0.027** days of
+  stagnation where the backtest page reported **1.030** — a factor of
+  38, over a 1444-minute gap between deposit and first trade.
+
+  A NEW TABLE rather than two columns on `backtests`, and the third
+  reason is the one that decides it: that table is write-once so an
+  `ADD COLUMN` could never be backfilled; the pair is meaningless split,
+  so a row that exists or does not enforces "both or neither"
+  structurally; and `ALTER TABLE ... ADD COLUMN` makes SQLite REWRITE the
+  owning table's `sqlite_master.sql`, a shape
+  `_canonical_schema_sha256_after()` REFUSES as `extra_ddl` — it would
+  merge the table twice and write a permanently wrong hash into a
+  write-once ledger row.
+
+  **INGESTION NOW REQUIRES SCHEMA >= 26**, deliberately. `db.connect()`
+  always migrates to `latest_version()`, so a lower schema is not a state
+  production can be in; what production DOES have is rows ingested before
+  026, which keep the arithmetic derivation (level exact, time stamped at
+  the first deal). That residual is permanent for those rows: `backtests`
+  is write-once and re-ingesting the same report is an idempotent no-op,
+  so there is no backfill path.
 
 **`NEW.<rowid alias>` is `-1`, not NULL — and that turns a guard into an
 outage** (change `storage-nonpositive-rowid-detection`, module
