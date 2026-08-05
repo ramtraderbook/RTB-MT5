@@ -141,9 +141,16 @@ PIPELINE_STAGES = frozenset(
         "walk-forward",
         "sensitivity",
         "monte-carlo",
+        "approved-for-demo",
     }
 )
 """The stage names `rtb.orchestrator.driver` emits, and no others.
+
+`approved-for-demo` is the TERMINAL one: the summary the driver writes
+when a candidate reaches `APPROVED_FOR_DEMO`. It is a pipeline stage in
+the sense that matters here -- nothing but the state machine can produce
+it -- so the index lists it in the gated block beside the seven runs it
+summarises.
 
 RESERVED. Every one of these is written by the campaign state machine
 after a gate ran; anything else in a report's stage position is a name a

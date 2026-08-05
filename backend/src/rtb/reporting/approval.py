@@ -1,0 +1,431 @@
+"""The whole flow of an approved candidate, assembled from what it left.
+
+`APPROVED_FOR_DEMO` is the only state a human acts on, and until now the
+evidence behind it was spread across seven separate pages plus four
+database tables. An operator deciding whether to put an EA on demo had to
+open each in turn and hold the comparison in their head.
+
+This assembles it once, at the moment of approval: the equity curve
+spanning IN-SAMPLE AND OUT-OF-SAMPLE with the boundary marked, the two
+measurement tables side by side, what the optimization searched and what
+it chose, and each robustness gate's criteria with the margin it cleared
+by.
+
+## It reads rows, it does not re-measure
+
+Every number here was already computed and persisted by the stage that
+owns it. Nothing is recomputed -- `CLAUDE.md` is explicit that
+hand-deriving a metric bypasses the extraction rules
+`rtb.tester.performance` owns and drifts between runs -- and nothing is
+re-judged: the three robustness views come from `rtb.reporting.recall`,
+which already refuses to render a row that disagrees with the verdict the
+gate recorded.
+
+## What it degrades on rather than refusing
+
+A page emitted at approval must not fail the approval. Every section is
+independently optional and says so when absent:
+
+- the IN-SAMPLE half of the curve needs
+  `candidate_backtests(candidate, 'in-sample')`, which migration 025
+  added. A candidate approved BEFORE that migration has no such row and
+  never will, so its curve is out-of-sample only and the page states
+  that rather than drawing half a curve unlabelled;
+- the optimization section needs an `optimization_results` row;
+- each robustness section needs its own row and its campaign's pinned
+  thresholds.
+
+An absent section is DECLARED, never omitted silently. A summary that
+quietly drops the sensitivity panel reads as a strategy with nothing to
+say about sensitivity.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+
+from rtb.analytics.performance import PerformanceSummary, summarize_performance
+from rtb.reporting.criteria import Criterion
+from rtb.reporting.models import RunIdentity
+from rtb.reporting.recall import (
+    RecallError,
+    recall_monte_carlo,
+    recall_sensitivity,
+    recall_walk_forward,
+)
+
+__all__ = [
+    "ApprovalView",
+    "StageWindow",
+    "approval_view",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class StageWindow:
+    """One measured half of the approved candidate's history.
+
+    `points` is `(iso timestamp, balance)` in time order -- the running
+    BALANCE level, which is the only running level a persisted deal
+    series carries. `CLAUDE.md` is explicit that this is not the equity
+    curve: a strategy holding a losing open position through a flat
+    stretch shows LESS drawdown here than its true equity would justify.
+    The page says so rather than letting the word "equity" imply
+    otherwise.
+    """
+
+    label: str
+    backtest_id: int
+    points: tuple[tuple[str, float], ...]
+    summary: PerformanceSummary | None
+
+
+@dataclass(frozen=True, slots=True)
+class GateSection:
+    """One robustness gate's reading, or the reason there is none."""
+
+    key: str
+    available: bool
+    passed: bool | None = None
+    criteria: tuple[Criterion, ...] = ()
+    unavailable_reason: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class OptimizationSection:
+    available: bool
+    point_count: int = 0
+    profitable_count: int = 0
+    best_score: float | None = None
+    median_score: float | None = None
+    selected_label: str | None = None
+    selected_params: dict[str, Any] = field(default_factory=dict)
+    unavailable_reason: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovalView:
+    """Everything the approved-for-demo page draws."""
+
+    identity: RunIdentity
+    approved_at: str | None
+    code_sha256: str | None
+    windows: tuple[StageWindow, ...]
+    optimization: OptimizationSection
+    gates: tuple[GateSection, ...]
+
+    in_sample_absent_reason: str | None = None
+    """Why the in-sample half of the curve is missing, when it is.
+
+    THREE DISTINGUISHABLE REASONS, and collapsing them would be the
+    "I could not look" / "there is nothing there" substitution this
+    codebase refuses everywhere else:
+
+    - `schema_predates_025` -- the database has no `candidate_backtests`
+      table at all, so nothing was ever recordable;
+    - `not_recorded` -- the table exists and this candidate has no row,
+      which is every candidate approved before the migration landed;
+    - `no_deals` -- the row points at a backtest whose deals are gone.
+
+    `None` when the half IS present.
+    """
+
+    @property
+    def in_sample(self) -> StageWindow | None:
+        return next((w for w in self.windows if w.label == "in-sample"), None)
+
+    @property
+    def out_of_sample(self) -> StageWindow | None:
+        return next((w for w in self.windows if w.label == "out-of-sample"), None)
+
+    @property
+    def gates_passed(self) -> int:
+        return sum(1 for gate in self.gates if gate.passed)
+
+    @property
+    def gates_available(self) -> int:
+        return sum(1 for gate in self.gates if gate.available)
+
+
+# --------------------------------------------------------------------------
+
+
+def _balance_points(
+    conn: sqlite3.Connection, backtest_id: int
+) -> tuple[list[tuple[datetime, float]], list[float], list[datetime]]:
+    """The persisted deal series, split the way `summarize_performance`
+    wants it.
+
+    THE OPENING DEPOSIT SEEDS THE BALANCE AND IS NOT A TRADE. An MT5 deal
+    series opens with a `type='balance'` row at the test start; counting
+    it would report the deposit date as the first trade, which is the
+    exact error `CLAUDE.md` records for the traded-range field.
+    """
+    from rtb.storage.repositories import DealRepository
+
+    balance: list[tuple[datetime, float]] = []
+    closing: list[float] = []
+    trades: list[datetime] = []
+    for deal in DealRepository(conn).list_for_backtest(backtest_id):
+        when = _parse(deal.time_utc)
+        if when is not None and deal.balance is not None:
+            balance.append((when, float(deal.balance)))
+        if deal.type == "balance":
+            continue
+        if when is not None:
+            trades.append(when)
+        # A CLOSING deal is the one that realises a result. `entry`
+        # is not on this row, so the proxy is a non-zero profit, which is
+        # what `rtb.analytics` uses for the same purpose.
+        if deal.profit:
+            closing.append(float(deal.profit))
+    return balance, closing, trades
+
+
+def _parse(text: str | None) -> datetime | None:
+    if not text:
+        return None
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _window(
+    conn: sqlite3.Connection, label: str, backtest_id: int
+) -> StageWindow | None:
+    """One half of the history, from the persisted deals AND the stored
+    metrics.
+
+    THE SCALARS COME FROM THE `backtests` ROW, never from re-adding the
+    deals. Those numbers were extracted by `rtb.tester.performance` from
+    the tester's own report, applying every rule about which rows are
+    trades and which are closings; recomputing them here would be the
+    second implementation `CLAUDE.md` says drifts between runs. The deals
+    supply only what no scalar can: the SHAPE of the curve.
+    """
+    from rtb.storage.repositories import BacktestRepository
+
+    balance, closing, trades = _balance_points(conn, backtest_id)
+    if not balance:
+        return None
+    try:
+        row = BacktestRepository(conn).get(backtest_id)
+    except KeyError:
+        return None
+    deal_count = conn.execute(
+        "SELECT count(*) FROM deals WHERE backtest_id = ?", (backtest_id,)
+    ).fetchone()[0]
+    try:
+        summary = summarize_performance(
+            net_profit=row.total_net_profit,
+            gross_profit=row.gross_profit,
+            gross_loss=row.gross_loss,
+            profit_factor=row.profit_factor,
+            expected_payoff=row.expected_payoff or 0.0,
+            trade_count=row.total_trades,
+            deal_count=deal_count,
+            max_drawdown=row.max_drawdown or 0.0,
+            max_drawdown_percent=row.max_drawdown_percent,
+            closing_profits=closing,
+            balance_points=balance,
+            trade_times=trades,
+        )
+    except (ValueError, ZeroDivisionError):
+        # `summarize_performance` refuses a degenerate series rather than
+        # inventing one -- an out-of-order series, a non-finite level, a
+        # closing-profit count disagreeing with the trades. The CURVE is
+        # still drawable and still true, so the window keeps its points
+        # and reports no summary instead of losing both.
+        summary = None
+    return StageWindow(
+        label=label,
+        backtest_id=backtest_id,
+        points=tuple((when.isoformat(), level) for when, level in balance),
+        summary=summary,
+    )
+
+
+def _optimization(conn: sqlite3.Connection, candidate_row_id: int) -> OptimizationSection:
+    from rtb.storage.campaigns import OptimizationResultRepository
+
+    # `latest_passed`, not "the last row": a candidate may hold several
+    # optimization passes and only a passed one advanced it. Reading the
+    # newest regardless would let a rejected pass describe an approved
+    # candidate's search.
+    record = OptimizationResultRepository(conn).latest_passed(candidate_row_id)
+    if record is None:
+        return OptimizationSection(
+            available=False, unavailable_reason="no_optimization_row"
+        )
+    try:
+        metrics = json.loads(record.grid_metrics_json)
+        scores = json.loads(record.scores_json)
+        selected = json.loads(record.best_params_json)
+    except (TypeError, ValueError):
+        return OptimizationSection(available=False, unavailable_reason="unreadable")
+    if not isinstance(metrics, list) or not isinstance(scores, list):
+        return OptimizationSection(available=False, unavailable_reason="unreadable")
+
+    # THE MEDIAN AND THE SEARCH COUNT, beside the maximum. A best point is
+    # a maximum over N draws and rises with N alone; the optimization
+    # surface page already reports this pair, and a summary that showed
+    # only the winner would be the one place in this program that does not.
+    usable = sorted(
+        value for value in scores if isinstance(value, int | float) and value == value
+    )
+    median = None
+    if usable:
+        middle = len(usable) // 2
+        median = (
+            usable[middle]
+            if len(usable) % 2
+            else (usable[middle - 1] + usable[middle]) / 2.0
+        )
+    profitable = sum(
+        1
+        for point in metrics
+        if isinstance(point, dict) and (point.get("net_profit") or 0) > 0
+    )
+    return OptimizationSection(
+        available=True,
+        point_count=len(metrics),
+        profitable_count=profitable,
+        best_score=record.best_score,
+        median_score=median,
+        selected_label=json.dumps(selected, sort_keys=True) if selected else None,
+        selected_params=selected if isinstance(selected, dict) else {},
+    )
+
+
+_GATES = (
+    ("walk-forward", recall_walk_forward),
+    ("sensitivity", recall_sensitivity),
+    ("monte-carlo", recall_monte_carlo),
+)
+
+
+def _gates(conn: sqlite3.Connection, candidate_id: str) -> tuple[GateSection, ...]:
+    """Each robustness gate, through `rtb.reporting.recall`.
+
+    REUSED RATHER THAN RE-READ, and that is the point: `recall` already
+    rebuilds each result through the ENGINE's own aggregator, checks the
+    rebuilt statistics against the ones stored beside them, and refuses
+    when the panel's verdict disagrees with the `passed` the gate
+    recorded. A second reader here would be a second set of those rules,
+    and the two would drift.
+
+    A `RecallError` becomes an UNAVAILABLE section rather than an
+    exception: this page is emitted at the moment of approval and must
+    not be able to fail it.
+    """
+    sections: list[GateSection] = []
+    for key, recall in _GATES:
+        try:
+            view = recall(conn, candidate_id)
+        except RecallError as error:
+            sections.append(
+                GateSection(key=key, available=False, unavailable_reason=str(error))
+            )
+            continue
+        judged = [item for item in view.criteria if item.passed is not None]
+        sections.append(
+            GateSection(
+                key=key,
+                available=True,
+                passed=bool(judged) and all(item.passed for item in judged),
+                criteria=tuple(view.criteria),
+            )
+        )
+    return tuple(sections)
+
+
+def approval_view(
+    conn: sqlite3.Connection,
+    candidate_id: str,
+    *,
+    identity: RunIdentity | None = None,
+) -> ApprovalView:
+    """Assemble the approved-for-demo summary for `candidate_id`.
+
+    Takes a connection rather than opening one, so the driver can pass
+    the transaction it is already inside and `python -m rtb.reporting`
+    can pass a read-only one.
+    """
+    from rtb.storage.campaigns import (
+        ApprovedPackageRepository,
+        CampaignRepository,
+        CandidateBacktestRepository,
+        CandidateRepository,
+        OOSResultRepository,
+    )
+
+    try:
+        candidate = CandidateRepository(conn).get(candidate_id)
+    except KeyError as error:
+        raise RecallError(f"no candidate {candidate_id!r} in this database") from error
+    campaign = CampaignRepository(conn).get_by_row_id(candidate.campaign_id)
+
+    windows: list[StageWindow] = []
+    absent: str | None = None
+    try:
+        in_sample_id = CandidateBacktestRepository(conn).get(candidate.id, "in-sample")
+    except sqlite3.OperationalError:
+        # NO SUCH TABLE. A database at a schema version below 025 -- this
+        # is not a failure and must not read as one: nothing was ever
+        # recordable there. Caught HERE rather than inside the repository
+        # so the reason stays distinguishable; a repository that
+        # swallowed it would turn "I could not look" into "there is
+        # nothing there", which is the substitution this codebase refuses
+        # everywhere else.
+        in_sample_id = None
+        absent = "schema_predates_025"
+    if in_sample_id is None:
+        absent = absent or "not_recorded"
+    else:
+        window = _window(conn, "in-sample", in_sample_id)
+        if window is None:
+            absent = "no_deals"
+        else:
+            windows.append(window)
+    oos = OOSResultRepository(conn).get(campaign.id)
+    if oos is not None and oos.backtest_id is not None:
+        window = _window(conn, "out-of-sample", oos.backtest_id)
+        if window is not None:
+            windows.append(window)
+
+    package = ApprovedPackageRepository(conn).get(candidate.id)
+    supplied = identity or RunIdentity()
+    return ApprovalView(
+        identity=RunIdentity(
+            symbol=supplied.symbol,
+            period=supplied.period,
+            campaign_id=campaign.campaign_id,
+            candidate_id=candidate.candidate_id,
+            design_id=supplied.design_id,
+            # THE STAGE THE OPERATOR ASKED FOR BY NAME. It is a real
+            # pipeline stage -- the terminal one -- so it belongs in the
+            # reserved set and the index lists it in the gated block.
+            stage="approved-for-demo",
+            in_sample_from=campaign.train_start_utc,
+            in_sample_to=campaign.train_end_utc,
+            out_of_sample_from=campaign.oos_start_utc,
+            out_of_sample_to=campaign.oos_end_utc,
+            # THE FROZEN SOURCE CHECKSUM, from the approved package
+            # rather than from the caller: this page IS the record of
+            # that freeze, so it must name the code the freeze pinned and
+            # not whatever the caller happened to hold.
+            code_sha256=package.code_sha256 if package else supplied.code_sha256,
+            driven=True,
+        ),
+        approved_at=package.recorded_at_utc if package else None,
+        code_sha256=package.code_sha256 if package else None,
+        windows=tuple(windows),
+        optimization=_optimization(conn, candidate.id),
+        gates=_gates(conn, candidate.candidate_id),
+        in_sample_absent_reason=absent,
+    )
