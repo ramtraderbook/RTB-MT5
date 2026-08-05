@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from pathlib import Path
 
 __all__ = [
@@ -39,12 +40,53 @@ __all__ = [
     "METRICS_SUFFIX",
     "METRIC_FIELDS",
     "default_reports_root",
+    "is_servable_segment",
     "metrics_path_for",
     "parse_report_stem",
     "read_report_metrics",
 ]
 
 REPORTS_DIRECTORY_NAME = "reports"
+
+
+_SERVABLE_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
+"""What a path segment may contain to be BOTH written and served.
+
+THE ONE PLACE THIS IS DECIDED. It used to be decided twice, and the two
+decisions disagreed: `RunIdentity.slug` sanitised with `str.isalnum()`,
+which is UNICODE-AWARE and therefore passes `n~`, `e'` and every other
+Unicode letter through untouched, while `rtb.api.routes.reports` gated
+serving on an ASCII-only class. So a campaign named
+`20260804-eurusd-d1-senal-001` (with the tilde) produced a directory the
+index listed with a clickable link that then 404'd -- measured, not
+reasoned: that id survived `slug` byte-for-byte and failed the route.
+
+ASCII, because that is the side that cannot move. The route's class is a
+traversal ALLOW-list, and widening it to Unicode would mean admitting
+every character a decoder might normalise into a separator -- trading a
+dead link for a security question. Narrowing the writer costs nothing:
+`rtb.identifiers` already requires ASCII at all three creation surfaces,
+so no identifier this project mints is affected, and the ten directories
+already on disk are ASCII too.
+
+An ALLOW-list, never a deny-list, for the reason the route's own
+docstring gives: a deny-list for traversal has to enumerate `..`, both slash
+characters, URL-encodings of each, and whatever the next decoder
+normalises into them.
+"""
+
+
+def is_servable_segment(name: str) -> bool:
+    """Whether `name` can be served as a path segment under the reports
+    root.
+
+    `.` and `..` are refused explicitly: both match the character class
+    and both are traversal. The route applies further gates this cannot
+    (the `.html` suffix, and containment of the RESOLVED path, which is
+    the only one that can see a symlink); this is the first of the three,
+    not a replacement for them.
+    """
+    return name not in (".", "..") and bool(_SERVABLE_SEGMENT.fullmatch(name))
 
 
 def default_reports_root() -> Path:

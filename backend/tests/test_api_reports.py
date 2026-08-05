@@ -389,3 +389,107 @@ class TestTheDefaultPort:
             Path(__file__).resolve().parents[2] / "frontend" / "vite.config.ts"
         ).read_text(encoding="utf-8")
         assert f"127.0.0.1:{DEFAULT_PORT}" in config
+
+
+class TestTheListingNeverAdvertisesAnUnservableLink:
+    """`slug` and the route agreed to disagree, and an operator got a 404.
+
+    `RunIdentity.slug` sanitised with `str.isalnum()`, which is
+    UNICODE-AWARE: it rewrote punctuation to `-` and passed every Unicode
+    LETTER straight through. The serve route gates on an ASCII allow-list.
+    So `20260804-eurusd-d1-señal-001` produced a directory that
+    `GET /reports` listed with a clickable URL, and `GET /reports/<slug>/
+    <name>` then refused -- the exact shape `docs/ROADMAP.md` carried as a
+    standing follow-up.
+
+    Both sides now read ONE predicate from `rtb.reports_root`, so this
+    pins the agreement rather than either half.
+    """
+
+    ACCENTED = "20260804-eurusd-d1-señal-001"
+
+    def test_the_writer_can_no_longer_mint_an_unservable_directory(self) -> None:
+        from rtb.reporting.models import RunIdentity
+        from rtb.reports_root import is_servable_segment
+
+        slug = RunIdentity(candidate_id=self.ACCENTED).slug
+        assert is_servable_segment(slug), (
+            f"{slug!r} would be listed and then refused, which is the defect"
+        )
+
+    def test_an_ascii_identifier_is_untouched(self) -> None:
+        """THE NARROWING MUST COST NOTHING for what this project mints.
+        `rtb.identifiers` already requires ASCII at all three creation
+        surfaces, so every existing directory has to survive byte-for-byte
+        -- otherwise the fix renames reports already on disk."""
+        from rtb.reporting.models import RunIdentity
+
+        for identifier in (
+            "20260805-xauusd-h4-macd-rsi-c001",
+            "20260804-eurusd-d1-rsi2-connors-001",
+            "rsi2-connors-d1-c001",
+        ):
+            assert RunIdentity(candidate_id=identifier).slug == identifier
+
+    def test_every_side_reads_the_same_predicate(self) -> None:
+        """AN IDENTITY CHECK ON THE FUNCTION, not on its answers.
+
+        A first version asserted
+        `route._is_safe_segment("x") is is_servable_segment("x")`, which
+        compares two `bool`s -- `True is True` holds for two independently
+        duplicated regexes, so it could not detect the re-duplication it
+        exists to prevent. And that failure mode was live: the report
+        FILENAME's stage segment kept its own Unicode-aware copy long
+        after the directory half was unified.
+
+        So this walks the call graph instead: every sanitiser must reach
+        the leaf's function object.
+        """
+        import ast
+        import inspect
+        import textwrap
+
+        from rtb.api.routes import reports as route
+        from rtb.reporting import models, sink
+        from rtb.reports_root import is_servable_segment
+
+        def code_of(function) -> str:
+            """The function's CODE, with its docstring removed.
+
+            A plain `inspect.getsource` check cannot tell code from prose,
+            and these functions all EXPLAIN the old `isalnum` rule in
+            their docstrings -- so the first version of the negative
+            assertion below failed on the very comment that records why
+            the rule changed.
+            """
+            tree = ast.parse(textwrap.dedent(inspect.getsource(function)))
+            body = tree.body[0].body  # type: ignore[attr-defined]
+            if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
+                body = body[1:]
+            return chr(10).join(ast.unparse(node) for node in body)
+
+        assert "is_servable_segment" in code_of(route._is_safe_segment)
+        assert "is_servable_segment" in code_of(models.is_servable_character)
+        assert "is_servable_character" in code_of(models.RunIdentity.slug.fget)
+        assert "is_servable_character" in code_of(sink.ReportWriter._target)
+        # THE OLD RULE IS GONE FROM EVERY SANITISER, not merely shadowed.
+        assert "isalnum" not in code_of(models.RunIdentity.slug.fget)
+        assert "isalnum" not in code_of(sink.ReportWriter._target)
+
+        # And the behaviour the identity is FOR.
+        assert route._is_safe_segment("..") is False
+        assert route._is_safe_segment(".") is False
+        assert route._is_safe_segment("señal") is False
+        assert is_servable_segment("20260805-xauusd-h4-macd-rsi-c001") is True
+
+    def test_the_report_FILENAME_is_servable_too(self, tmp_path: Path) -> None:
+        """THE HALF THAT SURVIVED THE FIRST FIX. `get_report` gates BOTH
+        the slug and the NAME with the ASCII predicate, while
+        `_listable` filters on the `.html` suffix alone -- so an accented
+        `--stage` minted a file the listing advertised and the route
+        refused. Same defect, other half."""
+        from rtb.reporting.models import is_servable_character
+        from rtb.reports_root import is_servable_segment
+
+        stage = "".join(c if is_servable_character(c) else "-" for c in "señal")
+        assert is_servable_segment(f"{stage}-20260805-120000.html")

@@ -42,8 +42,8 @@ of this paragraph claimed each one was, and then contradicted itself two
 paragraphs later. They are complementary, each covering what the others
 structurally cannot:
 
-1. both segments must match `_SAFE_SEGMENT` -- ASCII word characters,
-   dot and hyphen only, and never `.` or `..` themselves. This stops
+1. both segments must satisfy `is_servable_segment` -- ASCII word
+   characters, dot and hyphen only, and never `.` or `..` themselves. This stops
    every separator, encoding trick and non-ASCII normalisation, and it
    is the ONLY gate that can: the others operate on a path that has
    already been assembled.
@@ -65,7 +65,6 @@ file that was validated.
 from __future__ import annotations
 
 import os
-import re
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -76,6 +75,7 @@ from rtb.api.models import ReportResponse
 from rtb.reports_root import (
     METRIC_FIELDS,
     classify_report,
+    is_servable_segment,
     parse_report_stem,
     read_report_metrics,
     read_report_provenance,
@@ -83,33 +83,39 @@ from rtb.reports_root import (
 
 router = APIRouter()
 
-_SAFE_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
-"""What a path segment may contain.
-
-An ALLOW-list, never a deny-list. A deny-list for traversal has to
-enumerate `..`, `/`, `\\`, URL-encodings of each, and whatever the next
-decoder normalises into them; an allow-list of word characters, dot and
-hyphen admits exactly the identifiers this project mints and nothing
-else.
-
-Matched with `fullmatch`, never `match`: `$` also matches BEFORE a final
-newline, so an anchored `match` admitted a segment ending in `\n` -- a
-character this allow-list plainly means to exclude.
-
-`.` is permitted because a filename needs its extension, so the bare
-segments `.` and `..` would otherwise slip through the class; both are
-rejected explicitly by `_is_safe_segment()` rather than being left for
-gate 3 to catch. `.` in particular is not a traversal but it is not a
-candidate directory either, and letting it through made
-`/reports/./index.html` serve a file the route documents as living one
-directory down.
-"""
-
-
 def _is_safe_segment(segment: str) -> bool:
-    if segment in {".", ".."}:
-        return False
-    return _SAFE_SEGMENT.fullmatch(segment) is not None
+    """What a path segment may contain -- now decided ONCE, in
+    `rtb.reports_root.is_servable_segment`, which this module defers to.
+
+    It used to be decided TWICE, and the two disagreed: this side was ASCII
+    while `RunIdentity.slug` sanitised with `str.isalnum()`, which is
+    Unicode-aware and therefore passed accented letters straight through. So
+    an id like `20260804-eurusd-d1-senal-001` (with the tilde) produced a
+    directory `GET /reports` listed with a clickable URL that this route then
+    refused -- measured, not reasoned. The rule now lives in the leaf both
+    `rtb.api` and `rtb.reporting` already share for the root path and the
+    filename contract, for exactly the reason recorded there: when each
+    parsed the same thing on its own they disagreed within a day.
+
+    An ALLOW-list, never a deny-list. A deny-list for traversal has to
+    enumerate `..`, both slash characters, URL-encodings of each, and
+    whatever the next decoder normalises into them; an allow-list of word
+    characters, dot and hyphen admits exactly the identifiers this project
+    mints and nothing else.
+
+    Matched with `fullmatch`, never `match`: `$` also matches BEFORE a final
+    newline, so an anchored `match` admitted a segment ending in `\n` -- a
+    character this allow-list plainly means to exclude.
+
+    `.` is permitted because a filename needs its extension, so the bare
+    segments `.` and `..` would otherwise slip through the class; both are
+    rejected explicitly by `is_servable_segment()` rather than being left for
+    gate 3 to catch. `.` in particular is not a traversal but it is not a
+    candidate directory either, and letting it through made
+    `/reports/./index.html` serve a file the route documents as living one
+    directory down.
+    """
+    return is_servable_segment(segment)
 
 _REPORT_SUFFIX = ".html"
 _INDEX_NAME = "index.html"

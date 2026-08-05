@@ -71,7 +71,12 @@ from rtb.reporting.html_robustness import (
 )
 from rtb.reporting.index_page import ReportEntry, render_index_page
 from rtb.reporting.integrity import OrphanPolicy, build_integrity_report
-from rtb.reporting.models import BacktestAnalysis, GridSummary, RunIdentity
+from rtb.reporting.models import (
+    BacktestAnalysis,
+    GridSummary,
+    RunIdentity,
+    is_servable_character,
+)
 from rtb.reporting.robustness import MonteCarloView, SensitivityView, WalkForwardView
 from rtb.reporting.trades import (
     build_balance_curve,
@@ -280,8 +285,16 @@ class ReportWriter:
         deliver.
         """
         stage = (identity.stage or suffix).strip().replace(" ", "-") or suffix
+        # THE SAME RULE AS THE DIRECTORY, and it used to be a different
+        # one. `character.isalnum()` is UNICODE-AWARE, so a `--stage`
+        # carrying an accent minted `senal-<stamp>.html` (with the
+        # tilde): a file `GET /reports` lists -- `_listable` filters on
+        # the `.html` suffix alone -- and `get_report` then 404s, because
+        # it gates the NAME with the same ASCII predicate it gates the
+        # slug with. Exactly the listed-then-404 the directory half was
+        # fixed for, surviving in the filename half.
         safe_stage = "".join(
-            character if character.isalnum() or character in "-_" else "-"
+            character if is_servable_character(character) else "-"
             for character in stage
         ).strip("-") or suffix
         stem = f"{safe_stage}-{generated_at.strftime('%Y%m%d-%H%M%S')}"
