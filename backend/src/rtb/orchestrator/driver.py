@@ -1096,6 +1096,12 @@ def _report_identity(
     from rtb.reporting import RunIdentity
 
     return RunIdentity(
+        # THE ONE PLACE THIS IS TRUE. `run_candidate_pipeline()` walks the
+        # campaign state machine, so everything it emits sits behind a
+        # gate; every other emitter in this codebase is hand-driven and
+        # takes the default. The index reads it to tell 65 exploratory
+        # backtests from the one measurement that counted.
+        driven=True,
         symbol=artifacts.symbol,
         period=artifacts.period,
         campaign_id=campaign.campaign_id,

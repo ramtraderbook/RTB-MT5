@@ -77,6 +77,25 @@ class RunIdentity:
     design_id: str | None = None
     code_sha256: str | None = None
     stage: str | None = None
+
+    driven: bool = False
+    """Whether the CAMPAIGN STATE MACHINE emitted this, not a human.
+
+    `rtb.orchestrator.driver._report_identity()` is the only place in
+    this codebase that sets it, and that is the entire guarantee: a
+    report carrying `driven=True` was written by
+    `run_candidate_pipeline()` after a gate ran. Every other construction
+    site -- the MCP adapters, `python -m rtb.reporting`, `rtb.flow`,
+    `rtb.tester.pipeline` -- takes the default.
+
+    It exists because the STAGE NAME cannot answer this. The seven
+    reserved names classify every report already on disk correctly, but
+    a hand-driven run may borrow one (`--stage in-sample` on a loose
+    backtest), and then the name says "pipeline" about a run no gate ever
+    saw. The name rule is retroactive and this is authoritative; the
+    index prefers this and falls back to the name.
+    """
+
     window_from: str | None = None
     window_to: str | None = None
     in_sample_from: str | None = None
