@@ -25,6 +25,7 @@ figure is measured over.
 
 from __future__ import annotations
 
+import os
 import shutil
 import sqlite3
 from pathlib import Path
@@ -337,17 +338,67 @@ class TestTheReportCannotClaimWorkItDidNotDo:
         """`Path.rglob` swallows `scandir`'s OSError, so an unreadable
         folder contributes zero files SILENTLY -- and the affected rows
         would be reported as merely "not found". The walk is explicit for
-        that reason."""
+        that reason.
+
+        A first version of this test made the ROOT return no entries at
+        all, so the walk finished after one iteration and the
+        `PermissionError` branch never ran: both assertions passed for
+        unrelated reasons and deleting the `unreadable.append(...)` line
+        would have stayed green. It now asserts the FIELD.
+        """
         _ingest_without_its_opening(conn)
         root = _jobs_tree(tmp_path, "job-a")
-        with patch("rtb.storage.opening_backfill.os.scandir") as scandir:
-            scandir.side_effect = lambda path: (_ for _ in ()).throw(
-                PermissionError("access denied")
-            ) if str(path) != str(root) else iter(())
+        real_scandir = os.scandir
+
+        def refuse_the_subdirectory(path):
+            if str(path) == str(root):
+                return real_scandir(path)
+            raise PermissionError("access denied")
+
+        with patch(
+            "rtb.storage.opening_backfill.os.scandir",
+            side_effect=refuse_the_subdirectory,
+        ):
             report = backfill_openings(conn, root)
 
+        assert len(report.unreadable_directories) == 1
+        assert "job-a" in report.unreadable_directories[0]
+        assert "access denied" in report.unreadable_directories[0]
         assert report.reports_scanned == 0
         assert not report.clean
+
+    def test_an_unparsable_file_alone_is_enough_to_deny_clean(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """Under the unanimity rule a file this could not read might have
+        been the SECOND match carrying a different deposit -- the one that
+        would have made the row ambiguous and refused the write. So it
+        counts even when every row was written."""
+        _ingest_without_its_opening(conn)
+        root = _jobs_tree(tmp_path, "job-a")
+        (root / "broken").mkdir()
+        (root / "broken" / "report.htm").write_text("not a report", encoding="utf-8")
+
+        report = backfill_openings(conn, root)
+
+        assert report.missing_after == ()  # every row WAS written
+        assert len(report.unparsable) == 1
+        assert not report.clean
+
+    def test_a_symlinked_directory_is_not_descended_into(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """`Path.rglob` takes `recurse_symlinks=False`, and the explicit
+        walk that replaced it must not lose that: following symlinks makes
+        a junction loop spin forever and a symlinked sibling yield the
+        same report twice."""
+        root = _jobs_tree(tmp_path, "job-a")
+        try:
+            os.symlink(root / "job-a", root / "mirror", target_is_directory=True)
+        except OSError:  # pragma: no cover - needs privilege on Windows
+            pytest.skip("this host does not permit creating a directory symlink")
+
+        assert len(find_report_files(root)) == 1
 
     def test_a_root_that_cannot_be_opened_raises(self, tmp_path: Path) -> None:
         """A TYPO MUST NOT LOOK LIKE A CLEAN TREE. Everything below the

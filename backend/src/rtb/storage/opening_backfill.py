@@ -154,12 +154,20 @@ class BackfillReport:
         because there the answer is about the database and not about the
         pass -- `recorded` is empty, so there is no pending work for the
         flag to hide.
+
+        `unparsable` COUNTS, and a first version omitted it while the
+        clause above already promised otherwise. It is not cosmetic under
+        the unanimity rule: a file this could not read might have been a
+        SECOND match carrying a different deposit -- precisely the file
+        that would have made the row ambiguous and refused an
+        irreversible write.
         """
         return not (
             (self.dry_run and self.recorded)
             or self.missing_after
             or self.ambiguous
             or self.unreadable_directories
+            or self.unparsable
         )
 
 
@@ -184,6 +192,11 @@ def find_report_files(root: Path, unreadable: list[str] | None = None) -> list[P
 
     A `root` that is not a readable directory raises, rather than
     returning empty -- a typo'd path must not look like a clean tree.
+
+    Symlinked directories are NOT descended into, which is what
+    `Path.rglob` already did (`recurse_symlinks=False` since 3.13) and
+    which a first version of this walk lost: following them makes a
+    junction loop spin forever and a symlinked sibling double-count.
     """
     collected: list[Path] = []
     pending = [root]
@@ -199,7 +212,16 @@ def find_report_files(root: Path, unreadable: list[str] | None = None) -> list[P
             continue
         for entry in entries:
             try:
-                if entry.is_dir():
+                # `follow_symlinks=False`, matching what `Path.rglob`
+                # already did: since 3.13 it takes `recurse_symlinks=False`
+                # by default, so `**` never descends into a symlinked
+                # directory. A first version of this walk used the
+                # DEFAULT `entry.is_dir()`, which follows -- so a junction
+                # loop under the reports root would spin forever with
+                # `pending` growing without bound, and a symlinked sibling
+                # would yield the same `report.htm` twice. Replacing rglob
+                # must not lose a property rglob had.
+                if entry.is_dir(follow_symlinks=False):
                     pending.append(Path(entry.path))
                 elif entry.name == "report.htm":
                     collected.append(Path(entry.path))

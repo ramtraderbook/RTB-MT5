@@ -576,14 +576,35 @@ three-part write-once rule 021/022 established, rowid arm included.
   `dry_run=True` to look first — the table is write-once and there is no
   undo.
 
-  THE MATCH IS EXACT: `run_hash()` covers the binding, the metrics and
-  the full ordered deal list, so a re-parsed report hashes to the row it
-  produced and to no other. It never pairs by symbol, timeframe or
-  proximity; an unmatched report is reported and skipped. Run on the
-  operator's database: 694 reports scanned, all six backtests matched,
-  zero unparsable — and two of the six gained a materially different
-  stagnation figure, 513.00 → 532.00 days and 1.75 → **209.91**, because
-  the derivation was seeding weeks after the deposit.
+  THE MATCH NAMES THE ROW AND NOT THE FILE, and a first draft of this
+  paragraph claimed otherwise. `run_hash()` covers the binding, the
+  metrics and the full ordered deal list, and `backtests.run_hash` is
+  UNIQUE, so a hash names at most one row; it never pairs by symbol,
+  timeframe or proximity, and an unmatched report is reported and
+  skipped. But the OPENING PAIR IS OUTSIDE THAT HASH —
+  `parse_report()` keeps the leading `type='balance'` row out of
+  `deals` — and `run_hash`'s own docstring says two runs identical on
+  binding, metrics and deals are one identity "even if some other
+  un-captured input (e.g. the tester's date-range window) differed". The
+  deposit stamp IS that window's start.
+
+  Not hypothetical: on the operator's tree THREE OF SIX backtests matched
+  TWO files each. They agreed, which is luck. So a disagreement REFUSES —
+  every matching file is collected, the pair is written only when they
+  are unanimous, and an ambiguous row keeps the arithmetic derivation it
+  already had. Read `ambiguous`, `unreadable_directories` and
+  `unparsable` before trusting a pass: `clean` is False if any is
+  non-empty, and false for a `dry_run` that would have written.
+
+  The residual it CANNOT close: if the only file matching a row is not
+  the one that produced it, nothing here can tell. That is the hash's
+  scope, not a gap in the matching.
+
+  Run on the operator's database: 694 reports scanned, all six matched,
+  zero unparsable, zero ambiguous — and two of the six gained a
+  materially different stagnation figure, 513.00 → 532.00 days and
+  1.75 → **209.91**, because the derivation was seeding weeks after the
+  deposit.
 
 **`NEW.<rowid alias>` is `-1`, not NULL — and that turns a guard into an
 outage** (change `storage-nonpositive-rowid-detection`, module
