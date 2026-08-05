@@ -488,11 +488,25 @@ _WRITE_TOOL = types.Tool(
 _CHECK_TOOL = types.Tool(
     name="check_prior_attempts",
     description=(
-        "ADVISORY anti-repetition: given a StrategyDesign, compute its structural "
-        "fingerprint and return any PRIOR designs with the same structural identity "
-        "and how each ended (drafted / generated / generation-failed, and the minted "
-        "candidate's current research state). Read-only; NEVER blocks or rejects -- a "
-        "match is information, not a veto. NON-TRADE."
+        "CALL THIS BEFORE AUTHORING ANYTHING. Advisory anti-repetition: given a "
+        "StrategyDesign, compute its structural fingerprint and return every PRIOR "
+        "design sharing that structural identity, across ALL campaigns. Two keys: "
+        "`prior_attempts` (how each ended -- drafted / generated / generation-failed, "
+        "plus the minted candidate's current research state) and `family_memory` "
+        "(`prior_trial_count`, `trial_count_for_deflation`, per-attempt rejection "
+        "STAGE, each campaign's declared in-sample window, the parameter axes "
+        "declared for search, which attempts actually reached optimization, and "
+        "`is_saturated`). Axes are RELATIVE -- name, step size, step count, declared "
+        "bounds -- and carry no absolute position: no payload field names a point in "
+        "any prior search space. "
+        "The fingerprint ignores parameter VALUES, so a match means this FAMILY was "
+        "tried, not this exact configuration -- re-tuning the same structure collides "
+        "with its own earlier attempts on purpose. "
+        "COVERAGE ONLY: it reports where the search has already been and NEVER what "
+        "was measured there; no profit, drawdown, or out-of-sample figure can reach "
+        "this payload, so acting on it cannot overfit the next design. "
+        "Read-only; NEVER blocks or rejects -- a match is information, not a veto. "
+        "NON-TRADE."
         + OK_CONTRACT_NOTE
     ),
     inputSchema={

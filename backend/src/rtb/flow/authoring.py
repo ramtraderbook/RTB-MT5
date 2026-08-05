@@ -71,6 +71,7 @@ from rtb.flow.workspace_paths import (
     reject_reserved_windows_device_name,
     reject_symlinked_design_root,
 )
+from rtb.storage.attempt_memory import AttemptMemoryRepository, FamilyMemory, PriorAttempt
 from rtb.storage.db import transaction
 from rtb.storage.strategy_designs import PriorAttemptRecord, StrategyDesignRepository
 
@@ -207,6 +208,76 @@ def _prior_attempt_payload(record: PriorAttemptRecord) -> dict[str, object]:
     }
 
 
+def _declared_axis_payload(attempt: PriorAttempt) -> list[dict[str, object]]:
+    """The DECLARED search shape of one prior attempt's campaign.
+
+    Relative only -- axis name, step size, step count and declared
+    bounds. No absolute position appears, because the column that would
+    supply one (`candidates.params_json`) is rewritten by the
+    optimization gate with the SELECTED cell; `rtb.storage.attempt_
+    memory`'s docstring records that defect in full.
+
+    DECLARED, not necessarily executed: the campaign pins its axes
+    before any candidate drives, so read this together with the
+    attempt's own `reached_optimization`."""
+    return [
+        {
+            "name": axis.name,
+            "step": axis.step,
+            "n_steps": axis.n_steps,
+            "declared_min": axis.declared_min,
+            "declared_max": axis.declared_max,
+        }
+        for axis in attempt.declared_axes
+    ]
+
+
+def _family_memory_payload(memory: FamilyMemory) -> dict[str, object]:
+    """The full attempt memory for one structural family, JSON-shaped.
+
+    ADDITIVE alongside `prior_attempts`, never a replacement for it:
+    that key is the Slice-5 contract every existing caller already
+    parses, and rewriting it in place would break them for no gain.
+    This key carries what `prior_attempts` cannot -- the trial count
+    that feeds the multiple-testing correction, the stage each rejection
+    happened at, and the grid coverage already spent.
+
+    `trial_count_for_deflation` is spelled out rather than left as
+    arithmetic on `prior_trial_count`, because the off-by-one is silent
+    and always flatters the run being assessed (see
+    `FamilyMemory.deflation_trial_count`)."""
+    return {
+        "prior_trial_count": memory.prior_trial_count,
+        "trial_count_for_deflation": memory.deflation_trial_count,
+        "approved_count": memory.approved_count,
+        "rejected_count": memory.rejected_count,
+        "generation_failed_count": memory.generation_failed_count,
+        "unfinished_count": memory.unfinished_count,
+        "is_saturated": memory.is_saturated,
+        "declared_axis_names": list(memory.declared_axis_names),
+        "swept_axis_names": list(memory.swept_axis_names),
+        "attempts": [
+            {
+                "design_id": attempt.design_id,
+                "campaign_id": attempt.campaign_id,
+                "campaign_train_start_utc": attempt.campaign_train_start_utc,
+                "campaign_train_end_utc": attempt.campaign_train_end_utc,
+                "generation_outcome": attempt.generation_outcome,
+                "failure_stage": attempt.failure_stage,
+                "candidate_id": attempt.candidate_id,
+                "candidate_state": attempt.candidate_state,
+                "rejected_from_state": attempt.rejected_from_state,
+                "rejected_at_stage": attempt.rejected_at_stage,
+                "reached_optimization": attempt.reached_optimization,
+                "declared_grid_points": attempt.declared_grid_points,
+                "recorded_at": attempt.recorded_at,
+                "declared_axes": _declared_axis_payload(attempt),
+            }
+            for attempt in memory.attempts
+        ],
+    }
+
+
 def register_strategy_design(
     workspace: AuthoringWorkspace,
     *,
@@ -289,8 +360,19 @@ def register_strategy_design(
        is for a genuine TOCTOU/race between the precheck and the draft
        insert.)
 
+    Change `strategy-attempt-memory` adds ONE key, `family_memory`
+    (`rtb.storage.attempt_memory`), read at the same pre-draft point and
+    for the same self-exclusion reason. It carries what `prior_attempts`
+    structurally cannot: the trial count that feeds
+    `rtb.analytics.sharpe.deflated_sharpe_ratio()`, the stage each prior
+    rejection happened at, and the parameter windows already swept.
+    COVERAGE only -- it names where the search has been, never what it
+    measured there, and the tables holding measurements are absent from
+    that module's queries by construction.
+
     Returns `{"design_id", "workspace_dir", "status": "DRAFTED",
-    "prior_attempts": [...]}` -- `prior_attempts` is `[]` when no prior
+    "prior_attempts": [...], "family_memory": {...}}` --
+    `prior_attempts` is `[]` when no prior
     same-fingerprint design exists; registration proceeds regardless of
     its contents (advisory, never blocks).
 
@@ -329,6 +411,11 @@ def register_strategy_design(
     )
 
     prior_attempts = StrategyDesignRepository(workspace.conn).prior_attempts_for(fingerprint)
+    # Read BEFORE the draft below, for the same self-exclusion-by-ordering
+    # reason `prior_attempts_for()` is read here: querying first means the
+    # design being registered can never count itself as its own prior
+    # attempt, and the trial count stays the count of what came BEFORE.
+    family_memory = AttemptMemoryRepository(workspace.conn).family_memory(fingerprint)
 
     try:
         StrategyDesignRepository(workspace.conn).draft(
@@ -354,6 +441,7 @@ def register_strategy_design(
         "workspace_dir": str(project_dir),
         "status": "DRAFTED",
         "prior_attempts": [_prior_attempt_payload(record) for record in prior_attempts],
+        "family_memory": _family_memory_payload(family_memory),
     }
 
 
@@ -376,13 +464,21 @@ def check_prior_attempts(
     `register_strategy_design()`, this writes nothing, so it takes no
     `created_at_utc`.
 
-    Returns `{"fingerprint": "<64-char hex>", "prior_attempts": [...]}`."""
+    Returns `{"fingerprint": "<64-char hex>", "prior_attempts": [...],
+    "family_memory": {...}}`. `family_memory` is change
+    `strategy-attempt-memory`'s addition and is what makes this tool
+    worth calling BEFORE authoring rather than after: it reports how many
+    times this structural family has been tried, how those attempts
+    ended, and which parameter windows their campaigns already swept --
+    coverage, never the measurements taken there."""
     strategy_design = StrategyDesign.model_validate(design)
     fingerprint = strategy_fingerprint(strategy_design)
     prior_attempts = StrategyDesignRepository(workspace.conn).prior_attempts_for(fingerprint)
+    family_memory = AttemptMemoryRepository(workspace.conn).family_memory(fingerprint)
     return {
         "fingerprint": fingerprint,
         "prior_attempts": [_prior_attempt_payload(record) for record in prior_attempts],
+        "family_memory": _family_memory_payload(family_memory),
     }
 
 

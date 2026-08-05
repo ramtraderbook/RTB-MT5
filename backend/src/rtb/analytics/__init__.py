@@ -49,6 +49,14 @@ from rtb.analytics.performance import (
     return_to_max_drawdown,
     summarize_performance,
 )
+from rtb.analytics.sharpe import (
+    SharpeAssessment,
+    deflated_sharpe_ratio,
+    expected_maximum_sharpe,
+    probabilistic_sharpe_ratio,
+    sample_moments,
+    sharpe_ratio,
+)
 
 __all__ = [
     "AnalyticsError",
@@ -59,12 +67,18 @@ __all__ = [
     "NoActiveBaselineError",
     "PairingResult",
     "PerformanceSummary",
+    "SharpeAssessment",
     "Trade",
     "compare_run_to_active_baseline",
     "compare_to_baseline",
     "compute_deal_analytics",
+    "deflated_sharpe_ratio",
+    "expected_maximum_sharpe",
     "max_stagnation_days",
     "pair_deals",
+    "probabilistic_sharpe_ratio",
     "return_to_max_drawdown",
+    "sample_moments",
+    "sharpe_ratio",
     "summarize_performance",
 ]
