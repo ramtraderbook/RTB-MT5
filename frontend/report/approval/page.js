@@ -1,0 +1,228 @@
+/* The approved-for-demo summary.
+ *
+ * The one page an operator reads before putting an EA on a demo account,
+ * so its whole job is to make the two things that matter impossible to
+ * miss: what the strategy did OUT OF SAMPLE, and how much room each
+ * robustness gate cleared by.
+ *
+ * It declares no winner and it does not re-judge anything. Every verdict
+ * on it was recorded by the gate that owns it; this page states them
+ * together and shows the margin behind each. */
+
+(function () {
+  "use strict";
+
+  var D = JSON.parse(document.getElementById("report-data").textContent);
+  var F = RTBFormat;
+  var C = RTBCharts;
+  var K = RTBCriteria;
+
+  F.applyCopy(D.copy);
+
+  var M = D.identity;
+
+  function text(id, value) {
+    var node = document.getElementById(id);
+    if (node) node.textContent = value;
+  }
+
+  /* ---------------- identity ---------------- */
+
+  (function () {
+    text("page-title", F.label("ap_title"));
+    text("page-eyebrow", F.label("ap_eyebrow"));
+    text("page-deck", F.label("ap_deck"));
+
+    var host = document.getElementById("idstrip");
+    [
+      ["id_symbol", M.symbol],
+      ["id_period", M.period],
+      ["id_campaign", M.campaign_id],
+      ["id_candidate", M.candidate_id],
+      ["ap_id_approved", D.approved_at],
+      ["ap_id_code", D.code_sha256 ? D.code_sha256.slice(0, 12) : null]
+    ].forEach(function (pair) {
+      if (pair[1] === null || pair[1] === undefined || pair[1] === "") return;
+      var cell = F.html("div", null, host);
+      cell.textContent = F.label(pair[0]) + ": ";
+      F.html("b", null, cell).textContent = String(pair[1]);
+    });
+    text("f-generated", D.generated_at);
+    text("f-candidate", M.candidate_id || F.DASH);
+  })();
+
+  /* ---------------- the headline ---------------- */
+
+  (function () {
+    var oos = D.out_of_sample && D.out_of_sample.metrics;
+    var clean = D.gates_available > 0 && D.gates_passed === D.gates_available;
+
+    /* THE TONE FOLLOWS THE GATES, NOT THE PROFIT. A candidate reaches
+     * this page only by passing every gate, so `warn` here means a gate
+     * could not be READ back — which is a statement about the evidence,
+     * not about the strategy. */
+    document.getElementById("outcome").className =
+      "panel verdict " + (clean ? "good" : "warn");
+    document.getElementById("outcome-dot").className = "dot " + (clean ? "g" : "w");
+    text("outcome-flag", F.label("ap_flag"));
+    text("outcome-headline", F.label(clean ? "ap_headline" : "ap_headline_partial"));
+    text(
+      "outcome-body",
+      F.label("ap_body")
+        .replace("{passed}", String(D.gates_passed))
+        .replace("{available}", String(D.gates_available))
+    );
+
+    F.kpis(document.getElementById("kpis"), [
+      [F.label("ap_m_oos_net"), oos ? F.sgn(oos.net_profit) : F.DASH,
+        F.label("ap_m_oos_net_sub"), oos ? F.tone(oos.net_profit) : ""],
+      [F.label("ap_m_oos_pf"), oos ? F.nf(oos.profit_factor) : F.DASH,
+        F.label("ap_m_oos_pf_sub"), ""],
+      [F.label("ap_m_oos_rr"), oos ? F.nf(oos.return_to_max_drawdown) : F.DASH,
+        F.label("ap_m_oos_rr_sub"), ""],
+      [F.label("ap_m_oos_trades"), oos ? String(oos.trade_count) : F.DASH,
+        F.label("ap_m_oos_trades_sub"), ""],
+      [F.label("ap_m_gates"), D.gates_passed + "/" + D.gates_available,
+        F.label("ap_m_gates_sub"), ""],
+      [F.label("ap_m_window"),
+        M.out_of_sample_from ? F.isoDate(M.out_of_sample_from) : F.DASH,
+        F.label("ap_m_window_sub"), ""]
+    ], 6);
+  })();
+
+  /* ---------------- the curve across both windows ---------------- */
+
+  (function () {
+    var series = [];
+    ["in_sample", "out_of_sample"].forEach(function (key) {
+      var window_ = D[key];
+      if (!window_ || !window_.points.length) return;
+      series.push({
+        name: F.label(key === "in_sample" ? "ap_series_is" : "ap_series_oos"),
+        points: window_.points.map(function (point) {
+          return { t: point[0], v: point[1] };
+        })
+      });
+    });
+
+    if (!series.length) {
+      var absent = document.getElementById("curve-absent");
+      absent.hidden = false;
+      absent.textContent = F.label("ap_curve_absent");
+      return;
+    }
+
+    /* THE MISSING HALF IS NAMED, never silently omitted. A curve drawn
+     * from the out-of-sample alone looks exactly like a complete one,
+     * and the reader has no way to tell which they are looking at. */
+    if (!D.in_sample && D.in_sample_absent_reason) {
+      var note = document.getElementById("curve-absent");
+      note.hidden = false;
+      note.textContent = F.label("ap_is_absent_" + D.in_sample_absent_reason);
+    }
+
+    C.multiSeries("c-curve", series, { yLabel: F.label("ap_axis_balance") });
+  })();
+
+  /* ---------------- the two windows, side by side ---------------- */
+
+  (function () {
+    var windows = [];
+    if (D.in_sample) windows.push(["ap_series_is", D.in_sample.metrics]);
+    if (D.out_of_sample) windows.push(["ap_series_oos", D.out_of_sample.metrics]);
+
+    var columns = [{ label: F.label("ap_col_metric"), left: true }];
+    windows.forEach(function (entry) {
+      columns.push({ label: F.label(entry[0]) });
+    });
+
+    F.table(
+      document.getElementById("tbl-metrics"),
+      columns,
+      D.metric_fields.map(function (field) {
+        var cells = [{ text: F.label("ap_f_" + field), className: "l" }];
+        windows.forEach(function (entry) {
+          var metrics = entry[1];
+          var value = metrics ? metrics[field] : null;
+          cells.push({ text: F.nf(value, digitsFor(field)) });
+        });
+        return { cells: cells };
+      })
+    );
+  })();
+
+  /* Counts are whole; everything else keeps two places. Spelled out
+   * rather than inferred from the value, because a trade count that
+   * happens to be 2.0 is still a count. */
+  function digitsFor(field) {
+    return field === "trade_count" || field === "deal_count" ? 0 : 2;
+  }
+
+  /* ---------------- what the optimization searched ---------------- */
+
+  (function () {
+    var opt = D.optimization;
+    if (!opt.available) {
+      var absent = document.getElementById("opt-absent");
+      absent.hidden = false;
+      absent.textContent = F.label("ap_opt_absent");
+      return;
+    }
+
+    /* THE MEDIAN AND THE COUNT BESIDE THE WINNER. A best point is a
+     * maximum over N draws and rises with N alone; the grid page already
+     * states this pair, and a summary that showed only the winner would
+     * be the one surface in this program that does not. */
+    F.kpis(document.getElementById("opt-kpis"), [
+      [F.label("ap_m_points"), String(opt.point_count),
+        F.label("ap_m_points_sub"), ""],
+      [F.label("ap_m_profitable"), String(opt.profitable_count),
+        F.label("ap_m_profitable_sub"), ""],
+      [F.label("ap_m_best"), F.nf(opt.best_score, 4),
+        F.label("ap_m_best_sub"), ""],
+      [F.label("ap_m_median"), F.nf(opt.median_score, 4),
+        F.label("ap_m_median_sub"), ""]
+    ], 4);
+
+    var params = Object.keys(opt.selected_params || {}).sort();
+    F.table(
+      document.getElementById("tbl-params"),
+      [
+        { label: F.label("ap_col_param"), left: true },
+        { label: F.label("ap_col_value"), left: true }
+      ],
+      params.map(function (name) {
+        return {
+          cells: [
+            { text: name, className: "l" },
+            { text: String(opt.selected_params[name]), className: "l" }
+          ]
+        };
+      })
+    );
+  })();
+
+  /* ---------------- each gate, with its margins ---------------- */
+
+  (function () {
+    var host = document.getElementById("gates");
+    D.gates.forEach(function (gate) {
+      var head = F.html("div", "blockhead", host);
+      F.html("h3", null, head).textContent = F.label("ap_gate_" + gate.key);
+
+      if (!gate.available) {
+        F.html("p", "note tight", head).textContent = F.label("ap_gate_unavailable");
+        return;
+      }
+
+      var sub = F.html("p", "note tight", head);
+      var tally = K.tally(gate.criteria);
+      sub.textContent = F.label(gate.passed ? "ap_gate_passed" : "ap_gate_failed")
+        .replace("{passed}", String(tally.passed))
+        .replace("{judged}", String(tally.judged));
+
+      var scroll = F.html("div", "scroll nocap", host);
+      K.table(F.html("table", null, scroll), gate.criteria);
+    });
+  })();
+})();

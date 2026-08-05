@@ -1179,6 +1179,125 @@ COPY: dict[str, object] = {
     "crumb_backtest": "Backtest",
     "crumb_grid": "Estructura de backtests",
     "crumb_comparison": "Comparación",
+    # ---- approved for demo ---------------------------------------------------
+    "crumb_approval": "Aprobada para demo",
+    "ap_eyebrow": "APPROVED_FOR_DEMO · System A · RTB-MT5",
+    "ap_title": "Estrategia aprobada para demo",
+    "ap_deck": (
+        "El expediente completo de un candidato que pasó todo el flujo, en una "
+        "página. Están juntas las dos cosas sobre las que se decide poner una EA "
+        "en demo: qué hizo FUERA DE MUESTRA, y con cuánto margen despejó cada "
+        "gate de robustez. Esta página no emite ningún veredicto propio ni "
+        "vuelve a juzgar nada — cada uno lo emitió el gate que lo posee, y acá "
+        "se muestran juntos con la aritmética detrás."
+    ),
+    "ap_flag": "Aprobada para demo",
+    "ap_headline": "pasó las tres etapas de robustez",
+    "ap_headline_partial": "aprobada, pero no todo su expediente se pudo releer",
+    # {passed} {available}
+    "ap_body": (
+        "{passed} de {available} etapas de robustez se pudieron reconstruir desde "
+        "las filas persistidas y coinciden con el veredicto que el gate grabó. Una "
+        "etapa que no se puede releer NO invalida la aprobación: la aprobación la "
+        "decidió el gate en su momento, esto es el expediente."
+    ),
+    "ap_id_approved": "Aprobada el",
+    "ap_id_code": "SHA del código",
+    "ap_m_oos_net": "Neto out-of-sample",
+    "ap_m_oos_net_sub": "sobre la ventana reservada",
+    "ap_m_oos_pf": "Factor de ganancia OOS",
+    "ap_m_oos_pf_sub": "bruto ganado / bruto perdido",
+    "ap_m_oos_rr": "RR/DD out-of-sample",
+    "ap_m_oos_rr_sub": "retorno sobre drawdown máximo",
+    "ap_m_oos_trades": "Operaciones OOS",
+    "ap_m_oos_trades_sub": "cerradas, no deals",
+    "ap_m_gates": "Gates releídos",
+    "ap_m_gates_sub": "coinciden con lo grabado",
+    "ap_m_window": "OOS desde",
+    "ap_m_window_sub": "la ventana que nunca se miró antes",
+    "sec_ap_curve": "El balance a lo largo de todo el historial",
+    "sec_ap_curve_note": (
+        "Las dos ventanas en UNA escala, para que el salto entre ellas se vea. Es "
+        "el BALANCE, no la equity: es el único nivel corriente que llevan los "
+        "deals persistidos, así que una estrategia que aguanta una posición "
+        "perdedora abierta muestra acá MENOS drawdown del que su equity real "
+        "justificaría."
+    ),
+    "ap_series_is": "In-sample",
+    "ap_series_oos": "Out-of-sample",
+    "ap_axis_balance": "Balance",
+    "ap_curve_absent": "No hay deals persistidos para dibujar ninguna de las dos ventanas.",
+    "ap_is_absent_schema_predates_025": (
+        "Falta la mitad IN-SAMPLE: esta base de datos es anterior a la migración "
+        "025, que es la que empezó a registrar qué backtest fue el in-sample de "
+        "cada candidato. No es que no exista — es que no se puede saber cuál era. "
+        "Lo que ves es sólo out-of-sample."
+    ),
+    "ap_is_absent_not_recorded": (
+        "Falta la mitad IN-SAMPLE: este candidato no tiene fila en "
+        "candidate_backtests, así que su corrida in-sample no es atribuible. Lo "
+        "que ves es sólo out-of-sample."
+    ),
+    "ap_is_absent_no_deals": (
+        "Falta la mitad IN-SAMPLE: la fila apunta a un backtest cuyos deals ya no "
+        "están. Lo que ves es sólo out-of-sample."
+    ),
+    "sec_ap_metrics": "Las dos ventanas, lado a lado",
+    "sec_ap_metrics_note": (
+        "La comparación que decide. Un in-sample bueno con un out-of-sample flojo "
+        "es la firma de un ajuste al ruido, y la única forma de verlo es esta "
+        "columna contra la otra. Para las diecinueve métricas completas está el "
+        "informe propio de cada ventana."
+    ),
+    "ap_col_metric": "Métrica",
+    "ap_f_net_profit": "Neto",
+    "ap_f_profit_factor": "Factor de ganancia",
+    "ap_f_return_to_max_drawdown": "Retorno / drawdown máximo",
+    "ap_f_trade_count": "Operaciones",
+    "ap_f_deal_count": "Deals",
+    "ap_f_max_drawdown": "Drawdown máximo",
+    "ap_f_max_drawdown_percent": "Drawdown máximo %",
+    "ap_f_max_stagnation_days": "Estancamiento (días)",
+    "ap_f_expected_payoff": "Expectativa por operación",
+    "ap_f_win_rate_percent": "Tasa de acierto %",
+    "ap_f_average_win": "Ganancia media",
+    "ap_f_average_loss": "Pérdida media",
+    "ap_f_final_balance": "Balance final",
+    "sec_ap_optimization": "Qué buscó la optimización",
+    "sec_ap_optimization_note": (
+        "El punto elegido es el que avanzó a todas las etapas siguientes. El "
+        "MEDIANO y el conteo van al lado del mejor a propósito: un mejor-de-N es "
+        "un máximo sobre N tiradas y sube con la cantidad de intentos, así que el "
+        "mejor solo no distingue una estrategia de una búsqueda larga."
+    ),
+    "ap_opt_absent": "Este candidato no tiene una pasada de optimización aprobada registrada.",
+    "ap_m_points": "Puntos medidos",
+    "ap_m_points_sub": "la grilla completa",
+    "ap_m_profitable": "En positivo",
+    "ap_m_profitable_sub": "puntos con neto > 0",
+    "ap_m_best": "Mejor puntaje",
+    "ap_m_best_sub": "el punto elegido",
+    "ap_m_median": "Puntaje mediano",
+    "ap_m_median_sub": "cómo es el vecindario",
+    "ap_col_param": "Parámetro",
+    "ap_col_value": "Valor elegido",
+    "sec_ap_gates": "Por qué pasó cada etapa de robustez",
+    "sec_ap_gates_note": (
+        "Cada criterio con su medición, el umbral que la campaña declaró y el "
+        "MARGEN. Reconstruido desde las filas persistidas a través del mismo "
+        "camino que las páginas de cada etapa, que se niega a dibujar una fila "
+        "que discrepe del veredicto grabado."
+    ),
+    "ap_gate_walk-forward": "Walk-forward",
+    "ap_gate_sensitivity": "Sensibilidad",
+    "ap_gate_monte-carlo": "Monte Carlo",
+    "ap_gate_unavailable": (
+        "No se pudo releer esta etapa desde las filas persistidas. La aprobación "
+        "no depende de esto: la decidió el gate cuando corrió."
+    ),
+    # {passed} {judged}
+    "ap_gate_passed": "cumple · {passed} de {judged} criterios que el gate evalúa",
+    "ap_gate_failed": "no cumple · {passed} de {judged}",
     "crumb_walk_forward": "Walk-forward",
     "crumb_sensitivity": "Sensibilidad",
     "crumb_monte_carlo": "Monte Carlo",
