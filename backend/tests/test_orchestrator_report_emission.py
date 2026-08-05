@@ -111,6 +111,14 @@ point cloud, which is the wrong reading for a fold set ordered in TIME
 and for a sweep measured by DISTANCE FROM THE CENTRE. Emitting both would
 have put two rows on the index for one measurement."""
 
+_APPROVAL_REPORT_STAGE = "approved-for-demo"
+"""The TERMINAL page: the operator's whole expediente, written the moment
+a candidate reaches `APPROVED_FOR_DEMO`.
+
+Its own constant rather than a fourth entry in the robustness tuple,
+because it is not a measurement -- it summarises the seven that are, and
+it is emitted after the freeze rather than before a gate."""
+
 _ROBUSTNESS_REPORT_STAGES = ("walk-forward", "sensitivity", "monte-carlo")
 """Every stage emitting a dedicated robustness page -- the
 `_emit_robustness_page()` call sites, in driver order.
@@ -350,6 +358,7 @@ class TappedReportWriter:
         self.backtest_identities: list[object] = []
         self.grid_identities: list[object] = []
         self.robustness_identities: list[object] = []
+        self.approval_identities: list[object] = []
 
     def emit_backtest(self, report, identity, **kwargs):
         self.backtest_identities.append(identity)
@@ -379,6 +388,10 @@ class TappedReportWriter:
     def emit_monte_carlo(self, view):
         self.robustness_identities.append(view.identity)
         return self._writer.emit_monte_carlo(view)
+
+    def emit_approval(self, view):
+        self.approval_identities.append(view.identity)
+        return self._writer.emit_approval(view)
 
 
 def _pages_for(root: Path, *, slug: str, stage: str) -> list[Path]:
@@ -466,12 +479,21 @@ class TestEveryReportingStageWritesItsReport:
         assert [
             identity.stage for identity in sink.robustness_identities
         ] == list(_ROBUSTNESS_REPORT_STAGES)
+        # ... and the approval wrote the expediente, exactly once. This is
+        # the LAST thing the pipeline does, so a failure here is a drive
+        # that reported APPROVED and left the operator nothing to read.
+        assert [
+            identity.stage for identity in sink.approval_identities
+        ] == [_APPROVAL_REPORT_STAGE]
 
         # The identity is built from the REAL persisted rows. These four
         # fields are the ones the defect read off attributes that do not
         # exist; every emission carries them, backtest and grid alike.
         for identity in (
-            sink.backtest_identities + sink.grid_identities + sink.robustness_identities
+            sink.backtest_identities
+            + sink.grid_identities
+            + sink.robustness_identities
+            + sink.approval_identities
         ):
             assert identity.campaign_id == "camp_report_emission"
             assert identity.candidate_id == "cand_report_emission"
@@ -486,7 +508,10 @@ class TestEveryReportingStageWritesItsReport:
         # slug. This is the half a recording double cannot give: the
         # emission was not merely attempted, it rendered and was written.
         for stage in (
-            _BACKTEST_REPORT_STAGES + _GRID_REPORT_STAGES + _ROBUSTNESS_REPORT_STAGES
+            _BACKTEST_REPORT_STAGES
+            + _GRID_REPORT_STAGES
+            + _ROBUSTNESS_REPORT_STAGES
+            + (_APPROVAL_REPORT_STAGE,)
         ):
             pages = _pages_for(reports_root, slug="cand_report_emission", stage=stage)
             assert len(pages) == 1, f"no page written for stage {stage!r}"

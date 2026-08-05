@@ -54,7 +54,8 @@
     "out-of-sample",
     "walk-forward",
     "sensitivity",
-    "monte-carlo"
+    "monte-carlo",
+    "approved-for-demo"
   ];
 
   var METRIC_COLUMNS = [
