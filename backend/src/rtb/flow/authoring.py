@@ -246,7 +246,19 @@ def _family_memory_payload(memory: FamilyMemory) -> dict[str, object]:
     `trial_count_for_deflation` is spelled out rather than left as
     arithmetic on `prior_trial_count`, because the off-by-one is silent
     and always flatters the run being assessed (see
-    `FamilyMemory.deflation_trial_count`)."""
+    `FamilyMemory.deflation_trial_count`).
+
+    ONE FIELD APPEARS TWICE IN THIS RESPONSE WITH TWO SPELLINGS, and it
+    is deliberate rather than an oversight. `prior_attempts[i].
+    failure_stage` is the raw column, because that list is the frozen
+    Slice-5 contract and rewriting it would break every existing
+    consumer. `family_memory.attempts[i].failure_stage` is allow-listed
+    and normalised, because this key is new and a free-text field beside
+    a classified one is the gap a future writer walks through. A stored
+    `" SMOKE "` therefore reads as `" SMOKE "` in the first and `smoke`
+    in the second; free text reads verbatim in the first and `null` in
+    the second. Prefer the `family_memory` copy. The column has no
+    production writer today, so nothing is choosing between them yet."""
     return {
         "prior_trial_count": memory.prior_trial_count,
         "trial_count_for_deflation": memory.deflation_trial_count,

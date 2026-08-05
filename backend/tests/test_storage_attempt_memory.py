@@ -641,7 +641,39 @@ class TestTheUnvalidatedColumnsAreClassified:
     yet -- which makes an allow-list cheap now and awkward once one
     exists."""
 
-    def test_a_free_text_from_state_is_dropped(self, conn: sqlite3.Connection) -> None:
+    def test_an_attempt_parked_past_the_holdout_look_did_spend(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """The population `measured_count` exists for, finally pinned.
+
+        `OUT_OF_SAMPLE_PASSED` is the state CLAUDE.md and the MCP tool
+        description both cite as the reason the terminal-count pair was
+        rejected as a predicate: it has spent the campaign's write-once
+        holdout look and is in neither `approved_count` nor
+        `rejected_count`. Nothing in the suite built it until now."""
+        campaign = _campaign(conn, "20260805-eurusd-d1-macd-001")
+        candidate = _candidate(conn, campaign, "cand-001", {"a": 1.0})
+        _design(conn, campaign, "design-a", FINGERPRINT)
+        _mint(conn, "design-a", candidate)
+        _optimize(conn, candidate, {"a": 3.0})
+        conn.execute(
+            "INSERT INTO oos_results (campaign_id, candidate_id, passed, metrics_json, "
+            " recorded_at_utc) VALUES (?, ?, 1, '{}', '2026-08-05T05:00:00Z')",
+            (campaign, candidate),
+        )
+        conn.execute(
+            "UPDATE candidates SET state='OUT_OF_SAMPLE_PASSED' WHERE id=?", (candidate,)
+        )
+        conn.commit()
+
+        memory = AttemptMemoryRepository(conn).family_memory(FINGERPRINT)
+        assert memory.approved_count == 0 and memory.rejected_count == 0
+        assert memory.measured_count == 1
+        assert memory.attempts[0].spent_measurement is True
+
+    def test_a_pre_optimization_stage_leaves_the_sweep_unknown(
+        self, conn: sqlite3.Connection
+    ) -> None:
         campaign = _campaign(conn, "20260805-eurusd-d1-macd-001")
         candidate = _candidate(conn, campaign, "cand-001", {"a": 1.0})
         _design(conn, campaign, "design-a", FINGERPRINT)
@@ -786,11 +818,18 @@ class TestMeasuredCount:
         assert memory.prior_trial_count == 1
         assert memory.measured_count == 0
 
-    def test_a_non_terminal_attempt_past_oos_did_spend(
+    def test_a_non_terminal_attempt_past_optimization_did_spend(
         self, conn: sqlite3.Connection
     ) -> None:
-        """`approved_count + rejected_count` are both zero here, and this
-        attempt already spent the campaign's write-once holdout look."""
+        """`approved_count + rejected_count` are both zero here while the
+        attempt has measured a full in-sample grid.
+
+        NAMED FOR WHAT THE FIXTURE BUILDS. An earlier version called this
+        'past oos' and claimed the attempt 'already spent the campaign's
+        write-once holdout look', which `_optimize()` does not do -- it
+        stops at `OPTIMIZED`, one state before the look is dispatched.
+        The sibling test below covers the state the stop rule actually
+        exists for."""
         campaign = _campaign(conn, "20260805-eurusd-d1-macd-001")
         candidate = _candidate(conn, campaign, "cand-001", {"a": 1.0})
         _design(conn, campaign, "design-a", FINGERPRINT)

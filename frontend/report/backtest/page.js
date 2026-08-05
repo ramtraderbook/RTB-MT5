@@ -682,7 +682,7 @@
      * looked worse than one whose search was never counted. `info` is
      * the neutral tier this stylesheet already keeps for a statement
      * about the EVIDENCE rather than a warning about the strategy. */
-    if (S.verdict === "clears" && !S.confident) V = ["info", ""];
+    if (S.verdict === "clears" && !S.confident) V = ["info", "i"];
     verdict.className = ("verdict " + V[0]).trim();
     dot.className = ("dot " + V[1]).trim();
     text("sc-flag", F.label("sc_flag_" + S.verdict));

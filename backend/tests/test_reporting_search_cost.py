@@ -188,6 +188,25 @@ class TestTheTerminalBlock:
         assert confident.confident is True
         assert "[ok]" in NEWLINE.join(_search_cost_lines(confident))
 
+    def test_a_near_miss_is_marked_apart_from_a_finding(self) -> None:
+        """THREE markers, matching the page's three tiers. A run that
+        cleared the selection bar without reaching the conventional
+        confidence is a near miss; printing `[!]` for it made it read
+        exactly like a search nobody counted, while the page was already
+        separating the two."""
+        from rtb.reporting.cli import _search_cost_lines
+
+        near_miss = search_cost_of_net_results(
+            [1.0, -0.5, 1.5, -0.8, 1.2, -0.6, 0.9, -0.4], trial_count=2
+        )
+        assert near_miss.verdict is SearchCostVerdict.CLEARS
+        assert near_miss.confident is False
+        near_miss_text = NEWLINE.join(_search_cost_lines(near_miss))
+        assert "[.]" in near_miss_text
+        assert "[!]" not in near_miss_text
+        # A real finding against the strategy keeps the warning marker.
+        assert "[!]" in self._text(5)
+
     def test_the_threshold_is_the_documented_convention(self) -> None:
         assert CONVENTIONAL_CONFIDENCE == 0.95
 

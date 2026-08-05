@@ -354,13 +354,19 @@ _POST_OPTIMIZATION_STAGE_TOKENS = frozenset(
 )
 """Rejection stages a candidate can only reach once its grid has run.
 
-`optimization` is the one that matters most -- that rejection leaves
-from `BACKTESTED`, so the state cannot answer -- but the other six are
-reachable ONLY from post-optimization states, and keying on
-`optimization` alone made `reached_optimization` answer `None` for a
-Monte Carlo rejection whose `from_state` was missing or was dropped by
-`_classify_state()`. That is the under-count direction on the stop
-predicate, for the most-driven population this memory holds."""
+`optimization` is the one that DOES work today: that rejection leaves
+from `BACKTESTED`, so the state genuinely cannot answer and the stage
+must.
+
+THE OTHER SIX ARE DEFENCE IN DEPTH, and an earlier version of this
+docstring oversold them as closing a live under-count. They cannot,
+against production data: `rejected_from_state` and the rejection reason
+are read from the SAME subquery row, so a missing row nulls both and the
+stage rescues nothing, and a non-enum `from_state` has no production
+writer (see `_CANDIDATE_STATES`). They are kept because each is
+reachable only from a post-grid state, so consulting them can never be
+WRONG, and because `_classify_state()` is exactly the kind of filter
+that turns a future unrecognised value into a lost answer."""
 
 _MEASURED_STATES = frozenset({"BACKTESTED"}) | _POST_OPTIMIZATION_STATES
 """States reachable only once a real in-sample backtest has run.
@@ -494,13 +500,15 @@ class PriorAttempt:
         just as expensive: the operator is told nothing was swept and
         re-spends a full cross-product grid of real terminal backtests.
 
-        `None`, never `False`, whenever the question cannot be answered:
-        no candidate was ever minted; the attempt is `CANDIDATE_REJECTED`
-        with no surviving transition row to say where from; or it sits at
-        `BACKTESTED`, where a grid may have run and left no trace (see
-        the branch below). `False` is a positive claim that no sweep
-        happened, and this module does not make positive claims it
-        cannot support."""
+        `None`, never `False`, whenever the question cannot be answered
+        AND no recorded pass settles it: no candidate was ever minted;
+        the attempt is `CANDIDATE_REJECTED` with no usable transition row
+        to say where from; or it sits at `BACKTESTED`, where a grid may
+        have run and left no trace (see the branch below). The
+        qualification matters -- `optimization_passes > 0` is checked
+        before the last two, so either can return `True` instead. `False`
+        is a positive claim that no sweep happened, and this module does
+        not make positive claims it cannot support."""
         if self.candidate_state is None:
             return None
         if self.candidate_state == "CANDIDATE_REJECTED":

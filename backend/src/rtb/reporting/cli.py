@@ -638,7 +638,19 @@ def _search_cost_lines(report: SearchCostReport) -> list[str]:
     # the bar -- clearing it is exactly `deflated > 0.5`, a coin flip.
     # `CLEARS` below the threshold still gets its own headline; what it
     # does not get is an affirmative mark.
-    marker = "[ok]" if report.confident else "[!]"
+    # THREE markers, not two, so the terminal ranks these states the way
+    # the page does. `[ok]` is the affirmative; `[!]` is a finding against
+    # the strategy or against the evidence; `[.]` is the near miss -- a
+    # run that DID clear the selection bar without reaching the
+    # conventional confidence. Collapsing that into `[!]` made a measured
+    # near-miss read exactly like a search nobody counted, while the page
+    # was already separating them (neutral tier vs amber).
+    if report.confident:
+        marker = "[ok]"
+    elif report.verdict is SearchCostVerdict.CLEARS:
+        marker = "[.]"
+    else:
+        marker = "[!]"
     lines.append(f"  {marker} {_label(f'sc_{report.verdict.value}_headline')}")
     lines.extend(_wrap(_label(f"sc_{report.verdict.value}_body"), indent=6))
     if report.approximate:

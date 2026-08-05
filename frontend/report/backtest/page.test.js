@@ -373,6 +373,18 @@ describe("the search-cost panel", () => {
     expect(document.getElementById("sc-verdict").className).not.toBe("verdict");
   });
 
+  it("gives the unconfident clear a neutral DOT, not just a neutral panel", () => {
+    /* The bare `dot` class is the critical colour exactly as the bare
+     * `verdict` class is. A first correction moved the panel to `info`
+     * and passed an empty string for the dot, so the panel went neutral
+     * and the dot stayed red -- the same defect one level down, inside
+     * the fix for it. */
+    render(
+      payload({ search_cost: searchCost({ verdict: "clears", confident: false }) })
+    );
+    expect(document.getElementById("sc-dot").className).toBe("dot i");
+  });
+
   it("keeps an unknown search context visible instead of hiding the panel", () => {
     /* The whole point: "we never counted" must not look like "we counted
      * and it was fine". */

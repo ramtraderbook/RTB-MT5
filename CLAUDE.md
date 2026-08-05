@@ -288,7 +288,7 @@ DISJOINT from the bound campaign's out-of-sample period.
 | `registry` | Loads `config/terminals.yaml` into typed terminal entries. |
 | `permissions` | The `Capability` enum and `build_toolset()` — the single factory deciding what a terminal's `mode` may do. |
 | `tester` | Strategy Tester runner: compile, backtest, report parsing, process/launch guard, tick-data snapshots. `performance.py` adapts a parsed report into the operator metric table. |
-| `storage` | The SQLite store — schema + migrations 001-024, attestation ledger, rowid audit, repositories. `attempt_memory.py` is the strategy attempt memory: read-only, coverage-only, and structurally unable to read any table holding a measurement. |
+| `storage` | The SQLite store — schema + migrations 001-024, attestation ledger, rowid audit, repositories. `attempt_memory.py` is the strategy attempt memory: read-only and coverage-only, with a source-text scan over its executable code as the guard — one guard, not a structural guarantee, as its own docstring is careful to say. |
 | `analytics` | Deterministic deal analytics, baselines, and position pairing. `performance.py` is the operator metric table (`PerformanceSummary`); it takes primitives, never models, so it never imports `rtb.tester`. `sharpe.py` adds the Sharpe family and the multiple-testing correction — the one place a search COUNT changes a number. |
 | `campaign` | State machine, campaign limits/usage, approval-gate freezing, manifests, and EVERY gate module — the three robustness gates AND `optimization_gate.py`. A gate lives here, never in the engine package it scores. |
 | `robustness` | The Monte Carlo engine and its shared config/input models. |
@@ -1017,10 +1017,15 @@ Two things to know, and the first is a limit on what the convention buys:
   keeps that name for its whole life. Recovery is a new campaign, and
   for a name alone that is not worth it.
 
-### Before authoring: ask the memory, and STOP if it answers
+### Before authoring: ask the memory, and STOP if it MEASURED
 
 **Call `check_prior_attempts` BEFORE writing a design, and act on a
-non-empty answer.** This is the first act of work on an idea, ahead of
+MEASURED answer** — `measured_count` non-zero, not merely a non-empty
+match; the exact predicate is spelled out below and the heading, this
+sentence and the taxative stop list must all name the same one, because
+a previous round changed the rule in one place and left the other two
+saying something different. This is the first act of work on an idea,
+ahead of
 `register_strategy_design` and well ahead of any MQL5.
 
 The machinery has existed since migration 017 and was, in practice,
@@ -1096,9 +1101,11 @@ axis's absolute window. `rtb.campaign.optimization_gate` overwrites that
 column with the optimizer's SELECTED cell on `BACKTESTED → OPTIMIZED`,
 so for every attempt past optimization the "centre" was the previous
 search's answer. Two blind reviewers caught it; the module docstring
-records it in full. Axis coverage is therefore RELATIVE only — name,
-step, step count, declared bounds — and no absolute position appears
-anywhere in the payload.
+records it in full. Axis coverage is therefore RELATIVE only — name, step and step count,
+and NOT the declared bounds, which were withdrawn later for the same
+reason: a grid that RAN proves the generator's pre-flight passed, which
+pins the base inside those bounds. No absolute position appears anywhere
+in the payload.
 
 The transferable lesson, since this repo keeps relearning it: a table
 being safe to read does not make every column of it safe. Establish who
@@ -1124,8 +1131,10 @@ attempt that died in static checks or compile tells you something about
 the CODE and carries no market information at all.
 
 `rejected_at_stage` is only PARTLY in that category, and this section
-used to lump the two together. Its `compile`/`static`/`smoke` tokens are
-code facts; `optimization` means every measured grid point was
+used to lump the two together. Its `compile`/`smoke` tokens are code
+facts — note those are the only two, since `static` belongs to the
+DIFFERENT vocabulary that types `failure_stage` and can never appear
+here; `optimization` means every measured grid point was
 unprofitable, and `oos`/`montecarlo`/`sensitivity`/`walkforward` are
 verdicts on measurements. Those four are legitimate to REPORT to the
 operator — they are why the stop exists — but they are not free
