@@ -2699,6 +2699,92 @@ BEGIN
 END;
 """
 
+_MIGRATION_025_CANDIDATE_BACKTESTS = """
+-- RAISE() messages in this migration must be a single string literal,
+-- never a `||`-concatenated expression -- see migration 018's comment.
+--
+-- Change `candidate-backtest-provenance`: additive on top of 001-024.
+-- CREATE TABLE + CREATE TRIGGER only, on a name no earlier migration
+-- uses, so `_canonical_schema_sha256_after()`'s append-only shape holds.
+--
+-- WHAT THIS CLOSES. `oos_results.backtest_id` records WHICH backtest a
+-- campaign's one out-of-sample look was, and it exists because that
+-- backtest is evidence. The in-sample run is evidence in exactly the
+-- same sense -- it is the measurement the whole campaign is judged
+-- against -- and nothing recorded it. `backtests` carries no candidate
+-- and no stage, so a candidate's own in-sample run was UNATTRIBUTABLE:
+-- the rows were there, ingested with their deals, and nothing could say
+-- which belonged to whom.
+--
+-- The gap was found by trying to build the approved-for-demo summary
+-- page, whose equity curve is meant to span in-sample AND out-of-sample.
+-- The OOS half was reachable, the in-sample half was not, and the
+-- asymmetry turned out to be an omission rather than a design.
+--
+-- WHY A NEW TABLE AND NOT A COLUMN ON `candidates`. Migration 002's
+-- immutability triggers freeze that row, and `CLAUDE.md` records what
+-- that cost the last time someone needed a value there:
+-- `lineage_strategy_id` was NULL for every minted candidate and could
+-- never be backfilled, which made `APPROVED_FOR_DEMO` structurally
+-- unreachable until the write moved to the INSERT itself. A separate
+-- table is written when the fact becomes known and is frozen from then
+-- on, which is the shape that actually fits.
+--
+-- KEYED BY (candidate, stage) RATHER THAN A DEDICATED COLUMN, so the
+-- smoke run and any later stage can be recorded the same way without a
+-- migration each. `UNIQUE` makes one stage of one candidate a single
+-- fact, which is what it is: the pipeline runs each exactly once.
+
+CREATE TABLE candidate_backtests (
+    id INTEGER PRIMARY KEY,
+    candidate_id INTEGER NOT NULL REFERENCES candidates (id) ON DELETE CASCADE,
+    stage TEXT NOT NULL,
+    backtest_id INTEGER NOT NULL REFERENCES backtests (id),
+    recorded_at_utc TEXT NOT NULL,
+    UNIQUE (candidate_id, stage)
+) STRICT;
+
+-- WRITE-ONCE, by the same three-part rule migrations 021/022 established
+-- and for the same reason: `*_no_update`/`*_no_delete` alone are NOT
+-- enough, because `INSERT OR REPLACE` is DELETE + INSERT and with
+-- `recursive_triggers` OFF -- SQLite's default -- the internal
+-- conflict-resolution DELETE fires no BEFORE DELETE trigger. A
+-- `BEFORE INSERT ... WHEN EXISTS` guard runs while the old row is still
+-- present and is therefore independent of that PRAGMA.
+
+CREATE TRIGGER candidate_backtests_no_update BEFORE UPDATE ON candidate_backtests
+BEGIN SELECT RAISE(ABORT, 'candidate_backtests is write-once: UPDATE forbidden'); END;
+
+CREATE TRIGGER candidate_backtests_no_delete BEFORE DELETE ON candidate_backtests
+BEGIN SELECT RAISE(ABORT, 'candidate_backtests is write-once: DELETE forbidden'); END;
+
+CREATE TRIGGER candidate_backtests_one_per_stage
+BEFORE INSERT ON candidate_backtests
+WHEN EXISTS (
+    SELECT 1 FROM candidate_backtests
+    WHERE candidate_id = NEW.candidate_id AND stage = NEW.stage
+)
+BEGIN
+    SELECT RAISE(ABORT,
+        'candidate_backtests is write-once: this stage is already recorded');
+END;
+
+-- THE ROWID ARM, and `NEW.id > 0` in it is load-bearing rather than
+-- defensive. `rtb.storage.rowid_audit` records the measurement: SQLite
+-- hands a BEFORE INSERT trigger the placeholder rowid -1 when the writer
+-- omits the column, and negative rowids are legal, so one planted row at
+-- -1 would make an arm written as `WHERE id = NEW.id` refuse every
+-- subsequent legitimate insert into this table, permanently.
+
+CREATE TRIGGER candidate_backtests_no_reinsert_rowid
+BEFORE INSERT ON candidate_backtests
+WHEN NEW.id > 0 AND EXISTS (SELECT 1 FROM candidate_backtests WHERE id = NEW.id)
+BEGIN
+    SELECT RAISE(ABORT,
+        'candidate_backtests is write-once: a row with this id already exists');
+END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -2724,6 +2810,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (22, _MIGRATION_022_ROWID_REINSERT_GUARDS),
     (23, _MIGRATION_023_DEALS_APPEND_ONLY),
     (24, _MIGRATION_024_BASELINES_COLUMN_SCOPED),
+    (25, _MIGRATION_025_CANDIDATE_BACKTESTS),
 )
 
 

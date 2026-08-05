@@ -190,12 +190,18 @@ class TestMigration024Additivity:
         yield connection
         connection.close()
 
-    def test_migrations_tuple_is_gapless_and_ordered_through_024(self) -> None:
-        assert [version for version, _ in schema.MIGRATIONS] == list(range(1, 25))
-        # Tail tripwire, handed over from
-        # `test_storage_schema_migration_023.py`.
-        assert schema.MIGRATIONS[-1][0] == 24
-        assert schema.latest_version() == 24
+    def test_migrations_tuple_is_gapless_and_ordered_through_025(self) -> None:
+        # A LITERAL, not `latest_version()`. Deriving it would make this
+        # assertion agree with whatever the tuple says, which is the one
+        # thing it must not do -- adding a migration has to be a decision
+        # someone takes, not a number that follows along. Bumped to 25 by
+        # `candidate-backtest-provenance`.
+        assert [version for version, _ in schema.MIGRATIONS] == list(range(1, 26))
+        # THE TAIL TRIPWIRE MOVED ON, to
+        # `test_storage_schema_migration_025.py`, exactly as 023 handed it
+        # here. What stays is this file's own claim: 024 is where it was,
+        # and nothing reordered the tuple underneath it.
+        assert schema.MIGRATIONS[23][0] == 24
 
     @pytest.mark.parametrize("trigger", _TRIGGERS)
     def test_trigger_exists_on_baselines(
@@ -217,7 +223,7 @@ class TestMigration024Additivity:
     def test_attestation_still_verifies(self, conn: sqlite3.Connection) -> None:
         report = verify_migration_attestation(conn)
         assert report.verdict == "verified"
-        assert report.schema_version == 24
+        assert report.schema_version == 25
 
     def test_downgrade_below_24_is_rejected(self, conn: sqlite3.Connection) -> None:
         with pytest.raises(SchemaDowngradeError):
