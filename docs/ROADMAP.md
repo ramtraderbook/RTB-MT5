@@ -805,9 +805,9 @@ before.
 > **Doc-vs-code reconciliation (updated 2026-07-30).** The phase
 > narratives above document the schema only through **migration 010**
 > (Phase 9b). The shipped `backend/src/rtb/storage/schema.py` is at
-> `user_version` **24** (measured, not asserted:
-> `rtb.storage.schema.latest_version()` returns 24 and a fresh
-> `db.connect()` reports `PRAGMA user_version = 24`):
+> `user_version` **26** (measured, not asserted:
+> `rtb.storage.schema.latest_version()` returns 26 and a fresh
+> `db.connect()` reports `PRAGMA user_version = 26`):
 > four additional additive migrations (011-014) landed as post-hoc
 > audit-hardening **fix branches**, then RTB-Flow added **015**
 > (`strategy_designs`, SDD change `rtb-flow-generation-front`), **016**
@@ -823,7 +823,14 @@ before.
 > guards on four write-once tables), **022** (the rowid conflict target
 > those guards missed), **023** (`deals` append-only) and **024**
 > (`baselines` constrained to the demote transition, discharging the
-> exclusion 021-023 all carried) — each with its
+> exclusion 021-023 all carried); and the approved-for-demo expediente
+> added **025** (`candidate_backtests` — a candidate's in-sample run was
+> UNATTRIBUTABLE, since `backtests` carries no candidate and no stage)
+> and **026** (`backtest_openings` — `parse_report()` reads the tester's
+> opening balance AND its TIME, `ingest_report()` persisted neither, and
+> a balance series rebuilt from `deals` alone therefore started one deal
+> late: measured at 0.027 days of stagnation against the backtest page's
+> 1.030 on the captured report, a factor of 38). Each with its
 > own SDD change folder and `test_storage_schema_migration_0NN.py`. The
 > hardening ones are fix branches (not full SDD changes), so they have NO
 > folder under
