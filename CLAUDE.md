@@ -1799,6 +1799,44 @@ ABSOLUTE figure, is unaffected; every PERCENT is scaled by the ratio.
 Pass `deposit=` explicitly on any measurement run and say what account
 the percentages are against.
 
+## A correction round is a change. Re-judge it before merging.
+
+**Never merge a round of review fixes without judging the fixes
+themselves.** This is not ceremony, and it is not a general principle
+borrowed from somewhere — it was measured here, on 2026-08-05, across
+five consecutive review rounds on one feature (the strategy attempt
+memory and its deflated-Sharpe reporting).
+
+**Four of the five rounds found a defect that the PREVIOUS round's
+corrections had introduced.** Not a defect the corrections missed — one
+they created. The pattern was consistent enough to name:
+
+- Round 1 found a real leak. The fix for it introduced the same error
+  inverted (a property answering `False` where it had answered wrong the
+  other way).
+- Round 3's fix over-corrected a predicate, so it stopped firing for the
+  most expensive population it existed to catch.
+- Round 4's fix moved a panel to a neutral colour and left its status dot
+  on the critical one — the same defect one level down, inside the fix
+  for it.
+- Round 5 was the first to come back with no blocker. Severity had
+  decayed from "leaks a measurement" to "prose is imprecise", which is
+  what convergence looks like.
+
+Two judges, blind to each other, agreed independently on the principal
+finding in ALL FIVE rounds. That is the other half of why this rule is
+worth its cost: the agreement rate says the findings were in the code,
+not in one reviewer's imagination.
+
+**The specific failure mode to watch for is a rule stated twice.** Three
+of the five rounds turned up an explanation updated in one place and its
+operative twin left stale — a section body corrected while its heading
+and the taxative list below it still named the old predicate; a docstring
+narrowed while the `CLAUDE.md` paragraph quoting it stayed absolute. When
+you change a rule, grep for the name of the thing you changed AND the
+name of what replaced it, across the whole file. Editing the passage you
+happened to be reading is how the rule ends up meaning two things.
+
 ## The production path (System A, end to end) — traps
 
 The `IDEA -> APPROVED_FOR_DEMO` path was walked end to end for the first

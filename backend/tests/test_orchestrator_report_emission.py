@@ -61,6 +61,7 @@ from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
 from rtb.storage import db
 from rtb.storage.campaigns import Campaign, CampaignRepository, Candidate
 from rtb.storage.repositories import Strategy, StrategyRepository
+from rtb.storage.strategy_designs import StrategyDesignRepository
 from rtb.tester.guard import approve
 from rtb.tester.report import BacktestMetrics, BacktestReport, TesterDeal
 from rtb.walkforward.config import WalkForwardConfig
@@ -336,6 +337,10 @@ def _happy_fake() -> FakeTester:
     )
 
 
+_NOT_PASSED = object()
+"""Sentinel for `trial_count` absent from the call entirely."""
+
+
 class TappedReportWriter:
     """A REAL `ReportWriter` with a tap on the two emit methods.
 
@@ -356,12 +361,20 @@ class TappedReportWriter:
         self.root = root
         self._writer = ReportWriter(root=root, clock=_clock_factory())
         self.backtest_identities: list[object] = []
+        self.backtest_trial_counts: list[object] = []
         self.grid_identities: list[object] = []
         self.robustness_identities: list[object] = []
         self.approval_identities: list[object] = []
 
     def emit_backtest(self, report, identity, **kwargs):
         self.backtest_identities.append(identity)
+        # `trial_count` is recorded as a SENTINEL-defaulted lookup rather
+        # than `kwargs.get("trial_count")`, so "the driver passed None"
+        # and "the driver passed nothing at all" stay distinguishable.
+        # They are the same thing downstream -- both render "search
+        # context unknown" -- which is exactly why a test must be able to
+        # tell them apart.
+        self.backtest_trial_counts.append(kwargs.get("trial_count", _NOT_PASSED))
         return self._writer.emit_backtest(report, identity, **kwargs)
 
     def emit_grid(self, summary):
@@ -424,6 +437,142 @@ class TestEveryReportingStageWritesItsReport:
     disk, and every page's identity must carry the campaign's public id,
     the candidate's public id and the code digest -- the exact values
     that were wrong."""
+
+    def test_a_full_drive_carries_the_search_trial_count_into_every_report(
+        self, tmp_path: Path
+    ) -> None:
+        """The multiple-testing count REACHES the report, on the real path.
+
+        `_search_trial_count()` reads the design row, takes its structural
+        fingerprint and counts how many designs share it, then hands the
+        number to `emit_backtest()`. Every failure on that path is
+        swallowed by a bare `except Exception` and degrades to `None`,
+        deliberately: a report may never strand a candidate whose
+        write-once out-of-sample look was just spent.
+
+        That is the right call and it is also why this test exists. A
+        broken lookup and a genuinely-new family produce the SAME
+        rendered output -- "búsqueda sin contabilizar" -- so the operator
+        would read a silent breakage as good news and never learn that
+        the deflated Sharpe stopped arriving. Nothing else in the suite
+        exercises this seam: `_search_trial_count` appears in production
+        code and in no test at all.
+
+        THE FAMILY HERE HAS THREE DESIGNS, not one, so the assertion
+        cannot be satisfied by a stub returning a constant: a count of 1
+        is what an empty family or a half-broken query would produce.
+        """
+        conn = db.connect(":memory:")
+        campaign = _make_campaign(conn, campaign_id="camp_trial_count")
+        strategy = _register_strategy(conn, strategy_id="strat_trial_count", magic=970003)
+        candidate = _make_candidate_at_compiled(
+            conn,
+            campaign=campaign,
+            candidate_id="cand_trial_count",
+            strategy=strategy,
+        )
+        # The design this candidate was minted from, plus two earlier
+        # attempts on the same structure. Written through the repository
+        # the driver reads, not by hand.
+        fingerprint = "f" * 64
+        designs = StrategyDesignRepository(conn)
+        for index, design_id in enumerate((_DESIGN_ID, "older-a", "older-b")):
+            designs.draft(
+                campaign_id=campaign.id,
+                design_id=design_id,
+                design_json="{}",
+                created_at_utc=f"2020-01-0{index + 1}T00:00:00Z",
+                fingerprint=fingerprint,
+            )
+        sink = TappedReportWriter(tmp_path / "reports")
+
+        outcome = run_candidate_pipeline(
+            conn,
+            approved=_approved_target(),
+            campaign=campaign,
+            candidate=candidate,
+            strategy=strategy,
+            artifacts=_artifacts(),
+            configs=_configs(),
+            usage=_SAFE_USAGE,
+            now_fn=_now_fn_factory(),
+            deps=TesterDeps(
+                run_backtest_fn=(fake := _happy_fake()).run_backtest_fn,
+                parse_report_fn=fake.parse_report_fn,
+                report_sink=sink,
+            ),
+            retry_policy=RetryPolicy(),
+        )
+
+        # Precondition, never the assertion.
+        assert outcome.kind is OutcomeKind.APPROVED
+        assert sink.backtest_trial_counts, "no backtest reached the sink at all"
+
+        # EVERY emission carries the count -- not merely the first. The
+        # three call sites (smoke, in-sample, out-of-sample) pass it
+        # independently, so one of them regressing would otherwise hide
+        # behind the other two.
+        assert all(
+            count == 3 for count in sink.backtest_trial_counts
+        ), sink.backtest_trial_counts
+
+    def test_a_design_with_no_fingerprint_degrades_without_raising(
+        self, tmp_path: Path
+    ) -> None:
+        """The honest `None`, told apart from the broken one.
+
+        A pre-migration-017 design carries no fingerprint and genuinely
+        cannot be counted. That path must yield `None` -- rendered as
+        "search context unknown" -- and must not raise, because raising
+        inside `_emit_backtest_report()` at the out-of-sample stage would
+        strand a candidate whose holdout look was already spent.
+
+        Asserted together with the test above, the pair is what makes the
+        seam observable: one proves the count ARRIVES when the data
+        supports it, the other proves its absence is a data fact rather
+        than a swallowed exception."""
+        conn = db.connect(":memory:")
+        campaign = _make_campaign(conn, campaign_id="camp_no_fingerprint")
+        strategy = _register_strategy(
+            conn, strategy_id="strat_no_fingerprint", magic=970004
+        )
+        candidate = _make_candidate_at_compiled(
+            conn,
+            campaign=campaign,
+            candidate_id="cand_no_fingerprint",
+            strategy=strategy,
+        )
+        StrategyDesignRepository(conn).draft(
+            campaign_id=campaign.id,
+            design_id=_DESIGN_ID,
+            design_json="{}",
+            created_at_utc="2020-01-01T00:00:00Z",
+            fingerprint=None,
+        )
+        sink = TappedReportWriter(tmp_path / "reports")
+
+        outcome = run_candidate_pipeline(
+            conn,
+            approved=_approved_target(),
+            campaign=campaign,
+            candidate=candidate,
+            strategy=strategy,
+            artifacts=_artifacts(),
+            configs=_configs(),
+            usage=_SAFE_USAGE,
+            now_fn=_now_fn_factory(),
+            deps=TesterDeps(
+                run_backtest_fn=(fake := _happy_fake()).run_backtest_fn,
+                parse_report_fn=fake.parse_report_fn,
+                report_sink=sink,
+            ),
+            retry_policy=RetryPolicy(),
+        )
+
+        assert outcome.kind is OutcomeKind.APPROVED
+        assert sink.backtest_trial_counts
+        # `None`, and PASSED -- never omitted from the call.
+        assert all(count is None for count in sink.backtest_trial_counts)
 
     def test_a_full_drive_writes_a_page_for_every_reporting_stage(
         self, tmp_path: Path
