@@ -1,0 +1,739 @@
+"""The strategy attempt memory: what this factory has ALREADY tried,
+read back so a session does not spend tokens, terminal time and a
+campaign's budget re-walking a family it walked last week (change
+`strategy-attempt-memory`).
+
+WHAT IT ANSWERS, AND WHAT IT REFUSES TO ANSWER
+==============================================
+
+This module answers exactly one question -- **where have we already
+looked** -- and is built so that it CANNOT answer the neighbouring one,
+**what did we find there**.
+
+The distinction is the whole design, so it is worth stating plainly.
+A memory that reports COVERAGE ("this structure was tried 4 times; the
+grid swept `period` over [10, 20] step 2.5") saves the operator and the
+model real time and biases nothing: knowing where you have been does not
+push you toward any particular cell. A memory that reports RESULTS ("the
+best point was `period = 12`, PF 1.4") is a different object entirely --
+it conditions the next search on data that search has already seen,
+which inflates every metric downstream of it. That is not a matter of
+degree or of discipline; it is the mechanism of overfitting, and this
+project already spent four migrations building write-once guarantees
+that a results-carrying memory would quietly route around.
+
+`rtb.flow.fingerprint.strategy_fingerprint()` makes the coverage claim
+meaningful: it hashes a design's STRUCTURE (symbol, timeframe,
+evaluation timing, sizing mode, capability names, parameter name+type
+pairs) and deliberately ignores every parameter VALUE. So a family
+collides with itself under re-tuning, and "we already tried this" names
+the neighbourhood rather than one cell. A memory keyed on exact
+parameter values would produce the opposite and much worse behaviour --
+telling an author "avoid this exact configuration" reliably pushes them
+to the ADJACENT configuration, which is guided local search wearing an
+anti-repetition costume.
+
+THE RESULT TABLES THIS MODULE MAY NOT READ
+==========================================
+
+The queries below name FIVE tables and no others:
+
+    strategy_designs             the attempts themselves + the fingerprint
+    campaigns                    the public campaign_id and the DECLARED
+                                 in-sample window
+    candidates                   the public candidate_id and terminal state
+    transition_log               which stage a rejection happened at
+    campaign_robustness_configs  the DECLARED optimization axes
+
+Every table holding a MEASUREMENT is absent, and absent on purpose:
+`oos_results` above all -- the campaign's single write-once holdout look,
+whose `metrics_json` reaching an authoring session would leak one
+campaign's out-of-sample result into the design of the next, since the
+fingerprint lookup spans campaigns by design -- and equally
+`optimization_results` (whose `best_params_json` IS the winning cell),
+`backtests`, `deals`, `monte_carlo_results`, `walk_forward_results`,
+`sensitivity_results`, `approved_packages`, `audit_results`,
+`baselines`, `candidate_backtests` and `backtest_openings`.
+
+ONE COLUMN OF A SANCTIONED TABLE IS ALSO OFF LIMITS, AND IT IS THE MOST
+IMPORTANT LINE IN THIS FILE
+---------------------------------------------------------------------
+
+`candidates.params_json` MUST NOT BE READ HERE. It looks like the
+mint-time parameter values -- it is what `rtb.flow.minting` writes -- and
+a draft of this module read it in order to report the CENTRE of each
+prior search, which would have been genuinely useful coverage.
+
+It is not the mint-time value. `rtb.campaign.optimization_gate`
+OVERWRITES it with the optimizer's selected cell on every
+`BACKTESTED -> OPTIMIZED` transition:
+
+    new_params_json = _best_params_json(result)          # gate line ~448
+    UPDATE candidates SET state = ?, optimization_passes = ?,
+                          params_json = ? ...            # gate line ~467
+
+-- the identical string it stores as `optimization_results.
+best_params_json`. That module's own docstring states the intent plainly:
+"once a candidate is `OPTIMIZED`, its canonical declared parameters
+become the selected best point going forward".
+
+The driver order is `BACKTESTED -> OPTIMIZED -> OUT_OF_SAMPLE_PASSED`, so
+EVERY attempt that got far enough to be interesting -- everything
+rejected at OOS, walk-forward, sensitivity or Monte Carlo -- carries the
+winning cell in that column. Reading it would have handed an authoring
+session the previous search's answer, across campaigns, under a key
+labelled "coverage". Not reading `optimization_results` buys nothing
+when the same value is duplicated into a table that is otherwise
+legitimate to read.
+
+So the axis coverage below is DECLARED-only: it comes from
+`campaign_robustness_configs.optimization_json`, which is write-once, is
+pinned before any candidate drives, and holds a search SPECIFICATION
+rather than any search result. `DeclaredAxis` reports the axis name, its
+step and step count and its declared bounds -- the SHAPE of the sweep,
+never a point in it, absolute or otherwise.
+
+`test_storage_attempt_memory.py` scans this module's executable source
+(comments and docstrings stripped by an AST pass, so this very
+explanation does not trip it) for every table name above AND for
+`params_json`, and fails if one appears. That check is the reason the
+lists are written out in full.
+
+What that scan CANNOT do is notice a measurement arriving through a
+sanctioned table under a new column name -- which is exactly how the
+`params_json` defect got in, and why the scan is one guard rather than
+the guarantee. Before adding any column to these queries, establish
+where it is written and by whom; "the repository that creates the row
+writes it" is not enough, because the gate that rewrites `params_json`
+is not that repository.
+
+WHY THE REASON STRING IS CLASSIFIED, NEVER PASSED THROUGH
+=========================================================
+
+Because the SHIPPED DEFAULTS already carry measurements. This paragraph
+originally claimed the opposite -- that the defaults were clean verdict
+labels and only a caller-supplied `reason=` could smuggle a number in --
+and that was wrong in the direction that matters. `rtb.campaign.pipeline`
+writes, on `CANDIDATE_REJECTED` transitions:
+
+    smoke:rejected:trades={trades}:min={min_smoke_trades}
+    optimization:rejected:all_points_unprofitable:points={n}:min_trades={m}
+    backtest:trades={total_trades}:net_profit={total_net_profit}
+
+That last one puts net profit in an audit row this module joins. The
+caller-supplied override (`reason or "<stage>:<verdict>"` in every gate)
+is a second channel on top, not the only one.
+
+So the guard is load-bearing rather than defensive: `rejected_at_stage`
+reports the token before the first `:`, and only when that token is in
+`_KNOWN_STAGE_TOKENS`. Everything after the first colon is discarded
+whatever it holds.
+
+
+WHY THE TRIAL COUNT IS A COUNT(*), NOT A COLUMN
+===============================================
+
+`prior_trial_count` is `SELECT COUNT(*) FROM strategy_designs WHERE
+fingerprint = ?`. It is deliberately not a maintained counter anywhere,
+because a counter is only as honest as the code that increments it --
+the open-source prior art for this problem either asks the CALLER to
+supply the trial count (which makes it worthless as a guarantee) or
+maintains a counter and then has to argue that nothing resets it.
+
+Derived from the rows, it inherits their protections instead of needing
+its own: `strategy_designs` is append-only (`strategy_designs_no_delete`,
+migration 015), identity reuse via `INSERT OR REPLACE` is blocked
+(`strategy_designs_no_reinsert_existing`), and the `fingerprint` column
+itself is write-once against ANY status since migration 018's
+`strategy_designs_fingerprint_immutable` -- which exists precisely
+because, before it, a raw-SQL actor could rewrite a DRAFTED row's
+fingerprint and make it vanish from this lookup.
+
+Once a row exists WITH a fingerprint, nothing can lower the count
+without a delete or a re-key the database refuses. What that does NOT
+cover: `StrategyDesignRepository.draft()` takes `fingerprint: str | None
+= None`, so an in-process caller can create a design that never enters
+the count at all. Today the only production caller supplies one, which
+is a fact about call sites rather than a structural guarantee, and it is
+stated here rather than papered over.
+
+WHAT THE COUNT COUNTS, EXACTLY: registered DESIGNS sharing a structural
+fingerprint. It is not the number of parameter configurations the search
+maximised over, and the two differ by a large factor in the direction
+that FLATTERS a run -- one design's optimization pass sweeps a full
+cross-product grid of up to `MAX_GRID_POINTS` (100) measured points, and
+contributes 1. It also counts in the opposite direction: a design
+drafted and abandoned without a single backtest also contributes 1.
+`rtb.analytics.sharpe` consumes this count and documents the same
+limitation from its own side; neither module claims the resulting
+statistic is the canonical one.
+
+The configuration count is PARTLY RECOVERABLE inside the coverage
+boundary, and `PriorAttempt.declared_grid_points` exposes it: `n_steps`
+is a declaration in the write-once config already read here, so
+`prod(2 * n_steps + 1)` needs no measurement. It is offered beside the
+design count rather than substituted for it -- see that property for
+why -- and this paragraph says so instead of calling the honest count
+unavailable, which would have documented a choice as a structural limit.
+
+That count is nonetheless the ONLY channel by which search history is
+allowed to influence a number anywhere in this codebase.
+
+READ-ONLY, AND NEVER A GATE
+===========================
+
+Every statement here is a `SELECT`. Nothing in this module writes, and
+nothing in it blocks: a match is data, exactly as
+`prior_attempts_for()` has been since migration 017.
+
+It must also never be wired into a gate, and the reason is a property
+this codebase already values rather than a preference. Gates in
+`rtb.campaign` are per-candidate and their verdicts are pure functions
+of that candidate's own measurements -- `rtb.flow.verification` states
+the same principle for itself ("the verdict is a pure function of design
++ observed records, never of ceiling history"). The trial count is
+per-FAMILY and spans campaigns, so a gate consuming it would make one
+campaign's verdict depend on another campaign's history, and would give
+a different answer for the same candidate tomorrow. The correct use is
+to FREEZE the count as evidence at the moment of a decision -- a fact
+about what was known when the decision was taken.
+
+NO PRODUCTION CONSUMER DOES THAT YET. This module and
+`rtb.analytics.sharpe` ship as a library plus the operator-protocol rule
+in `CLAUDE.md`; the only importers are `rtb.flow.authoring` and
+`rtb.mcp.authoring`, which surface the memory to an authoring session.
+Nothing under `rtb.reporting` reads either module, so no report, index
+sidecar or metric table carries a deflated figure today. Wiring that is
+a follow-up, recorded as one rather than implied by a docstring written
+in the present tense.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import sqlite3
+from dataclasses import dataclass
+
+__all__ = [
+    "SATURATION_ATTEMPT_FLOOR",
+    "AttemptMemoryRepository",
+    "DeclaredAxis",
+    "FamilyMemory",
+    "PriorAttempt",
+]
+
+SATURATION_ATTEMPT_FLOOR = 3
+"""Attempts on one family, with none approved, before `FamilyMemory.
+is_saturated` turns `True`.
+
+THREE, and the reasoning is the same shape as `rtb.flow.semantics`'
+`MINIMUM_VERIFIED_MATCHING_BARS`: one attempt is a try, two is a
+repetition, three is a repetition that survived a deliberate retry. It
+is a prompt to think, never a gate -- nothing anywhere refuses work on
+the basis of it, and `attempt_count`/`approved_count` are always
+available beside it so a reader can form their own view instead of
+inheriting this constant's."""
+
+_KNOWN_STAGE_TOKENS = frozenset(
+    {
+        "approval",
+        "backtest",
+        "compile",
+        "generation",
+        "limit",
+        "montecarlo",
+        "oos",
+        "optimization",
+        "sensitivity",
+        "smoke",
+        "walkforward",
+        "walk_forward",
+    }
+)
+"""The stage tokens `_classify_stage()` will pass through, drawn from the
+reason prefixes the gates and the state machine actually write.
+
+A token absent here yields `None` rather than being reported verbatim.
+That direction is deliberate: an unrecognised reason is far more likely
+to be a caller-supplied free-text string (the only kind that could carry
+a measurement) than a stage this set forgot, and losing a label costs a
+line of context while passing one through costs the guarantee."""
+
+_POST_OPTIMIZATION_STATES = frozenset(
+    {
+        "OPTIMIZED",
+        "OUT_OF_SAMPLE_PASSED",
+        "WALK_FORWARD_PASSED",
+        "SENSITIVITY_PASSED",
+        "MONTE_CARLO_PASSED",
+        "APPROVED_FOR_DEMO",
+    }
+)
+"""States a candidate can only hold once its optimization grid actually
+ran, so `PriorAttempt.reached_optimization` can separate a DECLARED sweep
+from an EXECUTED one.
+
+`CANDIDATE_REJECTED` is deliberately ABSENT even though many rejections
+happen after optimization: it is reachable from every state, including
+`GENERATED`, so it says nothing on its own. `rejected_from_state` is the
+field that answers where a rejected attempt actually got to.
+
+Pinned against `rtb.campaign.states.CandidateState` by the same test as
+`_TERMINAL_CANDIDATE_STATES` below, for the same reason."""
+
+_TERMINAL_CANDIDATE_STATES = frozenset({"APPROVED_FOR_DEMO", "CANDIDATE_REJECTED"})
+"""Restated locally rather than imported from `rtb.campaign.states`.
+
+`rtb.storage` may not import `rtb.campaign`: that package's own
+`__init__` eagerly re-exports the gates, which reach `rtb.tester`, and
+this module is imported by `rtb.flow.authoring` on the MCP path. The
+same leaf-safety constraint already shapes `rtb.serialization`,
+`rtb.reports_root` and `rtb.identifiers`.
+
+A restatement drifts silently, so it is pinned:
+`test_storage_attempt_memory.py` imports BOTH this set and
+`CandidateState` and asserts every member here is a real state and that
+the two terminal states are exactly these."""
+
+
+@dataclass(frozen=True)
+class DeclaredAxis:
+    """One parameter axis a prior attempt's campaign DECLARED it would
+    search: the SHAPE of the sweep, never a point in it.
+
+    RELATIVE, deliberately, and this is the correction that matters most
+    in this module. An earlier draft also reported the absolute window
+    (`centre`/`low`/`high`) by reading the candidate's `params_json` as
+    the mint-time centre. `rtb.campaign.optimization_gate` overwrites
+    that column with the optimizer's SELECTED cell, so for every attempt
+    past `OPTIMIZED` the "centre" was the previous search's answer and
+    the window was recoverable as `(low + high) / 2`. The module
+    docstring records the whole defect; the remedy is that no absolute
+    position appears here at all.
+
+    So an axis says "`fast_period` was swept +/- 2 steps of 2.0, bounded
+    below at 8.0" and never says where those steps started. That is
+    enough to recognise a family whose parameters have already been
+    explored, and not enough to aim at anything.
+
+    `step`/`n_steps` come from `OptimizationAxis`; the grid varies each
+    axis over offsets `-n_steps..+n_steps` around its base value
+    (`rtb.optimization.grid.generate_optimization_grid()`), so the sweep
+    spans `2 * n_steps + 1` points per axis.
+
+    DECLARED, not necessarily EXECUTED. The row is pinned per CAMPAIGN
+    before any candidate drives, so an attempt that never got past
+    `DRAFTED` -- or died at compile or smoke -- still reports its
+    campaign's axes. `PriorAttempt.reached_optimization` says whether a
+    sweep can actually have happened; read the two together."""
+
+    name: str
+    step: float
+    n_steps: int
+    declared_min: float | None
+    declared_max: float | None
+
+
+@dataclass(frozen=True)
+class PriorAttempt:
+    """One earlier design sharing the queried structural fingerprint.
+
+    A superset of `rtb.storage.strategy_designs.PriorAttemptRecord`,
+    which stays exactly as it is: it is the Slice-5 contract that
+    `register_strategy_design()` and `check_prior_attempts()` have
+    returned since migration 017, and widening it in place would change
+    a payload shape callers already parse.
+
+    `campaign_id` is the PUBLIC campaign slug, so the attempt is
+    identifiable across a database restore (the same
+    public-identifier-over-integer-key discipline `rtb.campaign.manifest`
+    holds).
+
+    `candidate_state` is the candidate's CURRENT state and is the only
+    place an out-of-sample outcome appears -- as a state name, i.e. a
+    VERDICT (`OUT_OF_SAMPLE_PASSED`, `CANDIDATE_REJECTED`), never as a
+    measurement. That much was already visible through
+    `prior_attempts_for()` before this module existed.
+
+    `rejected_at_stage` is a classified token, never a raw reason string
+    (module docstring, "why the reason string is classified")."""
+
+    design_id: str
+    campaign_id: str
+    campaign_train_start_utc: str
+    campaign_train_end_utc: str
+    generation_outcome: str
+    failure_stage: str | None
+    candidate_id: str | None
+    candidate_state: str | None
+    rejected_from_state: str | None
+    rejected_at_stage: str | None
+    recorded_at: str
+    declared_axes: tuple[DeclaredAxis, ...]
+
+    @property
+    def is_terminal(self) -> bool:
+        """Whether this attempt reached a terminal candidate state.
+
+        `False` for an attempt that never minted a candidate at all
+        (`candidate_state is None`) -- a `DRAFTED` row that was never
+        finalized is unfinished, not concluded."""
+        return self.candidate_state in _TERMINAL_CANDIDATE_STATES
+
+    @property
+    def reached_optimization(self) -> bool | None:
+        """Whether this attempt got far enough for its declared axes to
+        have actually been swept.
+
+        `DeclaredAxis` describes a campaign-level SPECIFICATION, pinned
+        before any candidate drives, so an attempt that died at compile
+        reports axes no grid ever visited. Telling an operator "this
+        window was already swept" about a search that never ran would
+        make them skip work nobody did -- the exact opposite of what
+        this memory is for.
+
+        READ `rejected_from_state` FIRST WHEN THE ATTEMPT WAS REJECTED,
+        and the reason is a defect a first version of this property had.
+        A gate rejection overwrites `candidates.state` with
+        `CANDIDATE_REJECTED` whatever the candidate had reached, so
+        testing the CURRENT state alone answered `False` for every
+        attempt driven to Monte Carlo and turned down there -- which is
+        the most-driven, most-informative set this memory holds, and
+        precisely the population the module docstring calls interesting.
+        That is the same false statement as the one above, inverted and
+        just as expensive: the operator is told nothing was swept and
+        re-spends a full cross-product grid of real terminal backtests.
+
+        `None`, never `False`, whenever the question cannot be answered:
+        no candidate was ever minted, or the attempt is `CANDIDATE_
+        REJECTED` with no surviving transition row to say where from.
+        `False` is a positive claim that no sweep happened, and this
+        module does not make positive claims it cannot support."""
+        if self.candidate_state is None:
+            return None
+        if self.candidate_state == "CANDIDATE_REJECTED":
+            if self.rejected_from_state is None:
+                return None
+            return self.rejected_from_state in _POST_OPTIMIZATION_STATES
+        return self.candidate_state in _POST_OPTIMIZATION_STATES
+
+    @property
+    def declared_grid_points(self) -> int | None:
+        """How many parameter configurations this attempt's campaign
+        DECLARED its grid would visit: `prod(2 * n_steps + 1)` over the
+        declared axes, matching
+        `rtb.optimization.grid.generate_optimization_grid()`'s own
+        cross-product arithmetic.
+
+        `None` when the campaign declared no axes, and `None` -- not the
+        product -- when the attempt never reached optimization, because
+        a grid that did not run visited nothing.
+
+        WHY THIS IS HERE. `prior_trial_count` counts registered DESIGNS,
+        and the module docstring records that as the largest bias in the
+        deflated statistic: one pass over a hundred measured cells
+        arrives as `1`. A draft of that docstring implied the honest
+        count was unobtainable inside the coverage boundary. It is
+        partly obtainable, and saying otherwise would document a CHOICE
+        as a structural limit -- this repository's signature defect,
+        pointed inward. `n_steps` is a DECLARATION living in the
+        write-once config this module already reads; no measurement is
+        involved.
+
+        It is exposed rather than folded into `deflation_trial_count`
+        because that would change a published statistic's semantics with
+        no production consumer to validate the change against. Which
+        count the deflation should use is a decision for whoever wires
+        the first consumer, and both numbers are on the table for it."""
+        if not self.declared_axes or not self.reached_optimization:
+            return None
+        total = 1
+        for axis in self.declared_axes:
+            total *= 2 * axis.n_steps + 1
+        return total
+
+
+@dataclass(frozen=True)
+class FamilyMemory:
+    """Everything known about one structural family, as one object.
+
+    `prior_trial_count` counts `strategy_designs` rows, which is a
+    superset of `attempts` only in the degenerate case where a row
+    somehow lost its campaign row; in practice the two agree, and the
+    count is derived independently anyway (module docstring, "why the
+    trial count is a COUNT(*)") so that it cannot be quietly narrowed by
+    a filter applied to the attempt list."""
+
+    fingerprint: str
+    prior_trial_count: int
+    attempts: tuple[PriorAttempt, ...]
+
+    @property
+    def deflation_trial_count(self) -> int:
+        """The `trial_count` to hand
+        `rtb.analytics.sharpe.deflated_sharpe_ratio()`: the prior
+        attempts PLUS the one being assessed.
+
+        Exposed as a property rather than left to each call site because
+        the off-by-one is silent and always in the flattering direction
+        -- deflating a first-ever run against `trial_count = 0` returns
+        `None` (there is no maximum over an empty search), and deflating
+        the fifth attempt against 4 understates the selection bar. The
+        run being measured is itself a draw from the search."""
+        return self.prior_trial_count + 1
+
+    @property
+    def attempt_count(self) -> int:
+        """Prior attempts this lookup could describe in full."""
+        return len(self.attempts)
+
+    @property
+    def approved_count(self) -> int:
+        """Prior attempts that reached `APPROVED_FOR_DEMO`."""
+        return sum(1 for attempt in self.attempts if attempt.candidate_state == "APPROVED_FOR_DEMO")
+
+    @property
+    def rejected_count(self) -> int:
+        """Prior attempts that reached `CANDIDATE_REJECTED`."""
+        return sum(
+            1 for attempt in self.attempts if attempt.candidate_state == "CANDIDATE_REJECTED"
+        )
+
+    @property
+    def generation_failed_count(self) -> int:
+        """Prior attempts that never produced a candidate because
+        generation itself failed -- a fact about the CODE, carrying no
+        market information at all, and the single most directly reusable
+        thing in this whole object."""
+        return sum(
+            1 for attempt in self.attempts if attempt.generation_outcome == "GENERATION_FAILED"
+        )
+
+    @property
+    def unfinished_count(self) -> int:
+        """Prior attempts that neither failed generation nor reached a
+        terminal candidate state -- drafted or minted and then left."""
+        return sum(
+            1
+            for attempt in self.attempts
+            if attempt.generation_outcome != "GENERATION_FAILED" and not attempt.is_terminal
+        )
+
+    @property
+    def is_saturated(self) -> bool:
+        """Advisory: at least `SATURATION_ATTEMPT_FLOOR` prior attempts
+        and none approved. Never consulted by any gate."""
+        return self.attempt_count >= SATURATION_ATTEMPT_FLOOR and self.approved_count == 0
+
+    @property
+    def declared_axis_names(self) -> tuple[str, ...]:
+        """Every distinct parameter name any prior attempt's campaign
+        declared it would search, sorted.
+
+        DECLARED across all attempts, including ones that never ran a
+        grid. For the narrower "actually swept" reading, see
+        `swept_axis_names` below -- the two are separate because a
+        campaign pins its axes before any candidate drives."""
+        return tuple(
+            sorted({axis.name for attempt in self.attempts for axis in attempt.declared_axes})
+        )
+
+    @property
+    def swept_axis_names(self) -> tuple[str, ...]:
+        """Every distinct parameter name that an attempt which actually
+        REACHED optimization declared, sorted.
+
+        This is the one to quote at an operator. Telling someone an axis
+        "was already swept" when the only attempt naming it died at
+        compile would make them skip work nobody did."""
+        return tuple(
+            sorted(
+                {
+                    axis.name
+                    for attempt in self.attempts
+                    if attempt.reached_optimization
+                    for axis in attempt.declared_axes
+                }
+            )
+        )
+
+
+def _classify_stage(reason: str | None) -> str | None:
+    """The stage token of an audit `reason`, or `None`.
+
+    Splits on the FIRST `:` and passes the prefix through only if it is
+    in `_KNOWN_STAGE_TOKENS`. A reason with no `:` is tested whole, so a
+    bare `oos` classifies while a sentence does not."""
+    if reason is None:
+        return None
+    token = reason.split(":", 1)[0].strip().lower()
+    return token if token in _KNOWN_STAGE_TOKENS else None
+
+
+def _coerce_number(value: object) -> float | None:
+    """`value` as a float when it is a real, finite number.
+
+    `bool` is refused explicitly: it is a subclass of `int` in Python, so
+    a JSON `true` would otherwise silently become a `1.0` step.
+
+    `float()` is guarded rather than trusted. A Python `int` has no
+    magnitude bound and JSON carries arbitrary-precision integers, so
+    `float(10**400)` raises `OverflowError` -- which derives from
+    `ArithmeticError` and would escape every `except` clause on the MCP
+    authoring boundary, crossing a tool surface documented never to leak
+    a raw exception. `rtb.optimization.config._is_finite_number` already
+    guards the identical hazard; this mirrors it."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except (OverflowError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _declared_axes(optimization_json: str | None) -> tuple[DeclaredAxis, ...]:
+    """Build the declared-axis shape for one attempt's campaign.
+
+    Takes ONLY the campaign's write-once config. It deliberately does not
+    take the candidate's parameters -- see `DeclaredAxis` and the module
+    docstring for why that argument was removed rather than guarded.
+
+    An absent or malformed config yields `()` rather than raising. That
+    is the right failure mode for an advisory read: a campaign that
+    pinned no robustness config, or a config written by a future shape
+    this parser does not know, should cost the caller a line of context,
+    never an exception on a path whose whole purpose is to save time."""
+    if not optimization_json:
+        return ()
+    try:
+        config = json.loads(optimization_json)
+    except (TypeError, ValueError):
+        return ()
+    if not isinstance(config, dict):
+        return ()
+    declared = config.get("axes")
+    if not isinstance(declared, list):
+        return ()
+
+    axes: list[DeclaredAxis] = []
+    for entry in declared:
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get("name")
+        step = _coerce_number(entry.get("step"))
+        n_steps = entry.get("n_steps")
+        if not isinstance(name, str) or step is None:
+            continue
+        if isinstance(n_steps, bool) or not isinstance(n_steps, int):
+            continue
+        axes.append(
+            DeclaredAxis(
+                name=name,
+                step=step,
+                n_steps=n_steps,
+                declared_min=_coerce_number(entry.get("min_value")),
+                declared_max=_coerce_number(entry.get("max_value")),
+            )
+        )
+    return tuple(axes)
+
+
+class AttemptMemoryRepository:
+    """Read-only reader over the five tables named in the module
+    docstring. Holds a connection, issues `SELECT`s, writes nothing."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    def prior_trial_count(self, fingerprint: str | None) -> int:
+        """How many `strategy_designs` rows already carry `fingerprint`.
+
+        `0` for `None` without querying -- a design with no fingerprint
+        matches nothing, and SQL `NULL` semantics would give the same
+        answer, so this is belt-and-braces exactly as
+        `StrategyDesignRepository.prior_attempts_for()` does it."""
+        if fingerprint is None:
+            return 0
+        row = self._conn.execute(
+            "SELECT COUNT(*) FROM strategy_designs WHERE fingerprint = ?",
+            (fingerprint,),
+        ).fetchone()
+        return int(row[0]) if row is not None else 0
+
+    def family_memory(self, fingerprint: str | None) -> FamilyMemory:
+        """Everything this module knows about `fingerprint`, oldest
+        attempt first (`ORDER BY sd.id`, matching
+        `prior_attempts_for()`'s own ordering so the two lists line up
+        row for row).
+
+        A `None` fingerprint yields an EMPTY memory rather than raising:
+        pre-migration-017 rows carry no fingerprint, and a design drafted
+        without one is invisible to anti-repetition by construction.
+
+        `LEFT JOIN` throughout. An attempt that never minted a candidate,
+        a campaign that never pinned a robustness config, and a
+        rejection with no matching audit row each come back with `None`
+        in the corresponding field instead of dropping the attempt --
+        the incomplete rows are exactly the ones a reader most needs to
+        see, since they are what an interrupted earlier session left
+        behind."""
+        if fingerprint is None:
+            return FamilyMemory(fingerprint="", prior_trial_count=0, attempts=())
+
+        rows = self._conn.execute(
+            "SELECT sd.design_id, cam.campaign_id, cam.train_start_utc, cam.train_end_utc, "
+            "       sd.status, sd.failure_stage, "
+            "       c.candidate_id, c.state, sd.created_at_utc, "
+            "       crc.optimization_json, "
+            "       (SELECT tl.from_state FROM transition_log AS tl "
+            "         WHERE tl.candidate_id = c.id AND tl.to_state = 'CANDIDATE_REJECTED' "
+            "         ORDER BY tl.id DESC LIMIT 1), "
+            "       (SELECT tl.reason FROM transition_log AS tl "
+            "         WHERE tl.candidate_id = c.id AND tl.to_state = 'CANDIDATE_REJECTED' "
+            "         ORDER BY tl.id DESC LIMIT 1) "
+            "FROM strategy_designs AS sd "
+            "JOIN campaigns AS cam ON sd.campaign_id = cam.id "
+            "LEFT JOIN candidates AS c ON sd.candidate_id = c.id "
+            "LEFT JOIN campaign_robustness_configs AS crc ON crc.campaign_id = cam.id "
+            "WHERE sd.fingerprint = ? "
+            "ORDER BY sd.id",
+            (fingerprint,),
+        ).fetchall()
+
+        attempts = tuple(
+            PriorAttempt(
+                design_id=design_id,
+                campaign_id=campaign_id,
+                campaign_train_start_utc=train_start_utc,
+                campaign_train_end_utc=train_end_utc,
+                generation_outcome=status,
+                failure_stage=failure_stage,
+                candidate_id=candidate_id,
+                candidate_state=candidate_state,
+                rejected_from_state=rejected_from_state,
+                rejected_at_stage=_classify_stage(rejection_reason),
+                recorded_at=created_at_utc,
+                declared_axes=_declared_axes(optimization_json),
+            )
+            for (
+                design_id,
+                campaign_id,
+                train_start_utc,
+                train_end_utc,
+                status,
+                failure_stage,
+                candidate_id,
+                candidate_state,
+                created_at_utc,
+                optimization_json,
+                rejected_from_state,
+                rejection_reason,
+            ) in rows
+        )
+        return FamilyMemory(
+            fingerprint=fingerprint,
+            prior_trial_count=self.prior_trial_count(fingerprint),
+            attempts=attempts,
+        )

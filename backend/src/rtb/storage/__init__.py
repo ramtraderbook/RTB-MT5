@@ -42,6 +42,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from rtb.storage.attempt_memory import (
+    SATURATION_ATTEMPT_FLOOR,
+    AttemptMemoryRepository,
+    DeclaredAxis,
+    FamilyMemory,
+    PriorAttempt,
+)
 from rtb.storage.campaigns import (
     Campaign,
     CampaignRepository,
@@ -89,6 +96,11 @@ if TYPE_CHECKING:
 _LAZY_INGEST_ATTRS = frozenset({"IngestResult", "StrategyBinding", "ingest_report", "run_hash"})
 
 __all__ = [
+    "SATURATION_ATTEMPT_FLOOR",
+    "AttemptMemoryRepository",
+    "FamilyMemory",
+    "DeclaredAxis",
+    "PriorAttempt",
     "Backtest",
     "BacktestOpening",
     "BacktestOpeningRepository",

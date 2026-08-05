@@ -288,8 +288,8 @@ DISJOINT from the bound campaign's out-of-sample period.
 | `registry` | Loads `config/terminals.yaml` into typed terminal entries. |
 | `permissions` | The `Capability` enum and `build_toolset()` — the single factory deciding what a terminal's `mode` may do. |
 | `tester` | Strategy Tester runner: compile, backtest, report parsing, process/launch guard, tick-data snapshots. `performance.py` adapts a parsed report into the operator metric table. |
-| `storage` | The SQLite store — schema + migrations 001-024, attestation ledger, rowid audit, repositories. |
-| `analytics` | Deterministic deal analytics, baselines, and position pairing. `performance.py` is the operator metric table (`PerformanceSummary`); it takes primitives, never models, so it never imports `rtb.tester`. |
+| `storage` | The SQLite store — schema + migrations 001-024, attestation ledger, rowid audit, repositories. `attempt_memory.py` is the strategy attempt memory: read-only, coverage-only, and structurally unable to read any table holding a measurement. |
+| `analytics` | Deterministic deal analytics, baselines, and position pairing. `performance.py` is the operator metric table (`PerformanceSummary`); it takes primitives, never models, so it never imports `rtb.tester`. `sharpe.py` adds the Sharpe family and the multiple-testing correction — the one place a search COUNT changes a number. |
 | `campaign` | State machine, campaign limits/usage, approval-gate freezing, manifests, and EVERY gate module — the three robustness gates AND `optimization_gate.py`. A gate lives here, never in the engine package it scores. |
 | `robustness` | The Monte Carlo engine and its shared config/input models. |
 | `walkforward` | Walk-forward engine. |
@@ -920,6 +920,142 @@ Two things to know, and the first is a limit on what the convention buys:
   keeps that name for its whole life. Recovery is a new campaign, and
   for a name alone that is not worth it.
 
+### Before authoring: ask the memory, and STOP if it answers
+
+**Call `check_prior_attempts` BEFORE writing a design, and act on a
+non-empty answer.** This is the first act of work on an idea, ahead of
+`register_strategy_design` and well ahead of any MQL5.
+
+The machinery has existed since migration 017 and was, in practice,
+never used: `prior_attempts` arrived as a field in a payload that a
+session could skim past, and nothing in this protocol obliged anyone to
+look. That is the whole gap this rule closes — the data was there, the
+discipline was not.
+
+`register_strategy_design` returns the same two keys, computed BEFORE
+its own row is drafted (self-exclusion by ordering), so a design never
+counts itself. Calling the standalone tool first is still worth it: it
+takes a rough design, needs no policy-clean shape, and costs nothing.
+
+**When `family_memory.prior_trial_count` is non-zero, report it and ask
+before continuing.** Name the date, the prior `design_id`, what the
+structure shares with the one at hand, how it ended, and the windows
+already swept — then stop. Shape:
+
+> El 2026-07-28 registramos `20260728-eurusd-h1-macd-rsi-001`, con la
+> misma huella estructural que ésta (EURUSD H1, `evaluate_on=bar_close`,
+> sizing `fixed_cash_risk`, mismos nombres y tipos de parámetros; la
+> huella NO mira valores ni dirección). In-sample 2024-01-01 → 2025-01-01.
+> Terminó en `CANDIDATE_REJECTED`, rechazada en el gate de Monte Carlo, y
+> llegó a optimizar sobre los ejes fast_period y slow_period. ¿Seguimos
+> igual?
+
+**This IS a new stop, and it is listed as one** rather than folded into
+an existing bullet. An earlier draft of this section claimed it was an
+instance of "changing the operator's own declared logic", which it is
+not — continuing with the operator's own idea is the opposite of
+changing it. It is a fourth stop, and it earns its place for the same
+reason the other three do: re-spending a campaign's budget on a family
+the factory already rejected is a decision about what the campaign is
+for.
+
+**Two things the alert must say, because the fingerprint is coarse on
+purpose.** It ignores parameter VALUES and it ignores trade DIRECTION
+(`rtb.flow.fingerprint` documents the latter as an accepted collision),
+so a genuinely new idea can match. Say "misma huella estructural", never
+"misma estrategia", and give the operator the prior design_id and
+in-sample window so they can overrule you in one line. A false match
+costs one question; treating it as authoritative costs a real idea.
+
+**What the memory will never tell you, and must never be asked to.**
+`rtb.storage.attempt_memory` reads five tables and none of them holds a
+measurement — `oos_results` above all, since the fingerprint lookup
+spans campaigns and one campaign's single holdout look reaching an
+authoring session would contaminate the next design. A test scans that
+module's executable source for every result-bearing table name.
+
+**And one COLUMN of a sanctioned table is off limits too:
+`candidates.params_json`.** It looks like the design's mint-time
+parameters, and a first draft of this feature read it to report each
+axis's absolute window. `rtb.campaign.optimization_gate` overwrites that
+column with the optimizer's SELECTED cell on `BACKTESTED → OPTIMIZED`,
+so for every attempt past optimization the "centre" was the previous
+search's answer. Two blind reviewers caught it; the module docstring
+records it in full. Axis coverage is therefore RELATIVE only — name,
+step, step count, declared bounds — and no absolute position appears
+anywhere in the payload.
+
+The transferable lesson, since this repo keeps relearning it: a table
+being safe to read does not make every column of it safe. Establish who
+WRITES a column before trusting what it holds — "the repository that
+creates the row writes it" was exactly the assumption that failed here.
+
+So the memory answers **where the search has been**, never **what it
+found there**. Do not close that gap by hand: reading a prior attempt's
+report to find its winning parameters, and then designing near them, is
+exactly the overfitting the whole structure exists to prevent. The
+fingerprint deliberately ignores parameter VALUES for the same reason —
+a match names the FAMILY, so "we tried this" can never degrade into
+"try one step over".
+
+**`declared_axis_names` and `swept_axis_names` are different questions.**
+A campaign pins its axes before any candidate drives, so a design that
+died at compile still DECLARES them. Quote the swept list at an
+operator — telling them a window was "ya barrida" when the only attempt
+naming it never ran a grid makes them skip work nobody did.
+
+**`generation_failed_count` and `rejected_at_stage` are the two fields
+to actually reuse.** A prior attempt that died in static checks or
+compile tells you something about the CODE and carries no market
+information at all. Reuse that freely.
+
+### The trial count is what makes a good-looking result honest
+
+`family_memory.trial_count_for_deflation` (prior attempts + the run
+being assessed) feeds
+`rtb.analytics.sharpe.deflated_sharpe_ratio(returns, trial_count=...)`.
+
+A best result is a MAXIMUM over a sample, and a maximum rises with the
+number of draws whether or not any edge exists. Measured on a five-trade
+series: read once it reports 75.1% confidence; read as the fifth search
+of the same family the selection bar is 0.596 against an observed 0.335,
+and confidence falls to 29.8%. Same numbers, different claim.
+
+Two rules on it:
+
+- **Report both figures or neither.** `undeflated` is what a single-look
+  analysis would have claimed; `deflated` is the same series charged for
+  the search. The gap between them IS the multiple-testing cost, and
+  printing one alone hides it.
+- **Never wire it into a gate.** Gates in `rtb.campaign` are
+  per-candidate and their verdicts are pure functions of that
+  candidate's own measurements. The trial count is per-family and spans
+  campaigns, so a gate reading it would make one campaign's verdict
+  depend on another's history and give a different answer for the same
+  candidate tomorrow. Freeze it as EVIDENCE at the moment of a decision
+  instead — a fact about what was known when the decision was taken.
+
+The statistic is an APPROXIMATION of the canonical Deflated Sharpe
+Ratio, not the canonical statistic, and its docstring says so: the real
+one estimates cross-trial dispersion from every trial's observed Sharpe,
+which this project deliberately does not retain — retaining it would be
+the leak the section above exists to prevent. It is per-trade, never
+annualized. Say both wherever you print one.
+
+**And its net bias is UNKNOWN, not conservative.** Three effects push in
+mixed directions: it over-corrects when the current run is short and the
+prior ones were long, over-corrects on designs drafted and never
+measured, and under-corrects — by the largest margin — because one
+optimization pass over up to 100 measured grid points counts as ONE
+trial. Treat the output as an indicator that the search cost something,
+never as a calibrated p-value, and never as a gate.
+
+**Nothing under `rtb.reporting` consumes any of this yet.** The change
+ships the library plus this protocol; wiring the deflated figure into
+the report pages, the index sidecar and the mandated metric table is a
+follow-up. Until then, do not print one into a report by hand — the
+"do not hand-compute any of these" rule above still governs.
+
 ### Default: run the whole pipeline, stop only at a real decision
 
 Given a strategy idea, drive it as far as it will go without asking:
@@ -940,6 +1076,14 @@ Stop and ask ONLY when the next action is genuinely the operator's call:
   (an entry threshold, a stop distance, a filter they named) is not.
 - **Spending the campaign's single out-of-sample look.** Write-once, and
   the whole campaign contract rests on it.
+- **Re-running a structural family the factory already tried**, when
+  `check_prior_attempts` returns a non-zero `prior_trial_count`. See
+  "Before authoring: ask the memory" above for what to report and the
+  caveat that the fingerprint is coarse. This is the newest of the four
+  and the only one that is not write-once — it is here because
+  re-spending a campaign's budget on a family already rejected is a
+  decision about what the campaign is for, and because the alternative
+  is the session silently repeating work the operator paid for once.
 
 **The third stop is a hard boundary on `python -m rtb.orchestrator`, not
 a checkpoint inside it.** `run_candidate_pipeline()` walks the candidate
