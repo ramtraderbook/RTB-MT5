@@ -28,7 +28,7 @@ const CHARTS_JS = readFileSync(join(REPORT, "shared", "charts.js"), "utf-8");
 const PAGE_JS = readFileSync(join(REPORT, "backtest", "page.js"), "utf-8");
 
 const SKELETON = `
-  <div class="wrap"><nav class="crumbs"><a href="../index.html">volver</a></nav><header class="masthead"><div class="eyebrow" id="page-eyebrow"></div><h1 id="page-title"></h1><p class="deck" id="page-deck"></p><div class="idstrip" id="idstrip"></div></header><section class="panel verdict" id="integrity"><header><span class="flag"><span class="dot" id="integrity-dot"></span><span id="integrity-flag"></span></span><h2 id="integrity-headline"></h2></header><div id="integrity-body"></div><div class="facts" id="integrity-facts"></div></section><section class="panel"><header><h3 id="metrics-h"></h3></header><div class="kpis" id="kpis"></div><p class="note tight"></p></section><section class="panel" id="panel-significance"><header><h2 id="significance-h"></h2><p class="note"></p></header><div class="verdict" id="sig-verdict"><header><span class="flag"><span class="dot" id="sig-dot"></span><span id="sig-flag"></span></span><h3 id="sig-headline"></h3></header><p class="note" id="sig-body"></p></div><div class="facts" id="sig-facts"></div><p class="note tight" id="sig-caveat"></p></section><section class="panel" id="panel-costs" hidden><header><h2 id="costs-h"></h2><p class="note"></p></header><p class="note tight" id="costs-assumption"></p><div class="kpis" id="costs-kpis"></div><div class="scroll nocap"><table id="tbl-costs"></table></div></section><section class="panel" id="panel-equity"><header><h2 id="equity-h"></h2><p class="note"></p></header><figure><div class="chart" id="c-equity"></div><div class="legend"><span><span class="sw"></span></span><span id="legend-orphan"><span class="sw hatch"></span></span><span id="legend-deposit"><span class="sw"></span></span></div></figure></section><section class="panel" id="panel-dd"><header><h2 id="dd-h"></h2><p class="note"></p></header><figure><div class="chart" id="c-dd"></div></figure></section><p class="absent" id="absent-curve" hidden></p><div class="grid2"><section class="panel"><header><h2 id="year-h"></h2><p class="note"></p></header><figure><div class="chart" id="c-year"></div></figure></section><section class="panel"><header><h2 id="weekday-h"></h2><p class="note"></p></header><figure><div class="chart" id="c-weekday"></div></figure></section><section class="panel"><header><h2 id="duration-h"></h2><p class="note"></p></header><figure><div class="chart" id="c-duration"></div></figure></section><section class="panel" id="panel-hist"><header><h2 id="hist-h"></h2><p class="note"></p></header><figure><div class="chart" id="c-hist"></div></figure></section></div><section class="panel"><header><h2 id="sides-h"></h2></header><div class="kpis wide" id="sidekpis"></div><p class="note" id="payoff-note"></p></section><section class="panel" id="panel-month"><header><h2 id="month-h"></h2><p class="note"></p></header><figure><div class="chart" id="c-month"></div><div class="legend" id="month-legend"></div></figure></section><section class="panel" id="panel-trades"><header><h2 id="trades-h"></h2><p class="note"></p></header><div class="scroll"><table id="tbl-trades"></table></div><p class="note tight" id="trades-count"></p></section><section class="panel" id="panel-rejected"><header><h2 id="rejected-h"></h2><p class="note"></p></header><div class="scroll"><table id="tbl-rejected"></table></div><p class="note tight" id="rejected-count"></p></section><p class="foot"><code id="f-candidate"></code><code id="f-design"></code><code id="f-stage"></code><code id="f-sha"></code><code id="f-generated"></code></p></div>
+  <div class="wrap"><nav class="crumbs"><a href="../index.html">volver</a></nav><header class="masthead"><div class="eyebrow" id="page-eyebrow"></div><h1 id="page-title"></h1><p class="deck" id="page-deck"></p><div class="idstrip" id="idstrip"></div></header><section class="panel verdict" id="integrity"><header><span class="flag"><span class="dot" id="integrity-dot"></span><span id="integrity-flag"></span></span><h2 id="integrity-headline"></h2></header><div id="integrity-body"></div><div class="facts" id="integrity-facts"></div></section><section class="panel"><header><h3 id="metrics-h"></h3></header><div class="kpis" id="kpis"></div><p class="note tight"></p></section><section class="panel" id="panel-search-cost"><header><h2 id="search-cost-h"></h2><p class="note"></p></header><div class="verdict" id="sc-verdict"><header><span class="flag"><span class="dot" id="sc-dot"></span><span id="sc-flag"></span></span><h3 id="sc-headline"></h3></header><p class="note" id="sc-body"></p></div><div class="facts" id="sc-facts"></div><p class="note tight" id="sc-caveat"></p></section><section class="panel" id="panel-significance"><header><h2 id="significance-h"></h2><p class="note"></p></header><div class="verdict" id="sig-verdict"><header><span class="flag"><span class="dot" id="sig-dot"></span><span id="sig-flag"></span></span><h3 id="sig-headline"></h3></header><p class="note" id="sig-body"></p></div><div class="facts" id="sig-facts"></div><p class="note tight" id="sig-caveat"></p></section><section class="panel" id="panel-costs" hidden><header><h2 id="costs-h"></h2><p class="note"></p></header><p class="note tight" id="costs-assumption"></p><div class="kpis" id="costs-kpis"></div><div class="scroll nocap"><table id="tbl-costs"></table></div></section><section class="panel" id="panel-equity"><header><h2 id="equity-h"></h2><p class="note"></p></header><figure><div class="chart" id="c-equity"></div><div class="legend"><span><span class="sw"></span></span><span id="legend-orphan"><span class="sw hatch"></span></span><span id="legend-deposit"><span class="sw"></span></span></div></figure></section><section class="panel" id="panel-dd"><header><h2 id="dd-h"></h2><p class="note"></p></header><figure><div class="chart" id="c-dd"></div></figure></section><p class="absent" id="absent-curve" hidden></p><div class="grid2"><section class="panel"><header><h2 id="year-h"></h2><p class="note"></p></header><figure><div class="chart" id="c-year"></div></figure></section><section class="panel"><header><h2 id="weekday-h"></h2><p class="note"></p></header><figure><div class="chart" id="c-weekday"></div></figure></section><section class="panel"><header><h2 id="duration-h"></h2><p class="note"></p></header><figure><div class="chart" id="c-duration"></div></figure></section><section class="panel" id="panel-hist"><header><h2 id="hist-h"></h2><p class="note"></p></header><figure><div class="chart" id="c-hist"></div></figure></section></div><section class="panel"><header><h2 id="sides-h"></h2></header><div class="kpis wide" id="sidekpis"></div><p class="note" id="payoff-note"></p></section><section class="panel" id="panel-month"><header><h2 id="month-h"></h2><p class="note"></p></header><figure><div class="chart" id="c-month"></div><div class="legend" id="month-legend"></div></figure></section><section class="panel" id="panel-trades"><header><h2 id="trades-h"></h2><p class="note"></p></header><div class="scroll"><table id="tbl-trades"></table></div><p class="note tight" id="trades-count"></p></section><section class="panel" id="panel-rejected"><header><h2 id="rejected-h"></h2><p class="note"></p></header><div class="scroll"><table id="tbl-rejected"></table></div><p class="note tight" id="rejected-count"></p></section><p class="foot"><code id="f-candidate"></code><code id="f-design"></code><code id="f-stage"></code><code id="f-sha"></code><code id="f-generated"></code></p></div>
   <script id="report-data" type="application/json"></script>
 `;
 
@@ -162,6 +162,19 @@ const COPY = {
   id_out_of_sample: "Out-of-sample reservado", id_tick_model: "Modelo de ticks",
   id_history_quality: "Calidad de historia", id_deposit: "Depósito",
   id_leverage: "Apalancamiento",
+  sec_search_cost: "Costo de la búsqueda", sec_search_cost_note: "nota",
+  sc_sharpe: "Sharpe por operación", sc_sharpe_sub: "sin anualizar",
+  sc_trials: "Intentos", sc_trials_sub: "misma huella",
+  sc_undeflated: "Una sola mirada", sc_undeflated_sub: "sin contar la búsqueda",
+  sc_bar: "Barra de selección", sc_bar_sub: "lo que alcanza la suerte",
+  sc_deflated: "Descontando la búsqueda", sc_deflated_sub: "cobrada",
+  sc_flag_clears: "Supera el azar", sc_flag_below: "El azar lo explica",
+  sc_flag_uncharged: "Búsqueda sin contabilizar", sc_flag_unmeasurable: "Sharpe no medible",
+  sc_clears_headline: "Supera la barra", sc_clears_body: "cuerpo clears",
+  sc_below_headline: "El azar ya lo explica", sc_below_body: "cuerpo below",
+  sc_uncharged_headline: "No sabemos cuántas veces miramos", sc_uncharged_body: "cuerpo uncharged",
+  sc_unmeasurable_headline: "La serie no sostiene un Sharpe", sc_unmeasurable_body: "cuerpo unmeasurable",
+  sc_caveat: "Aproximación, no el estadístico canónico",
 };
 
 function significance(overrides = {}) {
@@ -172,6 +185,16 @@ function significance(overrides = {}) {
     margin_in_standard_errors: 1.05, confidence_low_percent: 58.8,
     confidence_high_percent: 75.0, confidence_level_percent: 95.0,
     normal_approximation_adequate: true, crosses_breakeven: true, verdict: "crosses", measurable: true,
+    ...overrides,
+  };
+}
+
+function searchCost(overrides = {}) {
+  return {
+    verdict: "below", trade_count: 5, trial_count: 5,
+    sharpe_per_trade: 0.335, undeflated_confidence: 0.7514,
+    selection_bar: 0.5963, deflated_confidence: 0.2983,
+    approximate: true, measurable: true, charged: true,
     ...overrides,
   };
 }
@@ -201,6 +224,7 @@ function payload(overrides = {}) {
     copy: COPY,
     generated_at: "2026-08-04 12:00:00",
     significance: significance(),
+    search_cost: searchCost(),
     costs: null,
     identity: {
       symbol: "EURUSD", period: "D1", campaign_id: null, candidate_id: "cand-001",
@@ -277,6 +301,105 @@ function render(data) {
   // eslint-disable-next-line no-new-func
   new Function(`${FORMAT_JS}\n${CHARTS_JS}\n${PAGE_JS}`)();
 }
+
+describe("the search-cost panel", () => {
+  beforeEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  /* The panel exists because nothing else on the page hints that the run
+   * is one draw out of several. Every test here is about a state being
+   * DISTINGUISHABLE from its neighbour, because the failure mode is a
+   * silence that looks like an all-clear. */
+
+  it("renders the charged rows when a trial count is known", () => {
+    render(payload());
+    const facts = document.getElementById("sc-facts").textContent;
+    expect(facts).toContain("Intentos");
+    expect(facts).toContain("Barra de selección");
+    expect(facts).toContain("Descontando la búsqueda");
+  });
+
+  it("shows both confidences, never one alone", () => {
+    /* The gap between them IS the search cost. Printing one hides it in
+     * whichever direction flatters the run. */
+    render(payload());
+    const facts = document.getElementById("sc-facts").textContent;
+    expect(facts).toContain("Una sola mirada");
+    expect(facts).toContain("Descontando la búsqueda");
+  });
+
+  it("converts probabilities to percentages at the render boundary", () => {
+    /* The payload carries 0.7514 and 0.2983; a page showing "0,8 %"
+     * would be off by two orders of magnitude and still look plausible. */
+    render(payload());
+    const facts = document.getElementById("sc-facts").textContent;
+    expect(facts).toContain("75,1 %");
+    expect(facts).toContain("29,8 %");
+  });
+
+  it("marks a result the search already explains as NOT good", () => {
+    render(payload({ search_cost: searchCost({ verdict: "below" }) }));
+    expect(document.getElementById("sc-verdict").className).toBe("verdict");
+    expect(document.getElementById("sc-dot").className).toBe("dot");
+  });
+
+  it("marks a result that clears the bar as good", () => {
+    render(payload({ search_cost: searchCost({ verdict: "clears" }) }));
+    expect(document.getElementById("sc-verdict").className).toBe("verdict good");
+    expect(document.getElementById("sc-dot").className).toBe("dot g");
+  });
+
+  it("keeps an unknown search context visible instead of hiding the panel", () => {
+    /* The whole point: "we never counted" must not look like "we counted
+     * and it was fine". */
+    render(
+      payload({
+        search_cost: searchCost({
+          verdict: "uncharged", trial_count: null, charged: false,
+          selection_bar: null, deflated_confidence: null, approximate: false,
+        }),
+      })
+    );
+    expect(document.getElementById("sc-headline").textContent).toBe(
+      "No sabemos cuántas veces miramos"
+    );
+    const facts = document.getElementById("sc-facts").textContent;
+    expect(facts).toContain("Sharpe por operación");
+    expect(facts).not.toContain("Barra de selección");
+    expect(document.getElementById("sc-caveat").textContent).toBe("");
+  });
+
+  it("separates an unmeasurable series from an uncounted search", () => {
+    /* Two no-figure states that send a reader to opposite places. */
+    render(
+      payload({
+        search_cost: searchCost({
+          verdict: "unmeasurable", measurable: false, charged: false,
+          sharpe_per_trade: null, undeflated_confidence: null,
+          selection_bar: null, deflated_confidence: null, approximate: false,
+        }),
+      })
+    );
+    expect(document.getElementById("sc-headline").textContent).toBe(
+      "La serie no sostiene un Sharpe"
+    );
+    expect(document.getElementById("sc-facts").textContent).toBe("");
+  });
+
+  it("shows the approximation caveat wherever a deflated figure is shown", () => {
+    render(payload());
+    expect(document.getElementById("sc-caveat").textContent).toContain("Aproximación");
+  });
+
+  it("falls back to the unfavourable tier on an unknown verdict", () => {
+    /* A bare map lookup would return undefined and throw, aborting every
+     * top-level block after this one and blanking the page. */
+    render(payload({ search_cost: searchCost({ verdict: "something-new" }) }));
+    expect(document.getElementById("sc-verdict").className).toBe("verdict");
+    expect(document.getElementById("page-title").textContent).not.toBe("");
+  });
+});
 
 describe("the backtest page", () => {
   beforeEach(() => {

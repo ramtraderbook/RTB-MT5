@@ -255,11 +255,21 @@ def expected_maximum_sharpe(*, trial_count: int, sharpe_dispersion: float) -> fl
     scaled by the dispersion.
 
     THIS IS THE WHOLE POINT OF THE ATTEMPT MEMORY. It is the one place
-    where "how many times did we look" changes a number. `trial_count`
-    is supplied by `rtb.storage.attempt_memory`, which derives it as a
-    COUNT over write-once `strategy_designs` rows -- so it cannot be
-    reset, decremented, or quietly under-reported by a caller that would
-    prefer a friendlier answer.
+    where "how many times did we look" changes a number.
+
+    `trial_count` is a plain argument and this module validates nothing
+    about where it came from -- it imports nothing from `rtb` at all.
+    When `rtb.storage.attempt_memory` supplies it, it is a COUNT over
+    append-only `strategy_designs` rows rather than a maintained
+    counter, so no row that HAS a fingerprint can drop out of it without
+    a delete the database refuses.
+
+    That is narrower than "cannot be under-reported", which an earlier
+    draft of this paragraph claimed and which is false twice over: a
+    design may be drafted with a NULL fingerprint and never enter the
+    count (`attempt_memory`'s own docstring says so), and any caller may
+    pass any integer here. The protection is against silent drift in the
+    stored history, not against a caller who wants a friendlier answer.
 
     `trial_count == 1` returns `0.0` exactly, not a formula evaluation:
     at `N = 1` the term `Z(1 - 1/N)` is `Z(0)`, which is negative

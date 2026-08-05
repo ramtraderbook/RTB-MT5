@@ -982,8 +982,10 @@ its own row is drafted (self-exclusion by ordering), so a design never
 counts itself. Calling the standalone tool first is still worth it: it
 takes a rough design, needs no policy-clean shape, and costs nothing.
 
-**When `family_memory.prior_trial_count` is non-zero, report it and ask
-before continuing.** Name the date, the prior `design_id`, what the
+**When a prior attempt actually reached a verdict — `rejected_count` or
+`approved_count` non-zero — report it and ask before continuing.** A
+non-zero `prior_trial_count` with neither is worth ONE line of context,
+not a stop: nothing was measured, so nothing is being repeated. Name the date, the prior `design_id`, what the
 structure shares with the one at hand, how it ended, and the windows
 already swept — then stop. Shape:
 
@@ -1121,8 +1123,14 @@ Stop and ask ONLY when the next action is genuinely the operator's call:
   (an entry threshold, a stop distance, a filter they named) is not.
 - **Spending the campaign's single out-of-sample look.** Write-once, and
   the whole campaign contract rests on it.
-- **Re-running a structural family the factory already tried**, when
-  `check_prior_attempts` returns a non-zero `prior_trial_count`. See
+- **Re-running a structural family the factory already MEASURED**, when
+  `check_prior_attempts` returns a `family_memory` whose
+  `rejected_count` or `approved_count` is non-zero. NOT on
+  `prior_trial_count`, which counts every registered design including
+  ones that never compiled — stopping on those would make the session
+  interrupt the operator about its own failed retry from ten minutes
+  earlier, and the section above tells you to reuse exactly those
+  freely. See
   "Before authoring: ask the memory" above for what to report and the
   caveat that the fingerprint is coarse. This is the newest of the four
   and the only one that is not write-once — it is here because

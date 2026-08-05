@@ -609,8 +609,11 @@ class TestTheOptimizerSelectedCellNeverLeaks:
         import dataclasses
 
         fields = {field.name for field in dataclasses.fields(DeclaredAxis)}
-        assert fields == {"name", "step", "n_steps", "declared_min", "declared_max"}
-        for forbidden in ("centre", "center", "low", "high", "base", "best", "value"):
+        assert fields == {"name", "step", "n_steps"}
+        for forbidden in (
+            "centre", "center", "low", "high", "base", "best", "value",
+            "declared_min", "declared_max", "min_value", "max_value",
+        ):
             assert forbidden not in fields
 
     def test_params_json_is_named_nowhere_in_the_executable_source(self) -> None:
@@ -635,8 +638,12 @@ class TestDeclaredCoverage:
         assert axis.name == "fast_period"
         assert axis.step == 2.0
         assert axis.n_steps == 2
-        assert axis.declared_min == 8.0
-        assert axis.declared_max is None
+        # The declared bound is READ from the config and DROPPED, not
+        # carried. It is an absolute coordinate: a grid that ran proves
+        # the generator's pre-flight passed, pinning the base into
+        # [min + n*step, max - n*step], which tight bounds collapse to
+        # one value -- the previous winner on a second pass.
+        assert not hasattr(axis, "declared_min")
 
     def test_a_campaign_with_no_pinned_config_reports_no_axes(
         self, conn: sqlite3.Connection
@@ -825,6 +832,68 @@ class TestDeclaredCoverage:
         memory = AttemptMemoryRepository(conn).family_memory(FINGERPRINT)
         assert memory.attempts[0].declared_grid_points == 15
         assert memory.prior_trial_count == 1
+
+    def test_an_all_points_unprofitable_rejection_counts_as_swept(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """REGRESSION, and the case BOTH blind reviewers found after the
+        first correction. `record_optimization_rejection()` fires when
+        EVERY point of a fully measured grid came back unprofitable, and
+        it transitions from `BACKTESTED` -- a state that sits BEFORE
+        `OPTIMIZED`. So the most expensive sweep a candidate can run was
+        reported as never having happened, while the same row said
+        `rejected_at_stage == 'optimization'` beside it.
+
+        The from_state here is what production actually writes
+        (`rtb.campaign.machine.transition` passes `current.value`), not
+        a convenient one: every other rejection fixture in this file
+        plants a post-optimization state, which is why the defect
+        survived a correction aimed straight at it."""
+        campaign = _campaign(conn, "20260805-eurusd-d1-macd-001")
+        candidate = _candidate(conn, campaign, "cand-001", {"fast_period": 12.0})
+        _robustness_config(conn, campaign, [{"name": "fast_period", "step": 2.0, "n_steps": 2}])
+        _design(conn, campaign, "design-a", FINGERPRINT)
+        _mint(conn, "design-a", candidate)
+        for state in ("COMPILED", "SMOKE_TEST_PASSED", "BACKTESTED"):
+            conn.execute("UPDATE candidates SET state=? WHERE id=?", (state, candidate))
+        _reject(
+            conn,
+            campaign,
+            candidate,
+            "BACKTESTED",
+            "optimization:rejected:all_points_unprofitable:points=25:min_trades=10",
+        )
+        conn.commit()
+
+        memory = AttemptMemoryRepository(conn).family_memory(FINGERPRINT)
+        attempt = memory.attempts[0]
+        assert attempt.rejected_from_state == "BACKTESTED"
+        assert attempt.rejected_at_stage == "optimization"
+        assert attempt.reached_optimization is True
+        assert attempt.declared_grid_points == 5
+        assert memory.swept_axis_names == ("fast_period",)
+
+    def test_a_partially_malformed_config_reports_no_axes_at_all(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """A skipped entry poisons the whole set. Keeping the survivors
+        would publish a confident grid-point count for a grid that had
+        more axes than were parsed -- a wrong number, worse than the
+        absent one this parser promises everywhere else."""
+        campaign = _campaign(conn, "20260805-eurusd-d1-macd-001")
+        _robustness_config(
+            conn,
+            campaign,
+            [
+                {"name": "a", "step": 1.0, "n_steps": 2},
+                {"name": "b", "step": 1.0, "n_steps": "two"},
+            ],
+        )
+        _design(conn, campaign, "design-a", FINGERPRINT)
+        conn.commit()
+
+        memory = AttemptMemoryRepository(conn).family_memory(FINGERPRINT)
+        assert memory.attempts[0].declared_axes == ()
 
     def test_a_rejection_alone_does_not_prove_a_sweep(self, conn: sqlite3.Connection) -> None:
         """`CANDIDATE_REJECTED` is reachable from every state including

@@ -211,11 +211,14 @@ def _prior_attempt_payload(record: PriorAttemptRecord) -> dict[str, object]:
 def _declared_axis_payload(attempt: PriorAttempt) -> list[dict[str, object]]:
     """The DECLARED search shape of one prior attempt's campaign.
 
-    Relative only -- axis name, step size, step count and declared
-    bounds. No absolute position appears, because the column that would
-    supply one (`candidates.params_json`) is rewritten by the
-    optimization gate with the SELECTED cell; `rtb.storage.attempt_
-    memory`'s docstring records that defect in full.
+    Relative only -- axis name, step size, step count. NO absolute
+    coordinate of any kind, and the declared min/max were removed for
+    that reason after a reviewer showed they were one: a grid that RAN
+    proves the generator's pre-flight bound check passed, which pins the
+    base into `[min + n*step, max - n*step]` -- an interval tight bounds
+    collapse to a single value. On a second optimization pass that base
+    IS the previous winner, so the bounds reopened the very leak
+    `rtb.storage.attempt_memory`'s docstring records.
 
     DECLARED, not necessarily executed: the campaign pins its axes
     before any candidate drives, so read this together with the
@@ -225,8 +228,6 @@ def _declared_axis_payload(attempt: PriorAttempt) -> list[dict[str, object]]:
             "name": axis.name,
             "step": axis.step,
             "n_steps": axis.n_steps,
-            "declared_min": axis.declared_min,
-            "declared_max": axis.declared_max,
         }
         for axis in attempt.declared_axes
     ]

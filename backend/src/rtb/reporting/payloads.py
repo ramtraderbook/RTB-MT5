@@ -21,9 +21,46 @@ which is the contract `rtb.reporting.models` states.
 from __future__ import annotations
 
 from rtb.reporting.costs import CostAdjustment, CostModel
+from rtb.reporting.search_cost import SearchCostReport
 from rtb.reporting.significance import SignificanceReport
 
-__all__ = ["adjustment_payload", "cost_model_payload", "significance_payload"]
+__all__ = [
+    "adjustment_payload",
+    "cost_model_payload",
+    "search_cost_payload",
+    "significance_payload",
+]
+
+
+def search_cost_payload(report: SearchCostReport) -> dict[str, object]:
+    """`SearchCostReport` as the page reads it.
+
+    `measurable` and `charged` both travel, and they are NOT redundant:
+    the panel has three no-figure states to distinguish and re-deriving
+    either from null checks in the page script would put the decision in
+    two places, which is the drift `significance_payload()` documents
+    below for itself.
+
+    Probabilities are handed over as probabilities, not percentages. The
+    page script owns its own formatting and multiplies at the render
+    boundary, exactly as the terminal block does -- converting here would
+    make the payload's units disagree with `rtb.analytics.sharpe`, which
+    is the module a reader checks the arithmetic against.
+    """
+    return {
+        "verdict": report.verdict.value,
+        "trade_count": report.trade_count,
+        "trial_count": report.trial_count,
+        "sharpe_per_trade": report.sharpe_per_trade,
+        "undeflated_confidence": report.undeflated_confidence,
+        "selection_bar": report.selection_bar,
+        "deflated_confidence": report.deflated_confidence,
+        # Carried so no surface can render the deflated number without
+        # the caveat reaching the same template.
+        "approximate": report.approximate,
+        "measurable": report.measurable,
+        "charged": report.charged,
+    }
 
 
 def significance_payload(report: SignificanceReport) -> dict[str, object]:

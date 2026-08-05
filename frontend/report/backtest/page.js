@@ -629,6 +629,82 @@
     );
   })();
 
+  /* ---------------- search cost (multiple testing) ---------------- */
+
+  /* ALWAYS RENDERED, and for a stronger reason than the sampling-error
+   * panel below. A trade count at least hints that an estimate is an
+   * estimate; NOTHING else on this page suggests the run is one draw out
+   * of several. So hiding this panel whenever the trial count is absent
+   * would make "we never counted the search" and "we counted, it was
+   * fine" look identical, which is the silence the panel exists to
+   * break.
+   *
+   * FOUR states, and the two that yield no deflated figure stay apart:
+   * `unmeasurable` says the return series cannot support a Sharpe,
+   * `uncharged` says the Sharpe is fine and nobody supplied a search
+   * context. They send a reader to opposite places.
+   *
+   * Every quantity arrives already computed from
+   * `rtb.reporting.search_cost`; this only places it. Probabilities
+   * arrive as probabilities and are multiplied here, matching the
+   * terminal block -- the payload's units stay those of
+   * `rtb.analytics.sharpe`, which is where a reader checks the maths. */
+
+  (function () {
+    var S = D.search_cost;
+    var verdict = document.getElementById("sc-verdict");
+    var dot = document.getElementById("sc-dot");
+    var facts = document.getElementById("sc-facts");
+
+    /* Same fallback discipline as the significance panel: a bare map
+     * lookup returns undefined for an unknown verdict and dereferencing
+     * it throws, which would abort every top-level block after this one
+     * and blank the page. `below` is the unfavourable tier, so an
+     * unrecognised state errs toward doubt rather than toward green. */
+    var TIERS = {
+      clears: ["good", "g"],
+      below: ["", ""],
+      uncharged: ["warn", "w"],
+      unmeasurable: ["warn", "w"]
+    };
+    var V = TIERS[S.verdict] || TIERS.below;
+    verdict.className = ("verdict " + V[0]).trim();
+    dot.className = ("dot " + V[1]).trim();
+    text("sc-flag", F.label("sc_flag_" + S.verdict));
+    text("sc-headline", F.label("sc_" + S.verdict + "_headline"));
+    text("sc-body", F.label("sc_" + S.verdict + "_body"));
+
+    if (!S.measurable) {
+      facts.textContent = "";
+      text("sc-caveat", "");
+      return;
+    }
+
+    var rows = [
+      [F.label("sc_sharpe"), F.nf(S.sharpe_per_trade, 3), F.label("sc_sharpe_sub")],
+      [F.label("sc_undeflated"), F.pct(pctOf(S.undeflated_confidence), 1),
+        F.label("sc_undeflated_sub")]
+    ];
+    /* The charged rows are appended together, never individually. The
+     * trial count, the bar and the deflated figure are one statement:
+     * a deflated number without the count it was computed against is
+     * unreadable, and a bar without the deflated figure says nothing. */
+    if (S.charged) {
+      rows.push([F.label("sc_trials"), F.intOr(S.trial_count), F.label("sc_trials_sub")]);
+      rows.push([F.label("sc_bar"), F.nf(S.selection_bar, 3), F.label("sc_bar_sub")]);
+      rows.push([F.label("sc_deflated"), F.pct(pctOf(S.deflated_confidence), 1),
+        F.label("sc_deflated_sub")]);
+    }
+    F.facts(facts, rows);
+    text("sc-caveat", S.approximate ? F.label("sc_caveat") : "");
+
+    function pctOf(probability) {
+      return probability === null || probability === undefined
+        ? null
+        : probability * 100;
+    }
+  })();
+
   /* ---------------- sampling error ---------------- */
 
   /* ALWAYS RENDERED, never behind a flag. A report that leads with a hit

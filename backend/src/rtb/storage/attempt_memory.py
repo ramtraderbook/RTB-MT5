@@ -90,8 +90,18 @@ So the axis coverage below is DECLARED-only: it comes from
 `campaign_robustness_configs.optimization_json`, which is write-once, is
 pinned before any candidate drives, and holds a search SPECIFICATION
 rather than any search result. `DeclaredAxis` reports the axis name, its
-step and step count and its declared bounds -- the SHAPE of the sweep,
-never a point in it, absolute or otherwise.
+step and its step count -- the SHAPE of the sweep, never a point in it.
+
+THE DECLARED BOUNDS ARE NOT REPORTED EITHER, and they were, until a
+reviewer showed they were an absolute coordinate in disguise.
+`generate_optimization_grid()` REFUSES a grid whose extreme offsets fall
+outside `min_value`/`max_value`, so knowing a grid ran proves
+`min + n*step <= base <= max - n*step`; with tight bounds that interval
+is a single value, and on a second optimization pass the base is the
+previous pass's winner. Publishing the bounds beside
+`reached_optimization` therefore reconstructed the selected cell from
+two fields that are individually harmless. Nothing here now carries an
+absolute position.
 
 `test_storage_attempt_memory.py` scans this module's executable source
 (comments and docstrings stripped by an AST pass, so this very
@@ -176,8 +186,8 @@ design count rather than substituted for it -- see that property for
 why -- and this paragraph says so instead of calling the honest count
 unavailable, which would have documented a choice as a structural limit.
 
-That count is nonetheless the ONLY channel by which search history is
-allowed to influence a number anywhere in this codebase.
+`prior_trial_count` -- not the grid-point count above, which nothing
+consumes -- is the only value in this module that any statistic reads.
 
 READ-ONLY, AND NEVER A GATE
 ===========================
@@ -331,8 +341,6 @@ class DeclaredAxis:
     name: str
     step: float
     n_steps: int
-    declared_min: float | None
-    declared_max: float | None
 
 
 @dataclass(frozen=True)
@@ -413,6 +421,20 @@ class PriorAttempt:
         if self.candidate_state is None:
             return None
         if self.candidate_state == "CANDIDATE_REJECTED":
+            # THE OPTIMIZATION REJECTION LEAVES FROM `BACKTESTED`, and
+            # missing that was this property's second wrong answer.
+            # `record_optimization_rejection()` fires when EVERY point of
+            # a fully measured grid came back unprofitable -- so the most
+            # expensive sweep a candidate can run is also the one whose
+            # `from_state` sits BEFORE `OPTIMIZED` in the state machine.
+            # Reading the state alone therefore reported "never swept"
+            # for a candidate that had just spent a hundred real
+            # backtests, and the same row said `rejected_at_stage ==
+            # 'optimization'` beside it: one object, two contradictory
+            # answers. The stage is the authority here precisely because
+            # the state cannot be.
+            if self.rejected_at_stage == "optimization":
+                return True
             if self.rejected_from_state is None:
                 return None
             return self.rejected_from_state in _POST_OPTIMIZATION_STATES
@@ -577,6 +599,10 @@ def _coerce_number(value: object) -> float | None:
     `bool` is refused explicitly: it is a subclass of `int` in Python, so
     a JSON `true` would otherwise silently become a `1.0` step.
 
+    Still used for `step` alone now that the declared bounds are no
+    longer reported; kept rather than inlined because the guards below
+    are the ones a future field would need.
+
     `float()` is guarded rather than trusted. A Python `int` has no
     magnitude bound and JSON carries arbitrary-precision integers, so
     `float(10**400)` raises `OverflowError` -- which derives from
@@ -626,17 +652,15 @@ def _declared_axes(optimization_json: str | None) -> tuple[DeclaredAxis, ...]:
         n_steps = entry.get("n_steps")
         if not isinstance(name, str) or step is None:
             continue
-        if isinstance(n_steps, bool) or not isinstance(n_steps, int):
-            continue
-        axes.append(
-            DeclaredAxis(
-                name=name,
-                step=step,
-                n_steps=n_steps,
-                declared_min=_coerce_number(entry.get("min_value")),
-                declared_max=_coerce_number(entry.get("max_value")),
-            )
-        )
+        if isinstance(n_steps, bool) or not isinstance(n_steps, int) or n_steps < 1:
+            # A SKIPPED ENTRY POISONS THE WHOLE SET, never just itself.
+            # `declared_grid_points` multiplies over the survivors, so a
+            # two-axis config with one unparseable entry would publish a
+            # confident 5 where the real grid was 15 -- a wrong number,
+            # which is worse than the absent one this parser promises
+            # everywhere else.
+            return ()
+        axes.append(DeclaredAxis(name=name, step=step, n_steps=n_steps))
     return tuple(axes)
 
 

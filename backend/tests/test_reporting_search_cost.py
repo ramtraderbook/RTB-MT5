@@ -1,0 +1,175 @@
+"""Tests for `rtb.reporting.search_cost` and its two rendered surfaces.
+
+The arithmetic lives in `rtb.analytics.sharpe` and is verified against an
+independent hand computation in `test_analytics_sharpe.py`. What is under
+test HERE is the reporting adapter: which of the four states a given
+input reaches, and whether the terminal block says the same thing the
+page payload does.
+
+The state machine is the part worth pinning. Two of the four states
+produce no deflated figure and they are completely different findings --
+`UNMEASURABLE` says the return series cannot support a Sharpe,
+`UNCHARGED` says the Sharpe is fine and nobody supplied a search
+context. Collapsing them would make "we never counted the search" look
+exactly like "we counted, it was fine", which is the silence the whole
+block exists to break.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from rtb.reporting.payloads import search_cost_payload
+from rtb.reporting.search_cost import (
+    SearchCostVerdict,
+    search_cost_of_net_results,
+)
+
+WINNING = [1.0, -0.5, 2.0, 0.5, -1.0]
+"""The same series `test_analytics_sharpe.py` hand-computes, so a figure
+here can be traced to an independently derived number rather than to
+this module's own output."""
+
+
+class TestTheFourStates:
+    def test_a_supplied_trial_count_charges_the_search(self) -> None:
+        report = search_cost_of_net_results(WINNING, trial_count=5)
+        assert report.verdict is SearchCostVerdict.BELOW
+        assert report.charged is True
+        assert report.trial_count == 5
+
+    def test_no_trial_count_is_uncharged_not_unmeasurable(self) -> None:
+        """The distinction the enum exists for. The Sharpe is fine; the
+        search context is missing, and the page must say so rather than
+        going quiet."""
+        report = search_cost_of_net_results(WINNING, trial_count=None)
+        assert report.verdict is SearchCostVerdict.UNCHARGED
+        assert report.measurable is True
+        assert report.charged is False
+        assert report.sharpe_per_trade is not None
+        assert report.selection_bar is None
+
+    def test_a_flat_series_is_unmeasurable(self) -> None:
+        """Zero dispersion divides by zero; the Sharpe is undefined and
+        no trial count rescues it."""
+        report = search_cost_of_net_results([2.0, 2.0, 2.0], trial_count=5)
+        assert report.verdict is SearchCostVerdict.UNMEASURABLE
+        assert report.measurable is False
+        assert report.sharpe_per_trade is None
+
+    def test_unmeasurable_outranks_uncharged(self) -> None:
+        """Ordering matters: a degenerate series with a trial count
+        reports the missing MEASUREMENT, not the missing search
+        context. Reporting the latter sends a reader to fix the wrong
+        end."""
+        assert (
+            search_cost_of_net_results([2.0, 2.0], trial_count=9).verdict
+            is SearchCostVerdict.UNMEASURABLE
+        )
+
+    def test_the_same_series_stops_clearing_once_the_search_is_wide(self) -> None:
+        """The whole point of the block, as a state change rather than a
+        number: identical evidence, opposite conclusion, because the
+        maximum was taken over more draws.
+
+        MEASURED, not invented. A first draft of this test used a series
+        whose per-trade Sharpe is 6.56, which clears the bar at any
+        trial count this project can reach -- the assertion would have
+        been green for the wrong reason and pinned nothing. This series
+        sits at 0.3043: the bar is 0.0 at one trial, 0.4508 at five and
+        1.1537 at five hundred, so the verdict genuinely turns between
+        the first and the second."""
+        borderline = [1.0, -0.5, 1.5, -0.8, 1.2, -0.6, 0.9, -0.4]
+        assert search_cost_of_net_results(borderline, trial_count=1).verdict is (
+            SearchCostVerdict.CLEARS
+        )
+        assert search_cost_of_net_results(borderline, trial_count=5).verdict is (
+            SearchCostVerdict.BELOW
+        )
+        assert search_cost_of_net_results(borderline, trial_count=500).verdict is (
+            SearchCostVerdict.BELOW
+        )
+
+
+class TestZeroIsNotNone:
+    def test_a_zero_trial_count_is_surfaced_not_clamped(self) -> None:
+        """A caller supplying 0 has a bug -- there is no search of size
+        zero containing the run being assessed. It yields `UNCHARGED`
+        rather than being silently promoted to 1, which would invent a
+        selection bar."""
+        report = search_cost_of_net_results(WINNING, trial_count=0)
+        assert report.verdict is SearchCostVerdict.UNCHARGED
+        assert report.trial_count == 0
+
+
+class TestTheApproximationCaveatTravels:
+    def test_it_is_set_exactly_when_a_deflated_figure_exists(self) -> None:
+        """A field rather than a docstring note, so no renderer can show
+        the number without the caveat reaching the same template."""
+        assert search_cost_of_net_results(WINNING, trial_count=5).approximate is True
+        assert search_cost_of_net_results(WINNING, trial_count=None).approximate is False
+        assert search_cost_of_net_results([2.0, 2.0], trial_count=5).approximate is False
+
+
+class TestThePayloadMatchesTheReport:
+    def test_every_field_travels(self) -> None:
+        report = search_cost_of_net_results(WINNING, trial_count=5)
+        payload = search_cost_payload(report)
+        assert payload["verdict"] == report.verdict.value
+        assert payload["trial_count"] == 5
+        assert payload["sharpe_per_trade"] == report.sharpe_per_trade
+        assert payload["deflated_confidence"] == report.deflated_confidence
+        assert payload["measurable"] is True
+        assert payload["charged"] is True
+
+    def test_probabilities_stay_probabilities(self) -> None:
+        """The page multiplies at its own render boundary, exactly as the
+        terminal block does. Converting here would make the payload's
+        units disagree with `rtb.analytics.sharpe`, which is where a
+        reader checks the arithmetic."""
+        payload = search_cost_payload(search_cost_of_net_results(WINNING, trial_count=5))
+        assert 0.0 <= float(payload["undeflated_confidence"]) <= 1.0  # type: ignore[arg-type]
+        assert float(payload["undeflated_confidence"]) == pytest.approx(  # type: ignore[arg-type]
+            0.7514497, abs=1e-6
+        )
+
+
+class TestTheTerminalBlock:
+    def _text(self, trial_count: int | None) -> str:
+        from rtb.reporting.cli import _search_cost_lines
+
+        return "\n".join(
+            _search_cost_lines(search_cost_of_net_results(WINNING, trial_count=trial_count))
+        )
+
+    def test_it_shows_both_confidences_or_neither(self) -> None:
+        """The gap between them IS the search cost; printing one alone
+        hides it in whichever direction flatters the run."""
+        charged = self._text(5)
+        assert "75,1 %" in charged
+        assert "29,8 %" in charged
+
+    def test_an_uncharged_block_still_names_the_sharpe(self) -> None:
+        uncharged = self._text(None)
+        assert "0,335" in uncharged
+        assert "Barra de selección" not in uncharged
+
+    def test_the_caveat_accompanies_the_deflated_figure(self) -> None:
+        assert "Aproximación" in self._text(5)
+        assert "Aproximación" not in self._text(None)
+
+    def test_only_clearing_earns_the_affirmative_marker(self) -> None:
+        """`[ok]` is reserved: BELOW is a finding against the strategy,
+        and the two no-figure states are findings against the evidence."""
+        assert "[ok]" not in self._text(5)
+        assert "[ok]" not in self._text(None)
+
+    def test_every_character_survives_cp1252(self) -> None:
+        """This block is printed by `python -m rtb.orchestrator` on
+        Windows, where `print()` raises `UnicodeEncodeError` on anything
+        outside cp1252 -- turning a completed run into a traceback at the
+        moment it reports its results. Measured rather than assumed:
+        `rtb.reporting.cli`'s own module docstring records that exact
+        crash."""
+        for count in (5, None):
+            self._text(count).encode("cp1252")

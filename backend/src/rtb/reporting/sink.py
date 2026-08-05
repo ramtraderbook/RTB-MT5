@@ -153,6 +153,7 @@ class ReportSink(Protocol):
         journal_text: str | None = ...,
         orphan_policy: OrphanPolicy | None = ...,
         cost_model: CostModel | None = ...,
+        trial_count: int | None = ...,
     ) -> ReportOutcome: ...
 
     def emit_grid(self, summary: GridSummary) -> ReportOutcome: ...
@@ -336,7 +337,25 @@ class ReportWriter:
         journal_text: str | None = None,
         orphan_policy: OrphanPolicy | None = None,
         cost_model: CostModel | None = None,
+        trial_count: int | None = None,
     ) -> ReportOutcome:
+        """`trial_count` is how many designs sharing this candidate's
+        structural fingerprint were already registered when the report
+        was written, INCLUDING this one -- the search the result is a
+        maximum over.
+
+        It arrives as DATA and is never looked up here. This package
+        does not import `rtb.storage` (see `rtb.reporting.search_cost`
+        for the layering and the correctness argument), and the count is
+        evidence stamped at a moment rather than a live query: the same
+        run re-reported next month must not silently claim a different
+        selection bar.
+
+        `None` is a real state, not an error -- `python -m rtb.reporting`
+        parses reports that belong to no campaign. The page and the
+        terminal both then say the search context is unknown rather than
+        assuming one look, which would be the flattering assumption.
+        """
         generated_at = self._stamp()
         analysis = analyze_backtest_report(
             report,
@@ -348,7 +367,10 @@ class ReportWriter:
         path = self._write(
             self._target(identity, generated_at, "backtest"),
             render_backtest_page(
-                analysis, generated_at=generated_at, cost_model=cost_model
+                analysis,
+                generated_at=generated_at,
+                cost_model=cost_model,
+                trial_count=trial_count,
             ),
         )
         self._write_metrics(path, analysis.summary, driven=bool(identity.driven))
@@ -360,6 +382,7 @@ class ReportWriter:
                 page_path=path,
                 web_url=self._web_url(path),
                 cost_model=cost_model,
+                trial_count=trial_count,
             ),
             analysis=analysis,
         )
