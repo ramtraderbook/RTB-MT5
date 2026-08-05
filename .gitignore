@@ -94,6 +94,20 @@ node_modules/
 frontend/dist/
 frontend/build/
 
+# --- Operator scratch configs ---
+# `python -m rtb.orchestrator --config <file>` takes a robustness config
+# (walk_forward / sensitivity / monte_carlo / optimization). Operators keep
+# per-symbol, per-timeframe variants of these at the repo root while driving
+# a campaign, and they are working files rather than project artefacts: the
+# authoritative copy of what a campaign actually used is the write-once
+# `campaign_robustness_configs` row, pinned at campaign creation and never
+# amendable (docs/NON-GOALS.md entry 6).
+#
+# ANCHORED TO THE ROOT (leading slash) on purpose, so a config that is one
+# day genuinely versioned under `config/` is unaffected. Nothing matching
+# this pattern was tracked when it was added.
+/pipeline*.json
+
 # --- Misc ---
 *.log
 
