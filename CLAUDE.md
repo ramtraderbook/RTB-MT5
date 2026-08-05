@@ -1236,6 +1236,58 @@ rtb.reporting`, and every MCP smoke/semantic run, supplies no trial
 count — those pages say the search context is unknown, which is the
 honest reading rather than a gap to paper over.
 
+### ONE AGENT SESSION PER CAMPAIGN, and the order is load-bearing
+
+Finishing a campaign — approved, rejected, or simply abandoned — requires
+NO cleanup. There is nothing to stop, kill or release. What there IS, is
+an ordering rule, and getting it backwards is the one way to end up
+working against the wrong campaign:
+
+1. **Create the campaign first** (the React form, or `POST /campaigns`),
+   declaring its `symbol` and `timeframe`. That alone makes it the active
+   research binding — `config/active-research.json` is written for it.
+2. **Then open a NEW agent session.** Its MCP server reads the binding at
+   process start and comes up bound to that campaign.
+3. Work it to its outcome. When it ends, go back to step 1 for the next
+   strategy. The old session can be closed or just left; it holds nothing
+   anyone needs.
+
+**A session already open keeps its campaign until it is reopened, and no
+command changes that.** An MCP stdio server is spawned by its CLIENT,
+which fixes the server's whole argument vector when the session opens and
+never re-reads it. Measured twice: editing `.mcp.json` does not reach an
+open session, and killing the server makes the client respawn it from the
+CACHED spec — still on the old campaign, even after the campaign was
+removed from the file entirely. Reopening the session is the only remedy,
+and it is not a workaround: it is what a fresh argument vector means.
+
+It is the SESSION that matters, not the terminal window. Closing and
+reopening the CLI in the same terminal is a new session and is enough.
+
+**Several sessions open at once is normal, not a leak.** Each agent
+session runs its own `rtb.mcp` child and reaps it on exit; measured on
+this machine, every such process had a live parent and there were zero
+orphans. Judging them by age and killing them is how a live session loses
+its tools — do not. If you need to know what is bound to what, look at
+the PARENT process, never the start time.
+
+**Going BACK to an earlier campaign** is the one case that takes a
+command, because it is the one the system cannot infer:
+
+```bash
+./.venv/Scripts/python.exe scripts/dev.py --bind-campaign <public-campaign-id>
+```
+
+Only the id — symbol, timeframe and the evidence window come from the
+campaign row. Then open a new session, as above.
+
+**Activation fails LOUDLY-in-the-response, never silently-with-a-guess.**
+A campaign declaring no `symbol`/`timeframe` cannot yield a binding, so
+`POST /campaigns` returns `activated: false` rather than inventing one
+and pointing every smoke and diagnostic backtest at the wrong
+instrument. `GET /research/binding` reports what the next server start
+will use.
+
 ### Default: run the whole pipeline, stop only at a real decision
 
 Given a strategy idea, drive it as far as it will go without asking:
