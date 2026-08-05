@@ -28,8 +28,11 @@ never a fabricating stub. None of these tests carry `@pytest.mark.mt5live`
 from __future__ import annotations
 
 import dataclasses
+import gc
 import json
 import sqlite3
+import sys
+import traceback
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -2269,21 +2272,67 @@ class TestFreezeAndMintRealUsage:
 # ---------------------------------------------------------------------------
 
 
+_FINALIZER_FRAME = "__del__"
+
+
+class _AttributingStdout:
+    """A `sys.stdout` stand-in that records WHO wrote, not just what.
+
+    `capsys` attributes output by TIME. That is the whole reason a test
+    asserting "nothing reached stdout" can accuse the one component that
+    provably did not write: a garbage collection finalising an object
+    from some earlier test lands inside the window and is indistinguishable
+    from the subject.
+
+    This records `traceback.extract_stack()` at each `write`, which makes
+    the writer nameable -- and, for the one class that is genuinely not
+    the subject's doing, skippable.
+    """
+
+    def __init__(self, wrapped: object) -> None:
+        self._wrapped = wrapped
+        self.writes: list[tuple[str, list[str]]] = []
+
+    def write(self, text: str) -> int:
+        if text:
+            frames = [frame.name for frame in traceback.extract_stack()]
+            self.writes.append((text, frames))
+        return len(text)
+
+    def flush(self) -> None:  # pragma: no cover - stdlib calls it, we ignore
+        pass
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._wrapped, name)
+
+
 def _stdout_written_by(
     capsys: pytest.CaptureFixture[str], run: Callable[[], None]
 ) -> str:
-    """What reached the real stdout WHILE `run()` was executing.
+    """What `run()` itself wrote to stdout, attributed by WRITER.
 
-    NOT "what `run()` wrote", and the distinction is the whole honesty
-    of this helper: `capsys` attributes by TIME, never by writer, so
-    anything a finalizer or a worker thread emits concurrently with
-    `run()` lands in this return value too. What the drain buys is that
-    everything written BEFORE `run()` cannot.
+    Two independent guards, because they fail differently:
 
-    That is worth having because the alternative charges an action with
-    every byte the process wrote since the test began, and the most
-    dangerous writer is not in this file: a garbage collection finalising
-    an object from some earlier test, at a moment nothing controls.
+    - the `capsys` drain bounds the window in TIME, so nothing written
+      before `run()` can be charged to it. Necessary, and not sufficient:
+      capsys cannot say who wrote what landed inside the window.
+    - a recording stand-in over `sys.stdout` captures each write's call
+      stack. A write made from a `__del__` frame is a FINALIZER's, which
+      by construction is not the subject running -- it is an object from
+      somewhere else in the process being reclaimed at a moment nothing
+      controls. Those are excluded and reported separately; everything
+      else is returned and fails the caller's assertion, now with a stack
+      that names the writer.
+
+    THE FINALIZER EXCLUSION IS THE POINT, and it is narrow on purpose: it
+    skips exactly one frame name, not "anything that looks unrelated". A
+    stray `print` anywhere in the subject's own call path still fails,
+    which is the guarantee these tests exist for.
+
+    The GC is also stopped for the window. Refcount-driven finalizers
+    still run -- and should, since inside `run()` they are `run()`'s own
+    doing -- but the cyclic collector, which is the part that fires on
+    unrelated garbage at an arbitrary moment, cannot.
 
     It lives in a helper rather than inline so that
     `TestTheStdoutClaimIsScopedToTheSession` can pin it. Inline, deleting
@@ -2291,8 +2340,29 @@ def _stdout_written_by(
     becomes decoration.
     """
     capsys.readouterr()
-    run()
-    return capsys.readouterr().out
+    recorder = _AttributingStdout(sys.stdout)
+    collecting = gc.isenabled()
+    gc.disable()
+    original = sys.stdout
+    sys.stdout = recorder  # type: ignore[assignment]
+    try:
+        run()
+    finally:
+        sys.stdout = original
+        if collecting:
+            gc.enable()
+
+    attributed: list[str] = []
+    for text, frames in recorder.writes:
+        if _FINALIZER_FRAME in frames:
+            continue
+        attributed.append(f"{text!r} written from {' -> '.join(frames[-4:])}")
+    # The drain still runs, so anything that reached the REAL stdout
+    # around the stand-in (a C-level write, say) is not silently lost.
+    leaked = capsys.readouterr().out
+    if leaked:
+        attributed.append(f"{leaked!r} reached the real stdout, writer unknown")
+    return "; ".join(attributed)
 
 
 class TestTheStdoutClaimIsScopedToTheSession:
@@ -2348,6 +2418,51 @@ class TestTheStdoutClaimIsScopedToTheSession:
         # finalizer's line is still sitting in the capture when the
         # silent action runs.
         assert _stdout_written_by(capsys, lambda: None) == ""
+
+    def test_a_finalizer_INSIDE_the_window_is_not_charged_either(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """THE HALF THE DRAIN CANNOT REACH, and the reason this helper
+        attributes by writer at all.
+
+        A drain bounds the window in TIME. It says nothing about a
+        finalizer that fires WHILE the subject runs -- and that window is
+        not quiet: the real one drives anyio worker threads, so it
+        allocates. `capsys` cannot tell that write apart from the
+        server's; a recorded call stack can, because a finalizer's write
+        carries a `__del__` frame and the server's does not.
+        """
+        import gc
+
+        class _PrintsWhenFinalised:
+            def __del__(self) -> None:
+                print("noise from an unrelated finalizer")
+
+        def _subject_that_writes_nothing() -> None:
+            doomed = _PrintsWhenFinalised()
+            del doomed  # refcount hits zero HERE, inside the window
+
+        assert _stdout_written_by(capsys, _subject_that_writes_nothing) == ""
+        gc.collect()
+
+    def test_the_subject_writing_is_still_a_failure(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """THE EXCLUSION IS NARROW ON PURPOSE. It skips one frame name,
+        not "anything that looks unrelated" -- a stray `print` anywhere in
+        the subject's own call path is exactly what these tests exist to
+        catch, and it must survive the attribution.
+
+        The stack comes back with it: the old assertion said something
+        wrote and threw away the only evidence naming who.
+        """
+
+        def _subject_that_prints() -> None:
+            print("the server itself wrote this")
+
+        attributed = _stdout_written_by(capsys, _subject_that_prints)
+        assert "the server itself wrote this" in attributed
+        assert "_subject_that_prints" in attributed
 
 
 class TestConstructionIsAlsoStdoutSilent:

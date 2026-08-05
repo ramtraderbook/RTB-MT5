@@ -77,27 +77,44 @@ class TestTheShape:
         # THE DEAD-LINK TRAP, closed at the gate. `RunIdentity.slug`
         # sanitises with `str.isalnum()`, which is Unicode-aware, so an
         # accented id survives into the report directory name unchanged;
-        # `_SAFE_SEGMENT` is ASCII-only and is applied when SERVING, not
-        # when listing. The result is a report the index lists with a
-        # clickable link that 404s. The underlying mismatch is
-        # pre-existing (docs/ROADMAP.md) -- this keeps NEW campaigns out
-        # of it.
+        # THE MISMATCH THIS ONCE GUARDED AGAINST IS NOW CLOSED (see the
+        # next test): `slug` sanitises against the same
+        # `rtb.reports_root.is_servable_segment` the serve route applies,
+        # so an accented id no longer yields a listed-then-404 link.
+        #
+        # This refusal SURVIVES that fix for a different reason: the
+        # sanitiser REWRITES, so `señal` becomes `se-al`. Servable, and
+        # no longer the id the operator chose -- two ids differing only
+        # in accents would land in one directory. Refusing at creation
+        # keeps the identifier and its directory the same string.
         with pytest.raises(InvalidIdentifierError):
             validate_identifier("20260804-eurusd-d1-señal-001")
 
     def test_the_trap_this_refusal_prevents_is_real(self) -> None:
-        # Not reasoned, measured -- and pinned here so the refusal above
-        # keeps its justification if anyone asks why ASCII matters.
-        import re
-
-        from rtb.api.routes.reports import _SAFE_SEGMENT
+        # UPDATED, not deleted, and what decided it: the underlying
+        # mismatch this pinned is now CLOSED. `RunIdentity.slug` no longer
+        # passes an accent through -- it sanitises against the SAME
+        # `rtb.reports_root.is_servable_segment` the serve route applies,
+        # so the writer can no longer mint a directory the reader refuses.
+        # The old form asserted `slug == accented` and imported a private
+        # `_SAFE_SEGMENT` that no longer exists, because there is now one
+        # rule rather than two that disagreed.
+        #
+        # THE REFUSAL ABOVE IS STILL RIGHT, for a reason that survived the
+        # fix: what `slug` does with an accent is REWRITE it, so `señal`
+        # becomes `se-al`. Servable, and no longer the id the operator
+        # chose -- two ids differing only in accents would land in one
+        # directory. Refusing at the creation surface keeps the
+        # identifier and its directory the same string, which is the
+        # whole reason the convention exists.
         from rtb.reporting.models import RunIdentity
+        from rtb.reports_root import is_servable_segment
 
         accented = "20260804-eurusd-d1-señal-001"
         slug = RunIdentity(campaign_id=accented).slug
-        assert slug == accented, "slug passed the accent through unchanged"
-        assert _SAFE_SEGMENT.fullmatch(slug) is None, "the serve gate refuses it"
-        assert isinstance(_SAFE_SEGMENT, re.Pattern)
+        assert is_servable_segment(slug), "no longer listed-then-404: the link works"
+        assert slug != accented, "and the cost is that the id was rewritten"
+        assert slug == "20260804-eurusd-d1-se-al-001"
 
     @pytest.mark.parametrize("campaign_id", ["20261332-eurusd", "20260230-eurusd"])
     def test_eight_digits_that_are_not_a_date_are_refused(

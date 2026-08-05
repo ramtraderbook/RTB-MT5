@@ -560,10 +560,51 @@ three-part write-once rule 021/022 established, rowid arm included.
   **INGESTION NOW REQUIRES SCHEMA >= 26**, deliberately. `db.connect()`
   always migrates to `latest_version()`, so a lower schema is not a state
   production can be in; what production DOES have is rows ingested before
-  026, which keep the arithmetic derivation (level exact, time stamped at
-  the first deal). That residual is permanent for those rows: `backtests`
-  is write-once and re-ingesting the same report is an idempotent no-op,
-  so there is no backfill path.
+  026, which fall back to deriving the level arithmetically and stamping
+  it at the first deal.
+
+  **THOSE ROWS ARE BACKFILLABLE, and a first draft of this paragraph said
+  they were not.** The reasoning was that `backtests` is write-once and
+  re-ingesting a report is an idempotent no-op -- both true, and the
+  conclusion does not follow: `backtest_openings` is a DIFFERENT table
+  with no row yet, so writing one is an ordinary insert. What was
+  actually needed is the DATA, and it survives — every tester run leaves
+  its `report.htm` under `backend/var/tester_jobs/<job>/`.
+  `rtb.storage.opening_backfill.backfill_openings(conn, jobs_root)` is
+  the explicit entry point (never called from `db.connect()`, mirroring
+  `rtb.storage.attestation` and `rtb.storage.rowid_audit`), with
+  `dry_run=True` to look first — the table is write-once and there is no
+  undo.
+
+  THE MATCH NAMES THE ROW AND NOT THE FILE, and a first draft of this
+  paragraph claimed otherwise. `run_hash()` covers the binding, the
+  metrics and the full ordered deal list, and `backtests.run_hash` is
+  UNIQUE, so a hash names at most one row; it never pairs by symbol,
+  timeframe or proximity, and an unmatched report is reported and
+  skipped. But the OPENING PAIR IS OUTSIDE THAT HASH —
+  `parse_report()` keeps the leading `type='balance'` row out of
+  `deals` — and `run_hash`'s own docstring says two runs identical on
+  binding, metrics and deals are one identity "even if some other
+  un-captured input (e.g. the tester's date-range window) differed". The
+  deposit stamp IS that window's start.
+
+  Not hypothetical: on the operator's tree THREE OF SIX backtests matched
+  TWO files each. They agreed, which is luck. So a disagreement REFUSES —
+  every matching file is collected, the pair is written only when they
+  are unanimous, and an ambiguous row keeps the arithmetic derivation it
+  already had. Read `ambiguous`, `unreadable_directories` and
+  `unparsable` before trusting a pass: `clean` is False if any is
+  non-empty, and false for a `dry_run` that would have written.
+
+  The residual it CANNOT close: if the only file matching a row is not
+  the one that produced it, nothing here can tell. That is the hash's
+  scope, not a gap in the matching.
+
+  Run on the operator's database: 694 reports scanned, all six matched,
+  zero unparsable, zero ambiguous — and two of the six gained a
+  materially different stagnation figure, 513.00 → 532.00 days and
+  1.75 → **209.91**, because the derivation was seeding weeks after the
+  deposit.
 
 **`NEW.<rowid alias>` is `-1`, not NULL — and that turns a guard into an
 outage** (change `storage-nonpositive-rowid-detection`, module
@@ -910,10 +951,12 @@ version from `rtb.api.models` broke the layering invariant in a real
 subprocess. Same failure and same remedy as `rtb.serialization` and
 `rtb.reports_root`.
 
-ASCII is part of the rule, not a style note: `RunIdentity.slug` sanitises
-with `str.isalnum()`, which is Unicode-aware, while `_SAFE_SEGMENT` is
-ASCII-only and applied when SERVING — so an accented id yields a report
-the index lists with a clickable link that 404s. The rule also excludes
+ASCII is part of the rule, not a style note. It used to be load-bearing
+against a DEAD LINK — `slug` was Unicode-aware while the serve route was
+ASCII-only — and that half is now closed (below). What survives is that
+the sanitiser REWRITES: `señal` becomes `se-al`, so two ids differing
+only in accents would land in one directory. Refusing at creation keeps
+the identifier and its directory the same string. The rule also excludes
 `_`, which `_DESIGN_ID_PATTERN` permits, so one separator appears in
 these ids: `a_b` and `a-b` land on opposite sides of every digit in
 ASCII, and a mixture sorts as neither.
@@ -940,25 +983,34 @@ Two things to know, and the first is a limit on what the convention buys:
   the report tree; ordering the tree is the index page's job, and it
   sorts candidate groups by their most recent run.
 
-- **KEEP THE ID ASCII**, and the reason is a real dead link rather than
-  tidiness. `RunIdentity.slug` sanitises with `character.isalnum()`,
-  which is UNICODE-AWARE, so it rewrites punctuation to `-` but passes
-  `ñ`, `é` and every other Unicode letter through untouched.
-  `_SAFE_SEGMENT` in `rtb.api.routes.reports` is ASCII-only
-  (`[A-Za-z0-9._-]`) and is applied at SERVE time, not at list time. So
-  a campaign `20260804-eurusd-d1-señal-001` — entirely plausible in a
-  Spanish-language project, and `CampaignRepository.create()` validates
-  nothing about the shape — produces a directory `GET /reports` lists
-  happily and `GET /reports/<slug>/<name>` then 404s. Measured, not
-  reasoned: that id survives `slug` unchanged and `_SAFE_SEGMENT`
-  refuses it.
+- **KEEP THE ID ASCII.** The dead link this used to warn about is
+  CLOSED (2026-08-05), and the paragraph is kept because the reason to
+  keep ids ASCII changed rather than disappeared.
 
-  The underlying mismatch between `slug`'s Unicode scope and the route's
-  ASCII scope is PRE-EXISTING and is not closed here — see
-  `docs/ROADMAP.md`, "Standing follow-ups". Two earlier drafts of this
-  very paragraph asserted the case was impossible, in two different
-  ways, and both were false; it is written out in full so a third draft
-  does not have to rediscover it.
+  What it was: `RunIdentity.slug` sanitised with `character.isalnum()`,
+  which is UNICODE-AWARE, so it rewrote punctuation to `-` and passed
+  `ñ`, `é` and every other Unicode letter through untouched, while the
+  serve route gated on an ASCII class. So
+  `20260804-eurusd-d1-señal-001` produced a directory `GET /reports`
+  listed happily and `GET /reports/<slug>/<name>` then refused.
+
+  What closed it: ONE rule, `rtb.reports_root.is_servable_segment` — the
+  leaf `rtb.api` and `rtb.reporting` already share for the root path and
+  the filename contract. `slug` sanitises against it, the route defers
+  to it, and `ReportWriter._target` uses it for the report FILENAME's
+  stage segment too. That last one is not padding: the filename half
+  kept its own Unicode-aware copy after the directory half was unified,
+  so `--stage señal` still minted a listed-then-404 file. `get_report`
+  gates BOTH segments; `_listable` filters on the `.html` suffix alone.
+  Nothing on disk was renamed — every existing id is ASCII and comes
+  back byte-identical.
+
+  WHY THE REFUSAL AT CREATION STAYS: the sanitiser REWRITES rather than
+  refuses, so `señal` becomes `se-al`. Servable, and no longer the id
+  the operator chose — and two ids differing only in accents would
+  collide in one directory. Three earlier drafts of this paragraph got
+  the case wrong in three different ways; it is written out in full so a
+  fourth does not have to rediscover it.
 
 - it is UNAMENDABLE once created. The row is write-once and there is no
   rename path anywhere in `rtb.storage`, so a campaign named the old way
