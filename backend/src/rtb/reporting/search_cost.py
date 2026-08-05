@@ -70,11 +70,29 @@ from rtb.analytics.sharpe import SharpeAssessment, deflated_sharpe_ratio
 from rtb.reporting.models import BacktestAnalysis
 
 __all__ = [
+    "CONVENTIONAL_CONFIDENCE",
     "SearchCostReport",
     "SearchCostVerdict",
     "search_cost_of",
     "search_cost_of_net_results",
 ]
+
+
+CONVENTIONAL_CONFIDENCE = 0.95
+"""The confidence an affirmative marker requires.
+
+`CLEARS` is `observed > selection_bar`, and because the PSR is
+`Phi((observed - bar) * positive)` that is EXACTLY `deflated > 0.5`. So
+clearing the bar is a coin flip, not evidence, and awarding `[ok]` or a
+green tier on it would put an affirmative mark on a 50.1% reading -- on
+a page whose own `probabilistic_sharpe_ratio` names 0.95 as the line
+below which an estimate is not distinguishable from its benchmark.
+
+A reviewer caught the affirmative marker firing at the coin flip while
+its comment claimed to match the significance block's convention, which
+reserves its own `[ok]` for an interval entirely above breakeven. The
+verdict still says what is true -- the observed Sharpe is above the bar
+-- and the MARK is what now requires the conventional threshold."""
 
 
 class SearchCostVerdict(StrEnum):
@@ -112,20 +130,32 @@ class SearchCostVerdict(StrEnum):
 class SearchCostReport:
     """The multiple-testing reading of one analysed backtest.
 
-    `undeflated` and `deflated` are carried TOGETHER and every renderer
-    shows both or neither. The gap between them IS the search cost, and
-    a surface printing one alone hides it in whichever direction
-    flatters the run -- `undeflated` alone overstates, `deflated` alone
-    hides how much of the doubt is the search rather than the sample.
+    `undeflated` and `deflated` are carried TOGETHER whenever both
+    EXIST, and no renderer may show `deflated` without `undeflated`
+    beside it. The gap between them IS the search cost, and a surface
+    printing the deflated figure alone hides how much of the doubt is
+    the search rather than the sample.
+
+    The converse is NOT forbidden and a first draft of this paragraph
+    said it was. In the `UNCHARGED` state -- the default for every
+    surface that supplies no trial count, which is `python -m
+    rtb.reporting` and every MCP smoke or semantic run -- there IS no
+    deflated figure, and showing the undeflated one alone is the whole
+    point: it is a ceiling, explicitly labelled as one, rather than
+    silence.
 
     `trial_count` is on the record because the deflated figure is
     meaningless without it: `0.71` is a different claim after two
     searches than after forty, and a reader handed only the number
     cannot tell which they are looking at.
 
-    `approximate` is always `True` when a deflated figure exists. It is
-    a field rather than a docstring note so that no renderer can show
-    the number without the caveat reaching the same template.
+    `approximate` is always `True` when a deflated figure exists. It
+    travels as a field so that a renderer showing the number has the
+    caveat in the same object -- which makes omitting it a deliberate
+    act, not an oversight. It is NOT enforcement: a third surface could
+    read `deflated_confidence` and ignore this. `SharpeAssessment` two
+    modules away retracts exactly this overclaim for itself, and
+    repeating it here would have been the same mistake twice.
     """
 
     verdict: SearchCostVerdict
@@ -144,6 +174,18 @@ class SearchCostReport:
         return self.verdict is not SearchCostVerdict.UNMEASURABLE
 
     @property
+    def confident(self) -> bool:
+        """Whether the deflated confidence clears `CONVENTIONAL_CONFIDENCE`.
+
+        The predicate every affirmative mark reads. `False` for every
+        state without a deflated figure -- an uncounted search has not
+        earned an affirmative anything."""
+        return (
+            self.deflated_confidence is not None
+            and self.deflated_confidence >= CONVENTIONAL_CONFIDENCE
+        )
+
+    @property
     def charged(self) -> bool:
         """Whether a deflated figure exists -- i.e. whether the search
         was actually charged for."""
@@ -153,10 +195,13 @@ class SearchCostReport:
 def _unmeasurable(trade_count: int, trial_count: int | None) -> SearchCostReport:
     """The refusal, carrying the two facts that explain it.
 
-    `trade_count` and `trial_count` survive so the page can say WHY
-    rather than omitting the block: 'four trades' is a different
-    explanation from 'every trade returned the same amount', and a
-    reader who sees neither assumes the feature is broken."""
+    `trade_count` and `trial_count` survive on the object so a caller
+    holding it can say WHY. NEITHER SURFACE RENDERS THEM in this state
+    today -- the terminal returns after the headline and the page clears
+    its facts list -- and an earlier draft of this docstring claimed
+    they did. What both surfaces do render is the headline and body,
+    which name the refusal; the counts are available to whatever wants
+    to say more."""
     return SearchCostReport(
         verdict=SearchCostVerdict.UNMEASURABLE,
         trade_count=trade_count,

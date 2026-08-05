@@ -41,7 +41,8 @@ The queries below name FIVE tables and no others:
     strategy_designs             the attempts themselves + the fingerprint
     campaigns                    the public campaign_id and the DECLARED
                                  in-sample window
-    candidates                   the public candidate_id and terminal state
+    candidates                   the public candidate_id, the state, and the
+                                 optimization PASS COUNT (a count of searches)
     transition_log               which stage a rejection happened at
     campaign_robustness_configs  the DECLARED optimization axes
 
@@ -208,14 +209,18 @@ a different answer for the same candidate tomorrow. The correct use is
 to FREEZE the count as evidence at the moment of a decision -- a fact
 about what was known when the decision was taken.
 
-NO PRODUCTION CONSUMER DOES THAT YET. This module and
-`rtb.analytics.sharpe` ship as a library plus the operator-protocol rule
-in `CLAUDE.md`; the only importers are `rtb.flow.authoring` and
-`rtb.mcp.authoring`, which surface the memory to an authoring session.
-Nothing under `rtb.reporting` reads either module, so no report, index
-sidecar or metric table carries a deflated figure today. Wiring that is
-a follow-up, recorded as one rather than implied by a docstring written
-in the present tense.
+THERE IS A PRODUCTION CONSUMER NOW, and this paragraph claimed there
+was none for one commit after there was. `rtb.orchestrator.driver`
+reads `prior_trial_count()` at each of its three backtest emission
+points and hands it to `rtb.reporting.search_cost`, which renders the
+deflated figure in the operator's terminal block and on the backtest
+page. That is the frozen-at-a-moment use this section argues for: the
+count is stamped into a report when the measurement is taken, not
+queried again afterwards.
+
+Still absent, deliberately: no gate reads it, the index sidecar does not
+carry it, and the mandated metric table does not either -- the block
+sits beside that table rather than inside it.
 """
 
 from __future__ import annotations
@@ -292,6 +297,59 @@ field that answers where a rejected attempt actually got to.
 Pinned against `rtb.campaign.states.CandidateState` by the same test as
 `_TERMINAL_CANDIDATE_STATES` below, for the same reason."""
 
+_CANDIDATE_STATES = frozenset(
+    {
+        "IDEA",
+        "GENERATED",
+        "COMPILED",
+        "SMOKE_TEST_PASSED",
+        "BACKTESTED",
+        "OPTIMIZED",
+        "OUT_OF_SAMPLE_PASSED",
+        "WALK_FORWARD_PASSED",
+        "SENSITIVITY_PASSED",
+        "MONTE_CARLO_PASSED",
+        "APPROVED_FOR_DEMO",
+        "CANDIDATE_REJECTED",
+    }
+)
+"""Every candidate state, restated locally so `rejected_from_state` can
+be FILTERED rather than echoed.
+
+`transition_log.from_state` is `TEXT NOT NULL` with no CHECK, and
+`TransitionLogRepository.append()` takes a plain `str`. No production
+writer emits a non-enum value today -- `machine.transition()` passes
+`current.value` -- so this is defence in depth rather than a live leak.
+It is applied anyway because the sibling column one over (`reason`) is
+classified for exactly this reason, and an asymmetry nobody can justify
+is how the next unvalidated field gets waved through.
+
+It stopped being merely cosmetic when `reached_optimization` began
+reading this value: an unrecognised `from_state` must not silently
+answer a question about whether a grid ran.
+
+Pinned against `rtb.campaign.states.CandidateState` by the same test as
+the two subsets below."""
+
+_KNOWN_FAILURE_STAGES = frozenset({"structural", "compile", "static", "smoke", "semantic"})
+"""The five `rtb.flow.generation.GenerationStage` members, restated for
+the same reason and pinned by the same test.
+
+`strategy_designs.failure_stage` is a caller-supplied `str` with no
+constraint anywhere, and it reaches the MCP payload. It has NO
+production writer today (`record_generation_failure()` is driven from
+tests only), which is exactly why an allow-list is cheap now and awkward
+later: whatever eventually writes it will be written against whatever
+this accepts."""
+
+_MEASURED_STATES = frozenset({"BACKTESTED"}) | _POST_OPTIMIZATION_STATES
+"""States reachable only once a real in-sample backtest has run.
+
+`BACKTESTED` is the floor and `SMOKE_TEST_PASSED` is deliberately below
+it: a smoke run is a liveness check over a handful of bars, not a
+measurement of the strategy. Everything past `BACKTESTED` implies it
+transitively."""
+
 _TERMINAL_CANDIDATE_STATES = frozenset({"APPROVED_FOR_DEMO", "CANDIDATE_REJECTED"})
 """Restated locally rather than imported from `rtb.campaign.states`.
 
@@ -322,8 +380,10 @@ class DeclaredAxis:
     docstring records the whole defect; the remedy is that no absolute
     position appears here at all.
 
-    So an axis says "`fast_period` was swept +/- 2 steps of 2.0, bounded
-    below at 8.0" and never says where those steps started. That is
+    So an axis says "`fast_period` was swept +/- 2 steps of 2.0" and
+    never says where those steps started, nor what bounded them -- the
+    declared bounds were removed for the same reason, being absolute
+    coordinates that a successful grid pins the base against. That is
     enough to recognise a family whose parameters have already been
     explored, and not enough to aim at anything.
 
@@ -377,6 +437,7 @@ class PriorAttempt:
     candidate_state: str | None
     rejected_from_state: str | None
     rejected_at_stage: str | None
+    optimization_passes: int
     recorded_at: str
     declared_axes: tuple[DeclaredAxis, ...]
 
@@ -414,10 +475,12 @@ class PriorAttempt:
         re-spends a full cross-product grid of real terminal backtests.
 
         `None`, never `False`, whenever the question cannot be answered:
-        no candidate was ever minted, or the attempt is `CANDIDATE_
-        REJECTED` with no surviving transition row to say where from.
-        `False` is a positive claim that no sweep happened, and this
-        module does not make positive claims it cannot support."""
+        no candidate was ever minted; the attempt is `CANDIDATE_REJECTED`
+        with no surviving transition row to say where from; or it sits at
+        `BACKTESTED`, where a grid may have run and left no trace (see
+        the branch below). `False` is a positive claim that no sweep
+        happened, and this module does not make positive claims it
+        cannot support."""
         if self.candidate_state is None:
             return None
         if self.candidate_state == "CANDIDATE_REJECTED":
@@ -438,7 +501,45 @@ class PriorAttempt:
             if self.rejected_from_state is None:
                 return None
             return self.rejected_from_state in _POST_OPTIMIZATION_STATES
-        return self.candidate_state in _POST_OPTIMIZATION_STATES
+        if self.candidate_state in _POST_OPTIMIZATION_STATES:
+            return True
+        if self.optimization_passes > 0:
+            # A recorded pass is proof on its own, whatever the state
+            # says. Reaching here means the state is not post-optimization
+            # while the column counts a completed one.
+            return True
+        if self.candidate_state == "BACKTESTED":
+            # UNKNOWABLE, and answering `False` here was a positive claim
+            # this module cannot support. The driver's INCONCLUSIVE stop
+            # -- a `NoSelectablePointError` that is not the
+            # all-unprofitable case: degenerate drawdown, too few trades,
+            # a non-finite score -- leaves the candidate persisted at
+            # `BACKTESTED` with NO transition row, AFTER dispatching the
+            # whole grid as real terminal backtests. A candidate that
+            # simply has not been driven past its in-sample run sits in
+            # exactly the same place. Nothing distinguishes them here, so
+            # neither answer is honest and `None` is the truth.
+            return None
+        return False
+
+    @property
+    def spent_measurement(self) -> bool:
+        """Whether this attempt ran at least one real in-sample backtest.
+
+        By CURRENT state when it is not a rejection, and by the state the
+        rejection CAME FROM otherwise -- `CANDIDATE_REJECTED` overwrites
+        the state whatever the candidate reached, the same trap
+        `reached_optimization` documents. `reached_optimization` is
+        consulted too, because the all-points-unprofitable rejection
+        leaves from `BACKTESTED` and is a fully measured grid."""
+        if self.reached_optimization:
+            return True
+        state = (
+            self.rejected_from_state
+            if self.candidate_state == "CANDIDATE_REJECTED"
+            else self.candidate_state
+        )
+        return state in _MEASURED_STATES
 
     @property
     def declared_grid_points(self) -> int | None:
@@ -470,10 +571,24 @@ class PriorAttempt:
         the first consumer, and both numbers are on the table for it."""
         if not self.declared_axes or not self.reached_optimization:
             return None
-        total = 1
+        per_pass = 1
         for axis in self.declared_axes:
-            total *= 2 * axis.n_steps + 1
-        return total
+            per_pass *= 2 * axis.n_steps + 1
+        # MULTIPLIED BY THE PASS COUNT, because `CandidateState` permits
+        # `OPTIMIZED -> OPTIMIZED` and a campaign's `max_optimization_
+        # passes` limit exists precisely to bound how many times that
+        # self-edge is taken. Reporting one pass's worth for an attempt
+        # that ran three understates the search by a factor of three --
+        # in the flattering direction, which is the one this whole
+        # property exists to correct. `candidates.optimization_passes`
+        # is a COUNT of searches on an already-sanctioned table, not a
+        # result.
+        #
+        # `max(1, ...)` because an attempt can be past `OPTIMIZED` with
+        # the column still at 0 when the rejection came through
+        # `record_optimization_rejection()`, which never increments it:
+        # the grid was measured, so one pass is the floor, never zero.
+        return per_pass * max(1, self.optimization_passes)
 
 
 @dataclass(frozen=True)
@@ -549,6 +664,25 @@ class FamilyMemory:
         return self.attempt_count >= SATURATION_ATTEMPT_FLOOR and self.approved_count == 0
 
     @property
+    def measured_count(self) -> int:
+        """Prior attempts that SPENT REAL BACKTESTS on this family.
+
+        The predicate the operator protocol's stop rule reads, and it
+        exists because the two obvious ones are wrong in opposite
+        directions. `prior_trial_count` counts every registered design,
+        including one that never compiled -- stopping on that interrupts
+        the operator over the session's own failed retry.
+        `approved_count + rejected_count` count TERMINAL states only, so
+        they miss an attempt parked at `OUT_OF_SAMPLE_PASSED` or
+        `MONTE_CARLO_PASSED`, which has already spent its campaign's
+        write-once holdout look and a full optimization grid and is the
+        most expensive thing this memory can report.
+
+        `BACKTESTED` is the floor: that is the first state reachable only
+        by running a real in-sample backtest."""
+        return sum(1 for attempt in self.attempts if attempt.spent_measurement)
+
+    @property
     def declared_axis_names(self) -> tuple[str, ...]:
         """Every distinct parameter name any prior attempt's campaign
         declared it would search, sorted.
@@ -591,6 +725,27 @@ def _classify_stage(reason: str | None) -> str | None:
         return None
     token = reason.split(":", 1)[0].strip().lower()
     return token if token in _KNOWN_STAGE_TOKENS else None
+
+
+def _classify_state(state: str | None) -> str | None:
+    """`state` when it is a real candidate state, else `None`.
+
+    The same allow-list discipline `_classify_stage()` applies to
+    `reason`, and now load-bearing rather than tidy:
+    `reached_optimization` reads `rejected_from_state`, so an
+    unrecognised value must not be able to answer whether a grid ran."""
+    return state if state in _CANDIDATE_STATES else None
+
+
+def _classify_failure_stage(stage: str | None) -> str | None:
+    """`stage` when it is a known generation stage, else `None`.
+
+    Closes the asymmetry the module docstring argued for `reason` alone.
+    A free-text field beside a classified one on the same payload is the
+    gap the next writer walks through."""
+    if stage is None:
+        return None
+    return stage if stage.strip().lower() in _KNOWN_FAILURE_STAGES else None
 
 
 def _coerce_number(value: object) -> float | None:
@@ -646,12 +801,12 @@ def _declared_axes(optimization_json: str | None) -> tuple[DeclaredAxis, ...]:
     axes: list[DeclaredAxis] = []
     for entry in declared:
         if not isinstance(entry, dict):
-            continue
+            return ()
         name = entry.get("name")
         step = _coerce_number(entry.get("step"))
         n_steps = entry.get("n_steps")
         if not isinstance(name, str) or step is None:
-            continue
+            return ()
         if isinstance(n_steps, bool) or not isinstance(n_steps, int) or n_steps < 1:
             # A SKIPPED ENTRY POISONS THE WHOLE SET, never just itself.
             # `declared_grid_points` multiplies over the survivors, so a
@@ -709,7 +864,7 @@ class AttemptMemoryRepository:
         rows = self._conn.execute(
             "SELECT sd.design_id, cam.campaign_id, cam.train_start_utc, cam.train_end_utc, "
             "       sd.status, sd.failure_stage, "
-            "       c.candidate_id, c.state, sd.created_at_utc, "
+            "       c.candidate_id, c.state, c.optimization_passes, sd.created_at_utc, "
             "       crc.optimization_json, "
             "       (SELECT tl.from_state FROM transition_log AS tl "
             "         WHERE tl.candidate_id = c.id AND tl.to_state = 'CANDIDATE_REJECTED' "
@@ -733,11 +888,12 @@ class AttemptMemoryRepository:
                 campaign_train_start_utc=train_start_utc,
                 campaign_train_end_utc=train_end_utc,
                 generation_outcome=status,
-                failure_stage=failure_stage,
+                failure_stage=_classify_failure_stage(failure_stage),
                 candidate_id=candidate_id,
                 candidate_state=candidate_state,
-                rejected_from_state=rejected_from_state,
+                rejected_from_state=_classify_state(rejected_from_state),
                 rejected_at_stage=_classify_stage(rejection_reason),
+                optimization_passes=optimization_passes or 0,
                 recorded_at=created_at_utc,
                 declared_axes=_declared_axes(optimization_json),
             )
@@ -750,6 +906,7 @@ class AttemptMemoryRepository:
                 failure_stage,
                 candidate_id,
                 candidate_state,
+                optimization_passes,
                 created_at_utc,
                 optimization_json,
                 rejected_from_state,

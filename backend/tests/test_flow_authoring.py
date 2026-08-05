@@ -405,6 +405,69 @@ class TestCheckPriorAttempts:
         assert result["fingerprint"] == strategy_fingerprint(design)
         assert result["prior_attempts"] == []
 
+    def test_the_family_memory_contract_is_pinned_key_by_key(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """The payload an LLM parses, asserted POSITIVELY.
+
+        Every other test of this tool checks `fingerprint` and
+        `prior_attempts`, and the only `family_memory` test anywhere is a
+        NEGATIVE one asserting a value is absent -- which passes harder
+        as fields are removed. So deleting `reached_optimization`,
+        `declared_grid_points` or the campaign window from
+        `_family_memory_payload()` left the whole suite green while
+        silently breaking the contract the MCP tool description
+        advertises.
+
+        Keys, not values: what a consumer depends on is that the field
+        EXISTS and is spelled this way. The values are covered by
+        `test_storage_attempt_memory.py` against a real database."""
+        workspace = _workspace(conn, tmp_path)
+        design = _design(strategy_id="design-check-contract")
+
+        memory = check_prior_attempts(workspace, design=design)["family_memory"]
+
+        assert isinstance(memory, dict)
+        assert set(memory) == {
+            "prior_trial_count",
+            "trial_count_for_deflation",
+            "approved_count",
+            "rejected_count",
+            "generation_failed_count",
+            "unfinished_count",
+            "measured_count",
+            "is_saturated",
+            "declared_axis_names",
+            "swept_axis_names",
+            "attempts",
+        }
+        assert memory["prior_trial_count"] == 0
+        # The run being assessed is itself a draw from the search, so a
+        # never-seen family still deflates against one trial.
+        assert memory["trial_count_for_deflation"] == 1
+        assert memory["attempts"] == []
+
+    def test_the_family_memory_names_no_measurement_key(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """A key-level guard on the payload itself, beside the
+        source-level scan in `test_storage_attempt_memory.py`. A field
+        added to `_family_memory_payload()` that merely SOUNDS like a
+        result trips this before anyone has to reason about the query
+        behind it."""
+        workspace = _workspace(conn, tmp_path)
+        memory = check_prior_attempts(
+            workspace, design=_design(strategy_id="design-check-no-metrics")
+        )["family_memory"]
+
+        forbidden = (
+            "profit", "drawdown", "sharpe", "factor", "net", "score",
+            "best", "params", "metric", "oos", "out_of_sample", "expectancy",
+        )
+        keys = " ".join(memory).lower()
+        for word in forbidden:
+            assert word not in keys, f"family_memory names a measurement-like key: {word!r}"
+
     def test_never_writes_to_the_database_or_filesystem(
         self, conn: sqlite3.Connection, tmp_path: Path
     ) -> None:

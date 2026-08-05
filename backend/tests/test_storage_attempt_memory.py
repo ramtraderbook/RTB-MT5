@@ -22,6 +22,8 @@ import pytest
 
 from rtb.campaign.states import CandidateState
 from rtb.storage.attempt_memory import (
+    _CANDIDATE_STATES,
+    _KNOWN_FAILURE_STAGES,
     _KNOWN_STAGE_TOKENS,
     _POST_OPTIMIZATION_STATES,
     _TERMINAL_CANDIDATE_STATES,
@@ -203,6 +205,7 @@ def _attempt(design_id: str, *, state: str | None) -> PriorAttempt:
         candidate_state=state,
         rejected_from_state=None,
         rejected_at_stage=None,
+        optimization_passes=0,
         recorded_at="2026-08-05T00:00:00Z",
         declared_axes=(),
     )
@@ -363,6 +366,14 @@ class TestTheRestatedStateVocabularyIsPinned:
             CandidateState.APPROVED_FOR_DEMO.value,
             CandidateState.CANDIDATE_REJECTED.value,
         }
+
+    def test_the_full_state_vocabulary_matches_the_enum(self) -> None:
+        assert _CANDIDATE_STATES == {state.value for state in CandidateState}
+
+    def test_the_failure_stage_vocabulary_matches_the_generation_enum(self) -> None:
+        from rtb.flow.generation import GenerationStage
+
+        assert _KNOWN_FAILURE_STAGES == {stage.value for stage in GenerationStage}
 
     def test_every_post_optimization_state_is_real(self) -> None:
         assert _POST_OPTIMIZATION_STATES <= {state.value for state in CandidateState}
@@ -622,6 +633,198 @@ class TestTheOptimizerSelectedCellNeverLeaks:
         assert "params_json" not in _executable_source(_module_source())
 
 
+class TestTheUnvalidatedColumnsAreClassified:
+    """`reason` was classified from the start; its two neighbours were
+    not. `rejected_from_state` became load-bearing when
+    `reached_optimization` started reading it, and `failure_stage` is a
+    caller-supplied `str` on the same payload with no production writer
+    yet -- which makes an allow-list cheap now and awkward once one
+    exists."""
+
+    def test_a_free_text_from_state_is_dropped(self, conn: sqlite3.Connection) -> None:
+        campaign = _campaign(conn, "20260805-eurusd-d1-macd-001")
+        candidate = _candidate(conn, campaign, "cand-001", {"a": 1.0})
+        _design(conn, campaign, "design-a", FINGERPRINT)
+        _mint(conn, "design-a", candidate)
+        _reject(conn, campaign, candidate, "net_profit=-8661.87", "montecarlo:rejected")
+        conn.commit()
+
+        attempt = AttemptMemoryRepository(conn).family_memory(FINGERPRINT).attempts[0]
+        assert attempt.rejected_from_state is None
+        assert attempt.reached_optimization is None
+
+    def test_a_real_state_survives(self, conn: sqlite3.Connection) -> None:
+        campaign = _campaign(conn, "20260805-eurusd-d1-macd-001")
+        candidate = _candidate(conn, campaign, "cand-001", {"a": 1.0})
+        _design(conn, campaign, "design-a", FINGERPRINT)
+        _mint(conn, "design-a", candidate)
+        _reject(conn, campaign, candidate, "SENSITIVITY_PASSED", "montecarlo:rejected")
+        conn.commit()
+
+        attempt = AttemptMemoryRepository(conn).family_memory(FINGERPRINT).attempts[0]
+        assert attempt.rejected_from_state == "SENSITIVITY_PASSED"
+        assert attempt.reached_optimization is True
+
+    def test_a_free_text_failure_stage_is_dropped(self, conn: sqlite3.Connection) -> None:
+        campaign = _campaign(conn, "20260805-eurusd-d1-macd-001")
+        _design(conn, campaign, "design-a", FINGERPRINT)
+        conn.execute(
+            "UPDATE strategy_designs SET status='GENERATION_FAILED', "
+            " failure_stage='crashed after 3 trades netting -812.44', "
+            " finalized_at_utc='2026-08-05T02:00:00Z' WHERE design_id='design-a'"
+        )
+        conn.commit()
+
+        attempt = AttemptMemoryRepository(conn).family_memory(FINGERPRINT).attempts[0]
+        assert attempt.generation_outcome == "GENERATION_FAILED"
+        assert attempt.failure_stage is None
+
+    def test_a_real_generation_stage_survives(self, conn: sqlite3.Connection) -> None:
+        campaign = _campaign(conn, "20260805-eurusd-d1-macd-001")
+        _design(conn, campaign, "design-a", FINGERPRINT)
+        conn.execute(
+            "UPDATE strategy_designs SET status='GENERATION_FAILED', failure_stage='static', "
+            " finalized_at_utc='2026-08-05T02:00:00Z' WHERE design_id='design-a'"
+        )
+        conn.commit()
+
+        attempt = AttemptMemoryRepository(conn).family_memory(FINGERPRINT).attempts[0]
+        assert attempt.failure_stage == "static"
+
+
+class TestAnUnknowableSweepIsNoneNotFalse:
+    """`BACKTESTED` with no rejection row is the case neither answer
+    fits. The driver's INCONCLUSIVE stop -- a `NoSelectablePointError`
+    that is not the all-unprofitable one -- leaves the candidate there
+    AFTER dispatching the whole grid; a candidate simply not driven
+    further sits in exactly the same place. Nothing distinguishes them,
+    so `False` would be a positive claim the data cannot support."""
+
+    def _backtested(self, conn: sqlite3.Connection) -> None:
+        campaign = _campaign(conn, "20260805-eurusd-d1-macd-001")
+        candidate = _candidate(conn, campaign, "cand-001", {"a": 1.0})
+        _robustness_config(conn, campaign, [{"name": "a", "step": 1.0, "n_steps": 2}])
+        _design(conn, campaign, "design-a", FINGERPRINT)
+        _mint(conn, "design-a", candidate)
+        for state in ("COMPILED", "SMOKE_TEST_PASSED", "BACKTESTED"):
+            conn.execute("UPDATE candidates SET state=? WHERE id=?", (state, candidate))
+        conn.commit()
+
+    def test_backtested_without_a_rejection_is_unknown(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        self._backtested(conn)
+        attempt = AttemptMemoryRepository(conn).family_memory(FINGERPRINT).attempts[0]
+        assert attempt.reached_optimization is None
+        assert attempt.declared_grid_points is None
+
+    def test_a_recorded_pass_settles_it_whatever_the_state_says(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        self._backtested(conn)
+        conn.execute("UPDATE candidates SET optimization_passes=1 WHERE state='BACKTESTED'")
+        conn.commit()
+        attempt = AttemptMemoryRepository(conn).family_memory(FINGERPRINT).attempts[0]
+        assert attempt.reached_optimization is True
+        assert attempt.declared_grid_points == 5
+
+    def test_an_early_state_is_a_confident_no(self, conn: sqlite3.Connection) -> None:
+        """`None` is for the unknowable, not for everything unproven. A
+        design that only ever compiled genuinely swept nothing."""
+        campaign = _campaign(conn, "20260805-eurusd-d1-macd-002")
+        candidate = _candidate(conn, campaign, "cand-002", {"a": 1.0})
+        _design(conn, campaign, "design-b", OTHER_FINGERPRINT)
+        _mint(conn, "design-b", candidate)
+        conn.execute("UPDATE candidates SET state='COMPILED' WHERE id=?", (candidate,))
+        conn.commit()
+        attempt = AttemptMemoryRepository(conn).family_memory(OTHER_FINGERPRINT).attempts[0]
+        assert attempt.reached_optimization is False
+
+
+class TestMeasuredCount:
+    """The predicate the operator protocol's stop rule reads. Both
+    obvious alternatives are wrong in opposite directions, so this pins
+    the population each of them gets wrong."""
+
+    def test_a_generation_failure_spent_no_measurement(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """`prior_trial_count` counts it and would stop the session over
+        its own failed compile."""
+        campaign = _campaign(conn, "20260805-eurusd-d1-macd-001")
+        _design(conn, campaign, "design-a", FINGERPRINT)
+        conn.execute(
+            "UPDATE strategy_designs SET status='GENERATION_FAILED', failure_stage='static',"
+            " finalized_at_utc='2026-08-05T02:00:00Z' WHERE design_id='design-a'"
+        )
+        conn.commit()
+        memory = AttemptMemoryRepository(conn).family_memory(FINGERPRINT)
+        assert memory.prior_trial_count == 1
+        assert memory.measured_count == 0
+
+    def test_a_non_terminal_attempt_past_oos_did_spend(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """`approved_count + rejected_count` are both zero here, and this
+        attempt already spent the campaign's write-once holdout look."""
+        campaign = _campaign(conn, "20260805-eurusd-d1-macd-001")
+        candidate = _candidate(conn, campaign, "cand-001", {"a": 1.0})
+        _design(conn, campaign, "design-a", FINGERPRINT)
+        _mint(conn, "design-a", candidate)
+        for state in ("COMPILED", "SMOKE_TEST_PASSED", "BACKTESTED"):
+            conn.execute("UPDATE candidates SET state=? WHERE id=?", (state, candidate))
+        _optimize(conn, candidate, {"a": 3.0})
+        conn.commit()
+        memory = AttemptMemoryRepository(conn).family_memory(FINGERPRINT)
+        assert memory.approved_count == 0 and memory.rejected_count == 0
+        assert memory.measured_count == 1
+
+
+class TestMultiPassOptimization:
+    def test_the_grid_count_scales_with_the_pass_count(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """`OPTIMIZED -> OPTIMIZED` is a real edge and `max_optimization_
+        passes` exists to bound it. Reporting one pass's worth for an
+        attempt that ran three understates the search threefold, in the
+        flattering direction."""
+        campaign = _campaign(conn, "20260805-eurusd-d1-macd-001")
+        candidate = _candidate(conn, campaign, "cand-001", {"a": 1.0})
+        _robustness_config(conn, campaign, [{"name": "a", "step": 1.0, "n_steps": 2}])
+        _design(conn, campaign, "design-a", FINGERPRINT)
+        _mint(conn, "design-a", candidate)
+        _optimize(conn, candidate, {"a": 3.0})
+        conn.execute("UPDATE candidates SET optimization_passes=3 WHERE id=?", (candidate,))
+        conn.commit()
+
+        attempt = AttemptMemoryRepository(conn).family_memory(FINGERPRINT).attempts[0]
+        assert attempt.optimization_passes == 3
+        assert attempt.declared_grid_points == 15  # 5 per pass * 3
+
+    def test_a_measured_grid_never_reports_zero_passes(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """`record_optimization_rejection()` never increments the
+        column, so an all-points-unprofitable attempt sits at 0 with its
+        grid genuinely measured. One pass is the floor."""
+        campaign = _campaign(conn, "20260805-eurusd-d1-macd-001")
+        candidate = _candidate(conn, campaign, "cand-001", {"a": 1.0})
+        _robustness_config(conn, campaign, [{"name": "a", "step": 1.0, "n_steps": 2}])
+        _design(conn, campaign, "design-a", FINGERPRINT)
+        _mint(conn, "design-a", candidate)
+        for state in ("COMPILED", "SMOKE_TEST_PASSED", "BACKTESTED"):
+            conn.execute("UPDATE candidates SET state=? WHERE id=?", (state, candidate))
+        _reject(
+            conn, campaign, candidate, "BACKTESTED",
+            "optimization:rejected:all_points_unprofitable:points=5:min_trades=10",
+        )
+        conn.commit()
+
+        attempt = AttemptMemoryRepository(conn).family_memory(FINGERPRINT).attempts[0]
+        assert attempt.optimization_passes == 0
+        assert attempt.declared_grid_points == 5
+
+
 class TestDeclaredCoverage:
     def test_the_axis_shape_is_reported_relative(self, conn: sqlite3.Connection) -> None:
         campaign = _campaign(conn, "20260805-eurusd-d1-macd-001")
@@ -680,6 +883,42 @@ class TestDeclaredCoverage:
             "VALUES (?, '{}', '{}', '{}', ?, '2026-08-05T00:00:00Z')",
             (campaign, '{"axes": [{"name": "x", "step": ' + "9" * 400 + ', "n_steps": 1}]}'),
         )
+        _design(conn, campaign, "design-a", FINGERPRINT)
+        conn.commit()
+
+        memory = AttemptMemoryRepository(conn).family_memory(FINGERPRINT)
+        assert memory.attempts[0].declared_axes == ()
+
+    def test_one_bad_entry_drops_every_axis_not_just_itself(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """Keeping the survivors publishes a confident grid-point count
+        for a grid that had more axes than were parsed, and drops the
+        unparsed axis from `declared_axis_names` -- telling the operator
+        an axis was never declared when it was. A single-axis fixture
+        cannot tell `continue`-then-empty from `return ()`, which is why
+        the earlier tests here missed it."""
+        campaign = _campaign(conn, "20260805-eurusd-d1-macd-001")
+        _robustness_config(
+            conn,
+            campaign,
+            [
+                {"name": "a", "step": 1.0, "n_steps": 2},
+                {"name": "b", "step": True, "n_steps": 2},
+            ],
+        )
+        _design(conn, campaign, "design-a", FINGERPRINT)
+        conn.commit()
+
+        memory = AttemptMemoryRepository(conn).family_memory(FINGERPRINT)
+        assert memory.attempts[0].declared_axes == ()
+        assert memory.declared_axis_names == ()
+
+    def test_a_non_dict_entry_drops_every_axis_too(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _campaign(conn, "20260805-eurusd-d1-macd-001")
+        _robustness_config(conn, campaign, [{"name": "a", "step": 1.0, "n_steps": 2}, "nope"])
         _design(conn, campaign, "design-a", FINGERPRINT)
         conn.commit()
 

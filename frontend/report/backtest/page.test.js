@@ -194,7 +194,7 @@ function searchCost(overrides = {}) {
     verdict: "below", trade_count: 5, trial_count: 5,
     sharpe_per_trade: 0.335, undeflated_confidence: 0.7514,
     selection_bar: 0.5963, deflated_confidence: 0.2983,
-    approximate: true, measurable: true, charged: true,
+    approximate: true, measurable: true, charged: true, confident: false,
     ...overrides,
   };
 }
@@ -344,10 +344,23 @@ describe("the search-cost panel", () => {
     expect(document.getElementById("sc-dot").className).toBe("dot");
   });
 
-  it("marks a result that clears the bar as good", () => {
-    render(payload({ search_cost: searchCost({ verdict: "clears" }) }));
+  it("marks a confident clear as good", () => {
+    render(
+      payload({ search_cost: searchCost({ verdict: "clears", confident: true }) })
+    );
     expect(document.getElementById("sc-verdict").className).toBe("verdict good");
     expect(document.getElementById("sc-dot").className).toBe("dot g");
+  });
+
+  it("refuses the green tier for a clear that is only a coin flip", () => {
+    /* Clearing the selection bar is arithmetically identical to a
+     * deflated confidence above 0.5. Painting that green would put an
+     * affirmative colour on 50,1 %. */
+    render(
+      payload({ search_cost: searchCost({ verdict: "clears", confident: false }) })
+    );
+    expect(document.getElementById("sc-verdict").className).toBe("verdict");
+    expect(document.getElementById("sc-headline").textContent).toBe("Supera la barra");
   });
 
   it("keeps an unknown search context visible instead of hiding the panel", () => {

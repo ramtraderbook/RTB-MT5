@@ -21,9 +21,15 @@ import pytest
 
 from rtb.reporting.payloads import search_cost_payload
 from rtb.reporting.search_cost import (
+    CONVENTIONAL_CONFIDENCE,
     SearchCostVerdict,
     search_cost_of_net_results,
 )
+
+NEWLINE = chr(10)
+"""Spelled as `chr(10)` rather than an escape because these assertions
+get authored through shell heredocs, where an escaped newline has
+already been mangled into a real one twice."""
 
 WINNING = [1.0, -0.5, 2.0, 0.5, -1.0]
 """The same series `test_analytics_sharpe.py` hand-computes, so a figure
@@ -158,11 +164,32 @@ class TestTheTerminalBlock:
         assert "Aproximación" in self._text(5)
         assert "Aproximación" not in self._text(None)
 
-    def test_only_clearing_earns_the_affirmative_marker(self) -> None:
-        """`[ok]` is reserved: BELOW is a finding against the strategy,
-        and the two no-figure states are findings against the evidence."""
-        assert "[ok]" not in self._text(5)
-        assert "[ok]" not in self._text(None)
+    def test_the_affirmative_marker_needs_the_conventional_threshold(self) -> None:
+        """Clearing the selection bar is arithmetically identical to a
+        deflated confidence above 0.5, so `[ok]` on a bare CLEARS would
+        mark a coin flip. Both directions are asserted -- a test that
+        only checks the marker's ABSENCE stays green if the marker is
+        deleted."""
+        from rtb.reporting.cli import _search_cost_lines
+
+        assert "[ok]" not in self._text(5)  # BELOW
+        assert "[ok]" not in self._text(None)  # UNCHARGED
+
+        # A clear that is only a coin flip: present, but not affirmative.
+        coin_flip = search_cost_of_net_results(
+            [1.0, -0.5, 1.5, -0.8, 1.2, -0.6, 0.9, -0.4], trial_count=2
+        )
+        assert coin_flip.verdict is SearchCostVerdict.CLEARS
+        assert coin_flip.confident is False
+        assert "[ok]" not in NEWLINE.join(_search_cost_lines(coin_flip))
+
+        # A confident clear earns it.
+        confident = search_cost_of_net_results([1.0] * 6 + [0.9, 1.1], trial_count=1)
+        assert confident.confident is True
+        assert "[ok]" in NEWLINE.join(_search_cost_lines(confident))
+
+    def test_the_threshold_is_the_documented_convention(self) -> None:
+        assert CONVENTIONAL_CONFIDENCE == 0.95
 
     def test_every_character_survives_cp1252(self) -> None:
         """This block is printed by `python -m rtb.orchestrator` on
@@ -171,5 +198,15 @@ class TestTheTerminalBlock:
         moment it reports its results. Measured rather than assumed:
         `rtb.reporting.cli`'s own module docstring records that exact
         crash."""
-        for count in (5, None):
-            self._text(count).encode("cp1252")
+        from rtb.reporting.cli import _search_cost_lines
+
+        # Every state, not the two that happened to be handy: the copy a
+        # Windows operator sees on a passing run and on a degenerate one
+        # is exactly what an untested branch would crash on.
+        for report in (
+            search_cost_of_net_results(WINNING, trial_count=5),  # BELOW
+            search_cost_of_net_results(WINNING, trial_count=None),  # UNCHARGED
+            search_cost_of_net_results([1.0] * 6 + [0.9, 1.1], trial_count=1),  # CLEARS
+            search_cost_of_net_results([2.0, 2.0], trial_count=3),  # UNMEASURABLE
+        ):
+            NEWLINE.join(_search_cost_lines(report)).encode("cp1252")

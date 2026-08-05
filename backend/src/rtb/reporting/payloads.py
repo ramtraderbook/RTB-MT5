@@ -55,11 +55,15 @@ def search_cost_payload(report: SearchCostReport) -> dict[str, object]:
         "undeflated_confidence": report.undeflated_confidence,
         "selection_bar": report.selection_bar,
         "deflated_confidence": report.deflated_confidence,
-        # Carried so no surface can render the deflated number without
-        # the caveat reaching the same template.
+        # Travels with the number so omitting the caveat is a deliberate
+        # act rather than an oversight. Not enforcement -- nothing stops
+        # a renderer from reading the figure and ignoring this.
         "approximate": report.approximate,
         "measurable": report.measurable,
         "charged": report.charged,
+        # The affirmative-mark predicate, spelled once in Python so the
+        # page script cannot re-derive it from a threshold of its own.
+        "confident": report.confident,
     }
 
 

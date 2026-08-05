@@ -668,6 +668,13 @@
       unmeasurable: ["warn", "w"]
     };
     var V = TIERS[S.verdict] || TIERS.below;
+    /* THE GREEN TIER REQUIRES THE CONVENTIONAL THRESHOLD, not merely
+     * clearing the bar. Clearing it is arithmetically identical to a
+     * deflated confidence above 0.5, so painting that green would put an
+     * affirmative colour on a coin flip. `confident` is computed in
+     * Python (`SearchCostReport.confident`) so this script cannot carry
+     * a threshold of its own that drifts from the terminal block's. */
+    if (S.verdict === "clears" && !S.confident) V = TIERS.below;
     verdict.className = ("verdict " + V[0]).trim();
     dot.className = ("dot " + V[1]).trim();
     text("sc-flag", F.label("sc_flag_" + S.verdict));

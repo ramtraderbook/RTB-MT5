@@ -982,10 +982,24 @@ its own row is drafted (self-exclusion by ordering), so a design never
 counts itself. Calling the standalone tool first is still worth it: it
 takes a rough design, needs no policy-clean shape, and costs nothing.
 
-**When a prior attempt actually reached a verdict — `rejected_count` or
-`approved_count` non-zero — report it and ask before continuing.** A
-non-zero `prior_trial_count` with neither is worth ONE line of context,
-not a stop: nothing was measured, so nothing is being repeated. Name the date, the prior `design_id`, what the
+**When a prior attempt actually SPENT MEASUREMENT — `measured_count`
+non-zero — report it and ask before continuing.**
+
+Read that field, not the others, and the reason is that both of the
+obvious predicates are wrong in opposite directions.
+`prior_trial_count` counts every registered design, so it stops the
+session over its own failed compile from ten minutes earlier — work the
+section below tells you to reuse freely. `rejected_count` +
+`approved_count` count TERMINAL states only, so they miss an attempt
+parked at `OUT_OF_SAMPLE_PASSED` or `MONTE_CARLO_PASSED` — which has
+already spent its campaign's write-once holdout look and a full
+optimization grid, and is the single most expensive thing this memory
+can report. A draft of this rule used that pair and claimed "nothing was
+measured" about exactly that population.
+
+`measured_count` is the honest predicate: attempts that reached
+`BACKTESTED` or beyond, by state or by the stage their rejection came
+from. A design that never got past static checks is not in it. Name the date, the prior `design_id`, what the
 structure shares with the one at hand, how it ended, and the windows
 already swept — then stop. Shape:
 
@@ -1097,11 +1111,20 @@ optimization pass over up to 100 measured grid points counts as ONE
 trial. Treat the output as an indicator that the search cost something,
 never as a calibrated p-value, and never as a gate.
 
-**Nothing under `rtb.reporting` consumes any of this yet.** The change
-ships the library plus this protocol; wiring the deflated figure into
-the report pages, the index sidecar and the mandated metric table is a
-follow-up. Until then, do not print one into a report by hand — the
-"do not hand-compute any of these" rule above still governs.
+**It is now WIRED, and this paragraph said the opposite for one
+commit.** `rtb.reporting.search_cost` renders a "Costo de la búsqueda"
+block in the terminal after every backtest and a panel on the backtest
+page; the orchestrator supplies the trial count from the attempt memory
+at all three emission points. You do not compute or print any of it by
+hand — the "do not hand-compute any of these" rule governs this exactly
+as it governs the metric table.
+
+**What is still NOT wired:** the index sidecar carries no deflated
+figure, and neither does the mandated metric table (the block sits
+beside it, not inside it). A run reported through `python -m
+rtb.reporting`, and every MCP smoke/semantic run, supplies no trial
+count — those pages say the search context is unknown, which is the
+honest reading rather than a gap to paper over.
 
 ### Default: run the whole pipeline, stop only at a real decision
 

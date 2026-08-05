@@ -603,10 +603,13 @@ def _search_cost_lines(report: SearchCostReport) -> list[str]:
     Sharpe; `UNCHARGED` says the Sharpe is fine and nobody supplied a
     search context. They send a reader to opposite places.
 
-    `[ok]` is reserved for `CLEARS`, matching the significance block's
-    own convention: `BELOW` is a finding against the strategy, and the
-    two no-figure states are findings against the EVIDENCE, so none of
-    the three earns the affirmative marker.
+    `[ok]` is reserved for a CLEARS that also reaches
+    `CONVENTIONAL_CONFIDENCE`. That is stricter than the verdict, and
+    deliberately: clearing the selection bar is arithmetically identical
+    to a deflated confidence above 0.5, so marking it affirmative would
+    put `[ok]` on a coin flip. The significance block reserves its own
+    `[ok]` for an interval entirely above breakeven, and this now
+    matches that standard rather than merely claiming to.
     """
     lines = ["", _rule(_label("cli_search_cost"))]
     if report.verdict is SearchCostVerdict.UNMEASURABLE:
@@ -631,7 +634,11 @@ def _search_cost_lines(report: SearchCostReport) -> list[str]:
         )
     lines.extend(_rows(pairs))
 
-    marker = "[ok]" if report.verdict is SearchCostVerdict.CLEARS else "[!]"
+    # `[ok]` REQUIRES THE CONVENTIONAL THRESHOLD, not merely clearing
+    # the bar -- clearing it is exactly `deflated > 0.5`, a coin flip.
+    # `CLEARS` below the threshold still gets its own headline; what it
+    # does not get is an affirmative mark.
+    marker = "[ok]" if report.confident else "[!]"
     lines.append(f"  {marker} {_label(f'sc_{report.verdict.value}_headline')}")
     lines.extend(_wrap(_label(f"sc_{report.verdict.value}_body"), indent=6))
     if report.approximate:
