@@ -214,6 +214,7 @@ _SKELETON = """<!doctype html>
       <p class="note">{sec_curve_note}</p>
     </header>
     <figure><div class="chart" id="c-curve"></div></figure>
+    <div class="legend" id="curve-legend"></div>
     <p class="absent" id="curve-absent" hidden></p>
   </section>
 

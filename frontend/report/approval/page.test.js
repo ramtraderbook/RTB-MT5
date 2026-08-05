@@ -50,6 +50,7 @@ const SKELETON = `
     </section>
     <section class="panel" id="panel-curve">
       <figure><div class="chart" id="c-curve"></div></figure>
+      <div class="legend" id="curve-legend"></div>
       <p class="absent" id="curve-absent" hidden></p>
     </section>
     <section class="panel" id="panel-metrics">
@@ -250,6 +251,47 @@ const gateBlocks = () =>
 describe("the approved-for-demo page", () => {
   beforeEach(() => {
     document.body.innerHTML = "";
+  });
+
+  it("actually DRAWS the curve, with finite coordinates", () => {
+    /* THE DEFECT THIS CAUGHT, reported by the operator from a real page.
+     *
+     * The payload carries each point's time as an ISO STRING and the
+     * chart's x-scale is arithmetic — `(t - t0) / (t1 - t0)` on two
+     * strings is NaN. Every path command came out `MNaN 257.3`, so the
+     * figure rendered its grid, its five axis labels and NO LINE.
+     *
+     * The old assertion here was `#c-curve svg` having length 1. It did.
+     * An SVG existed, was the right size, and was empty — the same
+     * mistake `naming-a-symbol-is-not-running-it` records one level up:
+     * producing the element is not drawing the thing. What has to be
+     * asserted is the geometry.
+     */
+    render(payload());
+    const paths = [...document.querySelectorAll("#c-curve svg path")];
+    expect(paths.length).toBeGreaterThan(0);
+    for (const path of paths) {
+      const d = path.getAttribute("d") || "";
+      expect(d).not.toContain("NaN");
+      expect(d.length).toBeGreaterThan(10);
+    }
+    // One command per point, per series — a path that silently dropped
+    // points would still be NaN-free.
+    const commands = (paths[0].getAttribute("d").match(/[ML]/g) || []).length;
+    expect(commands).toBe(payload().in_sample.points.length);
+  });
+
+  it("gives two series a legend, and one series none", () => {
+    /* Identity never rests on colour alone. And this figure's whole point
+     * is seeing WHERE the in-sample half ends and the reserved window
+     * begins, which a reader cannot do if both strokes are unnamed. */
+    render(payload());
+    expect(
+      [...document.querySelectorAll("#curve-legend span")].map((n) => n.textContent),
+    ).toEqual(["In-sample", "Out-of-sample"]);
+
+    render(payload({ in_sample: null, in_sample_absent_reason: "not_recorded" }));
+    expect(document.querySelectorAll("#curve-legend span")).toHaveLength(0);
   });
 
   it("renders end to end without throwing", () => {

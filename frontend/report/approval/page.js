@@ -106,15 +106,34 @@
 
   /* ---------------- the curve across both windows ---------------- */
 
+  var IS_COLOR = "var(--amber)";
+  var OOS_COLOR = "var(--blue)";
+
   (function () {
     var series = [];
-    ["in_sample", "out_of_sample"].forEach(function (key) {
-      var window_ = D[key];
+    [
+      ["in_sample", "ap_series_is", IS_COLOR, true],
+      ["out_of_sample", "ap_series_oos", OOS_COLOR, false]
+    ].forEach(function (spec) {
+      var window_ = D[spec[0]];
       if (!window_ || !window_.points.length) return;
       series.push({
-        name: F.label(key === "in_sample" ? "ap_series_is" : "ap_series_oos"),
+        /* `label`, `color` and `dashed` are the keys `RTBCharts.multiSeries`
+         * actually reads. This block passed `name` and no colour, so the
+         * crosshair read "undefined: 9.999,64" and the stroke had no hue
+         * to draw with. */
+        label: F.label(spec[1]),
+        color: spec[2],
+        dashed: spec[3],
         points: window_.points.map(function (point) {
-          return { t: point[0], v: point[1] };
+          /* THROUGH `F.time`, NOT RAW. The payload carries an ISO STRING
+           * and the chart's x-scale is arithmetic: `(t - t0) / (t1 - t0)`
+           * on two strings is NaN, so every path command came out
+           * `MNaN 257.3` and the figure rendered its grid, its axis
+           * labels and NO LINE — a chart that looks broken rather than
+           * empty. Every other page in this directory already converts
+           * here; this one was the exception. */
+          return { t: F.time(point[0]), v: point[1] };
         })
       });
     });
@@ -155,6 +174,25 @@
     }
 
     C.multiSeries("c-curve", series, { yLabel: F.label("ap_axis_balance") });
+
+    /* A LEGEND WHENEVER THERE ARE TWO SERIES. Identity can never rest on
+     * colour alone, and this figure's whole point is the reader seeing
+     * WHERE the in-sample half ends and the reserved window begins. One
+     * series needs none — the section heading already names it. */
+    var legend = document.getElementById("curve-legend");
+    legend.textContent = "";
+    if (series.length > 1) {
+      series.forEach(function (entry) {
+        var item = F.html("span", null, legend);
+        var swatch = F.html("i", entry.dashed ? "sw dash" : "sw", item);
+        if (entry.dashed) {
+          swatch.style.color = entry.color;
+        } else {
+          swatch.style.background = entry.color;
+        }
+        item.appendChild(document.createTextNode(entry.label));
+      });
+    }
   })();
 
   /* ---------------- the two windows, side by side ---------------- */
