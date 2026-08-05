@@ -736,6 +736,59 @@ COPY: dict[str, object] = {
     "sig_interval": "Intervalo de confianza 95 %",
     # {low} {high}
     "sig_interval_sub": "de {low} a {high}",
+    # ---- search cost (multiple testing) ------------------------------------------
+    # The question one level above `sig_*`: not "is this edge real given
+    # the sample" but "is it real given how many times we looked". Every
+    # value here is PER TRADE and never annualised, so every label that
+    # names the Sharpe says so -- the annualised figures quoted in the
+    # literature are not comparable and a reader will assume they are.
+    "sec_search_cost": "Costo de la búsqueda",
+    "sec_search_cost_note": (
+        "Un mejor resultado es un máximo sobre una muestra, y un máximo sube con la "
+        "cantidad de intentos exista o no una ventaja real. Este bloque cobra por eso."
+    ),
+    "sc_sharpe": "Sharpe por operación",
+    "sc_sharpe_sub": "media neta / desvío, sin anualizar",
+    "sc_trials": "Intentos sobre esta familia",
+    "sc_trials_sub": "diseños registrados con la misma huella estructural",
+    "sc_undeflated": "Confianza con una sola mirada",
+    "sc_undeflated_sub": "lo que afirmaría un análisis sin contar la búsqueda",
+    "sc_bar": "Barra de selección",
+    "sc_bar_sub": "el Sharpe que la suerte sola alcanzaría con estos intentos",
+    "sc_deflated": "Confianza descontando la búsqueda",
+    "sc_deflated_sub": "la misma serie, cobrada por cuántas veces miramos",
+    "sc_flag_clears": "Supera lo que explica el azar",
+    "sc_flag_below": "El azar ya explica este resultado",
+    "sc_flag_uncharged": "Búsqueda sin contabilizar",
+    "sc_flag_unmeasurable": "Sharpe no medible",
+    "sc_clears_headline": "El resultado supera la barra de selección",
+    "sc_clears_body": (
+        "El Sharpe observado queda por encima del que una búsqueda sin ventaja alguna "
+        "esperaría alcanzar por suerte con esta cantidad de intentos."
+    ),
+    "sc_below_headline": "El azar ya explica un resultado así",
+    "sc_below_body": (
+        "El Sharpe observado NO supera el que una búsqueda sin ventaja esperaría "
+        "alcanzar con esta cantidad de intentos. La ventaja aparente puede ser "
+        "selección, no señal."
+    ),
+    "sc_uncharged_headline": "No sabemos cuántas veces miramos",
+    "sc_uncharged_body": (
+        "Se midió el Sharpe, pero nadie informó cuántos intentos previos hubo sobre "
+        "esta familia, así que no se puede descontar la búsqueda. La confianza de una "
+        "sola mirada es un techo, nunca la respuesta."
+    ),
+    "sc_unmeasurable_headline": "La serie no sostiene un Sharpe",
+    "sc_unmeasurable_body": (
+        "Hacen falta al menos dos operaciones con resultados distintos entre sí. Sin "
+        "dispersión el cociente no está definido, y un número igual sería inventado."
+    ),
+    "sc_caveat": (
+        "Aproximación, no el estadístico canónico: la dispersión entre intentos se "
+        "estima bajo la hipótesis nula en vez de medirse, y el conteo cuenta diseños "
+        "registrados, no puntos de grilla. Tres sesgos de signo mixto — leerlo como "
+        "indicio de que la búsqueda costó algo, nunca como un p-valor calibrado."
+    ),
     "sig_flag_crosses": "Ventaja indistinguible de cero",
     "sig_flag_above": "Ventaja fuera del intervalo",
     "sig_flag_below": "Pérdida fuera del intervalo",
@@ -1328,6 +1381,7 @@ COPY: dict[str, object] = {
     "cmp_source_variant": "ver informe de la variante",
     # ---- terminal block ----------------------------------------------------------
     "cli_significance": "Significancia",
+    "cli_search_cost": "Costo de la búsqueda",
     "cli_costs": "Costos",
     "cli_comparison": "Comparación",
     "cli_cmp_base": "base",

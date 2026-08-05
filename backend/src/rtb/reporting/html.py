@@ -38,7 +38,12 @@ from rtb.reporting.copy_es import COPY
 from rtb.reporting.costs import CostModel, adjust_for_costs
 from rtb.reporting.document import embed_json, escape_html, inject_assets
 from rtb.reporting.models import BacktestAnalysis
-from rtb.reporting.payloads import adjustment_payload, significance_payload
+from rtb.reporting.payloads import (
+    adjustment_payload,
+    search_cost_payload,
+    significance_payload,
+)
+from rtb.reporting.search_cost import search_cost_of
 from rtb.reporting.significance import significance_of
 
 __all__ = ["build_payload", "render_backtest_page"]
@@ -172,6 +177,7 @@ def build_payload(
     generated_at: datetime,
     *,
     cost_model: CostModel | None = None,
+    trial_count: int | None = None,
 ) -> dict[str, object]:
     """The complete data block the page script reads.
 
@@ -201,6 +207,7 @@ def build_payload(
         "copy": COPY,
         "generated_at": generated_at.isoformat(sep=" ", timespec="seconds"),
         "significance": significance_payload(significance_of(analysis)),
+        "search_cost": search_cost_payload(search_cost_of(analysis, trial_count=trial_count)),
         "costs": (
             adjustment_payload(adjust_for_costs(analysis.trades, cost_model))
             if cost_model is not None and not cost_model.is_free
@@ -296,6 +303,7 @@ def render_backtest_page(
     *,
     generated_at: datetime,
     cost_model: CostModel | None = None,
+    trial_count: int | None = None,
 ) -> str:
     """The whole self-contained page, as a string.
 
@@ -306,7 +314,11 @@ def render_backtest_page(
 
     """
     assets = load_page_assets(_PAGE)
-    payload = embed_json(build_payload(analysis, generated_at, cost_model=cost_model))
+    payload = embed_json(
+        build_payload(
+            analysis, generated_at, cost_model=cost_model, trial_count=trial_count
+        )
+    )
     document = _SKELETON.format(
         title=escape_html(_document_title(analysis)),
         sec_metrics=escape_html(_label("sec_metrics")),
@@ -343,6 +355,8 @@ def render_backtest_page(
         crumb_all=escape_html(_label("crumb_all_reports")),
         sec_significance=escape_html(_label("sec_significance")),
         sec_significance_note=escape_html(_label("sec_significance_note")),
+        sec_search_cost=escape_html(_label("sec_search_cost")),
+        sec_search_cost_note=escape_html(_label("sec_search_cost_note")),
         sec_costs=escape_html(_label("sec_costs")),
         sec_costs_note=escape_html(_label("sec_costs_note")),
         crumb_here=escape_html(_label("crumb_backtest")),
@@ -392,6 +406,23 @@ _SKELETON = """<!doctype html>
     <header><h3 id="metrics-h">{sec_metrics}</h3></header>
     <div class="kpis" id="kpis"></div>
     <p class="note tight">{sec_metrics_note}</p>
+  </section>
+
+  <section class="panel" id="panel-search-cost" aria-labelledby="search-cost-h">
+    <header>
+      <h2 id="search-cost-h">{sec_search_cost}</h2>
+      <p class="note">{sec_search_cost_note}</p>
+    </header>
+    <div class="verdict" id="sc-verdict">
+      <header>
+        <span class="flag"><span class="dot" id="sc-dot" aria-hidden="true"></span
+        ><span id="sc-flag"></span></span>
+        <h3 id="sc-headline"></h3>
+      </header>
+      <p class="note" id="sc-body"></p>
+    </div>
+    <div class="facts" id="sc-facts"></div>
+    <p class="note tight" id="sc-caveat"></p>
   </section>
 
   <section class="panel" id="panel-significance" aria-labelledby="significance-h">

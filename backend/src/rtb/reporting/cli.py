@@ -37,6 +37,11 @@ from rtb.reporting.copy_es import COPY
 from rtb.reporting.costs import CostModel, adjust_for_costs
 from rtb.reporting.integrity import THRESHOLD_DECLARED
 from rtb.reporting.models import AnalysisBucket, BacktestAnalysis, GridSummary
+from rtb.reporting.search_cost import (
+    SearchCostReport,
+    SearchCostVerdict,
+    search_cost_of,
+)
 from rtb.reporting.significance import (
     SignificanceReport,
     SignificanceVerdict,
@@ -195,6 +200,7 @@ def format_measurement(
     page_path: Path | str | None = None,
     web_url: str | None = None,
     cost_model: CostModel | None = None,
+    trial_count: int | None = None,
 ) -> str:
     """The operator's terminal block for one backtest.
 
@@ -311,6 +317,7 @@ def format_measurement(
     lines.extend(_bucket_lines(analysis.by_side, lambda bucket: _label("side_" + bucket.key)))
 
     lines.extend(_significance_lines(significance_of(analysis)))
+    lines.extend(_search_cost_lines(search_cost_of(analysis, trial_count=trial_count)))
 
     if cost_model is not None and not cost_model.is_free:
         lines.extend(_cost_lines(analysis, cost_model))
@@ -578,6 +585,76 @@ def _significance_lines(significance: SignificanceReport) -> list[str]:
     if significance.normal_approximation_adequate is False:
         lines.extend(_wrap(_label("sig_approximation_thin"), indent=6))
     return lines
+
+
+def _search_cost_lines(report: SearchCostReport) -> list[str]:
+    """The multiple-testing block, or an honest statement of which half
+    is missing.
+
+    UNCONDITIONAL, like `_significance_lines()` above and for a stronger
+    reason. The sampling-error block can at least be inferred from a
+    trade count a reader can see; nothing else on this page hints that
+    the run is one draw out of several, so omitting this block whenever
+    the trial count is absent would make "we never counted" and "we
+    counted, it was fine" look identical.
+
+    FOUR states, and the two that produce no deflated figure are kept
+    apart. `UNMEASURABLE` says the return series cannot support a
+    Sharpe; `UNCHARGED` says the Sharpe is fine and nobody supplied a
+    search context. They send a reader to opposite places.
+
+    `[ok]` is reserved for a CLEARS that also reaches
+    `CONVENTIONAL_CONFIDENCE`. That is stricter than the verdict, and
+    deliberately: clearing the selection bar is arithmetically identical
+    to a deflated confidence above 0.5, so marking it affirmative would
+    put `[ok]` on a coin flip. The significance block reserves its own
+    `[ok]` for an interval entirely above breakeven, and this now
+    matches that standard rather than merely claiming to.
+    """
+    lines = ["", _rule(_label("cli_search_cost"))]
+    if report.verdict is SearchCostVerdict.UNMEASURABLE:
+        lines.append("  [·] " + _label("sc_unmeasurable_headline"))
+        lines.extend(_wrap(_label("sc_unmeasurable_body"), indent=6))
+        return lines
+
+    pairs = [
+        (_label("sc_sharpe"), _number(report.sharpe_per_trade, 3)),
+        (_label("sc_undeflated"), _percent(_as_percent(report.undeflated_confidence), 1)),
+    ]
+    if report.charged:
+        pairs.extend(
+            [
+                (_label("sc_trials"), _number(report.trial_count, 0)),
+                (_label("sc_bar"), _number(report.selection_bar, 3)),
+                (
+                    _label("sc_deflated"),
+                    _percent(_as_percent(report.deflated_confidence), 1),
+                ),
+            ]
+        )
+    lines.extend(_rows(pairs))
+
+    # `[ok]` REQUIRES THE CONVENTIONAL THRESHOLD, not merely clearing
+    # the bar -- clearing it is exactly `deflated > 0.5`, a coin flip.
+    # `CLEARS` below the threshold still gets its own headline; what it
+    # does not get is an affirmative mark.
+    marker = "[ok]" if report.confident else "[!]"
+    lines.append(f"  {marker} {_label(f'sc_{report.verdict.value}_headline')}")
+    lines.extend(_wrap(_label(f"sc_{report.verdict.value}_body"), indent=6))
+    if report.approximate:
+        lines.extend(_wrap(_label("sc_caveat"), indent=6))
+    return lines
+
+
+def _as_percent(probability: float | None) -> float | None:
+    """A `[0, 1]` probability as a percentage, or `None`.
+
+    `rtb.analytics.sharpe` returns probabilities and every other
+    confidence on this page is printed as a percentage; converting at
+    the render boundary keeps the analytics module free of a
+    presentation convention and stops two surfaces disagreeing about
+    whether `0.75` means 75 % or 0.75 %."""
+    return None if probability is None else probability * 100.0
 
 
 def _cost_lines(analysis: BacktestAnalysis, model: CostModel) -> list[str]:

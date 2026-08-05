@@ -136,6 +136,7 @@ from rtb.robustness.input import derive_seed, extract_pnl_series
 from rtb.sensitivity.errors import GridSpecError
 from rtb.sensitivity.grid import generate_perturbation_grid
 from rtb.sensitivity.runner import run_sensitivity
+from rtb.storage.attempt_memory import AttemptMemoryRepository
 from rtb.storage.campaigns import (
     Campaign,
     CampaignRepository,
@@ -152,6 +153,7 @@ from rtb.storage.campaigns import (
 )
 from rtb.storage.ingest import StrategyBinding, ingest_report
 from rtb.storage.repositories import BacktestRepository, DealRepository, Strategy
+from rtb.storage.strategy_designs import StrategyDesignRepository
 from rtb.tester.errors import CompileError, CompileLaunchError
 from rtb.tester.guard import ApprovedTarget
 from rtb.tester.tickdata import (
@@ -1000,6 +1002,7 @@ def _step_compiled(
     _emit_backtest_report(
         deps,
         report,
+        conn=conn,
         campaign=campaign,
         candidate=candidate,
         artifacts=artifacts,
@@ -1055,6 +1058,7 @@ def _step_smoke_test_passed(
     _emit_backtest_report(
         deps,
         report,
+        conn=conn,
         campaign=campaign,
         candidate=candidate,
         artifacts=artifacts,
@@ -1142,10 +1146,44 @@ def _report_identity(
     )
 
 
+def _search_trial_count(
+    conn: sqlite3.Connection, artifacts: CandidateArtifacts
+) -> int | None:
+    """How many designs sharing this candidate's structural fingerprint
+    are registered -- the size of the search this run's result is a
+    maximum over, for `rtb.analytics.sharpe`'s deflation.
+
+    NO `+ 1` HERE, and the asymmetry with registration is deliberate
+    rather than an oversight. `rtb.flow.authoring` reads the memory
+    BEFORE drafting its own row, so `FamilyMemory.deflation_trial_count`
+    adds the run being assessed back. By report time that row exists and
+    `prior_trial_count()` already counts it; adding one would charge the
+    same design twice, and the error would be invisible -- a slightly
+    harsher bar that nobody could tell from a correct one.
+
+    `None` on any failure, and every failure is swallowed. This feeds a
+    REPORT, and `_emit_backtest_report()` below may not fail a run whose
+    measurement is already taken and, at the out-of-sample stage,
+    already persisted. A missing count degrades the block to "search
+    context unknown", which it is built to say."""
+    design_id = artifacts.design_id
+    if design_id is None:
+        return None
+    try:
+        design = StrategyDesignRepository(conn).get(design_id)
+        if design is None or design.fingerprint is None:
+            return None
+        return AttemptMemoryRepository(conn).prior_trial_count(design.fingerprint)
+    except Exception:
+        _LOG.exception("could not read the search trial count for design %s", design_id)
+        return None
+
+
 def _emit_backtest_report(
     deps: TesterDeps,
     report: object,
     *,
+    conn: sqlite3.Connection,
     campaign: Campaign,
     candidate: Candidate,
     artifacts: CandidateArtifacts,
@@ -1183,6 +1221,7 @@ def _emit_backtest_report(
                 window_from=window_from,
                 window_to=window_to,
             ),
+            trial_count=_search_trial_count(conn, artifacts),
         )
         _LOG.info("backtest report written: %s", outcome.page_path)
     except Exception:
@@ -1756,6 +1795,7 @@ def _step_optimized(
     _emit_backtest_report(
         deps,
         report,
+        conn=conn,
         campaign=campaign,
         candidate=candidate,
         artifacts=artifacts,
