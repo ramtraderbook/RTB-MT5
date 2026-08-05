@@ -90,16 +90,21 @@ non-goal with a guard test, and do not treat one as permanent.
   `py -3.14 -m venv .venv`, activate it, then `pip install -e ".[dev]"`.
   Run backend tooling via `./.venv/Scripts/python.exe` (Windows).
 
-## How to run the program (the four entry points)
+## How to run the program (the five entry points)
 
-There are exactly FOUR `__main__.py` composition roots on the BACKEND;
+There are exactly FIVE `__main__.py` composition roots on the BACKEND;
 everything else under `backend/src/rtb/` is a library they wire
 together. The fourth (`rtb.reporting`) is read-only and was added rather
 than folded into an existing root because neither candidate could host
 it: `rtb.api` may not import `rtb.reporting` at all, and attaching a
 reporting subcommand to `rtb.orchestrator` would put a harmless read
 behind the one entry point that spends the campaign's out-of-sample
-look. The frontend is its own separately-run process
+look. The fifth (`rtb.approved`) exists for the SAME reason, and the
+argument transfers verbatim: it reads the database and a generation
+workspace and writes an export bundle, `rtb.api` is a server that may not
+grow a filesystem-writing subcommand, and hanging it off
+`rtb.orchestrator` would again put a harmless read behind the OOS-
+spending entry point. The frontend is its own separately-run process
 (`cd frontend && npm run dev`) — `rtb.api` serves the JSON API only and
 mounts no static bundle, so the React shell does not come up by running
 any of the three below.
@@ -247,6 +252,27 @@ any of the three below.
 #    exactly what happened to the first real grid this project ran.
 ./.venv/Scripts/python.exe -m rtb.reporting grid --result <result.json> \
   --symbol EURUSD --period D1 --candidate-id <public-candidate-id>
+
+# 5. The APPROVED bundle -- the last mile to paper trading. Resolves one
+#    APPROVED_FOR_DEMO candidate into ONE directory the operator copies into a
+#    terminal: the Expert, the audited kernel headers it includes by relative
+#    path, a params.json, a MANIFEST.json and a README.
+#
+#    It exists because three sources disagree and the operator would otherwise
+#    have to reconcile them by hand. The workspace `params.json` was written at
+#    MINT time and still holds the design's DEFAULTS -- the optimization ran
+#    afterwards and chose different values, and only
+#    `approved_packages.manifest_json` has them. Shipping the workspace copy
+#    would paper-trade a strategy nobody approved.
+#
+#    Verifies the SOURCE against `.rtb-verification/compile-receipt.json` and
+#    refuses on any drift. It does NOT verify the `.ex5` against the candidate's
+#    frozen `code_sha256`, and that is structural: `code_sha256` is the binary's
+#    digest AT MINT, the orchestrator recompiles on its way to approval, and MQL5
+#    builds are not byte-reproducible. Both digests go in the MANIFEST with the
+#    reason they differ. Opens no terminal and writes nothing to the database.
+./.venv/Scripts/python.exe -m rtb.approved \
+  --candidate-id <public-candidate-id> --db research.db
 ```
 
 Read "The production path (System A, end to end) — traps" below before
@@ -939,6 +965,49 @@ never re-executed.
 Ask BEFORE any such invocation. There is no way to ask during one, and
 "run the robustness stages but not the OOS" is not a reachable request —
 the OOS runs first.
+
+#### The OOS window is PAST data. Never propose a future one.
+
+**NEVER propose a campaign window, or any plan, whose evaluation requires
+waiting for real time to pass.** This was proposed twice in one session
+(2026-08-04, XAUUSD) — "set the OOS to 2026-08-05 → 2027-12-31 and drive
+it when the data exists" — and it is a category error, not a
+conservative choice.
+
+The two things being confused:
+
+- **Out-of-sample** is a slice of HISTORY, reserved and never looked at,
+  used to decide whether a candidate reaches `APPROVED_FOR_DEMO`. It is
+  bounded by `oos_start_utc`/`oos_end_utc` and it is always in the past,
+  because a campaign that cannot be evaluated today is not a campaign.
+- **Incubation** is the EA running on CURRENT data, and it happens
+  AFTER approval. That is System B's job — a human moves an approved
+  strategy to demo and audits it (`docs/ARCHITECTURE.md`). It is not the
+  campaign's OOS and no campaign window expresses it.
+
+System A is an unattended research FACTORY. Its whole purpose is to
+decide, from data that already exists, which ideas earn a live look. A
+plan that parks a candidate at `GENERATED` for one to three years
+delivers nothing and blocks the operator from working. If the honest
+answer is "this cannot be validated on available history", say exactly
+that and close the idea — do not dress a dead end as patience.
+
+**The root cause, and the rule that prevents it: RESERVE THE HOLDOUT
+BEFORE EXPLORING ANYTHING.** Decide the OOS slice as the first act of
+work on an idea, write it down, and then never run anything over it —
+not a backtest, not a control, not a "quick diagnostic". Exploration
+that sweeps every year of available history leaves nothing to hold out,
+and no amount of later care recovers it. The XAUUSD session explored
+2018 through 2026 across four timeframes before a holdout was ever
+reserved; by the time a clean campaign was wanted, every candidate
+window had been seen and the only untouched data was the future. That is
+how the future starts looking like a reasonable OOS.
+
+Corollary for a contaminated idea: the recovery is a DIFFERENT
+instrument or a genuinely untouched historical period — never a wait.
+And note that diagnostic runs contaminate exactly as much as
+optimization runs do; "I only looked to debug it" still means the window
+was seen.
 
 Everything else — filling in an under-specified parameter, choosing a
 warmup window, fitting a grid under its ceiling — is decided in-session
