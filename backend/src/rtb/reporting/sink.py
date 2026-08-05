@@ -53,6 +53,7 @@ from rtb.analytics.performance import PerformanceSummary
 from rtb.flow.diagnostics import SignalEvalRecord
 from rtb.reporting.analysis import assemble_analysis
 from rtb.reporting.cli import (
+    format_approval_measurement,
     format_comparison_measurement,
     format_grid_measurement,
     format_measurement,
@@ -169,6 +170,8 @@ class ReportSink(Protocol):
     def emit_sensitivity(self, view: SensitivityView) -> ReportOutcome: ...
 
     def emit_monte_carlo(self, view: MonteCarloView) -> ReportOutcome: ...
+
+    def emit_approval(self, view: object) -> ReportOutcome: ...
 
 
 def analyze_backtest_report(
@@ -408,6 +411,30 @@ class ReportWriter:
     def emit_sensitivity(self, view: SensitivityView) -> ReportOutcome:
         """Write the sensitivity page."""
         return self._emit_robustness(view, "sensitivity", render_sensitivity_page)
+
+    def emit_approval(self, view: object) -> ReportOutcome:
+        """The approved-for-demo summary.
+
+        NO METRIC SIDECAR, for the same reason the robustness pages have
+        none: this summarises SEVERAL measured runs and has no profit
+        factor of its own. Its index row shows dashes, which is the
+        honest reading.
+        """
+        from rtb.reporting.html_approval import render_approval_page
+
+        generated_at = self._stamp()
+        identity = getattr(view, "identity", RunIdentity())
+        path = self._write(
+            self._target(identity, generated_at, "approved-for-demo"),
+            render_approval_page(view, generated_at=generated_at),  # type: ignore[arg-type]
+        )
+        self._refresh_index(generated_at)
+        return ReportOutcome(
+            page_path=path,
+            cli_text=format_approval_measurement(
+                view, page_path=path, web_url=self._web_url(path)
+            ),
+        )
 
     def emit_monte_carlo(self, view: MonteCarloView) -> ReportOutcome:
         """Write the Monte Carlo page."""

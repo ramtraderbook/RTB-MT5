@@ -1490,6 +1490,51 @@ def _emit_optimization_grid(
     _emit_grid_report(deps, summary, stage="optimization")
 
 
+def _emit_approval_summary(
+    deps: TesterDeps,
+    conn: sqlite3.Connection,
+    *,
+    candidate: Candidate,
+    artifacts: CandidateArtifacts,
+) -> None:
+    """The whole expediente of a candidate that just reached
+    APPROVED_FOR_DEMO.
+
+    AFTER the freeze, not before: the summary reports the approval, so it
+    must not exist for a candidate whose freeze then failed. And read
+    from the same connection the freeze committed on, so what it shows is
+    what was recorded.
+
+    Same never-fail-the-run discipline as every other emission point, and
+    here it is load-bearing rather than tidy: this is the LAST thing the
+    pipeline does, and a rendering fault that propagated would turn a
+    completed, correctly-approved campaign into a traceback. The approval
+    is already durable in the database by this point; the page is a
+    reading of it.
+    """
+    sink = deps.report_sink
+    if sink is None:
+        return
+    try:
+        from rtb.reporting import RunIdentity
+        from rtb.reporting.approval import approval_view
+
+        view = approval_view(
+            conn,
+            candidate.candidate_id,
+            identity=RunIdentity(
+                symbol=artifacts.symbol,
+                period=artifacts.period,
+                design_id=artifacts.design_id,
+                code_sha256=artifacts.code_sha256,
+            ),
+        )
+        outcome = sink.emit_approval(view)
+        _LOG.info("approval summary written: %s", outcome.page_path)
+    except Exception:
+        _LOG.exception("operator approval summary generation failed")
+
+
 def _emit_robustness_page(
     deps: TesterDeps,
     result: object,
@@ -1994,7 +2039,12 @@ def _step_monte_carlo_passed(
     usage: CampaignUsage,
     now_fn: Callable[[], str],
     tracking: TrackingConfig | None,
+    deps: TesterDeps,
 ) -> None:
+    """Drive `MONTE_CARLO_PASSED -> APPROVED_FOR_DEMO`.
+
+    `deps` is used ONLY to emit the approval summary -- this step
+    dispatches no backtest, it freezes the package and reports it."""
     freeze_approved_package(
         conn,
         campaign=campaign,
@@ -2004,6 +2054,12 @@ def _step_monte_carlo_passed(
         usage=usage,
         now_utc=now_fn(),
     )
+
+    # THE OPERATOR'S EXPEDIENTE, written the moment the candidate becomes
+    # APPROVED_FOR_DEMO. This is the one state a human acts on, and the
+    # evidence behind it was spread across seven pages and four tables --
+    # an operator deciding on a demo account had to open each in turn.
+    _emit_approval_summary(deps, conn, candidate=candidate, artifacts=artifacts)
 
     # feat: orchestrator-tracking-wiring -- the candidate is now
     # APPROVED_FOR_DEMO and every evidence row exists. Tracking is OFF by
@@ -2427,6 +2483,7 @@ def run_candidate_pipeline(
                         usage=fresh_usage,
                         now_fn=now_fn,
                         tracking=tracking,
+                        deps=deps,
                     ),
                     retry_policy,
                 )

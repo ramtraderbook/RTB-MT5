@@ -41,6 +41,7 @@ from rtb.reporting.significance import SignificanceReport, significance_of
 from rtb.reporting.surface import build_surface
 
 __all__ = [
+    "format_approval_measurement",
     "format_comparison_measurement",
     "format_grid_measurement",
     "format_measurement",
@@ -991,6 +992,89 @@ def format_robustness_measurement(
         if page_path is not None:
             lines.append(f"  {format_report_link(page_path)}")
 
+    lines.append("")
+    return "\n".join(lines)
+
+
+def format_approval_measurement(
+    view: object,
+    *,
+    page_path: Path | str | None = None,
+    web_url: str | None = None,
+) -> str:
+    """The terminal block for an approved-for-demo summary.
+
+    The operator sees this at the moment the pipeline says APPROVED, so
+    it leads with the OUT-OF-SAMPLE numbers -- the ones the decision
+    actually turns on -- and states the gate tally beside them. It prints
+    no verdict of its own: the approval is the gates', and this reports
+    what they measured.
+    """
+    identity = getattr(view, "identity", None)
+    lines: list[str] = ["", _rule(_label("ap_flag"))]
+    lines.append("")
+    lines.extend(
+        _rows(
+            [
+                (_label("id_symbol"), getattr(identity, "symbol", None) or _DASH),
+                (_label("id_period"), getattr(identity, "period", None) or _DASH),
+                (
+                    _label("id_candidate"),
+                    getattr(identity, "candidate_id", None) or _DASH,
+                ),
+                (_label("ap_id_approved"), getattr(view, "approved_at", None) or _DASH),
+            ]
+        )
+    )
+
+    oos = getattr(view, "out_of_sample", None)
+    summary = getattr(oos, "summary", None) if oos is not None else None
+    lines.append("")
+    lines.append(_rule(_label("ap_series_oos")))
+    lines.append("")
+    if summary is None:
+        lines.extend(_wrap(_label("ap_curve_absent"), indent=2))
+    else:
+        lines.extend(
+            _rows(
+                [
+                    (_label("ap_f_net_profit"), _signed(summary.net_profit)),
+                    (_label("ap_f_profit_factor"), _number(summary.profit_factor)),
+                    (
+                        _label("ap_f_return_to_max_drawdown"),
+                        _number(summary.return_to_max_drawdown),
+                    ),
+                    (_label("ap_f_trade_count"), str(summary.trade_count)),
+                    (
+                        _label("ap_f_max_drawdown_percent"),
+                        _percent(summary.max_drawdown_percent),
+                    ),
+                    (
+                        _label("ap_f_max_stagnation_days"),
+                        _number(summary.max_stagnation_days, 1),
+                    ),
+                ]
+            )
+        )
+
+    lines.append("")
+    for gate in getattr(view, "gates", ()):
+        marker = "*" if getattr(gate, "passed", None) else ("!" if gate.available else " ")
+        label = _label(f"ap_gate_{gate.key}")
+        lines.append(f"  {marker}{label}")
+    lines.extend(_wrap(_label("ap_body")
+                       .replace("{passed}", str(getattr(view, "gates_passed", 0)))
+                       .replace("{available}", str(getattr(view, "gates_available", 0))),
+                       indent=2))
+
+    if page_path is not None or web_url is not None:
+        lines.append("")
+        lines.append(_rule(_label("cli_web_report")))
+        if web_url is not None:
+            lines.append(f"  {_label('cli_web_link')}")
+            lines.append(f"    {web_url}")
+        if page_path is not None:
+            lines.append(f"  {format_report_link(page_path)}")
     lines.append("")
     return "\n".join(lines)
 
