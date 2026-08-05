@@ -79,10 +79,15 @@ from rtb.reporting.trades import (
     pair_report_deals,
 )
 from rtb.reports_root import (
+    PROVENANCE_EXPLORATORY,
+    PROVENANCE_KEY,
+    PROVENANCE_PIPELINE,
+    classify_report,
     default_reports_root,
     metrics_path_for,
     parse_report_stem,
     read_report_metrics,
+    read_report_provenance,
 )
 from rtb.tester.performance import summarize_backtest_report
 from rtb.tester.report import BacktestReport
@@ -343,7 +348,7 @@ class ReportWriter:
                 analysis, generated_at=generated_at, cost_model=cost_model
             ),
         )
-        self._write_metrics(path, analysis.summary)
+        self._write_metrics(path, analysis.summary, driven=bool(identity.driven))
         self._refresh_index(generated_at)
         return ReportOutcome(
             page_path=path,
@@ -501,6 +506,7 @@ class ReportWriter:
             return
         self._write_metric_payload(
             report_path,
+            driven=bool(getattr(summary.identity, "driven", False)),
             profit_factor=point.profit_factor,
             return_to_max_drawdown=point.return_to_max_drawdown,
             max_drawdown_percent=point.max_drawdown_percent,
@@ -508,7 +514,9 @@ class ReportWriter:
             trade_count=point.trade_count,
         )
 
-    def _write_metrics(self, report_path: Path, summary: PerformanceSummary) -> None:
+    def _write_metrics(
+        self, report_path: Path, summary: PerformanceSummary, *, driven: bool
+    ) -> None:
         """Write the headline-metric sidecar beside a written report.
 
         COPIED FROM THE SUMMARY, NEVER RECOMPUTED. `CLAUDE.md` is explicit
@@ -531,6 +539,7 @@ class ReportWriter:
         """
         self._write_metric_payload(
             report_path,
+            driven=driven,
             profit_factor=summary.profit_factor,
             return_to_max_drawdown=summary.return_to_max_drawdown,
             max_drawdown_percent=summary.max_drawdown_percent,
@@ -542,6 +551,7 @@ class ReportWriter:
         self,
         report_path: Path,
         *,
+        driven: bool,
         profit_factor: float | None,
         return_to_max_drawdown: float | None,
         max_drawdown_percent: float | None,
@@ -559,6 +569,13 @@ class ReportWriter:
         """
         try:
             payload = {
+                # WHO EMITTED IT, beside the numbers rather than in a file
+                # of its own: the sidecar is already read once per report
+                # by both scanners, and a second file would be a second
+                # thing to keep in step.
+                PROVENANCE_KEY: (
+                    PROVENANCE_PIPELINE if driven else PROVENANCE_EXPLORATORY
+                ),
                 "profit_factor": _finite(profit_factor),
                 "return_to_max_drawdown": _finite(return_to_max_drawdown),
                 "max_drawdown_percent": _finite(max_drawdown_percent),
@@ -683,6 +700,7 @@ def scan_reports(root: Path) -> tuple[ReportEntry, ...]:
                     size_bytes=size,
                     url=f"{directory.name}/{report.name}",
                     metrics=read_report_metrics(report),
+                    kind=classify_report(stage, read_report_provenance(report)),
                 )
             )
     # Newest first WITHIN each candidate; the page groups by candidate and

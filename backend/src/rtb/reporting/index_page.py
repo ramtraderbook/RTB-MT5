@@ -31,7 +31,7 @@ from datetime import datetime
 from rtb.reporting.assets import load_page_assets
 from rtb.reporting.copy_es import COPY
 from rtb.reporting.document import embed_json, escape_html, inject_assets
-from rtb.reports_root import METRIC_FIELDS
+from rtb.reports_root import METRIC_FIELDS, PROVENANCE_EXPLORATORY
 
 __all__ = ["ReportEntry", "render_index_page"]
 
@@ -77,6 +77,16 @@ class ReportEntry:
     url: str
     metrics: Mapping[str, float | int] | None = None
 
+    kind: str = PROVENANCE_EXPLORATORY
+    """`pipeline` or `exploratory` -- see `rtb.reports_root.classify_report`.
+
+    The page draws the two in SEPARATE BLOCKS, because they are different
+    kinds of claim and one candidate here accumulated 66 reports of which
+    exactly one was a pipeline stage. Defaulting to `exploratory` is the
+    fail-safe direction: an entry built without this is understated
+    rather than lent authority it did not earn.
+    """
+
 
 def _label(key: str) -> str:
     value = COPY.get(key)
@@ -107,6 +117,7 @@ def _row(entry: ReportEntry) -> dict[str, object]:
         "slug": entry.slug,
         "name": entry.name,
         "stage": entry.stage,
+        "kind": entry.kind,
         "generated_at": entry.generated_at,
         "size_bytes": entry.size_bytes,
         "url": entry.url,

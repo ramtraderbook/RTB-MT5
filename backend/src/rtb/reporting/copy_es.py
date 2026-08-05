@@ -454,6 +454,31 @@ COPY: dict[str, object] = {
         "Todavía no se generó ningún informe. Corré un backtest: el programa escribe "
         "uno por cada etapa que mide una corrida completa."
     ),
+    "index_block_pipeline": "Del pipeline",
+    "index_block_pipeline_note": (
+        "Etapas del flujo de campaña: cada una pasó por su gate y quedó "
+        "registrada como evidencia. Son las únicas corridas que pueden hacer "
+        "avanzar un candidato."
+    ),
+    "index_block_exploratory": "Exploración",
+    "index_block_exploratory_note": (
+        "Corridas a mano, con nombre elegido por vos. Sirven para encontrar una "
+        "hipótesis y no gatean nada: ninguna de éstas aprueba ni rechaza un "
+        "candidato."
+    ),
+    # {n} {best} {median} {above} {measured}
+    #
+    # CADA CLAVE APARECE UNA SOLA VEZ. El script sustituye con un replace
+    # de texto plano, que reemplaza únicamente la PRIMERA ocurrencia --
+    # una primera versión de esta frase usaba {n} tres veces y las dos
+    # últimas llegaron a la página sin sustituir.
+    "index_search_cost": (
+        "{n} corridas a mano. Mejor factor de ganancia {best}, MEDIANO {median}, "
+        "{above} de {measured} por encima de 1. Un mejor-de-N es un máximo sobre "
+        "N tiradas y sube con la cantidad de intentos: el mediano dice cómo es el "
+        "vecindario, y sin él un máximo alto no distingue una estrategia de una "
+        "búsqueda larga."
+    ),
     "index_col_stage": "Etapa",
     "index_col_generated": "Generado",
     "index_col_size": "Tamaño",
