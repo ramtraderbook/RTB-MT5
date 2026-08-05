@@ -217,3 +217,34 @@ def fake_mt5() -> FakeMT5:
     """A fresh `FakeMT5` double with `initialize_result=True` and sample
     account/history/market/position data."""
     return FakeMT5()
+
+
+@pytest.fixture(autouse=True)
+def _no_machine_wide_research_binding(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep `config/active-research.json` out of every test.
+
+    `python -m rtb.mcp` fills omitted research flags from that file at
+    process start, which is the whole point of it -- but it means a test
+    driving `main()`/`_bootstrap()` reads whatever campaign THIS MACHINE
+    happens to be researching. Eight tests began failing the moment the
+    file existed, with the audit_readonly mode rule correctly refusing
+    flags a test never passed.
+
+    Same lesson `CLAUDE.md` records for the API's port default: a test
+    that drives a composition root must not pass or fail on machine
+    state. The insulation lives here rather than in the launcher,
+    because production WANTS the file; only the suite must not see it.
+
+    A test that means to exercise the binding passes an explicit path or
+    calls `rtb.mcp.active_binding` directly, neither of which this
+    touches.
+    """
+    try:
+        from rtb.mcp import __main__ as mcp_main
+    except ImportError:  # pragma: no cover - the optional `mcp` package
+        return
+    monkeypatch.setattr(
+        mcp_main,
+        "default_binding_path",
+        lambda _root: Path("this-path-does-not-exist") / "active-research.json",
+    )
