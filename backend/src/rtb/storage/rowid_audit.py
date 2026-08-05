@@ -2,7 +2,7 @@
 `storage-nonpositive-rowid-detection`).
 
 WHAT THIS DETECTS. The `*_no_reinsert_*` guards added by migrations 011,
-012, 021, 022 and 023 each carry an arm of the form
+021, 022 and 023 each carry an arm of the form
 `WHERE <rowid alias> = NEW.<rowid alias>`. That arm is what stops an
 `INSERT OR REPLACE` from overwriting a committed row by re-supplying its
 rowid.
