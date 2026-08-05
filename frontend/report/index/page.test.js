@@ -84,6 +84,12 @@ const COPY = {
   index_col_drawdown_full: "Drawdown máximo, como porcentaje de la cuenta",
   index_col_stagnation_full: "Estancamiento: días sin nuevo máximo de BALANCE",
   index_col_trades_full: "Operaciones cerradas, no deals",
+  index_block_pipeline: "Del pipeline",
+  index_block_pipeline_note: "Etapas del flujo, cada una detrás de su gate.",
+  index_block_exploratory: "Exploración",
+  index_block_exploratory_note: "Corridas a mano; no gatean nada.",
+  index_search_cost:
+    "{n} corridas a mano. Mejor {best}, MEDIANO {median}, {above} de {measured} por encima de 1.",
 };
 
 function report(overrides = {}) {
@@ -99,6 +105,7 @@ function report(overrides = {}) {
     max_drawdown_percent: null,
     max_stagnation_days: null,
     trade_count: null,
+    kind: "pipeline",
     ...overrides,
   };
 }
@@ -482,5 +489,118 @@ describe("the legend across a live refresh", () => {
     /* The other direction, which a hide-only fix would leave broken. */
     await renderTwice([report({ slug: "grid-only" })], [measured("cand-001")]);
     expect(document.getElementById("metric-legend").hidden).toBe(false);
+  });
+});
+
+
+/* The blocks of one candidate panel, as `[title, rowCount]` pairs.
+ *
+ * Walks the panel's own children rather than querying `tbody tr` under
+ * the section: a section holds BOTH tables, so a query scoped to it
+ * counts every row twice over. Measured -- a first draft of this helper
+ * reported 66 rows for each of two blocks that held 1 and 65. */
+function blocksOf(panelIndex = 0) {
+  const panel = document.querySelectorAll("#index-body .panel")[panelIndex];
+  const kids = Array.from(panel.children);
+  const blocks = [];
+  kids.forEach((node, i) => {
+    if (!node.classList.contains("blockhead")) return;
+    const table = kids[i + 1] ? kids[i + 1].querySelector("table") : null;
+    blocks.push([
+      node.querySelector("h3").textContent,
+      table ? table.querySelectorAll("tbody tr").length : 0,
+      node.querySelector("p").textContent,
+    ]);
+  });
+  return blocks;
+}
+
+describe("pipeline stages and exploration are different claims", () => {
+  it("draws them as two blocks, the gated one first", () => {
+    /* THE WHOLE POINT. One candidate on this machine had 66 reports of
+     * which exactly ONE was a pipeline stage, and a single table made 65
+     * hand-named tanteos look like evidence. */
+    renderPage([
+      report({ name: "a.html", stage: "in-sample", kind: "pipeline" }),
+      report({ name: "b.html", stage: "sig-long-only", kind: "exploratory" }),
+      report({ name: "c.html", stage: "trendfilter-sma50", kind: "exploratory" }),
+    ]);
+    const blocks = blocksOf();
+    expect(blocks.map((b) => [b[0], b[1]])).toEqual([
+      ["Del pipeline", 1],
+      ["Exploración", 2],
+    ]);
+  });
+
+  it("omits a block that has nothing in it", () => {
+    /* A candidate driven straight through the pipeline has no
+     * exploratory runs, and an empty heading there is noise. */
+    renderPage([report({ stage: "in-sample", kind: "pipeline" })]);
+    expect(blocksOf().map((b) => b[0])).toEqual(["Del pipeline"]);
+  });
+
+  it("classifies on `kind`, never on the stage name", () => {
+    /* A loose run stamped `in-sample` carries a name the reserved set
+     * accepts and a provenance that contradicts it. The server already
+     * resolved that; the page must not re-decide it here, or the two
+     * rules drift. */
+    renderPage([report({ stage: "in-sample", kind: "exploratory" })]);
+    expect(blocksOf().map((b) => b[0])).toEqual(["Exploración"]);
+  });
+
+  it("states the search cost beside the search", () => {
+    /* A best-of-N is a MAXIMUM OVER N DRAWS and rises with N alone. The
+     * median is what says whether the neighbourhood is a plateau or the
+     * one lucky cell. */
+    renderPage([
+      report({ name: "a.html", kind: "exploratory", profit_factor: 2.91 }),
+      report({ name: "b.html", kind: "exploratory", profit_factor: 1.03 }),
+      report({ name: "c.html", kind: "exploratory", profit_factor: 0.8 }),
+    ]);
+    const note = blocksOf()[0][2];
+    expect(note).toContain("3 corridas");
+    expect(note).toContain("Mejor 2,91");
+    expect(note).toContain("MEDIANO 1,03");
+    expect(note).toContain("2 de 3");
+  });
+
+  it("takes the median of an even count as the midpoint of the two", () => {
+    renderPage([
+      report({ name: "a.html", kind: "exploratory", profit_factor: 1.0 }),
+      report({ name: "b.html", kind: "exploratory", profit_factor: 2.0 }),
+    ]);
+    expect(blocksOf()[0][2]).toContain("MEDIANO 1,50");
+  });
+
+  it("counts only the runs that carry a profit factor", () => {
+    /* `measured` is not `n`. A block of five runs where two have no
+     * sidecar is a search of five whose SHAPE is known for three, and
+     * saying "2 de 5 por encima de 1" would understate the share. */
+    renderPage([
+      report({ name: "a.html", kind: "exploratory", profit_factor: 1.5 }),
+      report({ name: "b.html", kind: "exploratory", profit_factor: 1.2 }),
+      report({ name: "c.html", kind: "exploratory" }),
+    ]);
+    const note = blocksOf()[0][2];
+    expect(note).toContain("3 corridas");
+    expect(note).toContain("2 de 2");
+  });
+
+  it("falls back to the block note when nothing carries a profit factor", () => {
+    renderPage([report({ kind: "exploratory" })]);
+    expect(blocksOf()[0][2]).toBe("Corridas a mano; no gatean nada.");
+  });
+
+  it("never leaves a placeholder unsubstituted", () => {
+    /* `String.replace` with a text pattern replaces only the FIRST
+     * occurrence, and a first draft of `index_search_cost` used `{n}`
+     * three times -- the last two reached the page verbatim. */
+    renderPage([
+      report({ name: "a.html", kind: "exploratory", profit_factor: 2.91 }),
+      report({ name: "b.html", stage: "in-sample", kind: "pipeline" }),
+    ]);
+    expect(document.getElementById("index-body").textContent).not.toMatch(
+      /\{[a-z_]+\}/,
+    );
   });
 });

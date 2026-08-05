@@ -279,3 +279,64 @@ A value printed ON a filled cell wears `.cell-value`, which paints a
 panel-coloured halo behind the glyphs. Without it the STRONGEST cells —
 the extremes, the ones a reader is hunting for — were the only
 illegible ones.
+
+
+## The index draws two kinds of claim, not one list
+
+A candidate's reports are split into **PIPELINE** and **EXPLORACIÓN**,
+and the split is the most load-bearing thing on that page.
+
+A pipeline stage was emitted by `run_candidate_pipeline()` after a gate
+ran. An exploratory run is a hand-driven backtest whose stage name the
+operator chose, which gated nothing and can advance nothing. On this
+machine one candidate accumulated **66 reports of which exactly ONE was a
+pipeline stage** — and the index drew all 66 identically, so 65 tanteos
+and one gated measurement looked like the same kind of evidence. The
+operator could not tell which was which, and asked.
+
+### Two layers, in this order
+
+`rtb.reports_root.classify_report(stage, provenance)` decides, and the
+order matters:
+
+1. **Recorded provenance wins.** The `.metrics.json` sidecar carries a
+   `provenance` key written from `RunIdentity.driven`, which
+   `rtb.orchestrator.driver._report_identity()` is the only place in the
+   codebase to set. Only the emitter can know this.
+2. **The reserved name set is the fallback.** `PIPELINE_STAGES` holds the
+   seven names the driver emits. It classifies every report ALREADY ON
+   DISK without re-running anything, which recorded provenance by
+   definition cannot.
+
+Neither layer alone is enough. The name rule cannot see a hand-driven run
+that BORROWED a reserved name (`--stage in-sample` on a loose backtest
+reads as a pipeline stage while no gate ran). Provenance cannot see the
+past. An unknown stage with no provenance is `exploratory`, which is the
+fail-safe direction: calling a hand-driven run a pipeline stage lends it
+authority it never earned.
+
+A refusal was considered for the shadowing case and REJECTED. Compared by
+equality it misses `optimization-long-only`; compared by prefix it
+refuses `in-sample-long-only`, which is an honest and useful name — and a
+refusal that fires on healthy inputs is an outage, not caution.
+
+### The exploratory block states its own search cost
+
+`{n} corridas a mano. Mejor {best}, MEDIANO {median}, {above} de
+{measured} por encima de 1.`
+
+A best-of-N is a **maximum over N draws** and rises with N alone, so a
+profit factor chosen from 66 variants is half a fact. On the sweep that
+prompted this: best **2,91**, median **1,03**, 37 of 65 above 1 — half
+the search sitting in the noise, which the maximum alone hides
+completely. The optimization surface page already reports exactly this
+pair for a driven grid; this brings the same reading to a sweep driven by
+hand, which is where it is easiest to fool yourself.
+
+`measured` is deliberately not `n`: a block of five runs where two carry
+no sidecar is a search of five whose shape is known for three, and
+"2 de 5" would understate the share.
+
+Each copy placeholder appears ONCE. The page substitutes with a plain
+`String.replace`, which replaces only the first occurrence — a first
+draft used `{n}` three times and the last two reached the page verbatim.

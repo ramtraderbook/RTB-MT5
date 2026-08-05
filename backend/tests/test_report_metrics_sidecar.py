@@ -27,6 +27,7 @@ each one has a precedent in this repository:
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 from datetime import datetime
@@ -45,8 +46,13 @@ from rtb.reporting.sink import scan_reports
 from rtb.reports_root import (
     METRIC_FIELDS,
     METRICS_SUFFIX,
+    PROVENANCE_EXPLORATORY,
+    PROVENANCE_KEY,
+    PROVENANCE_PIPELINE,
+    classify_report,
     metrics_path_for,
     read_report_metrics,
+    read_report_provenance,
 )
 from rtb.tester.performance import summarize_backtest_report
 from rtb.tester.report import BacktestMetrics, BacktestReport, TesterDeal
@@ -347,7 +353,7 @@ class TestTheWriterEmitsWhatItMeasured:
         # checking a subset. The field names are identical on both sides
         # by design -- that is what makes `getattr` the right tool here
         # and not a shortcut.
-        assert payload == {
+        assert {field: payload[field] for field in METRIC_FIELDS} == {
             field: getattr(expected, field) for field in METRIC_FIELDS
         }
 
@@ -364,14 +370,28 @@ class TestTheWriterEmitsWhatItMeasured:
         assert payload["profit_factor"] == pytest.approx(3.0)
         assert payload["trade_count"] == 2
 
-    def test_the_sidecar_carries_every_declared_field(self, tmp_path: Path) -> None:
-        # `METRIC_FIELDS` is what the reader looks for. A writer that
-        # stopped emitting one would silently blank a column.
+    def test_the_sidecar_carries_every_declared_field_and_the_provenance(
+        self, tmp_path: Path
+    ) -> None:
+        """`METRIC_FIELDS` plus `PROVENANCE_KEY`, and the split is the
+        point.
+
+        This asserted `set(payload) == set(METRIC_FIELDS)` until the
+        sidecar gained provenance. Provenance is deliberately NOT in
+        `METRIC_FIELDS`: that tuple is expanded from in three places and
+        means "a number copied from `PerformanceSummary`". Provenance is
+        neither a number nor a measurement -- it says WHO emitted the
+        report, which is what lets the index tell a gated pipeline stage
+        from a hand-driven tanteo.
+
+        Kept as an exact set comparison rather than a subset check, so a
+        writer that stops emitting a field still fails here.
+        """
         outcome = _writer(tmp_path).emit_backtest(_report(), _identity())
         payload = json.loads(
             metrics_path_for(outcome.page_path).read_text(encoding="utf-8")
         )
-        assert set(payload) == set(METRIC_FIELDS)
+        assert set(payload) == set(METRIC_FIELDS) | {PROVENANCE_KEY}
 
     def test_a_grid_emission_writes_the_selected_points_metrics(
         self, tmp_path: Path
@@ -397,7 +417,7 @@ class TestTheWriterEmitsWhatItMeasured:
         payload = json.loads(
             metrics_path_for(outcome.page_path).read_text(encoding="utf-8")
         )
-        assert set(payload) == set(METRIC_FIELDS)
+        assert set(payload) == set(METRIC_FIELDS) | {PROVENANCE_KEY}
         assert payload["profit_factor"] == 3.0
         assert payload["return_to_max_drawdown"] == 2.0
         assert payload["trade_count"] == 2
@@ -858,3 +878,78 @@ class TestTheSidecarSuffixIsTheOneContract:
     def test_the_sidecar_sits_beside_its_report(self, tmp_path: Path) -> None:
         outcome = _writer(tmp_path).emit_backtest(_report(), _identity())
         assert metrics_path_for(outcome.page_path).parent == outcome.page_path.parent
+
+
+class TestProvenanceSaysWhoEmittedTheReport:
+    """The layer the STAGE NAME cannot supply.
+
+    Seven reserved names classify every report already on disk, which is
+    why they are the fallback. What they cannot see is a hand-driven run
+    that BORROWED one: `python -m rtb.reporting ... --stage in-sample`
+    produces a report the name rule calls a pipeline stage while no gate
+    ever ran. Only the emitter knows, so the emitter records it.
+    """
+
+    def test_a_driven_identity_is_recorded_as_pipeline(self, tmp_path: Path) -> None:
+        outcome = _writer(tmp_path).emit_backtest(
+            _report(), dataclasses.replace(_identity(), driven=True)
+        )
+        assert read_report_provenance(outcome.page_path) == PROVENANCE_PIPELINE
+
+    def test_a_hand_driven_identity_is_recorded_as_exploratory(
+        self, tmp_path: Path
+    ) -> None:
+        """The DEFAULT, and every emitter except the driver takes it."""
+        outcome = _writer(tmp_path).emit_backtest(_report(), _identity())
+        assert read_report_provenance(outcome.page_path) == PROVENANCE_EXPLORATORY
+
+    def test_a_borrowed_reserved_name_is_still_exploratory(
+        self, tmp_path: Path
+    ) -> None:
+        """THE HOLE THE NAME RULE CANNOT CLOSE, and the whole reason this
+        key exists. A loose run stamped `in-sample` has a name the
+        reserved set accepts and a provenance that contradicts it; the
+        recorded value wins."""
+        outcome = _writer(tmp_path).emit_backtest(
+            _report(), dataclasses.replace(_identity(), stage="in-sample")
+        )
+        assert read_report_provenance(outcome.page_path) == PROVENANCE_EXPLORATORY
+        assert (
+            classify_report("in-sample", read_report_provenance(outcome.page_path))
+            == PROVENANCE_EXPLORATORY
+        )
+
+    def test_an_unreadable_sidecar_yields_no_provenance(self, tmp_path: Path) -> None:
+        """Fail-soft, like every other read in this leaf: a badge on a
+        listing is not worth raising over, and the name rule still
+        classifies."""
+        outcome = _writer(tmp_path).emit_backtest(_report(), _identity())
+        metrics_path_for(outcome.page_path).write_text("{not json", encoding="utf-8")
+        assert read_report_provenance(outcome.page_path) is None
+
+    def test_a_report_with_no_sidecar_falls_back_to_the_name(
+        self, tmp_path: Path
+    ) -> None:
+        """Robustness pages write no sidecar at all, and every report
+        generated before this key existed has one without it. Both are
+        the COMMON case, not a failure."""
+        assert read_report_provenance(tmp_path / "nothing.html") is None
+        assert classify_report("walk-forward", None) == PROVENANCE_PIPELINE
+        assert classify_report("sig-long-only", None) == PROVENANCE_EXPLORATORY
+
+    def test_an_unknown_stage_with_no_provenance_is_exploratory(self) -> None:
+        """The fail-safe direction. Calling a hand-driven run a pipeline
+        stage lends it authority it did not earn; the reverse merely
+        understates a report whose own name says what it is."""
+        assert classify_report(None, None) == PROVENANCE_EXPLORATORY
+        assert classify_report("optimization-long-only", None) == PROVENANCE_EXPLORATORY
+
+    def test_a_corrupt_provenance_value_is_ignored(self, tmp_path: Path) -> None:
+        """Only the two declared values are accepted. Anything else falls
+        back to the name rather than being rendered as a third kind."""
+        outcome = _writer(tmp_path).emit_backtest(_report(), _identity())
+        path = metrics_path_for(outcome.page_path)
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload[PROVENANCE_KEY] = "whatever"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        assert read_report_provenance(outcome.page_path) is None
