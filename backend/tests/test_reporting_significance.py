@@ -26,6 +26,7 @@ from rtb.reporting import RunIdentity, analyze_backtest_report
 from rtb.reporting.significance import (
     NORMAL_APPROXIMATION_MINIMUM_COUNT,
     Z_95,
+    SignificanceVerdict,
     assess_edge,
     assess_net_results,
     significance_of,
@@ -282,3 +283,165 @@ class TestTheCrossingConclusion:
         assessed = assess_net_results([1.0, 2.0])
         assert assessed.crosses_breakeven is None
         assert assessed.crosses_breakeven is not False
+
+
+class TestTheVerdictCarriesADirection:
+    """`crosses_breakeven` is direction-free, and every surface used to
+    render a sentence, a flag and a colour from it alone. The
+    not-crossing copy asserted a SIDE, so an interval sitting entirely
+    BELOW the requirement -- a loss distinguishable from zero -- was
+    announced as beating it, in green.
+
+    The numbers below are the real run that exposed it: XAUUSD H4
+    short-only, 2024-2025.
+    """
+
+    def _report(self, *, trades, wins, average_win, average_loss):
+        return assess_edge(
+            trade_count=trades,
+            win_count=wins,
+            observed_win_rate_percent=100.0 * wins / trades,
+            average_win=average_win,
+            average_loss=average_loss,
+        )
+
+    def test_an_interval_entirely_below_the_requirement_is_BELOW(self):
+        # 1903 trades, 505 net winners, payoff 2.403 -> breakeven 29.38%,
+        # observed 26.54%, -2.81 standard errors, interval [24.6, 28.5].
+        report = self._report(
+            trades=1903, wins=505, average_win=118.31, average_loss=-49.23
+        )
+        assert report.crosses_breakeven is False
+        assert report.margin_percentage_points < 0
+        assert report.confidence_high_percent < report.breakeven_win_rate_percent
+        assert report.verdict is SignificanceVerdict.BELOW
+
+    def test_an_interval_entirely_above_the_requirement_is_ABOVE(self):
+        report = self._report(
+            trades=1995, wins=448, average_win=208.46, average_loss=-48.19
+        )
+        assert report.crosses_breakeven is False
+        assert report.margin_percentage_points > 0
+        assert report.confidence_low_percent > report.breakeven_win_rate_percent
+        assert report.verdict is SignificanceVerdict.ABOVE
+
+    def test_an_interval_containing_the_requirement_is_CROSSES(self):
+        report = self._report(
+            trades=130, wins=87, average_win=16.3237, average_loss=-27.2979
+        )
+        assert report.crosses_breakeven is True
+        assert report.verdict is SignificanceVerdict.CROSSES
+
+    def test_the_two_non_crossing_states_share_a_boolean_and_differ_in_verdict(self):
+        """The exact collapse the defect rested on: `crosses_breakeven`
+        alone cannot tell these two apart, and they are opposite
+        conclusions."""
+        below = self._report(trades=1903, wins=505, average_win=118.31, average_loss=-49.23)
+        above = self._report(trades=1995, wins=448, average_win=208.46, average_loss=-48.19)
+
+        assert below.crosses_breakeven == above.crosses_breakeven is False
+        assert below.verdict is not above.verdict
+
+    def test_verdict_is_None_exactly_when_crosses_breakeven_is(self):
+        """An unmeasurable report must render as an explicit absence, never
+        as a side -- so the two must agree on `None` or a renderer guarding
+        on one and dereferencing the other would crash."""
+        unmeasurable = self._report(
+            trades=3, wins=3, average_win=10.0, average_loss=None
+        )
+        assert unmeasurable.crosses_breakeven is None
+        assert unmeasurable.verdict is None
+
+
+class TestTheSurfacesRenderTheDirection:
+    """The defect was never in the arithmetic -- `margin_in_standard_errors`
+    was `-2.81` and correct all along. It was that no surface read the
+    sign, and no test pinned the sentence. Renaming the ambiguous copy key
+    broke nothing, which is exactly why it survived."""
+
+    def _below(self):
+        return assess_edge(
+            trade_count=1903,
+            win_count=505,
+            observed_win_rate_percent=100.0 * 505 / 1903,
+            average_win=118.31,
+            average_loss=-49.23,
+        )
+
+    def test_the_cli_marks_a_significant_loss_as_a_finding_not_an_ok(self):
+        from rtb.reporting.cli import _significance_lines
+
+        lines = _significance_lines(self._below())
+        verdict_line = lines[-1]
+
+        assert "[ok]" not in verdict_line, (
+            "a loss distinguishable from zero must never carry the ok marker"
+        )
+        assert "[!]" in verdict_line
+        assert "DEBAJO" in verdict_line
+
+    def test_the_cli_never_claims_above_for_a_below_interval(self):
+        from rtb.reporting.cli import _significance_lines
+
+        rendered = "\n".join(_significance_lines(self._below()))
+        assert "queda por encima del punto de equilibrio" not in rendered
+
+    def test_the_payload_carries_the_verdict_for_the_page_to_branch_on(self):
+        from rtb.reporting.payloads import significance_payload
+
+        payload = significance_payload(self._below())
+        assert payload["verdict"] == "below"
+        # The raw fact travels too, but it is not what a renderer reads.
+        assert payload["crosses_breakeven"] is False
+
+    def test_an_unmeasurable_report_sends_no_side_to_the_page(self):
+        from rtb.reporting.payloads import significance_payload
+
+        payload = significance_payload(
+            assess_edge(
+                trade_count=3,
+                win_count=3,
+                observed_win_rate_percent=100.0,
+                average_win=10.0,
+                average_loss=None,
+            )
+        )
+        assert payload["verdict"] is None
+
+
+class TestEveryVerdictKeyExistsInTheRealDictionary:
+    """The jsdom suites build their OWN copy dictionaries, so a key
+    deleted or misspelled in `copy_es.py` ships `?sig_below_headline` to
+    the operator with every test green. That is precisely how the
+    original defect survived: renaming the ambiguous key broke nothing.
+    """
+
+    def test_all_three_states_resolve_on_every_surface(self):
+        from rtb.reporting.copy_es import COPY
+        from rtb.reporting.significance import SignificanceVerdict
+
+        missing = [
+            key
+            for verdict in SignificanceVerdict
+            for key in (
+                f"cli_sig_{verdict.value}",
+                f"sig_flag_{verdict.value}",
+                f"sig_{verdict.value}_headline",
+                f"sig_{verdict.value}_body",
+            )
+            if key not in COPY
+        ]
+        assert not missing, f"copy_es.py has no entry for {missing}"
+
+    def test_the_above_state_is_the_only_one_that_reads_as_ok(self):
+        from rtb.reporting.cli import _significance_lines
+
+        above = assess_edge(
+            trade_count=1995,
+            win_count=448,
+            observed_win_rate_percent=100.0 * 448 / 1995,
+            average_win=208.46,
+            average_loss=-48.19,
+        )
+        assert above.verdict is SignificanceVerdict.ABOVE
+        assert "[ok]" in _significance_lines(above)[-1]
