@@ -2317,14 +2317,49 @@ class TestFullStdioSessionStdoutPurity:
             fake_stdout_buffer = io.StringIO()
             fake_stdout = anyio.wrap_file(fake_stdout_buffer)
 
+            # THE DEADLINE IS AN ENVIRONMENT BOUND, AND THE TEST HAS TO
+            # SAY SO WHEN IT FIRES.
+            #
+            # `move_on_after` swallows the cancellation silently, so a
+            # session that simply ran out of wall clock arrived at the
+            # assertions below with an empty buffer and reported "the
+            # tools/list reply was never produced" -- a statement about
+            # the CANDIDATE, made from evidence that only bounds the
+            # MACHINE. `rtb`'s own `ran-vs-never-started` distinction:
+            # a `timeout` blames whichever side of the line the thing it
+            # bounds falls on, and this one bounds the box.
+            #
+            # 30 s rather than 5. The measured round trip is under 5 ms,
+            # so five seconds was already a 1000x margin and thirty is a
+            # 6000x one -- neither number makes a real hang wait
+            # meaningfully longer, and the larger one removes wall clock
+            # from the list of things a failure here could mean.
+            deadline_expired = False
+
             async def _run_one_round_trip() -> None:
-                with anyio.move_on_after(5):
+                nonlocal deadline_expired
+                with anyio.move_on_after(30) as scope:
                     await mcp_main._serve(server.mcp_server, fake_stdin, fake_stdout)
+                deadline_expired = scope.cancelled_caught
 
             anyio.run(_run_one_round_trip)
 
+            assert not deadline_expired, (
+                "the stdio session did not finish within 30s. This bounds the "
+                "MACHINE, not the server: read it as an environment result and "
+                "do not report it as a protocol defect until it reproduces on "
+                "an idle box"
+            )
+
             captured = capsys.readouterr()
-            assert captured.out == ""  # the REAL process stdout must stay byte-empty
+            # the REAL process stdout must stay byte-empty -- and when it
+            # is not, the bytes ARE the diagnosis. An earlier version
+            # asserted emptiness and threw away the one piece of evidence
+            # that names the writer.
+            assert captured.out == "", (
+                "something wrote to the real stdout during the session, which "
+                f"corrupts the JSON-RPC channel: {captured.out!r}"
+            )
 
             # Everything written must parse as JSON-RPC, AND the tools/list
             # reply (id=2) must actually be among them -- else a hung/broken
@@ -2339,8 +2374,14 @@ class TestFullStdioSessionStdoutPurity:
                 if "id" in payload:
                     replies_by_id[payload["id"]] = payload
 
-            assert 2 in replies_by_id, "the tools/list reply (id=2) was never produced"
-            assert "result" in replies_by_id[2]
+            assert 2 in replies_by_id, (
+                "the tools/list reply (id=2) was never produced. The deadline "
+                "assertion above already cleared, so this is the SERVER and "
+                f"not the clock. What it did write: {sorted(replies_by_id)!r}"
+            )
+            assert "result" in replies_by_id[2], (
+                f"the tools/list reply carried no result: {replies_by_id[2]!r}"
+            )
         finally:
             for handler in list(root.handlers):
                 root.removeHandler(handler)
