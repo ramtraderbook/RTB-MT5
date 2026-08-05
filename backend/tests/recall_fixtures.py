@@ -217,7 +217,11 @@ def _at_state(
 
 
 def _seed_out_of_sample(
-    connection: sqlite3.Connection, campaign_id="camp-recall", candidate_id="cand-recall"
+    connection: sqlite3.Connection,
+    campaign_id="camp-recall",
+    candidate_id="cand-recall",
+    *,
+    backtest_id=None,
 ) -> None:
     """The evidence chain `OUT_OF_SAMPLE_PASSED` is backed by.
 
@@ -250,9 +254,9 @@ def _seed_out_of_sample(
     _at_state(connection, CandidateState.OPTIMIZED, candidate_id)
     connection.execute(
         "INSERT INTO oos_results (campaign_id, candidate_id, backtest_id, passed, "
-        "metrics_json, recorded_at_utc) VALUES (?, ?, NULL, 1, '{}', "
+        "metrics_json, recorded_at_utc) VALUES (?, ?, ?, 1, '{}', "
         "'2020-01-01T00:00:00Z')",
-        (campaign_row_id, row_id),
+        (campaign_row_id, row_id, backtest_id),
     )
     _at_state(connection, CandidateState.OUT_OF_SAMPLE_PASSED, candidate_id)
 
