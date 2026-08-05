@@ -24,7 +24,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from rtb.mcp.active_binding import (
+from rtb.research_binding import (
     ActiveBindingError,
     default_binding_path,
     load_active_binding,
@@ -172,7 +172,7 @@ class TestTheFieldSetTracksTheFlagSet:
         which reads to the operator as the file simply not working. Pinned
         rather than trusted to review."""
         from rtb.mcp.__main__ import _RESEARCH_REQUIRED_FLAGS
-        from rtb.mcp.active_binding import _FIELDS
+        from rtb.research_binding import _FIELDS
 
         assert set(_FIELDS) == {dest for _flag, dest in _RESEARCH_REQUIRED_FLAGS}
 

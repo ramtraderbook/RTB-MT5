@@ -18,6 +18,7 @@ from __future__ import annotations
 import dataclasses
 import json
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -155,7 +156,19 @@ def db_path(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def client(db_path: Path, tmp_path: Path) -> TestClient:
-    settings = ApiSettings(db_path=db_path, registry_path=tmp_path / "terminals.yaml")
+    settings = ApiSettings(
+        db_path=db_path,
+        registry_path=tmp_path / "terminals.yaml",
+        # POINTED AT tmp_path, never at the checkout's own
+        # `config/active-research.json`. Creating a campaign now writes
+        # that file, so a test left on the default would both READ this
+        # machine's active campaign and OVERWRITE it -- a suite that
+        # changes what the operator is researching is worse than one that
+        # merely fails. Same rule `CLAUDE.md` records for the API's port
+        # default: a test driving a composition root must not depend on,
+        # or disturb, machine state.
+        research_binding_path=tmp_path / "active-research.json",
+    )
     return TestClient(create_app(settings), base_url="http://127.0.0.1")
 
 
@@ -243,12 +256,30 @@ class TestCreateCampaignSuccess:
     ) -> None:
         """Pins that the write endpoint feeds the read surface it sits
         next to -- a campaign created here is the same shape
-        `GET /campaigns/{id}` already returns, not a parallel model."""
+        `GET /campaigns/{id}` already returns, not a parallel model.
+
+        `activated` IS THE ONE DELIBERATE ASYMMETRY, and it is why this
+        test no longer compares the two documents whole. Creating a
+        campaign also makes it the active research binding, and the POST
+        reports whether that succeeded; a LISTING says nothing about
+        activation, and defaulting it to `False` there would report every
+        existing campaign as "not active" -- a different and false claim.
+        So the field is `None` on every read path, and asserted here
+        rather than excluded silently.
+        """
         created = client.post("/campaigns", json=_body()).json()
 
         fetched = client.get(f"/campaigns/{_CAMPAIGN_ID}")
         assert fetched.status_code == 200
-        assert fetched.json() == created
+        # FALSE, and correctly so: this body's spec is `{"strategy":
+        # "dual_ma"}` -- no symbol, no timeframe -- so no research binding
+        # can be derived from it. Reported rather than guessed, which is
+        # the behaviour `TestCreationActivatesTheCampaign` pins both ways.
+        assert created["activated"] is False
+        assert fetched.json()["activated"] is None
+        assert {k: v for k, v in fetched.json().items() if k != "activated"} == {
+            k: v for k, v in created.items() if k != "activated"
+        }
 
     def test_creation_writes_no_oos_row_and_leaves_the_lock_untouched(
         self, client: TestClient, db_path: Path
@@ -648,3 +679,73 @@ class TestCreatedAtIsServerMinted:
         timestamp becomes the write-once config row's `recorded_at_utc`,
         which is immutable once written."""
         assert "created_at_utc" not in CampaignCreateRequest.model_fields
+
+
+class TestCreationActivatesTheCampaign:
+    """Creating a campaign makes it the one being researched.
+
+    The research MCP server takes its campaign from
+    `config/active-research.json`, and until this existed, creating a
+    campaign and then researching it were two acts with a command in
+    between -- one the operator kept having to remember, on a server
+    whose binding is frozen when its agent session opens.
+
+    Nobody creates a campaign they do not intend to work on.
+    """
+
+    def test_a_campaign_naming_its_instrument_is_activated(
+        self, client: TestClient, tmp_path: Path
+    ) -> None:
+        body = _body() | {"symbol": "EURUSD", "timeframe": "H1"}
+        created = client.post("/campaigns", json=body).json()
+
+        assert created["activated"] is True
+        assert created["spec"]["symbol"] == "EURUSD"
+        assert created["spec"]["timeframe"] == "H1"
+
+        binding = client.get("/research/binding").json()
+        assert binding["campaign_id"] == _CAMPAIGN_ID
+        assert binding["symbol"] == "EURUSD"
+        assert binding["period"] == "H1"
+        # THE WINDOW IS THE CAMPAIGN'S OWN TRAINING PERIOD, which is
+        # disjoint from its out-of-sample by construction -- so the
+        # launcher's startup check cannot refuse what this wrote.
+        assert binding["from_date"] == body["train_start_utc"][:10]
+        assert binding["to_date"] == body["train_end_utc"][:10]
+
+    def test_a_campaign_that_names_neither_is_reported_not_guessed(
+        self, client: TestClient
+    ) -> None:
+        """No symbol means no binding. Inventing one would point the
+        smoke and diagnostic adapters at whatever was picked."""
+        created = client.post("/campaigns", json=_body()).json()
+
+        assert created["activated"] is False
+        assert client.get("/research/binding").json()["campaign_id"] is None
+
+    def test_a_failure_to_activate_never_fails_the_creation(
+        self, client: TestClient
+    ) -> None:
+        """The campaign row is already committed when activation runs.
+        Refusing the creation because a config file could not be written
+        would be the tail wagging the dog."""
+        body = _body() | {"symbol": "EURUSD", "timeframe": "H1"}
+        with patch(
+            "rtb.research_binding.write_binding", side_effect=OSError("read-only disk")
+        ):
+            response = client.post("/campaigns", json=body)
+
+        assert response.status_code == 201
+        assert response.json()["activated"] is False
+        assert client.get(f"/campaigns/{_CAMPAIGN_ID}").status_code == 200
+
+    def test_the_explicit_field_wins_over_a_colliding_spec_key(
+        self, client: TestClient
+    ) -> None:
+        """The form presents `symbol`; a reader would assume it
+        authoritative over a key buried in the free-form spec."""
+        body = _body() | {"symbol": "EURUSD", "timeframe": "H1"}
+        body["spec"] = {**body["spec"], "symbol": "XAUUSD"}
+        created = client.post("/campaigns", json=body).json()
+
+        assert created["spec"]["symbol"] == "EURUSD"

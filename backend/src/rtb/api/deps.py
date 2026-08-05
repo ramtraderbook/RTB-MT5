@@ -63,6 +63,7 @@ from fastapi import Request
 from rtb.mt5client.connection import MT5API
 from rtb.registry.loader import TerminalRegistry, load_registry
 from rtb.reports_root import default_reports_root
+from rtb.research_binding import default_binding_path
 from rtb.storage.db import connect
 from rtb.storage.schema import latest_version
 
@@ -132,6 +133,9 @@ def _default_mt5_api_factory() -> MT5API:
     return MetaTrader5
 
 
+_REPO_ROOT = Path(__file__).resolve().parents[4]
+
+
 @dataclass(frozen=True, slots=True)
 class ApiSettings:
     """Process-wide configuration stored on `app.state` by
@@ -142,6 +146,23 @@ class ApiSettings:
     db_path: str | Path
     registry_path: str | Path
     mt5_api_factory: Callable[[], MT5API] = field(default=_default_mt5_api_factory)
+    research_binding_path: str | Path = field(
+        default_factory=lambda: default_binding_path(_REPO_ROOT)
+    )
+    """Where the research MCP server reads its campaign binding from.
+
+    Resolved through the same leaf `rtb.mcp` reads it with, for the
+    reason the reports root is: two packages that may not import each
+    other need one answer, and a duplicated path expression drifts.
+    """
+
+    staging_root: str = "C:/MT5/Research-01/MQL5/Experts"
+    """Where a research terminal stages generated Experts.
+
+    A property of the MACHINE's terminal layout rather than of a
+    campaign, which is why activating a campaign does not ask for it.
+    """
+
     reports_root: str | Path = field(default_factory=default_reports_root)
     """Where `rtb.reporting` writes generated reports, for `GET /reports`.
 

@@ -41,10 +41,11 @@ import json
 import logging
 import sqlite3
 from datetime import UTC, datetime
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from rtb.api.deps import get_conn
+from rtb.api.deps import get_conn, get_settings
 from rtb.api.errors import not_found_from_key_error
 from rtb.api.models import (
     CampaignCreateRequest,
@@ -58,6 +59,7 @@ from rtb.api.models import (
     WalkForwardResultResponse,
 )
 from rtb.storage.campaigns import (
+    Campaign,
     CampaignRepository,
     CandidateRepository,
     MonteCarloResultRepository,
@@ -94,7 +96,9 @@ _CAMPAIGN_ALREADY_EXISTS_DETAIL = "campaign_id already exists"
 
 @router.post("/campaigns", response_model=CampaignResponse, status_code=201)
 def create_campaign(
-    request: CampaignCreateRequest, conn: sqlite3.Connection = Depends(get_conn)
+    request: CampaignCreateRequest,
+    conn: sqlite3.Connection = Depends(get_conn),
+    settings: object = Depends(get_settings),
 ) -> CampaignResponse:
     """Create one campaign together with its declared, write-once
     canonical robustness config -- both rows in one transaction, or
@@ -128,7 +132,7 @@ def create_campaign(
     try:
         campaign = CampaignRepository(conn).create(
             campaign_id=request.campaign_id,
-            spec_json=json.dumps(request.spec, sort_keys=True),
+            spec_json=json.dumps(_spec_with_instrument(request), sort_keys=True),
             limits=request.limits,
             train_start_utc=request.train_start_utc,
             train_end_utc=request.train_end_utc,
@@ -151,7 +155,81 @@ def create_campaign(
             exc,
         )
         raise HTTPException(status_code=409, detail=_CAMPAIGN_ALREADY_EXISTS_DETAIL) from exc
-    return CampaignResponse.from_campaign(campaign)
+
+    # THE CAMPAIGN JUST CREATED BECOMES THE ONE BEING RESEARCHED.
+    #
+    # Not a convenience -- it removes the step the operator kept having
+    # to remember. The research MCP server takes its campaign from
+    # `config/active-research.json`, and until this ran, creating a
+    # campaign and then researching it were two separate acts with a
+    # command in between. Nobody creates a campaign they do not intend to
+    # work on.
+    #
+    # AFTER the campaign is committed and never before: a binding naming
+    # a campaign that failed to insert would point the next server start
+    # at nothing. And it is a SIDE EFFECT that must not be able to fail
+    # the creation -- the campaign is already persisted by the time this
+    # runs, so an unwritable file costs the convenience and nothing else.
+    # `activated` in the response says which happened, rather than
+    # leaving the caller to assume.
+    activated = _activate_or_log(settings, campaign)
+    return CampaignResponse.from_campaign(campaign, activated=activated)
+
+
+
+
+def _spec_with_instrument(request: CampaignCreateRequest) -> dict[str, object]:
+    """The declared spec, with `symbol`/`timeframe` folded in when the
+    request named them separately.
+
+    MERGED RATHER THAN STORED APART, because `spec` is where every
+    campaign already on this machine carries them and a second home would
+    make two places to look. The explicit field WINS over a colliding key
+    in the free-form spec: it is the one the form presents and the one a
+    reader would assume authoritative.
+    """
+    spec = dict(request.spec)
+    if request.symbol:
+        spec["symbol"] = request.symbol
+    if request.timeframe:
+        spec["timeframe"] = request.timeframe
+    return spec
+
+
+def _activate_or_log(settings: object, campaign: Campaign) -> bool:
+    """Make `campaign` the active research binding. Never raises.
+
+    The campaign row is already committed when this runs, so every
+    failure here costs a convenience and nothing else -- refusing the
+    creation because a config file could not be written would be the
+    tail wagging the dog. Logged rather than swallowed silently, and
+    reported in the response so the operator is never told a campaign is
+    active when it is not.
+    """
+    from rtb.research_binding import (
+        CampaignBindingError,
+        binding_for_campaign,
+        write_binding,
+    )
+
+    try:
+        values = binding_for_campaign(
+            campaign_id=campaign.campaign_id,
+            spec_json=campaign.spec_json,
+            train_start_utc=campaign.train_start_utc,
+            train_end_utc=campaign.train_end_utc,
+            staging_root=str(settings.staging_root),  # type: ignore[attr-defined]
+        )
+        write_binding(Path(str(settings.research_binding_path)), values)  # type: ignore[attr-defined]
+    except (CampaignBindingError, OSError, ValueError) as error:
+        logger.warning(
+            "POST /campaigns campaign_id=%r created, but the research binding "
+            "was not updated: %s",
+            campaign.campaign_id,
+            error,
+        )
+        return False
+    return True
 
 
 @router.get("/campaigns", response_model=list[CampaignResponse])

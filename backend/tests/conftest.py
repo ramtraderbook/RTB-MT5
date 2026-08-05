@@ -239,12 +239,21 @@ def _no_machine_wide_research_binding(monkeypatch: pytest.MonkeyPatch) -> None:
     calls `rtb.mcp.active_binding` directly, neither of which this
     touches.
     """
+    nowhere = Path("this-path-does-not-exist") / "active-research.json"
+
+    # The API resolves the same path for `GET /research/binding` and for
+    # the activation `POST /campaigns` performs. Left on its default, a
+    # test would READ this machine's active campaign and, worse, a test
+    # that creates a campaign would OVERWRITE it -- a suite that changes
+    # what the operator is researching is worse than one that merely
+    # fails. A fixture wanting the real behaviour passes an explicit
+    # `research_binding_path`, which this does not touch.
+    from rtb.api import deps as api_deps
+
+    monkeypatch.setattr(api_deps, "default_binding_path", lambda _root: nowhere)
+
     try:
         from rtb.mcp import __main__ as mcp_main
     except ImportError:  # pragma: no cover - the optional `mcp` package
         return
-    monkeypatch.setattr(
-        mcp_main,
-        "default_binding_path",
-        lambda _root: Path("this-path-does-not-exist") / "active-research.json",
-    )
+    monkeypatch.setattr(mcp_main, "default_binding_path", lambda _root: nowhere)

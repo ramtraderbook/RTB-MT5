@@ -315,12 +315,6 @@ from rtb.flow.deps import CompileProjectFn, DiagnosticBacktestFn, SmokeBacktestF
 from rtb.flow.errors import GenerationConfigError
 from rtb.flow.generation import DEFAULT_KERNEL_ROOT, DEFAULT_WORKSPACE_ROOT
 from rtb.flow.verification import VerificationDeps, VerificationWorkspace
-from rtb.mcp.active_binding import (
-    ActiveBindingError,
-    default_binding_path,
-    load_active_binding,
-    merge_into,
-)
 from rtb.mcp.authoring import AuthoringContext
 from rtb.mcp.campaign_binding import BoundCampaign
 from rtb.mcp.server import RtbMcpServer
@@ -334,6 +328,12 @@ from rtb.mt5client.connection import (
 from rtb.mt5client.types import TerminalConnectionConfig
 from rtb.registry.loader import TerminalRegistry, load_registry
 from rtb.registry.models import Mode, TerminalConfig
+from rtb.research_binding import (
+    ActiveBindingError,
+    default_binding_path,
+    load_active_binding,
+    merge_into,
+)
 from rtb.storage.campaigns import Campaign, CampaignRepository
 from rtb.storage.db import connect as db_connect
 from rtb.storage.errors import SchemaDowngradeError, StorageError

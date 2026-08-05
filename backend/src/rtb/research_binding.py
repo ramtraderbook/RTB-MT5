@@ -46,6 +46,23 @@ Because the file is read at PROCESS START, a client that respawns the
 server picks up the current binding without the operator touching
 `.mcp.json` and without restarting the agent session.
 
+## Why this is a LEAF
+
+It imports nothing from `rtb`, and lives beside `rtb.serialization`,
+`rtb.reports_root` and `rtb.identifiers` for the same reason they do:
+three packages that may not import each other all need it. `rtb.mcp`
+READS the binding at startup, `rtb.api` WRITES it when the operator
+activates a campaign from the shell, and `scripts/dev.py` writes it from
+the command line. Putting the rule in any one of them would make the
+other two either import it or copy it, and `rtb.reports_root`'s own
+docstring records what copying costs: the two readers disagreed within a
+day.
+
+`binding_for_campaign()` is the derivation those writers share. It takes
+the campaign's fields as PRIMITIVES rather than a row, so this module
+still imports nothing -- the caller reads the row however it already
+can, and there is still one rule for what a campaign's binding is.
+
 ## Why a file and not "the most recent active campaign"
 
 Deriving the binding from the database was considered and refused. This
@@ -65,9 +82,14 @@ from pathlib import Path
 
 __all__ = [
     "ACTIVE_BINDING_FILENAME",
+    "DEFAULT_MIN_TRADES",
     "ActiveBindingError",
+    "CampaignBindingError",
+    "binding_for_campaign",
     "default_binding_path",
     "load_active_binding",
+    "merge_into",
+    "write_binding",
 ]
 
 ACTIVE_BINDING_FILENAME = "active-research.json"
@@ -211,3 +233,117 @@ def merge_into(args: object, binding: ActiveBinding) -> tuple[str, ...]:
             ) from error
         taken.append(field)
     return tuple(taken)
+
+
+DEFAULT_MIN_TRADES = 30
+"""The smoke adapter's trade floor when nothing else declares one.
+
+A real default rather than a guess: it is the value every existing
+`.mcp.json` on this machine carried, and it is a property of the SMOKE
+GATE rather than of the campaign -- which is why the campaign is not
+asked for it.
+"""
+
+
+class CampaignBindingError(Exception):
+    """A campaign cannot be turned into a research binding."""
+
+
+def binding_for_campaign(
+    *,
+    campaign_id: str,
+    spec_json: str | None,
+    train_start_utc: str | None,
+    train_end_utc: str | None,
+    staging_root: str,
+    min_trades: int = DEFAULT_MIN_TRADES,
+) -> dict[str, object]:
+    """The binding a campaign implies, derived from what it declared.
+
+    THE OPERATOR SHOULD NOT RETYPE WHAT THE CAMPAIGN ALREADY KNOWS. A
+    first version of the command-line writer asked for `--symbol` and
+    `--period` alongside the campaign id, which is asking the operator to
+    repeat two values the campaign row carries -- and to get them right,
+    since nothing checked them against it. Every campaign in this
+    database declares both in `spec_json`.
+
+    THE EVIDENCE WINDOW DEFAULTS TO THE TRAINING PERIOD, and that is a
+    safety property rather than a convenience: `python -m rtb.mcp`
+    refuses at startup if the window overlaps the campaign's
+    out-of-sample period, and the training period is disjoint from it by
+    construction. So a derived binding cannot be refused for the one
+    reason a hand-written one usually is.
+
+    REFUSES rather than guesses when the campaign does not declare what
+    it must. A binding invented for a campaign that named no symbol would
+    send the smoke and diagnostic adapters at whatever this function
+    picked.
+    """
+    try:
+        spec = json.loads(spec_json) if spec_json else {}
+    except ValueError as error:
+        raise CampaignBindingError(
+            f"campaign {campaign_id} has an unreadable spec_json: {error}"
+        ) from error
+    if not isinstance(spec, dict):
+        spec = {}
+
+    symbol = spec.get("symbol")
+    # `timeframe` is what the spec calls it; `period` is what the MCP
+    # flag calls it. Both spellings are accepted rather than one being
+    # declared correct, because the campaigns already on disk use
+    # `timeframe` and renaming a write-once row is not possible.
+    period = spec.get("timeframe") or spec.get("period")
+
+    missing = [
+        name
+        for name, value in (
+            ("symbol", symbol),
+            ("timeframe", period),
+            ("train_start_utc", train_start_utc),
+            ("train_end_utc", train_end_utc),
+        )
+        if not value
+    ]
+    if missing:
+        raise CampaignBindingError(
+            f"campaign {campaign_id} declares no {', '.join(missing)}, so its "
+            "research binding cannot be derived -- supply the value explicitly"
+        )
+
+    return {
+        "campaign_id": campaign_id,
+        "symbol": str(symbol),
+        "period": str(period),
+        "from_date": str(train_start_utc)[:10],
+        "to_date": str(train_end_utc)[:10],
+        "min_trades": int(min_trades),
+        "staging_root": staging_root,
+    }
+
+
+def write_binding(path: Path, values: dict[str, object]) -> None:
+    """Write `values` as the active binding, atomically.
+
+    VIA A TEMPORARY FILE AND A REPLACE, because `rtb.mcp` reads this at
+    process start and an agent client can respawn its server at any
+    moment -- including the moment between a truncate and a write. A
+    half-written file would refuse at startup as invalid JSON, which is
+    at least loud, but the operator would be looking at a button they
+    just pressed rather than at a server log.
+
+    Validated by round-tripping it through `load_active_binding` before
+    it replaces anything: this module owns what a valid binding is, and
+    a writer that can produce one its own reader rejects is a writer
+    nobody can trust.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    document = json.dumps(values, indent=2, sort_keys=True) + chr(10)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(document, encoding="utf-8")
+    try:
+        load_active_binding(temporary)
+    except ActiveBindingError:
+        temporary.unlink(missing_ok=True)
+        raise
+    temporary.replace(path)
