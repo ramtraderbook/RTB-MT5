@@ -73,7 +73,13 @@ from fastapi.responses import FileResponse, Response
 
 from rtb.api.deps import get_settings
 from rtb.api.models import ReportResponse
-from rtb.reports_root import METRIC_FIELDS, parse_report_stem, read_report_metrics
+from rtb.reports_root import (
+    METRIC_FIELDS,
+    classify_report,
+    parse_report_stem,
+    read_report_metrics,
+    read_report_provenance,
+)
 
 router = APIRouter()
 
@@ -152,6 +158,7 @@ def list_reports(settings: object = Depends(get_settings)) -> list[ReportRespons
                     # from it. Re-listing the names made adding a metric a
                     # multi-file edit that failed SILENTLY -- a forgotten
                     # file just stopped carrying the value.
+                    kind=classify_report(stage, read_report_provenance(report)),
                     **{field: metrics.get(field) for field in METRIC_FIELDS},
                 )
             )

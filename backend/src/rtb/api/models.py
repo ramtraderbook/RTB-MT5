@@ -170,6 +170,23 @@ class ReportResponse(BaseModel):
     generated_at: str | None
     size_bytes: int
     url: str
+
+    kind: str = "exploratory"
+    """`pipeline` or `exploratory`, from `rtb.reports_root.classify_report`.
+
+    Whether a GATE stood behind this report. The shell and the generated
+    index draw the two in separate blocks, because they are different
+    kinds of claim: one candidate on this machine accumulated 66 reports
+    of which exactly ONE was a pipeline stage, and a listing that drew
+    all 66 alike made 65 hand-driven tanteos look like evidence.
+
+    Classified in the shared leaf, not here, for the same reason the
+    metric fields are read there: `rtb.api` may not import
+    `rtb.reporting`, and a second rule on this side would be a second
+    contract. Defaults to `exploratory` so an entry built without it is
+    understated rather than lent authority.
+    """
+
     profit_factor: float | None = None
     return_to_max_drawdown: float | None = None
     max_drawdown_percent: float | None = None
