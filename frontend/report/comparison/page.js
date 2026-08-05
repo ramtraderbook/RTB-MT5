@@ -160,11 +160,14 @@
     ];
   }
 
+  /* The label key IS the verdict. `crosses_breakeven` cannot serve here:
+   * it is direction-free, so "does not cross" collapsed a proven edge and
+   * a proven LOSS onto one flag that named only the favourable one. */
   function flagOf(significance) {
-    if (!significance.measurable || significance.crosses_breakeven === null) {
+    if (!significance.measurable || !significance.verdict) {
       return "unavailable";
     }
-    return significance.crosses_breakeven ? "crosses" : "clear";
+    return significance.verdict;
   }
 
   function intervalText(significance) {
@@ -277,7 +280,15 @@
   })();
 
   function renderSignificance(host, significance) {
-    if (!significance.measurable) {
+    /* `verdict` as well as `measurable`, matching `flagOf` and the
+     * backtest page.
+     *
+     * The two are provably equivalent today -- `measurable` and a
+     * non-null `verdict` require the same three quantities -- so this
+     * clause adds no protection a real payload can exercise. It is here
+     * so the guard and the dereference below name the SAME field: the
+     * pair that drifts is a guard on one and a lookup on the other. */
+    if (!significance.measurable || !significance.verdict) {
       var absent = F.html("p", "absent", host);
       absent.textContent = F.label("sig_unavailable_body");
       return;
@@ -322,9 +333,8 @@
     ]);
 
     var conclusion = F.html("p", "note", host);
-    conclusion.textContent = F.label(
-      significance.crosses_breakeven ? "sig_crosses_body" : "sig_clear_body"
-    ).replace("{breakeven}", F.pct(significance.breakeven_win_rate_percent, 2));
+    conclusion.textContent = F.label("sig_" + significance.verdict + "_body")
+      .replace("{breakeven}", F.pct(significance.breakeven_win_rate_percent, 2));
 
     if (significance.normal_approximation_adequate === false) {
       F.html("p", "note tight", host).textContent = F.label("sig_approximation_thin");

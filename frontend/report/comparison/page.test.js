@@ -107,7 +107,8 @@ const COPY = {
   m_trades: "Operaciones",
   m_first_trade: "Primera operación",
   sig_flag_crosses: "Ventaja indistinguible de cero",
-  sig_flag_clear: "Ventaja fuera del intervalo",
+  sig_flag_above: "Ventaja fuera del intervalo",
+  sig_flag_below: "Pérdida fuera del intervalo",
   sig_flag_unavailable: "Ventaja no medible",
   sig_payoff: "Ratio de pago",
   sig_payoff_sub: "media neta",
@@ -124,7 +125,8 @@ const COPY = {
   sig_interval: "Intervalo de confianza 95 %",
   sig_interval_sub: "de {low} a {high}",
   sig_crosses_body: "El intervalo contiene el {breakeven}.",
-  sig_clear_body: "El intervalo queda por encima del {breakeven}.",
+  sig_above_body: "El intervalo queda por encima del {breakeven}.",
+  sig_below_body: "El intervalo queda por DEBAJO del {breakeven} necesario para empatar.",
   sig_unavailable_headline: "No medible",
   sig_unavailable_body: "Hace falta una ganadora y una perdedora.",
   sig_approximation_thin: "Aproximación grosera.",
@@ -163,7 +165,7 @@ function significance(overrides = {}) {
     confidence_high_percent: 75.0,
     confidence_level_percent: 95.0,
     normal_approximation_adequate: true,
-    crosses_breakeven: true,
+    crosses_breakeven: true, verdict: "crosses",
     measurable: true,
     ...overrides,
   };
@@ -319,7 +321,7 @@ describe("the comparison page", () => {
     render(
       payload({
         significance: {
-          base: significance({ measurable: false, crosses_breakeven: null }),
+          base: significance({ measurable: false, crosses_breakeven: null, verdict: null }),
           variant: significance(),
         },
       })
@@ -425,6 +427,31 @@ describe("the comparison page", () => {
     render(payload({ curves: { base: [], variant: [] } }));
     expect(document.getElementById("curves-legend").textContent).toBe("Sin curva.");
     expect(document.getElementById("c-curves").textContent).toBe("");
+  });
+
+  it("states a significant LOSS as such, not as beating breakeven", () => {
+    /* The comparison page had the same two-sentence collapse as the
+     * backtest page: `crosses_breakeven` chose the body, and the
+     * not-crossing body named only the favourable side. */
+    render(
+      payload({
+        significance: {
+          base: significance({
+            crosses_breakeven: false,
+            verdict: "below",
+            margin_percentage_points: -2.85,
+            breakeven_win_rate_percent: 29.38,
+            confidence_low_percent: 24.6,
+            confidence_high_percent: 28.5,
+          }),
+          variant: significance({ crosses_breakeven: false, verdict: "above" }),
+        },
+      })
+    );
+    const text = document.querySelector(".wrap").textContent;
+    expect(text).toContain("DEBAJO");
+    expect(text).toContain("Pérdida fuera del intervalo");
+    expect(text).toContain("Ventaja fuera del intervalo");
   });
 });
 

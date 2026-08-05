@@ -62,6 +62,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
+from enum import StrEnum
 
 from rtb.reporting.analysis import breakeven_win_rate_percent, payoff_ratio
 from rtb.reporting.models import BacktestAnalysis
@@ -70,6 +71,7 @@ __all__ = [
     "CONFIDENCE_LEVEL_PERCENT",
     "NORMAL_APPROXIMATION_MINIMUM_COUNT",
     "SignificanceReport",
+    "SignificanceVerdict",
     "Z_95",
     "assess_edge",
     "assess_net_results",
@@ -100,6 +102,28 @@ exists to close.
 """
 
 
+class SignificanceVerdict(StrEnum):
+    """Where the confidence interval sits relative to the requirement.
+
+    THREE states, because there are three findings and `crosses_breakeven`
+    can only express two. `ABOVE` and `BELOW` are both "the interval does
+    not contain the breakeven rate" and they are opposite conclusions:
+    one is an edge distinguishable from zero, the other is a LOSS
+    distinguishable from zero. Every surface renders a sentence, a flag
+    and a colour from this, so the missing third state showed a
+    significant loser in green.
+    """
+
+    ABOVE = "above"
+    """Entirely above the requirement -- an edge, at this sample size."""
+
+    CROSSES = "crosses"
+    """Contains the requirement -- indistinguishable from no edge."""
+
+    BELOW = "below"
+    """Entirely below the requirement -- a loss, at this sample size."""
+
+
 @dataclass(frozen=True, slots=True)
 class SignificanceReport:
     """The sampling-error reading of one backtest's hit rate.
@@ -109,14 +133,22 @@ class SignificanceReport:
     `rtb.analytics.performance.PerformanceSummary` states and this whole
     package inherits.
 
-    `crosses_breakeven` is the ONE derived conclusion, and it is a
-    BOOLEAN rather than prose so the sentence itself stays in
-    `rtb.reporting.copy_es` with every other user-visible string. `True`
-    means the confidence interval contains the breakeven hit rate, i.e.
-    the observed edge is not distinguishable from zero at this sample
-    size. It is `None` when either bound is unmeasurable -- which is not
-    the same as `False`, and collapsing the two would turn "we could not
-    tell" into "the edge is real".
+    `crosses_breakeven` answers ONE question and carries NO direction:
+    does the confidence interval contain the breakeven hit rate? `True`
+    means the observed edge is not distinguishable from zero at this
+    sample size. It is `None` when either bound is unmeasurable -- which
+    is not the same as `False`, and collapsing the two would turn "we
+    could not tell" into "the edge is real".
+
+    READ `verdict`, NOT `crosses_breakeven`, WHEN RENDERING. `False`
+    means only "the interval does not contain the requirement", and an
+    interval can miss it from EITHER side. Both surfaces used to key
+    their sentence, their flag and their colour on this boolean alone
+    while the copy asserted a side, so a strategy whose interval sat
+    entirely BELOW breakeven -- a statistically significant LOSER -- was
+    announced as beating it, in green. Measured on a real run: interval
+    [24.6%, 28.5%] against a 29.38% requirement, -2.81 standard errors,
+    reported as "el intervalo queda por encima del punto de equilibrio".
     """
 
     trade_count: int
@@ -132,6 +164,34 @@ class SignificanceReport:
     confidence_level_percent: float
     normal_approximation_adequate: bool | None
     crosses_breakeven: bool | None
+
+    @property
+    def verdict(self) -> SignificanceVerdict | None:
+        """The three-state conclusion every surface should render.
+
+        `crosses_breakeven` is direction-free by construction, so a
+        renderer branching on it alone has only two sentences available
+        for three genuinely different findings. Deriving the third here,
+        beside the numbers it comes from, keeps every surface agreeing --
+        the CLI block, the backtest page and the comparison page each
+        read this rather than re-deriving a sign.
+
+        `None` exactly when `crosses_breakeven` is, so an unmeasurable
+        report still renders as an explicit absence and never as a side.
+        """
+        if self.crosses_breakeven is None or self.margin_percentage_points is None:
+            return None
+        if self.crosses_breakeven:
+            return SignificanceVerdict.CROSSES
+        # A zero margin cannot reach here: an interval whose centre sits
+        # exactly on the requirement contains it, so `crosses_breakeven`
+        # is already True. The comparison is written `> 0` regardless,
+        # because BELOW is the safe side to fall to if that ever changes.
+        return (
+            SignificanceVerdict.ABOVE
+            if self.margin_percentage_points > 0
+            else SignificanceVerdict.BELOW
+        )
 
     @property
     def measurable(self) -> bool:

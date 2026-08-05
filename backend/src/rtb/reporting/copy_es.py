@@ -737,7 +737,8 @@ COPY: dict[str, object] = {
     # {low} {high}
     "sig_interval_sub": "de {low} a {high}",
     "sig_flag_crosses": "Ventaja indistinguible de cero",
-    "sig_flag_clear": "Ventaja fuera del intervalo",
+    "sig_flag_above": "Ventaja fuera del intervalo",
+    "sig_flag_below": "Pérdida fuera del intervalo",
     "sig_flag_unavailable": "Ventaja no medible",
     # {breakeven}
     "sig_crosses_headline": "El intervalo cruza el punto de equilibrio",
@@ -749,13 +750,22 @@ COPY: dict[str, object] = {
         "corriente. Eso no dice que la estrategia sea mala; dice que este backtest "
         "no alcanza para afirmar que sea buena."
     ),
-    "sig_clear_headline": "El intervalo queda por encima del punto de equilibrio",
+    "sig_above_headline": "El intervalo queda por encima del punto de equilibrio",
     # {breakeven}
-    "sig_clear_body": (
+    "sig_above_body": (
         "El intervalo de confianza del 95 % de la tasa de aciertos queda entero por "
         "encima del {breakeven} necesario para empatar. Eso es evidencia de ventaja "
         "sobre ESTA ventana; no es una predicción, y no cubre el riesgo de que la "
         "ventana in-sample haya sido elegida junto con los parámetros."
+    ),
+    "sig_below_headline": "El intervalo queda por DEBAJO del punto de equilibrio",
+    # {breakeven}
+    "sig_below_body": (
+        "El intervalo de confianza del 95 % de la tasa de aciertos queda entero por "
+        "DEBAJO del {breakeven} necesario para empatar. La estrategia no es "
+        "simplemente incierta: con esta cantidad de operaciones, pierde de forma "
+        "distinguible del azar. Es el mismo cálculo que el caso favorable, leído "
+        "hacia el otro lado."
     ),
     "sig_unavailable_headline": "No se puede medir el error de muestreo",
     "sig_unavailable_body": (
@@ -1327,7 +1337,11 @@ COPY: dict[str, object] = {
     "cli_sig_crosses": (
         "el intervalo cruza el punto de equilibrio: la ventaja no se distingue de cero"
     ),
-    "cli_sig_clear": "el intervalo queda por encima del punto de equilibrio",
+    "cli_sig_above": "el intervalo queda por encima del punto de equilibrio",
+    "cli_sig_below": (
+        "el intervalo queda por DEBAJO del punto de equilibrio: la pérdida se "
+        "distingue del azar"
+    ),
     "cli_sig_unavailable": "no medible: hace falta al menos una ganadora y una perdedora",
     "cli_cost_none": "sin costo declarado",
     # Short column heads for the fixed-width terminal block. The page's

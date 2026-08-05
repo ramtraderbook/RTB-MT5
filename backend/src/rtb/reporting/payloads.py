@@ -49,6 +49,11 @@ def significance_payload(report: SignificanceReport) -> dict[str, object]:
         "confidence_level_percent": report.confidence_level_percent,
         "normal_approximation_adequate": report.normal_approximation_adequate,
         "crosses_breakeven": report.crosses_breakeven,
+        # The three-state conclusion. `crosses_breakeven` travels too
+        # because it is the raw fact, but a renderer must branch on
+        # THIS: an interval can miss the requirement from either side
+        # and the boolean cannot say which.
+        "verdict": report.verdict.value if report.verdict is not None else None,
         "measurable": report.measurable,
     }
 

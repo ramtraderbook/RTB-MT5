@@ -37,7 +37,11 @@ from rtb.reporting.copy_es import COPY
 from rtb.reporting.costs import CostModel, adjust_for_costs
 from rtb.reporting.integrity import THRESHOLD_DECLARED
 from rtb.reporting.models import AnalysisBucket, BacktestAnalysis, GridSummary
-from rtb.reporting.significance import SignificanceReport, significance_of
+from rtb.reporting.significance import (
+    SignificanceReport,
+    SignificanceVerdict,
+    significance_of,
+)
 from rtb.reporting.surface import build_surface
 
 __all__ = [
@@ -526,7 +530,10 @@ def _significance_lines(significance: SignificanceReport) -> list[str]:
     is presenting an estimate as a measurement.
     """
     lines = ["", _rule(_label("cli_significance"))]
-    if not significance.measurable or significance.crosses_breakeven is None:
+    # Guarded on `verdict`, which is what the block below dereferences.
+    # Testing `crosses_breakeven` here and using `verdict` there would be
+    # two conditions that happen to agree today; one rule cannot drift.
+    if not significance.measurable or significance.verdict is None:
         lines.append("  [·] " + _label("cli_sig_unavailable"))
         return lines
     lines.extend(
@@ -558,9 +565,16 @@ def _significance_lines(significance: SignificanceReport) -> list[str]:
             ]
         )
     )
-    marker = "[!]" if significance.crosses_breakeven else "[ok]"
-    key = "cli_sig_crosses" if significance.crosses_breakeven else "cli_sig_clear"
-    lines.append(f"  {marker} {_label(key)}")
+    # THREE states, from `SignificanceReport.verdict`. Keying this on
+    # `crosses_breakeven` alone gave two sentences for three findings, and
+    # since the not-crossing copy asserted a SIDE, an interval sitting
+    # entirely BELOW the requirement -- a loss distinguishable from zero --
+    # printed "[ok] el intervalo queda por encima del punto de equilibrio".
+    # `[ok]` is reserved for ABOVE; the other two are both findings against
+    # the strategy, for opposite reasons.
+    verdict = significance.verdict
+    marker = "[ok]" if verdict is SignificanceVerdict.ABOVE else "[!]"
+    lines.append(f"  {marker} {_label(f'cli_sig_{verdict.value}')}")
     if significance.normal_approximation_adequate is False:
         lines.extend(_wrap(_label("sig_approximation_thin"), indent=6))
     return lines

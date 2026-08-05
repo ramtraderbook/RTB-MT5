@@ -104,7 +104,8 @@ const COPY = {
   m_gross_loss: "Bruto perdido", m_gross_loss_sub: "suma de perdedoras",
   m_balance_range: "Serie de balance", m_balance_range_sub: "hasta {end}",
   sig_flag_crosses: "Ventaja indistinguible de cero",
-  sig_flag_clear: "Ventaja fuera del intervalo",
+  sig_flag_above: "Ventaja fuera del intervalo",
+  sig_flag_below: "Pérdida fuera del intervalo",
   sig_flag_unavailable: "Ventaja no medible",
   sig_payoff: "Ratio de pago", sig_payoff_sub: "media neta ganada / perdida",
   sig_breakeven: "Aciertos para empatar", sig_breakeven_sub: "que exige ese ratio",
@@ -115,8 +116,10 @@ const COPY = {
   sig_interval: "Intervalo de confianza 95 %", sig_interval_sub: "de {low} a {high}",
   sig_crosses_headline: "El intervalo cruza el punto de equilibrio",
   sig_crosses_body: "El intervalo contiene el {breakeven} necesario para empatar.",
-  sig_clear_headline: "El intervalo queda por encima del punto de equilibrio",
-  sig_clear_body: "El intervalo supera el {breakeven} necesario para empatar.",
+  sig_above_headline: "El intervalo queda por encima del punto de equilibrio",
+  sig_below_headline: "El intervalo queda por DEBAJO del punto de equilibrio",
+  sig_above_body: "El intervalo supera el {breakeven} necesario para empatar.",
+  sig_below_body: "El intervalo queda por DEBAJO del {breakeven} necesario para empatar.",
   sig_approximation_thin: "La aproximación normal es grosera acá.",
   sig_unavailable_headline: "No se puede medir el error de muestreo",
   sig_unavailable_body: "Hace falta una ganadora y una perdedora.",
@@ -168,7 +171,7 @@ function significance(overrides = {}) {
     margin_percentage_points: 4.34, standard_error_percentage_points: 4.13,
     margin_in_standard_errors: 1.05, confidence_low_percent: 58.8,
     confidence_high_percent: 75.0, confidence_level_percent: 95.0,
-    normal_approximation_adequate: true, crosses_breakeven: true, measurable: true,
+    normal_approximation_adequate: true, crosses_breakeven: true, verdict: "crosses", measurable: true,
     ...overrides,
   };
 }
@@ -298,10 +301,52 @@ describe("the backtest page", () => {
     expect(document.querySelectorAll("#sig-facts .fact").length).toBeGreaterThan(0);
   });
 
+  it("paints a statistically significant LOSS as critical, never good", () => {
+    /* THE DEFECT THIS PINS: the page branched on `crosses_breakeven`,
+     * which is direction-free, while the not-crossing copy asserted a
+     * side. An interval sitting entirely BELOW the requirement -- a loss
+     * distinguishable from zero -- was announced as beating it, in green. */
+    render(
+      payload({
+        significance: significance({
+          crosses_breakeven: false, verdict: "below",
+          margin_percentage_points: -2.85, margin_in_standard_errors: -2.81,
+          breakeven_win_rate_percent: 29.38, observed_win_rate_percent: 26.54,
+          confidence_low_percent: 24.6, confidence_high_percent: 28.5,
+        }),
+      })
+    );
+    const verdict = document.getElementById("sig-verdict");
+    expect(verdict.className).not.toContain("good");
+    expect(document.getElementById("sig-dot").className).not.toContain("g");
+    expect(document.getElementById("sig-flag").textContent).toBe(
+      "Pérdida fuera del intervalo"
+    );
+    expect(document.getElementById("sig-headline").textContent).toContain("DEBAJO");
+  });
+
+  it("keeps the good tier for an interval that really is above breakeven", () => {
+    render(
+      payload({
+        significance: significance({
+          crosses_breakeven: false, verdict: "above",
+          margin_percentage_points: 2.05, margin_in_standard_errors: 2.19,
+        }),
+      })
+    );
+    expect(document.getElementById("sig-verdict").className).toContain("good");
+    expect(document.getElementById("sig-dot").className).toContain("g");
+    expect(document.getElementById("sig-flag").textContent).toBe(
+      "Ventaja fuera del intervalo"
+    );
+  });
+
   it("declares an unmeasurable edge instead of drawing empty facts", () => {
     render(
       payload({
-        significance: significance({ measurable: false, crosses_breakeven: null }),
+        significance: significance({
+          measurable: false, crosses_breakeven: null, verdict: null,
+        }),
       })
     );
     expect(document.getElementById("sig-flag").textContent).toBe("Ventaja no medible");
