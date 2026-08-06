@@ -34,9 +34,19 @@ supplied by `config/active-research.json` instead. Nothing else moves:
   a flag nor a file entry still exits 2 naming what is missing. What
   changed is where the value may come from, never whether it is
   required;
-- `audit_readonly` still REFUSES every one of them, from either source.
-  A file that happens to sit on disk must not silently grant a
-  research-only flag to a terminal whose mode forbids it;
+- `audit_readonly` still REFUSES every one of them passed EXPLICITLY,
+  which is the case that rule was written for. It does NOT refuse a
+  file-supplied value, and this bullet claimed otherwise ("from either
+  source") until the claim was checked: `rtb.mcp.__main__._bootstrap()`
+  calls `_apply_active_binding_or_exit()` only `if cfg.mode is
+  Mode.RESEARCH`, so an `audit_readonly` terminal never opens the file
+  and a value sitting in it is IGNORED, never judged. The "either
+  source" reading is the RETIRED first version, and it broke System B
+  outright -- `POST /campaigns` writes this file on every campaign
+  creation, so from the first campaign onward every `audit_readonly`
+  start refused seven flags nobody passed. The bullet's own worry -- a
+  stray file must not silently GRANT a research-only flag to a mode that
+  forbids it -- is answered by the mode scoping, not by a refusal;
 - the campaign's existence and the evidence window's disjointness from
   its out-of-sample period are still validated at startup, by the same
   code, against whatever was resolved. This module resolves; it does not
