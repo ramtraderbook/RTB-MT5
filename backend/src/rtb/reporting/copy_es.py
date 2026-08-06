@@ -502,6 +502,26 @@ COPY: dict[str, object] = {
         "búsqueda larga."
     ),
     "index_col_stage": "Etapa",
+    "index_col_variant": "Variante",
+    # Las dos fases de una idea. Existen como etiqueta porque los dos
+    # directorios se llaman casi igual -- difieren en una sola `c` -- y
+    # sin esto el índice los mostraba como si fueran lo mismo dos veces.
+    "index_phase_design": "Diseño",
+    "index_phase_design_full": (
+        "El nombre del directorio NO lleva id de candidato, así que lo normal "
+        "es que sean corridas previas al minteo (smoke, verificación "
+        "semántica). Se deduce del nombre, no del contenido: nada obliga a "
+        "que un candidato lleve la `c`, y un directorio sin identificar cae "
+        "también acá."
+    ),
+    "index_phase_candidate": "Candidato",
+    "index_phase_candidate_full": (
+        "El nombre del directorio lleva un id de candidato (`-c001`), así que "
+        "es posterior al minteo. Ojo: eso NO dice sobre qué ventana ni a qué "
+        "capital corrió cada informe -- un directorio de candidato suele "
+        "mezclar corridas de campaña con tanteos a mano sobre ventanas "
+        "arbitrarias. Eso lo dicen las columnas Etapa y Variante."
+    ),
     "index_col_generated": "Generado",
     "index_col_size": "Tamaño",
     "index_size_unit": "kB",

@@ -171,6 +171,46 @@ class ReportResponse(BaseModel):
     size_bytes: int
     url: str
 
+    stage_base: str | None = None
+    variant: str | None = None
+    """The split of `stage`, by `reports_root.split_stage`.
+
+    For a report named `in-sample-ec50`, `stage` stays the FULL recorded
+    `in-sample-ec50`, `stage_base` is `in-sample` and `variant` is
+    `ec50`. Derived from the filename, so every report already on disk
+    gains the split with nothing re-run.
+
+    `stage` DELIBERATELY DID NOT CHANGE MEANING. A first version made it
+    the base and that silently redefined a field this route has always
+    answered with -- breaking the promise in the paragraph above, and
+    degrading the `index.html` already on an operator's disk, which
+    carries its own older page script and would have drawn six distinct
+    runs as six rows all reading `in-sample`. That page is only rewritten
+    on the next emission, so it can outlive a server upgrade by days. An
+    added field costs one key; a redefined one costs every existing
+    reader.
+
+    `None` for a stage that is not a variation of a reserved name --
+    including every name a human invented whole (`trendfilter-2021-2023-
+    sma50`), which is left in `stage` untouched rather than chopped at
+    its first dash into a structure it never had.
+    """
+
+    title: str | None = None
+    phase: str | None = None
+    """What the report's DIRECTORY is, from `reports_root.describe_slug`.
+
+    `phase` is `design` or `candidate`; `title` is the human reading of
+    a date-first slug (`EURUSD H4 · turtle-donchian`) or `None` for the
+    directories that predate that convention.
+
+    Both are functions of `slug` alone, so they repeat within a group.
+    They travel per-row anyway because this payload is FLAT and shares
+    its shape with the generated index -- a nested per-group object here
+    would be a second shape for one renderer to reconcile, which is the
+    drift the metric fields' own note describes.
+    """
+
     kind: str = "exploratory"
     """`pipeline` or `exploratory`, from `rtb.reports_root.classify_report`.
 

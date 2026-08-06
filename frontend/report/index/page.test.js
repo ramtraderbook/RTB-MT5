@@ -68,6 +68,11 @@ const COPY = {
   index_group_count: "{n} corrida(s)",
   index_empty: "sin informes",
   index_col_stage: "Etapa",
+  index_col_variant: "Variante",
+  index_phase_design: "Diseño",
+  index_phase_design_full: "Sin id de candidato en el nombre.",
+  index_phase_candidate: "Candidato",
+  index_phase_candidate_full: "Con id de candidato en el nombre.",
   index_col_generated: "Generado",
   index_col_size: "Tamaño",
   index_size_unit: "kB",
@@ -636,6 +641,122 @@ describe("pipeline stages and exploration are different claims", () => {
     ]);
     expect(document.getElementById("index-body").textContent).not.toMatch(
       /\{[a-z_]+\}/,
+    );
+  });
+});
+
+/* THE HEADING AND THE VARIANT COLUMN.
+ *
+ * The heading used to be the slug alone, so one idea appeared as two
+ * adjacent groups differing by a single `c` -- the design's smoke and
+ * diagnostic runs, and the candidate's measurements. An operator
+ * reading the index asked why the same thing was listed twice. */
+describe("what a group says it is", () => {
+  beforeEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  it("titles a group by what it is and keeps the id underneath", () => {
+    renderPage([
+      report({
+        slug: "20260805-eurusd-h4-turtle-donchian-c001",
+        title: "EURUSD H4 · turtle-donchian",
+        phase: "candidate",
+      }),
+    ]);
+    const heading = document.querySelector("section.panel h2");
+    expect(heading.textContent).toContain("EURUSD H4 · turtle-donchian");
+    /* The id is the identity every other surface keys on. A title that
+     * REPLACED it would make the page useless for looking a directory
+     * up. */
+    expect(document.getElementById("index-body").textContent).toContain(
+      "20260805-eurusd-h4-turtle-donchian-c001",
+    );
+  });
+
+  it("tells the two phases of one idea apart", () => {
+    renderPage([
+      report({
+        slug: "20260805-eurusd-h4-turtle-donchian-001",
+        name: "smoke-20260805-100000.html",
+        stage: "smoke",
+        title: "EURUSD H4 · turtle-donchian",
+        phase: "design",
+      }),
+      report({
+        slug: "20260805-eurusd-h4-turtle-donchian-c001",
+        title: "EURUSD H4 · turtle-donchian",
+        phase: "candidate",
+      }),
+    ]);
+    const badges = [...document.querySelectorAll("section.panel h2 .tag")];
+    expect(badges).toHaveLength(2);
+    expect(badges.map((b) => b.textContent)).toEqual(
+      expect.arrayContaining(["Diseño", "Candidato"]),
+    );
+    /* THE BADGE MUST BE SEPARATED FROM THE TITLE AND STYLED.
+     * A first version appended a <span class="badge phase-..."> straight
+     * onto the heading text: no separator, and no stylesheet rule for
+     * either class, so the heading rendered as one unbroken run --
+     * `EURUSD H4 · turtle-donchianDiseño`. `textContent` concatenates
+     * either way, which is why the first version of THIS test could not
+     * see it. Assert the structure, not the string. */
+    badges.forEach((badge) => {
+      expect(badge.previousSibling.textContent.endsWith(" ")).toBe(true);
+      expect(badge.classList.contains("tag")).toBe(true);
+    });
+  });
+
+  it("falls back to the slug when the id predates the convention", () => {
+    renderPage([report({ slug: "rsi2-connors-d1-c001", title: null, phase: "candidate" })]);
+    expect(document.querySelector("section.panel h2").textContent).toContain(
+      "rsi2-connors-d1-c001",
+    );
+  });
+
+  it("draws the variant column only where something was varied", () => {
+    renderPage([
+      report({
+        name: "in-sample-ec50-20260805-120000.html",
+        stage: "in-sample-ec50",
+        stage_base: "in-sample",
+        variant: "ec50",
+        kind: "exploratory",
+      }),
+    ]);
+    const text = document.getElementById("index-body").textContent;
+    expect(text).toContain("Variante");
+    expect(text).toContain("ec50");
+    /* The Etapa cell shows the BASE, which is the readable half. */
+    expect(text).toContain("in-sample");
+  });
+
+  it("omits the variant column when nothing was varied", () => {
+    renderPage([report({ stage: "in-sample", kind: "pipeline" })]);
+    expect(document.getElementById("index-body").textContent).not.toContain(
+      "Variante",
+    );
+  });
+
+  /* THE FALLBACK MUST NOT PROMOTE. `stage` now carries the reserved name
+   * with the variation split off it, so matching the stage alone would
+   * answer "pipeline" for a hand-driven tanteo. This path runs whenever
+   * an `rtb.api` older than the page sends no `kind` at all. */
+  it("keeps a variant exploratory when the server sent no kind", () => {
+    renderPage([
+      report({
+        name: "in-sample-ec50-20260805-120000.html",
+        stage: "in-sample-ec50",
+        stage_base: "in-sample",
+        variant: "ec50",
+        kind: undefined,
+      }),
+    ]);
+    expect(document.getElementById("index-body").textContent).toContain(
+      "Exploración",
+    );
+    expect(document.getElementById("index-body").textContent).not.toContain(
+      "Del pipeline",
     );
   });
 });

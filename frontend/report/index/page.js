@@ -189,8 +189,47 @@
     order.forEach(function (slug) {
       var section = F.html("section", "panel", host);
       var header = F.html("header", null, section);
+      /* WHAT THIS GROUP IS, before its raw id.
+       *
+       * The heading used to be the slug and nothing else, so ONE idea
+       * appeared as two adjacent groups whose names differed by a single
+       * `c`: `...-turtle-donchian-001` holding the smoke and diagnostic
+       * runs, `...-turtle-donchian-c001` holding the in-sample
+       * measurements. Those are the two halves of this project's own
+       * central distinction -- a verification run is not a measurement
+       * run -- and an operator reading the index asked why the same
+       * thing was listed twice.
+       *
+       * The id stays, in full, directly underneath: it is the identity
+       * every other surface keys on, and a title that REPLACED it would
+       * make the page unusable for looking a directory up. */
+      var first = groups[slug][0];
       var heading = F.html("h2", null, header);
-      heading.textContent = slug;
+      /* A TEXT NODE, then the badge, and both are load-bearing. A first
+       * version set `heading.textContent` and appended a `<span class=
+       * "badge phase-...">` straight onto it: no separator, and NEITHER
+       * class had a rule in either inlined stylesheet, so every heading
+       * rendered as one unbroken run -- `EURUSD H4 · turtle-donchianDiseño`
+       * -- on the surface this change exists to make readable. The jsdom
+       * test could not see it because `textContent` concatenates anyway.
+       *
+       * `.tag` is the primitive this stylesheet already defines, with the
+       * tone variants it already ships. Inventing a class name is what
+       * produced an unstyled span; reusing one cannot. */
+      heading.appendChild(document.createTextNode(first.title || slug));
+      if (first.phase) {
+        heading.appendChild(document.createTextNode(" "));
+        var tone = first.phase === "candidate" ? "l" : "s";
+        var badge = F.html("span", "tag " + tone, heading);
+        badge.textContent = F.label("index_phase_" + first.phase);
+        badge.title = F.label("index_phase_" + first.phase + "_full");
+      }
+      /* The id stays, in full: it is what every other surface keys on,
+       * and a title that REPLACED it would make the page unusable for
+       * looking a directory up. `note tight` only -- an earlier draft
+       * added a `mono` class this stylesheet does not define. */
+      var identity = F.html("p", "note tight", header);
+      identity.textContent = slug;
       var note = F.html("p", "note tight", header);
       note.textContent = F.label("index_group_count")
         .replace("{n}", String(groups[slug].length));
@@ -237,6 +276,11 @@
     if (report.kind === "pipeline" || report.kind === "exploratory") {
       return report.kind === "pipeline";
     }
+    /* `report.stage` is the FULL recorded name, unchanged by the
+     * stage/variant split -- `stage_base` carries the split half. So
+     * `in-sample-ec50` is still not in the reserved list and this answers
+     * exploratory, exactly as it did before. Keeping `stage` whole here
+     * is why this line needed no new clause. */
     return PIPELINE_STAGES.indexOf(report.stage) !== -1;
   }
 
@@ -300,10 +344,25 @@
 
     var withMetrics = reports.some(hasMetrics);
 
+    /* THE VARIANT COLUMN EARNS ITS PLACE PER BLOCK. A pipeline block has
+     * one report per stage and nothing varied, so the column would be a
+     * run of dashes; an exploratory block is almost entirely variations
+     * and the column is the only thing telling its rows apart. Drawn
+     * when any row in THIS block carries one, exactly as the metric
+     * columns already decide. */
+    var withVariant = reports.some(function (r) { return Boolean(r.variant); });
+
     var columns = [
-      { label: F.label("index_col_stage"), left: true },
-      { label: F.label("index_col_generated"), left: true }
+      { label: F.label("index_col_stage"), left: true }
     ];
+    if (withVariant) {
+      /* NO `title`. `F.table` turns one into the `.abbr` treatment --
+       * dotted underline, help cursor -- and this page pins the rule
+       * that only an ABBREVIATION earns that: a tooltip on every head
+       * trains the reader to ignore all of them. "Variante" is a word. */
+      columns.push({ label: F.label("index_col_variant"), left: true });
+    }
+    columns.push({ label: F.label("index_col_generated"), left: true });
     if (withMetrics) {
       /* EACH ABBREVIATION CARRIES ITS OWN EXPANSION, on the head it
        * explains. The previous shape put all five in one run-on line
@@ -327,9 +386,12 @@
       columns,
       reports.map(function (report) {
         var cells = [
-          { text: report.stage || F.DASH, className: "l" },
-          { text: report.generated_at || F.DASH, className: "l" }
+          { text: report.stage_base || report.stage || F.DASH, className: "l" }
         ];
+        if (withVariant) {
+          cells.push({ text: report.variant || F.DASH, className: "l" });
+        }
+        cells.push({ text: report.generated_at || F.DASH, className: "l" });
         if (withMetrics) {
           METRIC_COLUMNS.forEach(function (column) {
             cells.push({ text: F.nf(report[column.field], column.digits) });

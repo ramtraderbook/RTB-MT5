@@ -75,10 +75,12 @@ from rtb.api.models import ReportResponse
 from rtb.reports_root import (
     METRIC_FIELDS,
     classify_report,
+    describe_slug,
     is_servable_segment,
     parse_report_stem,
     read_report_metrics,
     read_report_provenance,
+    split_stage,
 )
 
 router = APIRouter()
@@ -150,11 +152,25 @@ def list_reports(settings: object = Depends(get_settings)) -> list[ReportRespons
                 continue
             stage, generated_at = parse_report_stem(report.stem)
             metrics = read_report_metrics(report) or {}
+            # CLASSIFY FIRST, SPLIT SECOND, and the order is load-bearing.
+            # `classify_report` must see the FULL recorded stage: it is
+            # the RESERVED NAME that marks a gated run, so handing it the
+            # split base would report `in-sample-ec50` as `pipeline` and
+            # lend a gate's authority to a hand-driven tanteo. Measured
+            # on this operator's tree: 12 exploratory reports would be
+            # promoted that way.
+            kind = classify_report(stage, read_report_provenance(report))
+            base_stage, variant = split_stage(stage)
+            title, phase = describe_slug(directory.name)
             reports.append(
                 ReportResponse(
                     slug=directory.name,
                     name=report.name,
                     stage=stage,
+                    stage_base=base_stage,
+                    variant=variant,
+                    title=title,
+                    phase=phase,
                     generated_at=generated_at,
                     size_bytes=size,
                     url=f"/reports/{directory.name}/{report.name}",
@@ -164,7 +180,7 @@ def list_reports(settings: object = Depends(get_settings)) -> list[ReportRespons
                     # from it. Re-listing the names made adding a metric a
                     # multi-file edit that failed SILENTLY -- a forgotten
                     # file just stopped carrying the value.
-                    kind=classify_report(stage, read_report_provenance(report)),
+                    kind=kind,
                     **{field: metrics.get(field) for field in METRIC_FIELDS},
                 )
             )

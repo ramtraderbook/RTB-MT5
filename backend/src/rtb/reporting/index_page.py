@@ -31,7 +31,12 @@ from datetime import datetime
 from rtb.reporting.assets import load_page_assets
 from rtb.reporting.copy_es import COPY
 from rtb.reporting.document import embed_json, escape_html, inject_assets
-from rtb.reports_root import METRIC_FIELDS, PROVENANCE_EXPLORATORY
+from rtb.reports_root import (
+    METRIC_FIELDS,
+    PROVENANCE_EXPLORATORY,
+    describe_slug,
+    split_stage,
+)
 
 __all__ = ["ReportEntry", "render_index_page"]
 
@@ -113,10 +118,23 @@ def _row(entry: ReportEntry) -> dict[str, object]:
     whole sidecar and wrongly for a partial one.
     """
     metrics = entry.metrics or {}
+    # SPLIT HERE, NEVER RE-CLASSIFIED HERE. `entry.kind` was decided by
+    # the scanner from the FULL recorded stage, which is the only reading
+    # that keeps `in-sample-ec50` exploratory -- it is exploratory
+    # BECAUSE it is not the reserved name. Splitting after the fact is
+    # safe; splitting before classification promotes a hand-driven
+    # tanteo to a gated stage, and on this operator's tree that is 12
+    # reports.
+    base_stage, variant = split_stage(entry.stage)
+    title, phase = describe_slug(entry.slug)
     row: dict[str, object] = {
         "slug": entry.slug,
         "name": entry.name,
         "stage": entry.stage,
+        "stage_base": base_stage,
+        "variant": variant,
+        "title": title,
+        "phase": phase,
         "kind": entry.kind,
         "generated_at": entry.generated_at,
         "size_bytes": entry.size_bytes,
