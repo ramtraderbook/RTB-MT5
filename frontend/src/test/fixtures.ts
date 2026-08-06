@@ -20,6 +20,7 @@ import type {
   CampaignResponse,
   CandidateDetailResponse,
   CandidateResponse,
+  ReportResponse,
 } from "../api/types";
 
 export function campaignResponse(overrides: Partial<CampaignResponse> = {}): CampaignResponse {
@@ -104,6 +105,28 @@ export function auditResultResponse(
     threshold_config: {},
     deal_count: 0,
     recorded_at_utc: "2026-01-02T00:00:00Z",
+    ...overrides,
+  };
+}
+
+export function reportResponse(overrides: Partial<ReportResponse> = {}): ReportResponse {
+  return {
+    slug: "20260805-eurusd-h4-turtle-donchian-c001",
+    name: "in-sample-20260805-120000.html",
+    stage: "in-sample",
+    stage_base: "in-sample",
+    variant: null,
+    title: "2026-08-05 · EURUSD H4 · turtle-donchian",
+    phase: "candidate",
+    kind: "pipeline",
+    generated_at: "2026-08-05 12:00:00",
+    size_bytes: 128_000,
+    url: "/reports/20260805-eurusd-h4-turtle-donchian-c001/in-sample-20260805-120000.html",
+    profit_factor: 1.06,
+    return_to_max_drawdown: 0.84,
+    max_drawdown_percent: 1.9,
+    max_stagnation_days: 1474.3,
+    trade_count: 841,
     ...overrides,
   };
 }

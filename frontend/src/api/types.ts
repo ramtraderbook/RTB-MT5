@@ -116,6 +116,35 @@ export interface CandidateDetailResponse extends CandidateResponse {
   optimization_result: OptimizationResultResponse | null;
 }
 
+/** One generated operator report, as `GET /reports` lists it.
+ *
+ * Mirrors `rtb.api.models.ReportResponse`. `stage` is the FULL recorded
+ * stage the writer minted into the filename; `stage_base` and `variant`
+ * are its split -- `in-sample-ec50` arrives as all three. `phase` is
+ * `design` or `candidate`, read off the directory name.
+ *
+ * Every metric is `| null` for three reasons the listing does not tell
+ * apart: no sidecar, an unreadable key, or a genuinely undefined
+ * measurement. No single one is the presence signal. */
+export interface ReportResponse {
+  slug: string;
+  name: string;
+  stage: string | null;
+  stage_base: string | null;
+  variant: string | null;
+  title: string | null;
+  phase: string | null;
+  kind: string;
+  generated_at: string | null;
+  size_bytes: number;
+  url: string;
+  profit_factor: number | null;
+  return_to_max_drawdown: number | null;
+  max_drawdown_percent: number | null;
+  max_stagnation_days: number | null;
+  trade_count: number | null;
+}
+
 export interface ApprovedPackageResponse {
   id: number;
   candidate_id: number;

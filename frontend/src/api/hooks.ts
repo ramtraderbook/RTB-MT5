@@ -4,12 +4,14 @@ import { getCampaign, getCampaignCandidates, getCampaigns } from "./campaigns";
 import { getPackageAudits, getPackages } from "./packages";
 import { getAuditResults } from "./audits";
 import { getCandidate } from "./candidates";
+import { getReports } from "./reports";
 import type {
   ApprovedPackageResponse,
   AuditResultResponse,
   CampaignResponse,
   CandidateDetailResponse,
   CandidateResponse,
+  ReportResponse,
 } from "./types";
 
 /** `loading: true` while the fetch is in flight; once resolved, the
@@ -114,6 +116,10 @@ export function usePackageAudits(approvedPackageId: number | null): ApiState<Aud
         : getPackageAudits(approvedPackageId),
     [approvedPackageId],
   );
+}
+
+export function useReports(): ApiState<ReportResponse[]> {
+  return useApi(() => getReports(), []);
 }
 
 export function useAuditResults(): ApiState<AuditResultResponse[]> {

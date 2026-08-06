@@ -81,6 +81,28 @@ async function safeJson(response: Response): Promise<unknown> {
   }
 }
 
+/** Where the backend lives FROM THE BROWSER, defined once.
+ *
+ * The backend's routers are unprefixed (`/reports`, not `/api/reports`);
+ * this prefix exists only so Vite's dev proxy can recognise a backend
+ * call and strip it again. `apiFetch` applies it to every request, and
+ * `apiHref` applies it to anything the user NAVIGATES to -- a report page
+ * is served by the same backend but opened rather than fetched, so it
+ * needs the identical prefix by a path that is not `apiFetch`.
+ *
+ * One constant because two literals drift, and the failure is silent in
+ * the worst way: a link that 404s against Vite's own dev server while
+ * every fetch beside it works.
+ *
+ * Not exported: `apiHref` is the whole surface, so a caller cannot
+ * concatenate the prefix by hand and reintroduce the second literal. */
+const API_PREFIX = "/api";
+
+/** The `/api`-prefixed href for a backend path the user NAVIGATES to. */
+export function apiHref(path: string): string {
+  return `${API_PREFIX}${path}`;
+}
+
 /** Single fetch abstraction every API module routes through — the sole
  * `fetch` caller in this app (spec `frontend-api-client`, "Mockable fetch
  * boundary"). Every call is issued relative to `/api/...`, resolved by
@@ -99,7 +121,7 @@ export async function apiFetch<T>(
 ): Promise<ApiResult<T>> {
   let response: Response;
   try {
-    response = await fetch(`/api${path}`, init);
+    response = await fetch(apiHref(path), init);
   } catch {
     return { kind: "backendError", status: 0, message: "Network error" };
   }

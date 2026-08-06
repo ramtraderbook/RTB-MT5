@@ -37,6 +37,7 @@ import type {
   CampaignResponse,
   CandidateDetailResponse,
   CandidateResponse,
+  ReportResponse,
 } from "./types";
 
 /** True for a JSON object (`{...}`) — explicitly NOT for `null` (whose
@@ -162,6 +163,29 @@ export function isApprovedPackageResponse(value: unknown): value is ApprovedPack
 
 export function isAuditResultResponse(value: unknown): value is AuditResultResponse {
   return matchesSpec(value, AUDIT_RESULT_FIELDS);
+}
+
+const REPORT_FIELDS: FieldSpec = {
+  slug: str,
+  name: str,
+  stage: nullable(str),
+  stage_base: nullable(str),
+  variant: nullable(str),
+  title: nullable(str),
+  phase: nullable(str),
+  kind: str,
+  generated_at: nullable(str),
+  size_bytes: num,
+  url: str,
+  profit_factor: nullable(num),
+  return_to_max_drawdown: nullable(num),
+  max_drawdown_percent: nullable(num),
+  max_stagnation_days: nullable(num),
+  trade_count: nullable(num),
+};
+
+export function isReportResponse(value: unknown): value is ReportResponse {
+  return matchesSpec(value, REPORT_FIELDS);
 }
 
 /** Lifts an element guard to a list guard for the list endpoints. An EMPTY

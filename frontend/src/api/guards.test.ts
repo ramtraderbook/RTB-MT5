@@ -7,6 +7,7 @@ import {
   isCandidateDetailResponse,
   isCandidateResponse,
   isJsonObject,
+  isReportResponse,
 } from "./guards";
 import {
   approvedPackageResponse,
@@ -14,6 +15,7 @@ import {
   campaignResponse,
   candidateDetailResponse,
   candidateResponse,
+  reportResponse,
 } from "../test/fixtures";
 
 /** Drops one key from a contract-complete fixture, producing exactly the
@@ -30,6 +32,7 @@ const ALL_GUARDS: { name: string; guard: (value: unknown) => boolean }[] = [
   { name: "isCandidateDetailResponse", guard: isCandidateDetailResponse },
   { name: "isApprovedPackageResponse", guard: isApprovedPackageResponse },
   { name: "isAuditResultResponse", guard: isAuditResultResponse },
+  { name: "isReportResponse", guard: isReportResponse },
 ];
 
 describe("response contract guards", () => {
@@ -56,6 +59,17 @@ describe("response contract guards", () => {
       expect(guard(7)).toBe(false);
     });
   }
+
+  it("rejects a report body missing any single required field", () => {
+    /* Sixteen fields, and without this loop an OMITTED entry in
+       `REPORT_FIELDS` is caught by nothing: the fixture is
+       contract-complete, so only a wrong-TYPE spec would ever flip a
+       rendering assertion. */
+    const complete = reportResponse();
+    for (const field of Object.keys(complete)) {
+      expect(isReportResponse(without(complete, field))).toBe(false);
+    }
+  });
 
   it("rejects a campaign body missing any single required field", () => {
     const complete = campaignResponse();

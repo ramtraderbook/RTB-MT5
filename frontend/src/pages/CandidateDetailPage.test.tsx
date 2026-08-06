@@ -1,9 +1,9 @@
 import { render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it } from "vitest";
-import { CandidateDetailPage, EvidenceBlock } from "./CandidateDetailPage";
+import { CandidateDetailPage, CandidateReports, EvidenceBlock } from "./CandidateDetailPage";
 import { mockFetch } from "../test/mockFetch";
-import { candidateDetailResponse } from "../test/fixtures";
+import { candidateDetailResponse, reportResponse } from "../test/fixtures";
 
 function renderPage() {
   return render(
@@ -194,5 +194,166 @@ describe("EvidenceBlock", () => {
   it("still renders a populated block's scalar fields", () => {
     render(<EvidenceBlock title="OOS result" data={{ id: 1, passed: true }} />);
     expect(screen.getByRole("row", { name: /passed/ })).toHaveTextContent("true");
+  });
+});
+
+/* THE LINK BETWEEN THE TWO SURFACES.
+ *
+ * Before this, the shell and the generated reports were disconnected: an
+ * operator drove a campaign here and then had to know that a separate
+ * static page existed elsewhere to see any measurement. Nothing in the
+ * app pointed at it. */
+describe("CandidateReports", () => {
+  function renderReports(candidateId = "20260805-eurusd-h4-turtle-donchian-c001") {
+    return render(
+      <MemoryRouter>
+        <CandidateReports candidateId={candidateId} />
+      </MemoryRouter>,
+    );
+  }
+
+  it("lists only the reports filed under this candidate", async () => {
+    /* EXACT DIRECTORY MATCH. `GET /reports` returns the whole tree --
+     * there is no per-candidate route -- so the filter is the only thing
+     * standing between this operator and another candidate's numbers.
+     * The design-phase directory differs by ONE character (`-001` vs
+     * `-c001`) and must not be swept in by a prefix match. */
+    mockFetch(200, [
+      reportResponse({
+        name: "mine.html",
+        url: "/reports/20260805-eurusd-h4-turtle-donchian-c001/mine.html",
+        stage: "in-sample",
+        stage_base: "in-sample",
+      }),
+      reportResponse({
+        slug: "20260805-eurusd-h4-turtle-donchian-001",
+        name: "theirs.html",
+        stage: "smoke",
+        stage_base: "smoke",
+      }),
+      reportResponse({
+        slug: "some-other-candidate-c001",
+        name: "other.html",
+        stage: "smoke",
+        stage_base: "smoke",
+      }),
+    ]);
+    renderReports();
+    /* COUNT THE LINKS, not just the absence of a word. A first version
+       overrode `stage` on the foreign fixtures but not `stage_base` --
+       which is the field actually rendered -- so "smoke" was never in the
+       DOM whether the filter ran or not, and the negative assertion could
+       not fail. */
+    const links = await screen.findAllByRole("link");
+    expect(links).toHaveLength(1);
+    expect(links[0]).toHaveAttribute("href", expect.stringContaining("mine.html"));
+  });
+
+  it("points the link through the same prefix every fetch uses", async () => {
+    /* The backend composes `url` against ITS route space (`/reports/...`)
+     * while the browser reaches the backend through the dev proxy's
+     * `/api`. Getting this wrong yields a link that 404s against Vite's
+     * own server while every fetch beside it works -- silent, and only
+     * visible by clicking. */
+    mockFetch(200, [reportResponse()]);
+    renderReports();
+    const link = await screen.findByRole("link", { name: "in-sample" });
+    expect(link).toHaveAttribute(
+      "href",
+      "/api/reports/20260805-eurusd-h4-turtle-donchian-c001/in-sample-20260805-120000.html",
+    );
+  });
+
+  it("opens the report beside the candidate, not over it", async () => {
+    /* A report is a self-contained page served by the backend, not a view
+     * in this app: a same-tab navigation would drop the operator out of
+     * the shell. `noreferrer` because `_blank` otherwise hands the opened
+     * page a live `window.opener`. */
+    mockFetch(200, [reportResponse()]);
+    renderReports();
+    const link = await screen.findByRole("link", { name: "in-sample" });
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute("rel", "noreferrer");
+  });
+
+  it("says so when the candidate has no reports yet", async () => {
+    mockFetch(200, [reportResponse({ slug: "someone-else-c001" })]);
+    renderReports();
+    expect(
+      await screen.findByText("No reports are filed under this candidate id."),
+    ).toBeInTheDocument();
+  });
+
+  it("shows the variant when one was recorded", async () => {
+    mockFetch(200, [
+      reportResponse({ stage: "in-sample-ec50", stage_base: "in-sample", variant: "ec50" }),
+    ]);
+    renderReports();
+    /* The link names the STAGE and the variant sits beside it -- not
+       `in-sample-ec50 · ec50`, which repeats itself. */
+    const link = await screen.findByRole("link", { name: "in-sample" });
+    expect(link).toBeInTheDocument();
+    expect(screen.getByText("· ec50")).toBeInTheDocument();
+  });
+});
+
+describe("the reports section degrades without blocking the page", () => {
+  it("still renders the candidate's evidence when the listing fails", async () => {
+    /* THE PROPERTY THAT MATTERS. The reports listing is supplementary;
+     * an unreachable or malformed one must never replace the evidence
+     * the operator opened this page for. `mockFetch` answers BOTH calls
+     * with the same body, so the reports request receives a candidate
+     * object and fails its array guard -- which is exactly the shape of
+     * the failure being pinned. */
+    mockFetch(200, fullCandidate);
+    renderPage();
+    expect(await screen.findByText("cand-5")).toBeInTheDocument();
+    /* ASSERT THE MECHANISM, not merely that the page survived: the
+       reports request receives a candidate OBJECT, fails `isArrayOf`, and
+       must surface as a local alert INSIDE this section. Without this the
+       test passed identically had the request SUCCEEDED.
+       Awaited, because the candidate resolves first -- a synchronous read
+       catches the section still showing `Loading…`. */
+    const alert = await screen.findByText(/Invalid response body/);
+    expect(alert.closest("section")).toContainElement(
+      screen.getByRole("heading", { name: "Reports" }),
+    );
+    /* And the evidence the operator came for is still on the page. */
+    expect(screen.getByText("Params")).toBeInTheDocument();
+  });
+});
+
+describe("the two kinds of report are not drawn alike", () => {
+  function renderReports(candidateId = "20260805-eurusd-h4-turtle-donchian-c001") {
+    return render(
+      <MemoryRouter>
+        <CandidateReports candidateId={candidateId} />
+      </MemoryRouter>,
+    );
+  }
+
+  it("puts the gated stage above the hand-driven tanteos", async () => {
+    /* `kind` exists precisely for this. Measured on the operator's tree:
+       one candidate holds 66 reports of which exactly ONE is a pipeline
+       stage, and the listing arrives newest-first -- so a flat list would
+       have rendered the single gated measurement below 65 tanteos, which
+       is the reading `rtb.api.models.ReportResponse.kind` says the shell
+       must not produce. */
+    mockFetch(200, [
+      reportResponse({ name: "t.html", stage: "sig-h4", stage_base: "sig-h4", kind: "exploratory" }),
+      reportResponse({ name: "g.html", stage: "in-sample", kind: "pipeline" }),
+    ]);
+    renderReports();
+    expect(await screen.findByRole("heading", { name: "From the pipeline" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Exploration" })).toBeInTheDocument();
+    const body = document.body.textContent ?? "";
+    expect(body.indexOf("From the pipeline")).toBeLessThan(body.indexOf("Exploration"));
+  });
+
+  it("omits a block that has no reports rather than drawing an empty one", async () => {
+    mockFetch(200, [reportResponse({ kind: "pipeline" })]);
+    renderReports();
+    expect(await screen.findByRole("heading", { name: "From the pipeline" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Exploration" })).not.toBeInTheDocument();
   });
 });
