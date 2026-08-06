@@ -35,16 +35,32 @@ import re
 from pathlib import Path
 
 __all__ = [
-    "REPORTS_DIRECTORY_NAME",
-    "REPORT_STAMP_FORMAT",
     "METRICS_SUFFIX",
     "METRIC_FIELDS",
+    "PHASE_CANDIDATE",
+    "PHASE_DESIGN",
+    "PIPELINE_STAGES",
+    "PROVENANCE_EXPLORATORY",
+    "PROVENANCE_KEY",
+    "PROVENANCE_PIPELINE",
+    "REPORTS_DIRECTORY_NAME",
+    "REPORT_STAMP_FORMAT",
+    "classify_report",
     "default_reports_root",
+    "describe_slug",
     "is_servable_segment",
     "metrics_path_for",
     "parse_report_stem",
     "read_report_metrics",
+    "read_report_provenance",
+    "split_stage",
 ]
+"""Completed rather than extended. Both scanners already imported
+`PIPELINE_STAGES`, `classify_report`, `read_report_provenance` and the
+`PROVENANCE_*` constants, none of which this list named -- so it
+described a public surface narrower than the one two packages depend on.
+Adding four more names to an already-wrong list would have deepened the
+gap."""
 
 REPORTS_DIRECTORY_NAME = "reports"
 
@@ -207,6 +223,147 @@ import the other, exactly like the filename contract above it. A second
 copy would be a second contract, which `parse_report_stem` already taught
 this project costs about a day.
 """
+
+def split_stage(stage: str | None) -> tuple[str | None, str | None]:
+    """`(base_stage, variant)` from what a report's name records.
+
+    `in-sample-ec50` -> `("in-sample", "ec50")`; `in-sample` ->
+    `("in-sample", None)`; `trendfilter-2021-2023-sma50` ->
+    `("trendfilter-2021-2023-sma50", None)`.
+
+    ONE FIELD WAS DOING FIVE JOBS. `stage` is free text, and across 129
+    reports on this operator's machine it accumulated more than ninety
+    distinct values -- of which exactly eight are the reserved names
+    above. The other eighty encoded, all in the same position and with no
+    convention, the parameter that was varied (`sl30`, `sma200`,
+    `ec100`), the window (`2018-2020`, `2026-ytd`), the direction
+    (`long-only`), the risk (`risk50`), and per-session prefixes
+    (`sig-`, `outperiod-`). An operator could not tell at a glance what
+    any row was, and neither could the next agent.
+
+    THE SPLIT IS RETROACTIVE, which is why it is derived from the name
+    rather than stored. Every report already on disk gets a readable
+    stage and variant with nothing re-run -- the same reason
+    `classify_report()` keeps a name-based fallback. A stage that begins
+    with a reserved name followed by `-` is that stage, varied; anything
+    else is left WHOLE, because a name this function does not recognise
+    is a name a human chose and chopping it at the first dash would
+    invent a structure it never had.
+
+    ORDER AGAINST `classify_report()` IS LOAD-BEARING, and getting it
+    backwards silently promotes evidence. Classification must be
+    computed from the FULL recorded stage, BEFORE this function runs:
+    `in-sample-ec50` is exploratory precisely because it is not the
+    reserved name, and handing the split base to `classify_report()`
+    would return `pipeline` for a hand-driven tanteo -- lending a gate's
+    authority to a run no gate ever saw. `backend/tests/test_reports_
+    root_naming.py::TestSplittingAStageNeverPromotesIt` pins that a
+    variant never classifies as pipeline.
+    """
+    if stage is None:
+        return None, None
+    # LONGEST MATCH FIRST. No reserved name is currently a prefix of
+    # another, so the order is not observable today -- but sorting by
+    # length costs nothing and stops a future name like `in-sample-oos`
+    # from being shadowed by `in-sample` depending on set iteration
+    # order, which is not stable across runs.
+    for reserved in sorted(PIPELINE_STAGES, key=len, reverse=True):
+        if stage == reserved:
+            return stage, None
+        prefix = f"{reserved}-"
+        if stage.startswith(prefix):
+            variant = stage[len(prefix) :]
+            # A trailing dash leaves an empty variant, which is not a
+            # variant -- report the stage whole rather than inventing an
+            # empty label the page would render as a blank cell.
+            return (reserved, variant) if variant else (stage, None)
+    return stage, None
+
+
+PHASE_CANDIDATE = "candidate"
+PHASE_DESIGN = "design"
+
+_CANDIDATE_SUFFIX = re.compile(r"-c\d+$")
+"""A slug that names a CANDIDATE rather than a design or campaign.
+
+A candidate id conventionally ends `-c001` and an id that never reached
+a candidate keeps the plain `-001`. So the two differ by ONE CHARACTER,
+and that is what an operator was reading when they asked why the index
+listed the same thing twice.
+
+A CONVENTION, NOT A RULE, and this docstring claimed otherwise until it
+was checked: nothing mints the `c`. `freeze_and_mint` takes the
+candidate id from its caller and `rtb.identifiers.IDENTIFIER_PATTERN`
+does not require one, so an operator who types `...-002` for a candidate
+gets a directory this reads as a design. Correct for all 17 directories
+on the operator's tree; a habit the badge reports, not a fact it can
+verify. Say "parece" in the copy, never "es".
+"""
+
+_TITLED_SLUG = re.compile(
+    r"^(?P<day>\d{8})-(?P<symbol>[A-Za-z0-9]+)-(?P<period>[A-Za-z]{1,2}\d{1,2})-(?P<idea>.+?)-c?\d+$"
+)
+"""The date-first identifier convention, as much of it as a title needs.
+
+`20260805-eurusd-h4-turtle-donchian-c001` -> EURUSD / H4 /
+turtle-donchian. The period is shape-checked (`h4`, `m15`, `d1`) rather
+than matched against the MT5 vocabulary, because this module is a LEAF
+and may import nothing from `rtb` -- a copied timeframe list would be a
+second contract, which is the failure this file exists to prevent.
+
+A slug that does not match gets NO title, deliberately. Ten directories
+here predate the convention (`eurusd-h1-rsi2-connors-001`), and a
+loose parse that produced a confident wrong title would be worse than
+showing the id an operator can already read.
+"""
+
+
+def describe_slug(slug: str) -> tuple[str | None, str | None]:
+    """`(title, phase)` for a report directory, for the index heading.
+
+    WHAT THIS FIXES: the heading was the raw slug, so one idea appeared
+    as two adjacent groups whose names differed by a single `c` --
+    `...-turtle-donchian-001` holding the smoke and diagnostic runs, and
+    `...-turtle-donchian-c001` holding the in-sample measurements. Those
+    are the two halves of this project's own central distinction (a
+    VERIFICATION run is not a MEASUREMENT run), and nothing on screen
+    said so; they read as a duplicate, or a typo.
+
+    Phase is derived from the `-cNNN` suffix alone, so it answers for
+    every slug shape including the pre-convention ones. Title needs the
+    full date-first convention and is `None` otherwise -- the two are
+    computed independently on purpose, since a directory whose title
+    cannot be read still has a knowable phase.
+
+    `design` IS THE NEGATION of that suffix and therefore a default, not
+    a reading. `RunIdentity.slug` falls back to a bare symbol and finally
+    to `"unidentified"`, and both land here as `design` -- a directory
+    that is neither. The copy this feeds must not claim more than "no
+    candidate id in the name".
+
+    THE DATE IS IN THE TITLE because without it the title is not unique.
+    Measured on the operator's tree: `20260804-xauusd-h4-macd-rsi-001`
+    and `20260805-xauusd-h4-macd-rsi-002` are two DIFFERENT campaigns of
+    the same idea, and dropping the date rendered both headings
+    identically -- trading "unique but unreadable" for "readable but
+    ambiguous", which is not a trade worth making. The date is also what
+    the date-first convention exists for: an alphabetical listing that
+    is also chronological.
+
+    Returns strings the CALLER localises. This leaf owns the rule, never
+    the wording: `rtb.api` and `rtb.reporting` both import it and only
+    one of them has a copy deck.
+    """
+    phase = PHASE_CANDIDATE if _CANDIDATE_SUFFIX.search(slug) else PHASE_DESIGN
+    match = _TITLED_SLUG.match(slug)
+    if match is None:
+        return None, phase
+    day = match.group("day")
+    date = f"{day[:4]}-{day[4:6]}-{day[6:]}"
+    symbol = match.group("symbol").upper()
+    period = match.group("period").upper()
+    return f"{date} · {symbol} {period} · {match.group('idea')}", phase
+
 
 PROVENANCE_PIPELINE = "pipeline"
 PROVENANCE_EXPLORATORY = "exploratory"
