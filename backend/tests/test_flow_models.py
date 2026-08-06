@@ -1300,3 +1300,75 @@ class TestExecutionSettingsContinuousExposureCeiling:
         for value in (0, -1):
             with pytest.raises(ValidationError):
                 self._execution(max_continuous_exposure_bars=value)
+
+
+class TestAnUnreachableExampleIsAllowedOnPurpose:
+    """A DECISION PIN on a deliberate non-refusal.
+
+    An example whose `conditions` describe a bar the instrument never
+    prints contributes no evidence and never will -- the reason is the
+    market, not the window. It stays legal anyway, and this class exists
+    so that a future refusal has to argue with a test instead of sliding
+    in as a tidy-up.
+
+    Two reasons it must stay legal. Reachability depends on the
+    INSTRUMENT, which the shape layer cannot see: the sizing example
+    below is inert on EURUSD H1/H4 and perfectly ordinary on something
+    whose stop distance can outrun the risk budget. And `design_json` is
+    write-once (migration 016), so a rule that refuses on construction
+    also refuses on READ-BACK and permanently bricks every stored design
+    that carried such an example -- the exact R2-B failure mode that
+    moved B1/B3/B5 out of this module.
+
+    Delete this only by stating what decided it. The signal an author is
+    meant to act on is `example_match_counts`, reported per example by
+    `verify_semantic` and `freeze_and_mint`; a zero there is the finding,
+    and it is advisory by design.
+    """
+
+    def _unreachable(self) -> AcceptanceExample:
+        # Matches only a bar where a breakout could not be sized at the
+        # declared cash risk. On EURUSD that needs `2 * ATR` past roughly
+        # 500 pips; measured zero matches across ten in-sample runs on
+        # two timeframes.
+        return AcceptanceExample(
+            example_id="no-entry-when-risk-cannot-be-sized",
+            given="A breakout the declared cash risk cannot size.",
+            expect="The evaluator reports no long signal.",
+            conditions={"above_upper": 1.0, "flat": 1.0, "sized": 0.0},
+            expected_long_signal=False,
+        )
+
+    def test_it_constructs(self) -> None:
+        assert self._unreachable().is_structured is True
+
+    def test_it_survives_a_json_round_trip(self) -> None:
+        """Read-back is construction. A refusal added later would reject
+        an already-stored, already-minted design on the next
+        `verify_*`/`freeze_and_mint` call, with no repair path."""
+        example = self._unreachable()
+        restored = AcceptanceExample.model_validate_json(example.model_dump_json())
+        assert restored == example
+
+    def test_a_design_carrying_only_that_example_is_still_a_design(self) -> None:
+        """`acceptance_examples` has `min_length=1` and nothing inspects
+        reachability, so this is the minimum legal design shape even
+        though its single example can never match."""
+        design = StrategyDesign(
+            schema_version=2,
+            strategy_id="unreachable-example-design",
+            market=MarketSpec(symbol="EURUSD", timeframe="H4"),
+            behavior="Pins that reachability is not a shape-layer concern.",
+            signals=SignalSpec(entry_description="e", exit_description="x"),
+            risk=PositionSizing(
+                mode=PositionSizingMode.FIXED_CASH_RISK, risk_per_trade=50.0
+            ),
+            execution=ExecutionSettings(
+                evaluate_on=EvaluationTiming.CLOSED_BAR, max_positions=1
+            ),
+            required_capabilities=(),
+            parameters=(),
+            assumptions=(),
+            acceptance_examples=(self._unreachable(),),
+        )
+        assert len(design.acceptance_examples) == 1
