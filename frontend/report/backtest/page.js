@@ -725,9 +725,17 @@
      * a deflated number without the count it was computed against is
      * unreadable, and a bar without the deflated figure says nothing. */
     /* The offending value is shown, not withheld: this state exists to
-     * say the count cannot be true, and hiding it says half of that. */
+     * say the count cannot be true, and hiding it says half of that.
+     * Under its OWN label -- `sc_trials` reads "diseños registrados con
+     * la misma huella estructural", which is a claim about what the
+     * memory measured, and this row exists because the number cannot be
+     * that. */
     if (S.verdict === "impossible_count") {
-      rows.push([F.label("sc_trials"), F.intOr(S.trial_count), F.label("sc_trials_sub")]);
+      rows.push([
+        F.label("sc_trials_received"),
+        F.intOr(S.trial_count),
+        F.label("sc_trials_received_sub"),
+      ]);
     }
     if (S.charged) {
       rows.push([F.label("sc_trials"), F.intOr(S.trial_count), F.label("sc_trials_sub")]);

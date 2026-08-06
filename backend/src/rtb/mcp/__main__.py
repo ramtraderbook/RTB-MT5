@@ -421,14 +421,22 @@ _RESEARCH_ONLY_FLAGS: tuple[tuple[str, str], ...] = _RESEARCH_REQUIRED_FLAGS + (
 def _parsed_flag_values(args: argparse.Namespace) -> Mapping[str, object]:
     """Every research-relevant CLI value, read ONE FLAG AT A TIME.
 
-    THE ONLY PLACE THIS PACKAGE READS A PARSED FLAG BY A NAME HELD IN A
-    VARIABLE. Not the only place it reads one at all -- roughly twenty
-    direct `args.<dest>` reads live in the composition root below, and
-    those are fine: a literal attribute name is the explicit access the
-    guard exists to require. What this accessor removes is the indirect
-    form, and a first version of this sentence overclaimed it as the
-    single reader, which would have told an author registering a new
-    flag here that every consumer was covered.
+    THIS FUNCTION IS WHY THE PACKAGE NEVER RESOLVES A PARSED FLAG BY A
+    NAME HELD IN A VARIABLE -- and it does not do that itself, which two
+    earlier versions of this paragraph got backwards in opposite ways.
+    The body below is eleven LITERAL attribute reads. The by-variable
+    step happens in the CALLERS, which index the returned mapping by a
+    variable key; that is a dict lookup, and a dict lookup cannot reach
+    a method, a private attribute or anything the parser did not set.
+    The indirection survives, the attribute resolution does not, and
+    that swap is the entire point.
+
+    Many more direct `args.<dest>` reads live in the composition root
+    below, and those are fine: a literal attribute name is the explicit
+    access the guard exists to require. The count is deliberately not
+    stated -- an earlier draft said "roughly twenty" against a real 28,
+    and a hand-kept number in a comment is the same drift this module's
+    own guard exists to prevent. Measure it if you need it.
 
     Eleven hand-written attribute reads, one per flag. `TestNoGenericDispatchEntryPoint` bans that
     class of construct under `rtb.mcp` so no tool can ever be reached by

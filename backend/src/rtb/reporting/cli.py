@@ -617,8 +617,20 @@ def _search_cost_lines(report: SearchCostReport) -> list[str]:
     Sharpe; `UNCHARGED` says the Sharpe is fine and nobody supplied a
     search context; `IMPOSSIBLE_COUNT` says somebody supplied one below
     1, which cannot describe a search containing this run. Each sends a
-    reader somewhere different. All three take `[!]`: none is a finding
-    against the strategy, and none has earned an affirmative mark.
+    reader somewhere different, and NONE of the three earns an
+    affirmative mark.
+
+    They do NOT share a marker, and this paragraph claimed they did for
+    one review round. `UNMEASURABLE` returns early with `[·]`, because
+    there is no measurement to qualify — the block is a statement that
+    the series cannot support a Sharpe, and `[!]` on it would read as a
+    finding against a strategy nothing was computed about. The other two
+    DO carry a measured Sharpe and take `[!]`, which this file defines
+    (below) as a finding against the strategy OR against the evidence:
+    an uncounted search and an impossible count are both the second
+    kind. The page ranks all three into one `warn` tier
+    (`page.js`, `sc-verdict`), so the two surfaces agree on severity and
+    deliberately differ on how many marks they spend saying it.
 
     `[ok]` is reserved for a CLEARS that also reaches
     `CONVENTIONAL_CONFIDENCE`. That is stricter than the verdict, and
@@ -641,8 +653,12 @@ def _search_cost_lines(report: SearchCostReport) -> list[str]:
     if report.verdict is SearchCostVerdict.IMPOSSIBLE_COUNT:
         # THE OFFENDING VALUE IS SHOWN, not withheld. This state exists to
         # say the count cannot be true; withholding it would say half of
-        # that and leave the reader unable to see what to correct.
-        pairs.append((_label("sc_trials"), _number(report.trial_count, 0)))
+        # that and leave the reader unable to see what to correct. Under
+        # its OWN label, never `sc_trials`: that one reads "diseños
+        # registrados con la misma huella estructural", and applying it
+        # here would assert as measured provenance the very number this
+        # block exists to reject.
+        pairs.append((_label("sc_trials_received"), _number(report.trial_count, 0)))
     if report.charged:
         pairs.extend(
             [
