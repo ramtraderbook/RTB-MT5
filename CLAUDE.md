@@ -2087,6 +2087,39 @@ you change a rule, grep for the name of the thing you changed AND the
 name of what replaced it, across the whole file. Editing the passage you
 happened to be reading is how the rule ends up meaning two things.
 
+**A sixth round, on 2026-08-06, found the rule above being obeyed and
+still failing — and the reason generalises. A HAND-WRITTEN ENUMERATION
+IS A CLAIM, and a test full of them is a test that lies while passing.**
+The fifth `SearchCostVerdict` state landed and, across two rounds, five
+separate places kept saying "four": a module docstring, a sentence
+deriving "two of the four produce no deflated figure" (three do), a
+class named `TestTheFourStates`, a `cp1252` coverage loop whose comment
+read `# Every state` above a four-entry tuple, and two prose copies of a
+ten-entry pattern list that said four and then five. Each was corrected
+by hand in the round that touched it, and each round's grep missed a
+different one — because grep finds the WORD you thought of, and the
+loop's omission was a missing tuple entry with no word to find.
+
+The omitted entry was the state whose rendering code that very round had
+ADDED, so the coverage guard was inverted with respect to its own
+change. That is the tell: when a guard's enumeration is maintained
+separately from the definition it guards, the newest case is the one it
+misses, every time.
+
+**So derive the enumeration, do not write it.**
+`_ONE_REPORT_PER_VERDICT` in `test_reporting_search_cost.py` is the
+shape: one reachable input per member, keyed BY the member, with
+`set(mapping) == set(TheEnum)` asserted and a parametrized test proving
+each input actually reaches the state it is filed under (without which
+five keys can all resolve to one branch and the coverage loops exercise
+it five times). Every exhaustive check then iterates the mapping.
+Where deriving is impossible — a prose list in an assertion message, a
+count in a docstring — **state no number at all** and point at the
+definition. Both prose sites here now do that, and
+`mcp/__main__.py`'s "roughly twenty" (a real 28) was deleted rather than
+corrected, because a corrected hand-kept number is just a fresh one
+waiting to drift.
+
 ## The production path (System A, end to end) — traps
 
 The `IDEA -> APPROVED_FOR_DEMO` path was walked end to end for the first

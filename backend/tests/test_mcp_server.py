@@ -313,9 +313,16 @@ class TestNoGenericDispatchEntryPoint:
         `operator.attrgetter`, or `.__getattribute__(name)`. This test
         now scans EVERY `.py` file in the `rtb.mcp` package (not just
         `server.py`) against the broader `_FORBIDDEN_DISPATCH_PATTERNS`
-        list, which additionally flags any bare `getattr(` call,
-        `operator.attrgetter`, standalone `attrgetter(`, and
-        `.__getattribute__(`.
+        list.
+
+        THE SPELLINGS ARE NOT ENUMERATED HERE, on purpose. This
+        paragraph listed four of them, a later round grew the list to
+        ten and corrected the count in one place while leaving this one
+        saying four, and a reader who trusted either wrote code the scan
+        rejected for a reason no prose named. `_FORBIDDEN_DISPATCH_PATTERNS`
+        is the definition; it is twenty lines up and each entry carries
+        its own comment. A prose copy of a list is a second definition
+        that nothing keeps honest.
 
         SOUNDNESS NOTE: `ReadOnlyMT5Proxy`'s runtime allowlist
         (`mt5client/connection.py`) is the PRIMARY enforcement — it makes
@@ -340,9 +347,10 @@ class TestNoGenericDispatchEntryPoint:
         assert not offending, (
             "the rtb.mcp package must never resolve an attribute by a name "
             "held in a variable. The pattern that matched is printed beside "
-            "each offending file; the list covers the call form, the aliased "
-            "builtin without its parens, the attribute-getter helpers, the "
-            "instance-dictionary view and the static-lookup helper. Every "
+            "each offending file, which is the whole diagnosis: this message "
+            "deliberately does NOT restate the pattern list, because two "
+            "rounds of restating it produced two different undercounts of "
+            "the same list. Every "
             "tool must dispatch through an explicit, hand-written handler; "
             "read a parsed CLI flag through `_parsed_flag_values()` "
             "instead.\n" + "\n".join(offending)

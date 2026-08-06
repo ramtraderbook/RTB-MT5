@@ -167,6 +167,7 @@ const COPY = {
   sec_search_cost: "Costo de la búsqueda", sec_search_cost_note: "nota",
   sc_sharpe: "Sharpe por operación", sc_sharpe_sub: "sin anualizar",
   sc_trials: "Intentos", sc_trials_sub: "misma huella",
+  sc_trials_received: "Conteo recibido", sc_trials_received_sub: "valor informado",
   sc_undeflated: "Una sola mirada", sc_undeflated_sub: "sin contar la búsqueda",
   sc_bar: "Barra de selección", sc_bar_sub: "lo que alcanza la suerte",
   sc_deflated: "Descontando la búsqueda", sc_deflated_sub: "cobrada",
@@ -426,6 +427,18 @@ describe("the search-cost panel", () => {
       "El conteo recibido no es posible"
     );
     expect(document.getElementById("sc-verdict").className).toBe("verdict warn");
+
+    /* The offending value reaches the page, and NOT under the label
+     * that claims measured provenance. This assertion is the whole
+     * reason the row is safe to keep: without it, deleting line
+     * `rows.push([... sc_trials_received ...])` left the suite green,
+     * and rendering it under `sc_trials` -- "diseños registrados con la
+     * misma huella estructural" -- stated as a measured fact the very
+     * number the block exists to reject. */
+    const facts = document.getElementById("sc-facts").textContent;
+    expect(facts).toContain("Conteo recibido");
+    expect(facts).toContain("0");
+    expect(facts).not.toContain("Intentos");
   });
 
   it("separates an unmeasurable series from an uncounted search", () => {

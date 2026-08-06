@@ -2,17 +2,27 @@
 
 The arithmetic lives in `rtb.analytics.sharpe` and is verified against an
 independent hand computation in `test_analytics_sharpe.py`. What is under
-test HERE is the reporting adapter: which of the four states a given
+test HERE is the reporting adapter: which of the five states a given
 input reaches, and whether the terminal block says the same thing the
 page payload does.
 
-The state machine is the part worth pinning. Two of the four states
+The state machine is the part worth pinning. THREE of the five states
 produce no deflated figure and they are completely different findings --
 `UNMEASURABLE` says the return series cannot support a Sharpe,
 `UNCHARGED` says the Sharpe is fine and nobody supplied a search
-context. Collapsing them would make "we never counted the search" look
-exactly like "we counted, it was fine", which is the silence the whole
-block exists to break.
+context, and `IMPOSSIBLE_COUNT` says somebody supplied one below 1,
+which cannot describe a search that contains the run being assessed.
+Collapsing any two would make "we never counted the search" look exactly
+like "we counted, it was fine", which is the silence the whole block
+exists to break.
+
+Every enumeration in this file is now DERIVED from `SearchCostVerdict`
+rather than written out, and `_ONE_REPORT_PER_VERDICT` below is the
+single place a new state has to be registered. That is not tidiness: the
+counts in this docstring, the cp1252 coverage loop and this module's
+class names all said "four" for two review rounds after the fifth state
+landed, because each was maintained by hand and nothing failed when they
+drifted. A hand-kept enumeration in a test is a claim like any other.
 """
 
 from __future__ import annotations
@@ -37,7 +47,42 @@ here can be traced to an independently derived number rather than to
 this module's own output."""
 
 
-class TestTheFourStates:
+_ONE_REPORT_PER_VERDICT = {
+    SearchCostVerdict.BELOW: lambda: search_cost_of_net_results(WINNING, trial_count=5),
+    SearchCostVerdict.UNCHARGED: lambda: search_cost_of_net_results(WINNING, trial_count=None),
+    SearchCostVerdict.CLEARS: lambda: search_cost_of_net_results(
+        [1.0] * 6 + [0.9, 1.1], trial_count=1
+    ),
+    SearchCostVerdict.UNMEASURABLE: lambda: search_cost_of_net_results(
+        [2.0, 2.0], trial_count=3
+    ),
+    SearchCostVerdict.IMPOSSIBLE_COUNT: lambda: search_cost_of_net_results(
+        WINNING, trial_count=0
+    ),
+}
+"""One reachable input per state, keyed by the state it must reach.
+
+The keys are asserted against `SearchCostVerdict` itself, so a sixth
+state cannot be added without either registering an input here or
+failing `test_every_verdict_is_registered`. Every exhaustive check in
+this file iterates this mapping instead of a written-out tuple."""
+
+
+def test_every_verdict_is_registered() -> None:
+    assert set(_ONE_REPORT_PER_VERDICT) == set(SearchCostVerdict)
+
+
+@pytest.mark.parametrize("verdict", list(SearchCostVerdict), ids=lambda v: v.name)
+def test_the_registered_input_reaches_the_state_it_is_filed_under(
+    verdict: SearchCostVerdict,
+) -> None:
+    # Without this the mapping could satisfy the key check above while
+    # every constructor returned the same state, and the coverage loops
+    # would silently exercise one branch five times.
+    assert _ONE_REPORT_PER_VERDICT[verdict]().verdict is verdict
+
+
+class TestTheStates:
     def test_a_supplied_trial_count_charges_the_search(self) -> None:
         report = search_cost_of_net_results(WINNING, trial_count=5)
         assert report.verdict is SearchCostVerdict.BELOW
@@ -245,13 +290,32 @@ class TestTheTerminalBlock:
         crash."""
         from rtb.reporting.cli import _search_cost_lines
 
-        # Every state, not the two that happened to be handy: the copy a
-        # Windows operator sees on a passing run and on a degenerate one
-        # is exactly what an untested branch would crash on.
-        for report in (
-            search_cost_of_net_results(WINNING, trial_count=5),  # BELOW
-            search_cost_of_net_results(WINNING, trial_count=None),  # UNCHARGED
-            search_cost_of_net_results([1.0] * 6 + [0.9, 1.1], trial_count=1),  # CLEARS
-            search_cost_of_net_results([2.0, 2.0], trial_count=3),  # UNMEASURABLE
-        ):
+        # DERIVED FROM THE ENUM, not written out. A hand-kept tuple here
+        # said "Every state" while listing four of five for two review
+        # rounds -- and the one it omitted was `IMPOSSIBLE_COUNT`, the
+        # only branch whose rendering code had just been added. The
+        # guard was inverted with respect to the change it accompanied.
+        for verdict, build in _ONE_REPORT_PER_VERDICT.items():
+            report = build()
+            assert report.verdict is verdict
             NEWLINE.join(_search_cost_lines(report)).encode("cp1252")
+
+    def test_the_impossible_count_is_rendered_under_its_own_label(self) -> None:
+        """The offending value reaches the terminal, and NOT under
+        `sc_trials`.
+
+        Two failures this pins, both of which shipped: rendering nothing
+        at all (the state says a number is impossible without saying
+        which), and rendering it under "diseños registrados con la misma
+        huella estructural" -- a measured provenance the state exists to
+        deny. Nothing asserted either surface until now, so deleting the
+        row kept the suite green."""
+        from rtb.reporting.cli import _search_cost_lines
+        from rtb.reporting.copy_es import COPY
+
+        report = _ONE_REPORT_PER_VERDICT[SearchCostVerdict.IMPOSSIBLE_COUNT]()
+        block = NEWLINE.join(_search_cost_lines(report))
+
+        assert COPY["sc_trials_received"] in block
+        assert COPY["sc_trials"] not in block
+        assert "0" in block
