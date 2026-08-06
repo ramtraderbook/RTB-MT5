@@ -31,6 +31,7 @@ from rtb.optimization.models import (
 )
 from rtb.optimization.objective import DEFAULT_OBJECTIVE_NAME, mar_objective
 from rtb.reporting.__main__ import main
+from rtb.reporting.integrity import THRESHOLD_DECLARED, THRESHOLD_ROBUST_MEDIAN
 from rtb.reporting.loaders import OptimizationPayloadError, load_optimization_result
 from rtb.reports_root import METRICS_SUFFIX
 
@@ -382,6 +383,110 @@ class TestTheCompareCommand:
             encoding="utf-8"
         )
         assert '"costs": null' in page
+
+    # WHAT THESE ASSERT, and what they deliberately leave alone. The
+    # defect was that a trial count could not REACH this path at all --
+    # `emit_backtest()` has accepted one all along and this CLI passed
+    # `None` unconditionally, so every page it wrote said the search
+    # context was unknown even when the caller knew it. What a count
+    # MEANS once it arrives (charged, uncharged, impossible) belongs to
+    # `rtb.reporting.search_cost` and is pinned there, over series rich
+    # enough to produce a Sharpe; this fixture is a one-trade report, so
+    # asserting a verdict here would pin the fixture rather than the
+    # wiring.
+
+    @pytest.mark.parametrize("bad", ["0", "-3", "nan", "inf"])
+    def test_an_unusable_max_hold_is_refused_by_the_contract_not_a_traceback(
+        self, tmp_path, bad, capsys
+    ):
+        """`OrphanPolicy.declared()` RAISES on a non-positive bound.
+
+        Constructed without a guard, `--max-hold-days 0` leaves this
+        module through an uncaught ValueError -- a traceback and exit 1,
+        where every other bad input here returns a named code and one
+        stderr line. `inf` is the other half: it passes `> 0.0`, so
+        unguarded it is accepted silently and produces a page claiming a
+        DECLARED threshold no trade can exceed. Both are refusals, and a
+        refusal that looks like a crash gets reported as a crash.
+        """
+        code, root = self._run(tmp_path, extra=["--max-hold-days", bad])
+        assert code == 2
+        assert "max-hold-days" in capsys.readouterr().err
+        # Refused BEFORE anything was written -- a partial report is
+        # worse than none, because it looks complete.
+        assert not (root / "cand-001").exists()
+
+    def test_the_search_is_uncounted_unless_the_caller_counts_it(self, tmp_path):
+        """Absent is absent, never zero.
+
+        A run reported through this CLI belongs to a family the CLI knows
+        nothing about, so the honest default is to declare nothing rather
+        than to charge the Sharpe against a search of one.
+        """
+        _, root = self._run(tmp_path)
+        page = next((root / "cand-001").glob("base-backtest-*.html")).read_text(
+            encoding="utf-8"
+        )
+        assert '"trial_count": null' in page
+
+    def test_a_declared_trial_count_reaches_both_side_pages(self, tmp_path):
+        """BOTH sides, because a comparison charges two searches.
+
+        Reporting the cost for one side and not the other would make the
+        two columns answer different questions, which is exactly what a
+        comparison page exists to prevent.
+        """
+        _, root = self._run(tmp_path, extra=["--trial-count", "7"])
+        pages = sorted((root / "cand-001").glob("*-backtest-*.html"))
+        assert len(pages) == 2
+        for page in pages:
+            assert '"trial_count": 7' in page.read_text(encoding="utf-8")
+
+    def test_an_impossible_trial_count_reaches_the_page_rather_than_argparse(
+        self, tmp_path
+    ):
+        """Passed through, never validated at the parser.
+
+        What a trial count MEANS belongs to `rtb.reporting.search_cost`,
+        which renders a verdict an operator can see. Refusing it here
+        would turn a caller's bug into a usage error on a stream nobody
+        keeps, and the page would never record that a wrong number was
+        supplied at all.
+        """
+        code, root = self._run(tmp_path, extra=["--trial-count", "0"])
+        assert code == 0
+        page = next((root / "cand-001").glob("base-backtest-*.html")).read_text(
+            encoding="utf-8"
+        )
+        assert '"trial_count": 0' in page
+
+    def test_the_orphan_threshold_is_derived_until_it_is_declared(self, tmp_path):
+        """Both halves in one test, because the point is the SWITCH.
+
+        Undeclared, the report bounds a hold by a multiple of the run's
+        own median -- a heuristic, and it says so. Declared, it bounds it
+        by the number the design actually states. Asserting only one half
+        would let the flag be accepted and dropped.
+
+        The FIRST half is a control: undeclared is what this CLI already
+        did. The SECOND is the regression test. And on this one-trade
+        fixture the median path derives no threshold at all (it reports
+        `too_few_trades`, needing ten) -- the assertion is on the KIND,
+        which is the half the flag decides.
+        """
+        _, root = self._run(tmp_path)
+        derived = next((root / "cand-001").glob("base-backtest-*.html")).read_text(
+            encoding="utf-8"
+        )
+        assert f'"orphan_threshold_kind": "{THRESHOLD_ROBUST_MEDIAN}"' in derived
+
+        second = tmp_path / "declared"
+        second.mkdir()
+        _, root2 = self._run(second, extra=["--max-hold-days", "3"])
+        stated = next((root2 / "cand-001").glob("base-backtest-*.html")).read_text(
+            encoding="utf-8"
+        )
+        assert f'"orphan_threshold_kind": "{THRESHOLD_DECLARED}"' in stated
 
     def test_an_unreadable_report_exits_non_zero(self, tmp_path, capsys):
         broken = tmp_path / "broken.htm"

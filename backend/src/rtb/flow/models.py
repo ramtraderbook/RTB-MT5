@@ -580,6 +580,39 @@ class AcceptanceExample(BaseModel):
     Slice 1 prose-only construction (`example_id`, `given`, `expect`
     only) remains valid, unchanged, and `is_structured is False`.
 
+    ## Choosing an example: it must be a bar the MARKET produces
+
+    An example whose `conditions` describe a bar the instrument never
+    prints costs nothing and buys nothing. It is not wrong -- it reports
+    `ExampleVerdict.NOT_OBSERVED` with a match count of zero, which is
+    the honest verdict and never a false verification -- but it
+    contributes no evidence, and it will contribute none on the next run
+    either, because the reason is the instrument rather than the window.
+
+    Measured, and this is why the note exists: a design declared
+    `no-entry-when-risk-cannot-be-sized`, asserting no long signal when
+    a breakout could not be sized at the declared cash risk. It matched
+    ZERO bars across ten in-sample runs on two timeframes. For it to
+    match, `2 * ATR` on EURUSD would have to exceed roughly 500 pips --
+    which does not happen on H1 or H4, so one of seven examples was
+    permanently inert while looking exactly like the other six in the
+    design.
+
+    The heuristic that would have caught it before authoring: state the
+    market condition in words and ask how often the instrument has
+    printed it. "RSI below 15 in an uptrend" happens weekly; "an ATR
+    fifty times its normal size" does not happen at all. Prefer the
+    boundary the design actually operates near.
+
+    Nothing here refuses such an example, deliberately. A condition that
+    is unreachable on one instrument may be routine on another (that same
+    sizing example is reachable on an instrument whose stop distance can
+    genuinely outrun the risk budget), and the shape layer cannot know
+    the market. `example_match_counts` in the `verify_semantic` and
+    `freeze_and_mint` payloads reports the count per example; a zero
+    there is the signal, and it is worth reading before spending another
+    round on the design.
+
     `conditions` set without either expectation, or either expectation
     set without `conditions`, is a half-specified example -- rejected
     HERE, at the SHAPE layer, so `rtb.flow.semantics.evaluate_semantics()`

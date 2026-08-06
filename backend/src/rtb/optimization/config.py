@@ -43,6 +43,25 @@ dispatched -- it REFUSES, it never truncates to the cap.
 RAISED FROM 100 (change `grid-ceiling-and-honest-count`) because a
 four-axis design is ordinary and 100 does not hold one.
 
+TWO CONSTANTS CARRY THIS NAME and they differ by fortyfold:
+`rtb.sensitivity.config.MAX_GRID_POINTS` is 50. Both are re-exported
+from their package `__init__`, so `from rtb.optimization import
+MAX_GRID_POINTS` and `from rtb.sensitivity import MAX_GRID_POINTS` are
+both legal, and five PRODUCTION modules already import from both
+packages. Every import in the tree today spells the submodule
+(`from rtb.sensitivity.config import MAX_GRID_POINTS`); keep it that
+way, and always name the module when quoting a figure, because the two
+engines size grids by DIFFERENT formulas -- see the sensitivity
+constant's own docstring for which is which.
+
+AND IT IS NOT `DEFAULT_GRID_POINTS`, which is still 100 -- see its own
+docstring below for why the two were split rather than raised together.
+An agent reading "the grid cap is 100" somewhere and repeating it has
+conflated the default with the ceiling; that has already happened, and
+the advice it produced ("cut axes before pinning the config") was wrong
+in the expensive direction, because the fix is to DECLARE
+`max_grid_points`, not to shrink the search.
+
 THE ARITHMETIC IS ODD-ONLY, and getting that wrong is easy: each axis
 contributes `2 * n_steps + 1` values, so every factor is an odd integer
 >= 3 and every grid size is a product of odd numbers. A four-axis grid

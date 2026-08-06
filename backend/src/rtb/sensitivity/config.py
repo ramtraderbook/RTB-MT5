@@ -63,7 +63,26 @@ the WHOLE in-sample window, not just one fold). `SensitivityConfig.
 max_grid_points` is configurable in `[2, MAX_GRID_POINTS]`;
 `rtb.sensitivity.grid.generate_perturbation_grid()` fail-closes the
 spec's formula total against it BEFORE any point is generated or
-dispatched."""
+dispatched.
+
+NOT THE OPTIMIZATION CEILING, which shares this exact name and is
+FORTY TIMES larger: `rtb.optimization.config.MAX_GRID_POINTS` is 2000.
+Both are re-exported from their package `__init__`, so either can be
+imported under the bare name and silently shadow the other. Quoting
+"MAX_GRID_POINTS" without its module is therefore ambiguous by a factor
+of 40 -- always name the module.
+
+WHAT MAKES 50 ENOUGH HERE IS GRID SHAPE, NOT PER-POINT COST, and a first
+draft of this paragraph said the opposite: it explained the gap by "a
+sensitivity point is a full sequential backtest", which is equally true
+of an optimization point (that constant's own docstring says so
+verbatim), so it could not explain any difference at all. The real
+difference is the formula. `generate_perturbation_grid()` is ADDITIVE
+one-at-a-time -- `1 + sum(2 * n_steps)` -- so an ordinary sweep lands in
+the tens. `generate_optimization_grid()` is a CROSS PRODUCT --
+`prod(2 * n_steps + 1)` -- so an ordinary FOUR-AXIS sweep at the default
+step count is already `5**4 = 625`. Two budgets, two shapes; neither
+bounds the other."""
 
 
 def _is_finite_number(value: object) -> bool:

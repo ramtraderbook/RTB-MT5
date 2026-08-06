@@ -73,6 +73,7 @@ already exist, so the read creates nothing at all.
 from __future__ import annotations
 
 import argparse
+import math
 import sqlite3
 import sys
 from pathlib import Path
@@ -80,6 +81,7 @@ from pathlib import Path
 from rtb.reporting.builders import grid_from_optimization
 from rtb.reporting.comparison import build_comparison
 from rtb.reporting.costs import CostModel
+from rtb.reporting.integrity import OrphanPolicy
 from rtb.reporting.loaders import OptimizationPayloadError, load_optimization_result
 from rtb.reporting.models import RunIdentity
 from rtb.reporting.recall import (
@@ -212,6 +214,27 @@ def _build_parser() -> argparse.ArgumentParser:
         help="tester journal for the base run, enabling its rejected-order appendix",
     )
     compare.add_argument("--optimized-journal", type=Path)
+    compare.add_argument(
+        "--trial-count",
+        type=int,
+        help=(
+            "how many searches of this strategy FAMILY the run being shown is "
+            "one of, counting itself -- so the side pages can charge the "
+            "Sharpe for the search instead of reporting the single-look "
+            "figure alone. Omitted, each page says the search context is "
+            "unknown, which is the honest reading and not a zero."
+        ),
+    )
+    compare.add_argument(
+        "--max-hold-days",
+        type=float,
+        help=(
+            "the longest a position is DESIGNED to stay open. Declared, the "
+            "integrity section calls a trade an orphan against this bound; "
+            "omitted, it falls back to a multiple of the run's own median "
+            "hold, and says which of the two it used."
+        ),
+    )
     _identity_arguments(compare)
     _cost_arguments(compare)
     _writer_arguments(compare)
@@ -375,11 +398,42 @@ def _run_compare(args: argparse.Namespace) -> int:
     base_journal = _read_journal(args.base_journal, "--base-journal")
     variant_journal = _read_journal(args.optimized_journal, "--optimized-journal")
 
+    # DECLARED, NEVER INFERRED, exactly like the cost model beside it.
+    # Undeclared is the existing behaviour -- a multiple of the run's own
+    # median hold, or, under ten trades, an explicit refusal to classify
+    # at all -- and the report names which of the two it used, so an
+    # absent flag degrades visibly rather than silently.
+    #
+    # REFUSED HERE, unlike `--trial-count` below, and the asymmetry is
+    # the point. `OrphanPolicy.declared()` RAISES on a non-positive
+    # bound, so an uncaught construction turns `--max-hold-days 0` into a
+    # traceback and exit 1 -- breaking this module's own contract, where
+    # every bad input returns a named code and one stderr line. A
+    # non-finite bound is refused for the same reason: `inf > 0.0` is
+    # true, so it would be accepted silently and produce a page claiming
+    # a DECLARED threshold no trade could ever exceed.
+    policy = None
+    if args.max_hold_days is not None:
+        try:
+            if not math.isfinite(args.max_hold_days):
+                raise ValueError(
+                    f"--max-hold-days must be a finite number, got {args.max_hold_days!r}"
+                )
+            policy = OrphanPolicy.declared(args.max_hold_days)
+        except ValueError as error:
+            # NAMES THE FLAG THE OPERATOR TYPED. `OrphanPolicy.declared`
+            # raises about `declared_max_hold_days`, its own field, which
+            # appears nowhere in the command line -- so the message is
+            # prefixed rather than relayed bare, and the reason it gives
+            # is kept because it is the useful half.
+            print(f"refusing to report: --max-hold-days: {error}", file=sys.stderr)
+            return _EXIT_USAGE
+
     base = analyze_backtest_report(
-        base_report, base_identity, journal_text=base_journal
+        base_report, base_identity, journal_text=base_journal, orphan_policy=policy
     )
     variant = analyze_backtest_report(
-        variant_report, variant_identity, journal_text=variant_journal
+        variant_report, variant_identity, journal_text=variant_journal, orphan_policy=policy
     )
     model = _cost_model(args)
 
@@ -387,14 +441,27 @@ def _run_compare(args: argparse.Namespace) -> int:
     # BOTH SIDES GET THEIR OWN FULL PAGE FIRST, so the comparison has
     # something to link to. Written before the comparison rather than
     # after, because the comparison needs their paths to build the links.
+    # `trial_count` is PASSED THROUGH, never validated here, and that is
+    # deliberate. What a trial count means -- and what an impossible one
+    # implies -- belongs to `rtb.reporting.search_cost`, which renders a
+    # verdict on the page. Refusing a bad value at the argument parser
+    # would turn a caller's bug into a usage error and hide it from the
+    # only surface an operator reads.
     base_outcome = writer.emit_backtest(
-        base_report, base_identity, journal_text=base_journal, cost_model=model
+        base_report,
+        base_identity,
+        journal_text=base_journal,
+        cost_model=model,
+        orphan_policy=policy,
+        trial_count=args.trial_count,
     )
     variant_outcome = writer.emit_backtest(
         variant_report,
         variant_identity,
         journal_text=variant_journal,
         cost_model=model,
+        orphan_policy=policy,
+        trial_count=args.trial_count,
     )
 
     report = build_comparison(
