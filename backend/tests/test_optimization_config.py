@@ -193,3 +193,64 @@ class TestOptimizationConfigValidation:
         anywhere in `rtb.optimization` orchestration."""
         config = OptimizationConfig(axes=(OptimizationAxis(name="period", step=1.0),))
         assert not hasattr(config, "seed")
+
+
+class TestTheCeilingIsNotTheDefaultAndNotTheSensitivityOne:
+    """Three numbers, two of them named `MAX_GRID_POINTS`.
+
+    Every assertion here is a DECISION PIN, not a property: each one
+    fails the moment somebody changes a number, which is the point. Do
+    not update one by deleting it -- update it by stating what decided
+    the new value.
+
+    The confusion these pin has already cost real advice. An agent read
+    a stale docstring, reported the optimization ceiling as 100, and told
+    an operator to cut axes before pinning a campaign's robustness config
+    -- when the actual remedy was to DECLARE `max_grid_points`. A four-
+    axis grid at the default step count (`5 ** 4 = 625`) was described as
+    impossible; it fits inside 2000 with room to spare.
+
+    The same episode quoted an EVEN grid size, which this engine cannot
+    produce at all: totals are `prod(2 * n_steps + 1)`, a product of odd
+    factors. That figure came from a design's per-axis VALUE counts --
+    the quantity `rtb.flow.validator.MAX_TOTAL_GRID_COMBINATIONS` bounds
+    -- which is a different measure of a different thing. Two ceilings,
+    two formulas, two parameterisations; comparing a number from one
+    against the other is the mistake, and `MAX_GRID_POINTS`' own
+    docstring records an earlier instance of it.
+    """
+
+    def test_the_optimization_ceiling_is_2000(self) -> None:
+        assert MAX_GRID_POINTS == 2000
+
+    def test_the_undeclared_default_stayed_at_the_old_ceiling(self) -> None:
+        """Split from the ceiling on purpose (change `grid-ceiling-and-
+        honest-count`): raising both together would have multiplied every
+        undeclared config's real terminal time by twenty, with nobody
+        having asked for it."""
+        assert DEFAULT_GRID_POINTS == 100
+        assert DEFAULT_GRID_POINTS < MAX_GRID_POINTS
+
+    def test_the_sensitivity_ceiling_is_a_different_number_entirely(self) -> None:
+        """Same NAME, different module, fortyfold apart -- and both are
+        re-exported from their package `__init__`, so an unqualified
+        import of either shadows the other. A figure quoted without its
+        module is ambiguous by a factor of 40."""
+        from rtb.sensitivity.config import MAX_GRID_POINTS as SENSITIVITY_CEILING
+
+        assert SENSITIVITY_CEILING == 50
+        assert SENSITIVITY_CEILING != MAX_GRID_POINTS
+
+    def test_a_four_axis_grid_at_the_default_step_count_fits(self) -> None:
+        """The case that motivated raising the ceiling, and the one the
+        wrong figure declared impossible.
+
+        Each axis contributes `2 * n_steps + 1` values, so a four-axis
+        grid at the default `n_steps = 2` is `5 ** 4`. It is refused
+        under 100 and admissible under 2000 -- but only for a config that
+        DECLARES the budget, since the default is still 100.
+        """
+        four_axes_at_default = 5**4
+        assert four_axes_at_default == 625
+        assert four_axes_at_default > DEFAULT_GRID_POINTS
+        assert four_axes_at_default <= MAX_GRID_POINTS
