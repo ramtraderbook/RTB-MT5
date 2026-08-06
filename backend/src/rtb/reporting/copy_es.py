@@ -157,6 +157,25 @@ COPY: dict[str, object] = {
         "reporte. La ausencia se declara en lugar de omitirse: una corrida sin "
         "log no es lo mismo que una corrida cuyas decisiones cerraron bien."
     ),
+    # The OTHER way the cotejo goes missing, and the one that used to
+    # borrow the message above. `reconciliation` is None whenever no
+    # PARSED `signal_evals` sequence was supplied -- which is a different
+    # fact from "no log was supplied", and the two were reported with the
+    # same words. A run that hands `emit_backtest()` a `journal_text` and
+    # no `signal_evals` got told its log was missing while the rejected-
+    # orders appendix ON THE SAME PAGE was harvested from that very log:
+    # one page, two contradictory statements about the same input. Only
+    # the parse is missing here, so only the parse is what this says.
+    "integrity_decisions_not_parsed": "Decisiones del log sin interpretar",
+    "integrity_decisions_not_parsed_body": (
+        "El log diagnóstico SÍ llegó -- el apéndice de órdenes rechazadas de esta "
+        "misma página sale de él -- pero no se entregaron sus registros de decisión "
+        "ya interpretados, así que el cotejo contra las operaciones del reporte no "
+        "se pudo hacer. Es una limitación de cómo se emitió este reporte, no una "
+        "falla de la corrida: quien lo genera puede pasar los registros y el cotejo "
+        "aparece. Se distingue de 'sin log diagnóstico' a propósito, porque la "
+        "acción que lo corrige es otra."
+    ),
     # {count} {exits}
     "integrity_rejected_headline": "El bróker rechazó {count} orden(es), {exits} de salida",
     "integrity_rejected_body": (
@@ -405,6 +424,9 @@ COPY: dict[str, object] = {
     ),
     "cli_orphan_exposure": "exposición real {real} contra {nominal} nominal",
     "cli_reconciliation_unavailable": "cotejo de decisiones no disponible",
+    "cli_reconciliation_unparsed": (
+        "cotejo no disponible: el log llegó, sus decisiones no vinieron interpretadas"
+    ),
     "cli_reconciliation_gap": (
         "{decisions} decisiones de entrada contra {trades} operaciones "
         "(diferencia {missing})"

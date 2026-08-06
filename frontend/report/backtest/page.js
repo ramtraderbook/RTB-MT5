@@ -120,10 +120,23 @@
           .replace("{trades}", String(I.reconciliation.reported_trades))
       });
     } else if (!I.reconciliation) {
+      // WHICH input was missing, not merely THAT the cotejo could not
+      // run. `reconciliation` is absent whenever no parsed signal_evals
+      // arrived, which is a different fact from "no journal arrived".
+      // Both used to render "sin log diagnóstico", so a page that HAD a
+      // journal -- and drew its rejected-order panel from it, right
+      // below -- denied having one. `journal_available` separates them.
+      const parsedOnly = I.journal_available;
       findings.push({
         severity: "info",
-        headline: F.label("integrity_no_diagnostic_log"),
-        body: F.label("integrity_no_diagnostic_log_body")
+        headline: F.label(
+          parsedOnly ? "integrity_decisions_not_parsed" : "integrity_no_diagnostic_log"
+        ),
+        body: F.label(
+          parsedOnly
+            ? "integrity_decisions_not_parsed_body"
+            : "integrity_no_diagnostic_log_body"
+        )
       });
     }
 

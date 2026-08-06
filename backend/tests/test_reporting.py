@@ -39,6 +39,7 @@ from rtb.reporting import (
 )
 from rtb.reporting.analysis import _streaks
 from rtb.reporting.assets import AssetsUnavailableError, load_page_assets
+from rtb.reporting.copy_es import COPY
 from rtb.reporting.document import (
     CSS_SLOT,
     JS_SLOT,
@@ -394,6 +395,49 @@ class TestOptionalInputsAreDeclaredAbsentNeverSilent:
     def test_no_journal_means_no_rejected_orders_section(self) -> None:
         analysis = analyze_backtest_report(_report([], trades=0), IDENTITY)
         assert analysis.integrity.rejected_orders == ()
+
+
+class TestAMissingCotejoNamesWhichInputWasMissing:
+    """`reconciliation is None` has TWO causes and they had ONE message.
+
+    It is None whenever no PARSED `signal_evals` sequence arrived, which
+    is not the same fact as "no journal arrived" -- and both printed
+    "sin log diagnóstico". A caller that supplied a `journal_text` and no
+    `signal_evals` therefore got a report that denied having a journal
+    while, a few lines lower on the SAME surface, listing the rejected
+    orders harvested from that journal. Two contradictory statements
+    about one input, and the reader cannot tell which action fixes it:
+    obtain a log, or parse the one already in hand.
+    """
+
+    def test_no_journal_at_all_still_says_the_log_is_missing(self) -> None:
+        analysis = analyze_backtest_report(_report([], trades=0), IDENTITY)
+        assert analysis.integrity.journal_available is False
+        assert analysis.integrity.reconciliation is None
+        text = format_measurement(analysis)
+        assert COPY["integrity_no_diagnostic_log"] in text
+        assert COPY["integrity_decisions_not_parsed"] not in text
+
+    def test_a_journal_with_no_parsed_decisions_says_so_instead(self) -> None:
+        analysis = analyze_backtest_report(
+            _report([], trades=0), IDENTITY, journal_text="nothing failed here\n"
+        )
+        assert analysis.integrity.journal_available is True
+        assert analysis.integrity.reconciliation is None
+        text = format_measurement(analysis)
+        assert COPY["integrity_decisions_not_parsed"] in text
+        # The claim that would be FALSE here -- the journal did arrive.
+        assert COPY["integrity_no_diagnostic_log"] not in text
+
+    def test_neither_case_is_reported_as_fully_analysed(self) -> None:
+        # The distinction is about WHICH input is missing, never about
+        # whether the run was checked. Both remain unchecked.
+        without = analyze_backtest_report(_report([], trades=0), IDENTITY)
+        with_journal = analyze_backtest_report(
+            _report([], trades=0), IDENTITY, journal_text="nothing failed here\n"
+        )
+        assert without.integrity.fully_analysed is False
+        assert with_journal.integrity.fully_analysed is False
 
 
 # --------------------------------------------------------------------------
