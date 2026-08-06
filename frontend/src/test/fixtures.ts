@@ -21,6 +21,7 @@ import type {
   CandidateDetailResponse,
   CandidateResponse,
   ReportResponse,
+  ResearchBindingResponse,
 } from "../api/types";
 
 export function campaignResponse(overrides: Partial<CampaignResponse> = {}): CampaignResponse {
@@ -127,6 +128,22 @@ export function reportResponse(overrides: Partial<ReportResponse> = {}): ReportR
     max_drawdown_percent: 1.9,
     max_stagnation_days: 1474.3,
     trade_count: 841,
+    ...overrides,
+  };
+}
+
+export function researchBindingResponse(
+  overrides: Partial<ResearchBindingResponse> = {},
+): ResearchBindingResponse {
+  return {
+    path: "C:/repo/config/active-research.json",
+    campaign_id: "20260805-eurusd-h4-turtle-donchian-001",
+    symbol: "EURUSD",
+    period: "H4",
+    from_date: "2017-10-10",
+    to_date: "2025-01-01",
+    min_trades: 30,
+    staging_root: "C:/MT5/Research-01/MQL5/Experts",
     ...overrides,
   };
 }

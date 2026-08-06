@@ -26,3 +26,31 @@ export function mockFetchReject(error: Error = new Error("network error")): void
     }),
   );
 }
+
+/** Stubs global `fetch` per URL SUFFIX, for a view that issues more than
+ * one request.
+ *
+ * `mockFetch` answers every url with one body, which is fine for a page
+ * with a single fetch and actively misleading for a page with two: both
+ * requests then fail together with byte-identical text, and an assertion
+ * meant for one component becomes satisfiable by the other. A page that
+ * grew a second independent fetch needs each one driven on its own.
+ *
+ * Any path with no entry resolves 200 with `[]` -- an empty list is a
+ * legitimate answer everywhere in this app, so an unlisted call degrades
+ * to the view's empty state rather than to a spurious error.
+ */
+export function mockFetchByPath(routes: Record<string, { status: number; body: unknown }>): void {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const match = Object.keys(routes).find((path) => url.endsWith(path));
+      const answer = match ? routes[match] : { status: 200, body: [] };
+      return new Response(JSON.stringify(answer.body), {
+        status: answer.status,
+        headers: { "Content-Type": "application/json" },
+      });
+    }),
+  );
+}

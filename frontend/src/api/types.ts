@@ -145,6 +145,22 @@ export interface ReportResponse {
   trade_count: number | null;
 }
 
+/** What the NEXT research MCP server start will bind to.
+ *
+ * Mirrors `rtb.api.models.ResearchBindingResponse`. Every field but
+ * `path` is `| null` because the binding file may be absent or partial;
+ * `path` is where the server will look either way. */
+export interface ResearchBindingResponse {
+  path: string;
+  campaign_id: string | null;
+  symbol: string | null;
+  period: string | null;
+  from_date: string | null;
+  to_date: string | null;
+  min_trades: number | null;
+  staging_root: string | null;
+}
+
 export interface ApprovedPackageResponse {
   id: number;
   candidate_id: number;

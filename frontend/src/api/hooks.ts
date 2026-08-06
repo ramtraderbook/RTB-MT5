@@ -5,6 +5,7 @@ import { getPackageAudits, getPackages } from "./packages";
 import { getAuditResults } from "./audits";
 import { getCandidate } from "./candidates";
 import { getReports } from "./reports";
+import { getResearchBinding } from "./research";
 import type {
   ApprovedPackageResponse,
   AuditResultResponse,
@@ -12,6 +13,7 @@ import type {
   CandidateDetailResponse,
   CandidateResponse,
   ReportResponse,
+  ResearchBindingResponse,
 } from "./types";
 
 /** `loading: true` while the fetch is in flight; once resolved, the
@@ -120,6 +122,10 @@ export function usePackageAudits(approvedPackageId: number | null): ApiState<Aud
 
 export function useReports(): ApiState<ReportResponse[]> {
   return useApi(() => getReports(), []);
+}
+
+export function useResearchBinding(): ApiState<ResearchBindingResponse> {
+  return useApi(() => getResearchBinding(), []);
 }
 
 export function useAuditResults(): ApiState<AuditResultResponse[]> {

@@ -26,8 +26,12 @@
  *     renders whatever `Object.entries` yields. Validating them deeper
  *     would add contract surface without preventing any defect.
  *
- * No schema library and no runtime dependency: the whole contract is 5
- * response models with fully enumerated fields, exactly like `types.ts`
+ * No schema library and no runtime dependency: the whole contract is
+ * every response model in `types.ts`, with fully enumerated fields --
+ * a COUNT here goes stale on the next model and did twice, so the rule
+ * names the source rather than a number.
+ *
+ * Mirrors `types.ts` exactly like
  * itself (design decision "Types" — a thin hand-written mirror). */
 
 import type { BodyGuard } from "./client";
@@ -38,6 +42,7 @@ import type {
   CandidateDetailResponse,
   CandidateResponse,
   ReportResponse,
+  ResearchBindingResponse,
 } from "./types";
 
 /** True for a JSON object (`{...}`) — explicitly NOT for `null` (whose
@@ -55,7 +60,7 @@ const num: FieldCheck = (value) => typeof value === "number";
 const str: FieldCheck = (value) => typeof value === "string";
 /** `Record<string, unknown>` / `dict[str, Any]` — object-ness only.
  * (No `boolean` or `unknown[]` check exists here because no TOP-LEVEL
- * field of the five response models has those kinds; the `passed` /
+ * field of any response model has those kinds; the `passed` /
  * `fold_windows` fields live inside the evidence blocks, which this module
  * deliberately does not descend into — see the module comment.) */
 const jsonObject: FieldCheck = (value) => isJsonObject(value);
@@ -186,6 +191,21 @@ const REPORT_FIELDS: FieldSpec = {
 
 export function isReportResponse(value: unknown): value is ReportResponse {
   return matchesSpec(value, REPORT_FIELDS);
+}
+
+const RESEARCH_BINDING_FIELDS: FieldSpec = {
+  path: str,
+  campaign_id: nullable(str),
+  symbol: nullable(str),
+  period: nullable(str),
+  from_date: nullable(str),
+  to_date: nullable(str),
+  min_trades: nullable(num),
+  staging_root: nullable(str),
+};
+
+export function isResearchBindingResponse(value: unknown): value is ResearchBindingResponse {
+  return matchesSpec(value, RESEARCH_BINDING_FIELDS);
 }
 
 /** Lifts an element guard to a list guard for the list endpoints. An EMPTY

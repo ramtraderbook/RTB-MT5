@@ -1,3 +1,4 @@
+import { apiHref } from "./api/client";
 import { Link, Route, Routes } from "react-router-dom";
 import { CampaignsListPage } from "./pages/CampaignsListPage";
 import { CampaignCreatePage } from "./pages/CampaignCreatePage";
@@ -22,6 +23,21 @@ export function App() {
         <Link to="/audit-results">Audit results</Link>
         {" | "}
         <Link to="/audits/run">Run audit</Link>
+        {" | "}
+        {/* THE WHOLE REPORT TREE, reachable from the menu.
+            The per-candidate links reach a candidate's own reports; this
+            reaches the index, which is the only place a run whose
+            directory is NOT named after a candidate can be found at all
+            -- the design-phase smoke and diagnostic runs, and anything
+            predating the naming convention. Robustness pages are NOT in
+            that set: the driver stamps the candidate on them, so they
+            already appear on its detail page.
+            An `<a>` and not a `<Link>`: the index is a static page the
+            BACKEND serves, not a route in this app -- `apiHref` gives it
+            the same dev-proxy prefix every fetch gets. */}
+        <a href={apiHref("/reports/index.html")} target="_blank" rel="noreferrer">
+          Reports
+        </a>
       </nav>
       <main>
         <Routes>

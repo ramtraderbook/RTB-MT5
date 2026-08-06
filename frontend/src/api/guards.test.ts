@@ -8,6 +8,7 @@ import {
   isCandidateResponse,
   isJsonObject,
   isReportResponse,
+  isResearchBindingResponse,
 } from "./guards";
 import {
   approvedPackageResponse,
@@ -16,6 +17,7 @@ import {
   candidateDetailResponse,
   candidateResponse,
   reportResponse,
+  researchBindingResponse,
 } from "../test/fixtures";
 
 /** Drops one key from a contract-complete fixture, producing exactly the
@@ -33,6 +35,7 @@ const ALL_GUARDS: { name: string; guard: (value: unknown) => boolean }[] = [
   { name: "isApprovedPackageResponse", guard: isApprovedPackageResponse },
   { name: "isAuditResultResponse", guard: isAuditResultResponse },
   { name: "isReportResponse", guard: isReportResponse },
+  { name: "isResearchBindingResponse", guard: isResearchBindingResponse },
 ];
 
 describe("response contract guards", () => {
@@ -59,6 +62,13 @@ describe("response contract guards", () => {
       expect(guard(7)).toBe(false);
     });
   }
+
+  it("rejects a research-binding body missing any single required field", () => {
+    const complete = researchBindingResponse();
+    for (const field of Object.keys(complete)) {
+      expect(isResearchBindingResponse(without(complete, field))).toBe(false);
+    }
+  });
 
   it("rejects a report body missing any single required field", () => {
     /* Sixteen fields, and without this loop an OMITTED entry in

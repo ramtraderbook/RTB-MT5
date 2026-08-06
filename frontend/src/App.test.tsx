@@ -38,3 +38,28 @@ describe("App routing", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Loading");
   });
 });
+
+/* THE WHOLE REPORT TREE, from the menu.
+ *
+ * The per-candidate links reach a candidate's own reports; only the
+ * index reaches a robustness page or a run predating the naming
+ * convention. Without this entry the tree was unreachable unless you
+ * were standing on a candidate or knew the URL. */
+describe("the reports entry in the navigation", () => {
+  it("points at the backend-served index, through the proxy prefix", () => {
+    // Every sibling test stubs fetch first; without it this render drives
+    // CampaignsListPage's real fetches against the ambient global.
+    mockFetch(200, []);
+    render(
+      <MemoryRouter>
+        <App />
+      </MemoryRouter>,
+    );
+    const link = screen.getByRole("link", { name: "Reports" });
+    expect(link).toHaveAttribute("href", "/api/reports/index.html");
+    /* Opened, not routed: the index is a static page the BACKEND serves,
+       not a view in this app. */
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute("rel", "noreferrer");
+  });
+});
