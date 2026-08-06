@@ -213,18 +213,27 @@ any of the three below.
 #    Instead, keep `.mcp.json` campaign-agnostic (terminal, db, registry)
 #    and declare the rest once:
 #
-#      ./.venv/Scripts/python.exe scripts/dev.py \
-#        --bind-campaign <public-campaign-id>
+#      ./.venv/Scripts/python.exe scripts/dev.py --bind-campaign <public-campaign-id>
 #
-#    ONE ARGUMENT, and the flags this line used to carry (`--symbol`,
-#    `--period`) never existed: `scripts/dev.py` declares only
-#    `--status`, `--only`, `--bind-campaign` and `--staging-root`, so an
-#    invocation naming them exits 2 with "unrecognized arguments" and
-#    writes NOTHING -- leaving exactly the stale binding this command is
-#    run to replace. Symbol, timeframe and the evidence window come from
-#    the campaign ROW; `_bind_campaign()`'s own docstring records that a
-#    first version taking `--period` silently wrote the operator's typo
-#    and every later smoke/diagnostic ran on the wrong timeframe.
+#    ONE ARGUMENT, and that is the whole point: symbol, timeframe and
+#    the evidence window come from the campaign row, so nobody retypes
+#    what the campaign already declares. `--staging-root` is the only
+#    other flag it accepts. There is no `--symbol` and no `--period`;
+#    an earlier version of this line offered both, with a stray `#`
+#    before them that turned the copy-pasteable command into a bare
+#    `scripts/dev.py` -- which RESTARTS the API and the React shell and
+#    writes no binding at all.
+#
+#    THE SAMPLE ITSELF CARRIED THAT `#` until this commit, one line
+#    above the paragraph warning about it: the bogus flags were dropped
+#    and the stray `#` was left behind, so the trap outlived its own
+#    description. Note also what happens to the OTHER repair: restoring
+#    the `\` continuation and keeping the flags produces a command that
+#    LOOKS right and exits 2 with "unrecognized arguments", writing
+#    nothing and leaving the stale binding the command was run to
+#    replace. Fixing a broken command's SHAPE without running it makes
+#    it more dangerous, not less. It is one short line now, so there is
+#    no continuation left to mistype.
 #
 #    That writes `config/active-research.json` (per-machine, gitignored),
 #    validating the campaign against the database read-only and
@@ -325,6 +334,14 @@ any of the three below.
   --symbol EURUSD --period D1 \
   --stage walk-forward          # or sensitivity | monte-carlo | all (default)
 
+#    `approval` renders the APPROVED_FOR_DEMO expediente from the database.
+#    Same read-only discipline as `robustness`: --db and --candidate-id are
+#    required, --symbol/--period/--design-id refine the identity. It is the
+#    page migrations 025 and 026 exist to make possible -- the curve that
+#    spans in-sample AND out-of-sample, which was unbuildable while a
+#    candidate's own in-sample run was unattributable.
+./.venv/Scripts/python.exe -m rtb.reporting approval   --db research.db --candidate-id <public-candidate-id>   --symbol EURUSD --period D1
+
 #    `grid` renders one aggregate page from an OptimizationResult serialised
 #    with its own `to_json()`. This is the gap it closes: an optimization run
 #    outside the orchestrator leaves measured points and NO report, which is
@@ -355,7 +372,7 @@ any of the three below.
 ```
 
 Read "The production path (System A, end to end) — traps" below before
-driving 2 or 3 for real. The short version: kill every `C:\MT5\*`
+driving entry point 2 or 3 for real. The short version: kill every `C:\MT5\*`
 terminal first, and the evidence window you give `rtb.mcp` must be
 DISJOINT from the bound campaign's out-of-sample period.
 
@@ -367,7 +384,7 @@ DISJOINT from the bound campaign's out-of-sample period.
 | `registry` | Loads `config/terminals.yaml` into typed terminal entries. |
 | `permissions` | The `Capability` enum and `build_toolset()` — the single factory deciding what a terminal's `mode` may do. |
 | `tester` | Strategy Tester runner: compile, backtest, report parsing, process/launch guard, tick-data snapshots. `performance.py` adapts a parsed report into the operator metric table. |
-| `storage` | The SQLite store — schema + migrations 001-024, attestation ledger, rowid audit, repositories. `attempt_memory.py` is the strategy attempt memory: read-only and coverage-only, with a source-text scan over its executable code as the guard — one guard, not a structural guarantee, as its own docstring is careful to say. |
+| `storage` | The SQLite store — schema + migrations 001-026, attestation ledger, rowid audit, opening backfill, repositories. `attempt_memory.py` is the strategy attempt memory: read-only and coverage-only, with a source-text scan over its executable code as the guard — one guard, not a structural guarantee, as its own docstring is careful to say. |
 | `analytics` | Deterministic deal analytics, baselines, and position pairing. `performance.py` is the operator metric table (`PerformanceSummary`); it takes primitives, never models, so it never imports `rtb.tester`. `sharpe.py` adds the Sharpe family and the multiple-testing correction — the one place a search COUNT changes a number. |
 | `campaign` | State machine, campaign limits/usage, approval-gate freezing, manifests, and EVERY gate module — the three robustness gates AND `optimization_gate.py`. A gate lives here, never in the engine package it scores. |
 | `robustness` | The Monte Carlo engine and its shared config/input models. |
@@ -382,6 +399,9 @@ DISJOINT from the bound campaign's out-of-sample period.
 | `tracking` | MLflow experiment tracking (Phase 8c). |
 | `portfolio` | skfolio portfolio selection (Phase 8d). |
 | `reporting` | The operator report: the CLI metric block, the self-contained HTML page for one backtest, and the ONE aggregate page for a whole structure of backtests. Imports `rtb.tester` + `rtb.analytics`, so **`rtb.api` may never import it** — serve the written file instead. |
+| `approved` | The APPROVED_FOR_DEMO export bundle — the FIFTH composition root (entry point 5 above). Reads the database and a generation workspace, writes one directory an operator copies into a terminal. |
+| `identifiers.py` | The third leaf, and the one the date-first identifier rule lives in. `validate_identifier()` is applied at exactly three production surfaces; see "Naming anything: date first". Imports nothing from `rtb`, for the reason the other two leaves do not. |
+| `research_binding.py` | The fourth leaf. Reads and writes `config/active-research.json`, the per-machine record of which campaign the MCP server binds to. It imports nothing from `rtb`, which is what keeps `scripts/dev.py` from becoming a sixth composition root. |
 | `serialization.py` | Canonical-JSON leaf. It imports nothing from `rtb` — keep it that way; `rtb.api` may not load `rtb.tester`. |
 | `reports_root.py` | The second leaf, same rule. Owns WHERE reports live and the `<stage>-<date>-<time>.html` filename contract, shared by `rtb.reporting` (which writes them) and `rtb.api` (which serves them) — two packages that may not import each other. When each parsed that filename on its own they disagreed within a day. |
 
@@ -414,14 +434,21 @@ pytest
 ```
 
 `pyproject.toml` configures `testpaths = ["backend/tests"]` and
-`pythonpath = ["backend/src"]`, so this works from the repository root
+`pythonpath = ["backend/src", "backend"]`, so this works from the repository root
 with no extra flags. Tests marked `@pytest.mark.mt5live` or
 `@pytest.mark.real_terminal` require a real running MT5 terminal and are
 excluded by default via `addopts = "-m 'not mt5live and not real_terminal'"`.
 Prefer the pinned interpreter explicitly:
-`./.venv/Scripts/python.exe -m pytest --ignore=backend/tests/test_mcp_server.py -q`
-(the `--ignore` avoids a collection error when the optional `mcp` package
-is absent from a given environment). The frontend has its own suite:
+`./.venv/Scripts/python.exe -m pytest -q`.
+
+**DO NOT ADD `--ignore=backend/tests/test_mcp_server.py` BY REFLEX.**
+This line used to prescribe it, on the grounds that `mcp` was an
+optional package that might be absent. It is not optional: `mcp>=1.28.1`
+sits in `[project] dependencies`, so the venv this section tells you to
+build always has it, and the `--ignore` silently skipped a whole test
+module in the one environment where it would have run. Use it only if
+you are on an interpreter that genuinely lacks the package, and say so
+when you do. The frontend has its own suite:
 `cd frontend && npm test` (Vitest), kept separate from `pytest`.
 
 ### Linting: `ruff check` is the gate, `ruff format` is NOT
@@ -649,7 +676,9 @@ three-part write-once rule 021/022 established, rowid arm included.
   with no row yet, so writing one is an ordinary insert. What was
   actually needed is the DATA, and it survives — every tester run leaves
   its `report.htm` under `backend/var/tester_jobs/<job>/`.
-  `rtb.storage.opening_backfill.backfill_openings(conn, jobs_root)` is
+  `rtb.storage.opening_backfill.backfill_openings(conn, reports_root)`
+  is (the parameter is `reports_root`; a keyword call spelled
+  `jobs_root=` raises `TypeError`)
   the explicit entry point (never called from `db.connect()`, mirroring
   `rtb.storage.attestation` and `rtb.storage.rowid_audit`), with
   `dry_run=True` to look first — the table is write-once and there is no
@@ -1274,8 +1303,19 @@ information to design against.
 ### The trial count is what makes a good-looking result honest
 
 `family_memory.trial_count_for_deflation` (every parameter
-CONFIGURATION the family has evaluated, plus the run being assessed)
-feeds
+CONFIGURATION the family has evaluated, plus the run being assessed) is
+what an AUTHORING session reads — the MCP payload, where the design's
+own row is not drafted yet.
+
+THE REPORT PATH READS A DIFFERENT PROPERTY: `FamilyMemory.
+configuration_count`, the same sum WITHOUT the `+ 1`, because by report
+time that row exists and its breadth is already inside the sum. So a
+printed count and the MCP one differ by one on purpose. Finding that
+gap and reporting it as a bug is the mistake this paragraph exists to
+prevent — an earlier version named only the first and said it fed the
+report.
+
+Both reach
 `rtb.analytics.sharpe.deflated_sharpe_ratio(returns, trial_count=...)`.
 
 A best result is a MAXIMUM over a sample, and a maximum rises with the
@@ -1309,14 +1349,18 @@ annualized. Say both wherever you print one.
 the current run is short and the prior ones were long, and over-corrects
 on designs drafted and never measured. The largest effect used to point
 the other way — one optimization pass over a whole grid counted as a
-single trial — and that one is closed: the count now sums parameter
-CONFIGURATIONS, so a pass over 1400 cells arrives as 1400. A design that
-swept nothing still counts as 1, so a family that never optimized reads
-exactly as it did before.
+single trial — and counting configurations TRADED it for a new one
+rather than closing it. `rtb.analytics.sharpe` refuses the pure-win
+framing this paragraph used to adopt: `expected_maximum_sharpe()` models
+INDEPENDENT draws, and neighbouring cells of one grid re-measure the
+same price series under near-identical parameters, so a wide grid is
+worth far fewer than its cell count in independent looks. The bar now
+sits too HIGH for a wide grid where it used to sit too low.
 
-What remains on the flattering side: the run being assessed contributes
-1 even when it is itself a grid's selected point, because its own pass
-is not recorded yet when the report is written. Treat the output as an
+Still on the flattering side: the run being assessed contributes 1 even
+when it is itself a grid's selected point, because its own pass is not
+recorded yet when the report is written. A design that swept nothing
+counts as 1, so a family that never optimized reads as it always did. Treat the output as an
 indicator that the search cost something, never as a calibrated p-value,
 and never as a gate.
 

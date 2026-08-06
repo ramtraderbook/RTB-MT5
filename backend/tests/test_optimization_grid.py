@@ -11,7 +11,11 @@ from __future__ import annotations
 
 import pytest
 
-from rtb.optimization.config import OptimizationAxis, OptimizationConfig
+from rtb.optimization.config import (
+    MAX_GRID_POINTS,
+    OptimizationAxis,
+    OptimizationConfig,
+)
 from rtb.optimization.errors import OptimizationGridError
 from rtb.optimization.grid import generate_optimization_grid
 
@@ -48,6 +52,57 @@ class TestCeilingCheckedBeforeGeneration:
         )
         with pytest.raises(OptimizationGridError, match="max_grid_points"):
             generate_optimization_grid({"a": 10.0, "b": 10.0}, config)
+
+    def test_a_four_axis_grid_above_the_old_ceiling_actually_generates(self) -> None:
+        """The motivating case for raising `MAX_GRID_POINTS` to 2000,
+        pinned at the GENERATOR rather than only at the config.
+
+        A four-axis design at the default `n_steps = 2` is `5**4 = 625`
+        points. That was refused outright under the old ceiling of 100 —
+        the generator raises, it never truncates, so the operator got
+        zero measurements rather than a partial search. Nothing else in
+        the suite builds a grid above 100, so a regression that
+        re-tightened this check would keep every other test green while
+        silently restoring the refusal the raise exists to remove.
+
+        The count is asserted exactly, and 625 is a product of four odd
+        factors — which is also the shape that makes an even total like
+        1400 unreachable, whatever a design's per-axis value counts
+        suggest."""
+        config = OptimizationConfig(
+            axes=(
+                OptimizationAxis(name="a", step=1.0),
+                OptimizationAxis(name="b", step=1.0),
+                OptimizationAxis(name="c", step=1.0),
+                OptimizationAxis(name="d", step=1.0),
+            ),
+            max_grid_points=1000,
+        )
+        grid = generate_optimization_grid(
+            {"a": 10.0, "b": 20.0, "c": 30.0, "d": 40.0}, config
+        )
+        assert len(grid) == 625
+        # Every point is distinct: a cross product that silently collapsed
+        # duplicates would still satisfy a bare length check on a
+        # generator that had started truncating.
+        assert len({tuple(sorted(point.params.items())) for point in grid}) == 625
+
+    def test_the_ceiling_still_refuses_above_the_declared_budget(self) -> None:
+        """The raise did not relax the check, only the number it is
+        compared against. `7**4 = 2401` exceeds even the new
+        `MAX_GRID_POINTS`, so a config cannot declare a budget that
+        admits it."""
+        config = OptimizationConfig(
+            axes=tuple(
+                OptimizationAxis(name=name, step=1.0, n_steps=3)
+                for name in ("a", "b", "c", "d")
+            ),
+            max_grid_points=MAX_GRID_POINTS,
+        )
+        with pytest.raises(OptimizationGridError, match="max_grid_points"):
+            generate_optimization_grid(
+                {"a": 10.0, "b": 20.0, "c": 30.0, "d": 40.0}, config
+            )
 
     def test_at_ceiling_proceeds(self) -> None:
         config = OptimizationConfig(

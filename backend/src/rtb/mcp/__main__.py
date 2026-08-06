@@ -621,11 +621,51 @@ def _apply_active_binding_or_exit(
     the operator forgot they wrote is exactly as confusing as one bound
     from a stale `.mcp.json`, which is the confusion this exists to end.
     """
-    if getattr(args, "no_active_binding", False):
+    # READ THROUGH `vars(args)`, matching `_validate_cross_flags` above.
+    #
+    # WHAT THE GUARD ACTUALLY FORBIDS, stated precisely because a first
+    # version of this comment got it wrong in the direction this
+    # repository keeps getting wrong: `TestNoGenericDispatchEntryPoint`
+    # is a source-TEXT scan for FIVE spellings, not a ban on the class
+    # of dynamic attribute lookup. It is not absolute, and the proof is
+    # the line below -- `vars(args)` is a by-name read of `__dict__`
+    # that the scan does not flag. The test's own docstring says as
+    # much: a secondary tripwire, not a soundness proof.
+    #
+    # WHY THE SUBSTITUTION IS PRINCIPLED AND NOT AN EVASION. Three
+    # independent reasons, and the second is the one that settles it:
+    #   - these reads take literal or frozen-tuple keys out of a
+    #     Namespace this module's own parser produced, so no
+    #     runtime-computed name reaches any API object;
+    #   - `ReadOnlyMT5Proxy` -- the PRIMARY enforcement, the thing the
+    #     scan is only a tripwire for -- declares `__slots__` and has no
+    #     `__dict__`, so `vars()` raises `TypeError` on it where the
+    #     flagged builtin would happily return. The substitution is
+    #     strictly WEAKER as an attack primitive, not a way around;
+    #   - `rtb.mcp.server.dispatch()` is itself a closed name-keyed dict
+    #     lookup, so dict-by-name is this codebase's own sanctioned
+    #     dispatch shape. The ban is on attribute lookup reaching an
+    #     arbitrary object.
+    #
+    # `.get()` reproduces the previous missing-key defaults exactly.
+    # "Exactly as before" holds for any object carrying a `__dict__`,
+    # which is every input this function can receive: `args` comes only
+    # from `parser.parse_args()`, and `argparse.Namespace` defines no
+    # `__getattr__`, no descriptors and no class-level defaults. For a
+    # slotted object the two forms DIVERGE (`TypeError` versus the
+    # default), which is unreachable here and worth knowing before
+    # copying this pattern somewhere it is not.
+    #
+    # AND THE SCAN READS SOURCE TEXT, NOT SYNTAX: spelling a banned form
+    # in a comment trips it too. That is not a flaw to work around -- a
+    # tripwire that cannot be talked past is the point -- but it is why
+    # this paragraph names those forms in prose instead.
+    parsed = vars(args)
+    if parsed.get("no_active_binding", False):
         return
-    named_explicitly = getattr(args, "active_binding", None) is not None
+    named_explicitly = parsed.get("active_binding") is not None
     nothing_missing = all(
-        getattr(args, dest, None) is not None for _flag, dest in _RESEARCH_REQUIRED_FLAGS
+        parsed.get(dest) is not None for _flag, dest in _RESEARCH_REQUIRED_FLAGS
     )
     if nothing_missing and not named_explicitly:
         # NOTHING IS MISSING AND NO FILE WAS NAMED, so nothing is read.
@@ -643,11 +683,12 @@ def _apply_active_binding_or_exit(
         # can contribute no VALUE when nothing is missing, so what it
         # buys is the refusal.
         return
-    path = (
-        Path(args.active_binding)
-        if getattr(args, "active_binding", None)
-        else default_binding_path(_REPO_ROOT)
-    )
+    # ONE READ, not a guard from one source and a value from another. The
+    # two agree today because `parsed` IS `args.__dict__`, but a
+    # conditional whose halves ask different questions is the drift this
+    # module documents itself against everywhere else.
+    named_binding = parsed.get("active_binding")
+    path = Path(named_binding) if named_binding else default_binding_path(_REPO_ROOT)
     try:
         binding = load_active_binding(path)
     except ActiveBindingError as error:

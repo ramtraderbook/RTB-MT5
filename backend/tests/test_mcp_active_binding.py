@@ -251,6 +251,43 @@ class TestTheLauncherReadsItAtTheAssemblyPoint:
     both judges named it.
     """
 
+    def test_the_opt_out_flag_reads_no_file_at_all(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """`--no-active-binding` is the operator saying "ignore whatever
+        is on disk", and nothing exercised it.
+
+        The line that reads this flag was rewritten when the four
+        argparse reads moved off the dynamic-attribute-lookup builtin
+        that `TestNoGenericDispatchEntryPoint` forbids, so it was the one
+        line of that change with no test behind it.
+
+        A COMPLETE standing file is planted on purpose: the sibling test
+        below merges the whole campaign in from this same fixture, so the
+        assertion that nothing arrives can only pass if the early return
+        actually fired."""
+        from rtb.mcp import __main__ as mcp_main
+
+        binding = _write(tmp_path, _COMPLETE)
+        monkeypatch.setattr(mcp_main, "default_binding_path", lambda _root: binding)
+
+        parser = mcp_main._build_parser()
+        args = parser.parse_args(
+            [
+                "--terminal-id",
+                "research_01",
+                "--db",
+                "x",
+                "--registry",
+                "y",
+                "--no-active-binding",
+            ]
+        )
+        mcp_main._apply_active_binding_or_exit(parser, args)
+
+        assert args.campaign_id is None
+        assert args.from_date is None
+
     def test_a_research_server_starts_bound_entirely_from_the_file(
         self, tmp_path: Path, fake_mt5, monkeypatch: pytest.MonkeyPatch
     ) -> None:
