@@ -76,6 +76,8 @@ const COPY = {
   integrity_no_journal_body: "No se entregó el journal.",
   integrity_no_diagnostic_log: "Sin log diagnóstico",
   integrity_no_diagnostic_log_body: "No se entregó log diagnóstico.",
+  integrity_decisions_not_parsed: "Decisiones del log sin interpretar",
+  integrity_decisions_not_parsed_body: "El log llegó; sus decisiones no vinieron interpretadas.",
   integrity_flag_critical: "Crítico", integrity_flag_warning: "Advertencia",
   /* The integrity facts strip. Omitted from a first draft of this
    * fixture, and the last test in this file caught it immediately by
@@ -576,5 +578,33 @@ describe("the backtest page", () => {
     const text = document.querySelector(".wrap").textContent;
     expect(text).not.toMatch(/\?[a-z][a-z_]{3,}/);
     expect(text).not.toMatch(/\{[a-z_]+\}/);
+  });
+
+  // `reconciliation: null` has TWO causes -- no journal at all, and a
+  // journal whose decision records were never parsed -- and they used to
+  // share one message. A page that HAD a journal denied having one,
+  // while the rejected-order panel a few lines below was harvested from
+  // that same journal.
+  it("says the log is missing only when it really is", () => {
+    const base = payload();
+    render({
+      ...base,
+      integrity: { ...base.integrity, reconciliation: null, journal_available: false },
+    });
+    const text = document.querySelector(".wrap").textContent;
+    expect(text).toContain("Sin log diagnóstico");
+    expect(text).not.toContain("Decisiones del log sin interpretar");
+  });
+
+  it("blames the parse, not the log, when the journal did arrive", () => {
+    const base = payload();
+    render({
+      ...base,
+      integrity: { ...base.integrity, reconciliation: null, journal_available: true },
+    });
+    const text = document.querySelector(".wrap").textContent;
+    expect(text).toContain("Decisiones del log sin interpretar");
+    // The claim that would be FALSE on this page -- the journal is right there.
+    expect(text).not.toContain("Sin log diagnóstico");
   });
 });

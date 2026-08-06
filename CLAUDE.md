@@ -184,7 +184,17 @@ any of the three below.
 #    research-mode client (Claude Code) drives. --terminal-id/--db/--registry
 #    are required for BOTH modes. The other seven below are
 #    `_RESEARCH_REQUIRED_FLAGS`: REQUIRED for a `research` terminal and
-#    REFUSED for `audit_readonly`. Omitting any one of the seven exits 2.
+#    REFUSED for `audit_readonly`.
+#
+#    REQUIRED IS NOT THE SAME AS "PASSED ON THE COMMAND LINE", and this
+#    line used to say the seven were flags and that omitting one exits 2
+#    -- full stop, with the correction three paragraphs down where a
+#    reader who trusted the first statement never arrives. Measured
+#    against a checkout carrying `config/active-research.json`: omitting
+#    all seven exits 0, prints `[rtb.mcp] bound from <path>: campaign_id,
+#    symbol, ...` and serves. What exits 2 is a research terminal with
+#    neither a flag NOR a file entry for a value. Read the file
+#    paragraph below before concluding a launcher is misbehaving.
 ./.venv/Scripts/python.exe -m rtb.mcp --terminal-id research_01 --db research.db \
   --registry config/terminals.yaml --campaign-id <public-campaign-id> \
   --symbol EURUSD --period M15 --from-date <iso> --to-date <iso> \
@@ -203,7 +213,7 @@ any of the three below.
 #    Instead, keep `.mcp.json` campaign-agnostic (terminal, db, registry)
 #    and declare the rest once:
 #
-#      ./.venv/Scripts/python.exe scripts/dev.py #        --bind-campaign <public-campaign-id>
+#      ./.venv/Scripts/python.exe scripts/dev.py --bind-campaign <public-campaign-id>
 #
 #    ONE ARGUMENT, and that is the whole point: symbol, timeframe and
 #    the evidence window come from the campaign row, so nobody retypes
@@ -214,20 +224,57 @@ any of the three below.
 #    `scripts/dev.py` -- which RESTARTS the API and the React shell and
 #    writes no binding at all.
 #
+#    THE SAMPLE ITSELF CARRIED THAT `#` until this commit, one line
+#    above the paragraph warning about it: the bogus flags were dropped
+#    and the stray `#` was left behind, so the trap outlived its own
+#    description. Note also what happens to the OTHER repair: restoring
+#    the `\` continuation and keeping the flags produces a command that
+#    LOOKS right and exits 2 with "unrecognized arguments", writing
+#    nothing and leaving the stale binding the command was run to
+#    replace. Fixing a broken command's SHAPE without running it makes
+#    it more dangerous, not less. It is one short line now, so there is
+#    no continuation left to mistype.
+#
 #    That writes `config/active-research.json` (per-machine, gitignored),
 #    validating the campaign against the database read-only and
 #    defaulting the evidence window to the campaign's own TRAINING
-#    period -- disjoint from its out-of-sample by construction, so the
-#    startup check cannot refuse what it wrote. Then reconnect the MCP
+#    period -- CLAMPED, not copied: `to_date` is `min(train_end,
+#    oos_start - 1 day)`, so the startup check cannot refuse what it
+#    wrote. The clamp is load-bearing and this line used to say "disjoint
+#    by construction" instead, which is the claim `binding_for_campaign`'s
+#    own docstring records as a first version's error: the campaign
+#    window contract explicitly ALLOWS `train_end_utc == oos_start_utc`,
+#    and an unclamped `to_date` then landed on the FIRST out-of-sample
+#    day. Then reconnect the MCP
 #    (`/mcp`, or a new session). The server reads the file at process
 #    start, so a respawn picks up the new campaign with no file editing.
 #
-#    Nothing about the refusals moved: a research terminal with neither
-#    a flag nor a file entry still exits 2 naming what is missing, and
-#    `audit_readonly` still REFUSES every research-only flag from either
-#    source -- the merge runs BEFORE the mode check so the rule judges
-#    the resolved values. `--no-active-binding` ignores the file for an
-#    invocation that means to be self-contained.
+#    A research terminal with neither a flag nor a file entry still
+#    exits 2 naming what is missing. `--no-active-binding` ignores the
+#    file for an invocation that means to be self-contained.
+#
+#    THE MERGE IS SCOPED BY MODE, and this line said the opposite --
+#    that it "runs BEFORE the mode check so the rule judges the resolved
+#    values", which describes the RETIRED first version. `_bootstrap()`
+#    calls `_apply_active_binding_or_exit()` only `if cfg.mode is
+#    Mode.RESEARCH`, so an `audit_readonly` terminal never reads the
+#    file at all: a file-supplied value is IGNORED, never refused. The
+#    retired behaviour broke System B outright -- `POST /campaigns`
+#    writes that file on every campaign creation, so from the first
+#    campaign onward EVERY `audit_readonly` start exited 2 refusing seven
+#    flags the operator never passed. What IS still refused, and is the
+#    case the rule was written for, is an `audit_readonly` invocation
+#    that names a research-only flag EXPLICITLY.
+#
+#    A FLAG STILL BEATS THE FILE. `merge_into()` fills only fields the
+#    command line left as `None` ("THE COMMAND LINE WINS, always"), and
+#    `_apply_active_binding_or_exit()` returns without opening the file
+#    when nothing is missing. So a `.mcp.json` that still carries all
+#    seven -- the shape every one of them had before this change --
+#    makes the binding file decide NOTHING, and `--bind-campaign` a
+#    silent no-op across even a full reconnect. Keeping `.mcp.json`
+#    campaign-agnostic is what makes the file authoritative; it is not
+#    tidiness.
 
 # 3. System-A driver -- drives ONE minted candidate to a terminal outcome.
 #    --config is required on EVERY invocation, first drive or resume alike.
@@ -991,6 +1038,58 @@ their fixtures `camp-001`/`des-001`, and a refusal that fires on inputs
 already correct for their purpose is an outage, not a guard. The two MCP
 tools are the production authoring path under Model A, so they stand to
 `rtb.flow.*` exactly as `POST /campaigns` stands to the repository.
+
+**THE ROUTE NOW DOES A SECOND THING THE REPOSITORY DOES NOT, so "use
+the repository and apply `validate_identifier` yourself" is no longer
+equivalent.** `POST /campaigns` calls `_activate_or_log()`
+(`api/routes/campaigns.py`), which ATTEMPTS to write
+`config/active-research.json` for the campaign it just created and
+reports the outcome as `activated` in the response — the helper is
+`_or_log` because it catches its own failures rather than failing the
+request, so "created through the route" does not entail "activated".
+`CampaignRepository.create()` contains no reference to
+`rtb.research_binding` at all, so an in-process creation leaves the
+binding pointing wherever it already pointed. The next MCP server then
+comes up bound to the OLD campaign — the START succeeds, cleanly — and
+it is `register_strategy_design` and every design-keyed TOOL that then
+refuses the new campaign with `CampaignBindingError`.
+
+That refusal is correct and says exactly what happened; what it cannot
+say is that the campaign was created by a path which never activates.
+
+Keep the two failure modes apart, because a session that hits both will
+blame the wrong one. THE BINDING FILE decides which campaign the next
+server start uses; THE OPEN SESSION decides whether a new start happens
+at all. Measured, one session, two campaigns created via the repository:
+both were refused, and neither refusal was fixed by writing the binding
+-- the file was correct for the second one (hand-written, and the
+launcher was verified to accept it standalone) and the refusal persisted
+anyway, because the client was still serving the argument vector it
+cached when the session opened. The activation gap costs you a WRONG
+campaign; the open session costs you ANY campaign change. Fixing only
+the first and expecting the session to follow is the trap.
+
+If you create a campaign in process, bind it explicitly and do NOT
+hand-write the JSON:
+
+```bash
+./.venv/Scripts/python.exe scripts/dev.py --bind-campaign <public-campaign-id>
+```
+
+Only the id. `--symbol`/`--period` do not exist on that script and an
+invocation naming them exits 2 without writing, which leaves the stale
+binding intact — see entry 2 above.
+
+That shares the binding rule rather than copying it, validates the
+campaign against the database read-only, and derives the evidence window
+from the campaign's own TRAINING period with `to_date` CLAMPED to
+`min(train_end, oos_start - 1 day)` -- see entry 2 above for why the
+clamp rather than a copy. Then reconnect the MCP (`/mcp`, or a new
+session; see entry 2 for why an open session cannot be rebound).
+
+Better still, follow the ordering the workflow section states: create
+the campaign FIRST, then open the agent session. A session that outlives
+the campaign switch is the case with no in-session remedy.
 
 Two orderings inside those handlers are load-bearing and pinned. A
 MISSING argument still outranks the shape check, so a call that is both

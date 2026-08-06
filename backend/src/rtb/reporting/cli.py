@@ -410,10 +410,24 @@ def _integrity_lines(integrity, trade_count: int) -> list[str]:
             lines.extend(_wrap(_label("cli_window_observed"), indent=6))
 
     if integrity.reconciliation is None:
-        lines.append(
-            f"  [·] {_label('integrity_no_diagnostic_log')}: "
-            f"{_label('cli_reconciliation_unavailable')}"
+        # WHICH input was missing, not merely THAT the cotejo could not
+        # run. `reconciliation` is None whenever no parsed `signal_evals`
+        # arrived, and that is a different fact from "no journal
+        # arrived" -- both used to print "sin log diagnóstico", so a
+        # report that HAD a journal (and printed its rejected-order
+        # appendix a few lines below, harvested from it) denied having
+        # one. `journal_available` is the field that tells them apart.
+        unavailable_label = (
+            "cli_reconciliation_unparsed"
+            if integrity.journal_available
+            else "cli_reconciliation_unavailable"
         )
+        headline_label = (
+            "integrity_decisions_not_parsed"
+            if integrity.journal_available
+            else "integrity_no_diagnostic_log"
+        )
+        lines.append(f"  [·] {_label(headline_label)}: {_label(unavailable_label)}")
     elif not integrity.reconciliation.reconciled:
         lines.append(
             "  [!] "
