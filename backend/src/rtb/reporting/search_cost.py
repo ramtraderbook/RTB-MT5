@@ -98,16 +98,16 @@ verdict still says what is true -- the observed Sharpe is above the bar
 
 
 class SearchCostVerdict(StrEnum):
-    """What the block concludes, in the four states it can reach.
+    """What the block concludes, in the five states it can reach.
 
-    FOUR, not two, and the extra pair is the whole reason this is an
-    enum rather than a boolean. `UNMEASURABLE` and `UNCHARGED` are both
-    "no deflated figure" and they are completely different findings: one
-    says the return series cannot support the statistic, the other says
-    the statistic is fine and nobody told us how many times we looked.
-    Collapsing them would render a page that quietly stops mentioning
-    the search whenever the caller forgot to supply the count -- the
-    exact silence this module exists to break.
+    FIVE, and THREE of them produce no deflated figure -- which is the
+    whole reason this is an enum rather than a boolean. `UNMEASURABLE`
+    says the return series cannot support the statistic. `UNCHARGED`
+    says the statistic is fine and nobody told us how many times we
+    looked. `IMPOSSIBLE_COUNT` says somebody told us and the number
+    cannot be true. Each sends a reader somewhere different, and every
+    collapse of them that has been tried here produced a page that said
+    "unknown" about something that was known and wrong.
     """
 
     UNMEASURABLE = "unmeasurable"
@@ -125,11 +125,17 @@ class SearchCostVerdict(StrEnum):
     itself one draw, so the smallest honest count is 1.
 
     A SEPARATE STATE FROM `UNCHARGED`, and the separation is the whole
-    reason it exists. Both produce no deflated figure, so a first version
-    collapsed them -- and then the page told an operator "nobody informed
-    how many prior attempts there were" when the caller had informed,
-    with a number that is a bug. Saying "unknown" about a wrong answer
-    hides the wrong answer."""
+    reason it exists. Both produce no deflated figure, so collapsing them
+    makes the page say "nobody informed how many prior attempts there
+    were" when the caller DID inform, with a number that cannot be true
+    -- saying "unknown" about a wrong answer hides the wrong answer.
+
+    A CALLER-BUG DETECTOR, not a record of something that reached an
+    operator. No production path can supply it: the only supplier is
+    `rtb.orchestrator.driver._search_trial_count`, which returns `None`
+    when the design or its fingerprint is absent and otherwise a sum of
+    per-attempt breadths each floored at 1. It exists for the in-process
+    caller and for the day that stops being true."""
 
     CLEARS = "clears"
     """The observed Sharpe exceeds what a search of this size would be
@@ -287,11 +293,11 @@ def search_cost_of_net_results(
     report is built from it; recomputing a gross variant here would put
     two different edges on one page under one heading.
 
-    A `trial_count` below 1 is passed through to
-    `rtb.analytics.sharpe`, which refuses to deflate against an empty
-    search and yields `UNCHARGED` -- deliberately not clamped to 1 here,
-    because a caller supplying 0 has a bug this module should surface
-    rather than paper over."""
+    A `trial_count` below 1 yields `IMPOSSIBLE_COUNT`, never `UNCHARGED`
+    and never a clamp to 1. `rtb.analytics.sharpe` refuses to deflate
+    against an empty search, so no figure is produced either way; what
+    the separate verdict adds is that the page can say the number it was
+    given cannot be true instead of saying nobody gave one."""
     if trial_count is None:
         assessment = deflated_sharpe_ratio(results, trial_count=0)
         return _from_assessment(assessment, trial_count=None)

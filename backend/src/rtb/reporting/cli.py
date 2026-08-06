@@ -612,10 +612,13 @@ def _search_cost_lines(report: SearchCostReport) -> list[str]:
     the trial count is absent would make "we never counted" and "we
     counted, it was fine" look identical.
 
-    FOUR states, and the two that produce no deflated figure are kept
+    FIVE states, and the THREE that produce no deflated figure are kept
     apart. `UNMEASURABLE` says the return series cannot support a
     Sharpe; `UNCHARGED` says the Sharpe is fine and nobody supplied a
-    search context. They send a reader to opposite places.
+    search context; `IMPOSSIBLE_COUNT` says somebody supplied one below
+    1, which cannot describe a search containing this run. Each sends a
+    reader somewhere different. All three take `[!]`: none is a finding
+    against the strategy, and none has earned an affirmative mark.
 
     `[ok]` is reserved for a CLEARS that also reaches
     `CONVENTIONAL_CONFIDENCE`. That is stricter than the verdict, and
@@ -635,6 +638,11 @@ def _search_cost_lines(report: SearchCostReport) -> list[str]:
         (_label("sc_sharpe"), _number(report.sharpe_per_trade, 3)),
         (_label("sc_undeflated"), _percent(_as_percent(report.undeflated_confidence), 1)),
     ]
+    if report.verdict is SearchCostVerdict.IMPOSSIBLE_COUNT:
+        # THE OFFENDING VALUE IS SHOWN, not withheld. This state exists to
+        # say the count cannot be true; withholding it would say half of
+        # that and leave the reader unable to see what to correct.
+        pairs.append((_label("sc_trials"), _number(report.trial_count, 0)))
     if report.charged:
         pairs.extend(
             [

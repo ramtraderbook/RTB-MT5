@@ -421,9 +421,16 @@ _RESEARCH_ONLY_FLAGS: tuple[tuple[str, str], ...] = _RESEARCH_REQUIRED_FLAGS + (
 def _parsed_flag_values(args: argparse.Namespace) -> Mapping[str, object]:
     """Every research-relevant CLI value, read ONE FLAG AT A TIME.
 
-    THE ONLY PLACE THIS PACKAGE READS A PARSED FLAG, and it does so with
-    nine hand-written attribute reads rather than any lookup by a name
-    computed at runtime. `TestNoGenericDispatchEntryPoint` bans that
+    THE ONLY PLACE THIS PACKAGE READS A PARSED FLAG BY A NAME HELD IN A
+    VARIABLE. Not the only place it reads one at all -- roughly twenty
+    direct `args.<dest>` reads live in the composition root below, and
+    those are fine: a literal attribute name is the explicit access the
+    guard exists to require. What this accessor removes is the indirect
+    form, and a first version of this sentence overclaimed it as the
+    single reader, which would have told an author registering a new
+    flag here that every consumer was covered.
+
+    Eleven hand-written attribute reads, one per flag. `TestNoGenericDispatchEntryPoint` bans that
     class of construct under `rtb.mcp` so no tool can ever be reached by
     name instead of through an explicit handler, and two earlier
     spellings here -- the dynamic-lookup builtin, then the instance
@@ -661,17 +668,27 @@ def _apply_active_binding_or_exit(
     the operator forgot they wrote is exactly as confusing as one bound
     from a stale `.mcp.json`, which is the confusion this exists to end.
     """
-    # READS THROUGH `_parsed_flag_values()`, the one accessor in this
-    # package that touches a parsed flag, and it does so with a
-    # hand-written attribute read per flag.
+    # READS THROUGH `_parsed_flag_values()`, the one accessor that
+    # resolves a flag by a name held in a variable. Direct `args.<dest>`
+    # reads elsewhere are untouched and unproblematic: a literal name is
+    # the explicit access the guard requires.
     #
     # THE HISTORY IS THE POINT. This function first used the
     # dynamic-lookup builtin the guard names, which turned the guard
     # red. It was then rewritten to the instance dictionary, which is
     # the same class of construct in a spelling the guard's regex list
     # did not carry -- green build, unchanged hazard. Neither is here
-    # now, and the guard was extended to name that second spelling so
-    # the next author cannot repeat the step.
+    # now, and the guard was extended to name that second spelling.
+    #
+    # THE THIRD STEP IS ALREADY TAKEN, one module up. `merge_into()` in
+    # `rtb.research_binding` -- called from this very function -- runs
+    # the flagged builtin and its writing twin over names iterated out
+    # of `_FIELDS`. That is the WRITE half of what happens here, in the
+    # shape the READ half just shed, and the scan never sees it because
+    # the scan reads one directory. So the honest claim is NOT "no
+    # computed-name access on this code path": it is "none inside the
+    # scanned package", which describes where a tripwire looks rather
+    # than where the construct lives. Recorded as a follow-up.
     #
     # WHAT THE GUARD IS AND IS NOT. A source-TEXT scan, and its own
     # docstring calls it a secondary tripwire rather than a soundness

@@ -195,7 +195,7 @@ class TestTheFieldSetTracksTheFlagSet:
         assert set(_FIELDS) == {dest for _flag, dest in _RESEARCH_REQUIRED_FLAGS}
 
     def test_the_accessor_covers_every_flag_it_is_indexed_by(self) -> None:
-        """`_parsed_flag_values()` is nine hand-written attribute reads,
+        """`_parsed_flag_values()` is eleven hand-written attribute reads,
         and its callers index it by the `dest` names the flag tuples
         declare. Hand-written means a flag added to a tuple and forgotten
         in the accessor raises `KeyError` at the worst moment, so the two

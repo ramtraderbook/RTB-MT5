@@ -685,9 +685,11 @@ COPY: dict[str, object] = {
         "Con estos ejes harían falta {panels} paneles y el máximo legible es "
         "{maximum}. Más allá de eso los paneles quedan tan chicos que dicen menos "
         "que la tabla de abajo. Se declara la ausencia en lugar de dibujar una parte "
-        "y presentarla como el todo. NINGUNA MEDICIÓN SE PERDIÓ: cada punto de la "
-        "grilla está completo en la tabla, con su score y sus métricas. Lo único "
-        "que falta es el dibujo, y un diseño de menos ejes sí lo produce."
+        "y presentarla como el todo. NINGÚN PUNTO SE PERDIÓ: la tabla de abajo los "
+        "lista todos con su score. Cuántas métricas trae cada uno depende de quién "
+        "generó la grilla — una corrida del pipeline las conserva, una reconstruida "
+        "desde un resultado serializado no — y eso se ve en la tabla misma. Lo que "
+        "falta acá es el dibujo, y un diseño de menos ejes sí lo produce."
     ),
     # {count}
     "grid_surface_unplaced": (
@@ -791,7 +793,9 @@ COPY: dict[str, object] = {
         "Se midió el Sharpe, pero quien pidió el reporte informó menos de un intento "
         "sobre esta familia. La corrida que se está evaluando ya es un intento, así que "
         "el mínimo honesto es uno: un número menor es un defecto de quien llama, no una "
-        "búsqueda sin contabilizar. No se descuenta nada hasta que se corrija."
+        "búsqueda sin contabilizar. El valor recibido se muestra arriba a propósito: "
+        "decir sólo que no es posible, sin decir cuál era, esconde la mitad del "
+        "problema. No se descuenta nada hasta que se corrija."
     ),
     "sc_clears_headline": "El resultado supera la barra de selección",
     "sc_clears_body": (

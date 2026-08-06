@@ -78,10 +78,16 @@ _FORBIDDEN_DISPATCH_PATTERNS = [
     #
     # EXTENDING IT DOES NOT MAKE IT A SOUNDNESS PROOF, and the note in
     # the test below still governs: this is a text scan over a package
-    # whose real enforcement is `ReadOnlyMT5Proxy`'s allowlist. What the
-    # extension buys is that the CHEAP synonym no longer works, so an
-    # author who wants dynamic dispatch has to do something visibly
-    # deliberate instead of something that merely passes.
+    # whose real enforcement is `ReadOnlyMT5Proxy`'s allowlist.
+    #
+    # SYNONYMS THAT SURVIVE, named rather than implied, because a first
+    # version of this comment said the cheap ones were gone: argparse's
+    # own kwargs accessor is a drop-in for the spelling banned just
+    # above and matches none of these patterns, and `inspect.getmembers`
+    # is a second. The extension raises the price of the next step; it
+    # does not remove it. Nor does it reach one directory up, where
+    # `rtb.research_binding.merge_into` runs the same construct on the
+    # same namespace this package hands it.
     re.compile(r"\bvars\("),
     re.compile(r"\.__dict__\b"),
     re.compile(r"getattr_static"),
@@ -332,11 +338,14 @@ class TestNoGenericDispatchEntryPoint:
                     offending.append(f"{py_file}: matches {pattern.pattern!r}")
 
         assert not offending, (
-            "the rtb.mcp package must never contain a generic dynamic-"
-            "attribute-lookup passthrough (getattr(...), "
-            "operator.attrgetter, attrgetter(...), or "
-            ".__getattribute__(...)); every tool must dispatch through "
-            "an explicit, hand-written handler.\n" + "\n".join(offending)
+            "the rtb.mcp package must never resolve an attribute by a name "
+            "held in a variable. The pattern that matched is printed beside "
+            "each offending file; the list covers the call form, the aliased "
+            "builtin without its parens, the attribute-getter helpers, the "
+            "instance-dictionary view and the static-lookup helper. Every "
+            "tool must dispatch through an explicit, hand-written handler; "
+            "read a parsed CLI flag through `_parsed_flag_values()` "
+            "instead.\n" + "\n".join(offending)
         )
 
 
