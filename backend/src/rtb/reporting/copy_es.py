@@ -685,7 +685,9 @@ COPY: dict[str, object] = {
         "Con estos ejes harían falta {panels} paneles y el máximo legible es "
         "{maximum}. Más allá de eso los paneles quedan tan chicos que dicen menos "
         "que la tabla de abajo. Se declara la ausencia en lugar de dibujar una parte "
-        "y presentarla como el todo."
+        "y presentarla como el todo. NINGUNA MEDICIÓN SE PERDIÓ: cada punto de la "
+        "grilla está completo en la tabla, con su score y sus métricas. Lo único "
+        "que falta es el dibujo, y un diseño de menos ejes sí lo produce."
     ),
     # {count}
     "grid_surface_unplaced": (
@@ -783,6 +785,14 @@ COPY: dict[str, object] = {
     "sc_flag_below": "El azar ya explica este resultado",
     "sc_flag_uncharged": "Búsqueda sin contabilizar",
     "sc_flag_unmeasurable": "Sharpe no medible",
+    "sc_flag_impossible_count": "Conteo de intentos inválido",
+    "sc_impossible_count_headline": "El conteo de intentos recibido no es posible",
+    "sc_impossible_count_body": (
+        "Se midió el Sharpe, pero quien pidió el reporte informó menos de un intento "
+        "sobre esta familia. La corrida que se está evaluando ya es un intento, así que "
+        "el mínimo honesto es uno: un número menor es un defecto de quien llama, no una "
+        "búsqueda sin contabilizar. No se descuenta nada hasta que se corrija."
+    ),
     "sc_clears_headline": "El resultado supera la barra de selección",
     "sc_clears_body": (
         "El Sharpe observado queda por encima del que una búsqueda sin ventaja alguna "

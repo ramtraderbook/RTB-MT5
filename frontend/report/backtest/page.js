@@ -678,7 +678,13 @@
       clears: ["good", "g"],
       below: ["", ""],
       uncharged: ["warn", "w"],
-      unmeasurable: ["warn", "w"]
+      unmeasurable: ["warn", "w"],
+      /* A caller-supplied count below one. Amber like the other two
+       * no-figure states: all three are findings about the EVIDENCE
+       * rather than about the strategy. It is kept apart from
+       * `uncharged` because the copy differs -- "nobody said" and "what
+       * was said cannot be true" send a reader to different places. */
+      impossible_count: ["warn", "w"]
     };
     var V = TIERS[S.verdict] || TIERS.below;
     /* THE GREEN TIER REQUIRES THE CONVENTIONAL THRESHOLD, not merely

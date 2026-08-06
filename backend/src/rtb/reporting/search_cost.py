@@ -64,6 +64,7 @@ this package cannot know. Every label here says `por operación`.
 
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -117,6 +118,18 @@ class SearchCostVerdict(StrEnum):
     """A Sharpe was computed and NO trial count was supplied, so the
     search cost is unknown. The single-look confidence is shown; the
     deflated one cannot be."""
+
+    IMPOSSIBLE_COUNT = "impossible_count"
+    """A Sharpe was computed and the caller supplied a trial count BELOW
+    ONE, which cannot describe a real search: the run being assessed is
+    itself one draw, so the smallest honest count is 1.
+
+    A SEPARATE STATE FROM `UNCHARGED`, and the separation is the whole
+    reason it exists. Both produce no deflated figure, so a first version
+    collapsed them -- and then the page told an operator "nobody informed
+    how many prior attempts there were" when the caller had informed,
+    with a number that is a bug. Saying "unknown" about a wrong answer
+    hides the wrong answer."""
 
     CLEARS = "clears"
     """The observed Sharpe exceeds what a search of this size would be
@@ -282,9 +295,16 @@ def search_cost_of_net_results(
     if trial_count is None:
         assessment = deflated_sharpe_ratio(results, trial_count=0)
         return _from_assessment(assessment, trial_count=None)
-    return _from_assessment(
+    report = _from_assessment(
         deflated_sharpe_ratio(results, trial_count=trial_count), trial_count=trial_count
     )
+    if trial_count < 1 and report.verdict is SearchCostVerdict.UNCHARGED:
+        # SUPPLIED BUT IMPOSSIBLE, told apart from never supplied. Only
+        # reachable when the Sharpe itself was measurable -- a degenerate
+        # series still reports UNMEASURABLE, because the missing thing is
+        # then the measurement rather than the search context.
+        return dataclasses.replace(report, verdict=SearchCostVerdict.IMPOSSIBLE_COUNT)
+    return report
 
 
 def search_cost_of(

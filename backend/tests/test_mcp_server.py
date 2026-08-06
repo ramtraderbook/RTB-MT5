@@ -69,6 +69,27 @@ _FORBIDDEN_DISPATCH_PATTERNS = [
     re.compile(r"operator\.attrgetter"),
     re.compile(r"\battrgetter\("),
     re.compile(r"\.__getattribute__\("),
+    # ADDED AFTER THE LIST WAS SHOWN TO BE STEPPABLE. A fix for the
+    # second pattern replaced the banned builtin with `vars(args)` --
+    # the same class of construct (look an attribute up by a name held
+    # in a variable) in a spelling this list did not carry. The build
+    # went green and the hazard did not move. Two blind reviewers raised
+    # it independently, so the spellings they enumerated are named here.
+    #
+    # EXTENDING IT DOES NOT MAKE IT A SOUNDNESS PROOF, and the note in
+    # the test below still governs: this is a text scan over a package
+    # whose real enforcement is `ReadOnlyMT5Proxy`'s allowlist. What the
+    # extension buys is that the CHEAP synonym no longer works, so an
+    # author who wants dynamic dispatch has to do something visibly
+    # deliberate instead of something that merely passes.
+    re.compile(r"\bvars\("),
+    re.compile(r"\.__dict__\b"),
+    re.compile(r"getattr_static"),
+    re.compile(r"\bmethodcaller\("),
+    # `getattr` referenced WITHOUT its call parens: aliasing it
+    # (`_g = getattr`) or handing it to `map`/`partial` steps past every
+    # pattern above, each of which requires the paren.
+    re.compile(r"\bgetattr\b(?!\()"),
 ]
 
 

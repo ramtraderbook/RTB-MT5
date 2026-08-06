@@ -1715,6 +1715,21 @@ own panel is checked separately (`drawdown_verdict`), because that page
 does not use the tally and disagreed with the gate on the p90 boundary
 after the first correction.
 
+**`emit_approval()` is the third sidecar writer**, and this section
+listed only two. It renders the APPROVED_FOR_DEMO expediente from the
+database (`python -m rtb.reporting approval`, entry point 4) and writes
+its sidecar from the out-of-sample summary — the run that decided the
+approval. `approved-for-demo` is a member of `PIPELINE_STAGES`.
+
+**And the index now carries a PROVENANCE badge per run.**
+`rtb.reports_root` classifies every report as `PROVENANCE_PIPELINE` or
+`PROVENANCE_EXPLORATORY` (`classify_report()`, `read_report_provenance()`)
+so a gated measurement is distinguishable at a glance from a hand-driven
+one. The motivating measurement is recorded in that module: sixty-six
+reports on one candidate, exactly one of them a pipeline stage. Quote the
+badge when you relay an index — "hay 66 reportes" and "hay 1 medición
+del pipeline" are different statements about the same directory.
+
 **No metric sidecar is written for these three**, so their index rows
 show dashes in the metric columns. Note the boundary precisely, because
 the neighbouring case goes the OTHER way: an optimization grid DOES write

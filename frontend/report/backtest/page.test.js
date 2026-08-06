@@ -172,6 +172,9 @@ const COPY = {
   sc_deflated: "Descontando la búsqueda", sc_deflated_sub: "cobrada",
   sc_flag_clears: "Supera el azar", sc_flag_below: "El azar lo explica",
   sc_flag_uncharged: "Búsqueda sin contabilizar", sc_flag_unmeasurable: "Sharpe no medible",
+  sc_flag_impossible_count: "Conteo inválido",
+  sc_impossible_count_headline: "El conteo recibido no es posible",
+  sc_impossible_count_body: "cuerpo impossible",
   sc_clears_headline: "Supera la barra", sc_clears_body: "cuerpo clears",
   sc_below_headline: "El azar ya lo explica", sc_below_body: "cuerpo below",
   sc_uncharged_headline: "No sabemos cuántas veces miramos", sc_uncharged_body: "cuerpo uncharged",
@@ -405,6 +408,24 @@ describe("the search-cost panel", () => {
     expect(facts).toContain("Sharpe por operación");
     expect(facts).not.toContain("Barra de selección");
     expect(document.getElementById("sc-caveat").textContent).toBe("");
+  });
+
+  it("separates an impossible count from an uncounted search", () => {
+    /* Both produce no deflated figure. Collapsing them told the operator
+     * "nobody said how many attempts there were" when the caller HAD
+     * said, with a number that is a bug. */
+    render(
+      payload({
+        search_cost: searchCost({
+          verdict: "impossible_count", trial_count: 0, charged: false,
+          selection_bar: null, deflated_confidence: null, approximate: false,
+        }),
+      })
+    );
+    expect(document.getElementById("sc-headline").textContent).toBe(
+      "El conteo recibido no es posible"
+    );
+    expect(document.getElementById("sc-verdict").className).toBe("verdict warn");
   });
 
   it("separates an unmeasurable series from an uncounted search", () => {

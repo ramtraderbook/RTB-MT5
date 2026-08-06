@@ -98,14 +98,40 @@ class TestTheFourStates:
 
 
 class TestZeroIsNotNone:
-    def test_a_zero_trial_count_is_surfaced_not_clamped(self) -> None:
+    def test_a_zero_trial_count_gets_its_own_verdict(self) -> None:
         """A caller supplying 0 has a bug -- there is no search of size
-        zero containing the run being assessed. It yields `UNCHARGED`
-        rather than being silently promoted to 1, which would invent a
-        selection bar."""
+        zero containing the run being assessed, which is itself one draw.
+
+        NOT `UNCHARGED`, and that distinction is the point. Both states
+        produce no deflated figure, so a first version collapsed them --
+        and the page then told the operator "nobody informed how many
+        prior attempts there were" when the caller HAD informed, with a
+        number that cannot be true. Saying "unknown" about a wrong answer
+        hides the wrong answer. It is still never promoted to 1, which
+        would invent a selection bar out of a defect."""
         report = search_cost_of_net_results(WINNING, trial_count=0)
-        assert report.verdict is SearchCostVerdict.UNCHARGED
+        assert report.verdict is SearchCostVerdict.IMPOSSIBLE_COUNT
         assert report.trial_count == 0
+        assert report.charged is False
+        # A NEGATIVE count lands in the same state, and an absent one
+        # does not: the three are told apart, not merged.
+        assert (
+            search_cost_of_net_results(WINNING, trial_count=-3).verdict
+            is SearchCostVerdict.IMPOSSIBLE_COUNT
+        )
+        assert (
+            search_cost_of_net_results(WINNING, trial_count=None).verdict
+            is SearchCostVerdict.UNCHARGED
+        )
+
+    def test_a_degenerate_series_still_reports_the_missing_measurement(self) -> None:
+        """Ordering survives the new state: with BOTH a broken series and
+        an impossible count, the missing MEASUREMENT is what the reader
+        is sent to fix."""
+        assert (
+            search_cost_of_net_results([2.0, 2.0], trial_count=0).verdict
+            is SearchCostVerdict.UNMEASURABLE
+        )
 
 
 class TestTheApproximationCaveatTravels:

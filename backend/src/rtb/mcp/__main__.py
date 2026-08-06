@@ -299,9 +299,10 @@ import logging
 import sqlite3
 import stat
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, date, datetime
 from pathlib import Path
+from types import MappingProxyType
 
 import anyio
 import yaml
@@ -415,6 +416,44 @@ _RESEARCH_ONLY_FLAGS: tuple[tuple[str, str], ...] = _RESEARCH_REQUIRED_FLAGS + (
     ("--workspace-root", "workspace_root"),
     ("--kernel-root", "kernel_root"),
 )
+
+
+def _parsed_flag_values(args: argparse.Namespace) -> Mapping[str, object]:
+    """Every research-relevant CLI value, read ONE FLAG AT A TIME.
+
+    THE ONLY PLACE THIS PACKAGE READS A PARSED FLAG, and it does so with
+    nine hand-written attribute reads rather than any lookup by a name
+    computed at runtime. `TestNoGenericDispatchEntryPoint` bans that
+    class of construct under `rtb.mcp` so no tool can ever be reached by
+    name instead of through an explicit handler, and two earlier
+    spellings here -- the dynamic-lookup builtin, then the instance
+    dictionary -- each
+    satisfied one version of the ban while leaving the class of
+    construct in the package.
+
+    A dict of VALUES, deliberately never a dict of callables: a
+    name-keyed table of functions inside the package that bans dispatch
+    would be the same hazard wearing a different hat. Callers index this
+    by the `dest` names the flag tuples already declare, and
+    `test_mcp_active_binding.py` pins those keys against
+    `_RESEARCH_ONLY_FLAGS` so a flag added there and forgotten here
+    fails the build rather than reading as absent.
+    """
+    return MappingProxyType(
+        {
+            "campaign_id": args.campaign_id,
+            "symbol": args.symbol,
+            "period": args.period,
+            "from_date": args.from_date,
+            "to_date": args.to_date,
+            "min_trades": args.min_trades,
+            "staging_root": args.staging_root,
+            "workspace_root": args.workspace_root,
+            "kernel_root": args.kernel_root,
+            "active_binding": args.active_binding,
+            "no_active_binding": args.no_active_binding,
+        }
+    )
 
 
 def _now_utc_iso() -> str:
@@ -579,17 +618,18 @@ def _validate_cross_flags(
     ignored flag would let an operator believe an audit terminal can
     verify designs.
 
-    Looks up each flag's value via `vars(args)[dest]` rather than the
+    Looks up each flag's value via `_parsed_flag_values(args)[dest]`
+    rather than the
     single-attribute dynamic-lookup builtin -- `rtb.mcp`'s own standing
     structural scan (`backend/tests/test_mcp_server.py::
     TestNoGenericDispatchEntryPoint`) refuses that builtin call anywhere
     in this package, on the principle that every tool must dispatch
     through an explicit, hand-written handler, never a generic dynamic-
-    attribute-lookup facility; `vars()` reads the SAME
-    `argparse.Namespace.__dict__` this module already owns, over a
+    attribute-lookup facility; the accessor reads the SAME
+    parsed `argparse.Namespace` this module already owns, over a
     fixed, non-MT5-related set of CLI dest names, not an
     externally-influenced lookup."""
-    values = vars(args)
+    values = _parsed_flag_values(args)
     if mode is Mode.RESEARCH:
         missing = [flag for flag, dest in _RESEARCH_REQUIRED_FLAGS if values[dest] is None]
         if missing:
@@ -621,51 +661,30 @@ def _apply_active_binding_or_exit(
     the operator forgot they wrote is exactly as confusing as one bound
     from a stale `.mcp.json`, which is the confusion this exists to end.
     """
-    # READ THROUGH `vars(args)`, matching `_validate_cross_flags` above.
+    # READS THROUGH `_parsed_flag_values()`, the one accessor in this
+    # package that touches a parsed flag, and it does so with a
+    # hand-written attribute read per flag.
     #
-    # WHAT THE GUARD ACTUALLY FORBIDS, stated precisely because a first
-    # version of this comment got it wrong in the direction this
-    # repository keeps getting wrong: `TestNoGenericDispatchEntryPoint`
-    # is a source-TEXT scan for FIVE spellings, not a ban on the class
-    # of dynamic attribute lookup. It is not absolute, and the proof is
-    # the line below -- `vars(args)` is a by-name read of `__dict__`
-    # that the scan does not flag. The test's own docstring says as
-    # much: a secondary tripwire, not a soundness proof.
+    # THE HISTORY IS THE POINT. This function first used the
+    # dynamic-lookup builtin the guard names, which turned the guard
+    # red. It was then rewritten to the instance dictionary, which is
+    # the same class of construct in a spelling the guard's regex list
+    # did not carry -- green build, unchanged hazard. Neither is here
+    # now, and the guard was extended to name that second spelling so
+    # the next author cannot repeat the step.
     #
-    # WHY THE SUBSTITUTION IS PRINCIPLED AND NOT AN EVASION. Three
-    # independent reasons, and the second is the one that settles it:
-    #   - these reads take literal or frozen-tuple keys out of a
-    #     Namespace this module's own parser produced, so no
-    #     runtime-computed name reaches any API object;
-    #   - `ReadOnlyMT5Proxy` -- the PRIMARY enforcement, the thing the
-    #     scan is only a tripwire for -- declares `__slots__` and has no
-    #     `__dict__`, so `vars()` raises `TypeError` on it where the
-    #     flagged builtin would happily return. The substitution is
-    #     strictly WEAKER as an attack primitive, not a way around;
-    #   - `rtb.mcp.server.dispatch()` is itself a closed name-keyed dict
-    #     lookup, so dict-by-name is this codebase's own sanctioned
-    #     dispatch shape. The ban is on attribute lookup reaching an
-    #     arbitrary object.
-    #
-    # `.get()` reproduces the previous missing-key defaults exactly.
-    # "Exactly as before" holds for any object carrying a `__dict__`,
-    # which is every input this function can receive: `args` comes only
-    # from `parser.parse_args()`, and `argparse.Namespace` defines no
-    # `__getattr__`, no descriptors and no class-level defaults. For a
-    # slotted object the two forms DIVERGE (`TypeError` versus the
-    # default), which is unreachable here and worth knowing before
-    # copying this pattern somewhere it is not.
-    #
-    # AND THE SCAN READS SOURCE TEXT, NOT SYNTAX: spelling a banned form
-    # in a comment trips it too. That is not a flaw to work around -- a
-    # tripwire that cannot be talked past is the point -- but it is why
-    # this paragraph names those forms in prose instead.
-    parsed = vars(args)
-    if parsed.get("no_active_binding", False):
+    # WHAT THE GUARD IS AND IS NOT. A source-TEXT scan, and its own
+    # docstring calls it a secondary tripwire rather than a soundness
+    # proof. The PRIMARY enforcement is `ReadOnlyMT5Proxy`, which
+    # declares `__slots__` and carries no instance dictionary, so the
+    # MT5 surface is unreachable by any of these spellings whatever the
+    # scan does or does not match.
+    parsed = _parsed_flag_values(args)
+    if parsed["no_active_binding"]:
         return
-    named_explicitly = parsed.get("active_binding") is not None
+    named_explicitly = parsed["active_binding"] is not None
     nothing_missing = all(
-        parsed.get(dest) is not None for _flag, dest in _RESEARCH_REQUIRED_FLAGS
+        parsed[dest] is not None for _flag, dest in _RESEARCH_REQUIRED_FLAGS
     )
     if nothing_missing and not named_explicitly:
         # NOTHING IS MISSING AND NO FILE WAS NAMED, so nothing is read.
@@ -684,10 +703,10 @@ def _apply_active_binding_or_exit(
         # buys is the refusal.
         return
     # ONE READ, not a guard from one source and a value from another. The
-    # two agree today because `parsed` IS `args.__dict__`, but a
+    # two agree today because both come from the same accessor, but a
     # conditional whose halves ask different questions is the drift this
     # module documents itself against everywhere else.
-    named_binding = parsed.get("active_binding")
+    named_binding = parsed["active_binding"]
     path = Path(named_binding) if named_binding else default_binding_path(_REPO_ROOT)
     try:
         binding = load_active_binding(path)

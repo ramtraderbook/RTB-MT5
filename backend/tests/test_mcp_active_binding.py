@@ -194,6 +194,41 @@ class TestTheFieldSetTracksTheFlagSet:
 
         assert set(_FIELDS) == {dest for _flag, dest in _RESEARCH_REQUIRED_FLAGS}
 
+    def test_the_accessor_covers_every_flag_it_is_indexed_by(self) -> None:
+        """`_parsed_flag_values()` is nine hand-written attribute reads,
+        and its callers index it by the `dest` names the flag tuples
+        declare. Hand-written means a flag added to a tuple and forgotten
+        in the accessor raises `KeyError` at the worst moment, so the two
+        are pinned to each other rather than trusted to review.
+
+        This is the cost of removing dynamic lookup from the package, and
+        it is the right cost: the old spelling could never raise, which
+        is exactly why a missing flag read as absent instead of as a
+        mistake."""
+        import argparse
+
+        from rtb.mcp.__main__ import _RESEARCH_ONLY_FLAGS, _parsed_flag_values
+
+        namespace = argparse.Namespace(
+            campaign_id=None,
+            symbol=None,
+            period=None,
+            from_date=None,
+            to_date=None,
+            min_trades=None,
+            staging_root=None,
+            workspace_root=None,
+            kernel_root=None,
+            active_binding=None,
+            no_active_binding=False,
+        )
+        covered = set(_parsed_flag_values(namespace))
+
+        assert {dest for _flag, dest in _RESEARCH_ONLY_FLAGS} <= covered
+        # The two the flag tuples do not carry, because they steer the
+        # binding rather than describe the research window.
+        assert {"active_binding", "no_active_binding"} <= covered
+
     def test_the_default_path_is_inside_the_checkout(self) -> None:
         assert default_binding_path(Path("/repo")) == Path(
             "/repo/config/active-research.json"
