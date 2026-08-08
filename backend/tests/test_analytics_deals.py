@@ -381,6 +381,34 @@ class TestWindowedOpeningBalanceEntersTheDrawdownSeries:
 
         assert lower.max_drawdown == pytest.approx(baseline.max_drawdown)
 
+    def test_a_prior_peak_above_the_window_opening_seeds_drawdown_only(self) -> None:
+        deals = self._window_opening_mid_position()
+        opening_only = compute_deal_analytics(deals, opening_balance=10_000.0)
+        with_prior_peak = compute_deal_analytics(
+            deals,
+            opening_balance=10_000.0,
+            prior_peak_balance=11_000.0,
+        )
+
+        assert with_prior_peak.max_drawdown == pytest.approx(1_500.0)
+        assert with_prior_peak.max_drawdown_percent == pytest.approx(1_500.0 / 11_000.0 * 100.0)
+        for field in (
+            "net_profit", "gross_profit", "gross_loss", "profit_factor",
+            "trade_count", "win_rate", "long_count", "short_count", "pairing_ok",
+        ):
+            assert getattr(with_prior_peak, field) == getattr(opening_only, field), field
+
+    def test_a_prior_peak_below_relevant_window_levels_changes_nothing(self) -> None:
+        deals = self._window_opening_mid_position()
+        opening_only = compute_deal_analytics(deals, opening_balance=10_000.0)
+        lower_prior_peak = compute_deal_analytics(
+            deals,
+            opening_balance=10_000.0,
+            prior_peak_balance=9_000.0,
+        )
+
+        assert lower_prior_peak.to_json() == opening_only.to_json()
+
     @pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
     def test_a_non_finite_opening_level_is_refused(self, bad: float) -> None:
         """The parameter is public and exported, so its finiteness cannot
@@ -391,4 +419,11 @@ class TestWindowedOpeningBalanceEntersTheDrawdownSeries:
         with pytest.raises(AnalyticsError, match="opening_balance must be finite"):
             compute_deal_analytics(
                 self._window_opening_mid_position(), opening_balance=bad
+            )
+
+    @pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+    def test_a_non_finite_prior_peak_is_refused(self, bad: float) -> None:
+        with pytest.raises(AnalyticsError, match="prior_peak_balance must be finite"):
+            compute_deal_analytics(
+                self._window_opening_mid_position(), prior_peak_balance=bad
             )

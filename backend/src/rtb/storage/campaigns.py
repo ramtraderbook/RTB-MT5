@@ -339,7 +339,7 @@ class CampaignTickDatasetRecord:
     change `campaign-tick-data-pinning`) -- the campaign's own pinned
     tick-dataset snapshot for ONE symbol, recorded once (write-once) per
     `(campaign_id, symbol)` pair by `rtb.orchestrator.driver.
-    run_candidate_pipeline()`'s opt-in `tick_pin_terminal_dir` seam,
+    run_candidate_pipeline()`'s required `tick_pin_terminal_dir` authority,
     immediately after the existing `campaign_robustness_configs`
     write-once binding and before the dispatch loop. `snapshot_json` is
     the canonical serialization
@@ -1712,14 +1712,25 @@ class OptimizationResultRepository:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class CandidateBacktestEvidence:
+    backtest_id: int
+    inputs_json: str | None
+    evaluation_from_utc: str | None
+    evaluation_to_utc: str | None
+
+
 class CandidateBacktestRepository:
     """Which backtest was a candidate's run of a given pipeline stage.
 
-    `oos_results.backtest_id` has always recorded this for the one
-    out-of-sample look, because that backtest is evidence. The in-sample
-    run is evidence in the same sense and nothing recorded it --
-    `backtests` carries neither a candidate nor a stage, so a candidate's
-    own in-sample run was UNATTRIBUTABLE. Migration 025 closes that.
+    `backtests` carries neither a candidate nor a pipeline purpose, so
+    this write-once association attributes persisted evidence to the
+    exact candidate stage that produced it. Migration 025 introduced it
+    for in-sample evidence; OOS ingestion also uses it as a durable
+    restart marker so a completed locked look is never re-dispatched.
+    Migration 027 added canonical inputs and evaluation bounds so each
+    `sensitivity:{index}` row identifies the exact execution and can be
+    revalidated or reused independently after a partial-grid failure.
 
     WRITE-ONCE per `(candidate, stage)`, enforced by triggers rather than
     by this class: the pipeline runs each stage exactly once, and a
@@ -1737,12 +1748,24 @@ class CandidateBacktestRepository:
         stage: str,
         backtest_id: int,
         recorded_at_utc: str,
+        inputs_json: str | None = None,
+        evaluation_from_utc: str | None = None,
+        evaluation_to_utc: str | None = None,
     ) -> None:
         self._conn.execute(
             "INSERT INTO candidate_backtests "
-            "(candidate_id, stage, backtest_id, recorded_at_utc) "
-            "VALUES (?, ?, ?, ?)",
-            (candidate_id, stage, backtest_id, recorded_at_utc),
+            "(candidate_id, stage, backtest_id, recorded_at_utc, inputs_json, "
+            "evaluation_from_utc, evaluation_to_utc) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                candidate_id,
+                stage,
+                backtest_id,
+                recorded_at_utc,
+                inputs_json,
+                evaluation_from_utc,
+                evaluation_to_utc,
+            ),
         )
 
     def get(self, candidate_id: int, stage: str) -> int | None:
@@ -1759,6 +1782,16 @@ class CandidateBacktestRepository:
             (candidate_id, stage),
         ).fetchone()
         return int(row[0]) if row is not None else None
+
+    def get_evidence(
+        self, candidate_id: int, stage: str
+    ) -> CandidateBacktestEvidence | None:
+        row = self._conn.execute(
+            "SELECT backtest_id, inputs_json, evaluation_from_utc, evaluation_to_utc "
+            "FROM candidate_backtests WHERE candidate_id = ? AND stage = ?",
+            (candidate_id, stage),
+        ).fetchone()
+        return CandidateBacktestEvidence(*row) if row is not None else None
 
 
 class CampaignRobustnessConfigRepository:
@@ -2035,7 +2068,7 @@ class CampaignTickDatasetRepository:
     `put_once()` is the sole sanctioned writer, deliberately
     idempotent-by-verification rather than a plain `insert()`, for the
     identical reason `CampaignRobustnessConfigRepository.put_once()` is:
-    `rtb.orchestrator.driver.run_candidate_pipeline()`'s opt-in
+    `rtb.orchestrator.driver.run_candidate_pipeline()`'s required
     `tick_pin_terminal_dir` seam persists this row once per drive,
     immediately after the existing robustness-config binding -- the
     FIRST drive for a `(campaign_id, symbol)` pair inserts the row;
@@ -2058,7 +2091,7 @@ class CampaignTickDatasetRepository:
     shape to `CampaignRobustnessConfigRepository`'s own documented
     residual): the canonical dataset is DEFINED by whichever `put_once()`
     call reaches this row FIRST -- in practice, the campaign's first
-    drive that declares `tick_pin_terminal_dir`. There is no
+    drive's declared `tick_pin_terminal_dir`. There is no
     campaign-creation-time declared terminal-data-directory source
     (`CampaignRepository.create()` persists no such thing today), so a
     virgin `(campaign_id, symbol)` pair's very first pinned drive

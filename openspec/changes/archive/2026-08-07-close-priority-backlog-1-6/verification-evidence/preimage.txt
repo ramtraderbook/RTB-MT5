@@ -1,0 +1,41 @@
+schema=gentle-ai.verification-evidence-preimage/v1
+change=close-priority-backlog-1-6
+mode=standard
+head=ec137bc7e60cd0c8afa2039979b23814b1f12dac
+base=21be1e66
+strict_tdd=false
+artifact proposal.md sha256:7725da3e08b9a8160643295e16bff0f0253229cc504e9af9270916ba7a288c2a
+artifact design.md sha256:50125669d5eedc44521dd929e73f5bc53176e5ba690eab2aca19928c85a50f89
+artifact tasks.md sha256:d1efff9a38908558f51ca5544f46757a697986e76e49442fa1550798e487630a
+artifact apply-progress.md sha256:5d81c9e2b099707f957d5cff250e1a20d53318d9243aa0e403589c2120a34493
+artifact specs/audit-verdict/spec.md sha256:0376f8118e5d36f0685164e0c9585e33f2fe93fc45dcb59054fd0e3eb0622076
+artifact specs/campaign-tick-data-pinning/spec.md sha256:542a3d0ea6b4b99a4234c416a896ae18812a4ac5e2eac14f5f49b7f9fb00b90b
+artifact specs/deal-analytics/spec.md sha256:c105b2ab052a207dddf3bafeaf0a6c69ec93b0ae93402b298e7dbce9eb247de1
+artifact specs/parameter-sensitivity-robustness/spec.md sha256:176b434425b5c9b2b79cd775dd64855a5b1f07498c849c8146081318b9c1c41e
+artifact specs/report-ingestion/spec.md sha256:a9727b35662c49dc867ac6dfc82fe5b75073906e0096daf9d645a2f29f2df55a
+artifact specs/research-orchestrator-driver/spec.md sha256:e15a690e7805530d31a9b10402abbceecffbd76b3290a899311626f9389b171b
+artifact specs/rtb-mcp/spec.md sha256:a43ac6655016fa2b41fe4e9ebe48676680671a71603e82917e89f04d0f3748d9
+artifact specs/storage-migration-attestation/spec.md sha256:ccfa00aef54ac9a968b428c5d3ea9be7f3f3ebcad940f01fcb5a8e282eb4ad07
+command .venv/Scripts/python.exe -m pytest -q
+exit 0
+output backend-pytest.txt sha256:c0e918cb29781d77135cd966e6ce76dba2b1164388e5938c07339a71770c9540
+command .venv/Scripts/python.exe -m ruff check backend/src backend/tests
+exit 0
+output ruff.txt sha256:82b3e6a6c090a57601d22943bd23fca9218d1031dbe5a7b754092f9a156b4f18
+command cd frontend && npm test
+exit 0
+output frontend-vitest.txt sha256:6267ff23bc231b5142237898e510624b4dfc9faeca8f9168bbebf574c158f4d8
+command cd frontend && npm run build
+exit 0
+output frontend-build.txt sha256:c43724704d361906b7c8c433c810e538c003e69380dc2dcb1d47ec945e860461
+command .venv/Scripts/python.exe openspec/changes/close-priority-backlog-1-6/verification-evidence/runtime-harness.py
+exit 0
+output runtime-harness.txt sha256:fd9608401b2fcc806f9653ae27d3d21075b76a14f2a3860d4e6a16f61f180d16
+command .venv/Scripts/python.exe openspec/changes/close-priority-backlog-1-6/verification-evidence/incomplete-guard-probe.py
+exit 0
+output incomplete-guard-probe.txt sha256:f9391fab193f8fc4533d7280dadc0634a3e1cffd349a6fcdf64361cece2870c9
+requirements=8/10
+scenarios=19/21
+critical_findings=2
+blockers=2
+verdict=fail

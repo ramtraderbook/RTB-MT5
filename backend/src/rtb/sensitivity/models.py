@@ -32,7 +32,19 @@ __all__ = [
     "GridPointResult",
     "SensitivityResult",
     "build_sensitivity_result",
+    "canonical_point_inputs_json",
+    "sensitivity_stage",
 ]
+
+
+def sensitivity_stage(point_index: int) -> str:
+    """Canonical candidate-backtest stage for one sensitivity point."""
+    return f"sensitivity:{point_index}"
+
+
+def canonical_point_inputs_json(point: GridPoint) -> str:
+    """Canonical JSON persisted and hashed for a point's exact inputs."""
+    return json.dumps(dict(point.params), sort_keys=True, separators=(",", ":"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,7 +74,9 @@ class GridPointResult:
     """One grid point's backtest outcome -- derived from
     `rtb.tester.report.BacktestMetrics` plus the point's own identity
     (`index`/`param_name`/`offset`, carried over from the `GridPoint` it
-    was dispatched for)."""
+    was dispatched for). `backtest_id` is optional only for pure analysis
+    and legacy serialized results; every result submitted to the campaign
+    gate must carry the durable backtest that produced its metrics."""
 
     index: int
     param_name: str | None
@@ -73,6 +87,7 @@ class GridPointResult:
     total_trades: int
     max_drawdown: float
     max_drawdown_percent: float
+    backtest_id: int | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -85,6 +100,7 @@ class GridPointResult:
             "total_trades": self.total_trades,
             "max_drawdown": self.max_drawdown,
             "max_drawdown_percent": self.max_drawdown_percent,
+            "backtest_id": self.backtest_id,
         }
 
 

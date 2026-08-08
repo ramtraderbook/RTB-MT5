@@ -221,11 +221,13 @@ def _exclude_cash_flow_deals(deals: list[Deal], *, starting_balance: float) -> l
     `starting_balance + 0 == starting_balance` and hid the gap for
     since-inception windows.
 
-    KNOWN LIMITATION, genuinely still open: a windowed audit sees no
-    drawdown peak that occurred strictly BEFORE `window_start_utc`. If
-    the true all-time peak is HIGHER than the level the window opens
-    at, this window's calculation still cannot see it -- the opening
-    level is now the floor of what it can know, not more."""
+    Corrected by `close-priority-backlog-1-6`: `run_audit()` also derives
+    the maximum reconstructed balance preceding the first in-window
+    trading deal and passes it separately as `prior_peak_balance`.
+    Therefore a peak before `window_start_utc` still seeds drawdown even
+    though no synthetic deal is added here. The opening level and prior
+    peak affect only drawdown; deal identity, hashes, counts, and profit
+    analytics remain based on real in-window trading deals."""
     # jd-fix-round-9, C1: this is a SEPARATE running-balance accumulation
     # from `rtb.audit.adapter.adapt_live_deals()`'s own guarded one --
     # it EXCLUDES the cash-flow deals the adapter's accumulation
@@ -602,6 +604,11 @@ def run_audit(
         if first_in_window_trading_index is not None
         else 0.0
     )
+    prior_peak_balance = (
+        max(deal.balance for deal in adapted[:first_in_window_trading_index])
+        if first_in_window_trading_index is not None
+        else None
+    )
     # jd-fix-round-9, C1: `_exclude_cash_flow_deals()` performs its OWN
     # independent running-balance recomputation over the window's
     # cash-flow-excluded deals -- a SEPARATE accumulation from
@@ -662,7 +669,9 @@ def run_audit(
     # defensive code standing in for a proof. Either way the failure is
     # fail-closed: an exception cannot be mistaken for a verdict.
     current = compute_deal_analytics(
-        analytics_deals, opening_balance=window_start_balance
+        analytics_deals,
+        opening_balance=window_start_balance,
+        prior_peak_balance=prior_peak_balance,
     )
 
     # FIX-1 (bugfix, `jd-fix-round-1`): resolve the active baseline

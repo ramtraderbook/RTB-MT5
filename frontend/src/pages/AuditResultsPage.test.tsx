@@ -1,12 +1,12 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { AuditResultsPage } from "./AuditResultsPage";
-import { mockFetch } from "../test/mockFetch";
+import { mockFetch, mockFetchPending } from "../test/mockFetch";
 import { auditResultResponse } from "../test/fixtures";
 
 describe("AuditResultsPage", () => {
   it("shows a loading state while the fetch is in flight", () => {
-    mockFetch(200, []);
+    mockFetchPending();
     render(<AuditResultsPage />);
     // Loading is synchronous first render, before the mocked promise resolves.
     expect(screen.getByRole("status")).toHaveTextContent("Loading");

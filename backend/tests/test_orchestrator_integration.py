@@ -59,8 +59,10 @@ from rtb.orchestrator.models import (
     PipelineConfigs,
     RetryPolicy,
     SmokeConfig,
-    TesterDeps,
     TrackingConfig,
+)
+from rtb.orchestrator.models import (
+    TesterDeps as _TesterDeps,
 )
 from rtb.registry.loader import TerminalRegistry
 from rtb.registry.models import Mode, TerminalConfig
@@ -90,8 +92,11 @@ from rtb.storage.repositories import (
 )
 from rtb.tester.errors import BacktestError
 from rtb.tester.guard import approve
-from rtb.tester.report import BacktestMetrics, BacktestReport, TesterDeal
+from rtb.tester.report import BacktestMetrics, BacktestReport
+from rtb.tester.report import TesterDeal as _TesterDeal
 from rtb.walkforward.config import WalkForwardConfig
+
+_DECLARED_TICK_SOURCE = Path(__file__).parent / "fixtures" / "tick_terminal"
 
 _GENEROUS_LIMITS = {
     "max_candidates": 1000,
@@ -234,12 +239,12 @@ def _optimization_probe_report(n_trades: int = 40) -> BacktestReport:
 def _make_profitable_report(n_trades: int = 40, max_drawdown: float = 0.0) -> BacktestReport:
     """40 round-turn trades, +25.0 net profit each, zero drawdown by
     default -- passes every default robustness criterion deterministically."""
-    deals: list[TesterDeal] = []
+    deals: list[_TesterDeal] = []
     ticket = 1
     base_time = datetime(2020, 1, 1)
     for i in range(n_trades):
         deals.append(
-            TesterDeal(
+            _TesterDeal(
                 time=base_time + timedelta(hours=2 * i), deal=ticket, symbol="EURUSD",
                 type="buy", direction="in", volume=1.0, price=1.1000, order=ticket,
                 commission=0.0, swap=0.0, profit=0.0, balance=10000.0, comment="",
@@ -247,7 +252,7 @@ def _make_profitable_report(n_trades: int = 40, max_drawdown: float = 0.0) -> Ba
         )
         ticket += 1
         deals.append(
-            TesterDeal(
+            _TesterDeal(
                 time=base_time + timedelta(hours=2 * i + 1), deal=ticket, symbol="EURUSD",
                 type="sell", direction="out", volume=1.0, price=1.1025, order=ticket,
                 commission=0.0, swap=0.0, profit=25.0, balance=10000.0 + 25.0 * (i + 1),
@@ -299,8 +304,8 @@ class FakeTester:
         assert isinstance(entry, BacktestReport)
         return entry
 
-    def deps(self) -> TesterDeps:
-        return TesterDeps(
+    def deps(self) -> _TesterDeps:
+        return _TesterDeps(
             run_backtest_fn=self.run_backtest_fn, parse_report_fn=self.parse_report_fn
         )
 
@@ -311,7 +316,7 @@ def _run(
     campaign: Campaign,
     candidate: Candidate,
     strategy: Strategy,
-    deps: TesterDeps,
+    deps: _TesterDeps,
     configs: PipelineConfigs | None = None,
     retry_policy: RetryPolicy | None = None,
     tracking: TrackingConfig | None = None,
@@ -326,6 +331,7 @@ def _run(
         configs=configs or _configs(),
         usage=_SAFE_USAGE,
         now_fn=_now_fn_factory(),
+        tick_pin_terminal_dir=_DECLARED_TICK_SOURCE,
         deps=deps,
         retry_policy=retry_policy or RetryPolicy(),
         tracking=tracking,

@@ -30,11 +30,17 @@ from rtb.storage.schema import apply_migrations
 __all__ = ["connect", "transaction"]
 
 
-def connect(path: str | Path = ":memory:") -> sqlite3.Connection:
+def connect(
+    path: str | Path = ":memory:", *, check_same_thread: bool = True
+) -> sqlite3.Connection:
     """Open a connection to the SQLite database at `path` (or an
     in-memory database for `":memory:"`), with WAL journaling and
     foreign-key enforcement enabled, migrated to the latest schema
     version.
+
+    `check_same_thread` keeps sqlite3's safe default. The MCP
+    composition root disables it because SDK dispatch runs in worker
+    threads and `RtbMcpServer` supplies the required per-instance lock.
 
     `PRAGMA journal_mode = WAL` is a no-op for `":memory:"` databases
     (SQLite keeps them in `memory` journal mode regardless) — it is
@@ -91,7 +97,9 @@ def connect(path: str | Path = ":memory:") -> sqlite3.Connection:
     `sqlite3.Connection` (spec `storage-transactions`, requirement
     "Connection is closed on migration-failure path (not leaked)").
     """
-    conn = sqlite3.connect(str(path), isolation_level=None)
+    conn = sqlite3.connect(
+        str(path), isolation_level=None, check_same_thread=check_same_thread
+    )
     conn.execute("PRAGMA busy_timeout = 5000")
     conn.execute("PRAGMA journal_mode = WAL")
     conn.execute("PRAGMA foreign_keys = ON")

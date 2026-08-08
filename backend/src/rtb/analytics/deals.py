@@ -110,7 +110,10 @@ def _deals_frame(deals: Sequence[Deal]) -> pd.DataFrame:
 
 
 def _max_drawdown(
-    balance: pd.Series, *, opening_balance: float | None = None
+    balance: pd.Series,
+    *,
+    opening_balance: float | None = None,
+    prior_peak_balance: float | None = None,
 ) -> tuple[float, float | None]:
     """Peak-to-trough decline of the running `balance` column across
     ALL deals, including `type='balance'` rows (design decision "max
@@ -124,8 +127,9 @@ def _max_drawdown(
     still divided through and yielded a negative "percent drawdown",
     which is meaningless); never a silently substituted `0.0`.
 
-    `opening_balance` (change `audit-window-opening-balance`) prepends
-    ONE additional level to the series before the peak accumulation.
+    `opening_balance` (change `audit-window-opening-balance`) and
+    `prior_peak_balance` prepend contextual levels to the series before
+    the peak accumulation.
     It exists for a WINDOWED series, where the caller knows the balance
     the window opened at but has no deal row carrying it: the first
     deal's own `balance` is already that level PLUS that deal's result,
@@ -134,7 +138,7 @@ def _max_drawdown(
     leaves the computation exactly as it was, which is correct for a
     full-history series -- there the first deal IS the beginning.
 
-    A non-finite `opening_balance` is REFUSED, not tolerated. An earlier
+    A non-finite context level is REFUSED, not tolerated. An earlier
     revision left this to a caller-side contract, reasoning that the one
     production caller supplies a value already proven finite. Both blind
     judges landed on the same spot and they were right: this function is
@@ -146,16 +150,24 @@ def _max_drawdown(
     values, so this fails loudly instead, matching the finiteness
     guarding `rtb.audit.adapter.adapt_live_deals()` already applies to
     every numeric field it emits."""
+    context_levels: list[float] = []
+    for name, level in (
+        ("prior_peak_balance", prior_peak_balance),
+        ("opening_balance", opening_balance),
+    ):
+        if level is not None:
+            if not math.isfinite(level):
+                raise AnalyticsError(
+                    f"{name} must be finite, got {level!r} -- a non-finite "
+                    "level would propagate through the running-peak accumulation "
+                    "and corrupt both max_drawdown and max_drawdown_percent "
+                    "without any other symptom"
+                )
+            context_levels.append(level)
+
     values = balance.dropna().to_numpy(dtype=np.float64)
-    if opening_balance is not None:
-        if not math.isfinite(opening_balance):
-            raise AnalyticsError(
-                f"opening_balance must be finite, got {opening_balance!r} -- a "
-                "non-finite level would propagate through the running-peak "
-                "accumulation and corrupt both max_drawdown and "
-                "max_drawdown_percent without any other symptom"
-            )
-        values = np.concatenate((np.array([opening_balance], dtype=np.float64), values))
+    if context_levels:
+        values = np.concatenate((np.array(context_levels, dtype=np.float64), values))
     if values.size == 0:
         return 0.0, None
     running_peak = np.maximum.accumulate(values)
@@ -168,7 +180,10 @@ def _max_drawdown(
 
 
 def compute_deal_analytics(
-    deals: Sequence[Deal], *, opening_balance: float | None = None
+    deals: Sequence[Deal],
+    *,
+    opening_balance: float | None = None,
+    prior_peak_balance: float | None = None,
 ) -> DealAnalytics:
     """Deterministic analytics over `deals` (spec `deal-analytics`).
 
@@ -189,14 +204,19 @@ def compute_deal_analytics(
     `pairing_ok` to `False`, the signal that those specific counts may
     be understated relative to the headline totals.
 
-    `opening_balance` (change `audit-window-opening-balance`) affects
-    the drawdown pair and NOTHING else -- it is not a deal, so it enters
-    no count, no profit sum, and no hash. A WINDOWED caller passes the
-    level its window opened at; a full-history caller leaves it `None`
-    and the computation is byte-identical to before.
+    `opening_balance` and `prior_peak_balance` affect the drawdown pair
+    and NOTHING else -- neither is a deal, so they enter no count, no
+    profit sum, and no hash. A WINDOWED caller may pass the level its
+    window opened at and the relevant earlier equity peak; a full-history
+    caller leaves both `None` and the computation is byte-identical to
+    before.
     """
     frame = _deals_frame(deals)
-    max_dd, max_dd_pct = _max_drawdown(frame["balance"], opening_balance=opening_balance)
+    max_dd, max_dd_pct = _max_drawdown(
+        frame["balance"],
+        opening_balance=opening_balance,
+        prior_peak_balance=prior_peak_balance,
+    )
 
     trading = frame[frame["type"] != "balance"].reset_index(drop=True)
 

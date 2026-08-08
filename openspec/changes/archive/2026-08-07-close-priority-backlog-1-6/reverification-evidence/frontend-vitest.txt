@@ -1,0 +1,13 @@
+
+> rtb-mt5-frontend@0.0.0 test
+> vitest run
+
+
+ RUN  v4.1.10 C:/Users/Administrator/Desktop/RTB-MT5/frontend
+
+
+ Test Files  29 passed (29)
+      Tests  330 passed (330)
+   Start at  21:35:04
+   Duration  9.79s (transform 3.48s, setup 12.05s, import 5.75s, tests 18.04s, environment 51.18s)
+

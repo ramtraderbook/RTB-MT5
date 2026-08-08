@@ -251,6 +251,25 @@ def verify_migration_attestation(conn: sqlite3.Connection) -> AttestationReport:
     backfilled_count = sources.count("backfilled")
     blessed_count = sources.count("blessed")
 
+    if schema_version >= 29:
+        from rtb.storage.rowid_audit import inspect_missing_guard_identities
+
+        missing, uncheckable = inspect_missing_guard_identities(conn)
+        if missing or uncheckable:
+            details = [
+                f"{item.table}({', '.join(item.columns)}) [{item.kind}]"
+                for item in missing
+            ]
+            details.extend(
+                f"{item.trigger} on {item.table}: {item.reason}"
+                for item in uncheckable
+            )
+            raise MigrationLedgerMismatchError(
+                "schema version 29+ does not cover every guarded INTEGER PRIMARY "
+                f"KEY and UNIQUE identity: {'; '.join(details)}. Refusing a false "
+                "attestation."
+            )
+
     replay_hash = _replay_canonical_hash_through(schema_version)
     live_hash = schema._canonical_schema_sha256(conn)
 
@@ -258,17 +277,13 @@ def verify_migration_attestation(conn: sqlite3.Connection) -> AttestationReport:
     if blessed_count > 0:
         # JD1 fix (Judgment Day round 1, `rtb-storage-attestation-pr2`):
         # a bare `blessed_count > 0` row count used to be sufficient to
-        # excuse ANY live-vs-replay mismatch, including one that
-        # happened long after migration 019's own adoption committed.
-        # The ledger's version-19 row records the EXACT canonical hash
-        # the live database was expected to report immediately after
-        # 019 committed (`schema._canonical_schema_sha256_after()`,
-        # computed on both the match and the bless path) -- read it
-        # back and require the live schema to still equal either that
-        # recorded expectation OR the clean replay. A blessed database
-        # is never reported as plain `'verified'` even when it happens
-        # to match the clean replay -- the blessed state must stay
-        # visible in the verdict regardless of which hash matched.
+        # excuse ANY live-vs-replay mismatch. Version 19 anchors the
+        # acknowledged genesis; each later immutable ledger row carries
+        # the exact schema result for that lineage. The current row is
+        # therefore the valid checkpoint after superseding migrations,
+        # while a clean replay remains valid when the deviation was
+        # naturally eliminated. A blessed database is never reported as
+        # plain `'verified'`; the origin remains visible.
         # JD-R1 fix (Judgment Day round 2, `rtb-storage-attestation-pr2`,
         # R2-C7): the `next(...)` lookup above used to have no `default=`,
         # so on a ledger carrying a blessed row but no version-19 row it
@@ -294,14 +309,20 @@ def verify_migration_attestation(conn: sqlite3.Connection) -> AttestationReport:
                 "cannot undo whatever produced this state (audit finding R2-C7, "
                 "JD-R1)."
             )
-        if live_hash in (recorded_schema_sha256_v19, replay_hash):
+        # Every later executed row records the exact result derived from
+        # the live lineage. After a superseding migration, the v19 hash
+        # is necessarily historical; the current row is the immutable
+        # checkpoint that preserves the blessed deviation while still
+        # detecting any post-commit edit.
+        recorded_current_schema_sha256 = rows[-1][2]
+        if live_hash in (recorded_current_schema_sha256, replay_hash):
             verdict = "verified-blessed-genesis"
         else:
             raise MigrationLedgerMismatchError(
                 f"live schema canonical hash ({live_hash}) matches neither a fresh "
                 f"in-memory replay of MIGRATIONS 1..{schema_version} ({replay_hash}) "
-                "nor the schema_sha256 recorded on this ledger's version-19 row at "
-                f"adoption time ({recorded_schema_sha256_v19}) -- this blessed "
+                "nor the schema_sha256 recorded on this ledger's current version "
+                f"({recorded_current_schema_sha256}) -- this blessed "
                 "genesis excuses only the SPECIFIC, acknowledged deviation recorded "
                 "when migration 019 committed, never an arbitrary later drift. "
                 "Detection only: this call cannot undo the edit, only report it "

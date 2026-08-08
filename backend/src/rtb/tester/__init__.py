@@ -82,8 +82,8 @@ not by hand-writing tester configs.
 
 `snapshot_tick_dataset`/`canonical_tick_dataset_json`/
 `tick_dataset_sha256` — the pure, PROCESS-FREE snapshot primitive
-`rtb.orchestrator.driver.run_candidate_pipeline()`'s opt-in
-`tick_pin_terminal_dir` seam uses to content-address a terminal's
+`rtb.orchestrator.driver.run_candidate_pipeline()`'s required
+`tick_pin_terminal_dir` authority uses to content-address a terminal's
 price-cache files for a symbol, and
 `rtb.storage.campaigns.CampaignTickDatasetRepository.put_once()` pins
 write-once. Re-exported here (eager, like everything else in this

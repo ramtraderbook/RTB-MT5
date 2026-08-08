@@ -33,7 +33,8 @@ from rtb.campaign.states import CandidateState
 from rtb.optimization.models import OptimizationPointResult
 from rtb.storage import db
 from rtb.storage.campaigns import Campaign, CampaignRepository, Candidate, TransitionLogRepository
-from rtb.tester.report import BacktestMetrics, BacktestReport, TesterDeal
+from rtb.tester.report import BacktestMetrics, BacktestReport
+from rtb.tester.report import TesterDeal as _TesterDeal
 
 _GENEROUS_LIMITS = {
     "max_candidates": 1000,
@@ -113,11 +114,11 @@ def _make_candidate_at_compiled(
 
 
 def _make_report(n_trades: int) -> BacktestReport:
-    deals: list[TesterDeal] = []
+    deals: list[_TesterDeal] = []
     base_time = datetime(2020, 1, 1)
     for i in range(n_trades):
         deals.append(
-            TesterDeal(
+            _TesterDeal(
                 time=base_time,
                 deal=i + 1,
                 symbol="EURUSD",

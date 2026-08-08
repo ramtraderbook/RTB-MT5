@@ -39,12 +39,14 @@ _INSERT_DEAL = (
 )
 
 
-def _raw_connect(path: Path) -> sqlite3.Connection:
+def _raw_connect(
+    path: Path, *, target_version: int | None = None
+) -> sqlite3.Connection:
     """`recursive_triggers` left at SQLite's DEFAULT (OFF) -- the
     configuration of every connection this codebase did not open, and
     the one a planting attacker would have."""
     conn = sqlite3.connect(path)
-    schema.apply_migrations(conn)
+    schema.apply_migrations(conn, target_version=target_version)
     return conn
 
 
@@ -87,7 +89,7 @@ class TestTheBehaviourThisRestsOn:
         self, tmp_path: Path
     ) -> None:
         """The condition the audit reports is real, not theoretical."""
-        conn = _raw_connect(tmp_path / "blocked.db")
+        conn = _raw_connect(tmp_path / "blocked.db", target_version=27)
         try:
             _seed(conn)
             conn.execute(
@@ -106,7 +108,7 @@ class TestTheBehaviourThisRestsOn:
 
 class TestTheAudit:
     def test_a_healthy_database_is_clean(self, tmp_path: Path) -> None:
-        conn = db.connect(tmp_path / "healthy.db")
+        conn = _raw_connect(tmp_path / "healthy.db", target_version=27)
         try:
             _seed(conn)
             report = audit_non_positive_rowids(conn)
@@ -122,7 +124,7 @@ class TestTheAudit:
     def test_a_planted_rowid_is_reported_with_its_table_and_value(
         self, tmp_path: Path
     ) -> None:
-        conn = _raw_connect(tmp_path / "planted.db")
+        conn = _raw_connect(tmp_path / "planted.db", target_version=27)
         try:
             _seed(conn)
             conn.execute(
@@ -147,7 +149,7 @@ class TestTheAudit:
     def test_zero_is_reported_too(self, tmp_path: Path) -> None:
         """`<= 0`, not `< 0`. Rowid 0 is equally legal and equally
         outside what SQLite's own assignment produces."""
-        conn = _raw_connect(tmp_path / "zero.db")
+        conn = _raw_connect(tmp_path / "zero.db", target_version=27)
         try:
             _seed(conn)
             conn.execute(
@@ -207,7 +209,7 @@ class TestTheAudit:
         hand-maintained list of what to check -- the audit derives that
         from the schema -- but a floor, so a regex that silently stopped
         matching would fail here instead of reporting a quiet `clean`."""
-        conn = db.connect(tmp_path / "coverage.db")
+        conn = _raw_connect(tmp_path / "coverage.db", target_version=27)
         try:
             checked = set(audit_non_positive_rowids(conn).checked)
             assert {
@@ -264,5 +266,6 @@ class TestTheAudit:
         try:
             report = audit_non_positive_rowids(ro)
             assert report.verdict == "clean"
+            assert report.checked == ()
         finally:
             ro.close()

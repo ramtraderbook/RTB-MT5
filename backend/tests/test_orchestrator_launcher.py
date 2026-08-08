@@ -63,6 +63,7 @@ _SAFE_USAGE = CampaignUsage(
 )
 
 _RESEARCH_TREE = "C:/MT5/Research-01"
+_DECLARED_TICK_SOURCE = Path(__file__).parent / "fixtures" / "tick_terminal"
 
 _VALID_CONFIG: dict[str, object] = {
     "walk_forward": {},
@@ -222,6 +223,7 @@ def _argv(
     symbol: str = "EURUSD",
     period: str = "M15",
     workspace_root: Path | None = None,
+    tick_pin_terminal_dir: Path | None = _DECLARED_TICK_SOURCE,
     extra: list[str] | None = None,
 ) -> list[str]:
     argv = [
@@ -235,9 +237,28 @@ def _argv(
     ]
     if workspace_root is not None:
         argv += ["--workspace-root", str(workspace_root)]
+    if tick_pin_terminal_dir is not None:
+        argv += ["--tick-pin-terminal-dir", str(tick_pin_terminal_dir)]
     if extra:
         argv += extra
     return argv
+
+
+def test_tick_source_argument_is_required_before_launcher_dispatch(
+    rtb_db_path: Path, tmp_path: Path
+) -> None:
+    """The CLI must not manufacture or infer a tick source when omitted."""
+    argv = _argv(
+        candidate_id="cand_missing_tick_source",
+        db_path=rtb_db_path,
+        config_path=_write_config_file(tmp_path),
+        tick_pin_terminal_dir=None,
+    )
+
+    with pytest.raises(SystemExit) as excinfo:
+        orchestrator_main._parse_args(argv)
+
+    assert excinfo.value.code == 2
 
 
 @pytest.fixture
@@ -712,9 +733,11 @@ class TestDriveFullRefusalOrdering:
             _spy(monkeypatch, step, call_order)
 
         fake_outcome = PipelineOutcome(kind=OutcomeKind.APPROVED, final_state="APPROVED_FOR_DEMO")
+        dispatched: dict[str, object] = {}
 
         def _fake_run_candidate_pipeline(conn, **kwargs):
             call_order.append("run_candidate_pipeline")
+            dispatched.update(kwargs)
             return fake_outcome
 
         monkeypatch.setattr(
@@ -732,6 +755,7 @@ class TestDriveFullRefusalOrdering:
         document, exit_code = orchestrator_main._drive(argv)
 
         assert call_order == [*_PREFLIGHT_STEPS, "run_candidate_pipeline"]
+        assert dispatched["tick_pin_terminal_dir"] == _DECLARED_TICK_SOURCE
         assert document["kind"] == "APPROVED"
         assert exit_code == 0
 

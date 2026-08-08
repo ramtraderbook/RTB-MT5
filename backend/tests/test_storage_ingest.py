@@ -21,10 +21,16 @@ from datetime import datetime
 import pytest
 
 from rtb.storage import db
-from rtb.storage.errors import StrategyBindingMismatchError
-from rtb.storage.ingest import IngestResult, StrategyBinding, ingest_report
+from rtb.storage.errors import CandidateBacktestConflictError, StrategyBindingMismatchError
+from rtb.storage.ingest import (
+    CandidateStageBinding,
+    IngestResult,
+    StrategyBinding,
+    ingest_report,
+)
 from rtb.storage.repositories import BacktestRepository, DealRepository, StrategyRepository
-from rtb.tester.report import BacktestMetrics, BacktestReport, TesterDeal
+from rtb.tester.report import BacktestMetrics, BacktestReport
+from rtb.tester.report import TesterDeal as _TesterDeal
 
 
 @pytest.fixture
@@ -51,8 +57,8 @@ def _binding() -> StrategyBinding:
     )
 
 
-def _deal(seq: int, *, profit: float = 10.0) -> TesterDeal:
-    return TesterDeal(
+def _deal(seq: int, *, profit: float = 10.0) -> _TesterDeal:
+    return _TesterDeal(
         time=datetime(2026, 1, 1, 10, seq, 0),
         deal=1000 + seq,
         symbol="EURUSD",
@@ -82,6 +88,100 @@ def _report(*, total_net_profit: float = 20.0, n_deals: int = 2) -> BacktestRepo
     )
     deals = tuple(_deal(seq) for seq in range(n_deals))
     return BacktestReport(metrics=metrics, deals=deals)
+
+
+def _candidate_id(conn: sqlite3.Connection) -> int:
+    limits_json = (
+        '{"max_candidates":10,"max_generations":10,'
+        '"max_optimization_passes":10,"max_campaign_runtime_seconds":1000,'
+        '"max_parameter_count":10,"max_strategy_complexity_score":10.0}'
+    )
+    conn.execute(
+        "INSERT INTO campaigns "
+        "(campaign_id, spec_json, state, limits_json, train_start_utc, "
+        "train_end_utc, validation_start_utc, validation_end_utc, "
+        "oos_start_utc, oos_end_utc, created_at_utc) VALUES "
+        "('ingest-context', '{}', 'ACTIVE', ?, '2020-01-01', '2020-06-01', "
+        "'2020-06-01', '2020-07-01', '2020-07-01', '2020-08-01', 'x')",
+        (limits_json,),
+    )
+    cursor = conn.execute(
+        "INSERT INTO candidates "
+        "(campaign_id, candidate_id, state, params_json, generation, "
+        "parameter_count, complexity_score, created_at_utc) VALUES "
+        "(1, 'ingest-context-candidate', 'IDEA', '{}', 1, 1, 1.0, 'x')"
+    )
+    conn.commit()
+    return int(cursor.lastrowid)
+
+
+def _sensitivity_binding(candidate_id: int, *, inputs_json: str) -> CandidateStageBinding:
+    return CandidateStageBinding(
+        candidate_id=candidate_id,
+        stage="sensitivity:0",
+        recorded_at_utc="2026-01-02T00:00:00Z",
+        inputs_json=inputs_json,
+        evaluation_from_utc="2020-01-01",
+        evaluation_to_utc="2020-06-01",
+    )
+
+
+class TestCandidateStageContextBinding:
+    """Context is part of run identity and the write-once stage fact."""
+
+    def test_identical_context_reuses_the_backtest_and_stage(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        candidate_id = _candidate_id(conn)
+        stage = _sensitivity_binding(candidate_id, inputs_json='{"period":14}')
+
+        first = ingest_report(
+            conn,
+            _report(),
+            _binding(),
+            ingested_at_utc="2026-01-02T00:00:00Z",
+            candidate_stage=stage,
+        )
+        second = ingest_report(
+            conn,
+            _report(),
+            _binding(),
+            ingested_at_utc="2026-01-02T01:00:00Z",
+            candidate_stage=stage,
+        )
+
+        assert second.backtest_id == first.backtest_id
+        assert second.created is False
+        assert conn.execute("SELECT COUNT(*) FROM candidate_backtests").fetchone()[0] == 1
+
+    def test_changed_context_conflicts_and_rolls_back_the_new_backtest(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        candidate_id = _candidate_id(conn)
+        original = _sensitivity_binding(candidate_id, inputs_json='{"period":14}')
+        first = ingest_report(
+            conn,
+            _report(),
+            _binding(),
+            ingested_at_utc="2026-01-02T00:00:00Z",
+            candidate_stage=original,
+        )
+
+        with pytest.raises(CandidateBacktestConflictError, match="backtest/context"):
+            ingest_report(
+                conn,
+                _report(),
+                _binding(),
+                ingested_at_utc="2026-01-02T01:00:00Z",
+                candidate_stage=_sensitivity_binding(
+                    candidate_id, inputs_json='{"period":15}'
+                ),
+            )
+
+        assert conn.execute("SELECT COUNT(*) FROM backtests").fetchone()[0] == 1
+        assert conn.execute(
+            "SELECT backtest_id, inputs_json FROM candidate_backtests"
+        ).fetchone() == (first.backtest_id, '{"period":14}')
 
 
 class TestIdempotentReingest:

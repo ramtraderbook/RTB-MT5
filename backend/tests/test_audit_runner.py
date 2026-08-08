@@ -3120,3 +3120,73 @@ class TestWindowOpeningLevelReachesTheDrawdownSeries:
         # the peak never exceeded it, and this read 0.0 -- a real 50%
         # drawdown reported as none.
         assert current == pytest.approx(50.0)
+
+
+class TestPreWindowPeakReachesTheDrawdownSeries:
+    def test_window_drawdown_uses_the_relevant_pre_window_peak(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        _, candidate, _package = _setup_approved_package(conn, suffix="prior_peak")
+        fake = FakeMT5()
+        fake._account.trade_mode = 0
+        fake._account.balance = 1_000.0
+        fake._deals = [
+            _raw_deal(fake, ticket=1, time=1_700_000_000.0, type=2, entry=0, profit=1_000.0),
+            _raw_deal(
+                fake, ticket=2, time=1_700_000_010.0, type=0, entry=0,
+                profit=0.0, position_id=10,
+            ),
+            _raw_deal(
+                fake, ticket=3, time=1_700_000_020.0, type=1, entry=1,
+                profit=200.0, position_id=10,
+            ),
+            _raw_deal(
+                fake, ticket=4, time=1_700_000_030.0, type=0, entry=0,
+                profit=0.0, position_id=20,
+            ),
+            _raw_deal(
+                fake, ticket=5, time=1_700_000_040.0, type=1, entry=1,
+                profit=-200.0, position_id=20,
+            ),
+            # This position opens before the window and closes inside it.
+            _raw_deal(
+                fake, ticket=6, time=1_700_000_050.0, type=0, entry=0,
+                profit=0.0, position_id=30,
+            ),
+            _raw_deal(
+                fake, ticket=7, time=1_700_000_100.0, type=1, entry=1,
+                profit=-100.0, position_id=30,
+            ),
+            _raw_deal(
+                fake, ticket=8, time=1_700_000_150.0, type=0, entry=0,
+                profit=0.0, position_id=40,
+            ),
+            _raw_deal(
+                fake, ticket=9, time=1_700_000_200.0, type=1, entry=1,
+                profit=100.0, position_id=40,
+            ),
+        ]
+
+        result = run_audit(
+            conn,
+            _connected(fake),
+            candidate_id=candidate.id,
+            terminal_id="darwinex_demo",
+            window_start_utc=_WINDOW_START,
+            window_end_utc=_WINDOW_END,
+            config=AuditThresholdConfig(
+                tolerances=(MetricTolerance("max_drawdown_percent", "above", 10_000.0),),
+                min_trades=1,
+            ),
+            now_utc="2020-06-01T00:00:00Z",
+        )
+
+        payload = json.loads(result.comparison_json)
+        current = next(
+            deviation["current"]
+            for deviation in payload["deviations"]
+            if deviation["name"] == "max_drawdown_percent"
+        )
+        # Peak 1_200 occurs before the window. The window opens at
+        # 1_000 and falls to 900, so the relevant decline is 300/1_200.
+        assert current == pytest.approx(25.0)

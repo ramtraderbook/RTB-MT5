@@ -18,6 +18,7 @@ files -- no cross-import, deliberately."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import sqlite3
 from dataclasses import dataclass
@@ -49,7 +50,7 @@ from rtb.robustness.engine import run_monte_carlo
 from rtb.robustness.input import PnLSeries, extract_pnl_series
 from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
 from rtb.sensitivity.grid import generate_perturbation_grid
-from rtb.sensitivity.models import GridPointResult, build_sensitivity_result
+from rtb.sensitivity.models import GridPointResult, build_sensitivity_result, sensitivity_stage
 from rtb.storage import db
 from rtb.storage.campaigns import (
     Campaign,
@@ -60,12 +61,13 @@ from rtb.storage.campaigns import (
     SensitivityResultRepository,
     WalkForwardResultRepository,
 )
-from rtb.storage.ingest import StrategyBinding, ingest_report, run_hash
+from rtb.storage.ingest import CandidateStageBinding, StrategyBinding, ingest_report, run_hash
 from rtb.storage.repositories import BacktestRepository, DealRepository, StrategyRepository
 from rtb.tester import compile as tester_compile
 from rtb.tester import pipeline as tester_pipeline
 from rtb.tester import process
-from rtb.tester.report import BacktestMetrics, BacktestReport, TesterDeal
+from rtb.tester.report import BacktestMetrics, BacktestReport
+from rtb.tester.report import TesterDeal as _TesterDeal
 from rtb.tracking import logger
 from rtb.tracking.store import tracking_uri
 from rtb.walkforward.config import WalkForwardConfig
@@ -179,6 +181,45 @@ def _sensitivity_result(candidate_params: dict[str, object]) -> tuple:
     ), 0.5, config
 
 
+def _persist_sensitivity_evidence(
+    conn: sqlite3.Connection,
+    candidate: Candidate,
+    binding: StrategyBinding,
+    result,
+):
+    point_results = []
+    for point, point_result in zip(result.grid_points, result.point_results, strict=True):
+        report = BacktestReport(
+            metrics=BacktestMetrics(
+                total_net_profit=point_result.net_profit,
+                gross_profit=max(point_result.net_profit, 0.0),
+                gross_loss=min(point_result.net_profit, 0.0),
+                profit_factor=point_result.profit_factor,
+                expected_payoff=point_result.expected_payoff,
+                total_trades=point_result.total_trades,
+                max_drawdown=point_result.max_drawdown,
+                max_drawdown_percent=point_result.max_drawdown_percent,
+            ),
+            deals=(),
+        )
+        ingest = ingest_report(
+            conn,
+            report,
+            binding,
+            ingested_at_utc="2020-02-07T00:00:01Z",
+            candidate_stage=CandidateStageBinding(
+                candidate_id=candidate.id,
+                stage=sensitivity_stage(point.index),
+                recorded_at_utc="2020-02-07T00:00:01Z",
+                inputs_json=json.dumps(dict(point.params), sort_keys=True, separators=(",", ":")),
+                evaluation_from_utc="2020-01-01",
+                evaluation_to_utc="2020-05-31",
+            ),
+        )
+        point_results.append(dataclasses.replace(point_result, backtest_id=ingest.backtest_id))
+    return dataclasses.replace(result, point_results=tuple(point_results))
+
+
 def _monte_carlo_series_and_config() -> tuple[PnLSeries, MonteCarloConfig]:
     series = PnLSeries(net_pnl=tuple([-100.0] * 15 + [90.0] * 15), starting_balance=10000.0)
     config = MonteCarloConfig(n_simulations=500, seed=20260720, ruin_threshold_pct=90.0)
@@ -192,12 +233,12 @@ def _oos_report_for_mc_series() -> BacktestReport:
     evidence-binding guard requires `series` to be re-derivable from the
     candidate's own persisted OOS backtest deals). `max_drawdown=0.0`
     -- always `<=` any non-negative `dd_p90`."""
-    deals: list[TesterDeal] = []
+    deals: list[_TesterDeal] = []
     ticket = 1
     base_time = datetime(2021, 6, 1)
     for i, profit in enumerate([-100.0] * 15 + [90.0] * 15):
         deals.append(
-            TesterDeal(
+            _TesterDeal(
                 time=base_time + timedelta(hours=2 * i), deal=ticket, symbol="EURUSD",
                 type="buy", direction="in", volume=1.0, price=1.1000, order=ticket,
                 commission=0.0, swap=0.0, profit=0.0, balance=None, comment="",  # type: ignore[arg-type]
@@ -205,7 +246,7 @@ def _oos_report_for_mc_series() -> BacktestReport:
         )
         ticket += 1
         deals.append(
-            TesterDeal(
+            _TesterDeal(
                 time=base_time + timedelta(hours=2 * i + 1), deal=ticket, symbol="EURUSD",
                 type="sell", direction="out", volume=1.0, price=1.1000, order=ticket,
                 commission=0.0, swap=0.0, profit=profit, balance=None, comment="",  # type: ignore[arg-type]
@@ -513,6 +554,9 @@ def drive_candidate_to_approved(root: Path, monkeypatch: pytest.MonkeyPatch) -> 
     # the selected best point.
     sensitivity_result, max_degradation, sensitivity_config = _sensitivity_result(
         json.loads(candidate.params_json)
+    )
+    sensitivity_result = _persist_sensitivity_evidence(
+        conn, candidate, binding, sensitivity_result
     )
     candidate = evaluate_sensitivity_gate(
         conn,

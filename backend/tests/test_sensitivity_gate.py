@@ -54,16 +54,19 @@ from rtb.sensitivity.models import (
     GridPointResult,
     SensitivityResult,
     build_sensitivity_result,
+    sensitivity_stage,
 )
 from rtb.storage import db
 from rtb.storage.campaigns import (
     CampaignRepository,
     CampaignRobustnessConfigRepository,
+    CandidateBacktestRepository,
     CandidateRepository,
     SensitivityResultRepository,
     TransitionLogRepository,
     WalkForwardResultRepository,
 )
+from rtb.storage.repositories import BacktestRepository, StrategyRepository
 from rtb.walkforward.config import WalkForwardConfig
 
 _LIMITS = {
@@ -300,6 +303,8 @@ def _evaluate(
     default, so every existing call site keeps working unchanged unless
     a test explicitly overrides it. `config` (FIX 2) defaults to the
     SAME `_SENS_CONFIG` `_make_result()` builds its grid from."""
+    if not conn.in_transaction:
+        result = _persist_result_evidence(conn, candidate, result)
     return evaluate_sensitivity_gate(
         conn,
         campaign=campaign,
@@ -313,6 +318,80 @@ def _evaluate(
         max_neighbor_profit_degradation=max_neighbor_profit_degradation,
         **kwargs,
     )
+
+
+def _persist_result_evidence(
+    conn,
+    candidate,
+    result: SensitivityResult,
+    *,
+    inputs_json_overrides: dict[int, str] | None = None,
+) -> SensitivityResult:
+    """Attach realistic persisted per-point backtests to a gate fixture."""
+    if result.point_results and all(
+        point_result.backtest_id is not None for point_result in result.point_results
+    ):
+        return result
+    if len(result.grid_points) != len(result.point_results):
+        return result
+    indices = [point.index for point in result.grid_points]
+    if len(indices) != len(set(indices)):
+        return result
+
+    strategy_id = f"sens-fixture-{candidate.id}"
+    if conn.execute(
+        "SELECT 1 FROM strategies WHERE strategy_id = ? AND version = 1",
+        (strategy_id,),
+    ).fetchone() is None:
+        StrategyRepository(conn).register(
+            strategy_id=strategy_id,
+            version=1,
+            magic_number=900_000 + candidate.id,
+            symbol="EURUSD",
+            timeframe="H1",
+            created_at_utc="2020-01-01T00:00:00Z",
+        )
+
+    bound_results = []
+    associations = CandidateBacktestRepository(conn)
+    backtests = BacktestRepository(conn)
+    for point, point_result in zip(result.grid_points, result.point_results, strict=True):
+        stage = sensitivity_stage(point.index)
+        backtest_id = associations.get(candidate.id, stage)
+        if backtest_id is None:
+            stored = backtests.create(
+                run_hash=f"sens-fixture-{candidate.id}-{point.index}",
+                strategy_id=strategy_id,
+                strategy_version=1,
+                magic_number=900_000 + candidate.id,
+                symbol="EURUSD",
+                timeframe="H1",
+                ingested_at_utc="2020-06-01T00:00:00Z",
+                total_net_profit=point_result.net_profit,
+                gross_profit=max(point_result.net_profit, 0.0),
+                gross_loss=min(point_result.net_profit, 0.0),
+                profit_factor=point_result.profit_factor,
+                expected_payoff=point_result.expected_payoff,
+                total_trades=point_result.total_trades,
+                max_drawdown=point_result.max_drawdown,
+                max_drawdown_percent=point_result.max_drawdown_percent,
+            )
+            backtest_id = stored.id
+            associations.record(
+                candidate_id=candidate.id,
+                stage=stage,
+                backtest_id=backtest_id,
+                recorded_at_utc="2020-06-01T00:00:00Z",
+                inputs_json=(inputs_json_overrides or {}).get(
+                    point.index,
+                    json.dumps(dict(point.params), sort_keys=True, separators=(",", ":")),
+                ),
+                evaluation_from_utc=_EVAL_FROM,
+                evaluation_to_utc=_EVAL_TO,
+            )
+        bound_results.append(dataclasses.replace(point_result, backtest_id=backtest_id))
+    conn.commit()
+    return dataclasses.replace(result, point_results=tuple(bound_results))
 
 
 class TestCriterionTruthTable:
@@ -555,6 +634,49 @@ class TestEvidenceBindingGuard:
         assert reloaded.state == CandidateState.WALK_FORWARD_PASSED.value
         assert SensitivityResultRepository(conn).get(candidate.id) is None
         assert conn.in_transaction is False
+
+    def test_claimed_metric_tampering_is_rejected_before_mutation(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_sens_metric_tamper")
+        candidate = _make_candidate_at_walk_forward_passed(
+            conn, campaign.id, candidate_id="cand_sens_metric_tamper"
+        )
+        honest = _persist_result_evidence(conn, candidate, _make_result())
+        tampered_points = list(honest.point_results)
+        tampered_points[0] = dataclasses.replace(
+            tampered_points[0], net_profit=tampered_points[0].net_profit + 1.0
+        )
+        tampered = dataclasses.replace(honest, point_results=tuple(tampered_points))
+
+        with pytest.raises(SensitivityEvidenceError, match="metrics do not exactly match"):
+            _evaluate(conn, campaign=campaign, candidate=candidate, result=tampered)
+
+        reloaded = CandidateRepository(conn).get(candidate.candidate_id)
+        assert reloaded.state == CandidateState.WALK_FORWARD_PASSED.value
+        assert SensitivityResultRepository(conn).get(candidate.id) is None
+
+    def test_persisted_input_context_tampering_is_rejected_before_mutation(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_sens_context_tamper")
+        candidate = _make_candidate_at_walk_forward_passed(
+            conn, campaign.id, candidate_id="cand_sens_context_tamper"
+        )
+        honest = _make_result()
+        bound = _persist_result_evidence(
+            conn,
+            candidate,
+            honest,
+            inputs_json_overrides={0: '{"period":999}'},
+        )
+
+        with pytest.raises(SensitivityEvidenceError, match="exact inputs"):
+            _evaluate(conn, campaign=campaign, candidate=candidate, result=bound)
+
+        reloaded = CandidateRepository(conn).get(candidate.candidate_id)
+        assert reloaded.state == CandidateState.WALK_FORWARD_PASSED.value
+        assert SensitivityResultRepository(conn).get(candidate.id) is None
 
     def test_missing_baseline_point_rejected_no_mutation(self, conn: sqlite3.Connection) -> None:
         campaign = _make_campaign(conn, campaign_id="camp_sens_no_baseline")
@@ -1073,23 +1195,16 @@ class TestConfigBindingGuard:
 
 
 class _NoSQLProxy:
-    """Duck-typed proxy that raises `AssertionError` on any `execute()`
-    call OTHER than the config-binding guard's own legitimate read-only
-    `SELECT ... FROM campaign_robustness_configs` -- proves a guard
-    raises before ANY SQL statement runs against `conn` beyond that one
-    expected read (mirrors `test_walk_forward_gate.py`'s helper of the
-    same shape, extended by the Judgment Day round-1 "Residual A"
-    closure -- see `_validate_sensitivity_evidence()`'s own config-
-    binding lookup)."""
+    """Allow evidence SELECTs but fail if a guard attempts any write."""
 
     def __init__(self, real_conn: sqlite3.Connection) -> None:
         self._real = real_conn
 
     def execute(self, sql: str, params: tuple[Any, ...] = ()) -> sqlite3.Cursor:
-        if "campaign_robustness_configs" in sql and sql.strip().upper().startswith("SELECT"):
+        if sql.strip().upper().startswith("SELECT"):
             return self._real.execute(sql, params)
         raise AssertionError(
-            f"aggregate-consistency guard executed SQL before raising: {sql!r}"
+            f"aggregate-consistency guard executed a write before raising: {sql!r}"
         )
 
     def __getattr__(self, name: str) -> Any:
@@ -1243,7 +1358,7 @@ class TestAggregateConsistencyGuard:
         assert SensitivityResultRepository(conn).get(candidate.id) is None
         assert conn.in_transaction is False
 
-    def test_guard_runs_before_transaction_zero_sql_executed(
+    def test_guard_runs_before_transaction_without_writes(
         self, conn: sqlite3.Connection
     ) -> None:
         campaign = _make_campaign(conn, campaign_id="camp_sens_agg_zero_sql")
@@ -1254,6 +1369,7 @@ class TestAggregateConsistencyGuard:
         tampered = dataclasses.replace(
             honest, robust_point_fraction=honest.robust_point_fraction - 0.5
         )
+        tampered = _persist_result_evidence(conn, candidate, tampered)
         proxy = _NoSQLProxy(conn)
 
         with pytest.raises(AggregateMismatchError):

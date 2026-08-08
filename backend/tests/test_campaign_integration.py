@@ -33,6 +33,7 @@ Covers:
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import sqlite3
 from dataclasses import dataclass
@@ -68,7 +69,7 @@ from rtb.robustness.engine import run_monte_carlo
 from rtb.robustness.input import PnLSeries, extract_pnl_series
 from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
 from rtb.sensitivity.grid import generate_perturbation_grid
-from rtb.sensitivity.models import GridPointResult, build_sensitivity_result
+from rtb.sensitivity.models import GridPointResult, build_sensitivity_result, sensitivity_stage
 from rtb.storage import db
 from rtb.storage.campaigns import (
     ApprovedPackageRepository,
@@ -79,12 +80,13 @@ from rtb.storage.campaigns import (
     CandidateRepository,
     TransitionLogRepository,
 )
-from rtb.storage.ingest import StrategyBinding, ingest_report
+from rtb.storage.ingest import CandidateStageBinding, StrategyBinding, ingest_report
 from rtb.storage.repositories import BacktestRepository, DealRepository, StrategyRepository
 from rtb.tester import compile as tester_compile
 from rtb.tester import pipeline as tester_pipeline
 from rtb.tester import process
-from rtb.tester.report import BacktestMetrics, BacktestReport, TesterDeal
+from rtb.tester.report import BacktestMetrics, BacktestReport
+from rtb.tester.report import TesterDeal as _TesterDeal
 from rtb.walkforward.config import WalkForwardConfig
 from rtb.walkforward.folds import generate_fold_windows
 from rtb.walkforward.models import FoldResult, WalkForwardResult, build_walk_forward_result
@@ -241,6 +243,48 @@ def _sensitivity_result(candidate_params: dict[str, object]) -> tuple:
     return result, max_neighbor_profit_degradation, config
 
 
+def _persist_sensitivity_evidence(
+    conn: sqlite3.Connection,
+    candidate: Candidate,
+    binding: StrategyBinding,
+    result,
+    *,
+    evaluation_from_utc: str,
+    evaluation_to_utc: str,
+):
+    point_results = []
+    for point, point_result in zip(result.grid_points, result.point_results, strict=True):
+        report = BacktestReport(
+            metrics=BacktestMetrics(
+                total_net_profit=point_result.net_profit,
+                gross_profit=max(point_result.net_profit, 0.0),
+                gross_loss=min(point_result.net_profit, 0.0),
+                profit_factor=point_result.profit_factor,
+                expected_payoff=point_result.expected_payoff,
+                total_trades=point_result.total_trades,
+                max_drawdown=point_result.max_drawdown,
+                max_drawdown_percent=point_result.max_drawdown_percent,
+            ),
+            deals=(),
+        )
+        ingest = ingest_report(
+            conn,
+            report,
+            binding,
+            ingested_at_utc="2020-02-07T00:00:01Z",
+            candidate_stage=CandidateStageBinding(
+                candidate_id=candidate.id,
+                stage=sensitivity_stage(point.index),
+                recorded_at_utc="2020-02-07T00:00:01Z",
+                inputs_json=json.dumps(dict(point.params), sort_keys=True, separators=(",", ":")),
+                evaluation_from_utc=evaluation_from_utc,
+                evaluation_to_utc=evaluation_to_utc,
+            ),
+        )
+        point_results.append(dataclasses.replace(point_result, backtest_id=ingest.backtest_id))
+    return dataclasses.replace(result, point_results=tuple(point_results))
+
+
 def _monte_carlo_series_and_config() -> tuple[PnLSeries, MonteCarloConfig]:
     """30 paired-trade net P&L values, explicit fixed seed -- so the
     gate's own `run_monte_carlo(series, config)` re-run is
@@ -266,12 +310,12 @@ def _oos_report_for_mc_series() -> BacktestReport:
     backtest deals. `max_drawdown=0.0` -- always `<=` any non-negative
     `dd_p90`, so the honest MC re-derivation always passes the default
     criterion regardless of the genuine `dd_p90` this series produces."""
-    deals: list[TesterDeal] = []
+    deals: list[_TesterDeal] = []
     ticket = 1
     base_time = datetime(2021, 6, 1)
     for i, profit in enumerate([-100.0] * 15 + [90.0] * 15):
         deals.append(
-            TesterDeal(
+            _TesterDeal(
                 time=base_time + timedelta(hours=2 * i),
                 deal=ticket,
                 symbol="EURUSD",
@@ -289,7 +333,7 @@ def _oos_report_for_mc_series() -> BacktestReport:
         )
         ticket += 1
         deals.append(
-            TesterDeal(
+            _TesterDeal(
                 time=base_time + timedelta(hours=2 * i + 1),
                 deal=ticket,
                 symbol="EURUSD",
@@ -621,6 +665,14 @@ class TestFullHappyPathIdeaToApprovedForDemo:
         candidate_params = json.loads(candidate.params_json)
         sensitivity_result, max_neighbor_profit_degradation, sensitivity_config = (
             _sensitivity_result(candidate_params)
+        )
+        sensitivity_result = _persist_sensitivity_evidence(
+            conn,
+            candidate,
+            binding,
+            sensitivity_result,
+            evaluation_from_utc="2020-01-01",
+            evaluation_to_utc="2020-05-31",
         )
         candidate = evaluate_sensitivity_gate(
             conn,

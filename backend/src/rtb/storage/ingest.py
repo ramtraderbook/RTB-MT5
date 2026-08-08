@@ -82,8 +82,9 @@ import json
 import sqlite3
 from dataclasses import dataclass
 
+from rtb.storage.campaigns import CandidateBacktestRepository
 from rtb.storage.db import transaction
-from rtb.storage.errors import StrategyBindingMismatchError
+from rtb.storage.errors import CandidateBacktestConflictError, StrategyBindingMismatchError
 from rtb.storage.repositories import (
     BacktestOpeningRepository,
     BacktestRepository,
@@ -92,7 +93,13 @@ from rtb.storage.repositories import (
 )
 from rtb.tester.report import BacktestReport, TesterDeal
 
-__all__ = ["IngestResult", "StrategyBinding", "ingest_report", "run_hash"]
+__all__ = [
+    "CandidateStageBinding",
+    "IngestResult",
+    "StrategyBinding",
+    "ingest_report",
+    "run_hash",
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,6 +129,60 @@ class IngestResult:
     backtest_id: int
     created: bool
     run_hash: str
+
+
+@dataclass(frozen=True, slots=True)
+class CandidateStageBinding:
+    """Durable provenance and optional canonical execution context.
+
+    Sensitivity stages require all three context fields at the schema
+    boundary; other stages retain the context-free migration-025 shape.
+    """
+
+    candidate_id: int
+    stage: str
+    recorded_at_utc: str
+    inputs_json: str | None = None
+    evaluation_from_utc: str | None = None
+    evaluation_to_utc: str | None = None
+
+
+def _bind_candidate_stage(
+    conn: sqlite3.Connection,
+    *,
+    backtest_id: int,
+    binding: CandidateStageBinding,
+) -> None:
+    repository = CandidateBacktestRepository(conn)
+    existing_evidence = repository.get_evidence(binding.candidate_id, binding.stage)
+    existing = existing_evidence.backtest_id if existing_evidence is not None else None
+    if existing is None:
+        repository.record(
+            candidate_id=binding.candidate_id,
+            stage=binding.stage,
+            backtest_id=backtest_id,
+            recorded_at_utc=binding.recorded_at_utc,
+            inputs_json=binding.inputs_json,
+            evaluation_from_utc=binding.evaluation_from_utc,
+            evaluation_to_utc=binding.evaluation_to_utc,
+        )
+        return
+    context = (
+        binding.inputs_json,
+        binding.evaluation_from_utc,
+        binding.evaluation_to_utc,
+    )
+    existing_context = (
+        existing_evidence.inputs_json,
+        existing_evidence.evaluation_from_utc,
+        existing_evidence.evaluation_to_utc,
+    )
+    if existing != backtest_id or existing_context != context:
+        raise CandidateBacktestConflictError(
+            f"candidate row {binding.candidate_id!r} stage {binding.stage!r} "
+            f"is already bound to backtest/context {existing!r}/{existing_context!r}, "
+            f"not {backtest_id!r}/{context!r}"
+        )
 
 
 def _deal_to_jsonable(deal: TesterDeal) -> dict[str, object]:
@@ -185,7 +246,11 @@ def _validate_binding_against_registered_strategy(
         )
 
 
-def run_hash(report: BacktestReport, binding: StrategyBinding) -> str:
+def run_hash(
+    report: BacktestReport,
+    binding: StrategyBinding,
+    candidate_stage: CandidateStageBinding | None = None,
+) -> str:
     """Deterministic content hash identifying one backtest run: `sha256`
     over a canonical JSON document built from `binding` + `report.metrics`
     + `report.deals` (design decision "run_hash = sha256 of canonical
@@ -225,6 +290,12 @@ def run_hash(report: BacktestReport, binding: StrategyBinding) -> str:
         },
         "deals": [_deal_to_jsonable(deal) for deal in report.deals],
     }
+    if candidate_stage is not None and candidate_stage.inputs_json is not None:
+        payload["execution_context"] = {
+            "inputs": json.loads(candidate_stage.inputs_json),
+            "evaluation_from_utc": candidate_stage.evaluation_from_utc,
+            "evaluation_to_utc": candidate_stage.evaluation_to_utc,
+        }
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -235,6 +306,7 @@ def ingest_report(
     binding: StrategyBinding,
     *,
     ingested_at_utc: str,
+    candidate_stage: CandidateStageBinding | None = None,
 ) -> IngestResult:
     """Persist `report` linked to `binding` into `backtests` + `deals`.
 
@@ -245,6 +317,13 @@ def ingest_report(
     new `backtests` row plus one `deals` row per `report.deals` entry,
     each with `seq` = its 0-based position in `report.deals` (document
     order, never re-sorted), and returns `created=True`.
+
+    When `candidate_stage` is supplied, the candidate/stage provenance
+    row is committed in the SAME transaction as a newly created run. For
+    an idempotent existing run, the association is added transactionally
+    before returning. Repeating the same association is a no-op; binding
+    that candidate stage to a different backtest raises
+    `CandidateBacktestConflictError`.
 
     Raises `sqlite3.IntegrityError` if no `strategies` row matches
     `(binding.strategy_id, binding.version)` — the `backtests` table's
@@ -275,10 +354,15 @@ def ingest_report(
     openings_repo = BacktestOpeningRepository(conn)
     strategies = StrategyRepository(conn)
 
-    hash_value = run_hash(report, binding)
+    hash_value = run_hash(report, binding, candidate_stage)
 
     existing = backtests.get_by_run_hash(hash_value)
     if existing is not None:
+        if candidate_stage is not None:
+            with transaction(conn):
+                _bind_candidate_stage(
+                    conn, backtest_id=existing.id, binding=candidate_stage
+                )
         return IngestResult(backtest_id=existing.id, created=False, run_hash=hash_value)
 
     metrics = report.metrics
@@ -388,6 +472,10 @@ def ingest_report(
                     opening_balance=report.opening_balance,
                     opening_balance_at_utc=report.opening_balance_at.isoformat(),
                 )
+            if candidate_stage is not None:
+                _bind_candidate_stage(
+                    conn, backtest_id=backtest.id, binding=candidate_stage
+                )
     except sqlite3.IntegrityError:
         # The check above (`get_by_run_hash`) and the `create()` inside
         # the transaction are check-then-act, not atomic: a concurrent
@@ -405,6 +493,11 @@ def ingest_report(
         raced_existing = backtests.get_by_run_hash(hash_value)
         if raced_existing is None:
             raise
+        if candidate_stage is not None:
+            with transaction(conn):
+                _bind_candidate_stage(
+                    conn, backtest_id=raced_existing.id, binding=candidate_stage
+                )
         return IngestResult(backtest_id=raced_existing.id, created=False, run_hash=hash_value)
 
     return IngestResult(backtest_id=backtest.id, created=True, run_hash=hash_value)

@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 import { CampaignsListPage, ResearchBinding } from "./CampaignsListPage";
-import { mockFetch, mockFetchByPath } from "../test/mockFetch";
+import { mockFetch, mockFetchByPath, mockFetchPending } from "../test/mockFetch";
 import { campaignResponse, researchBindingResponse } from "../test/fixtures";
 
 function renderPage() {
@@ -15,7 +15,7 @@ function renderPage() {
 
 describe("CampaignsListPage", () => {
   it("shows a loading state before the fetch resolves", () => {
-    mockFetch(200, []);
+    mockFetchPending();
     renderPage();
     // Assertion runs synchronously, before the mocked fetch promise settles.
     expect(screen.getByRole("status")).toHaveTextContent("Loading");

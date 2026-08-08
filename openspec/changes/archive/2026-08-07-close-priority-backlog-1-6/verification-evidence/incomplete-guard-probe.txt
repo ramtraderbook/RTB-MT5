@@ -1,0 +1,11 @@
+version 28
+attestation verified-blessed-genesis
+rowid NonPositiveRowidReport(verdict='clean', blocked=(), uncheckable=(), checked=(), immune=('approved_packages', 'audit_results', 'backtest_openings', 'backtests', 'baselines', 'campaign_robustness_configs', 'campaign_tick_datasets', 'campaigns', 'candidate_backtests', 'candidates', 'deals', 'incomplete_guard', 'monte_carlo_results', 'oos_results', 'optimization_results', 'schema_migrations', 'sensitivity_results', 'strategies', 'strategy_designs', 'transition_log', 'walk_forward_results'))
+CREATE TRIGGER incomplete_guard_no_reinsert_existing
+    BEFORE INSERT ON incomplete_guard
+    WHEN EXISTS (
+        SELECT 1 FROM incomplete_guard WHERE (NEW.id > 0 AND id = NEW.id)
+    )
+    BEGIN
+        SELECT RAISE(ABORT, 'identity exists');
+    END

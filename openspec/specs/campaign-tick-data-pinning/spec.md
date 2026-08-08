@@ -148,3 +148,10 @@ The insert path MUST tolerate a concurrent first writer for the same pair: an `I
 - GIVEN two writers race to pin the same pair with identical snapshots
 - WHEN the loser's INSERT violates the uniqueness guard
 - THEN the loser re-reads, compares equal, and returns the persisted record
+
+### Requirement: Research Requires a Declared Tick Source
+Research drives MUST declare their terminal data source before dispatch.
+#### Scenario: Missing
+- GIVEN research work
+- WHEN source is omitted
+- THEN no process launches

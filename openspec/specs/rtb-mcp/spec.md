@@ -76,3 +76,14 @@ Dispatch MUST preserve closed registered-tool lookup. An unknown tool name MUST 
 - GIVEN a direct caller supplies an unregistered tool name
 - WHEN `dispatch` performs tool lookup
 - THEN it raises `ToolNotFoundError`
+
+### Requirement: Async Dispatch Does Not Block
+SDK handlers MUST offload synchronous dispatch and preserve outcomes.
+#### Scenario: Concurrent
+- GIVEN blocking dispatch
+- WHEN another request arrives
+- THEN it progresses
+#### Scenario: Parity
+- GIVEN any outcome
+- WHEN dispatched asynchronously
+- THEN its envelope is unchanged

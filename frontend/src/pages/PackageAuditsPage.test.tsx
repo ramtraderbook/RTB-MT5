@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 import { PackageAuditsPage } from "./PackageAuditsPage";
-import { mockFetch } from "../test/mockFetch";
+import { mockFetch, mockFetchPending } from "../test/mockFetch";
 import { auditResultResponse } from "../test/fixtures";
 
 function renderPage(initialEntry = "/packages/3/audits") {
@@ -38,7 +38,7 @@ describe("PackageAuditsPage", () => {
   });
 
   it("shows a loading state while the fetch is in flight", () => {
-    mockFetch(200, []);
+    mockFetchPending();
     renderPage();
     // Loading is synchronous first render, before the mocked promise resolves.
     expect(screen.getByRole("status")).toHaveTextContent("Loading");

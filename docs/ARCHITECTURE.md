@@ -76,11 +76,11 @@ shape `campaign_robustness_configs` (migration 013) already established.
 This is an ATTESTATION, not a lock: it proves the bytes a campaign
 replays against are the bytes it started with, or it refuses; it cannot
 stop MT5 from re-downloading or revising its own price caches, and
-nothing here makes the underlying `bases/` tree immutable. The seam is
-opt-in at the driver (`run_candidate_pipeline(tick_pin_terminal_dir=...)`,
-`None` by default — byte-for-byte today's behaviour when omitted), for
-the same reason the `tracking` seam is: no campaign-creation-time
-declared terminal-data-directory source exists yet.
+nothing here makes the underlying `bases/` tree immutable. The driver
+requires `tick_pin_terminal_dir: Path`, and the CLI requires
+`--tick-pin-terminal-dir`; there is no ambient or omitted-source path.
+The first declared drive still self-certifies the canonical dataset for
+its `(campaign, symbol)` pair, and every later drive must match it.
 
 **The gated real-terminal E2E runs are no longer deferred.** All eight
 `mt5live`/`real_terminal` tests run green against real terminals, and on
@@ -121,7 +121,9 @@ MCP stdio launcher (`python -m rtb.mcp`) landed and made the question
 answerable with real data. It is now a decision, not a backlog item.
 
 The original objection — an MCP audit tool would be unreachable, since
-nothing launched `RtbMcpServer` — no longer applies. Four that do:
+nothing launched `RtbMcpServer` — no longer applies. Three constraints
+still do; the former event-loop objection is recorded separately because
+the transport architecture has since changed:
 
 1. **The serialization does not cross processes.** `POST /audits/run`
    guards its whole connect → `run_audit()` → disconnect section with
@@ -135,11 +137,13 @@ nothing launched `RtbMcpServer` — no longer applies. Four that do:
    trigger is deterministic "in the current single-connection reality",
    and distributed audit recording "may need revision". That is a schema
    question, not a tool addition.
-3. **An audit is the worst possible fit for the stdio event loop.**
-   `rtb/mcp/server.py`'s handlers run synchronous work on the loop
-   thread. An audit is connect + a full epoch→now history fetch +
-   analytics + persistence — the longest blocking operation this system
-   has. It would freeze the whole MCP session for its duration.
+3. **The old event-loop objection is CLOSED, not a current reason.**
+   MCP SDK calls now send synchronous `dispatch()` through
+   `asyncio.to_thread` and serialize each server's terminal/SQLite
+   connection. An audit would no longer freeze the loop merely because
+   its implementation is synchronous. That change does not provide the
+   cross-process lock in (1), repair the multi-writer question in (2),
+   or grant the capability in (4).
 4. **It would be the first non-read capability on `audit_readonly`,**
    requiring a `terminal-permissions` spec delta: that spec's scenario
    "darwinex_demo has only read tools" is asserted by an EXACT set
@@ -161,8 +165,8 @@ Both systems read from MT5 terminals directly (`MetaTrader5` package,
 `mt5.initialize(path)`). There is no separate mirrored database of live
 account/market state — reads go to the terminal itself. Persistence for
 research artifacts is the SQLite store `rtb.storage` (Phase 3+, stdlib
-`sqlite3` only — WAL, foreign keys, append-only `PRAGMA user_version`
-migrations, currently at `user_version` **24**; see `docs/ROADMAP.md`
+`sqlite3` only — WAL, foreign keys, append-only migration history,
+currently at `user_version` **28**; see `docs/ROADMAP.md`
 for the per-migration ledger), with deterministic deal analytics in
 `rtb.analytics`. It persists research artifacts (strategies, candidates,
 backtests, robustness evidence, approved packages, audit results), never
@@ -179,6 +183,9 @@ proves nothing about execution history; the ledger's CHECK constraints
 enforce that distinction structurally rather than asserting it in a
 comment. `rtb.storage.attestation.verify_migration_attestation()` is the
 explicit audit call and is never reached from `db.connect()`.
+Migration 028 extends that model to a superseding DDL recipe: historical
+script bytes remain immutable, while the derived trigger replacements
+and their exact post-migration schema are both attested.
 
 ### Measurement is separate from decision
 
@@ -216,6 +223,17 @@ at the first deal's post-commission balance, already below where the
 account began, and a decline from the real start is invisible; on this
 repo's captured real report that understated the stagnation span by
 roughly 38x.
+
+A windowed live audit also supplies the maximum reconstructed balance
+before its first in-window trading deal as `prior_peak_balance`. That
+level seeds drawdown only: the window's deal hashes, counts, profits, and
+other analytics still contain only real in-window trading deals. A peak
+before the window is therefore preserved without inventing a deal row.
+Only history returned by MT5 can be reconstructed. Deals that MT5 no
+longer returns are unavailable, and their intermediate peaks are
+unknowable. The current-balance cross-check can validate the returned
+chain, but it cannot recover a missing deal or a peak that chain does not
+contain.
 
 Degenerate values are reported as `None`, never as a substituted `0.0` or
 `inf` — a zero drawdown makes the return/drawdown ratio genuinely

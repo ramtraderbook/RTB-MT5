@@ -330,3 +330,14 @@ Migration 019 MUST NOT modify, relax, or remove any trigger created by migration
 - GIVEN the golden-hash tests pinning migrations 001-006 and the structural checks covering 007-018
 - WHEN migration 019 is added
 - THEN every prior migration's script text and hash are unchanged
+
+### Requirement: Superseding Migrations Remain Attestable
+Replacements MUST attest copied definitions and results. Guards MUST cover derived primary and unique identities.
+#### Scenario: Supersession
+- GIVEN attested schema rows
+- WHEN superseded
+- THEN lineage verifies
+#### Scenario: Missing arm
+- GIVEN incomplete guard identity
+- WHEN verified
+- THEN verification fails

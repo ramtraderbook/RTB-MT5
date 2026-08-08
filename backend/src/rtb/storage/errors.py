@@ -99,6 +99,7 @@ committed, potentially long before the audit call that raises it.
 from __future__ import annotations
 
 __all__ = [
+    "CandidateBacktestConflictError",
     "BaselineLineageMismatchError",
     "DuplicateMagicNumberError",
     "DuplicateStrategyVersionError",
@@ -120,6 +121,15 @@ __all__ = [
 
 class StorageError(Exception):
     """Base class for every typed error raised by `rtb.storage`."""
+
+
+class CandidateBacktestConflictError(StorageError):
+    """A candidate stage is already bound to a different backtest.
+
+    `candidate_backtests` is write-once per ``(candidate_id, stage)``.
+    Repeating the same binding is an idempotent no-op; attempting to
+    replace it with another backtest is an explicit provenance conflict.
+    """
 
 
 class SchemaDowngradeError(StorageError):
@@ -189,81 +199,17 @@ class MigrationLedgerMismatchError(StorageError):
 
 
 class UnsupportedMigrationShapeError(StorageError):
-    """Raised by `schema._canonical_schema_sha256_after()` when it cannot
-    precompute a correct canonical schema hash for the migration DDL it
-    was handed. TWO distinct triggers, one error because in both cases
-    the helper's answer is the same — "I cannot compute this, and I will
-    not guess". The REMEDY is not always the same, and this docstring
-    used to claim it was (Judgment Day round 1 on the translation
-    change, judge B): for trigger 2's ambiguous sub-case — DDL that
-    legitimately references an object present only in a blessed/adopted
-    live database — neither "fix the migration" nor "extend the helper"
-    is actually available, because a replay-based hasher cannot execute
-    DDL against an object that exists in no migration script. That case
-    needs a human decision about the deviation itself, not a code change
-    here. What IS always true: suppressing this error is never the
-    answer.
+    """Raised when a migration result cannot be safely precomputed.
 
-    1. **The DDL executes, but the hash would be wrong.** It is not
-       additive at the `sqlite_master` ROW level — it modifies, removes,
-       or renames an object an earlier migration created, or creates an
-       object the live database already carries. Detailed below.
-    2. **The DDL does not execute at all** against a clean replay of
-       migrations `1..(version - 1)`, so what rows it would create is
-       unknowable. The raw `sqlite3.Error` is chained as `__cause__` and
-       quoted in the message; this path translates rather than masks,
-       and it deliberately does not guess whether the DDL referenced a
-       blessed/adopted live-only object or was simply invalid — SQLite
-       reports both identically.
+    The hasher copies the live database into memory and executes pending
+    DDL there, so superseding DDL and blessed live-only objects are
+    supported. This error now means the copied execution itself failed,
+    or a derived migration could not inspect every required live schema
+    identity. The underlying SQLite error is chained when applicable.
 
-    Trigger 1 in detail:
-
-    That helper precomputes the canonical schema hash a migration WILL
-    produce, because the value must be embedded as an INSERT literal
-    inside the very script that applies the DDL, before it runs. It does
-    so by merging the live database's `sqlite_master` rows with the rows
-    the DDL newly creates, and that merge is only sound while each
-    `(type, name)` identity appears exactly once. `ALTER TABLE ... ADD
-    COLUMN` breaks it silently: SQLite REWRITES the table's
-    `sqlite_master.sql`, so the altered row reads as brand new while the
-    live row still carries the pre-ALTER text, and the merged set ends up
-    holding the same table twice.
-
-    Why this is fail-closed rather than best-effort: the wrong hash would
-    be written into a `schema_migrations` row that is WRITE-ONCE by
-    trigger, so the error would be permanent and unfixable in place —
-    every later `verify_migration_attestation()` call would report a
-    mismatch, recoverable only by re-adopting the database with
-    `adopt_mismatched_schema=True` and thereby degrading its genesis to
-    `'blessed'` forever. Refusing to compute a hash it cannot compute
-    correctly costs a failed migration; computing it anyway costs the
-    attestation chain.
-
-    Raised BEFORE any statement that could mutate the database — the
-    helper runs entirely against the live connection (read-only) and a
-    throwaway in-memory scratch connection, and it is called while
-    `_build_ledgered_migration_script()` is still assembling SQL TEXT, so
-    nothing has been executed against the real database yet (mirrors
-    `SchemaDowngradeError`'s own no-mutation-before-raise discipline).
-
-    KNOWN RESIDUAL GAP (Judgment Day round 1, judge A, WARNING — recorded
-    rather than closed, because closing it needs a design decision this
-    change does not own). The two checks are "the DDL supersedes an object
-    the REPLAYED PREFIX created" and "the DDL creates an object the LIVE
-    database already carries". Neither sees a DDL that removes an object
-    present ONLY in the live schema — a blessed/adopted deviation absent
-    from the replay. `DROP TABLE IF EXISTS <live-only-object>` is a silent
-    no-op against the scratch connection, so it yields no superseded key
-    and no new row, yet it deletes the live row when the script really
-    runs, leaving that row in the hash. Reaching it needs BOTH a blessed
-    database AND a migration that already violates this module's
-    append-only contract, so it is a residual gap rather than a live
-    defect — but this error's coverage is those two checks, not the full
-    generality its first sentence might suggest.
-
-    The remedy is to EXTEND `_canonical_schema_sha256_after()` to handle
-    the new shape (replacing superseded rows rather than appending them),
-    never to suppress this error."""
+    It is raised before the live connection is mutated. Suppressing it
+    would allow an unknowable hash into the write-once migration ledger;
+    callers must correct the DDL or the unreadable schema instead."""
 
 
 class DuplicateStrategyVersionError(StorageError):

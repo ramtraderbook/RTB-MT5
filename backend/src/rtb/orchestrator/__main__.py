@@ -497,8 +497,8 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--tick-pin-terminal-dir",
-        default=None,
-        help="Opt-in tick-dataset pin source directory; omit to keep pinning OFF (driver default).",
+        required=True,
+        help="Declared tick-dataset source directory; required for every drive and resume.",
     )
     return parser
 
@@ -1005,11 +1005,7 @@ def _drive(argv: list[str] | None) -> tuple[dict[str, object], int]:
                     if args.tracking_root is not None
                     else None
                 )
-                tick_pin_terminal_dir = (
-                    Path(args.tick_pin_terminal_dir)
-                    if args.tick_pin_terminal_dir is not None
-                    else None
-                )
+                tick_pin_terminal_dir = Path(args.tick_pin_terminal_dir)
 
                 outcome = run_candidate_pipeline(
                     conn,

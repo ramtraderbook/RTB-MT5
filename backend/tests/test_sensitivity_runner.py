@@ -25,7 +25,7 @@ from rtb.sensitivity.errors import (
     InsufficientPointTradesError,
 )
 from rtb.sensitivity.grid import generate_perturbation_grid
-from rtb.sensitivity.models import GridPoint
+from rtb.sensitivity.models import GridPoint, GridPointResult
 from rtb.sensitivity.runner import run_sensitivity
 from rtb.tester.errors import BacktestError, ReportParseError
 from rtb.tester.report import BacktestMetrics, BacktestReport
@@ -189,6 +189,91 @@ class TestMidLoopBacktestFailure:
                 run_backtest_fn=failing.run_backtest_fn,
                 parse_report_fn=failing.parse_report_fn,
             )
+
+
+class TestPartialGridResume:
+    def test_retry_dispatches_only_points_missing_from_durable_evidence(self) -> None:
+        grid, config = _grid(n_steps=2)
+        persisted: dict[int, GridPointResult] = {}
+        first = _FakeTester([_metrics(net_profit=100.0) for _ in range(2)])
+
+        def persist(point: GridPoint, report: BacktestReport) -> int:
+            backtest_id = 1000 + point.index
+            persisted[point.index] = GridPointResult(
+                index=point.index,
+                param_name=point.param_name,
+                offset=point.offset,
+                net_profit=report.metrics.total_net_profit,
+                profit_factor=report.metrics.profit_factor,
+                expected_payoff=report.metrics.expected_payoff,
+                total_trades=report.metrics.total_trades,
+                max_drawdown=report.metrics.max_drawdown,
+                max_drawdown_percent=report.metrics.max_drawdown_percent,
+                backtest_id=backtest_id,
+            )
+            if point.index == 1:
+                raise BacktestError("simulated crash after two durable points")
+            return backtest_id
+
+        with pytest.raises(BacktestError, match="after two durable points"):
+            run_sensitivity(
+                _APPROVED,
+                _EX5_PATH,
+                grid,
+                config,
+                symbol="EURUSD",
+                period="H1",
+                from_date=_FROM_DATE,
+                to_date=_TO_DATE,
+                run_backtest_fn=first.run_backtest_fn,
+                parse_report_fn=first.parse_report_fn,
+                load_point_result_fn=lambda point: persisted.get(point.index),
+                persist_point_report_fn=persist,
+            )
+
+        assert set(persisted) == {0, 1}
+
+        retry = _FakeTester(
+            [_metrics(net_profit=100.0) for _ in range(len(grid) - len(persisted))]
+        )
+
+        def persist_retry(point: GridPoint, report: BacktestReport) -> int:
+            backtest_id = 1000 + point.index
+            persisted[point.index] = GridPointResult(
+                index=point.index,
+                param_name=point.param_name,
+                offset=point.offset,
+                net_profit=report.metrics.total_net_profit,
+                profit_factor=report.metrics.profit_factor,
+                expected_payoff=report.metrics.expected_payoff,
+                total_trades=report.metrics.total_trades,
+                max_drawdown=report.metrics.max_drawdown,
+                max_drawdown_percent=report.metrics.max_drawdown_percent,
+                backtest_id=backtest_id,
+            )
+            return backtest_id
+
+        result = run_sensitivity(
+            _APPROVED,
+            _EX5_PATH,
+            grid,
+            config,
+            symbol="EURUSD",
+            period="H1",
+            from_date=_FROM_DATE,
+            to_date=_TO_DATE,
+            run_backtest_fn=retry.run_backtest_fn,
+            parse_report_fn=retry.parse_report_fn,
+            load_point_result_fn=lambda point: persisted.get(point.index),
+            persist_point_report_fn=persist_retry,
+        )
+
+        assert [call["inputs"] for call in retry.run_backtest_calls] == [
+            point.params for point in grid[2:]
+        ]
+        assert [point.backtest_id for point in result.point_results] == [
+            1000 + point.index for point in grid
+        ]
 
     def test_report_parse_failure_raises_grid_point_execution_error(self) -> None:
         grid, config = _grid(n_steps=1)  # 3 points

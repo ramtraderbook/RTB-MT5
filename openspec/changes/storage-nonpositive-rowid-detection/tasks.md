@@ -55,12 +55,12 @@
 
 ## 5. Follow-up (NOT this change)
 
-- [ ] 5.1 Correct the seven affected guard arms to
-  `(NEW.<alias> > 0 AND <alias> = NEW.<alias>)`. Blocked on extending
-  `_canonical_schema_sha256_after()` to supersede rows rather than
-  append them, since the fix requires DROP + CREATE TRIGGER on objects
-  an earlier migration created. Deferred deliberately: that is a change
-  to the attestation engine every other storage guarantee rests on, and
-  the condition it defends against has no reachable path today. Best
-  bundled with the first migration that genuinely needs the superseding
-  shape.
+- [x] 5.1 Correct the affected guard arms to
+  `(NEW.<alias> > 0 AND <alias> = NEW.<alias>)`. This required extending
+  `_canonical_schema_sha256_after()` beyond its old append-only merge,
+  because the fix drops and recreates triggers from earlier migrations.
+  Closed by migration 028 in change
+  `close-priority-backlog-1-6`: the live audit contract derives all 17
+  vulnerable guards (including the seven originally reproduced), and
+  live-copy hashing attests the superseding result without mutating the
+  source during precomputation.

@@ -228,3 +228,14 @@ Reaching `SENSITIVITY_PASSED` MUST be structurally impossible without a correspo
 - GIVEN a candidate in `WALK_FORWARD_PASSED` evaluated through the sensitivity gate
 - WHEN the gate's transaction runs (evidence insert, then candidate UPDATE)
 - THEN the INSERT trigger finds the candidate in the correct prior state, the UPDATE trigger finds the required passed evidence row, and the candidate reaches `SENSITIVITY_PASSED`
+
+### Requirement: Grid Points Have Canonical Evidence
+Points MUST persist context, report, and stage binding. Gates MUST revalidate; retries MUST reuse them.
+#### Scenario: Inconsistent
+- GIVEN metrics disagree
+- WHEN gating
+- THEN mutation is refused
+#### Scenario: Resume
+- GIVEN persisted points
+- WHEN resuming
+- THEN only missing points run

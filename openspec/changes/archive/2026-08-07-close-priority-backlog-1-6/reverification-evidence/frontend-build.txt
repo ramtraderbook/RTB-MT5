@@ -1,0 +1,12 @@
+
+> rtb-mt5-frontend@0.0.0 build
+> tsc -b && vite build
+
+[36mvite v8.1.5 [32mbuilding client environment for production...[36m[39m
+[2Ktransforming...✓ 47 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                  0.31 kB │ gzip:  0.23 kB
+dist/assets/index-oGiLxTQK.js  251.58 kB │ gzip: 79.70 kB
+
+[32m✓ built in 114ms[39m

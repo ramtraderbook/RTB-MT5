@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 import { App } from "./App";
-import { mockFetch } from "./test/mockFetch";
+import { mockFetch, mockFetchPending } from "./test/mockFetch";
 
 function renderAt(path: string) {
   return render(
@@ -32,7 +32,7 @@ describe("App routing", () => {
   });
 
   it("still renders a matched route rather than the not-found screen", () => {
-    mockFetch(200, []);
+    mockFetchPending();
     renderAt("/");
     expect(screen.queryByText(/no page matches/)).not.toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent("Loading");
@@ -49,7 +49,7 @@ describe("the reports entry in the navigation", () => {
   it("points at the backend-served index, through the proxy prefix", () => {
     // Every sibling test stubs fetch first; without it this render drives
     // CampaignsListPage's real fetches against the ambient global.
-    mockFetch(200, []);
+    mockFetchPending();
     render(
       <MemoryRouter>
         <App />

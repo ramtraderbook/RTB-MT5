@@ -1,0 +1,192 @@
+{
+  "fresh_v28": {
+    "attestation": "verified",
+    "rowid_blocked": [],
+    "rowid_checked": [],
+    "rowid_immune": [
+      "approved_packages",
+      "audit_results",
+      "backtest_openings",
+      "backtests",
+      "baselines",
+      "campaign_robustness_configs",
+      "campaign_tick_datasets",
+      "campaigns",
+      "candidate_backtests",
+      "candidates",
+      "deals",
+      "monte_carlo_results",
+      "oos_results",
+      "optimization_results",
+      "schema_migrations",
+      "sensitivity_results",
+      "strategies",
+      "strategy_designs",
+      "transition_log",
+      "walk_forward_results"
+    ],
+    "rowid_uncheckable": [],
+    "rowid_verdict": "clean",
+    "schema_sha256": "0e733a2a409e3de5fe52d07bf7cf46d9ed09fe91f62497fb452d17bcc15e8312",
+    "schema_version": 28
+  },
+  "latest_version": 28,
+  "original_file_hashes": {
+    "backend\\var\\rtb.db": {
+      "-shm": "fd4c9fda9cd3f9ae7c962b0ddf37232294d55580e1aa165aa06129b8549389eb",
+      "-wal": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "db": "e758e5bdb4a11a8db69b3966480ba8404d466fe5543f39dd215c14e53ee4720c"
+    },
+    "research.db": {
+      "-shm": "68cb8040fe68bbced348f4d92c409e6fe224b2762266d1ee7167676aef89bc59",
+      "-wal": "34f9cd344d4b9fb743d1c922322fa25cb7338e1125231dc19b9792ed8dc3f8a2",
+      "db": "7fe725c3d3f731cadec8ab6187d57376ca7d4829b8375c2b8d8fd821fb1ff6d7"
+    }
+  },
+  "original_files_unchanged": true,
+  "planted_upgrade": {
+    "attestation": "verified",
+    "deal_count_after_legitimate_insert": 2,
+    "rowid_blocked": [],
+    "rowid_checked": [],
+    "rowid_immune": [
+      "approved_packages",
+      "audit_results",
+      "backtest_openings",
+      "backtests",
+      "baselines",
+      "campaign_robustness_configs",
+      "campaign_tick_datasets",
+      "campaigns",
+      "candidate_backtests",
+      "candidates",
+      "deals",
+      "monte_carlo_results",
+      "oos_results",
+      "optimization_results",
+      "schema_migrations",
+      "sensitivity_results",
+      "strategies",
+      "strategy_designs",
+      "transition_log",
+      "walk_forward_results"
+    ],
+    "rowid_uncheckable": [],
+    "rowid_verdict": "clean",
+    "schema_sha256": "0e733a2a409e3de5fe52d07bf7cf46d9ed09fe91f62497fb452d17bcc15e8312",
+    "schema_version": 28
+  },
+  "readonly_originals": {
+    "backend\\var\\rtb.db": {
+      "attestation": "verified",
+      "rowid_blocked": [],
+      "rowid_checked": [
+        "audit_results",
+        "campaigns",
+        "candidates",
+        "strategy_designs"
+      ],
+      "rowid_immune": [],
+      "rowid_uncheckable": [],
+      "rowid_verdict": "clean",
+      "schema_sha256": "f242df8c3f7834508df4b11aeb6993039fba72ea64b1b56aaf8626599a3b46ee",
+      "schema_version": 20
+    },
+    "research.db": {
+      "attestation": "verified",
+      "rowid_blocked": [],
+      "rowid_checked": [
+        "approved_packages",
+        "audit_results",
+        "backtests",
+        "campaign_robustness_configs",
+        "campaign_tick_datasets",
+        "campaigns",
+        "candidates",
+        "deals",
+        "monte_carlo_results",
+        "oos_results",
+        "optimization_results",
+        "schema_migrations",
+        "sensitivity_results",
+        "strategies",
+        "strategy_designs",
+        "transition_log",
+        "walk_forward_results"
+      ],
+      "rowid_immune": [
+        "backtest_openings",
+        "baselines",
+        "candidate_backtests"
+      ],
+      "rowid_uncheckable": [],
+      "rowid_verdict": "clean",
+      "schema_sha256": "3baf562ad3c6f6b02c7cc027acc04ccddf5ae9de94715aa88b4d0522e40f3f56",
+      "schema_version": 26
+    }
+  },
+  "upgraded_copies": {
+    "backend\\var\\rtb.db": {
+      "attestation": "verified",
+      "rowid_blocked": [],
+      "rowid_checked": [],
+      "rowid_immune": [
+        "approved_packages",
+        "audit_results",
+        "backtest_openings",
+        "backtests",
+        "baselines",
+        "campaign_robustness_configs",
+        "campaign_tick_datasets",
+        "campaigns",
+        "candidate_backtests",
+        "candidates",
+        "deals",
+        "monte_carlo_results",
+        "oos_results",
+        "optimization_results",
+        "schema_migrations",
+        "sensitivity_results",
+        "strategies",
+        "strategy_designs",
+        "transition_log",
+        "walk_forward_results"
+      ],
+      "rowid_uncheckable": [],
+      "rowid_verdict": "clean",
+      "schema_sha256": "0e733a2a409e3de5fe52d07bf7cf46d9ed09fe91f62497fb452d17bcc15e8312",
+      "schema_version": 28
+    },
+    "research.db": {
+      "attestation": "verified",
+      "rowid_blocked": [],
+      "rowid_checked": [],
+      "rowid_immune": [
+        "approved_packages",
+        "audit_results",
+        "backtest_openings",
+        "backtests",
+        "baselines",
+        "campaign_robustness_configs",
+        "campaign_tick_datasets",
+        "campaigns",
+        "candidate_backtests",
+        "candidates",
+        "deals",
+        "monte_carlo_results",
+        "oos_results",
+        "optimization_results",
+        "schema_migrations",
+        "sensitivity_results",
+        "strategies",
+        "strategy_designs",
+        "transition_log",
+        "walk_forward_results"
+      ],
+      "rowid_uncheckable": [],
+      "rowid_verdict": "clean",
+      "schema_sha256": "0e733a2a409e3de5fe52d07bf7cf46d9ed09fe91f62497fb452d17bcc15e8312",
+      "schema_version": 28
+    }
+  }
+}

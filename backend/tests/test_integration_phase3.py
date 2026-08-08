@@ -28,7 +28,8 @@ from rtb.storage.repositories import (
     DealRepository,
     StrategyRepository,
 )
-from rtb.tester.report import BacktestMetrics, BacktestReport, TesterDeal
+from rtb.tester.report import BacktestMetrics, BacktestReport
+from rtb.tester.report import TesterDeal as _TesterDeal
 
 
 def _report(*, total_net_profit: float) -> BacktestReport:
@@ -43,7 +44,7 @@ def _report(*, total_net_profit: float) -> BacktestReport:
         max_drawdown_percent=-0.5,
     )
     deals = (
-        TesterDeal(
+        _TesterDeal(
             time=datetime(2026, 1, 1, 10, 0, 0),
             deal=1,
             symbol="EURUSD",
@@ -58,7 +59,7 @@ def _report(*, total_net_profit: float) -> BacktestReport:
             balance=10000.0,
             comment="open",
         ),
-        TesterDeal(
+        _TesterDeal(
             time=datetime(2026, 1, 1, 12, 0, 0),
             deal=2,
             symbol="EURUSD",

@@ -15,18 +15,12 @@ the existing `write_ea_set_file()`.
 mirroring `rtb.walkforward.runner`'s fake-tester pattern -- no real MT5
 terminal is ever required to exercise this module's own test suite.
 
-**Failure semantics are settled, not incidental** (design decision 4,
-mirroring `rtb.walkforward.runner` verbatim): a per-point
-`run_backtest()`/`parse_report()` failure raises `GridPointExecutionError`;
-a point whose parsed report has fewer than `config.min_trades_per_point`
-trades raises `InsufficientPointTradesError`. Both are INCONCLUSIVE -- an
-infrastructure/degenerate-data condition, NOT a statistical criterion
-FAIL -- so this function performs NO database writes of any kind and
-mutates NO candidate/campaign state on either path; whatever partial
-`GridPointResult` list has been accumulated so far is simply discarded
-when the exception propagates. The caller (this candidate's
-`WALK_FORWARD_PASSED` state) is therefore left exactly as it was BEFORE
-this call, retry-safe by construction.
+The runner owns no database dependency. Callers may supply load/persist
+callbacks that turn each completed point into durable evidence. A retry
+loads completed points in grid order and dispatches only the missing
+ones. Execution and trade-count failures remain inconclusive and no
+aggregate result escapes, while already committed point evidence stays
+available for the next attempt.
 """
 
 from __future__ import annotations
@@ -56,6 +50,8 @@ __all__ = ["run_sensitivity"]
 
 RunBacktestFn = Callable[..., Path]
 ParseReportFn = Callable[[Path], BacktestReport]
+LoadPointResultFn = Callable[[GridPoint], GridPointResult | None]
+PersistPointReportFn = Callable[[GridPoint, BacktestReport], int]
 
 
 def run_sensitivity(
@@ -70,6 +66,8 @@ def run_sensitivity(
     to_date: date,
     run_backtest_fn: RunBacktestFn = run_backtest,
     parse_report_fn: ParseReportFn = parse_report,
+    load_point_result_fn: LoadPointResultFn | None = None,
+    persist_point_report_fn: PersistPointReportFn | None = None,
     **backtest_kwargs: object,
 ) -> SensitivityResult:
     """Run one deterministic `run_backtest()` call per point in `grid`
@@ -81,9 +79,12 @@ def run_sensitivity(
     `inputs=` to `run_backtest_fn()` -- never the native MT5 optimizer.
 
     Raises `GridPointExecutionError` if any point's `run_backtest_fn()`
-    or `parse_report_fn()` call fails -- no partial grid is ever
-    aggregated into a result, and this function performs no mutation of
-    any kind.
+    or `parse_report_fn()` call fails. No partial aggregate escapes.
+
+    `load_point_result_fn` may return a previously persisted result for a
+    point; its grid identity and trade floor are revalidated before reuse.
+    `persist_point_report_fn` receives each newly parsed valid report and
+    returns the durable `backtest_id` recorded in `GridPointResult`.
 
     Raises `InsufficientPointTradesError` if any point's parsed
     `total_trades` is below `config.min_trades_per_point`.
@@ -126,6 +127,26 @@ def run_sensitivity(
 
     point_results: list[GridPointResult] = []
     for point in grid:
+        persisted = load_point_result_fn(point) if load_point_result_fn is not None else None
+        if persisted is not None:
+            if (
+                persisted.index != point.index
+                or persisted.param_name != point.param_name
+                or persisted.offset != point.offset
+            ):
+                raise GridSpecError(
+                    f"persisted sensitivity result for point {point.index!r} does not "
+                    "match that grid point's index/param_name/offset"
+                )
+            if persisted.total_trades < config.min_trades_per_point:
+                raise InsufficientPointTradesError(
+                    f"persisted grid point {point.index} produced "
+                    f"{persisted.total_trades} trade(s), need >= "
+                    f"{config.min_trades_per_point}"
+                )
+            point_results.append(persisted)
+            continue
+
         point_kwargs = dict(backtest_kwargs)
         if shared_cwd is not None:
             point_kwargs["cwd"] = Path(shared_cwd) / f"point_{point.index}"
@@ -154,6 +175,11 @@ def run_sensitivity(
                 f"trade(s), need >= {config.min_trades_per_point}"
             )
 
+        backtest_id = (
+            persist_point_report_fn(point, report)
+            if persist_point_report_fn is not None
+            else None
+        )
         point_results.append(
             GridPointResult(
                 index=point.index,
@@ -165,6 +191,7 @@ def run_sensitivity(
                 total_trades=report.metrics.total_trades,
                 max_drawdown=report.metrics.max_drawdown,
                 max_drawdown_percent=report.metrics.max_drawdown_percent,
+                backtest_id=backtest_id,
             )
         )
 

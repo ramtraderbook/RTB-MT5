@@ -135,6 +135,12 @@ from rtb.robustness.engine import run_monte_carlo
 from rtb.robustness.input import derive_seed, extract_pnl_series
 from rtb.sensitivity.errors import GridSpecError
 from rtb.sensitivity.grid import generate_perturbation_grid
+from rtb.sensitivity.models import (
+    GridPoint,
+    GridPointResult,
+    canonical_point_inputs_json,
+    sensitivity_stage,
+)
 from rtb.sensitivity.runner import run_sensitivity
 from rtb.storage.attempt_memory import AttemptMemoryRepository
 from rtb.storage.campaigns import (
@@ -151,11 +157,12 @@ from rtb.storage.campaigns import (
     SensitivityResultRepository,
     WalkForwardResultRepository,
 )
-from rtb.storage.ingest import StrategyBinding, ingest_report
+from rtb.storage.ingest import CandidateStageBinding, StrategyBinding, ingest_report
 from rtb.storage.repositories import BacktestRepository, DealRepository, Strategy
 from rtb.storage.strategy_designs import StrategyDesignRepository
 from rtb.tester.errors import CompileError, CompileLaunchError
 from rtb.tester.guard import ApprovedTarget
+from rtb.tester.report import BacktestMetrics, BacktestReport
 from rtb.tester.tickdata import (
     canonical_tick_dataset_json,
     snapshot_tick_dataset,
@@ -841,6 +848,9 @@ def _step_generated(
     normally -- the loop's own fresh re-read then reports
     `REJECTED_BY_GATE`, mirroring every other gate's own FAIL handling
     in this module."""
+    _refuse_if_campaign_closed(
+        conn, campaign=campaign, dispatch="a real MetaEditor compilation"
+    )
     if artifacts.mq5_path is None:
         raise InputBindingError(
             f"candidate {candidate.candidate_id!r} is at GENERATED but "
@@ -985,6 +995,9 @@ def _step_compiled(
     Execution hiccups (`BacktestError`/`ReportParseError`) are already
     `RETRYABLE` (unchanged classification) -> bounded retry ->
     `INCONCLUSIVE`, no new classification needed here."""
+    _refuse_if_campaign_closed(
+        conn, campaign=campaign, dispatch="a real smoke-test backtest"
+    )
     train_start = _parse_date(campaign.train_start_utc)
     to_date = min(
         train_start + timedelta(days=configs.smoke.window_days),
@@ -1047,6 +1060,9 @@ def _step_smoke_test_passed(
     dispatch's own real backtested trades can never include OOS-window
     data for the standard adjacent-window campaign shape (`train_end_utc`'s
     calendar day == `oos_start_utc`'s own calendar day)."""
+    _refuse_if_campaign_closed(
+        conn, campaign=campaign, dispatch="a real in-sample backtest"
+    )
     cwd = artifacts.jobs_cwd / "insample" if artifacts.jobs_cwd is not None else None
     report_path = deps.run_backtest_fn(
         approved,
@@ -1071,7 +1087,18 @@ def _step_smoke_test_passed(
         window_from=_parse_date(campaign.train_start_utc),
         window_to=_in_sample_upper_bound(campaign),
     )
-    ingested = ingest_report(conn, report, binding, ingested_at_utc=now_fn())
+    recorded_at_utc = now_fn()
+    ingest_report(
+        conn,
+        report,
+        binding,
+        ingested_at_utc=recorded_at_utc,
+        candidate_stage=CandidateStageBinding(
+            candidate_id=candidate.id,
+            stage="in-sample",
+            recorded_at_utc=recorded_at_utc,
+        ),
+    )
     # THE IN-SAMPLE BACKTEST, RECORDED AGAINST THE CANDIDATE. `backtests`
     # carries no candidate and no stage, so without this row nothing can
     # say which of a strategy's backtests was THIS candidate's in-sample
@@ -1079,13 +1106,6 @@ def _step_smoke_test_passed(
     # out-of-sample half of its equity curve and not the other.
     # Migration 025's table is write-once; a resumed drive that re-enters
     # this step would collide, so an existing row is left alone.
-    if CandidateBacktestRepository(conn).get(candidate.id, "in-sample") is None:
-        CandidateBacktestRepository(conn).record(
-            candidate_id=candidate.id,
-            stage="in-sample",
-            backtest_id=ingested.backtest_id,
-            recorded_at_utc=now_fn(),
-        )
     record_backtest_result(
         conn, campaign=campaign, candidate=candidate, usage=usage, report=report, now_utc=now_fn()
     )
@@ -1264,11 +1284,11 @@ def _refuse_if_campaign_closed(
     """Read-only: refuse to dispatch `dispatch` unless the campaign is
     STILL `ACTIVE`, re-read FRESH from `conn` at the moment of the call.
 
-    The three steps that call this each run a WHOLE STRUCTURE of real
-    terminal backtests -- an optimization grid, a set of walk-forward
-    folds, an OAT perturbation grid -- before reaching the gate that
-    persists their result, and every one of those gates opens with the
-    same `SELECT state FROM campaigns` check. So a campaign closed
+    Every pipeline step that is about to launch a real external process
+    calls this preflight, whether that process is a single compile/test
+    or a whole optimization, walk-forward, or sensitivity structure.
+    The guarded writers also open with the same fresh campaign-state
+    check. Without this earlier check, a campaign closed
     out-of-band (`CAMPAIGN_REJECTED`/`COMPLETED`) was discovered only
     AFTER the runs were spent: N real backtests burned for a verdict
     that could never be recorded. Nothing was corrupted -- the gates
@@ -1741,46 +1761,16 @@ def _step_optimized(
     has none yet) is untouched: only a DIFFERENT candidate's lock blocks
     dispatch.
 
-    KNOWN LIMITATION, documented rather than force-fixed (Judgment Day
-    Phase-9 audit round 2, item CF9): if `record_oos_result()` itself
-    crashes (a `CampaignLimitExceededError`, a `sqlite3` error, a
-    process crash, ...) AFTER `deps.run_backtest_fn()`/`ingest_report()`
-    already succeeded, the candidate's `state` stays `OPTIMIZED`
-    (correct -- no partial mutation) but a REAL `backtests`/`deals` row
-    for this candidate's OOS window is now orphaned in storage, with no
-    `oos_results` row pointing at it. A later resume re-enters this SAME
-    function for the SAME candidate: the pre-check above finds NO
-    `oos_results` row yet (correctly, per the same-candidate-or-none
-    rule) and dispatches ANOTHER full real terminal backtest --
-    `ingest_report()`'s own `run_hash` dedup (binding + report metrics +
-    deals content) prevents a DUPLICATE `backtests`/`deals` row if the
-    re-run is genuinely deterministic and reproduces byte-identical
-    content, but does NOT avoid the wasted RE-EXECUTION of the real
-    backtest itself.
-
-    A safe "detect and reuse the orphaned backtest instead of
-    re-dispatching" guard is NOT implemented here: it would need a
-    reliable way to correlate "the backtest already ingested for THIS
-    candidate's OOS window" BEFORE re-running -- but `backtests` rows
-    are identified ONLY by `run_hash` (a hash of `binding` + the
-    REPORT'S OWN OUTPUT content, `rtb.storage.ingest.run_hash()`), never
-    by candidate id or evaluation window/purpose, and are never even
-    scoped to which window (in-sample vs. OOS) they were dispatched for.
-    A shortcut correlating "same `binding`/magic_number" alone (no
-    schema change) was considered and REJECTED as unsafe: the SAME
-    candidate's magic_number is also used for its OWN earlier in-sample
-    optimization-grid backtests (`_step_backtested()`), which share the
-    identical `binding` but a DIFFERENT date window -- a magic-number-
-    only match could silently reuse an IN-SAMPLE backtest's evidence as
-    if it were the OOS look, a strictly WORSE correctness bug than the
-    wasted-re-run this item describes. A CORRECT fix needs new state
-    this driver does not currently have -- e.g. a `backtests` column (or
-    a small new join table) recording WHICH window/purpose a given
-    ingested backtest was dispatched for, so a resume could query "is
-    there already an ingested OOS-purpose backtest for this exact
-    candidate?" before re-dispatching -- but per this item's own
-    explicit instruction, NO migration/DDL is added here; this is
-    flagged, not force-fixed."""
+    Ingestion atomically records a write-once
+    `(candidate, "out-of-sample") -> backtest` association. If the later
+    gate write fails, a retry loads that exact persisted backtest and
+    recomputes the verdict from its stored metrics instead of spending
+    the locked OOS run again. A different backtest can never replace the
+    association, so an in-sample run cannot be mistaken for OOS evidence.
+    """
+    _refuse_if_campaign_closed(
+        conn, campaign=campaign, dispatch="the campaign's locked out-of-sample backtest"
+    )
     existing_oos = OOSResultRepository(conn).get(campaign.id)
     if existing_oos is not None and existing_oos.candidate_id != candidate.id:
         raise OOSWriteOnceViolationError(
@@ -1792,43 +1782,72 @@ def _step_optimized(
             "once per campaign"
         )
 
-    cwd = artifacts.jobs_cwd / "oos" if artifacts.jobs_cwd is not None else None
-    report_path = deps.run_backtest_fn(
-        approved,
-        artifacts.ex5_path,
-        symbol=artifacts.symbol,
-        period=artifacts.period,
-        from_date=_parse_date(campaign.oos_start_utc),
-        to_date=_parse_date(campaign.oos_end_utc),
-        inputs=params,
-        cwd=cwd,
-        **artifacts.backtest_kwargs,
+    persisted_backtest_id = CandidateBacktestRepository(conn).get(
+        candidate.id, "out-of-sample"
     )
-    report = deps.parse_report_fn(report_path)
-    _emit_backtest_report(
-        deps,
-        report,
-        conn=conn,
-        campaign=campaign,
-        candidate=candidate,
-        artifacts=artifacts,
-        stage="out-of-sample",
-        window_from=_parse_date(campaign.oos_start_utc),
-        window_to=_parse_date(campaign.oos_end_utc),
-    )
-    ingest = ingest_report(conn, report, binding, ingested_at_utc=now_fn())
-    passed = bool(configs.oos_criterion(report.metrics))
+    if persisted_backtest_id is None:
+        cwd = artifacts.jobs_cwd / "oos" if artifacts.jobs_cwd is not None else None
+        report_path = deps.run_backtest_fn(
+            approved,
+            artifacts.ex5_path,
+            symbol=artifacts.symbol,
+            period=artifacts.period,
+            from_date=_parse_date(campaign.oos_start_utc),
+            to_date=_parse_date(campaign.oos_end_utc),
+            inputs=params,
+            cwd=cwd,
+            **artifacts.backtest_kwargs,
+        )
+        report = deps.parse_report_fn(report_path)
+        _emit_backtest_report(
+            deps,
+            report,
+            conn=conn,
+            campaign=campaign,
+            candidate=candidate,
+            artifacts=artifacts,
+            stage="out-of-sample",
+            window_from=_parse_date(campaign.oos_start_utc),
+            window_to=_parse_date(campaign.oos_end_utc),
+        )
+        recorded_at_utc = now_fn()
+        ingest = ingest_report(
+            conn,
+            report,
+            binding,
+            ingested_at_utc=recorded_at_utc,
+            candidate_stage=CandidateStageBinding(
+                candidate_id=candidate.id,
+                stage="out-of-sample",
+                recorded_at_utc=recorded_at_utc,
+            ),
+        )
+        persisted_backtest_id = ingest.backtest_id
+        metrics = report.metrics
+    else:
+        stored = BacktestRepository(conn).get(persisted_backtest_id)
+        metrics = BacktestMetrics(
+            total_net_profit=stored.total_net_profit,
+            gross_profit=stored.gross_profit,
+            gross_loss=stored.gross_loss,
+            profit_factor=stored.profit_factor,
+            expected_payoff=stored.expected_payoff,
+            total_trades=stored.total_trades,
+            max_drawdown=stored.max_drawdown,
+            max_drawdown_percent=stored.max_drawdown_percent,
+        )
+    passed = bool(configs.oos_criterion(metrics))
     record_oos_result(
         conn,
         campaign=campaign,
         candidate=candidate,
         usage=usage,
         passed=passed,
-        backtest_id=ingest.backtest_id,
-        metrics_json=_metrics_json(report.metrics),
+        backtest_id=persisted_backtest_id,
+        metrics_json=_metrics_json(metrics),
         now_utc=now_fn(),
     )
-    return ingest.backtest_id
+    return persisted_backtest_id
 
 
 def _step_out_of_sample_passed(
@@ -1891,6 +1910,7 @@ def _step_walk_forward_passed(
     approved: ApprovedTarget,
     campaign: Campaign,
     candidate: Candidate,
+    binding: StrategyBinding,
     params: dict[str, object],
     artifacts: CandidateArtifacts,
     configs: PipelineConfigs,
@@ -1919,6 +1939,55 @@ def _step_walk_forward_passed(
     cwd = artifacts.jobs_cwd / "sens" if artifacts.jobs_cwd is not None else None
     train_start = _parse_date(campaign.train_start_utc)
     is_upper = _in_sample_upper_bound(campaign)
+
+    def _load_point(point: GridPoint) -> GridPointResult | None:
+        evidence = CandidateBacktestRepository(conn).get_evidence(
+            candidate.id, sensitivity_stage(point.index)
+        )
+        if evidence is None:
+            return None
+        expected_inputs_json = canonical_point_inputs_json(point)
+        if (
+            evidence.inputs_json != expected_inputs_json
+            or evidence.evaluation_from_utc != train_start.isoformat()
+            or evidence.evaluation_to_utc != is_upper.isoformat()
+        ):
+            raise GridSpecError(
+                f"persisted sensitivity evidence for point {point.index!r} is bound "
+                "to different inputs or evaluation window"
+            )
+        stored = BacktestRepository(conn).get(evidence.backtest_id)
+        return GridPointResult(
+            index=point.index,
+            param_name=point.param_name,
+            offset=point.offset,
+            net_profit=stored.total_net_profit,
+            profit_factor=stored.profit_factor,
+            expected_payoff=stored.expected_payoff,
+            total_trades=stored.total_trades,
+            max_drawdown=stored.max_drawdown,
+            max_drawdown_percent=stored.max_drawdown_percent,
+            backtest_id=stored.id,
+        )
+
+    def _persist_point(point: GridPoint, report: BacktestReport) -> int:
+        recorded_at_utc = now_fn()
+        ingest = ingest_report(
+            conn,
+            report,
+            binding,
+            ingested_at_utc=recorded_at_utc,
+            candidate_stage=CandidateStageBinding(
+                candidate_id=candidate.id,
+                stage=sensitivity_stage(point.index),
+                recorded_at_utc=recorded_at_utc,
+                inputs_json=canonical_point_inputs_json(point),
+                evaluation_from_utc=train_start.isoformat(),
+                evaluation_to_utc=is_upper.isoformat(),
+            ),
+        )
+        return ingest.backtest_id
+
     result = run_sensitivity(
         approved,
         artifacts.ex5_path,
@@ -1930,6 +1999,8 @@ def _step_walk_forward_passed(
         to_date=is_upper,
         run_backtest_fn=deps.run_backtest_fn,
         parse_report_fn=deps.parse_report_fn,
+        load_point_result_fn=_load_point,
+        persist_point_report_fn=_persist_point,
         cwd=cwd,
         **artifacts.backtest_kwargs,
     )
@@ -2162,10 +2233,10 @@ def run_candidate_pipeline(
     configs: PipelineConfigs,
     usage: CampaignUsage,
     now_fn: Callable[[], str],
+    tick_pin_terminal_dir: Path,
     retry_policy: RetryPolicy = _DEFAULT_RETRY_POLICY,
     deps: TesterDeps = _DEFAULT_TESTER_DEPS,
     tracking: TrackingConfig | None = None,
-    tick_pin_terminal_dir: Path | None = None,
 ) -> PipelineOutcome:
     """Drive `candidate` through the full gate chain -- IS/OOS
     backtests, walk-forward, sensitivity, and Monte Carlo gates, and
@@ -2200,13 +2271,8 @@ def run_candidate_pipeline(
     `_step_monte_carlo_passed()`/`_emit_candidate_tracking()`.
 
     `tick_pin_terminal_dir` (SDD change `campaign-tick-data-pinning`) is
-    an OPTIONAL, OFF-by-default (`None`) seam -- same shape as
-    `tracking` above (design decision D2 precedent). When `None`, this
-    driver behaves EXACTLY as it does without this feature: no
-    filesystem access for pinning, no snapshot taken, no
-    `campaign_tick_datasets` row written or read -- byte-for-byte
-    today's call sequence. When a directory IS declared, this drive
-    takes a `rtb.tester.tickdata.snapshot_tick_dataset()` snapshot of
+    required caller authority. Before any dispatch, this drive takes a
+    `rtb.tester.tickdata.snapshot_tick_dataset()` snapshot of
     that directory's price caches for THIS candidate's own symbol
     (`binding.symbol` -- the same value its backtests are bound to, so
     the pin can never drift from what is actually replayed) and pins it
@@ -2222,14 +2288,7 @@ def run_candidate_pipeline(
     UNCHANGED and stops the drive before any candidate state is
     advanced -- neither is caught or retried here.
 
-    Residuals (documented, not closed by this seam -- the same shape
-    `CampaignRobustnessConfigRepository`'s residual had before change
-    `campaign-config-bound-at-creation` gave THAT binding a
-    creation-time declaration path; the tick pin still has none):
-    (1) the pin is opt-in -- a caller that does not pass
-    `tick_pin_terminal_dir` gets today's behaviour, unchanged; closing
-    that requires a campaign-creation-time declared terminal source,
-    which does not exist. (2) the first pinned drive self-certifies --
+    Residual: the first pinned drive self-certifies --
     whatever dataset it observes becomes canonical for that
     `(campaign, symbol)` pair purely because it arrived first.
 
@@ -2307,33 +2366,30 @@ def run_candidate_pipeline(
         recorded_at_utc=now_fn(),
     )
 
-    # SDD change `campaign-tick-data-pinning`: opt-in, `None`-by-default
-    # (see this function's own docstring, "tick_pin_terminal_dir"
-    # paragraph) -- when a directory is declared, pin THIS candidate's
-    # own symbol (`binding.symbol`) write-once for the campaign,
+    # SDD change `campaign-tick-data-pinning`: pin THIS candidate's own
+    # symbol (`binding.symbol`) write-once for the campaign,
     # immediately AFTER the robustness-config binding above and BEFORE
     # the dispatch loop below, exactly mirroring that binding's own
     # once-per-drive placement. A snapshot refusal or a pin mismatch
     # propagates unchanged, stopping the drive before any candidate
     # state is advanced.
-    if tick_pin_terminal_dir is not None:
-        snapshot = snapshot_tick_dataset(tick_pin_terminal_dir, binding.symbol)
-        snapshot_json = canonical_tick_dataset_json(snapshot)
-        # `snapshot.symbol` (CASEFOLDED), NOT `binding.symbol` (the
-        # caller's original-case value): the snapshot's own identity is
-        # already the casefolded form its matcher used, and keying the
-        # repository row on anything else would let 'EURUSD' and
-        # 'eurusd' persist as two independent write-once rows for the
-        # same dataset (SQLite's default BINARY collation on the
-        # `symbol` column) -- see `TickDatasetSnapshot.symbol`'s own
-        # docstring.
-        CampaignTickDatasetRepository(conn).put_once(
-            campaign.id,
-            symbol=snapshot.symbol,
-            snapshot_json=snapshot_json,
-            snapshot_sha256=tick_dataset_sha256(snapshot_json),
-            recorded_at_utc=now_fn(),
-        )
+    snapshot = snapshot_tick_dataset(tick_pin_terminal_dir, binding.symbol)
+    snapshot_json = canonical_tick_dataset_json(snapshot)
+    # `snapshot.symbol` (CASEFOLDED), NOT `binding.symbol` (the
+    # caller's original-case value): the snapshot's own identity is
+    # already the casefolded form its matcher used, and keying the
+    # repository row on anything else would let 'EURUSD' and
+    # 'eurusd' persist as two independent write-once rows for the
+    # same dataset (SQLite's default BINARY collation on the
+    # `symbol` column) -- see `TickDatasetSnapshot.symbol`'s own
+    # docstring.
+    CampaignTickDatasetRepository(conn).put_once(
+        campaign.id,
+        symbol=snapshot.symbol,
+        snapshot_json=snapshot_json,
+        snapshot_sha256=tick_dataset_sha256(snapshot_json),
+        recorded_at_utc=now_fn(),
+    )
 
     pipeline_start_utc = now_fn()
     oos_backtest_id: int | None = None
@@ -2500,6 +2556,7 @@ def run_candidate_pipeline(
                         approved=approved,
                         campaign=fresh_campaign,
                         candidate=current,
+                        binding=binding,
                         params=effective_params,
                         artifacts=artifacts,
                         configs=configs,

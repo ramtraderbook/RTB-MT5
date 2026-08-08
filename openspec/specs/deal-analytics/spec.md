@@ -53,39 +53,21 @@ Win rate and trade duration MUST be derived by pairing entry and exit deals with
 - AND non-trade-level metrics (net profit, drawdown, trade count) are still computed normally
 
 ### Requirement: A Windowed Caller May Supply the Level Its Window Opened At
-
-`compute_deal_analytics()` MUST accept an optional `opening_balance`. When supplied, that level MUST be included in the balance series the drawdown computation runs over, BEFORE the first deal's own balance.
-
-This exists because a windowed series does not contain its own starting level: every element is a real deal, and the first deal's `balance` is already the opening level PLUS that deal's result. Without it the running peak begins one deal in, and a decline from the level the window opened at is reported as no drawdown at all.
-
-`opening_balance` MUST affect `max_drawdown` and `max_drawdown_percent` and NOTHING else. It is not a deal: it MUST NOT enter any trade count, any profit sum, any rate, `pairing_ok`, or any hash computed over the deal list.
-
-Omitting it MUST leave the computation exactly as it was. A full-history series' first deal IS its beginning, so a full-history caller has no separate opening level to supply, and adding one would shift a stored figure.
-
-The caller MUST supply a finite value.
-
-#### Scenario: a decline from the window's opening level is measured
-
-- GIVEN a windowed deal series whose first deal is the losing close of a position opened before the window
-- AND the balance level the window opened at
-- WHEN analytics are computed with that level supplied
-- THEN `max_drawdown` reflects the decline from that opening level, and `max_drawdown_percent` is that decline as a share of it
-
-#### Scenario: omitting the level reproduces the previous computation
-
-- GIVEN any deal series
-- WHEN analytics are computed without an opening level
-- THEN the result is identical to the computation before this capability existed
-
-#### Scenario: the opening level touches no other metric
-
-- GIVEN one deal series
-- WHEN analytics are computed with and without an opening level
-- THEN the two results differ only in the drawdown pair
-- AND every count, profit sum, rate and `pairing_ok` value is equal
-
-#### Scenario: an opening level below everything that follows adds no peak
-
-- GIVEN a windowed series whose opening level is lower than every subsequent balance
-- WHEN analytics are computed with that level supplied
-- THEN the drawdown is unchanged from the same series computed without it
+Window context MAY include opening and prior peak. Only drawdown MUST use it; omission MUST preserve behavior.
+(Previously: opening-only.)
+#### Scenario: Opening decline
+- GIVEN loss below opening
+- WHEN context is supplied
+- THEN drawdown includes it
+#### Scenario: Omitted
+- GIVEN any series
+- WHEN context is omitted
+- THEN output is unchanged
+#### Scenario: Isolation
+- GIVEN context changes
+- WHEN compared
+- THEN only drawdown differs
+#### Scenario: Lower context
+- GIVEN context below balances
+- WHEN computed
+- THEN drawdown is unchanged

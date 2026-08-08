@@ -177,96 +177,31 @@ class TestCanonicalSchemaShaAfterHandlesNonSelfContainedDDL:
         assert precomputed_hash == actual_hash_after
 
 
-class TestCanonicalSchemaShaAfterRefusesNonAdditiveDDL:
-    """Audit follow-up to R2-C7 (2026-07-27): `_canonical_schema_sha256_
-    after()` documented -- but did not CHECK -- that it only handles DDL
-    additive at the `sqlite_master` ROW level.
-
-    The gap was not hypothetical. This module's append-only contract
-    explicitly permits "new tables/columns/indexes", and a new column
-    arrives via `ALTER TABLE ... ADD COLUMN`, which makes SQLite REWRITE
-    the owning table's `sqlite_master.sql`. Migration 017 (`ALTER TABLE
-    strategy_designs ADD COLUMN fingerprint TEXT`) is already exactly
-    that shape; it is harmless only because it lands in the replayed
-    `1..(version - 1)` prefix rather than in `extra_ddl`.
-
-    Control run BEFORE the guard existed, against `main` @ `3a9b3c6e`,
-    with `extra_ddl = "ALTER TABLE strategy_designs ADD COLUMN
-    jd_probe_col TEXT;"` at `version=20` on a live v19 database:
-
-        precomputed: c083bc1b0d392b527d6bd7bee05938195cc2e26d16f7c1547f0b1a2a2802e9c7
-        actual:      38cf98e980eb359df394e596e92d945074894476a1ec4c1870bd8f0290cea718
-
-    They differ because the rewritten `strategy_designs` row was absent
-    from `before_rows` (its `sql` had changed), so it counted as NEW,
-    while `live_rows` still held the pre-ALTER row -- the merged set
-    carried `strategy_designs` TWICE (verified directly: the merged row
-    list contained the name twice). That wrong hash was headed for a
-    ledger row protected by a write-once trigger, i.e. permanent, with
-    recovery only via `adopt_mismatched_schema=True` and a genesis
-    degraded to `'blessed'` forever.
-
-    These tests pin the refusal. They do NOT pin any particular hash for
-    the non-additive shape -- there is no correct hash to pin until the
-    helper is extended to supersede rows rather than append them."""
+class TestCanonicalSchemaShaAfterSupportsSupersedingDDL:
+    """The hasher copies the live database and lets SQLite derive the
+    exact post-migration schema, including rewritten or removed rows."""
 
     _ALTER_DDL = "ALTER TABLE strategy_designs ADD COLUMN jd_probe_col TEXT;"
 
-    def test_alter_table_add_column_raises_instead_of_returning_a_wrong_hash(self) -> None:
+    def test_alter_table_add_column_matches_the_actual_live_result(self) -> None:
         conn = db.connect(":memory:")
-        # `>=`, not `==`: same forward-compatible reasoning as the class
-        # above -- a fresh connection now migrates past 19 (change
-        # `campaign-tick-data-pinning`).
-        assert schema.current_version(conn) >= 19
+        expected = schema._canonical_schema_sha256_after(conn, 20, self._ALTER_DDL)
+        conn.executescript(self._ALTER_DDL)
+        assert expected == schema._canonical_schema_sha256(conn)
 
-        with pytest.raises(UnsupportedMigrationShapeError):
-            schema._canonical_schema_sha256_after(conn, 20, self._ALTER_DDL)
-
-    def test_the_refusal_names_the_offending_object(self) -> None:
-        """Whoever hits this is mid-way through adding a migration and
-        needs to know WHICH object broke the assumption."""
+    def test_migration_017_shape_is_supported(self) -> None:
         conn = db.connect(":memory:")
+        ddl = "ALTER TABLE strategy_designs ADD COLUMN fingerprint_probe TEXT;"
+        expected = schema._canonical_schema_sha256_after(conn, 20, ddl)
+        conn.executescript(ddl)
+        assert expected == schema._canonical_schema_sha256(conn)
 
-        with pytest.raises(UnsupportedMigrationShapeError) as excinfo:
-            schema._canonical_schema_sha256_after(conn, 20, self._ALTER_DDL)
-
-        message = str(excinfo.value)
-        assert "table strategy_designs" in message
-        assert "migration 20" in message
-
-    def test_the_exact_prefix_shape_of_migration_017_is_what_trips_it(self) -> None:
-        """Migration 017's exact SHAPE (`ALTER TABLE strategy_designs
-        ADD COLUMN`) is refused -- proving the offending shape is real in
-        this codebase rather than imagined.
-
-        The column is deliberately named `fingerprint_probe` rather than
-        migration 017's real `fingerprint`: replaying the literal DDL
-        against a database that already carries that column raises
-        `sqlite3.OperationalError: duplicate column name: fingerprint`
-        from the scratch `executescript()` BEFORE the guard is ever
-        consulted, which would test SQLite's duplicate-column rejection
-        instead of this guard. The column NAME is irrelevant to what is
-        under test; the shape is the whole point."""
+    def test_dropping_an_existing_object_matches_the_actual_live_result(self) -> None:
         conn = db.connect(":memory:")
-
-        with pytest.raises(UnsupportedMigrationShapeError):
-            schema._canonical_schema_sha256_after(
-                conn, 20, "ALTER TABLE strategy_designs ADD COLUMN fingerprint_probe TEXT;"
-            )
-
-    def test_dropping_an_object_an_earlier_migration_created_is_refused(self) -> None:
-        """The same merge breaks in the other direction: a dropped
-        object vanishes from the scratch's `after_rows` but survives in
-        `live_rows`, so the hash would claim an object the post-migration
-        database will not have. `DROP` is already forbidden by the module
-        contract; this pins that the hasher does not silently tolerate
-        it either."""
-        conn = db.connect(":memory:")
-
-        with pytest.raises(UnsupportedMigrationShapeError) as excinfo:
-            schema._canonical_schema_sha256_after(conn, 20, "DROP TABLE strategy_designs;")
-
-        assert "table strategy_designs" in str(excinfo.value)
+        ddl = "DROP TABLE strategy_designs;"
+        expected = schema._canonical_schema_sha256_after(conn, 20, ddl)
+        conn.executescript(ddl)
+        assert expected == schema._canonical_schema_sha256(conn)
 
     def test_creating_an_object_the_live_database_already_carries_is_refused(self) -> None:
         """The collision case, reachable on a blessed/adopted database:
@@ -287,22 +222,31 @@ class TestCanonicalSchemaShaAfterRefusesNonAdditiveDDL:
 
         assert "blessed_deviation_probe" in str(excinfo.value)
 
-    def test_refusal_mutates_nothing_on_the_live_connection(self) -> None:
-        """Mirrors `SchemaDowngradeError`'s no-mutation-before-raise
-        discipline. The helper is called while
-        `_build_ledgered_migration_script()` is still assembling SQL
-        TEXT, so a raise here must leave the database byte-identical."""
+    def test_precomputation_mutates_nothing_on_the_live_connection(self) -> None:
         conn = db.connect(":memory:")
         version_before = schema.current_version(conn)
         hash_before = schema._canonical_schema_sha256(conn)
         tables_before = _table_names(conn)
 
-        with pytest.raises(UnsupportedMigrationShapeError):
-            schema._canonical_schema_sha256_after(conn, 20, self._ALTER_DDL)
+        schema._canonical_schema_sha256_after(conn, 20, self._ALTER_DDL)
 
         assert schema.current_version(conn) == version_before
         assert schema._canonical_schema_sha256(conn) == hash_before
         assert _table_names(conn) == tables_before
+
+    def test_active_live_transaction_fails_fast_without_mutation(self) -> None:
+        conn = db.connect(":memory:")
+        before_hash = schema._canonical_schema_sha256(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("INSERT INTO strategies (strategy_id, version, magic_number, "
+                     "symbol, timeframe, created_at_utc) VALUES "
+                     "('pending', 1, 999999, 'EURUSD', 'H1', 'x')")
+
+        with pytest.raises(UnsupportedMigrationShapeError, match="active transaction"):
+            schema._canonical_schema_sha256_after(conn, 28, self._ALTER_DDL)
+
+        conn.rollback()
+        assert schema._canonical_schema_sha256(conn) == before_hash
 
     def test_purely_additive_ddl_is_unaffected_by_the_guard(self) -> None:
         """The guard must not cost the shapes that already worked. A
@@ -378,16 +322,15 @@ class TestCanonicalSchemaShaAfterTranslatesUnreplayableDDL:
         conn.commit()
         return conn
 
-    def test_ddl_referencing_a_live_only_object_raises_typed(self) -> None:
+    def test_ddl_referencing_a_live_only_object_hashes_from_the_live_copy(self) -> None:
         conn = self._live_only_object_conn()
-
-        with pytest.raises(UnsupportedMigrationShapeError):
-            schema._canonical_schema_sha256_after(
-                conn,
-                20,
-                "CREATE TRIGGER live_only_trigger BEFORE UPDATE ON live_only_probe "
-                "BEGIN SELECT 1; END;",
-            )
+        ddl = (
+            "CREATE TRIGGER live_only_trigger BEFORE UPDATE ON live_only_probe "
+            "BEGIN SELECT 1; END;"
+        )
+        expected = schema._canonical_schema_sha256_after(conn, 20, ddl)
+        conn.executescript(ddl)
+        assert expected == schema._canonical_schema_sha256(conn)
 
     def test_invalid_ddl_raises_typed_rather_than_a_raw_sqlite_error(self) -> None:
         conn = db.connect(":memory:")
@@ -411,7 +354,7 @@ class TestCanonicalSchemaShaAfterTranslatesUnreplayableDDL:
         assert "duplicate column name" in str(cause)
         assert "duplicate column name" in str(excinfo.value)
 
-    def test_the_message_names_the_migration_and_the_replayed_prefix(self) -> None:
+    def test_the_message_names_the_migration_and_the_live_copy(self) -> None:
         conn = db.connect(":memory:")
 
         with pytest.raises(UnsupportedMigrationShapeError) as excinfo:
@@ -419,15 +362,11 @@ class TestCanonicalSchemaShaAfterTranslatesUnreplayableDDL:
 
         message = str(excinfo.value)
         assert "migration 20" in message
-        assert "below version 20" in message
+        assert "isolated copy of the live database" in message
 
-    def test_the_message_does_not_overstate_the_replayed_prefix(self) -> None:
-        """Judgment Day round 1, judge A: the message used to describe
-        the scratch as "built from migrations 1..(version - 1)", a closed
-        form the replay loop does not honour -- it replays what
-        `MIGRATIONS` actually contains and stops there. At `version=25`
-        against a tuple reaching only 19, that phrasing claimed a
-        1..24 prefix that never ran."""
+    def test_the_message_does_not_claim_a_replayed_prefix(self) -> None:
+        """The superseding hasher copies live state; it no longer replays
+        a prefix and its error must not describe one."""
         conn = db.connect(":memory:")
         overshoot = schema.latest_version() + 6
 
@@ -438,7 +377,8 @@ class TestCanonicalSchemaShaAfterTranslatesUnreplayableDDL:
 
         message = str(excinfo.value)
         assert f"1..{overshoot - 1}" not in message
-        assert f"below version {overshoot}" in message
+        assert f"below version {overshoot}" not in message
+        assert "isolated copy of the live database" in message
 
     def test_the_message_does_not_claim_an_exhaustive_cause_list(self) -> None:
         """Judgment Day round 1, both judges: `except sqlite3.Error` also
@@ -454,31 +394,12 @@ class TestCanonicalSchemaShaAfterTranslatesUnreplayableDDL:
 
         message = str(excinfo.value)
         assert "Either" not in message
-        assert "likely" in message.lower()
+        assert "whether the DDL or the scratch connection" in message
         assert "__cause__" in message
 
-    def test_a_failure_replaying_our_own_migrations_is_NOT_translated(self) -> None:
-        """Scope boundary, and the reason the `try` wraps exactly one
-        statement. The replay loop runs THIS codebase's own committed
-        migrations; a failure there is an internal defect, not a
-        caller-supplied shape this helper may reinterpret. Translating it
-        would dress a real bug up as a migration-authoring mistake.
-
-        Verified structurally rather than by corrupting `MIGRATIONS`:
-        the INNER `try` -- the one whose handler translates -- must
-        contain the `extra_ddl` execution and must NOT contain the replay
-        loop. Isolated by taking everything before the translating
-        handler and then splitting on the LAST `try:` in it; the function
-        has two `try` blocks (the outer one only guarantees
-        `scratch.close()`), and matching the first would wrongly sweep in
-        the replay loop.
-
-        TIGHTENED (Judgment Day round 1 on this change, judge A): this
-        first asserted `"prior_sql_script" not in inner_try_body`, which
-        keys the guarantee to a VARIABLE NAME -- renaming that loop
-        variable would let the replay loop drift inside the translating
-        `try` while this test stayed green. It now asserts the body is
-        EXACTLY the one statement, which no rename can satisfy."""
+    def test_only_pending_ddl_is_inside_the_translating_try(self) -> None:
+        """The backup happens outside the translating handler; only
+        pending DDL errors are described as unsupported migration DDL."""
         source = inspect.getsource(schema._canonical_schema_sha256_after)
         before_handler = source.split("except sqlite3.Error", 1)[0]
         inner_try_body = before_handler.rsplit("try:", 1)[1]

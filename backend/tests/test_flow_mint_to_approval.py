@@ -72,7 +72,8 @@ from rtb.storage.campaigns import (
 from rtb.storage.ingest import StrategyBinding, ingest_report
 from rtb.storage.repositories import Strategy, StrategyRepository
 from rtb.storage.strategy_designs import StrategyDesignRepository
-from rtb.tester.report import BacktestMetrics, BacktestReport, TesterDeal
+from rtb.tester.report import BacktestMetrics, BacktestReport
+from rtb.tester.report import TesterDeal as _TesterDeal
 
 _SYMBOL = "EURUSD"
 _TIMEFRAME = "M15"
@@ -226,7 +227,7 @@ def _report() -> BacktestReport:
         max_drawdown_percent=-1.0,
     )
     deals = tuple(
-        TesterDeal(
+        _TesterDeal(
             time=datetime(2021, 6, 1, 10, seq, 0),
             deal=9000 + seq,
             symbol=_SYMBOL,

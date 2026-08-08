@@ -59,6 +59,7 @@ class TestToDictFixedKeyOrder:
             "total_trades",
             "max_drawdown",
             "max_drawdown_percent",
+            "backtest_id",
         ]
 
     def test_sensitivity_result_to_dict_key_order(self) -> None:

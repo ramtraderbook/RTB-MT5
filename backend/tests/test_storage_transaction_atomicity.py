@@ -37,7 +37,8 @@ from rtb.storage.repositories import (
     DealRepository,
     StrategyRepository,
 )
-from rtb.tester.report import BacktestMetrics, BacktestReport, TesterDeal
+from rtb.tester.report import BacktestMetrics, BacktestReport
+from rtb.tester.report import TesterDeal as _TesterDeal
 
 _LIMITS = {
     "max_candidates": 1000,
@@ -89,7 +90,7 @@ class TestIngestReportMidDealsFailureRollsBackEverything:
         from datetime import datetime
 
         deals = tuple(
-            TesterDeal(
+            _TesterDeal(
                 time=datetime(2026, 1, 1, 10, seq, 0),
                 deal=1000 + seq,
                 symbol="EURUSD",

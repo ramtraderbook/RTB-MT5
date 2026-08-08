@@ -164,7 +164,7 @@ a distinct, storage-layer exception type and is never confused with
   newly-observed `snapshot_json`/`snapshot_sha256` disagree with the
   already-persisted values -- no mutation performed. The row is
   write-once per `(campaign_id, symbol)` pair
-  (`rtb.orchestrator.driver.run_candidate_pipeline()`'s opt-in
+  (`rtb.orchestrator.driver.run_candidate_pipeline()`'s required
   `tick_pin_terminal_dir` seam persists it once per drive, immediately
   after the existing `campaign_robustness_configs` binding); this error
   fires only when a LATER drive for the SAME pair observes a

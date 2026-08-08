@@ -104,7 +104,8 @@ from rtb.flow.models import (
     StrategyDesign,
 )
 from rtb.mcp.server import RtbMcpServer
-from rtb.orchestrator.models import CandidateArtifacts, TesterDeps
+from rtb.orchestrator.models import CandidateArtifacts
+from rtb.orchestrator.models import TesterDeps as _TesterDeps
 from rtb.registry.loader import TerminalRegistry
 from rtb.registry.models import Mode, TerminalConfig
 from rtb.storage import db
@@ -115,7 +116,8 @@ from rtb.storage.campaigns import (
     CandidateRepository,
 )
 from rtb.storage.strategy_designs import StrategyDesignRepository
-from rtb.tester.report import BacktestMetrics, BacktestReport, TesterDeal
+from rtb.tester.report import BacktestMetrics, BacktestReport
+from rtb.tester.report import TesterDeal as _TesterDeal
 from tests.conftest import read_kernel_version
 
 _KERNEL_VERSION = read_kernel_version()
@@ -303,12 +305,12 @@ def _make_report(n_trades: int = 40, max_drawdown: float = 0.0) -> BacktestRepor
     a one-leg-per-trade report would starve `extract_pnl_series()`'s
     paired-trade extraction, which the Monte-Carlo and sensitivity gates
     both require >= 30 pairs from."""
-    deals: list[TesterDeal] = []
+    deals: list[_TesterDeal] = []
     ticket = 1
     base_time = datetime(2020, 1, 1)
     for i in range(n_trades):
         deals.append(
-            TesterDeal(
+            _TesterDeal(
                 time=base_time + timedelta(hours=2 * i), deal=ticket, symbol=_SYMBOL,
                 type="buy", direction="in", volume=1.0, price=1.1000, order=ticket,
                 commission=0.0, swap=0.0, profit=0.0, balance=10000.0, comment="",
@@ -316,7 +318,7 @@ def _make_report(n_trades: int = 40, max_drawdown: float = 0.0) -> BacktestRepor
         )
         ticket += 1
         deals.append(
-            TesterDeal(
+            _TesterDeal(
                 time=base_time + timedelta(hours=2 * i + 1), deal=ticket, symbol=_SYMBOL,
                 type="sell", direction="out", volume=1.0, price=1.1025, order=ticket,
                 commission=0.0, swap=0.0, profit=25.0, balance=10000.0 + 25.0 * (i + 1),
@@ -688,6 +690,8 @@ def _orchestrator_argv(
         "--symbol", _SYMBOL,
         "--period", _PERIOD,
         "--workspace-root", str(workspace_root),
+        "--tick-pin-terminal-dir",
+        str(Path(__file__).parent / "fixtures" / "tick_terminal"),
     ]
 
 
@@ -728,7 +732,7 @@ def _patch_orchestrator_boundaries(
     monkeypatch.setattr(
         orchestrator_main, "stage_candidate_artifacts", _fake_stage_candidate_artifacts
     )
-    deps = TesterDeps(
+    deps = _TesterDeps(
         run_backtest_fn=tester.run_backtest_fn,
         parse_report_fn=tester.parse_report_fn,
         compile_ea_fn=compiler.compile_ea_fn,

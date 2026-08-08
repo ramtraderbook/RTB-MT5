@@ -56,7 +56,8 @@ from rtb.reporting.integrity import (
 from rtb.reporting.models import GridPoint, GridSummary
 from rtb.reporting.sink import scan_reports
 from rtb.reporting.trades import build_balance_curve, count_concurrent_same_side
-from rtb.tester.report import BacktestMetrics, BacktestReport, TesterDeal
+from rtb.tester.report import BacktestMetrics, BacktestReport
+from rtb.tester.report import TesterDeal as _TesterDeal
 
 CLOCK = datetime(2026, 8, 3, 12, 0, 0)
 
@@ -79,8 +80,8 @@ def _deal(
     commission: float = 0.0,
     swap: float = 0.0,
     month: int = 1,
-) -> TesterDeal:
-    return TesterDeal(
+) -> _TesterDeal:
+    return _TesterDeal(
         time=datetime(2024, month, day),
         deal=ticket,
         symbol="EURUSD",
@@ -97,7 +98,7 @@ def _deal(
     )
 
 
-def _report(deals: list[TesterDeal], *, trades: int, net: float = 0.0) -> BacktestReport:
+def _report(deals: list[_TesterDeal], *, trades: int, net: float = 0.0) -> BacktestReport:
     """A report whose summary grid AGREES with its deal rows.
 
     `trade_count` and `closing_profits` are cross-checked by
@@ -123,7 +124,7 @@ def _report(deals: list[TesterDeal], *, trades: int, net: float = 0.0) -> Backte
     )
 
 
-def _round_trip(number: int, *, profit: float, entry_day: int, exit_day: int) -> list[TesterDeal]:
+def _round_trip(number: int, *, profit: float, entry_day: int, exit_day: int) -> list[_TesterDeal]:
     balance = 10_000.0 + profit * number
     return [
         _deal(
@@ -379,7 +380,7 @@ class TestDegenerateReports:
         assert by_year["2024"].is_empty is False
 
     def test_every_trade_sharing_one_net_collapses_the_histogram(self) -> None:
-        deals: list[TesterDeal] = []
+        deals: list[_TesterDeal] = []
         for number in range(1, 5):
             deals.extend(_round_trip(number, profit=-3.0, entry_day=number, exit_day=number + 1))
         analysis = analyze_backtest_report(_report(deals, trades=4, net=-12.0), IDENTITY)
@@ -447,7 +448,7 @@ class TestAMissingCotejoNamesWhichInputWasMissing:
 
 class TestRendering:
     def _analysis(self):
-        deals: list[TesterDeal] = []
+        deals: list[_TesterDeal] = []
         for number in range(1, 13):
             deals.extend(
                 _round_trip(
@@ -537,7 +538,7 @@ class TestCliBlock:
         # raises `UnicodeEncodeError` from `print()` on a default Windows
         # console, turning a completed run into a traceback at the exact
         # moment it reports its results.
-        deals: list[TesterDeal] = []
+        deals: list[_TesterDeal] = []
         for number in range(1, 13):
             deals.extend(
                 _round_trip(number, profit=5.0 if number % 2 else -3.0,
@@ -556,7 +557,7 @@ class TestCliBlock:
         # Exercises the real branch: the traded range is the longest
         # value in the block and does not fit a column, so it must get a
         # line of its own rather than an ellipsis.
-        deals: list[TesterDeal] = []
+        deals: list[_TesterDeal] = []
         for number in range(1, 13):
             deals.extend(
                 _round_trip(number, profit=1.0, entry_day=number, exit_day=number + 1)
@@ -697,7 +698,7 @@ class TestIntegrityEndToEnd:
     def _run(self, **kwargs):
         # Eleven ordinary trades of ~1 day plus one held 400 days: over
         # the 10-trade floor, and the long one is far past 5x the median.
-        deals: list[TesterDeal] = []
+        deals: list[_TesterDeal] = []
         for number in range(1, 12):
             deals.extend(
                 _round_trip(number, profit=-2.0, entry_day=number, exit_day=number + 1)
@@ -987,7 +988,7 @@ class TestPresentationAssets:
     """
 
     def _analysis(self):
-        deals: list[TesterDeal] = []
+        deals: list[_TesterDeal] = []
         for number in range(1, 13):
             deals.extend(
                 _round_trip(number, profit=5.0 if number % 2 else -3.0,
@@ -1096,13 +1097,13 @@ class TestHedgingOverlapIsDetected:
     the gate reject runs it accepts today.
     """
 
-    def _report_with(self, deals: list[TesterDeal], trades: int):
+    def _report_with(self, deals: list[_TesterDeal], trades: int):
         return _report(deals, trades=trades, net=0.0)
 
     def test_a_single_position_at_a_time_is_unambiguous(self) -> None:
         # One leg open per side at all times: FIFO and a position-targeted
         # close cannot disagree, because there is only one candidate.
-        deals: list[TesterDeal] = []
+        deals: list[_TesterDeal] = []
         for number in range(1, 5):
             deals.extend(
                 _round_trip(number, profit=1.0, entry_day=number, exit_day=number + 1)

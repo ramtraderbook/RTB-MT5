@@ -1,5 +1,5 @@
 # OpenSpec configuration — RTB-MT5
-# Refreshed by sdd-init on 2026-07-28; measurements re-verified 2026-07-30.
+# Refreshed by sdd-init on 2026-07-28; measurements re-verified 2026-08-07.
 # Persistence mode: hybrid (Engram + OpenSpec).
 # Every value below was verified against the repository on the refresh date.
 
@@ -8,8 +8,11 @@ context: |
   System A: unattended research factory (IDEA -> ... -> APPROVED_FOR_DEMO),
   research terminals only. System B: human-driven demo/real trading with
   on-demand audits, audit_readonly terminals only. Phases 1-9 and RTB-Flow
-  (Slices 1-5) are complete and archived; SQLite schema at user_version 24
-  (rtb.storage.schema.latest_version(), measured). The gated
+  (Slices 1-5) are complete and archived; SQLite schema at user_version 29
+  (`rtb.storage.schema.latest_version()`, measured). The priority 1-6
+  closure implementation, apply/preverification, and focused remediation are
+  complete through task 6.3; independent sdd-verify must re-run before the final
+  parent-orchestrated Judgment Day. The gated
   mt5live/real_terminal suite (8 tests) runs green against real terminals,
   and the whole IDEA -> APPROVED_FOR_DEMO path was walked end to end on
   2026-07-30; see docs/ROADMAP.md, "The production path, walked end to end".
@@ -22,19 +25,20 @@ context: |
 stack:
   language: python
   python: "3.14 (pinned; requires-python '>=3.14,<3.15', ruff py314 — SETTLED, do not widen)"
-  backend: [fastapi, uvicorn, mcp (official Python MCP SDK, in-house server), sqlite (user_version 24), pydantic>=2, PyYAML]
+  backend: [fastapi, uvicorn, mcp (official Python MCP SDK, in-house server), sqlite (user_version 29), pydantic>=2, PyYAML]
   mt5: [MetaTrader5 (official PyPI package)]
   analytics: [pandas, numpy, "mlflow>=3.1", "skfolio>=0.20,<0.21"]
-  frontend: [react, vite, typescript, vitest]
+  frontend: "cd frontend && npm test (vitest run) - 330 passed on 2026-08-07 with zero React act warnings"
+  warnings: "zero local Tester* collection warnings and zero frontend React act warnings; upstream-only: one FastAPI/Starlette httpx collection deprecation plus MLflow codecs.open deprecations during tracking execution"
 
-# Observed convention: tests always accompany changes (4300+ tests, structural
+# Observed convention: tests always accompany changes (5400+ selected tests, structural
 # safety-invariant pinning), but the repo documents no test-first mandate.
 strict_tdd: false
 
 testing:
   runner: pytest
   command: ./.venv/Scripts/python.exe -m pytest -q
-  baseline: "4298 passed, 8 deselected on main, measured 2026-07-30 (4266 passed, 7 deselected with --ignore=backend/tests/test_mcp_server.py)"
+  baseline: "5454 collected, 8 deselected, 5446 selected on the priority-closure head, measured 2026-08-07; full execution is reserved for closure task 5.2"
   config: "pyproject.toml: testpaths=[backend/tests], pythonpath=[backend/src, backend], addopts excludes markers mt5live and real_terminal (need a real MT5 terminal)"
   unit: pytest
   integration: pytest + httpx (FastAPI TestClient)
@@ -43,7 +47,8 @@ testing:
   linter: ./.venv/Scripts/python.exe -m ruff check backend/src backend/tests  # clean on main; must stay clean
   type_checker: none
   formatter: "NONE — ruff format was NEVER adopted (no [tool.ruff.format], no CI). Do not introduce it or 'fix' the ruff-format delta (155 files on 2026-07-30, up from 127 purely because the codebase grew); it is noise, not debt, and the number drifts."
-  frontend: "cd frontend && npm test (vitest run) — separate from pytest"
+  frontend: "cd frontend && npm test (vitest run) - 330 passed on 2026-08-07 with zero React act warnings"
+  warnings: "pytest collection has zero local Tester* warnings; one upstream FastAPI/Starlette httpx deprecation remains and requires dependency migration, not suppression"
 
 safety:
   invariant: "No trade/order-mutation capability can exist for research or audit_readonly terminals; enforced structurally (enum has no trade member + source-scan test), not by runtime flags. Every future phase must preserve this."

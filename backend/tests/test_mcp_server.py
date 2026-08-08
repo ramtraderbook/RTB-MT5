@@ -12,12 +12,16 @@ trade, and the dispatch mechanism itself has no generic passthrough to
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import sqlite3
+import threading
+import time
 from pathlib import Path
 
 import pytest
+from mcp import types as mcp_types
 
 from rtb.campaign.limits import CampaignUsage
 from rtb.flow.authoring import AuthoringWorkspace
@@ -40,6 +44,16 @@ from rtb.storage import db
 from tests.conftest import FakeMT5
 
 _MCP_PACKAGE_DIR = Path(__file__).resolve().parents[2] / "backend" / "src" / "rtb" / "mcp"
+
+
+def _sdk_call_handler(server: RtbMcpServer):
+    return server.mcp_server.request_handlers[mcp_types.CallToolRequest]
+
+
+def _sdk_call_request(name: str, arguments: dict[str, object] | None = None):
+    return mcp_types.CallToolRequest(
+        params=mcp_types.CallToolRequestParams(name=name, arguments=arguments)
+    )
 
 # Structural generic-dispatch tripwire patterns (Phase 1 final integration
 # risk review, item 3 — `rtb-mt5/phase2-tester-safety-constraint`). The
@@ -675,6 +689,165 @@ class TestDirectDispatchMappingRegression:
         )
         assert "login" in server.dispatch("read_account", None)[0].text
         assert "login" in server.dispatch("read_account", UserDict())[0].text
+
+
+class TestSdkDispatchConcurrencyAndParity:
+    def _server(self, fake_mt5, terminal_id: str = "darwinex_demo") -> RtbMcpServer:
+        return RtbMcpServer(
+            _terminal_config(Mode.AUDIT_READONLY, terminal_id),
+            _connected(fake_mt5),
+        )
+
+    def _replace_handler(self, server: RtbMcpServer, name: str, handler: object) -> None:
+        server._tool_definitions[name] = server._tool_definitions[name]._replace(
+            handler=handler
+        )
+
+    def test_blocking_sdk_dispatch_does_not_stall_the_event_loop(
+        self, fake_mt5
+    ) -> None:
+        server = self._server(fake_mt5)
+        dispatch_finished = threading.Event()
+
+        def _blocking_dispatch(name: str, arguments: object):
+            time.sleep(0.1)
+            dispatch_finished.set()
+            return [mcp_types.TextContent(type="text", text="done")]
+
+        self._replace_handler(server, "read_account", _blocking_dispatch)
+
+        async def _scenario() -> bool:
+            call = asyncio.create_task(
+                _sdk_call_handler(server)(_sdk_call_request("read_account", {}))
+            )
+            await asyncio.sleep(0.01)
+            tick_ran_while_dispatch_blocked = not dispatch_finished.is_set()
+            await call
+            return tick_ran_while_dispatch_blocked
+
+        assert asyncio.run(_scenario()) is True
+
+    def test_sdk_dispatches_are_serialized_within_one_server(
+        self, fake_mt5
+    ) -> None:
+        server = self._server(fake_mt5)
+        guard = threading.Lock()
+        active = 0
+        maximum_active = 0
+
+        def _observed_dispatch(name: str, arguments: object):
+            nonlocal active, maximum_active
+            with guard:
+                active += 1
+                maximum_active = max(maximum_active, active)
+            time.sleep(0.05)
+            with guard:
+                active -= 1
+            return [mcp_types.TextContent(type="text", text=name)]
+
+        self._replace_handler(server, "read_account", _observed_dispatch)
+        self._replace_handler(server, "read_market", _observed_dispatch)
+
+        async def _scenario() -> None:
+            handler = _sdk_call_handler(server)
+            await asyncio.gather(
+                handler(_sdk_call_request("read_account", {})),
+                handler(_sdk_call_request("read_market", {})),
+            )
+
+        asyncio.run(_scenario())
+        assert maximum_active == 1
+
+    def test_serialization_is_per_server_not_global(
+        self, fake_mt5
+    ) -> None:
+        other_mt5 = FakeMT5()
+        first = self._server(fake_mt5, "audit_one")
+        second = self._server(other_mt5, "audit_two")
+        guard = threading.Lock()
+        active = 0
+        maximum_active = 0
+
+        def _observed_dispatch(name: str, arguments: object):
+            nonlocal active, maximum_active
+            with guard:
+                active += 1
+                maximum_active = max(maximum_active, active)
+            time.sleep(0.1)
+            with guard:
+                active -= 1
+            return [mcp_types.TextContent(type="text", text=name)]
+
+        self._replace_handler(first, "read_account", _observed_dispatch)
+        self._replace_handler(second, "read_account", _observed_dispatch)
+
+        async def _scenario() -> None:
+            await asyncio.gather(
+                _sdk_call_handler(first)(_sdk_call_request("read_account", {})),
+                _sdk_call_handler(second)(_sdk_call_request("read_account", {})),
+            )
+
+        asyncio.run(_scenario())
+        assert maximum_active == 2
+
+    def test_sdk_worker_serializes_access_to_a_server_owned_sqlite_connection(
+        self, fake_mt5
+    ) -> None:
+        server = self._server(fake_mt5)
+        conn = db.connect(":memory:", check_same_thread=False)
+        conn.execute("CREATE TABLE sdk_probe (value INTEGER NOT NULL)")
+        definition = server._tool_definitions["read_account"]
+
+        def _sqlite_handler(connection: object, arguments: dict[str, object]):
+            conn.execute("INSERT INTO sdk_probe(value) VALUES (1)")
+            count = conn.execute("SELECT COUNT(*) FROM sdk_probe").fetchone()[0]
+            time.sleep(0.02)
+            return [mcp_types.TextContent(type="text", text=str(count))]
+
+        server._tool_definitions["read_account"] = definition._replace(
+            handler=_sqlite_handler
+        )
+
+        async def _scenario() -> list[str]:
+            handler = _sdk_call_handler(server)
+            results = await asyncio.gather(
+                handler(_sdk_call_request("read_account", {})),
+                handler(_sdk_call_request("read_account", {})),
+            )
+            return [result.root.content[0].text for result in results]
+
+        try:
+            assert sorted(asyncio.run(_scenario())) == ["1", "2"]
+            assert conn.execute("SELECT COUNT(*) FROM sdk_probe").fetchone()[0] == 2
+        finally:
+            conn.close()
+
+    def test_sdk_envelope_matches_direct_dispatch_bytes(self, fake_mt5) -> None:
+        server = self._server(fake_mt5)
+        direct = server.dispatch("read_account", {})
+        sdk_result = asyncio.run(
+            _sdk_call_handler(server)(_sdk_call_request("read_account", {}))
+        ).root
+
+        assert [item.model_dump_json() for item in sdk_result.content] == [
+            item.model_dump_json() for item in direct
+        ]
+        assert sdk_result.isError is False
+
+    def test_direct_exception_and_sdk_error_envelope_keep_their_existing_contract(
+        self, fake_mt5
+    ) -> None:
+        server = self._server(fake_mt5)
+        message = "tool not found: 'missing-tool'"
+
+        with pytest.raises(ToolNotFoundError, match=re.escape(message)):
+            server.dispatch("missing-tool", {})
+
+        sdk_result = asyncio.run(
+            _sdk_call_handler(server)(_sdk_call_request("missing-tool", {}))
+        ).root
+        assert sdk_result.isError is True
+        assert [item.text for item in sdk_result.content] == [message]
 
 
 class TestSqliteEnvelopeRegression:

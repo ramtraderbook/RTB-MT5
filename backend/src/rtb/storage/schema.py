@@ -1,10 +1,13 @@
 """Append-only SQLite migrations for `rtb.storage`, applied via
 `PRAGMA user_version`.
 
-`MIGRATIONS` is an append-only tuple of `(version, sql_script)` pairs —
-each entry is only ever additive (new tables/columns/indexes), never a
-`DROP`/`ALTER ... RENAME` of existing structure (design decision "PRAGMA
-user_version + append-only MIGRATIONS scripts"). `apply_migrations()`
+`MIGRATIONS` is an append-only tuple of `(version, sql_script)` pairs:
+an applied entry's bytes are immutable and later versions never rewrite
+history. Most entries only add tables, columns, indexes, or triggers.
+Migration 028 is the deliberate superseding exception: its attested
+recipe derives vulnerable triggers from the live schema, then drops and
+recreates only those triggers while the attestation engine hashes both
+the recipe and exact resulting schema. `apply_migrations()`
 reads the database's current `PRAGMA user_version`, compares it against
 the requested `target_version` (defaulting to `latest_version()`), and
 either applies every pending migration script in order or raises
@@ -531,6 +534,28 @@ paragraph above as history rather than as current state. It adds eight
 `sensitivity_results`, `walk_forward_results` -- supplying only the
 missing rowid arm and leaving each table's existing domain-key rule to
 the trigger that already owns it.
+
+Migration 025 adds write-once `candidate_backtests` provenance keyed by
+`(candidate_id, stage)`, so in-sample and out-of-sample execution can be
+attributed and reused after a crash. Migration 026 adds
+`backtest_openings`, preserving the report's opening balance and time.
+Migration 027 extends candidate-stage provenance with canonical inputs
+and evaluation bounds; sensitivity stages require the complete context.
+
+Migration 028 closes the planted non-positive-rowid denial condition
+that the read-only audit originally detected. It is a derived recipe,
+not a frozen hand-maintained trigger list: application discovers every
+live guard whose real `INTEGER PRIMARY KEY` arm lacks `NEW.<pk> > 0`,
+recreates only those triggers with the qualifier, and attests the exact
+post-migration schema. Migration history stays append-only, while a new
+version may supersede an existing schema object only through this
+explicit, verified recipe path.
+
+Migration 029 completes the same live-schema contract across identities:
+every guarded table's single-column `INTEGER PRIMARY KEY` and every UNIQUE
+index must have a guard arm. Missing arms are added as separate attested
+triggers; expression identities that cannot be reconstructed safely are
+refused before schema, version, or ledger mutation.
 
 The mirrored wording INSIDE `_MIGRATION_021`'s own text still describes
 the residual as open, and that is not an oversight: from 019 onward the
@@ -2889,6 +2914,59 @@ BEGIN
 END;
 """
 
+_MIGRATION_027_CANDIDATE_BACKTEST_CONTEXT = """
+-- Persist the exact input payload and evaluation window behind a
+-- candidate-stage association. Existing pre-027 provenance remains
+-- readable with NULL context; new sensitivity points must be complete.
+ALTER TABLE candidate_backtests
+ADD COLUMN inputs_json TEXT CHECK (inputs_json IS NULL OR json_valid(inputs_json));
+
+ALTER TABLE candidate_backtests ADD COLUMN evaluation_from_utc TEXT;
+
+ALTER TABLE candidate_backtests
+ADD COLUMN evaluation_to_utc TEXT CHECK (
+    (inputs_json IS NULL AND evaluation_from_utc IS NULL AND evaluation_to_utc IS NULL)
+    OR
+    (inputs_json IS NOT NULL AND evaluation_from_utc IS NOT NULL AND evaluation_to_utc IS NOT NULL)
+);
+
+CREATE TRIGGER candidate_backtests_sensitivity_requires_context
+BEFORE INSERT ON candidate_backtests
+WHEN NEW.stage LIKE 'sensitivity:%' AND (
+    NEW.inputs_json IS NULL
+    OR NEW.evaluation_from_utc IS NULL
+    OR NEW.evaluation_to_utc IS NULL
+)
+BEGIN
+    SELECT RAISE(ABORT,
+        'sensitivity candidate_backtests require inputs and evaluation window');
+END;
+"""
+
+_MIGRATION_028_REPAIR_NON_POSITIVE_ROWID_GUARDS = """
+-- Migration 028 is a derived migration recipe rather than a static
+-- trigger list. At application/replay time `_migration_sql_for_connection`
+-- reads the live schema through `rowid_audit.inspect_rowid_guards`, drops
+-- every trigger whose real INTEGER PRIMARY KEY arm lacks `NEW.<pk> > 0`,
+-- and recreates it with only that arm qualified. The recipe bytes are
+-- script-attested here; the exact SQLite result is schema-attested.
+--
+-- Keeping discovery in the audit contract prevents a hand-maintained
+-- seven-table repair list from drifting when a blessed schema contains
+-- another vulnerable guard or a future guard uses a PK not named `id`.
+SELECT 1;
+"""
+
+_MIGRATION_029_COMPLETE_GUARDED_IDENTITIES = """
+-- Migration 029 is a derived migration recipe. At application/replay time it
+-- derives every INTEGER PRIMARY KEY and UNIQUE identity for tables that carry
+-- self-table write-once guards, then creates a missing guard arm as a separate
+-- trigger. The declared recipe bytes and the exact resulting schema are both
+-- attested. Ambiguous expression identities are refused before DDL or ledger
+-- mutation rather than falsely attested.
+SELECT 1;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -2916,6 +2994,9 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (24, _MIGRATION_024_BASELINES_COLUMN_SCOPED),
     (25, _MIGRATION_025_CANDIDATE_BACKTESTS),
     (26, _MIGRATION_026_BACKTEST_OPENINGS),
+    (27, _MIGRATION_027_CANDIDATE_BACKTEST_CONTEXT),
+    (28, _MIGRATION_028_REPAIR_NON_POSITIVE_ROWID_GUARDS),
+    (29, _MIGRATION_029_COMPLETE_GUARDED_IDENTITIES),
 )
 
 
@@ -2974,184 +3055,139 @@ def _canonical_schema_sha256(conn: sqlite3.Connection) -> str:
     return _hash_schema_rows(rows)
 
 
-def _describe_schema_objects(keys: list[tuple[str, str]]) -> str:
-    """`[('table', 'strategy_designs')] -> "table strategy_designs"` --
-    the operator-facing rendering of `sqlite_master` `(type, name)`
-    identities inside `UnsupportedMigrationShapeError`'s message."""
-    return ", ".join(f"{object_type} {name}" for object_type, name in keys)
-
-
-def _unsupported_migration_shape_message(
-    version: int,
-    superseded: list[tuple[str, str]],
-    collisions: list[tuple[str, str]],
-) -> str:
-    """The refusal message `_canonical_schema_sha256_after()` raises
-    with. Names the offending objects explicitly: whoever hits this is
-    adding a migration and needs to know WHICH object broke the
-    additive assumption, not merely that one did."""
-    faults: list[str] = []
-    if superseded:
-        faults.append(
-            f"modifies or removes {_describe_schema_objects(superseded)}, "
-            "which an earlier migration created"
-        )
-    if collisions:
-        faults.append(
-            f"creates {_describe_schema_objects(collisions)}, "
-            "which the live database already carries"
-        )
-    return (
-        f"migration {version} is not additive at the sqlite_master row level: it "
-        f"{' and it '.join(faults)}. The canonical schema hash for this migration "
-        "cannot be precomputed correctly by merging live rows with newly-created "
-        "ones, and the result would be written to a WRITE-ONCE ledger row. Extend "
-        "`_canonical_schema_sha256_after()` to supersede rows rather than append "
-        "them before adding a migration of this shape."
-    )
-
-
 def _unreplayable_ddl_message(version: int, cause: sqlite3.Error) -> str:
-    """The refusal message for DDL that cannot even be EXECUTED against
-    a clean replay of migrations `1..(version - 1)`, as distinct from
-    DDL that executes but would produce an uncomputable hash
-    (`_unsupported_migration_shape_message()` above).
-
-    Deliberately does not guess WHICH cause applies, and deliberately
-    does NOT enumerate them exhaustively (Judgment Day round 1 on this
-    change, both judges): `except sqlite3.Error` also catches failures of
-    the scratch CONNECTION rather than of the DDL text -- `SQLITE_NOMEM`,
-    an I/O error -- and an "either X or Y" phrasing would misdescribe a
-    transient resource fault as a permanent migration-authoring defect.
-    SQLite also reports "no such table" identically whether the object
-    lives only in a blessed/adopted live database or was misspelled. So
-    the message quotes the underlying error verbatim, names the likely
-    causes as LIKELY rather than exhaustive, and points at `__cause__`.
-
-    The replayed prefix is described as "every MIGRATIONS entry below
-    `version`", not "1..(version - 1)": the loop replays what the tuple
-    actually contains, so for a `version` above `latest_version() + 1`
-    the closed-form range would over-state what really ran."""
+    """Explain a failure while executing DDL on the isolated live copy."""
     return (
-        f"migration {version}'s DDL could not be executed against a scratch database "
-        f"built by replaying every MIGRATIONS entry below version {version}, so the "
-        f"canonical schema hash it would produce cannot be determined: {cause}. Read "
-        "the chained `__cause__` before assuming why: likely candidates are a "
-        "reference to an object no earlier migration creates (one present only in a "
-        "blessed/adopted live database, say) or DDL invalid against that prefix, but "
-        "a failure of the scratch connection itself reaches this same path and is "
-        "not distinguishable here."
+        f"migration {version}'s DDL could not be executed against an isolated copy "
+        "of the live database, so the canonical schema hash it would produce cannot "
+        f"be determined: {cause}. Read the chained `__cause__` before assuming "
+        "whether the DDL or the scratch connection itself caused the failure."
     )
-
 
 def _canonical_schema_sha256_after(
     conn: sqlite3.Connection, version: int, extra_ddl: str
 ) -> str:
-    """The canonical schema hash `conn` would report immediately after
-    `extra_ddl` runs against it -- computed WITHOUT executing
-    `extra_ddl` on `conn`, because the value must be embedded as an
-    INSERT literal inside the SAME script that will later apply
-    `extra_ddl`, before that script ever runs (SQLite has no
-    `sha256()`; this hash can only be computed in Python).
+    """Hash the exact live schema that would result from ``extra_ddl``.
 
-    `version` is `extra_ddl`'s OWN migration version number (JD3,
-    R2-C7). Valid because every migration in this codebase's
-    `MIGRATIONS` tuple is additive with respect to the schema migrations
-    1..(`version` - 1) would have produced (module docstring: never a
-    `DROP`/`ALTER ... RENAME` of an existing object) -- `extra_ddl` may
-    reference objects an EARLIER migration created (e.g. `CREATE
-    TRIGGER ... ON <table from migration 003/008/011/012/014/016/018>`,
-    the dominant shape in this codebase's own migration history), so
-    the scratch connection is first built up by replaying migrations
-    1..(`version` - 1) before `extra_ddl` ever runs against it --
-    `extra_ddl` alone is NOT assumed to be self-contained. `extra_ddl`'s
-    own new `(type, name, tbl_name, sql)` rows are then discovered by
-    diffing the scratch's `sqlite_master` before and after it runs
-    (never by assuming every scratch row after is new -- the replayed
-    prior migrations already populated most of them), and merged with
-    `conn`'s current LIVE rows -- never the scratch's replayed rows --
-    because the live database may legitimately differ from a clean
-    replay (that is precisely the blessed/adopted case: hashing the
-    scratch alone would silently discard the acknowledged deviation).
-
-    That merge is sound ONLY while `extra_ddl` is additive at the
-    `sqlite_master` ROW level, which is STRICTLY NARROWER than this
-    module's own append-only contract: the module docstring permits "new
-    tables/columns/indexes", and a new COLUMN arrives via `ALTER TABLE
-    ... ADD COLUMN`, which makes SQLite REWRITE the owning table's
-    `sqlite_master.sql`. Migration 017 (`ALTER TABLE strategy_designs
-    ADD COLUMN fingerprint TEXT`) is exactly that shape and is perfectly
-    legal here -- it is harmless today ONLY because it lands in the
-    replayed `1..(version - 1)` prefix rather than in `extra_ddl`. Were
-    such a migration passed AS `extra_ddl`, its rewritten row would read
-    as brand new while `live_rows` still carried the pre-ALTER text, and
-    the merged set would hold the same table TWICE, silently producing a
-    hash the live database will never report.
-
-    So that assumption is now CHECKED, not merely documented: DDL which
-    modifies or removes an object the replayed prefix created, or which
-    creates an object the live database already carries, raises
-    `UnsupportedMigrationShapeError` instead of returning a wrong hash.
-    Refusing is deliberate -- the value is destined for a WRITE-ONCE
-    ledger row, so a wrong hash is permanent and unfixable in place (see
-    that error's own docstring). This is still not a fully general "any
-    DDL" hasher; extend it (replacing superseded rows rather than
-    appending them) before adding a migration of that shape."""
-    live_rows = conn.execute(
-        "SELECT type, name, tbl_name, COALESCE(sql, '') FROM sqlite_master "
-        "WHERE name NOT LIKE 'sqlite_%'"
-    ).fetchall()
+    The live database is copied into an isolated in-memory connection,
+    then the pending migration is executed on that copy. This supports
+    both additive objects and migrations that supersede an existing
+    ``sqlite_master`` row (for example ``ALTER TABLE ... ADD COLUMN``)
+    without mutating ``conn`` or guessing how SQLite will rewrite the
+    owning table SQL. It also preserves any explicitly blessed live
+    deviation because the source is the live database, not a clean
+    migration replay.
+    """
+    if conn.in_transaction:
+        raise UnsupportedMigrationShapeError(
+            f"migration {version}'s schema result cannot be copied while the live "
+            "connection has an active transaction; commit or roll it back before "
+            "applying migrations"
+        )
     scratch = sqlite3.connect(":memory:")
     try:
-        for prior_version, prior_sql_script in MIGRATIONS:
-            if prior_version >= version:
-                break
-            scratch.executescript(prior_sql_script)
-        before_rows = set(
-            scratch.execute(
-                "SELECT type, name, tbl_name, COALESCE(sql, '') FROM sqlite_master "
-                "WHERE name NOT LIKE 'sqlite_%'"
-            ).fetchall()
-        )
-        # ONLY `extra_ddl` is translated. A failure in the replay loop
-        # above is this codebase replaying its OWN committed migrations
-        # and must surface RAW -- that is an internal defect, not a
-        # caller-supplied shape this helper is entitled to reinterpret.
+        conn.backup(scratch)
         try:
             scratch.executescript(extra_ddl)
         except sqlite3.Error as exc:
             raise UnsupportedMigrationShapeError(
                 _unreplayable_ddl_message(version, exc)
             ) from exc
-        after_rows = scratch.execute(
-            "SELECT type, name, tbl_name, COALESCE(sql, '') FROM sqlite_master "
-            "WHERE name NOT LIKE 'sqlite_%'"
-        ).fetchall()
-        # Keyed by `(type, name)` -- the object identity the merge below
-        # assumes appears exactly once. An `ALTER TABLE ... ADD COLUMN`
-        # keeps the key and rewrites the `sql`, so comparing whole rows
-        # (as this once did) misreads it as an ADDITION rather than the
-        # MODIFICATION it is.
-        before_by_key = {(row[0], row[1]): row for row in before_rows}
-        after_by_key = {(row[0], row[1]): row for row in after_rows}
-        superseded = sorted(
-            key for key, row in before_by_key.items() if after_by_key.get(key) != row
-        )
-        new_rows = [row for row in after_rows if (row[0], row[1]) not in before_by_key]
+        return _canonical_schema_sha256(scratch)
     finally:
         scratch.close()
 
-    # Same invariant from the other side: a newly-created object whose
-    # identity the LIVE database already carries would also land twice
-    # in the merge (reachable on a blessed/adopted database whose
-    # acknowledged deviation happens to pre-create it).
-    collisions = sorted({(row[0], row[1]) for row in new_rows} & {(r[0], r[1]) for r in live_rows})
-    if superseded or collisions:
+
+def _quote_identifier(identifier: str) -> str:
+    """Quote one SQLite identifier derived from ``sqlite_master``."""
+    return '"' + identifier.replace('"', '""') + '"'
+
+
+def _migration_028_sql(conn: sqlite3.Connection) -> str:
+    """Build migration 028 from the guarded identities in ``conn``."""
+    from rtb.storage.rowid_audit import inspect_rowid_guards, qualify_rowid_guard_sql
+
+    identities, uncheckable = inspect_rowid_guards(conn)
+    if uncheckable:
+        details = ", ".join(
+            f"{item.trigger} on {item.table}: {item.reason}" for item in uncheckable
+        )
         raise UnsupportedMigrationShapeError(
-            _unsupported_migration_shape_message(version, superseded, collisions)
+            "migration 28 cannot derive every guarded rowid identity from the live "
+            f"schema: {details}"
         )
 
-    return _hash_schema_rows(sorted(live_rows + new_rows, key=lambda row: (row[0], row[1])))
+    parts: list[str] = []
+    for identity in identities:
+        if identity.qualified:
+            continue
+        parts.append(f"DROP TRIGGER {_quote_identifier(identity.trigger)};")
+        parts.append(qualify_rowid_guard_sql(identity).rstrip("; ") + ";")
+    return "\n".join(parts) if parts else "SELECT 1;"
+
+
+def _migration_029_sql(conn: sqlite3.Connection) -> str:
+    """Build guards for every derived PK/UNIQUE identity missing in ``conn``."""
+    from rtb.storage.rowid_audit import inspect_missing_guard_identities
+
+    missing, uncheckable = inspect_missing_guard_identities(conn)
+    if uncheckable:
+        details = ", ".join(
+            f"{item.trigger} on {item.table}: {item.reason}" for item in uncheckable
+        )
+        raise UnsupportedMigrationShapeError(
+            "migration 29 cannot derive every guarded PK/UNIQUE identity from "
+            f"the live schema: {details}"
+        )
+
+    parts: list[str] = []
+    for ordinal, identity in enumerate(missing, start=1):
+        table = _quote_identifier(identity.table)
+        trigger = _quote_identifier(
+            f"{identity.table}_derived_identity_{ordinal:02d}_guard"
+        )
+        comparisons = " AND ".join(
+            f"{_quote_identifier(column)} = NEW.{_quote_identifier(column)}"
+            for column in identity.columns
+        )
+        if identity.kind == "primary":
+            column = _quote_identifier(identity.columns[0])
+            comparisons = f"(NEW.{column} > 0 AND {comparisons})"
+        new_predicate = ""
+        if identity.predicate is not None:
+            columns = tuple(
+                str(row[1])
+                for row in conn.execute(f"PRAGMA table_info({table})")
+            )
+            projected_new = ", ".join(
+                f"NEW.{_quote_identifier(column)} AS {_quote_identifier(column)}"
+                for column in columns
+            )
+            new_predicate = (
+                "EXISTS (SELECT 1 FROM (SELECT "
+                f"{projected_new}) WHERE ({identity.predicate})) AND "
+            )
+            comparisons = f"{comparisons} AND ({identity.predicate})"
+        parts.append(
+            f"CREATE TRIGGER {trigger}\n"
+            f"BEFORE INSERT ON {table}\n"
+            f"WHEN {new_predicate}EXISTS (SELECT 1 FROM {table} WHERE {comparisons})\n"
+            "BEGIN\n"
+            "    SELECT RAISE(ABORT, 'guarded identity already exists');\n"
+            "END;"
+        )
+    return "\n".join(parts) if parts else "SELECT 1;"
+
+
+def _migration_sql_for_connection(
+    conn: sqlite3.Connection, version: int, declared_sql: str
+) -> str:
+    """Resolve a declared migration recipe against its current prefix."""
+    if version == 28:
+        return _migration_028_sql(conn)
+    if version == 29:
+        return _migration_029_sql(conn)
+    return declared_sql
 
 
 def _replay_migrations_1_through(target_version: int) -> tuple[str, ...]:
@@ -3173,7 +3209,9 @@ def _replay_migrations_1_through(target_version: int) -> tuple[str, ...]:
         for version, sql_script in MIGRATIONS:
             if version > target_version:
                 break
-            replay_conn.executescript(sql_script)
+            replay_conn.executescript(
+                _migration_sql_for_connection(replay_conn, version, sql_script)
+            )
             lineage.append(_canonical_schema_sha256(replay_conn))
         return tuple(lineage)
     finally:
@@ -3295,6 +3333,7 @@ def _build_ledgered_migration_script(
     sql_script: str,
     *,
     adopt_mismatched_schema: bool,
+    resolved_sql: str | None = None,
 ) -> str:
     """Build the atomic script for a migration version >= 19: its own
     DDL, its own `schema_migrations` INSERT (`source='executed'`), and
@@ -3317,15 +3356,16 @@ def _build_ledgered_migration_script(
             conn, applied_at_utc=applied_at_utc, adopt_mismatched_schema=adopt_mismatched_schema
         )
 
+    migration_sql = sql_script if resolved_sql is None else resolved_sql
     own_insert = _ledger_insert_sql(
         version=version,
         script_sha256=_script_sha256(sql_script),
-        schema_sha256=_canonical_schema_sha256_after(conn, version, sql_script),
+        schema_sha256=_canonical_schema_sha256_after(conn, version, migration_sql),
         applied_at_utc=applied_at_utc,
         source="executed",
     )
 
-    parts = ["BEGIN IMMEDIATE;", sql_script]
+    parts = ["BEGIN IMMEDIATE;", migration_sql]
     if backfill_sql:
         parts.append(backfill_sql)
     parts.append(own_insert)
@@ -3456,16 +3496,18 @@ def apply_migrations(
                 # writer the re-check finds `user_version` still
                 # unadvanced and re-raises, so the zero-mutation refusal
                 # contract holds exactly as documented.
+                resolved_sql = _migration_sql_for_connection(conn, version, sql_script)
                 if version >= 19:
                     script = _build_ledgered_migration_script(
                         conn,
                         version,
                         sql_script,
                         adopt_mismatched_schema=adopt_mismatched_schema,
+                        resolved_sql=resolved_sql,
                     )
                 else:
                     script = (
-                        f"BEGIN IMMEDIATE;\n{sql_script}\n"
+                        f"BEGIN IMMEDIATE;\n{resolved_sql}\n"
                         f"PRAGMA user_version = {version};\nCOMMIT;"
                     )
                 conn.executescript(script)

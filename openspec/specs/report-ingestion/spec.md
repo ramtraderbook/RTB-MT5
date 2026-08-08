@@ -74,3 +74,14 @@ Ingestion MUST retain every field present in the parsed `TesterDeal` records (ti
 - GIVEN a parsed `BacktestReport` whose deals carry no magic number
 - WHEN the caller ingests the report under strategy_id S and magic_number M
 - THEN every stored deal for that run is associated with strategy_id S and magic_number M
+
+### Requirement: Execution Provenance Is Atomic
+Ingestion MUST atomically bind context and stage; conflicts MUST fail closed.
+#### Scenario: Failure
+- GIVEN report provenance
+- WHEN writing fails
+- THEN nothing commits
+#### Scenario: Reuse
+- GIVEN an identical run
+- WHEN binding an empty stage
+- THEN evidence is reused

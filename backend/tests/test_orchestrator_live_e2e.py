@@ -233,6 +233,7 @@ def test_run_candidate_pipeline_against_a_real_research_terminal(tmp_path: Path)
         ),
         usage=usage,
         now_fn=lambda: datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        tick_pin_terminal_dir=Path(approved.path).parent,
     )
 
     # Branch-specific evidence checks are the real content here (an

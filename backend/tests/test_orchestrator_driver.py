@@ -63,7 +63,9 @@ from rtb.orchestrator.models import (
     PipelineConfigs,
     RetryPolicy,
     SmokeConfig,
-    TesterDeps,
+)
+from rtb.orchestrator.models import (
+    TesterDeps as _TesterDeps,
 )
 from rtb.registry.loader import TerminalRegistry
 from rtb.registry.models import Mode, TerminalConfig
@@ -72,7 +74,11 @@ from rtb.robustness.engine import run_monte_carlo
 from rtb.robustness.input import extract_pnl_series
 from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
 from rtb.sensitivity.grid import generate_perturbation_grid
-from rtb.sensitivity.models import GridPointResult, build_sensitivity_result
+from rtb.sensitivity.models import (
+    GridPointResult,
+    build_sensitivity_result,
+    sensitivity_stage,
+)
 from rtb.storage import db
 from rtb.storage.campaigns import (
     ApprovedPackageRepository,
@@ -80,6 +86,7 @@ from rtb.storage.campaigns import (
     CampaignRepository,
     CampaignRobustnessConfigRepository,
     Candidate,
+    CandidateBacktestRepository,
     CandidateRepository,
     MonteCarloResultRepository,
     OOSResultRepository,
@@ -88,11 +95,12 @@ from rtb.storage.campaigns import (
     TransitionLogRepository,
     WalkForwardResultRepository,
 )
-from rtb.storage.ingest import StrategyBinding, ingest_report
+from rtb.storage.ingest import CandidateStageBinding, StrategyBinding, ingest_report
 from rtb.storage.repositories import DealRepository, Strategy, StrategyRepository
 from rtb.tester.errors import BacktestError
 from rtb.tester.guard import approve
-from rtb.tester.report import BacktestMetrics, BacktestReport, TesterDeal
+from rtb.tester.report import BacktestMetrics, BacktestReport
+from rtb.tester.report import TesterDeal as _TesterDeal
 from rtb.walkforward.config import WalkForwardConfig
 from rtb.walkforward.errors import FoldWindowError
 from rtb.walkforward.folds import generate_fold_windows
@@ -215,6 +223,9 @@ def _artifacts() -> CandidateArtifacts:
                                code_sha256="a" * 64)
 
 
+_DECLARED_TICK_SOURCE = Path(__file__).parent / "fixtures" / "tick_terminal"
+
+
 def _configs(
     *, mc_seed: int | None = None, walk_forward: WalkForwardConfig | None = None
 ) -> PipelineConfigs:
@@ -263,12 +274,12 @@ def _make_profitable_report(n_trades: int = 40, max_drawdown: float = 0.0) -> Ba
     default -- passes every default robustness criterion (walk-forward,
     sensitivity, Monte Carlo) deterministically, with margin above
     every `min_trades*` floor this fixture is fed into."""
-    deals: list[TesterDeal] = []
+    deals: list[_TesterDeal] = []
     ticket = 1
     base_time = datetime(2020, 1, 1)
     for i in range(n_trades):
         deals.append(
-            TesterDeal(
+            _TesterDeal(
                 time=base_time + timedelta(hours=2 * i), deal=ticket, symbol="EURUSD",
                 type="buy", direction="in", volume=1.0, price=1.1000, order=ticket,
                 commission=0.0, swap=0.0, profit=0.0, balance=10000.0, comment="",
@@ -276,7 +287,7 @@ def _make_profitable_report(n_trades: int = 40, max_drawdown: float = 0.0) -> Ba
         )
         ticket += 1
         deals.append(
-            TesterDeal(
+            _TesterDeal(
                 time=base_time + timedelta(hours=2 * i + 1), deal=ticket, symbol="EURUSD",
                 type="sell", direction="out", volume=1.0, price=1.1025, order=ticket,
                 commission=0.0, swap=0.0, profit=25.0, balance=10000.0 + 25.0 * (i + 1),
@@ -328,8 +339,8 @@ class FakeTester:
         assert isinstance(entry, BacktestReport)
         return entry
 
-    def deps(self) -> TesterDeps:
-        return TesterDeps(
+    def deps(self) -> _TesterDeps:
+        return _TesterDeps(
             run_backtest_fn=self.run_backtest_fn, parse_report_fn=self.parse_report_fn
         )
 
@@ -454,16 +465,42 @@ def _advance_candidate(
                 perturbations=(ParameterPerturbation(name="period", step=1, n_steps=2),)
             )
             grid = generate_perturbation_grid(current_params, sens_config)
-            point_results = tuple(
-                GridPointResult(
-                    index=p.index, param_name=p.param_name, offset=p.offset, net_profit=1000.0,
-                    profit_factor=3.0, expected_payoff=25.0, total_trades=40, max_drawdown=0.0,
-                    max_drawdown_percent=0.0,
+            point_results = []
+            for p in grid:
+                recorded_at_utc = now()
+                report = _make_profitable_report()
+                ingest = ingest_report(
+                    conn,
+                    report,
+                    binding,
+                    ingested_at_utc=recorded_at_utc,
+                    candidate_stage=CandidateStageBinding(
+                        candidate_id=candidate.id,
+                        stage=sensitivity_stage(p.index),
+                        recorded_at_utc=recorded_at_utc,
+                        inputs_json=json.dumps(
+                            dict(p.params), sort_keys=True, separators=(",", ":")
+                        ),
+                        evaluation_from_utc=campaign.train_start_utc[:10],
+                        evaluation_to_utc=campaign.train_end_utc[:10],
+                    ),
                 )
-                for p in grid
-            )
+                point_results.append(
+                    GridPointResult(
+                        index=p.index,
+                        param_name=p.param_name,
+                        offset=p.offset,
+                        net_profit=report.metrics.total_net_profit,
+                        profit_factor=report.metrics.profit_factor,
+                        expected_payoff=report.metrics.expected_payoff,
+                        total_trades=report.metrics.total_trades,
+                        max_drawdown=report.metrics.max_drawdown,
+                        max_drawdown_percent=report.metrics.max_drawdown_percent,
+                        backtest_id=ingest.backtest_id,
+                    )
+                )
             result = build_sensitivity_result(
-                current_params, grid, point_results,
+                current_params, grid, tuple(point_results),
                 max_neighbor_profit_degradation=sens_config.max_neighbor_profit_degradation,
             )
             candidate = evaluate_sensitivity_gate(
@@ -494,7 +531,7 @@ def _run(
     campaign: Campaign,
     candidate: Candidate,
     strategy: Strategy,
-    deps: TesterDeps,
+    deps: _TesterDeps,
     configs: PipelineConfigs | None = None,
     retry_policy: RetryPolicy | None = None,
 ):
@@ -508,6 +545,7 @@ def _run(
         configs=configs or _configs(),
         usage=_SAFE_USAGE,
         now_fn=_now_fn_factory(),
+        tick_pin_terminal_dir=_DECLARED_TICK_SOURCE,
         deps=deps,
         retry_policy=retry_policy or RetryPolicy(),
     )
@@ -544,7 +582,7 @@ def test_unsupported_entry_state_raises_no_mutation(conn: sqlite3.Connection) ->
     assert candidate.state == CandidateState.IDEA.value
 
     with pytest.raises(UnsupportedEntryStateError):
-        _run(conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=TesterDeps())
+        _run(conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=_TesterDeps())
 
     reloaded = CandidateRepository(conn).get("cand_entry")
     assert reloaded.state == CandidateState.IDEA.value
@@ -954,19 +992,15 @@ def test_optimized_step_ingests_oos_and_threads_backtest_id(conn: sqlite3.Connec
     assert fake.calls[0].inputs != _PARAMS
 
 
-def test_oos_step_crash_after_ingest_leaves_orphaned_backtest_and_resume_redispatches(
+def test_oos_step_crash_after_ingest_resumes_from_durable_provenance_without_redispatch(
     conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Judgment Day Phase-9 audit round 2, item CF9 (documented, KNOWN
-    limitation -- see `_step_optimized()`'s own docstring for why a safe
-    fix needs new state this driver does not currently have): a crash in
-    `record_oos_result()` AFTER `deps.run_backtest_fn()`/
-    `ingest_report()` already succeeded leaves the candidate at
-    `OPTIMIZED` (no partial state mutation), but a REAL `backtests`/
-    `deals` row is now orphaned. A later resume for the SAME candidate
-    re-dispatches ANOTHER real OOS backtest -- this test locks in that
-    CURRENT, documented, ACCEPTED behavior (not a regression) so a
-    future partial/unsafe "fix" attempt is caught by this test breaking."""
+    """A persisted OOS run is a resume marker even if its gate write fails.
+
+    Ingest and the candidate/stage provenance row commit atomically. A
+    crash immediately afterwards leaves the candidate OPTIMIZED, but a
+    retry reuses the stored metrics instead of spending the OOS again.
+    """
     campaign, candidate, strategy, _ = _setup(
         conn, name="oos_crash_resume", entry_state=CandidateState.OPTIMIZED
     )
@@ -989,39 +1023,51 @@ def test_oos_step_crash_after_ingest_leaves_orphaned_backtest_and_resume_redispa
     with pytest.raises(RuntimeError, match="simulated crash"):
         _run(conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps())
 
-    # No partial mutation: the candidate is still OPTIMIZED and no
-    # oos_results row exists -- but the backtest itself WAS ingested
-    # (orphaned), matching the documented limitation.
+    # The gate mutation did not happen, but the completed run is durably
+    # attributable and can therefore be resumed safely.
     reloaded = CandidateRepository(conn).get(candidate.candidate_id)
     assert reloaded.state == CandidateState.OPTIMIZED.value
     assert OOSResultRepository(conn).get(campaign.id) is None
     assert conn.execute("SELECT COUNT(*) FROM backtests").fetchone()[0] == 1
+    assert CandidateBacktestRepository(conn).get(candidate.id, "out-of-sample") == 1
 
-    # Resume: the SAME candidate, same params, same OOS report content
-    # -- but a SECOND real tester call still happens (the documented
-    # limitation: no way to detect and reuse the orphaned backtest
-    # without new schema/marker state).
+    # Resume: no second OOS dispatch. The later calls belong to
+    # walk-forward and sensitivity after the stored OOS verdict lands.
     outcome = _run(
         conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps()
     )
 
     assert outcome.kind is OutcomeKind.APPROVED
-    # Exactly TWO OOS-window dispatches total (the orphaned first
-    # attempt, call 0, plus the resumed re-dispatch, call 1) -- the
-    # driver's OWN first `_run()` call made exactly ONE tester call
-    # (the OOS backtest itself) before the simulated crash aborted the
-    # whole pipeline; everything from call 2 onward is the SAME resumed
-    # run's own walk-forward/sensitivity dispatches, past OOS.
-    oos_calls = fake.calls[:2]
-    assert len(oos_calls) == 2
-    assert all(call.from_date == date(2021, 6, 1) for call in oos_calls)
-    assert all(call.to_date == date(2022, 1, 1) for call in oos_calls)
-    # `ingest_report()`'s own `run_hash` dedup means the SECOND
-    # (byte-identical) report never created a second `backtests` row.
-    assert conn.execute("SELECT COUNT(*) FROM backtests").fetchone()[0] == 1
+    oos_calls = [call for call in fake.calls if call.from_date == date(2021, 6, 1)]
+    assert len(oos_calls) == 1
+    assert oos_calls[0].to_date == date(2022, 1, 1)
+    # One OOS run plus five context-distinct sensitivity points. The
+    # identical fake report content must not collapse different inputs.
+    assert conn.execute("SELECT COUNT(*) FROM backtests").fetchone()[0] == 6
     oos = OOSResultRepository(conn).get(campaign.id)
     assert oos is not None
     assert oos.candidate_id == candidate.id
+
+
+def test_oos_ingest_and_candidate_stage_provenance_are_atomic(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    campaign, candidate, strategy, _ = _setup(
+        conn, name="oos_provenance_atomic", entry_state=CandidateState.OPTIMIZED
+    )
+
+    def _fail_record(*args, **kwargs):
+        raise RuntimeError("candidate-stage write failed")
+
+    monkeypatch.setattr(CandidateBacktestRepository, "record", _fail_record)
+    fake = FakeTester([_make_profitable_report()])
+
+    with pytest.raises(RuntimeError, match="candidate-stage write failed"):
+        _run(conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps())
+
+    assert conn.execute("SELECT COUNT(*) FROM backtests").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM deals").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM candidate_backtests").fetchone()[0] == 0
 
 
 def test_oos_pre_check_refuses_second_candidate_before_any_dispatch(
@@ -1110,6 +1156,50 @@ def test_walk_forward_passed_step_runs_real_sensitivity(conn: sqlite3.Connection
     sensitivity = SensitivityResultRepository(conn).get(candidate.id)
     assert sensitivity is not None
     assert sensitivity.passed is True
+
+
+def test_sensitivity_retry_dispatches_only_missing_persisted_grid_points(
+    conn: sqlite3.Connection,
+) -> None:
+    campaign, candidate, strategy, _ = _setup(
+        conn, name="sens_partial_resume", entry_state=CandidateState.WALK_FORWARD_PASSED
+    )
+    grid = generate_perturbation_grid(json.loads(candidate.params_json), _configs().sensitivity)
+    report = _make_profitable_report()
+    first = FakeTester([report, report, BacktestError("simulated point crash")])
+
+    interrupted = _run(
+        conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=first.deps()
+    )
+
+    assert interrupted.kind is OutcomeKind.INCONCLUSIVE
+    # The retry policy spends one retry on the failing third point, but
+    # the first two completed points are loaded instead of redispatched.
+    assert len(first.calls) == 4
+    assert CandidateRepository(conn).get(candidate.candidate_id).state == (
+        CandidateState.WALK_FORWARD_PASSED.value
+    )
+    assert conn.execute(
+        "SELECT COUNT(*) FROM candidate_backtests "
+        "WHERE candidate_id = ? AND stage LIKE 'sensitivity:%'",
+        (candidate.id,),
+    ).fetchone()[0] == 2
+
+    retry = FakeTester([report])
+    outcome = _run(
+        conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=retry.deps()
+    )
+
+    assert outcome.kind is OutcomeKind.APPROVED
+    assert len(retry.calls) == 3
+    assert [call.inputs for call in retry.calls] == [
+        dict(point.params) for point in grid[2:]
+    ]
+    assert conn.execute(
+        "SELECT COUNT(*) FROM candidate_backtests "
+        "WHERE candidate_id = ? AND stage LIKE 'sensitivity:%'",
+        (candidate.id,),
+    ).fetchone()[0] == 5
 
 
 def test_sensitivity_passed_step_binds_monte_carlo_to_real_oos_deals(
@@ -1473,6 +1563,34 @@ def test_stale_campaign_snapshot_does_not_mask_rejection_before_optimized_step(
     assert reloaded.state == CandidateState.BACKTESTED.value
 
 
+@pytest.mark.parametrize(
+    "entry_state",
+    [
+        CandidateState.GENERATED,
+        CandidateState.COMPILED,
+        CandidateState.SMOKE_TEST_PASSED,
+        CandidateState.OPTIMIZED,
+    ],
+)
+def test_closed_campaign_refuses_every_single_process_dispatch_before_it_runs(
+    conn: sqlite3.Connection, entry_state: CandidateState
+) -> None:
+    campaign, candidate, strategy, _ = _setup(
+        conn, name=f"closed_single_{entry_state.value.lower()}", entry_state=entry_state
+    )
+    conn.execute(
+        "UPDATE campaigns SET state = 'CAMPAIGN_REJECTED' WHERE id = ?", (campaign.id,)
+    )
+    conn.commit()
+    fake = FakeTester([_make_profitable_report()])
+
+    with pytest.raises(CampaignClosedError):
+        _run(conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps())
+
+    assert fake.calls == []
+    assert CandidateRepository(conn).get(candidate.candidate_id).state == entry_state.value
+
+
 # --- Phase 5: config validation (Judgment Day FIX-7) --------------------
 
 
@@ -1804,32 +1922,40 @@ def _make_terminal_dir_for_pinning(tmp_path: Path) -> Path:
 
 
 class TestTickDatasetPinningSeam:
-    """Driver tests for the opt-in `tick_pin_terminal_dir` seam (design.md
-    section 5; spec `research-orchestrator-driver` delta; tasks.md 4.5):
-    the `None` default writes no row and changes nothing; a declared
-    directory pins once across two drives; a moved dataset propagates
-    `TickDatasetMismatchError` before any state advance."""
+    """Driver tests for the required `tick_pin_terminal_dir` authority.
 
-    def test_omitting_the_parameter_writes_no_row_and_changes_nothing(
+    Omitting it is an argument-shape failure before the driver body can
+    launch or mutate anything; a declared directory pins once across two
+    drives; a moved dataset propagates `TickDatasetMismatchError` before
+    any state advance.
+    """
+
+    def test_omitting_the_parameter_launches_nothing_and_preserves_state(
         self, conn: sqlite3.Connection
     ) -> None:
         campaign, candidate, strategy, _ = _setup(
             conn, name="tickpin_omit", entry_state=CandidateState.MONTE_CARLO_PASSED
         )
+        fake = FakeTester([])
 
-        outcome = _run(
-            conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=TesterDeps()
+        with pytest.raises(TypeError, match="tick_pin_terminal_dir"):
+            run_candidate_pipeline(
+                conn,
+                approved=_approved_target(),
+                campaign=campaign,
+                candidate=candidate,
+                strategy=strategy,
+                artifacts=_artifacts(),
+                configs=_configs(),
+                usage=_SAFE_USAGE,
+                now_fn=_now_fn_factory(),
+                deps=fake.deps(),
+            )
+
+        assert fake.calls == []
+        assert CandidateRepository(conn).get(candidate.candidate_id).state == (
+            CandidateState.MONTE_CARLO_PASSED.value
         )
-
-        assert outcome.kind is OutcomeKind.APPROVED
-        # NOT `CampaignTickDatasetRepository(conn).get(campaign.id, "EURUSD")
-        # is None`: `get()` casefolds its own `symbol` argument (Judgment
-        # Day round 2 FIX D), so that lookup would return `None` whether or
-        # not a row was erroneously written under a differently-cased key --
-        # it would not actually prove the `None` default wrote nothing. A
-        # direct row count for the campaign is case-proof and strictly
-        # stronger: it is zero regardless of what case any stray row would
-        # have been keyed under.
         row = conn.execute(
             "SELECT COUNT(*) FROM campaign_tick_datasets WHERE campaign_id = ?",
             (campaign.id,),
@@ -1910,6 +2036,7 @@ class TestTickDatasetPinningSeam:
             tick_pin_terminal_dir=terminal_dir,
         )
         assert first_outcome.kind is OutcomeKind.INCONCLUSIVE
+        calls_after_first_drive = len(fake.calls)
 
         # The dataset "moves": the cached file's content changes.
         cache_file = terminal_dir / "bases" / "Broker-Server" / "ticks" / "EURUSD" / "2020.01.tkc"
@@ -1933,6 +2060,7 @@ class TestTickDatasetPinningSeam:
 
         reloaded = CandidateRepository(conn).get(candidate.candidate_id)
         assert reloaded.state == CandidateState.BACKTESTED.value
+        assert len(fake.calls) == calls_after_first_drive
 
 
 # --- Robustness-config preflight: the campaign-wedge trap ---------------

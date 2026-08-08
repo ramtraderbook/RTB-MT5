@@ -79,6 +79,14 @@ same terminal are refused again until it is closed. What changed is that
 the collision is now caller-initiated, warned about at the moment it
 happens, and diagnosable -- instead of unconditional at startup.
 
+SDK dispatch is asynchronous only at the transport boundary. The MCP
+`call_tool` handler sends the existing synchronous `dispatch()` through
+`asyncio.to_thread`, so terminal and SQLite work cannot block the SDK
+event loop. A per-server lock serializes that synchronous dispatch path
+because one server owns one terminal/SQLite connection; different server
+instances remain independent. Direct `dispatch()` return envelopes and
+exception behavior are unchanged.
+
 `verification_context` (change `rtb-flow-generation-front`, Slice 4b-ii,
 design-slice4b-ii.md § "The context-injection seam") is the SAME kind of
 optional, keyword-only, disjoint injected context, for the
@@ -95,7 +103,9 @@ handlers likewise ignore `connection` entirely.
 
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
 from collections.abc import Callable, Mapping
 from dataclasses import asdict
 from datetime import datetime, timedelta
@@ -476,6 +486,7 @@ class RtbMcpServer:
             definition = _CAPABILITY_TOOL_DEFINITIONS[capability]
             tool_definitions[definition.tool.name] = definition
         self._tool_definitions: dict[str, _ToolDefinition] = tool_definitions
+        self._dispatch_lock = threading.Lock()
 
         self._mcp_server: Server = Server(name=f"rtb-mcp-{cfg.id}")
         self._register_handlers()
@@ -521,7 +532,8 @@ class RtbMcpServer:
                 "status": "error", "error": InvalidArgumentsError.__name__,
                 "message": "arguments must be a mapping",
             })
-        return definition.handler(self._connection, dict(arguments))
+        with self._dispatch_lock:
+            return definition.handler(self._connection, dict(arguments))
 
     def _register_handlers(self) -> None:
         tool_definitions = self._tool_definitions
@@ -532,4 +544,4 @@ class RtbMcpServer:
 
         @self._mcp_server.call_tool()
         async def _call_tool(name: str, arguments: dict[str, object]) -> list[types.TextContent]:
-            return self.dispatch(name, arguments)
+            return await asyncio.to_thread(self.dispatch, name, arguments)

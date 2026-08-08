@@ -29,9 +29,16 @@ from datetime import datetime
 import pytest
 
 from rtb.storage import db
-from rtb.storage.ingest import IngestResult, StrategyBinding, ingest_report, run_hash
+from rtb.storage.ingest import (
+    CandidateStageBinding,
+    IngestResult,
+    StrategyBinding,
+    ingest_report,
+    run_hash,
+)
 from rtb.storage.repositories import BacktestRepository, StrategyRepository
-from rtb.tester.report import BacktestMetrics, BacktestReport, TesterDeal
+from rtb.tester.report import BacktestMetrics, BacktestReport
+from rtb.tester.report import TesterDeal as _TesterDeal
 
 
 @pytest.fixture
@@ -69,7 +76,7 @@ def _report() -> BacktestReport:
         max_drawdown=-12.3,
         max_drawdown_percent=-1.23,
     )
-    deal = TesterDeal(
+    deal = _TesterDeal(
         time=datetime(2026, 1, 1, 10, 0, 0),
         deal=1001,
         symbol="EURUSD",
@@ -111,6 +118,26 @@ def _insert_racing_duplicate(
         max_drawdown=-12.3,
         max_drawdown_percent=-1.23,
     )
+
+
+def _candidate_id(conn: sqlite3.Connection) -> int:
+    conn.execute(
+        "INSERT INTO campaigns "
+        "(campaign_id, spec_json, state, limits_json, train_start_utc, "
+        "train_end_utc, validation_start_utc, validation_end_utc, "
+        "oos_start_utc, oos_end_utc, created_at_utc) VALUES "
+        "('race', '{}', 'ACTIVE', ?, '2020-01-01', '2020-06-01', "
+        "'2020-06-01', '2020-07-01', '2020-07-01', '2020-08-01', 'x')",
+        ('{"max_candidates":1,"max_generations":1,"max_optimization_passes":1}',),
+    )
+    cursor = conn.execute(
+        "INSERT INTO candidates "
+        "(campaign_id, candidate_id, state, params_json, generation, "
+        "parameter_count, complexity_score, created_at_utc) VALUES "
+        "(1, 'race-candidate', 'IDEA', '{}', 1, 1, 1.0, 'x')"
+    )
+    conn.commit()
+    return int(cursor.lastrowid)
 
 
 class TestConcurrentDuplicateIngestIsIdempotentNotAnException:
@@ -168,3 +195,36 @@ class TestConcurrentDuplicateIngestIsIdempotentNotAnException:
         assert first.created is True
         assert second.created is False
         assert first.backtest_id == second.backtest_id
+
+    def test_race_recovery_persists_requested_candidate_stage(
+        self, conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        report = _report()
+        binding = _binding()
+        candidate_id = _candidate_id(conn)
+        stage = CandidateStageBinding(candidate_id, "optimization", "2026-01-02")
+        hash_value = run_hash(report, binding, stage)
+        original_get = BacktestRepository.get_by_run_hash
+        calls = 0
+
+        def racy_get(self: BacktestRepository, queried_hash: str):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                _insert_racing_duplicate(self._conn, hash_value, binding)
+                return None
+            return original_get(self, queried_hash)
+
+        monkeypatch.setattr(BacktestRepository, "get_by_run_hash", racy_get)
+        result = ingest_report(
+            conn,
+            report,
+            binding,
+            ingested_at_utc="2026-01-02T01:00:00Z",
+            candidate_stage=stage,
+        )
+
+        assert result.created is False
+        assert conn.execute(
+            "SELECT candidate_id, stage, backtest_id FROM candidate_backtests"
+        ).fetchone() == (candidate_id, "optimization", result.backtest_id)

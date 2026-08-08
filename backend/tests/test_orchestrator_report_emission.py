@@ -51,7 +51,9 @@ from rtb.orchestrator.models import (
     PipelineConfigs,
     RetryPolicy,
     SmokeConfig,
-    TesterDeps,
+)
+from rtb.orchestrator.models import (
+    TesterDeps as _TesterDeps,
 )
 from rtb.registry.loader import TerminalRegistry
 from rtb.registry.models import Mode, TerminalConfig
@@ -63,8 +65,11 @@ from rtb.storage.campaigns import Campaign, CampaignRepository, Candidate
 from rtb.storage.repositories import Strategy, StrategyRepository
 from rtb.storage.strategy_designs import StrategyDesignRepository
 from rtb.tester.guard import approve
-from rtb.tester.report import BacktestMetrics, BacktestReport, TesterDeal
+from rtb.tester.report import BacktestMetrics, BacktestReport
+from rtb.tester.report import TesterDeal as _TesterDeal
 from rtb.walkforward.config import WalkForwardConfig
+
+_DECLARED_TICK_SOURCE = Path(__file__).parent / "fixtures" / "tick_terminal"
 
 _GENEROUS_LIMITS = {
     "max_candidates": 1000,
@@ -261,12 +266,12 @@ def _configs(**overrides: object) -> PipelineConfigs:
 def _make_profitable_report(n_trades: int = 40, max_drawdown: float = 0.0) -> BacktestReport:
     """Round-turn trades at +25.0 net each, zero drawdown by default --
     passes every default robustness criterion deterministically."""
-    deals: list[TesterDeal] = []
+    deals: list[_TesterDeal] = []
     ticket = 1
     base_time = datetime(2020, 1, 1)
     for i in range(n_trades):
         deals.append(
-            TesterDeal(
+            _TesterDeal(
                 time=base_time + timedelta(hours=2 * i), deal=ticket, symbol="EURUSD",
                 type="buy", direction="in", volume=1.0, price=1.1000, order=ticket,
                 commission=0.0, swap=0.0, profit=0.0, balance=10000.0, comment="",
@@ -274,7 +279,7 @@ def _make_profitable_report(n_trades: int = 40, max_drawdown: float = 0.0) -> Ba
         )
         ticket += 1
         deals.append(
-            TesterDeal(
+            _TesterDeal(
                 time=base_time + timedelta(hours=2 * i + 1), deal=ticket, symbol="EURUSD",
                 type="sell", direction="out", volume=1.0, price=1.1025, order=ticket,
                 commission=0.0, swap=0.0, profit=25.0, balance=10000.0 + 25.0 * (i + 1),
@@ -496,7 +501,8 @@ class TestEveryReportingStageWritesItsReport:
             configs=_configs(),
             usage=_SAFE_USAGE,
             now_fn=_now_fn_factory(),
-            deps=TesterDeps(
+            tick_pin_terminal_dir=_DECLARED_TICK_SOURCE,
+            deps=_TesterDeps(
                 run_backtest_fn=(fake := _happy_fake()).run_backtest_fn,
                 parse_report_fn=fake.parse_report_fn,
                 report_sink=sink,
@@ -561,7 +567,8 @@ class TestEveryReportingStageWritesItsReport:
             configs=_configs(),
             usage=_SAFE_USAGE,
             now_fn=_now_fn_factory(),
-            deps=TesterDeps(
+            tick_pin_terminal_dir=_DECLARED_TICK_SOURCE,
+            deps=_TesterDeps(
                 run_backtest_fn=(fake := _happy_fake()).run_backtest_fn,
                 parse_report_fn=fake.parse_report_fn,
                 report_sink=sink,
@@ -602,7 +609,8 @@ class TestEveryReportingStageWritesItsReport:
             configs=_configs(),
             usage=_SAFE_USAGE,
             now_fn=_now_fn_factory(),
-            deps=TesterDeps(
+            tick_pin_terminal_dir=_DECLARED_TICK_SOURCE,
+            deps=_TesterDeps(
                 run_backtest_fn=fake.run_backtest_fn,
                 parse_report_fn=fake.parse_report_fn,
                 report_sink=sink,
@@ -704,7 +712,8 @@ class TestEveryReportingStageWritesItsReport:
             configs=_configs(),
             usage=_SAFE_USAGE,
             now_fn=_now_fn_factory(),
-            deps=TesterDeps(
+            tick_pin_terminal_dir=_DECLARED_TICK_SOURCE,
+            deps=_TesterDeps(
                 run_backtest_fn=fake.run_backtest_fn, parse_report_fn=fake.parse_report_fn
             ),
             retry_policy=RetryPolicy(),

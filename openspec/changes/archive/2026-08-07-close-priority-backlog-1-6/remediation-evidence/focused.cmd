@@ -1,0 +1,1 @@
+.venv/Scripts/python.exe -m pytest backend/tests/test_storage_schema_migration_019.py backend/tests/test_storage_schema_migration_028.py backend/tests/test_storage_rowid_audit.py backend/tests/test_storage_attestation.py backend/tests/test_documentation_contracts.py -q

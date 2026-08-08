@@ -544,10 +544,9 @@ class BacktestOpeningRepository:
     WHY IT IS NOT A COLUMN ON `backtests`, restated here because a reader
     holding this class will wonder: `backtests` is write-once, so an
     `ALTER TABLE ... ADD COLUMN` would leave every already-ingested row
-    NULL forever with no backfill path -- and that shape is additionally
-    refused by `_canonical_schema_sha256_after()`, which would merge the
-    rewritten table row twice and write a permanently wrong hash into the
-    write-once attestation ledger.
+    NULL forever with no backfill path. Migration 027 later established
+    live-copy schema hashing for superseding DDL, but it does not change
+    that data-model reason to keep this pair in its own write-once table.
     """
 
     def __init__(self, conn: sqlite3.Connection) -> None:

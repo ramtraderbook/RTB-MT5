@@ -1216,7 +1216,9 @@ def _connect_db_or_exit(path: Path) -> sqlite3.Connection:
     `SchemaDowngradeError`/`StorageError`/a raw `sqlite3.Error` all become
     an operator-facing `SystemExit`."""
     try:
-        return db_connect(path)
+        # SDK calls run in worker threads; the server's per-instance
+        # dispatch lock serializes every access to this connection.
+        return db_connect(path, check_same_thread=False)
     except (SchemaDowngradeError, StorageError, sqlite3.Error) as exc:
         raise SystemExit(
             f"python -m rtb.mcp: could not open --db '{path}' "

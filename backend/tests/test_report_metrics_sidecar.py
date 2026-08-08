@@ -55,7 +55,8 @@ from rtb.reports_root import (
     read_report_provenance,
 )
 from rtb.tester.performance import summarize_backtest_report
-from rtb.tester.report import BacktestMetrics, BacktestReport, TesterDeal
+from rtb.tester.report import BacktestMetrics, BacktestReport
+from rtb.tester.report import TesterDeal as _TesterDeal
 
 CLOCK = datetime(2026, 8, 3, 12, 0, 0)
 
@@ -69,7 +70,7 @@ PAGE_JS = (
 # --------------------------------------------------------------------------
 
 
-def _round_trip(number: int, *, profit: float) -> list[TesterDeal]:
+def _round_trip(number: int, *, profit: float) -> list[_TesterDeal]:
     """One entry deal and one closing deal, at a running balance."""
     balance = 10_000.0 + profit * number
     common = {
@@ -81,7 +82,7 @@ def _round_trip(number: int, *, profit: float) -> list[TesterDeal]:
         "volume": 0.1,
     }
     return [
-        TesterDeal(
+        _TesterDeal(
             time=datetime(2024, 1, number),
             deal=number * 2,
             type="buy",
@@ -91,7 +92,7 @@ def _round_trip(number: int, *, profit: float) -> list[TesterDeal]:
             balance=balance - profit,
             **common,
         ),
-        TesterDeal(
+        _TesterDeal(
             time=datetime(2024, 1, number + 1),
             deal=number * 2 + 1,
             type="sell",

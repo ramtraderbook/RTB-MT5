@@ -1,0 +1,37 @@
+{
+  "fresh": {
+    "attestation": "verified",
+    "missing_identities": [],
+    "uncheckable_identities": [],
+    "version": 29
+  },
+  "latest_version": 29,
+  "originals_unchanged": true,
+  "repaired_missing_unique": {
+    "attestation": "verified-blessed-genesis",
+    "missing_identities": [],
+    "replace_refused": true,
+    "uncheckable_identities": [],
+    "version": 29
+  },
+  "unrepairable_refusal": {
+    "error": "migration 29 cannot derive every guarded PK/UNIQUE identity from the live schema: expression_guard_code_unique on expression_guard: UNIQUE expression identity cannot be derived safely",
+    "ledger_29_rows": 0,
+    "schema_unchanged": true,
+    "version": 28
+  },
+  "upgraded_copies": {
+    "backend\\var\\rtb.db": {
+      "attestation": "verified",
+      "missing_identities": [],
+      "uncheckable_identities": [],
+      "version": 29
+    },
+    "research.db": {
+      "attestation": "verified",
+      "missing_identities": [],
+      "uncheckable_identities": [],
+      "version": 29
+    }
+  }
+}

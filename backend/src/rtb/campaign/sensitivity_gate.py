@@ -208,16 +208,25 @@ from rtb.sensitivity.config import (
 )
 from rtb.sensitivity.errors import SensitivityError
 from rtb.sensitivity.grid import generate_perturbation_grid
-from rtb.sensitivity.models import SensitivityResult, build_sensitivity_result
+from rtb.sensitivity.models import (
+    GridPoint,
+    GridPointResult,
+    SensitivityResult,
+    build_sensitivity_result,
+    canonical_point_inputs_json,
+    sensitivity_stage,
+)
 from rtb.serialization import sanitize_non_finite
 from rtb.storage.campaigns import (
     Campaign,
     CampaignRobustnessConfigRepository,
     Candidate,
+    CandidateBacktestRepository,
     SensitivityResultRepository,
     TransitionLogRepository,
 )
 from rtb.storage.db import transaction
+from rtb.storage.repositories import BacktestRepository
 from rtb.walkforward.errors import WalkForwardError
 from rtb.walkforward.folds import parse_utc_date
 
@@ -298,6 +307,69 @@ def sensitivity_criterion_from_config(config: SensitivityConfig) -> SensitivityC
     return sensitivity_criterion(config.min_robust_point_fraction)
 
 
+def _validate_persisted_point_evidence(
+    conn: sqlite3.Connection,
+    *,
+    candidate: Candidate,
+    point: GridPoint,
+    point_result: GridPointResult,
+    evaluation_from_utc: str,
+    evaluation_to_utc: str,
+) -> None:
+    """Bind one claimed point result to its write-once stored execution."""
+    if point_result.backtest_id is None:
+        raise SensitivityEvidenceError(
+            f"sensitivity grid point {point.index!r} for candidate "
+            f"{candidate.candidate_id!r} has no persisted backtest_id"
+        )
+    evidence = CandidateBacktestRepository(conn).get_evidence(
+        candidate.id, sensitivity_stage(point.index)
+    )
+    associated_id = evidence.backtest_id if evidence is not None else None
+    if associated_id != point_result.backtest_id:
+        raise SensitivityEvidenceError(
+            f"sensitivity grid point {point.index!r} for candidate "
+            f"{candidate.candidate_id!r} claims backtest "
+            f"{point_result.backtest_id!r}, but its durable candidate-stage "
+            f"association is {associated_id!r}"
+        )
+    if evidence is None or (
+        evidence.inputs_json != canonical_point_inputs_json(point)
+        or evidence.evaluation_from_utc != evaluation_from_utc
+        or evidence.evaluation_to_utc != evaluation_to_utc
+    ):
+        raise SensitivityEvidenceError(
+            f"sensitivity grid point {point.index!r} durable evidence is not "
+            "bound to the point's exact inputs and evaluation window"
+        )
+    try:
+        stored = BacktestRepository(conn).get(point_result.backtest_id)
+    except KeyError as exc:
+        raise SensitivityEvidenceError(
+            f"sensitivity grid point {point.index!r} references missing "
+            f"backtest {point_result.backtest_id!r}"
+        ) from exc
+    if (
+        stored.total_net_profit,
+        stored.profit_factor,
+        stored.expected_payoff,
+        stored.total_trades,
+        stored.max_drawdown,
+        stored.max_drawdown_percent,
+    ) != (
+        point_result.net_profit,
+        point_result.profit_factor,
+        point_result.expected_payoff,
+        point_result.total_trades,
+        point_result.max_drawdown,
+        point_result.max_drawdown_percent,
+    ):
+        raise SensitivityEvidenceError(
+            f"sensitivity grid point {point.index!r} metrics do not exactly "
+            f"match persisted backtest {point_result.backtest_id!r}"
+        )
+
+
 def _validate_sensitivity_evidence(
     conn: sqlite3.Connection,
     campaign: Campaign,
@@ -374,26 +446,8 @@ def _validate_sensitivity_evidence(
             "unbound or altered config"
         )
 
-    # FIX 2 (grid-shape binding, symmetric with `optimization_gate`'s own
-    # regenerate-and-compare guard): regenerate the OAT grid from the
-    # candidate's OWN params_json plus the TRUSTED `config`, and require
-    # it to equal `result.grid_points` EXACTLY -- a full structural bind,
-    # not merely the weaker per-point single-key OAT diff check below
-    # (which only bounds each NON-baseline point's own param set, never
-    # the grid's declared axes/step/n_steps/order as a whole). Without
-    # this, a caller could omit a declared perturbation axis entirely, or
-    # use different step/n_steps arithmetic than the campaign's own
-    # `SensitivityConfig` declares, and still satisfy every per-point
-    # check below. RESIDUAL TRUST BOUNDARY (documented, not closed by
-    # this fix): this binds the grid's PARAMS only -- `result.
-    # point_results`' own `net_profit`/`profit_factor`/other backtest
-    # metrics remain self-reported by the caller, with no persisted
-    # per-point `backtest_id` linkage to verify them against a REAL
-    # executed backtest (unlike the Monte-Carlo gate's OOS-deals
-    # binding, FIX 1). Closing that residual would require persisting a
-    # `backtest_id` per grid point (a schema migration) and re-deriving
-    # each point's metrics from its own stored deals/report -- explicitly
-    # out of scope here (no schema migration, no re-running backtests).
+    # Regenerate the OAT grid from the candidate's parameters and trusted
+    # config. Each point is then bound to its persisted backtest below.
     try:
         regenerated_grid = generate_perturbation_grid(candidate_params, config)
     except SensitivityError as exc:
@@ -483,6 +537,18 @@ def _validate_sensitivity_evidence(
             f"{len(result.grid_points)} grid point(s) but "
             f"{len(result.point_results)} point result(s) -- refusing to persist a "
             "structurally inconsistent evaluation"
+        )
+
+    for point, point_result in zip(
+        result.grid_points, result.point_results, strict=True
+    ):
+        _validate_persisted_point_evidence(
+            conn,
+            candidate=candidate,
+            point=point,
+            point_result=point_result,
+            evaluation_from_utc=evaluation_from_utc,
+            evaluation_to_utc=evaluation_to_utc,
         )
 
     if eval_from > eval_to:

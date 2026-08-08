@@ -35,6 +35,26 @@ file is updated as each phase's PRs land.
 > without it. (This supersedes the earlier risk-tiered policy that
 > reserved Judgment Day for select phases.)
 
+
+## Priority backlog 1-6 closure - remediation complete, re-verification pending
+
+Hybrid SDD change `close-priority-backlog-1-6` implemented all six priorities:
+atomic/reusable OOS provenance plus closed-campaign preflights; canonical,
+resumable sensitivity evidence; mandatory declared tick source; attested
+migrations 027-029 through schema v29; pre-window drawdown peak context;
+nonblocking serialized MCP SDK dispatch; and owner-level warning cleanup.
+Pytest no longer collects imported `Tester*` dataclasses, and frontend
+loading tests no longer leak React updates. Remaining warnings are upstream:
+one FastAPI/Starlette `httpx` transition warning at collection and MLflow
+`codecs.open()` deprecations during tracking tests; removing those requires
+dependency migrations, not filters.
+
+Tasks 5.1-5.2 and the focused remediation of the independent verifier's two
+critical findings are complete. The full suite and migration harness passed at
+the apply boundary; independent re-verification and the final Judgment Day
+remain pending. Per the decision for this cross-cutting closure, Judgment Day is
+the final adversarial gate; a duplicate 4R pass is not added.
+
 ---
 
 ## Phase 1 — Foundation & Safety Substrate  ✅
@@ -802,12 +822,12 @@ before.
 
 ## Post-phase security-hardening rounds — migrations 011-014  ✅
 
-> **Doc-vs-code reconciliation (updated 2026-07-30).** The phase
+> **Doc-vs-code reconciliation (updated 2026-08-07).** The phase
 > narratives above document the schema only through **migration 010**
 > (Phase 9b). The shipped `backend/src/rtb/storage/schema.py` is at
-> `user_version` **26** (measured, not asserted:
-> `rtb.storage.schema.latest_version()` returns 26 and a fresh
-> `db.connect()` reports `PRAGMA user_version = 26`):
+> `user_version` **29** (measured, not asserted:
+> `rtb.storage.schema.latest_version()` returns 29 and a fresh
+> `db.connect()` reports `PRAGMA user_version = 29`):
 > four additional additive migrations (011-014) landed as post-hoc
 > audit-hardening **fix branches**, then RTB-Flow added **015**
 > (`strategy_designs`, SDD change `rtb-flow-generation-front`), **016**
@@ -830,8 +850,12 @@ before.
 > opening balance AND its TIME, `ingest_report()` persisted neither, and
 > a balance series rebuilt from `deals` alone therefore started one deal
 > late: measured at 0.027 days of stagnation against the backtest page's
-> 1.030 on the captured report, a factor of 38). Each with its
-> own SDD change folder and `test_storage_schema_migration_0NN.py`. The
+> 1.030 on the captured report, a factor of 38); closure change
+> `close-priority-backlog-1-6` added **027** (canonical sensitivity
+> execution context), **028** (derived, attested rowid-guard repair), and
+> **029** (derived completeness repair for every guarded INTEGER PRIMARY KEY
+> and UNIQUE identity).
+> Each has its own SDD change folder and `test_storage_schema_migration_0NN.py`. The
 > hardening ones are fix branches (not full SDD changes), so they have NO
 > folder under
 > `openspec/changes/archive/`. They are byte-additive (001-010 remain
@@ -998,32 +1022,19 @@ make an M1-only campaign's pin refuse) rather than the alternative,
 silently weaker, permissive direction (a cache filename this codebase
 fails to parse dropping out of the fingerprint unnoticed).
 
-**The driver seam.** `run_candidate_pipeline()` gained one keyword-only,
-`None`-by-default parameter, `tick_pin_terminal_dir` — the same
-opt-in/off-by-default shape the `tracking` seam already uses (decision
-D2 precedent: no campaign-creation-time declared terminal-data-directory
-source exists yet, so a mandatory dependency would change every existing
-caller's behaviour, including the gated real-terminal E2E path). `None`
-means byte-for-byte today's call sequence: no filesystem access, no
-snapshot, no row. When declared, the pin is written/verified once per
-drive — immediately after the existing robustness-config binding and
-before the dispatch loop — for the candidate's own bound symbol. A
-refusal or a pin mismatch (`rtb.campaign.errors.TickDatasetMismatchError`)
-propagates unchanged and stops the drive before any candidate state
-advances.
+**The driver boundary, corrected by `close-priority-backlog-1-6`.**
+`run_candidate_pipeline()` requires `tick_pin_terminal_dir: Path`, and the CLI
+requires `--tick-pin-terminal-dir`; omission fails before dispatch or state
+mutation. The pin remains an attestation rather than a filesystem lock. The
+first declared drive self-certifies its `(campaign, symbol)` dataset, while
+later drives must match it exactly.
 
-**What it is not.** An attestation, not a lock — the same distinction
-migration 019's `schema_migrations` ledger draws for its own domain. It
-cannot make MT5's price caches immutable and does not claim to. Two
-residuals are documented rather than closed, identical in shape to
-`CampaignRobustnessConfigRepository`'s own: (1) the pin is opt-in, so a
-caller that omits `tick_pin_terminal_dir` is unaffected; (2) the first
-pinned drive for a `(campaign, symbol)` pair self-certifies its own
-dataset — whatever it observes becomes canonical purely because it
-arrived first. Both are closed only by a future campaign-creation-time
-declared terminal source, which does not exist yet.
+### The planted-rowid block - historical detection, fixed by migration 028
 
-### The planted-rowid block — DETECTED, deliberately not fixed  ✅
+**Current status (2026-08-07): FIXED.** Migration 028 derives vulnerable
+guards from the live audit contract, recreates their rowid arms with
+`NEW.<pk> > 0`, and attests the exact superseding result. The original
+detection/rationale below is retained as history of the pre-028 state.
 
 Tracked as SDD change `storage-nonpositive-rowid-detection`, module
 `rtb.storage.rowid_audit`. The `*_no_reinsert_*` guards added by

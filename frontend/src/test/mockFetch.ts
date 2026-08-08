@@ -16,6 +16,20 @@ export function mockFetch(status: number, body: unknown): void {
   );
 }
 
+/** Stubs a request that deliberately remains in flight.
+ *
+ * Loading-state tests need the request to stay pending for the lifetime of
+ * the rendered component. Letting an immediately resolved mock settle after
+ * the synchronous assertion transfers ownership of the resulting React
+ * update outside the test and produces a real `act(...)` warning.
+ */
+export function mockFetchPending(): void {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(() => new Promise<Response>(() => undefined)),
+  );
+}
+
 /** Stubs global `fetch` to reject, simulating a network failure (no
  * response at all — e.g. connection refused, DNS failure). */
 export function mockFetchReject(error: Error = new Error("network error")): void {

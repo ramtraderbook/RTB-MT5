@@ -34,7 +34,9 @@ from rtb.orchestrator.models import (
     PipelineConfigs,
     RetryPolicy,
     SmokeConfig,
-    TesterDeps,
+)
+from rtb.orchestrator.models import (
+    TesterDeps as _TesterDeps,
 )
 from rtb.registry.loader import TerminalRegistry
 from rtb.registry.models import Mode, TerminalConfig
@@ -52,8 +54,11 @@ from rtb.storage.campaigns import (
 from rtb.storage.repositories import Strategy, StrategyRepository
 from rtb.tester.errors import BacktestError, CompileError, CompileLaunchError
 from rtb.tester.guard import approve
-from rtb.tester.report import BacktestMetrics, BacktestReport, TesterDeal
+from rtb.tester.report import BacktestMetrics, BacktestReport
+from rtb.tester.report import TesterDeal as _TesterDeal
 from rtb.walkforward.config import WalkForwardConfig
+
+_DECLARED_TICK_SOURCE = Path(__file__).parent / "fixtures" / "tick_terminal"
 
 _GENEROUS_LIMITS = {
     "max_candidates": 1000,
@@ -186,12 +191,12 @@ def _make_report(n_trades: int = 40, max_drawdown: float = 0.0) -> BacktestRepor
     -- a bare one-leg-per-trade report would starve
     `extract_pnl_series()`'s paired-trade extraction downstream
     (Monte Carlo / sensitivity gates both require >= 30 paired trades)."""
-    deals: list[TesterDeal] = []
+    deals: list[_TesterDeal] = []
     ticket = 1
     base_time = datetime(2020, 1, 1)
     for i in range(n_trades):
         deals.append(
-            TesterDeal(
+            _TesterDeal(
                 time=base_time + timedelta(hours=2 * i), deal=ticket, symbol="EURUSD",
                 type="buy", direction="in", volume=1.0, price=1.1000, order=ticket,
                 commission=0.0, swap=0.0, profit=0.0, balance=10000.0, comment="",
@@ -199,7 +204,7 @@ def _make_report(n_trades: int = 40, max_drawdown: float = 0.0) -> BacktestRepor
         )
         ticket += 1
         deals.append(
-            TesterDeal(
+            _TesterDeal(
                 time=base_time + timedelta(hours=2 * i + 1), deal=ticket, symbol="EURUSD",
                 type="sell", direction="out", volume=1.0, price=1.1025, order=ticket,
                 commission=0.0, swap=0.0, profit=25.0, balance=10000.0 + 25.0 * (i + 1),
@@ -279,14 +284,15 @@ def _run(
 ):
     compiler = compiler or FakeCompiler([Path("fake.ex5")])
     tester = tester or FakeTester([_make_report()])
-    deps = TesterDeps(
+    deps = _TesterDeps(
         run_backtest_fn=tester.run_backtest_fn, parse_report_fn=tester.parse_report_fn,
         compile_ea_fn=compiler.compile_ea_fn,
     )
     return run_candidate_pipeline(
         conn, approved=_approved_target(), campaign=campaign, candidate=candidate,
         strategy=strategy, artifacts=artifacts or _artifacts(), configs=configs or _configs(),
-        usage=_SAFE_USAGE, now_fn=_now_fn_factory(), deps=deps,
+        usage=_SAFE_USAGE, now_fn=_now_fn_factory(),
+        tick_pin_terminal_dir=_DECLARED_TICK_SOURCE, deps=deps,
         retry_policy=retry_policy or RetryPolicy(),
     )
 
@@ -881,6 +887,7 @@ def test_generated_to_smoke_test_passed_against_a_real_research_terminal(
         ),
         configs=_configs(),
         usage=_SAFE_USAGE, now_fn=lambda: now_utc,
+        tick_pin_terminal_dir=Path(approved.path).parent,
         retry_policy=RetryPolicy(max_attempts=1),
     )
 
