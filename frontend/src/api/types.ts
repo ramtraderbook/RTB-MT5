@@ -116,6 +116,96 @@ export interface CandidateDetailResponse extends CandidateResponse {
   optimization_result: OptimizationResultResponse | null;
 }
 
+export type StageStatus = "passed" | "failed" | "inconclusive" | "unavailable" | "not_reached";
+
+export interface MetricProjection {
+  label: string;
+  value: string | number | boolean | null;
+  unit: string | null;
+  provenance: string;
+  unavailable_reason: string | null;
+}
+
+export interface ThresholdProjection {
+  label: string;
+  value: string | number | boolean;
+  unit: string | null;
+}
+
+export interface StageProjection {
+  key: string;
+  status: StageStatus;
+  label: string;
+  reason: string | null;
+  occurred_at_utc: string | null;
+  source: string;
+  metrics: MetricProjection[];
+  thresholds: ThresholdProjection[];
+}
+
+export interface OptimizationAttemptProjection {
+  pass_number: number;
+  verdict: "passed" | "failed";
+  objective_name: string;
+  top_observed_score: number;
+  top_observed_index: number;
+  grid_points_evaluated: number;
+  evaluation_from_utc: string;
+  evaluation_to_utc: string;
+  recorded_at_utc: string;
+  top_observed_parameters: MetricProjection[];
+}
+
+export interface DesignLineageProjection {
+  design_id: string;
+  campaign_id: string;
+  status: string;
+  candidate_id: string | null;
+  failure_stage: string | null;
+  created_at_utc: string;
+  finalized_at_utc: string | null;
+}
+
+export interface AnalyticalLimitation {
+  key: "balance_not_equity" | "monte_carlo_summary_only";
+  title: string;
+  explanation: string;
+}
+
+export interface CandidateDossierResponse {
+  candidate: CandidateResponse;
+  outcome: string;
+  outcome_reason: string;
+  timeline: StageProjection[];
+  optimization_attempts: OptimizationAttemptProjection[];
+  design: DesignLineageProjection | null;
+  report_slugs: string[];
+  limitations: AnalyticalLimitation[];
+}
+
+export interface DesignDossierResponse {
+  design: DesignLineageProjection;
+  outcome: string;
+  outcome_reason: string;
+  timeline: StageProjection[];
+  report_slugs: string[];
+  candidate_id: string | null;
+}
+
+export interface ComparisonRow {
+  design_id: string | null;
+  candidate_id: string | null;
+  outcome: string;
+  reason: string;
+  metrics: MetricProjection[];
+  report_slugs: string[];
+}
+
+export interface CampaignComparisonResponse {
+  campaign_id: string;
+  rows: ComparisonRow[];
+}
+
 export type ReportSearchCostVerdict =
   | "unmeasurable"
   | "uncharged"

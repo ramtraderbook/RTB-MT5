@@ -1,0 +1,591 @@
+"""Truth-preserving, SELECT-fed operator projections.
+
+This module performs no SQL and owns no pipeline decisions.  It translates
+persisted records into explicit display states; absence never becomes success.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterable
+
+from rtb.api.models import (
+    AnalyticalLimitation,
+    CandidateDossierResponse,
+    CandidateResponse,
+    DesignDossierResponse,
+    DesignLineageProjection,
+    MetricProjection,
+    OptimizationAttemptProjection,
+    StageProjection,
+    ThresholdProjection,
+)
+from rtb.storage.campaigns import (
+    Candidate,
+    MonteCarloResultRecord,
+    OOSResult,
+    OptimizationResultRecord,
+    SensitivityResultRecord,
+    TransitionLog,
+    WalkForwardResultRecord,
+)
+from rtb.storage.repositories import Backtest
+from rtb.storage.strategy_designs import StrategyDesignRecord
+
+_CANDIDATE_STAGES = (
+    ("generation", "Generation", "IDEA", "GENERATED"),
+    ("compilation", "Compilation", "GENERATED", "COMPILED"),
+    ("smoke", "Smoke test", "COMPILED", "SMOKE_TEST_PASSED"),
+    ("in_sample", "In-sample backtest", "SMOKE_TEST_PASSED", "BACKTESTED"),
+    ("optimization", "Optimization", "BACKTESTED", "OPTIMIZED"),
+    ("oos", "Out-of-sample", "OPTIMIZED", "OUT_OF_SAMPLE_PASSED"),
+    ("walk_forward", "Walk-forward", "OUT_OF_SAMPLE_PASSED", "WALK_FORWARD_PASSED"),
+    ("sensitivity", "Parameter sensitivity", "WALK_FORWARD_PASSED", "SENSITIVITY_PASSED"),
+    ("monte_carlo", "Monte Carlo", "SENSITIVITY_PASSED", "MONTE_CARLO_PASSED"),
+    ("approval", "Demo approval", "MONTE_CARLO_PASSED", "APPROVED_FOR_DEMO"),
+)
+
+
+def _metric(
+    label: str, value: object, provenance: str, unit: str | None = None
+) -> MetricProjection:
+    if not isinstance(value, (str, int, float, bool)) and value is not None:
+        return MetricProjection(
+            label=label,
+            provenance=provenance,
+            unavailable_reason="Persisted value is not a displayable scalar.",
+        )
+    return MetricProjection(label=label, value=value, unit=unit, provenance=provenance)
+
+
+def _metrics(payload: dict[str, object], source: str) -> list[MetricProjection]:
+    labels = {
+        "total_net_profit": "Net profit",
+        "profit_factor": "Profit factor",
+        "max_drawdown": "Maximum drawdown",
+        "real_max_drawdown": "Observed maximum drawdown",
+        "max_drawdown_percent": "Maximum drawdown",
+        "total_trades": "Trades",
+        "profitable_fold_fraction": "Profitable folds",
+        "max_fold_profit_share": "Largest fold profit share",
+        "robust_point_fraction": "Robust neighboring points",
+        "baseline_net_profit": "Baseline net profit",
+        "risk_of_ruin": "Risk of ruin",
+        "dd_p90": "90th percentile simulated drawdown",
+        "dd_p95": "95th percentile simulated drawdown",
+        "profit_p10": "10th percentile profit",
+        "prob_end_negative": "Probability of ending negative",
+    }
+    units = {
+        "total_net_profit": "account currency",
+        "gross_profit": "account currency",
+        "gross_loss": "account currency",
+        "expected_payoff": "account currency/trade",
+        "max_drawdown": "account currency",
+        "real_max_drawdown": "account currency",
+        "max_drawdown_percent": "%",
+        "total_trades": "trades",
+        "total_deals": "deals",
+        "profitable_fold_fraction": "fraction",
+        "max_fold_profit_share": "fraction",
+        "robust_point_fraction": "fraction",
+        "baseline_net_profit": "account currency",
+        "risk_of_ruin": "fraction",
+        "dd_p50": "account currency",
+        "dd_p80": "account currency",
+        "dd_p90": "account currency",
+        "dd_p95": "account currency",
+        "profit_p10": "account currency",
+        "profit_p50": "account currency",
+        "profit_p90": "account currency",
+        "prob_end_negative": "fraction",
+    }
+    result: list[MetricProjection] = []
+    for key, value in payload.items():
+        if isinstance(value, list) and all(isinstance(item, str) for item in value):
+            value = ", ".join(value)
+        if not isinstance(value, (str, int, float, bool)) and value is not None:
+            continue
+        result.append(
+            _metric(
+                labels.get(key, key.replace("_", " ").capitalize()),
+                value,
+                f"{source}.{key}",
+                units.get(key),
+            )
+        )
+    return result
+
+
+def _evidence_metrics(value: object, *, label: str, provenance: str) -> list[MetricProjection]:
+    """Flatten persisted structured evidence without exposing raw JSON.
+
+    Every scalar leaf remains reachable with its indexed/keyed provenance. Counts make
+    empty collections explicit instead of silently dropping them.
+    """
+    if isinstance(value, dict):
+        metrics = [_metric(f"{label} item count", len(value), f"{provenance}.__count", "items")]
+        for key, child in value.items():
+            metrics.extend(
+                _evidence_metrics(
+                    child,
+                    label=f"{label} · {key.replace('_', ' ')}",
+                    provenance=f"{provenance}.{key}",
+                )
+            )
+        return metrics
+    if isinstance(value, list):
+        metrics = [_metric(f"{label} item count", len(value), f"{provenance}.__count", "items")]
+        for index, child in enumerate(value):
+            metrics.extend(
+                _evidence_metrics(
+                    child,
+                    label=f"{label} · item {index + 1}",
+                    provenance=f"{provenance}[{index}]",
+                )
+            )
+        return metrics
+    return [_metric(label, value, provenance)]
+
+
+def _optimization_metrics(rows: tuple[OptimizationResultRecord, ...]) -> list[MetricProjection]:
+    result: list[MetricProjection] = []
+    for row in rows:
+        prefix = f"Optimization pass {row.pass_number}"
+        source = f"optimization_results.pass[{row.pass_number}]"
+        result.extend(
+            [
+                _metric(f"{prefix} · objective", row.objective_name, f"{source}.objective_name"),
+                _metric(
+                    f"{prefix} · evaluation start",
+                    row.evaluation_from_utc,
+                    f"{source}.evaluation_from_utc",
+                ),
+                _metric(
+                    f"{prefix} · evaluation end",
+                    row.evaluation_to_utc,
+                    f"{source}.evaluation_to_utc",
+                ),
+                *_evidence_metrics(
+                    json.loads(row.base_params_json),
+                    label=f"{prefix} · base parameters",
+                    provenance=f"{source}.base_params_json",
+                ),
+                *_evidence_metrics(
+                    json.loads(row.grid_points_json),
+                    label=f"{prefix} · grid points",
+                    provenance=f"{source}.grid_points_json",
+                ),
+                *_evidence_metrics(
+                    json.loads(row.grid_metrics_json),
+                    label=f"{prefix} · grid metrics",
+                    provenance=f"{source}.grid_metrics_json",
+                ),
+                *_evidence_metrics(
+                    json.loads(row.scores_json),
+                    label=f"{prefix} · scores",
+                    provenance=f"{source}.scores_json",
+                ),
+            ]
+        )
+    return result
+
+
+def lineage(
+    design: StrategyDesignRecord, campaign_public_id: str, candidate_public_id: str | None
+) -> DesignLineageProjection:
+    return DesignLineageProjection(
+        design_id=design.design_id,
+        campaign_id=campaign_public_id,
+        status=design.status,
+        candidate_id=candidate_public_id,
+        failure_stage=design.failure_stage,
+        created_at_utc=design.created_at_utc,
+        finalized_at_utc=design.finalized_at_utc,
+    )
+
+
+def _last_reason(transitions: Iterable[TransitionLog], fallback: str) -> str:
+    rows = tuple(transitions)
+    return rows[-1].reason if rows else fallback
+
+
+def _gate_reason(
+    passed: bool, transitions: tuple[TransitionLog, ...], persisted_description: str
+) -> str:
+    # A failed gate is terminal, so the final transition carries its reason.
+    # A passed intermediate gate must not be mislabeled with a later gate's
+    # final transition reason.
+    return persisted_description if passed else _last_reason(transitions, persisted_description)
+
+
+def candidate_dossier(
+    *,
+    candidate: Candidate,
+    campaign_public_id: str,
+    design: StrategyDesignRecord | None,
+    transitions: tuple[TransitionLog, ...],
+    optimization: tuple[OptimizationResultRecord, ...],
+    in_sample: Backtest | None = None,
+    oos: OOSResult | None,
+    walk_forward: WalkForwardResultRecord | None,
+    sensitivity: SensitivityResultRecord | None,
+    monte_carlo: MonteCarloResultRecord | None,
+    thresholds_by_stage: dict[str, list[ThresholdProjection]] | None = None,
+) -> CandidateDossierResponse:
+    thresholds_by_stage = thresholds_by_stage or {}
+    evidence: dict[str, tuple[bool, str, str, list[MetricProjection]]] = {}
+    if in_sample is not None:
+        evidence["in_sample"] = (
+            True,
+            "Persisted in-sample backtest evidence.",
+            in_sample.ingested_at_utc,
+            _metrics(
+                {
+                    "total_net_profit": in_sample.total_net_profit,
+                    "gross_profit": in_sample.gross_profit,
+                    "gross_loss": in_sample.gross_loss,
+                    "profit_factor": in_sample.profit_factor,
+                    "expected_payoff": in_sample.expected_payoff,
+                    "total_trades": in_sample.total_trades,
+                    "max_drawdown": in_sample.max_drawdown,
+                    "max_drawdown_percent": in_sample.max_drawdown_percent,
+                },
+                "backtests",
+            ),
+        )
+    if optimization:
+        latest = optimization[-1]
+        evidence["optimization"] = (
+            latest.passed,
+            "The final persisted pass was selectable."
+            if latest.passed
+            else _last_reason(transitions, "No persisted optimization pass was selectable."),
+            latest.recorded_at_utc,
+            [
+                _metric(
+                    "Highest observed objective score",
+                    latest.best_score,
+                    "optimization_results.best_score",
+                ),
+                *_optimization_metrics(optimization),
+            ],
+        )
+    if oos is not None:
+        evidence["oos"] = (
+            oos.passed,
+            _gate_reason(oos.passed, transitions, "Persisted OOS gate verdict."),
+            oos.recorded_at_utc,
+            _metrics(json.loads(oos.metrics_json), "oos_results.metrics_json"),
+        )
+    if walk_forward is not None:
+        fold_metrics = json.loads(walk_forward.fold_metrics_json)
+        total_net_profit = sum(
+            float(item.get("net_profit", 0.0)) for item in fold_metrics if isinstance(item, dict)
+        )
+        evidence["walk_forward"] = (
+            walk_forward.passed,
+            _gate_reason(walk_forward.passed, transitions, "Persisted walk-forward gate verdict."),
+            walk_forward.recorded_at_utc,
+            _metrics(
+                {
+                    "profitable_fold_fraction": walk_forward.profitable_fold_fraction,
+                    "max_fold_profit_share": walk_forward.max_fold_profit_share,
+                    "total_net_profit": total_net_profit,
+                },
+                "walk_forward_results",
+            )
+            + _evidence_metrics(
+                json.loads(walk_forward.fold_windows_json),
+                label="Fold windows",
+                provenance="walk_forward_results.fold_windows_json",
+            )
+            + _evidence_metrics(
+                fold_metrics,
+                label="Individual fold metrics",
+                provenance="walk_forward_results.fold_metrics_json",
+            ),
+        )
+    if sensitivity is not None:
+        evidence["sensitivity"] = (
+            sensitivity.passed,
+            _gate_reason(sensitivity.passed, transitions, "Persisted sensitivity gate verdict."),
+            sensitivity.recorded_at_utc,
+            _metrics(
+                {
+                    "robust_point_fraction": sensitivity.robust_point_fraction,
+                    "baseline_net_profit": sensitivity.baseline_net_profit,
+                },
+                "sensitivity_results",
+            )
+            + [
+                _metric(
+                    "Evaluation start",
+                    sensitivity.evaluation_from_utc,
+                    "sensitivity_results.evaluation_from_utc",
+                ),
+                _metric(
+                    "Evaluation end",
+                    sensitivity.evaluation_to_utc,
+                    "sensitivity_results.evaluation_to_utc",
+                ),
+            ]
+            + _evidence_metrics(
+                json.loads(sensitivity.base_params_json),
+                label="Base parameters",
+                provenance="sensitivity_results.base_params_json",
+            )
+            + _evidence_metrics(
+                json.loads(sensitivity.grid_points_json),
+                label="Sensitivity grid points",
+                provenance="sensitivity_results.grid_points_json",
+            )
+            + _evidence_metrics(
+                json.loads(sensitivity.grid_metrics_json),
+                label="Per-point sensitivity metrics",
+                provenance="sensitivity_results.grid_metrics_json",
+            ),
+        )
+    if monte_carlo is not None:
+        evidence["monte_carlo"] = (
+            monte_carlo.passed,
+            _gate_reason(monte_carlo.passed, transitions, "Persisted Monte Carlo gate verdict."),
+            monte_carlo.recorded_at_utc,
+            _metrics({"real_max_drawdown": monte_carlo.real_max_drawdown}, "monte_carlo_results")
+            + _evidence_metrics(
+                json.loads(monte_carlo.result_json),
+                label="Simulation summary",
+                provenance="monte_carlo_results.result_json",
+            ),
+        )
+
+        result = json.loads(monte_carlo.result_json)
+        dd_p90 = result.get("dd_p90") if isinstance(result, dict) else None
+        if isinstance(dd_p90, (int, float)):
+            thresholds_by_stage.setdefault("monte_carlo", []).append(
+                ThresholdProjection(
+                    label="Enforced: observed maximum drawdown ≤ simulated dd_p90",
+                    value=dd_p90,
+                    unit="account currency",
+                )
+            )
+
+    timeline: list[StageProjection] = []
+    stopped = False
+    for key, label, source_state, success_state in _CANDIDATE_STAGES:
+        succeeded = next((row for row in transitions if row.to_state == success_state), None)
+        rejected = next(
+            (
+                row
+                for row in transitions
+                if row.from_state == source_state and row.to_state == "CANDIDATE_REJECTED"
+            ),
+            None,
+        )
+        stage_evidence = evidence.get(key)
+        if rejected is not None:
+            timeline.append(
+                StageProjection(
+                    key=key,
+                    status="failed",
+                    label=label,
+                    reason=rejected.reason,
+                    occurred_at_utc=rejected.occurred_at_utc,
+                    source="transition_log",
+                    metrics=stage_evidence[3] if stage_evidence else [],
+                    thresholds=thresholds_by_stage.get(key, []),
+                )
+            )
+            stopped = True
+            continue
+        if stopped:
+            timeline.append(
+                StageProjection(
+                    key=key,
+                    status="not_reached",
+                    label=label,
+                    reason="Pipeline stopped after an earlier failed stage.",
+                    source="pipeline_order",
+                    thresholds=thresholds_by_stage.get(key, []),
+                )
+            )
+            continue
+        if succeeded is not None:
+            timeline.append(
+                StageProjection(
+                    key=key,
+                    status="passed",
+                    label=label,
+                    reason=succeeded.reason,
+                    occurred_at_utc=succeeded.occurred_at_utc,
+                    source="transition_log",
+                    metrics=stage_evidence[3] if stage_evidence else [],
+                    thresholds=thresholds_by_stage.get(key, []),
+                )
+            )
+            continue
+        if stage_evidence is not None:
+            passed, reason, occurred, metrics = stage_evidence
+            timeline.append(
+                StageProjection(
+                    key=key,
+                    status="passed" if passed else "failed",
+                    label=label,
+                    reason=reason,
+                    occurred_at_utc=occurred,
+                    source="persisted_gate_result",
+                    metrics=metrics,
+                    thresholds=thresholds_by_stage.get(key, []),
+                )
+            )
+            stopped = not passed
+        elif key == "generation" and candidate.state == "IDEA":
+            timeline.append(
+                StageProjection(
+                    key=key,
+                    status="inconclusive",
+                    label=label,
+                    reason="Candidate remains at IDEA; generation has no terminal outcome.",
+                    source="candidates",
+                )
+            )
+        elif key == "approval" and candidate.state == "APPROVED_FOR_DEMO":
+            timeline.append(
+                StageProjection(
+                    key=key,
+                    status="passed",
+                    label=label,
+                    reason="Candidate state records demo approval.",
+                    source="candidates",
+                )
+            )
+        else:
+            timeline.append(
+                StageProjection(
+                    key=key,
+                    status="unavailable",
+                    label=label,
+                    reason="No persisted result establishes this stage's verdict.",
+                    source="persisted_evidence",
+                    thresholds=thresholds_by_stage.get(key, []),
+                )
+            )
+
+    attempts = [
+        OptimizationAttemptProjection(
+            pass_number=row.pass_number,
+            verdict="passed" if row.passed else "failed",
+            objective_name=row.objective_name,
+            top_observed_score=row.best_score,
+            top_observed_index=row.best_index,
+            grid_points_evaluated=len(json.loads(row.grid_points_json)),
+            evaluation_from_utc=row.evaluation_from_utc,
+            evaluation_to_utc=row.evaluation_to_utc,
+            recorded_at_utc=row.recorded_at_utc,
+            top_observed_parameters=[
+                _metric(name, value, "optimization_results.best_params_json")
+                for name, value in json.loads(row.best_params_json).items()
+            ],
+        )
+        for row in optimization
+    ]
+    reason = _last_reason(transitions, "No transition reason was persisted for this legacy record.")
+    return CandidateDossierResponse(
+        candidate=CandidateResponse.from_candidate(candidate),
+        outcome=candidate.state,
+        outcome_reason=reason,
+        timeline=timeline,
+        optimization_attempts=attempts,
+        design=lineage(design, campaign_public_id, candidate.candidate_id) if design else None,
+        report_slugs=(
+            [design.design_id, candidate.candidate_id] if design else [candidate.candidate_id]
+        ),
+        limitations=[
+            AnalyticalLimitation(
+                key="balance_not_equity",
+                title="Realized balance is not intratrade equity",
+                explanation=(
+                    "Tester results contain realized balance outcomes, not a time series of "
+                    "open-position "
+                    "equity. Intratrade drawdown is therefore unavailable and is not synthesized."
+                ),
+            ),
+            AnalyticalLimitation(
+                key="monte_carlo_summary_only",
+                title="Monte Carlo paths are not persisted",
+                explanation=(
+                    "Persisted Monte Carlo values are distribution summaries and percentiles, "
+                    "not full "
+                    "simulation paths. No equity cone is inferred from them."
+                ),
+            ),
+        ],
+    )
+
+
+def design_dossier(
+    *,
+    design: StrategyDesignRecord,
+    campaign_public_id: str,
+    candidate_public_id: str | None,
+) -> DesignDossierResponse:
+    stages = (
+        ("structural", "Structural validation"),
+        ("compile", "Compilation"),
+        ("static", "Static verification"),
+        ("smoke", "Smoke test"),
+        ("semantic", "Semantic verification"),
+        ("minting", "Candidate minting"),
+    )
+    failure_key = design.failure_stage if design.failure_stage in dict(stages) else None
+    timeline: list[StageProjection] = []
+    stopped = False
+    for key, label in stages:
+        if design.status == "GENERATED" and key == "minting":
+            status = "passed"
+            stage_reason = "The design record binds a minted candidate and code hash."
+        elif design.status == "GENERATED":
+            status = "unavailable"
+            stage_reason = "No stage-specific persisted verdict is available."
+        elif design.status == "DRAFTED":
+            status = "unavailable"
+            stage_reason = "The drafted design has no stage-specific persisted verdict."
+        elif key == failure_key:
+            status = "failed"
+            stage_reason = f"Persisted generation failure stage: {design.failure_stage}."
+            stopped = True
+        elif stopped:
+            status = "not_reached"
+            stage_reason = "Generation stopped after an earlier failed stage."
+        elif failure_key is None:
+            status = "unavailable"
+            stage_reason = "The legacy failure stage is unknown; no verdict is inferred."
+        else:
+            status = "unavailable"
+            stage_reason = "No stage-specific persisted verdict is available."
+        timeline.append(
+            StageProjection(
+                key=key,
+                status=status,
+                label=label,
+                reason=stage_reason,
+                occurred_at_utc=(
+                    design.finalized_at_utc if status == "failed" or key == "minting" else None
+                ),
+                source="strategy_designs",
+            )
+        )
+    if design.status == "GENERATION_FAILED":
+        reason = f"Generation stopped at {design.failure_stage or 'an unknown stage'}."
+    elif design.status == "GENERATED":
+        reason = "Generation completed and a candidate was minted."
+    else:
+        reason = "Design is drafted; generation has no terminal outcome yet."
+    return DesignDossierResponse(
+        design=lineage(design, campaign_public_id, candidate_public_id),
+        outcome=design.status,
+        outcome_reason=reason,
+        timeline=timeline,
+        report_slugs=[design.design_id],
+        candidate_id=candidate_public_id,
+    )

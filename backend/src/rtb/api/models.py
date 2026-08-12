@@ -500,6 +500,94 @@ class CandidateDetailResponse(CandidateResponse):
     optimization_result: OptimizationResultResponse | None = None
 
 
+class MetricProjection(BaseModel):
+    label: str
+    value: str | int | float | bool | None = None
+    unit: str | None = None
+    provenance: str
+    unavailable_reason: str | None = None
+
+
+class ThresholdProjection(BaseModel):
+    label: str
+    value: str | int | float | bool
+    unit: str | None = None
+
+
+class StageProjection(BaseModel):
+    key: str
+    status: Literal["passed", "failed", "inconclusive", "unavailable", "not_reached"]
+    label: str
+    reason: str | None = None
+    occurred_at_utc: str | None = None
+    source: str
+    metrics: list[MetricProjection] = []
+    thresholds: list[ThresholdProjection] = []
+
+
+class OptimizationAttemptProjection(BaseModel):
+    pass_number: int
+    verdict: Literal["passed", "failed"]
+    objective_name: str
+    top_observed_score: float
+    top_observed_index: int
+    grid_points_evaluated: int
+    evaluation_from_utc: str
+    evaluation_to_utc: str
+    recorded_at_utc: str
+    top_observed_parameters: list[MetricProjection]
+
+
+class DesignLineageProjection(BaseModel):
+    design_id: str
+    campaign_id: str
+    status: str
+    candidate_id: str | None = None
+    failure_stage: str | None = None
+    created_at_utc: str
+    finalized_at_utc: str | None = None
+
+
+class AnalyticalLimitation(BaseModel):
+    key: Literal["balance_not_equity", "monte_carlo_summary_only"]
+    title: str
+    explanation: str
+
+
+class CandidateDossierResponse(BaseModel):
+    candidate: CandidateResponse
+    outcome: str
+    outcome_reason: str
+    timeline: list[StageProjection]
+    optimization_attempts: list[OptimizationAttemptProjection]
+    design: DesignLineageProjection | None = None
+    report_slugs: list[str]
+    limitations: list[AnalyticalLimitation]
+
+
+class DesignDossierResponse(BaseModel):
+    design: DesignLineageProjection
+    outcome: str
+    outcome_reason: str
+    timeline: list[StageProjection]
+    report_slugs: list[str]
+    candidate_id: str | None = None
+
+
+class ComparisonRow(BaseModel):
+    design_id: str | None = None
+    candidate_id: str | None = None
+    outcome: str
+    reason: str
+    metrics: list[MetricProjection]
+    report_slugs: list[str]
+
+
+class CampaignComparisonResponse(BaseModel):
+    campaign_id: str
+    rows: list[ComparisonRow]
+
+
 class ApprovedPackageResponse(BaseModel):
     id: int
     candidate_id: int

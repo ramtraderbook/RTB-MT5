@@ -218,6 +218,15 @@ class StrategyDesignRepository:
         ).fetchone()
         return StrategyDesignRecord(*row) if row is not None else None
 
+    def list_for_campaign(self, campaign_id: int) -> tuple[StrategyDesignRecord, ...]:
+        """Every design for a campaign in persisted creation order."""
+        rows = self._conn.execute(
+            f"SELECT {', '.join(_STRATEGY_DESIGN_COLUMNS)} FROM strategy_designs "
+            "WHERE campaign_id = ? ORDER BY id ASC",
+            (campaign_id,),
+        ).fetchall()
+        return tuple(StrategyDesignRecord(*row) for row in rows)
+
     def generation_ordinal(
         self, *, campaign_id: int, design_json: str, design_row_id: int | None = None
     ) -> int:

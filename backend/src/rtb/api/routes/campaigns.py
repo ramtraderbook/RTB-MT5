@@ -48,26 +48,39 @@ from fastapi import APIRouter, Depends, HTTPException
 from rtb.api.deps import get_conn, get_settings
 from rtb.api.errors import not_found_from_key_error
 from rtb.api.models import (
+    CampaignComparisonResponse,
     CampaignCreateRequest,
     CampaignResponse,
     CandidateDetailResponse,
+    CandidateDossierResponse,
     CandidateResponse,
+    ComparisonRow,
+    DesignDossierResponse,
+    MetricProjection,
     MonteCarloResultResponse,
     OOSResultResponse,
     OptimizationResultResponse,
     SensitivityResultResponse,
+    ThresholdProjection,
     WalkForwardResultResponse,
 )
+from rtb.api.projections import candidate_dossier, design_dossier
 from rtb.storage.campaigns import (
     Campaign,
     CampaignRepository,
+    CampaignRobustnessConfigRepository,
+    Candidate,
+    CandidateBacktestRepository,
     CandidateRepository,
     MonteCarloResultRepository,
     OOSResultRepository,
     OptimizationResultRepository,
     SensitivityResultRepository,
+    TransitionLogRepository,
     WalkForwardResultRepository,
 )
+from rtb.storage.repositories import BacktestRepository
+from rtb.storage.strategy_designs import StrategyDesignRepository
 
 router = APIRouter()
 
@@ -176,8 +189,6 @@ def create_campaign(
     return CampaignResponse.from_campaign(campaign, activated=activated)
 
 
-
-
 def _spec_with_instrument(request: CampaignCreateRequest) -> dict[str, object]:
     """The declared spec, with `symbol`/`timeframe` folded in when the
     request named them separately.
@@ -250,8 +261,7 @@ def _activate_or_log(settings: object, campaign: Campaign) -> bool:
         write_binding(Path(str(settings.research_binding_path)), values)  # type: ignore[attr-defined]
     except (ActiveBindingError, CampaignBindingError, OSError, ValueError) as error:
         logger.warning(
-            "POST /campaigns campaign_id=%r created, but the research binding "
-            "was not updated: %s",
+            "POST /campaigns campaign_id=%r created, but the research binding was not updated: %s",
             campaign.campaign_id,
             error,
         )
@@ -355,3 +365,195 @@ def get_candidate(
             else None
         ),
     )
+
+
+def _candidate_dossier(
+    conn: sqlite3.Connection, candidate: Candidate, campaign: Campaign
+) -> CandidateDossierResponse:
+    # Kept beside the routes so every endpoint composes the identical,
+    # SELECT-only evidence set.
+    design_repo = StrategyDesignRepository(conn)
+    oos = OOSResultRepository(conn).get(candidate.campaign_id)
+    if oos is not None and oos.candidate_id != candidate.id:
+        oos = None
+    bound = CampaignRobustnessConfigRepository(conn).get(campaign.id)
+    thresholds: dict[str, list[ThresholdProjection]] = {}
+    if bound is not None:
+        configs = {
+            "optimization": json.loads(bound.optimization_json),
+            "walk_forward": json.loads(bound.walk_forward_json),
+            "sensitivity": json.loads(bound.sensitivity_json),
+            "monte_carlo": json.loads(bound.monte_carlo_json),
+        }
+        definitions = {
+            "optimization": (("min_trades_per_point", "Minimum trades per point", "trades"),),
+            "walk_forward": (
+                ("min_profitable_fold_fraction", "Minimum profitable fold fraction", "fraction"),
+                ("max_fold_profit_share", "Maximum fold profit share", "fraction"),
+            ),
+            "sensitivity": (
+                ("min_robust_point_fraction", "Minimum robust point fraction", "fraction"),
+            ),
+        }
+        for stage, fields in definitions.items():
+            thresholds[stage] = [
+                ThresholdProjection(label=label, value=configs[stage][key], unit=unit)
+                for key, label, unit in fields
+                if configs[stage].get(key) is not None
+            ]
+    in_sample_id = CandidateBacktestRepository(conn).get(candidate.id, "in-sample")
+    return candidate_dossier(
+        candidate=candidate,
+        campaign_public_id=campaign.campaign_id,
+        design=design_repo.get_by_candidate(candidate.id),
+        transitions=TransitionLogRepository(conn).list_for_candidate(candidate.id),
+        optimization=OptimizationResultRepository(conn).list_for_candidate(candidate.id),
+        in_sample=(
+            BacktestRepository(conn).get(in_sample_id) if in_sample_id is not None else None
+        ),
+        oos=oos,
+        walk_forward=WalkForwardResultRepository(conn).get(candidate.id),
+        sensitivity=SensitivityResultRepository(conn).get(candidate.id),
+        monte_carlo=MonteCarloResultRepository(conn).get(candidate.id),
+        thresholds_by_stage=thresholds,
+    )
+
+
+def _comparison_metrics(dossier: CandidateDossierResponse) -> list[MetricProjection]:
+    available = {metric.label: metric for stage in dossier.timeline for metric in stage.metrics}
+    columns = (
+        "Highest observed objective score",
+        "Net profit",
+        "Profit factor",
+        "Maximum drawdown",
+        "Trades",
+        "Profitable folds",
+        "Robust neighboring points",
+        "Risk of ruin",
+    )
+    return [
+        available.get(label)
+        or MetricProjection(
+            label=label,
+            provenance="persisted_evidence",
+            unavailable_reason="This candidate has no comparable persisted value.",
+        )
+        for label in columns
+    ]
+
+
+def _unavailable_comparison_metrics(reason: str) -> list[MetricProjection]:
+    return [
+        MetricProjection(
+            label=label,
+            provenance="strategy_designs",
+            unavailable_reason=reason,
+        )
+        for label in (
+            "Highest observed objective score",
+            "Net profit",
+            "Profit factor",
+            "Maximum drawdown",
+            "Trades",
+            "Profitable folds",
+            "Robust neighboring points",
+            "Risk of ruin",
+        )
+    ]
+
+
+@router.get("/candidates/{candidate_id}/dossier", response_model=CandidateDossierResponse)
+def get_candidate_dossier(
+    candidate_id: str, conn: sqlite3.Connection = Depends(get_conn)
+) -> CandidateDossierResponse:
+    try:
+        candidate = CandidateRepository(conn).get(candidate_id)
+        campaign = CampaignRepository(conn).get_by_row_id(candidate.campaign_id)
+    except KeyError as exc:
+        raise not_found_from_key_error(exc) from exc
+    return _candidate_dossier(conn, candidate, campaign)
+
+
+@router.get("/designs/{design_id}/dossier", response_model=DesignDossierResponse)
+def get_design_dossier(
+    design_id: str, conn: sqlite3.Connection = Depends(get_conn)
+) -> DesignDossierResponse:
+    design = StrategyDesignRepository(conn).get(design_id)
+    if design is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    campaign = CampaignRepository(conn).get_by_row_id(design.campaign_id)
+    candidate_id = None
+    if design.candidate_id is not None:
+        candidate_id = next(
+            (
+                candidate.candidate_id
+                for candidate in CandidateRepository(conn).list_candidates_for_campaign(campaign.id)
+                if candidate.id == design.candidate_id
+            ),
+            None,
+        )
+    return design_dossier(
+        design=design,
+        campaign_public_id=campaign.campaign_id,
+        candidate_public_id=candidate_id,
+    )
+
+
+@router.get("/campaigns/{campaign_id}/comparison", response_model=CampaignComparisonResponse)
+def get_campaign_comparison(
+    campaign_id: str, conn: sqlite3.Connection = Depends(get_conn)
+) -> CampaignComparisonResponse:
+    try:
+        campaign = CampaignRepository(conn).get(campaign_id)
+    except KeyError as exc:
+        raise not_found_from_key_error(exc) from exc
+    candidates = CandidateRepository(conn).list_candidates_for_campaign(campaign.id)
+    by_id = {candidate.id: candidate for candidate in candidates}
+    rows: list[ComparisonRow] = []
+    included: set[int] = set()
+    for design in StrategyDesignRepository(conn).list_for_campaign(campaign.id):
+        candidate = by_id.get(design.candidate_id) if design.candidate_id is not None else None
+        if candidate is None:
+            dossier = design_dossier(
+                design=design,
+                campaign_public_id=campaign.campaign_id,
+                candidate_public_id=None,
+            )
+            rows.append(
+                ComparisonRow(
+                    design_id=design.design_id,
+                    outcome=dossier.outcome,
+                    reason=dossier.outcome_reason,
+                    metrics=_unavailable_comparison_metrics(
+                        "No candidate was minted for this design."
+                    ),
+                    report_slugs=[design.design_id],
+                )
+            )
+            continue
+        included.add(candidate.id)
+        dossier = _candidate_dossier(conn, candidate, campaign)
+        rows.append(
+            ComparisonRow(
+                design_id=design.design_id,
+                candidate_id=candidate.candidate_id,
+                outcome=dossier.outcome,
+                reason=dossier.outcome_reason,
+                metrics=_comparison_metrics(dossier),
+                report_slugs=dossier.report_slugs,
+            )
+        )
+    for candidate in candidates:
+        if candidate.id in included:
+            continue
+        dossier = _candidate_dossier(conn, candidate, campaign)
+        rows.append(
+            ComparisonRow(
+                candidate_id=candidate.candidate_id,
+                outcome=dossier.outcome,
+                reason=dossier.outcome_reason,
+                metrics=_comparison_metrics(dossier),
+                report_slugs=dossier.report_slugs,
+            )
+        )
+    return CampaignComparisonResponse(campaign_id=campaign.campaign_id, rows=rows)

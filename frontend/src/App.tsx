@@ -4,6 +4,7 @@ import { CampaignsListPage } from "./pages/CampaignsListPage";
 import { CampaignCreatePage } from "./pages/CampaignCreatePage";
 import { CampaignDetailPage } from "./pages/CampaignDetailPage";
 import { CandidateDetailPage } from "./pages/CandidateDetailPage";
+import { DesignDetailPage } from "./pages/DesignDetailPage";
 import { ApprovedPackagesPage } from "./pages/ApprovedPackagesPage";
 import { PackageAuditsPage } from "./pages/PackageAuditsPage";
 import { AuditResultsPage } from "./pages/AuditResultsPage";
@@ -51,6 +52,7 @@ export function App() {
           <Route path="/create-campaign" element={<CampaignCreatePage />} />
           <Route path="/campaigns/:campaignId" element={<CampaignDetailPage />} />
           <Route path="/candidates/:candidateId" element={<CandidateDetailPage />} />
+          <Route path="/designs/:designId" element={<DesignDetailPage />} />
           <Route path="/packages" element={<ApprovedPackagesPage />} />
           <Route path="/packages/:approvedPackageId/audits" element={<PackageAuditsPage />} />
           <Route path="/audit-results" element={<AuditResultsPage />} />

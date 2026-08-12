@@ -1,0 +1,428 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from rtb.api.app import create_app
+from rtb.api.deps import ApiSettings
+from rtb.api.models import ThresholdProjection
+from rtb.api.projections import candidate_dossier, design_dossier
+from rtb.campaign.limits import CampaignUsage
+from rtb.campaign.machine import transition
+from rtb.storage import db
+from rtb.storage.campaigns import (
+    CampaignRepository,
+    CampaignRobustnessConfigRepository,
+    Candidate,
+    CandidateRepository,
+    MonteCarloResultRecord,
+    OptimizationResultRecord,
+    SensitivityResultRecord,
+    TransitionLog,
+    TransitionLogRepository,
+    WalkForwardResultRecord,
+)
+from rtb.storage.repositories import Backtest
+from rtb.storage.strategy_designs import StrategyDesignRecord, StrategyDesignRepository
+
+_LIMITS = {
+    "max_candidates": 20,
+    "max_generations": 20,
+    "max_optimization_passes": 20,
+    "max_campaign_runtime_seconds": 1000,
+    "max_parameter_count": 20,
+    "max_strategy_complexity_score": 20.0,
+}
+
+
+def _client(tmp_path: Path) -> tuple[TestClient, Path]:
+    path = tmp_path / "rtb.db"
+    conn = db.connect(path)
+    campaign = CampaignRepository(conn).create(
+        campaign_id="camp-one",
+        spec_json="{}",
+        limits=_LIMITS,
+        train_start_utc="2020-01-01T00:00:00Z",
+        train_end_utc="2021-01-01T00:00:00Z",
+        validation_start_utc="2021-01-02T00:00:00Z",
+        validation_end_utc="2021-06-01T00:00:00Z",
+        oos_start_utc="2021-06-02T00:00:00Z",
+        oos_end_utc="2022-01-01T00:00:00Z",
+        created_at_utc="2020-01-01T00:00:00Z",
+    )
+    CampaignRobustnessConfigRepository(conn).put_once(
+        campaign.id,
+        walk_forward_json="{}",
+        sensitivity_json="{}",
+        monte_carlo_json='{"risk_of_ruin_ceiling":0.02}',
+        optimization_json="{}",
+        recorded_at_utc="2020-01-01T00:00:00Z",
+    )
+    candidate = CandidateRepository(conn).create(
+        campaign_id=campaign.id,
+        candidate_id="cand-one",
+        params_json='{"period":14}',
+        generation=1,
+        parameter_count=1,
+        complexity_score=1.0,
+        created_at_utc="2020-01-02T00:00:00Z",
+    )
+    designs = StrategyDesignRepository(conn)
+    designs.draft(
+        campaign_id=campaign.id,
+        design_id="design-one",
+        design_json="{}",
+        created_at_utc="2020-01-01T00:00:00Z",
+    )
+    candidate = transition(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        target_state="GENERATED",
+        now_utc="2020-01-02T00:00:00Z",
+        usage=CampaignUsage(1, 1, 0, 0.0, 1, 1.0),
+        reason="generation:minted",
+    )
+    designs.finalize_generated(
+        design_id="design-one",
+        candidate_id=candidate.id,
+        code_sha256="a" * 64,
+        finalized_at_utc="2020-01-02T00:00:00Z",
+    )
+    designs.draft(
+        campaign_id=campaign.id,
+        design_id="design-failed",
+        design_json="{}",
+        created_at_utc="2020-01-03T00:00:00Z",
+    )
+    designs.finalize_failed(
+        design_id="design-failed",
+        failure_stage="compile",
+        finalized_at_utc="2020-01-03T00:00:01Z",
+    )
+    conn.close()
+    return (
+        TestClient(
+            create_app(ApiSettings(db_path=path, registry_path=tmp_path / "registry.yaml")),
+            base_url="http://127.0.0.1",
+        ),
+        path,
+    )
+
+
+def test_dossier_routes_are_read_only_and_link_exact_slugs(tmp_path: Path) -> None:
+    client, path = _client(tmp_path)
+    before = path.read_bytes()
+    candidate = client.get("/candidates/cand-one/dossier")
+    design = client.get("/designs/design-failed/dossier")
+    comparison = client.get("/campaigns/camp-one/comparison")
+    assert candidate.status_code == design.status_code == comparison.status_code == 200
+    assert candidate.json()["report_slugs"] == ["design-one", "cand-one"]
+    assert (
+        next(stage for stage in candidate.json()["timeline"] if stage["key"] == "monte_carlo")[
+            "thresholds"
+        ]
+        == []
+    )
+    assert design.json()["outcome_reason"] == "Generation stopped at compile."
+    assert [row["design_id"] for row in comparison.json()["rows"]] == [
+        "design-one",
+        "design-failed",
+    ]
+    assert path.read_bytes() == before
+
+
+def test_unknown_and_encoded_identifiers_do_not_cross_campaigns(tmp_path: Path) -> None:
+    client, _ = _client(tmp_path)
+    assert client.get("/designs/missing%20design/dossier").status_code == 404
+    assert client.get("/campaigns/missing%20campaign/comparison").status_code == 404
+
+
+def test_failed_optimization_history_is_complete_and_later_stages_are_not_reached() -> None:
+    candidate = Candidate(1, 1, "cand", "CANDIDATE_REJECTED", "{}", None, 1, 2, 1, 1.0, "t0")
+    transitions = (
+        TransitionLog(1, 1, 1, "BACKTESTED", "CANDIDATE_REJECTED", "no selectable point", "t3"),
+    )
+    attempts = tuple(
+        OptimizationResultRecord(
+            index,
+            1,
+            index,
+            "{}",
+            "[{}]",
+            "[{}]",
+            "[0]",
+            "objective",
+            0,
+            json.dumps({"period": index}),
+            -float(index),
+            "2020",
+            "2021",
+            False,
+            f"t{index}",
+        )
+        for index in (1, 2)
+    )
+    dossier = candidate_dossier(
+        candidate=candidate,
+        campaign_public_id="camp",
+        design=None,
+        transitions=transitions,
+        optimization=attempts,
+        oos=None,
+        walk_forward=None,
+        sensitivity=None,
+        monte_carlo=None,
+        thresholds_by_stage={
+            "optimization": [ThresholdProjection(label="Minimum trades", value=30, unit="trades")]
+        },
+    )
+    assert [attempt.pass_number for attempt in dossier.optimization_attempts] == [1, 2]
+    stages = {stage.key: stage for stage in dossier.timeline}
+    assert stages["optimization"].status == "failed"
+    assert stages["optimization"].reason == "no selectable point"
+    assert stages["optimization"].thresholds[0].value == 30
+    assert all(
+        stages[key].status == "not_reached"
+        for key in ("oos", "walk_forward", "sensitivity", "monte_carlo", "approval")
+    )
+
+
+def test_transition_only_unselectable_optimization_fails_without_result_row() -> None:
+    candidate = Candidate(1, 1, "cand", "CANDIDATE_REJECTED", "{}", None, 1, 0, 1, 1.0, "t0")
+    transitions = tuple(
+        TransitionLog(index, 1, 1, source, target, reason, f"t{index}")
+        for index, (source, target, reason) in enumerate(
+            (
+                ("IDEA", "GENERATED", "generation:minted"),
+                ("GENERATED", "COMPILED", "compile:passed"),
+                ("COMPILED", "SMOKE_TEST_PASSED", "smoke:passed"),
+                ("SMOKE_TEST_PASSED", "BACKTESTED", "in_sample:passed"),
+                (
+                    "BACKTESTED",
+                    "CANDIDATE_REJECTED",
+                    "optimization:rejected:all_points_unprofitable",
+                ),
+            ),
+            1,
+        )
+    )
+    dossier = candidate_dossier(
+        candidate=candidate,
+        campaign_public_id="camp",
+        design=None,
+        transitions=transitions,
+        optimization=(),
+        oos=None,
+        walk_forward=None,
+        sensitivity=None,
+        monte_carlo=None,
+    )
+    stages = {stage.key: stage for stage in dossier.timeline}
+    assert [stages[key].status for key in ("generation", "compilation", "smoke", "in_sample")] == [
+        "passed"
+    ] * 4
+    assert stages["optimization"].status == "failed"
+    assert stages["optimization"].reason == "optimization:rejected:all_points_unprofitable"
+    assert dossier.optimization_attempts == []
+    assert all(
+        stages[key].status == "not_reached"
+        for key in ("oos", "walk_forward", "sensitivity", "monte_carlo", "approval")
+    )
+
+
+def test_idea_rejection_is_failed_generation_not_an_inferred_pass() -> None:
+    candidate = Candidate(1, 1, "cand", "CANDIDATE_REJECTED", "{}", None, 1, 0, 1, 1.0, "t0")
+    dossier = candidate_dossier(
+        candidate=candidate,
+        campaign_public_id="camp",
+        design=None,
+        transitions=(
+            TransitionLog(1, 1, 1, "IDEA", "CANDIDATE_REJECTED", "generation:rejected", "t1"),
+        ),
+        optimization=(),
+        oos=None,
+        walk_forward=None,
+        sensitivity=None,
+        monte_carlo=None,
+    )
+    assert dossier.timeline[0].key == "generation"
+    assert dossier.timeline[0].status == "failed"
+    assert dossier.timeline[0].reason == "generation:rejected"
+    assert all(stage.status == "not_reached" for stage in dossier.timeline[1:])
+
+
+def test_gate_projection_preserves_decision_operands_without_inert_mc_threshold() -> None:
+    candidate = Candidate(1, 1, "cand", "MONTE_CARLO_PASSED", "{}", None, 1, 1, 1, 1.0, "t0")
+    dossier = candidate_dossier(
+        candidate=candidate,
+        campaign_public_id="camp",
+        design=None,
+        transitions=(),
+        optimization=(
+            OptimizationResultRecord(
+                1,
+                1,
+                1,
+                '{"period":14}',
+                '[{"period":10},{"period":14}]',
+                '[{"net_profit":20.0},{"net_profit":40.0}]',
+                "[0.5,1.5]",
+                "profit_over_drawdown",
+                1,
+                '{"period":14}',
+                1.5,
+                "2020",
+                "2021",
+                True,
+                "t1",
+            ),
+        ),
+        in_sample=Backtest(
+            1,
+            "hash",
+            "ea",
+            1,
+            1,
+            "EURUSD",
+            "H1",
+            "t1",
+            120.0,
+            220.0,
+            -100.0,
+            2.2,
+            12.0,
+            10,
+            18.0,
+            1.8,
+        ),
+        oos=None,
+        walk_forward=WalkForwardResultRecord(
+            1,
+            1,
+            '[{"start":"2020","end":"2021"}]',
+            '[{"net_profit":40.0},{"net_profit":-5.0}]',
+            0.5,
+            0.8,
+            True,
+            "t2",
+        ),
+        sensitivity=SensitivityResultRecord(
+            1,
+            1,
+            '{"period":14}',
+            '[{"period":12},{"period":16}]',
+            '[{"net_profit":90.0},{"net_profit":100.0}]',
+            0.7,
+            120.0,
+            "a",
+            "b",
+            True,
+            "t3",
+        ),
+        monte_carlo=MonteCarloResultRecord(
+            1, 1, 1, True, 18.0, '{"dd_p90":25.0,"risk_of_ruin":0.01}', "t4"
+        ),
+    )
+    stages = {stage.key: stage for stage in dossier.timeline}
+    values = {
+        stage: {metric.provenance: metric.value for metric in stages[stage].metrics}
+        for stage in ("in_sample", "optimization", "walk_forward", "sensitivity", "monte_carlo")
+    }
+    assert values["optimization"]["optimization_results.pass[1].base_params_json.period"] == 14
+    assert values["optimization"]["optimization_results.pass[1].grid_points_json[0].period"] == 10
+    assert (
+        values["optimization"]["optimization_results.pass[1].grid_metrics_json[1].net_profit"]
+        == 40.0
+    )
+    assert values["optimization"]["optimization_results.pass[1].scores_json[1]"] == 1.5
+    assert values["optimization"]["optimization_results.pass[1].evaluation_from_utc"] == "2020"
+    assert values["walk_forward"]["walk_forward_results.total_net_profit"] == 35.0
+    assert values["walk_forward"]["walk_forward_results.fold_windows_json[0].start"] == "2020"
+    assert values["walk_forward"]["walk_forward_results.fold_metrics_json[1].net_profit"] == -5.0
+    assert values["sensitivity"]["sensitivity_results.baseline_net_profit"] == 120.0
+    assert values["sensitivity"]["sensitivity_results.base_params_json.period"] == 14
+    assert values["sensitivity"]["sensitivity_results.grid_points_json[1].period"] == 16
+    assert values["sensitivity"]["sensitivity_results.grid_metrics_json[0].net_profit"] == 90.0
+    assert values["sensitivity"]["sensitivity_results.evaluation_to_utc"] == "b"
+    assert values["monte_carlo"]["monte_carlo_results.real_max_drawdown"] == 18.0
+    assert values["monte_carlo"]["monte_carlo_results.result_json.dd_p90"] == 25.0
+    assert values["monte_carlo"]["monte_carlo_results.result_json.risk_of_ruin"] == 0.01
+    assert [(item.label, item.value) for item in stages["monte_carlo"].thresholds] == [
+        ("Enforced: observed maximum drawdown ≤ simulated dd_p90", 25.0)
+    ]
+
+
+def test_design_timeline_uses_exact_phases_and_does_not_infer_prior_passes() -> None:
+    failed = StrategyDesignRecord(
+        1, "d1", 1, "{}", "GENERATION_FAILED", None, None, "compile", "t0", "t1", None
+    )
+    generated = StrategyDesignRecord(
+        2, "d2", 1, "{}", "GENERATED", 1, "a" * 64, None, "t0", "t1", None
+    )
+    failed_dossier = design_dossier(
+        design=failed, campaign_public_id="camp", candidate_public_id=None
+    )
+    assert [stage.key for stage in failed_dossier.timeline] == [
+        "structural",
+        "compile",
+        "static",
+        "smoke",
+        "semantic",
+        "minting",
+    ]
+    assert failed_dossier.timeline[0].status == "unavailable"
+    assert failed_dossier.timeline[1].status == "failed"
+    assert all(stage.status == "not_reached" for stage in failed_dossier.timeline[2:])
+    generated_dossier = design_dossier(
+        design=generated, campaign_public_id="camp", candidate_public_id="cand"
+    )
+    assert all(stage.status == "unavailable" for stage in generated_dossier.timeline[:-1])
+    assert generated_dossier.timeline[-1].status == "passed"
+
+
+def test_repository_candidate_transitions_are_deterministic(tmp_path: Path) -> None:
+    _, path = _client(tmp_path)
+    conn = db.connect(path)
+    repository = TransitionLogRepository(conn)
+    repository.append(
+        campaign_id=1,
+        candidate_id=1,
+        from_state="IDEA",
+        to_state="GENERATED",
+        reason="minted",
+        occurred_at_utc="t1",
+    )
+    repository.append(
+        campaign_id=1,
+        candidate_id=1,
+        from_state="GENERATED",
+        to_state="BACKTESTED",
+        reason="tested",
+        occurred_at_utc="t2",
+    )
+    assert [row.reason for row in repository.list_for_candidate(1)] == [
+        "generation:minted",
+        "minted",
+        "tested",
+    ]
+    conn.close()
+
+
+def test_legacy_idea_candidate_does_not_infer_generation_or_gate_success() -> None:
+    candidate = Candidate(1, 1, "legacy", "IDEA", "{}", None, 1, 0, 1, 1.0, "t0")
+    dossier = candidate_dossier(
+        candidate=candidate,
+        campaign_public_id="camp",
+        design=None,
+        transitions=(),
+        optimization=(),
+        oos=None,
+        walk_forward=None,
+        sensitivity=None,
+        monte_carlo=None,
+    )
+    assert dossier.timeline[0].status == "inconclusive"
+    assert all(stage.status == "unavailable" for stage in dossier.timeline[1:])

@@ -39,8 +39,11 @@ import type {
   ApprovedPackageResponse,
   AuditResultResponse,
   CampaignResponse,
+  CampaignComparisonResponse,
+  CandidateDossierResponse,
   CandidateDetailResponse,
   CandidateResponse,
+  DesignDossierResponse,
   ReportResponse,
   ResearchBindingResponse,
 } from "./types";
@@ -61,6 +64,9 @@ const finiteNum: FieldCheck = (value) => typeof value === "number" && Number.isF
 const integer: FieldCheck = (value) => typeof value === "number" && Number.isInteger(value);
 const bool: FieldCheck = (value) => typeof value === "boolean";
 const str: FieldCheck = (value) => typeof value === "string";
+const nonEmptyStr: FieldCheck = (value) => typeof value === "string" && value.length > 0;
+const scalar: FieldCheck = (value) =>
+  value === null || ["string", "number", "boolean"].includes(typeof value);
 /** `Record<string, unknown>` / `dict[str, Any]` — object-ness only.
  * (No `boolean` or `unknown[]` check exists here because no TOP-LEVEL
  * field of any response model has those kinds; the `passed` /
@@ -188,6 +194,100 @@ export function isCandidateResponse(value: unknown): value is CandidateResponse 
 
 export function isCandidateDetailResponse(value: unknown): value is CandidateDetailResponse {
   return matchesSpec(value, CANDIDATE_DETAIL_FIELDS);
+}
+
+const arrayOf = (check: FieldCheck): FieldCheck =>
+  (value) => Array.isArray(value) && value.every(check);
+const stringArray: FieldCheck = arrayOf(str);
+const STAGE_STATUSES = new Set(["passed", "failed", "inconclusive", "unavailable", "not_reached"]);
+const metric: FieldCheck = (value) =>
+  matchesSpec(value, {
+    label: nonEmptyStr,
+    value: scalar,
+    unit: nullable(str),
+    provenance: nonEmptyStr,
+    unavailable_reason: nullable(str),
+  });
+const threshold: FieldCheck = (value) =>
+  matchesSpec(value, { label: nonEmptyStr, value: scalar, unit: nullable(str) }) &&
+  isJsonObject(value) && value.value !== null;
+const stage: FieldCheck = (value) =>
+  matchesSpec(value, {
+    key: nonEmptyStr,
+    status: (item) => typeof item === "string" && STAGE_STATUSES.has(item),
+    label: nonEmptyStr,
+    reason: nullable(str),
+    occurred_at_utc: nullable(str),
+    source: nonEmptyStr,
+    metrics: arrayOf(metric),
+    thresholds: arrayOf(threshold),
+  });
+const design: FieldCheck = (value) =>
+  matchesSpec(value, {
+    design_id: nonEmptyStr,
+    campaign_id: nonEmptyStr,
+    status: nonEmptyStr,
+    candidate_id: nullable(str),
+    failure_stage: nullable(str),
+    created_at_utc: str,
+    finalized_at_utc: nullable(str),
+  });
+const attempt: FieldCheck = (value) =>
+  matchesSpec(value, {
+    pass_number: integer,
+    verdict: (item) => item === "passed" || item === "failed",
+    objective_name: nonEmptyStr,
+    top_observed_score: finiteNum,
+    top_observed_index: integer,
+    grid_points_evaluated: integer,
+    evaluation_from_utc: str,
+    evaluation_to_utc: str,
+    recorded_at_utc: str,
+    top_observed_parameters: arrayOf(metric),
+  });
+const limitation: FieldCheck = (value) =>
+  matchesSpec(value, {
+    key: (item) => item === "balance_not_equity" || item === "monte_carlo_summary_only",
+    title: nonEmptyStr,
+    explanation: nonEmptyStr,
+  });
+
+export function isCandidateDossierResponse(value: unknown): value is CandidateDossierResponse {
+  return matchesSpec(value, {
+    candidate: (item) => isCandidateResponse(item),
+    outcome: nonEmptyStr,
+    outcome_reason: str,
+    timeline: arrayOf(stage),
+    optimization_attempts: arrayOf(attempt),
+    design: nullable(design),
+    report_slugs: stringArray,
+    limitations: arrayOf(limitation),
+  });
+}
+
+export function isDesignDossierResponse(value: unknown): value is DesignDossierResponse {
+  return matchesSpec(value, {
+    design,
+    outcome: nonEmptyStr,
+    outcome_reason: str,
+    timeline: arrayOf(stage),
+    report_slugs: stringArray,
+    candidate_id: nullable(str),
+  });
+}
+
+const comparisonRow: FieldCheck = (value) =>
+  matchesSpec(value, {
+    design_id: nullable(str),
+    candidate_id: nullable(str),
+    outcome: nonEmptyStr,
+    reason: str,
+    metrics: arrayOf(metric),
+    report_slugs: stringArray,
+  });
+
+export function isCampaignComparisonResponse(value: unknown): value is CampaignComparisonResponse {
+  return matchesSpec(value, { campaign_id: nonEmptyStr, rows: arrayOf(comparisonRow) });
 }
 
 export function isApprovedPackageResponse(value: unknown): value is ApprovedPackageResponse {

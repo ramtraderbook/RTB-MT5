@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { createCampaign, getCampaign, getCampaignCandidates, getCampaigns } from "./campaigns";
+import { describe, expect, it, vi } from "vitest";
+import { createCampaign, getCampaign, getCampaignCandidates, getCampaignComparison, getCampaigns } from "./campaigns";
 import { mockFetch } from "../test/mockFetch";
 import { campaignResponse, candidateResponse } from "../test/fixtures";
 import type { CampaignCreateRequest } from "./types";
@@ -39,6 +39,27 @@ describe("campaigns API", () => {
     mockFetch(200, []);
     await getCampaignCandidates("camp-1");
     expect(globalThis.fetch).toHaveBeenCalledWith("/api/campaigns/camp-1/candidates", undefined);
+  });
+
+  it("falls back from a missing comparison route to candidate navigation", async () => {
+    const candidate = candidateResponse({ candidate_id: "cand-legacy", state: "CANDIDATE_REJECTED" });
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ detail: "Not found" }), { status: 404, headers: { "Content-Type": "application/json" } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify([candidate]), { status: 200, headers: { "Content-Type": "application/json" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const result = await getCampaignComparison("camp-legacy");
+    expect(result).toEqual({ kind: "ok", data: {
+      campaign_id: "camp-legacy",
+      rows: [{ design_id: null, candidate_id: "cand-legacy", outcome: "CANDIDATE_REJECTED", reason: "Legacy campaign API: open the candidate dossier for available evidence.", metrics: [], report_slugs: ["cand-legacy"] }],
+    } });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not mask non-404 comparison errors with the legacy candidates route", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ detail: "broken" }), { status: 500, headers: { "Content-Type": "application/json" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await getCampaignComparison("camp-1")).toEqual({ kind: "backendError", status: 500, error: undefined, message: "Backend error" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("getCampaigns returns ok with the list intact when the 200 body is a proper array", async () => {

@@ -1180,6 +1180,15 @@ class TransitionLogRepository:
         ).fetchall()
         return tuple(TransitionLog(*row) for row in rows)
 
+    def list_for_candidate(self, candidate_id: int) -> tuple[TransitionLog, ...]:
+        """All audit rows attributed to one candidate, in append order."""
+        rows = self._conn.execute(
+            f"SELECT {', '.join(_TRANSITION_LOG_COLUMNS)} FROM transition_log "
+            "WHERE candidate_id = ? ORDER BY id ASC",
+            (candidate_id,),
+        ).fetchall()
+        return tuple(TransitionLog(*row) for row in rows)
+
     def _get_by_row_id(self, row_id: int) -> TransitionLog:
         row = self._conn.execute(
             f"SELECT {', '.join(_TRANSITION_LOG_COLUMNS)} FROM transition_log WHERE id = ?",

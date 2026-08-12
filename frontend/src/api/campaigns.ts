@@ -1,6 +1,18 @@
 import { apiFetch, type ApiResult } from "./client";
-import { isArrayOf, isCampaignResponse, isCandidateResponse } from "./guards";
-import type { CampaignCreateRequest, CampaignResponse, CandidateResponse } from "./types";
+import {
+  isArrayOf,
+  isCampaignComparisonResponse,
+  isCampaignResponse,
+  isCandidateResponse,
+  isDesignDossierResponse,
+} from "./guards";
+import type {
+  CampaignComparisonResponse,
+  CampaignCreateRequest,
+  CampaignResponse,
+  CandidateResponse,
+  DesignDossierResponse,
+} from "./types";
 
 /** Invokes `POST /campaigns` — the ONE writer this module has, and the
  * only way a campaign's write-once robustness config is bound from a
@@ -47,5 +59,40 @@ export function getCampaignCandidates(campaignId: string): Promise<ApiResult<Can
     `/campaigns/${encodeURIComponent(campaignId)}/candidates`,
     undefined,
     isArrayOf(isCandidateResponse),
+  );
+}
+
+export async function getCampaignComparison(
+  campaignId: string,
+): Promise<ApiResult<CampaignComparisonResponse>> {
+  const result = await apiFetch(
+    `/campaigns/${encodeURIComponent(campaignId)}/comparison`,
+    undefined,
+    isCampaignComparisonResponse,
+  );
+  if (result.kind !== "notFound") return result;
+  const candidates = await getCampaignCandidates(campaignId);
+  if (candidates.kind !== "ok") return candidates;
+  return {
+    kind: "ok",
+    data: {
+      campaign_id: campaignId,
+      rows: candidates.data.map((candidate) => ({
+        design_id: null,
+        candidate_id: candidate.candidate_id,
+        outcome: candidate.state,
+        reason: "Legacy campaign API: open the candidate dossier for available evidence.",
+        metrics: [],
+        report_slugs: [candidate.candidate_id],
+      })),
+    },
+  };
+}
+
+export function getDesignDossier(designId: string): Promise<ApiResult<DesignDossierResponse>> {
+  return apiFetch(
+    `/designs/${encodeURIComponent(designId)}/dossier`,
+    undefined,
+    isDesignDossierResponse,
   );
 }

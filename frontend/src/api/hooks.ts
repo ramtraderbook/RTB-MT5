@@ -1,17 +1,26 @@
 import { useEffect, useState } from "react";
 import type { ApiResult } from "./client";
-import { getCampaign, getCampaignCandidates, getCampaigns } from "./campaigns";
+import {
+  getCampaign,
+  getCampaignCandidates,
+  getCampaignComparison,
+  getCampaigns,
+  getDesignDossier,
+} from "./campaigns";
 import { getPackageAudits, getPackages } from "./packages";
 import { getAuditResults } from "./audits";
-import { getCandidate } from "./candidates";
+import { getCandidate, getCandidateDossier } from "./candidates";
 import { getReports } from "./reports";
 import { getResearchBinding } from "./research";
 import type {
   ApprovedPackageResponse,
   AuditResultResponse,
   CampaignResponse,
+  CampaignComparisonResponse,
+  CandidateDossierResponse,
   CandidateDetailResponse,
   CandidateResponse,
+  DesignDossierResponse,
   ReportResponse,
   ResearchBindingResponse,
 } from "./types";
@@ -99,6 +108,20 @@ export function useCandidates(campaignId: string): ApiState<CandidateResponse[]>
 
 export function useCandidate(candidateId: string): ApiState<CandidateDetailResponse> {
   return useApi(() => getCandidate(candidateId), [candidateId]);
+}
+
+export function useCandidateDossier(candidateId: string): ApiState<CandidateDossierResponse> {
+  return useApi(() => getCandidateDossier(candidateId), [candidateId]);
+}
+
+export function useDesignDossier(designId: string): ApiState<DesignDossierResponse> {
+  return useApi(() => getDesignDossier(designId), [designId]);
+}
+
+export function useCampaignComparison(
+  campaignId: string,
+): ApiState<CampaignComparisonResponse> {
+  return useApi(() => getCampaignComparison(campaignId), [campaignId]);
 }
 
 export function usePackages(): ApiState<ApprovedPackageResponse[]> {
