@@ -77,7 +77,9 @@ from rtb.reporting.models import (
     RunIdentity,
     is_servable_character,
 )
+from rtb.reporting.payloads import search_cost_payload
 from rtb.reporting.robustness import MonteCarloView, SensitivityView, WalkForwardView
+from rtb.reporting.search_cost import SearchCostReport, search_cost_of
 from rtb.reporting.trades import (
     build_balance_curve,
     build_paired_trades,
@@ -88,12 +90,14 @@ from rtb.reports_root import (
     PROVENANCE_EXPLORATORY,
     PROVENANCE_KEY,
     PROVENANCE_PIPELINE,
+    SEARCH_COST_KEY,
     classify_report,
     default_reports_root,
     metrics_path_for,
     parse_report_stem,
     read_report_metrics,
     read_report_provenance,
+    read_report_search_cost,
 )
 from rtb.tester.performance import summarize_backtest_report
 from rtb.tester.report import BacktestReport
@@ -377,6 +381,7 @@ class ReportWriter:
             journal_text=journal_text,
             orphan_policy=orphan_policy,
         )
+        search_cost = search_cost_of(analysis, trial_count=trial_count)
         path = self._write(
             self._target(identity, generated_at, "backtest"),
             render_backtest_page(
@@ -384,9 +389,15 @@ class ReportWriter:
                 generated_at=generated_at,
                 cost_model=cost_model,
                 trial_count=trial_count,
+                search_cost=search_cost,
             ),
         )
-        self._write_metrics(path, analysis.summary, driven=bool(identity.driven))
+        self._write_metrics(
+            path,
+            analysis.summary,
+            driven=bool(identity.driven),
+            search_cost=search_cost,
+        )
         self._refresh_index(generated_at)
         return ReportOutcome(
             page_path=path,
@@ -396,6 +407,7 @@ class ReportWriter:
                 web_url=self._web_url(path),
                 cost_model=cost_model,
                 trial_count=trial_count,
+                search_cost=search_cost,
             ),
             analysis=analysis,
         )
@@ -600,7 +612,12 @@ class ReportWriter:
         )
 
     def _write_metrics(
-        self, report_path: Path, summary: PerformanceSummary, *, driven: bool
+        self,
+        report_path: Path,
+        summary: PerformanceSummary,
+        *,
+        driven: bool,
+        search_cost: SearchCostReport,
     ) -> None:
         """Write the headline-metric sidecar beside a written report.
 
@@ -630,6 +647,7 @@ class ReportWriter:
             max_drawdown_percent=summary.max_drawdown_percent,
             max_stagnation_days=summary.max_stagnation_days,
             trade_count=summary.trade_count,
+            search_cost=search_cost,
         )
 
     def _write_metric_payload(
@@ -642,6 +660,7 @@ class ReportWriter:
         max_drawdown_percent: float | None,
         max_stagnation_days: float | None,
         trade_count: int | None,
+        search_cost: SearchCostReport | None = None,
     ) -> None:
         """Serialise the five headline numbers beside a written report.
 
@@ -667,6 +686,8 @@ class ReportWriter:
                 "max_stagnation_days": _finite(max_stagnation_days),
                 "trade_count": trade_count,
             }
+            if search_cost is not None:
+                payload[SEARCH_COST_KEY] = search_cost_payload(search_cost)
             self._write(
                 metrics_path_for(report_path),
                 json.dumps(payload, indent=2, sort_keys=True) + "\n",
@@ -785,6 +806,7 @@ def scan_reports(root: Path) -> tuple[ReportEntry, ...]:
                     size_bytes=size,
                     url=f"{directory.name}/{report.name}",
                     metrics=read_report_metrics(report),
+                    search_cost=read_report_search_cost(report),
                     kind=classify_report(stage, read_report_provenance(report)),
                 )
             )

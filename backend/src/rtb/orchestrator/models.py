@@ -34,6 +34,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from rtb.campaign.errors import OptimizationEvidenceError
 from rtb.optimization.config import OptimizationConfig
@@ -67,7 +68,20 @@ from rtb.walkforward.errors import (
     InsufficientFoldTradesError,
 )
 
+if TYPE_CHECKING:
+    from rtb.campaign.limits import CampaignUsage
+    from rtb.flow.deps import GenerationDeps, GenerationLimits
+    from rtb.flow.models import StrategyDesign
+    from rtb.flow.verification import VerificationDeps
+    from rtb.storage.campaigns import Campaign, Candidate
+    from rtb.tester.guard import ApprovedTarget
+
 __all__ = [
+    "AutonomousDeps",
+    "AutonomousOutcome",
+    "AutonomousOutcomeKind",
+    "AutonomousRequest",
+    "CandidateDriveInput",
     "NONRETRYABLE_INCONCLUSIVE",
     "RETRYABLE",
     "CandidateArtifacts",
@@ -84,6 +98,84 @@ __all__ = [
     "TrackingConfig",
     "default_oos_criterion",
 ]
+
+
+class AutonomousOutcomeKind(StrEnum):
+    """Terminal classifications for one autonomous design invocation."""
+
+    APPROVED = "APPROVED"
+    REJECTED_BY_GATE = "REJECTED_BY_GATE"
+    INCONCLUSIVE = "INCONCLUSIVE"
+    GENERATION_FAILED = "GENERATION_FAILED"
+    CONFLICT = "CONFLICT"
+
+
+@dataclass(frozen=True, slots=True)
+class CandidateDriveInput:
+    """Prepared, provider-neutral inputs for the shared candidate drive service.
+
+    The candidate and its immutable design identifiers are supplied only after
+    authoritative minting.  Everything else remains caller-owned, including
+    tester functions, terminal approval, clocks, and reporting/tracking seams.
+    """
+
+    approved: ApprovedTarget
+    campaign: Campaign
+    candidate: Candidate | None
+    design_id: str
+    strategy_id: str
+    workspace_root: Path
+    symbol: str
+    period: str
+    configs: PipelineConfigs
+    deps: TesterDeps
+    now_fn: Callable[[], str]
+    tick_pin_terminal_dir: Path
+    retry_policy: RetryPolicy
+    tracking: TrackingConfig | None = None
+    strategy_version: int = 1
+    magic_number: int | None = None
+    identity_max_attempts: int = 3
+
+
+@dataclass(frozen=True, slots=True)
+class AutonomousRequest:
+    """One design and all explicit inputs needed to generate, mint, and drive it."""
+
+    design: StrategyDesign
+    design_id: str
+    campaign_id: int
+    campaign_public_id: str
+    candidate_id: str
+    generation_limits: GenerationLimits
+    workspace_root: Path
+    kernel_root: Path
+    usage_fn: Callable[..., CampaignUsage]
+    drive_input: CandidateDriveInput
+    generation: int | None = None
+    complexity_score: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AutonomousDeps:
+    """Injected generation/verification effects plus handoff ownership."""
+
+    generation: GenerationDeps
+    verification: VerificationDeps
+    now_fn: Callable[[], str]
+    claim_owner: str
+
+
+@dataclass(frozen=True, slots=True)
+class AutonomousOutcome:
+    """Durable result of one autonomous design invocation."""
+
+    kind: AutonomousOutcomeKind
+    design_id: str
+    candidate_id: str | None
+    generation_attempts: int
+    final_state: str
+    pipeline: PipelineOutcome | None = None
 
 
 class OutcomeKind(StrEnum):

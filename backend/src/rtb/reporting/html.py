@@ -43,7 +43,7 @@ from rtb.reporting.payloads import (
     search_cost_payload,
     significance_payload,
 )
-from rtb.reporting.search_cost import search_cost_of
+from rtb.reporting.search_cost import SearchCostReport, search_cost_of
 from rtb.reporting.significance import significance_of
 
 __all__ = ["build_payload", "render_backtest_page"]
@@ -178,6 +178,7 @@ def build_payload(
     *,
     cost_model: CostModel | None = None,
     trial_count: int | None = None,
+    search_cost: SearchCostReport | None = None,
 ) -> dict[str, object]:
     """The complete data block the page script reads.
 
@@ -207,7 +208,9 @@ def build_payload(
         "copy": COPY,
         "generated_at": generated_at.isoformat(sep=" ", timespec="seconds"),
         "significance": significance_payload(significance_of(analysis)),
-        "search_cost": search_cost_payload(search_cost_of(analysis, trial_count=trial_count)),
+        "search_cost": search_cost_payload(
+            search_cost or search_cost_of(analysis, trial_count=trial_count)
+        ),
         "costs": (
             adjustment_payload(adjust_for_costs(analysis.trades, cost_model))
             if cost_model is not None and not cost_model.is_free
@@ -304,6 +307,7 @@ def render_backtest_page(
     generated_at: datetime,
     cost_model: CostModel | None = None,
     trial_count: int | None = None,
+    search_cost: SearchCostReport | None = None,
 ) -> str:
     """The whole self-contained page, as a string.
 
@@ -316,7 +320,11 @@ def render_backtest_page(
     assets = load_page_assets(_PAGE)
     payload = embed_json(
         build_payload(
-            analysis, generated_at, cost_model=cost_model, trial_count=trial_count
+            analysis,
+            generated_at,
+            cost_model=cost_model,
+            trial_count=trial_count,
+            search_cost=search_cost,
         )
     )
     document = _SKELETON.format(

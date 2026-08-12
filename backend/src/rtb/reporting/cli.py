@@ -201,6 +201,7 @@ def format_measurement(
     web_url: str | None = None,
     cost_model: CostModel | None = None,
     trial_count: int | None = None,
+    search_cost: SearchCostReport | None = None,
 ) -> str:
     """The operator's terminal block for one backtest.
 
@@ -317,7 +318,11 @@ def format_measurement(
     lines.extend(_bucket_lines(analysis.by_side, lambda bucket: _label("side_" + bucket.key)))
 
     lines.extend(_significance_lines(significance_of(analysis)))
-    lines.extend(_search_cost_lines(search_cost_of(analysis, trial_count=trial_count)))
+    lines.extend(
+        _search_cost_lines(
+            search_cost or search_cost_of(analysis, trial_count=trial_count)
+        )
+    )
 
     if cost_model is not None and not cost_model.is_free:
         lines.extend(_cost_lines(analysis, cost_model))

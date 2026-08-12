@@ -1,0 +1,241 @@
+"""Search-cost sidecar, fail-soft reader, snapshot, and API parity."""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from rtb.api.app import create_app
+from rtb.api.deps import ApiSettings
+from rtb.reporting import ReportWriter, RunIdentity
+from rtb.reporting.sink import scan_reports
+from rtb.reports_root import (
+    METRIC_FIELDS,
+    SEARCH_COST_FIELDS,
+    SEARCH_COST_KEY,
+    metrics_path_for,
+    read_report_search_cost,
+)
+from rtb.tester.report import BacktestMetrics, BacktestReport
+from rtb.tester.report import TesterDeal as Deal
+
+SERIES = [1.0, -0.5, 2.0, 0.5, -1.0]
+CLOCK = datetime(2026, 8, 11, 12, 0, 0)
+
+
+def _report() -> BacktestReport:
+    deals: list[Deal] = []
+    balance = 10_000.0
+    start = datetime(2024, 1, 1)
+    for number, profit in enumerate(SERIES, 1):
+        common = {
+            "symbol": "EURUSD",
+            "order": number,
+            "commission": 0.0,
+            "swap": 0.0,
+            "comment": "",
+            "volume": 0.1,
+        }
+        deals.append(
+            Deal(
+                time=start + timedelta(days=number * 2 - 2),
+                deal=number * 2,
+                type="buy",
+                direction="in",
+                price=1.1,
+                profit=0.0,
+                balance=balance,
+                **common,
+            )
+        )
+        balance += profit
+        deals.append(
+            Deal(
+                time=start + timedelta(days=number * 2 - 1),
+                deal=number * 2 + 1,
+                type="sell",
+                direction="out",
+                price=1.2,
+                profit=profit,
+                balance=balance,
+                **common,
+            )
+        )
+    return BacktestReport(
+        metrics=BacktestMetrics(
+            total_net_profit=2.0,
+            gross_profit=3.5,
+            gross_loss=-1.5,
+            profit_factor=3.5 / 1.5,
+            expected_payoff=0.4,
+            total_trades=5,
+            max_drawdown=1.0,
+            max_drawdown_percent=0.01,
+            total_deals=len(deals),
+        ),
+        deals=tuple(deals),
+        opening_balance=10_000.0,
+        opening_balance_at=start,
+    )
+
+
+def _emit(root: Path, *, trial_count: int | None = 5) -> Path:
+    return ReportWriter(root=root, clock=lambda: CLOCK).emit_backtest(
+        _report(),
+        RunIdentity(symbol="EURUSD", period="D1", candidate_id="cand-001", stage="in-sample"),
+        trial_count=trial_count,
+    ).page_path
+
+
+def _client(root: Path) -> TestClient:
+    return TestClient(
+        create_app(
+            ApiSettings(
+                db_path="unused.db", registry_path="unused.yaml", reports_root=root
+            )
+        ),
+        base_url="http://127.0.0.1",
+    )
+
+
+def _sidecar(path: Path) -> dict[str, object]:
+    return json.loads(metrics_path_for(path).read_text(encoding="utf-8"))
+
+
+def _snapshot(root: Path) -> dict[str, object]:
+    document = (root / "index.html").read_text(encoding="utf-8")
+    match = re.search(
+        r'<script id="report-data" type="application/json">(.*?)</script>',
+        document,
+        re.DOTALL,
+    )
+    assert match is not None
+    return json.loads(match.group(1))["reports"][0]["search_cost"]
+
+
+def _report_payload(report: Path) -> dict[str, object]:
+    document = report.read_text(encoding="utf-8")
+    match = re.search(
+        r'<script id="report-data" type="application/json">(.*?)</script>',
+        document,
+        re.DOTALL,
+    )
+    assert match is not None
+    return json.loads(match.group(1))["search_cost"]
+
+
+def test_metric_fields_remain_the_performance_summary_contract() -> None:
+    assert METRIC_FIELDS == (
+        "profit_factor",
+        "return_to_max_drawdown",
+        "max_drawdown_percent",
+        "max_stagnation_days",
+        "trade_count",
+    )
+
+
+def test_one_fixed_series_matches_the_independent_arithmetic_everywhere(
+    tmp_path: Path,
+) -> None:
+    """The constants come from the paper derivation in test_analytics_sharpe."""
+    report = _emit(tmp_path)
+    stamped = _sidecar(report)[SEARCH_COST_KEY]
+    assert isinstance(stamped, dict)
+    assert stamped["trade_count"] == 5
+    assert stamped["trial_count"] == 5
+    assert stamped["sharpe_per_trade"] == pytest.approx(0.3350831, abs=1e-6)
+    assert stamped["undeflated_confidence"] == pytest.approx(0.7514497, abs=1e-6)
+    assert stamped["selection_bar"] == pytest.approx(0.5962970, abs=1e-6)
+    assert stamped["deflated_confidence"] == pytest.approx(0.2982779, abs=1e-6)
+
+    parsed = read_report_search_cost(report)
+    individual = _report_payload(report)
+    snapshot = _snapshot(tmp_path)
+    api = _client(tmp_path).get("/reports").json()[0]["search_cost"]
+    assert parsed is not None
+    for field in SEARCH_COST_FIELDS:
+        assert individual[field] == parsed.get(field)
+        assert snapshot[field] == parsed.get(field)
+        assert api[field] == parsed.get(field)
+
+
+@pytest.mark.parametrize(
+    ("field", "bad"),
+    [
+        ("verdict", "not-a-verdict"),
+        ("trial_count", 5.5),
+        ("trade_count", True),
+        ("sharpe_per_trade", float("nan")),
+        ("undeflated_confidence", "0.75"),
+        ("selection_bar", float("inf")),
+        ("approximate", 1),
+        ("measurable", "true"),
+    ],
+)
+def test_each_invalid_field_isolated_from_valid_siblings(
+    tmp_path: Path, field: str, bad: object
+) -> None:
+    report = _emit(tmp_path)
+    payload = _sidecar(report)
+    nested = payload[SEARCH_COST_KEY]
+    assert isinstance(nested, dict)
+    nested[field] = bad
+    metrics_path_for(report).write_text(json.dumps(payload), encoding="utf-8")
+    parsed = read_report_search_cost(report)
+    assert parsed is not None
+    assert field not in parsed
+    if field == "verdict":
+        assert parsed["trade_count"] == 5
+    else:
+        assert parsed["verdict"] == "below"
+
+
+def test_partial_deflated_claim_is_suppressed_without_pair_and_caveat(
+    tmp_path: Path,
+) -> None:
+    report = _emit(tmp_path)
+    payload = _sidecar(report)
+    nested = payload[SEARCH_COST_KEY]
+    assert isinstance(nested, dict)
+    nested["undeflated_confidence"] = None
+    metrics_path_for(report).write_text(json.dumps(payload), encoding="utf-8")
+    parsed = read_report_search_cost(report)
+    assert parsed is not None
+    assert "deflated_confidence" not in parsed
+    assert "charged" not in parsed
+    assert parsed["confident"] is False
+
+
+@pytest.mark.parametrize("corruption", ["legacy", "shape", "json", "utf8"])
+def test_legacy_and_corrupt_sidecars_keep_the_report_listable(
+    tmp_path: Path, corruption: str
+) -> None:
+    report = _emit(tmp_path)
+    sidecar = metrics_path_for(report)
+    if corruption == "legacy":
+        payload = _sidecar(report)
+        payload.pop(SEARCH_COST_KEY)
+        sidecar.write_text(json.dumps(payload), encoding="utf-8")
+    elif corruption == "shape":
+        payload = _sidecar(report)
+        payload[SEARCH_COST_KEY] = []
+        sidecar.write_text(json.dumps(payload), encoding="utf-8")
+    elif corruption == "json":
+        sidecar.write_text("{{", encoding="utf-8")
+    else:
+        sidecar.write_bytes(b"\xff\xfebroken")
+    response = _client(tmp_path).get("/reports")
+    assert response.status_code == 200
+    assert response.json()[0]["name"] == report.name
+    assert response.json()[0]["search_cost"] is None
+
+
+def test_testclient_temporary_tree_matches_the_generated_snapshot(tmp_path: Path) -> None:
+    _emit(tmp_path, trial_count=None)
+    assert _client(tmp_path).get("/reports").json()[0]["search_cost"] == _snapshot(tmp_path)
+    assert scan_reports(tmp_path)[0].search_cost is not None

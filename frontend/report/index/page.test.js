@@ -83,6 +83,12 @@ const COPY = {
   index_col_drawdown: "DD máx %",
   index_col_stagnation: "Estancam.",
   index_col_trades: "Ops.",
+  index_col_search_cost: "Costo de b\u00fasqueda",
+  index_search_trials: "{n} intentos.",
+  index_search_confidence_pair:
+    "Confianza sin ajustar {undeflated}%; ajustada por b\u00fasqueda {deflated}%.",
+  index_search_approximation:
+    "Aproximaci\u00f3n basada en intentos comparables; no es una garant\u00eda.",
   index_metric_legend: "Pasá el cursor por cada cabecera para ver qué mide.",
   index_col_profit_factor_full: "Factor de ganancia: bruto ganado / bruto perdido",
   index_col_return_dd_full: "Retorno sobre drawdown máximo",
@@ -110,7 +116,25 @@ function report(overrides = {}) {
     max_drawdown_percent: null,
     max_stagnation_days: null,
     trade_count: null,
+    search_cost: null,
     kind: "pipeline",
+    ...overrides,
+  };
+}
+
+function searchCost(overrides = {}) {
+  return {
+    verdict: "below",
+    trade_count: 841,
+    trial_count: 5,
+    sharpe_per_trade: 0.3350831,
+    undeflated_confidence: 0.7514497,
+    selection_bar: 0.596297,
+    deflated_confidence: 0.2982779,
+    approximate: true,
+    measurable: true,
+    charged: true,
+    confident: false,
     ...overrides,
   };
 }
@@ -288,6 +312,65 @@ describe("the metric columns", () => {
       "Estancam.": "—",
       "Ops.": "—",
     });
+  });
+});
+
+describe("indexed search-cost evidence", () => {
+  it("renders trial count and the paired confidences with the approximation caveat", () => {
+    renderPage([
+      report({
+        kind: "exploratory",
+        profit_factor: 1.4,
+        search_cost: searchCost(),
+      }),
+    ]);
+
+    const evidence = cellsByHead()["Costo de b\u00fasqueda"];
+    expect(evidence).toContain("5 intentos");
+    expect(evidence).toContain("sin ajustar 75,1%");
+    expect(evidence).toContain("ajustada por b\u00fasqueda 29,8%");
+    expect(evidence).toContain("Aproximaci\u00f3n basada en intentos comparables");
+
+    const profitFactorSummary = document.querySelector(".blockhead .note").textContent;
+    expect(profitFactorSummary).toContain("Mejor 1,40");
+    expect(profitFactorSummary).not.toContain("Confianza");
+  });
+
+  it("shows a valid trial count but suppresses a partial confidence pair", () => {
+    renderPage([
+      report({
+        search_cost: searchCost({ undeflated_confidence: null }),
+      }),
+    ]);
+
+    const evidence = cellsByHead()["Costo de b\u00fasqueda"];
+    expect(evidence).toContain("5 intentos");
+    expect(evidence).not.toContain("Confianza");
+    expect(evidence).not.toContain("29,8");
+    expect(evidence).not.toContain("Aproximaci\u00f3n");
+  });
+
+  it("does not expose confidences when their trial count is unavailable", () => {
+    renderPage([
+      report({
+        search_cost: searchCost({ trial_count: null }),
+      }),
+    ]);
+
+    expect(headsOf()).not.toContain("Costo de b\u00fasqueda");
+    expect(document.getElementById("index-body").textContent).not.toContain("Confianza");
+  });
+
+  it("requires the explicit approximation flag before rendering the pair", () => {
+    renderPage([
+      report({
+        search_cost: searchCost({ approximate: false }),
+      }),
+    ]);
+
+    const evidence = cellsByHead()["Costo de b\u00fasqueda"];
+    expect(evidence).toContain("5 intentos");
+    expect(evidence).not.toContain("Confianza");
   });
 });
 

@@ -39,7 +39,7 @@ from __future__ import annotations
 
 import json
 import math
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import (
     BaseModel,
@@ -122,6 +122,24 @@ _FORBID_EXTRA = ConfigDict(extra="forbid")
 # fail-closed direction -- a JSON string or boolean is never a value any
 # of these fields legitimately holds.
 _JsonNumber = StrictInt | StrictFloat
+
+
+class ReportSearchCostResponse(BaseModel):
+    """Typed, nullable copy of one report's stamped search-cost evidence."""
+
+    verdict: Literal[
+        "unmeasurable", "uncharged", "impossible_count", "clears", "below"
+    ] | None = None
+    trade_count: int | None = None
+    trial_count: int | None = None
+    sharpe_per_trade: float | None = None
+    undeflated_confidence: float | None = None
+    selection_bar: float | None = None
+    deflated_confidence: float | None = None
+    approximate: bool | None = None
+    measurable: bool | None = None
+    charged: bool | None = None
+    confident: bool | None = None
 
 
 class ReportResponse(BaseModel):
@@ -232,6 +250,7 @@ class ReportResponse(BaseModel):
     max_drawdown_percent: float | None = None
     max_stagnation_days: float | None = None
     trade_count: int | None = None
+    search_cost: ReportSearchCostResponse | None = None
 
 
 class CampaignResponse(BaseModel):

@@ -71,7 +71,7 @@ describe("response contract guards", () => {
   });
 
   it("rejects a report body missing any single required field", () => {
-    /* Sixteen fields, and without this loop an OMITTED entry in
+    /* Without this loop an OMITTED entry in
        `REPORT_FIELDS` is caught by nothing: the fixture is
        contract-complete, so only a wrong-TYPE spec would ever flip a
        rendering assertion. */
@@ -79,6 +79,64 @@ describe("response contract guards", () => {
     for (const field of Object.keys(complete)) {
       expect(isReportResponse(without(complete, field))).toBe(false);
     }
+  });
+
+  describe("report search-cost evidence", () => {
+    const complete = {
+      verdict: "below",
+      trade_count: 841,
+      trial_count: 5,
+      sharpe_per_trade: 0.3350831,
+      undeflated_confidence: 0.7514497,
+      selection_bar: 0.596297,
+      deflated_confidence: 0.2982779,
+      approximate: true,
+      measurable: true,
+      charged: true,
+      confident: false,
+    };
+
+    it("accepts the complete typed object and null for a legacy report", () => {
+      expect(isReportResponse({ ...reportResponse(), search_cost: complete })).toBe(true);
+      expect(isReportResponse({ ...reportResponse(), search_cost: null })).toBe(true);
+    });
+
+    it("rejects a nested object missing any required nullable field", () => {
+      for (const field of Object.keys(complete)) {
+        expect(
+          isReportResponse(
+            { ...reportResponse(), search_cost: without(complete, field) },
+          ),
+        ).toBe(false);
+      }
+    });
+
+    it("rejects invalid verdicts, non-boolean flags, fractional counts, and non-finite metrics", () => {
+      expect(
+        isReportResponse({ ...reportResponse(), search_cost: { ...complete, verdict: "unknown" } }),
+      ).toBe(false);
+      expect(
+        isReportResponse({ ...reportResponse(), search_cost: { ...complete, approximate: 1 } }),
+      ).toBe(false);
+      expect(
+        isReportResponse({ ...reportResponse(), search_cost: { ...complete, trial_count: 2.5 } }),
+      ).toBe(false);
+      expect(
+        isReportResponse(
+          { ...reportResponse(), search_cost: { ...complete, deflated_confidence: Infinity } },
+        ),
+      ).toBe(false);
+    });
+
+    it("accepts null independently for every nested field", () => {
+      for (const field of Object.keys(complete)) {
+        expect(
+          isReportResponse(
+            { ...reportResponse(), search_cost: { ...complete, [field]: null } },
+          ),
+        ).toBe(true);
+      }
+    });
   });
 
   it("rejects a campaign body missing any single required field", () => {
@@ -140,7 +198,7 @@ describe("response contract guards", () => {
 
   // `phase-8-round2` R2-F1: the optimization block joined the contract, so
   // the guard has to treat it exactly like the four blocks that preceded
-  // it — populated is fine, `null` is fine, ABSENT is a violation.
+  // it â€” populated is fine, `null` is fine, ABSENT is a violation.
   describe("optimization_result (the fifth evidence block)", () => {
     it("accepts a contract-complete body carrying a populated block", () => {
       expect(

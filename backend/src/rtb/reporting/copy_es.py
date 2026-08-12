@@ -503,6 +503,16 @@ COPY: dict[str, object] = {
     ),
     "index_col_stage": "Etapa",
     "index_col_variant": "Variante",
+    "index_col_search_cost": "Costo de b\u00fasqueda",
+    # {n}
+    "index_search_trials": "{n} intentos.",
+    # {undeflated} {deflated}
+    "index_search_confidence_pair": (
+        "Confianza sin ajustar {undeflated}%; ajustada por b\u00fasqueda {deflated}%."
+    ),
+    "index_search_approximation": (
+        "Aproximaci\u00f3n basada en intentos comparables; no es una garant\u00eda."
+    ),
     # Las dos fases de una idea. Existen como etiqueta porque los dos
     # directorios se llaman casi igual -- difieren en una sola `c` -- y
     # sin esto el índice los mostraba como si fueran lo mismo dos veces.

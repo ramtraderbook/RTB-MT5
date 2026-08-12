@@ -80,6 +80,7 @@ from rtb.reports_root import (
     parse_report_stem,
     read_report_metrics,
     read_report_provenance,
+    read_report_search_cost,
     split_stage,
 )
 
@@ -181,6 +182,7 @@ def list_reports(settings: object = Depends(get_settings)) -> list[ReportRespons
                     # multi-file edit that failed SILENTLY -- a forgotten
                     # file just stopped carrying the value.
                     kind=kind,
+                    search_cost=read_report_search_cost(report),
                     **{field: metrics.get(field) for field in METRIC_FIELDS},
                 )
             )

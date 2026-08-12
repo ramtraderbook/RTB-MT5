@@ -116,6 +116,30 @@ export interface CandidateDetailResponse extends CandidateResponse {
   optimization_result: OptimizationResultResponse | null;
 }
 
+export type ReportSearchCostVerdict =
+  | "unmeasurable"
+  | "uncharged"
+  | "impossible_count"
+  | "clears"
+  | "below";
+
+/** Search breadth and confidence stamped when this individual report was
+ * written. Every field is nullable because legacy and partially corrupt
+ * sidecars remain listable; consumers must not infer missing evidence. */
+export interface ReportSearchCostResponse {
+  verdict: ReportSearchCostVerdict | null;
+  trade_count: number | null;
+  trial_count: number | null;
+  sharpe_per_trade: number | null;
+  undeflated_confidence: number | null;
+  selection_bar: number | null;
+  deflated_confidence: number | null;
+  approximate: boolean | null;
+  measurable: boolean | null;
+  charged: boolean | null;
+  confident: boolean | null;
+}
+
 /** One generated operator report, as `GET /reports` lists it.
  *
  * Mirrors `rtb.api.models.ReportResponse`. `stage` is the FULL recorded
@@ -143,6 +167,7 @@ export interface ReportResponse {
   max_drawdown_percent: number | null;
   max_stagnation_days: number | null;
   trade_count: number | null;
+  search_cost: ReportSearchCostResponse | null;
 }
 
 /** What the NEXT research MCP server start will bind to.

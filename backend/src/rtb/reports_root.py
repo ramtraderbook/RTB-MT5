@@ -37,6 +37,9 @@ from pathlib import Path
 __all__ = [
     "METRICS_SUFFIX",
     "METRIC_FIELDS",
+    "SEARCH_COST_FIELDS",
+    "SEARCH_COST_KEY",
+    "SEARCH_COST_VERDICTS",
     "PHASE_CANDIDATE",
     "PHASE_DESIGN",
     "PIPELINE_STAGES",
@@ -53,6 +56,7 @@ __all__ = [
     "parse_report_stem",
     "read_report_metrics",
     "read_report_provenance",
+    "read_report_search_cost",
     "split_stage",
 ]
 """Completed rather than extended. Both scanners already imported
@@ -188,6 +192,34 @@ field then threw all three away and rendered the row as having no
 sidecar at all. The narrower signal contradicted this module's own
 one-field-at-a-time rule at the layer above it.
 """
+
+SEARCH_COST_KEY = "search_cost"
+SEARCH_COST_FIELDS = (
+    "verdict",
+    "trade_count",
+    "trial_count",
+    "sharpe_per_trade",
+    "undeflated_confidence",
+    "selection_bar",
+    "deflated_confidence",
+    "approximate",
+    "measurable",
+    "charged",
+    "confident",
+)
+SEARCH_COST_VERDICTS = frozenset(
+    {"unmeasurable", "uncharged", "impossible_count", "clears", "below"}
+)
+_SEARCH_COST_COUNTS = frozenset({"trade_count", "trial_count"})
+_SEARCH_COST_NUMBERS = frozenset(
+    {
+        "sharpe_per_trade",
+        "undeflated_confidence",
+        "selection_bar",
+        "deflated_confidence",
+    }
+)
+_SEARCH_COST_FLAGS = frozenset({"approximate", "measurable", "charged", "confident"})
 
 
 PIPELINE_STAGES = frozenset(
@@ -512,6 +544,62 @@ def read_report_metrics(report_path: Path) -> dict[str, float | int] | None:
             continue
         metrics[field] = value
     return metrics
+
+
+def read_report_search_cost(report_path: Path) -> dict[str, object] | None:
+    """Read the additive search-cost object without risking the listing.
+
+    The outer sidecar and nested value must both be mappings.  Fields are
+    admitted independently: exact booleans only, allowed verdict strings,
+    integer counts, and finite numeric measurements.  A malformed sibling
+    therefore cannot hide evidence that was still readable.
+
+    Deflated confidence is a paired claim.  It survives only with a positive
+    trial count, an undeflated confidence, and the explicit approximation
+    caveat.  Inconsistent affirmative status flags are suppressed with it.
+    """
+    try:
+        raw = metrics_path_for(report_path).read_text(encoding="utf-8")
+        payload = json.loads(raw)
+    except (OSError, TypeError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    nested = payload.get(SEARCH_COST_KEY)
+    if not isinstance(nested, dict):
+        return None
+
+    result: dict[str, object] = {}
+    verdict = nested.get("verdict")
+    if isinstance(verdict, str) and verdict in SEARCH_COST_VERDICTS:
+        result["verdict"] = verdict
+    for field in _SEARCH_COST_COUNTS:
+        value = nested.get(field)
+        if isinstance(value, int) and not isinstance(value, bool):
+            result[field] = value
+    for field in _SEARCH_COST_NUMBERS:
+        value = nested.get(field)
+        if isinstance(value, int | float) and not isinstance(value, bool):
+            if math.isfinite(value):
+                result[field] = float(value)
+    for field in _SEARCH_COST_FLAGS:
+        value = nested.get(field)
+        if type(value) is bool:
+            result[field] = value
+
+    paired = (
+        isinstance(result.get("trial_count"), int)
+        and result["trial_count"] > 0  # type: ignore[operator]
+        and "undeflated_confidence" in result
+        and result.get("approximate") is True
+    )
+    if not paired:
+        result.pop("deflated_confidence", None)
+        if result.get("charged") is True:
+            result.pop("charged")
+        if result.get("confident") is True:
+            result.pop("confident")
+    return result
 
 
 def parse_report_stem(stem: str) -> tuple[str | None, str | None]:

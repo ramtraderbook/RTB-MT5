@@ -49,6 +49,7 @@ from rtb.reports_root import (
     PROVENANCE_EXPLORATORY,
     PROVENANCE_KEY,
     PROVENANCE_PIPELINE,
+    SEARCH_COST_KEY,
     classify_report,
     metrics_path_for,
     read_report_metrics,
@@ -392,7 +393,7 @@ class TestTheWriterEmitsWhatItMeasured:
         payload = json.loads(
             metrics_path_for(outcome.page_path).read_text(encoding="utf-8")
         )
-        assert set(payload) == set(METRIC_FIELDS) | {PROVENANCE_KEY}
+        assert set(payload) == set(METRIC_FIELDS) | {PROVENANCE_KEY, SEARCH_COST_KEY}
 
     def test_a_grid_emission_writes_the_selected_points_metrics(
         self, tmp_path: Path

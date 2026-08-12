@@ -343,6 +343,7 @@
     }
 
     var withMetrics = reports.some(hasMetrics);
+    var withSearchCost = reports.some(hasIndexedSearchCost);
 
     /* THE VARIANT COLUMN EARNS ITS PLACE PER BLOCK. A pipeline block has
      * one report per stage and nothing varied, so the column would be a
@@ -376,6 +377,9 @@
         });
       });
     }
+    if (withSearchCost) {
+      columns.push({ label: F.label("index_col_search_cost"), left: true });
+    }
     columns.push({ label: F.label("index_col_size") });
     columns.push({ label: F.label("index_col_open"), left: true });
 
@@ -396,6 +400,9 @@
           METRIC_COLUMNS.forEach(function (column) {
             cells.push({ text: F.nf(report[column.field], column.digits) });
           });
+        }
+        if (withSearchCost) {
+          cells.push({ text: indexedSearchCostText(report), className: "l" });
         }
         cells.push({
           text: F.nf(report.size_bytes / 1024, 0) + " " + F.label("index_size_unit")
@@ -467,5 +474,44 @@
       var value = report[column.field];
       return value !== null && value !== undefined;
     });
+  }
+
+  /* Search-cost confidence is a PAIRED claim. A deflated value without
+   * its undeflated baseline, positive trial count, and explicit
+   * approximation flag is not rendered. Trial count remains useful on
+   * its own and is kept separate from the profit-factor sweep summary. */
+  function hasIndexedSearchCost(report) {
+    var cost = report.search_cost;
+    return Boolean(cost) && (
+      Number.isInteger(cost.trial_count) || hasConfidencePair(cost)
+    );
+  }
+
+  function hasConfidencePair(cost) {
+    return Boolean(cost) &&
+      Number.isInteger(cost.trial_count) && cost.trial_count > 0 &&
+      typeof cost.undeflated_confidence === "number" &&
+      isFinite(cost.undeflated_confidence) &&
+      typeof cost.deflated_confidence === "number" &&
+      isFinite(cost.deflated_confidence) &&
+      cost.approximate === true;
+  }
+
+  function indexedSearchCostText(report) {
+    var cost = report.search_cost;
+    if (!cost) return F.DASH;
+    var parts = [];
+    if (Number.isInteger(cost.trial_count)) {
+      parts.push(F.label("index_search_trials").replace("{n}", String(cost.trial_count)));
+    }
+    if (hasConfidencePair(cost)) {
+      parts.push(
+        F.label("index_search_confidence_pair")
+          .replace("{undeflated}", F.nf(cost.undeflated_confidence * 100, 1))
+          .replace("{deflated}", F.nf(cost.deflated_confidence * 100, 1))
+      );
+      parts.push(F.label("index_search_approximation"));
+    }
+    return parts.length ? parts.join(" ") : F.DASH;
   }
 })();

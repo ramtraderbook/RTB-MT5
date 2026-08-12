@@ -12,6 +12,7 @@ __all__ = [
     "ArtifactMissingError",
     "CandidateStagingError",
     "IdentityMismatchError",
+    "HandoffConflictError",
     "InputBindingError",
     "MagicNumberAllocationExhaustedError",
     "OrchestratorError",
@@ -22,6 +23,10 @@ __all__ = [
 
 class OrchestratorError(Exception):
     """Base class for every typed error raised by `rtb.orchestrator`."""
+
+
+class HandoffConflictError(OrchestratorError):
+    """Another process owns the autonomous handoff for this design."""
 
 
 class UnsupportedEntryStateError(OrchestratorError):

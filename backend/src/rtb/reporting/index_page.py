@@ -34,6 +34,7 @@ from rtb.reporting.document import embed_json, escape_html, inject_assets
 from rtb.reports_root import (
     METRIC_FIELDS,
     PROVENANCE_EXPLORATORY,
+    SEARCH_COST_FIELDS,
     describe_slug,
     split_stage,
 )
@@ -81,6 +82,7 @@ class ReportEntry:
     size_bytes: int
     url: str
     metrics: Mapping[str, float | int] | None = None
+    search_cost: Mapping[str, object] | None = None
 
     kind: str = PROVENANCE_EXPLORATORY
     """`pipeline` or `exploratory` -- see `rtb.reports_root.classify_report`.
@@ -146,6 +148,11 @@ def _row(entry: ReportEntry) -> dict[str, object]:
     # carrying it and the column would render empty. The reader, this
     # payload and `ReportResponse` now all trace to one tuple.
     row.update({field: metrics.get(field) for field in METRIC_FIELDS})
+    row["search_cost"] = (
+        {field: entry.search_cost.get(field) for field in SEARCH_COST_FIELDS}
+        if entry.search_cost is not None
+        else None
+    )
     return row
 
 

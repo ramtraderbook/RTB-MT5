@@ -128,6 +128,7 @@ export function reportResponse(overrides: Partial<ReportResponse> = {}): ReportR
     max_drawdown_percent: 1.9,
     max_stagnation_days: 1474.3,
     trade_count: 841,
+    search_cost: null,
     ...overrides,
   };
 }

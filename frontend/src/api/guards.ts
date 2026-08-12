@@ -57,6 +57,9 @@ export function isJsonObject(value: unknown): value is Record<string, unknown> {
 type FieldCheck = (value: unknown) => boolean;
 
 const num: FieldCheck = (value) => typeof value === "number";
+const finiteNum: FieldCheck = (value) => typeof value === "number" && Number.isFinite(value);
+const integer: FieldCheck = (value) => typeof value === "number" && Number.isInteger(value);
+const bool: FieldCheck = (value) => typeof value === "boolean";
 const str: FieldCheck = (value) => typeof value === "string";
 /** `Record<string, unknown>` / `dict[str, Any]` — object-ness only.
  * (No `boolean` or `unknown[]` check exists here because no TOP-LEVEL
@@ -150,6 +153,31 @@ const AUDIT_RESULT_FIELDS: FieldSpec = {
   recorded_at_utc: str,
 };
 
+const SEARCH_COST_VERDICTS = new Set([
+  "unmeasurable",
+  "uncharged",
+  "impossible_count",
+  "clears",
+  "below",
+]);
+
+const REPORT_SEARCH_COST_FIELDS: FieldSpec = {
+  verdict: nullable((value) => typeof value === "string" && SEARCH_COST_VERDICTS.has(value)),
+  trade_count: nullable(integer),
+  trial_count: nullable(integer),
+  sharpe_per_trade: nullable(finiteNum),
+  undeflated_confidence: nullable(finiteNum),
+  selection_bar: nullable(finiteNum),
+  deflated_confidence: nullable(finiteNum),
+  approximate: nullable(bool),
+  measurable: nullable(bool),
+  charged: nullable(bool),
+  confident: nullable(bool),
+};
+
+const reportSearchCost: FieldCheck = (value) =>
+  matchesSpec(value, REPORT_SEARCH_COST_FIELDS);
+
 export function isCampaignResponse(value: unknown): value is CampaignResponse {
   return matchesSpec(value, CAMPAIGN_FIELDS);
 }
@@ -187,6 +215,7 @@ const REPORT_FIELDS: FieldSpec = {
   max_drawdown_percent: nullable(num),
   max_stagnation_days: nullable(num),
   trade_count: nullable(num),
+  search_cost: nullable(reportSearchCost),
 };
 
 export function isReportResponse(value: unknown): value is ReportResponse {

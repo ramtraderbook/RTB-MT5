@@ -33,11 +33,13 @@ typed error hierarchy (`OrchestratorError`, `UnsupportedEntryStateError`,
 
 from __future__ import annotations
 
+from rtb.orchestrator.autonomous import run_autonomous_design_pipeline
 from rtb.orchestrator.driver import (
     run_candidate_pipeline,
     verify_robustness_config_usable,
 )
 from rtb.orchestrator.errors import (
+    HandoffConflictError,
     InputBindingError,
     OrchestratorError,
     UnsupportedEntryStateError,
@@ -46,7 +48,12 @@ from rtb.orchestrator.errors import (
 from rtb.orchestrator.models import (
     NONRETRYABLE_INCONCLUSIVE,
     RETRYABLE,
+    AutonomousDeps,
+    AutonomousOutcome,
+    AutonomousOutcomeKind,
+    AutonomousRequest,
     CandidateArtifacts,
+    CandidateDriveInput,
     OutcomeKind,
     PipelineConfigs,
     PipelineOutcome,
@@ -59,6 +66,12 @@ __all__ = [
     "NONRETRYABLE_INCONCLUSIVE",
     "RETRYABLE",
     "CandidateArtifacts",
+    "AutonomousDeps",
+    "AutonomousOutcome",
+    "AutonomousOutcomeKind",
+    "AutonomousRequest",
+    "CandidateDriveInput",
+    "HandoffConflictError",
     "InputBindingError",
     "OrchestratorError",
     "OutcomeKind",
@@ -70,5 +83,6 @@ __all__ = [
     "UnusableRobustnessConfigError",
     "default_oos_criterion",
     "run_candidate_pipeline",
+    "run_autonomous_design_pipeline",
     "verify_robustness_config_usable",
 ]
