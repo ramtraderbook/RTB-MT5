@@ -11,30 +11,22 @@ cannot be silently vacated or a live campaign wrongly rejected.
 
 ## Requirements
 
-### Requirement: Four Fields Are Derived, Two Are Echoed
+### Requirement: Six Fields Are Derived Authoritatively
 
-The computation MUST derive `candidate_count`, `parameter_count`,
-`optimization_passes`, and `elapsed_runtime_seconds` from persisted
-database state and the injected clock. It MUST echo `generation` and
-`complexity_score` exactly as declared by the caller, without recomputing
-or adjusting them, because no formula for either exists in the codebase
-(`rtb.campaign.limits` documents the `complexity_score` formula as
-deferred; nothing computes `generation`). A future change MUST NOT alter
-this split without an explicit spec amendment.
+The computation MUST derive all six usage fields deterministically from persisted campaign/design evidence and the clock. Caller values MUST NOT alter enforcement.
+(Previously: Generation and complexity were echoed.)
 
-#### Scenario: Echoed fields pass through unchanged
+#### Scenario: Caller cannot lower limits
 
-- GIVEN a caller declares `generation=3` and `complexity_score=12.5`
-- WHEN usage is computed for a mint
-- THEN `usage.generation == 3` and `usage.complexity_score == 12.5`, unmodified
-
-#### Scenario: Derived fields are never caller-supplied
-
-- GIVEN a caller-declared `generation`/`complexity_score` pair
+- GIVEN understated caller values
 - WHEN usage is computed
-- THEN `candidate_count`, `parameter_count`, `optimization_passes`, and
-  `elapsed_runtime_seconds` come only from the database and the injected
-  clock, never from a caller-supplied argument for those four fields
+- THEN enforcement receives code-owned values
+
+#### Scenario: Repeated computation is deterministic
+
+- GIVEN unchanged evidence and clock
+- WHEN computation repeats
+- THEN generation and complexity are identical
 
 ### Requirement: `candidate_count` Includes the Pending Candidate
 
@@ -156,15 +148,3 @@ is already `True` at entry.
 - GIVEN usage has just been computed
 - WHEN `enforce_campaign_limits` runs immediately afterward on the same connection
 - THEN `conn.in_transaction` is `False` and `enforce_campaign_limits` does not raise `RuntimeError`
-
-### Requirement: No Scoring Formula Is Introduced For `complexity_score`
-
-This capability MUST NOT introduce any formula, heuristic, or derivation
-for `complexity_score`. That value remains a caller declaration, echoed
-unchanged (see "Four Fields Are Derived, Two Are Echoed").
-
-#### Scenario: complexity_score is never computed from design or database state
-
-- GIVEN a caller-declared `complexity_score`
-- WHEN usage is computed
-- THEN the returned `complexity_score` is byte-identical to the caller-declared value, and no design attribute or database row was consulted to produce it

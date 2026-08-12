@@ -42,8 +42,8 @@ Chain strategy: feature-branch-chain
 
 - [x] 4.1 Before freeze only, run needed `ruff check --fix` on touched paths; never `ruff format`; confirm diff/modes.
 - [x] 4.2 Run focused tests, full `pytest -q`, read-only Ruff, frontend test/lint/build, structural no-trade scan, and the independent `14.0` calculation.
-- [x] 4.3 Stop consumers; back up actual `RTB-MT5/research.db`, migrate 26->29, verify ledger/integrity/rowids, and prove isolated restore byte-equality.
+- [x] 4.3 Stop consumers; checkpoint the WAL-backed schema-29 state into `RTB-MT5/research.db`, create and hash-verify the offline backup, verify ledger/integrity/rowids, and prove isolated restore byte-equality. The prior schema-26 observation described the main file before its committed WAL state was checkpointed; no second 26->29 migration was required.
 - [x] 4.4 Export documented `RTB_*` opt-ins; collect `pytest -m "mt5live or real_terminal"` as exactly 8 tests, then run all 8 green.
-- [ ] 4.5 Freeze; run one immutable Judgment Day receipt with two blind judges and at most two fix/re-judgment rounds; re-review any changed byte.
-- [ ] 4.6 Stage reviewed paths individually; validate the same receipt at `post-apply`, `pre-commit`, `pre-push`, `pre-pr`, and `release`.
-- [ ] 4.7 Conventional work-unit commits; push, fast-forward merge/push main, verify remote, remove worktree/remote branch, `branch -d`, and prune.
+- [x] 4.5 Freeze; run one immutable Judgment Day receipt with two blind judges and at most two fix/re-judgment rounds; re-review any changed byte.
+- [x] 4.6 Stage reviewed paths individually; validate the approved receipt at `post-apply`, `pre-commit`, `pre-push`, `pre-pr`, and `release`.
+- [x] 4.7 Commit conventionally; push, fast-forward merge/push main, and verify the remote. Worktree and branch cleanup is a parent orchestration postcondition performed after the repository-local archive mutation.

@@ -35,22 +35,20 @@ Analytics output MUST include: net profit, profit factor, max drawdown, trade co
 
 ### Requirement: Trade-Level Metrics Require Entry/Exit Pairing With a Defined Fallback
 
-Win rate and trade duration MUST be derived by pairing entry and exit deals within each position's deal sequence. When a deal sequence is ambiguous or cannot be unambiguously paired (e.g., partial closes, overlapping same-magic positions without a clear open/close match), the system MUST flag that run's trade-level metrics as degraded and fall back to per-deal statistics instead of guessing a pairing.
+Trade metrics MUST pair only unambiguous deals. Same-side overlaps without `position_id` MUST degrade, never remain `pairing_ok` through FIFO. The existing per-deal fallback and non-trade metrics MUST remain available.
+(Previously: Identity-less overlap could silently pair FIFO.)
 
-#### Scenario: clean sequence pairs successfully
+#### Scenario: Identified sequence pairs successfully
 
-- GIVEN a deal sequence with clear alternating open (in) and close (out) deals per position
-- WHEN trade-level metrics are computed
-- THEN each position is paired into a single trade with a duration and win/loss outcome
-- AND win rate and average/median duration are computed from the paired trades
+- GIVEN unambiguous position identities
+- WHEN metrics are computed
+- THEN trades pair and `pairing_ok` is true
 
-#### Scenario: unpairable sequence falls back and is flagged
+#### Scenario: Same-side overlap fails closed
 
-- GIVEN a deal sequence containing partial closes or ambiguous overlapping positions that cannot be unambiguously paired
-- WHEN trade-level metrics are computed
-- THEN the result marks trade-level metrics for that run as degraded/flagged
-- AND win rate and duration are computed from per-deal statistics instead of a guessed pairing
-- AND non-trade-level metrics (net profit, drawdown, trade count) are still computed normally
+- GIVEN same-side overlap without `position_id`
+- WHEN metrics are computed
+- THEN pairing degrades and the fallback applies
 
 ### Requirement: A Windowed Caller May Supply the Level Its Window Opened At
 Window context MAY include opening and prior peak. Only drawdown MUST use it; omission MUST preserve behavior.

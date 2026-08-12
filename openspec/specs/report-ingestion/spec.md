@@ -60,20 +60,20 @@ The system MUST compute a run identity from `strategy_id + magic_number + hash(p
 
 ### Requirement: Per-Deal Granularity Is Fully Preserved
 
-Ingestion MUST retain every field present in the parsed `TesterDeal` records (time, symbol, type, direction, volume, price, order_id, commission, swap, profit, balance, comment) without loss or aggregation, so stored deals round-trip against the parsed input.
+Ingestion MUST retain every deal field and clock provenance. A timestamp without a verified offset MUST remain broker/server-naive with unknown timezone; it MUST NOT be labeled or converted as UTC.
+(Previously: Timestamps lacked provenance.)
 
-#### Scenario: round-trip parity
+#### Scenario: Unknown tester timezone remains unknown
 
-- GIVEN a parsed `BacktestReport` with N deals carrying full field data
-- WHEN the report is ingested and then the stored deals are read back for that run
-- THEN the read-back deal count equals N
-- AND each stored deal's fields match the corresponding parsed `TesterDeal` field-for-field
+- GIVEN a tester timestamp without an offset
+- WHEN it round-trips
+- THEN its value is unchanged and timezone explicitly unknown
 
-#### Scenario: deals are bound to the caller-supplied strategy/magic linkage
+#### Scenario: Strategy linkage is preserved
 
-- GIVEN a parsed `BacktestReport` whose deals carry no magic number
-- WHEN the caller ingests the report under strategy_id S and magic_number M
-- THEN every stored deal for that run is associated with strategy_id S and magic_number M
+- GIVEN deals without magic
+- WHEN ingested under strategy S and magic M
+- THEN every deal remains linked to S and M
 
 ### Requirement: Execution Provenance Is Atomic
 Ingestion MUST atomically bind context and stage; conflicts MUST fail closed.
