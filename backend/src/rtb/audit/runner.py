@@ -193,7 +193,7 @@ def _exclude_cash_flow_deals(deals: list[Deal], *, starting_balance: float) -> l
     FIX-9 (bugfix, `jd-fix-round-4`): the caller now computes
     `starting_balance` by POSITION in the full ordered reconstruction
     (the absolute balance of the deal immediately preceding the first
-    in-window TRADING deal), not by a `time_utc < window_start`
+    in-window TRADING deal), not by a `time_value < window_start`
     timestamp filter -- see `run_audit()`'s own inline comment. A
     `window_start_utc` at or before the account's anchor-deposit
     timestamp satisfies no deal under the old timestamp predicate,
@@ -551,7 +551,7 @@ def run_audit(
     window_deals = [
         d
         for d in adapted
-        if window_start_instant <= _parse_canonical_utc(d.time_utc) <= window_end_instant
+        if window_start_instant <= _parse_canonical_utc(d.time_value) <= window_end_instant
     ]
     if not window_deals:
         return _persist(
@@ -578,7 +578,7 @@ def run_audit(
     # (all deal types); `deals_sha256`/`current` reflect only the
     # analytics input actually used.
     # FIX-9 (bugfix, `jd-fix-round-4`): seed by POSITION in the full
-    # ordered `adapted` sequence, never by a `time_utc < window_start`
+    # ordered `adapted` sequence, never by a `time_value < window_start`
     # filter. A `window_start_utc` at or before the timestamp of the
     # account's very first reconstructed deal (the mandatory anchor
     # deposit -- `adapter.adapt_live_deals()` guarantees `adapted[0]` is
@@ -595,7 +595,7 @@ def run_audit(
             i
             for i, d in enumerate(adapted)
             if d.type != "balance"
-            and window_start_instant <= _parse_canonical_utc(d.time_utc) <= window_end_instant
+            and window_start_instant <= _parse_canonical_utc(d.time_value) <= window_end_instant
         ),
         None,
     )

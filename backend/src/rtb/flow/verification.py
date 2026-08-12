@@ -96,6 +96,7 @@ from rtb.flow.semantics import (
     example_exit_evidence_counts,
     example_match_counts,
     reaches_the_evidence_floor,
+    unobserved_declared_exit_ids,
     verified_example_match_counts,
 )
 from rtb.flow.staticcheck import run_static_checks
@@ -853,10 +854,10 @@ def freeze_and_mint(
     design_id: str,
     campaign_id: str,
     candidate_id: str,
-    generation: int,
-    complexity_score: float,
     now_utc: str,
     usage_fn: Callable[[Campaign, StrategyDesign, CampaignUsageInputs], CampaignUsage],
+    generation: int | None = None,
+    complexity_score: float | None = None,
 ) -> dict[str, object]:
     """THE closing gate -- re-validates the design's currently-authored
     source AUTHORITATIVELY (never trusting a prior `verify_static`/
@@ -1042,6 +1043,23 @@ def freeze_and_mint(
     # additionally refuses to mint on it, because minting is the one
     # place "verified" is claimed as fact rather than reported as
     # advisory triage.
+    unobserved_exits = unobserved_declared_exit_ids(evaluation)
+    if unobserved_exits:
+        return {
+            "status": "rejected",
+            "stage": "semantic",
+            "outcome": evaluation.outcome.value,
+            "example_verdicts": {
+                example_id: verdict.value
+                for example_id, verdict in evaluation.example_verdicts.items()
+            },
+            "structural_violations": list(evaluation.structural_violations),
+            "example_match_counts": example_match_counts(evaluation),
+            "example_exit_evidence_counts": example_exit_evidence_counts(evaluation),
+            "unobserved_exit_example_ids": list(unobserved_exits),
+            "message": "every declared expected_exit claim must be observed before mint",
+        }
+
     if evaluation.outcome in (
         SemanticOutcome.REFUTED,
         SemanticOutcome.INCONCLUSIVE,
@@ -1133,7 +1151,10 @@ def freeze_and_mint(
         campaign,
         design,
         CampaignUsageInputs(
-            generation=generation, complexity_score=complexity_score, now_utc=now_utc
+            now_utc=now_utc,
+            design_row_id=record.id,
+            generation=generation,
+            complexity_score=complexity_score,
         ),
     )
 
@@ -1164,8 +1185,8 @@ def freeze_and_mint(
         design=design,
         design_id=design_id,
         candidate_id=candidate_id,
-        generation=generation,
-        complexity_score=complexity_score,
+        generation=usage.generation,
+        complexity_score=usage.complexity_score,
         code_sha256=code_sha256,
         usage=usage,
         now_utc=now_utc,

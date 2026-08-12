@@ -2470,14 +2470,8 @@ def _exit_unobserved_alongside_verified_entry_diagnostic_log() -> str:
     )
 
 
-class TestMintDespiteAnUnobservedExitExpectation:
-    """Bounded fix round, item 9 -- DISCLOSED, not fixed: a design
-    declaring an `expected_exit` acceptance example can still MINT with
-    that expectation NEVER observed, as long as some OTHER example on the
-    same design clears the evidence floor on its own. Mirrors the
-    pre-existing, already-accepted `NOT_OBSERVED` precedent exactly, and
-    matches this change's own spec -- see `freeze_and_mint`'s own
-    docstring for the full rationale this test pins."""
+class TestMintBlocksAnUnobservedExitExpectation:
+    """Every declared exit claim is mandatory evidence at the closing gate."""
 
     def test_design_mints_while_its_only_exit_example_stays_exit_unobserved(
         self, conn: sqlite3.Connection, tmp_path: Path
@@ -2512,7 +2506,8 @@ class TestMintDespiteAnUnobservedExitExpectation:
             usage_fn=_usage_fn,
         )
 
-        assert result["status"] == "minted"
+        assert result["status"] == "rejected"
+        assert result["unobserved_exit_example_ids"] == ["ex-exit"]
         assert result["example_match_counts"] == {"ex-entry": 2, "ex-exit": 1}
         assert result["example_exit_evidence_counts"] == {"ex-exit": 0}
 

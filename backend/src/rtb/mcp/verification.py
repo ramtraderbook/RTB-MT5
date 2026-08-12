@@ -399,8 +399,6 @@ def _make_freeze_and_mint_handler(ctx: VerificationContext) -> _VerificationTool
                     "design_id",
                     "campaign_id",
                     "candidate_id",
-                    "generation",
-                    "complexity_score",
                 ),
             )
             # SHAPE of the id being MINTED, before anything runs. Only
@@ -450,10 +448,12 @@ def _make_freeze_and_mint_handler(ctx: VerificationContext) -> _VerificationTool
                 design_id=arguments["design_id"],
                 campaign_id=arguments["campaign_id"],
                 candidate_id=arguments["candidate_id"],
-                generation=arguments["generation"],
-                complexity_score=arguments["complexity_score"],
                 now_utc=ctx.now_fn(),
                 usage_fn=ctx.usage_fn,
+                # Accepted as compatibility extras but never declared in the
+                # tool schema and ignored by the production usage function.
+                generation=arguments.get("generation"),
+                complexity_score=arguments.get("complexity_score"),
             )
         except KeyError as exc:
             return _missing_argument_result(exc)
@@ -571,10 +571,8 @@ _FREEZE_AND_MINT_TOOL = types.Tool(
                 ),
             },
             "candidate_id": {"type": "string"},
-            "generation": {"type": "integer"},
-            "complexity_score": {"type": "number"},
         },
-        "required": ["design_id", "campaign_id", "candidate_id", "generation", "complexity_score"],
+        "required": ["design_id", "campaign_id", "candidate_id"],
     },
 )
 

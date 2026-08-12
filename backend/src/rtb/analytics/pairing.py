@@ -73,7 +73,7 @@ class _OpenLeg:
 
     deal_ticket: int
     side: str
-    time_utc: str
+    time_value: str
     price: float
     total_volume: float
     remaining_volume: float
@@ -81,9 +81,9 @@ class _OpenLeg:
     swap: float
 
 
-def _duration_seconds(entry_time_utc: str, exit_time_utc: str) -> float:
-    entry = datetime.fromisoformat(entry_time_utc)
-    exit_ = datetime.fromisoformat(exit_time_utc)
+def _duration_seconds(entry_time_value: str, exit_time_value: str) -> float:
+    entry = datetime.fromisoformat(entry_time_value)
+    exit_ = datetime.fromisoformat(exit_time_value)
     return (exit_ - entry).total_seconds()
 
 
@@ -102,7 +102,7 @@ def _closing_side(deal_type: str) -> str | None:
 
 def pair_deals(deals: Sequence[Deal]) -> PairingResult:
     """FIFO-pair `deals` into `Trade` slices, per `(symbol, side)`, in
-    `seq` order (never `time_utc` alone -- design decision "ordered by
+    `seq` order (never the timestamp value alone -- design decision "ordered by
     seq").
 
     Side-aware (Judgment Day forensic R1 fix, change
@@ -149,6 +149,7 @@ def pair_deals(deals: Sequence[Deal]) -> PairingResult:
     # was -- so this narrows the KNOWN LIMITATION documented below
     # exactly where the data allows and nowhere else.
     open_queues: dict[tuple[str, str, int | None], list[_OpenLeg]] = {}
+    ambiguous_keys: set[tuple[str, str, int | None]] = set()
     trades: list[Trade] = []
     ambiguous_deal_count = 0
     pairing_ok = True
@@ -180,11 +181,22 @@ def pair_deals(deals: Sequence[Deal]) -> PairingResult:
                 pairing_ok = False
                 ambiguous_deal_count += 1
                 continue
-            open_queues.setdefault((deal.symbol, side, deal.position_id), []).append(
+            key = (deal.symbol, side, deal.position_id)
+            queue = open_queues.setdefault(key, [])
+            if deal.position_id is None and any(
+                leg.remaining_volume > _VOLUME_TOLERANCE for leg in queue
+            ):
+                # With no position identity a later close may target either
+                # leg. Mark this queue until every potentially misattributed
+                # leg is consumed; no Trade from that interval may escape.
+                pairing_ok = False
+                ambiguous_deal_count += 1
+                ambiguous_keys.add(key)
+            queue.append(
                 _OpenLeg(
                     deal_ticket=deal.deal_ticket,
                     side=side,
-                    time_utc=deal.time_utc,
+                    time_value=deal.time_value,
                     price=deal.price,
                     total_volume=deal.volume,
                     remaining_volume=deal.volume,
@@ -208,7 +220,8 @@ def pair_deals(deals: Sequence[Deal]) -> PairingResult:
             ambiguous_deal_count += 1
             continue
 
-        queue = open_queues.get((deal.symbol, required_side, deal.position_id))
+        key = (deal.symbol, required_side, deal.position_id)
+        queue = open_queues.get(key)
         _drop_dust_legs(queue)
         if not queue:
             # A closing deal with no matching-side open entry to consume.
@@ -235,14 +248,14 @@ def pair_deals(deals: Sequence[Deal]) -> PairingResult:
             if matched <= _VOLUME_TOLERANCE:
                 break
 
-            duration = _duration_seconds(leg.time_utc, deal.time_utc)
+            duration = _duration_seconds(leg.time_value, deal.time_value)
             if duration < 0:
                 # Corrupt/out-of-order timestamps: exit before entry --
                 # never emit a nonsensical negative-duration Trade.
                 # Still consume the matched volume so the loop makes
                 # progress (never an infinite loop over the same leg).
                 deal_ambiguous = True
-            else:
+            elif key not in ambiguous_keys:
                 entry_fraction = matched / leg.total_volume
                 exit_fraction = matched / deal.volume
                 trades.append(
@@ -251,8 +264,8 @@ def pair_deals(deals: Sequence[Deal]) -> PairingResult:
                         side=leg.side,
                         entry_deal_ticket=leg.deal_ticket,
                         exit_deal_ticket=deal.deal_ticket,
-                        entry_time=leg.time_utc,
-                        exit_time=deal.time_utc,
+                        entry_time=leg.time_value,
+                        exit_time=deal.time_value,
                         volume=matched,
                         entry_price=leg.price,
                         exit_price=deal.price,
@@ -277,6 +290,8 @@ def pair_deals(deals: Sequence[Deal]) -> PairingResult:
         if deal_ambiguous:
             pairing_ok = False
             ambiguous_deal_count += 1
+        if not queue:
+            ambiguous_keys.discard(key)
 
     return PairingResult(
         trades=tuple(trades), pairing_ok=pairing_ok, ambiguous_deal_count=ambiguous_deal_count

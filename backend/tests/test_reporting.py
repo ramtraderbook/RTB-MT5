@@ -1205,9 +1205,10 @@ class TestHedgingOverlapIsDetected:
         analysis = analyze_backtest_report(_report(deals, trades=2, net=10.0), IDENTITY)
         assert analysis.integrity.concurrent_same_side_closes == 1
         assert analysis.integrity.has_findings is True
-        # It is NOT the same finding as a degraded pairing: these deals
-        # paired successfully.
-        assert analysis.integrity.pairing_ok is True
+        # Without position identity the FIFO slices are available only as
+        # fallback detail; overlapping same-side attribution is not trusted.
+        assert analysis.integrity.pairing_ok is False
+        assert analysis.trades == ()
         block = format_measurement(analysis)
         assert "[!]" in block
         block.encode("cp1252")
@@ -1435,8 +1436,9 @@ class TestThePageAndTheTerminalAgree:
         # only thing standing between it and the clean panel.
         assert not integrity.orphans
         assert not integrity.rejected_orders
-        assert integrity.pairing_ok is True
+        assert integrity.pairing_ok is False
         assert integrity.concurrent_same_side_closes == 1
+        assert analysis.trades == ()
         assert integrity.has_findings is True
         assert "[!]" in format_measurement(analysis)
         assert '"concurrent_same_side_closes":1' in render_backtest_page(

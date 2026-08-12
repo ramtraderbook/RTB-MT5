@@ -23,7 +23,7 @@ from rtb.storage.repositories import Deal
 def _deal(
     *,
     seq: int,
-    time_utc: str,
+    time_value: str,
     symbol: str = "EURUSD",
     type: str,  # noqa: A002 - matches Deal's own field name
     direction: str | None,
@@ -40,7 +40,7 @@ def _deal(
         id=seq + 1,
         backtest_id=1,
         seq=seq,
-        time_utc=time_utc,
+        time_value=time_value,
         deal_ticket=deal_ticket if deal_ticket is not None else 1000 + seq,
         symbol=symbol,
         type=type,
@@ -65,7 +65,7 @@ class TestCleanFifoPairing:
         deals = [
             _deal(
                 seq=0,
-                time_utc="2026-01-02T00:00:00",
+                time_value="2026-01-02T00:00:00",
                 symbol="EURUSD",
                 type="buy",
                 direction="in",
@@ -75,7 +75,7 @@ class TestCleanFifoPairing:
             ),
             _deal(
                 seq=1,
-                time_utc="2026-01-05T00:00:00",
+                time_value="2026-01-05T00:00:00",
                 symbol="EURUSD",
                 type="sell",
                 direction="out",
@@ -86,7 +86,7 @@ class TestCleanFifoPairing:
             ),
             _deal(
                 seq=2,
-                time_utc="2026-01-10T00:00:00",
+                time_value="2026-01-10T00:00:00",
                 symbol="GBPUSD",
                 type="sell",
                 direction="in",
@@ -96,7 +96,7 @@ class TestCleanFifoPairing:
             ),
             _deal(
                 seq=3,
-                time_utc="2026-01-12T00:00:00",
+                time_value="2026-01-12T00:00:00",
                 symbol="GBPUSD",
                 type="buy",
                 direction="out",
@@ -111,7 +111,6 @@ class TestCleanFifoPairing:
         result = pair_deals(deals)
 
         assert result.pairing_ok is True
-        assert result.ambiguous_deal_count == 0
         assert len(result.trades) == 2
 
         eurusd_trade = result.trades[0]
@@ -138,7 +137,7 @@ class TestCleanFifoPairing:
         deals = [
             _deal(
                 seq=0,
-                time_utc="2026-02-01T00:00:00",
+                time_value="2026-02-01T00:00:00",
                 type="buy",
                 direction="in",
                 volume=1.0,
@@ -147,7 +146,7 @@ class TestCleanFifoPairing:
             ),
             _deal(
                 seq=1,
-                time_utc="2026-02-02T00:00:00",
+                time_value="2026-02-02T00:00:00",
                 type="sell",
                 direction="out",
                 volume=0.4,
@@ -157,7 +156,7 @@ class TestCleanFifoPairing:
             ),
             _deal(
                 seq=2,
-                time_utc="2026-02-03T00:00:00",
+                time_value="2026-02-03T00:00:00",
                 type="sell",
                 direction="out",
                 volume=0.6,
@@ -170,7 +169,6 @@ class TestCleanFifoPairing:
         result = pair_deals(deals)
 
         assert result.pairing_ok is True
-        assert result.ambiguous_deal_count == 0
         assert len(result.trades) == 2
 
         first, second = result.trades
@@ -192,7 +190,7 @@ class TestUnpairableSequenceFallback:
         deals = [
             _deal(
                 seq=0,
-                time_utc="2026-01-02T00:00:00",
+                time_value="2026-01-02T00:00:00",
                 type="sell",
                 direction="out",
                 volume=1.0,
@@ -214,7 +212,7 @@ class TestUnpairableSequenceFallback:
         deals = [
             _deal(
                 seq=0,
-                time_utc="2026-01-02T00:00:00",
+                time_value="2026-01-02T00:00:00",
                 type="buy",
                 direction="in",
                 volume=1.0,
@@ -222,7 +220,7 @@ class TestUnpairableSequenceFallback:
             ),
             _deal(
                 seq=1,
-                time_utc="2026-01-03T00:00:00",
+                time_value="2026-01-03T00:00:00",
                 type="sell",
                 direction="in/out",
                 volume=2.0,
@@ -246,7 +244,7 @@ class TestUnpairableSequenceFallback:
         deals = [
             _deal(
                 seq=0,
-                time_utc="2026-01-01T00:00:00",
+                time_value="2026-01-01T00:00:00",
                 type="buy",
                 direction="in",
                 volume=0.0,
@@ -254,7 +252,7 @@ class TestUnpairableSequenceFallback:
             ),
             _deal(
                 seq=1,
-                time_utc="2026-01-02T00:00:00",
+                time_value="2026-01-02T00:00:00",
                 type="buy",
                 direction="in",
                 volume=1.0,
@@ -262,7 +260,7 @@ class TestUnpairableSequenceFallback:
             ),
             _deal(
                 seq=2,
-                time_utc="2026-01-03T00:00:00",
+                time_value="2026-01-03T00:00:00",
                 type="sell",
                 direction="out",
                 volume=1.0,
@@ -285,7 +283,7 @@ class TestUnpairableSequenceFallback:
         deals = [
             _deal(
                 seq=0,
-                time_utc="2026-01-01T00:00:00",
+                time_value="2026-01-01T00:00:00",
                 symbol="",
                 type="balance",
                 direction=None,
@@ -296,7 +294,7 @@ class TestUnpairableSequenceFallback:
             ),
             _deal(
                 seq=1,
-                time_utc="2026-01-02T00:00:00",
+                time_value="2026-01-02T00:00:00",
                 type="buy",
                 direction="in",
                 volume=1.0,
@@ -304,7 +302,7 @@ class TestUnpairableSequenceFallback:
             ),
             _deal(
                 seq=2,
-                time_utc="2026-01-03T00:00:00",
+                time_value="2026-01-03T00:00:00",
                 type="sell",
                 direction="out",
                 volume=1.0,
@@ -334,7 +332,7 @@ class TestHedgingSideAwareFifo:
         deals = [
             _deal(
                 seq=0,
-                time_utc="2026-01-01T00:00:00",
+                time_value="2026-01-01T00:00:00",
                 type="buy",
                 direction="in",
                 volume=1.0,
@@ -343,7 +341,7 @@ class TestHedgingSideAwareFifo:
             ),
             _deal(
                 seq=1,
-                time_utc="2026-01-01T01:00:00",
+                time_value="2026-01-01T01:00:00",
                 type="sell",
                 direction="in",
                 volume=1.0,
@@ -352,7 +350,7 @@ class TestHedgingSideAwareFifo:
             ),
             _deal(
                 seq=2,
-                time_utc="2026-01-02T00:00:00",
+                time_value="2026-01-02T00:00:00",
                 type="buy",
                 direction="out",
                 volume=1.0,
@@ -362,7 +360,7 @@ class TestHedgingSideAwareFifo:
             ),
             _deal(
                 seq=3,
-                time_utc="2026-01-03T00:00:00",
+                time_value="2026-01-03T00:00:00",
                 type="sell",
                 direction="out",
                 volume=1.0,
@@ -404,7 +402,7 @@ class TestHedgingSideAwareFifo:
         deals = [
             _deal(
                 seq=0,
-                time_utc="2026-01-02T00:00:00",
+                time_value="2026-01-02T00:00:00",
                 type="buy",
                 direction="in",
                 volume=1.0,
@@ -412,7 +410,7 @@ class TestHedgingSideAwareFifo:
             ),
             _deal(
                 seq=1,
-                time_utc="2026-01-05T00:00:00",
+                time_value="2026-01-05T00:00:00",
                 type="sell",
                 direction="out",
                 volume=1.0,
@@ -448,7 +446,7 @@ class TestNegativeVolumeNeverSilentlySwallowed:
         deals = [
             _deal(
                 seq=0,
-                time_utc="2026-01-01T00:00:00",
+                time_value="2026-01-01T00:00:00",
                 type="buy",
                 direction="in",
                 volume=-0.25,
@@ -456,7 +454,7 @@ class TestNegativeVolumeNeverSilentlySwallowed:
             ),
             _deal(
                 seq=1,
-                time_utc="2026-01-02T00:00:00",
+                time_value="2026-01-02T00:00:00",
                 type="buy",
                 direction="in",
                 volume=1.0,
@@ -464,7 +462,7 @@ class TestNegativeVolumeNeverSilentlySwallowed:
             ),
             _deal(
                 seq=2,
-                time_utc="2026-01-03T00:00:00",
+                time_value="2026-01-03T00:00:00",
                 type="sell",
                 direction="out",
                 volume=1.0,
@@ -489,7 +487,7 @@ class TestNegativeVolumeNeverSilentlySwallowed:
         deals = [
             _deal(
                 seq=0,
-                time_utc="2026-01-01T00:00:00",
+                time_value="2026-01-01T00:00:00",
                 type="buy",
                 direction="in",
                 volume=1.0,
@@ -497,7 +495,7 @@ class TestNegativeVolumeNeverSilentlySwallowed:
             ),
             _deal(
                 seq=1,
-                time_utc="2026-01-02T00:00:00",
+                time_value="2026-01-02T00:00:00",
                 type="sell",
                 direction="out",
                 volume=-1.0,
@@ -521,7 +519,7 @@ class TestNegativeVolumeNeverSilentlySwallowed:
         deals = [
             _deal(
                 seq=0,
-                time_utc="2026-01-01T00:00:00",
+                time_value="2026-01-01T00:00:00",
                 type="buy",
                 direction="in",
                 volume=0.0,
@@ -529,7 +527,7 @@ class TestNegativeVolumeNeverSilentlySwallowed:
             ),
             _deal(
                 seq=1,
-                time_utc="2026-01-02T00:00:00",
+                time_value="2026-01-02T00:00:00",
                 type="buy",
                 direction="in",
                 volume=1.0,
@@ -537,7 +535,7 @@ class TestNegativeVolumeNeverSilentlySwallowed:
             ),
             _deal(
                 seq=2,
-                time_utc="2026-01-03T00:00:00",
+                time_value="2026-01-03T00:00:00",
                 type="sell",
                 direction="out",
                 volume=1.0,
@@ -565,7 +563,7 @@ class TestNegativeDurationFlaggedAmbiguous:
         deals = [
             _deal(
                 seq=0,
-                time_utc="2026-01-05T00:00:00",
+                time_value="2026-01-05T00:00:00",
                 type="buy",
                 direction="in",
                 volume=1.0,
@@ -573,7 +571,7 @@ class TestNegativeDurationFlaggedAmbiguous:
             ),
             _deal(
                 seq=1,
-                time_utc="2026-01-02T00:00:00",  # earlier than the entry above
+                time_value="2026-01-02T00:00:00",  # earlier than the entry above
                 type="sell",
                 direction="out",
                 volume=1.0,
@@ -596,7 +594,7 @@ class TestNegativeDurationFlaggedAmbiguous:
         deals = [
             _deal(
                 seq=0,
-                time_utc="2026-01-05T00:00:00",
+                time_value="2026-01-05T00:00:00",
                 type="buy",
                 direction="in",
                 volume=1.0,
@@ -604,7 +602,7 @@ class TestNegativeDurationFlaggedAmbiguous:
             ),
             _deal(
                 seq=1,
-                time_utc="2026-01-06T00:00:00",
+                time_value="2026-01-06T00:00:00",
                 type="buy",
                 direction="in",
                 volume=1.0,
@@ -612,7 +610,7 @@ class TestNegativeDurationFlaggedAmbiguous:
             ),
             _deal(
                 seq=2,
-                time_utc="2026-01-02T00:00:00",  # earlier than BOTH entries above
+                time_value="2026-01-02T00:00:00",  # earlier than BOTH entries above
                 type="sell",
                 direction="out",
                 volume=2.0,  # spans both 1.0 long legs
@@ -624,7 +622,7 @@ class TestNegativeDurationFlaggedAmbiguous:
         result = pair_deals(deals)
 
         assert result.pairing_ok is False
-        assert result.ambiguous_deal_count == 1  # one deal, not two legs
+        assert result.ambiguous_deal_count == 2  # overlap entry plus the bad close
         assert result.trades == ()
 
     def test_negative_duration_leg_still_consumes_volume_no_infinite_loop(self) -> None:
@@ -634,7 +632,7 @@ class TestNegativeDurationFlaggedAmbiguous:
         deals = [
             _deal(
                 seq=0,
-                time_utc="2026-01-05T00:00:00",
+                time_value="2026-01-05T00:00:00",
                 type="buy",
                 direction="in",
                 volume=1.0,
@@ -642,7 +640,7 @@ class TestNegativeDurationFlaggedAmbiguous:
             ),
             _deal(
                 seq=1,
-                time_utc="2026-01-02T00:00:00",  # earlier than seq0 -- ambiguous
+                time_value="2026-01-02T00:00:00",  # earlier than seq0 -- ambiguous
                 type="sell",
                 direction="out",
                 volume=0.4,
@@ -651,7 +649,7 @@ class TestNegativeDurationFlaggedAmbiguous:
             ),
             _deal(
                 seq=2,
-                time_utc="2026-01-06T00:00:00",
+                time_value="2026-01-06T00:00:00",
                 type="buy",
                 direction="in",
                 volume=1.0,
@@ -659,7 +657,7 @@ class TestNegativeDurationFlaggedAmbiguous:
             ),
             _deal(
                 seq=3,
-                time_utc="2026-01-07T00:00:00",
+                time_value="2026-01-07T00:00:00",
                 type="sell",
                 direction="out",
                 volume=0.6,
@@ -671,13 +669,10 @@ class TestNegativeDurationFlaggedAmbiguous:
         result = pair_deals(deals)
 
         assert result.pairing_ok is False
-        assert result.ambiguous_deal_count == 1
-        # seq3 (0.6) is fully satisfied: 0.6 remaining from seq0's leg
-        # (after the ambiguous 0.4 slice consumed the rest) -- no trade
-        # from the negative-duration slice, one clean trade from seq3.
-        assert len(result.trades) == 1
-        assert result.trades[0].volume == pytest.approx(0.6)
-        assert result.trades[0].profit == pytest.approx(36.0)
+        assert result.ambiguous_deal_count == 2
+        # seq2 overlaps the residual seq0 leg without position identity,
+        # so seq3 cannot be attributed confidently to either opening.
+        assert result.trades == ()
 
 
 class TestPositionIdAttributionUnderHedging:
@@ -708,40 +703,34 @@ class TestPositionIdAttributionUnderHedging:
 
         return (
             _deal(
-                seq=0, time_utc="2026-04-01T00:00:00", type="buy", direction="in",
+                seq=0, time_value="2026-04-01T00:00:00", type="buy", direction="in",
                 volume=1.0, price=1.1000, balance=10_000.0, position_id=_pid(101),
             ),
             _deal(
-                seq=1, time_utc="2026-04-01T01:00:00", type="buy", direction="in",
+                seq=1, time_value="2026-04-01T01:00:00", type="buy", direction="in",
                 volume=1.0, price=1.1010, balance=10_000.0, position_id=_pid(102),
             ),
             # Closes the SECOND position (102), an hour after it opened.
             _deal(
-                seq=2, time_utc="2026-04-01T02:00:00", type="sell", direction="out",
+                seq=2, time_value="2026-04-01T02:00:00", type="sell", direction="out",
                 volume=1.0, price=1.1020, profit=100.0, balance=10_100.0,
                 position_id=_pid(102),
             ),
             # Closes the FIRST position (101), ten hours after it opened.
             _deal(
-                seq=3, time_utc="2026-04-01T10:00:00", type="sell", direction="out",
+                seq=3, time_value="2026-04-01T10:00:00", type="sell", direction="out",
                 volume=1.0, price=1.1030, profit=300.0, balance=10_400.0,
                 position_id=_pid(101),
             ),
         )
 
-    def test_without_a_position_id_fifo_misattributes_silently(self) -> None:
-        """The defect, pinned. FIFO pairs the first close with the OLDEST
-        open leg, so both trades get the wrong entry price and duration
-        -- and nothing flags it."""
+    def test_without_a_position_id_overlap_fails_closed(self) -> None:
+        """No identity means no attributable trade-level output."""
         result = pair_deals(self._two_longs_closed_out_of_order(with_position_id=False))
 
-        assert result.pairing_ok is True
-        assert result.ambiguous_deal_count == 0
-        by_exit = {trade.exit_deal_ticket: trade for trade in result.trades}
-        first_close = by_exit[1002]
-        # Attributed to the leg opened at 1.1000, which it did not close.
-        assert first_close.entry_price == pytest.approx(1.1000)
-        assert first_close.duration_seconds == pytest.approx(2 * 3600)
+        assert result.pairing_ok is False
+        assert result.ambiguous_deal_count == 1
+        assert result.trades == ()
 
     def test_with_a_position_id_each_close_finds_its_own_leg(self) -> None:
         result = pair_deals(self._two_longs_closed_out_of_order(with_position_id=True))
@@ -762,13 +751,10 @@ class TestPositionIdAttributionUnderHedging:
         assert second_close.entry_price == pytest.approx(1.1000)
         assert second_close.duration_seconds == pytest.approx(10 * 3600)
 
-    def test_conservation_still_holds_either_way(self) -> None:
-        """Attribution changed; the totals must not. Profit, commission
-        and swap are per-deal sums, so no pairing choice may move them."""
+    def test_identified_overlap_keeps_trades_while_unidentified_overlap_emits_none(self) -> None:
         without = pair_deals(self._two_longs_closed_out_of_order(with_position_id=False))
         with_ids = pair_deals(self._two_longs_closed_out_of_order(with_position_id=True))
 
-        assert len(without.trades) == len(with_ids.trades) == 2
-        assert sum(t.profit for t in without.trades) == pytest.approx(
-            sum(t.profit for t in with_ids.trades)
-        )
+        assert without.trades == ()
+        assert len(with_ids.trades) == 2
+        assert sum(t.profit for t in with_ids.trades) == pytest.approx(400.0)

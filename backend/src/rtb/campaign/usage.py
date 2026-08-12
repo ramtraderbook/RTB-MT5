@@ -61,11 +61,39 @@ from typing import TYPE_CHECKING
 from rtb.campaign.errors import CampaignRuntimeOrderingError, CampaignUsageComputationError
 from rtb.campaign.limits import CampaignUsage, CampaignUsageInputs
 from rtb.storage.campaigns import Campaign, CandidateRepository
+from rtb.storage.errors import StrategyDesignStateError
+from rtb.storage.strategy_designs import StrategyDesignRepository
 
 if TYPE_CHECKING:
     from rtb.flow.models import StrategyDesign
 
 __all__ = ["compute_campaign_usage", "make_usage_fn"]
+
+
+def _strategy_complexity(design: StrategyDesign) -> float:
+    """Return the code-owned structural complexity score.
+
+    Every term is a unit count.  Prose and numeric magnitudes are ignored,
+    making the result stable across serialisation and independently auditable.
+    """
+    examples = design.acceptance_examples
+    return float(
+        len(design.parameters)
+        + len(design.required_capabilities)
+        + len(examples)
+        + sum(len(example.conditions or {}) for example in examples)
+        + sum(
+            field is not None
+            for example in examples
+            for field in (
+                example.expected_long_signal,
+                example.expected_short_signal,
+                example.expected_exit,
+            )
+        )
+        + sum(len(example.condition_tolerances or {}) for example in examples)
+        + sum(len(example.condition_scales or {}) for example in examples)
+    )
 
 
 def _parse_utc_timestamp(field_name: str, text: str) -> datetime:
@@ -163,13 +191,22 @@ def compute_campaign_usage(
             "would silently disable the runtime ceiling"
         )
 
+    try:
+        generation = StrategyDesignRepository(conn).generation_ordinal(
+            campaign_id=campaign.id,
+            design_json=design.model_dump_json(),
+            design_row_id=inputs.design_row_id,
+        )
+    except StrategyDesignStateError as exc:
+        raise CampaignUsageComputationError(str(exc)) from exc
+
     return CampaignUsage(
         candidate_count=candidate_count,
-        generation=inputs.generation,
+        generation=generation,
         optimization_passes=0,
         elapsed_runtime_seconds=elapsed_runtime_seconds,
         parameter_count=len(design.parameters),
-        complexity_score=inputs.complexity_score,
+        complexity_score=_strategy_complexity(design),
     )
 
 

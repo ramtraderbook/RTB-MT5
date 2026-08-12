@@ -1191,3 +1191,24 @@ def reaches_the_evidence_floor(evaluation: SemanticEvaluation) -> bool:
         count >= MINIMUM_VERIFIED_MATCHING_BARS
         for count in verified_example_match_counts(evaluation).values()
     )
+
+
+def unobserved_declared_exit_ids(evaluation: SemanticEvaluation) -> tuple[str, ...]:
+    """Return declared exit claims whose behavior was not observed.
+
+    This single predicate is shared by the generation repair loop and the
+    closing mint gate so an exit claim cannot be accepted by one boundary
+    and refused by the other.
+    """
+    if evaluation.design is None:
+        return ()
+    declared = {
+        example.example_id
+        for example in evaluation.design.acceptance_examples
+        if example.expected_exit is not None
+    }
+    return tuple(
+        example_id
+        for example_id, verdict in evaluation.example_verdicts.items()
+        if example_id in declared and verdict is ExampleVerdict.EXIT_UNOBSERVED
+    )

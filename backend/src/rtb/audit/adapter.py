@@ -28,9 +28,8 @@ Output `Deal` rows are in-memory only -- NEVER inserted into the
 `deals` table (design decision "Module layout"): `id`/`seq` are the
 deal's 0-based position in the ordered full history, `backtest_id` is
 the sentinel `-1`, and `fee` is folded into `commission` (the `Deal`
-shape has no separate `fee` column). `time_utc` is rendered in the same
-storage ISO-UTC format (`YYYY-MM-DDTHH:MM:SSZ`) the rest of `rtb.storage`
-uses.
+shape has no separate `fee` column). `time_value` is rendered in canonical
+ISO-UTC format (`YYYY-MM-DDTHH:MM:SSZ`) with an explicit UTC basis.
 """
 
 from __future__ import annotations
@@ -41,6 +40,7 @@ from datetime import UTC, datetime
 
 from rtb.audit.config import DEFAULT_BALANCE_TOLERANCE
 from rtb.audit.errors import BalanceReconstructionError
+from rtb.clock import TimestampBasis
 from rtb.mt5client.types import DealRecord
 from rtb.storage.repositories import Deal
 
@@ -249,7 +249,7 @@ def adapt_live_deals(
                 id=seq,
                 backtest_id=-1,
                 seq=seq,
-                time_utc=_to_iso_utc(record.time),
+                time_value=_to_iso_utc(record.time),
                 deal_ticket=record.ticket,
                 symbol=record.symbol,
                 type=deal_type,
@@ -273,6 +273,7 @@ def adapt_live_deals(
                 # order they opened, reporting a wrong entry price and
                 # duration while `pairing_ok` stays True.
                 position_id=record.position_id,
+                timestamp_basis=TimestampBasis.UTC,
             )
         )
 

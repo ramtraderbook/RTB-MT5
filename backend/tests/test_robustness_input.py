@@ -37,13 +37,13 @@ def _deal(
     swap: float = 0.0,
     balance: float | None = None,
     symbol: str = "EURUSD",
-    time_utc: str = "2026-01-01T00:00:00",
+    time_value: str = "2026-01-01T00:00:00",
 ) -> Deal:
     return Deal(
         id=seq + 1,
         backtest_id=1,
         seq=seq,
-        time_utc=time_utc,
+        time_value=time_value,
         deal_ticket=1000 + seq,
         symbol=symbol,
         type=type,

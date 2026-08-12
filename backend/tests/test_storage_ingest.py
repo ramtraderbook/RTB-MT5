@@ -20,6 +20,7 @@ from datetime import datetime
 
 import pytest
 
+from rtb.clock import TimestampBasis
 from rtb.storage import db
 from rtb.storage.errors import CandidateBacktestConflictError, StrategyBindingMismatchError
 from rtb.storage.ingest import (
@@ -264,7 +265,9 @@ class TestRoundTripPreservesFullReport:
 
         for seq, (stored, original) in enumerate(zip(stored_deals, report.deals, strict=True)):
             assert stored.seq == seq
-            assert stored.time_utc == original.time.isoformat()
+            assert stored.time_value == original.time.isoformat()
+            assert not hasattr(stored, "time_utc")
+            assert stored.timestamp_basis is TimestampBasis.BROKER_SERVER_NAIVE_UNKNOWN_OFFSET
             assert stored.deal_ticket == original.deal
             assert stored.symbol == original.symbol
             assert stored.type == original.type

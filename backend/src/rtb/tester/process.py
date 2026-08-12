@@ -183,6 +183,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -211,6 +212,7 @@ __all__ = [
     "SubprocessRunner",
     "kill_tree",
     "launch",
+    "owned_terminal_process",
     "read_utf16le_log",
 ]
 
@@ -1428,6 +1430,63 @@ def launch(
         )
 
     return result
+
+
+@contextmanager
+def owned_terminal_process(
+    approved: ApprovedTarget,
+    *,
+    process_lister: ProcessLister | None = None,
+    cleanup_timeout: float = 15.0,
+):
+    """Run an approved terminal temporarily and clean only its owned PID.
+
+    The exact-path incumbent check is identical to ``launch``.  The PID is
+    registered immediately after spawn and is the only PID ever passed to
+    the process-tree cleanup primitive.  Cleanup failure is surfaced.
+    """
+    if not isinstance(approved, ApprovedTarget):
+        raise TypeError("owned_terminal_process requires an ApprovedTarget")
+    real_executable = os.path.realpath(approved.path)
+    if not _is_realpath_within_prefix(real_executable, approved.research_prefix):
+        raise GuardRefusal("approved terminal escaped its research prefix")
+    lister = process_lister if process_lister is not None else PowerShellProcessLister()
+    target_lock = _lock_for_target(real_executable)
+    with target_lock:
+        match = _preflight_refuse_if_already_running(
+            real_executable,
+            lister=lister,
+            image_name=Path(real_executable).name,
+        )
+        if match is not None:
+            raise ProcessLaunchError(
+                f"owned preflight requires no incumbent for {real_executable!r}"
+            )
+        try:
+            process = subprocess.Popen(  # noqa: S603 - guarded exact approved path
+                [real_executable, "/portable"],
+                cwd=str(Path(real_executable).parent),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError as exc:
+            raise ProcessLaunchError(f"failed to spawn {real_executable!r}: {exc}") from exc
+        _register_spawned_pid(real_executable, process.pid)
+    try:
+        yield process.pid
+    finally:
+        try:
+            if process.poll() is None:
+                _refuse_if_not_own_spawn(process.pid, spawned_pid=process.pid)
+                kill_tree(process.pid)
+                try:
+                    process.wait(timeout=cleanup_timeout)
+                except subprocess.TimeoutExpired as exc:
+                    raise ProcessLaunchError(
+                        f"owned terminal PID {process.pid} did not exit during cleanup"
+                    ) from exc
+        finally:
+            _unregister_spawned_pid(real_executable, process.pid)
 
 
 def read_utf16le_log(path: str | Path) -> str:

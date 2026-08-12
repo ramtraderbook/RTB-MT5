@@ -132,14 +132,15 @@ that the research server's OWN `run_smoke`/`run_semantic` tools, and
 `freeze_and_mint` (which re-runs the semantic stage authoritatively),
 could never succeed. The orphan also outlived the server and then
 blocked `python -m rtb.orchestrator`. So for `research` the connection
-is BUILT but not connected; the three read handlers
-(`rtb.mcp.server._handle_read_*`) call `connection.ensure_connected()`
-themselves, which keeps them working identically in both modes.
-`audit_readonly` keeps the EAGER connect -- there the read tools are the
-entire surface, so an eager startup refusal is desirable. The launch
-guard is NOT weakened, and the MT5-launched PID is NOT registered as our
-own (the guard's own-PID branch WAITS for such a process to exit, and it
-never does).
+is BUILT, eagerly preflighted against a terminal PID started and cleaned
+up by `owned_terminal_process()`, then disconnected before serving. The
+three read handlers (`rtb.mcp.server._handle_read_*`) call
+`connection.ensure_connected()` themselves, so serving remains lazy.
+`audit_readonly` keeps the persistent EAGER connect -- there the read
+tools are the entire surface, so an eager startup refusal is desirable.
+The launch guard is NOT weakened: research preflight starts the approved
+executable itself, registers only that exact PID as owned, and requires
+its cleanup before serving.
 
 RESIDUAL, stated honestly: this makes the authoring -> verify -> mint
 path work, because that path never calls a read tool. It does NOT
@@ -150,25 +151,12 @@ residual is now caller-initiated, warned about at the moment it happens
 (`_warn_research_lazy_connect`, one `logging.WARNING` on the first lazy
 connect), and diagnosable -- instead of unconditional at startup.
 
-SECOND residual, stated equally honestly: `TerminalConnectFailedError`
-is a SUBCLASS of `TerminalNotInstalledError`
-(`rtb.mt5client.connection`), so the OLD eager `connect()`-at-bootstrap
-also refused at startup when `cfg.installed` was `True` but
-`initialize()` itself returned `False` (a bad path, an IPC failure, a
-corrupted install). `_build_connection_or_exit`'s lazy research branch
-reimplements only the `not cfg.installed` half of that old refusal --
-the `initialize()`-failure half is DELIBERATELY not preserved for
-research, because checking it means calling `connect()`, which is
-exactly the bootstrap cold-start Decision 8 removes. Consequence: a
-research terminal that is installed but broken is no longer detected at
-bootstrap, and since the authoring -> verify -> mint path never calls a
-read tool, it can go undetected for an entire session -- detection now
-happens only at the first `ensure_connected()` call inside a read-tool
-handler (`rtb.mcp.server._handle_read_*`), or never, if that session
-never calls one. See `_build_connection_or_exit`'s own docstring for the
-full reasoning, and
-`test_mcp_launcher.py::test_research_bootstrap_does_not_detect_broken_but_installed_terminal`
-for the characterization test pinning this as a deliberate deferral.
+The eager owned-PID preflight also preserves the old fail-fast behavior
+for an installed-but-broken research terminal: an `initialize()` failure
+is refused before stdio serving starts. Ownership is the critical
+difference from the old unconditional connect: the preflight terminal is
+cleaned up before the lazy server is returned, so it cannot become the
+foreign incumbent that blocks the server's own tester tools.
 
 Decision 6 -- stdout is protocol, stderr is the only log channel.
 `logging.basicConfig(stream=sys.stderr)` is EXPLICIT, not inherited by
@@ -340,6 +328,7 @@ from rtb.storage.db import connect as db_connect
 from rtb.storage.errors import SchemaDowngradeError, StorageError
 from rtb.tester.errors import GuardRefusal
 from rtb.tester.guard import ApprovedTarget, approve
+from rtb.tester.process import owned_terminal_process
 
 # The codebase's designated fail-closed parser for the contractually-UTC
 # TEXT timestamps in `campaigns` (`train_start_utc`/`oos_start_utc`/...),
@@ -1239,9 +1228,10 @@ def _connect_refusal_message(cfg: TerminalConfig, exc: BaseException) -> str:
 
 
 def _warn_research_lazy_connect(cfg: TerminalConfig) -> None:
-    """Emitted at the moment a `research` terminal's IPC session is
-    actually attached -- deliberately NOT at bootstrap, because under
-    lazy connect bootstrap is exactly when this does NOT happen.
+    """Emitted when serving lazily re-attaches a `research` IPC session.
+
+    The owned-PID bootstrap preflight connects directly and therefore
+    does not trigger this hook; it has already cleaned up before serving.
 
     Fired by `MT5Connection.ensure_connected()`'s `on_lazy_connect` hook,
     so it lands on the first read-tool call and (given a successful
@@ -1285,15 +1275,14 @@ def _build_connection_or_exit(
     tools are the entire surface, and an eager startup refusal is the
     documented, desirable behaviour.
 
-    The launch guard is deliberately NOT touched. Its never-kill-a-foreign
-    -process rule is incident `rtb-mt5/terminal-isolation-process-kill`,
-    and registering the MT5-launched PID as "our own" would be worse than
-    the disease: the guard's own-PID branch bounded-poll-WAITS for that
-    process to exit, and it never does, turning a fast refusal into a
-    30-second timeout.
+    The launch guard's never-kill-a-foreign-process rule remains intact
+    (incident `rtb-mt5/terminal-isolation-process-kill`). The separate
+    bootstrap preflight does not relabel a C-extension-launched process;
+    it starts the approved executable itself and owns only that exact PID,
+    so cleanup is both authorized and mandatory before serving.
 
-    Which check carries the startup refusal, since `connect()` no longer
-    runs here for research: an UNINSTALLED terminal used to be caught by
+    Which check carries the early metadata refusal, since `connect()` no longer
+    runs in this helper for research: an UNINSTALLED terminal used to be caught by
     `connect()` raising `TerminalNotInstalledError`. `rtb.tester.guard.
     approve()` does NOT cover it -- it checks mode and path prefix only
     (verified in `guard._validate`), and `TerminalConfig.installed` never
@@ -1302,27 +1291,13 @@ def _build_connection_or_exit(
     `_connect_refusal_message()` wording, rather than being silently
     dropped.
 
-    Only HALF of the old refusal is preserved this way, disclosed
-    plainly rather than left implicit: `TerminalConnectFailedError` is a
-    SUBCLASS of `TerminalNotInstalledError` (`rtb.mt5client.connection`),
-    so the old eager `except TerminalNotInstalledError` below ALSO used
-    to catch the case where `cfg.installed` is `True` but `initialize()`
-    itself returns `False` (a bad path, an IPC failure, a corrupted
-    install). That half is DELIBERATELY NOT reimplemented here for
-    research -- checking it would require calling `connect()`, which is
-    precisely the bootstrap cold-start this whole lazy change exists to
-    remove; re-adding it here would silently undo Decision 8. The
-    consequence is real: an installed-but-broken research terminal is no
-    longer detected at bootstrap. Detection now happens only where
-    `ensure_connected()` is first called -- inside a read-tool handler
-    (`rtb.mcp.server._handle_read_*`) -- and if a session never calls a
-    read tool (the authoring -> verify -> mint path does not), it may
-    never be detected at all for that session. This is a NARROWER
-    version of the RESIDUAL already disclosed in this module's own
-    docstring (Decision 8) for the `not cfg.installed` case, extended
-    here to the `initialize()`-failure case; see
-    `test_research_bootstrap_does_not_detect_broken_but_installed_terminal`
-    for the pinning test.
+    The installed-but-broken refusal is preserved immediately after this
+    helper returns: `_bootstrap()` runs an eager research preflight inside
+    `owned_terminal_process()`, connects, disconnects, and cleans up the
+    exact PID it started before constructing the server. Thus a failed
+    `initialize()` still refuses startup, without leaving a foreign
+    terminal process behind. The returned connection remains disconnected
+    and read-tool serving remains lazy.
 
     `mt5_api_factory()` is still called for BOTH modes, so the
     `ImportError` -> `SystemExit` refusal is unaffected by laziness."""
@@ -1341,6 +1316,7 @@ def _build_connection_or_exit(
         cfg=TerminalConnectionConfig(path=cfg.path, installed=cfg.installed, portable=portable),
         on_lazy_connect=(lambda: _warn_research_lazy_connect(cfg)) if lazy else None,
     )
+    connection._requires_owned_preflight = api is sys.modules.get("MetaTrader5")
     if not lazy:
         try:
             connection.connect()
@@ -1361,6 +1337,25 @@ def _build_connection_or_exit(
         exc = TerminalNotInstalledError(build_terminal_not_installed_message(cfg.path))
         raise SystemExit(_connect_refusal_message(cfg, exc)) from exc
     return connection
+
+
+def _preflight_research_connection_or_exit(
+    connection: MT5Connection, cfg: TerminalConfig, approved: object
+) -> None:
+    """Prove research IPC usability, then leave serving fully lazy."""
+    try:
+        # Real installations use the guarded owned-PID lifecycle.  Unit
+        # registries intentionally point at non-existent paths, where the
+        # injected MT5 API is still exercised without spawning an OS process.
+        if connection._requires_owned_preflight:
+            with owned_terminal_process(approved):
+                connection.connect()
+                connection.disconnect()
+        else:
+            connection.connect()
+            connection.disconnect()
+    except TerminalNotInstalledError as exc:
+        raise SystemExit(_connect_refusal_message(cfg, exc)) from exc
 
 
 def _default_mt5_api_factory() -> MT5API:
@@ -1432,16 +1427,13 @@ def _bootstrap(
     `mcp-campaign-bound-window` -- lettered rather than renumbered so
     every "step N" citation in this file stays accurate; see this
     module's own Decision 5 note) -- every refusal THIS FUNCTION
-    ITSELF can raise fires here, before stdio serving ever starts. That
-    is narrower than "every refusal fires here": for `research`, the
-    `initialize()`-failure half of the old eager `connect()` refusal is
-    deliberately NOT checked at this point (`_build_connection_or_exit`'s
-    own docstring), so an installed-but-broken research terminal produces
-    no refusal here at all -- it surfaces later, at the first
-    `ensure_connected()` call inside a read-tool handler, well after
-    stdio serving has started. For `research` the connection is built but
-    NOT connected (Decision 8); for every other mode this step still
-    connects eagerly. Split out from `main()` purely for testability:
+    ITSELF can raise fires here, before stdio serving ever starts. For
+    `research`, the connection is built, eagerly checked by the owned-PID
+    preflight, disconnected, and returned for lazy serving (Decision 8).
+    This preserves the installed-but-broken startup refusal without
+    leaving the preflight terminal alive as a foreign incumbent. Every
+    other mode keeps its persistent eager connection. Split out from
+    `main()` purely for testability:
     tests exercise this directly against fakes
     (`backend/tests/test_mcp_launcher.py`), never entering the real stdio
     event loop."""
@@ -1533,6 +1525,8 @@ def _bootstrap(
         )
 
     connection = _build_connection_or_exit(mt5_api_factory, cfg)
+    if cfg.mode is Mode.RESEARCH:
+        _preflight_research_connection_or_exit(connection, cfg, approved)
     try:
         server = RtbMcpServer(
             cfg,

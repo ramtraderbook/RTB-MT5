@@ -218,6 +218,39 @@ class StrategyDesignRepository:
         ).fetchone()
         return StrategyDesignRecord(*row) if row is not None else None
 
+    def generation_ordinal(
+        self, *, campaign_id: int, design_json: str, design_row_id: int | None = None
+    ) -> int:
+        """Return the immutable one-based ordinal of a persisted design.
+
+        The exact JSON is write-once, so this lookup binds accounting to the
+        same design later minted.  Earlier rows consume their ordinal even
+        when generation subsequently fails.
+        """
+        if design_row_id is None:
+            row = self._conn.execute(
+                "SELECT id FROM strategy_designs WHERE campaign_id = ? AND design_json = ? "
+                "ORDER BY id DESC LIMIT 1",
+                (campaign_id, design_json),
+            ).fetchone()
+        else:
+            row = self._conn.execute(
+                "SELECT id FROM strategy_designs WHERE id = ? AND campaign_id = ? "
+                "AND design_json = ?",
+                (design_row_id, campaign_id, design_json),
+            ).fetchone()
+        if row is None:
+            raise StrategyDesignStateError(
+                "authoritative usage requires a persisted strategy_designs row"
+            )
+        return int(
+            self._conn.execute(
+                "SELECT 1 + COUNT(*) FROM strategy_designs "
+                "WHERE campaign_id = ? AND id < ?",
+                (campaign_id, row[0]),
+            ).fetchone()[0]
+        )
+
     def prior_attempts_for(self, fingerprint: str | None) -> list[PriorAttemptRecord]:
         """ADVISORY, read-only prior-attempt lookup (migration 017,
         design-slice5.md § 5.3) — every `strategy_designs` row (across

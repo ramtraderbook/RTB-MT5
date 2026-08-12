@@ -19,7 +19,7 @@ import json
 
 import pytest
 
-from rtb.analytics.deals import compute_deal_analytics
+from rtb.analytics.deals import _deals_frame, compute_deal_analytics
 from rtb.analytics.errors import AnalyticsError
 from rtb.storage.repositories import Deal
 
@@ -27,7 +27,7 @@ from rtb.storage.repositories import Deal
 def _deal(
     *,
     seq: int,
-    time_utc: str,
+    time_value: str,
     symbol: str = "EURUSD",
     type: str,  # noqa: A002 - matches Deal's own field name
     direction: str | None,
@@ -42,7 +42,7 @@ def _deal(
         id=seq + 1,
         backtest_id=1,
         seq=seq,
-        time_utc=time_utc,
+        time_value=time_value,
         deal_ticket=1000 + seq,
         symbol=symbol,
         type=type,
@@ -76,7 +76,7 @@ def _golden_fixture() -> tuple[Deal, ...]:
     return (
         _deal(
             seq=0,
-            time_utc="2026-01-01T00:00:00",
+            time_value="2026-01-01T00:00:00",
             symbol="",
             type="balance",
             direction=None,
@@ -87,7 +87,7 @@ def _golden_fixture() -> tuple[Deal, ...]:
         ),
         _deal(
             seq=1,
-            time_utc="2026-01-02T00:00:00",
+            time_value="2026-01-02T00:00:00",
             type="buy",
             direction="in",
             volume=1.0,
@@ -97,7 +97,7 @@ def _golden_fixture() -> tuple[Deal, ...]:
         ),
         _deal(
             seq=2,
-            time_utc="2026-01-05T00:00:00",
+            time_value="2026-01-05T00:00:00",
             type="sell",
             direction="out",
             volume=1.0,
@@ -108,7 +108,7 @@ def _golden_fixture() -> tuple[Deal, ...]:
         ),
         _deal(
             seq=3,
-            time_utc="2026-01-10T00:00:00",
+            time_value="2026-01-10T00:00:00",
             symbol="GBPUSD",
             type="sell",
             direction="in",
@@ -119,7 +119,7 @@ def _golden_fixture() -> tuple[Deal, ...]:
         ),
         _deal(
             seq=4,
-            time_utc="2026-01-12T00:00:00",
+            time_value="2026-01-12T00:00:00",
             symbol="GBPUSD",
             type="buy",
             direction="out",
@@ -164,6 +164,15 @@ class TestDeterministicOutput:
         assert compute_deal_analytics(deals).to_json() == compute_deal_analytics(
             reversed_deals
         ).to_json()
+
+    def test_unknown_offset_timestamps_are_not_exposed_as_utc(self) -> None:
+        deals = _golden_fixture()
+
+        frame = _deals_frame(deals)
+
+        assert "time_utc" not in frame.columns
+        assert frame.loc[0, "time_value"] == "2026-01-01T00:00:00"
+        assert frame.loc[0, "time_basis"] == "broker_server_naive_unknown_offset"
 
 
 class TestMetricCorrectnessGoldenFixture:
@@ -222,7 +231,7 @@ class TestDegradedFallbackStillComputesPerDealStats:
         deals = (
             _deal(
                 seq=0,
-                time_utc="2026-03-01T00:00:00",
+                time_value="2026-03-01T00:00:00",
                 type="sell",
                 direction="out",
                 volume=1.0,
@@ -265,7 +274,7 @@ class TestMaxDrawdownPercentNeverNegative:
         deals = (
             _deal(
                 seq=0,
-                time_utc="2026-04-01T00:00:00",
+                time_value="2026-04-01T00:00:00",
                 symbol="",
                 type="balance",
                 direction=None,
@@ -276,7 +285,7 @@ class TestMaxDrawdownPercentNeverNegative:
             ),
             _deal(
                 seq=1,
-                time_utc="2026-04-02T00:00:00",
+                time_value="2026-04-02T00:00:00",
                 symbol="",
                 type="balance",
                 direction=None,
@@ -311,15 +320,15 @@ class TestWindowedOpeningBalanceEntersTheDrawdownSeries:
         takes -500.0, then a round trip makes +300.0."""
         return (
             _deal(
-                seq=0, time_utc="2026-04-01T00:00:00", type="sell", direction="out",
+                seq=0, time_value="2026-04-01T00:00:00", type="sell", direction="out",
                 volume=1.0, price=1.1000, profit=-500.0, balance=9500.0,
             ),
             _deal(
-                seq=1, time_utc="2026-04-02T00:00:00", type="buy", direction="in",
+                seq=1, time_value="2026-04-02T00:00:00", type="buy", direction="in",
                 volume=1.0, price=1.1000, profit=0.0, balance=9500.0,
             ),
             _deal(
-                seq=2, time_utc="2026-04-03T00:00:00", type="sell", direction="out",
+                seq=2, time_value="2026-04-03T00:00:00", type="sell", direction="out",
                 volume=1.0, price=1.1030, profit=300.0, balance=9800.0,
             ),
         )

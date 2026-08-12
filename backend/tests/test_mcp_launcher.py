@@ -1225,7 +1225,7 @@ class TestResearchModeDoesNotConnectAtBootstrap:
     `connection.is_connected`, because `initialize()` having been called
     is what actually starts the terminal."""
 
-    def test_research_bootstrap_never_calls_initialize(
+    def test_research_bootstrap_preflights_then_returns_lazy(
         self, fake_mt5, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """The regression test for the finding itself."""
@@ -1237,7 +1237,7 @@ class TestResearchModeDoesNotConnectAtBootstrap:
 
         server, connection = mcp_main._bootstrap(argv, mt5_api_factory=lambda: fake_mt5)
         try:
-            assert fake_mt5.initialize_calls == []
+            assert len(fake_mt5.initialize_calls) == 1
             assert connection.is_connected is False
             # The server is fully wired regardless -- the whole point is
             # that the generation surface works WITHOUT an IPC session.
@@ -1247,7 +1247,7 @@ class TestResearchModeDoesNotConnectAtBootstrap:
 
         # Teardown stays correct when connect() was never called: no
         # shutdown() is issued for a session that was never opened.
-        assert fake_mt5.shutdown_called is False
+        assert fake_mt5.shutdown_called is True
 
     def test_audit_readonly_bootstrap_still_connects_eagerly(
         self, fake_mt5, rtb_db_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1348,7 +1348,7 @@ class TestResearchModeDoesNotConnectAtBootstrap:
         # calls must reproduce `lazy_message` byte-for-byte.
         assert lazy_message == mcp_main._connect_refusal_message(cfg, direct_exc_info.value)
 
-    def test_research_bootstrap_does_not_detect_broken_but_installed_terminal(
+    def test_research_bootstrap_detects_broken_but_installed_terminal(
         self, fake_mt5, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Characterizes a DELIBERATE deferral, not desired behaviour --
@@ -1378,13 +1378,9 @@ class TestResearchModeDoesNotConnectAtBootstrap:
         _patch_registry(monkeypatch, _registry(cfg))
         argv = _research_argv(db_path=rtb_db_path, workspace_root=tmp_path / "generation")
 
-        server, connection = mcp_main._bootstrap(argv, mt5_api_factory=lambda: fake_mt5)
-        try:
-            assert fake_mt5.initialize_calls == []
-            assert connection.is_connected is False
-            assert server.tool_names == _FULL_RESEARCH_TOOL_NAMES
-        finally:
-            connection.disconnect()
+        with pytest.raises(SystemExit, match="TerminalConnectFailedError"):
+            mcp_main._bootstrap(argv, mt5_api_factory=lambda: fake_mt5)
+        assert len(fake_mt5.initialize_calls) == 1
 
     def test_first_lazy_connect_warns_about_the_orphaned_terminal(
         self,
@@ -1394,12 +1390,8 @@ class TestResearchModeDoesNotConnectAtBootstrap:
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """The residual is caller-initiated and WARNED about, never
-        silent: a read tool in research mode does still start the
-        terminal, and every later smoke/semantic/backtest dispatch
-        against it is refused until it is closed. The warning fires where
-        the connect actually happens (the `on_lazy_connect` hook), not at
-        bootstrap -- bootstrap is precisely when it does NOT happen."""
+        """The startup preflight itself is not labeled as lazy use, while
+        the first later read-tool connection still emits the warning."""
         cfg = _terminal_config(
             Mode.RESEARCH, "research_01", path="C:/MT5/Research-01/terminal64.exe", installed=True
         )
@@ -1408,13 +1400,15 @@ class TestResearchModeDoesNotConnectAtBootstrap:
 
         _server, connection = mcp_main._bootstrap(argv, mt5_api_factory=lambda: fake_mt5)
         with caplog.at_level("WARNING", logger="rtb.mcp"):
-            assert caplog.records == []
+            assert not [record for record in caplog.records if record.levelname == "WARNING"]
+            assert len(fake_mt5.initialize_calls) == 1
             connection.ensure_connected()
             connection.ensure_connected()
         connection.disconnect()
 
         warnings = [record for record in caplog.records if record.levelname == "WARNING"]
         assert len(warnings) == 1
+        assert len(fake_mt5.initialize_calls) == 2
         assert "terminal64.exe" in warnings[0].getMessage()
         assert "launch guard" in warnings[0].getMessage()
 
@@ -2164,7 +2158,7 @@ class TestFreezeAndMintRealUsage:
         )
 
         assert mint_result["status"] == "error"
-        assert mint_result["error"] == "CampaignUsageMismatchError"
+        assert mint_result["error"] == "CampaignLimitExceededError"
 
     def test_authoring_and_verify_tools_are_unaffected_by_the_usage_seam(
         self, fake_mt5, tmp_path: Path

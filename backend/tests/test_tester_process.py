@@ -2400,3 +2400,40 @@ class TestOneResearchBoundaryPerToken:
 
         assert result.exit_code == 0
         assert len(runner.calls) == 1
+
+class TestOwnedTerminalProcess:
+    def test_cleanup_targets_only_the_spawned_pid(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class FakePopen:
+            pid = 4242
+
+            def __init__(self, *args, **kwargs):
+                self.done = False
+
+            def poll(self):
+                return 0 if self.done else None
+
+            def wait(self, *, timeout):
+                self.done = True
+                return 0
+
+        killed: list[int] = []
+        monkeypatch.setattr(process.subprocess, "Popen", FakePopen)
+        monkeypatch.setattr(process, "kill_tree", killed.append)
+
+        with process.owned_terminal_process(
+            _approved(), process_lister=_FakeProcessLister(processes=[])
+        ) as pid:
+            assert pid == 4242
+
+        assert killed == [4242]
+
+    def test_exact_path_incumbent_is_refused_without_signal(self) -> None:
+        approved = _approved()
+        with pytest.raises(ForeignTerminalRunningError):
+            with process.owned_terminal_process(
+                approved,
+                process_lister=_FakeProcessLister(processes=[(9999, approved.path)]),
+            ):
+                pass

@@ -73,6 +73,7 @@ from rtb.flow.semantics import (
     SemanticOutcome,
     evaluate_semantics,
     reaches_the_evidence_floor,
+    unobserved_declared_exit_ids,
     verified_example_match_counts,
 )
 from rtb.flow.staticcheck import StaticSeverity, run_static_checks
@@ -881,6 +882,17 @@ def run_generation_loop(
             # stays uniform. `verify_semantic`, the advisory tool, is
             # UNCHANGED and keeps reporting `NOT_APPLICABLE` honestly on its
             # own.
+            unobserved_exits = unobserved_declared_exit_ids(evaluation)
+            if unobserved_exits:
+                semantic_messages = (
+                    "declared expected_exit claim(s) were not observed: "
+                    + ", ".join(unobserved_exits),
+                )
+                if repairs[GenerationStage.SEMANTIC] >= limits.max_semantic_repairs:
+                    return _fail(GenerationStage.SEMANTIC, messages=semantic_messages)
+                _repair(GenerationStage.SEMANTIC, semantic_messages)
+                continue
+
             if evaluation.outcome in (
                 SemanticOutcome.REFUTED,
                 SemanticOutcome.INCONCLUSIVE,

@@ -57,7 +57,8 @@ __all__ = ["compute_deal_analytics"]
 # order/dtypes, ordered by seq").
 _DEAL_FRAME_COLUMNS = (
     "seq",
-    "time_utc",
+    "time_value",
+    "time_basis",
     "symbol",
     "type",
     "direction",
@@ -71,7 +72,8 @@ _DEAL_FRAME_COLUMNS = (
 
 _DEAL_FRAME_DTYPES: dict[str, str] = {
     "seq": "int64",
-    "time_utc": "object",
+    "time_value": "object",
+    "time_basis": "object",
     "symbol": "object",
     "type": "object",
     "direction": "object",
@@ -86,12 +88,13 @@ _DEAL_FRAME_DTYPES: dict[str, str] = {
 
 def _deals_frame(deals: Sequence[Deal]) -> pd.DataFrame:
     """Fixed column order/dtype DataFrame view of `deals`, sorted by
-    `seq` ascending with a stable sort -- document order, never
-    `time_utc` alone (design decision "ordered by seq")."""
+    `seq` ascending with a stable sort -- document order, never the
+    timestamp value alone (design decision "ordered by seq")."""
     rows = [
         {
             "seq": deal.seq,
-            "time_utc": deal.time_utc,
+            "time_value": deal.time_value,
+            "time_basis": deal.timestamp_basis.value,
             "symbol": deal.symbol,
             "type": deal.type,
             "direction": deal.direction,
@@ -261,7 +264,7 @@ def compute_deal_analytics(
         median_duration = None
 
     monthly_frame = trading.copy()
-    monthly_frame["month"] = monthly_frame["time_utc"].map(lambda value: value[:7])
+    monthly_frame["month"] = monthly_frame["time_value"].map(lambda value: value[:7])
     monthly_frame["net_contribution"] = (
         monthly_frame["profit"] + monthly_frame["commission"] + monthly_frame["swap"]
     )

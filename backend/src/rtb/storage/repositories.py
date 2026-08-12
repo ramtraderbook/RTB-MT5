@@ -46,6 +46,7 @@ import sqlite3
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
+from rtb.clock import TimestampBasis
 from rtb.storage.db import transaction
 from rtb.storage.errors import (
     BaselineLineageMismatchError,
@@ -101,7 +102,7 @@ class Deal:
     id: int
     backtest_id: int
     seq: int
-    time_utc: str
+    time_value: str
     deal_ticket: int
     symbol: str
     type: str
@@ -133,7 +134,7 @@ class Deal:
     position id in the source data, which the current tester report does
     not provide". True for a backtest report; NOT true here, which is
     why the deferral is closed for this path only."""
-
+    timestamp_basis: TimestampBasis = TimestampBasis.BROKER_SERVER_NAIVE_UNKNOWN_OFFSET
 
 @dataclass(frozen=True, slots=True)
 class Baseline:
@@ -466,7 +467,7 @@ class DealRepository:
         self, backtest_id: int, deals: Iterable[Mapping[str, object]]
     ) -> tuple[Deal, ...]:
         """Insert every deal in `deals` linked to `backtest_id`, in a
-        single transaction. Each mapping must supply `seq`, `time_utc`,
+        single transaction. Each mapping must supply `seq`, `time_value`,
         `deal_ticket`, `symbol`, `type`, `direction`, `volume`, `price`,
         `order_ticket`, `commission`, `swap`, `profit`, `balance`,
         `comment` — matching `TesterDeal` field-for-field (spec
@@ -492,7 +493,7 @@ class DealRepository:
                     (
                         backtest_id,
                         deal["seq"],
-                        deal["time_utc"],
+                        deal.get("time_value", deal.get("time_utc")),
                         deal["deal_ticket"],
                         deal["symbol"],
                         deal["type"],
@@ -531,7 +532,6 @@ class BacktestOpening:
     here the pair is a row that exists or does not -- there is no shape
     in which one half is present.
     """
-
     id: int
     backtest_id: int
     opening_balance: float

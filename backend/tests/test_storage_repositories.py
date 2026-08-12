@@ -187,7 +187,7 @@ class TestNewVersionSharesStrategyIdLineage:
     def test_registering_new_version_with_new_magic_number_succeeds(
         self, conn: sqlite3.Connection
     ) -> None:
-        """Spec scenario: registering a new version succeeds — same
+        """Spec scenario: registering a new version succeeds â€” same
         strategy_id, new version, new magic_number is NOT a duplicate."""
         repo = StrategyRepository(conn)
         repo.register(
@@ -232,7 +232,7 @@ class TestNewVersionSharesStrategyIdLineage:
             timeframe="H1",
             created_at_utc="2026-02-01T00:00:00Z",
         )
-        # Unrelated lineage — must not be returned.
+        # Unrelated lineage â€” must not be returned.
         repo.register(
             strategy_id="GBPUSD_M15_0099",
             version=1,
@@ -601,7 +601,7 @@ class TestRoundTripPersistAndLoad:
         for expected, actual in zip(deal_rows, loaded, strict=True):
             assert actual.backtest_id == backtest.id
             assert actual.seq == expected["seq"]
-            assert actual.time_utc == expected["time_utc"]
+            assert actual.time_value == expected["time_utc"]
             assert actual.deal_ticket == expected["deal_ticket"]
             assert actual.symbol == expected["symbol"]
             assert actual.type == expected["type"]

@@ -199,9 +199,13 @@ class CampaignUsageInputs:
     positional parameter; a future field added here with a default
     breaks nothing."""
 
-    generation: int
-    complexity_score: float
     now_utc: str
+    design_row_id: int | None = None
+    # Compatibility-only fields.  They are deliberately ignored by the
+    # authoritative computation; keeping them optional avoids breaking
+    # in-process adapters while MCP callers migrate to the smaller schema.
+    generation: int | None = None
+    complexity_score: float | None = None
 
 
 def first_violated_limit(limits: CampaignLimits, usage: CampaignUsage) -> str | None:

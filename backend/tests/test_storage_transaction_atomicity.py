@@ -144,7 +144,7 @@ class TestIngestReportMidDealsFailureRollsBackEverything:
                 (
                     backtest_id,
                     first["seq"],
-                    first["time_utc"],
+                    first["time_value"],
                     first["deal_ticket"],
                     first["symbol"],
                     first["type"],

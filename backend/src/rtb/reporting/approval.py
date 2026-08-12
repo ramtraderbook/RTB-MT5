@@ -261,7 +261,7 @@ def _balance_points(
     # nothing is worse than a series that starts late and says so through
     # the metric it feeds.
     recorded = _recorded_opening(conn, backtest_id)
-    first_deal_at = _parse(rows[0].time_utc) if rows else None
+    first_deal_at = _parse(rows[0].time_value) if rows else None
     if recorded is not None and not (
         first_deal_at is not None and recorded[0] > first_deal_at
     ):
@@ -275,12 +275,12 @@ def _balance_points(
                 - float(first.commission)
                 - float(first.swap)
             )
-            when = _parse(first.time_utc)
+            when = _parse(first.time_value)
             if when is not None:
                 balance.append((when, opening))
 
     for deal in rows:
-        when = _parse(deal.time_utc)
+        when = _parse(deal.time_value)
         if when is not None and deal.balance is not None:
             balance.append((when, float(deal.balance)))
         if not _is_trade(deal):

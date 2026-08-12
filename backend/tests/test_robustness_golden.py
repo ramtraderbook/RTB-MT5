@@ -73,7 +73,7 @@ def _deal(
         # ambiguity guard (Judgment Day forensic R1, change
         # `phase-3-jd-r1-integrity`, task FIX-9) requires every paired
         # exit to be chronologically AFTER its own entry.
-        time_utc=(datetime(2026, 1, 1) + timedelta(hours=seq)).isoformat(),
+        time_value=(datetime(2026, 1, 1) + timedelta(hours=seq)).isoformat(),
         deal_ticket=1000 + seq,
         symbol="EURUSD",
         type=type,

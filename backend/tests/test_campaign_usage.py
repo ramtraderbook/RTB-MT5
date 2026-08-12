@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import inspect
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -34,6 +35,9 @@ from rtb.flow.generation import GenerationOutcomeKind, GenerationResult
 from rtb.flow.minting import mint_generated_candidate
 from rtb.flow.models import (
     AcceptanceExample,
+    CapabilityDefinition,
+    CapabilityTier,
+    ConditionScale,
     EvaluationTiming,
     ExecutionSettings,
     MarketSpec,
@@ -146,6 +150,22 @@ def _design(
     )
 
 
+def _compute_usage(conn, campaign, design, inputs):
+    """Persist the immutable design evidence required by production usage."""
+    row = conn.execute(
+        "SELECT 1 FROM strategy_designs WHERE campaign_id = ? AND design_json = ?",
+        (campaign.id, design.model_dump_json()),
+    ).fetchone()
+    if row is None:
+        StrategyDesignRepository(conn).draft(
+            campaign_id=campaign.id,
+            design_id="usage-test-design",
+            design_json=design.model_dump_json(),
+            created_at_utc="2026-01-01T00:00:00Z",
+        )
+    return compute_campaign_usage(conn, campaign, design, inputs)
+
+
 class _ParametersOnlyDesign:
     """A `design` stand-in whose only readable attribute is `.parameters`
     -- any other attribute access raises `AttributeError` via
@@ -163,9 +183,8 @@ class _ParametersOnlyDesign:
         )
 
 
-class TestEchoedFields:
-    """U1 "Echoed fields pass through unchanged", U8 "No complexity_score
-    formula is introduced"."""
+class TestAuthoritativeFields:
+    """Caller declarations never control generation or complexity."""
 
     def test_generation_and_complexity_score_pass_through_unchanged(
         self, conn: sqlite3.Connection
@@ -176,28 +195,106 @@ class TestEchoedFields:
             generation=3, complexity_score=12.5, now_utc="2026-01-01T00:10:00+00:00"
         )
 
-        usage = compute_campaign_usage(conn, campaign, design, inputs)
+        usage = _compute_usage(conn, campaign, design, inputs)
 
-        assert usage.generation == 3
-        assert usage.complexity_score == 12.5
+        assert usage.generation == 1
+        # 3 parameters + 0 capabilities + 1 example + 1 condition key
+        # + 1 non-null expected signal = 6 structural units.
+        assert usage.complexity_score == 6.0
 
-    def test_complexity_score_is_never_computed_from_design_or_database(
+    def test_complexity_score_is_computed_from_design_not_caller(
         self, conn: sqlite3.Connection
     ) -> None:
-        """No `design` attribute other than `.parameters` is ever
-        accessed, and `complexity_score` is not derived from any
-        database row -- proven by supplying a `_ParametersOnlyDesign`
-        whose every attribute other than `.parameters` raises."""
         campaign = _make_campaign(conn)
-        design = _ParametersOnlyDesign(parameters=("p1",))
+        design = _design(parameter_count=1)
         inputs = CampaignUsageInputs(
             generation=1, complexity_score=999.75, now_utc="2026-01-01T00:10:00+00:00"
         )
 
-        usage = compute_campaign_usage(conn, campaign, design, inputs)
+        usage = _compute_usage(conn, campaign, design, inputs)
 
-        assert usage.complexity_score == 999.75
+        assert usage.complexity_score == 4.0
         assert usage.parameter_count == 1
+
+    def test_complexity_has_independent_hand_calculated_value_14(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn)
+        base = _design(parameter_count=2)
+        design = base.model_copy(
+            update={
+                "schema_version": 2,
+                "required_capabilities": tuple(
+                    CapabilityDefinition(
+                        name=f"cap-{i}", tier=CapabilityTier.AUDITED, rationale="x"
+                    )
+                    for i in range(3)
+                ),
+                "acceptance_examples": (
+                    AcceptanceExample(
+                        example_id="ex-a",
+                        given="a",
+                        expect="long",
+                        conditions={"a": 1.0, "b": 2.0},
+                        expected_long_signal=True,
+                        condition_tolerances={"a": 0.001},
+                        condition_scales={"a": ConditionScale.PRICE},
+                    ),
+                    AcceptanceExample(
+                        example_id="ex-b",
+                        given="b",
+                        expect="exit",
+                        conditions={"c": 3.0},
+                        expected_exit=True,
+                    ),
+                ),
+            }
+        )
+        usage = _compute_usage(
+            conn,
+            campaign,
+            design,
+            CampaignUsageInputs(now_utc="2026-01-01T00:10:00+00:00"),
+        )
+        # parameters + capabilities + examples + condition keys +
+        # expected fields + tolerance keys + scale keys
+        assert usage.complexity_score == 2 + 3 + 2 + 3 + 2 + 1 + 1 == 14.0
+
+    def test_concurrent_drafts_receive_unique_immutable_ordinals(self, tmp_path: Path) -> None:
+        database = tmp_path / "usage.db"
+        setup = db.connect(database)
+        campaign = _make_campaign(setup)
+        setup.close()
+        designs = (_design(strategy_id="ordinal-a"), _design(strategy_id="ordinal-b"))
+
+        def draft(index: int) -> None:
+            conn = db.connect(database)
+            StrategyDesignRepository(conn).draft(
+                campaign_id=campaign.id,
+                design_id=f"ordinal-design-{index}",
+                design_json=designs[index].model_dump_json(),
+                created_at_utc="2026-01-01T00:00:00Z",
+            )
+            conn.close()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(draft, range(2)))
+
+        conn = db.connect(database)
+        usages = []
+        for index, design in enumerate(designs):
+            record = StrategyDesignRepository(conn).get(f"ordinal-design-{index}")
+            usages.append(
+                compute_campaign_usage(
+                    conn,
+                    CampaignRepository(conn).get(campaign.campaign_id),
+                    design,
+                    CampaignUsageInputs(
+                        now_utc="2026-01-01T00:10:00+00:00", design_row_id=record.id
+                    ),
+                ).generation
+            )
+        assert sorted(usages) == [1, 2]
 
 
 class TestOptimizationPassesIsZero:
@@ -213,7 +310,7 @@ class TestOptimizationPassesIsZero:
             generation=1, complexity_score=1.0, now_utc="2026-01-01T00:10:00+00:00"
         )
 
-        usage = compute_campaign_usage(conn, campaign, design, inputs)
+        usage = _compute_usage(conn, campaign, design, inputs)
 
         assert usage.optimization_passes == 0
 
@@ -231,7 +328,7 @@ class TestElapsedRuntime:
             generation=1, complexity_score=1.0, now_utc="2026-01-01T01:00:00+00:00"
         )
 
-        usage = compute_campaign_usage(conn, campaign, design, inputs)
+        usage = _compute_usage(conn, campaign, design, inputs)
 
         assert usage.elapsed_runtime_seconds == 3600.0
 
@@ -249,7 +346,7 @@ class TestElapsedRuntime:
             generation=1, complexity_score=1.0, now_utc="2026-01-01T01:00:00+00:00"
         )
 
-        usage = compute_campaign_usage(conn, campaign, design, inputs)
+        usage = _compute_usage(conn, campaign, design, inputs)
 
         assert usage.elapsed_runtime_seconds == 3600.0
 
@@ -279,7 +376,7 @@ class TestNegativeElapsedRuntimeRaises:
         )
 
         with pytest.raises(CampaignRuntimeOrderingError):
-            compute_campaign_usage(conn, campaign, design, inputs)
+            _compute_usage(conn, campaign, design, inputs)
 
     def test_zero_elapsed_is_not_an_ordering_violation(self, conn: sqlite3.Connection) -> None:
         campaign = _make_campaign(conn, created_at_utc="2026-01-01T00:00:00+00:00")
@@ -288,7 +385,7 @@ class TestNegativeElapsedRuntimeRaises:
             generation=1, complexity_score=1.0, now_utc="2026-01-01T00:00:00+00:00"
         )
 
-        usage = compute_campaign_usage(conn, campaign, design, inputs)
+        usage = _compute_usage(conn, campaign, design, inputs)
 
         assert usage.elapsed_runtime_seconds == 0.0
 
@@ -306,7 +403,7 @@ class TestUnparseableTimestamps:
         )
 
         with pytest.raises(CampaignUsageComputationError):
-            compute_campaign_usage(conn, campaign, design, inputs)
+            _compute_usage(conn, campaign, design, inputs)
 
     def test_unparseable_now_utc_raises_computation_error(self, conn: sqlite3.Connection) -> None:
         campaign = _make_campaign(conn, created_at_utc="2026-01-01T00:00:00+00:00")
@@ -316,7 +413,7 @@ class TestUnparseableTimestamps:
         )
 
         with pytest.raises(CampaignUsageComputationError):
-            compute_campaign_usage(conn, campaign, design, inputs)
+            _compute_usage(conn, campaign, design, inputs)
 
     def test_campaign_usage_computation_error_is_a_campaign_error(self) -> None:
         from rtb.campaign.errors import CampaignError
@@ -352,7 +449,7 @@ class TestDatabaseReadFailureWrap:
         )
 
         with pytest.raises(CampaignUsageComputationError) as excinfo:
-            compute_campaign_usage(conn, campaign, design, inputs)
+            _compute_usage(conn, campaign, design, inputs)
 
         assert excinfo.value.__cause__ is original_error
 
@@ -374,9 +471,10 @@ class TestNoOpenTransaction:
         inputs = CampaignUsageInputs(
             generation=1, complexity_score=1.0, now_utc="2026-01-01T00:10:00+00:00"
         )
+        _compute_usage(conn, campaign, design, inputs)
         total_changes_before = conn.total_changes
 
-        usage = compute_campaign_usage(conn, campaign, design, inputs)
+        usage = _compute_usage(conn, campaign, design, inputs)
 
         assert conn.in_transaction is False
         assert conn.total_changes == total_changes_before
@@ -395,10 +493,11 @@ class TestMakeUsageFnFactory:
             generation=2, complexity_score=5.5, now_utc="2026-01-01T00:30:00+00:00"
         )
 
+        _compute_usage(conn, campaign, design, inputs)
         bound_usage_fn = make_usage_fn(conn)
         usage = bound_usage_fn(campaign, design, inputs)
 
-        assert usage == compute_campaign_usage(conn, campaign, design, inputs)
+        assert usage == _compute_usage(conn, campaign, design, inputs)
 
 
 def _draft(conn: sqlite3.Connection, *, campaign, design_id: str, design: StrategyDesign):
@@ -451,7 +550,7 @@ class TestCandidateCountBoundaryAgreement:
             generation=1, complexity_score=1.0, now_utc="2026-01-01T00:10:00+00:00"
         )
 
-        usage = compute_campaign_usage(conn, campaign, design, inputs)
+        usage = _compute_usage(conn, campaign, design, inputs)
         assert usage.candidate_count == 10  # 9 persisted + 1 pending
 
         candidate, _finalized = mint_generated_candidate(
@@ -461,7 +560,7 @@ class TestCandidateCountBoundaryAgreement:
             design_id=design_id,
             candidate_id="cand_boundary_below_pending",
             generation=1,
-            complexity_score=1.0,
+            complexity_score=usage.complexity_score,
             code_sha256="a" * 64,
             usage=usage,
             now_utc=inputs.now_utc,
@@ -485,7 +584,7 @@ class TestCandidateCountBoundaryAgreement:
             generation=1, complexity_score=1.0, now_utc="2026-01-01T00:10:00+00:00"
         )
 
-        usage = compute_campaign_usage(conn, campaign, design, inputs)
+        usage = _compute_usage(conn, campaign, design, inputs)
         assert usage.candidate_count == 11  # 10 persisted + 1 pending -- exceeds max_candidates=10
 
         with pytest.raises(CampaignLimitExceededError):
@@ -496,7 +595,7 @@ class TestCandidateCountBoundaryAgreement:
                 design_id=design_id,
                 candidate_id="cand_boundary_at_pending",
                 generation=1,
-                complexity_score=1.0,
+                complexity_score=usage.complexity_score,
                 code_sha256="b" * 64,
                 usage=usage,
                 now_utc=inputs.now_utc,

@@ -25,7 +25,7 @@ def _deal(
     type_: str,
     direction: str | None,
     *,
-    time_utc: str,
+    time_value: str,
     price: float = 1.1000,
     profit: float = 0.0,
     commission: float = 0.0,
@@ -36,7 +36,7 @@ def _deal(
         id=seq + 1,
         backtest_id=1,
         seq=seq,
-        time_utc=time_utc,
+        time_value=time_value,
         deal_ticket=1000 + seq,
         symbol="EURUSD",
         type=type_,
@@ -52,31 +52,31 @@ def _deal(
     )
 
 
-def _deposit_deal(*, profit: float = 10_000.0, time_utc: str = "2026-01-01T00:00:00") -> Deal:
-    return _deal(0, "balance", None, time_utc=time_utc, profit=profit, balance=profit)
+def _deposit_deal(*, profit: float = 10_000.0, time_value: str = "2026-01-01T00:00:00") -> Deal:
+    return _deal(0, "balance", None, time_value=time_value, profit=profit, balance=profit)
 
 
 class TestBuildReturnSeriesKnownDeals:
     def test_known_deals_produce_known_monthly_fractional_returns(self) -> None:
         deals = (
             _deposit_deal(),
-            _deal(1, "buy", "in", time_utc="2026-01-02T09:00:00"),
+            _deal(1, "buy", "in", time_value="2026-01-02T09:00:00"),
             _deal(
                 2,
                 "sell",
                 "out",
-                time_utc="2026-01-05T17:00:00",
+                time_value="2026-01-05T17:00:00",
                 profit=100.0,
                 commission=-1.0,
                 swap=-0.1,
                 balance=10098.9,
             ),
-            _deal(3, "buy", "in", time_utc="2026-02-02T09:00:00"),
+            _deal(3, "buy", "in", time_value="2026-02-02T09:00:00"),
             _deal(
                 4,
                 "sell",
                 "out",
-                time_utc="2026-02-06T17:00:00",
+                time_value="2026-02-06T17:00:00",
                 profit=50.0,
                 commission=-1.0,
                 swap=0.0,
@@ -96,14 +96,14 @@ class TestBuildReturnSeriesKnownDeals:
                 2,
                 "sell",
                 "out",
-                time_utc="2026-01-05T17:00:00",
+                time_value="2026-01-05T17:00:00",
                 profit=100.0,
                 commission=-1.0,
                 swap=-0.1,
                 balance=10098.9,
             ),
             _deposit_deal(),
-            _deal(1, "buy", "in", time_utc="2026-01-02T09:00:00"),
+            _deal(1, "buy", "in", time_value="2026-01-02T09:00:00"),
         )
 
         series = build_return_series("AAA", deals)
@@ -122,7 +122,7 @@ def _tester_deal_to_storage_deal(seq: int, deal: tester_report.TesterDeal) -> De
         id=seq + 1,
         backtest_id=1,
         seq=seq,
-        time_utc=deal.time.isoformat(),
+        time_value=deal.time.isoformat(),
         deal_ticket=deal.deal,
         symbol=deal.symbol,
         type=deal.type,
@@ -206,7 +206,7 @@ class TestBuildReturnSeriesDerivedFixedBase:
                 0,
                 "buy",
                 "in",
-                time_utc="2026-01-02T09:00:00",
+                time_value="2026-01-02T09:00:00",
                 profit=-50.0,
                 commission=-30.0,
                 swap=-20.0,
@@ -216,7 +216,7 @@ class TestBuildReturnSeriesDerivedFixedBase:
                 1,
                 "sell",
                 "out",
-                time_utc="2026-01-05T17:00:00",
+                time_value="2026-01-05T17:00:00",
                 profit=200.0,
                 balance=10_100.0,
             ),
@@ -241,7 +241,7 @@ class TestBuildReturnSeriesDerivedFixedBase:
                 1,
                 "buy",
                 "in",
-                time_utc="2026-01-02T09:00:00",
+                time_value="2026-01-02T09:00:00",
                 profit=0.0,
                 commission=-0.5,
                 # A running balance implying a base of 5_000.0 -- ignored.
@@ -251,7 +251,7 @@ class TestBuildReturnSeriesDerivedFixedBase:
                 2,
                 "sell",
                 "out",
-                time_utc="2026-01-05T17:00:00",
+                time_value="2026-01-05T17:00:00",
                 profit=100.5,
                 balance=5_100.0,
             ),
@@ -267,11 +267,11 @@ class TestBuildReturnSeriesDerivedFixedBase:
                 0,
                 "buy",
                 "in",
-                time_utc="2026-01-02T09:00:00",
+                time_value="2026-01-02T09:00:00",
                 profit=500.0,
                 balance=500.0,
             ),
-            _deal(1, "sell", "out", time_utc="2026-01-05T17:00:00", profit=10.0, balance=510.0),
+            _deal(1, "sell", "out", time_value="2026-01-05T17:00:00", profit=10.0, balance=510.0),
         )
 
         with pytest.raises(PortfolioError, match="positive"):
@@ -283,11 +283,11 @@ class TestBuildReturnSeriesDerivedFixedBase:
                 0,
                 "buy",
                 "in",
-                time_utc="2026-01-02T09:00:00",
+                time_value="2026-01-02T09:00:00",
                 profit=500.0,
                 balance=-100.0,
             ),
-            _deal(1, "sell", "out", time_utc="2026-01-05T17:00:00", profit=10.0, balance=-90.0),
+            _deal(1, "sell", "out", time_value="2026-01-05T17:00:00", profit=10.0, balance=-90.0),
         )
 
         with pytest.raises(PortfolioError, match="positive"):
@@ -299,11 +299,11 @@ class TestBuildReturnSeriesDerivedFixedBase:
                 0,
                 "buy",
                 "in",
-                time_utc="2026-01-02T09:00:00",
+                time_value="2026-01-02T09:00:00",
                 profit=float("nan"),
                 balance=9_900.0,
             ),
-            _deal(1, "sell", "out", time_utc="2026-01-05T17:00:00", profit=10.0, balance=9_910.0),
+            _deal(1, "sell", "out", time_value="2026-01-05T17:00:00", profit=10.0, balance=9_910.0),
         )
 
         with pytest.raises(PortfolioError, match="finite"):
@@ -343,12 +343,15 @@ class TestBuildReturnSeriesLeadingBalanceRowClassification:
                 0,
                 "balance",
                 None,
-                time_utc="2026-01-01T00:00:00",
+                time_value="2026-01-01T00:00:00",
                 profit=500.0,
                 balance=10_500.0,
             ),
-            _deal(1, "buy", "in", time_utc="2026-01-02T09:00:00"),
-            _deal(2, "sell", "out", time_utc="2026-01-05T17:00:00", profit=100.0, balance=10_600.0),
+            _deal(1, "buy", "in", time_value="2026-01-02T09:00:00"),
+            _deal(
+                2, "sell", "out", time_value="2026-01-05T17:00:00",
+                profit=100.0, balance=10_600.0,
+            ),
         )
 
         series = build_return_series("AAA", deals)
@@ -366,12 +369,15 @@ class TestBuildReturnSeriesLeadingBalanceRowClassification:
                 0,
                 "balance",
                 None,
-                time_utc="2026-01-01T00:00:00",
+                time_value="2026-01-01T00:00:00",
                 profit=-500.0,
                 balance=9_500.0,
             ),
-            _deal(1, "buy", "in", time_utc="2026-01-02T09:00:00"),
-            _deal(2, "sell", "out", time_utc="2026-01-05T17:00:00", profit=100.0, balance=9_600.0),
+            _deal(1, "buy", "in", time_value="2026-01-02T09:00:00"),
+            _deal(
+                2, "sell", "out", time_value="2026-01-05T17:00:00",
+                profit=100.0, balance=9_600.0,
+            ),
         )
 
         series = build_return_series("AAA", deals)
@@ -384,8 +390,11 @@ class TestBuildReturnSeriesLeadingBalanceRowClassification:
         keeps taking the original `profit`-is-the-base path."""
         deals = (
             _deposit_deal(profit=10_000.0),
-            _deal(1, "buy", "in", time_utc="2026-01-02T09:00:00"),
-            _deal(2, "sell", "out", time_utc="2026-01-05T17:00:00", profit=100.0, balance=10_100.0),
+            _deal(1, "buy", "in", time_value="2026-01-02T09:00:00"),
+            _deal(
+                2, "sell", "out", time_value="2026-01-05T17:00:00",
+                profit=100.0, balance=10_100.0,
+            ),
         )
 
         series = build_return_series("AAA", deals)
@@ -400,7 +409,7 @@ class TestBuildReturnSeriesLeadingBalanceRowClassification:
                 0,
                 "buy",
                 "in",
-                time_utc="2026-01-02T09:00:00",
+                time_value="2026-01-02T09:00:00",
                 profit=0.0,
                 commission=-0.28,
                 balance=9_999.72,
@@ -409,7 +418,7 @@ class TestBuildReturnSeriesLeadingBalanceRowClassification:
                 1,
                 "sell",
                 "out",
-                time_utc="2026-01-05T17:00:00",
+                time_value="2026-01-05T17:00:00",
                 profit=100.28,
                 balance=10_100.0,
             ),
@@ -423,9 +432,15 @@ class TestBuildReturnSeriesLeadingBalanceRowClassification:
         """No running `balance` is no evidence either way -- refused
         rather than guessed."""
         deals = (
-            _deal(0, "balance", None, time_utc="2026-01-01T00:00:00", profit=500.0, balance=None),
-            _deal(1, "buy", "in", time_utc="2026-01-02T09:00:00"),
-            _deal(2, "sell", "out", time_utc="2026-01-05T17:00:00", profit=100.0, balance=10_600.0),
+            _deal(
+                0, "balance", None, time_value="2026-01-01T00:00:00",
+                profit=500.0, balance=None,
+            ),
+            _deal(1, "buy", "in", time_value="2026-01-02T09:00:00"),
+            _deal(
+                2, "sell", "out", time_value="2026-01-05T17:00:00",
+                profit=100.0, balance=10_600.0,
+            ),
         )
 
         with pytest.raises(PortfolioError, match="cannot be classified"):
@@ -435,9 +450,12 @@ class TestBuildReturnSeriesLeadingBalanceRowClassification:
         """`balance` below the row's own amount is neither shape -- the
         row is not what it claims to be, so no base is guessed from it."""
         deals = (
-            _deal(0, "balance", None, time_utc="2026-01-01T00:00:00", profit=500.0, balance=400.0),
-            _deal(1, "buy", "in", time_utc="2026-01-02T09:00:00"),
-            _deal(2, "sell", "out", time_utc="2026-01-05T17:00:00", profit=100.0, balance=500.0),
+            _deal(
+                0, "balance", None, time_value="2026-01-01T00:00:00",
+                profit=500.0, balance=400.0,
+            ),
+            _deal(1, "buy", "in", time_value="2026-01-02T09:00:00"),
+            _deal(2, "sell", "out", time_value="2026-01-05T17:00:00", profit=100.0, balance=500.0),
         )
 
         with pytest.raises(PortfolioError, match="NEGATIVE pre-operation balance"):
@@ -465,14 +483,14 @@ class TestBuildReturnSeriesLeadingBalanceRowClassification:
                 0,
                 "balance",
                 None,
-                time_utc="2026-01-01T00:00:00",
+                time_value="2026-01-01T00:00:00",
                 profit=10_000.4,
                 commission=-0.2,
                 swap=-0.1,
                 balance=10_000.1,
             ),
-            _deal(1, "buy", "in", time_utc="2026-01-05T10:00:00"),
-            _deal(2, "sell", "out", time_utc="2026-01-05T17:00:00", profit=100.0),
+            _deal(1, "buy", "in", time_value="2026-01-05T10:00:00"),
+            _deal(2, "sell", "out", time_value="2026-01-05T17:00:00", profit=100.0),
         )
 
         series = build_return_series("AAA", deals)
@@ -492,12 +510,12 @@ class TestBuildReturnSeriesLeadingBalanceRowClassification:
                 0,
                 "balance",
                 None,
-                time_utc="2026-01-01T00:00:00",
+                time_value="2026-01-01T00:00:00",
                 profit=500.0,
                 balance=10_500.0,
             ),
-            _deal(1, "buy", "in", time_utc="2026-01-05T10:00:00"),
-            _deal(2, "sell", "out", time_utc="2026-01-05T17:00:00", profit=100.0),
+            _deal(1, "buy", "in", time_value="2026-01-05T10:00:00"),
+            _deal(2, "sell", "out", time_value="2026-01-05T17:00:00", profit=100.0),
         )
 
         series = build_return_series("AAA", deals)
@@ -512,8 +530,8 @@ class TestBuildReturnSeriesDepositRowFailClosed:
         either -- so there is nothing to derive from and it still fails
         closed, exactly as it did before derivation existed."""
         deals = (
-            _deal(0, "buy", "in", time_utc="2026-01-02T09:00:00"),
-            _deal(1, "sell", "out", time_utc="2026-01-05T17:00:00", profit=10.0),
+            _deal(0, "buy", "in", time_value="2026-01-02T09:00:00"),
+            _deal(1, "sell", "out", time_value="2026-01-05T17:00:00", profit=10.0),
         )
 
         with pytest.raises(PortfolioError, match="balance"):
@@ -521,9 +539,9 @@ class TestBuildReturnSeriesDepositRowFailClosed:
 
     def test_balance_row_present_but_not_first_by_seq_raises(self) -> None:
         deals = (
-            _deal(0, "buy", "in", time_utc="2026-01-02T09:00:00"),
-            _deposit_deal(time_utc="2026-01-01T00:00:00"),
-            _deal(1, "sell", "out", time_utc="2026-01-05T17:00:00", profit=10.0),
+            _deal(0, "buy", "in", time_value="2026-01-02T09:00:00"),
+            _deposit_deal(time_value="2026-01-01T00:00:00"),
+            _deal(1, "sell", "out", time_value="2026-01-05T17:00:00", profit=10.0),
         )
 
         with pytest.raises(PortfolioError, match="balance"):
@@ -532,9 +550,12 @@ class TestBuildReturnSeriesDepositRowFailClosed:
     def test_second_later_balance_row_raises(self) -> None:
         deals = (
             _deposit_deal(),
-            _deal(1, "buy", "in", time_utc="2026-01-02T09:00:00"),
-            _deal(2, "sell", "out", time_utc="2026-01-05T17:00:00", profit=10.0),
-            _deal(3, "balance", None, time_utc="2026-02-01T00:00:00", profit=500.0, balance=500.0),
+            _deal(1, "buy", "in", time_value="2026-01-02T09:00:00"),
+            _deal(2, "sell", "out", time_value="2026-01-05T17:00:00", profit=10.0),
+            _deal(
+                3, "balance", None, time_value="2026-02-01T00:00:00",
+                profit=500.0, balance=500.0,
+            ),
         )
 
         with pytest.raises(PortfolioError, match="balance"):
@@ -543,8 +564,8 @@ class TestBuildReturnSeriesDepositRowFailClosed:
     def test_deposit_row_with_non_positive_profit_raises(self) -> None:
         deals = (
             _deposit_deal(profit=0.0),
-            _deal(1, "buy", "in", time_utc="2026-01-02T09:00:00"),
-            _deal(2, "sell", "out", time_utc="2026-01-05T17:00:00", profit=10.0),
+            _deal(1, "buy", "in", time_value="2026-01-02T09:00:00"),
+            _deal(2, "sell", "out", time_value="2026-01-05T17:00:00", profit=10.0),
         )
 
         with pytest.raises(PortfolioError, match="positive"):
@@ -559,8 +580,8 @@ class TestBuildReturnSeriesDepositRowFailClosed:
     def test_deposit_row_with_nan_profit_raises(self) -> None:
         deals = (
             _deposit_deal(profit=float("nan")),
-            _deal(1, "buy", "in", time_utc="2026-01-02T09:00:00"),
-            _deal(2, "sell", "out", time_utc="2026-01-05T17:00:00", profit=10.0),
+            _deal(1, "buy", "in", time_value="2026-01-02T09:00:00"),
+            _deal(2, "sell", "out", time_value="2026-01-05T17:00:00", profit=10.0),
         )
 
         with pytest.raises(PortfolioError, match="finite"):
@@ -569,8 +590,8 @@ class TestBuildReturnSeriesDepositRowFailClosed:
     def test_deposit_row_with_inf_profit_raises(self) -> None:
         deals = (
             _deposit_deal(profit=float("inf")),
-            _deal(1, "buy", "in", time_utc="2026-01-02T09:00:00"),
-            _deal(2, "sell", "out", time_utc="2026-01-05T17:00:00", profit=10.0),
+            _deal(1, "buy", "in", time_value="2026-01-02T09:00:00"),
+            _deal(2, "sell", "out", time_value="2026-01-05T17:00:00", profit=10.0),
         )
 
         with pytest.raises(PortfolioError, match="finite"):
@@ -586,8 +607,8 @@ class TestBuildReturnSeriesNonFiniteMonthlyReturnFailClosed:
     def test_overflowing_division_produces_non_finite_return_and_raises(self) -> None:
         deals = (
             _deposit_deal(profit=1e-300),
-            _deal(1, "buy", "in", time_utc="2026-01-02T09:00:00"),
-            _deal(2, "sell", "out", time_utc="2026-01-05T17:00:00", profit=1e300),
+            _deal(1, "buy", "in", time_value="2026-01-02T09:00:00"),
+            _deal(2, "sell", "out", time_value="2026-01-05T17:00:00", profit=1e300),
         )
 
         with pytest.raises(PortfolioError, match="non-finite"):
@@ -598,22 +619,22 @@ class TestBuildReturnSeriesDensifiesGapMonths:
     def test_gap_month_inside_range_is_filled_zero(self) -> None:
         deals = (
             _deposit_deal(),
-            _deal(1, "buy", "in", time_utc="2026-01-02T09:00:00"),
+            _deal(1, "buy", "in", time_value="2026-01-02T09:00:00"),
             _deal(
                 2,
                 "sell",
                 "out",
-                time_utc="2026-01-05T17:00:00",
+                time_value="2026-01-05T17:00:00",
                 profit=100.0,
                 balance=10100.0,
             ),
             # No trading deals at all in 2026-02.
-            _deal(3, "buy", "in", time_utc="2026-03-02T09:00:00"),
+            _deal(3, "buy", "in", time_value="2026-03-02T09:00:00"),
             _deal(
                 4,
                 "sell",
                 "out",
-                time_utc="2026-03-06T17:00:00",
+                time_value="2026-03-06T17:00:00",
                 profit=50.0,
                 balance=10150.0,
             ),

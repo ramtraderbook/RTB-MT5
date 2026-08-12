@@ -67,8 +67,9 @@ unchanged.
 Per-deal granularity
 ---------------------
 Every `TesterDeal` field is mapped 1:1 onto a `deals` row: `time` ->
-`time_utc` (ISO-8601 string, naive tester server time, stored as-is —
-design's "Deal time timezone provenance" open question, deferred),
+the domain `time_value` (ISO-8601 string, naive tester server time,
+stored as-is with unknown-offset provenance; the legacy SQL column remains
+named `time_utc` for schema compatibility),
 `deal` -> `deal_ticket`, `order` -> `order_ticket`, all remaining
 fields by name. `seq` is assigned by `enumerate()` over
 `report.deals` — document order, never re-sorted (spec requirement
@@ -369,7 +370,7 @@ def ingest_report(
     deal_rows = [
         {
             "seq": seq,
-            "time_utc": deal.time.isoformat(),
+            "time_value": deal.time.isoformat(),
             "deal_ticket": deal.deal,
             "symbol": deal.symbol,
             "type": deal.type,

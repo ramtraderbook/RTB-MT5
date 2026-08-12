@@ -62,6 +62,7 @@ from datetime import datetime
 from rtb.analytics.models import PairingResult, Trade
 from rtb.analytics.pairing import _VOLUME_TOLERANCE as _PAIRING_VOLUME_TOLERANCE
 from rtb.analytics.pairing import pair_deals
+from rtb.clock import TimestampBasis
 from rtb.reporting.models import PairedTrade
 from rtb.storage.repositories import Deal
 from rtb.tester.report import BacktestReport, TesterDeal
@@ -126,7 +127,7 @@ def _as_analytics_deal(deal: TesterDeal, sequence: int) -> Deal:
         id=sequence,
         backtest_id=0,
         seq=sequence,
-        time_utc=deal.time.isoformat(),
+        time_value=deal.time.isoformat(),
         deal_ticket=deal.deal,
         symbol=deal.symbol,
         type=deal.type.strip().casefold(),
@@ -140,6 +141,7 @@ def _as_analytics_deal(deal: TesterDeal, sequence: int) -> Deal:
         balance=deal.balance,
         comment=deal.comment,
         position_id=None,
+        timestamp_basis=TimestampBasis.BROKER_SERVER_NAIVE_UNKNOWN_OFFSET,
     )
 
 

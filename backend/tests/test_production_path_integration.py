@@ -926,18 +926,11 @@ class TestNoRegisteredToolIsStructurallyUnreachable:
         assert set(results) == server.tool_names
 
 
-class TestResearchBootstrapOpensNoMt5Session:
-    """Finding 1's own class, stated structurally: research-mode
-    composition must not attach an IPC session, because
-    `mt5.initialize()` cold-starts `terminal64.exe` and the tester launch
-    guard then correctly refuses every subsequent smoke/semantic/backtest
-    dispatch against that same terminal as foreign.
+class TestResearchBootstrapPreflightsMt5ThenStaysLazy:
+    """Research composition proves IPC usability once, disconnects, and
+    leaves the authoring path lazy after the successful preflight."""
 
-    Asserted on the INJECTED fake rather than on
-    `connection.is_connected`: `initialize()` having been CALLED is what
-    starts the process."""
-
-    def test_bootstrap_never_calls_initialize_and_the_mint_path_still_works(
+    def test_bootstrap_preflights_initialize_and_the_mint_path_still_works(
         self, fake_mt5, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         campaign = _seed_campaign(rtb_db_path, campaign_id="camp_no_session")
@@ -951,13 +944,11 @@ class TestResearchBootstrapOpensNoMt5Session:
             campaign_id=campaign.campaign_id,
         )
         try:
-            assert fake_mt5.initialize_calls == []
+            assert len(fake_mt5.initialize_calls) == 1
             assert connection.is_connected is False
 
             # ... and the whole authoring -> mint path completes with the
-            # session still unopened. That conjunction is the finding:
-            # before the fix, bootstrap connected, and this walk could
-            # not have reached `minted` at all against a real terminal.
+            # session disconnected. Authoring does not reconnect MT5.
             results = _walk_authoring_to_mint(
                 server,
                 design=design,
@@ -966,12 +957,11 @@ class TestResearchBootstrapOpensNoMt5Session:
                 candidate_id="20260804-cand-no-session",
             )
             assert results["freeze_and_mint"]["status"] == "minted"
-            assert fake_mt5.initialize_calls == []
+            assert len(fake_mt5.initialize_calls) == 1
         finally:
             connection.disconnect()
 
-        # No session was ever opened, so none is shut down either.
-        assert fake_mt5.shutdown_called is False
+        assert fake_mt5.shutdown_called is True
 
 
 class TestMintSatisfiesTheApprovalGatePreconditionAtMintTime:

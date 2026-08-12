@@ -1234,9 +1234,7 @@ class TestFreezeAndMintCampaignBinding:
         assert payload["error"] == "MissingArgumentError"
         assert "campaign_id" in payload["message"]
 
-    @pytest.mark.parametrize(
-        "omitted", ["design_id", "candidate_id", "generation", "complexity_score"]
-    )
+    @pytest.mark.parametrize("omitted", ["design_id", "candidate_id"])
     def test_a_missing_argument_is_reported_even_when_the_campaign_is_also_wrong(
         self,
         fake_mt5,
@@ -1568,8 +1566,7 @@ class TestDesignKeyedToolsRefuseAnotherCampaignsDesign:
             )
         )
 
-        assert payload["error"] == "MissingArgumentError"
-        assert "complexity_score" in payload["message"]
+        assert payload["error"] == "CampaignBindingError"
 
 
 class TestTheCandidateIdMustSortChronologically:
@@ -1681,5 +1678,4 @@ class TestTheCandidateIdMustSortChronologically:
             )
         )
 
-        assert payload["error"] == "MissingArgumentError"
-        assert "complexity_score" in payload["message"]
+        assert payload["error"] == "InvalidIdentifierError"
