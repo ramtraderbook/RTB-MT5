@@ -159,6 +159,7 @@ def run_autonomous_design_pipeline(
                     request.generation_limits,
                     workspace_root=request.workspace_root,
                     kernel_root=request.kernel_root,
+                    workspace_id=request.design_id,
                 )
                 attempts = generation.attempts
                 if generation.kind is GenerationOutcomeKind.GENERATION_FAILED:

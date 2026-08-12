@@ -433,11 +433,12 @@ def test_fresh_absent_design_runs_registration_generation_mint_and_dispatch(
     request = _runtime_request(tmp_path, campaign)
     calls: list[str] = []
 
-    monkeypatch.setattr(
-        autonomous,
-        "run_generation_loop",
-        lambda *_args, **_kwargs: calls.append("generate") or _generated_result(tmp_path),
-    )
+    def generate(*_args: object, **kwargs: object) -> GenerationResult:
+        assert kwargs["workspace_id"] == request.design_id
+        calls.append("generate")
+        return _generated_result(tmp_path)
+
+    monkeypatch.setattr(autonomous, "run_generation_loop", generate)
     monkeypatch.setattr(
         autonomous,
         "verify_compile",

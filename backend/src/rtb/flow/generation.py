@@ -346,9 +346,11 @@ def scaffold_project(
     *,
     workspace_root: str | Path,
     kernel_root: str | Path,
+    workspace_id: str | None = None,
 ) -> Path:
     """Scaffold (or re-scaffold, idempotently) `workspace_root/
-    candidate_id/` with the kernel copied + hash-pinned, `params.json`/
+    workspace_id/` (defaulting to `candidate_id`) with the kernel copied +
+    hash-pinned, `params.json`/
     `strategy_design.json`/an initial `manifest.json` (`status=
     "scaffolded"`) written, and an empty `Experts/` directory ready for
     `run_generation_loop()` to write `Experts/<design.strategy_id>.mq5`
@@ -401,9 +403,17 @@ def scaffold_project(
     # `ProjectLayoutError`.
     reject_reserved_windows_device_name(candidate_id, error_type=ProjectLayoutError)
 
+    workspace_segment = candidate_id if workspace_id is None else workspace_id
+    if not _CANDIDATE_ID_PATTERN.fullmatch(workspace_segment):
+        raise ProjectLayoutError(
+            f"workspace_id {workspace_segment!r} is not a safe path segment -- must match "
+            f"{_CANDIDATE_ID_PATTERN.pattern!r}; refusing to scaffold."
+        )
+    reject_reserved_windows_device_name(workspace_segment, error_type=ProjectLayoutError)
+
     workspace_root_path = Path(workspace_root)
     project_dir = reject_symlinked_design_root(
-        workspace_root_path, candidate_id, error_type=ProjectLayoutError
+        workspace_root_path, workspace_segment, error_type=ProjectLayoutError
     )
     # D4/C3: `reject_symlinked_design_root()` only ever inspects the LEAF
     # `project_dir` itself -- this closes the intermediate-component gap
@@ -535,6 +545,7 @@ def run_generation_loop(
     *,
     workspace_root: str | Path,
     kernel_root: str | Path,
+    workspace_id: str | None = None,
 ) -> GenerationResult:
     """Drive one candidate's generated `.mq5` through structural ->
     compile -> static -> smoke, per attempt, up to `limits.
@@ -552,7 +563,11 @@ def run_generation_loop(
     the `.ex5` unlinked) before propagating unchanged; see `_abort()`'s
     own docstring."""
     project_dir = scaffold_project(
-        design, candidate_id, workspace_root=workspace_root, kernel_root=kernel_root
+        design,
+        candidate_id,
+        workspace_root=workspace_root,
+        kernel_root=kernel_root,
+        workspace_id=workspace_id,
     )
     kernel_root_path = Path(kernel_root)
     # W5 (design.md ledger): seeded here so every closure below has a

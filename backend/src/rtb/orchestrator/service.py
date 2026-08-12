@@ -16,6 +16,7 @@ from rtb.orchestrator.bootstrap import (
     stage_candidate_artifacts,
 )
 from rtb.orchestrator.driver import run_candidate_pipeline
+from rtb.orchestrator.errors import InputBindingError
 from rtb.orchestrator.models import (
     CandidateArtifacts,
     CandidateDriveInput,
@@ -23,6 +24,7 @@ from rtb.orchestrator.models import (
     TesterDeps,
 )
 from rtb.storage.campaigns import Campaign, Candidate
+from rtb.storage.strategy_designs import StrategyDesignRepository
 from rtb.tester.guard import ApprovedTarget
 
 __all__ = ["drive_candidate"]
@@ -55,19 +57,28 @@ def drive_candidate(
     campaign = cast(Campaign, drive.campaign)
     approved = cast(ApprovedTarget, drive.approved)
 
-    artifacts = (
-        compose_artifacts_fn(drive)
-        if compose_artifacts_fn is not None
-        else compose_candidate_artifacts(
+    if compose_artifacts_fn is not None:
+        artifacts = compose_artifacts_fn(drive)
+    else:
+        design = StrategyDesignRepository(conn).get(drive.design_id)
+        if (
+            design is None
+            or design.status != "GENERATED"
+            or design.candidate_id != candidate.id
+            or not design.code_sha256
+        ):
+            raise InputBindingError(
+                "CandidateDriveInput design has no generated, candidate-bound code hash"
+            )
+        artifacts = compose_candidate_artifacts(
             workspace_root=drive.workspace_root,
             design_id=drive.design_id,
             strategy_id=drive.strategy_id,
-            code_sha256=candidate.code_sha256,
+            code_sha256=design.code_sha256,
             entry_state=CandidateState(candidate.state),
             symbol=drive.symbol,
             period=drive.period,
         )
-    )
     usage = (
         compose_usage_fn(drive)
         if compose_usage_fn is not None

@@ -376,6 +376,19 @@ class TestWorkspaceRootStaysUnderBackendVar:
 
 
 class TestScaffoldProjectIsByteIdentical:
+    def test_workspace_identity_can_differ_from_candidate_identity(self, tmp_path: Path) -> None:
+        project_dir = scaffold_project(
+            _design(),
+            "candidate-identity",
+            workspace_root=tmp_path / "generation",
+            kernel_root=_KERNEL_ROOT,
+            workspace_id="design-identity",
+        )
+
+        assert project_dir.name == "design-identity"
+        manifest = json.loads((project_dir / "manifest.json").read_text(encoding="utf-8"))
+        assert manifest["candidate_id"] == "candidate-identity"
+
     def test_repeated_scaffold_produces_identical_content(self, tmp_path: Path) -> None:
         design = _design()
         workspace_root = tmp_path / "generation"
