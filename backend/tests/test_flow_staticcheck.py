@@ -2729,7 +2729,7 @@ class TestTradeResultUncheckedDisclosedResiduals:
         assert StaticCheckCode.TRADE_RESULT_UNCHECKED not in self._codes(source)
 
     def test_a_wrapper_name_split_across_a_newline_is_reported_cleanly(self) -> None:
-        """The call-shape pattern's `\s*` admits a newline between the
+        r"""The call-shape pattern's `\s*` admits a newline between the
         name and its paren; the reported name must not carry it into the
         message."""
         source = "void f(){ double lot = 0.1; Trade_OpenLong\n(g_ctx, lot, 0.0, 0.0); }"

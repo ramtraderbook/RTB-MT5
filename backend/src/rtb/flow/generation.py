@@ -58,15 +58,23 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+from typing import BinaryIO
 
 from rtb.flow.deps import GenerationDeps, GenerationLimits
 from rtb.flow.diagnostics import extract_signal_evals, parse_diagnostic_log
-from rtb.flow.errors import DiagnosticParseError, KernelIntegrityError, ProjectLayoutError
+from rtb.flow.errors import (
+    DiagnosticParseError,
+    KernelIntegrityError,
+    ProjectLayoutError,
+    WorkspaceOwnershipError,
+)
 from rtb.flow.models import StrategyDesign
 from rtb.flow.semantics import (
     MINIMUM_VERIFIED_MATCHING_BARS,
@@ -120,6 +128,104 @@ _KERNEL_VERSION_PATTERN = re.compile(r'#define\s+RTB_KERNEL_VERSION\s+"([^"]+)"'
 # `candidate_id` can never walk the scaffolded project directory outside
 # `workspace_root` (threat matrix § "Generated-file classification").
 _CANDIDATE_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{2,63}$")
+
+
+def _try_workspace_lock(handle: BinaryIO) -> bool:
+    handle.seek(0)
+    if os.name == "nt":
+        import msvcrt
+
+        try:
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return False
+        return True
+
+    import fcntl
+
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
+def _unlock_workspace(handle: BinaryIO) -> None:
+    handle.seek(0)
+    if os.name == "nt":
+        import msvcrt
+
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        return
+
+    import fcntl
+
+    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+@contextmanager
+def _claim_workspace(
+    workspace_root: str | Path, workspace_segment: str, candidate_id: str
+) -> Iterator[None]:
+    """Own one workspace across its complete destructive generation run."""
+
+    if not _CANDIDATE_ID_PATTERN.fullmatch(candidate_id):
+        raise ProjectLayoutError(
+            f"candidate_id {candidate_id!r} is not a safe path segment -- must match "
+            f"{_CANDIDATE_ID_PATTERN.pattern!r}; refusing to claim."
+        )
+    reject_reserved_windows_device_name(candidate_id, error_type=ProjectLayoutError)
+    if not _CANDIDATE_ID_PATTERN.fullmatch(workspace_segment):
+        raise ProjectLayoutError(
+            f"workspace_id {workspace_segment!r} is not a safe path segment -- must match "
+            f"{_CANDIDATE_ID_PATTERN.pattern!r}; refusing to claim."
+        )
+    reject_reserved_windows_device_name(workspace_segment, error_type=ProjectLayoutError)
+    root = Path(workspace_root)
+    _check_no_symlink_ancestor(
+        root / ".ownership-root-check", base=root, error_type=ProjectLayoutError
+    )
+    root.mkdir(parents=True, exist_ok=True)
+    _check_no_symlink_ancestor(
+        root / ".ownership-root-check", base=root, error_type=ProjectLayoutError
+    )
+    lock_root = root / ".rtb-generation-locks"
+    claim = lock_root / f"{workspace_segment}.claim"
+    _check_no_symlink_ancestor(claim, base=root, error_type=ProjectLayoutError)
+    lock_root.mkdir(mode=0o700, exist_ok=True)
+    _check_no_symlink_ancestor(claim, base=root, error_type=ProjectLayoutError)
+    handle = claim.open("a+b")
+    locked = False
+    try:
+        if claim.stat().st_size == 0:
+            handle.write(b"\0")
+            handle.flush()
+        locked = _try_workspace_lock(handle)
+        if not locked:
+            raise WorkspaceOwnershipError(
+                f"generation workspace {workspace_segment!r} is owned by another process"
+            )
+        payload = json.dumps(
+            {
+                "candidate_id": candidate_id,
+                "pid": os.getpid(),
+                "workspace_id": workspace_segment,
+            },
+            sort_keys=True,
+        ).encode("utf-8")
+        handle.seek(0)
+        handle.truncate()
+        handle.write(payload)
+        handle.flush()
+        os.fsync(handle.fileno())
+        yield
+    finally:
+        if locked:
+            try:
+                _unlock_workspace(handle)
+            except OSError:
+                pass
+        handle.close()
 
 # Production default workspace/kernel roots, computed relative to this
 # module's own file location (never a caller-supplied cwd): `backend/`
@@ -340,7 +446,7 @@ def _write_manifest(
     )
 
 
-def scaffold_project(
+def _scaffold_project_owned(
     design: StrategyDesign,
     candidate_id: str,
     *,
@@ -358,14 +464,14 @@ def scaffold_project(
     for the same `(design, candidate_id, kernel_root)` (design §
     "Workspace Layout").
 
-    Raises `ProjectLayoutError` if `candidate_id` is not a safe path
-    segment, is a Windows reserved device name (D6), or if the resulting
+    Raises `ProjectLayoutError` if either identity is not a safe path
+    segment or is a Windows reserved device name (D6), or if the resulting
     project directory would resolve outside `workspace_root` (threat
     matrix § "Generated-file classification" -- defense in depth on top
-    of the `candidate_id` shape check), including through a symlinked/
+    of the workspace-identity shape check), including through a symlinked/
     junctioned `workspace_root` itself (D4/C3, cross-agent Judgment Day
     round 1: `reject_symlinked_design_root()` alone only ever checked the
-    LEAF `workspace_root/candidate_id` -- `workspace_root` being a
+    LEAF `workspace_root/workspace_id` -- `workspace_root` being a
     junction was invisible to it, giving a junction'd `workspace_root` an
     arbitrary-write-and-delete primitive with no error signal).
 
@@ -373,7 +479,7 @@ def scaffold_project(
     the `workspace_root`-level check above only ever catches a link ON
     `workspace_root`/`project_dir` -- it has ZERO intermediate path
     components to walk between `base=workspace_root_path` and
-    `target=project_dir` (`candidate_id` is one path segment), so it can
+    `target=project_dir` (`workspace_id` is one path segment), so it can
     never see a junction planted BELOW `project_dir`, on the directories
     this function and `run_generation_loop()` actually write into and
     delete from: `<project_dir>/Experts` (where `Experts/<strategy_id>.
@@ -417,7 +523,7 @@ def scaffold_project(
     )
     # D4/C3: `reject_symlinked_design_root()` only ever inspects the LEAF
     # `project_dir` itself -- this closes the intermediate-component gap
-    # (here, `workspace_root_path` -- `candidate_id` is a single path
+    # (here, `workspace_root_path` -- `workspace_id` is a single path
     # segment, so it is the only "intermediate" ancestor between
     # `workspace_root` and the leaf).
     _check_no_symlink_ancestor(project_dir, base=workspace_root_path, error_type=ProjectLayoutError)
@@ -461,14 +567,14 @@ def scaffold_project(
     include_dir.mkdir(parents=True, exist_ok=True)
 
     # Clear every stale `.mq5`/`.ex5` under `Experts/` left over from a
-    # PREVIOUS generation attempt sequence for this exact `candidate_id`
+    # PREVIOUS generation attempt sequence for this exact `workspace_id`
     # (task 9 remediation, widened by W3 -- design.md ledger): a fresh
     # scaffold/re-scaffold must never let an old, possibly
     # successfully-compiled binary linger as if it belonged to the run
     # that is about to start. W3: purging only `design.strategy_id`'s OWN
     # `.mq5`/`.ex5` pair (the original task-9 scope) left an orphaned
     # `.mq5`/`.ex5` behind for a DIFFERENT strategy_id that a previous
-    # scaffold under this SAME `candidate_id` might have produced --
+    # scaffold under this SAME `workspace_id` might have produced --
     # every entry under `Experts/` is now purged, not only the one
     # matching the CURRENT design.
     for stale_glob in ("*.mq5", "*.ex5"):
@@ -515,6 +621,27 @@ def scaffold_project(
     return project_dir
 
 
+def scaffold_project(
+    design: StrategyDesign,
+    candidate_id: str,
+    *,
+    workspace_root: str | Path,
+    kernel_root: str | Path,
+    workspace_id: str | None = None,
+) -> Path:
+    """Scaffold one workspace while holding exclusive cross-process ownership."""
+
+    workspace_segment = candidate_id if workspace_id is None else workspace_id
+    with _claim_workspace(workspace_root, workspace_segment, candidate_id):
+        return _scaffold_project_owned(
+            design,
+            candidate_id,
+            workspace_root=workspace_root,
+            kernel_root=kernel_root,
+            workspace_id=workspace_id,
+        )
+
+
 def _structural_check(source: object, design: StrategyDesign) -> tuple[str, ...]:
     """The cheap STRUCTURAL gate (design § "Loop State Machine"): a
     non-`str`/empty `source` is refused outright; otherwise checks every
@@ -537,7 +664,7 @@ def _structural_check(source: object, design: StrategyDesign) -> tuple[str, ...]
     return tuple(messages)
 
 
-def run_generation_loop(
+def _run_generation_loop_owned(
     design: StrategyDesign,
     candidate_id: str,
     deps: GenerationDeps,
@@ -562,7 +689,7 @@ def run_generation_loop(
     quarantines the scaffolded workspace (`manifest.status="aborted"`,
     the `.ex5` unlinked) before propagating unchanged; see `_abort()`'s
     own docstring."""
-    project_dir = scaffold_project(
+    project_dir = _scaffold_project_owned(
         design,
         candidate_id,
         workspace_root=workspace_root,
@@ -1054,3 +1181,28 @@ def run_generation_loop(
         # `KeyboardInterrupt`/`SystemExit` included, unchanged.
         _abort(exc)
         raise
+
+
+def run_generation_loop(
+    design: StrategyDesign,
+    candidate_id: str,
+    deps: GenerationDeps,
+    limits: GenerationLimits,
+    *,
+    workspace_root: str | Path,
+    kernel_root: str | Path,
+    workspace_id: str | None = None,
+) -> GenerationResult:
+    """Drive generation while exclusively owning its complete workspace."""
+
+    workspace_segment = candidate_id if workspace_id is None else workspace_id
+    with _claim_workspace(workspace_root, workspace_segment, candidate_id):
+        return _run_generation_loop_owned(
+            design,
+            candidate_id,
+            deps,
+            limits,
+            workspace_root=workspace_root,
+            kernel_root=kernel_root,
+            workspace_id=workspace_id,
+        )

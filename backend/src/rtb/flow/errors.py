@@ -68,6 +68,9 @@ the loop's OWN configuration/workspace/kernel invariants:
   safe path segment / would resolve its project directory outside the
   given `workspace_root` -- the actual guard `scaffold_project()`
   enforces, defense-in-depth on top of the `candidate_id` shape check).
+- `WorkspaceOwnershipError`: another process already owns the same
+  generation workspace. Generation refuses before scaffolding, purging,
+  or writing so two callers cannot corrupt each other's artifacts.
 - `KernelIntegrityError`: a copied `Include/RTB/*.mqh` file's sha256 no
   longer matches its `backend/mql5/kernel/` source of truth — raised by
   both `scaffold_project()` and every `run_generation_loop()` iteration
@@ -204,6 +207,7 @@ __all__ = [
     "StrategyDesignBindingError",
     "VerificationError",
     "WorkspacePathError",
+    "WorkspaceOwnershipError",
 ]
 
 
@@ -287,6 +291,10 @@ class ProjectLayoutError(GenerationError):
     narrower than "workspace_root itself stays under `backend/var/`" --
     that broader guard does not exist in `rtb.flow`; it belongs to
     whatever production caller Slice 4 introduces."""
+
+
+class WorkspaceOwnershipError(GenerationError):
+    """Another process owns the requested generation workspace."""
 
 
 class KernelIntegrityError(GenerationError):

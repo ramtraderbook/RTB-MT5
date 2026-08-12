@@ -11,6 +11,7 @@
  * `0,00` for an unmeasurable ratio would erase the whole distinction at
  * the last step. */
 
+// oxlint-disable-next-line no-unused-vars -- exported into the generated HTML global scope
 var RTBFormat = (function () {
   "use strict";
 

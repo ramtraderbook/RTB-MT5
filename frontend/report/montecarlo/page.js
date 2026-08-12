@@ -90,7 +90,6 @@
      * values, because `absent` — nobody supplied the real drawdown — is
      * not `within`. */
     var v = D.drawdown_verdict;
-    var beyond = v === "beyond" && D.drawdown.observed_percentile_label;
     panel.className = "panel verdict " + (v === "beyond" ? "warn" : "info");
     dot.className = "dot " + (v === "beyond" ? "w" : "i");
     text("outcome-flag", F.label("mc_title"));

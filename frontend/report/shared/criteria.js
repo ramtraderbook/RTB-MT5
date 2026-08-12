@@ -17,6 +17,7 @@
  * `rtb.reporting.assets`, which costs the two pages that do not use it a
  * few dozen bytes and buys one definition instead of three. */
 
+// oxlint-disable-next-line no-unused-vars -- exported into the generated HTML global scope
 var RTBCriteria = (function () {
   "use strict";
 

@@ -19,6 +19,7 @@
  *   the axis around the data and implies a continuous series.
  * - Thin marks, recessive grid, legend only with two or more series. */
 
+// oxlint-disable-next-line no-unused-vars -- exported into the generated HTML global scope
 var RTBCharts = (function () {
   "use strict";
 

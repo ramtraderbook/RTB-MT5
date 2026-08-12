@@ -23,7 +23,12 @@ import pytest
 import rtb.flow.generation as generation_module
 from rtb.flow.adapters import _safe_rmtree, make_real_compile_fn
 from rtb.flow.deps import GenerationDeps, GenerationLimits, SmokeReport
-from rtb.flow.errors import GenerationConfigError, KernelIntegrityError, ProjectLayoutError
+from rtb.flow.errors import (
+    GenerationConfigError,
+    KernelIntegrityError,
+    ProjectLayoutError,
+    WorkspaceOwnershipError,
+)
 from rtb.flow.generation import (
     _CANDIDATE_ID_PATTERN as _CANDIDATE_ID_PATTERN_FOR_TEST,
 )
@@ -388,6 +393,62 @@ class TestScaffoldProjectIsByteIdentical:
         assert project_dir.name == "design-identity"
         manifest = json.loads((project_dir / "manifest.json").read_text(encoding="utf-8"))
         assert manifest["candidate_id"] == "candidate-identity"
+
+    def test_workspace_alias_refuses_a_concurrent_owner_before_scaffolding(
+        self, tmp_path: Path
+    ) -> None:
+        workspace_root = tmp_path / "generation"
+
+        with generation_module._claim_workspace(
+            workspace_root, "shared-design", "first-candidate"
+        ):
+            with pytest.raises(WorkspaceOwnershipError, match="owned by another process"):
+                scaffold_project(
+                    _design(),
+                    "different-candidate",
+                    workspace_root=workspace_root,
+                    kernel_root=_KERNEL_ROOT,
+                    workspace_id="shared-design",
+                )
+
+        assert not (workspace_root / "shared-design").exists()
+
+    def test_generation_loop_holds_workspace_ownership_until_the_run_returns(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        workspace_root = tmp_path / "generation"
+        sentinel = object()
+
+        def owned_run(*args: object, **kwargs: object) -> object:
+            with pytest.raises(WorkspaceOwnershipError):
+                scaffold_project(
+                    _design(),
+                    "competing-candidate",
+                    workspace_root=workspace_root,
+                    kernel_root=_KERNEL_ROOT,
+                    workspace_id="shared-design",
+                )
+            return sentinel
+
+        monkeypatch.setattr(generation_module, "_run_generation_loop_owned", owned_run)
+        deps = GenerationDeps(
+            generate_mq5_fn=lambda design, feedback: "",
+            compile_fn=lambda path: path,
+            smoke_fn=lambda path: SmokeReport(passed=False, trades=0),
+            diagnostic_backtest_fn=lambda path: "",
+        )
+
+        result = run_generation_loop(
+            _design(),
+            "candidate-identity",
+            deps,
+            _GENEROUS_LIMITS,
+            workspace_root=workspace_root,
+            kernel_root=_KERNEL_ROOT,
+            workspace_id="shared-design",
+        )
+
+        assert result is sentinel
 
     def test_repeated_scaffold_produces_identical_content(self, tmp_path: Path) -> None:
         design = _design()
@@ -1567,6 +1628,53 @@ class TestJunctionBelowProjectDirRejected:
         )
         if completed.returncode != 0:
             pytest.skip(f"junction creation unavailable: {completed.stderr or completed.stdout}")
+
+    def test_workspace_claim_refuses_a_junctioned_workspace_root_before_writing(
+        self, tmp_path: Path
+    ) -> None:
+        if os.name != "nt":
+            pytest.skip("directory junctions are a Windows-only construct")
+
+        outside_dir = tmp_path / "outside-workspace-claim"
+        outside_dir.mkdir()
+        workspace_root = tmp_path / "generation"
+        self._mklink_junction(workspace_root, outside_dir)
+
+        with pytest.raises(ProjectLayoutError, match="symlinked base"):
+            scaffold_project(
+                _design(),
+                "candidate-claim-root",
+                workspace_root=workspace_root,
+                kernel_root=_KERNEL_ROOT,
+                workspace_id="design-claim-root",
+            )
+
+        assert list(outside_dir.iterdir()) == []
+
+    def test_workspace_claim_refuses_a_junctioned_lock_root_before_truncating(
+        self, tmp_path: Path
+    ) -> None:
+        if os.name != "nt":
+            pytest.skip("directory junctions are a Windows-only construct")
+
+        workspace_root = tmp_path / "generation"
+        workspace_root.mkdir()
+        outside_dir = tmp_path / "outside-lock-claim"
+        outside_dir.mkdir()
+        victim = outside_dir / "design-lock-root.claim"
+        victim.write_bytes(b"VICTIM MUST NOT BE TRUNCATED")
+        self._mklink_junction(workspace_root / ".rtb-generation-locks", outside_dir)
+
+        with pytest.raises(ProjectLayoutError, match="symlink ancestor"):
+            scaffold_project(
+                _design(),
+                "candidate-lock-root",
+                workspace_root=workspace_root,
+                kernel_root=_KERNEL_ROOT,
+                workspace_id="design-lock-root",
+            )
+
+        assert victim.read_bytes() == b"VICTIM MUST NOT BE TRUNCATED"
 
     def test_scaffold_refuses_a_junction_at_experts(self, tmp_path: Path) -> None:
         if os.name != "nt":
