@@ -289,3 +289,14 @@ IPv6 literal that is rejected.
 - THEN it carries the request method, path, status, exception type and detail
 - AND it carries no terminal-id attribution, because the only terminal-naming endpoint receives `terminal_id` in its request body and every terminal shares one path
 - AND the boundary is the absence of UNIFORM structured attribution, not of every trace: the logged detail is `str(exc)`, so an exception whose own message embeds the terminal's install path (`TerminalNotInstalledError`) still identifies it indirectly
+
+### Requirement: Read-only interpretation projections
+
+The API MUST expose stage histories, outcome explanations, design-to-candidate/report lineage, and campaign comparison projections without mutation or inferred evidence.
+
+#### Scenario: Partial and legacy records
+
+- GIVEN partial, rejected, or legacy persisted data
+- WHEN an interpretation endpoint responds
+- THEN explicit status and nullable provenance-preserving values are returned
+- AND absent evidence is not reported as success or failure

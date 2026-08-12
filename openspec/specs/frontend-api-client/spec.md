@@ -84,3 +84,14 @@ access.
 - WHEN a client function under test executes
 - THEN it parses the mocked response through the same typed-result path
   used against a live backend
+
+### Requirement: Typed interpretation contracts
+
+The client MUST type and validate dossier, attempt history, lineage, comparison, limitations, provenance, and stage-status projections, preserving nullability and legacy fields safely.
+
+#### Scenario: Legacy response
+
+- GIVEN a valid projection with unavailable fields
+- WHEN the client validates it
+- THEN nulls and explicit statuses are preserved
+- AND malformed status or provenance values are rejected

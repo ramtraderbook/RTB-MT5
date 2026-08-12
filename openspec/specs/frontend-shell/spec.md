@@ -124,3 +124,14 @@ safety scan and test suite remain unaffected by this change.
 - WHEN the diff is reviewed
 - THEN no file under `backend/src/rtb/` appears in it
 - AND `pytest` results are unchanged by this change
+
+### Requirement: Operator-readable evaluation views
+
+The shell MUST render dossier, timeline, lineage, reports, optimization attempts, and comparison with readable labels, units, thresholds, verdicts, unavailable explanations, and limitations.
+
+#### Scenario: Evidence is incomplete
+
+- GIVEN a candidate has partial or failed evidence
+- WHEN its view renders
+- THEN persisted results and failure reasons remain interpretable without raw JSON
+- AND each missing stage is labelled by its truthful status
