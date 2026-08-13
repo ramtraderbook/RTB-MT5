@@ -61,6 +61,9 @@ describe("CandidateDetailPage", () => {
     expect(screen.getByText(/Enforced: observed realized-balance maximum drawdown ≤ simulated realized-balance dd_p90/)).toBeInTheDocument();
     expect(screen.getByText("Observed realized-balance maximum drawdown")).toBeInTheDocument();
     expect(screen.getByText("90th percentile simulated realized-balance drawdown")).toBeInTheDocument();
+    expect(screen.getByText("p90")).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "Monte Carlo realized-balance drawdown percentiles" })).toBeInTheDocument();
+    expect(screen.getByText(/Partial summary: only persisted percentile rungs are shown/)).toBeInTheDocument();
     expect(screen.getByText(/profit over drawdown: -1/)).toBeInTheDocument();
     expect(screen.getByText("monte_carlo_results.result_json.dd_p90")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Run audit" })).toHaveAttribute("href", "/audits/run?candidate_id=5");

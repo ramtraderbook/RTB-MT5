@@ -8,6 +8,7 @@ import type {
 } from "../api/types";
 import { ErrorMessage } from "./ErrorMessage";
 import { Loading } from "./Loading";
+import { MonteCarloDrawdownChart } from "./MonteCarloDrawdownChart";
 import {
   displayEnum,
   displayMetricLabel,
@@ -92,6 +93,7 @@ export function EvaluationDossier({ dossier }: { dossier: CandidateDossierRespon
               <h4>{stage.label}: {displayEnum(stage.status)}</h4>
               <p>{stage.reason ?? "No reason was persisted."}</p>
               <p><small>Source: {stage.source}{stage.occurred_at_utc ? ` · ${stage.occurred_at_utc}` : ""}</small></p>
+              {stage.key === "monte_carlo" && <MonteCarloDrawdownChart stage={stage} />}
               <MetricTable metrics={stage.metrics} />
               {stage.thresholds.length > 0 && (
                 <ul>

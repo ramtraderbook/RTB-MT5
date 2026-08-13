@@ -1,0 +1,111 @@
+import type { MetricProjection, StageProjection } from "../api/types";
+
+const PERCENTILES = ["50", "80", "90", "95"] as const;
+const PERCENTILE_SOURCES = new Map(PERCENTILES.flatMap((percentile) => [
+  [`monte_carlo_results.result_json.dd_p${percentile}`, percentile],
+  [`legacy.monte_carlo_result.result.dd_p${percentile}`, percentile],
+]));
+const OBSERVED_SOURCES = new Set([
+  "monte_carlo_results.real_max_drawdown",
+  "legacy.monte_carlo_result.real_max_drawdown",
+]);
+
+function finiteValue(metric: MetricProjection | undefined): number | null {
+  return typeof metric?.value === "number" && Number.isFinite(metric.value)
+    ? metric.value
+    : null;
+}
+
+function percentileMetric(metrics: MetricProjection[], percentile: string) {
+  return metrics.find((metric) => PERCENTILE_SOURCES.get(metric.provenance) === percentile);
+}
+
+function unavailableMessage(status: StageProjection["status"]): string | null {
+  if (status === "not_reached") {
+    return "Monte Carlo was not reached; no percentile chart is available.";
+  }
+  if (status === "unavailable") {
+    return "Monte Carlo summary evidence is unavailable for this record.";
+  }
+  if (status === "inconclusive") {
+    return "Monte Carlo evidence is inconclusive; no percentile chart is available.";
+  }
+  return null;
+}
+
+export function MonteCarloDrawdownChart({ stage }: { stage: StageProjection }) {
+  const statusMessage = unavailableMessage(stage.status);
+  if (statusMessage) return <p>{statusMessage}</p>;
+
+  const points = PERCENTILES.flatMap((percentile) => {
+    const metric = percentileMetric(stage.metrics, percentile);
+    const value = finiteValue(metric);
+    return value === null ? [] : [{ percentile, value, unit: metric?.unit ?? null }];
+  });
+  if (points.length === 0) {
+    return <p>No persisted Monte Carlo drawdown percentiles are available to plot.</p>;
+  }
+
+  const observedMetric = stage.metrics.find((metric) =>
+    OBSERVED_SOURCES.has(metric.provenance),
+  );
+  const observed = finiteValue(observedMetric);
+  const units = new Set(points.map((point) => point.unit)
+    .concat(observed === null ? [] : [observedMetric?.unit ?? null])
+    .filter((unit): unit is string => unit !== null));
+  if (units.size > 1) {
+    return <p>Monte Carlo drawdown values use mixed units and cannot share one truthful scale.</p>;
+  }
+  const unit = [...units][0];
+  const values = points.map((point) => point.value).concat(observed ?? []);
+  const minimum = Math.min(0, ...values);
+  const maximum = Math.max(0, ...values);
+  const span = maximum - minimum || 1;
+  const x = (value: number) => 35 + ((value - minimum) / span) * 450;
+  const groups = points.reduce<typeof points[]>((result, point) => {
+    const last = result.at(-1);
+    if (last && Math.abs(x(last[0].value) - x(point.value)) < 30) last.push(point);
+    else result.push([point]);
+    return result;
+  }, []);
+  const legacy = stage.metrics.some((metric) => metric.provenance.startsWith("legacy."));
+  const partial = points.length < PERCENTILES.length;
+
+  return (
+    <figure>
+      <svg
+        role="img"
+        aria-label="Monte Carlo realized-balance drawdown percentiles"
+        viewBox="0 0 520 145"
+      >
+        <title>Monte Carlo realized-balance drawdown percentiles</title>
+        <line x1="35" x2="485" y1="74" y2="74" stroke="currentColor" strokeWidth="2" />
+        {groups.map((group, index) => {
+          const markerX = group.reduce((sum, point) => sum + x(point.value), 0) / group.length;
+          const labelY = index % 2 === 0 ? 48 : 34;
+          return (
+            <g key={group.map((point) => point.percentile).join("-")}>
+              <line x1={markerX} x2={markerX} y1="64" y2="84" stroke="#2563eb" strokeWidth="3" />
+              <text x={markerX} y={labelY} textAnchor="middle">{group.map((point) => `p${point.percentile}`).join(" / ")}</text>
+              <text x={markerX} y="104" textAnchor="middle">{[...new Set(group.map((point) => point.value))].join(" / ")}</text>
+            </g>
+          );
+        })}
+        {observed !== null && (
+          <g>
+            <line x1={x(observed)} x2={x(observed)} y1="56" y2="92" stroke="#b45309" strokeWidth="3" />
+            <text x={x(observed)} y="124" textAnchor="middle">Observed {observed}</text>
+          </g>
+        )}
+      </svg>
+      <figcaption>
+        {unit ? `Unit: ${unit}. ` : "Unit was not persisted. "}
+        {legacy ? "Legacy summary. " : ""}
+        {partial ? "Partial summary: only persisted percentile rungs are shown. " : ""}
+        These are persisted distribution percentiles, not simulation paths. Missing percentiles
+        are not interpolated, and no equity cone is synthesized.
+        {observed === null ? " Observed realized-balance drawdown is unavailable." : ""}
+      </figcaption>
+    </figure>
+  );
+}
