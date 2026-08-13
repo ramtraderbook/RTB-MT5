@@ -290,7 +290,8 @@ any of the five below.
 #    --report-base-url sets the host the printed http link points at.
 ./.venv/Scripts/python.exe -m rtb.orchestrator --candidate-id <public-candidate-id> \
   --db research.db --registry config/terminals.yaml \
-  --terminal-id research_01 --config pipeline.json --symbol EURUSD --period M15
+  --terminal-id research_01 --config pipeline.json --symbol EURUSD --period M15 \
+  --tick-pin-terminal-dir C:/MT5/Research-01
 
 # 4. Operator reports for work that did NOT go through a driver. Read-only:
 #    parses tester reports that already exist and writes HTML into the SAME

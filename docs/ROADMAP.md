@@ -500,7 +500,7 @@ tests passed / 1 deselected, ruff clean.
 
 Phase 8 was one undesigned roadmap line bundling four heterogeneous
 concerns; it is decomposed into ordered, SDD-change-sized slices (umbrella
-exploration `openspec/changes/phase-8-frontend/explore.md`):
+exploration `openspec/changes/archive/2026-07-27-phase-8-frontend/explore.md`):
 
 | Slice | Scope | Status |
 |---|---|---|
