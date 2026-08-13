@@ -155,7 +155,7 @@ montecarlo/
   page.test.js executed under jsdom; see above.
 ```
 
-### The three robustness pages, and one thing they deliberately do not draw
+### Robustness pages and the separate persisted fan chart
 
 `walkforward/`, `sensitivity/` and `montecarlo/` cover the stages after
 `OUT_OF_SAMPLE_PASSED`. They replaced the generic aggregate `grid/` page
@@ -163,17 +163,43 @@ for the first two: that page draws a structure of backtests as an
 undifferentiated point cloud, and neither stage's reading survives it — a
 fold's subject is TIME, a perturbation's is DISTANCE FROM THE CENTRE.
 
-The Monte Carlo page draws no equity cone and no outcome histogram, and
-that is a limit of the data rather than an omission. `MonteCarloResult`
-carries PERCENTILES ONLY — `dd_p50/p80/p90/p95`, `profit_p10/p50/p90`,
-the streak rungs — never the simulation matrix. A cone drawn from four
-numbers would be an interpolation presented as a measurement, on the
-surface strategies are judged from. The page states the limit instead.
+The self-contained Monte Carlo **report page** draws no equity cone and no
+outcome histogram. Its input is `MonteCarloResult`, which carries aggregate
+percentiles only (`dd_p50/p80/p90/p95`, `profit_p10/p50/p90`, and streak
+rungs), not the simulation matrix or the visualization artifact. A cone drawn
+from those aggregates would be interpolation presented as measurement, so the
+page states the limit instead.
+
+This does not mean the product has no Monte Carlo curve. New evaluations also
+persist a separate versioned artifact in
+`monte_carlo_visualization_artifacts`, derived from the original seeded matrix
+before it is discarded. The React candidate dossier fetches it through
+`GET /candidates/{candidate_id}/monte-carlo-visualization` and renders observed
+realized balance, seven percentile bands, and 20–25 representative paths. The
+generated report remains aggregate-only because its renderer is passed only a
+`MonteCarloResult`; readers must not reconstruct the artifact later or imply
+that representative paths are every simulation.
 
 For the same reason `observed_percentile_label` is a LABEL, not a
 percentile: with four rungs, a real drawdown of 215.10 against
 `p90 = 208` and `p95 = 241` is reported as "past p90", never as a
 computed 92nd percentile.
+
+## Search cost in report sidecars and indexes
+
+Every new `.metrics.json` sidecar carries a separate typed `search_cost`
+object beside headline metrics and provenance. It records the trial count,
+per-trade Sharpe, undeflated confidence, selection bar, Deflated Sharpe
+confidence, verdict, and approximation/status flags from the same
+`SearchCostReport` used by the individual report. The writer never queries
+attempt history to infer breadth after the fact.
+
+`rtb.reports_root` validates each field independently. A legacy, malformed, or
+unreadable sidecar keeps the report listable and makes only the unavailable
+search-cost fields null. The generated snapshot and `GET /reports` share this
+projection. The index displays Deflated Sharpe only when the trial count,
+undeflated confidence, corrected confidence, and approximation caveat are all
+present and valid; it never combines a partial pair into a stronger claim.
 
 ## Every page links back
 

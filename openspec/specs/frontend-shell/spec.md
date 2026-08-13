@@ -3,7 +3,8 @@
 ## Purpose
 
 React views (`frontend/src/pages/`, `frontend/src/components/`) that make
-the Phase-8a read-only contract, plus the on-demand audit trigger, usable
+the current read projections, plus campaign creation and the on-demand audit
+trigger, usable
 by a human operator: campaigns, candidates with full robustness evidence,
 approved packages, audit results, and a fail-closed audit-trigger form.
 
@@ -35,13 +36,13 @@ candidates (`GET /campaigns/{id}/candidates`).
 - THEN it shows a "not found" error state and does not render partial
   candidate data
 
-### Requirement: Candidate detail with 4-block evidence chain
+### Requirement: Candidate detail with complete evaluation dossier
 
-The system MUST render candidate detail (`GET /candidates/{id}`) including
-all four independently-nullable evidence blocks — `oos_result`,
-`walk_forward_result`, `sensitivity_result`, `monte_carlo_result` — as
-tables or JSON, each rendered only when non-null and otherwise clearly
-marked absent.
+The system MUST render candidate detail and dossier projections including
+independently nullable optimization, OOS, walk-forward, sensitivity, and Monte
+Carlo evidence, attempts, lifecycle timeline, lineage, reports, limitations,
+and persisted visualization availability. Raw JSON MUST NOT be the primary
+interpretation surface.
 
 #### Scenario: Partial evidence chain
 

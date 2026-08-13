@@ -52,7 +52,9 @@ Campaign comparison MUST show metrics, provenance, outcome, and unavailable valu
 
 ### Requirement: Unavoidable analytical limitations
 
-Evidence views MUST disclose that realized balance is not intratrade equity and Monte Carlo percentiles are summaries, not simulation paths.
+Evidence views MUST disclose that realized balance is not intratrade equity,
+aggregate Monte Carlo percentiles are summaries, and persisted representative
+paths are a deterministic sample rather than every simulation.
 
 #### Scenario: Risk evidence displayed
 

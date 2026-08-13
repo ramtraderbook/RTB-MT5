@@ -3,11 +3,14 @@
 ## Purpose
 
 Freezes an approved candidate into an immutable, checksummed, versioned
-package — the reproducible, tamper-evident handoff from System A to
+package row — the reproducible, tamper-evident handoff from System A to
 System B. The freeze gate is the sole path onto `APPROVED_FOR_DEMO`:
 it fails closed unless all four upstream robustness evidence rows are
 present and passing, then writes exactly one write-once `approved_packages`
-row per candidate inside the same transaction as the state transition.
+row per candidate inside the same transaction as the state transition. The
+operator export command subsequently materializes the EA, audited kernel
+headers, approved parameters, manifest, and README into a copyable directory;
+that export reads the frozen row and does not mutate the database.
 
 ## Requirements
 

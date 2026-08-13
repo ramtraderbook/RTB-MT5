@@ -18,25 +18,23 @@ file is updated as each phase's PRs land.
 | 9b | Candidate optimization engine + gate (in-sample cross-product search) | `phase-9b-candidate-optimization` | **Done** (live E2E gated, EXECUTED green) |
 | 9-front | Compile + smoke-test pipeline front (`GENERATED -> COMPILED -> SMOKE_TEST_PASSED`) | `phase-9-compile-smoke-front` | **Done** (live E2E gated, EXECUTED green) |
 | RTB-Flow | Generation front `IDEA -> GENERATED` (contract, MQL5 kernel, verify loop, minting, MCP tools, generation memory) | `rtb-flow-generation-front` | **Done** (Slices 1-5; live E2E gated, EXECUTED green) |
+| P3 | Autonomous design-to-verdict loop + report search-cost observability | `complete-p3-product-observability` | **Done** (full real-terminal program test gated, EXECUTED) |
+| UI | Complete evaluation dossiers and Monte Carlo fan chart | `complete-ui-interpretability`, `persist-monte-carlo-fan-chart` | **Done** |
 
-> **"Gated" and "unexecuted" are two different words, and the four rows
-> above used to conflate them.** All eight `mt5live`/`real_terminal`
-> tests now RUN green against real terminals (2026-07-29 — see "Standing
-> follow-ups"). They remain GATED: `addopts` excludes them by default and
-> each needs its own environment opt-in, because they need a real MT5
-> install this repo cannot provision. Gated is permanent; unexecuted is
-> not, and stopped being true.
+> **"Gated" and "unexecuted" are two different words.** The original eight
+> `mt5live`/`real_terminal` tests ran green against real terminals by
+> 2026-07-29; P3 later added and executed a ninth full-program test. They
+> remain GATED: `addopts` excludes them by default and each needs its own
+> environment opt-in, because they need a real MT5 install this repo cannot
+> provision.
 
-> **Review policy** (see Engram `rtb-mt5/review-policy`): intense audit
-> EVERY phase. Before any phase closes it runs a full **Judgment Day**
-> (two blind judges) **and** full **4R** (risk / reliability / resilience
-> / readability) together, with bounded fix rounds iterating to green,
-> then `sdd-verify` → work-unit commits → `sdd-archive`. No phase ships
-> without it. (This supersedes the earlier risk-tiered policy that
-> reserved Judgment Day for select phases.)
+> **Current review policy:** use exactly one review authority for a target.
+> Judgment Day is reserved for high-risk changes; gentle-ai 4R handles the
+> rest. They are not stacked over the same content, and bounded correction
+> limits apply before `sdd-verify` and archive.
 
 
-## Priority backlog 1-6 closure - remediation complete, re-verification pending
+## Priority backlog 1-6 closure — complete
 
 Hybrid SDD change `close-priority-backlog-1-6` implemented all six priorities:
 atomic/reusable OOS provenance plus closed-campaign preflights; canonical,
@@ -49,11 +47,44 @@ one FastAPI/Starlette `httpx` transition warning at collection and MLflow
 `codecs.open()` deprecations during tracking tests; removing those requires
 dependency migrations, not filters.
 
-Tasks 5.1-5.2 and the focused remediation of the independent verifier's two
-critical findings are complete. The full suite and migration harness passed at
-the apply boundary; independent re-verification and the final Judgment Day
-remain pending. Per the decision for this cross-cutting closure, Judgment Day is
-the final adversarial gate; a duplicate 4R pass is not added.
+Tasks 5.1-5.2, focused remediation, independent verification, and final review
+are complete. The archived evidence is under
+`openspec/changes/archive/2026-08-07-close-priority-backlog-1-6/`.
+
+## P3 — Product and observability ✅
+
+Archived at
+`openspec/changes/archive/2026-08-11-complete-p3-product-observability/`.
+
+- `run_autonomous_design_pipeline()` now carries one design through
+  registration, bounded generation, authoritative minting, and the existing
+  candidate driver. It is provider-neutral, resumes from persisted truth, and
+  uses a design-scoped atomic handoff claim so concurrent invocations cannot
+  mint or dispatch twice. It is a library service, not a provider-selecting CLI.
+- Report `.metrics.json` sidecars now persist typed search-cost evidence. The
+  generated snapshot, `GET /reports`, and report index preserve parity, fail
+  soft for legacy/corrupt sidecars, and never present Deflated Sharpe without
+  its trial count, undeflated confidence, and approximation caveat.
+- A gated real-terminal test covers the complete program from an absent design
+  to either honest business terminal verdict. Profitability is not an
+  acceptance condition; infrastructure/evidence failure is not accepted as a
+  substitute for a verdict.
+
+## UI interpretability and Monte Carlo evidence ✅
+
+The React shell now exposes complete candidate dossiers: lifecycle outcome and
+reason, stage timeline, lineage, every optimization attempt, report provenance,
+search cost, comparisons, limitations, and unavailable/legacy states. The
+artifact added by migration 030 supplies an observed balance curve, seven
+percentile bands, and 20–25 deterministic representative paths to the dossier.
+Reads are SELECT-only and never reconstruct missing evidence. The
+self-contained generated Monte Carlo report remains aggregate-only because its
+input contract contains `MonteCarloResult`, not the visualization artifact.
+
+Latest full release evidence recorded on `main` (2026-08-13): **5,538 backend
+tests passed, 9 gated tests deselected; 347 frontend tests passed; Ruff, Oxlint,
+and the TypeScript/Vite build passed.** Counts are evidence for that revision,
+not permanent acceptance thresholds.
 
 ---
 
@@ -2124,12 +2155,14 @@ the HTTP probes kept only as evidence that they are wired.
   `GENERATED→COMPILED→SMOKE_TEST_PASSED` front, the full
   `run_candidate_pipeline()` chain, and the System B account read.
 
-  **All eight now run GREEN (2026-07-29)**, change
+  **The original eight run GREEN (2026-07-29)**, change
   `live-optimization-axis-probe`. `pytest -m "mt5live or real_terminal"`
-  selects exactly those 8; the environment-variable recipe that runs them
+  selected exactly those 8 at that revision; the environment-variable recipe
+  that runs them
   is in `CLAUDE.md`, "The gated E2E backlog is closed". RTB-Flow's two closed on 2026-07-29
   (see the entry below); the last one,
   `test_run_optimization_against_a_real_research_terminal`, closed here.
+
   Its opt-in gate had been fixed above, so it no longer failed — but it
   still could not PASS, and the reason was not the environment. The test
   asserted a best point under the DEFAULT objective

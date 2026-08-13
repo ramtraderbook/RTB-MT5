@@ -1,41 +1,62 @@
-# frontend
+# RTB-MT5 operator UI
 
-React app shell (Vite + React + TypeScript) consuming the Phase-8a
-`rtb.api` FastAPI backend: campaigns, candidates with full robustness
-evidence, approved packages, audit results, and an on-demand
-audit-trigger form. See `docs/ROADMAP.md` (Phase 8) and
-`openspec/changes/phase-8b-react-shell/design.md` for the full design.
+React 19 + TypeScript + Vite operator shell for the local `rtb.api` backend.
+It presents campaign/candidate lifecycles, complete evaluation dossiers,
+optimization attempts, report provenance and search cost, comparisons,
+approved packages, audit results, and persisted Monte Carlo fan charts.
+
+## Quick path
+
+From the repository root, prefer the shared launcher:
+
+```powershell
+.\.venv\Scripts\python.exe scripts/dev.py
+```
+
+Open <http://localhost:5183/>. The launcher also starts the API on
+<http://127.0.0.1:8010/> and replaces only processes owned by this checkout.
 
 ## Prerequisites
 
-- Node `>=24` (pinned in `.nvmrc` and `package.json` `engines`; confirmed
-  against Node v24.14.1 / npm 11.11.0).
-- A running `rtb.api` backend on `127.0.0.1:8010`
-  (`python -m rtb.api --db <path> --registry <path>` from `backend/`) —
-  only needed for `npm run dev` against live data; `npm run build` and
-  `npm test` do not require a backend.
+- Node `>=24` (`.nvmrc` and `package.json` `engines`).
+- Dependencies installed with `npm ci`.
+- For live data only, `rtb.api` running on `127.0.0.1:8010`.
 
 ## Commands
 
-```bash
-npm ci          # install from the committed lockfile
-npm run dev      # start the Vite dev server (proxies /api -> 127.0.0.1:8010)
-npm run build    # typecheck (tsc -b) + production bundle (vite build)
-npm test         # run the Vitest suite once (non-watch)
-npm run lint     # oxlint
+```powershell
+npm ci
+npm run dev      # Vite on localhost:5183
+npm test         # Vitest, one non-watch run
+npm run lint     # Oxlint
+npm run build    # TypeScript project build + Vite bundle
+npm run preview
 ```
 
-## Dev proxy (load-bearing, not cosmetic)
+Last recorded release evidence on `main` (2026-08-13): 347 tests passed
+across 34 files; lint and build passed. Rerun the commands after a change.
 
-The backend's routers are mounted **unprefixed** (`GET /campaigns`, not
-`GET /api/campaigns`), and `rtb.api` has no CORS middleware. `vite.config.ts`
-therefore proxies every `/api/...` request to `http://127.0.0.1:8010` with
-its `/api` prefix rewritten off, and `changeOrigin: false` so the
-forwarded `Host` header stays loopback-compliant for the backend's
-`TrustedHostMiddleware`. Every client call in `src/api/` is issued as a
-relative `/api/...` path — never a direct cross-origin fetch to port 8010.
+## Network boundary
 
-The port is 8010, not 8000: 8000 belongs permanently to a different
-repository on this machine, so `rtb.api` defaults away from it
-(`rtb.api.__main__.DEFAULT_PORT`). If that default moves, the proxy
-target in `vite.config.ts` must move with it.
+Backend routes are unprefixed (`GET /campaigns`), while browser calls use
+relative `/api/...` paths. `vite.config.ts` rewrites `/api` and proxies to
+`http://127.0.0.1:8010` with `changeOrigin: false`; this preserves a loopback
+`Host` accepted by `TrustedHostMiddleware` and avoids adding CORS.
+
+The ports are pinned: API 8010 and Vite 5183 with `strictPort: true`. Change the
+API default, Vite proxy, orchestrator report URL, and MCP report URL together.
+
+## Evidence contract
+
+- Views consume persisted projections; they do not rerun gates to repair UI
+  data.
+- Candidate dossiers distinguish unavailable, failed, inconclusive, and not
+  reached stages instead of reducing all missing values to one state.
+- Report search cost is rendered only when trial count, undeflated confidence,
+  Deflated Sharpe confidence, and the approximation caveat form a valid set.
+- Monte Carlo fan charts validate bounds and provenance before rendering. They
+  show the observed realized-balance curve, percentile bands, and 20–25 stored
+  representative paths. They never synthesize curves from aggregate ladders.
+
+See the [operator guide](../docs/GUIA_DE_USO.md) for the complete workflow and
+[`report/README.md`](report/README.md) for generated self-contained HTML pages.

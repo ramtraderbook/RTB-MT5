@@ -6,13 +6,27 @@
 already-computed campaign evidence (`Candidate`, `Campaign`, `Strategy`,
 gate records, `MonteCarloResult.to_dict()`) to MLflow for cross-run
 comparison. Pure translation only — no engine/gate edits, no
-determinism impact. No live orchestrator exists yet, so this ships as a
-library plus a demonstration driver, not pipeline auto-instrumentation.
+determinism impact. The candidate driver now supports optional, fail-open
+tracking after approval; omitting tracking preserves the no-import/no-MLflow
+path. The demonstration driver remains available for isolated use.
 
-Non-goals: pipeline auto-instrumentation, MLflow Model Registry, sqlite
+Non-goals: mandatory tracking, MLflow Model Registry, sqlite
 tracking backend, UI beyond `mlflow ui` against the local store.
 
 ## Requirements
+
+### Requirement: Optional Driver Observation Fails Open
+
+The candidate driver MAY log an approved candidate when a caller supplies a
+tracking configuration. It MUST log only persisted evidence after the terminal
+decision and MUST warn-and-continue on any tracking failure. Tracking omitted
+MUST execute no MLflow import or call.
+
+#### Scenario: Tracking cannot change approval
+
+- GIVEN an approved candidate and a configured tracking function that raises
+- WHEN the driver emits tracking
+- THEN the candidate remains approved and the pipeline outcome is unchanged
 
 ### Requirement: Non-invasive translation only
 

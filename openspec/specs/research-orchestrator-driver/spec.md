@@ -12,7 +12,9 @@ consistency of whatever they receive, so binding real runner/ingest output
 into every gate call is what closes the input-fabrication gap. The driver
 composes existing sanctioned capabilities (`rtb.campaign`, `rtb.tester`,
 `rtb.storage`, walk-forward/sensitivity/Monte Carlo robustness engines) and
-introduces no new state, schema, or capability.
+introduces no new state, schema, or capability. The separate
+`autonomous-research-loop` service composes registration/generation/minting
+above this driver without widening its candidate-only contract.
 
 ## Requirements
 

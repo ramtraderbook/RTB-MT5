@@ -34,7 +34,17 @@ drives to author MQL5, verify it, and `freeze_and_mint` it into a
 `GENERATED` candidate. Codegen is **Model A** — Claude Code (a research-
 mode MCP client) drives the tools; this codebase is the server side, and
 the real MetaEditor/backtest steps are gated. So a design can now go
-from `IDEA` all the way to `APPROVED_FOR_DEMO`.
+from `IDEA` all the way to an honest terminal classification.
+
+The P3 autonomous layer closes the former manual handoff. The
+provider-neutral `run_autonomous_design_pipeline()` service registers one
+design, runs the bounded generation loop, verifies and mints through the
+authoritative writer, then hands the resulting candidate to the same driver
+above. It re-reads persisted design/candidate state on resume and uses an
+atomic, design-scoped handoff claim so concurrent invocations create at most
+one candidate and one active dispatch. Provider/model selection and generation
+effects are injected; there is deliberately no autonomous CLI choosing them.
+The public candidate CLI remains a separate one-candidate composition root.
 
 #### Two composition properties of the research-mode MCP launcher
 
@@ -82,7 +92,7 @@ requires `tick_pin_terminal_dir: Path`, and the CLI requires
 The first declared drive still self-certifies the canonical dataset for
 its `(campaign, symbol)` pair, and every later drive must match it.
 
-**The gated real-terminal E2E runs are no longer deferred.** All eight
+**The gated real-terminal E2E runs are no longer deferred.** The original eight
 `mt5live`/`real_terminal` tests run green against real terminals, and on
 2026-07-30 the whole `IDEA -> APPROVED_FOR_DEMO` path was driven end to
 end for the first time — which found, and closed, two defects that made
@@ -91,6 +101,12 @@ the terminal state structurally unreachable in production (see
 remain GATED by default because they need a real MT5 install; gated and
 unexecuted are different words. RTB-Flow is COMPLETE (Slices 1-5,
 including the generation-memory anti-repetition fingerprint).
+
+A ninth gated test starts with an absent design and exercises the complete
+autonomous service against a real research terminal. Its success criterion is
+an honest business terminal result (`APPROVED_FOR_DEMO` or
+`CANDIDATE_REJECTED`), not finding a profitable strategy. It remains excluded
+from default pytest and requires explicit environment opt-in.
 
 One program-level gap survives, and it is not a gated test: hedged,
 simultaneously-opposing position classification in `rtb.analytics.pairing`
@@ -203,6 +219,21 @@ values are not interpolated, and representative paths are not an equity
 cone. This path is covered by deterministic computation, SQLite,
 FastAPI TestClient, and Vitest/jsdom tests; no live-MT5 execution was
 required or claimed for this visualization-only addition.
+
+### Search-cost observability
+
+The individual report computes one `SearchCostReport`; its HTML/terminal view
+and `.metrics.json` sidecar receive that same value. The sidecar stores trial
+count, per-trade Sharpe, undeflated confidence, selection bar, Deflated Sharpe
+confidence, verdict, and approximation/status flags separately from headline
+metrics and provenance. Writers do not query attempt history or infer breadth
+after emission.
+
+`rtb.reports_root` is the shared reader for the generated index and
+`GET /reports`. It validates fields independently and fails soft: legacy,
+unreadable, or malformed search cost does not hide a valid report. The UI
+requires the complete paired claim—trial count, undeflated and deflated
+confidence, and approximation caveat—before presenting the correction.
 
 `user_version` alone says which migrations a database CLAIMS to have
 traversed, not which bytes actually ran against it. Migration 019 (audit

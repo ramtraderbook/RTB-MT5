@@ -16,7 +16,8 @@ as the single source of truth for account, history, and market data:
   codebase). Operates against `audit_readonly` terminals only.
 
 Full system design: `docs/ARCHITECTURE.md`. Phase-by-phase plan and
-current status: `docs/ROADMAP.md`.
+current status: `docs/ROADMAP.md`. Operator setup and execution:
+`docs/GUIA_DE_USO.md`.
 
 ## The safety invariant (read this before touching `backend/src/rtb/`)
 
@@ -107,7 +108,7 @@ grow a filesystem-writing subcommand, and hanging it off
 spending entry point. The frontend is its own separately-run process
 (`cd frontend && npm run dev`) — `rtb.api` serves the JSON API only and
 mounts no static bundle, so the React shell does not come up by running
-any of the three below.
+any of the five below.
 
 ```bash
 # EVERY command below uses the venv interpreter, NOT a bare `python`.
@@ -391,14 +392,14 @@ DISJOINT from the bound campaign's out-of-sample period.
 | `registry` | Loads `config/terminals.yaml` into typed terminal entries. |
 | `permissions` | The `Capability` enum and `build_toolset()` — the single factory deciding what a terminal's `mode` may do. |
 | `tester` | Strategy Tester runner: compile, backtest, report parsing, process/launch guard, tick-data snapshots. `performance.py` adapts a parsed report into the operator metric table. |
-| `storage` | The SQLite store — schema + migrations 001-026, attestation ledger, rowid audit, opening backfill, repositories. `attempt_memory.py` is the strategy attempt memory: read-only and coverage-only, with a source-text scan over its executable code as the guard — one guard, not a structural guarantee, as its own docstring is careful to say. |
+| `storage` | The SQLite store — schema + migrations 001-030, attestation ledger, rowid audit, opening backfill, immutable Monte Carlo visualization artifacts, and repositories. `attempt_memory.py` is the strategy attempt memory: read-only and coverage-only, with a source-text scan over its executable code as the guard — one guard, not a structural guarantee, as its own docstring is careful to say. |
 | `analytics` | Deterministic deal analytics, baselines, and position pairing. `performance.py` is the operator metric table (`PerformanceSummary`); it takes primitives, never models, so it never imports `rtb.tester`. `sharpe.py` adds the Sharpe family and the multiple-testing correction — the one place a search COUNT changes a number. |
 | `campaign` | State machine, campaign limits/usage, approval-gate freezing, manifests, and EVERY gate module — the three robustness gates AND `optimization_gate.py`. A gate lives here, never in the engine package it scores. |
 | `robustness` | The Monte Carlo engine and its shared config/input models. |
 | `walkforward` | Walk-forward engine. |
 | `sensitivity` | Parameter-sensitivity engine. |
 | `optimization` | In-sample candidate optimization — grid, objective, runner (Phase 9b). The `OPTIMIZED` gate itself is in `campaign`. |
-| `orchestrator` | System-A driver `run_candidate_pipeline()` + its CLI. |
+| `orchestrator` | System-A candidate driver + CLI, and the provider-neutral `run_autonomous_design_pipeline()` service above it. The autonomous service has no CLI; its generation/verification dependencies are caller-injected. |
 | `flow` | RTB-Flow: `IDEA -> GENERATED` — contract, validator, static checks, semantic verification, minting. |
 | `mcp` | The MCP server, its stdio launcher, and the authoring/verification tool surfaces. |
 | `audit` | System B's on-demand audit (Phase 7) — PASS/FAIL/BLOCKED against the frozen envelope. |
@@ -494,6 +495,17 @@ orchestrator driver), **9b** (in-sample candidate-optimization engine +
 smoke pipeline front). Phase 9's live-E2E path is no longer merely coded:
 the whole `-m "mt5live or real_terminal"` selection now RUNS against real
 terminals — see "The gated E2E backlog is closed" below.
+
+**P3 product and observability — DONE.** The provider-neutral autonomous
+service now composes design registration, bounded generation, authoritative
+minting, and the existing candidate driver with persisted-state resume and an
+atomic handoff claim. Report sidecars, snapshots, `GET /reports`, and the index
+carry validated search cost without recomputing attempt breadth. The React UI
+ships complete candidate dossiers and a persisted Monte Carlo fan chart. The
+database is at schema 30 and the last recorded full release evidence on
+2026-08-13 is 5,538 backend passes / 9 gated deselections plus 347 frontend
+passes; rerun the suites instead of treating those counts as a permanent
+constant.
 
 **RTB-Flow generation front — DONE (SDD change `rtb-flow-generation-front`,
 package `rtb.flow`).** The previously-deferred `IDEA -> GENERATED` edge is
@@ -956,11 +968,14 @@ the guard now makes that a loud failure instead of a silent wrong hash.
 
 ## The gated E2E backlog is closed
 
-`pytest -m "mt5live or real_terminal"` selects **8 tests** and all 8 now
-RUN against real terminals: five green in the 2026-07-27 sweep (including
+`pytest -m "mt5live or real_terminal"` now selects **9 tests**. The original
+eight all RUN against real terminals: five green in the 2026-07-27 sweep (including
 System B's `audit_readonly` read path), and the last three on 2026-07-29
 — RTB-Flow's generation and verification E2E plus the optimization axis
-probe. Full narrative in `docs/ROADMAP.md`, "Standing follow-ups". They
+probe. The ninth is the P3 full autonomous absent-design path, also executed
+against a real research terminal with an honest APPROVED or REJECTED business
+verdict as its acceptance condition. Full narrative is in `docs/ROADMAP.md`.
+They
 stay excluded by default via
 `addopts`; run them with the opt-in environment variables each test
 declares:
@@ -973,6 +988,7 @@ RTB_FLOW_E2E_OPT_IN=1
 RTB_LIVE_E2E_MQ5_PATH=C:/MT5/Research-01/MQL5/Experts/RtbSmokeTest.mq5
 RTB_FRONT_LIVE_MQ5_PATH=C:/MT5/Research-01/MQL5/Experts/RtbSmokeTest.mq5
 RTB_LIVE_OPTIMIZATION_EX5_PATH=C:/MT5/Research-01/MQL5/Experts/optimization_axis_probe.ex5
+RTB_FULL_PROGRAM_E2E_OPT_IN=1
 ```
 
 Two facts that cost real time to establish, recorded so they are not
@@ -1383,12 +1399,14 @@ at all three emission points. You do not compute or print any of it by
 hand — the "do not hand-compute any of these" rule governs this exactly
 as it governs the metric table.
 
-**What is still NOT wired:** the index sidecar carries no deflated
-figure, and neither does the mandated metric table (the block sits
-beside it, not inside it). A run reported through `python -m
-rtb.reporting`, and every MCP smoke/semantic run, supplies no trial
-count — those pages say the search context is unknown, which is the
-honest reading rather than a gap to paper over.
+**The aggregate path is wired too.** New `.metrics.json` sidecars copy the
+typed `SearchCostReport`; the generated snapshot and `GET /reports` expose the
+same validated nullable fields. The index renders Deflated Sharpe only beside
+its trial count, undeflated confidence, and approximation caveat. A run
+reported through `python -m rtb.reporting`, and every MCP smoke/semantic run,
+may still supply no trial count; those pages and index rows state that the
+search context is unknown rather than assuming one. Legacy or corrupt
+sidecars remain listable with search cost unavailable.
 
 ### ONE AGENT SESSION PER CAMPAIGN, and the order is load-bearing
 
@@ -1751,14 +1769,17 @@ with the grid that selected NOTHING, which is the case that still writes
 none. Dashes here are the honest reading: the report exists, and it is
 not the kind of report those columns describe.
 
-**The Monte Carlo page draws no equity cone and no outcome histogram.**
-`MonteCarloResult` carries PERCENTILES ONLY (`dd_p50/p80/p90/p95`,
-`profit_p10/p50/p90`, the streak rungs) and never the simulation matrix,
-so a cone would be an interpolation presented as a measurement. For the
-same reason `observed_percentile_label` is a LABEL, not a percentile: a
-real drawdown of 215.10 against `p90 = 208` and `p95 = 241` is reported
-as "past p90", never as a computed 92nd percentile. The page states the
-limit rather than filling it in.
+**The generated Monte Carlo report page remains aggregate-only; the React
+dossier has the persisted fan chart.** `MonteCarloResult` carries percentile
+ladders, not the simulation matrix, so the self-contained report must not
+interpolate a cone from it. New evaluations separately persist the bounded
+artifact derived during the original seeded run: observed realized balance,
+p05/p10/p25/p50/p75/p90/p95, and 20–25 representative paths. The UI reads that
+artifact without recomputation. Those paths are a deterministic sample, not
+all simulations, and the series is balance by closed trade, not intratrade
+equity. For the aggregate page, `observed_percentile_label` remains a LABEL:
+215.10 against `p90 = 208` and `p95 = 241` is “past p90”, never a computed 92nd
+percentile.
 
 `SCORING_KINDS` exists for the sibling error. `GridSurface`'s
 `selectable_count` / `discarded_count` count points whose `score is

@@ -2,7 +2,11 @@
 
 ## Purpose
 
-Deterministic state machine governing candidate-strategy progression inside a campaign, from idea to demo-approval or rejection. Transitions are table-driven and fail closed. Robustness-gate states (walk-forward, sensitivity, Monte Carlo) are modeled as occupiable states only — their evaluators are Phase 5 and out of scope here. Execution of any backtest/optimization step reuses Phase 2 `rtb.tester`; this capability never re-implements execution.
+Deterministic state machine governing candidate-strategy progression inside a
+campaign, from idea to demo approval or rejection. Transitions are table-driven
+and fail closed; guarded target states are writable only through their
+sanctioned evaluators. Execution reuses `rtb.tester`; this capability never
+re-implements it.
 
 ## State Definitions
 

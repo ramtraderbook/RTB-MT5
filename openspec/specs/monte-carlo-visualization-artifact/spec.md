@@ -8,7 +8,13 @@ Persist bounded original-run fan-chart evidence.
 
 ### Requirement: Versioned deterministic evidence
 
-The system MUST generate one immutable candidate artifact from the original seeded run containing version, trade-step axis, observed realized-balance, p05/p10/p25/p50/p75/p90/p95 curves, 20–30 deterministic representative curves, units, seed, complete config, canonical input hash, and engine/NumPy versions. Identical inputs MUST produce byte-identical artifacts.
+The system MUST generate one immutable candidate artifact from the original
+seeded run containing version, trade-step axis, observed realized-balance,
+p05/p10/p25/p50/p75/p90/p95 curves, 20–25 deterministic representative curves,
+units, seed, complete config, canonical input hash, and engine/NumPy versions.
+Identical inputs MUST produce byte-identical artifacts. Fewer than 20
+simulations MUST be refused before matrix allocation; 20–24 simulations
+preserve every path and larger runs store 25.
 
 #### Scenario: Original run produces reproducible evidence
 

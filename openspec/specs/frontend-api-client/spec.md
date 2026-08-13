@@ -2,7 +2,7 @@
 
 ## Purpose
 
-A typed TypeScript client (`frontend/src/api/`) over the Phase-8a FastAPI
+A typed TypeScript client (`frontend/src/api/`) over the current FastAPI
 contract: hand-written interfaces mirroring every pydantic response model,
 routed exclusively through the Vite dev-proxy, mapping the HTTP status
 taxonomy to typed results/errors, with a mockable fetch boundary for tests.
@@ -11,14 +11,14 @@ taxonomy to typed results/errors, with a mockable fetch boundary for tests.
 
 ### Requirement: Typed response interfaces
 
-The system MUST define hand-written TypeScript interfaces matching every
-Phase-8a response/request model: `CampaignResponse`, `CandidateResponse`,
-`CandidateDetailResponse` (incl. the 4 nullable evidence blocks),
-`ApprovedPackageResponse`, `AuditResultResponse`, `AuditRunRequest`.
+The system MUST define hand-written TypeScript interfaces matching the API
+responses and requests used by the shell, including campaign, candidate,
+dossier, attempt, comparison, report, Monte Carlo visualization, approved
+package, and audit contracts.
 
 #### Scenario: Interface field parity
 
-- GIVEN a Phase-8a pydantic response model
+- GIVEN a pydantic response model consumed by the shell
 - WHEN the corresponding TS interface is authored
 - THEN its field names and optionality (nullable vs required) match the
   pydantic model exactly
@@ -26,7 +26,7 @@ Phase-8a response/request model: `CampaignResponse`, `CandidateResponse`,
 ### Requirement: Dev-proxy-only network path
 
 The client MUST issue every API call as a relative `/api/...` request
-resolved by the Vite dev-proxy to `http://127.0.0.1:8000`, and the proxy
+resolved by the Vite dev-proxy to `http://127.0.0.1:8010`, and the proxy
 config MUST NOT set `changeOrigin: true`, so the forwarded `Host` header
 stays loopback-compliant for `TrustedHostMiddleware`.
 
@@ -34,14 +34,14 @@ stays loopback-compliant for `TrustedHostMiddleware`.
 
 - GIVEN the frontend dev server is running with the configured proxy
 - WHEN a client call targets `/api/campaigns`
-- THEN the request is forwarded to `http://127.0.0.1:8000/campaigns` with
+- THEN the request is forwarded to `http://127.0.0.1:8010/campaigns` with
   Host left loopback-compliant
-- AND no direct cross-origin fetch to port 8000 is ever made (no CORS
+- AND no direct cross-origin fetch to port 8010 is ever made (no CORS
   exists on the backend)
 
 ### Requirement: HTTP status taxonomy mapping
 
-The client MUST map Phase-8a HTTP responses to typed results/errors: 200
+The client MUST map API responses to typed results/errors: 200
 (including a persisted `BLOCKED` audit verdict) is a successful typed
 result, never an error; 403 maps to a wrong-mode error; 404 maps to a
 not-found error; 422 maps to a validation error; 502/503 and any other 5xx
