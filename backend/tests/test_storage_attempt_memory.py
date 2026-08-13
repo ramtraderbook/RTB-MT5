@@ -181,6 +181,7 @@ _ALL_SCHEMA_TABLES = (
     "campaign_tick_datasets",
     "candidate_backtests",
     "backtest_openings",
+    "monte_carlo_visualization_artifacts",
 )
 """Every table `rtb.storage.schema` creates, so the positive-half
 assertion below can name what this module reads instead of only what it

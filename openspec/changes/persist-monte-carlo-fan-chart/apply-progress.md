@@ -12,6 +12,8 @@
 - [x] 3.2 Typed read model/projection and candidate visualization endpoint implemented without repair or derivation.
 - [x] 4.1 Strict contract/guard and UI/page tests cover finite, aligned, bounded, typed-state, disclosure, responsive SVG, provenance, and textual-table behavior.
 - [x] 4.2 Candidate-specific fetch/hook and accessible persisted fan chart integrated while retaining the aggregate drawdown ladder.
+- [x] 5.1 Full backend/frontend regression, Ruff/lint/build/diff checks, and an independent fixed-seed NumPy oracle completed.
+- [x] 5.2 Architecture, roadmap, API/operator guidance, cumulative evidence, and rollback documentation updated without legacy-backfill or live-MT5 claims.
 
 ## RED / GREEN Evidence
 
@@ -30,6 +32,13 @@
 | Phase 4 RED | Focused Vitest files were authored first; initial command exited 1 because `node_modules` was absent and `vitest` was not recognized. | Runner setup blocked behavioral RED; `npm ci` restored the lockfile-pinned toolchain without source changes. |
 | Phase 4 GREEN | `npm test -- --run src/components/MonteCarloFanChart.test.tsx src/components/EvaluationDossier.test.tsx src/pages/CandidateDetailPage.test.tsx src/api/candidates.test.ts src/api/guards.test.ts` | Exit 0; 5 files and 58 tests passed in 4.26s. |
 | Phase 4 lint/build | `npm run lint` then `npm run build` | Exit 0; oxlint clean; TypeScript/Vite built 53 modules in 129ms. |
+| Phase 5 initial backend regression | `python -m pytest -q` | Exit 1; 5534 passed, 9 deselected, 1 failed because `_ALL_SCHEMA_TABLES` omitted migration 030's table. |
+| Phase 5 focused correction | `python -m pytest -q backend/tests/test_storage_attempt_memory.py` | Exit 0; 72 passed in 4.28s after adding `monte_carlo_visualization_artifacts` to the pinned inventory. |
+| Phase 5 backend regression | `python -m pytest -q` | Exit 0; 5535 passed, 9 deselected, 1597 upstream warnings in 145.36s. |
+| Phase 5 Ruff | `python -m ruff check backend/src backend/tests` | Exit 0; all checks passed. |
+| Phase 5 frontend regression | `npm test -- --run` | Exit 0; 34 files and 346 tests passed in 37.30s. |
+| Phase 5 frontend lint/build | `npm run lint` then `npm run build` | Exit 0; oxlint clean; TypeScript/Vite built 53 modules in 106ms. |
+| Phase 5 schema/diff | In-memory `apply_migrations()` plus `latest_version()` and `git diff --check` | Exit 0; both schema readings were 30 and the diff check was clean. |
 
 ## Work Unit Evidence
 
@@ -47,7 +56,10 @@
 | Phase 4 focused tests | 58 client, guard, dossier, and page tests passed. |
 | Phase 4 runtime harness | Vitest/jsdom exercised fetch, typed hook states, accessible SVG/table rendering, and legacy fallback; live browser and MT5 are N/A. |
 | Phase 4 rollback boundary | Revert the visualization TS contract/guard/fetch/hook, `MonteCarloFanChart` and tests, and dossier integration; Phase 3 endpoint and the existing aggregate ladder remain usable. |
+| Phase 5 independent oracle | Seed 17, NumPy 2.5.1, 4 axis points, 7 bands, 25 paths; independent matrix reduction/rank selection/canonical JSON matched exactly. Input SHA `f4fee040c08ad0af860c11a061a086df6956332ee317b60a301e38cf3aecb491`; bands SHA `a2bfa6ad264a1fffcf5f54e6cc55d876dda9ea89ff756e8e32818f92b10748d3`; paths SHA `b5b7a5b86ff0eb38b66e4391c055a4db174ddf8867369bf26f39f74f0b8bc7e8`; artifact SHA `73138e95e8d7c76e617d71beb20f2b9385e4a9e07567d65e4c4b5988bca0fb5e`. |
+| Phase 5 runtime harness | Full default suites exercise pure engine, SQLite migrations/repositories, FastAPI TestClient, and Vitest/jsdom. Live MT5/real-terminal tests remain gated and were not run or claimed. |
+| Phase 5 rollback boundary | Revert `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `CLAUDE.md`, and the migration-030 table-inventory test update; implementation from Phases 1-4 remains intact. |
 
 ## Remaining
 
-Tasks 5.1–5.2 remain pending and were not touched in this work unit.
+All apply tasks are complete. The change is ready for independent SDD verification; it is not archived or reviewed by this executor.

@@ -50,5 +50,5 @@ Chain strategy: feature-branch-chain
 
 ## Phase 5: Regression, Documentation, Archive Preparation
 
-- [ ] 5.1 Run full pytest/Ruff/Vitest/lint/build/diff checks; independently recalculate fixed-seed evidence and record hashes/counts.
-- [ ] 5.2 Update architecture/roadmap/API documentation, tasks/apply-progress, rollback notes, and archive-ready evidence without claiming legacy backfill or live MT5 coverage.
+- [x] 5.1 Run full pytest/Ruff/Vitest/lint/build/diff checks; independently recalculate fixed-seed evidence and record hashes/counts.
+- [x] 5.2 Update architecture/roadmap/API documentation, tasks/apply-progress, rollback notes, and archive-ready evidence without claiming legacy backfill or live MT5 coverage.

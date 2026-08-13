@@ -825,9 +825,9 @@ before.
 > **Doc-vs-code reconciliation (updated 2026-08-07).** The phase
 > narratives above document the schema only through **migration 010**
 > (Phase 9b). The shipped `backend/src/rtb/storage/schema.py` is at
-> `user_version` **29** (measured, not asserted:
-> `rtb.storage.schema.latest_version()` returns 29 and a fresh
-> `db.connect()` reports `PRAGMA user_version = 29`):
+> `user_version` **30** (measured, not asserted:
+> `rtb.storage.schema.latest_version()` returns 30 and a fresh
+> `db.connect()` reports `PRAGMA user_version = 30`):
 > four additional additive migrations (011-014) landed as post-hoc
 > audit-hardening **fix branches**, then RTB-Flow added **015**
 > (`strategy_designs`, SDD change `rtb-flow-generation-front`), **016**
@@ -854,7 +854,8 @@ before.
 > `close-priority-backlog-1-6` added **027** (canonical sensitivity
 > execution context), **028** (derived, attested rowid-guard repair), and
 > **029** (derived completeness repair for every guarded INTEGER PRIMARY KEY
-> and UNIQUE identity).
+> and UNIQUE identity); and change `persist-monte-carlo-fan-chart` added
+> **030**, the immutable candidate-scoped Monte Carlo visualization artifact.
 > Each has its own SDD change folder and `test_storage_schema_migration_0NN.py`. The
 > hardening ones are fix branches (not full SDD changes), so they have NO
 > folder under
@@ -863,6 +864,30 @@ before.
 > prior script untouched) and are covered by their own
 > `test_storage_schema_migration_0NN.py` tests. Documented here so the
 > ledger matches the code.
+
+### Migration 030 — persisted Monte Carlo fan-chart evidence ✅
+
+Migration 030 adds one immutable artifact row for each newly persisted
+candidate Monte Carlo result. The original evaluation stores the
+observed realized-balance curve, seven per-trade-slot percentile curves,
+25 deterministically ranked sample paths, complete config, canonical
+input SHA-256, artifact SHA-256, and engine/NumPy versions. Bounds are
+4,096 axis points, 25 paths, 135,168 numeric points, and 2 MiB canonical
+JSON; non-finite, misaligned, oversized, hash-mismatched, or unsupported
+evidence fails closed.
+
+The write order is aggregate → artifact → transitions inside one SQLite
+transaction, after exact deterministic validation outside it. The
+candidate endpoint is SELECT-only and never runs or repairs Monte Carlo.
+Legacy candidates are deliberately NOT backfilled: the API/UI says
+`legacy_absent` and preserves the older aggregate drawdown ladder. The
+React dossier renders persisted bands and optional paths with provenance,
+units, dropout/trade-slot disclosure, and a textual table; it never
+interpolates missing data or synthesizes an equity cone.
+
+Verification used pure seeded computation, migration/repository tests,
+FastAPI TestClient, and Vitest/jsdom. It did not require a live terminal,
+so this entry makes no new live-MT5 coverage claim.
 
 | Mig. | `user_version` | Origin (fix branch) | What it adds |
 |---|---|---|---|

@@ -166,11 +166,41 @@ Both systems read from MT5 terminals directly (`MetaTrader5` package,
 account/market state — reads go to the terminal itself. Persistence for
 research artifacts is the SQLite store `rtb.storage` (Phase 3+, stdlib
 `sqlite3` only — WAL, foreign keys, append-only migration history,
-currently at `user_version` **28**; see `docs/ROADMAP.md`
+currently at `user_version` **30**; see `docs/ROADMAP.md`
 for the per-migration ledger), with deterministic deal analytics in
 `rtb.analytics`. It persists research artifacts (strategies, candidates,
 backtests, robustness evidence, approved packages, audit results), never
 a mirror of live terminal state.
+
+### Persisted Monte Carlo visualization evidence
+
+Migration 030 adds the STRICT, one-to-one
+`monte_carlo_visualization_artifacts` table beside
+`monte_carlo_results`. During the original seeded evaluation,
+`run_monte_carlo_with_visualization()` derives a versioned compact
+artifact from the SAME simulation matrix as the unchanged aggregate
+result: observed realized balance, p05/p10/p25/p50/p75/p90/p95 curves,
+and 25 representative paths selected deterministically by final-balance
+rank with simulation index as the tie-breaker. Trade-slot zero is the
+starting balance; dropout slots remain flat and are never compressed.
+
+The artifact is immutable, hash-bound to canonical input/config bytes,
+and bounded to 4,096 axis points, 25 representative paths, 135,168
+numeric points, and 2 MiB canonical UTF-8 JSON. Result, artifact, and
+state transitions commit atomically. Migration 030 is additive and has
+NO legacy backfill: older rows remain valid and report
+`legacy_absent` while their aggregate Monte Carlo ladder stays visible.
+
+`GET /candidates/{candidate_id}/monte-carlo-visualization` is a
+candidate-bound SELECT-only projection. It returns persisted supported
+bytes or a typed `legacy_absent`, `malformed`, or `unsupported` outcome;
+it never invokes the robustness engine, repairs evidence, writes, or
+recomputes curves. The React dossier validates the same bounds before
+rendering a responsive accessible fan chart and textual tables. Missing
+values are not interpolated, and representative paths are not an equity
+cone. This path is covered by deterministic computation, SQLite,
+FastAPI TestClient, and Vitest/jsdom tests; no live-MT5 execution was
+required or claimed for this visualization-only addition.
 
 `user_version` alone says which migrations a database CLAIMS to have
 traversed, not which bytes actually ran against it. Migration 019 (audit

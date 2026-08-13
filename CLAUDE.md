@@ -178,6 +178,13 @@ any of the three below.
 #    127.0.0.1:5183 refuses the connection. Measured, after a draft of
 #    the launcher printed 127.0.0.1 for both and handed over one dead
 #    link.
+#
+#    Candidate dossiers fetch persisted Monte Carlo fan-chart evidence at
+#    GET /candidates/{candidate_id}/monte-carlo-visualization. The route is
+#    SELECT-only: it never reruns or repairs Monte Carlo. `legacy_absent`,
+#    `malformed`, and `unsupported` are truthful outcomes, not retry signals;
+#    the UI keeps the aggregate drawdown ladder visible and never synthesizes
+#    paths or interpolates a cone.
 ./.venv/Scripts/python.exe -m rtb.api --db research.db --registry config/terminals.yaml
 
 # 2. MCP stdio server -- the RTB-Flow authoring/verification surface a
@@ -556,7 +563,7 @@ structural rather than documentary — the CHECK `(source='executed') =
 execution. Rows 1..18 are backfilled from schema equivalence and attest
 NOTHING about execution history; 019's own row is self-reported.
 
-The SQLite schema is at `PRAGMA user_version` **26** (001-014 hardening
+The SQLite schema is at `PRAGMA user_version` **30** (001-014 hardening
 ledger — see the ROADMAP's "Post-phase security-hardening rounds" — plus
 migration 015 `strategy_designs`, migration 016 minting/schema-integrity
 hardening, migration 017 the generation-memory fingerprint column,
@@ -569,7 +576,11 @@ not actually have during the DRAFTED window, migration 019 the
 table pinning a campaign's tick dataset per `(campaign, symbol)` pair —
 see `docs/ROADMAP.md` "Migration 020" for the full snapshot-primitive
 and driver-seam writeup — plus the four append-only rounds below, and
-migrations 025-026 at the end of this section).
+migrations 025-026 at the end of this section, migrations 027-029's
+priority-closure execution-context and derived rowid/completeness
+hardening, and migration 030's immutable one-to-one
+`monte_carlo_visualization_artifacts` table. Migration 030 has no legacy
+backfill; candidate reads are SELECT-only and never recompute evidence.)
 
 **Migrations 021-024 — closing the `INSERT OR REPLACE` bypass, then
 `deals`, then `baselines`.** A write-once table protected only by `*_no_update` /
