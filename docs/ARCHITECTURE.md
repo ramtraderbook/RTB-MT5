@@ -180,12 +180,14 @@ Migration 030 adds the STRICT, one-to-one
 `run_monte_carlo_with_visualization()` derives a versioned compact
 artifact from the SAME simulation matrix as the unchanged aggregate
 result: observed realized balance, p05/p10/p25/p50/p75/p90/p95 curves,
-and 25 representative paths selected deterministically by final-balance
-rank with simulation index as the tie-breaker. Trade-slot zero is the
+and 20–25 representative paths selected deterministically by final-balance
+rank with simulation index as the tie-breaker. Visualization refuses
+fewer than 20 simulations before allocating the matrix; 20–24 simulations
+store one path per simulation and larger runs store 25. Trade-slot zero is the
 starting balance; dropout slots remain flat and are never compressed.
 
 The artifact is immutable, hash-bound to canonical input/config bytes,
-and bounded to 4,096 axis points, 25 representative paths, 135,168
+and bounded to 4,096 axis points, at most 25 representative paths, 135,168
 numeric points, and 2 MiB canonical UTF-8 JSON. Result, artifact, and
 state transitions commit atomically. Migration 030 is additive and has
 NO legacy backfill: older rows remain valid and report

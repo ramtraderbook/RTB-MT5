@@ -38,12 +38,17 @@ def test_companion_run_preserves_aggregate_bytes_and_is_byte_identical() -> None
 
 
 def test_percentile_curves_match_independent_linear_oracle(monkeypatch: pytest.MonkeyPatch) -> None:
-    matrix = np.array([[0.0, 4.0], [2.0, -2.0], [4.0, 8.0], [6.0, 0.0]])
+    matrix = np.tile(
+        np.array([[0.0, 4.0], [2.0, -2.0], [4.0, 8.0], [6.0, 0.0]]),
+        (5, 1),
+    )
     monkeypatch.setattr(
         engine_module, "_simulate_matrix", lambda *_: (matrix, np.ones_like(matrix, bool))
     )
-    _, artifact = engine_module.run_monte_carlo_with_visualization(_series((1.0, 2.0)), _config(4))
-    equity = 1_000.0 + np.c_[np.zeros(4), np.cumsum(matrix, axis=1)]
+    _, artifact = engine_module.run_monte_carlo_with_visualization(
+        _series((1.0, 2.0)), _config(20)
+    )
+    equity = 1_000.0 + np.c_[np.zeros(20), np.cumsum(matrix, axis=1)]
     assert artifact.percentile_curves == tuple(
         tuple(float(v) for v in row)
         for row in np.percentile(equity, [5, 10, 25, 50, 75, 90, 95], axis=0, method="linear")
@@ -57,6 +62,27 @@ def test_rank_selection_is_stable_and_ties_use_simulation_index() -> None:
     ordered = np.lexsort((np.arange(30), matrix[:, 0]))
     assert len(paths) == 25
     assert [p.simulation_index for p in paths] == [int(ordered[p.rank]) for p in paths]
+
+
+def test_visualization_rejects_fewer_than_20_simulations_before_matrix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    called = False
+
+    def should_not_allocate(*_: object) -> object:
+        nonlocal called
+        called = True
+        raise AssertionError("matrix allocation must not run")
+
+    monkeypatch.setattr(engine_module, "_simulate_matrix", should_not_allocate)
+    with pytest.raises(RobustnessError, match="at least 20 simulations"):
+        engine_module.run_monte_carlo_with_visualization(_series(), _config(19))
+    assert not called
+
+
+def test_twenty_simulations_produce_exactly_twenty_paths() -> None:
+    _, artifact = engine_module.run_monte_carlo_with_visualization(_series(), _config(20))
+    assert len(artifact.representative_paths) == 20
 
 
 def test_dropout_slots_remain_flat_and_observed_curve_is_original() -> None:
@@ -83,10 +109,16 @@ def test_rejects_non_finite_or_misaligned_artifact() -> None:
         replace(artifact, observed=(1_000.0, float("nan")))
 
 
+def test_artifact_model_rejects_fewer_than_twenty_representative_paths() -> None:
+    _, artifact = engine_module.run_monte_carlo_with_visualization(_series(), _config())
+    with pytest.raises(RobustnessError, match="20 to 25 representative paths"):
+        replace(artifact, representative_paths=artifact.representative_paths[:19])
+
+
 def test_step_bound_rejects_more_than_4096_axis_points() -> None:
     series = _series(tuple(0.0 for _ in range(MAX_VISUALIZATION_STEPS)))
     with pytest.raises(RobustnessError, match="step"):
-        engine_module.run_monte_carlo_with_visualization(series, _config(1))
+        engine_module.run_monte_carlo_with_visualization(series, _config(20))
 
 
 def test_maximum_axis_and_point_count_are_accepted() -> None:

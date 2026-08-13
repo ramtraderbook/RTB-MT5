@@ -18,6 +18,7 @@ from rtb.robustness.errors import RobustnessError
 from rtb.serialization import sanitize_non_finite
 
 MAX_VISUALIZATION_STEPS = 4096
+MIN_REPRESENTATIVE_PATHS = 20
 MAX_REPRESENTATIVE_PATHS = 25
 MAX_VISUALIZATION_POINTS = 135_168
 MAX_VISUALIZATION_JSON_BYTES = 2 * 1024 * 1024
@@ -25,6 +26,7 @@ VISUALIZATION_PERCENTILES = (5, 10, 25, 50, 75, 90, 95)
 
 __all__ = [
     "MAX_VISUALIZATION_STEPS",
+    "MIN_REPRESENTATIVE_PATHS",
     "MonteCarloResult",
     "MonteCarloVisualizationV1",
     "RepresentativePathV1",
@@ -91,8 +93,12 @@ class MonteCarloVisualizationV1:
             )
         if len(self.percentile_curves) != len(VISUALIZATION_PERCENTILES):
             raise RobustnessError("visualization requires exactly seven percentile curves")
-        if len(self.representative_paths) > MAX_REPRESENTATIVE_PATHS:
-            raise RobustnessError("too many representative paths")
+        if not (
+            MIN_REPRESENTATIVE_PATHS
+            <= len(self.representative_paths)
+            <= MAX_REPRESENTATIVE_PATHS
+        ):
+            raise RobustnessError("visualization requires 20 to 25 representative paths")
         if any(len(curve) != size for curve in curves):
             raise RobustnessError("visualization curves are not aligned to step_axis")
         if sum(len(curve) for curve in curves) > MAX_VISUALIZATION_POINTS:

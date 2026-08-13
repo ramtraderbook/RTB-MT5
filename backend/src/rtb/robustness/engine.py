@@ -66,6 +66,7 @@ from rtb.robustness.errors import RobustnessError
 from rtb.robustness.input import PnLSeries
 from rtb.robustness.models import (
     MAX_REPRESENTATIVE_PATHS,
+    MIN_REPRESENTATIVE_PATHS,
     VISUALIZATION_PERCENTILES,
     MonteCarloResult,
     MonteCarloVisualizationV1,
@@ -153,6 +154,8 @@ def run_monte_carlo_with_visualization(
     series: PnLSeries, config: MonteCarloConfig
 ) -> tuple[MonteCarloResult, MonteCarloVisualizationV1]:
     """Return unchanged aggregates and bounded evidence from the same matrix."""
+    if config.n_simulations < MIN_REPRESENTATIVE_PATHS:
+        raise RobustnessError("Monte Carlo visualization requires at least 20 simulations")
     if not np.isfinite(series.starting_balance) or not np.all(np.isfinite(series.net_pnl)):
         raise RobustnessError("Monte Carlo visualization input must contain only finite values")
     matrix, keep_mask = _simulate_matrix(series, config)

@@ -26,9 +26,14 @@ export function MonteCarloFanChart({ artifact }: { artifact: MonteCarloVisualiza
   const [showPaths, setShowPaths] = useState(false);
   const curves = [artifact.observed, ...Object.values(artifact.percentiles),
     ...artifact.representative_paths.map((path) => path.values)];
-  const values = curves.flat();
-  const low = Math.min(...values);
-  const high = Math.max(...values);
+  let low = Number.POSITIVE_INFINITY;
+  let high = Number.NEGATIVE_INFINITY;
+  for (const curve of curves) {
+    for (const value of curve) {
+      if (value < low) low = value;
+      if (value > high) high = value;
+    }
+  }
   const span = high - low || 1;
   const lastStep = artifact.step_axis.at(-1) ?? 0;
   const x = (step: number) => PAD + (step / (lastStep || 1)) * (WIDTH - PAD * 2);

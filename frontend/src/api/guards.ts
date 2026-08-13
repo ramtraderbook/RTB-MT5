@@ -218,7 +218,8 @@ function isVisualizationArtifact(value: unknown): value is MonteCarloVisualizati
     const curve = percentiles[key];
     return finiteArray(curve) && curve.length === axis.length;
   })) return false;
-  if (!Array.isArray(value.representative_paths) || value.representative_paths.length > 25) return false;
+  if (!Array.isArray(value.representative_paths) ||
+    value.representative_paths.length < 20 || value.representative_paths.length > 25) return false;
   if (!value.representative_paths.every((path) => isJsonObject(path) &&
     Number.isInteger(path.rank) && Number(path.rank) >= 0 &&
     Number.isInteger(path.simulation_index) && Number(path.simulation_index) >= 0 &&

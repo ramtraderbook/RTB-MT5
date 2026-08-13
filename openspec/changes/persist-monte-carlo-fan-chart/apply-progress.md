@@ -63,3 +63,19 @@
 ## Remaining
 
 All apply tasks are complete. The change is ready for independent SDD verification; it is not archived or reviewed by this executor.
+
+## Judgment Day Round 1 Correction
+
+- JD1: replaced spread-based `Math.min`/`Math.max` chart extent calculation with bounded iteration. A 135,168-point runtime fixture now renders finite SVG points without `RangeError`.
+- JD2: visualization runs now reject fewer than 20 simulations before `_simulate_matrix`; the frozen artifact model and strict client guard enforce 20–25 representative paths, while aggregate-only `run_monte_carlo()` remains unchanged.
+- Explicitly excluded: the unconfirmed late-bound trade-memory suspect and table-responsiveness warning.
+
+| Evidence | Exact result |
+|---|---|
+| RED backend | `test_visualization_rejects_fewer_than_20_simulations_before_matrix` reached the monkeypatched `_simulate_matrix` and failed; 1 failed, 11 passed. |
+| RED frontend | Maximum-bound chart test raised `RangeError: Maximum call stack size exceeded` at `Math.min(...values)`; 1 failed, 6 passed. |
+| GREEN backend focused | `pytest test_robustness_visualization.py` — 13 passed in 1.01s; full `ruff check backend/src backend/tests` clean. |
+| GREEN backend relevant | Visualization, engine, golden, persistence, and API files — 92 passed with one upstream warning in 2.01s. |
+| GREEN frontend | Chart plus guard files — 47 passed across 2 files in 2.26s; oxlint clean; TypeScript/Vite built 53 modules in 104ms. |
+
+Rollback boundary: revert the extent loop/test, minimum-path constant/model/engine/tests, and the four consistency/evidence documentation edits in this correction only.
