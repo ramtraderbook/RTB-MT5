@@ -85,6 +85,7 @@ __all__ = [
     "CandidateResponse",
     "MonteCarloConfigRequest",
     "MonteCarloResultResponse",
+    "MonteCarloVisualizationResponse",
     "OOSResultResponse",
     "OptimizationAxisRequest",
     "OptimizationConfigRequest",
@@ -127,9 +128,9 @@ _JsonNumber = StrictInt | StrictFloat
 class ReportSearchCostResponse(BaseModel):
     """Typed, nullable copy of one report's stamped search-cost evidence."""
 
-    verdict: Literal[
-        "unmeasurable", "uncharged", "impossible_count", "clears", "below"
-    ] | None = None
+    verdict: Literal["unmeasurable", "uncharged", "impossible_count", "clears", "below"] | None = (
+        None
+    )
     trade_count: int | None = None
     trial_count: int | None = None
     sharpe_per_trade: float | None = None
@@ -498,6 +499,12 @@ class CandidateDetailResponse(CandidateResponse):
     sensitivity_result: SensitivityResultResponse | None = None
     monte_carlo_result: MonteCarloResultResponse | None = None
     optimization_result: OptimizationResultResponse | None = None
+
+
+class MonteCarloVisualizationResponse(BaseModel):
+    status: Literal["available", "legacy_absent", "malformed", "unsupported"]
+    artifact: dict[str, Any] | None = None
+    reason: str | None = None
 
 
 class MetricProjection(BaseModel):

@@ -6,6 +6,7 @@ persisted records into explicit display states; absence never becomes success.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Iterable
 
@@ -16,13 +17,22 @@ from rtb.api.models import (
     DesignDossierResponse,
     DesignLineageProjection,
     MetricProjection,
+    MonteCarloVisualizationResponse,
     OptimizationAttemptProjection,
     StageProjection,
     ThresholdProjection,
 )
+from rtb.robustness.errors import RobustnessError
+from rtb.robustness.models import (
+    MAX_VISUALIZATION_JSON_BYTES,
+    MonteCarloVisualizationV1,
+    RepresentativePathV1,
+    VisualizationProvenanceV1,
+)
 from rtb.storage.campaigns import (
     Candidate,
     MonteCarloResultRecord,
+    MonteCarloVisualizationArtifactRecord,
     OOSResult,
     OptimizationResultRecord,
     SensitivityResultRecord,
@@ -31,6 +41,99 @@ from rtb.storage.campaigns import (
 )
 from rtb.storage.repositories import Backtest
 from rtb.storage.strategy_designs import StrategyDesignRecord
+
+
+def monte_carlo_visualization(
+    record: MonteCarloVisualizationArtifactRecord | None,
+) -> MonteCarloVisualizationResponse:
+    if record is None:
+        return MonteCarloVisualizationResponse(
+            status="legacy_absent",
+            reason="Monte Carlo visualization evidence was not recorded for this candidate.",
+        )
+    if record.schema_version != 1:
+        return MonteCarloVisualizationResponse(
+            status="unsupported",
+            reason=(
+                f"Monte Carlo visualization schema version "
+                f"{record.schema_version} is unsupported."
+            ),
+        )
+    encoded = record.artifact_json.encode("utf-8")
+    if len(encoded) > MAX_VISUALIZATION_JSON_BYTES:
+        return _malformed_visualization("Artifact JSON exceeds the supported byte limit.")
+    if hashlib.sha256(encoded).hexdigest() != record.artifact_sha256:
+        return _malformed_visualization("Artifact hash does not match the persisted JSON.")
+    try:
+        payload = json.loads(record.artifact_json)
+        if not isinstance(payload, dict):
+            raise ValueError("artifact JSON root is not an object")
+        provenance = payload["provenance"]
+        percentiles = payload["percentiles"]
+        paths = payload["representative_paths"]
+        if not isinstance(provenance, dict) or not isinstance(percentiles, dict):
+            raise ValueError("artifact envelope has invalid object fields")
+        if not isinstance(paths, list) or not isinstance(provenance.get("config"), dict):
+            raise ValueError("artifact envelope has invalid list/config fields")
+        if type(payload.get("schema_version")) is not int or not isinstance(
+            payload.get("unit"), str
+        ):
+            raise ValueError("artifact schema_version/unit types are invalid")
+        if not isinstance(payload.get("step_axis"), list) or any(
+            type(step) is not int for step in payload["step_axis"]
+        ):
+            raise ValueError("artifact step axis must contain integers")
+        if type(provenance.get("seed")) is not int or any(
+            not isinstance(provenance.get(key), str)
+            for key in ("input_sha256", "engine_version", "numpy_version")
+        ):
+            raise ValueError("artifact provenance types are invalid")
+        input_hash = provenance["input_sha256"]
+        if len(input_hash) != 64 or any(char not in "0123456789abcdef" for char in input_hash):
+            raise ValueError("artifact input hash is invalid")
+        if any(
+            not isinstance(path, dict)
+            or type(path.get("rank")) is not int
+            or type(path.get("simulation_index")) is not int
+            or path["rank"] < 0
+            or path["simulation_index"] < 0
+            for path in paths
+        ):
+            raise ValueError("artifact representative path metadata is invalid")
+        model = MonteCarloVisualizationV1(
+            schema_version=payload["schema_version"],
+            step_axis=tuple(payload["step_axis"]),
+            unit=payload["unit"],
+            observed=tuple(payload["observed"]),
+            percentile_curves=tuple(
+                tuple(percentiles[key]) for key in ("p05", "p10", "p25", "p50", "p75", "p90", "p95")
+            ),
+            representative_paths=tuple(
+                RepresentativePathV1(
+                    rank=path["rank"],
+                    simulation_index=path["simulation_index"],
+                    values=tuple(path["values"]),
+                )
+                for path in paths
+            ),
+            provenance=VisualizationProvenanceV1(
+                seed=provenance["seed"],
+                config_json=json.dumps(provenance["config"], sort_keys=True, separators=(",", ":")),
+                input_sha256=provenance["input_sha256"],
+                engine_version=provenance["engine_version"],
+                numpy_version=provenance["numpy_version"],
+            ),
+        )
+        if model.to_dict() != payload:
+            raise ValueError("artifact JSON has unknown, missing, or non-canonical fields")
+    except (KeyError, TypeError, ValueError, RobustnessError) as exc:
+        return _malformed_visualization(f"Artifact JSON is malformed: {exc}")
+    return MonteCarloVisualizationResponse(status="available", artifact=payload)
+
+
+def _malformed_visualization(reason: str) -> MonteCarloVisualizationResponse:
+    return MonteCarloVisualizationResponse(status="malformed", reason=reason)
+
 
 _CANDIDATE_STAGES = (
     ("generation", "Generation", "IDEA", "GENERATED"),

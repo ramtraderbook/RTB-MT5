@@ -58,13 +58,18 @@ from rtb.api.models import (
     DesignDossierResponse,
     MetricProjection,
     MonteCarloResultResponse,
+    MonteCarloVisualizationResponse,
     OOSResultResponse,
     OptimizationResultResponse,
     SensitivityResultResponse,
     ThresholdProjection,
     WalkForwardResultResponse,
 )
-from rtb.api.projections import candidate_dossier, design_dossier
+from rtb.api.projections import (
+    candidate_dossier,
+    design_dossier,
+    monte_carlo_visualization,
+)
 from rtb.storage.campaigns import (
     Campaign,
     CampaignRepository,
@@ -73,6 +78,7 @@ from rtb.storage.campaigns import (
     CandidateBacktestRepository,
     CandidateRepository,
     MonteCarloResultRepository,
+    MonteCarloVisualizationArtifactRepository,
     OOSResultRepository,
     OptimizationResultRepository,
     SensitivityResultRepository,
@@ -321,6 +327,7 @@ def get_candidate(
         if oos is not None and oos.candidate_id == candidate.id
         else None
     )
+
     walk_forward = WalkForwardResultRepository(conn).get(candidate.id)
     sensitivity = SensitivityResultRepository(conn).get(candidate.id)
     monte_carlo = MonteCarloResultRepository(conn).get(candidate.id)
@@ -365,6 +372,22 @@ def get_candidate(
             else None
         ),
     )
+
+
+@router.get(
+    "/candidates/{candidate_id}/monte-carlo-visualization",
+    response_model=MonteCarloVisualizationResponse,
+)
+def get_candidate_monte_carlo_visualization(
+    candidate_id: str, conn: sqlite3.Connection = Depends(get_conn)
+) -> MonteCarloVisualizationResponse:
+    """Project persisted visualization evidence without repair or recomputation."""
+    try:
+        candidate = CandidateRepository(conn).get(candidate_id)
+    except KeyError as exc:
+        raise not_found_from_key_error(exc) from exc
+    record = MonteCarloVisualizationArtifactRepository(conn).get(candidate.id)
+    return monte_carlo_visualization(record)
 
 
 def _candidate_dossier(

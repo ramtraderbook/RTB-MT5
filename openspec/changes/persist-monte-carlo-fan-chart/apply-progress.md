@@ -8,6 +8,8 @@
 - [x] 2.1 Migration, trigger, legacy, mismatch, retry, and rollback tests added RED-first.
 - [x] 2.2 Additive migration 030 and bounded/hash-validating artifact repository implemented.
 - [x] 2.3 Driver generation, exact out-of-transaction rerun validation, and atomic result → artifact → transition ordering implemented.
+- [x] 3.1 Candidate-bound TestClient coverage for available, legacy, malformed, unsupported, hash-mismatch, 404, SELECT-only, and no-engine states.
+- [x] 3.2 Typed read model/projection and candidate visualization endpoint implemented without repair or derivation.
 
 ## RED / GREEN Evidence
 
@@ -20,6 +22,9 @@
 | Phase 2 GREEN | `python -m pytest backend/tests/test_monte_carlo_visualization_persistence.py backend/tests/test_montecarlo_gate.py backend/tests/test_orchestrator_driver.py -q` | Exit 0; 125 passed in 5.53s. |
 | Migration regression | PowerShell-expanded `test_storage_schema_migration_*.py` plus `test_storage_migration_cli.py` | Exit 0; 613 passed in 27.02s. |
 | Phase 2 Ruff | `python -m ruff check` over every modified Python path | Exit 0; all checks passed. |
+| Phase 3 RED | `python -m pytest backend/tests/test_api_monte_carlo_visualization.py -q` | Exit 1; 6 route cases returned 404 before the endpoint existed. |
+| Phase 3 GREEN | `python -m pytest backend/tests/test_api_monte_carlo_visualization.py backend/tests/test_api_read.py backend/tests/test_api_projections.py -q` | Exit 0; 55 passed in 4.21s. |
+| Phase 3 Ruff | `python -m ruff check backend/src/rtb/api/{models,projections}.py backend/src/rtb/api/routes/campaigns.py backend/src/rtb/storage/campaigns.py backend/tests/test_api_monte_carlo_visualization.py` | Exit 0; all checks passed. |
 
 ## Work Unit Evidence
 
@@ -31,7 +36,10 @@
 | Phase 2 focused tests | 125 gate/driver/persistence tests and 613 migration regressions passed. |
 | Phase 2 runtime harness | SQLite in-memory migration 029→030, gate transaction failure injection, rollback, and retry all exercised; live MT5 is N/A. |
 | Phase 2 rollback boundary | Revert migration 030 declaration, artifact repository, gate/driver wiring, and Phase 2 tests; Phase 1 domain artifact remains independently usable. |
+| Phase 3 focused tests | 55 endpoint and API regression tests passed. |
+| Phase 3 runtime harness | FastAPI TestClient over file SQLite; trace callback proved every executed statement was SELECT and an engine monkeypatch proved no recomputation. |
+| Phase 3 rollback boundary | Revert visualization response/projection/route and `test_api_monte_carlo_visualization.py`; persisted Phase 2 evidence remains inert. |
 
 ## Remaining
 
-Tasks 3.1–5.2 remain pending and were not touched in this work unit.
+Tasks 4.1–5.2 remain pending and were not touched in this work unit.

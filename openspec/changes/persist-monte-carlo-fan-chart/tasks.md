@@ -40,8 +40,8 @@ Chain strategy: feature-branch-chain
 
 ## Phase 3: API and Projection
 
-- [ ] 3.1 RED: test public-candidate binding, verbatim supported payload, SELECT-only/no-engine behavior, and typed legacy/malformed/unsupported/hash-mismatch outcomes.
-- [ ] 3.2 GREEN: implement API models, projection, repository read, and `GET /candidates/{candidate_id}/monte-carlo-visualization` without repair or derivation.
+- [x] 3.1 RED: test public-candidate binding, verbatim supported payload, SELECT-only/no-engine behavior, and typed legacy/malformed/unsupported/hash-mismatch outcomes.
+- [x] 3.2 GREEN: implement API models, projection, repository read, and `GET /candidates/{candidate_id}/monte-carlo-visualization` without repair or derivation.
 
 ## Phase 4: Typed Client and UI
 
