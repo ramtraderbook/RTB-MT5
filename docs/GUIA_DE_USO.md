@@ -10,6 +10,9 @@ expediente. Los comandos están pensados para PowerShell en Windows.
 py -3.14 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -e ".[dev]"
+Push-Location frontend
+npm ci
+Pop-Location
 python -m rtb.api --db research.db --init-db
 python scripts/dev.py
 ```
