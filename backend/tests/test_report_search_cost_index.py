@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from rtb.api.app import create_app
 from rtb.api.deps import ApiSettings
 from rtb.reporting import ReportWriter, RunIdentity
+from rtb.reporting.approval import ApprovalView, OptimizationSection, StageWindow
 from rtb.reporting.sink import scan_reports
 from rtb.reports_root import (
     METRIC_FIELDS,
@@ -90,6 +91,49 @@ def _emit(root: Path, *, trial_count: int | None = 5) -> Path:
         RunIdentity(symbol="EURUSD", period="D1", candidate_id="cand-001", stage="in-sample"),
         trial_count=trial_count,
     ).page_path
+
+
+def test_approval_sidecar_and_index_reuse_out_of_sample_search_cost(
+    tmp_path: Path,
+) -> None:
+    writer = ReportWriter(root=tmp_path, clock=lambda: CLOCK)
+    identity = RunIdentity(
+        symbol="EURUSD",
+        period="D1",
+        candidate_id="cand-001",
+        stage="out-of-sample",
+    )
+    out_of_sample = writer.emit_backtest(_report(), identity, trial_count=5)
+    approval = writer.emit_approval(
+        ApprovalView(
+            identity=RunIdentity(
+                symbol="EURUSD",
+                period="D1",
+                candidate_id="cand-001",
+                stage="approved-for-demo",
+                driven=True,
+            ),
+            approved_at="2026-08-11T12:00:00Z",
+            code_sha256="a" * 64,
+            windows=(
+                StageWindow(
+                    label="out-of-sample",
+                    backtest_id=1,
+                    points=(("2024-01-01T00:00:00", 10_000.0),),
+                    summary=out_of_sample.analysis.summary,
+                ),
+            ),
+            optimization=OptimizationSection(available=False),
+            gates=(),
+        )
+    )
+
+    expected = read_report_search_cost(out_of_sample.page_path)
+    assert read_report_search_cost(approval.page_path) == expected
+    indexed = next(
+        entry for entry in scan_reports(tmp_path) if entry.stage == "approved-for-demo"
+    )
+    assert indexed.search_cost == expected
 
 
 def _client(root: Path) -> TestClient:

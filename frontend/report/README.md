@@ -187,12 +187,12 @@ computed 92nd percentile.
 
 ## Search cost in report sidecars and indexes
 
-Every new `.metrics.json` sidecar carries a separate typed `search_cost`
-object beside headline metrics and provenance. It records the trial count,
-per-trade Sharpe, undeflated confidence, selection bar, Deflated Sharpe
-confidence, verdict, and approximation/status flags from the same
-`SearchCostReport` used by the individual report. The writer never queries
-attempt history to infer breadth after the fact.
+Backtest `.metrics.json` sidecars carry a separate typed `search_cost` object
+beside headline metrics and provenance. Approval sidecars reuse the already
+persisted out-of-sample `SearchCostReport` when it is available; they never
+recompute search breadth after the fact. Optimization-grid sidecars intentionally
+carry selected-point headline metrics and provenance without `search_cost`, and
+robustness/comparison reports do not emit metric sidecars.
 
 `rtb.reports_root` validates each field independently. A legacy, malformed, or
 unreadable sidecar keeps the report listable and makes only the unavailable

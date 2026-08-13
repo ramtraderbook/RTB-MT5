@@ -514,12 +514,16 @@ utiliza JSON crudo como explicación principal.
 
 ### Costo de búsqueda y Deflated Sharpe
 
-Los informes nuevos guardan en su sidecar el número de intentos, Sharpe por
-operación, confianza sin corrección, barra de selección, Deflated Sharpe y la
-advertencia de aproximación. El índice y la API muestran la corrección solamente
-cuando el conteo y ambas confianzas forman un conjunto válido. Un sidecar antiguo
-o dañado no oculta el informe: el costo de búsqueda queda marcado como no
-disponible.
+Los sidecars de backtest guardan el número de intentos, Sharpe por operación,
+confianza sin corrección, barra de selección, Deflated Sharpe y la advertencia de
+aproximación. El sidecar de aprobación reutiliza ese costo de búsqueda del
+out-of-sample cuando está disponible, sin recalcularlo. Los sidecars de la grilla
+de optimización contienen las métricas del punto seleccionado y su procedencia,
+pero intencionalmente no incluyen `search_cost`; los informes de robustez y
+comparación no generan sidecar de métricas. El índice y la API muestran la
+corrección solamente cuando el conteo y ambas confianzas forman un conjunto
+válido. Un sidecar antiguo o dañado no oculta el informe: el costo de búsqueda
+queda marcado como no disponible.
 
 ### Dos superficies de Monte Carlo
 

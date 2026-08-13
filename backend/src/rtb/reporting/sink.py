@@ -47,7 +47,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, cast
 
 from rtb.analytics.performance import PerformanceSummary
 from rtb.flow.diagnostics import SignalEvalRecord
@@ -79,7 +79,11 @@ from rtb.reporting.models import (
 )
 from rtb.reporting.payloads import search_cost_payload
 from rtb.reporting.robustness import MonteCarloView, SensitivityView, WalkForwardView
-from rtb.reporting.search_cost import SearchCostReport, search_cost_of
+from rtb.reporting.search_cost import (
+    SearchCostReport,
+    SearchCostVerdict,
+    search_cost_of,
+)
 from rtb.reporting.trades import (
     build_balance_curve,
     build_paired_trades,
@@ -497,7 +501,12 @@ class ReportWriter:
             # hardcoded True. `approval_view` sets `driven` itself and a
             # literal here would agree with it by luck: two ways of
             # saying one thing is how they come apart.
-            self._write_metrics(path, summary, driven=bool(identity.driven))
+            self._write_metrics(
+                path,
+                summary,
+                driven=bool(identity.driven),
+                search_cost=self._approval_search_cost(identity),
+            )
         self._refresh_index(generated_at)
         return ReportOutcome(
             page_path=path,
@@ -505,6 +514,23 @@ class ReportWriter:
                 view, page_path=path, web_url=self._web_url(path)
             ),
         )
+
+    def _approval_search_cost(self, identity: RunIdentity) -> SearchCostReport | None:
+        """Reuse the newest typed OOS search-cost report for this candidate.
+
+        The OOS backtest writer already computed and persisted this evidence.
+        Recomputing it here would need the original paired, net trade results
+        and would risk charging the approval with a different attempt count.
+        A legacy or damaged sidecar therefore means "unavailable", not a new
+        calculation.
+        """
+        directory = self.root / identity.slug
+        for report_path in sorted(directory.glob("*.html"), reverse=True):
+            stage, _ = parse_report_stem(report_path.stem)
+            if stage != "out-of-sample":
+                continue
+            return _search_cost_report(read_report_search_cost(report_path))
+        return None
 
     def emit_monte_carlo(self, view: MonteCarloView) -> ReportOutcome:
         """Write the Monte Carlo page."""
@@ -617,7 +643,7 @@ class ReportWriter:
         summary: PerformanceSummary,
         *,
         driven: bool,
-        search_cost: SearchCostReport,
+        search_cost: SearchCostReport | None,
     ) -> None:
         """Write the headline-metric sidecar beside a written report.
 
@@ -765,6 +791,45 @@ def _finite(value: float | None) -> float | None:
     if value is None or not math.isfinite(value):
         return None
     return value
+
+
+def _search_cost_report(payload: dict[str, object] | None) -> SearchCostReport | None:
+    """Restore a complete writer-produced payload as its typed value.
+
+    `read_report_search_cost()` is deliberately fail-soft and may return a
+    partial mapping for damaged sidecars.  Approval reuse is stricter: the
+    fields needed by `SearchCostReport` must retain their validated types or
+    the evidence is unavailable.
+    """
+    if payload is None:
+        return None
+    verdict = payload.get("verdict")
+    trade_count = payload.get("trade_count")
+    approximate = payload.get("approximate")
+    if (
+        not isinstance(verdict, str)
+        or not isinstance(trade_count, int)
+        or isinstance(trade_count, bool)
+        or type(approximate) is not bool
+    ):
+        return None
+    try:
+        return SearchCostReport(
+            verdict=SearchCostVerdict(verdict),
+            trade_count=trade_count,
+            trial_count=cast(int | None, payload.get("trial_count")),
+            sharpe_per_trade=cast(float | None, payload.get("sharpe_per_trade")),
+            undeflated_confidence=cast(
+                float | None, payload.get("undeflated_confidence")
+            ),
+            selection_bar=cast(float | None, payload.get("selection_bar")),
+            deflated_confidence=cast(
+                float | None, payload.get("deflated_confidence")
+            ),
+            approximate=approximate,
+        )
+    except ValueError:
+        return None
 
 
 def scan_reports(root: Path) -> tuple[ReportEntry, ...]:

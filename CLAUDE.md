@@ -1400,14 +1400,18 @@ at all three emission points. You do not compute or print any of it by
 hand — the "do not hand-compute any of these" rule governs this exactly
 as it governs the metric table.
 
-**The aggregate path is wired too.** New `.metrics.json` sidecars copy the
-typed `SearchCostReport`; the generated snapshot and `GET /reports` expose the
-same validated nullable fields. The index renders Deflated Sharpe only beside
-its trial count, undeflated confidence, and approximation caveat. A run
-reported through `python -m rtb.reporting`, and every MCP smoke/semantic run,
-may still supply no trial count; those pages and index rows state that the
-search context is unknown rather than assuming one. Legacy or corrupt
-sidecars remain listable with search cost unavailable.
+**The aggregate path is wired too.** Backtest `.metrics.json` sidecars copy
+the typed `SearchCostReport`, and an approval sidecar reuses the persisted
+out-of-sample value when available. Optimization-grid sidecars intentionally
+carry selected-point headline metrics and provenance without `search_cost`;
+robustness and comparison reports do not emit metric sidecars. The generated
+snapshot and `GET /reports` expose the same validated nullable search-cost
+fields. The index renders Deflated Sharpe only beside its trial count,
+undeflated confidence, and approximation caveat. A run reported through
+`python -m rtb.reporting`, and every MCP smoke/semantic run, may still supply
+no trial count; those pages and index rows state that the search context is
+unknown rather than assuming one. Legacy or corrupt sidecars remain listable
+with search cost unavailable.
 
 ### ONE AGENT SESSION PER CAMPAIGN, and the order is load-bearing
 
