@@ -1,10 +1,113 @@
-# Guía de operación de RTB-MT5
+# Guía de uso de RTB-MT5
 
-Esta guía cubre el recorrido operativo actual: preparar el entorno, iniciar la
-interfaz, vincular terminales de investigación, conducir un candidato y leer su
-expediente. Los comandos están pensados para PowerShell en Windows.
+Esta guía explica cómo utilizar RTB-MT5 sin exigir conocimientos de programación.
+El programa se opera principalmente desde una terminal mediante un agente con un
+modelo de lenguaje (LLM). La interfaz web se utiliza como tablero de consulta para
+seguir campañas, candidatos, métricas, gráficos, informes y auditorías.
 
-## Ruta rápida
+> **Idea principal:** la terminal con el agente LLM es el puesto de mando; la
+> interfaz web es el tablero de instrumentos; MetaTrader 5 ejecuta las pruebas; y
+> la persona responsable conserva el control sobre las decisiones importantes.
+
+## Recorrido rápido
+
+1. Abrir una terminal en el directorio del proyecto.
+2. Iniciar los servicios del backend y la interfaz web.
+3. Abrir un cliente LLM compatible con MCP, como Codex o Claude Code.
+4. Describir la idea de trading en lenguaje natural.
+5. Pedir al agente que revise antecedentes y proponga una campaña.
+6. Aprobar la campaña y crearla.
+7. Abrir una sesión nueva del agente para esa campaña.
+8. Pedir al agente que construya un candidato sin utilizar todavía el período OOS.
+9. Revisar la evidencia previa y autorizar expresamente la prueba OOS.
+10. Consultar en la interfaz el resultado: aprobado, rechazado o inconcluso.
+11. Si se aprueba, exportar el paquete e instalarlo manualmente en demo.
+12. Auditar periódicamente la estrategia desde la terminal, sin permitir que
+    RTB-MT5 opere o modifique la cuenta.
+
+## 1. Qué es RTB-MT5
+
+RTB-MT5 es una fábrica de investigación de estrategias para MetaTrader 5. Su
+objetivo es responder una pregunta concreta:
+
+> ¿Esta idea tiene evidencia suficiente para merecer una evaluación controlada
+> en una cuenta demo?
+
+Para responderla, el sistema puede:
+
+- convertir una idea en una definición precisa;
+- generar un Expert Advisor (EA);
+- compilarlo con MetaTrader 5;
+- comprobar que sus reglas coincidan con la idea declarada;
+- ejecutar backtests;
+- evaluar diferentes parámetros;
+- medir estabilidad y sensibilidad;
+- aprobar o rechazar el candidato;
+- conservar la evidencia y producir informes.
+
+RTB-MT5 no garantiza rentabilidad y no debe utilizarse como una máquina destinada
+a producir aprobaciones. Un rechazo honesto es un resultado útil: evita promover
+una estrategia sin evidencia suficiente.
+
+## 2. Qué hace cada participante
+
+| Participante | Responsabilidad |
+|---|---|
+| Persona responsable | Propone la idea, aprueba decisiones importantes y decide qué hacer con el resultado. |
+| Agente LLM | Traduce la intención, usa las herramientas, conduce la investigación y explica la evidencia. |
+| RTB-MT5 | Ejecuta el proceso, aplica límites, conserva evidencia y determina los estados. |
+| MetaTrader 5 | Compila el EA y ejecuta las pruebas históricas. |
+| Interfaz web | Presenta campañas, candidatos, métricas, gráficos, informes y auditorías. |
+
+El flujo general es:
+
+```text
+Persona
+  -> conversa con el agente LLM en la terminal
+  -> el agente utiliza las herramientas de RTB-MT5
+  -> MetaTrader 5 ejecuta compilaciones y pruebas
+  -> RTB-MT5 guarda resultados e informes
+  -> la interfaz web presenta la evidencia
+```
+
+## 3. Cómo se utiliza desde la terminal
+
+### CLI
+
+Una CLI es un programa controlado mediante comandos escritos en una terminal.
+RTB-MT5 tiene comandos para iniciar servicios, ejecutar investigaciones, consultar
+estados y exportar estrategias aprobadas.
+
+La persona no necesita memorizar todos esos comandos: el agente puede ejecutarlos
+y explicar sus resultados.
+
+### TUI
+
+Una TUI es una interfaz interactiva que funciona dentro de la terminal. Un cliente
+como Codex o Claude Code puede cumplir ese papel: la persona conversa con el modelo
+y el modelo opera el proyecto.
+
+### MCP
+
+MCP es el puente que conecta al agente con las herramientas de RTB-MT5. Mediante
+ese puente, el agente puede registrar diseños, escribir archivos, compilar,
+ejecutar comprobaciones y crear candidatos.
+
+Normalmente no es necesario iniciar el servidor MCP manualmente. El cliente LLM
+lo inicia a partir de la configuración de `.mcp.json`.
+
+## 4. Preparar el entorno
+
+### Abrir la terminal en el proyecto
+
+```powershell
+cd C:\Users\Administrator\Desktop\RTB-MT5
+```
+
+### Preparar una instalación nueva
+
+El proyecto requiere Python 3.14 y Node.js 24 o posterior. En una copia nueva,
+instale ambos grupos de dependencias antes de utilizar el lanzador conjunto:
 
 ```powershell
 py -3.14 -m venv .venv
@@ -14,150 +117,242 @@ Push-Location frontend
 npm ci
 Pop-Location
 python -m rtb.api --db research.db --init-db
-python scripts/dev.py
-```
-
-Luego abra:
-
-| Superficie | URL |
-|---|---|
-| Interfaz React | <http://localhost:5183/> |
-| API local | <http://127.0.0.1:8010/> |
-| Índice de informes | <http://127.0.0.1:8010/reports/index.html> |
-
-La diferencia de host es intencional: la API escucha en IPv4 loopback y Vite
-en `localhost`/IPv6. El puerto 8010 y el proxy de Vite forman un único contrato.
-
-## 1. Prerrequisitos
-
-- Windows y Python 3.14 (`.python-version` y `pyproject.toml` lo fijan).
-- Node.js 24 o posterior (`frontend/.nvmrc` y `package.json`).
-- Una instalación de MT5 por terminal que vaya a utilizarse.
-- MetaEditor y datos históricos disponibles para las pruebas reales.
-- Ninguna credencial dentro del repositorio.
-
-Instale las dependencias una vez:
-
-```powershell
-py -3.14 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -e ".[dev]"
-Push-Location frontend
-npm ci
-Pop-Location
-```
-
-Use siempre el intérprete del entorno virtual. Un `python` del sistema que no
-tenga `rtb` instalado produce un `ModuleNotFoundError` que no indica un problema
-de rutas del proyecto.
-
-## 2. Inicializar la base de datos
-
-```powershell
-.\.venv\Scripts\python.exe -m rtb.api --db research.db --init-db
 ```
 
 `--init-db` crea o migra la base y termina sin iniciar el servidor. Es la vía
-operativa sancionada para crearla. La ejecución normal de la API exige que el
-archivo ya exista. El esquema actual es `PRAGMA user_version = 30`.
+operativa prevista para crearla. El esquema actual es
+`PRAGMA user_version = 30`; una ejecución normal de la API espera que el archivo
+ya exista.
 
-Para verificar o migrar explícitamente una base existente:
+### Iniciar backend y frontend
 
 ```powershell
-python -m rtb.storage.migration_cli verify --db research.db
-python -m rtb.storage.migration_cli migrate --db research.db
+.\.venv\Scripts\python.exe scripts\dev.py
 ```
 
-`migrate` genera una copia de seguridad antes de modificar el archivo. No use
-una base de producción ni una base ajena para pruebas.
+Servicios disponibles:
 
-## 3. Iniciar y detener el entorno local
+- interfaz web: `http://localhost:5183`;
+- API: `http://127.0.0.1:8010`;
+- documentación de la API: `http://127.0.0.1:8010/docs`.
 
-El lanzador preferido inicia la API y la interfaz:
+Para consultar el estado sin reiniciar:
 
 ```powershell
-python scripts/dev.py
-python scripts/dev.py --status
-python scripts/dev.py --only api
-python scripts/dev.py --only web
+.\.venv\Scripts\python.exe scripts\dev.py --status
 ```
 
-Sin opciones, detiene únicamente instancias de RTB-MT5 pertenecientes a este
-checkout y vuelve a iniciarlas. No mata procesos por puerto. Si 8010 o 5183
-pertenece a otro proceso, informa el PID y se niega a reemplazarlo.
+`scripts/dev.py` es el lanzador recomendado. Sustituye solamente procesos cuya
+línea de comandos pertenece a esta copia del repositorio y nunca termina un
+proceso ajeno por el solo hecho de ocupar 8010 o 5183. Si uno de esos puertos
+está ocupado por otra aplicación, informa el PID y se niega a continuar.
 
-Para iniciar los procesos manualmente:
+La investigación se dirige desde el cliente LLM. El navegador puede permanecer
+abierto para consultar resultados a medida que aparecen.
 
-```powershell
-python -m rtb.api --db research.db --registry config/terminals.yaml
-Push-Location frontend
-npm run dev
-Pop-Location
+### Registro y seguridad de las terminales MT5
+
+`config/terminals.yaml` contiene solamente identificador, ruta y modo; nunca
+credenciales. Las terminales `research_01` y `research_02` tienen modo
+`research`. `darwinex_demo` y `darwinex_real` tienen modo `audit_readonly`.
+
+El modo determina las capacidades que el programa puede construir. RTB-MT5 no
+define una capacidad para enviar, modificar o cerrar órdenes. Las terminales de
+investigación ejecutan compilaciones y Strategy Tester; las de auditoría solo
+leen cuenta, historial y mercado.
+
+Antes de una prueba real, cierre las instancias de MT5 abiertas manualmente. El
+guard considera ajena cualquier instancia que no haya iniciado el runner y se
+niega a competir con ella. No cierre procesos de forma indiscriminada por su
+nombre.
+
+## 5. Proponer una idea
+
+No es necesario escribir una especificación técnica. La idea puede expresarse en
+lenguaje natural.
+
+Ejemplo:
+
+> Quiero investigar una estrategia para EURUSD en H4. Comprará cuando el precio
+> supere el máximo de los últimos 20 períodos y venderá cuando pierda el mínimo de
+> los últimos 10. Usará un stop basado en volatilidad, arriesgará 50 dólares por
+> operación y mantendrá como máximo una posición abierta.
+
+Una descripción útil responde, al menos, estas preguntas:
+
+| Pregunta | Ejemplo |
+|---|---|
+| ¿Qué instrumento utilizará? | EURUSD |
+| ¿En qué temporalidad? | H4 |
+| ¿Cuándo entrará? | Al romper un máximo reciente |
+| ¿Cuándo saldrá? | Stop, objetivo o señal contraria |
+| ¿Cuánto arriesgará? | 50 USD por operación |
+| ¿Cuántas posiciones podrá mantener? | Una |
+| ¿Qué comportamiento pretende capturar? | Tendencias prolongadas |
+
+El agente puede proponer valores secundarios cuando falten. Sin embargo, debe
+distinguir entre completar un detalle y cambiar la hipótesis. Cambiar la lógica
+central después de observar resultados produce una estrategia diferente.
+
+### Mensaje recomendado
+
+```text
+Quiero investigar la siguiente estrategia:
+
+[descripción de la estrategia]
+
+Primero revisa si ya investigamos una familia similar. Después propón una
+campaña completa con símbolo, temporalidad, entrenamiento, validación, período
+OOS, límites y configuración de robustez.
+
+No crees la campaña todavía. Explica las decisiones de forma sencilla y
+verifica que el período OOS no haya sido utilizado anteriormente.
 ```
 
-## 4. Registro y seguridad de terminales
+## 6. Diseñar la campaña
 
-`config/terminals.yaml` declara identificador, ruta y modo, pero nunca login,
-servidor, contraseña ni secreto.
+Una campaña representa un experimento completo. Contiene:
 
-| Terminal declarada | Modo | Uso permitido |
-|---|---|---|
-| `research_01`, `research_02` | `research` | compilar y ejecutar Strategy Tester para System A |
-| `darwinex_demo`, `darwinex_real` | `audit_readonly` | leer cuenta, historial y mercado para System B |
+- la hipótesis;
+- el instrumento y la temporalidad;
+- las ventanas históricas;
+- los parámetros que pueden ajustarse;
+- las pruebas que debe superar la estrategia;
+- el número máximo de intentos y otros límites.
 
-El modo no es una etiqueta decorativa: determina el conjunto de capacidades
-que se construye. El código no contiene una capacidad para enviar, modificar o
-cerrar órdenes. Un terminal `audit_readonly` es rechazado por el orquestador de
-investigación antes de abrir trabajo.
+Estos límites evitan probar variantes indefinidamente hasta encontrar por azar
+una combinación favorable.
 
-Antes de una prueba real, cierre cualquier terminal MT5 que no haya sido
-iniciado por el runner. El guard de procesos trata una instancia externa como
-ajena y se niega a competir con ella. No la mate por nombre de proceso.
+### Período de entrenamiento
 
-## 5. Operación interactiva de diseño
+Es el historial disponible para desarrollar y ajustar la estrategia. En esta zona
+se pueden comparar parámetros, diagnosticar problemas y corregir el diseño.
 
-El servidor MCP expone las herramientas de autoría y verificación que utiliza
-un cliente de investigación. Para la operación habitual, mantenga la
-configuración MCP estable y vincule la campaña activa desde el repositorio:
+### Período de validación
 
-```powershell
-python scripts/dev.py --bind-campaign <campaign-id-publico>
+Es una separación adicional para organizar y comprobar la investigación antes de
+la evaluación final.
+
+### Período OOS
+
+OOS significa *out of sample* o fuera de muestra. Es el historial reservado para
+la prueba final.
+
+Puede entenderse mediante esta comparación:
+
+- entrenamiento: estudiar;
+- validación: practicar;
+- OOS: rendir el examen.
+
+Si el período OOS se consulta mientras se desarrolla la estrategia, deja de ser
+una evaluación independiente.
+
+No debe utilizarse para:
+
+- elegir parámetros;
+- comparar temporalidades;
+- seleccionar filtros;
+- decidir stops u objetivos;
+- realizar diagnósticos;
+- comprobar rápidamente si una modificación funciona.
+
+El OOS debe ser histórico, estar disponible en el momento de crear la campaña y
+no haber sido explorado previamente. Esperar datos futuros corresponde a la
+incubación en demo, no a la evaluación histórica OOS.
+
+### Decisiones que quedan fijadas
+
+Al crear la campaña se fijan sus fechas, límites y configuración de robustez. Si
+esa configuración contiene un error importante, debe crearse una campaña nueva;
+no debe modificarse silenciosamente después de conocer resultados.
+
+### Confirmar la creación
+
+```text
+Aprobado. Crea la campaña exactamente con esa configuración. Confirma que quedó
+activa e indica su identificador.
 ```
 
-Esto escribe el archivo local y no versionado
-`config/active-research.json`. Reinicie o reconecte el cliente MCP para que el
-nuevo proceso lo lea; editar el archivo no modifica un proceso ya iniciado.
+## 7. Abrir una sesión nueva por campaña
 
-El servidor también puede iniciarse de forma completamente explícita:
+Cada sesión del agente queda vinculada a una campaña cuando comienza. Una sesión
+que ya estaba abierta puede continuar apuntando a la campaña anterior aunque se
+haya creado otra.
 
-```powershell
-python -m rtb.mcp `
-  --terminal-id research_01 `
-  --db research.db `
-  --registry config/terminals.yaml `
-  --campaign-id <campaign-id-publico> `
-  --symbol EURUSD `
-  --period M15 `
-  --from-date 2023-01-01 `
-  --to-date 2023-06-30 `
-  --min-trades 30 `
-  --staging-root C:/MT5/Research-01/MQL5/Experts
+El orden correcto es:
+
+1. crear la campaña;
+2. cerrar la sesión actual del cliente LLM;
+3. abrir una sesión nueva desde el directorio del proyecto;
+4. indicar el identificador de la campaña;
+5. pedir al agente que confirme el vínculo antes de trabajar.
+
+Mensaje recomendado:
+
+```text
+Trabaja exclusivamente sobre la campaña <campaign-id>. Verifica primero que la
+sesión esté vinculada correctamente. Después lleva la idea hasta obtener un
+candidato GENERATED, pero no consumas el período OOS sin mi autorización
+explícita.
 ```
 
-La ventana de autoría debe ser disjunta del período OOS cerrado de la campaña.
-El flujo interactivo registra el diseño, itera de forma acotada sobre
-generación/compilación/estática/smoke/semántica y utiliza
-`freeze_and_mint` como única vía para crear el candidato `GENERATED`.
+Terminar una campaña no exige detener servicios ni cerrar MetaTrader. La sesión
+nueva es necesaria para cargar la campaña correcta, no para limpiar procesos.
 
-## 6. Conducir un candidato desde la CLI
+## 8. Construir el candidato
 
-La CLI pública conduce **un candidato ya acuñado**. Todos los argumentos
-siguientes existen en el parser actual; `--tick-pin-terminal-dir` es
-obligatorio tanto al iniciar como al reanudar:
+El agente utiliza las herramientas MCP para llevar la idea hasta un candidato
+concreto.
+
+### Revisar intentos anteriores
+
+Busca estrategias parecidas para evitar repetir una familia que ya fue medida sin
+introducir una diferencia real.
+
+### Registrar el diseño
+
+Convierte la explicación humana en reglas exactas de entrada, salida, riesgo,
+parámetros y comportamiento esperado.
+
+### Generar el EA
+
+Crea el programa que MetaTrader 5 podrá compilar y ejecutar.
+
+### Compilar
+
+MetaTrader verifica que el código pueda convertirse en un EA ejecutable.
+
+### Realizar comprobaciones
+
+El sistema comprueba que el programa coincida con la estrategia declarada. Entre
+otras cosas, revisa entradas, salidas, cálculo de riesgo y límites operativos.
+
+### Ejecutar un smoke test
+
+Es una prueba breve destinada a detectar errores básicos. Comprueba que el EA
+pueda ejecutarse, producir operaciones y generar resultados válidos. No demuestra
+rentabilidad.
+
+### Crear el candidato
+
+Cuando el diseño supera esas comprobaciones, se congela y se crea un candidato en
+estado:
+
+```text
+GENERATED
+```
+
+En este punto el período OOS todavía puede permanecer sin utilizar.
+
+### Conducir un candidato acuñado desde la CLI
+
+La CLI pública conduce exactamente un candidato `GENERATED` o reanuda uno que
+ya avanzó. `--config` y `--tick-pin-terminal-dir` son obligatorios en cada
+invocación, incluida una reanudación:
 
 ```powershell
-python -m rtb.orchestrator `
-  --candidate-id <candidate-id-publico> `
+.\.venv\Scripts\python.exe -m rtb.orchestrator `
+  --candidate-id <candidate-id> `
   --db research.db `
   --registry config/terminals.yaml `
   --terminal-id research_01 `
@@ -167,123 +362,492 @@ python -m rtb.orchestrator `
   --tick-pin-terminal-dir C:/MT5/Research-01
 ```
 
-`pipeline.json` aporta las secciones `smoke`, `optimization`,
-`walk_forward`, `sensitivity` y `monte_carlo`. Debe corresponder con la
-configuración canónica e inmutable ya fijada por la campaña, cuando exista. No
-copie una configuración de otra campaña sin verificar parámetros y geometría
-de ventanas.
+El directorio declarado se utiliza para atestar el dataset de ticks de la
+campaña. Si sus bytes cambian después de quedar fijados, el programa se niega a
+continuar; no debe omitirse ni sustituirse para eludir esa comprobación.
 
-Opciones relevantes:
-
-- `--tracking-root <ruta>` activa MLflow; omitida, la observabilidad MLflow
-  permanece desactivada.
-- `--no-report` desactiva la escritura de informes HTML.
-- `--report-base-url` cambia únicamente la URL que se imprime para informes.
-- `--workspace-root`, `--strategy-version` y `--magic-number` controlan la
-  resolución explícita de artefactos e identidad.
-
-La salida estándar contiene un único documento JSON. Los códigos son: `0`
-aprobado, `3` rechazado por una compuerta normal, `4` inconcluso, `5` rechazo
-de precondición, `1` fallo real y `2` error de argumentos.
+La salida estándar contiene un único documento JSON, salvo los errores de forma
+de argumentos de `argparse`. Los resultados de negocio son `APPROVED`,
+`REJECTED_BY_GATE` e `INCONCLUSIVE`; los rechazos de precondición utilizan
+`REFUSED` y las fallas reales, `FAILED`.
 
 ### Servicio autónomo completo
 
-`rtb.orchestrator.autonomous.run_autonomous_design_pipeline()` compone
-registro, generación, verificación, minting y el mismo driver de candidato.
-Es reanudable y protege el handoff concurrente. **No existe una CLI autónoma**:
-el llamador debe construir `AutonomousRequest` y `AutonomousDeps`, incluyendo
-proveedor/generador, dependencias de verificación, terminal aprobado, límites y
-origen del pin de ticks. Esto evita que el programa elija silenciosamente un
-modelo, proveedor o perfil de razonamiento.
+El código también ofrece
+`rtb.orchestrator.autonomous.run_autonomous_design_pipeline()`. Este servicio
+compone registro, generación acotada, verificación, minting y el mismo driver de
+candidato, y puede reanudarse desde el estado persistido. Protege el handoff
+para que dos invocaciones concurrentes no creen o despachen dos candidatos.
 
-## 7. Interpretar resultados en la UI
+No existe una CLI pública para este servicio autónomo. El proceso que lo llama
+debe aportar explícitamente diseño, identidades, límites, proveedor/generador,
+dependencias de verificación, terminal de investigación aprobada y origen del
+pin de ticks. El servicio no elige por sí mismo modelo, proveedor ni perfil de
+razonamiento.
 
-El expediente de candidato reúne la evidencia persistida; no vuelve a ejecutar
-una compuerta para llenar una vista.
+## 9. Qué debe informar el agente
 
-### Estado final
+La persona no necesita seguir cada comando. El agente debe resumir:
 
-| Resultado | Interpretación |
-|---|---|
-| `APPROVED` / `APPROVED_FOR_DEMO` | Todas las compuertas pasaron y existe un paquete congelado. Habilita revisión humana para demo; no autoriza trading automático. |
-| `REJECTED_BY_GATE` / `CANDIDATE_REJECTED` | El programa funcionó y la evidencia no cumplió un criterio. Es un resultado de negocio normal. |
-| `INCONCLUSIVE` | Una ejecución o evidencia no permitió decidir. Revise `failure`, `stopped_at`, intentos y el indicio de reintento antes de repetir. |
+- qué diseño construyó;
+- qué parámetros utiliza;
+- qué comprobaciones ejecutó;
+- si el EA compiló;
+- si produjo operaciones;
+- dónde quedaron los informes;
+- cuál es el estado actual;
+- qué decisión humana necesita para continuar.
 
-### Expediente y coste de búsqueda
+Después de cada backtest debe presentar las mediciones, no solamente un veredicto.
+Como mínimo:
 
-- La línea temporal distingue etapas aprobadas, fallidas, inconclusas, no
-  alcanzadas y evidencia heredada/no disponible.
-- Los intentos de optimización se muestran completos; no se inventa un “mejor”
-  punto cuando ninguno fue seleccionable.
-- El índice separa informes del pipeline de ejecuciones exploratorias.
-- El coste de búsqueda proviene del sidecar del informe: número de intentos,
-  Sharpe por operación, confianza sin corrección y Deflated Sharpe. La cifra
-  corregida solo aparece junto con el conteo, la cifra no corregida y la
-  advertencia de aproximación. Un sidecar antiguo o corrupto no oculta las
-  demás métricas.
+- ganancia o pérdida;
+- cantidad de operaciones;
+- drawdown;
+- factor de beneficio;
+- porcentaje de operaciones ganadoras;
+- ganancia y pérdida promedio;
+- período máximo sin nuevos máximos;
+- fechas reales de las operaciones.
 
-### Gráfico de Monte Carlo
+## 10. Autorizar la evaluación OOS
 
-El fan chart utiliza el artefacto persistido por la evaluación original:
+Consumir el OOS es la decisión irreversible más importante de la campaña.
 
-- balance observado;
-- bandas p05, p10, p25, p50, p75, p90 y p95;
-- entre 20 y 25 trayectorias representativas deterministas;
-- semilla, configuración, hash de entrada y versiones del motor/NumPy;
-- tabla textual equivalente.
+Antes de autorizarla, debe revisarse:
 
-Es una curva de **balance realizado por operación**, no equity intratrade. Las
-trayectorias representativas son una muestra persistida, no todas las
-simulaciones. Para candidatos anteriores a la migración 030, la UI muestra
-`legacy_absent` y conserva la escalera agregada. `malformed` y `unsupported`
-también son estados de indisponibilidad; nunca provocan interpolación o una
-nueva simulación durante la lectura.
+- el resultado del entrenamiento;
+- la cantidad de operaciones;
+- el drawdown;
+- los parámetros seleccionados;
+- el resultado de la optimización;
+- las advertencias conocidas;
+- la confirmación de que el OOS continúa sin utilizarse.
 
-## 8. Reanudar de forma segura
+Mensaje de revisión:
 
-No existe un indicador `--resume`. Vuelva a ejecutar el mismo comando con el
-mismo candidato y la misma configuración. El driver vuelve a leer el estado
-persistido y omite etapas write-once ya confirmadas.
-
-Un `INCONCLUSIVE` no equivale a rechazo. Antes de repetir:
-
-1. lea `failure`, `stopped_at`, `attempts` y `retry_hint`;
-2. confirme que no quedó un MT5 ajeno abierto;
-3. confirme base, registro, workspace, configuración y pin de ticks;
-4. repita el comando sin cambiar la identidad del candidato.
-
-El `retry_hint` es orientativo, no un diagnóstico. Un candidato rechazado o
-aprobado ya es terminal y la CLI de candidato lo rechazará como estado de
-entrada.
-
-## 9. Solución de problemas
-
-| Síntoma | Verificación y acción |
-|---|---|
-| `ModuleNotFoundError: rtb` | Active `.venv` o invoque `.\.venv\Scripts\python.exe`. |
-| Falta `research.db` | Ejecute `python -m rtb.api --db research.db --init-db`. |
-| Puerto 8010/5183 ocupado | Ejecute `python scripts/dev.py --status`; el lanzador no tocará un proceso ajeno. |
-| La UI no conecta | Use exactamente `http://localhost:5183/`; confirme que la API está en `127.0.0.1:8010`. |
-| El terminal es rechazado como ajeno | Cierre manualmente la instancia MT5 externa y deje que el runner inicie la suya. |
-| MCP sigue en la campaña anterior | Reconecte o reinicie el cliente después de `--bind-campaign`; el proceso no relee el archivo en caliente. |
-| El orquestador rechaza la configuración | Compare `pipeline.json` con el pin canónico de la campaña y revise ejes/ventanas antes de volver a intentar. |
-| Cambió el dataset de ticks | No fuerce la ejecución: el pin es una atestación write-once. Investigue el origen de los bytes o cree una campaña nueva según corresponda. |
-| No aparece fan chart | Consulte el estado: `legacy_absent`, `malformed` o `unsupported` no se reparan mediante un GET; la evidencia agregada sigue disponible. |
-| No aparece Deflated Sharpe en el índice | El sidecar puede ser heredado, inválido o carecer del conjunto completo de conteo/confianzas/caveat. Abra el informe individual sin atribuir una corrección inexistente. |
-
-## 10. Pruebas
-
-```powershell
-.\.venv\Scripts\python.exe -m pytest -q
-.\.venv\Scripts\python.exe -m ruff check backend/src backend/tests
-Push-Location frontend
-npm test
-npm run lint
-npm run build
-Pop-Location
+```text
+Muestra el resumen completo de la evidencia disponible antes del OOS. No lo
+ejecutes todavía. Indica qué limitaciones o problemas podrían invalidar esta
+investigación.
 ```
 
-La suite predeterminada excluye `mt5live` y `real_terminal`. Existen nueve
-pruebas gated que requieren una terminal real; no las convierta en una prueba
-cotidiana ni suponga que el equipo de otra máquina puede ejecutarlas sin la
-instalación y las variables de opt-in correspondientes.
+Mensaje de autorización:
+
+```text
+Autorizo consumir el período OOS de esta campaña una única vez. Continúa con el
+pipeline completo y detente solamente cuando obtengas aprobación, rechazo o un
+resultado inconcluso.
+```
+
+Una ejecución iniciada desde un candidato anterior al OOS puede continuar hasta
+esa etapa en la misma operación. Por eso la autorización debe producirse antes de
+iniciar el recorrido completo.
+
+## 11. Pruebas de evaluación
+
+### Backtest de entrenamiento
+
+Mide cómo se comportó la estrategia en el historial permitido para desarrollo.
+El estado `BACKTESTED` significa que la prueba fue ejecutada y registrada; no
+significa que la estrategia sea rentable.
+
+### Optimización
+
+Prueba combinaciones dentro de los rangos definidos. También exige evidencia
+utilizable y un número suficiente de operaciones. Si todas las combinaciones
+medidas pierden dinero, el candidato se rechaza.
+
+### OOS
+
+Evalúa los parámetros seleccionados sobre el período reservado. Su valor depende
+de que esos datos no hayan influido anteriormente en el diseño.
+
+### Walk-forward
+
+Comprueba el comportamiento en diferentes fragmentos históricos. Ayuda a detectar
+estrategias cuyo beneficio depende de una sola etapa favorable.
+
+### Sensibilidad
+
+Modifica ligeramente los parámetros seleccionados. Una estrategia razonablemente
+estable debería tolerar pequeños cambios sin derrumbarse.
+
+### Monte Carlo
+
+Somete los resultados a variaciones estadísticas para estudiar drawdowns, rachas
+de pérdidas, orden de operaciones y escenarios de costos más adversos. No predice
+el futuro; mide fragilidad.
+
+Las evaluaciones nuevas también conservan un artefacto visual acotado producido
+desde la matriz original: balance observado, bandas p05/p10/p25/p50/p75/p90/p95
+y entre 20 y 25 trayectorias representativas deterministas. Esas trayectorias
+son una muestra, no todas las simulaciones, y describen balance realizado por
+operación, no equity intratrade.
+
+## 12. Consultar resultados en la interfaz web
+
+La interfaz se abre en `http://localhost:5183` y se utiliza principalmente como
+superficie de observación.
+
+| Sección | Uso |
+|---|---|
+| Campaigns | Consultar campañas y estados. |
+| Campaign detail | Ver diseños, candidatos y comparaciones de una campaña. |
+| Candidate detail | Revisar etapas, parámetros, métricas, criterios y rechazos. |
+| Reports | Abrir informes detallados de las ejecuciones. |
+| Approved packages | Consultar candidatos aprobados para demo. |
+| Audit results | Revisar auditorías anteriores. |
+
+Aunque la UI actual también ofrece formularios para crear campañas y ejecutar
+auditorías, el flujo operativo recomendado en esta guía utiliza la terminal y el
+agente LLM como interfaz principal.
+
+### Qué presenta el expediente del candidato
+
+El dossier reúne el resultado y su motivo, la línea temporal de etapas, el
+linaje diseño-generación-candidato, todos los intentos de optimización, las
+métricas con unidades y umbrales, la procedencia de informes, comparaciones y
+limitaciones. Distingue evidencia aprobada, fallida, inconclusa, no alcanzada,
+heredada e indisponible; no convierte todas las ausencias en un mismo estado ni
+utiliza JSON crudo como explicación principal.
+
+### Costo de búsqueda y Deflated Sharpe
+
+Los informes nuevos guardan en su sidecar el número de intentos, Sharpe por
+operación, confianza sin corrección, barra de selección, Deflated Sharpe y la
+advertencia de aproximación. El índice y la API muestran la corrección solamente
+cuando el conteo y ambas confianzas forman un conjunto válido. Un sidecar antiguo
+o dañado no oculta el informe: el costo de búsqueda queda marcado como no
+disponible.
+
+### Dos superficies de Monte Carlo
+
+El informe HTML estático de Monte Carlo presenta las escaleras agregadas de
+drawdown, beneficio, rachas y expectativa. No dispone de la matriz ni reconstruye
+un cono.
+
+El dossier React consulta por separado el artefacto persistido por la migración
+030 y muestra el fan chart completo, su procedencia y una tabla textual
+equivalente. Para candidatos anteriores puede aparecer `legacy_absent`; también
+puede informar `malformed` o `unsupported`. Ninguno de esos estados provoca una
+nueva simulación durante la lectura, y las métricas agregadas permanecen
+visibles.
+
+## 13. Interpretar el resultado
+
+### Rechazo antes del OOS
+
+Puede producirse por un error real de compilación, un smoke test sin operaciones
+suficientes o una optimización cuyos puntos medidos resultan improductivos.
+
+Resultado:
+
+```text
+Candidato: CANDIDATE_REJECTED
+Campaña: continúa ACTIVE
+OOS: todavía no utilizado
+```
+
+Puede estudiarse otro diseño dentro de la misma campaña si todavía existe
+presupuesto y la nueva variante representa la hipótesis original.
+
+Mensaje recomendado:
+
+```text
+Explica por qué fue rechazado. Separa problemas del diseño, problemas técnicos y
+falta de evidencia. No generes otra variante hasta que la causa esté clara.
+```
+
+### Rechazo en OOS o después
+
+Puede ocurrir en OOS, walk-forward, sensibilidad o Monte Carlo.
+
+Resultado:
+
+```text
+Candidato: CANDIDATE_REJECTED
+Campaña: CAMPAIGN_REJECTED
+OOS: consumido
+```
+
+La campaña queda cerrada porque su evaluación final ya fue observada. No debe
+cambiarse un criterio o parámetro y repetirse el mismo período como si todavía
+fuera desconocido.
+
+Mensaje recomendado:
+
+```text
+Cierra la investigación. Resume qué aprendimos, qué etapa rechazó la estrategia y
+qué evidencia justificaría, o no, crear una hipótesis nueva.
+```
+
+### Resultado inconcluso
+
+`INCONCLUSIVE` significa que el sistema no pudo aprobar ni rechazar con evidencia
+suficiente. Puede deberse a un problema de MetaTrader, un informe faltante, datos
+insuficientes o una ejecución temporalmente fallida.
+
+Antes de modificar la estrategia debe determinarse si falló el experimento, la
+infraestructura o la calidad de los datos.
+
+En la salida de la CLI, `REJECTED_BY_GATE` corresponde al rechazo normal del
+candidato y `INCONCLUSIVE` conserva la etapa donde se detuvo, el mensaje de
+falla, los intentos y un `retry_hint` orientativo. Este indicio no reemplaza el
+diagnóstico: puede sugerir que repetir ayudaría sin conocer la causa externa.
+
+### Aprobación para demo
+
+`APPROVED_FOR_DEMO` significa que:
+
+- el candidato superó las pruebas declaradas;
+- existe evidencia completa;
+- los parámetros finales quedaron congelados;
+- se creó un paquete aprobado;
+- merece una evaluación controlada en demo.
+
+No significa:
+
+- rentabilidad futura garantizada;
+- autorización automática para operar en real;
+- despliegue automático;
+- ausencia de riesgo.
+
+En la salida de la CLI, esta clasificación aparece como `APPROVED`; el estado
+persistido del candidato es `APPROVED_FOR_DEMO`.
+
+## 14. Revisar y exportar una estrategia aprobada
+
+Antes de exportarla:
+
+```text
+Revisa el expediente completo del candidato aprobado. Explica sus fortalezas,
+debilidades, drawdown esperado, estabilidad, cantidad de operaciones y
+limitaciones. No lo exportes todavía.
+```
+
+Después de la revisión:
+
+```text
+Exporta el paquete aprobado para demo y verifica su integridad. No instales ni
+modifiques nada fuera del directorio de exportación.
+```
+
+El comando interno es:
+
+```powershell
+.\.venv\Scripts\python.exe -m rtb.approved `
+  --candidate-id <candidate-id> `
+  --db research.db
+```
+
+El paquete queda en:
+
+```text
+backend\var\approved\<candidate-id>\
+```
+
+Incluye el EA, archivos auxiliares, parámetros aprobados, manifiesto,
+comprobaciones de integridad e instrucciones.
+
+## 15. Instalar manualmente en demo
+
+RTB-MT5 no instala estrategias ni controla operaciones. Una persona debe:
+
+1. revisar el README del paquete;
+2. abrir la instalación demo de MetaTrader 5;
+3. copiar los archivos a las carpetas indicadas;
+4. abrir el gráfico del símbolo correcto;
+5. seleccionar la temporalidad correcta;
+6. cargar el EA;
+7. utilizar exactamente los parámetros aprobados;
+8. comprobar el identificador de la estrategia;
+9. habilitar la operación desde MetaTrader.
+
+Modificar reglas o parámetros significa que ya no se está evaluando exactamente
+la estrategia aprobada.
+
+## 16. Incubación en demo
+
+La incubación observa la estrategia con datos actuales. No sustituye al OOS:
+
+- OOS evalúa historial reservado;
+- demo evalúa comportamiento operativo actual.
+
+Durante la incubación debe observarse:
+
+- apertura y cierre correctos de operaciones;
+- riesgo real por operación;
+- efecto de costos y deslizamientos;
+- drawdown;
+- cantidad de operaciones;
+- errores operativos;
+- correspondencia entre comportamiento y diseño.
+
+La duración no debe evaluarse únicamente en días. Una estrategia de baja
+frecuencia necesita suficientes operaciones y variedad de condiciones antes de
+obtener una conclusión útil.
+
+## 17. Ejecutar auditorías desde la terminal
+
+Mensaje recomendado:
+
+```text
+Ejecuta una auditoría de solo lectura para el candidato <candidate-id> sobre
+darwinex_demo, desde <fecha inicial> hasta <fecha final>. No realices ninguna
+operación ni modificación sobre la cuenta. Explica el resultado y conserva la
+evidencia.
+```
+
+### PASS
+
+El comportamiento observado permanece dentro de los límites permitidos durante
+la ventana auditada. No garantiza resultados futuros.
+
+### FAIL
+
+La comparación pudo realizarse y detectó una desviación superior a la permitida.
+El agente debe indicar qué métrica falló, cuánto se desvió, cuál era el límite y
+qué evidencia se utilizó.
+
+RTB-MT5 no detiene el EA. La decisión y la acción siguen siendo humanas.
+
+### BLOCKED
+
+No existe evidencia suficiente o confiable para decidir. No es una aprobación
+implícita. Debe investigarse la causa o esperarse más evidencia antes de continuar.
+
+## Reanudar y solucionar problemas
+
+No existe una opción `--resume`. Para reanudar, ejecute otra vez la CLI con el
+mismo candidato, la misma configuración y el mismo origen del pin de ticks. El
+driver vuelve a leer el estado persistido y no repite las etapas write-once ya
+confirmadas.
+
+Antes de repetir un resultado `INCONCLUSIVE`, revise `failure`, `stopped_at`,
+`attempts` y `retry_hint`; compruebe también terminal, base, registro, workspace,
+configuración y dataset. Un candidato `APPROVED_FOR_DEMO` o
+`CANDIDATE_REJECTED` ya es terminal y no debe redispatcharse.
+
+| Problema | Comprobación |
+|---|---|
+| `ModuleNotFoundError: rtb` | Active `.venv` o utilice `.\.venv\Scripts\python.exe`. |
+| No existe `research.db` | Ejecute `python -m rtb.api --db research.db --init-db`. |
+| Puerto 8010 o 5183 ocupado | Ejecute `python scripts/dev.py --status`; el lanzador no terminará un proceso ajeno. |
+| La UI no conecta | Abra exactamente `http://localhost:5183` y confirme la API en `http://127.0.0.1:8010`. |
+| MT5 es rechazado como proceso ajeno | Cierre la instancia iniciada manualmente y deje que el runner abra la suya. |
+| El agente sigue en la campaña anterior | Vuelva a vincular la campaña y reinicie o reconecte el cliente MCP; el proceso no relee el archivo en caliente. |
+| La configuración no coincide | Compare `pipeline.json` con la configuración canónica de la campaña; no cambie el pin después de observar resultados. |
+| Cambió el dataset de ticks | Investigue el origen de los bytes. No omita `--tick-pin-terminal-dir` ni fuerce la continuación. |
+| No aparece el fan chart | Consulte `legacy_absent`, `malformed` o `unsupported`; la lectura no reconstruye evidencia faltante. |
+| No aparece Deflated Sharpe | El sidecar puede ser heredado, inválido o carecer del conteo y las confidencias necesarias. |
+
+## 18. Mensajes recomendados por etapa
+
+### Comenzar una idea
+
+```text
+Quiero investigar esta estrategia: [descripción]. Revisa intentos anteriores y
+propón una campaña. No ejecutes nada irreversible todavía.
+```
+
+### Crear la campaña
+
+```text
+Aprobado. Crea la campaña con esa configuración y confirma que quedó activa.
+```
+
+### Construir el candidato
+
+En una sesión nueva:
+
+```text
+Trabaja exclusivamente sobre <campaign-id>. Lleva la estrategia hasta GENERATED.
+No consumas el OOS.
+```
+
+### Revisar antes del OOS
+
+```text
+Muestra los resultados previos al OOS, los parámetros seleccionados y las
+principales limitaciones. No ejecutes todavía la evaluación final.
+```
+
+### Autorizar el OOS
+
+```text
+Autorizo consumir una única vez el OOS de esta campaña. Continúa hasta un
+resultado terminal o inconcluso.
+```
+
+### Analizar un rechazo
+
+```text
+Explica el rechazo en términos de negocio, no solamente mediante nombres
+internos. Separa falta de rentabilidad, fragilidad, falta de operaciones y
+problemas técnicos.
+```
+
+### Preparar demo
+
+```text
+Revisa el expediente aprobado y exporta el paquete para demo. Verifica que los
+parámetros exportados sean exactamente los aprobados.
+```
+
+### Auditar demo
+
+```text
+Audita el candidato en darwinex_demo durante esta ventana. No modifiques la cuenta
+ni abras o cierres operaciones.
+```
+
+## 19. Reglas operativas
+
+1. Utilizar una sesión nueva del agente para cada campaña.
+2. Reservar el OOS antes de explorar la estrategia.
+3. No utilizar el OOS para corregir el diseño.
+4. No cambiar criterios después de observar un rechazo.
+5. No confundir `BACKTESTED` con rentable.
+6. No confundir `APPROVED_FOR_DEMO` con apta para real.
+7. Utilizar los parámetros congelados del paquete aprobado.
+8. Mantener instalación y control de operaciones bajo responsabilidad humana.
+9. Utilizar la UI principalmente para comprender resultados.
+10. Exigir siempre mediciones, no solamente un veredicto.
+
+## 20. Lista de comprobación diaria
+
+- [ ] La terminal está abierta en el directorio correcto.
+- [ ] El cliente LLM cargó las instrucciones y herramientas del proyecto.
+- [ ] La sesión está vinculada a la campaña correcta.
+- [ ] La hipótesis y el riesgo están claramente declarados.
+- [ ] El período OOS permanece sin explorar.
+- [ ] El agente muestra métricas junto con cada veredicto.
+- [ ] Las decisiones irreversibles requieren autorización humana.
+- [ ] Los informes pueden consultarse desde la interfaz web.
+- [ ] Un rechazo se registra y analiza sin manipular criterios.
+- [ ] Un paquete aprobado se instala primero en demo y de forma manual.
+
+## 21. Resumen final
+
+El uso normal del programa es:
+
+```text
+Idea en lenguaje natural
+  -> campaña de investigación
+  -> sesión nueva del agente
+  -> diseño y generación del EA
+  -> pruebas previas
+  -> autorización humana del OOS
+  -> evaluación completa
+  -> aprobación, rechazo o resultado inconcluso
+  -> consulta de evidencia en la UI
+  -> exportación e instalación manual en demo
+  -> auditorías de solo lectura
+  -> decisión humana de continuar o detener
+```
+
+La terminal con el agente LLM dirige el proceso. La interfaz web facilita su
+comprensión. RTB-MT5 aplica las reglas y conserva la evidencia. MetaTrader 5
+ejecuta las pruebas. La persona responsable define el objetivo y conserva el
+control sobre toda decisión que pueda afectar una cuenta demo o real.
