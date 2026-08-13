@@ -9,12 +9,124 @@ Output Contract" ("JSON-serializable, fixed key order").
 
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 from dataclasses import dataclass
 
+from rtb.robustness.errors import RobustnessError
 from rtb.serialization import sanitize_non_finite
 
-__all__ = ["MonteCarloResult"]
+MAX_VISUALIZATION_STEPS = 4096
+MAX_REPRESENTATIVE_PATHS = 25
+MAX_VISUALIZATION_POINTS = 135_168
+MAX_VISUALIZATION_JSON_BYTES = 2 * 1024 * 1024
+VISUALIZATION_PERCENTILES = (5, 10, 25, 50, 75, 90, 95)
+
+__all__ = [
+    "MAX_VISUALIZATION_STEPS",
+    "MonteCarloResult",
+    "MonteCarloVisualizationV1",
+    "RepresentativePathV1",
+    "VisualizationProvenanceV1",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class RepresentativePathV1:
+    rank: int
+    simulation_index: int
+    values: tuple[float, ...]
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "rank": self.rank,
+            "simulation_index": self.simulation_index,
+            "values": list(self.values),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class VisualizationProvenanceV1:
+    seed: int
+    config_json: str
+    input_sha256: str
+    engine_version: str
+    numpy_version: str
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "seed": self.seed,
+            "config": json.loads(self.config_json),
+            "input_sha256": self.input_sha256,
+            "engine_version": self.engine_version,
+            "numpy_version": self.numpy_version,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class MonteCarloVisualizationV1:
+    """Bounded, immutable evidence derived from the original simulation matrix."""
+
+    schema_version: int
+    step_axis: tuple[int, ...]
+    unit: str
+    observed: tuple[float, ...]
+    percentile_curves: tuple[tuple[float, ...], ...]
+    representative_paths: tuple[RepresentativePathV1, ...]
+    provenance: VisualizationProvenanceV1
+
+    def __post_init__(self) -> None:
+        size = len(self.step_axis)
+        curves = (
+            self.observed,
+            *self.percentile_curves,
+            *(p.values for p in self.representative_paths),
+        )
+        if self.schema_version != 1:
+            raise RobustnessError("unsupported Monte Carlo visualization schema version")
+        if not 1 <= size <= MAX_VISUALIZATION_STEPS or self.step_axis != tuple(range(size)):
+            raise RobustnessError(
+                f"visualization step axis must be aligned and <= {MAX_VISUALIZATION_STEPS}"
+            )
+        if len(self.percentile_curves) != len(VISUALIZATION_PERCENTILES):
+            raise RobustnessError("visualization requires exactly seven percentile curves")
+        if len(self.representative_paths) > MAX_REPRESENTATIVE_PATHS:
+            raise RobustnessError("too many representative paths")
+        if any(len(curve) != size for curve in curves):
+            raise RobustnessError("visualization curves are not aligned to step_axis")
+        if sum(len(curve) for curve in curves) > MAX_VISUALIZATION_POINTS:
+            raise RobustnessError("visualization numeric point limit exceeded")
+        if any(not math.isfinite(value) for curve in curves for value in curve):
+            raise RobustnessError("visualization contains a non-finite value")
+        if len(self._json().encode()) > MAX_VISUALIZATION_JSON_BYTES:
+            raise RobustnessError("visualization canonical JSON exceeds 2 MiB")
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "schema_version": self.schema_version,
+            "step_axis": list(self.step_axis),
+            "unit": self.unit,
+            "observed": list(self.observed),
+            "percentiles": {
+                f"p{level:02d}": list(values)
+                for level, values in zip(
+                    VISUALIZATION_PERCENTILES, self.percentile_curves, strict=True
+                )
+            },
+            "representative_paths": [path.to_dict() for path in self.representative_paths],
+            "provenance": self.provenance.to_dict(),
+        }
+
+    def _json(self) -> str:
+        return json.dumps(self.to_dict(), separators=(",", ":"), allow_nan=False)
+
+    def to_json(self) -> str:
+        return self._json()
+
+    @property
+    def sha256(self) -> str:
+        return hashlib.sha256(self.to_json().encode()).hexdigest()
 
 
 @dataclass(frozen=True, slots=True)

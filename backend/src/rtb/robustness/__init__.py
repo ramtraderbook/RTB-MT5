@@ -9,7 +9,7 @@ typed error hierarchy (`RobustnessError` and its subclasses).
 from __future__ import annotations
 
 from rtb.robustness.config import MonteCarloConfig
-from rtb.robustness.engine import run_monte_carlo
+from rtb.robustness.engine import run_monte_carlo, run_monte_carlo_with_visualization
 from rtb.robustness.errors import (
     DegradedInputError,
     EmptyInputError,
@@ -17,7 +17,7 @@ from rtb.robustness.errors import (
     RobustnessError,
 )
 from rtb.robustness.input import PnLSeries, derive_seed, extract_pnl_series
-from rtb.robustness.models import MonteCarloResult
+from rtb.robustness.models import MonteCarloResult, MonteCarloVisualizationV1
 
 __all__ = [
     "DegradedInputError",
@@ -25,9 +25,11 @@ __all__ = [
     "InsufficientTradesError",
     "MonteCarloConfig",
     "MonteCarloResult",
+    "MonteCarloVisualizationV1",
     "PnLSeries",
     "RobustnessError",
     "derive_seed",
     "extract_pnl_series",
     "run_monte_carlo",
+    "run_monte_carlo_with_visualization",
 ]

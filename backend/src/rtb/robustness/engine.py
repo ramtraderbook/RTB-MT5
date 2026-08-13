@@ -56,13 +56,27 @@ criterion in lockstep.
 
 from __future__ import annotations
 
+import hashlib
+import json
+
 import numpy as np
 
 from rtb.robustness.config import MonteCarloConfig
+from rtb.robustness.errors import RobustnessError
 from rtb.robustness.input import PnLSeries
-from rtb.robustness.models import MonteCarloResult
+from rtb.robustness.models import (
+    MAX_REPRESENTATIVE_PATHS,
+    VISUALIZATION_PERCENTILES,
+    MonteCarloResult,
+    MonteCarloVisualizationV1,
+    RepresentativePathV1,
+    VisualizationProvenanceV1,
+)
+from rtb.serialization import canonical_config_json
 
-__all__ = ["run_monte_carlo"]
+__all__ = ["run_monte_carlo", "run_monte_carlo_with_visualization"]
+
+_VISUALIZATION_ENGINE_VERSION = "rtb-monte-carlo-v1"
 
 # Named percentile levels (nit fix) -- see module docstring for the
 # `_DRAWDOWN_PERCENTILES` / gate-default coupling note.
@@ -88,12 +102,16 @@ def run_monte_carlo(series: PnLSeries, config: MonteCarloConfig) -> MonteCarloRe
     contract requires an explicit, resolved seed at call time (derive
     one with `rtb.robustness.input.derive_seed()` or set it directly).
     """
+    matrix, keep_mask = _simulate_matrix(series, config)
+    return _reduce_to_result(matrix, keep_mask, series.starting_balance, config)
+
+
+def _simulate_matrix(series: PnLSeries, config: MonteCarloConfig) -> tuple[np.ndarray, np.ndarray]:
     if config.seed is None:
         raise ValueError(
             "MonteCarloConfig.seed must be set before running the engine -- "
             "derive one with rtb.robustness.input.derive_seed() or set it explicitly"
         )
-
     rng = np.random.Generator(np.random.PCG64(config.seed))
     n = config.n_simulations
     base = np.asarray(series.net_pnl, dtype=np.float64)
@@ -128,7 +146,66 @@ def run_monte_carlo(series: PnLSeries, config: MonteCarloConfig) -> MonteCarloRe
         # unmasked longest-run before this fix).
         keep_mask = np.ones_like(matrix, dtype=bool)
 
-    return _reduce_to_result(matrix, keep_mask, series.starting_balance, config)
+    return matrix, keep_mask
+
+
+def run_monte_carlo_with_visualization(
+    series: PnLSeries, config: MonteCarloConfig
+) -> tuple[MonteCarloResult, MonteCarloVisualizationV1]:
+    """Return unchanged aggregates and bounded evidence from the same matrix."""
+    if not np.isfinite(series.starting_balance) or not np.all(np.isfinite(series.net_pnl)):
+        raise RobustnessError("Monte Carlo visualization input must contain only finite values")
+    matrix, keep_mask = _simulate_matrix(series, config)
+    result = _reduce_to_result(matrix, keep_mask, series.starting_balance, config)
+    equity = series.starting_balance + np.c_[np.zeros(matrix.shape[0]), np.cumsum(matrix, axis=1)]
+    observed = series.starting_balance + np.r_[0.0, np.cumsum(np.asarray(series.net_pnl))]
+    percentiles = np.percentile(equity, VISUALIZATION_PERCENTILES, axis=0, method="linear")
+    assert config.seed is not None
+    artifact = MonteCarloVisualizationV1(
+        schema_version=1,
+        step_axis=tuple(range(equity.shape[1])),
+        unit="account_currency_balance",
+        observed=tuple(float(v) for v in observed),
+        percentile_curves=tuple(tuple(float(v) for v in row) for row in percentiles),
+        representative_paths=_representative_paths(equity),
+        provenance=VisualizationProvenanceV1(
+            seed=config.seed,
+            config_json=canonical_config_json(config),
+            input_sha256=pnl_series_sha256(series),
+            engine_version=_VISUALIZATION_ENGINE_VERSION,
+            numpy_version=np.__version__,
+        ),
+    )
+    return result, artifact
+
+
+def _representative_paths(equity: np.ndarray) -> tuple[RepresentativePathV1, ...]:
+    n = equity.shape[0]
+    ranks = tuple(
+        dict.fromkeys(int(v) for v in np.rint(np.linspace(0, n - 1, MAX_REPRESENTATIVE_PATHS)))
+    )
+    order = np.lexsort((np.arange(n), equity[:, -1]))
+    return tuple(
+        RepresentativePathV1(
+            rank=rank,
+            simulation_index=int(order[rank]),
+            values=tuple(float(v) for v in equity[order[rank]]),
+        )
+        for rank in ranks
+    )
+
+
+def canonical_pnl_series_json(series: PnLSeries) -> str:
+    return json.dumps(
+        {"net_pnl": list(series.net_pnl), "starting_balance": series.starting_balance},
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+
+
+def pnl_series_sha256(series: PnLSeries) -> str:
+    return hashlib.sha256(canonical_pnl_series_json(series).encode()).hexdigest()
 
 
 def _ensure_matrix(values: np.ndarray, n: int) -> np.ndarray:
@@ -326,9 +403,7 @@ def _reduce_to_result(
     )
     ci_low, ci_mid, ci_high = (
         float(v)
-        for v in np.percentile(
-            mean_pnl_per_sim, list(_EXPECTANCY_CI_PERCENTILES), method="linear"
-        )
+        for v in np.percentile(mean_pnl_per_sim, list(_EXPECTANCY_CI_PERCENTILES), method="linear")
     )
 
     assert config.seed is not None  # narrowed by run_monte_carlo()'s own guard
