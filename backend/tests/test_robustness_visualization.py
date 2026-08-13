@@ -45,9 +45,7 @@ def test_percentile_curves_match_independent_linear_oracle(monkeypatch: pytest.M
     monkeypatch.setattr(
         engine_module, "_simulate_matrix", lambda *_: (matrix, np.ones_like(matrix, bool))
     )
-    _, artifact = engine_module.run_monte_carlo_with_visualization(
-        _series((1.0, 2.0)), _config(20)
-    )
+    _, artifact = engine_module.run_monte_carlo_with_visualization(_series((1.0, 2.0)), _config(20))
     equity = 1_000.0 + np.c_[np.zeros(20), np.cumsum(matrix, axis=1)]
     assert artifact.percentile_curves == tuple(
         tuple(float(v) for v in row)
@@ -115,10 +113,30 @@ def test_artifact_model_rejects_fewer_than_twenty_representative_paths() -> None
         replace(artifact, representative_paths=artifact.representative_paths[:19])
 
 
-def test_step_bound_rejects_more_than_4096_axis_points() -> None:
+def test_step_bound_rejects_more_than_4096_axis_points_before_matrix_allocation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    called = False
+
+    def should_not_allocate(*_: object) -> object:
+        nonlocal called
+        called = True
+        raise AssertionError("matrix allocation must not run")
+
+    monkeypatch.setattr(engine_module, "_simulate_matrix", should_not_allocate)
     series = _series(tuple(0.0 for _ in range(MAX_VISUALIZATION_STEPS)))
-    with pytest.raises(RobustnessError, match="step"):
+    with pytest.raises(
+        RobustnessError,
+        match=r"at most 4095 trades \(4096 balance steps including the initial balance\)",
+    ):
         engine_module.run_monte_carlo_with_visualization(series, _config(20))
+    assert not called
+
+
+def test_visualization_step_bound_does_not_restrict_aggregate_only_run() -> None:
+    series = _series(tuple(0.0 for _ in range(MAX_VISUALIZATION_STEPS)))
+    result = engine_module.run_monte_carlo(series, _config(1))
+    assert result.n_simulations == 1
 
 
 def test_maximum_axis_and_point_count_are_accepted() -> None:

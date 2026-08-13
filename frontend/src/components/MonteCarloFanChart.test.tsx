@@ -1,4 +1,5 @@
 import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { isMonteCarloVisualizationResponse } from "../api/guards";
 import type { MonteCarloVisualizationArtifact } from "../api/types";
@@ -50,6 +51,51 @@ describe("MonteCarloFanChart", () => {
     for (const element of container.querySelectorAll("[points]")) {
       expect(element.getAttribute("points")).not.toMatch(/NaN|Infinity/);
     }
+    expect(within(screen.getByRole("table", { name: /Monte Carlo values by balance step/i })).getAllByRole("row")).toHaveLength(101);
+    expect(within(screen.getByRole("table", { name: /Representative Monte Carlo path rank 0/i })).getAllByRole("row")).toHaveLength(101);
+    expect(container.querySelectorAll("tbody tr")).toHaveLength(200);
+  });
+
+  it("navigates every bounded textual data page through the final partial page", async () => {
+    const user = userEvent.setup();
+    const axis = Array.from({ length: 205 }, (_, index) => index);
+    const curve = axis.map((step) => 1000 + step);
+    const paged: MonteCarloVisualizationArtifact = {
+      ...artifact,
+      step_axis: axis,
+      observed: curve,
+      percentiles: Object.fromEntries(
+        Object.keys(artifact.percentiles).map((key) => [key, curve]),
+      ) as MonteCarloVisualizationArtifact["percentiles"],
+      representative_paths: artifact.representative_paths.map((path) => ({
+        ...path,
+        values: curve.map((value) => value + path.rank),
+      })),
+    };
+
+    render(<MonteCarloFanChart artifact={paged} />);
+    const valuesTable = screen.getByRole("table", { name: /Monte Carlo values by balance step/i });
+    const valuesPagination = screen.getByRole("navigation", { name: /Monte Carlo values pagination/i });
+    expect(within(valuesTable).getAllByRole("row")).toHaveLength(101);
+    expect(within(valuesPagination).getByText("Showing 1–100 of 205. Page 1 of 3.")).toBeInTheDocument();
+    expect(within(valuesPagination).getByRole("button", { name: /Previous Monte Carlo values page/i })).toBeDisabled();
+    await user.click(within(valuesPagination).getByRole("button", { name: /Next Monte Carlo values page/i }));
+    expect(within(valuesPagination).getByText("Showing 101–200 of 205. Page 2 of 3.")).toBeInTheDocument();
+    await user.click(within(valuesPagination).getByRole("button", { name: /Next Monte Carlo values page/i }));
+    expect(within(valuesPagination).getByText("Showing 201–205 of 205. Page 3 of 3.")).toBeInTheDocument();
+    expect(within(valuesPagination).getByRole("button", { name: /Next Monte Carlo values page/i })).toBeDisabled();
+    expect(within(valuesTable).getAllByRole("row")).toHaveLength(6);
+    expect(within(valuesTable).getByRole("rowheader", { name: "204" })).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByRole("combobox", { name: /Representative Monte Carlo path/i }), "19");
+    expect(screen.getByRole("table", { name: /Representative Monte Carlo path rank 19/i })).toBeInTheDocument();
+    const pathPagination = screen.getByRole("navigation", { name: /representative path values pagination/i });
+    await user.click(within(pathPagination).getByRole("button", { name: /Next representative path values page/i }));
+    await user.click(within(pathPagination).getByRole("button", { name: /Next representative path values page/i }));
+    const pathTable = screen.getByRole("table", { name: /Representative Monte Carlo path rank 19/i });
+    expect(within(pathPagination).getByText("Showing 201–205 of 205. Page 3 of 3.")).toBeInTheDocument();
+    expect(within(pathTable).getAllByRole("row")).toHaveLength(6);
+    expect(within(pathTable).getByRole("cell", { name: "1223" })).toBeInTheDocument();
   });
 
   it("renders persisted bands, paths, observed curve, provenance and a textual equivalent", () => {
@@ -62,7 +108,7 @@ describe("MonteCarloFanChart", () => {
     expect(screen.getByText(/Schema version 1/)).toBeInTheDocument();
     expect(screen.getByText("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")).toBeInTheDocument();
     expect(screen.getByRole("checkbox", { name: /Show 20 persisted representative sample paths/i })).not.toBeChecked();
-    expect(screen.getByRole("table", { name: /Monte Carlo values by trade slot/i })).toHaveTextContent("1010");
+    expect(screen.getByRole("table", { name: /Monte Carlo values by balance step/i })).toHaveTextContent("1010");
   });
 
   it.each(["legacy_absent", "malformed", "unsupported"] as const)(
