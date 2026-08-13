@@ -146,3 +146,15 @@ Reaching `MONTE_CARLO_PASSED` MUST be structurally impossible without a correspo
 - GIVEN a candidate in `SENSITIVITY_PASSED` evaluated through the Monte-Carlo gate
 - WHEN the gate's transaction runs (evidence insert, then candidate UPDATE)
 - THEN the INSERT trigger finds the candidate in the correct prior state, the UPDATE trigger finds the required passed evidence row, and the candidate reaches `MONTE_CARLO_PASSED`
+
+### Requirement: Original simulation emits visualization evidence
+
+The engine MUST derive bounded percentile and representative realized-balance curves from the same seeded matrix as aggregates, without changing resampling, gates, thresholds, or verdicts.
+
+Visualization runs MUST persist 20–25 representative paths and MUST reject fewer than 20 configured simulations before allocating the simulation matrix. Aggregate-only runs remain compatible with smaller simulation counts.
+
+#### Scenario: Aggregate behavior is preserved
+
+- GIVEN a seeded evaluation with aggregate outputs
+- WHEN visualization evidence is enabled
+- THEN aggregates and verdict are unchanged and the artifact precedes matrix disposal

@@ -4,8 +4,8 @@ evidence_revision: sha256:cacee07f220bb34eaf6da2e590786cfe63515cb007e2d27dd4206a
 verdict: pass
 blockers: 0
 critical_findings: 0
-requirements: 8/8
-scenarios: 12/12
+requirements: 5/5
+scenarios: 7/7
 test_command: C:\Users\Administrator\Desktop\RTB-MT5\.venv\Scripts\python.exe -m pytest -q backend/tests/test_robustness_visualization.py; cd frontend && npm test -- --run src/components/MonteCarloFanChart.test.tsx src/api/guards.test.ts; cd .. && boundary-oracle; C:\Users\Administrator\Desktop\RTB-MT5\.venv\Scripts\python.exe -m pytest -q; C:\Users\Administrator\Desktop\RTB-MT5\.venv\Scripts\python.exe -m ruff check backend/src backend/tests; cd frontend && npm test -- --run && npm run lint; cd .. && schema-30-oracle; git diff --check 79372d91062775dd31ff9dcf25ecaacba062e856..HEAD; git show --check --oneline --no-renames HEAD; fixed-seed-independent-oracle
 test_exit_code: 0
 test_output_hash: sha256:874d782ad042a17cdf5b84464f88b86eb9ffe6c92124471fe74f85139a57034a
@@ -37,8 +37,8 @@ build_output_hash: sha256:8e917284cb16e85bd4adbfcf9a64486f52fd48b80b6e21138d9984
 | Tasks total | 12 |
 | Tasks complete | 12 |
 | Tasks incomplete | 0 |
-| Requirements | 8/8 |
-| Scenarios | 12/12 |
+| Change-local requirements | 5/5 |
+| Change-local scenarios | 7/7 |
 
 The five delta specifications provide 5 requirements and 7 scenarios. The `monte-carlo-visualization-artifact` capability provides 3 requirements and 5 scenarios. The corrected robustness delta refines representative-path semantics to 20–25 and requires rejection below 20 simulations before matrix allocation while retaining aggregate-only compatibility.
 
@@ -77,7 +77,7 @@ The backend suite emitted 1597 known upstream deprecation warnings. No product w
 | 8 | Accessible honest fan chart | Complete artifact renders accessibly | labelled SVG, textual table, provenance and disclosure; focused component tests | COMPLIANT |
 | 8 | Accessible honest fan chart | Partial evidence remains honest | explicit loading/error/unavailable states and aggregate fallback; full dossier/page tests | COMPLIANT |
 
-**Compliance summary**: 12/12 scenarios compliant and 8/8 requirements satisfied.
+**Compliance summary**: 7/7 change-local scenarios and 5/5 change-local requirements satisfy the native lifecycle contract; the 3 supplementary capability requirements and 5 scenarios are also compliant.
 
 ### Judgment Day correction verification
 
@@ -123,4 +123,4 @@ The fixed-seed oracle independently tiled the dropout-rate-zero matrix, applied 
 
 ### Verdict
 
-**PASS** — commit `8cc27a5c` satisfies all 8 requirements and 12 scenarios. The Judgment Day defects are closed, all focused and full suites pass, and fresh schema, hygiene, build, maximum-boundary, compatibility, pre-allocation and independent-oracle evidence is green.
+**PASS** — commit `8cc27a5c` satisfies all 5 change-local requirements and 7 change-local scenarios, plus the 3 supplementary capability requirements and 5 scenarios. The Judgment Day defects are closed, all focused and full suites pass, and fresh schema, hygiene, build, maximum-boundary, compatibility, pre-allocation and independent-oracle evidence is green.

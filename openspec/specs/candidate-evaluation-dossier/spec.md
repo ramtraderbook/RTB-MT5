@@ -60,3 +60,13 @@ Evidence views MUST disclose that realized balance is not intratrade equity and 
 - WHEN the operator reads it
 - THEN the applicable limitation appears with the evidence
 - AND unavailable equity curves or simulation paths are not synthesized
+
+### Requirement: Truthful visualization availability
+
+The dossier MUST distinguish available, partial, malformed, unsupported, and absent legacy visualization evidence while preserving aggregate metrics and limitations.
+
+#### Scenario: Visualization cannot be trusted
+
+- GIVEN visualization evidence is absent or invalid
+- WHEN the dossier is projected
+- THEN it exposes an explicit unavailable reason and does not infer curves from aggregates
