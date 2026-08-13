@@ -131,7 +131,7 @@ from rtb.orchestrator.models import (
     TesterDeps,
     TrackingConfig,
 )
-from rtb.robustness.engine import run_monte_carlo
+from rtb.robustness.engine import run_monte_carlo_with_visualization
 from rtb.robustness.input import derive_seed, extract_pnl_series
 from rtb.sensitivity.errors import GridSpecError
 from rtb.sensitivity.grid import generate_perturbation_grid
@@ -2060,7 +2060,7 @@ def _step_sensitivity_passed(
             mc_config, seed=derive_seed(campaign.campaign_id, candidate.candidate_id)
         )
     series = extract_pnl_series(deals, mc_config)
-    result = run_monte_carlo(series, mc_config)
+    result, visualization = run_monte_carlo_with_visualization(series, mc_config)
     oos_backtest = BacktestRepository(conn).get(oos.backtest_id)
     real_max_drawdown = oos_backtest.max_drawdown
     # BEFORE the gate, like every other stage's emission, so a gate that
@@ -2081,6 +2081,7 @@ def _step_sensitivity_passed(
         campaign=campaign,
         candidate=candidate,
         result=result,
+        visualization=visualization,
         real_max_drawdown=real_max_drawdown,
         series=series,
         config=mc_config,

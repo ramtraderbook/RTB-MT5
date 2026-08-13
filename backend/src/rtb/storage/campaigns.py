@@ -54,6 +54,7 @@ Window Is Fixed Per-Campaign at Creation") and `campaign-limits`
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import sqlite3
@@ -82,6 +83,8 @@ __all__ = [
     "CandidateRepository",
     "MonteCarloResultRecord",
     "MonteCarloResultRepository",
+    "MonteCarloVisualizationArtifactRecord",
+    "MonteCarloVisualizationArtifactRepository",
     "OOSResult",
     # NOTE: "OOSResultRepository" is deliberately absent from `__all__`
     # (Judgment Day fix, change `phase-4-campaign-state-machine`) — its
@@ -220,6 +223,15 @@ class MonteCarloResultRecord:
     real_max_drawdown: float
     result_json: str
     recorded_at_utc: str
+
+
+@dataclass(frozen=True, slots=True)
+class MonteCarloVisualizationArtifactRecord:
+    candidate_id: int
+    schema_version: int
+    artifact_json: str
+    artifact_sha256: str
+    created_at_utc: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -469,6 +481,14 @@ _MONTE_CARLO_RESULT_COLUMNS = (
     "real_max_drawdown",
     "result_json",
     "recorded_at_utc",
+)
+
+_MONTE_CARLO_VISUALIZATION_COLUMNS = (
+    "candidate_id",
+    "schema_version",
+    "artifact_json",
+    "artifact_sha256",
+    "created_at_utc",
 )
 
 _WALK_FORWARD_RESULT_COLUMNS = (
@@ -1280,6 +1300,50 @@ class MonteCarloResultRepository:
             result_json=result_json,
             recorded_at_utc=recorded_at_utc,
         )
+
+
+class MonteCarloVisualizationArtifactRepository:
+    """Write-once companion evidence for one Monte Carlo result."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    def insert(
+        self,
+        *,
+        candidate_id: int,
+        schema_version: int,
+        artifact_json: str,
+        artifact_sha256: str,
+        created_at_utc: str,
+    ) -> MonteCarloVisualizationArtifactRecord:
+        encoded = artifact_json.encode("utf-8")
+        actual_hash = hashlib.sha256(encoded).hexdigest()
+        if schema_version != 1:
+            raise ValueError(f"unsupported visualization schema version {schema_version!r}")
+        if len(encoded) > 2 * 1024 * 1024:
+            raise ValueError("visualization artifact exceeds the 2 MiB canonical JSON limit")
+        if artifact_sha256 != actual_hash:
+            raise ValueError("visualization artifact hash does not match artifact_json")
+        with transaction(self._conn):
+            self._conn.execute(
+                "INSERT INTO monte_carlo_visualization_artifacts "
+                "(candidate_id, schema_version, artifact_json, artifact_sha256, "
+                "created_at_utc) VALUES (?, ?, ?, ?, ?)",
+                (candidate_id, schema_version, artifact_json, artifact_sha256, created_at_utc),
+            )
+        record = self.get(candidate_id)
+        if record is None:
+            raise KeyError(candidate_id)
+        return record
+
+    def get(self, candidate_id: int) -> MonteCarloVisualizationArtifactRecord | None:
+        row = self._conn.execute(
+            f"SELECT {', '.join(_MONTE_CARLO_VISUALIZATION_COLUMNS)} "
+            "FROM monte_carlo_visualization_artifacts WHERE candidate_id = ?",
+            (candidate_id,),
+        ).fetchone()
+        return MonteCarloVisualizationArtifactRecord(*row) if row is not None else None
 
 
 class WalkForwardResultRepository:

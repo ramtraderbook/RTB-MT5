@@ -153,6 +153,7 @@ class TestLedgerAdditivity:
             # balance series read back from `deals` started one deal late.
             # Same exact-set reasoning as the note above.
             "backtest_openings",
+            "monte_carlo_visualization_artifacts",
             "campaigns",
             "candidates",
             "deals",

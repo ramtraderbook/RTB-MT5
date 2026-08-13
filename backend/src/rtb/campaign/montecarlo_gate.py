@@ -215,15 +215,16 @@ from rtb.campaign.limits import CampaignUsage, enforce_campaign_limits
 from rtb.campaign.robustness_config_store import canonical_monte_carlo_json
 from rtb.campaign.states import CANDIDATE_TRANSITIONS, CampaignState, CandidateState
 from rtb.robustness.config import MonteCarloConfig
-from rtb.robustness.engine import run_monte_carlo
+from rtb.robustness.engine import run_monte_carlo_with_visualization
 from rtb.robustness.errors import DegradedInputError, EmptyInputError, InsufficientTradesError
 from rtb.robustness.input import PnLSeries, extract_pnl_series
-from rtb.robustness.models import MonteCarloResult
+from rtb.robustness.models import MonteCarloResult, MonteCarloVisualizationV1
 from rtb.storage.campaigns import (
     Campaign,
     CampaignRobustnessConfigRepository,
     Candidate,
     MonteCarloResultRepository,
+    MonteCarloVisualizationArtifactRepository,
     OOSResultRepository,
     TransitionLogRepository,
 )
@@ -416,8 +417,12 @@ def _validate_monte_carlo_evidence(
 
 
 def _validate_monte_carlo_aggregates(
-    candidate: Candidate, result: MonteCarloResult, series: PnLSeries, config: MonteCarloConfig
-) -> None:
+    candidate: Candidate,
+    result: MonteCarloResult,
+    visualization: MonteCarloVisualizationV1 | None,
+    series: PnLSeries,
+    config: MonteCarloConfig,
+) -> MonteCarloVisualizationV1:
     """Aggregate-consistency guard (change `gate-aggregate-trust-
     hardening`): re-runs `run_monte_carlo(series, config)` -- the SAME
     `config.seed`, so an honest re-run is byte-identical to the
@@ -439,7 +444,7 @@ def _validate_monte_carlo_aggregates(
     `run_monte_carlo()` when `config.seed is None`) escape this module
     -- laundered into `AggregateMismatchError`."""
     try:
-        fresh = run_monte_carlo(series, config)
+        fresh, fresh_visualization = run_monte_carlo_with_visualization(series, config)
     except ValueError as exc:
         raise AggregateMismatchError(
             f"Monte-Carlo aggregate-consistency guard for candidate "
@@ -448,6 +453,12 @@ def _validate_monte_carlo_aggregates(
         ) from exc
 
     _raise_if_aggregate_mismatch("Monte-Carlo", candidate.candidate_id, fresh, result)
+    if visualization is not None and fresh_visualization.to_json() != visualization.to_json():
+        raise AggregateMismatchError(
+            f"Monte-Carlo visualization mismatch for candidate "
+            f"{candidate.candidate_id!r}: supplied artifact does not equal the exact rerun"
+        )
+    return fresh_visualization if visualization is None else visualization
 
 
 def evaluate_monte_carlo_gate(
@@ -456,6 +467,7 @@ def evaluate_monte_carlo_gate(
     campaign: Campaign,
     candidate: Candidate,
     result: MonteCarloResult,
+    visualization: MonteCarloVisualizationV1 | None = None,
     real_max_drawdown: float,
     series: PnLSeries,
     config: MonteCarloConfig,
@@ -541,7 +553,9 @@ def evaluate_monte_carlo_gate(
     # hardening`, resilience hardening round): the O(1) in_transaction
     # check above runs BEFORE this re-run, so a mis-nested call is
     # refused without paying for a full Monte-Carlo re-run first.
-    _validate_monte_carlo_aggregates(candidate, result, series, config)
+    verified_visualization = _validate_monte_carlo_aggregates(
+        candidate, result, visualization, series, config
+    )
 
     passed = bool(criterion(result, real_max_drawdown))
     target = CandidateState.MONTE_CARLO_PASSED if passed else CandidateState.CANDIDATE_REJECTED
@@ -630,6 +644,13 @@ def evaluate_monte_carlo_gate(
             real_max_drawdown=real_max_drawdown,
             result_json=result.to_json(),
             recorded_at_utc=now_utc,
+        )
+        MonteCarloVisualizationArtifactRepository(conn).insert(
+            candidate_id=candidate.id,
+            schema_version=verified_visualization.schema_version,
+            artifact_json=verified_visualization.to_json(),
+            artifact_sha256=verified_visualization.sha256,
+            created_at_utc=now_utc,
         )
 
         update_cursor = conn.execute(

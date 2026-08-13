@@ -34,9 +34,9 @@ Chain strategy: feature-branch-chain
 
 ## Phase 2: Migration and Repository Atomicity
 
-- [ ] 2.1 RED: test 029→030, legacy absence, SHA/version mismatch, triggers, retry, and rollback leaving neither verdict nor artifact.
-- [ ] 2.2 GREEN: add migration 030 and artifact record/repository methods in `backend/src/rtb/storage/{schema,campaigns}.py`.
-- [ ] 2.3 GREEN: wire `orchestrator/driver.py`; add exact pre-transaction rerun validation and atomic gate insert ordering.
+- [x] 2.1 RED: test 029→030, legacy absence, SHA/version mismatch, triggers, retry, and rollback leaving neither verdict nor artifact.
+- [x] 2.2 GREEN: add migration 030 and artifact record/repository methods in `backend/src/rtb/storage/{schema,campaigns}.py`.
+- [x] 2.3 GREEN: wire `orchestrator/driver.py`; add exact pre-transaction rerun validation and atomic gate insert ordering.
 
 ## Phase 3: API and Projection
 

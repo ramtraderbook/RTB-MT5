@@ -2967,6 +2967,46 @@ _MIGRATION_029_COMPLETE_GUARDED_IDENTITIES = """
 SELECT 1;
 """
 
+_MIGRATION_030_MONTE_CARLO_VISUALIZATION_ARTIFACTS = """
+-- Additive, optional one-to-one evidence for Monte Carlo results. Existing
+-- results intentionally have no row here and remain valid legacy evidence.
+CREATE TABLE monte_carlo_visualization_artifacts (
+    candidate_id INTEGER PRIMARY KEY
+        REFERENCES monte_carlo_results (candidate_id),
+    schema_version INTEGER NOT NULL CHECK (schema_version > 0),
+    artifact_json TEXT NOT NULL CHECK (length(CAST(artifact_json AS BLOB)) <= 2097152),
+    artifact_sha256 TEXT NOT NULL CHECK (
+        length(artifact_sha256) = 64 AND artifact_sha256 NOT GLOB '*[^0-9a-f]*'
+    ),
+    created_at_utc TEXT NOT NULL
+) STRICT;
+
+CREATE TRIGGER monte_carlo_visualization_artifacts_no_update
+BEFORE UPDATE ON monte_carlo_visualization_artifacts
+BEGIN
+    SELECT RAISE(ABORT,
+        'monte_carlo_visualization_artifacts is write-once: UPDATE forbidden');
+END;
+
+CREATE TRIGGER monte_carlo_visualization_artifacts_no_delete
+BEFORE DELETE ON monte_carlo_visualization_artifacts
+BEGIN
+    SELECT RAISE(ABORT,
+        'monte_carlo_visualization_artifacts is write-once: DELETE forbidden');
+END;
+
+CREATE TRIGGER monte_carlo_visualization_artifacts_no_reinsert
+BEFORE INSERT ON monte_carlo_visualization_artifacts
+WHEN NEW.candidate_id > 0 AND EXISTS (
+    SELECT 1 FROM monte_carlo_visualization_artifacts
+    WHERE candidate_id = NEW.candidate_id
+)
+BEGIN
+    SELECT RAISE(ABORT,
+        'monte_carlo_visualization_artifacts is write-once: candidate already exists');
+END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -2997,6 +3037,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (27, _MIGRATION_027_CANDIDATE_BACKTEST_CONTEXT),
     (28, _MIGRATION_028_REPAIR_NON_POSITIVE_ROWID_GUARDS),
     (29, _MIGRATION_029_COMPLETE_GUARDED_IDENTITIES),
+    (30, _MIGRATION_030_MONTE_CARLO_VISUALIZATION_ARTIFACTS),
 )
 
 

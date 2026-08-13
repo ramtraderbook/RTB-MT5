@@ -253,6 +253,7 @@ class TestMigration021Additivity:
             # balance series read back from `deals` started one deal late.
             # Same exact-set reasoning as the note above.
             "backtest_openings",
+            "monte_carlo_visualization_artifacts",
         }
 
     @pytest.mark.parametrize(("table", "trigger"), sorted(_GUARDED_TABLES.items()))
