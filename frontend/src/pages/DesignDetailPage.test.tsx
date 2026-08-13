@@ -24,7 +24,8 @@ describe("DesignDetailPage", () => {
     render(<MemoryRouter initialEntries={["/designs/design-failed"]}><Routes><Route path="/designs/:designId" element={<DesignDetailPage />} /></Routes></MemoryRouter>);
     expect(await screen.findByText("Generation stopped at compile.")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Compilation: failed" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Smoke test: not_reached" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Smoke test: not reached" })).toBeInTheDocument();
+    expect(screen.getByText(/Outcome:/).parentElement).toHaveTextContent("GENERATION FAILED");
     expect(screen.getByText("No candidate was minted.")).toBeInTheDocument();
   });
 

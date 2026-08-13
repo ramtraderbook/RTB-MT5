@@ -18,8 +18,29 @@ describe("CampaignDetailPage", () => {
     expect(await screen.findByRole("heading", { name: "Campaign comparison" })).toBeInTheDocument();
     expect(screen.getByText(/No ranking/)).toBeInTheDocument();
     expect(screen.getByText("No candidate was minted for this design.")).toBeInTheDocument();
+    expect(screen.getByText("Source: strategy_designs")).toBeInTheDocument();
+    expect(screen.getByText("GENERATION FAILED")).toBeInTheDocument();
     const rows = screen.getAllByRole("row").filter((row) => row.textContent?.includes("design"));
     expect(rows[0]).toHaveTextContent("failed-design");
     expect(rows[1]).toHaveTextContent("good-design");
+  });
+
+  it("uses measured OOS drawdown provenance for a heterogeneous column header without imputing unavailable rows", async () => {
+    const comparison = { campaign_id: "camp-1", rows: [
+      { design_id: "measured-design", candidate_id: "cand-1", outcome: "APPROVED_FOR_DEMO", reason: "approved", metrics: [{ label: "Maximum drawdown", value: 120, unit: "account currency", provenance: "oos_results.metrics_json.max_drawdown", unavailable_reason: null }], report_slugs: [] },
+      { design_id: "unavailable-design", candidate_id: null, outcome: "GENERATION_FAILED", reason: "compile", metrics: [{ label: "Maximum drawdown", value: null, unit: "account currency", provenance: "strategy_designs", unavailable_reason: "No OOS drawdown was measured." }], report_slugs: [] },
+    ] };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => new Response(
+      JSON.stringify(String(input).endsWith("/comparison") ? comparison : String(input).endsWith("/reports") ? [] : campaignResponse({ campaign_id: "camp-1" })),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    )));
+    render(<MemoryRouter initialEntries={["/campaigns/camp-1"]}><Routes><Route path="/campaigns/:campaignId" element={<CampaignDetailPage />} /></Routes></MemoryRouter>);
+
+    expect(await screen.findByRole("columnheader", { name: "Maximum balance drawdown" })).toBeInTheDocument();
+    const measuredRow = screen.getByRole("row", { name: /measured-design/ });
+    const unavailableRow = screen.getByRole("row", { name: /unavailable-design/ });
+    expect(measuredRow).toHaveTextContent("120 account currency");
+    expect(unavailableRow).toHaveTextContent("No OOS drawdown was measured.");
+    expect(unavailableRow).not.toHaveTextContent("120 account currency");
   });
 });
