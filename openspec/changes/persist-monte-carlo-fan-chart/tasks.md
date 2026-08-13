@@ -45,8 +45,8 @@ Chain strategy: feature-branch-chain
 
 ## Phase 4: Typed Client and UI
 
-- [ ] 4.1 RED: test version/finite/aligned/bounded guards; UI states, responsive SVG, units/provenance, disclosure, and accessible table.
-- [ ] 4.2 GREEN: add typed API contract/guard/fetch/hook and `MonteCarloFanChart.tsx`; wire `EvaluationDossier.tsx` while preserving aggregate fallback.
+- [x] 4.1 RED: test version/finite/aligned/bounded guards; UI states, responsive SVG, units/provenance, disclosure, and accessible table.
+- [x] 4.2 GREEN: add typed API contract/guard/fetch/hook and `MonteCarloFanChart.tsx`; wire `EvaluationDossier.tsx` while preserving aggregate fallback.
 
 ## Phase 5: Regression, Documentation, Archive Preparation
 

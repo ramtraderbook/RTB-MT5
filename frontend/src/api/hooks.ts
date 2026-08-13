@@ -9,7 +9,7 @@ import {
 } from "./campaigns";
 import { getPackageAudits, getPackages } from "./packages";
 import { getAuditResults } from "./audits";
-import { getCandidate, getCandidateDossier } from "./candidates";
+import { getCandidate, getCandidateDossier, getMonteCarloVisualization } from "./candidates";
 import { getReports } from "./reports";
 import { getResearchBinding } from "./research";
 import type {
@@ -20,6 +20,7 @@ import type {
   CandidateDossierResponse,
   CandidateDetailResponse,
   CandidateResponse,
+  MonteCarloVisualizationResponse,
   DesignDossierResponse,
   ReportResponse,
   ResearchBindingResponse,
@@ -112,6 +113,12 @@ export function useCandidate(candidateId: string): ApiState<CandidateDetailRespo
 
 export function useCandidateDossier(candidateId: string): ApiState<CandidateDossierResponse> {
   return useApi(() => getCandidateDossier(candidateId), [candidateId]);
+}
+
+export function useMonteCarloVisualization(
+  candidateId: string,
+): ApiState<MonteCarloVisualizationResponse> {
+  return useApi(() => getMonteCarloVisualization(candidateId), [candidateId]);
 }
 
 export function useDesignDossier(designId: string): ApiState<DesignDossierResponse> {

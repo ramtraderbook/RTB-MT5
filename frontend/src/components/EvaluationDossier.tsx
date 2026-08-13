@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { useReports } from "../api/hooks";
+import { useMonteCarloVisualization, useReports } from "../api/hooks";
 import { reportHref } from "../api/reports";
 import type {
   CandidateDossierResponse,
@@ -9,6 +9,7 @@ import type {
 import { ErrorMessage } from "./ErrorMessage";
 import { Loading } from "./Loading";
 import { MonteCarloDrawdownChart } from "./MonteCarloDrawdownChart";
+import { MonteCarloVisualizationState } from "./MonteCarloFanChart";
 import {
   displayEnum,
   displayMetricLabel,
@@ -71,6 +72,7 @@ export function ReportCatalogue({ slugs }: { slugs: string[] }) {
 }
 
 export function EvaluationDossier({ dossier }: { dossier: CandidateDossierResponse }) {
+  const visualization = useMonteCarloVisualization(dossier.candidate.candidate_id);
   return (
     <article>
       <header>
@@ -94,6 +96,9 @@ export function EvaluationDossier({ dossier }: { dossier: CandidateDossierRespon
               <p>{stage.reason ?? "No reason was persisted."}</p>
               <p><small>Source: {stage.source}{stage.occurred_at_utc ? ` · ${stage.occurred_at_utc}` : ""}</small></p>
               {stage.key === "monte_carlo" && <MonteCarloDrawdownChart stage={stage} />}
+              {stage.key === "monte_carlo" && (
+                <MonteCarloVisualizationState state={visualization} />
+              )}
               <MetricTable metrics={stage.metrics} />
               {stage.thresholds.length > 0 && (
                 <ul>

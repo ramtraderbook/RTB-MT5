@@ -43,6 +43,8 @@ import type {
   CandidateDossierResponse,
   CandidateDetailResponse,
   CandidateResponse,
+  MonteCarloVisualizationArtifact,
+  MonteCarloVisualizationResponse,
   DesignDossierResponse,
   ReportResponse,
   ResearchBindingResponse,
@@ -194,6 +196,53 @@ export function isCandidateResponse(value: unknown): value is CandidateResponse 
 
 export function isCandidateDetailResponse(value: unknown): value is CandidateDetailResponse {
   return matchesSpec(value, CANDIDATE_DETAIL_FIELDS);
+}
+
+const percentileKeys = ["p05", "p10", "p25", "p50", "p75", "p90", "p95"] as const;
+const finiteArray = (value: unknown): value is number[] =>
+  Array.isArray(value) && value.every((item) => typeof item === "number" && Number.isFinite(item));
+const finiteJson = (value: unknown): boolean =>
+  value === null || typeof value === "string" || typeof value === "boolean" ||
+  (typeof value === "number" && Number.isFinite(value)) ||
+  (Array.isArray(value) && value.every(finiteJson)) ||
+  (isJsonObject(value) && Object.values(value).every(finiteJson));
+
+function isVisualizationArtifact(value: unknown): value is MonteCarloVisualizationArtifact {
+  if (!isJsonObject(value) || value.schema_version !== 1 || !nonEmptyStr(value.unit)) return false;
+  const axis = value.step_axis;
+  const percentiles = value.percentiles;
+  if (!finiteArray(axis) || axis.length === 0 || axis.length > 4096) return false;
+  if (!axis.every((step, index) => Number.isInteger(step) && step === index)) return false;
+  if (!finiteArray(value.observed) || value.observed.length !== axis.length) return false;
+  if (!isJsonObject(percentiles) || !percentileKeys.every((key) => {
+    const curve = percentiles[key];
+    return finiteArray(curve) && curve.length === axis.length;
+  })) return false;
+  if (!Array.isArray(value.representative_paths) || value.representative_paths.length > 25) return false;
+  if (!value.representative_paths.every((path) => isJsonObject(path) &&
+    Number.isInteger(path.rank) && Number(path.rank) >= 0 &&
+    Number.isInteger(path.simulation_index) && Number(path.simulation_index) >= 0 &&
+    finiteArray(path.values) && path.values.length === axis.length)) return false;
+  if (!isJsonObject(value.provenance) || !Number.isInteger(value.provenance.seed) ||
+    !isJsonObject(value.provenance.config) || !finiteJson(value.provenance.config) ||
+    !nonEmptyStr(value.provenance.engine_version) ||
+    !nonEmptyStr(value.provenance.numpy_version) || typeof value.provenance.input_sha256 !== "string" ||
+    !/^[0-9a-f]{64}$/.test(value.provenance.input_sha256)) return false;
+  const points = value.observed.length + percentileKeys.reduce((sum, key) =>
+    sum + (percentiles[key] as number[]).length, 0) + value.representative_paths.reduce((sum, path) => sum + path.values.length, 0);
+  return points <= 135168;
+}
+
+export function isMonteCarloVisualizationResponse(
+  value: unknown,
+): value is MonteCarloVisualizationResponse {
+  if (!isJsonObject(value) || !nullable(str)(value.reason)) return false;
+  if (value.status === "available") {
+    return isVisualizationArtifact(value.artifact) &&
+      new TextEncoder().encode(JSON.stringify(value.artifact)).length <= 2 * 1024 * 1024;
+  }
+  return ["legacy_absent", "malformed", "unsupported"].includes(String(value.status)) &&
+    value.artifact === null && typeof value.reason === "string" && value.reason.length > 0;
 }
 
 const arrayOf = (check: FieldCheck): FieldCheck =>

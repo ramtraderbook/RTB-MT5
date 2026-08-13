@@ -35,7 +35,10 @@ const dossier = {
 
 function renderPage() {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => new Response(
-    JSON.stringify(String(input).endsWith("/reports") ? [] : dossier),
+    JSON.stringify(String(input).endsWith("/reports") ? []
+      : String(input).endsWith("/monte-carlo-visualization")
+        ? { status: "legacy_absent", artifact: null, reason: "Artifact was not recorded." }
+        : dossier),
     { status: 200, headers: { "Content-Type": "application/json" } },
   )));
   return render(<MemoryRouter initialEntries={["/candidates/cand-5"]}><Routes><Route path="/candidates/:candidateId" element={<CandidateDetailPage />} /></Routes></MemoryRouter>);
@@ -64,6 +67,11 @@ describe("CandidateDetailPage", () => {
     expect(screen.getByText("p90")).toBeInTheDocument();
     expect(screen.getByRole("img", { name: "Monte Carlo realized-balance drawdown percentiles" })).toBeInTheDocument();
     expect(screen.getByText(/Partial summary: only persisted percentile rungs are shown/)).toBeInTheDocument();
+    expect(await screen.findByText(/legacy absent.*not recorded/i)).toBeInTheDocument();
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      "/api/candidates/cand-5/monte-carlo-visualization",
+      undefined,
+    );
     expect(screen.getByText(/profit over drawdown: -1/)).toBeInTheDocument();
     expect(screen.getByText("monte_carlo_results.result_json.dd_p90")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Run audit" })).toHaveAttribute("href", "/audits/run?candidate_id=5");

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { getCandidate } from "./candidates";
+import { getCandidate, getMonteCarloVisualization } from "./candidates";
 import { mockFetch } from "../test/mockFetch";
 import { candidateDetailResponse } from "../test/fixtures";
 
@@ -10,6 +10,16 @@ describe("candidates API", () => {
     const result = await getCandidate("cand-5");
     expect(globalThis.fetch).toHaveBeenCalledWith("/api/candidates/cand-5", undefined);
     expect(result).toEqual({ kind: "ok", data: body });
+  });
+
+  it("fetches candidate-specific Monte Carlo visualization evidence", async () => {
+    const body = { status: "legacy_absent", artifact: null, reason: "not recorded" };
+    mockFetch(200, body);
+    expect(await getMonteCarloVisualization("cand/5")).toEqual({ kind: "ok", data: body });
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      "/api/candidates/cand%2F5/monte-carlo-visualization",
+      undefined,
+    );
   });
 
   it("maps 404 to a notFound result", async () => {

@@ -64,6 +64,40 @@ export interface MonteCarloResultResponse {
   recorded_at_utc: string;
 }
 
+export type MonteCarloVisualizationStatus =
+  | "available"
+  | "legacy_absent"
+  | "malformed"
+  | "unsupported";
+
+export interface MonteCarloRepresentativePath {
+  rank: number;
+  simulation_index: number;
+  values: number[];
+}
+
+export interface MonteCarloVisualizationArtifact {
+  schema_version: 1;
+  step_axis: number[];
+  unit: string;
+  observed: number[];
+  percentiles: Record<"p05" | "p10" | "p25" | "p50" | "p75" | "p90" | "p95", number[]>;
+  representative_paths: MonteCarloRepresentativePath[];
+  provenance: {
+    seed: number;
+    config: Record<string, unknown>;
+    input_sha256: string;
+    engine_version: string;
+    numpy_version: string;
+  };
+}
+
+export interface MonteCarloVisualizationResponse {
+  status: MonteCarloVisualizationStatus;
+  artifact: MonteCarloVisualizationArtifact | null;
+  reason: string | null;
+}
+
 /** `phase-8-round2` R2-F1: mirrors `OptimizationResultResponse` — the
  * fifth persisted evidence stage (`optimization_results`, migration 010).
  * `pass_number` is part of the contract because this is the only

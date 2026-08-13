@@ -1,9 +1,10 @@
 import { apiFetch, type ApiResult } from "./client";
-import { isCandidateDetailResponse, isCandidateDossierResponse } from "./guards";
+import { isCandidateDetailResponse, isCandidateDossierResponse, isMonteCarloVisualizationResponse } from "./guards";
 import type {
   CandidateDetailResponse,
   CandidateDossierResponse,
   MetricProjection,
+  MonteCarloVisualizationResponse,
   StageProjection,
 } from "./types";
 
@@ -16,6 +17,16 @@ export function getCandidate(candidateId: string): Promise<ApiResult<CandidateDe
     `/candidates/${encodeURIComponent(candidateId)}`,
     undefined,
     isCandidateDetailResponse,
+  );
+}
+
+export function getMonteCarloVisualization(
+  candidateId: string,
+): Promise<ApiResult<MonteCarloVisualizationResponse>> {
+  return apiFetch(
+    `/candidates/${encodeURIComponent(candidateId)}/monte-carlo-visualization`,
+    undefined,
+    isMonteCarloVisualizationResponse,
   );
 }
 
