@@ -206,6 +206,8 @@ class TestMigration018Additivity:
             # Same exact-set reasoning as the note above.
             "backtest_openings",
             "monte_carlo_visualization_artifacts",
+            "tester_execution_profiles",
+            "campaign_execution_profiles",
         }
 
     def test_strategy_designs_column_set_unchanged(self, conn: sqlite3.Connection) -> None:

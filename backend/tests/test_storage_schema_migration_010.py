@@ -213,6 +213,8 @@ class TestMigration010Additivity:
         # Same exact-set reasoning as the note above.
         "backtest_openings",
             "monte_carlo_visualization_artifacts",
+            "tester_execution_profiles",
+            "campaign_execution_profiles",
         }
 
     def test_downgrade_below_version_10_still_rejected(self, conn: sqlite3.Connection) -> None:

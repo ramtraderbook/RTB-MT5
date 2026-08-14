@@ -22,9 +22,21 @@ Delivery strategy: auto-chain; six sequential feature-branch PRs.
 
 ## Phase 1: Profiles and Additive Storage
 
-- [ ] 1.1 RED: test drift, mutation, decisive Model 1, and v30/v32 migration in `test_tester_profile.py`/`test_storage_schema.py`.
-- [ ] 1.2 Create `tester/profile.py`; add migrations 33+ and repositories in `storage/schema.py`, `storage/campaigns.py`, and `storage/`.
-- [ ] 1.3 Bind profiles at campaign creation; project old approvals as `LEGACY`/`INCONCLUSIVE`.
+- [x] 1.1 RED: test drift, mutation, decisive Model 1, and v30/v32 migration in `test_tester_profile.py`/`test_storage_schema.py`.
+- [x] 1.2 Create `tester/profile.py`; add migrations 33+ and repositories in `storage/schema.py`, `storage/campaigns.py`, and `storage/`.
+- [x] 1.3 Bind profiles at campaign creation; project old approvals as `LEGACY`/`INCONCLUSIVE`.
+
+### Phase 1 Work Unit Evidence
+
+| Evidence | Result |
+|---|---|
+| RED | `pytest -q backend/tests/test_tester_profile.py` failed during collection because `CampaignExecutionProfileInput` did not exist. |
+| Focused tests | `pytest -q backend/tests/test_storage_schema.py backend/tests/test_tester_profile.py` -> `17 passed in 1.51s`. |
+| Schema regression | All `test_storage_schema*.py` plus `test_tester_profile.py` -> `620 passed in 27.80s`. |
+| Runtime harness | Scratch in-memory migrations printed `scratch-v30->v33: PASS` and `scratch-v32->v33: PASS`; no live database was opened. |
+| Safety regression | `test_storage_campaigns.py`, `test_storage_campaign_config_at_creation.py`, and `test_permissions.py` -> `196 passed in 7.32s`. |
+| Lint | Ruff over every Slice 1 source and test path -> `All checks passed!`. |
+| Rollback boundary | Revert `tester/profile.py`, migration 033, execution-profile repositories/exports, their tests, and this evidence section; retain migration 033 in any database that has already applied it. |
 
 ## Phase 2: Receipts, Trials, Promotion, Manifest
 

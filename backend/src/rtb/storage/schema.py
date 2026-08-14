@@ -3112,6 +3112,78 @@ BEGIN
 END;
 """
 
+_MIGRATION_033_TESTER_EXECUTION_PROFILES = """
+CREATE TABLE tester_execution_profiles (
+    id INTEGER PRIMARY KEY,
+    schema_version INTEGER NOT NULL CHECK (schema_version > 0),
+    model INTEGER NOT NULL CHECK (model IN (0, 1, 2, 4)),
+    profile_json TEXT NOT NULL,
+    profile_sha256 TEXT NOT NULL UNIQUE CHECK (length(profile_sha256) = 64),
+    recorded_at_utc TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE campaign_execution_profiles (
+    id INTEGER PRIMARY KEY,
+    campaign_id INTEGER NOT NULL UNIQUE REFERENCES campaigns(id),
+    profile_id INTEGER NOT NULL REFERENCES tester_execution_profiles(id),
+    recorded_at_utc TEXT NOT NULL
+) STRICT;
+
+CREATE TRIGGER tester_execution_profiles_no_update
+BEFORE UPDATE ON tester_execution_profiles
+BEGIN
+    SELECT RAISE(ABORT, 'tester execution profile rows are write-once');
+END;
+CREATE TRIGGER tester_execution_profiles_no_delete
+BEFORE DELETE ON tester_execution_profiles
+BEGIN
+    SELECT RAISE(ABORT, 'tester execution profile rows are write-once');
+END;
+CREATE TRIGGER tester_execution_profiles_no_reinsert_existing
+BEFORE INSERT ON tester_execution_profiles
+WHEN EXISTS (
+    SELECT 1 FROM tester_execution_profiles
+    WHERE profile_sha256 = NEW.profile_sha256
+)
+BEGIN
+    SELECT RAISE(ABORT, 'tester execution profile identity is write-once');
+END;
+CREATE TRIGGER tester_execution_profiles_no_reinsert_rowid
+BEFORE INSERT ON tester_execution_profiles
+WHEN NEW.id > 0
+ AND EXISTS (SELECT 1 FROM tester_execution_profiles WHERE id = NEW.id)
+BEGIN
+    SELECT RAISE(ABORT, 'tester execution profile rowid is write-once');
+END;
+
+CREATE TRIGGER campaign_execution_profiles_no_update
+BEFORE UPDATE ON campaign_execution_profiles
+BEGIN
+    SELECT RAISE(ABORT, 'campaign execution profile bindings are write-once');
+END;
+CREATE TRIGGER campaign_execution_profiles_no_delete
+BEFORE DELETE ON campaign_execution_profiles
+BEGIN
+    SELECT RAISE(ABORT, 'campaign execution profile bindings are write-once');
+END;
+CREATE TRIGGER campaign_execution_profiles_no_reinsert_existing
+BEFORE INSERT ON campaign_execution_profiles
+WHEN EXISTS (
+    SELECT 1 FROM campaign_execution_profiles
+    WHERE campaign_id = NEW.campaign_id
+)
+BEGIN
+    SELECT RAISE(ABORT, 'campaign execution profile binding is write-once');
+END;
+CREATE TRIGGER campaign_execution_profiles_no_reinsert_rowid
+BEFORE INSERT ON campaign_execution_profiles
+WHEN NEW.id > 0
+ AND EXISTS (SELECT 1 FROM campaign_execution_profiles WHERE id = NEW.id)
+BEGIN
+    SELECT RAISE(ABORT, 'campaign execution profile binding rowid is write-once');
+END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -3145,6 +3217,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (30, _MIGRATION_030_MONTE_CARLO_VISUALIZATION_ARTIFACTS),
     (31, _MIGRATION_031_OPERATOR_JOBS),
     (32, _MIGRATION_032_OPERATOR_DRIVE_SCOPE),
+    (33, _MIGRATION_033_TESTER_EXECUTION_PROFILES),
 )
 
 

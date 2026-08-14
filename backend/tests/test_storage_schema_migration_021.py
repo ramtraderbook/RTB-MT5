@@ -255,6 +255,8 @@ class TestMigration021Additivity:
             # Same exact-set reasoning as the note above.
             "backtest_openings",
             "monte_carlo_visualization_artifacts",
+            "tester_execution_profiles",
+            "campaign_execution_profiles",
         }
 
     @pytest.mark.parametrize(("table", "trigger"), sorted(_GUARDED_TABLES.items()))

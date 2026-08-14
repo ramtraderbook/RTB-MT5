@@ -109,6 +109,7 @@ from rtb.tester.errors import (
 from rtb.tester.guard import DEFAULT_RESEARCH_PREFIX, ApprovedTarget, approve
 from rtb.tester.pipeline import run_research_pipeline
 from rtb.tester.process import ProcessResult, ProcessRunner, launch
+from rtb.tester.profile import InconclusiveExecutionProfileError, TesterExecutionProfile
 from rtb.tester.report import BacktestMetrics, BacktestReport, TesterDeal, parse_report
 from rtb.tester.tickdata import (
     TICK_DATASET_SNAPSHOT_VERSION,
@@ -127,6 +128,7 @@ __all__ = [
     "CompileError",
     "DEFAULT_RESEARCH_PREFIX",
     "GuardRefusal",
+    "InconclusiveExecutionProfileError",
     "ProcessLaunchError",
     "ProcessResult",
     "ProcessRunner",
@@ -134,6 +136,7 @@ __all__ = [
     "TICK_DATASET_SNAPSHOT_VERSION",
     "TesterDeal",
     "TesterError",
+    "TesterExecutionProfile",
     "TickDataError",
     "TickDataTooLargeError",
     "TickDataUnavailableError",

@@ -76,11 +76,15 @@ __all__ = [
     "ApprovedPackageRepository",
     "Campaign",
     "CampaignRepository",
+    "CampaignExecutionProfileInput",
+    "CampaignExecutionProfileProjection",
     "CampaignRobustnessConfigInput",
     "CampaignRobustnessConfigRecord",
     "CampaignRobustnessConfigRepository",
     "Candidate",
     "CandidateRepository",
+    "ExecutionProfileRecord",
+    "ExecutionProfileRepository",
     "MonteCarloResultRecord",
     "MonteCarloResultRepository",
     "MonteCarloVisualizationArtifactRecord",
@@ -346,6 +350,67 @@ class CampaignRobustnessConfigInput:
 
 
 @dataclass(frozen=True, slots=True)
+class CampaignExecutionProfileInput:
+    """Storage-safe canonical profile envelope supplied at campaign creation.
+
+    This type intentionally lives below ``rtb.tester`` so importing storage
+    (including from the API) never loads the tester process-launch package.
+    ``TesterExecutionProfile`` produces these four primitive values.
+    """
+
+    schema_version: int
+    model: int
+    profile_json: str
+    profile_sha256: str
+
+    def __post_init__(self) -> None:
+        if self.schema_version <= 0 or isinstance(self.schema_version, bool):
+            raise ValueError("execution profile schema_version must be positive")
+        if self.model not in {0, 1, 2, 4} or isinstance(self.model, bool):
+            raise ValueError("execution profile model must be 0, 1, 2, or 4")
+        expected = hashlib.sha256(self.profile_json.encode("utf-8")).hexdigest()
+        if self.profile_sha256 != expected:
+            raise ValueError("profile_sha256 must match the exact profile_json bytes")
+        try:
+            payload = json.loads(self.profile_json)
+        except json.JSONDecodeError as exc:
+            raise ValueError("profile_json must be valid canonical JSON") from exc
+        if not isinstance(payload, dict):
+            raise ValueError("profile_json must contain an object")
+        canonical = json.dumps(
+            payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+        )
+        if canonical != self.profile_json:
+            raise ValueError("profile_json must use canonical JSON serialization")
+        if payload.get("schema_version") != self.schema_version:
+            raise ValueError("profile_json schema_version disagrees with its envelope")
+        if payload.get("model") != self.model:
+            raise ValueError("profile_json model disagrees with its envelope")
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionProfileRecord:
+    id: int
+    schema_version: int
+    model: int
+    profile_json: str
+    profile_sha256: str
+    recorded_at_utc: str
+
+
+@dataclass(frozen=True, slots=True)
+class CampaignExecutionProfileProjection:
+    """Truthful compatibility view; absent legacy evidence stays absent."""
+
+    campaign_id: int
+    profile_id: int | None
+    profile_sha256: str | None
+    model: int | None
+    provenance_status: str
+    decisive_status: str
+
+
+@dataclass(frozen=True, slots=True)
 class CampaignTickDatasetRecord:
     """One persisted row of `campaign_tick_datasets` (migration 020, SDD
     change `campaign-tick-data-pinning`) -- the campaign's own pinned
@@ -437,6 +502,15 @@ _CAMPAIGN_COLUMNS = (
     "oos_end_utc",
     "state",
     "created_at_utc",
+)
+
+_EXECUTION_PROFILE_COLUMNS = (
+    "id",
+    "schema_version",
+    "model",
+    "profile_json",
+    "profile_sha256",
+    "recorded_at_utc",
 )
 
 _CANDIDATE_COLUMNS = (
@@ -726,6 +800,7 @@ class CampaignRepository:
         created_at_utc: str,
         state: str = "ACTIVE",
         robustness_config: CampaignRobustnessConfigInput | None = None,
+        execution_profile: CampaignExecutionProfileInput | None = None,
     ) -> Campaign:
         """Create a new campaign row. `limits` MUST contain all of
         `REQUIRED_LIMIT_KEYS`, each a positive number — raises
@@ -843,6 +918,15 @@ class CampaignRepository:
                         robustness_config.optimization_json,
                         created_at_utc,
                     ),
+                )
+            if execution_profile is not None:
+                # The profile and campaign binding share this transaction with
+                # campaign creation. A malformed/drifting binding therefore
+                # cannot leave a half-created campaign behind.
+                ExecutionProfileRepository(self._conn)._bind_once(
+                    cursor.lastrowid,
+                    profile=execution_profile,
+                    recorded_at_utc=created_at_utc,
                 )
         return self._get_by_row_id(cursor.lastrowid)
 
@@ -2114,6 +2198,163 @@ class CampaignRobustnessConfigRepository:
             optimization_json=optimization_json,
             recorded_at_utc=recorded_at_utc,
         )
+
+
+class ExecutionProfileRepository:
+    """Write-once canonical tester profiles and per-campaign bindings."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    def put_once(
+        self,
+        *,
+        profile: CampaignExecutionProfileInput,
+        recorded_at_utc: str,
+    ) -> ExecutionProfileRecord:
+        with transaction(self._conn):
+            return self._put_once(profile=profile, recorded_at_utc=recorded_at_utc)
+
+    def _put_once(
+        self,
+        *,
+        profile: CampaignExecutionProfileInput,
+        recorded_at_utc: str,
+    ) -> ExecutionProfileRecord:
+        existing = self.get_by_hash(profile.profile_sha256)
+        if existing is not None:
+            self._require_same_profile(existing, profile)
+            return existing
+        try:
+            cursor = self._conn.execute(
+                "INSERT INTO tester_execution_profiles "
+                "(schema_version, model, profile_json, profile_sha256, recorded_at_utc) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (
+                    profile.schema_version,
+                    profile.model,
+                    profile.profile_json,
+                    profile.profile_sha256,
+                    recorded_at_utc,
+                ),
+            )
+        except sqlite3.IntegrityError:
+            # Absorb only the identical concurrent identity race. Any other
+            # constraint violation remains a raw structural refusal.
+            existing = self.get_by_hash(profile.profile_sha256)
+            if existing is None:
+                raise
+            self._require_same_profile(existing, profile)
+            return existing
+        return self._get_profile_by_id(cursor.lastrowid)
+
+    def bind_once(
+        self,
+        campaign_id: int,
+        *,
+        profile: CampaignExecutionProfileInput,
+        recorded_at_utc: str,
+    ) -> CampaignExecutionProfileProjection:
+        with transaction(self._conn):
+            return self._bind_once(
+                campaign_id, profile=profile, recorded_at_utc=recorded_at_utc
+            )
+
+    def _bind_once(
+        self,
+        campaign_id: int,
+        *,
+        profile: CampaignExecutionProfileInput,
+        recorded_at_utc: str,
+    ) -> CampaignExecutionProfileProjection:
+        existing = self.project_for_campaign(campaign_id)
+        if existing.profile_id is not None:
+            if existing.profile_sha256 != profile.profile_sha256:
+                raise ValueError(
+                    f"campaign row id {campaign_id!r} is already bound to a different "
+                    "tester execution profile"
+                )
+            persisted = self._get_profile_by_id(existing.profile_id)
+            self._require_same_profile(persisted, profile)
+            return existing
+
+        persisted = self._put_once(profile=profile, recorded_at_utc=recorded_at_utc)
+        try:
+            self._conn.execute(
+                "INSERT INTO campaign_execution_profiles "
+                "(campaign_id, profile_id, recorded_at_utc) VALUES (?, ?, ?)",
+                (campaign_id, persisted.id, recorded_at_utc),
+            )
+        except sqlite3.IntegrityError:
+            raced = self.project_for_campaign(campaign_id)
+            if raced.profile_id is None:
+                raise
+            if raced.profile_sha256 != profile.profile_sha256:
+                raise ValueError(
+                    f"campaign row id {campaign_id!r} is already bound to a different "
+                    "tester execution profile"
+                ) from None
+        return self.project_for_campaign(campaign_id)
+
+    def get_by_hash(self, profile_sha256: str) -> ExecutionProfileRecord | None:
+        row = self._conn.execute(
+            f"SELECT {', '.join(_EXECUTION_PROFILE_COLUMNS)} "
+            "FROM tester_execution_profiles WHERE profile_sha256 = ?",
+            (profile_sha256,),
+        ).fetchone()
+        return ExecutionProfileRecord(*row) if row is not None else None
+
+    def project_for_campaign(self, campaign_id: int) -> CampaignExecutionProfileProjection:
+        row = self._conn.execute(
+            "SELECT p.id, p.profile_sha256, p.model "
+            "FROM campaign_execution_profiles AS binding "
+            "JOIN tester_execution_profiles AS p ON p.id = binding.profile_id "
+            "WHERE binding.campaign_id = ?",
+            (campaign_id,),
+        ).fetchone()
+        if row is None:
+            return CampaignExecutionProfileProjection(
+                campaign_id=campaign_id,
+                profile_id=None,
+                profile_sha256=None,
+                model=None,
+                provenance_status="LEGACY",
+                decisive_status="INCONCLUSIVE",
+            )
+        profile_id, profile_sha256, model = row
+        return CampaignExecutionProfileProjection(
+            campaign_id=campaign_id,
+            profile_id=profile_id,
+            profile_sha256=profile_sha256,
+            model=model,
+            provenance_status="CURRENT",
+            decisive_status="PROFILE_ELIGIBLE" if model == 4 else "INCONCLUSIVE",
+        )
+
+    def _get_profile_by_id(self, profile_id: int) -> ExecutionProfileRecord:
+        row = self._conn.execute(
+            f"SELECT {', '.join(_EXECUTION_PROFILE_COLUMNS)} "
+            "FROM tester_execution_profiles WHERE id = ?",
+            (profile_id,),
+        ).fetchone()
+        if row is None:
+            raise KeyError(profile_id)
+        return ExecutionProfileRecord(*row)
+
+    @staticmethod
+    def _require_same_profile(
+        existing: ExecutionProfileRecord, supplied: CampaignExecutionProfileInput
+    ) -> None:
+        mismatches = [
+            name
+            for name in ("schema_version", "model", "profile_json", "profile_sha256")
+            if getattr(existing, name) != getattr(supplied, name)
+        ]
+        if mismatches:
+            raise ValueError(
+                "canonical tester execution profile identity collision/drift on "
+                f"fields {mismatches!r}"
+            )
 
 
 class CampaignTickDatasetRepository:
