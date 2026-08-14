@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import sys
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr
+from fastapi import APIRouter, Depends, Header, HTTPException
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 
 from rtb.api.deps import get_conn, get_registry, get_settings
 from rtb.operator_jobs.supervisor import launch_job, reconcile_job
@@ -33,6 +34,16 @@ class DriveRequest(BaseModel):
     terminal_id: StrictStr
     profile: StrictStr
     oos_spend_confirmed: StrictBool = False
+    idempotency_key: StrictStr | None = Field(default=None, min_length=1, max_length=200)
+
+
+def _intent_sha256(action: str, arguments: tuple[str, ...]) -> str:
+    payload = json.dumps(
+        {"action": action, "arguments": arguments},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def _job(job: OperatorJob) -> dict[str, object]:
@@ -53,6 +64,9 @@ def _job(job: OperatorJob) -> dict[str, object]:
         "stderr": job.stderr,
         "error": job.error,
         "result_path": job.result_path,
+        "action": job.action or job.kind,
+        "request_id": job.request_public_id,
+        "idempotency_key": job.idempotency_key,
     }
 
 
@@ -138,6 +152,16 @@ def drive_candidate(
         str(Path(terminal.path).resolve().parent),
     )
     repository = OperatorJobRepository(conn)
+    intent_sha256 = _intent_sha256("drive", arguments)
+    if request.idempotency_key is not None:
+        admitted = repository.by_idempotency_key(request.idempotency_key)
+        if admitted is not None:
+            if admitted.intent_sha256 == intent_sha256:
+                return _job(admitted)
+            raise HTTPException(
+                status_code=409,
+                detail="idempotency key is already bound to a different action or subject",
+            )
     existing = repository.active_drive(
         terminal_id=terminal.id,
         campaign_public_id=campaign.campaign_id,
@@ -165,9 +189,21 @@ def drive_candidate(
             campaign_public_id=campaign.campaign_id,
             terminal_id=terminal.id,
             arguments=arguments,
+            action="drive",
+            intent_sha256=intent_sha256,
+            idempotency_key=request.idempotency_key,
         )
     except sqlite3.IntegrityError:
         conn.rollback()
+        if request.idempotency_key is not None:
+            admitted = repository.by_idempotency_key(request.idempotency_key)
+            if admitted is not None:
+                if admitted.intent_sha256 == intent_sha256:
+                    return _job(admitted)
+                raise HTTPException(
+                    status_code=409,
+                    detail="idempotency key is already bound to a different action or subject",
+                ) from None
         duplicate = repository.active_drive(
             terminal_id=terminal.id,
             campaign_public_id=campaign.campaign_id,
@@ -196,6 +232,7 @@ def drive_candidate(
 @router.post("/approved-packages/{approved_package_id}/export", status_code=202)
 def export_approved_package(
     approved_package_id: int,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     conn: sqlite3.Connection = Depends(get_conn),
     settings: object = Depends(get_settings),
 ) -> dict[str, object]:
@@ -222,6 +259,22 @@ def export_approved_package(
         str(generation_root),
     )
     repository = OperatorJobRepository(conn)
+    if idempotency_key is not None and not 1 <= len(idempotency_key) <= 200:
+        raise HTTPException(status_code=422, detail="Idempotency-Key must contain 1-200 characters")
+    intent_sha256 = _intent_sha256("export", arguments)
+    if idempotency_key is not None:
+        admitted = repository.by_idempotency_key(idempotency_key)
+        if admitted is not None:
+            if admitted.intent_sha256 == intent_sha256:
+                return {
+                    **_job(admitted),
+                    "bundle_root": str(approved_root),
+                    "installs_to_terminal": False,
+                }
+            raise HTTPException(
+                status_code=409,
+                detail="idempotency key is already bound to a different action or subject",
+            )
     active = repository.active_export(str(row[0]))
     if active is not None:
         return {**_job(active), "bundle_root": str(approved_root), "installs_to_terminal": False}
@@ -232,8 +285,25 @@ def export_approved_package(
             campaign_public_id=None,
             terminal_id=None,
             arguments=arguments,
+            action="export",
+            intent_sha256=intent_sha256,
+            idempotency_key=idempotency_key,
         )
     except sqlite3.IntegrityError:
+        conn.rollback()
+        if idempotency_key is not None:
+            admitted = repository.by_idempotency_key(idempotency_key)
+            if admitted is not None:
+                if admitted.intent_sha256 == intent_sha256:
+                    return {
+                        **_job(admitted),
+                        "bundle_root": str(approved_root),
+                        "installs_to_terminal": False,
+                    }
+                raise HTTPException(
+                    status_code=409,
+                    detail="idempotency key is already bound to a different action or subject",
+                ) from None
         active = repository.active_export(str(row[0]))
         if active is None:
             raise

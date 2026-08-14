@@ -202,6 +202,11 @@ class TestMigration020Additivity:
             "tester_execution_receipts",
             "optimization_trials",
             "professional_approval_evidence",
+            "causal_validation_results",
+            "true_walk_forward_results",
+            "research_requests",
+            "research_request_checkpoints",
+            "research_request_actions",
         }
 
     def test_campaign_tick_datasets_column_set(self, conn: sqlite3.Connection) -> None:

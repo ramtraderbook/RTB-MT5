@@ -36,6 +36,10 @@ class OperatorJob:
     result_path: str | None
     owner_kind: str | None
     owner_name: str | None
+    action: str | None = None
+    request_public_id: str | None = None
+    intent_sha256: str | None = None
+    idempotency_key: str | None = None
 
 
 _COLUMNS = (
@@ -60,6 +64,16 @@ _COLUMNS = (
     "result_path",
     "owner_kind",
     "owner_name",
+    "action",
+    "request_public_id",
+    "intent_sha256",
+    "idempotency_key",
+)
+_OPTIONAL_ATTRIBUTION_COLUMNS = (
+    "action",
+    "request_public_id",
+    "intent_sha256",
+    "idempotency_key",
 )
 
 
@@ -81,6 +95,10 @@ class OperatorJobRepository:
         arguments: tuple[str, ...],
         owner_kind: str = "windows-job",
         owner_name: str | None = None,
+        action: str | None = None,
+        request_public_id: str | None = None,
+        intent_sha256: str | None = None,
+        idempotency_key: str | None = None,
     ) -> OperatorJob:
         job_id = uuid4().hex
         if owner_name is None:
@@ -95,8 +113,9 @@ class OperatorJobRepository:
         self.conn.execute(
             "INSERT INTO operator_jobs "
             "(id, kind, state, candidate_public_id, campaign_public_id, terminal_id, "
-            "arguments_json, created_at_utc, owner_kind, owner_name) "
-            "VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)",
+            "arguments_json, created_at_utc, owner_kind, owner_name, action, "
+            "request_public_id, intent_sha256, idempotency_key) "
+            "VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 job_id,
                 kind,
@@ -107,20 +126,39 @@ class OperatorJobRepository:
                 _now(),
                 owner_kind,
                 owner_name,
+                action or kind,
+                request_public_id,
+                intent_sha256,
+                idempotency_key,
             ),
         )
         self.conn.commit()
         return self.get(job_id)
 
     def get(self, job_id: str) -> OperatorJob:
+        available = {
+            str(row[1]) for row in self.conn.execute("PRAGMA table_info(operator_jobs)")
+        }
+        columns = tuple(
+            column
+            if column not in _OPTIONAL_ATTRIBUTION_COLUMNS or column in available
+            else f"NULL AS {column}"
+            for column in _COLUMNS
+        )
         row = self.conn.execute(
-            f"SELECT {', '.join(_COLUMNS)} FROM operator_jobs WHERE id = ?", (job_id,)
+            f"SELECT {', '.join(columns)} FROM operator_jobs WHERE id = ?", (job_id,)
         ).fetchone()
         if row is None:
             raise KeyError(job_id)
         values = list(row)
         values[6] = tuple(json.loads(values[6]))
         return OperatorJob(*values)
+
+    def by_idempotency_key(self, idempotency_key: str) -> OperatorJob | None:
+        row = self.conn.execute(
+            "SELECT id FROM operator_jobs WHERE idempotency_key=?", (idempotency_key,)
+        ).fetchone()
+        return self.get(str(row[0])) if row else None
 
     def active_drive(
         self, *, terminal_id: str, campaign_public_id: str, candidate_public_id: str

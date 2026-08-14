@@ -183,9 +183,12 @@ _RECIPES = {
 def authoring_guidance(
     campaign_id: str,
     recipe: str | None = Query(default=None),
+    request_id: str | None = Query(default=None),
     conn: sqlite3.Connection = Depends(get_conn),
     settings: object = Depends(get_settings),
 ) -> dict[str, object]:
+    from rtb.requests import ResearchRequestRepository, ResearchRequestStage
+
     try:
         campaign = CampaignRepository(conn).get(campaign_id)
     except KeyError as error:
@@ -202,6 +205,17 @@ def authoring_guidance(
     if recipe is not None and recipe not in _RECIPES:
         raise HTTPException(status_code=422, detail="unsupported bounded recipe")
     spec = json.loads(campaign.spec_json)
+    research_request = None
+    if request_id is not None:
+        try:
+            research_request = ResearchRequestRepository(conn).get(request_id)
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="research request not found") from error
+        if research_request.campaign_id != campaign.id:
+            raise HTTPException(
+                status_code=409,
+                detail="research request is attributed to a different campaign",
+            )
     brief = None
     if recipe:
         symbol = spec.get("symbol")
@@ -216,6 +230,18 @@ def authoring_guidance(
             f"Explore {_RECIPES[recipe]}. Call check_prior_attempts before register_attempt; "
             "keep authorship, semantic verification, compile, smoke, and mint in MCP."
         )
+    elif research_request is not None:
+        brief = (
+            f"Campaign {campaign.campaign_id}; request {research_request.request_id}; "
+            f"stage {research_request.stage.value}. Review persisted assumptions and "
+            "ambiguities before check_prior_attempts and register_strategy_design; keep "
+            "deterministic validation, authorship, compile, smoke, and mint in MCP."
+        )
+    request_ready = (
+        research_request is not None
+        and research_request.stage is ResearchRequestStage.READY_FOR_AUTHORING
+        and not research_request.ambiguities
+    )
     return {
         "campaign_id": campaign.campaign_id,
         "binding_matches": bound,
@@ -224,10 +250,22 @@ def authoring_guidance(
             {"label": "Agent MCP session was reopened after binding", "complete": False},
             {"label": "Candidate readiness confirms a clear research terminal", "complete": False},
             {"label": "Call check_prior_attempts before registering", "complete": False},
+            {
+                "label": "Typed request has no unresolved material ambiguities",
+                "complete": request_ready,
+            },
+            {
+                "label": "Deterministic request/design validation is committed",
+                "complete": request_ready,
+            },
         ],
         "recipes": [{"id": key, "summary": value} for key, value in _RECIPES.items()],
         "brief": brief,
         "creates_candidate": False,
         "authors_mql5": False,
         "binding_error": binding_error,
+        "request_id": research_request.request_id if research_request else None,
+        "request_stage": research_request.stage.value if research_request else None,
+        "request_assumptions": list(research_request.assumptions) if research_request else [],
+        "request_ambiguities": list(research_request.ambiguities) if research_request else [],
     }

@@ -77,9 +77,22 @@ Delivery strategy: auto-chain; six sequential feature-branch PRs.
 
 ## Phase 4: Natural-Language Workflow
 
-- [ ] 4.1 RED: test ambiguity pause, provider equivalence, staged resume, audit-readonly refusal, duplicate admission, key/subject conflict, attribution, and invalid advance.
-- [ ] 4.2 Create `requests/` contracts/interpreter protocol/repository; preserve instruction hash, assumptions, ambiguities, mode, and checkpoints.
-- [ ] 4.3 Wire `orchestrator/autonomous.py`, jobs, API, and MCP guidance for automatic/staged idempotent progression.
+- [x] 4.1 RED: test ambiguity pause, provider equivalence, staged resume, audit-readonly refusal, duplicate admission, key/subject conflict, attribution, and invalid advance.
+- [x] 4.2 Create `requests/` contracts/interpreter protocol/repository; preserve instruction hash, assumptions, ambiguities, mode, and checkpoints.
+- [x] 4.3 Wire `orchestrator/autonomous.py`, jobs, API, and MCP guidance for automatic/staged idempotent progression.
+
+### Phase 4 Work Unit Evidence
+
+| Evidence | Result |
+|---|---|
+| RED | `pytest -q backend/tests/test_research_requests.py` failed collection with `ModuleNotFoundError: No module named 'rtb.requests'` before production code existed. |
+| Focused tests | Request contracts/API/jobs/schema: `pytest -q backend/tests/test_research_requests.py backend/tests/test_api_research_requests.py backend/tests/test_api_operator_workflow.py backend/tests/test_storage_schema_migration_036.py` -> `28 passed, 1 upstream Starlette warning in 4.17s`. |
+| Schema regression | `pytest -q backend/tests -k "storage_schema"` -> `617 passed, 5068 deselected, 1 upstream warning in 35.73s`. |
+| API/MCP/safety regression | All `test_api*.py` plus `test_mcp_authoring.py` and `test_permissions.py` -> `405 passed, 1 upstream warning in 27.11s`. |
+| Operator/autonomous regression | Recovery, professional operator flow, request/API workflow, and autonomous orchestration -> `90 passed, 1 upstream warning in 10.34s`. |
+| Runtime harness | FastAPI `TestClient` staged journey proved create -> persisted `REQUEST_VALIDATED` -> one-step `READY_FOR_AUTHORING`, stable retry job attribution, key/subject conflict refusal, and guidance projection; included in the 28-test focused result. Scratch in-memory v35 -> v36 migration and attestation passed. No live database or MT5 terminal was opened. |
+| Lint | `ruff check backend/src backend/tests` -> `All checks passed!`. |
+| Rollback boundary | Revert `rtb.requests`, request API/orchestrator/MCP guidance, operator-job attribution columns, migration 036, schema expectation updates, and Phase 4 tests/evidence; retain migration 036 in any database where it has already applied. |
 
 ## Phase 5: Frontend and E2E
 

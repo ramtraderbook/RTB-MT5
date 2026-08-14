@@ -218,6 +218,11 @@ class TestMigration010Additivity:
             "tester_execution_receipts",
             "optimization_trials",
             "professional_approval_evidence",
+            "causal_validation_results",
+            "true_walk_forward_results",
+            "research_requests",
+            "research_request_checkpoints",
+            "research_request_actions",
         }
 
     def test_downgrade_below_version_10_still_rejected(self, conn: sqlite3.Connection) -> None:

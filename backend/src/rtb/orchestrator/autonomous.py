@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import sqlite3
-from dataclasses import replace
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 
 from rtb.campaign.states import CandidateState
 from rtb.flow.authoring import AuthoringWorkspace, register_strategy_design
@@ -26,10 +27,100 @@ from rtb.orchestrator.models import (
     OutcomeKind,
 )
 from rtb.orchestrator.service import drive_candidate
+from rtb.requests import (
+    InterpretationResult,
+    ResearchExecutionMode,
+    ResearchRequestInterpreter,
+    ResearchRequestRecord,
+    ResearchRequestRepository,
+    ResearchRequestStage,
+    ResearchTargetRejectedError,
+    create_research_request,
+)
 from rtb.storage.campaigns import Candidate, CandidateRepository
 from rtb.storage.strategy_designs import StrategyDesignRecord, StrategyDesignRepository
 
-__all__ = ["run_autonomous_design_pipeline"]
+__all__ = [
+    "AutonomousResearchRequestOutcome",
+    "run_autonomous_design_pipeline",
+    "run_autonomous_request_pipeline",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class AutonomousResearchRequestOutcome:
+    """Persisted request checkpoint plus an optional design-pipeline outcome."""
+
+    request: ResearchRequestRecord
+    pipeline: AutonomousOutcome | None
+
+
+def run_autonomous_request_pipeline(
+    conn: sqlite3.Connection,
+    *,
+    campaign_id: int,
+    instruction: str,
+    mode: ResearchExecutionMode,
+    interpreter: ResearchRequestInterpreter,
+    autonomous_request_factory: Callable[[InterpretationResult], AutonomousRequest],
+    deps: AutonomousDeps,
+    idempotency_key: str,
+    now_utc: str,
+    target_mode: str = "research",
+    run_design_pipeline_fn: Callable[
+        [sqlite3.Connection, AutonomousRequest, AutonomousDeps], AutonomousOutcome
+    ] | None = None,
+) -> AutonomousResearchRequestOutcome:
+    """Interpret once, persist checkpoints, and optionally run the existing pipeline.
+
+    Provider/model selection remains entirely behind ``interpreter``.  Staged mode
+    returns after its committed request checkpoint; automatic mode can continue only
+    when the persisted interpretation contains a deterministically validated design.
+    """
+
+    if target_mode != "research":
+        raise ResearchTargetRejectedError(
+            "autonomous natural-language execution requires a research target"
+        )
+    repository = ResearchRequestRepository(conn)
+    admitted = repository.find_action(idempotency_key)
+    if admitted is None:
+        interpretation = interpreter.interpret(instruction)
+        record = create_research_request(
+            repository,
+            campaign_id=campaign_id,
+            instruction=instruction,
+            mode=mode,
+            interpretation=interpretation,
+            idempotency_key=idempotency_key,
+            now_utc=now_utc,
+            target_mode=target_mode,
+        )
+    else:
+        record = repository.get(admitted.request_id)
+        design = (
+            StrategyDesign.model_validate_json(record.design_json)
+            if record.design_json is not None
+            else None
+        )
+        interpretation = InterpretationResult(
+            request=record.normalized_request,
+            design=design,
+            assumptions=record.assumptions,
+            ambiguities=record.ambiguities,
+            provider_metadata=record.provider_metadata,
+        )
+    if (
+        mode is ResearchExecutionMode.STAGED
+        or record.stage is ResearchRequestStage.CLARIFICATION_REQUIRED
+        or record.stage is not ResearchRequestStage.READY_FOR_AUTHORING
+    ):
+        return AutonomousResearchRequestOutcome(request=record, pipeline=None)
+    if interpretation.design is None:
+        return AutonomousResearchRequestOutcome(request=record, pipeline=None)
+    runner = run_design_pipeline_fn or run_autonomous_design_pipeline
+    outcome = runner(conn, autonomous_request_factory(interpretation), deps)
+    return AutonomousResearchRequestOutcome(request=record, pipeline=outcome)
 
 
 def _terminal_outcome(

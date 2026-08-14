@@ -453,3 +453,52 @@ def test_drive_normalizes_server_owned_relative_paths_before_launch(
     assert launch_db.is_absolute()
     for flag in ("--db", "--registry", "--config", "--tick-pin-terminal-dir"):
         assert Path(arguments[arguments.index(flag) + 1]).is_absolute()
+
+
+def test_drive_idempotency_survives_completion_and_refuses_subject_change(
+    tmp_path: Path, monkeypatch
+) -> None:
+    client, database, _settings = _setup(tmp_path)
+    monkeypatch.setattr("rtb.api.routes.jobs.launch_job", Mock())
+    body = {
+        "terminal_id": "research_01",
+        "profile": "config/pipeline.json",
+        "oos_spend_confirmed": True,
+        "idempotency_key": "durable-drive-intent",
+    }
+    first = client.post("/candidates/cand-one/drive", json=body)
+    conn = db.connect(database)
+    try:
+        OperatorJobRepository(conn).finish(
+            first.json()["job_id"],
+            state="succeeded",
+            exit_code=0,
+            stdout="complete",
+            stderr="",
+        )
+        campaign = CampaignRepository(conn).get("20260813-flow-one")
+        CandidateRepository(conn).create(
+            campaign_id=campaign.id,
+            candidate_id="cand-idempotency-conflict",
+            params_json="{}",
+            generation=1,
+            parameter_count=1,
+            complexity_score=1.0,
+            created_at_utc="2026-08-14T00:00:00Z",
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    retry = client.post("/candidates/cand-one/drive", json=body)
+    conflict = client.post(
+        "/candidates/cand-idempotency-conflict/drive",
+        json={**body, "terminal_id": "research_02"},
+    )
+
+    assert retry.status_code == 202
+    assert retry.json()["job_id"] == first.json()["job_id"]
+    assert retry.json()["action"] == "drive"
+    assert retry.json()["idempotency_key"] == "durable-drive-intent"
+    assert conflict.status_code == 409
+    assert "different action or subject" in conflict.json()["detail"]

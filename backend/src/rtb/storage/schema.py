@@ -3282,6 +3282,123 @@ WHEN EXISTS (
 BEGIN SELECT RAISE(ABORT, 'true walk-forward config is pinned per campaign'); END;
 """
 
+_MIGRATION_036_RESEARCH_REQUESTS = """
+ALTER TABLE operator_jobs ADD COLUMN action TEXT;
+ALTER TABLE operator_jobs ADD COLUMN request_public_id TEXT;
+ALTER TABLE operator_jobs ADD COLUMN intent_sha256 TEXT;
+ALTER TABLE operator_jobs ADD COLUMN idempotency_key TEXT;
+UPDATE operator_jobs SET action=kind WHERE action IS NULL;
+CREATE UNIQUE INDEX operator_jobs_idempotency_key_unique
+ON operator_jobs(idempotency_key) WHERE idempotency_key IS NOT NULL;
+CREATE TRIGGER operator_jobs_idempotency_identity_insert
+BEFORE INSERT ON operator_jobs
+WHEN NEW.idempotency_key IS NOT NULL AND EXISTS (
+    SELECT 1 FROM operator_jobs WHERE idempotency_key=NEW.idempotency_key
+)
+BEGIN SELECT RAISE(ABORT, 'operator job idempotency identity is write-once'); END;
+
+CREATE TRIGGER true_walk_forward_results_no_reinsert_identity
+BEFORE INSERT ON true_walk_forward_results
+WHEN (NEW.id > 0 AND EXISTS (
+        SELECT 1 FROM true_walk_forward_results WHERE id=NEW.id
+    ))
+ OR EXISTS (SELECT 1 FROM true_walk_forward_results WHERE candidate_id=NEW.candidate_id)
+ OR EXISTS (SELECT 1 FROM true_walk_forward_results WHERE result_sha256=NEW.result_sha256)
+BEGIN SELECT RAISE(ABORT, 'true walk-forward identities are write-once'); END;
+
+CREATE TABLE research_requests (
+    id INTEGER PRIMARY KEY,
+    request_id TEXT NOT NULL UNIQUE,
+    campaign_id INTEGER NOT NULL REFERENCES campaigns(id),
+    original_instruction TEXT NOT NULL,
+    instruction_sha256 TEXT NOT NULL CHECK (length(instruction_sha256) = 64),
+    normalized_request_json TEXT NOT NULL,
+    design_json TEXT,
+    assumptions_json TEXT NOT NULL,
+    ambiguities_json TEXT NOT NULL,
+    provider_metadata_json TEXT NOT NULL,
+    execution_mode TEXT NOT NULL CHECK (execution_mode IN ('AUTOMATIC','STAGED')),
+    stage TEXT NOT NULL CHECK (
+        stage IN ('CLARIFICATION_REQUIRED','REQUEST_VALIDATED','READY_FOR_AUTHORING')
+    ),
+    design_id TEXT,
+    created_at_utc TEXT NOT NULL,
+    updated_at_utc TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE research_request_checkpoints (
+    id INTEGER PRIMARY KEY,
+    request_id INTEGER NOT NULL REFERENCES research_requests(id),
+    ordinal INTEGER NOT NULL CHECK (ordinal > 0),
+    stage TEXT NOT NULL CHECK (
+        stage IN ('CLARIFICATION_REQUIRED','REQUEST_VALIDATED','READY_FOR_AUTHORING')
+    ),
+    artifact_json TEXT NOT NULL,
+    artifact_sha256 TEXT NOT NULL CHECK (length(artifact_sha256) = 64),
+    recorded_at_utc TEXT NOT NULL,
+    UNIQUE(request_id, ordinal),
+    UNIQUE(request_id, stage)
+) STRICT;
+
+CREATE TABLE research_request_actions (
+    id INTEGER PRIMARY KEY,
+    job_id TEXT NOT NULL UNIQUE,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    action TEXT NOT NULL CHECK (action IN ('CREATE','ADVANCE')),
+    request_id INTEGER NOT NULL REFERENCES research_requests(id),
+    campaign_id INTEGER NOT NULL REFERENCES campaigns(id),
+    intent_sha256 TEXT NOT NULL CHECK (length(intent_sha256) = 64),
+    outcome_stage TEXT NOT NULL,
+    created_at_utc TEXT NOT NULL
+) STRICT;
+
+CREATE TRIGGER research_requests_identity_write_once
+BEFORE UPDATE OF request_id, campaign_id, original_instruction, instruction_sha256,
+ normalized_request_json, design_json, assumptions_json, ambiguities_json,
+ provider_metadata_json, execution_mode, created_at_utc
+ON research_requests
+BEGIN SELECT RAISE(ABORT, 'research request identity is write-once'); END;
+CREATE TRIGGER research_requests_no_reinsert_identity
+BEFORE INSERT ON research_requests
+WHEN (NEW.id > 0 AND EXISTS (SELECT 1 FROM research_requests WHERE id=NEW.id))
+ OR EXISTS (SELECT 1 FROM research_requests WHERE request_id=NEW.request_id)
+BEGIN SELECT RAISE(ABORT, 'research request identities are write-once'); END;
+CREATE TRIGGER research_requests_no_delete BEFORE DELETE ON research_requests
+BEGIN SELECT RAISE(ABORT, 'research requests are append-only'); END;
+CREATE TRIGGER research_request_checkpoints_no_reinsert_identity
+BEFORE INSERT ON research_request_checkpoints
+WHEN (NEW.id > 0 AND EXISTS (
+        SELECT 1 FROM research_request_checkpoints WHERE id=NEW.id
+    ))
+ OR EXISTS (
+        SELECT 1 FROM research_request_checkpoints
+        WHERE request_id=NEW.request_id AND ordinal=NEW.ordinal
+    )
+ OR EXISTS (
+        SELECT 1 FROM research_request_checkpoints
+        WHERE request_id=NEW.request_id AND stage=NEW.stage
+    )
+BEGIN SELECT RAISE(ABORT, 'research request checkpoint identities are write-once'); END;
+CREATE TRIGGER research_request_checkpoints_no_update
+BEFORE UPDATE ON research_request_checkpoints
+BEGIN SELECT RAISE(ABORT, 'research request checkpoints are write-once'); END;
+CREATE TRIGGER research_request_checkpoints_no_delete
+BEFORE DELETE ON research_request_checkpoints
+BEGIN SELECT RAISE(ABORT, 'research request checkpoints are write-once'); END;
+CREATE TRIGGER research_request_actions_no_reinsert_identity
+BEFORE INSERT ON research_request_actions
+WHEN (NEW.id > 0 AND EXISTS (SELECT 1 FROM research_request_actions WHERE id=NEW.id))
+ OR EXISTS (SELECT 1 FROM research_request_actions WHERE job_id=NEW.job_id)
+ OR EXISTS (
+        SELECT 1 FROM research_request_actions WHERE idempotency_key=NEW.idempotency_key
+    )
+BEGIN SELECT RAISE(ABORT, 'research request action identities are write-once'); END;
+CREATE TRIGGER research_request_actions_no_update BEFORE UPDATE ON research_request_actions
+BEGIN SELECT RAISE(ABORT, 'research request actions are write-once'); END;
+CREATE TRIGGER research_request_actions_no_delete BEFORE DELETE ON research_request_actions
+BEGIN SELECT RAISE(ABORT, 'research request actions are write-once'); END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -3318,6 +3435,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (33, _MIGRATION_033_TESTER_EXECUTION_PROFILES),
     (34, _MIGRATION_034_PROFESSIONAL_EVIDENCE),
     (35, _MIGRATION_035_CAUSALITY_AND_TRUE_WALK_FORWARD),
+    (36, _MIGRATION_036_RESEARCH_REQUESTS),
 )
 
 

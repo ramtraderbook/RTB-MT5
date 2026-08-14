@@ -219,6 +219,12 @@ async def _logging_validation_exception_handler(
 def create_app(settings: ApiSettings) -> FastAPI:
     """Build the `rtb.api` FastAPI app. `settings` is stored on
     `app.state` and resolved per-request by `rtb.api.deps`."""
+    # Natural-language request contracts depend on the existing `rtb.flow`
+    # model package, whose public facade intentionally imports tester adapters.
+    # Keep that graph behind app construction so a plain `import rtb.api.app`
+    # remains free of the tester process-launch surface.
+    from rtb.api.routes.requests import router as requests_router
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         # `create_app` is also used by path-validation tests with a missing
@@ -254,6 +260,7 @@ def create_app(settings: ApiSettings) -> FastAPI:
     app.include_router(audits_router)
     app.include_router(reports_router)
     app.include_router(research_router)
+    app.include_router(requests_router)
     app.include_router(jobs_router)
     app.include_router(workflow_router)
 

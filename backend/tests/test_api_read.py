@@ -756,6 +756,8 @@ _SANCTIONED_MUTATION_ROUTES = frozenset(
         ("/campaigns/{campaign_id}/bind", "POST"),
         ("/candidates/{candidate_id}/drive", "POST"),
         ("/approved-packages/{approved_package_id}/export", "POST"),
+        ("/campaigns/{campaign_id}/research-requests", "POST"),
+        ("/research-requests/{request_id}/advance", "POST"),
     }
 )
 
