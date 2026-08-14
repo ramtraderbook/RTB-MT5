@@ -32,6 +32,16 @@ def _utc(text: str) -> datetime:
 
 def validate_causality(metadata: StrategyCausalityMetadata) -> CausalityResult:
     issues: list[CausalityIssue] = []
+    if not metadata.observations:
+        issues.append(
+            CausalityIssue(
+                "OBSERVATIONS_MISSING",
+                "evidence",
+                None,
+                "at least one causal observation is required",
+                False,
+            )
+        )
     if metadata.required_warmup_bars is None or metadata.available_warmup_bars is None:
         issues.append(
             CausalityIssue(

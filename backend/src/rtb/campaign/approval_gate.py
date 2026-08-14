@@ -163,6 +163,7 @@ from __future__ import annotations
 
 import dataclasses
 import sqlite3
+from datetime import UTC, datetime
 
 from rtb.campaign.errors import (
     CampaignClosedError,
@@ -216,7 +217,27 @@ def _professional_evidence_if_required(
         "SELECT 1 FROM campaign_execution_profiles WHERE campaign_id=?", (campaign.id,)
     ).fetchone()
     if bound is None:
-        return None
+        migration = conn.execute(
+            "SELECT applied_at_utc FROM schema_migrations WHERE version=33"
+        ).fetchone()
+        if migration is not None:
+            try:
+                created = datetime.fromisoformat(
+                    campaign.created_at_utc.replace("Z", "+00:00")
+                )
+                applied = datetime.fromisoformat(str(migration[0]).replace("Z", "+00:00"))
+                if created.tzinfo is None:
+                    created = created.replace(tzinfo=UTC)
+                if applied.tzinfo is None:
+                    applied = applied.replace(tzinfo=UTC)
+                if created < applied:
+                    return None
+            except (TypeError, ValueError):
+                pass
+        raise IncompleteApprovalEvidenceError(
+            f"candidate {candidate.candidate_id!r} belongs to a post-migration campaign "
+            "without an execution profile; freeze refused"
+        )
     evidence = ProfessionalApprovalEvidenceRepository(conn).get(candidate.id)
     if evidence is None:
         raise IncompleteApprovalEvidenceError(

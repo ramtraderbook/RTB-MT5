@@ -156,6 +156,16 @@ class ResearchRequestRepository:
         ).fetchall()
         return tuple(ResearchRequestStage(str(row[0])) for row in rows)
 
+    def bind_design_attribution(self, request_id: str, design_id: str) -> ResearchRequestRecord:
+        """Persist real pipeline attribution; never mint an action/job identity."""
+        self.conn.execute(
+            "UPDATE research_requests SET design_id=? WHERE request_id=? "
+            "AND (design_id IS NULL OR design_id=?)",
+            (design_id, request_id, design_id),
+        )
+        self.conn.commit()
+        return self.get(request_id)
+
     def _insert_checkpoint(
         self, request_id: int, ordinal: int, stage: ResearchRequestStage,
         artifact_json: str, now_utc: str,

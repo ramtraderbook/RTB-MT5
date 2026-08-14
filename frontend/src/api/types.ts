@@ -405,6 +405,7 @@ export interface CampaignCreateRequest {
   oos_start_utc: string;
   oos_end_utc: string;
   robustness_config: Record<string, unknown>;
+  execution_profile: Record<string, unknown>;
 }
 
 export interface CampaignCreationField {

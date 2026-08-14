@@ -4,6 +4,7 @@ import dataclasses
 import json
 import math
 import sqlite3
+from datetime import date
 
 import pytest
 
@@ -16,6 +17,8 @@ from rtb.campaign.professional_gates import (
 from rtb.storage.db import connect
 from rtb.storage.evidence import OptimizationTrialRepository, OptimizationTrialWrite
 from rtb.storage.schema import apply_migrations
+from rtb.tester import backtest as tester_backtest
+from rtb.tester.errors import BacktestError
 from rtb.tester.profile import TesterExecutionProfile as ExecutionProfile
 from rtb.tester.receipt import (
     DatasetAttestation,
@@ -25,6 +28,7 @@ from rtb.tester.receipt import (
 from rtb.tester.receipt import (
     TesterExecutionReceipt as ExecutionReceipt,
 )
+from rtb.tester.tickdata import TickDatasetSnapshot
 
 
 def _profile() -> ExecutionProfile:
@@ -73,6 +77,63 @@ def test_receipt_fails_closed_when_report_attestation_is_missing() -> None:
     receipt = dataclasses.replace(_receipt(), report_sha256=None)
     with pytest.raises(InconclusiveTesterReceiptError, match="report"):
         receipt.require_decisive()
+
+
+def test_receipt_refuses_unrelated_dataset_even_when_attestation_is_self_consistent() -> None:
+    receipt = _receipt()
+    unrelated = "b" * 64
+    receipt = dataclasses.replace(
+        receipt,
+        dataset=DatasetAttestation(unrelated, unrelated, unrelated, unrelated),
+    )
+    with pytest.raises(InconclusiveTesterReceiptError, match="requested profile dataset"):
+        receipt.require_decisive()
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("spread_points", 99.0),
+        ("commission_per_lot", 99.0),
+        ("sessions", ("09:00-17:00",)),
+        ("timezone", "America/New_York"),
+        ("contract_size", 1_000.0),
+    ],
+)
+def test_receipt_attests_representative_contract_cost_session_and_timezone_drift(
+    field: str, value: object
+) -> None:
+    receipt = _receipt()
+    receipt = dataclasses.replace(
+        receipt, effective=dataclasses.replace(receipt.effective, **{field: value})
+    )
+    with pytest.raises(InconclusiveTesterReceiptError, match=field):
+        receipt.require_decisive()
+
+
+@pytest.mark.parametrize("probe", [None, lambda: None])
+def test_attested_backtest_refuses_missing_effective_observation_before_launch(
+    monkeypatch: pytest.MonkeyPatch, probe
+) -> None:
+    launched: list[bool] = []
+    monkeypatch.setattr(
+        tester_backtest,
+        "run_backtest",
+        lambda *args, **kwargs: launched.append(True),
+    )
+    snapshot = TickDatasetSnapshot(snapshot_version=1, symbol="eurusd", entries=())
+    with pytest.raises(BacktestError, match="effective tester configuration"):
+        tester_backtest.run_attested_backtest(
+            object(),
+            "candidate.ex5",
+            profile=_profile(),
+            period="H1",
+            from_date=date(2026, 1, 1),
+            to_date=date(2026, 1, 2),
+            dataset_probe=lambda _stage: snapshot,
+            effective_probe=probe,
+        )
+    assert launched == []
 
 
 def test_trial_repository_is_append_only_and_search_validation_rejects_bad_rows() -> None:

@@ -269,6 +269,11 @@ def run_attested_backtest(
     pre = dataset_probe("pre")
     if pre is None:
         raise BacktestError("pre-run dataset attestation is unavailable")
+    if effective_probe is None:
+        raise BacktestError("effective tester configuration attestation is unavailable")
+    effective = effective_probe()
+    if effective is None:
+        raise BacktestError("effective tester configuration attestation is unavailable")
     report = run_backtest(
         approved,
         ex5_path,
@@ -287,10 +292,6 @@ def run_attested_backtest(
     post = dataset_probe("post")
     if post is None:
         raise BacktestError("post-run dataset attestation is unavailable")
-    effective = (
-        effective_probe() if effective_probe is not None
-        else EffectiveTesterConfiguration.from_profile(profile)
-    )
     receipt = TesterExecutionReceipt.create(
         requested_profile=profile,
         effective=effective,

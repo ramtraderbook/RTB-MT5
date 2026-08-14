@@ -76,6 +76,22 @@ _ROBUSTNESS_CONFIG = {
     },
 }
 
+_EXECUTION_PROFILE = {
+    "schema_version": 1, "model": 4, "deposit": 10000.0, "currency": "USD",
+    "leverage": 100, "terminal_id": "research_01", "terminal_build": 5370,
+    "tester_agent": "local", "broker": "Darwinex", "data_server": "Darwinex-Demo",
+    "account_mode": "hedging", "symbol": "EURUSD", "symbol_suffix": "",
+    "symbol_digits": 5, "point": 0.00001, "contract_size": 100000.0,
+    "volume_min": 0.01, "volume_max": 100.0, "volume_step": 0.01,
+    "stops_level_points": 0, "freeze_level_points": 0, "spread_points": 12.0,
+    "commission_per_lot": 2.5, "swap_long": -6.3, "swap_short": 2.1,
+    "slippage_points": 3.0, "sessions": ["mon-fri:00:00-23:59"], "timezone": "UTC",
+    "dataset_snapshot_json": (
+        "{\"entries\":[{\"path\":\"bases/eurusd.hcc\",\"sha256\":\"abc\"}],\"version\":1}"
+    ),
+    "dataset_sha256": "956e31819918aa8cd479d80eb36716b641feb4e975bed6b2e10b347667515744",
+}
+
 _BODY = {
     # `<YYYYMMDD>-<name>`, because `CampaignCreateRequest` now enforces it
     # (`rtb.identifiers`). It used to read `camp_api_001`, which the
@@ -92,6 +108,7 @@ _BODY = {
     "oos_start_utc": "2021-06-01T00:00:00Z",
     "oos_end_utc": "2022-01-01T00:00:00Z",
     "robustness_config": _ROBUSTNESS_CONFIG,
+    "execution_profile": _EXECUTION_PROFILE,
 }
 
 # Read back OFF the body rather than re-typed at each assertion. The
@@ -182,6 +199,26 @@ class TestCreateCampaignSuccess:
         assert fields["limits.max_candidates"]["required"] is True
         assert fields["robustness_config.walk_forward.n_folds"]["default"] == 5
         assert "robustness_config.monte_carlo.seed" not in fields
+
+    def test_production_creation_binds_execution_profile_atomically(
+        self, client: TestClient, db_path: Path
+    ) -> None:
+        response = client.post("/campaigns", json=_body(campaign_id="20260814-profile-bound"))
+        assert response.status_code == 201
+        with db.connect(db_path) as conn:
+            assert conn.execute(
+                "SELECT COUNT(*) FROM campaign_execution_profiles"
+            ).fetchone()[0] == 1
+
+    def test_missing_execution_profile_refuses_without_campaign_mutation(
+        self, client: TestClient, db_path: Path
+    ) -> None:
+        body = _body(campaign_id="20260814-profile-missing")
+        del body["execution_profile"]
+        response = client.post("/campaigns", json=body)
+        assert response.status_code == 422
+        with db.connect(db_path) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM campaigns").fetchone()[0] == 0
 
     def test_campaign_and_its_declared_config_are_both_persisted(
         self, client: TestClient, db_path: Path

@@ -88,6 +88,7 @@ async function fillForm(user: ReturnType<typeof userEvent.setup>) {
   await user.type(screen.getByLabelText("OOS end (UTC)"), "2026-04-01");
   await pasteInto(user, "Limits (JSON)", LIMITS_JSON);
   await pasteInto(user, "Robustness config (JSON)", ROBUSTNESS_JSON);
+  await pasteInto(user, "Execution profile (JSON)", "{}");
   await user.click(screen.getByLabelText("I confirm this write-once campaign pin"));
 }
 
@@ -119,6 +120,7 @@ describe("CampaignCreatePage", () => {
       oos_start_utc: "2026-03-01",
       oos_end_utc: "2026-04-01",
       robustness_config: JSON.parse(ROBUSTNESS_JSON),
+      execution_profile: {},
     });
   });
 

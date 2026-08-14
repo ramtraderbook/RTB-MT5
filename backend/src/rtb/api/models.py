@@ -37,6 +37,7 @@ absent from `sys.modules` (spec `terminal-permissions`, requirement
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from typing import Any, Literal
@@ -64,6 +65,7 @@ from rtb.storage.audits import AuditResult
 from rtb.storage.campaigns import (
     ApprovedPackageRecord,
     Campaign,
+    CampaignExecutionProfileInput,
     CampaignRobustnessConfigInput,
     Candidate,
     MonteCarloResultRecord,
@@ -75,6 +77,92 @@ from rtb.storage.campaigns import (
 from rtb.walkforward.config import WalkForwardConfig
 from rtb.walkforward.errors import WalkForwardError
 
+_FORBID_EXTRA = ConfigDict(extra="forbid")
+
+
+class TesterExecutionProfileRequest(BaseModel):
+    """Validated wire representation of the immutable tester profile."""
+
+    model_config = _FORBID_EXTRA
+
+    schema_version: StrictInt
+    model: StrictInt
+    deposit: float
+    currency: StrictStr
+    leverage: StrictInt
+    terminal_id: StrictStr
+    terminal_build: StrictInt
+    tester_agent: StrictStr
+    broker: StrictStr
+    data_server: StrictStr
+    account_mode: Literal["netting", "hedging"]
+    symbol: StrictStr
+    symbol_suffix: StrictStr
+    symbol_digits: StrictInt
+    point: float
+    contract_size: float
+    volume_min: float
+    volume_max: float
+    volume_step: float
+    stops_level_points: StrictInt
+    freeze_level_points: StrictInt
+    spread_points: float
+    commission_per_lot: float
+    swap_long: float
+    swap_short: float
+    slippage_points: float
+    sessions: tuple[StrictStr, ...]
+    timezone: StrictStr
+    dataset_snapshot_json: StrictStr
+    dataset_sha256: StrictStr
+
+    @model_validator(mode="after")
+    def _validate_profile(self) -> TesterExecutionProfileRequest:
+        if self.schema_version != 1 or self.model not in {0, 1, 2, 4}:
+            raise ValueError("execution profile requires schema_version 1 and model 0, 1, 2, or 4")
+        positive = (self.deposit, self.point, self.contract_size, self.volume_min,
+                    self.volume_max, self.volume_step)
+        if any(not math.isfinite(value) or value <= 0 for value in positive):
+            raise ValueError("execution profile positive numeric fields must be finite")
+        costs = (self.spread_points, self.commission_per_lot, self.slippage_points)
+        if any(not math.isfinite(value) or value < 0 for value in costs):
+            raise ValueError("execution profile costs must be finite and non-negative")
+        if any(not math.isfinite(value) for value in (self.swap_long, self.swap_short)):
+            raise ValueError("execution profile swaps must be finite")
+        if self.leverage <= 0 or self.terminal_build <= 0 or self.symbol_digits < 0:
+            raise ValueError("execution profile integer bounds are invalid")
+        if self.stops_level_points < 0 or self.freeze_level_points < 0:
+            raise ValueError("execution profile stop/freeze levels must be non-negative")
+        if self.volume_max < self.volume_min or not self.sessions:
+            raise ValueError("execution profile volume/session declaration is invalid")
+        text_fields = (self.currency, self.terminal_id, self.tester_agent, self.broker,
+                       self.data_server, self.symbol, self.timezone, *self.sessions)
+        if any(not value or value != value.strip() for value in text_fields):
+            raise ValueError("execution profile text fields must be non-empty and trimmed")
+        if self.currency != self.currency.upper():
+            raise ValueError("execution profile currency must be uppercase")
+        if self.symbol_suffix and not self.symbol.endswith(self.symbol_suffix):
+            raise ValueError("execution profile symbol must end with symbol_suffix")
+        try:
+            json.loads(self.dataset_snapshot_json)
+        except json.JSONDecodeError as exc:
+            raise ValueError("dataset_snapshot_json must be valid JSON") from exc
+        expected = hashlib.sha256(self.dataset_snapshot_json.encode()).hexdigest()
+        if self.dataset_sha256 != expected:
+            raise ValueError("dataset_sha256 must match dataset_snapshot_json")
+        return self
+
+    def to_storage_input(self) -> CampaignExecutionProfileInput:
+        profile_json = json.dumps(
+            self.model_dump(mode="json"), sort_keys=True, separators=(",", ":"),
+            ensure_ascii=False, allow_nan=False,
+        )
+        return CampaignExecutionProfileInput(
+            schema_version=self.schema_version,
+            model=self.model,
+            profile_json=profile_json,
+            profile_sha256=hashlib.sha256(profile_json.encode()).hexdigest(),
+        )
 __all__ = [
     "ApprovedPackageResponse",
     "AuditResultResponse",
@@ -104,8 +192,6 @@ __all__ = [
 # unknown-key check (`ConfigLoadError` naming section + key) for the
 # `--config` FILE path, so the two front doors onto the same four
 # dataclasses agree about what a valid document is.
-_FORBID_EXTRA = ConfigDict(extra="forbid")
-
 # A JSON number, with its int-vs-float distinction PRESERVED. Load-bearing,
 # not pedantry: the campaign's canonical config identity is a JSON STRING
 # (`rtb.serialization.canonical_config_json()`), and `json.dumps` does not
@@ -1025,13 +1111,14 @@ class CampaignCreateRequest(BaseModel):
     """Request body for `POST /campaigns` (change
     `campaign-config-bound-at-creation`).
 
-    `robustness_config` is REQUIRED -- the whole point of the endpoint is
+    `robustness_config` and `execution_profile` are REQUIRED -- the endpoint
+    binds both professional authorities atomically. The whole point is
     that the production creation path always makes the campaign's
     write-once robustness binding an EXPLICIT declaration, instead of an
     invisible side effect of whichever candidate happened to drive the
     campaign first. `CampaignRepository.create()` still accepts campaigns
     without one (back-compat for existing databases and in-process
-    callers), but no HTTP client can create one.
+    callers), but no HTTP client can create an unprofiled campaign.
 
     Limits and the six window bounds are deliberately NOT re-validated
     here: `CampaignRepository.create()` owns those rules
@@ -1087,6 +1174,7 @@ class CampaignCreateRequest(BaseModel):
     oos_start_utc: StrictStr
     oos_end_utc: StrictStr
     robustness_config: RobustnessConfigRequest
+    execution_profile: TesterExecutionProfileRequest
 
     @field_validator("campaign_id")
     @classmethod

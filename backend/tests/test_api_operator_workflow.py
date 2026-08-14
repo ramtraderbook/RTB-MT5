@@ -37,6 +37,22 @@ _PROFILE = {
     "smoke": {"window_days": 30, "min_smoke_trades": 1},
 }
 
+_EXECUTION_PROFILE = {
+    "schema_version": 1, "model": 4, "deposit": 10000.0, "currency": "USD",
+    "leverage": 100, "terminal_id": "research_01", "terminal_build": 5370,
+    "tester_agent": "local", "broker": "Darwinex", "data_server": "Darwinex-Demo",
+    "account_mode": "hedging", "symbol": "EURUSD", "symbol_suffix": "",
+    "symbol_digits": 5, "point": 0.00001, "contract_size": 100000.0,
+    "volume_min": 0.01, "volume_max": 100.0, "volume_step": 0.01,
+    "stops_level_points": 0, "freeze_level_points": 0, "spread_points": 12.0,
+    "commission_per_lot": 2.5, "swap_long": -6.3, "swap_short": 2.1,
+    "slippage_points": 3.0, "sessions": ["mon-fri:00:00-23:59"], "timezone": "UTC",
+    "dataset_snapshot_json": (
+        "{\"entries\":[{\"path\":\"bases/eurusd.hcc\",\"sha256\":\"abc\"}],\"version\":1}"
+    ),
+    "dataset_sha256": "956e31819918aa8cd479d80eb36716b641feb4e975bed6b2e10b347667515744",
+}
+
 
 def _campaign_body(campaign_id: str) -> dict[str, object]:
     return {
@@ -53,6 +69,7 @@ def _campaign_body(campaign_id: str) -> dict[str, object]:
             key: _PROFILE[key]
             for key in ("walk_forward", "sensitivity", "monte_carlo", "optimization")
         },
+        "execution_profile": _EXECUTION_PROFILE,
     }
 
 

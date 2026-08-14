@@ -132,8 +132,8 @@ def create_campaign(
     settings: object = Depends(get_settings),
 ) -> CampaignResponse:
     """Create one campaign together with its declared, write-once
-    canonical robustness config -- both rows in one transaction, or
-    neither (`CampaignRepository.create()`).
+    canonical robustness config and tester execution profile -- all rows in
+    one transaction, or none (`CampaignRepository.create()`).
 
     `created_at_utc` is server-minted (`datetime.now(UTC)`, the same
     source `routes/audits.py` uses for `run_audit(now_utc=...)`) and is
@@ -173,6 +173,7 @@ def create_campaign(
             oos_end_utc=request.oos_end_utc,
             created_at_utc=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
             robustness_config=request.robustness_config.to_canonical_json(),
+            execution_profile=request.execution_profile.to_storage_input(),
         )
     except sqlite3.IntegrityError as exc:
         # Server-side only -- the client-facing 409 detail stays the

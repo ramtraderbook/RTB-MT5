@@ -25,7 +25,7 @@ from typing import Any
 
 import pytest
 
-from rtb.campaign.approval_gate import freeze_approved_package
+from rtb.campaign.approval_gate import _professional_evidence_if_required, freeze_approved_package
 from rtb.campaign.errors import (
     CampaignClosedError,
     CandidateOwnershipError,
@@ -130,7 +130,7 @@ def _make_backtest(conn: sqlite3.Connection, *, strategy: Strategy, run_hash: st
 
 
 def _make_campaign(conn: sqlite3.Connection, *, campaign_id: str):
-    return CampaignRepository(conn).create(
+    campaign = CampaignRepository(conn).create(
         campaign_id=campaign_id,
         spec_json="{}",
         limits=_LIMITS,
@@ -142,6 +142,37 @@ def _make_campaign(conn: sqlite3.Connection, *, campaign_id: str):
         oos_end_utc="2022-01-01T00:00:00Z",
         created_at_utc="2020-01-01T00:00:00Z",
     )
+    return campaign
+
+
+def test_post_migration_unbound_campaign_cannot_gain_legacy_authority(
+    conn: sqlite3.Connection,
+) -> None:
+    campaign = CampaignRepository(conn).create(
+        campaign_id="post-migration-unbound",
+        spec_json="{}",
+        limits=_LIMITS,
+        train_start_utc="2020-01-01T00:00:00Z",
+        train_end_utc="2021-01-01T00:00:00Z",
+        validation_start_utc="2021-01-01T00:00:00Z",
+        validation_end_utc="2021-06-01T00:00:00Z",
+        oos_start_utc="2021-06-01T00:00:00Z",
+        oos_end_utc="2022-01-01T00:00:00Z",
+        created_at_utc="9999-01-01T00:00:00Z",
+    )
+    candidate = CandidateRepository(conn).create(
+        campaign_id=campaign.id,
+        candidate_id="post-migration-candidate",
+        params_json="{}",
+        generation=1,
+        parameter_count=1,
+        complexity_score=1.0,
+        created_at_utc="2026-08-14T00:00:00Z",
+    )
+    before = conn.total_changes
+    with pytest.raises(IncompleteApprovalEvidenceError, match="without an execution profile"):
+        _professional_evidence_if_required(conn, campaign=campaign, candidate=candidate)
+    assert conn.total_changes == before
 
 
 def _make_candidate_at_monte_carlo_passed(

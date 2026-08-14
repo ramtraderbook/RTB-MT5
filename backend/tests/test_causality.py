@@ -64,6 +64,12 @@ def test_absent_warmup_metadata_is_inconclusive() -> None:
     assert {issue.rule for issue in result.issues} == {"WARMUP_METADATA_MISSING"}
 
 
+def test_empty_observation_evidence_is_inconclusive() -> None:
+    result = validate_causality(_metadata(observations=()))
+    assert result.verdict is CausalityVerdict.INCONCLUSIVE
+    assert {issue.rule for issue in result.issues} == {"OBSERVATIONS_MISSING"}
+
+
 def test_insufficient_warmup_and_misaligned_timeframe_reject() -> None:
     result = validate_causality(
         _metadata(

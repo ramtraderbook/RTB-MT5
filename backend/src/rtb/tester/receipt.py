@@ -44,6 +44,21 @@ class EffectiveTesterConfiguration:
     account_mode: str
     symbol: str
     symbol_suffix: str
+    symbol_digits: int
+    point: float
+    contract_size: float
+    volume_min: float
+    volume_max: float
+    volume_step: float
+    stops_level_points: int
+    freeze_level_points: int
+    spread_points: float
+    commission_per_lot: float
+    swap_long: float
+    swap_short: float
+    slippage_points: float
+    sessions: tuple[str, ...]
+    timezone: str
 
     @classmethod
     def from_profile(cls, profile: TesterExecutionProfile, **overrides: object) -> Self:
@@ -130,12 +145,18 @@ class TesterExecutionReceipt:
             raise InconclusiveTesterReceiptError(
                 "dataset pre-run, consumed, post-run, and pinned digests must all match"
             )
+        if self.dataset.pinned_sha256 != profile.dataset_sha256:
+            raise InconclusiveTesterReceiptError(
+                "dataset attestation does not match the requested profile dataset"
+            )
         if not _valid_digest(self.report_sha256):
             raise InconclusiveTesterReceiptError("report attestation is missing or malformed")
 
     @classmethod
     def from_json(cls, value: str) -> Self:
         payload = json.loads(value)
+        if isinstance(payload["effective"].get("sessions"), list):
+            payload["effective"]["sessions"] = tuple(payload["effective"]["sessions"])
         payload["effective"] = EffectiveTesterConfiguration(**payload["effective"])
         payload["dataset"] = DatasetAttestation(**payload["dataset"])
         return cls(**payload)

@@ -98,6 +98,17 @@ def run_autonomous_request_pipeline(
         )
     else:
         record = repository.get(admitted.request_id)
+        if (
+            admitted.action != "CREATE"
+            or record.campaign_id != campaign_id
+            or record.original_instruction != instruction
+            or record.mode is not mode
+        ):
+            from rtb.requests import ResearchRequestConflictError
+
+            raise ResearchRequestConflictError(
+                "idempotency key is already bound to a different intent or subject"
+            )
         design = (
             StrategyDesign.model_validate_json(record.design_json)
             if record.design_json is not None
@@ -111,7 +122,7 @@ def run_autonomous_request_pipeline(
             provider_metadata=record.provider_metadata,
         )
     if (
-        mode is ResearchExecutionMode.STAGED
+        record.mode is ResearchExecutionMode.STAGED
         or record.stage is ResearchRequestStage.CLARIFICATION_REQUIRED
         or record.stage is not ResearchRequestStage.READY_FOR_AUTHORING
     ):

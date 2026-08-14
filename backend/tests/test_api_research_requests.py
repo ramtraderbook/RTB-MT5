@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
+from fastapi.testclient import TestClient
+
+from rtb.api.app import create_app
 from rtb.flow.models import (
     AcceptanceExample,
     Direction,
@@ -12,6 +17,8 @@ from rtb.flow.models import (
     StrategyDesign,
     StrategyRequest,
 )
+from rtb.orchestrator.models import AutonomousOutcome, AutonomousOutcomeKind
+from rtb.requests import InterpretationResult
 from tests.test_api_operator_workflow import _setup
 
 
@@ -147,3 +154,61 @@ def test_authoring_guidance_projects_persisted_request_readiness(tmp_path) -> No
     assert request_checks and all(item["complete"] for item in request_checks)
     assert after.json()["creates_candidate"] is False
     assert after.json()["authors_mql5"] is False
+
+
+def test_injected_backend_interpreter_drives_automatic_and_staged_without_fake_job_ids(
+    tmp_path,
+) -> None:
+    seed_client, _database, settings = _setup(tmp_path)
+    body = _body(key="injected-auto")
+    interpretation = InterpretationResult(
+        request=StrategyRequest.model_validate(body["normalized_request"]),
+        design=StrategyDesign.model_validate(body["design"]),
+        assumptions=("backend interpreted",),
+    )
+
+    class Interpreter:
+        def interpret(self, _instruction: str) -> InterpretationResult:
+            return interpretation
+
+    calls: list[object] = []
+
+    def runner(_conn, request, _deps):
+        calls.append(request)
+        return AutonomousOutcome(
+            kind=AutonomousOutcomeKind.INCONCLUSIVE,
+            design_id="backend-authoritative-design",
+            candidate_id=None,
+            generation_attempts=0,
+            final_state="DRAFTED",
+        )
+
+    injected = replace(
+        settings,
+        research_request_interpreter=Interpreter(),
+        autonomous_request_factory=lambda result: result,
+        autonomous_deps=object(),
+        autonomous_design_runner=runner,
+    )
+    client = TestClient(create_app(injected), base_url="http://127.0.0.1")
+    automatic = {**body, "execution_mode": "AUTOMATIC", "design": None}
+    response = client.post(
+        "/campaigns/20260813-flow-one/research-requests", json=automatic
+    )
+    assert response.status_code == 202
+    assert response.json()["design_id"] == "backend-authoritative-design"
+    assert response.json()["job_id"] is None
+    assert response.json()["candidate_id"] is None
+    assert len(calls) == 1
+
+    staged = {**body, "idempotency_key": "injected-staged", "design": None}
+    created = client.post(
+        "/campaigns/20260813-flow-one/research-requests", json=staged
+    )
+    advanced = client.post(
+        f"/research-requests/{created.json()['request_id']}/advance",
+        json={"idempotency_key": "injected-staged-advance"},
+    )
+    assert created.status_code == advanced.status_code == 202
+    assert advanced.json()["stage"] == "READY_FOR_AUTHORING"
+    assert advanced.json()["job_id"] is None

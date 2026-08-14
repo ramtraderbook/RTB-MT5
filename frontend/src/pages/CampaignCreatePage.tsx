@@ -63,13 +63,14 @@ export function CampaignCreatePage() {
   const [spec, setSpec] = useState("{}");
   const [limits, setLimits] = useState("");
   const [robustnessConfig, setRobustnessConfig] = useState("");
+  const [executionProfile, setExecutionProfile] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<ApiResult<CampaignResponse> | null>(null);
   const [clientValidationError, setClientValidationError] = useState<string | null>(null);
   const [confirmedPreview, setConfirmedPreview] = useState<string | null>(null);
   const previewIdentity = JSON.stringify({
     campaignId, symbol, timeframe, spec, trainStart, trainEnd, validationStart,
-    validationEnd, oosStart, oosEnd, limits, robustnessConfig,
+    validationEnd, oosStart, oosEnd, limits, robustnessConfig, executionProfile,
   });
   const pinConfirmed = confirmedPreview === previewIdentity;
 
@@ -116,6 +117,7 @@ export function CampaignCreatePage() {
       ["Spec", "spec", spec],
       ["Limits", "limits", limits],
       ["Robustness config", "robustness_config", robustnessConfig],
+      ["Execution profile", "execution_profile", executionProfile],
     ] as const) {
       let parsed: unknown;
       try {
@@ -145,6 +147,7 @@ export function CampaignCreatePage() {
       oos_start_utc: oosStart,
       oos_end_utc: oosEnd,
       robustness_config: parsedFields.robustness_config as Record<string, unknown>,
+      execution_profile: parsedFields.execution_profile as Record<string, unknown>,
     }, robustnessConfig);
     setSubmitting(false);
     setResult(response);
@@ -245,13 +248,22 @@ export function CampaignCreatePage() {
               placeholder='All four sections required: {"walk_forward": {...}, "sensitivity": {...}, "monte_carlo": {...}, "optimization": {...}}. Omit a key to take its engine default — sending null is not the same thing.'
             />
           </label>
+          <label>
+            Execution profile (JSON)
+            <textarea
+              required
+              value={executionProfile}
+              onChange={(event) => setExecutionProfile(event.target.value)}
+            />
+          </label>
         </details>
         <section>
           <h3>Immutable preview</h3>
           <p>OOS is reserved history, never future data. These limits, axes, perturbations, and
             windows are fixed forever; replace a badly pinned campaign instead of editing it.</p>
           <pre>{JSON.stringify({ campaignId, symbol, timeframe, spec, trainStart, trainEnd,
-            validationStart, validationEnd, oosStart, oosEnd, limits, robustnessConfig }, null, 2)}</pre>
+            validationStart, validationEnd, oosStart, oosEnd, limits, robustnessConfig,
+            executionProfile }, null, 2)}</pre>
           <label>
             <input type="checkbox" checked={pinConfirmed}
               onChange={(event) => setConfirmedPreview(

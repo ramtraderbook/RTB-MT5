@@ -309,3 +309,33 @@ def test_autonomous_request_resume_does_not_repeat_interpretation() -> None:
     assert resumed.request.request_id == first.request.request_id
     assert calls == ["Closed-bar trend strategy"]
     assert len(pipeline_calls) == 2
+
+
+def test_autonomous_resume_refuses_changed_subject_and_uses_persisted_mode() -> None:
+    conn = db.connect(":memory:")
+    campaign = _campaign(conn)
+
+    class Interpreter:
+        def interpret(self, _instruction: str) -> InterpretationResult:
+            return _result()
+
+    kwargs = dict(
+        campaign_id=campaign.id,
+        instruction="Closed-bar trend strategy",
+        mode=ResearchExecutionMode.STAGED,
+        interpreter=Interpreter(),
+        autonomous_request_factory=lambda _result: object(),
+        deps=object(),
+        idempotency_key="bound-resume",
+        now_utc="2026-08-14T00:00:00Z",
+    )
+    first = run_autonomous_request_pipeline(conn, **kwargs)
+    assert first.pipeline is None
+    with pytest.raises(ResearchRequestConflictError, match="different intent or subject"):
+        run_autonomous_request_pipeline(
+            conn, **{**kwargs, "instruction": "Changed instruction"}
+        )
+    with pytest.raises(ResearchRequestConflictError, match="different intent or subject"):
+        run_autonomous_request_pipeline(
+            conn, **{**kwargs, "mode": ResearchExecutionMode.AUTOMATIC}
+        )

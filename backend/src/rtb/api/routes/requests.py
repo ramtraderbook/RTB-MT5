@@ -9,8 +9,9 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StrictStr
 
-from rtb.api.deps import get_conn
+from rtb.api.deps import get_conn, get_settings
 from rtb.flow.models import StrategyDesign, StrategyRequest
+from rtb.orchestrator.autonomous import run_autonomous_request_pipeline
 from rtb.requests import (
     InterpretationResult,
     ResearchExecutionMode,
@@ -56,10 +57,17 @@ def _projection(repository: ResearchRequestRepository, request_id: str) -> dict[
     ).fetchone()
     if campaign is None:
         raise HTTPException(status_code=500, detail="research request campaign is missing")
+    candidate = None
+    if record.design_id is not None:
+        candidate_row = repository.conn.execute(
+            "SELECT c.candidate_id FROM strategy_designs d LEFT JOIN candidates c "
+            "ON c.id=d.candidate_id WHERE d.design_id=?", (record.design_id,),
+        ).fetchone()
+        candidate = str(candidate_row[0]) if candidate_row and candidate_row[0] else None
     return {
         "request_id": record.request_id,
         "campaign_id": str(campaign[0]),
-        "candidate_id": None,
+        "candidate_id": candidate,
         "design_id": record.design_id,
         "execution_mode": record.mode.value,
         "stage": record.stage.value,
@@ -71,7 +79,8 @@ def _projection(repository: ResearchRequestRepository, request_id: str) -> dict[
         "assumptions": list(record.assumptions),
         "ambiguities": list(record.ambiguities),
         "instruction_sha256": record.instruction_sha256,
-        "job_id": action.job_id,
+        "job_id": None,
+        "action_id": action.job_id,
         "action": action.action,
     }
 
@@ -81,6 +90,7 @@ def create_request(
     campaign_id: str,
     body: ResearchRequestCreate,
     conn: sqlite3.Connection = Depends(get_conn),
+    settings: object = Depends(get_settings),
 ) -> dict[str, Any]:
     try:
         campaign = CampaignRepository(conn).get(campaign_id)
@@ -88,21 +98,48 @@ def create_request(
         raise HTTPException(status_code=404, detail="campaign not found") from error
     repository = ResearchRequestRepository(conn)
     try:
-        record = create_research_request(
-            repository,
-            campaign_id=campaign.id,
-            instruction=body.instruction,
-            mode=body.execution_mode,
-            interpretation=InterpretationResult(
-                request=body.normalized_request,
-                design=body.design,
-                assumptions=body.assumptions,
-                ambiguities=body.ambiguities,
-                provider_metadata=body.provider_metadata,
-            ),
-            idempotency_key=body.idempotency_key,
-            now_utc=_now(),
-        )
+        interpreter = getattr(settings, "research_request_interpreter", None)
+        factory = getattr(settings, "autonomous_request_factory", None)
+        deps = getattr(settings, "autonomous_deps", None)
+        if interpreter is not None:
+            if factory is None or deps is None:
+                raise HTTPException(
+                    status_code=503,
+                    detail="autonomous research dependencies are not configured",
+                )
+            outcome = run_autonomous_request_pipeline(
+                conn,
+                campaign_id=campaign.id,
+                instruction=body.instruction,
+                mode=body.execution_mode,
+                interpreter=interpreter,
+                autonomous_request_factory=factory,
+                deps=deps,
+                idempotency_key=body.idempotency_key,
+                now_utc=_now(),
+                run_design_pipeline_fn=getattr(settings, "autonomous_design_runner", None),
+            )
+            record = outcome.request
+            if outcome.pipeline is not None:
+                record = repository.bind_design_attribution(
+                    record.request_id, outcome.pipeline.design_id
+                )
+        else:
+            record = create_research_request(
+                repository,
+                campaign_id=campaign.id,
+                instruction=body.instruction,
+                mode=body.execution_mode,
+                interpretation=InterpretationResult(
+                    request=body.normalized_request,
+                    design=body.design,
+                    assumptions=body.assumptions,
+                    ambiguities=body.ambiguities,
+                    provider_metadata=body.provider_metadata,
+                ),
+                idempotency_key=body.idempotency_key,
+                now_utc=_now(),
+            )
     except ResearchRequestConflictError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except ResearchRequestValidationError as error:
