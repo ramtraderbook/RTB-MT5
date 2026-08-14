@@ -1,4 +1,4 @@
-"""Migration 024 -- `baselines` accepts only the demote transition.
+﻿"""Migration 024 -- `baselines` accepts only the demote transition.
 
 Change `storage-baselines-column-scoped-guard`. The active `baselines`
 row decides WHICH backtest an audit recomputes from, and
@@ -199,7 +199,7 @@ class TestMigration024Additivity:
         # `storage-persist-opening-balance`, to 27 by contextual
         # sensitivity evidence, to 28 by rowid qualification, and to 29
         # by complete guarded-identity derivation.
-        assert [version for version, _ in schema.MIGRATIONS] == list(range(1, 34))
+        assert [version for version, _ in schema.MIGRATIONS] == list(range(1, 35))
         # THE TAIL TRIPWIRE MOVED ON, to
         # `test_storage_schema_migration_025.py`, exactly as 023 handed it
         # here. What stays is this file's own claim: 024 is where it was,

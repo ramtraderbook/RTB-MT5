@@ -91,6 +91,7 @@ from rtb.storage.repositories import Strategy
 __all__ = [
     "MANIFEST_VERSION",
     "build_manifest",
+    "build_professional_lineage",
     "canonical_manifest_json",
     "hash_ea_source",
     "package_sha256",
@@ -115,6 +116,68 @@ whole file into memory at once, unlike `report.py`'s single
 only ever hashed, so streaming is strictly better here)."""
 
 _CODE_SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+
+
+def build_professional_lineage(
+    *,
+    instruction: str,
+    instruction_sha256: str,
+    request_json: str,
+    design_json: str,
+    contract_version: str,
+    template_version: str,
+    provider_metadata: Mapping[str, str] | None,
+    source_sha256: str,
+    binary_sha256: str,
+    stage_parameters: Mapping[str, object],
+    tester_profile_json: str,
+    tester_receipts_json: tuple[str, ...],
+    dataset_identities: tuple[str, ...],
+    trials_json: tuple[str, ...],
+    total_search_cost: int,
+    robustness_config: Mapping[str, object],
+    runtime_versions: Mapping[str, str],
+    policy_json: str,
+) -> str:
+    """Return canonical complete decision lineage for a professional freeze.
+
+    JSON evidence is embedded verbatim where byte identity matters.  The
+    helper is independent of mutable defaults and performs no I/O.
+    """
+    for name, digest in (
+        ("instruction_sha256", instruction_sha256),
+        ("source_sha256", source_sha256),
+        ("binary_sha256", binary_sha256),
+    ):
+        if _CODE_SHA256_PATTERN.fullmatch(digest) is None:
+            raise ValueError(f"{name} must be a lowercase sha256 digest")
+    if total_search_cost <= 0 or total_search_cost != len(trials_json):
+        raise ValueError("total_search_cost must equal the number of persisted trials")
+    payload: dict[str, object] = {
+        "lineage_version": 1,
+        "instruction": {"text": instruction, "sha256": instruction_sha256},
+        "request_json": request_json,
+        "design_json": design_json,
+        "generation": {
+            "contract_version": contract_version,
+            "template_version": template_version,
+            "provider_metadata": dict(provider_metadata or {}),
+            "source_sha256": source_sha256,
+            "binary_sha256": binary_sha256,
+        },
+        "stage_parameters": dict(stage_parameters),
+        "tester": {
+            "profile_json": tester_profile_json,
+            "receipts_json": list(tester_receipts_json),
+            "dataset_identities": list(dataset_identities),
+        },
+        "trials": {"rows_json": list(trials_json), "total_search_cost": total_search_cost},
+        "robustness_config": dict(robustness_config),
+        "runtime_versions": dict(runtime_versions),
+        "policy_json": policy_json,
+    }
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                      allow_nan=False)
 
 
 def validate_code_sha256(code_sha256: str) -> None:
@@ -200,6 +263,8 @@ def build_manifest(
     walk_forward: WalkForwardResultRecord,
     sensitivity: SensitivityResultRecord,
     monte_carlo: MonteCarloResultRecord,
+    professional_lineage_json: str | None = None,
+    professional_policy_json: str | None = None,
 ) -> dict[str, object]:
     """Build the plain, JSON-serializable manifest `dict` for one
     approved package -- PURE, no DB access, no mutation. Raises
@@ -209,7 +274,7 @@ def build_manifest(
     excluded-id choice."""
     validate_code_sha256(code_sha256)
 
-    return {
+    manifest: dict[str, object] = {
         "manifest_version": MANIFEST_VERSION,
         "identity": {
             "strategy_id": strategy.strategy_id,
@@ -262,6 +327,16 @@ def build_manifest(
             },
         },
     }
+    if professional_lineage_json is not None or professional_policy_json is not None:
+        if professional_lineage_json is None or professional_policy_json is None:
+            raise ValueError("professional manifest requires both lineage and pinned policy")
+        json.loads(professional_lineage_json)
+        json.loads(professional_policy_json)
+        manifest["professional_evidence"] = {
+            "lineage_json": professional_lineage_json,
+            "policy_json": professional_policy_json,
+        }
+    return manifest
 
 
 def canonical_manifest_json(manifest: Mapping[str, object]) -> str:

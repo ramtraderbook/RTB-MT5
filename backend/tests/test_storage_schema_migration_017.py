@@ -1,4 +1,4 @@
-"""Tests for migration 017 (`rtb.storage.schema`, change
+﻿"""Tests for migration 017 (`rtb.storage.schema`, change
 `rtb-flow-generation-front`, Slice 5, design-slice5.md) -- the additive
 `strategy_designs.fingerprint` column + its partial index.
 
@@ -223,6 +223,9 @@ class TestMigration017Additivity:
             "monte_carlo_visualization_artifacts",
             "tester_execution_profiles",
             "campaign_execution_profiles",
+            "tester_execution_receipts",
+            "optimization_trials",
+            "professional_approval_evidence",
         }
 
     def test_strategy_designs_column_set_gains_fingerprint(
@@ -286,7 +289,7 @@ class TestRaiseLintScanFindsNoConcatenation:
             assert "||" not in match.group(1), match.group(0)
 
     def test_migration_017_contains_no_trigger_at_all(self) -> None:
-        """Design decision (design-slice5.md § 4.2): `fingerprint`
+        """Design decision (design-slice5.md Â§ 4.2): `fingerprint`
         inherits `design_json`'s exact write-once protection profile --
         no NEW trigger is added for it."""
         assert "CREATE TRIGGER" not in schema._MIGRATION_017_STRATEGY_DESIGNS_FINGERPRINT

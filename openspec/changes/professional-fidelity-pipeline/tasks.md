@@ -40,10 +40,23 @@ Delivery strategy: auto-chain; six sequential feature-branch PRs.
 
 ## Phase 2: Receipts, Trials, Promotion, Manifest
 
-- [ ] 2.1 RED: test mutated ticks, effective-config mismatch, missing report attestation, safe typed failure, incomplete/duplicate/non-finite trials, and missing freeze evidence.
-- [ ] 2.2 Update `tester/{backtest,config_gen,tickdata}.py` for Model 4 receipts and pre/consumed/post dataset proof.
-- [ ] 2.3 Persist trials/search cost; strengthen optimization/OOS/approval gates and `campaign/manifest.py` with pinned policy and lineage.
-- [ ] 2.4 Extend `tracking/` and API dossier projections without making tracking authoritative.
+- [x] 2.1 RED: test mutated ticks, effective-config mismatch, missing report attestation, safe typed failure, incomplete/duplicate/non-finite trials, and missing freeze evidence.
+- [x] 2.2 Update `tester/{backtest,config_gen,tickdata}.py` for Model 4 receipts and pre/consumed/post dataset proof.
+- [x] 2.3 Persist trials/search cost; strengthen optimization/OOS/approval gates and `campaign/manifest.py` with pinned policy and lineage.
+- [x] 2.4 Extend `tracking/` and API dossier projections without making tracking authoritative.
+
+### Phase 2 Work Unit Evidence
+
+| Evidence | Result |
+|---|---|
+| RED | `pytest -q backend/tests/test_professional_evidence.py backend/tests/test_professional_manifest.py` failed collection because the receipt, professional gate, and lineage contracts did not exist. |
+| Focused tests | Receipt/trial/manifest/schema plus tester, optimization, approval, tracking, dossier, API, and safety tests -> `328 passed in 21.49s`. |
+| Schema regression | `pytest -q backend/tests -k "storage_schema"` -> `611 passed, 5045 deselected in 30.65s`. |
+| Relevant regression | Campaign/safety/evidence/API/tracking selection -> `363 passed in 25.46s`; earlier focused selection -> `219 passed in 18.05s`. |
+| Runtime harness | Fake persistence/approval paths and FastAPI dossier reads are covered by the focused integration selection; real MT5 was not invoked because it is an opt-in external boundary. |
+| Lint | `ruff check backend/src backend/tests` -> `All checks passed!`. |
+| Full suite note | A full `pytest -q` attempt exceeded the 120-second command bound and was terminated without a result; all Slice 2 focused, schema, safety, API, tracking, and campaign regressions completed green. |
+| Rollback boundary | Revert receipt/gate/evidence repositories, migration 034, manifest/tracking/dossier projections, tests, and this evidence section; retain migration 034 in databases where it has already been applied. No live database was opened. |
 
 ## Phase 3: Causality and Walk-Forward
 

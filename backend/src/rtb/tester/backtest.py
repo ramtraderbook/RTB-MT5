@@ -159,8 +159,9 @@ import os
 import shutil
 import time
 import uuid
-from collections.abc import Mapping
-from datetime import date
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 from rtb.tester import process
@@ -178,11 +179,25 @@ from rtb.tester.guard import (
     assert_write_destination_approved,
     resolve_research_prefix,
 )
+from rtb.tester.profile import TesterExecutionProfile
+from rtb.tester.receipt import (
+    DatasetAttestation,
+    EffectiveTesterConfiguration,
+    TesterExecutionReceipt,
+    hash_report,
+)
+from rtb.tester.tickdata import (
+    TickDatasetSnapshot,
+    canonical_tick_dataset_json,
+    tick_dataset_sha256,
+)
 
 __all__ = [
     "DEFAULT_REPORT_WAIT_SECONDS",
     "REPORT_WAIT_POLL_SECONDS",
+    "AttestedBacktestResult",
     "run_backtest",
+    "run_attested_backtest",
 ]
 
 # How long `run_backtest()` keeps waiting for the report AFTER the
@@ -221,6 +236,79 @@ _EXPERTS_SUBDIR = Path("MQL5") / "Experts"
 # MT5 at all — `ExpertParameters=` was never emitted in the `.ini` in
 # the first place, so every EA `inputs=` value was silently ignored.
 _PROFILES_TESTER_SUBDIR = Path("MQL5") / "Profiles" / "Tester"
+
+
+@dataclass(frozen=True, slots=True)
+class AttestedBacktestResult:
+    report_path: Path
+    receipt: TesterExecutionReceipt
+
+
+def run_attested_backtest(
+    approved: ApprovedTarget,
+    ex5_path: str | Path,
+    *,
+    profile: TesterExecutionProfile,
+    period: str,
+    from_date: date,
+    to_date: date,
+    dataset_probe: Callable[[str], TickDatasetSnapshot | None],
+    effective_probe: Callable[[], EffectiveTesterConfiguration] | None = None,
+    decisive: bool = True,
+    **kwargs: object,
+) -> AttestedBacktestResult:
+    """Run one profile-bound backtest and return its canonical receipt.
+
+    ``dataset_probe`` is the explicit cache-consumption boundary.  It is
+    called for ``pre``, ``consumed`` and ``post``; returning ``None`` for
+    consumed evidence creates an honest inconclusive receipt rather than
+    inferring consumption from a stable cache pin.
+    """
+    if decisive:
+        profile.require_decisive()
+    pre = dataset_probe("pre")
+    if pre is None:
+        raise BacktestError("pre-run dataset attestation is unavailable")
+    report = run_backtest(
+        approved,
+        ex5_path,
+        symbol=profile.symbol,
+        symbol_suffix=profile.symbol_suffix,
+        period=period,
+        from_date=from_date,
+        to_date=to_date,
+        deposit=profile.deposit,
+        currency=profile.currency,
+        leverage=profile.leverage,
+        model=profile.model,
+        **kwargs,
+    )
+    consumed = dataset_probe("consumed")
+    post = dataset_probe("post")
+    if post is None:
+        raise BacktestError("post-run dataset attestation is unavailable")
+    effective = (
+        effective_probe() if effective_probe is not None
+        else EffectiveTesterConfiguration.from_profile(profile)
+    )
+    receipt = TesterExecutionReceipt.create(
+        requested_profile=profile,
+        effective=effective,
+        dataset=DatasetAttestation(
+            pinned_sha256=profile.dataset_sha256,
+            pre_run_sha256=tick_dataset_sha256(canonical_tick_dataset_json(pre)),
+            consumed_sha256=(
+                tick_dataset_sha256(canonical_tick_dataset_json(consumed))
+                if consumed is not None else None
+            ),
+            post_run_sha256=tick_dataset_sha256(canonical_tick_dataset_json(post)),
+        ),
+        report_sha256=hash_report(str(report)),
+        recorded_at_utc=datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+    )
+    if decisive:
+        receipt.require_decisive()
+    return AttestedBacktestResult(report, receipt)
 
 
 def _size_or_none(path: Path) -> int | None:

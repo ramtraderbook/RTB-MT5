@@ -570,6 +570,27 @@ class CandidateDossierResponse(BaseModel):
     design: DesignLineageProjection | None = None
     report_slugs: list[str]
     limitations: list[AnalyticalLimitation]
+    professional_summary: ProfessionalDecisionSummary | None = None
+    optimization_trials: list[OptimizationTrialProjection] = []
+
+
+class ProfessionalDecisionSummary(BaseModel):
+    status: Literal["PASS", "FAIL", "INCONCLUSIVE", "LEGACY"]
+    profile_conformance: Literal["PASS", "FAIL", "INCONCLUSIVE", "LEGACY"]
+    statistical_sufficiency: Literal["PASS", "FAIL", "INCONCLUSIVE", "LEGACY"]
+    causality: Literal["PASS", "FAIL", "INCONCLUSIVE", "LEGACY"]
+    true_walk_forward: Literal["PASS", "FAIL", "INCONCLUSIVE", "LEGACY"]
+    reproducibility: Literal["PASS", "FAIL", "INCONCLUSIVE", "LEGACY"]
+    blockers: list[str]
+
+
+class OptimizationTrialProjection(BaseModel):
+    pass_number: int
+    ordinal: int
+    parameters: dict[str, object]
+    metrics: dict[str, object]
+    verdict: str
+    tester_receipt_sha256: str
 
 
 class DesignDossierResponse(BaseModel):

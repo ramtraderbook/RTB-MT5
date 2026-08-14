@@ -1,4 +1,4 @@
-"""Tests for migration 010 (`rtb.storage.schema`, change
+﻿"""Tests for migration 010 (`rtb.storage.schema`, change
 `phase-9b-candidate-optimization`, PR2) -- the additive, MULTI-PASS
 `optimization_results` table persisting `rtb.optimization.models.
 OptimizationResult` and THE LOAD-BEARING STRUCTURAL LOCK
@@ -215,6 +215,9 @@ class TestMigration010Additivity:
             "monte_carlo_visualization_artifacts",
             "tester_execution_profiles",
             "campaign_execution_profiles",
+            "tester_execution_receipts",
+            "optimization_trials",
+            "professional_approval_evidence",
         }
 
     def test_downgrade_below_version_10_still_rejected(self, conn: sqlite3.Connection) -> None:

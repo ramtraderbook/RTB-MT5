@@ -1,4 +1,4 @@
-"""Tests for migration 020 (`rtb.storage.schema`, SDD change
+﻿"""Tests for migration 020 (`rtb.storage.schema`, SDD change
 `campaign-tick-data-pinning`) -- the additive, write-once
 `campaign_tick_datasets` table plus
 `rtb.storage.campaigns.CampaignTickDatasetRepository`.
@@ -199,6 +199,9 @@ class TestMigration020Additivity:
             "monte_carlo_visualization_artifacts",
             "tester_execution_profiles",
             "campaign_execution_profiles",
+            "tester_execution_receipts",
+            "optimization_trials",
+            "professional_approval_evidence",
         }
 
     def test_campaign_tick_datasets_column_set(self, conn: sqlite3.Connection) -> None:

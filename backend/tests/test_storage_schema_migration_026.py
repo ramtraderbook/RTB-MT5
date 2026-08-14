@@ -1,4 +1,4 @@
-"""Migration 026 -- `backtest_openings`, and the residual it closes.
+﻿"""Migration 026 -- `backtest_openings`, and the residual it closes.
 
 `parse_report()` reads the tester's leading `type='balance'` deposit row
 into `BacktestReport.opening_balance` and `opening_balance_at`, and its
@@ -98,7 +98,7 @@ class TestMigration026Additivity:
         # agree with whatever the tuple says, which is the one thing it
         # must not do: adding a migration has to be a decision someone
         # takes, not a number that follows along.
-        assert [version for version, _ in schema.MIGRATIONS] == list(range(1, 34))
+        assert [version for version, _ in schema.MIGRATIONS] == list(range(1, 35))
         # THE TAIL TRIPWIRE, handed over from
         # `test_storage_schema_migration_025.py`. The next migration takes
         # it from here.

@@ -3184,6 +3184,65 @@ BEGIN
 END;
 """
 
+_MIGRATION_034_PROFESSIONAL_EVIDENCE = """
+CREATE TABLE tester_execution_receipts (
+    id INTEGER PRIMARY KEY,
+    candidate_id INTEGER NOT NULL REFERENCES candidates(id),
+    stage TEXT NOT NULL,
+    attempt INTEGER NOT NULL CHECK (attempt > 0),
+    profile_sha256 TEXT NOT NULL CHECK (length(profile_sha256) = 64),
+    receipt_json TEXT NOT NULL,
+    receipt_sha256 TEXT NOT NULL UNIQUE CHECK (length(receipt_sha256) = 64),
+    verdict TEXT NOT NULL CHECK (verdict IN ('PASS','FAIL','INCONCLUSIVE')),
+    recorded_at_utc TEXT NOT NULL,
+    UNIQUE(candidate_id, stage, attempt)
+) STRICT;
+
+CREATE TABLE optimization_trials (
+    id INTEGER PRIMARY KEY,
+    candidate_id INTEGER NOT NULL REFERENCES candidates(id),
+    pass_number INTEGER NOT NULL CHECK (pass_number > 0),
+    ordinal INTEGER NOT NULL CHECK (ordinal > 0),
+    parameters_json TEXT NOT NULL,
+    window_from_utc TEXT NOT NULL,
+    window_to_utc TEXT NOT NULL,
+    metrics_json TEXT NOT NULL,
+    tester_receipt_json TEXT NOT NULL,
+    tester_receipt_sha256 TEXT NOT NULL CHECK (length(tester_receipt_sha256) = 64),
+    verdict TEXT NOT NULL CHECK (verdict IN ('PASS','FAIL','INCONCLUSIVE','SELECTED')),
+    recorded_at_utc TEXT NOT NULL,
+    UNIQUE(candidate_id, pass_number, ordinal)
+) STRICT;
+
+CREATE TABLE professional_approval_evidence (
+    id INTEGER PRIMARY KEY,
+    candidate_id INTEGER NOT NULL UNIQUE REFERENCES candidates(id),
+    policy_json TEXT NOT NULL,
+    lineage_json TEXT NOT NULL,
+    lineage_sha256 TEXT NOT NULL UNIQUE CHECK (length(lineage_sha256) = 64),
+    tester_profile_status TEXT NOT NULL,
+    statistical_status TEXT NOT NULL,
+    causality_status TEXT NOT NULL,
+    walk_forward_status TEXT NOT NULL,
+    recorded_at_utc TEXT NOT NULL
+) STRICT;
+
+CREATE TRIGGER tester_execution_receipts_no_update BEFORE UPDATE ON tester_execution_receipts
+BEGIN SELECT RAISE(ABORT, 'tester execution receipts are write-once'); END;
+CREATE TRIGGER tester_execution_receipts_no_delete BEFORE DELETE ON tester_execution_receipts
+BEGIN SELECT RAISE(ABORT, 'tester execution receipts are write-once'); END;
+CREATE TRIGGER optimization_trials_no_update BEFORE UPDATE ON optimization_trials
+BEGIN SELECT RAISE(ABORT, 'optimization trials are write-once'); END;
+CREATE TRIGGER optimization_trials_no_delete BEFORE DELETE ON optimization_trials
+BEGIN SELECT RAISE(ABORT, 'optimization trials are write-once'); END;
+CREATE TRIGGER professional_approval_evidence_no_update
+BEFORE UPDATE ON professional_approval_evidence
+BEGIN SELECT RAISE(ABORT, 'professional approval evidence is write-once'); END;
+CREATE TRIGGER professional_approval_evidence_no_delete
+BEFORE DELETE ON professional_approval_evidence
+BEGIN SELECT RAISE(ABORT, 'professional approval evidence is write-once'); END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -3218,6 +3277,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (31, _MIGRATION_031_OPERATOR_JOBS),
     (32, _MIGRATION_032_OPERATOR_DRIVE_SCOPE),
     (33, _MIGRATION_033_TESTER_EXECUTION_PROFILES),
+    (34, _MIGRATION_034_PROFESSIONAL_EVIDENCE),
 )
 
 

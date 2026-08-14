@@ -175,6 +175,8 @@ from rtb.storage.campaigns import (
     TransitionLogRepository,
 )
 from rtb.storage.db import transaction
+from rtb.storage.evidence import OptimizationTrialRepository, OptimizationTrialWrite
+from rtb.tester.receipt import TesterExecutionReceipt
 from rtb.walkforward.errors import WalkForwardError
 from rtb.walkforward.folds import parse_utc_date
 
@@ -306,6 +308,7 @@ def evaluate_optimization_gate(
     now_utc: str,
     objective: Objective | None = None,
     reason: str = "",
+    trial_receipts: tuple[TesterExecutionReceipt, ...] = (),
 ) -> Candidate:
     """Evaluate `candidate` (which MUST be `BACKTESTED` or already
     `OPTIMIZED` -- the self-loop) against `result`, drive it to
@@ -364,6 +367,20 @@ def evaluate_optimization_gate(
         )
 
     new_pass_number = candidate.optimization_passes + 1
+    profile_bound = conn.execute(
+        "SELECT 1 FROM campaign_execution_profiles WHERE campaign_id=?", (campaign.id,)
+    ).fetchone() is not None
+    if profile_bound and len(trial_receipts) != len(result.grid_points):
+        raise OptimizationEvidenceError(
+            "profile-bound optimization requires one decisive tester receipt per trial"
+        )
+    for receipt in trial_receipts:
+        try:
+            receipt.require_decisive()
+        except ValueError as exc:
+            raise OptimizationEvidenceError(
+                f"optimization trial tester receipt is inconclusive: {exc}"
+            ) from exc
     effective_usage = dataclasses.replace(usage, optimization_passes=new_pass_number)
     effective_reason = reason or f"optimization:pass={new_pass_number}"
 
@@ -446,6 +463,36 @@ def evaluate_optimization_gate(
         # sanitize-then-`allow_nan=False` treatment as every other
         # serializer in this module.
         new_params_json = _best_params_json(result)
+
+        trial_rows = zip(
+            result.grid_points, result.point_results, trial_receipts, strict=True
+        ) if trial_receipts else ()
+        for position, (point, metrics, receipt) in enumerate(trial_rows, start=1):
+            OptimizationTrialRepository(conn).append(
+                OptimizationTrialWrite(
+                    candidate_id=candidate.id,
+                    pass_number=new_pass_number,
+                    ordinal=position,
+                    parameters_json=json.dumps(
+                        sanitize_non_finite(dict(point.params)),
+                        sort_keys=True,
+                        separators=(",", ":"),
+                        allow_nan=False,
+                    ),
+                    window_from_utc=evaluation_from_utc,
+                    window_to_utc=evaluation_to_utc,
+                    metrics_json=json.dumps(
+                        sanitize_non_finite(metrics.to_dict()),
+                        sort_keys=True,
+                        separators=(",", ":"),
+                        allow_nan=False,
+                    ),
+                    tester_receipt_json=receipt.canonical_json(),
+                    tester_receipt_sha256=receipt.canonical_sha256(),
+                    verdict="SELECTED" if position - 1 == result.best_index else "PASS",
+                    recorded_at_utc=now_utc,
+                )
+            )
 
         OptimizationResultRepository(conn).insert(
             candidate_id=candidate.id,

@@ -94,6 +94,7 @@ def log_candidate_run(
     backtest_run_hash: str,
     code_sha256: str | None = None,
     tracking_root: str | Path | None = None,
+    trials: tuple[translate.TrialObservation, ...] = (),
 ) -> str:
     """Log one candidate's full evidence chain (OOS + walk-forward +
     sensitivity + Monte-Carlo) as exactly one MLflow run, and return its
@@ -167,6 +168,9 @@ def log_candidate_run(
         sensitivity=sensitivity,
         monte_carlo=monte_carlo,
     )
+    trial_metrics, trial_artifacts = translate.trial_observation(trials)
+    metrics.update(trial_metrics)
+    artifacts.update(trial_artifacts)
     # `build_manifest()`/`canonical_manifest_json()` are PURE (see this
     # function's docstring), so computing the manifest here rather than
     # mid-run costs nothing and keeps a manifest failure on the

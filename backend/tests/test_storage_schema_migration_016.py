@@ -1,4 +1,4 @@
-"""Tests for migration 016 (minting-integrity hardening).
+﻿"""Tests for migration 016 (minting-integrity hardening).
 
 Each trigger here closes a gap where the DB layer was trusting the
 application layer for an invariant the schema itself claims to hold
@@ -157,6 +157,9 @@ class TestLedgerAdditivity:
             "monte_carlo_visualization_artifacts",
             "tester_execution_profiles",
             "campaign_execution_profiles",
+            "tester_execution_receipts",
+            "optimization_trials",
+            "professional_approval_evidence",
             "campaigns",
             "candidates",
             "deals",

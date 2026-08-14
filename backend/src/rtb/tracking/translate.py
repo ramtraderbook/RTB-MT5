@@ -14,6 +14,7 @@ mutated."""
 from __future__ import annotations
 
 import json
+from typing import Protocol
 
 from rtb.storage.campaigns import (
     Campaign,
@@ -229,3 +230,32 @@ def verbatim_artifacts(
         "evidence/sensitivity_grid_metrics.json": sensitivity.grid_metrics_json,
         "evidence/monte_carlo_result.json": monte_carlo.result_json,
     }
+
+
+def trial_observation(
+    trials: tuple[TrialObservation, ...],
+) -> tuple[dict[str, float], dict[str, str]]:
+    """Translate persisted trial rows without granting tracking authority."""
+    metrics = {"optimization.total_search_cost": float(len(trials))}
+    artifacts = {
+        f"evidence/optimization_trials/pass_{row.pass_number:03d}_trial_{row.ordinal:05d}.json":
+        json.dumps(
+            {
+                "parameters_json": row.parameters_json,
+                "metrics_json": row.metrics_json,
+                "verdict": row.verdict,
+                "tester_receipt_sha256": row.tester_receipt_sha256,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        for row in trials
+    }
+    return metrics, artifacts
+class TrialObservation(Protocol):
+    pass_number: int
+    ordinal: int
+    parameters_json: str
+    metrics_json: str
+    verdict: str
+    tester_receipt_sha256: str

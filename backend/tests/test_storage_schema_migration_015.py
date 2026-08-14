@@ -1,4 +1,4 @@
-"""Tests for migration 015 (`rtb.storage.schema`, change
+﻿"""Tests for migration 015 (`rtb.storage.schema`, change
 `rtb-flow-generation-front`, Slice 4a) -- the additive `strategy_designs`
 table (the upstream registration point for a generation job), its seven
 write-once/append-only/immutability triggers, and its three structural
@@ -263,6 +263,9 @@ class TestMigration015Additivity:
             "monte_carlo_visualization_artifacts",
             "tester_execution_profiles",
             "campaign_execution_profiles",
+            "tester_execution_receipts",
+            "optimization_trials",
+            "professional_approval_evidence",
         }
 
     def test_strategy_designs_column_set(self, conn: sqlite3.Connection) -> None:

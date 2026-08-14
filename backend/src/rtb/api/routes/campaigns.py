@@ -87,6 +87,10 @@ from rtb.storage.campaigns import (
     TransitionLogRepository,
     WalkForwardResultRepository,
 )
+from rtb.storage.evidence import (
+    OptimizationTrialRepository,
+    ProfessionalApprovalEvidenceRepository,
+)
 from rtb.storage.repositories import BacktestRepository
 from rtb.storage.strategy_designs import StrategyDesignRepository
 
@@ -447,6 +451,14 @@ def _candidate_dossier(
         sensitivity=SensitivityResultRepository(conn).get(candidate.id),
         monte_carlo=MonteCarloResultRepository(conn).get(candidate.id),
         thresholds_by_stage=thresholds,
+        professional=ProfessionalApprovalEvidenceRepository(conn).get(candidate.id),
+        trials=OptimizationTrialRepository(conn).list_for_candidate(candidate.id),
+        has_execution_profile=(
+            conn.execute(
+                "SELECT 1 FROM campaign_execution_profiles WHERE campaign_id=?",
+                (campaign.id,),
+            ).fetchone() is not None
+        ),
     )
 
 

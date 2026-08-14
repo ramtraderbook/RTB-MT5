@@ -195,9 +195,47 @@ from rtb.storage.campaigns import (
     WalkForwardResultRepository,
 )
 from rtb.storage.db import transaction
+from rtb.storage.evidence import (
+    ProfessionalApprovalEvidenceRecord,
+    ProfessionalApprovalEvidenceRepository,
+)
 from rtb.storage.repositories import BacktestRepository, Strategy
 
 __all__ = ["freeze_approved_package"]
+
+
+def _professional_evidence_if_required(
+    conn: sqlite3.Connection, *, campaign: Campaign, candidate: Candidate
+) -> ProfessionalApprovalEvidenceRecord | None:
+    """Require complete professional evidence only for profile-bound campaigns.
+
+    Unbound historical campaigns keep their legacy read/freeze behavior; no
+    evidence is fabricated or backfilled for them.
+    """
+    bound = conn.execute(
+        "SELECT 1 FROM campaign_execution_profiles WHERE campaign_id=?", (campaign.id,)
+    ).fetchone()
+    if bound is None:
+        return None
+    evidence = ProfessionalApprovalEvidenceRepository(conn).get(candidate.id)
+    if evidence is None:
+        raise IncompleteApprovalEvidenceError(
+            f"candidate {candidate.candidate_id!r} has a tester profile but no complete "
+            "professional approval evidence; freeze refused"
+        )
+    statuses = {
+        "tester profile": evidence.tester_profile_status,
+        "statistical sufficiency": evidence.statistical_status,
+        "causality": evidence.causality_status,
+        "true walk-forward": evidence.walk_forward_status,
+    }
+    incomplete = [f"{name}={status}" for name, status in statuses.items() if status != "PASS"]
+    if incomplete:
+        raise IncompleteApprovalEvidenceError(
+            f"candidate {candidate.candidate_id!r} professional evidence is not conclusively "
+            f"passing ({'; '.join(incomplete)}); freeze refused"
+        )
+    return evidence
 
 
 def _validate_approval_evidence(
@@ -355,6 +393,9 @@ def freeze_approved_package(
     oos, walk_forward, sensitivity, monte_carlo = _validate_approval_evidence(
         conn, campaign=campaign, candidate=candidate, strategy=strategy
     )
+    professional = _professional_evidence_if_required(
+        conn, campaign=campaign, candidate=candidate
+    )
 
     # STANDALONE step, OUTSIDE and BEFORE the atomic block below -- see
     # the module docstring (step 3) and every sibling gate/service's own
@@ -456,6 +497,8 @@ def freeze_approved_package(
             walk_forward=walk_forward,
             sensitivity=sensitivity,
             monte_carlo=monte_carlo,
+            professional_lineage_json=(professional.lineage_json if professional else None),
+            professional_policy_json=(professional.policy_json if professional else None),
         )
         manifest_json = canonical_manifest_json(manifest)
         checksum = package_sha256(manifest_json.encode("utf-8"))

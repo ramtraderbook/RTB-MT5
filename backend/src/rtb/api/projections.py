@@ -19,6 +19,8 @@ from rtb.api.models import (
     MetricProjection,
     MonteCarloVisualizationResponse,
     OptimizationAttemptProjection,
+    OptimizationTrialProjection,
+    ProfessionalDecisionSummary,
     StageProjection,
     ThresholdProjection,
 )
@@ -38,6 +40,10 @@ from rtb.storage.campaigns import (
     SensitivityResultRecord,
     TransitionLog,
     WalkForwardResultRecord,
+)
+from rtb.storage.evidence import (
+    OptimizationTrialRecord,
+    ProfessionalApprovalEvidenceRecord,
 )
 from rtb.storage.repositories import Backtest
 from rtb.storage.strategy_designs import StrategyDesignRecord
@@ -335,6 +341,9 @@ def candidate_dossier(
     sensitivity: SensitivityResultRecord | None,
     monte_carlo: MonteCarloResultRecord | None,
     thresholds_by_stage: dict[str, list[ThresholdProjection]] | None = None,
+    professional: ProfessionalApprovalEvidenceRecord | None = None,
+    trials: tuple[OptimizationTrialRecord, ...] = (),
+    has_execution_profile: bool = False,
 ) -> CandidateDossierResponse:
     thresholds_by_stage = thresholds_by_stage or {}
     evidence: dict[str, tuple[bool, str, str, list[MetricProjection]]] = {}
@@ -593,6 +602,41 @@ def candidate_dossier(
         for row in optimization
     ]
     reason = _last_reason(transitions, "No transition reason was persisted for this legacy record.")
+    if professional is None:
+        legacy_status = "INCONCLUSIVE" if has_execution_profile else "LEGACY"
+        professional_summary = ProfessionalDecisionSummary(
+            status=legacy_status,
+            profile_conformance=legacy_status,
+            statistical_sufficiency=legacy_status,
+            causality=legacy_status,
+            true_walk_forward=legacy_status,
+            reproducibility=legacy_status,
+            blockers=(
+                ["Professional approval evidence has not been persisted."]
+                if has_execution_profile else ["Legacy candidate predates professional evidence."]
+            ),
+        )
+    else:
+        statuses = (
+            professional.tester_profile_status, professional.statistical_status,
+            professional.causality_status, professional.walk_forward_status,
+        )
+        blockers = [name for name, status in zip(
+            ("Tester profile", "Statistical sufficiency", "Causality", "True walk-forward"),
+            statuses, strict=True,
+        ) if status != "PASS"]
+        overall = "PASS" if not blockers else (
+            "FAIL" if "FAIL" in statuses else "INCONCLUSIVE"
+        )
+        professional_summary = ProfessionalDecisionSummary(
+            status=overall,
+            profile_conformance=professional.tester_profile_status,
+            statistical_sufficiency=professional.statistical_status,
+            causality=professional.causality_status,
+            true_walk_forward=professional.walk_forward_status,
+            reproducibility="PASS" if overall == "PASS" else "INCONCLUSIVE",
+            blockers=blockers,
+        )
     return CandidateDossierResponse(
         candidate=CandidateResponse.from_candidate(candidate),
         outcome=candidate.state,
@@ -622,6 +666,17 @@ def candidate_dossier(
                     "simulation paths. No equity cone is inferred from them."
                 ),
             ),
+        ],
+        professional_summary=professional_summary,
+        optimization_trials=[
+            OptimizationTrialProjection(
+                pass_number=row.pass_number,
+                ordinal=row.ordinal,
+                parameters=json.loads(row.parameters_json),
+                metrics=json.loads(row.metrics_json),
+                verdict=row.verdict,
+                tester_receipt_sha256=row.tester_receipt_sha256,
+            ) for row in trials
         ],
     )
 
