@@ -518,16 +518,19 @@ class ReportWriter:
     def _approval_search_cost(self, identity: RunIdentity) -> SearchCostReport | None:
         """Reuse the newest typed OOS search-cost report for this candidate.
 
-        The OOS backtest writer already computed and persisted this evidence.
-        Recomputing it here would need the original paired, net trade results
-        and would risk charging the approval with a different attempt count.
-        A legacy or damaged sidecar therefore means "unavailable", not a new
+        The pipeline OOS backtest writer already computed and persisted this
+        evidence. Recomputing it here would need the original paired, net
+        trade results and would risk charging the approval with a different
+        attempt count. A borrowed stage name, legacy provenance, or damaged
+        sidecar therefore means "unavailable", not authority or a new
         calculation.
         """
         directory = self.root / identity.slug
         for report_path in sorted(directory.glob("*.html"), reverse=True):
             stage, _ = parse_report_stem(report_path.stem)
             if stage != "out-of-sample":
+                continue
+            if read_report_provenance(report_path) != PROVENANCE_PIPELINE:
                 continue
             return _search_cost_report(read_report_search_cost(report_path))
         return None

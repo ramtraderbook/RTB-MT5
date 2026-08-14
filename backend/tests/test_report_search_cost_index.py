@@ -102,6 +102,7 @@ def test_approval_sidecar_and_index_reuse_out_of_sample_search_cost(
         period="D1",
         candidate_id="cand-001",
         stage="out-of-sample",
+        driven=True,
     )
     out_of_sample = writer.emit_backtest(_report(), identity, trial_count=5)
     approval = writer.emit_approval(
@@ -129,11 +130,103 @@ def test_approval_sidecar_and_index_reuse_out_of_sample_search_cost(
     )
 
     expected = read_report_search_cost(out_of_sample.page_path)
+    assert expected is not None
     assert read_report_search_cost(approval.page_path) == expected
     indexed = next(
         entry for entry in scan_reports(tmp_path) if entry.stage == "approved-for-demo"
     )
     assert indexed.search_cost == expected
+
+
+def test_newer_loose_out_of_sample_cannot_override_pipeline_search_cost(
+    tmp_path: Path,
+) -> None:
+    stamps = iter((CLOCK, CLOCK + timedelta(seconds=1), CLOCK + timedelta(seconds=2)))
+    writer = ReportWriter(root=tmp_path, clock=lambda: next(stamps))
+    common = {
+        "symbol": "EURUSD",
+        "period": "D1",
+        "candidate_id": "cand-001",
+        "stage": "out-of-sample",
+    }
+    authoritative = writer.emit_backtest(
+        _report(), RunIdentity(**common, driven=True), trial_count=5
+    )
+    loose = writer.emit_backtest(
+        _report(), RunIdentity(**common, driven=False), trial_count=99
+    )
+    approval = writer.emit_approval(
+        ApprovalView(
+            identity=RunIdentity(
+                symbol="EURUSD",
+                period="D1",
+                candidate_id="cand-001",
+                stage="approved-for-demo",
+                driven=True,
+            ),
+            approved_at="2026-08-11T12:00:02Z",
+            code_sha256="a" * 64,
+            windows=(
+                StageWindow(
+                    label="out-of-sample",
+                    backtest_id=1,
+                    points=(("2024-01-01T00:00:00", 10_000.0),),
+                    summary=authoritative.analysis.summary,
+                ),
+            ),
+            optimization=OptimizationSection(available=False),
+            gates=(),
+        )
+    )
+
+    loose_search_cost = read_report_search_cost(loose.page_path)
+    assert loose_search_cost is not None
+    assert loose_search_cost["trial_count"] == 99
+    expected = read_report_search_cost(authoritative.page_path)
+    assert expected is not None
+    assert read_report_search_cost(approval.page_path) == expected
+
+
+def test_loose_out_of_sample_alone_cannot_seed_approval_search_cost(
+    tmp_path: Path,
+) -> None:
+    writer = ReportWriter(root=tmp_path, clock=lambda: CLOCK)
+    loose = writer.emit_backtest(
+        _report(),
+        RunIdentity(
+            symbol="EURUSD",
+            period="D1",
+            candidate_id="cand-001",
+            stage="out-of-sample",
+            driven=False,
+        ),
+        trial_count=99,
+    )
+    approval = writer.emit_approval(
+        ApprovalView(
+            identity=RunIdentity(
+                symbol="EURUSD",
+                period="D1",
+                candidate_id="cand-001",
+                stage="approved-for-demo",
+                driven=True,
+            ),
+            approved_at="2026-08-11T12:00:00Z",
+            code_sha256="a" * 64,
+            windows=(
+                StageWindow(
+                    label="out-of-sample",
+                    backtest_id=1,
+                    points=(("2024-01-01T00:00:00", 10_000.0),),
+                    summary=loose.analysis.summary,
+                ),
+            ),
+            optimization=OptimizationSection(available=False),
+            gates=(),
+        )
+    )
+
+    assert read_report_search_cost(approval.page_path) is None
 
 
 def _client(root: Path) -> TestClient:
