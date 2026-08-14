@@ -115,6 +115,21 @@ Delivery strategy: auto-chain; six sequential feature-branch PRs.
 
 ## Phase 6: Reproducible Engineering Gates
 
-- [ ] 6.1 Add hashed Python lock and drift test; configure scoped Pyright in `pyproject.toml` without Ruff formatting.
-- [ ] 6.2 Create `telemetry/` structured secret-safe events and tests for typed refusal context.
-- [ ] 6.3 Add Windows CI for migrations, package install, Ruff, scoped typing, frontend gates, and isolated opt-in MT5.
+- [x] 6.1 Add hashed Python lock and drift test; configure scoped Pyright in `pyproject.toml` without Ruff formatting.
+- [x] 6.2 Create `telemetry/` structured secret-safe events and tests for typed refusal context.
+- [x] 6.3 Add Windows CI for migrations, package install, Ruff, scoped typing, frontend gates, and isolated opt-in MT5.
+
+### Phase 6 Work Unit Evidence
+
+| Evidence | Result |
+|---|---|
+| RED | `pytest -q backend/tests/test_telemetry.py backend/tests/test_engineering_gates.py backend/tests/test_ci_migrations.py` failed collection with `ModuleNotFoundError: No module named 'rtb.telemetry'` before the telemetry and quality-gate implementation existed. |
+| Lock/install/drift | Pinned `uv==0.12.5`; `uv lock --python 3.14` resolved 120 packages with artifact SHA-256 hashes; `uv sync --locked --all-extras` installed the exact environment; `uv lock --check` -> resolved 120 packages with no drift. |
+| Focused tests | Telemetry/config/migration/operator recovery: `python -m pytest -q backend/tests/test_telemetry.py backend/tests/test_engineering_gates.py backend/tests/test_ci_migrations.py backend/tests/test_operator_job_recovery.py` -> `36 passed in 6.03s`. |
+| Relevant regression | Telemetry/config/migrations plus operator recovery, autonomous/launcher/integration, tracking, and permissions -> `248 passed, 1271 upstream MLflow warnings in 21.06s`. Cumulative schema-test repairs discovered by the locked full gate -> `101 passed in 8.25s`. |
+| Full backend regression | `uv run --locked --all-extras python -m pytest -q` -> `5689 passed, 9 real-terminal tests deselected, 1629 upstream warnings in 201.55s`. The first truthful locked run exposed eight stale cumulative assertions (schema 32 hard-codes, table inventory, WFO trigger identity); minimal test repairs preserved the assertions and the rerun passed. |
+| Static gates | Full `ruff check backend/src backend/tests` -> `All checks passed!`; scoped `pyright --project pyproject.toml` -> `0 errors, 0 warnings, 0 informations`. No Ruff formatter was configured or run. |
+| Package/runtime harness | Built `dist/rtb-0.1.0-py3-none-any.whl`, exported locked runtime requirements with hashes, installed them into a clean package venv with `--require-hashes`, installed the wheel `--no-deps`, and imported `rtb` from the wheel successfully. Scratch schema matrix `0/30/32 -> 36` passed integrity, migration attestation, and rowid audit in the focused tests. |
+| Frontend/committed E2E | `npm test` -> `38 files / 378 tests passed`; `npm run lint` -> exit 0; `npm run build` -> TypeScript/Vite exit 0; `npm run test:e2e` -> `2 passed` Chromium fake-API journeys. |
+| CI safety | Workflow YAML parsed successfully. Ordinary Windows CI uses Python 3.14, Node 24, pinned action SHAs, native lock drift, locked sync, backend/frontend/package/migration gates, and committed E2E. Real MT5 is a visibly skipped-by-default `workflow_dispatch` job restricted to `[self-hosted, Windows, rtb-mt5-demo]`, protected environment and serialized concurrency; its explicit marker overrides default deselection. It was not run locally. |
+| Rollback boundary | Revert `uv.lock`, Phase 6 `pyproject.toml` tooling config, `.github/workflows/ci.yml`, `rtb.telemetry`, narrow orchestrator/job emissions, Phase 6 tests, cumulative stale-test repairs, and this evidence section. No schema, persisted evidence, live database, terminal configuration, credentials, or MT5 state changed. |

@@ -183,6 +183,16 @@ _ALL_SCHEMA_TABLES = (
     "candidate_backtests",
     "backtest_openings",
     "monte_carlo_visualization_artifacts",
+    "campaign_execution_profiles",
+    "tester_execution_profiles",
+    "tester_execution_receipts",
+    "optimization_trials",
+    "professional_approval_evidence",
+    "causal_validation_results",
+    "true_walk_forward_results",
+    "research_requests",
+    "research_request_checkpoints",
+    "research_request_actions",
 )
 """Every table `rtb.storage.schema` creates, so the positive-half
 assertion below can name what this module reads instead of only what it

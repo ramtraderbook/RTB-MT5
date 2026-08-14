@@ -25,6 +25,15 @@ from rtb.orchestrator.models import (
 )
 from rtb.storage.campaigns import Campaign, Candidate
 from rtb.storage.strategy_designs import StrategyDesignRepository
+from rtb.telemetry import (
+    DEFAULT_TELEMETRY_SINK,
+    EventOutcome,
+    MonotonicTimer,
+    PipelineEvent,
+    TelemetryReason,
+    TelemetrySink,
+    emit_safely,
+)
 from rtb.tester.guard import ApprovedTarget
 
 __all__ = ["drive_candidate"]
@@ -43,6 +52,8 @@ def drive_candidate(
     resolve_identity_fn: Callable[[CandidateDriveInput], object] | None = None,
     tester_deps_fn: Callable[[], TesterDeps] | None = None,
     run_pipeline_fn: Callable[..., PipelineOutcome] = run_candidate_pipeline,
+    telemetry_sink: TelemetrySink = DEFAULT_TELEMETRY_SINK,
+    monotonic_ns: Callable[[], int] | None = None,
 ) -> tuple[PipelineOutcome, object]:
     """Prepare, stage, identity-bind, and dispatch one persisted candidate.
 
@@ -56,6 +67,7 @@ def drive_candidate(
         raise ValueError("CandidateDriveInput.candidate must be bound before dispatch")
     campaign = cast(Campaign, drive.campaign)
     approved = cast(ApprovedTarget, drive.approved)
+    timer = MonotonicTimer(monotonic_ns) if monotonic_ns is not None else MonotonicTimer()
 
     if compose_artifacts_fn is not None:
         artifacts = compose_artifacts_fn(drive)
@@ -109,21 +121,38 @@ def drive_candidate(
                 max_attempts=drive.identity_max_attempts,
             )
         )
-        outcome = run_pipeline_fn(
-            conn,
-            deps=tester_deps_fn() if tester_deps_fn is not None else drive.deps,
-            approved=approved,
-            campaign=campaign,
-            candidate=candidate,
-            strategy=strategy,
-            artifacts=staged,
-            configs=drive.configs,
-            usage=usage,
-            now_fn=drive.now_fn,
-            retry_policy=drive.retry_policy,
-            tracking=drive.tracking,
-            tick_pin_terminal_dir=drive.tick_pin_terminal_dir,
-        )
+        try:
+            outcome = run_pipeline_fn(
+                conn,
+                deps=tester_deps_fn() if tester_deps_fn is not None else drive.deps,
+                approved=approved,
+                campaign=campaign,
+                candidate=candidate,
+                strategy=strategy,
+                artifacts=staged,
+                configs=drive.configs,
+                usage=usage,
+                now_fn=drive.now_fn,
+                retry_policy=drive.retry_policy,
+                tracking=drive.tracking,
+                tick_pin_terminal_dir=drive.tick_pin_terminal_dir,
+            )
+        except Exception:
+            emit_safely(
+                telemetry_sink,
+                PipelineEvent(
+                    campaign_id=campaign.campaign_id,
+                    candidate_id=candidate.candidate_id,
+                    design_id=drive.design_id,
+                    stage="candidate_pipeline",
+                    attempt=1,
+                    duration_ms=timer.elapsed_ms(),
+                    cost=_known_cost(usage),
+                    outcome=EventOutcome.FAILED,
+                    reason=TelemetryReason.PIPELINE_FAILURE,
+                ),
+            )
+            raise
         try:
             stage_stack.close()
         except Exception:  # noqa: BLE001 - cleanup must not replace durable outcome
@@ -133,4 +162,34 @@ def drive_candidate(
                 outcome.kind.value,
                 exc_info=True,
             )
+    event_outcome, reason = _telemetry_outcome(outcome)
+    emit_safely(
+        telemetry_sink,
+        PipelineEvent(
+            campaign_id=campaign.campaign_id,
+            candidate_id=candidate.candidate_id,
+            design_id=drive.design_id,
+            stage=outcome.stopped_at or "candidate_pipeline",
+            attempt=outcome.attempts,
+            duration_ms=timer.elapsed_ms(),
+            cost=_known_cost(usage),
+            outcome=event_outcome,
+            reason=reason,
+        ),
+    )
     return outcome, strategy
+
+
+def _known_cost(usage: object) -> int | None:
+    cost = getattr(usage, "optimization_passes", None)
+    return cost if isinstance(cost, int) and not isinstance(cost, bool) and cost >= 0 else None
+
+
+def _telemetry_outcome(
+    outcome: PipelineOutcome,
+) -> tuple[EventOutcome, TelemetryReason | None]:
+    if outcome.kind.value == "REJECTED_BY_GATE":
+        return EventOutcome.REFUSED, TelemetryReason.GATE_REFUSED
+    if outcome.kind.value == "INCONCLUSIVE":
+        return EventOutcome.INCONCLUSIVE, TelemetryReason.INSUFFICIENT_EVIDENCE
+    return EventOutcome.COMPLETED, None

@@ -193,6 +193,13 @@ class TestTrueWalkForwardOptimization:
         assert saved.mode == "ANCHORED"
         with pytest.raises(sqlite3.IntegrityError, match="write-once"):
             conn.execute("UPDATE true_walk_forward_results SET verdict='FAIL'")
+        different_result = run_true_walk_forward(
+            windows,
+            select_fn=lambda window: FrozenSelection(
+                {"period": 11}, window.train_from, window.train_to, "e" * 64
+            ),
+            evaluate_fn=lambda window, parameters: ForwardMetrics(3.0, 4),
+        )
         with pytest.raises(sqlite3.IntegrityError, match="pinned"):
             repo.append(
                 campaign_id=1,
@@ -200,7 +207,7 @@ class TestTrueWalkForwardOptimization:
                 config=ProfessionalWalkForwardConfig(
                     WalkForwardMode.ROLLING, 2, 30, 5, 5
                 ),
-                result=result,
+                result=different_result,
                 verdict="PASS",
                 recorded_at_utc="2026-08-14T00:00:01Z",
             )

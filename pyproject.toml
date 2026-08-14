@@ -26,6 +26,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "httpx>=0.27",
+    "pyright==1.1.411",
     "pytest>=8",
     "ruff>=0.8",
 ]
@@ -55,6 +56,13 @@ select = ["E", "F", "I", "UP", "B"]
 # dependency-injection pattern (change `phase-8a-web-api`) -- not the
 # mutable-default-argument bug B008 otherwise guards against.
 "backend/src/rtb/api/routes/*.py" = ["B008"]
+
+[tool.pyright]
+include = ["backend/src/rtb/telemetry"]
+extraPaths = ["backend/src"]
+pythonVersion = "3.14"
+pythonPlatform = "Windows"
+typeCheckingMode = "standard"
 
 [tool.pytest.ini_options]
 testpaths = ["backend/tests"]

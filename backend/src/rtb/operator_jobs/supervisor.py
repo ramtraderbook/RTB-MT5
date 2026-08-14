@@ -10,7 +10,15 @@ from pathlib import Path
 from rtb.operator_jobs.mutex import database_identity
 from rtb.owned_process import OwnedProcess, OwnedProcessLauncher
 from rtb.storage.db import connect
-from rtb.storage.operator_jobs import OperatorJobRepository
+from rtb.storage.operator_jobs import OperatorJob, OperatorJobRepository
+from rtb.telemetry import (
+    DEFAULT_TELEMETRY_SINK,
+    EventOutcome,
+    MonotonicTimer,
+    PipelineEvent,
+    TelemetryReason,
+    emit_safely,
+)
 
 _DRIVE_FLAGS = (
     "--candidate-id",
@@ -28,6 +36,29 @@ _REGISTRY_CHANGED = threading.Condition(_REGISTRY_LOCK)
 _OWNED: dict[tuple[str, str], OwnedProcess] = {}
 _LOCAL_ACTIVE: set[tuple[str, str]] = set()
 _CLOSING_DATABASES: set[str] = set()
+
+
+def _terminal_job_event(job: OperatorJob, duration_ms: int) -> PipelineEvent | None:
+    outcomes = {
+        "succeeded": (EventOutcome.COMPLETED, None),
+        "refused": (EventOutcome.REFUSED, TelemetryReason.JOB_REFUSED),
+        "failed": (EventOutcome.FAILED, TelemetryReason.JOB_FAILED),
+        "lost": (EventOutcome.LOST, TelemetryReason.JOB_LOST),
+    }
+    classified = outcomes.get(job.state)
+    if classified is None:
+        return None
+    outcome, reason = classified
+    return PipelineEvent(
+        campaign_id=job.campaign_public_id,
+        candidate_id=job.candidate_public_id,
+        job_id=job.id,
+        stage=f"operator_job:{job.kind}",
+        attempt=1,
+        duration_ms=duration_ms,
+        outcome=outcome,
+        reason=reason,
+    )
 
 
 def _validate(arguments: tuple[str, ...]) -> None:
@@ -158,6 +189,7 @@ def launch_job(db_path: Path, job_id: str, arguments: tuple[str, ...]) -> None:
         _REGISTRY_CHANGED.notify_all()
 
     def run() -> None:
+        timer = MonotonicTimer()
         conn = None
         repository: OperatorJobRepository | None = None
         owned: OwnedProcess | None = None
@@ -268,6 +300,15 @@ def launch_job(db_path: Path, job_id: str, arguments: tuple[str, ...]) -> None:
                     owned.close()
             finally:
                 if conn is not None:
+                    if repository is not None:
+                        try:
+                            event = _terminal_job_event(
+                                repository.get(job_id), timer.elapsed_ms()
+                            )
+                        except Exception:  # noqa: BLE001 - telemetry cannot affect cleanup
+                            event = None
+                        if event is not None:
+                            emit_safely(DEFAULT_TELEMETRY_SINK, event)
                     conn.close()
 
     try:
