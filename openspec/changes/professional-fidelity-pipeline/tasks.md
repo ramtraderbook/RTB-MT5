@@ -1,0 +1,58 @@
+# Tasks: Professional Fidelity Pipeline
+
+## Review Workload Forecast
+
+Decision needed before apply: No
+Chained PRs recommended: Yes
+Chain strategy: feature-branch-chain
+400-line budget risk: High
+Estimated changed lines: 3,000–5,000
+Delivery strategy: auto-chain; six sequential feature-branch PRs.
+
+### Suggested Work Units
+
+| Unit | Goal/base | Focused tests | Runtime | Rollback |
+|---|---|---|---|---|
+| 1 | Profiles/schema; tracker | `pytest -q backend/tests/test_storage_schema.py backend/tests/test_tester_profile.py` | Scratch v30/v32 migration | Code/repos; retain migrations |
+| 2 | Receipts/gates/manifest; PR1 | `pytest -q backend/tests/test_tester_backtest.py backend/tests/test_optimization_gate.py backend/tests/test_approval_gate.py` | Fake-MT5 approval | Gates; retain evidence |
+| 3 | Causality/WFO; PR2 | `pytest -q backend/tests/test_causality.py backend/tests/test_walkforward_runner.py` | Fake anchored run | Modules; retain rows |
+| 4 | Requests/API/jobs; PR3 | `pytest -q backend/tests/test_research_requests.py backend/tests/test_api_operator_workflow.py` | TestClient staged journey | Services; retain rows |
+| 5 | Professional UI; PR4 | `cd frontend; npm test` | `npx playwright test` fake API | Frontend only |
+| 6 | CI/types/telemetry; PR5 | `pytest -q backend/tests/test_tracking.py; cd frontend; npm run build` | Windows CI; MT5 opt-in | Config/telemetry |
+
+## Phase 1: Profiles and Additive Storage
+
+- [ ] 1.1 RED: test drift, mutation, decisive Model 1, and v30/v32 migration in `test_tester_profile.py`/`test_storage_schema.py`.
+- [ ] 1.2 Create `tester/profile.py`; add migrations 33+ and repositories in `storage/schema.py`, `storage/campaigns.py`, and `storage/`.
+- [ ] 1.3 Bind profiles at campaign creation; project old approvals as `LEGACY`/`INCONCLUSIVE`.
+
+## Phase 2: Receipts, Trials, Promotion, Manifest
+
+- [ ] 2.1 RED: test mutated ticks, effective-config mismatch, missing report attestation, safe typed failure, incomplete/duplicate/non-finite trials, and missing freeze evidence.
+- [ ] 2.2 Update `tester/{backtest,config_gen,tickdata}.py` for Model 4 receipts and pre/consumed/post dataset proof.
+- [ ] 2.3 Persist trials/search cost; strengthen optimization/OOS/approval gates and `campaign/manifest.py` with pinned policy and lineage.
+- [ ] 2.4 Extend `tracking/` and API dossier projections without making tracking authoritative.
+
+## Phase 3: Causality and Walk-Forward
+
+- [ ] 3.1 RED: test future reads, absent warm-up metadata, future-informed selection, anchored windows, and legacy stability exclusion.
+- [ ] 3.2 Create `causality/`; gate OOS before launch and persist typed reject/inconclusive evidence.
+- [ ] 3.3 Add rolling/anchored train-select-freeze-forward in `walkforward/`; relabel old folds `temporal_stability`.
+
+## Phase 4: Natural-Language Workflow
+
+- [ ] 4.1 RED: test ambiguity pause, provider equivalence, staged resume, audit-readonly refusal, duplicate admission, key/subject conflict, attribution, and invalid advance.
+- [ ] 4.2 Create `requests/` contracts/interpreter protocol/repository; preserve instruction hash, assumptions, ambiguities, mode, and checkpoints.
+- [ ] 4.3 Wire `orchestrator/autonomous.py`, jobs, API, and MCP guidance for automatic/staged idempotent progression.
+
+## Phase 5: Frontend and E2E
+
+- [ ] 5.1 RED: test route/form attribution, duplicate clicks, retries, invalid lifecycle, `BLOCKED`, typed errors, keyboard flow, and legacy dossier.
+- [ ] 5.2 Update `frontend/src/api/`, `AuditRunPage.tsx`, and costly actions with attribution, stable idempotency, and busy exclusion.
+- [ ] 5.3 Build workflow shell, summary/timeline, accessible landmarks; add Playwright/axe fake-API journey.
+
+## Phase 6: Reproducible Engineering Gates
+
+- [ ] 6.1 Add hashed Python lock and drift test; configure scoped Pyright in `pyproject.toml` without Ruff formatting.
+- [ ] 6.2 Create `telemetry/` structured secret-safe events and tests for typed refusal context.
+- [ ] 6.3 Add Windows CI for migrations, package install, Ruff, scoped typing, frontend gates, and isolated opt-in MT5.
