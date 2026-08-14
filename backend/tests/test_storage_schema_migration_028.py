@@ -61,7 +61,7 @@ def test_fresh_replay_repairs_every_derived_vulnerable_guard() -> None:
 
     report = audit_non_positive_rowids(conn)
 
-    assert schema.latest_version() == 30
+    assert schema.latest_version() == 31
     assert report.checked == ()
     assert _KNOWN_VULNERABLE <= set(report.immune)
     assert verify_migration_attestation(conn).verdict == "verified"
@@ -96,7 +96,7 @@ def test_v26_upgrade_runs_context_migration_then_guard_repair() -> None:
 
     schema.apply_migrations(conn)
 
-    assert schema.current_version(conn) == 30
+    assert schema.current_version(conn) == 31
     columns = {row[1] for row in conn.execute("PRAGMA table_info(candidate_backtests)")}
     assert {"inputs_json", "evaluation_from_utc", "evaluation_to_utc"} <= columns
     assert audit_non_positive_rowids(conn).checked == ()
@@ -164,7 +164,7 @@ def test_missing_unique_identity_arm_is_derived_and_repaired_before_attestation(
 
     schema.apply_migrations(conn)
 
-    assert schema.current_version(conn) == 30
+    assert schema.current_version(conn) == 31
     assert conn.execute(
         "SELECT COUNT(*) FROM schema_migrations WHERE version = 29"
     ).fetchone()[0] == 1

@@ -10,7 +10,7 @@ context: |
   on-demand audits, audit_readonly terminals only. Phases 1-9 and RTB-Flow
   (Slices 1-5), P3 autonomous orchestration/search-cost observability, complete
   evaluation dossiers, and persisted Monte Carlo fan charts are complete and
-  archived. SQLite is at user_version 30
+  archived. SQLite is at user_version 31
   (`rtb.storage.schema.latest_version()`, measured). Nine gated
   mt5live/real_terminal tests exist; the original eight and the complete
   absent-design autonomous path have been executed against real research
@@ -25,7 +25,7 @@ context: |
 stack:
   language: python
   python: "3.14 (pinned; requires-python '>=3.14,<3.15', ruff py314 — SETTLED, do not widen)"
-  backend: [fastapi, uvicorn, mcp (official Python MCP SDK, in-house server), sqlite (user_version 30), pydantic>=2, PyYAML]
+  backend: [fastapi, uvicorn, mcp (official Python MCP SDK, in-house server), sqlite (user_version 31), pydantic>=2, PyYAML]
   mt5: [MetaTrader5 (official PyPI package)]
   analytics: [pandas, numpy, "mlflow>=3.1", "skfolio>=0.20,<0.21"]
   frontend: "cd frontend && npm test (vitest run) - 347 passed across 34 files on 2026-08-13"

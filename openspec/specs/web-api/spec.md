@@ -30,26 +30,21 @@ single-user local tool, not a silent default.
 
 ### Requirement: Read Endpoints Are Strictly Read-Only
 
-Every read endpoint (list campaigns; campaign detail; candidate detail with
-robustness evidence; list approved packages; list/get audit results) MUST
-perform only SELECT-backed repository calls. The API MUST NOT expose any
-endpoint that mutates a campaign, candidate, approved package, or baseline.
-`BaselineRepository.approve()` MUST NOT be reachable through the API.
+Read endpoints MUST NOT mutate state. Sanctioned mutations SHALL be limited to campaign creation, audit execution, next-start binding, drive-job creation, and confined bundle export; none may edit pins, evidence, frozen rows, or baselines.
 
-#### Scenario: List and detail endpoints return stored data unmodified
+(Previously: workflow mutations beyond campaign creation and audit execution were absent.)
 
-- GIVEN campaigns, candidates, and robustness evidence already persisted by
-  Phases 1-7
-- WHEN the corresponding list/detail endpoints are called
-- THEN each returns the stored data via a `list_*`/`get_*` repository call
-  and no row is inserted, updated, or deleted as a side effect
+#### Scenario: Reads remain mutation-free
+- GIVEN persisted workflow data
+- WHEN a list or detail route is called
+- THEN stored data is returned without mutation
 
-#### Scenario: No mutation route exists for baseline approval
+#### Scenario: Mutation boundary
+- GIVEN the registered routes
+- WHEN inspected
+- THEN no evidence, pin, package-row, or baseline edit exists
 
-- GIVEN the full set of registered routes
-- WHEN the route table is inspected
-- THEN no route maps to `BaselineRepository.approve()` or any other
-  campaign/candidate/package/baseline mutation
+## ADDED Requirements
 
 ### Requirement: Audit-Execution Endpoint Validates Terminal Mode Before Connecting
 
@@ -316,3 +311,12 @@ The API MUST expose a typed candidate-scoped SELECT-only artifact projection. Re
 - GIVEN evidence is absent, malformed, or unsupported
 - WHEN the endpoint is read
 - THEN a typed unavailable result is returned and aggregate evidence remains unaffected
+
+### Requirement: Safety boundaries
+
+Workflow actions MUST preserve loopback and no-trade guarantees, use closed arguments, avoid `rtb.tester` imports, and MUST NOT kill discovered processes.
+
+#### Scenario: Structural scan
+- GIVEN the workflow API
+- WHEN scanned
+- THEN no tester import, arbitrary command, order capability, or process-kill surface exists

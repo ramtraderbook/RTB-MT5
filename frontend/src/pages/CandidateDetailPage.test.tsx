@@ -1,4 +1,5 @@
 import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { CandidateDetailPage } from "./CandidateDetailPage";
@@ -81,5 +82,40 @@ describe("CandidateDetailPage", () => {
     renderPage();
     expect(await screen.findByRole("link", { name: "design/one" })).toHaveAttribute("href", "/designs/design%2Fone");
     expect(screen.getByRole("link", { name: "camp-1" })).toHaveAttribute("href", "/campaigns/camp-1");
+  });
+
+  it("shows the server command and renders a refused drive truthfully", async () => {
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const body = url.endsWith("/reports") ? []
+        : url.endsWith("/monte-carlo-visualization")
+          ? { status: "legacy_absent", artifact: null, reason: "Artifact was not recorded." }
+          : url.includes("/readiness?")
+            ? { candidate_state: "GENERATED", next_stage: "COMPILED", binding_matches: true,
+                ready: true, blockers: [], powershell_command: "python -m rtb.orchestrator --period H1",
+                processes: [] }
+            : init?.method === "POST"
+              ? { job_id: "job-1", kind: "drive", state: "refused", stdout: "",
+                  stderr: "foreign terminal", error: null, result_path: null }
+              : dossier;
+      return new Response(JSON.stringify(body), {
+        status: init?.method === "POST" ? 202 : 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }));
+    const user = userEvent.setup();
+    render(<MemoryRouter initialEntries={["/candidates/cand-5"]}><Routes>
+      <Route path="/candidates/:candidateId" element={<CandidateDetailPage />} />
+    </Routes></MemoryRouter>);
+    await screen.findByRole("heading", { name: "cand-5" });
+
+    await user.click(screen.getByRole("button", { name: "Check readiness" }));
+    expect(await screen.findByText(/python -m rtb.orchestrator/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Drive pipeline" }));
+
+    expect(await screen.findByText(/Job job-1: refused/)).toBeInTheDocument();
+    expect(screen.getByText(/refused this run before completion/)).toBeInTheDocument();
+    expect(screen.getByText("foreign terminal")).toBeInTheDocument();
   });
 });

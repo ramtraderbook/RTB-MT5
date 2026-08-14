@@ -102,8 +102,10 @@ reporting subcommand to `rtb.orchestrator` would put a harmless read
 behind the one entry point that spends the campaign's out-of-sample
 look. The fifth (`rtb.approved`) exists for the SAME reason, and the
 argument transfers verbatim: it reads the database and a generation
-workspace and writes an export bundle, `rtb.api` is a server that may not
-grow a filesystem-writing subcommand, and hanging it off
+workspace and writes an export bundle. `rtb.api` may launch that closed
+composition root as a durable operator job, but it may not implement a
+filesystem-writing subcommand of its own, accept arbitrary arguments, or
+write/install the bundle directly. Hanging export off
 `rtb.orchestrator` would again put a harmless read behind the OOS-
 spending entry point. The frontend is its own separately-run process
 (`cd frontend && npm run dev`) — `rtb.api` serves the JSON API only and
@@ -381,8 +383,9 @@ any of the five below.
 ```
 
 Read "The production path (System A, end to end) — traps" below before
-driving entry point 2 or 3 for real. The short version: kill every `C:\MT5\*`
-terminal first, and the evidence window you give `rtb.mcp` must be
+driving entry point 2 or 3 for real. The short version: close the specific
+research terminal the readiness panel identifies as a blocker; never kill
+every `terminal64.exe` by image name. The evidence window you give `rtb.mcp` must be
 DISJOINT from the bound campaign's out-of-sample period.
 
 ## Package map (`backend/src/rtb/`)
@@ -503,7 +506,8 @@ minting, and the existing candidate driver with persisted-state resume and an
 atomic handoff claim. Report sidecars, snapshots, `GET /reports`, and the index
 carry validated search cost without recomputing attempt breadth. The React UI
 ships complete candidate dossiers and a persisted Monte Carlo fan chart. The
-database is at schema 30 and the last recorded full release evidence on
+database is at schema 31 (additive operator jobs; rollback leaves inert rows and never
+downgrades the database) and the last recorded full release evidence on
 2026-08-13 is 5,538 backend passes / 9 gated deselections plus 347 frontend
 passes; rerun the suites instead of treating those counts as a permanent
 constant.

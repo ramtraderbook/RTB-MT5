@@ -1,0 +1,92 @@
+"""Tester-free loading and canonical comparison of pipeline profiles."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+from rtb.optimization.config import OptimizationAxis, OptimizationConfig
+from rtb.robustness.config import MonteCarloConfig
+from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
+from rtb.serialization import canonical_config_json, canonical_monte_carlo_json
+from rtb.storage.campaigns import CampaignRobustnessConfigRecord
+from rtb.walkforward.config import WalkForwardConfig
+
+
+@dataclass(frozen=True, slots=True)
+class PipelineProfile:
+    walk_forward: WalkForwardConfig
+    sensitivity: SensitivityConfig
+    monte_carlo: MonteCarloConfig
+    optimization: OptimizationConfig
+    smoke: SmokeProfile
+    oos_criterion_name: str
+
+
+@dataclass(frozen=True, slots=True)
+class SmokeProfile:
+    """Tester-free mechanical smoke declaration used for readiness validation."""
+
+    window_days: int
+    min_smoke_trades: int = 1
+
+    def __post_init__(self) -> None:
+        if (
+            isinstance(self.window_days, bool)
+            or not isinstance(self.window_days, int)
+            or self.window_days <= 0
+        ):
+            raise ValueError(f"smoke.window_days must be an int >= 1, got {self.window_days!r}")
+        if (
+            isinstance(self.min_smoke_trades, bool)
+            or not isinstance(self.min_smoke_trades, int)
+            or self.min_smoke_trades < 1
+        ):
+            raise ValueError(
+                f"smoke.min_smoke_trades must be an int >= 1, got {self.min_smoke_trades!r}"
+            )
+
+
+def load_profile(path: Path) -> PipelineProfile:
+    document = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(document, dict):
+        raise ValueError("pipeline profile must be a JSON object")
+    required = {"walk_forward", "sensitivity", "monte_carlo", "optimization", "smoke"}
+    allowed = required | {"oos_criterion"}
+    if missing := required - set(document):
+        raise ValueError(f"pipeline profile is missing required sections: {sorted(missing)!r}")
+    if unknown := set(document) - allowed:
+        raise ValueError(f"pipeline profile has unknown sections: {sorted(unknown)!r}")
+    oos_criterion_name = document.get("oos_criterion", "default")
+    if oos_criterion_name != "default":
+        raise ValueError("pipeline profile oos_criterion must be the closed name 'default'")
+    sensitivity = dict(document["sensitivity"])
+    sensitivity["perturbations"] = tuple(
+        ParameterPerturbation(**item) for item in sensitivity["perturbations"]
+    )
+    optimization = dict(document["optimization"])
+    optimization["axes"] = tuple(OptimizationAxis(**item) for item in optimization["axes"])
+    monte_carlo = dict(document["monte_carlo"])
+    if "methods" in monte_carlo:
+        monte_carlo["methods"] = tuple(monte_carlo["methods"])
+    return PipelineProfile(
+        walk_forward=WalkForwardConfig(**document["walk_forward"]),
+        sensitivity=SensitivityConfig(**sensitivity),
+        monte_carlo=MonteCarloConfig(**monte_carlo),
+        optimization=OptimizationConfig(**optimization),
+        smoke=SmokeProfile(**document["smoke"]),
+        oos_criterion_name=oos_criterion_name,
+    )
+
+
+def profile_matches(profile: PipelineProfile, record: CampaignRobustnessConfigRecord) -> bool:
+    return (
+        canonical_config_json(profile.walk_forward) == record.walk_forward_json
+        and canonical_config_json(profile.sensitivity) == record.sensitivity_json
+        and canonical_monte_carlo_json(profile.monte_carlo) == record.monte_carlo_json
+        and canonical_config_json(profile.optimization) == record.optimization_json
+    )
+
+
+__all__ = ["PipelineProfile", "SmokeProfile", "load_profile", "profile_matches"]

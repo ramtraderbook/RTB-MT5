@@ -1,0 +1,233 @@
+"""Truthful read projections for operator readiness and bounded authoring guidance."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import sys
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+
+from rtb.api.deps import get_conn, get_registry, get_settings
+from rtb.pipeline_config import load_profile, profile_matches
+from rtb.process_inventory import ProcessInventoryError, list_terminal_processes, same_executable
+from rtb.registry.loader import TerminalRegistry
+from rtb.registry.models import Mode
+from rtb.research_binding import ActiveBindingError, load_active_binding
+from rtb.storage.campaigns import (
+    CampaignRepository,
+    CampaignRobustnessConfigRepository,
+    CandidateRepository,
+)
+
+router = APIRouter()
+
+
+def _ps(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+_NEXT_STAGE = {
+    "IDEA": "GENERATED",
+    "GENERATED": "COMPILED",
+    "COMPILED": "SMOKE_TEST_PASSED",
+    "SMOKE_TEST_PASSED": "BACKTESTED",
+    "BACKTESTED": "OPTIMIZED",
+    "OPTIMIZED": "OUT_OF_SAMPLE_PASSED",
+    "OUT_OF_SAMPLE_PASSED": "WALK_FORWARD_PASSED",
+    "WALK_FORWARD_PASSED": "SENSITIVITY_PASSED",
+    "SENSITIVITY_PASSED": "MONTE_CARLO_PASSED",
+    "MONTE_CARLO_PASSED": "APPROVED_FOR_DEMO",
+}
+
+
+@router.get("/candidates/{candidate_id}/readiness")
+def candidate_readiness(
+    candidate_id: str,
+    terminal_id: str | None = Query(default=None),
+    profile: str | None = Query(default=None),
+    conn: sqlite3.Connection = Depends(get_conn),
+    registry: TerminalRegistry = Depends(get_registry),
+    settings: object = Depends(get_settings),
+) -> dict[str, object]:
+    try:
+        candidate = CandidateRepository(conn).get(candidate_id)
+    except KeyError as error:
+        raise HTTPException(
+            status_code=404, detail=f"candidate {candidate_id!r} not found"
+        ) from error
+    campaign_row = conn.execute(
+        "SELECT campaign_id FROM campaigns WHERE id = ?", (candidate.campaign_id,)
+    ).fetchone()
+    assert campaign_row is not None
+    campaign = CampaignRepository(conn).get(str(campaign_row[0]))
+    spec = json.loads(campaign.spec_json)
+    blockers: list[str] = []
+
+    try:
+        binding = load_active_binding(Path(str(settings.research_binding_path)))  # type: ignore[attr-defined]
+        bound_campaign = binding.values.get("campaign_id")
+    except ActiveBindingError as error:
+        bound_campaign = None
+        blockers.append(f"binding is invalid: {error}")
+    if bound_campaign != campaign.campaign_id:
+        blockers.append("this campaign is not the next-start research binding")
+
+    terminals = [item for item in registry if item.mode is Mode.RESEARCH]
+    selected = next((item for item in terminals if item.id == terminal_id), None)
+    if terminal_id and selected is None:
+        blockers.append(f"research terminal {terminal_id!r} is not registered")
+    try:
+        processes = list_terminal_processes()
+    except ProcessInventoryError as error:
+        processes = ()
+        blockers.append(f"terminal process inventory could not be verified: {error}")
+    process_rows: list[dict[str, object]] = []
+    for process in processes:
+        registered = next(
+            (item for item in terminals if same_executable(process.executable_path, item.path)),
+            None,
+        )
+        blocks = selected is not None and same_executable(process.executable_path, selected.path)
+        process_rows.append(
+            {
+                "pid": process.pid,
+                "executable_path": process.executable_path,
+                "command_line": process.command_line,
+                "blocks_selected_terminal": blocks,
+                "registered_terminal_id": registered.id if registered else None,
+                "guard_classification": (
+                    "FOREIGN" if blocks else "REGISTERED_OTHER" if registered else "UNREGISTERED"
+                ),
+            }
+        )
+        if blocks:
+            blockers.append(
+                f"PID {process.pid} would block a drive on {selected.id}; close it yourself"
+            )
+
+    root = Path(str(settings.pipeline_profile_root)).resolve()  # type: ignore[attr-defined]
+    pin = CampaignRobustnessConfigRepository(conn).get(campaign.id)
+    compatible_profiles: list[str] = []
+    for profile_candidate in sorted((root / "config").glob("*.json")):
+        try:
+            loaded_candidate = load_profile(profile_candidate)
+        except Exception:
+            continue
+        if pin is not None and profile_matches(loaded_candidate, pin):
+            compatible_profiles.append(str(profile_candidate.relative_to(root)))
+
+    args: list[str] | None = None
+    if selected is not None and profile:
+        profile_path = (root / profile).resolve()
+        if root not in profile_path.parents or not profile_path.is_file():
+            blockers.append("pipeline profile is missing or outside the repository")
+        else:
+            try:
+                loaded = load_profile(profile_path)
+            except Exception as error:  # malformed operator-owned profile
+                blockers.append(f"pipeline profile is invalid: {error}")
+            else:
+                if pin is None or not profile_matches(loaded, pin):
+                    blockers.append("pipeline profile does not match the campaign's immutable pin")
+                symbol = str(spec.get("symbol") or "")
+                period = str(spec.get("timeframe") or spec.get("period") or "")
+                if not symbol or not period:
+                    blockers.append("campaign spec does not declare symbol and timeframe")
+                args = [
+                    sys.executable,
+                    "-m",
+                    "rtb.orchestrator",
+                    "--candidate-id",
+                    candidate.candidate_id,
+                    "--db",
+                    str(Path(str(settings.db_path)).resolve()),  # type: ignore[attr-defined]
+                    "--registry",
+                    str(Path(str(settings.registry_path)).resolve()),  # type: ignore[attr-defined]
+                    "--terminal-id",
+                    selected.id,
+                    "--config",
+                    str(profile_path),
+                    "--symbol",
+                    symbol,
+                    "--period",
+                    period,
+                    "--tick-pin-terminal-dir",
+                    str(Path(selected.path).resolve().parent),
+                ]
+    return {
+        "candidate_state": candidate.state,
+        "next_stage": _NEXT_STAGE.get(candidate.state),
+        "campaign_id": campaign.campaign_id,
+        "binding_campaign_id": bound_campaign,
+        "binding_matches": bound_campaign == campaign.campaign_id,
+        "terminals": [item.model_dump() for item in terminals],
+        "compatible_profiles": compatible_profiles,
+        "processes": process_rows,
+        "blockers": blockers,
+        "ready": bool(args) and not blockers,
+        "arguments": args,
+        "powershell_command": " ".join(_ps(item) for item in args) if args else None,
+    }
+
+
+_RECIPES = {
+    "rsi2": "RSI(2) mean-reversion entry with an explicit trend filter and exit rule",
+    "moving-average-cross": "fast/slow moving-average crossover with fixed risk-free exits",
+    "donchian": "Donchian breakout with a declared lookback and deterministic exit",
+}
+
+
+@router.get("/campaigns/{campaign_id}/authoring-guidance")
+def authoring_guidance(
+    campaign_id: str,
+    recipe: str | None = Query(default=None),
+    conn: sqlite3.Connection = Depends(get_conn),
+    settings: object = Depends(get_settings),
+) -> dict[str, object]:
+    try:
+        campaign = CampaignRepository(conn).get(campaign_id)
+    except KeyError as error:
+        raise HTTPException(
+            status_code=404, detail=f"campaign {campaign_id!r} not found"
+        ) from error
+    binding_error = None
+    try:
+        binding = load_active_binding(Path(str(settings.research_binding_path)))  # type: ignore[attr-defined]
+        bound = binding.values.get("campaign_id") == campaign.campaign_id
+    except ActiveBindingError as error:
+        bound = False
+        binding_error = str(error)
+    if recipe is not None and recipe not in _RECIPES:
+        raise HTTPException(status_code=422, detail="unsupported bounded recipe")
+    spec = json.loads(campaign.spec_json)
+    brief = None
+    if recipe:
+        symbol = spec.get("symbol")
+        timeframe = spec.get("timeframe", spec.get("period"))
+        if not symbol or not timeframe:
+            raise HTTPException(
+                status_code=422,
+                detail="campaign spec must declare symbol and timeframe before preparing a brief",
+            )
+        brief = (
+            f"Campaign {campaign.campaign_id}; symbol {symbol}; timeframe {timeframe}. "
+            f"Explore {_RECIPES[recipe]}. Call check_prior_attempts before register_attempt; "
+            "keep authorship, semantic verification, compile, smoke, and mint in MCP."
+        )
+    return {
+        "campaign_id": campaign.campaign_id,
+        "binding_matches": bound,
+        "checklist": [
+            {"label": "Next-start binding matches this campaign", "complete": bound},
+            {"label": "Agent MCP session was reopened after binding", "complete": False},
+            {"label": "Candidate readiness confirms a clear research terminal", "complete": False},
+            {"label": "Call check_prior_attempts before registering", "complete": False},
+        ],
+        "recipes": [{"id": key, "summary": value} for key, value in _RECIPES.items()],
+        "brief": brief,
+        "creates_candidate": False,
+        "authors_mql5": False,
+        "binding_error": binding_error,
+    }

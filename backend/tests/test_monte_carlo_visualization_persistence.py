@@ -69,7 +69,7 @@ def test_migration_029_to_030_is_additive_and_legacy_result_remains_valid() -> N
         backtest_id=values[2],
     )
     schema.apply_migrations(conn)
-    assert schema.latest_version() == 30
+    assert schema.latest_version() == 31
     assert hashlib.sha256(dict(schema.MIGRATIONS)[30].encode()).hexdigest() == (
         "adf7fe9177fb8cbbb0b32469ef74394f5ebb98e023ddcba980f815141e788e13"
     )

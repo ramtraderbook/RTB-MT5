@@ -53,14 +53,22 @@ flags to an `audit_readonly` terminal no matter where they came from.
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import ValidationError
 
-from rtb.api.deps import get_settings
+from rtb.api.deps import get_conn, get_settings
 from rtb.api.models import ResearchBindingResponse
-from rtb.research_binding import ActiveBindingError, load_active_binding
+from rtb.research_binding import (
+    ActiveBindingError,
+    CampaignBindingError,
+    binding_for_campaign,
+    load_active_binding,
+    write_binding,
+)
+from rtb.storage.campaigns import CampaignRepository
 
 router = APIRouter()
 
@@ -98,6 +106,39 @@ def read_binding(settings: object = Depends(get_settings)) -> ResearchBindingRes
         raise HTTPException(
             status_code=409, detail=f"{path} holds a value of the wrong type: {error}"
         ) from error
+
+
+@router.post("/campaigns/{campaign_id}/bind")
+def bind_campaign_for_next_start(
+    campaign_id: str,
+    conn: sqlite3.Connection = Depends(get_conn),
+    settings: object = Depends(get_settings),
+) -> dict[str, object]:
+    """Atomically prepare a campaign for the next MCP start only."""
+    try:
+        campaign = CampaignRepository(conn).get(campaign_id)
+    except KeyError as error:
+        raise HTTPException(
+            status_code=404, detail=f"campaign {campaign_id!r} not found"
+        ) from error
+    try:
+        values = binding_for_campaign(
+            campaign_id=campaign.campaign_id,
+            spec_json=campaign.spec_json,
+            train_start_utc=campaign.train_start_utc,
+            train_end_utc=campaign.train_end_utc,
+            oos_start_utc=campaign.oos_start_utc,
+            staging_root=str(settings.staging_root),  # type: ignore[attr-defined]
+        )
+        write_binding(_binding_path(settings), values)
+    except (CampaignBindingError, ActiveBindingError, OSError) as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return {
+        "file_campaign_id": campaign.campaign_id,
+        "binding_path": str(_binding_path(settings)),
+        "ready_for_next_start": True,
+        "open_session_cannot_be_updated": True,
+    }
 
 
 def _as_response(values: dict[str, object]) -> dict[str, object]:

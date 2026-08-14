@@ -741,14 +741,28 @@ def _flatten_routes(routes) -> list:
 #     test_creation_writes_no_oos_row_and_leaves_the_lock_untouched`),
 #     traverses no state-machine edge, and reaches no MT5 terminal.
 #
+#   * `POST /campaigns/{id}/bind` atomically writes only the next-start
+#     binding file; it cannot change an already-open MCP session.
+#   * `POST /candidates/{id}/drive` and `POST /approved-packages/{id}/export`
+#     create closed `operator_jobs` records and launch existing composition
+#     roots. Neither route edits evidence or accepts arbitrary commands.
+#
 # Update this set by adding an entry with that same reasoning spelled
 # out, never by loosening the assertion below.
-_SANCTIONED_MUTATION_ROUTES = frozenset({("/audits/run", "POST"), ("/campaigns", "POST")})
+_SANCTIONED_MUTATION_ROUTES = frozenset(
+    {
+        ("/audits/run", "POST"),
+        ("/campaigns", "POST"),
+        ("/campaigns/{campaign_id}/bind", "POST"),
+        ("/candidates/{candidate_id}/drive", "POST"),
+        ("/approved-packages/{approved_package_id}/export", "POST"),
+    }
+)
 
 # No route in this app may ever expose an in-place-change or removal verb
 # (change `campaign-config-bound-at-creation`). Stated as its own rule
-# rather than folded into the set above, because the two sanctioned POSTs
-# are both "bring a new record into existence" and neither implies that a
+# rather than folded into the set above, because the sanctioned POSTs
+# create records/actions or next-start configuration; none implies that a
 # PUT/PATCH/DELETE could ever be justified: every research record this app
 # serves is write-once or state-machine-governed, so an edit/removal verb
 # has no honest meaning here regardless of which resource it targeted.

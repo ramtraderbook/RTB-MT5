@@ -178,6 +178,7 @@ class TestMigration020Additivity:
             "walk_forward_results",
             "sensitivity_results",
             "approved_packages",
+            "operator_jobs",
             "audit_results",
             "optimization_results",
             "campaign_robustness_configs",

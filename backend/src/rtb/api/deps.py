@@ -179,6 +179,14 @@ class ApiSettings:
     fresh checkout. `GET /reports` answers `[]` for it.
     """
 
+    approved_root: str | Path = field(
+        default_factory=lambda: _REPO_ROOT / "backend" / "var" / "approved"
+    )
+    generation_root: str | Path = field(
+        default_factory=lambda: _REPO_ROOT / "backend" / "var" / "generation"
+    )
+    pipeline_profile_root: str | Path = field(default_factory=lambda: _REPO_ROOT)
+
     def validate_paths(self) -> None:
         """Fail closed at STARTUP when `db_path` or `registry_path` is
         not something this server can actually be backed by (bugfix,

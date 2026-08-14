@@ -10,8 +10,9 @@ MT5, and never launches a terminal.
 
     python -m rtb.approved --candidate-id <id> --db research.db
 
-Add `--dest <dir>` to write somewhere other than `backend/var/approved/`,
-and `--overwrite` to replace an existing bundle instead of refusing it.
+Add `--dest <dir>` to write somewhere other than `backend/var/approved/`.
+An identical existing bundle is verified and reused; `--overwrite` is
+required to replace divergent content.
 """
 
 from __future__ import annotations

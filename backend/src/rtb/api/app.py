@@ -87,6 +87,9 @@ from stock FastAPI behavior; only the log side-effect is added."""
 from __future__ import annotations
 
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
@@ -100,14 +103,17 @@ from rtb.api.deps import ApiSettings
 from rtb.api.errors import TerminalModeRejectedError
 from rtb.api.routes.audits import router as audits_router
 from rtb.api.routes.campaigns import router as campaigns_router
+from rtb.api.routes.jobs import router as jobs_router
 from rtb.api.routes.packages import router as packages_router
 from rtb.api.routes.reports import router as reports_router
 from rtb.api.routes.research import router as research_router
+from rtb.api.routes.workflow import router as workflow_router
 from rtb.audit.errors import ApprovedPackageNotFoundError
 from rtb.mt5client.account import AccountInfoUnavailableError
 from rtb.mt5client.connection import TerminalConnectFailedError, TerminalNotInstalledError
 from rtb.mt5client.history import HistoryUnavailableError
 from rtb.mt5client.market import MarketDataUnavailableError
+from rtb.operator_jobs.supervisor import reconcile_running_jobs
 from rtb.serialization import sanitize_non_finite
 from rtb.storage.errors import InvalidCampaignWindowError, MissingLimitsError
 
@@ -207,7 +213,16 @@ async def _logging_validation_exception_handler(
 def create_app(settings: ApiSettings) -> FastAPI:
     """Build the `rtb.api` FastAPI app. `settings` is stored on
     `app.state` and resolved per-request by `rtb.api.deps`."""
-    app = FastAPI(title="RTB-MT5 API")
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        # `create_app` is also used by path-validation tests with a missing
+        # database. The real entrypoint validates before serving; this guard
+        # keeps factory construction non-creating and fail-closed.
+        if Path(settings.db_path).is_file():
+            reconcile_running_jobs(Path(settings.db_path))
+        yield
+
+    app = FastAPI(title="RTB-MT5 API", lifespan=lifespan)
     app.state.settings = settings
     app.add_middleware(
         TrustedHostMiddleware,
@@ -220,6 +235,8 @@ def create_app(settings: ApiSettings) -> FastAPI:
     app.include_router(audits_router)
     app.include_router(reports_router)
     app.include_router(research_router)
+    app.include_router(jobs_router)
+    app.include_router(workflow_router)
 
     app.add_exception_handler(ApprovedPackageNotFoundError, _json_error_handler(404))
     app.add_exception_handler(TerminalModeRejectedError, _json_error_handler(403))

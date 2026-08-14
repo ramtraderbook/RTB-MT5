@@ -219,9 +219,9 @@ def export_approved_package(
     malformed, or when the workspace `.mq5` no longer hashes to the
     `source_sha256` the compile receipt froze.
 
-    `overwrite=False` refuses an existing destination rather than merging
-    into it: a bundle half from one export and half from another is worse
-    than no bundle. `overwrite=True` assembles the replacement in a
+    `overwrite=False` reuses only an existing bundle whose complete file
+    set and bytes verify against the frozen inputs; divergent content is
+    refused rather than merged. `overwrite=True` assembles the replacement in a
     staging directory and swaps it in, so the existing bundle survives
     until the new one is complete.
     """
@@ -339,9 +339,19 @@ def export_approved_package(
         )
     destination = _contained(root, candidate_id, what="candidate_id")
     if destination.exists() and not overwrite:
-        raise ApprovedExportError(
-            f"{str(destination)!r} already exists; pass overwrite=True to replace it "
-            "rather than merge into it"
+        return _reuse_existing_bundle(
+            destination=destination,
+            candidate_id=candidate_id,
+            campaign_public_id=campaign_public_id,
+            design_id=design_id,
+            strategy_id=strategy_id,
+            approved_params=approved_params,
+            source_sha256=source_sha256,
+            frozen_code_sha256=str(frozen_code_sha256),
+            manifest=manifest,
+            mq5_path=mq5_path,
+            ex5_path=ex5_path,
+            kernel_files=kernel_files,
         )
 
     # ---- every refusal above fired before this line; now write ----
@@ -456,6 +466,106 @@ def export_approved_package(
         approved_params=approved_params,
         source_sha256=source_sha256,
         frozen_code_sha256=str(frozen_code_sha256),
+        exported_ex5_sha256=exported_ex5_sha256,
+        binary_matches_frozen=exported_ex5_sha256 == frozen_code_sha256,
+    )
+
+
+def _reuse_existing_bundle(
+    *,
+    destination: Path,
+    candidate_id: str,
+    campaign_public_id: str,
+    design_id: str,
+    strategy_id: str,
+    approved_params: dict[str, object],
+    source_sha256: str,
+    frozen_code_sha256: str,
+    manifest: dict[str, object],
+    mq5_path: Path,
+    ex5_path: Path,
+    kernel_files: list[Path],
+) -> ExportOutcome:
+    """Return a byte-verified prior export, or refuse divergent content unchanged."""
+    expected_files = {
+        str(_EXPERTS_RELDIR / mq5_path.name),
+        str(_EXPERTS_RELDIR / ex5_path.name),
+        *(str(_KERNEL_RELDIR / item.name) for item in kernel_files),
+        "params.json",
+        "MANIFEST.json",
+        "README.md",
+    }
+    try:
+        actual_files = {
+            str(path.relative_to(destination))
+            for path in destination.rglob("*")
+            if path.is_file()
+        }
+        exported_ex5_sha256 = _sha256_file(destination / _EXPERTS_RELDIR / ex5_path.name)
+        actual_manifest = _require_object(
+            _load_json(destination / "MANIFEST.json", what="existing bundle manifest"),
+            what="existing bundle manifest",
+        )
+        exported_at = actual_manifest.get("exported_at_utc")
+        expected_manifest = _bundle_manifest(
+            now=datetime.now(UTC),
+            candidate_id=candidate_id,
+            campaign_public_id=campaign_public_id,
+            design_id=design_id,
+            strategy_id=strategy_id,
+            approved_params=approved_params,
+            source_sha256=source_sha256,
+            frozen_code_sha256=frozen_code_sha256,
+            exported_ex5_sha256=exported_ex5_sha256,
+            manifest=manifest,
+        )
+        expected_manifest["exported_at_utc"] = exported_at
+        expected_readme = _render_readme(
+            candidate_id=candidate_id,
+            campaign_public_id=campaign_public_id,
+            strategy_id=strategy_id,
+            manifest=manifest,
+            approved_params=approved_params,
+            source_sha256=source_sha256,
+            frozen_code_sha256=frozen_code_sha256,
+            exported_ex5_sha256=exported_ex5_sha256,
+            mq5_name=mq5_path.name,
+            ex5_name=ex5_path.name,
+        )
+        identical = (
+            actual_files == expected_files
+            and _sha256_file(destination / _EXPERTS_RELDIR / mq5_path.name)
+            == source_sha256
+            and _sha256_file(destination / _EXPERTS_RELDIR / ex5_path.name)
+            == _sha256_file(ex5_path)
+            and all(
+                _sha256_file(destination / _KERNEL_RELDIR / item.name)
+                == _sha256_file(item)
+                for item in kernel_files
+            )
+            and _load_json(destination / "params.json", what="existing bundle params")
+            == approved_params
+            and isinstance(exported_at, str)
+            and actual_manifest == expected_manifest
+            and (destination / "README.md").read_text("utf-8") == expected_readme
+        )
+    except (ApprovedExportError, OSError, UnicodeDecodeError):
+        identical = False
+        exported_ex5_sha256 = ""
+    if not identical:
+        raise ApprovedExportError(
+            f"{str(destination)!r} already exists with divergent or unverifiable content; "
+            "refusing to overwrite it"
+        )
+    return ExportOutcome(
+        candidate_id=candidate_id,
+        campaign_id=campaign_public_id,
+        strategy_id=strategy_id,
+        destination=destination,
+        files=tuple(sorted(expected_files)),
+        approved_params=approved_params,
+        source_sha256=source_sha256,
+        frozen_code_sha256=frozen_code_sha256,
         exported_ex5_sha256=exported_ex5_sha256,
         binary_matches_frozen=exported_ex5_sha256 == frozen_code_sha256,
     )

@@ -127,6 +127,16 @@ describe("campaigns API", () => {
     });
   });
 
+  it("preserves backend-authored numeric literals in the immutable robustness pin", async () => {
+    mockFetch(201, campaignResponse());
+    const request = createRequest();
+    const raw = '{"monte_carlo":{"per_trade_cost":0.0}}';
+    await createCampaign(request, raw);
+    const init = vi.mocked(globalThis.fetch).mock.calls[0][1] as RequestInit;
+    expect(init.body).toContain('"per_trade_cost":0.0');
+    expect(JSON.parse(String(init.body)).robustness_config.monte_carlo.per_trade_cost).toBe(0);
+  });
+
   // The endpoint answers 201, not 200 -- `apiFetch` treats every non-error
   // status through the same success branch, so this pins that a 201 is not
   // accidentally routed anywhere else.

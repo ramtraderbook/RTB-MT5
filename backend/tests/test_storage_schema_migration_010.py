@@ -184,6 +184,7 @@ class TestMigration010Additivity:
             "walk_forward_results",
             "sensitivity_results",
             "approved_packages",
+            "operator_jobs",
             "audit_results",
             "optimization_results",
             # change `fix/phase-5-jd-r1` (Residual A closure, migration

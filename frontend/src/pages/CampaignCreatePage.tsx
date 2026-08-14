@@ -5,6 +5,7 @@ import type { ApiResult } from "../api/client";
 import type { CampaignResponse } from "../api/types";
 import { ErrorMessage } from "../components/ErrorMessage";
 import { KeyValueTable } from "../components/KeyValueTable";
+import { CampaignGuidedConfig } from "../components/CampaignGuidedConfig";
 
 /** Campaign-creation form: submits `campaign_id`, the six window bounds,
  * and the three object-valued fields (`spec`, `limits`,
@@ -63,6 +64,7 @@ export function CampaignCreatePage() {
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<ApiResult<CampaignResponse> | null>(null);
   const [clientValidationError, setClientValidationError] = useState<string | null>(null);
+  const [pinConfirmed, setPinConfirmed] = useState(false);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -79,6 +81,12 @@ export function CampaignCreatePage() {
       !oosEnd
     ) {
       setClientValidationError("Campaign ID and all six window bounds are required.");
+      return;
+    }
+    if (!pinConfirmed) {
+      setClientValidationError(
+        "Confirm the immutable campaign preview before creating the campaign.",
+      );
       return;
     }
 
@@ -120,7 +128,7 @@ export function CampaignCreatePage() {
       oos_start_utc: oosStart,
       oos_end_utc: oosEnd,
       robustness_config: parsedFields.robustness_config as Record<string, unknown>,
-    });
+    }, robustnessConfig);
     setSubmitting(false);
     setResult(response);
   }
@@ -138,6 +146,7 @@ export function CampaignCreatePage() {
           Campaign ID
           <input value={campaignId} onChange={(event) => setCampaignId(event.target.value)} />
         </label>
+        <CampaignGuidedConfig onLimits={setLimits} onRobustness={setRobustnessConfig} />
         {/* OUTSIDE the label, deliberately. A `<small>` nested inside it
             becomes part of the field's accessible name, so the control
             stops answering to "Campaign ID" — for a screen reader and,
@@ -150,30 +159,31 @@ export function CampaignCreatePage() {
         </small>
         <label>
           Train start (UTC)
-          <input value={trainStart} onChange={(event) => setTrainStart(event.target.value)} />
+          <input type="date" value={trainStart} onChange={(event) => setTrainStart(event.target.value)} />
         </label>
         <label>
           Train end (UTC)
-          <input value={trainEnd} onChange={(event) => setTrainEnd(event.target.value)} />
+          <input type="date" value={trainEnd} onChange={(event) => setTrainEnd(event.target.value)} />
         </label>
         <label>
           Validation start (UTC)
           <input
+            type="date"
             value={validationStart}
             onChange={(event) => setValidationStart(event.target.value)}
           />
         </label>
         <label>
           Validation end (UTC)
-          <input value={validationEnd} onChange={(event) => setValidationEnd(event.target.value)} />
+          <input type="date" value={validationEnd} onChange={(event) => setValidationEnd(event.target.value)} />
         </label>
         <label>
           OOS start (UTC)
-          <input value={oosStart} onChange={(event) => setOosStart(event.target.value)} />
+          <input type="date" value={oosStart} onChange={(event) => setOosStart(event.target.value)} />
         </label>
         <label>
           OOS end (UTC)
-          <input value={oosEnd} onChange={(event) => setOosEnd(event.target.value)} />
+          <input type="date" value={oosEnd} onChange={(event) => setOosEnd(event.target.value)} />
         </label>
         <label>
           Spec (JSON)
@@ -183,28 +193,45 @@ export function CampaignCreatePage() {
             placeholder="{}"
           />
         </label>
-        <label>
-          Limits (JSON)
-          <textarea
-            value={limits}
-            onChange={(event) => setLimits(event.target.value)}
-            placeholder="All six campaign limits, each a positive number."
-          />
-        </label>
-        {/* No starting skeleton is offered on purpose: any template shipped
-            here would be a client-side copy of engine-owned key sets and
-            defaults, and would drift the moment an engine gains a field.
-            The shape is the orchestrator's own `--config` file minus its
-            `smoke` and `oos_criterion` sections, which are per-drive inputs
-            this endpoint would throw away. */}
-        <label>
-          Robustness config (JSON)
-          <textarea
-            value={robustnessConfig}
-            onChange={(event) => setRobustnessConfig(event.target.value)}
-            placeholder='All four sections required: {"walk_forward": {...}, "sensitivity": {...}, "monte_carlo": {...}, "optimization": {...}}. Omit a key to take its engine default — sending null is not the same thing.'
-          />
-        </label>
+        <details>
+          <summary>Advanced raw pin JSON</summary>
+          <p>The guided controls above are the normal path. Use this only to inspect or
+            recover a schema response; the server remains the sole validator.</p>
+          <label>
+            Limits (JSON)
+            <textarea
+              value={limits}
+              onChange={(event) => setLimits(event.target.value)}
+              placeholder="All six campaign limits, each a positive number."
+            />
+          </label>
+          {/* No starting skeleton is offered on purpose: any template shipped
+              here would be a client-side copy of engine-owned key sets and
+              defaults, and would drift the moment an engine gains a field.
+              The shape is the orchestrator's own `--config` file minus its
+              `smoke` and `oos_criterion` sections, which are per-drive inputs
+              this endpoint would throw away. */}
+          <label>
+            Robustness config (JSON)
+            <textarea
+              value={robustnessConfig}
+              onChange={(event) => setRobustnessConfig(event.target.value)}
+              placeholder='All four sections required: {"walk_forward": {...}, "sensitivity": {...}, "monte_carlo": {...}, "optimization": {...}}. Omit a key to take its engine default — sending null is not the same thing.'
+            />
+          </label>
+        </details>
+        <section>
+          <h3>Immutable preview</h3>
+          <p>OOS is reserved history, never future data. These limits, axes, perturbations, and
+            windows are fixed forever; replace a badly pinned campaign instead of editing it.</p>
+          <pre>{JSON.stringify({ trainStart, trainEnd, validationStart, validationEnd,
+            oosStart, oosEnd, limits, robustnessConfig }, null, 2)}</pre>
+          <label>
+            <input type="checkbox" checked={pinConfirmed}
+              onChange={(event) => setPinConfirmed(event.target.checked)} />
+            I confirm this write-once campaign pin
+          </label>
+        </section>
         <button type="submit" disabled={submitting}>
           Create campaign
         </button>
@@ -220,6 +247,18 @@ export function CampaignCreatePage() {
               {result.data.campaign_id}
             </Link>
           </p>
+          {result.data.activated === true ? (
+            <p role="status">
+              This campaign is prepared for the next MCP start. Reopen the agent session before
+              working: an MCP session that is already open remains bound to its previous campaign.
+            </p>
+          ) : (
+            <p role="status">
+              The campaign was created, but its research binding was not activated. Use “Work on
+              this campaign” from its detail page, then reopen the agent session. The current MCP
+              session has not changed.
+            </p>
+          )}
           <KeyValueTable data={result.data} />
         </section>
       )}

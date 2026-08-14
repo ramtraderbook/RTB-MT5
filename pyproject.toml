@@ -12,7 +12,7 @@ license = { text = "MIT" }
 dependencies = [
     "MetaTrader5>=5.0.5735",
     "fastapi>=0.115",
-    "mcp>=1.28.1",
+    "mcp>=1.28.1,<2",  # 2.x removed the low-level Server decorator API used here
     "mlflow>=3.1",
     "numpy>=2.3",
     "pandas>=2.3",

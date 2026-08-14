@@ -188,6 +188,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from rtb.process_inventory import canonical_executable
 from rtb.tester.errors import (
     ForeignTerminalRunningError,
     GuardRefusal,
@@ -919,11 +920,7 @@ def _casefold_normalized_path(path: str) -> str:
     nonexistent path degrades to a lexical normalization anyway, but an
     explicit fallback keeps the intent documented rather than relying
     on that implementation detail."""
-    if os.path.exists(path):
-        normalized = os.path.realpath(path)
-    else:
-        normalized = os.path.normpath(path)
-    return normalized.replace("\\", "/").casefold()
+    return canonical_executable(path)
 
 
 def _register_spawned_pid(exe_path: str, pid: int) -> None:
@@ -1364,9 +1361,7 @@ def launch(
                 image_name=image_name,
             )
 
-        job_dir = (
-            Path(cwd) if cwd is not None else Path(jobs_root) / str(uuid.uuid4())
-        ).absolute()
+        job_dir = (Path(cwd) if cwd is not None else Path(jobs_root) / str(uuid.uuid4())).absolute()
         job_dir.mkdir(parents=True, exist_ok=True)
 
         command = [real_executable, *args]

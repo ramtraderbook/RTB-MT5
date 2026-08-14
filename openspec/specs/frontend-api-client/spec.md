@@ -11,17 +11,19 @@ taxonomy to typed results/errors, with a mockable fetch boundary for tests.
 
 ### Requirement: Typed response interfaces
 
-The system MUST define hand-written TypeScript interfaces matching the API
-responses and requests used by the shell, including campaign, candidate,
-dossier, attempt, comparison, report, Monte Carlo visualization, approved
-package, and audit contracts.
+The system MUST type campaign schema and activation, readiness and binding, drive jobs, export, authoring guidance, and existing responses. Names, enums, and nullable-versus-optional semantics MUST match backend contracts; absent optional creation values MUST be omitted.
 
-#### Scenario: Interface field parity
+(Previously: workflow contracts were not included.)
 
-- GIVEN a pydantic response model consumed by the shell
-- WHEN the corresponding TS interface is authored
-- THEN its field names and optionality (nullable vs required) match the
-  pydantic model exactly
+#### Scenario: Contract parity
+- GIVEN a workflow model with an absent optional field
+- WHEN serialized and parsed
+- THEN its typed values match and the absent key is not emitted as `null`
+
+#### Scenario: Invalid lifecycle value
+- GIVEN a response contains an unsupported job state
+- WHEN parsed
+- THEN validation fails closed without producing a typed workflow result
 
 ### Requirement: Dev-proxy-only network path
 

@@ -1,4 +1,5 @@
 import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { CampaignDetailPage } from "./CampaignDetailPage";
@@ -42,5 +43,43 @@ describe("CampaignDetailPage", () => {
     expect(measuredRow).toHaveTextContent("120 account currency");
     expect(unavailableRow).toHaveTextContent("No OOS drawdown was measured.");
     expect(unavailableRow).not.toHaveTextContent("120 account currency");
+  });
+
+  it("states next-start binding and creates only a copyable MCP brief", async () => {
+    const comparison = { campaign_id: "camp-1", rows: [] };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const body = url.endsWith("/comparison") ? comparison
+        : url.endsWith("/reports") ? []
+          : url.includes("authoring-guidance?recipe=rsi2")
+            ? { binding_matches: true, checklist: [], recipes: [{ id: "rsi2", summary: "RSI2" }],
+                brief: "Use MCP and check_prior_attempts." }
+            : url.endsWith("/authoring-guidance")
+              ? { binding_matches: true, checklist: [
+                  { label: "Agent MCP session was reopened after binding", complete: false },
+                ], recipes: [{ id: "rsi2", summary: "RSI2" }], brief: null }
+              : init?.method === "POST"
+                ? { file_campaign_id: "camp-1", ready_for_next_start: true,
+                    open_session_cannot_be_updated: true }
+                : campaignResponse({ campaign_id: "camp-1" });
+      return new Response(JSON.stringify(body), {
+        status: 200, headers: { "Content-Type": "application/json" },
+      });
+    }));
+    const user = userEvent.setup();
+    render(<MemoryRouter initialEntries={["/campaigns/camp-1"]}><Routes>
+      <Route path="/campaigns/:campaignId" element={<CampaignDetailPage />} />
+    </Routes></MemoryRouter>);
+    await screen.findByRole("heading", { name: "camp-1" });
+
+    await user.click(screen.getByRole("button", { name: "Work on this campaign" }));
+    expect(await screen.findByRole("status")).toHaveTextContent("next MCP start");
+    expect(screen.getByRole("status")).toHaveTextContent("open session cannot be updated");
+    await user.click(screen.getByRole("button", { name: "Load checklist" }));
+    await user.selectOptions(screen.getByLabelText("Bounded recipe"), "rsi2");
+    await user.click(screen.getByRole("button", { name: "Prepare MCP brief" }));
+
+    expect(await screen.findByText(/Use MCP and check_prior_attempts/)).toBeInTheDocument();
+    expect(screen.getByText(/creates no candidate and authors no MQL5/)).toBeInTheDocument();
   });
 });

@@ -135,6 +135,7 @@ class TestLedgerAdditivity:
         }
         assert tables == {
             "approved_packages",
+            "operator_jobs",
             "audit_results",
             "backtests",
             "baselines",

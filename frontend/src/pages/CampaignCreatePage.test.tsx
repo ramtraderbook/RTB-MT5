@@ -3,8 +3,21 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 import { CampaignCreatePage } from "./CampaignCreatePage";
-import { mockFetch } from "../test/mockFetch";
+import { mockFetchByPath } from "../test/mockFetch";
 import { campaignResponse } from "../test/fixtures";
+
+
+function mockCampaignFetch(status: number, body: unknown): void {
+  mockFetchByPath({
+    "/campaigns/creation-schema": { status: 200, body: { schema_version: 1, fields: [] } },
+    "/campaigns": { status, body },
+  });
+}
+
+function campaignPostCalls(): unknown[][] {
+  return (globalThis.fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls
+    .filter((call) => (call[1] as RequestInit | undefined)?.method === "POST");
+}
 
 function renderPage() {
   return render(
@@ -65,41 +78,42 @@ async function fillForm(user: ReturnType<typeof userEvent.setup>) {
   // part. Asserting the SUBMITTED id below therefore asserts the prefix
   // reached the request, which is the whole point of prefilling.
   await user.type(screen.getByLabelText("Campaign ID"), "camp-1");
-  await user.type(screen.getByLabelText("Train start (UTC)"), "2026-01-01T00:00:00Z");
-  await user.type(screen.getByLabelText("Train end (UTC)"), "2026-02-01T00:00:00Z");
-  await user.type(screen.getByLabelText("Validation start (UTC)"), "2026-02-01T00:00:00Z");
-  await user.type(screen.getByLabelText("Validation end (UTC)"), "2026-03-01T00:00:00Z");
-  await user.type(screen.getByLabelText("OOS start (UTC)"), "2026-03-01T00:00:00Z");
-  await user.type(screen.getByLabelText("OOS end (UTC)"), "2026-04-01T00:00:00Z");
+  await user.type(screen.getByLabelText("Train start (UTC)"), "2026-01-01");
+  await user.type(screen.getByLabelText("Train end (UTC)"), "2026-02-01");
+  await user.type(screen.getByLabelText("Validation start (UTC)"), "2026-02-01");
+  await user.type(screen.getByLabelText("Validation end (UTC)"), "2026-03-01");
+  await user.type(screen.getByLabelText("OOS start (UTC)"), "2026-03-01");
+  await user.type(screen.getByLabelText("OOS end (UTC)"), "2026-04-01");
   await pasteInto(user, "Limits (JSON)", LIMITS_JSON);
   await pasteInto(user, "Robustness config (JSON)", ROBUSTNESS_JSON);
+  await user.click(screen.getByLabelText("I confirm this write-once campaign pin"));
 }
 
 function submittedBody(): Record<string, unknown> {
-  const call = (globalThis.fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls[0];
+  const call = campaignPostCalls()[0];
   const init = call[1] as RequestInit;
   return JSON.parse(init.body as string);
 }
 
 describe("CampaignCreatePage", () => {
   it("submits the parsed request body to the creation endpoint", async () => {
-    mockFetch(201, campaignResponse());
+    mockCampaignFetch(201, campaignResponse());
     const user = userEvent.setup();
     renderPage();
     await fillForm(user);
     await user.click(screen.getByRole("button", { name: "Create campaign" }));
 
-    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+    expect(campaignPostCalls()).toHaveLength(1);
     expect(submittedBody()).toEqual({
       campaign_id: `${todayPrefix()}camp-1`,
       spec: {},
       limits: JSON.parse(LIMITS_JSON),
-      train_start_utc: "2026-01-01T00:00:00Z",
-      train_end_utc: "2026-02-01T00:00:00Z",
-      validation_start_utc: "2026-02-01T00:00:00Z",
-      validation_end_utc: "2026-03-01T00:00:00Z",
-      oos_start_utc: "2026-03-01T00:00:00Z",
-      oos_end_utc: "2026-04-01T00:00:00Z",
+      train_start_utc: "2026-01-01",
+      train_end_utc: "2026-02-01",
+      validation_start_utc: "2026-02-01",
+      validation_end_utc: "2026-03-01",
+      oos_start_utc: "2026-03-01",
+      oos_end_utc: "2026-04-01",
       robustness_config: JSON.parse(ROBUSTNESS_JSON),
     });
   });
@@ -109,7 +123,7 @@ describe("CampaignCreatePage", () => {
    * caller backdate a write-once record. The form must therefore never
    * send the field at all — not even an empty or "helpful" value. */
   it("never sends created_at_utc", async () => {
-    mockFetch(201, campaignResponse());
+    mockCampaignFetch(201, campaignResponse());
     const user = userEvent.setup();
     renderPage();
     await fillForm(user);
@@ -119,7 +133,7 @@ describe("CampaignCreatePage", () => {
   });
 
   it("links to the created campaign's detail page", async () => {
-    mockFetch(201, campaignResponse({ campaign_id: "camp-7" }));
+    mockCampaignFetch(201, campaignResponse({ campaign_id: "camp-7" }));
     const user = userEvent.setup();
     renderPage();
     await fillForm(user);
@@ -131,8 +145,30 @@ describe("CampaignCreatePage", () => {
     );
   });
 
+  it("explains that activation applies only after reopening the MCP session", async () => {
+    mockCampaignFetch(201, campaignResponse({ activated: true }));
+    const user = userEvent.setup();
+    renderPage();
+    await fillForm(user);
+    await user.click(screen.getByRole("button", { name: "Create campaign" }));
+
+    expect(await screen.findByRole("status")).toHaveTextContent("next MCP start");
+    expect(screen.getByRole("status")).toHaveTextContent("already open remains bound");
+  });
+
+  it("keeps successful creation distinct from failed binding activation", async () => {
+    mockCampaignFetch(201, campaignResponse({ activated: false }));
+    const user = userEvent.setup();
+    renderPage();
+    await fillForm(user);
+    await user.click(screen.getByRole("button", { name: "Create campaign" }));
+
+    expect(await screen.findByRole("status")).toHaveTextContent("was created");
+    expect(screen.getByRole("status")).toHaveTextContent("was not activated");
+  });
+
   it("refuses to submit when a required window bound is missing", async () => {
-    mockFetch(201, campaignResponse());
+    mockCampaignFetch(201, campaignResponse());
     const user = userEvent.setup();
     renderPage();
     await fillForm(user);
@@ -142,11 +178,11 @@ describe("CampaignCreatePage", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(
       "Campaign ID and all six window bounds are required.",
     );
-    expect(globalThis.fetch).not.toHaveBeenCalled();
+    expect(campaignPostCalls()).toHaveLength(0);
   });
 
   it("reports which JSON field failed to parse, and sends nothing", async () => {
-    mockFetch(201, campaignResponse());
+    mockCampaignFetch(201, campaignResponse());
     const user = userEvent.setup();
     renderPage();
     await fillForm(user);
@@ -154,7 +190,7 @@ describe("CampaignCreatePage", () => {
     await user.click(screen.getByRole("button", { name: "Create campaign" }));
 
     expect(screen.getByRole("alert")).toHaveTextContent("Robustness config is not valid JSON.");
-    expect(globalThis.fetch).not.toHaveBeenCalled();
+    expect(campaignPostCalls()).toHaveLength(0);
   });
 
   // `JSON.parse` accepts both of these, so a parse-only check would send a
@@ -164,7 +200,7 @@ describe("CampaignCreatePage", () => {
     ["a bare number", "5"],
     ["an array", "[]"],
   ])("refuses %s in a JSON object field", async (_label, raw) => {
-    mockFetch(201, campaignResponse());
+    mockCampaignFetch(201, campaignResponse());
     const user = userEvent.setup();
     renderPage();
     await fillForm(user);
@@ -172,11 +208,11 @@ describe("CampaignCreatePage", () => {
     await user.click(screen.getByRole("button", { name: "Create campaign" }));
 
     expect(screen.getByRole("alert")).toHaveTextContent("Limits must be a JSON object.");
-    expect(globalThis.fetch).not.toHaveBeenCalled();
+    expect(campaignPostCalls()).toHaveLength(0);
   });
 
   it("surfaces a duplicate campaign_id with the server's own detail", async () => {
-    mockFetch(409, { detail: "campaign_id already exists" });
+    mockCampaignFetch(409, { detail: "campaign_id already exists" });
     const user = userEvent.setup();
     renderPage();
     await fillForm(user);
@@ -186,7 +222,7 @@ describe("CampaignCreatePage", () => {
   });
 
   it("renders server-side validation errors per field", async () => {
-    mockFetch(422, {
+    mockCampaignFetch(422, {
       detail: [
         { loc: ["body", "limits"], msg: "campaign limits missing required keys", type: "value_error" },
       ],
@@ -202,14 +238,14 @@ describe("CampaignCreatePage", () => {
   });
 
   it("clears a previous error when a new submission starts", async () => {
-    mockFetch(409, { detail: "campaign_id already exists" });
+    mockCampaignFetch(409, { detail: "campaign_id already exists" });
     const user = userEvent.setup();
     renderPage();
     await fillForm(user);
     await user.click(screen.getByRole("button", { name: "Create campaign" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("campaign_id already exists");
 
-    mockFetch(201, campaignResponse({ campaign_id: "camp-2" }));
+    mockCampaignFetch(201, campaignResponse({ campaign_id: "camp-2" }));
     await user.click(screen.getByRole("button", { name: "Create campaign" }));
 
     expect(await screen.findByRole("link", { name: "camp-2" })).toBeInTheDocument();

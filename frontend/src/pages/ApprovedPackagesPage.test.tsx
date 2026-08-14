@@ -1,4 +1,5 @@
 import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 import { ApprovedPackagesPage } from "./ApprovedPackagesPage";
@@ -43,6 +44,28 @@ describe("ApprovedPackagesPage", () => {
     mockFetch(500, { detail: "internal", error: "Exception" });
     renderPage();
     expect(await screen.findByRole("alert")).toHaveTextContent("Backend error");
+  });
+
+  it("shows the verified copyable path without claiming installation", async () => {
+    mockFetchByPath({
+      "/api/approved-packages": {
+        status: 200, body: [approvedPackageResponse({ id: 3, candidate_id: 9 })],
+      },
+      "/api/reports": { status: 200, body: [] },
+      "/api/approved-packages/3/export": {
+        status: 202,
+        body: { job_id: "export-1", kind: "export", state: "succeeded", stdout: "",
+          stderr: "", error: null, result_path: "C:/approved/cand-9" },
+      },
+    });
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByText("Package #3 (candidate 9)");
+
+    await user.click(screen.getByRole("button", { name: "Prepare folder for terminal" }));
+
+    expect(await screen.findByText(/Copyable bundle: C:\/approved\/cand-9/)).toBeInTheDocument();
+    expect(screen.getByText(/did not install or run/)).toBeInTheDocument();
   });
 });
 

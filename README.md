@@ -41,8 +41,8 @@ semantics, and troubleshooting, follow the [operator guide](docs/GUIA_DE_USO.md)
 - React evaluation dossiers with lifecycle, lineage, attempts, reports,
   search-cost/Deflated-Sharpe evidence, comparisons, and persisted Monte Carlo
   fan charts.
-- SQLite schema version 30 with attested, forward-only migrations and immutable
-  Monte Carlo visualization artifacts.
+- SQLite schema version 31 with attested, forward-only migrations, immutable
+  Monte Carlo visualization artifacts, and additive durable operator jobs.
 - Nine gated real-terminal tests, excluded from the default suite; the full
   autonomous path has been exercised against a real research terminal and
   accepts either honest business verdict, not profitability as a prerequisite.

@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -189,9 +190,13 @@ def _launch(kind: str) -> subprocess.Popen[bytes]:
     if kind == "api":
         return subprocess.Popen(
             [
-                str(VENV_PYTHON), "-m", "rtb.api",
-                "--db", "research.db",
-                "--registry", "config/terminals.yaml",
+                str(VENV_PYTHON),
+                "-m",
+                "rtb.api",
+                "--db",
+                "research.db",
+                "--registry",
+                "config/terminals.yaml",
             ],
             cwd=str(REPO_ROOT),
         )
@@ -199,6 +204,20 @@ def _launch(kind: str) -> subprocess.Popen[bytes]:
         ["npm.cmd", "run", "dev"],
         cwd=str(FRONTEND),
     )
+
+
+def _preflight(wanted: tuple[str, ...]) -> str | None:
+    """Return an actionable dependency failure before stopping a healthy service."""
+    if "web" not in wanted:
+        return None
+    if shutil.which("npm.cmd") is None:
+        return "npm.cmd is not available on PATH -- install Node.js before starting the web UI"
+    if not (FRONTEND / "node_modules").is_dir():
+        return (
+            f"frontend dependencies are missing at {FRONTEND / 'node_modules'} -- "
+            "run `cd frontend; npm ci` before starting the web UI"
+        )
+    return None
 
 
 ACTIVE_BINDING = REPO_ROOT / "config" / "active-research.json"
@@ -262,8 +281,7 @@ def _bind_campaign(args: argparse.Namespace) -> int:
         connection.close()
     if row is None:
         print(
-            f"no campaign {args.bind_campaign!r} in {db.name} -- "
-            "create it first (POST /campaigns)",
+            f"no campaign {args.bind_campaign!r} in {db.name} -- create it first (POST /campaigns)",
             file=sys.stderr,
         )
         return 2
@@ -346,6 +364,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.status:
         return 0
+
+    preflight_error = _preflight(wanted)
+    if preflight_error is not None:
+        print(f"refusing to restart: {preflight_error}", file=sys.stderr)
+        return 2
 
     for process in running:
         if process.kind not in wanted:

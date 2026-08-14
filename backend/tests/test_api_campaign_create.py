@@ -39,6 +39,7 @@ from rtb.campaign.robustness_config_store import (
     canonical_monte_carlo_json,
 )
 from rtb.optimization.config import OptimizationAxis, OptimizationConfig
+from rtb.pipeline_config import load_profile, profile_matches
 from rtb.robustness.config import MonteCarloConfig
 from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
 from rtb.storage import db
@@ -173,6 +174,15 @@ def client(db_path: Path, tmp_path: Path) -> TestClient:
 
 
 class TestCreateCampaignSuccess:
+    def test_creation_schema_is_backend_derived(self, client: TestClient) -> None:
+        response = client.get("/campaigns/creation-schema")
+
+        assert response.status_code == 200
+        fields = {item["path"]: item for item in response.json()["fields"]}
+        assert fields["limits.max_candidates"]["required"] is True
+        assert fields["robustness_config.walk_forward.n_folds"]["default"] == 5
+        assert "robustness_config.monte_carlo.seed" not in fields
+
     def test_campaign_and_its_declared_config_are_both_persisted(
         self, client: TestClient, db_path: Path
     ) -> None:
@@ -196,6 +206,35 @@ class TestCreateCampaignSuccess:
             conn.close()
         assert record is not None
         assert record.recorded_at_utc == campaign.created_at_utc
+
+    def test_real_schema_defaults_create_a_profile_matching_pin(
+        self, client: TestClient, db_path: Path, tmp_path: Path
+    ) -> None:
+        fields = client.get("/campaigns/creation-schema").json()["fields"]
+        sections = ("walk_forward", "sensitivity", "monte_carlo", "optimization")
+        robustness = {name: {} for name in sections}
+        for field in fields:
+            parts = field["path"].split(".")
+            if parts[0] != "robustness_config" or "[]" in field["path"] or "default" not in field:
+                continue
+            robustness[parts[1]][parts[2]] = json.loads(
+                field.get("default_literal", json.dumps(field["default"]))
+            )
+        robustness["sensitivity"]["perturbations"] = [{"name": "period", "step": 1.0}]
+        robustness["optimization"]["axes"] = [{"name": "period", "step": 1.0}]
+        body = _body(campaign_id="20260804-schema-roundtrip", robustness_config=robustness)
+        response = client.post("/campaigns", json=body)
+        assert response.status_code == 201, response.text
+        profile_path = tmp_path / "profile.json"
+        profile_path.write_text(json.dumps({**robustness, "smoke": {"window_days": 1}}))
+        conn = db.connect(db_path)
+        try:
+            campaign = CampaignRepository(conn).get(body["campaign_id"])
+            record = CampaignRobustnessConfigRepository(conn).get(campaign.id)
+        finally:
+            conn.close()
+        assert record is not None
+        assert profile_matches(load_profile(profile_path), record)
 
     def test_an_explicit_null_risk_of_ruin_ceiling_is_accepted(
         self, client: TestClient, db_path: Path

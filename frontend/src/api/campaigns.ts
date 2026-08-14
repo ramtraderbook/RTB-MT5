@@ -9,10 +9,30 @@ import {
 import type {
   CampaignComparisonResponse,
   CampaignCreateRequest,
+  CampaignCreationSchema,
   CampaignResponse,
   CandidateResponse,
   DesignDossierResponse,
 } from "./types";
+
+const isCreationSchema = (value: unknown): value is CampaignCreationSchema => {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const schema = value as Record<string, unknown>;
+  const kinds = new Set(["string", "integer", "number", "boolean", "collection"]);
+  return Number.isInteger(schema.schema_version) && Array.isArray(schema.fields) &&
+    schema.fields.every((field) => {
+      if (field === null || typeof field !== "object" || Array.isArray(field)) return false;
+      const item = field as Record<string, unknown>;
+      return typeof item.path === "string" && typeof item.kind === "string" &&
+        kinds.has(item.kind) && typeof item.required === "boolean" &&
+        typeof item.nullable === "boolean" && typeof item.collection === "boolean" &&
+        typeof item.write_once === "boolean";
+    });
+};
+
+export function getCampaignCreationSchema(): Promise<ApiResult<CampaignCreationSchema>> {
+  return apiFetch("/campaigns/creation-schema", undefined, isCreationSchema);
+}
 
 /** Invokes `POST /campaigns` — the ONE writer this module has, and the
  * only way a campaign's write-once robustness config is bound from a
@@ -30,13 +50,17 @@ import type {
  * `campaign_id already exists` detail. */
 export function createCampaign(
   request: CampaignCreateRequest,
+  rawRobustnessConfig?: string,
 ): Promise<ApiResult<CampaignResponse>> {
+  const body = rawRobustnessConfig === undefined ? JSON.stringify(request) :
+    `${JSON.stringify({ ...request, robustness_config: undefined }).slice(0, -1)},` +
+      `"robustness_config":${rawRobustnessConfig}}`;
   return apiFetch<CampaignResponse>(
     "/campaigns",
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(request),
+      body,
     },
     isCampaignResponse,
   );

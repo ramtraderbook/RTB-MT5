@@ -1,0 +1,278 @@
+"""Integration coverage for the professional operator workflow API."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from unittest.mock import Mock
+
+import yaml
+from fastapi.testclient import TestClient
+
+from rtb.api.app import create_app
+from rtb.api.deps import ApiSettings
+from rtb.process_inventory import ProcessInfo
+from rtb.storage import db
+from rtb.storage.campaigns import CampaignRepository, CandidateRepository
+from rtb.storage.operator_jobs import OperatorJobRepository
+from tests.test_storage_lists import _setup_approved_package
+
+_LIMITS = {
+    "max_candidates": 10,
+    "max_generations": 5,
+    "max_optimization_passes": 3,
+    "max_campaign_runtime_seconds": 3600,
+    "max_parameter_count": 20,
+    "max_strategy_complexity_score": 100.0,
+}
+_PROFILE = {
+    "walk_forward": {"n_folds": 4, "min_fold_days": 30},
+    "sensitivity": {"perturbations": [{"name": "period", "step": 1, "n_steps": 2}]},
+    "monte_carlo": {"n_simulations": 500, "per_trade_cost": 0, "dropout_rate": 0.1},
+    "optimization": {"axes": [{"name": "period", "step": 1, "n_steps": 3}]},
+    "smoke": {"window_days": 30, "min_smoke_trades": 1},
+}
+
+
+def _campaign_body(campaign_id: str) -> dict[str, object]:
+    return {
+        "campaign_id": campaign_id,
+        "spec": {"symbol": "EURUSD", "timeframe": "H1"},
+        "limits": _LIMITS,
+        "train_start_utc": "2020-01-01",
+        "train_end_utc": "2021-01-01",
+        "validation_start_utc": "2021-01-01",
+        "validation_end_utc": "2021-06-01",
+        "oos_start_utc": "2021-06-01",
+        "oos_end_utc": "2022-01-01",
+        "robustness_config": {
+            key: _PROFILE[key]
+            for key in ("walk_forward", "sensitivity", "monte_carlo", "optimization")
+        },
+    }
+
+
+def _setup(
+    tmp_path: Path, *, relative_settings: bool = False
+) -> tuple[TestClient, Path, ApiSettings]:
+    database = tmp_path / "rtb.db"
+    db.connect(database).close()
+    config = tmp_path / "config"
+    config.mkdir()
+    terminal = tmp_path / "MT5" / "Research-01" / "terminal64.exe"
+    terminal.parent.mkdir(parents=True)
+    terminal.write_bytes(b"test executable")
+    registry = config / "terminals.yaml"
+    registry.write_text(
+        yaml.safe_dump(
+            {
+                "terminals": [
+                    {
+                        "id": "research_01",
+                        "path": str(terminal),
+                        "mode": "research",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    (config / "pipeline.json").write_text(json.dumps(_PROFILE), encoding="utf-8")
+    settings = ApiSettings(
+        db_path="rtb.db" if relative_settings else database,
+        registry_path="config/terminals.yaml" if relative_settings else registry,
+        research_binding_path=(
+            "config/active-research.json" if relative_settings else config / "active-research.json"
+        ),
+        approved_root="approved" if relative_settings else tmp_path / "approved",
+        generation_root="generation" if relative_settings else tmp_path / "generation",
+        pipeline_profile_root="." if relative_settings else tmp_path,
+    )
+    client = TestClient(create_app(settings), base_url="http://127.0.0.1")
+    response = client.post("/campaigns", json=_campaign_body("20260813-flow-one"))
+    assert response.status_code == 201, response.text
+    conn = db.connect(database)
+    try:
+        campaign = CampaignRepository(conn).get("20260813-flow-one")
+        CandidateRepository(conn).create(
+            campaign_id=campaign.id,
+            candidate_id="cand-one",
+            params_json=json.dumps({"period": 14}),
+            generation=1,
+            parameter_count=1,
+            complexity_score=1.0,
+            created_at_utc="2026-08-13T00:00:00Z",
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return client, database, settings
+
+
+def test_readiness_reports_foreign_process_and_server_composes_command(
+    tmp_path: Path, monkeypatch
+) -> None:
+    client, _database, settings = _setup(tmp_path)
+    terminal_path = yaml.safe_load(Path(settings.registry_path).read_text())["terminals"][0]["path"]
+    monkeypatch.setattr(
+        "rtb.api.routes.workflow.list_terminal_processes",
+        lambda: (ProcessInfo(71, terminal_path, "terminal64.exe /portable", "created"),),
+    )
+
+    response = client.get(
+        "/candidates/cand-one/readiness",
+        params={"terminal_id": "research_01", "profile": "config/pipeline.json"},
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["candidate_state"] == "IDEA"
+    assert payload["next_stage"] == "GENERATED"
+    assert payload["processes"][0]["blocks_selected_terminal"] is True
+    assert payload["processes"][0]["guard_classification"] == "FOREIGN"
+    assert "close it yourself" in " ".join(payload["blockers"])
+    assert "--tick-pin-terminal-dir" in payload["arguments"]
+    assert payload["powershell_command"]
+
+
+def test_rebind_is_truthful_and_changes_only_the_next_start_file(tmp_path: Path) -> None:
+    client, _database, settings = _setup(tmp_path)
+    assert client.post("/campaigns", json=_campaign_body("20260813-flow-two")).status_code == 201
+
+    response = client.post("/campaigns/20260813-flow-one/bind")
+
+    assert response.status_code == 200
+    assert response.json()["file_campaign_id"] == "20260813-flow-one"
+    assert response.json()["open_session_cannot_be_updated"] is True
+    assert json.loads(Path(settings.research_binding_path).read_text())["campaign_id"] == (
+        "20260813-flow-one"
+    )
+
+
+def test_drive_requires_oos_confirmation_and_deduplicates_active_terminal(
+    tmp_path: Path, monkeypatch
+) -> None:
+    client, database, _settings = _setup(tmp_path)
+    launch = Mock()
+    monkeypatch.setattr("rtb.api.routes.jobs.launch_job", launch)
+    request = {"terminal_id": "research_01", "profile": "config/pipeline.json"}
+
+    refused = client.post("/candidates/cand-one/drive", json=request)
+    first = client.post("/candidates/cand-one/drive", json={**request, "oos_spend_confirmed": True})
+    duplicate = client.post(
+        "/candidates/cand-one/drive", json={**request, "oos_spend_confirmed": True}
+    )
+
+    assert refused.status_code == 422
+    assert first.status_code == 202
+    assert duplicate.status_code == 202
+    assert duplicate.json()["job_id"] == first.json()["job_id"]
+    assert launch.call_count == 1
+    conn = db.connect(database)
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM operator_jobs").fetchone()[0] == 1
+    finally:
+        conn.close()
+
+
+def test_authoring_brief_is_bounded_and_writes_no_candidate_or_mql5(tmp_path: Path) -> None:
+    client, database, _settings = _setup(tmp_path)
+    conn = db.connect(database)
+    before = conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
+    conn.close()
+
+    response = client.get(
+        "/campaigns/20260813-flow-one/authoring-guidance", params={"recipe": "rsi2"}
+    )
+
+    assert response.status_code == 200
+    assert "check_prior_attempts" in response.json()["brief"]
+    missing = [item["label"] for item in response.json()["checklist"] if not item["complete"]]
+    assert "Agent MCP session was reopened after binding" in missing
+    assert response.json()["creates_candidate"] is False
+    assert response.json()["authors_mql5"] is False
+    conn = db.connect(database)
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0] == before
+    finally:
+        conn.close()
+    assert list(tmp_path.rglob("*.mq5")) == []
+
+
+def test_export_refuses_unapproved_candidate_without_launch(tmp_path: Path, monkeypatch) -> None:
+    client, _database, _settings = _setup(tmp_path)
+    launch = Mock()
+    monkeypatch.setattr("rtb.api.routes.jobs.launch_job", launch)
+
+    response = client.post("/approved-packages/999/export")
+
+    assert response.status_code == 404
+    launch.assert_not_called()
+
+
+def test_export_queues_only_the_closed_approved_root(tmp_path: Path, monkeypatch) -> None:
+    client, database, settings = _setup(tmp_path)
+    conn = db.connect(database)
+    try:
+        package = _setup_approved_package(conn, suffix="workflow_export")
+    finally:
+        conn.close()
+    launch = Mock()
+    monkeypatch.setattr("rtb.api.routes.jobs.launch_job", launch)
+
+    response = client.post(f"/approved-packages/{package.id}/export")
+
+    assert response.status_code == 202
+    assert response.json()["bundle_root"] == str(Path(settings.approved_root).resolve())
+    arguments = launch.call_args.args[2]
+    assert arguments[1:3] == ("-m", "rtb.approved")
+    assert "--overwrite" not in arguments
+    assert arguments[arguments.index("--dest") + 1] == str(Path(settings.approved_root).resolve())
+
+
+def test_job_api_rejects_unknown_persisted_state_fail_closed(tmp_path: Path) -> None:
+    client, database, _settings = _setup(tmp_path)
+    conn = db.connect(database)
+    try:
+        repository = OperatorJobRepository(conn)
+        job = repository.create(
+            kind="drive",
+            candidate_public_id="cand-one",
+            campaign_public_id="20260813-flow-one",
+            terminal_id="research_01",
+            arguments=("python",),
+        )
+        conn.execute("PRAGMA ignore_check_constraints = ON")
+        conn.execute("UPDATE operator_jobs SET state='unknown-from-future' WHERE id=?", (job.id,))
+        conn.commit()
+    finally:
+        conn.close()
+
+    response = client.get(f"/operator-jobs/{job.id}")
+
+    assert response.status_code == 500
+    assert response.json() == {"detail": "operator job record has an invalid domain value"}
+
+
+def test_drive_normalizes_server_owned_relative_paths_before_launch(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    client, _database, _settings = _setup(tmp_path, relative_settings=True)
+    launch = Mock()
+    monkeypatch.setattr("rtb.api.routes.jobs.launch_job", launch)
+
+    response = client.post(
+        "/candidates/cand-one/drive",
+        json={
+            "terminal_id": "research_01",
+            "profile": "config/pipeline.json",
+            "oos_spend_confirmed": True,
+        },
+    )
+
+    assert response.status_code == 202, response.text
+    launch_db, _job_id, arguments = launch.call_args.args
+    assert launch_db.is_absolute()
+    for flag in ("--db", "--registry", "--config", "--tick-pin-terminal-dir"):
+        assert Path(arguments[arguments.index(flag) + 1]).is_absolute()

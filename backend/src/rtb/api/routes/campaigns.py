@@ -70,6 +70,7 @@ from rtb.api.projections import (
     design_dossier,
     monte_carlo_visualization,
 )
+from rtb.campaign_schema import campaign_creation_schema
 from rtb.storage.campaigns import (
     Campaign,
     CampaignRepository,
@@ -89,6 +90,12 @@ from rtb.storage.repositories import BacktestRepository
 from rtb.storage.strategy_designs import StrategyDesignRepository
 
 router = APIRouter()
+
+
+@router.get("/campaigns/creation-schema")
+def get_campaign_creation_schema() -> dict[str, object]:
+    """Describe the write-once form without copying engine defaults into React."""
+    return campaign_creation_schema()
 
 # Same `rtb.api` logger `app.py`'s exception handlers write to (see
 # `routes/audits.py`'s identical logger for the same reasoning) -- used

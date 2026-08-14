@@ -259,7 +259,7 @@ def test_refuses_when_the_kernel_headers_are_absent(conn, workspace, tmp_path) -
     assert not (tmp_path / "approved").exists()
 
 
-def test_refuses_an_existing_destination_unless_told_to_overwrite(
+def test_refuses_a_divergent_existing_destination_unless_told_to_overwrite(
     conn, workspace, tmp_path
 ) -> None:
     first = _export(conn, workspace, tmp_path)
@@ -273,6 +273,25 @@ def test_refuses_an_existing_destination_unless_told_to_overwrite(
     second = _export(conn, workspace, tmp_path, overwrite=True)
     assert second.destination == first.destination
     assert not sentinel.exists(), "overwrite replaces the bundle rather than merging into it"
+
+
+def test_identical_existing_bundle_is_reused_without_writes(conn, workspace, tmp_path) -> None:
+    first = _export(conn, workspace, tmp_path)
+    before = {
+        path.relative_to(first.destination): (path.read_bytes(), path.stat().st_mtime_ns)
+        for path in first.destination.rglob("*")
+        if path.is_file()
+    }
+
+    second = _export(conn, workspace, tmp_path)
+
+    after = {
+        path.relative_to(second.destination): (path.read_bytes(), path.stat().st_mtime_ns)
+        for path in second.destination.rglob("*")
+        if path.is_file()
+    }
+    assert second == first
+    assert after == before
 
 
 def test_refuses_an_approved_candidate_with_no_package_row(conn, workspace, tmp_path) -> None:

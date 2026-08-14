@@ -3007,6 +3007,40 @@ BEGIN
 END;
 """
 
+_MIGRATION_031_OPERATOR_JOBS = """
+CREATE TABLE operator_jobs (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('drive', 'export')),
+    state TEXT NOT NULL CHECK (
+        state IN ('queued', 'running', 'succeeded', 'refused', 'failed', 'lost')
+    ),
+    candidate_public_id TEXT NOT NULL,
+    campaign_public_id TEXT,
+    terminal_id TEXT,
+    arguments_json TEXT NOT NULL,
+    pid INTEGER,
+    process_started_at_utc TEXT,
+    executable_path TEXT,
+    command_fingerprint TEXT,
+    created_at_utc TEXT NOT NULL,
+    started_at_utc TEXT,
+    finished_at_utc TEXT,
+    exit_code INTEGER,
+    stdout TEXT,
+    stderr TEXT,
+    error TEXT,
+    result_path TEXT
+) STRICT;
+
+CREATE UNIQUE INDEX operator_jobs_one_active_drive_per_terminal
+ON operator_jobs (terminal_id)
+WHERE kind = 'drive' AND state IN ('queued', 'running');
+
+CREATE UNIQUE INDEX operator_jobs_one_active_export_per_candidate
+ON operator_jobs (candidate_public_id)
+WHERE kind = 'export' AND state IN ('queued', 'running');
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -3038,6 +3072,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (28, _MIGRATION_028_REPAIR_NON_POSITIVE_ROWID_GUARDS),
     (29, _MIGRATION_029_COMPLETE_GUARDED_IDENTITIES),
     (30, _MIGRATION_030_MONTE_CARLO_VISUALIZATION_ARTIFACTS),
+    (31, _MIGRATION_031_OPERATOR_JOBS),
 )
 
 

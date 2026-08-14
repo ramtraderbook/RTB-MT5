@@ -5,6 +5,7 @@
  * (design decision "Types") — the contract is small and fully enumerated. */
 
 export interface CampaignResponse {
+  activated?: boolean | null;
   id: number;
   campaign_id: string;
   spec: Record<string, unknown>;
@@ -385,4 +386,21 @@ export interface CampaignCreateRequest {
   oos_start_utc: string;
   oos_end_utc: string;
   robustness_config: Record<string, unknown>;
+}
+
+export interface CampaignCreationField {
+  path: string;
+  kind: "string" | "integer" | "number" | "boolean" | "collection";
+  required: boolean;
+  nullable: boolean;
+  collection: boolean;
+  item_kind?: "string" | "integer" | "number" | "boolean";
+  write_once: boolean;
+  default?: unknown;
+  default_literal?: string;
+}
+
+export interface CampaignCreationSchema {
+  schema_version: number;
+  fields: CampaignCreationField[];
 }
