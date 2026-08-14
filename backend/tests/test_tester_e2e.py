@@ -17,17 +17,17 @@ the REAL project registry (`config/terminals.yaml`) and a REAL
 `process.launch()`'s default. This is the genuine end-to-end path the
 rest of the suite only ever exercises through doubles.
 
-## Why this is skipped, not failing, on this machine
+## Why this is skipped by default
 
-No MT5 research terminal is installed here (Phase 2 was built and
-verified entirely via `FakeRunner`/`FakeCompileRunner`/
-`FakeBacktestRunner` doubles — see PR1-PR5 apply-progress). Running this
-test requires BOTH the `real_terminal` marker to be explicitly selected
-(`pytest -m real_terminal ...`) AND an actual installed research
-terminal — this file additionally guards with `pytest.skip()` at
-runtime (not just the marker) so that even an explicit `-m real_terminal`
-invocation on a machine without one degrades to a clean SKIP, never a
-spurious failure or, far worse, a silent no-op "pass".
+Phase 2 was originally verified through `FakeRunner`/
+`FakeCompileRunner`/`FakeBacktestRunner` doubles. A research terminal is
+now provisioned on the reference machine, and the explicitly opted-in
+suite passed against it on 2026-08-14. The test still requires BOTH the
+`real_terminal` marker to be selected (`pytest -m real_terminal ...`)
+AND an installed research terminal. Its runtime `pytest.skip()` guards
+remain necessary for developer and CI machines without MT5: missing
+external infrastructure produces a visible SKIP, never a spurious
+failure or a silent no-op pass.
 
 ## Previously-known mismatch (RESOLVED)
 

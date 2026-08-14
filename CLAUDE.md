@@ -465,7 +465,9 @@ Prefer the pinned interpreter explicitly:
 Release evidence for this revision (2026-08-14): 5,633 default backend tests
 passed with 9 real-terminal tests deselected; the structural selection passed
 183 tests; frontend passed 368 tests across 36 files. Ruff, Oxlint, TypeScript,
-and Vite were green. These are measured revision evidence, not thresholds.
+and Vite were green. A separate explicitly opted-in run against the installed
+Darwinex demo environment passed all 9 real-terminal tests in 320.10 seconds.
+These are measured revision evidence, not thresholds.
 
 **DO NOT ADD `--ignore=backend/tests/test_mcp_server.py` BY REFLEX.**
 This line used to prescribe it, on the grounds that `mcp` was an

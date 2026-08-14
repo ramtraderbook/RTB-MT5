@@ -99,8 +99,10 @@ Pop-Location
 
 Release evidence for this revision (2026-08-14): **5,633 backend tests passed,
 9 gated tests deselected; 368 frontend tests passed; Ruff, Oxlint, and
-the TypeScript/Vite build passed.** These are historical verification numbers,
-not a substitute for rerunning the commands after a change.
+the TypeScript/Vite build passed.** A separate explicit run against the installed
+Darwinex demo environment passed all **9/9 `mt5live`/`real_terminal` tests** in
+320.10 seconds. These are historical verification numbers, not a substitute for
+rerunning the commands after a change.
 
 ## Repository map
 

@@ -121,8 +121,9 @@ invariant changed.
 
 Latest full release evidence for this revision (2026-08-14): **5,633 backend
 tests passed, 9 gated tests deselected; 368 frontend tests passed; Ruff, Oxlint,
-and the TypeScript/Vite build passed.** Counts are evidence for that revision,
-not permanent acceptance thresholds.
+and the TypeScript/Vite build passed.** A separate explicit Darwinex demo run
+passed all **9/9 `mt5live`/`real_terminal` tests** in 320.10 seconds. Counts are
+evidence for that revision, not permanent acceptance thresholds.
 
 ---
 
