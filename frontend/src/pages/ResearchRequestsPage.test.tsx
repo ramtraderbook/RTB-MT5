@@ -11,7 +11,6 @@ function renderPage() {
 async function fillRequired(user: ReturnType<typeof userEvent.setup>) {
   await user.type(screen.getByLabelText("Campaign ID"), "20260814-eurusd-h1-natural-001");
   await user.type(screen.getByLabelText("Instructions"), "Trade the trend on closed bars.");
-  await user.type(screen.getByLabelText("Strategy logic"), "Enter with trend; exit on reversal.");
 }
 
 describe("ResearchRequestsPage", () => {
@@ -80,7 +79,6 @@ describe("ResearchRequestsPage", () => {
     renderPage();
     await fillRequired(user);
     await user.selectOptions(screen.getByLabelText("Execution mode"), "AUTOMATIC");
-    await user.type(screen.getByLabelText("Known ambiguities"), "Exit rule is missing");
     await user.click(screen.getByRole("button", { name: "Create research request" }));
     expect(await screen.findByText("Exit rule is missing")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Resume next checkpoint" })).not.toBeInTheDocument();

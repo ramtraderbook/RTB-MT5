@@ -17,7 +17,7 @@ Push-Location frontend
 npm ci
 Pop-Location
 python -m rtb.api --db research.db --init-db
-python scripts/dev.py
+python scripts/dev.py --research-composition your_package.rtb:composition
 ```
 
 Open the operator UI at <http://localhost:5183/>. The API and generated report
@@ -25,7 +25,10 @@ index are available at <http://127.0.0.1:8010/> and
 <http://127.0.0.1:8010/reports/index.html>. `scripts/dev.py` is the preferred
 development launcher because it replaces only processes whose command line is
 anchored to this checkout; it never kills an unrelated process merely because
-it owns one of the ports.
+it owns one of the ports. The composition is operator-owned and supplies the
+provider interpreter plus deterministic pipeline dependencies; RTB-MT5 never
+selects a provider or model. Use `--read-only` instead only when research POSTs
+should be disabled explicitly.
 
 ## Operator path
 

@@ -1347,7 +1347,17 @@ class TestEntrypointRefusesMissingPaths:
 
         monkeypatch.setattr(api_main.uvicorn, "run", _record_run)
 
-        api_main.main(["--db", str(db_path), "--registry", str(registry_path), "--port", "8123"])
+        api_main.main(
+            [
+                "--db",
+                str(db_path),
+                "--registry",
+                str(registry_path),
+                "--port",
+                "8123",
+                "--read-only",
+            ]
+        )
 
         assert len(served) == 1
         _, kwargs = served[0]
@@ -1465,6 +1475,7 @@ class TestEntrypointRefusesAnOccupiedPort:
                     "--db", str(db_path),
                     "--registry", str(registry_path),
                     "--port", str(occupied),
+                    "--read-only",
                 ]
             )
         message = str(excinfo.value)
@@ -1507,6 +1518,7 @@ class TestEntrypointRefusesAnOccupiedPort:
                 "--db", str(db_path),
                 "--registry", str(registry_path),
                 "--port", str(free_port),
+                "--read-only",
             ]
         )
         assert served["port"] == free_port
@@ -1583,6 +1595,7 @@ class TestEntrypointInitDb:
                 "--db", str(new_db),
                 "--registry", str(registry_path),
                 "--port", str(free_port),
+                "--read-only",
             ]
         )
 

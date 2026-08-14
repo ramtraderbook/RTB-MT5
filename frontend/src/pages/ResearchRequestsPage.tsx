@@ -3,19 +3,13 @@ import { advanceResearchRequest, createResearchRequest, type ExecutionMode, type
 import { ErrorMessage } from "../components/ErrorMessage";
 import type { ApiResult } from "../api/client";
 
-const lines = (value: string) => value.split("\n").map((x) => x.trim()).filter(Boolean);
 const key = (scope: string) => `ui:${scope}:${crypto.randomUUID?.() ?? Math.random().toString(36).slice(2)}`;
 const label = (stage: string) => { const value = stage.toLowerCase().replaceAll("_", " "); return value[0].toUpperCase() + value.slice(1); };
 
 export function ResearchRequestsPage() {
   const [campaign, setCampaign] = useState(""); const [instruction, setInstruction] = useState("");
-  const [logic, setLogic] = useState(""); const [mode, setMode] = useState<ExecutionMode>("STAGED");
-  const [symbol, setSymbol] = useState("EURUSD"); const [timeframe, setTimeframe] = useState("H1");
-  const [direction, setDirection] = useState<"long" | "short" | "both">("long");
-  const [capital, setCapital] = useState(10000); const [fixedLot, setFixedLot] = useState(0.1);
-  const [evaluateOn, setEvaluateOn] = useState<"closed_bar" | "tick">("closed_bar");
-  const [maxPositions, setMaxPositions] = useState(1);
-  const [ambiguities, setAmbiguities] = useState(""); const [result, setResult] = useState<ApiResult<ResearchRequestProjection> | null>(null);
+  const [mode, setMode] = useState<ExecutionMode>("STAGED");
+  const [result, setResult] = useState<ApiResult<ResearchRequestProjection> | null>(null);
   const [busy, setBusy] = useState(false); const lock = useRef(false); const keys = useRef(new Map<string, string>());
   const stableKey = (intent: string) => { let value = keys.current.get(intent); if (!value) {
     const scope = intent.startsWith("advance:") ? `advance:${intent.slice(8, 108)}` : "create";
@@ -24,14 +18,11 @@ export function ResearchRequestsPage() {
 
   async function submit(event: FormEvent) {
     event.preventDefault(); if (lock.current) return; lock.current = true; setBusy(true); setResult(null);
-    const intent = JSON.stringify({ campaign, instruction, mode, symbol, timeframe, direction, capital, fixedLot, evaluateOn, maxPositions, logic, ambiguities: lines(ambiguities) });
+    const intent = JSON.stringify({ campaign, instruction, mode });
     const response = await createResearchRequest(campaign, {
-      instruction, execution_mode: mode,
-      normalized_request: { symbol, timeframe, directions: direction === "both" ? ["long", "short"] : [direction], reference_capital: capital,
-        position_sizing: { mode: "fixed_lot", fixed_lot: fixedLot }, execution: { evaluate_on: evaluateOn, max_positions: maxPositions }, logic },
-      assumptions: [], ambiguities: lines(ambiguities), idempotency_key: stableKey(intent),
+      instruction, execution_mode: mode, idempotency_key: stableKey(intent),
     });
-    setResult(response); if (response.kind === "ok") setAmbiguities(""); setBusy(false); lock.current = false;
+    setResult(response); setBusy(false); lock.current = false;
   }
   async function resume() {
     if (lock.current || result?.kind !== "ok") return; lock.current = true; setBusy(true);
@@ -46,16 +37,7 @@ export function ResearchRequestsPage() {
     <form className="form-grid" onSubmit={submit} aria-busy={busy}>
       <label>Campaign ID<input required value={campaign} onChange={(e) => setCampaign(e.target.value)} /></label>
       <label>Execution mode<select value={mode} onChange={(e) => setMode(e.target.value as ExecutionMode)}><option>AUTOMATIC</option><option>STAGED</option></select></label>
-      <label>Symbol<input required value={symbol} onChange={(e) => setSymbol(e.target.value)} /></label>
-      <label>Timeframe<input required value={timeframe} onChange={(e) => setTimeframe(e.target.value)} /></label>
-      <label>Direction<select value={direction} onChange={(e) => setDirection(e.target.value as typeof direction)}><option value="long">Long</option><option value="short">Short</option><option value="both">Long and short</option></select></label>
-      <label>Reference capital<input type="number" min="0.01" step="0.01" required value={capital} onChange={(e) => setCapital(e.target.valueAsNumber)} /></label>
-      <label>Fixed lot<input type="number" min="0.01" step="0.01" required value={fixedLot} onChange={(e) => setFixedLot(e.target.valueAsNumber)} /></label>
-      <label>Evaluate on<select value={evaluateOn} onChange={(e) => setEvaluateOn(e.target.value as typeof evaluateOn)}><option value="closed_bar">Closed bar</option><option value="tick">Tick</option></select></label>
-      <label>Maximum positions<input type="number" min="1" step="1" required value={maxPositions} onChange={(e) => setMaxPositions(e.target.valueAsNumber)} /></label>
       <label className="wide">Instructions<textarea required value={instruction} onChange={(e) => setInstruction(e.target.value)} /></label>
-      <label className="wide">Strategy logic<textarea required value={logic} onChange={(e) => setLogic(e.target.value)} /></label>
-      <label className="wide">Known ambiguities<textarea value={ambiguities} onChange={(e) => setAmbiguities(e.target.value)} /></label>
       <button disabled={busy} aria-busy={busy}>{busy ? "Creating request…" : "Create research request"}</button>
     </form>
     {result && result.kind !== "ok" && <ErrorMessage result={result} />}

@@ -4,24 +4,9 @@ export type ExecutionMode = "AUTOMATIC" | "STAGED";
 export type ResearchStage = "CLARIFICATION_REQUIRED" | "REQUEST_VALIDATED" | "READY_FOR_AUTHORING";
 export type ResearchOutcome = "CLARIFICATION_REQUIRED" | "CHECKPOINT_COMMITTED";
 
-export interface StrategyRequestInput {
-  symbol: string;
-  timeframe: string;
-  directions: ("long" | "short")[];
-  reference_capital: number;
-  position_sizing: { mode: "fixed_lot"; fixed_lot: number } | { mode: "cash_risk"; cash_risk: number };
-  execution: { evaluate_on: "closed_bar" | "tick"; max_positions: number };
-  logic: string;
-}
-
 export interface ResearchRequestCreate {
   instruction: string;
   execution_mode: ExecutionMode;
-  normalized_request: StrategyRequestInput;
-  design?: Record<string, unknown>;
-  assumptions: string[];
-  ambiguities: string[];
-  provider_metadata?: Record<string, unknown>;
   idempotency_key: string;
 }
 

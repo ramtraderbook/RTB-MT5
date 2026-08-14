@@ -129,7 +129,7 @@ ya exista.
 ### Iniciar backend y frontend
 
 ```powershell
-.\.venv\Scripts\python.exe scripts\dev.py
+.\.venv\Scripts\python.exe scripts\dev.py --research-composition su_paquete.rtb:composition
 ```
 
 Servicios disponibles:
@@ -143,6 +143,11 @@ Para consultar el estado sin reiniciar:
 ```powershell
 .\.venv\Scripts\python.exe scripts\dev.py --status
 ```
+
+La composición la proporciona el operador e inyecta el intérprete y las
+dependencias del pipeline sin que RTB-MT5 elija un proveedor ni un modelo. Para
+servir solamente consultas y auditorías, utilice `--read-only`; los POST de
+investigación responderán 503 de forma explícita.
 
 `scripts/dev.py` es el lanzador recomendado. Sustituye solamente procesos cuya
 línea de comandos pertenece a esta copia del repositorio y nunca termina un

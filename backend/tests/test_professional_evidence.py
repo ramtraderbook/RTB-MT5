@@ -111,8 +111,8 @@ def test_receipt_attests_representative_contract_cost_session_and_timezone_drift
         receipt.require_decisive()
 
 
-@pytest.mark.parametrize("probe", [None, lambda: None])
-def test_attested_backtest_refuses_missing_effective_observation_before_launch(
+@pytest.mark.parametrize("probe", [None, object()])
+def test_attested_backtest_refuses_missing_effective_probe_before_launch(
     monkeypatch: pytest.MonkeyPatch, probe
 ) -> None:
     launched: list[bool] = []
@@ -134,6 +134,61 @@ def test_attested_backtest_refuses_missing_effective_observation_before_launch(
             effective_probe=probe,
         )
     assert launched == []
+
+
+def test_attested_backtest_samples_effective_configuration_after_tester(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    order: list[str] = []
+    report = tmp_path / "report.htm"
+    report.write_text("report", encoding="utf-8")
+    monkeypatch.setattr(
+        tester_backtest,
+        "run_backtest",
+        lambda *args, **kwargs: order.append("tester") or report,
+    )
+    snapshot = TickDatasetSnapshot(snapshot_version=1, symbol="eurusd", entries=())
+    tester_backtest.run_attested_backtest(
+        object(),
+        "candidate.ex5",
+        profile=_profile(),
+        period="H1",
+        from_date=date(2026, 1, 1),
+        to_date=date(2026, 1, 2),
+        dataset_probe=lambda stage: order.append(stage) or snapshot,
+        effective_probe=lambda: order.append("effective")
+        or EffectiveTesterConfiguration.from_profile(_profile()),
+    )
+    assert order == ["pre", "tester", "effective", "consumed", "post"]
+
+
+def test_attested_backtest_refuses_post_run_effective_drift(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    report = tmp_path / "report.htm"
+    report.write_text("report", encoding="utf-8")
+    launched: list[bool] = []
+    monkeypatch.setattr(
+        tester_backtest,
+        "run_backtest",
+        lambda *args, **kwargs: launched.append(True) or report,
+    )
+    snapshot = TickDatasetSnapshot(snapshot_version=1, symbol="eurusd", entries=())
+    drifted = dataclasses.replace(
+        EffectiveTesterConfiguration.from_profile(_profile()), model=1
+    )
+    with pytest.raises(InconclusiveTesterReceiptError, match="effective tester model"):
+        tester_backtest.run_attested_backtest(
+            object(),
+            "candidate.ex5",
+            profile=_profile(),
+            period="H1",
+            from_date=date(2026, 1, 1),
+            to_date=date(2026, 1, 2),
+            dataset_probe=lambda _stage: snapshot,
+            effective_probe=lambda: drifted,
+        )
+    assert launched == [True]
 
 
 def test_trial_repository_is_append_only_and_search_validation_rejects_bad_rows() -> None:

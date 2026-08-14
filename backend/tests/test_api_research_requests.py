@@ -2,9 +2,12 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+import pytest
 from fastapi.testclient import TestClient
 
+from rtb.api import __main__ as api_main
 from rtb.api.app import create_app
+from rtb.api.deps import ApiSettings, ResearchPipelineComposition
 from rtb.flow.models import (
     AcceptanceExample,
     Direction,
@@ -23,6 +26,14 @@ from tests.test_api_operator_workflow import _setup
 
 
 def _body(*, key: str, instruction: str = "Build a closed-bar trend strategy") -> dict:
+    return {
+        "instruction": instruction,
+        "execution_mode": "STAGED",
+        "idempotency_key": key,
+    }
+
+
+def _interpretation() -> InterpretationResult:
     sizing = PositionSizing(mode=PositionSizingMode.FIXED_LOT, fixed_lot=0.1)
     execution = ExecutionSettings(
         evaluate_on=EvaluationTiming.CLOSED_BAR,
@@ -59,20 +70,42 @@ def _body(*, key: str, instruction: str = "Build a closed-bar trend strategy") -
             ),
         ),
     )
-    return {
-        "instruction": instruction,
-        "execution_mode": "STAGED",
-        "normalized_request": request.model_dump(mode="json"),
-        "design": design.model_dump(mode="json"),
-        "assumptions": ["Closed bars only."],
-        "ambiguities": [],
-        "provider_metadata": {"provider": "injected-test-adapter"},
-        "idempotency_key": key,
-    }
+    return InterpretationResult(
+        request=request,
+        design=design,
+        assumptions=("Closed bars only.",),
+        provider_metadata={"provider": "injected-test-adapter"},
+    )
+
+
+def _configured_client(tmp_path) -> tuple[TestClient, object]:
+    _seed_client, _database, settings = _setup(tmp_path)
+
+    class Interpreter:
+        def interpret(self, _instruction: str) -> InterpretationResult:
+            return _interpretation()
+
+    configured = replace(
+        settings,
+        research_composition=ResearchPipelineComposition(
+            interpreter=Interpreter(), request_factory=lambda result: result, deps=object()
+        ),
+    )
+    return TestClient(create_app(configured), base_url="http://127.0.0.1"), settings
+
+
+def _production_test_composition() -> ResearchPipelineComposition:
+    class Interpreter:
+        def interpret(self, _instruction: str) -> InterpretationResult:
+            return _interpretation()
+
+    return ResearchPipelineComposition(
+        interpreter=Interpreter(), request_factory=lambda result: result, deps=object()
+    )
 
 
 def test_staged_api_journey_is_attributed_and_idempotent(tmp_path) -> None:
-    client, _database, _settings = _setup(tmp_path)
+    client, _settings = _configured_client(tmp_path)
     body = _body(key="request-create-1")
 
     first = client.post("/campaigns/20260813-flow-one/research-requests", json=body)
@@ -100,7 +133,7 @@ def test_staged_api_journey_is_attributed_and_idempotent(tmp_path) -> None:
 
 
 def test_api_refuses_key_subject_conflict_and_invalid_advance(tmp_path) -> None:
-    client, _database, _settings = _setup(tmp_path)
+    client, _settings = _configured_client(tmp_path)
     first = client.post(
         "/campaigns/20260813-flow-one/research-requests",
         json=_body(key="same-key"),
@@ -125,7 +158,7 @@ def test_api_refuses_key_subject_conflict_and_invalid_advance(tmp_path) -> None:
 
 
 def test_authoring_guidance_projects_persisted_request_readiness(tmp_path) -> None:
-    client, _database, _settings = _setup(tmp_path)
+    client, _settings = _configured_client(tmp_path)
     created = client.post(
         "/campaigns/20260813-flow-one/research-requests",
         json=_body(key="guidance-create"),
@@ -161,11 +194,7 @@ def test_injected_backend_interpreter_drives_automatic_and_staged_without_fake_j
 ) -> None:
     seed_client, _database, settings = _setup(tmp_path)
     body = _body(key="injected-auto")
-    interpretation = InterpretationResult(
-        request=StrategyRequest.model_validate(body["normalized_request"]),
-        design=StrategyDesign.model_validate(body["design"]),
-        assumptions=("backend interpreted",),
-    )
+    interpretation = replace(_interpretation(), assumptions=("backend interpreted",))
 
     class Interpreter:
         def interpret(self, _instruction: str) -> InterpretationResult:
@@ -185,13 +214,15 @@ def test_injected_backend_interpreter_drives_automatic_and_staged_without_fake_j
 
     injected = replace(
         settings,
-        research_request_interpreter=Interpreter(),
-        autonomous_request_factory=lambda result: result,
-        autonomous_deps=object(),
-        autonomous_design_runner=runner,
+        research_composition=ResearchPipelineComposition(
+            interpreter=Interpreter(),
+            request_factory=lambda result: result,
+            deps=object(),
+            design_runner=runner,
+        ),
     )
     client = TestClient(create_app(injected), base_url="http://127.0.0.1")
-    automatic = {**body, "execution_mode": "AUTOMATIC", "design": None}
+    automatic = {**body, "execution_mode": "AUTOMATIC"}
     response = client.post(
         "/campaigns/20260813-flow-one/research-requests", json=automatic
     )
@@ -201,7 +232,7 @@ def test_injected_backend_interpreter_drives_automatic_and_staged_without_fake_j
     assert response.json()["candidate_id"] is None
     assert len(calls) == 1
 
-    staged = {**body, "idempotency_key": "injected-staged", "design": None}
+    staged = {**body, "idempotency_key": "injected-staged"}
     created = client.post(
         "/campaigns/20260813-flow-one/research-requests", json=staged
     )
@@ -212,3 +243,66 @@ def test_injected_backend_interpreter_drives_automatic_and_staged_without_fake_j
     assert created.status_code == advanced.status_code == 202
     assert advanced.json()["stage"] == "READY_FOR_AUTHORING"
     assert advanced.json()["job_id"] is None
+
+
+def test_default_api_refuses_unconfigured_research_without_accepting_client_design(
+    tmp_path,
+) -> None:
+    client, _database, _settings = _setup(tmp_path)
+    body = _body(key="unconfigured")
+    unavailable = client.post(
+        "/campaigns/20260813-flow-one/research-requests", json=body
+    )
+    client_owned = client.post(
+        "/campaigns/20260813-flow-one/research-requests",
+        json={**body, "normalized_request": {"symbol": "EURUSD"}},
+    )
+
+    assert unavailable.status_code == 503
+    assert "never selects a provider or model" in unavailable.json()["detail"]
+    assert client_owned.status_code == 422
+
+
+def test_default_production_entrypoint_fails_before_serving_without_composition(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _client, database, settings = _setup(tmp_path)
+    monkeypatch.setattr(
+        api_main.uvicorn,
+        "run",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("unconfigured production server was started")
+        ),
+    )
+
+    with pytest.raises(SystemExit, match="natural-language research is not configured"):
+        api_main.main(
+            ["--db", str(database), "--registry", str(settings.registry_path)]
+        )
+
+
+def test_production_entrypoint_loads_operator_owned_composition_without_selecting_provider(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _client, database, settings = _setup(tmp_path)
+    served: list[ApiSettings] = []
+    monkeypatch.setattr(
+        api_main, "_refuse_if_port_is_taken", lambda _port: None
+    )
+    monkeypatch.setattr(
+        api_main.uvicorn, "run", lambda app, **_kwargs: served.append(app.state.settings)
+    )
+
+    api_main.main(
+        [
+            "--db",
+            str(database),
+            "--registry",
+            str(settings.registry_path),
+            "--research-composition",
+            f"{__name__}:_production_test_composition",
+        ]
+    )
+
+    assert len(served) == 1
+    assert isinstance(served[0].research_composition, ResearchPipelineComposition)

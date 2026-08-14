@@ -17,7 +17,6 @@ test("keyboard-accessible staged workflow suppresses duplicates and resumes", as
   await expect(page.getByRole("navigation", { name: "Research workflow" })).toBeVisible();
   await page.getByLabel("Campaign ID").fill("campaign-e2e");
   await page.getByLabel("Instructions").fill("Trade the trend on closed bars.");
-  await page.getByLabel("Strategy logic").fill("Enter with trend and exit on reversal.");
   const create = page.getByRole("button", { name: "Create research request" });
   await create.click();
   await expect(page.getByRole("button", { name: "Creating request…" })).toBeDisabled();

@@ -20,23 +20,15 @@ const projection = {
 const request = {
   instruction: "Trade the trend on closed H1 bars.",
   execution_mode: "STAGED" as const,
-  normalized_request: {
-    symbol: "EURUSD", timeframe: "H1", directions: ["long" as const],
-    reference_capital: 10_000,
-    position_sizing: { mode: "fixed_lot" as const, fixed_lot: 0.1 },
-    execution: { evaluate_on: "closed_bar" as const, max_positions: 1 },
-    logic: "Enter with the trend and exit on reversal.",
-  },
-  assumptions: [], ambiguities: [], idempotency_key: "stable-create-key",
+  idempotency_key: "stable-create-key",
 };
 
 describe("research request API", () => {
-  it("omits absent optional design and provider metadata instead of sending null", async () => {
+  it("sends only operator intent and leaves normalized design authority to backend", async () => {
     mockFetch(202, projection);
     await createResearchRequest(projection.campaign_id, request);
     const body = JSON.parse(vi.mocked(globalThis.fetch).mock.calls[0][1]?.body as string);
-    expect(body.design).toBeUndefined();
-    expect(body.provider_metadata).toBeUndefined();
+    expect(Object.keys(body).sort()).toEqual(["execution_mode", "idempotency_key", "instruction"]);
     expect(body.idempotency_key).toBe("stable-create-key");
   });
 

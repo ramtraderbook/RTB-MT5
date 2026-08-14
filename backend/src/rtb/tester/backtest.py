@@ -269,10 +269,7 @@ def run_attested_backtest(
     pre = dataset_probe("pre")
     if pre is None:
         raise BacktestError("pre-run dataset attestation is unavailable")
-    if effective_probe is None:
-        raise BacktestError("effective tester configuration attestation is unavailable")
-    effective = effective_probe()
-    if effective is None:
+    if effective_probe is None or not callable(effective_probe):
         raise BacktestError("effective tester configuration attestation is unavailable")
     report = run_backtest(
         approved,
@@ -288,6 +285,13 @@ def run_attested_backtest(
         model=profile.model,
         **kwargs,
     )
+    # The boundary itself must be present before spending the run, but its
+    # observation is intentionally sampled only after MT5 has completed and
+    # the report exists.  Sampling before launch merely echoes requested state
+    # and cannot detect a terminal substitution made during execution.
+    effective = effective_probe()
+    if effective is None:
+        raise BacktestError("effective tester configuration attestation is unavailable")
     consumed = dataset_probe("consumed")
     post = dataset_probe("post")
     if post is None:

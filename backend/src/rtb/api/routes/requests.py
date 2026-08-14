@@ -9,17 +9,14 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StrictStr
 
-from rtb.api.deps import get_conn, get_settings
-from rtb.flow.models import StrategyDesign, StrategyRequest
+from rtb.api.deps import ApiSettings, get_conn, get_settings
 from rtb.orchestrator.autonomous import run_autonomous_request_pipeline
 from rtb.requests import (
-    InterpretationResult,
     ResearchExecutionMode,
     ResearchRequestConflictError,
     ResearchRequestRepository,
     ResearchRequestValidationError,
     advance_research_request,
-    create_research_request,
 )
 from rtb.storage.campaigns import CampaignRepository
 
@@ -31,11 +28,6 @@ class ResearchRequestCreate(BaseModel):
 
     instruction: StrictStr = Field(min_length=1)
     execution_mode: ResearchExecutionMode
-    normalized_request: StrategyRequest
-    design: StrategyDesign | None = None
-    assumptions: tuple[StrictStr, ...] = ()
-    ambiguities: tuple[StrictStr, ...] = ()
-    provider_metadata: dict[StrictStr, StrictStr] = Field(default_factory=dict)
     idempotency_key: StrictStr = Field(min_length=1, max_length=200)
 
 
@@ -90,7 +82,7 @@ def create_request(
     campaign_id: str,
     body: ResearchRequestCreate,
     conn: sqlite3.Connection = Depends(get_conn),
-    settings: object = Depends(get_settings),
+    settings: ApiSettings = Depends(get_settings),
 ) -> dict[str, Any]:
     try:
         campaign = CampaignRepository(conn).get(campaign_id)
@@ -98,47 +90,26 @@ def create_request(
         raise HTTPException(status_code=404, detail="campaign not found") from error
     repository = ResearchRequestRepository(conn)
     try:
-        interpreter = getattr(settings, "research_request_interpreter", None)
-        factory = getattr(settings, "autonomous_request_factory", None)
-        deps = getattr(settings, "autonomous_deps", None)
-        if interpreter is not None:
-            if factory is None or deps is None:
-                raise HTTPException(
-                    status_code=503,
-                    detail="autonomous research dependencies are not configured",
-                )
-            outcome = run_autonomous_request_pipeline(
-                conn,
-                campaign_id=campaign.id,
-                instruction=body.instruction,
-                mode=body.execution_mode,
-                interpreter=interpreter,
-                autonomous_request_factory=factory,
-                deps=deps,
-                idempotency_key=body.idempotency_key,
-                now_utc=_now(),
-                run_design_pipeline_fn=getattr(settings, "autonomous_design_runner", None),
-            )
-            record = outcome.request
-            if outcome.pipeline is not None:
-                record = repository.bind_design_attribution(
-                    record.request_id, outcome.pipeline.design_id
-                )
-        else:
-            record = create_research_request(
-                repository,
-                campaign_id=campaign.id,
-                instruction=body.instruction,
-                mode=body.execution_mode,
-                interpretation=InterpretationResult(
-                    request=body.normalized_request,
-                    design=body.design,
-                    assumptions=body.assumptions,
-                    ambiguities=body.ambiguities,
-                    provider_metadata=body.provider_metadata,
-                ),
-                idempotency_key=body.idempotency_key,
-                now_utc=_now(),
+        try:
+            composition = settings.require_research_composition()
+        except ValueError as error:
+            raise HTTPException(status_code=503, detail=str(error)) from error
+        outcome = run_autonomous_request_pipeline(
+            conn,
+            campaign_id=campaign.id,
+            instruction=body.instruction,
+            mode=body.execution_mode,
+            interpreter=composition.interpreter,
+            autonomous_request_factory=composition.request_factory,
+            deps=composition.deps,
+            idempotency_key=body.idempotency_key,
+            now_utc=_now(),
+            run_design_pipeline_fn=composition.design_runner,
+        )
+        record = outcome.request
+        if outcome.pipeline is not None:
+            record = repository.bind_design_attribution(
+                record.request_id, outcome.pipeline.design_id
             )
     except ResearchRequestConflictError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error

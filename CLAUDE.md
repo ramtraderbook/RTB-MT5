@@ -195,7 +195,8 @@ any of the five below.
 #    `malformed`, and `unsupported` are truthful outcomes, not retry signals;
 #    the UI keeps the aggregate drawdown ladder visible and never synthesizes
 #    paths or interpolates a cone.
-./.venv/Scripts/python.exe -m rtb.api --db research.db --registry config/terminals.yaml
+./.venv/Scripts/python.exe -m rtb.api --db research.db --registry config/terminals.yaml \
+  --research-composition your_package.rtb:composition
 
 # 2. MCP stdio server -- the RTB-Flow authoring/verification surface a
 #    research-mode client (Claude Code) drives. --terminal-id/--db/--registry
