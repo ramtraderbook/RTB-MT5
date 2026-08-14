@@ -224,10 +224,11 @@ function legacyDossier(candidate: CandidateDetailResponse): CandidateDossierResp
 
 export async function getCandidateDossier(
   candidateId: string,
+  signal?: AbortSignal,
 ): Promise<ApiResult<CandidateDossierResponse>> {
   const result = await apiFetch<CandidateDossierResponse>(
     `/candidates/${encodeURIComponent(candidateId)}/dossier`,
-    undefined,
+    signal ? { signal } : undefined,
     isCandidateDossierResponse,
   );
   if (result.kind !== "notFound") return result;

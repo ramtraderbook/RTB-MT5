@@ -1,0 +1,372 @@
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+from contextlib import nullcontext
+from pathlib import Path
+
+import pytest
+
+from rtb.api import __main__ as api_main
+from rtb.operator_jobs import recovery
+from rtb.operator_jobs.mutex import ApiDatabaseMutex, mutex_name
+from rtb.operator_jobs.recovery import _instant_epoch, recover_legacy_jobs
+from rtb.operator_jobs.supervisor import reconcile_running_jobs
+from rtb.process_inventory import ProcessInfo, process_fingerprint
+from rtb.storage import db
+from rtb.storage.errors import OperatorJobRecoveryError
+from rtb.storage.operator_jobs import OperatorJobRepository
+from rtb.storage.schema import apply_migrations
+
+
+def _legacy_arguments(path: Path, job_id: str) -> tuple[str, ...]:
+    return (
+        sys.executable,
+        "-m",
+        "rtb.approved",
+        "--candidate-id",
+        f"cand-{job_id}",
+        "--db",
+        str(path.resolve()),
+        "--dest",
+        str((path.parent / "approved").resolve()),
+        "--generation-root",
+        str((path.parent / "generation").resolve()),
+    )
+
+
+def test_recovery_timestamp_normalization_supports_windows_inventory_shapes() -> None:
+    iso = _instant_epoch("2026-08-14T12:00:00Z")
+    assert _instant_epoch("20260814120000.000000+000") == iso
+    assert _instant_epoch(f"/Date({int(iso * 1000)})/") == iso
+
+
+def _legacy_db(path: Path, *, queued: bool = False, second: bool = False) -> None:
+    conn = sqlite3.connect(path)
+    apply_migrations(conn, target_version=31)
+    rows = [("a", "queued" if queued else "running", 41)]
+    if second:
+        rows.append(("b", "running", 42))
+    for job_id, state, pid in rows:
+        arguments = _legacy_arguments(path, job_id)
+        identity = ProcessInfo(
+            pid, sys.executable, subprocess.list2cmdline(arguments), "2020-01-01T00:00:00Z"
+        )
+        conn.execute(
+            "INSERT INTO operator_jobs (id,kind,state,candidate_public_id,campaign_public_id,"
+            "terminal_id,arguments_json,pid,process_started_at_utc,executable_path,"
+            "command_fingerprint,created_at_utc,stdout,stderr,result_path,error) "
+            "VALUES (?, 'export', ?, ?, NULL, NULL, ?, ?, '2020-01-01T00:00:00Z', ?, ?, 'now', "
+            "'old stdout', 'old stderr', 'old result', 'original error')",
+            (
+                job_id,
+                state,
+                f"cand-{job_id}",
+                json.dumps(arguments),
+                pid,
+                sys.executable,
+                process_fingerprint(identity),
+            ),
+        )
+    conn.commit()
+    conn.close()
+
+
+@pytest.fixture(autouse=True)
+def _no_real_mutex(monkeypatch):
+    monkeypatch.setattr("rtb.operator_jobs.recovery.ApiDatabaseMutex", lambda _path: nullcontext())
+
+
+def test_recovery_marks_proven_absent_legacy_job_lost_and_preserves_evidence(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "legacy.db"
+    _legacy_db(path)
+
+    recovered = recover_legacy_jobs(
+        path, inventory=lambda: (), boot_time=lambda: "2021-01-01T00:00:00Z"
+    )
+
+    assert recovered == ("a",)
+    conn = db.connect(path)
+    job = OperatorJobRepository(conn).get("a")
+    assert (job.state, job.stdout, job.stderr, job.result_path) == (
+        "lost",
+        "old stdout",
+        "old stderr",
+        "old result",
+    )
+    assert job.error is not None and job.error.startswith("original error\n")
+    conn.close()
+
+
+def test_restart_reconciliation_appends_without_replacing_legacy_error(tmp_path: Path) -> None:
+    path = tmp_path / "reconcile.db"
+    _legacy_db(path)
+    conn = sqlite3.connect(path)
+    apply_migrations(conn)
+    conn.close()
+
+    reconcile_running_jobs(path)
+
+    conn = db.connect(path)
+    try:
+        assert OperatorJobRepository(conn).get("a").error == (
+            "original error\nlegacy job requires explicit offline recovery"
+        )
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("blocker", ["queued", "live", "foreign"])
+def test_recovery_refuses_blockers_atomically(tmp_path: Path, blocker: str) -> None:
+    path = tmp_path / f"{blocker}.db"
+    _legacy_db(path, queued=blocker == "queued", second=True)
+    identity = ProcessInfo(
+        41,
+        sys.executable,
+        subprocess.list2cmdline(_legacy_arguments(path, "a")),
+        "created",
+    )
+    inventory = ()
+    if blocker == "live":
+        inventory = (identity,)
+    elif blocker == "foreign":
+        inventory = (ProcessInfo(41, sys.executable, "foreign", "later"),)
+
+    with pytest.raises(OperatorJobRecoveryError, match="without mutation"):
+        recover_legacy_jobs(
+            path, inventory=lambda: inventory, boot_time=lambda: "2021-01-01T00:00:00Z"
+        )
+
+    conn = db.connect(path)
+    assert conn.execute(
+        "SELECT id,state,stdout,stderr,result_path FROM operator_jobs ORDER BY id"
+    ).fetchall() == [
+        (
+            "a",
+            "queued" if blocker == "queued" else "running",
+            "old stdout",
+            "old stderr",
+            "old result",
+        ),
+        ("b", "running", "old stdout", "old stderr", "old result"),
+    ]
+    conn.close()
+
+
+@pytest.mark.parametrize("malicious_argv", [True, False])
+def test_recovery_rejects_unbound_or_unsanctioned_argv_byte_identically(
+    tmp_path: Path,
+    malicious_argv: bool,
+) -> None:
+    path = tmp_path / f"argv-{malicious_argv}.db"
+    _legacy_db(path)
+    valid = _legacy_arguments(path, "a")
+    stored_argv = (sys.executable, "-c", "malicious") if malicious_argv else valid
+    other_command = (sys.executable, "-c", "different")
+    inconsistent = ProcessInfo(
+        41, sys.executable, subprocess.list2cmdline(other_command), "created"
+    )
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "UPDATE operator_jobs SET arguments_json=?, command_fingerprint=? WHERE id='a'",
+        (json.dumps(stored_argv), process_fingerprint(inconsistent)),
+    )
+    conn.commit()
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    conn.close()
+    before = path.read_bytes()
+
+    with pytest.raises(OperatorJobRecoveryError, match="without mutation"):
+        recover_legacy_jobs(path, inventory=lambda: (), boot_time=lambda: "2021-01-01T00:00:00Z")
+
+    assert path.read_bytes() == before
+    conn = sqlite3.connect(path)
+    assert conn.execute(
+        "SELECT state,arguments_json,command_fingerprint FROM operator_jobs WHERE id='a'"
+    ).fetchone() == ("running", json.dumps(stored_argv), process_fingerprint(inconsistent))
+    conn.close()
+
+
+def test_recovery_rejects_incomplete_identity_byte_identically(tmp_path: Path) -> None:
+    path = tmp_path / "incomplete.db"
+    _legacy_db(path)
+    conn = sqlite3.connect(path)
+    conn.execute("UPDATE operator_jobs SET command_fingerprint=NULL WHERE id='a'")
+    conn.commit()
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    conn.close()
+    before = path.read_bytes()
+
+    with pytest.raises(OperatorJobRecoveryError, match="without mutation"):
+        recover_legacy_jobs(path, inventory=lambda: (), boot_time=lambda: "2021-01-01T00:00:00Z")
+
+    assert path.read_bytes() == before
+
+
+def test_recovery_rejects_absent_root_without_reboot_even_with_orphan_grandchild(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "orphan.db"
+    _legacy_db(path)
+    orphan = ProcessInfo(99, sys.executable, "orphan", "2020-01-01T00:02:00Z", 98)
+    before = path.read_bytes()
+
+    with pytest.raises(OperatorJobRecoveryError, match="reboot boundary"):
+        recover_legacy_jobs(
+            path,
+            inventory=lambda: (orphan,),
+            boot_time=lambda: "2019-01-01T00:00:00Z",
+        )
+
+    assert path.read_bytes() == before
+
+
+def test_recovery_refuses_another_exact_api_without_signalling(tmp_path: Path) -> None:
+    path = tmp_path / "peer.db"
+    _legacy_db(path)
+    peer = ProcessInfo(
+        999_999,
+        sys.executable,
+        f'{sys.executable} -m rtb.api --db "{path.resolve()}" --registry terminals.yaml',
+        "now",
+    )
+    with pytest.raises(OperatorJobRecoveryError, match="another exact rtb.api"):
+        recover_legacy_jobs(
+            path, inventory=lambda: (peer,), boot_time=lambda: "2021-01-01T00:00:00Z"
+        )
+
+
+def test_recovery_rolls_back_v32_when_peer_appears_at_locked_boundary(tmp_path: Path) -> None:
+    path = tmp_path / "peer-race.db"
+    _legacy_db(path)
+    peer = ProcessInfo(
+        999_999,
+        sys.executable,
+        f'{sys.executable} -m rtb.api --db "{path.resolve()}" --registry terminals.yaml',
+        "now",
+    )
+    inventories = iter(((), (peer,)))
+    before = path.read_bytes()
+
+    with pytest.raises(OperatorJobRecoveryError, match="appeared before the atomic"):
+        recover_legacy_jobs(
+            path,
+            inventory=lambda: next(inventories),
+            boot_time=lambda: "2021-01-01T00:00:00Z",
+        )
+
+    assert path.read_bytes() == before
+    conn = sqlite3.connect(path)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 31
+        assert conn.execute("SELECT state FROM operator_jobs WHERE id='a'").fetchone() == (
+            "running",
+        )
+    finally:
+        conn.close()
+
+
+def test_recovery_rejects_snapshot_interleaving_before_any_v32_ddl(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "snapshot-race.db"
+    _legacy_db(path)
+    original = recovery._active_legacy_jobs
+    calls = 0
+
+    def peer_updates_after_snapshot(conn: sqlite3.Connection):
+        nonlocal calls
+        jobs = original(conn)
+        calls += 1
+        if calls == 1:
+            peer = sqlite3.connect(path)
+            try:
+                peer.execute("UPDATE operator_jobs SET error='peer update' WHERE id='a'")
+                peer.commit()
+            finally:
+                peer.close()
+        return jobs
+
+    monkeypatch.setattr(recovery, "_active_legacy_jobs", peer_updates_after_snapshot)
+
+    with pytest.raises(OperatorJobRecoveryError, match="snapshot changed before mutation"):
+        recover_legacy_jobs(
+            path, inventory=lambda: (), boot_time=lambda: "2021-01-01T00:00:00Z"
+        )
+
+    conn = sqlite3.connect(path)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 31
+        assert conn.execute("SELECT state,error FROM operator_jobs WHERE id='a'").fetchone() == (
+            "running",
+            "peer update",
+        )
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(operator_jobs)")}
+        assert {"owner_kind", "owner_name"}.isdisjoint(columns)
+    finally:
+        conn.close()
+
+
+def test_existing_api_root_exposes_mutually_exclusive_recovery(tmp_path: Path, monkeypatch) -> None:
+    path = tmp_path / "existing.db"
+    path.write_bytes(b"db")
+    called: list[Path] = []
+    monkeypatch.setattr(api_main, "recover_legacy_jobs", lambda value: called.append(value) or ())
+
+    api_main.main(["--db", str(path), "--recover-operator-jobs"])
+
+    assert called == [path.resolve()]
+    with pytest.raises(SystemExit):
+        api_main._parse_args(["--db", str(path), "--init-db", "--recover-operator-jobs"])
+
+
+def test_api_database_mutex_refuses_same_database_peer(tmp_path: Path) -> None:
+    first = ApiDatabaseMutex(tmp_path / "same.db")
+    second = ApiDatabaseMutex(tmp_path / "same.db")
+    first.acquire()
+    try:
+        with pytest.raises(RuntimeError, match="another API or recovery"):
+            second.acquire()
+    finally:
+        first.close()
+    second.acquire()
+    second.close()
+
+
+def test_database_mutex_uses_machine_wide_namespace(tmp_path: Path) -> None:
+    assert mutex_name(tmp_path / "same.db").startswith("Global\\RTB-MT5-API-")
+
+
+def test_database_mutex_collapses_hardlink_aliases(tmp_path: Path) -> None:
+    original = tmp_path / "original.db"
+    alias = tmp_path / "alias.db"
+    original.write_bytes(b"sqlite identity")
+    os.link(original, alias)
+    assert mutex_name(original) == mutex_name(alias)
+
+    first = ApiDatabaseMutex(original)
+    second = ApiDatabaseMutex(alias)
+    first.acquire()
+    try:
+        with pytest.raises(RuntimeError, match="another API or recovery"):
+            second.acquire()
+    finally:
+        first.close()
+
+
+def test_recovery_binds_stored_database_to_hardlink_file_identity(tmp_path: Path) -> None:
+    original = tmp_path / "legacy-original.db"
+    alias = tmp_path / "legacy-alias.db"
+    _legacy_db(original)
+    os.link(original, alias)
+
+    recovered = recover_legacy_jobs(
+        alias, inventory=lambda: (), boot_time=lambda: "2021-01-01T00:00:00Z"
+    )
+
+    assert recovered == ("a",)

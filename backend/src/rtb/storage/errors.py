@@ -106,6 +106,7 @@ __all__ = [
     "InvalidCampaignWindowError",
     "InvalidCandidateStateError",
     "MigrationLedgerMismatchError",
+    "OperatorJobRecoveryError",
     "MissingLimitsError",
     "OOSWriteOnceViolationError",
     "SchemaAttestationMismatchError",
@@ -142,6 +143,10 @@ class SchemaDowngradeError(StorageError):
     `strategy-persistence`, scenario "downgrade attempt raises explicit
     error, no mutation").
     """
+
+
+class OperatorJobRecoveryError(StorageError):
+    """Offline legacy-job recovery could not prove every tree absent."""
 
 
 class UnknownSchemaVersionError(StorageError):

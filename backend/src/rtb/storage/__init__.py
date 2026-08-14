@@ -68,6 +68,7 @@ from rtb.storage.errors import (
     InvalidCandidateStateError,
     MissingLimitsError,
     OOSWriteOnceViolationError,
+    OperatorJobRecoveryError,
     SchemaDowngradeError,
     StorageError,
     StrategyBindingMismatchError,
@@ -128,6 +129,7 @@ __all__ = [
     # sanctioned way to record a campaign's OOS "one look" is
     # `rtb.campaign.service.record_oos_result()`.
     "OOSWriteOnceViolationError",
+    "OperatorJobRecoveryError",
     "SchemaDowngradeError",
     "Strategy",
     "StrategyBinding",

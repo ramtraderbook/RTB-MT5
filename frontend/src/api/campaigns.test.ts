@@ -9,6 +9,8 @@ function createRequest(
 ): CampaignCreateRequest {
   return {
     campaign_id: "camp-1",
+    symbol: "EURUSD",
+    timeframe: "H1",
     spec: {},
     limits: { max_candidates: 10 },
     train_start_utc: "2026-01-01T00:00:00Z",

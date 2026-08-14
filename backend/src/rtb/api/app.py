@@ -113,7 +113,12 @@ from rtb.mt5client.account import AccountInfoUnavailableError
 from rtb.mt5client.connection import TerminalConnectFailedError, TerminalNotInstalledError
 from rtb.mt5client.history import HistoryUnavailableError
 from rtb.mt5client.market import MarketDataUnavailableError
-from rtb.operator_jobs.supervisor import reconcile_running_jobs
+from rtb.operator_jobs.mutex import ApiDatabaseMutex
+from rtb.operator_jobs.supervisor import (
+    reconcile_running_jobs,
+    shutdown_owned_jobs,
+    start_accepting_jobs,
+)
 from rtb.serialization import sanitize_non_finite
 from rtb.storage.errors import InvalidCampaignWindowError, MissingLimitsError
 
@@ -218,9 +223,22 @@ def create_app(settings: ApiSettings) -> FastAPI:
         # `create_app` is also used by path-validation tests with a missing
         # database. The real entrypoint validates before serving; this guard
         # keeps factory construction non-creating and fail-closed.
-        if Path(settings.db_path).is_file():
-            reconcile_running_jobs(Path(settings.db_path))
-        yield
+        db_path = Path(settings.db_path)
+        mutex = ApiDatabaseMutex(db_path)
+        owns_database = False
+        try:
+            if db_path.is_file():
+                mutex.acquire()
+                owns_database = True
+                start_accepting_jobs(db_path)
+                reconcile_running_jobs(db_path)
+            yield
+        finally:
+            if owns_database:
+                try:
+                    shutdown_owned_jobs(db_path)
+                finally:
+                    mutex.close()
 
     app = FastAPI(title="RTB-MT5 API", lifespan=lifespan)
     app.state.settings = settings

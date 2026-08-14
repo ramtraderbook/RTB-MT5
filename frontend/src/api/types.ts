@@ -377,6 +377,8 @@ export interface AuditRunRequest {
  * endpoint only"). */
 export interface CampaignCreateRequest {
   campaign_id: string;
+  symbol: string;
+  timeframe: string;
   spec: Record<string, unknown>;
   limits: Record<string, unknown>;
   train_start_utc: string;

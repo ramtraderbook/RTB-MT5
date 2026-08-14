@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from threading import Event
 from unittest.mock import Mock
 
+import pytest
 import yaml
 from fastapi.testclient import TestClient
 
+from rtb.api import app as api_app
 from rtb.api.app import create_app
 from rtb.api.deps import ApiSettings
+from rtb.owned_process import OwnedProcessMetadata
 from rtb.process_inventory import ProcessInfo
 from rtb.storage import db
 from rtb.storage.campaigns import CampaignRepository, CandidateRepository
@@ -62,6 +66,9 @@ def _setup(
     terminal = tmp_path / "MT5" / "Research-01" / "terminal64.exe"
     terminal.parent.mkdir(parents=True)
     terminal.write_bytes(b"test executable")
+    terminal_two = tmp_path / "MT5" / "Research-02" / "terminal64.exe"
+    terminal_two.parent.mkdir(parents=True)
+    terminal_two.write_bytes(b"test executable")
     registry = config / "terminals.yaml"
     registry.write_text(
         yaml.safe_dump(
@@ -71,7 +78,12 @@ def _setup(
                         "id": "research_01",
                         "path": str(terminal),
                         "mode": "research",
-                    }
+                    },
+                    {
+                        "id": "research_02",
+                        "path": str(terminal_two),
+                        "mode": "research",
+                    },
                 ]
             }
         ),
@@ -173,6 +185,164 @@ def test_drive_requires_oos_confirmation_and_deduplicates_active_terminal(
         assert conn.execute("SELECT COUNT(*) FROM operator_jobs").fetchone()[0] == 1
     finally:
         conn.close()
+
+
+def test_get_does_not_reconcile_a_locally_launching_job_as_lost(
+    tmp_path: Path, monkeypatch
+) -> None:
+    client, _database, _settings = _setup(tmp_path)
+    launch_entered = Event()
+    allow_owner_creation = Event()
+    launch_finished = Event()
+
+    class PausedOwned:
+        metadata = OwnedProcessMetadata(73, "created", "python.exe", "rtb.orchestrator")
+        termination_requested = False
+
+        def resume(self) -> None:
+            return None
+
+        def communicate_tree(self) -> tuple[int, str, str]:
+            return 0, "complete", ""
+
+        def terminate_tree(self) -> None:
+            return None
+
+        def request_termination(self) -> None:
+            self.termination_requested = True
+
+        def close(self) -> None:
+            launch_finished.set()
+
+    class PausedLauncher:
+        def start(self, _name: str, _arguments: tuple[str, ...]) -> PausedOwned:
+            launch_entered.set()
+            assert allow_owner_creation.wait(5)
+            return PausedOwned()
+
+    monkeypatch.setattr("rtb.operator_jobs.supervisor.OwnedProcessLauncher", PausedLauncher)
+    request = {
+        "terminal_id": "research_01",
+        "profile": "config/pipeline.json",
+        "oos_spend_confirmed": True,
+    }
+
+    first = client.post("/candidates/cand-one/drive", json=request)
+    assert first.status_code == 202
+    assert launch_entered.wait(5)
+    try:
+        observed = client.get(f"/operator-jobs/{first.json()['job_id']}")
+        duplicate = client.post("/candidates/cand-one/drive", json=request)
+
+        assert observed.status_code == 200
+        assert observed.json()["state"] == "queued"
+        assert duplicate.status_code == 202
+        assert duplicate.json()["job_id"] == first.json()["job_id"]
+    finally:
+        allow_owner_creation.set()
+    assert launch_finished.wait(5)
+
+
+@pytest.mark.parametrize(("field", "value"), [("symbol", " EURUSD"), ("timeframe", "H1 ")])
+def test_campaign_rejects_instrument_whitespace_before_insert(
+    tmp_path: Path,
+    field: str,
+    value: str,
+) -> None:
+    client, database, _settings = _setup(tmp_path)
+    body = _campaign_body("20260814-whitespace")
+    body[field] = value
+
+    assert client.post("/campaigns", json=body).status_code == 422
+    conn = db.connect(database)
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM campaigns").fetchone()[0] == 1
+        assert (
+            conn.execute(
+                "SELECT COUNT(*) FROM campaigns WHERE campaign_id='20260814-whitespace'"
+            ).fetchone()[0]
+            == 0
+        )
+    finally:
+        conn.close()
+
+
+def test_lifespan_releases_database_mutex_when_owned_shutdown_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _client, _database, settings = _setup(tmp_path)
+    closed: list[bool] = []
+
+    class Mutex:
+        def __init__(self, _path: Path) -> None:
+            pass
+
+        def acquire(self) -> None:
+            pass
+
+        def close(self) -> None:
+            closed.append(True)
+
+    monkeypatch.setattr(api_app, "ApiDatabaseMutex", Mutex)
+    monkeypatch.setattr(api_app, "start_accepting_jobs", lambda _path: None)
+    monkeypatch.setattr(api_app, "reconcile_running_jobs", lambda _path: None)
+    monkeypatch.setattr(
+        api_app,
+        "shutdown_owned_jobs",
+        lambda _path: (_ for _ in ()).throw(RuntimeError("shutdown failed")),
+    )
+
+    with pytest.raises(RuntimeError, match="shutdown failed"):
+        with TestClient(create_app(settings)):
+            pass
+    assert closed == [True]
+
+
+def test_drive_validates_request_before_idempotency_and_reports_conflicts(
+    tmp_path: Path, monkeypatch
+) -> None:
+    client, database, _settings = _setup(tmp_path)
+    launch = Mock()
+    monkeypatch.setattr("rtb.api.routes.jobs.launch_job", launch)
+    request = {
+        "terminal_id": "research_01",
+        "profile": "config/pipeline.json",
+        "oos_spend_confirmed": True,
+    }
+    first = client.post("/candidates/cand-one/drive", json=request)
+    invalid = client.post(
+        "/candidates/cand-one/drive", json={**request, "profile": "config/missing.json"}
+    )
+
+    conn = db.connect(database)
+    try:
+        campaign = CampaignRepository(conn).get("20260813-flow-one")
+        CandidateRepository(conn).create(
+            campaign_id=campaign.id,
+            candidate_id="cand-two",
+            params_json="{}",
+            generation=1,
+            parameter_count=1,
+            complexity_score=1.0,
+            created_at_utc="2026-08-13T00:00:00Z",
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    terminal_conflict = client.post(
+        "/candidates/cand-two/drive", json={**request, "terminal_id": "research_01"}
+    )
+    campaign_conflict = client.post(
+        "/candidates/cand-two/drive", json={**request, "terminal_id": "research_02"}
+    )
+
+    assert first.status_code == 202
+    assert invalid.status_code == 422
+    assert terminal_conflict.status_code == 409
+    assert campaign_conflict.status_code == 409
+    assert "active drive" in terminal_conflict.json()["detail"]
+    assert launch.call_count == 1
 
 
 def test_authoring_brief_is_bounded_and_writes_no_candidate_or_mql5(tmp_path: Path) -> None:

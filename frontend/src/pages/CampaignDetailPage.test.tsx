@@ -82,4 +82,27 @@ describe("CampaignDetailPage", () => {
     expect(await screen.findByText(/Use MCP and check_prior_attempts/)).toBeInTheDocument();
     expect(screen.getByText(/creates no candidate and authors no MQL5/)).toBeInTheDocument();
   });
+
+  it("shows a binding mutation failure instead of silently doing nothing", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const body = url.endsWith("/comparison") ? { campaign_id: "camp-1", rows: [] }
+        : url.endsWith("/reports") ? []
+          : init?.method === "POST" ? { detail: "binding file is not writable" }
+            : campaignResponse({ campaign_id: "camp-1" });
+      return new Response(JSON.stringify(body), {
+        status: init?.method === "POST" ? 409 : 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }));
+    const user = userEvent.setup();
+    render(<MemoryRouter initialEntries={["/campaigns/camp-1"]}><Routes>
+      <Route path="/campaigns/:campaignId" element={<CampaignDetailPage />} />
+    </Routes></MemoryRouter>);
+    await screen.findByRole("heading", { name: "camp-1" });
+
+    await user.click(screen.getByRole("button", { name: "Work on this campaign" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("binding file is not writable");
+  });
 });

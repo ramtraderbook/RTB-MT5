@@ -58,13 +58,20 @@ export function CampaignCreatePage() {
   const [validationEnd, setValidationEnd] = useState("");
   const [oosStart, setOosStart] = useState("");
   const [oosEnd, setOosEnd] = useState("");
+  const [symbol, setSymbol] = useState("");
+  const [timeframe, setTimeframe] = useState("");
   const [spec, setSpec] = useState("{}");
   const [limits, setLimits] = useState("");
   const [robustnessConfig, setRobustnessConfig] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<ApiResult<CampaignResponse> | null>(null);
   const [clientValidationError, setClientValidationError] = useState<string | null>(null);
-  const [pinConfirmed, setPinConfirmed] = useState(false);
+  const [confirmedPreview, setConfirmedPreview] = useState<string | null>(null);
+  const previewIdentity = JSON.stringify({
+    campaignId, symbol, timeframe, spec, trainStart, trainEnd, validationStart,
+    validationEnd, oosStart, oosEnd, limits, robustnessConfig,
+  });
+  const pinConfirmed = confirmedPreview === previewIdentity;
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -73,6 +80,8 @@ export function CampaignCreatePage() {
 
     if (
       !campaignId ||
+      !symbol.trim() ||
+      !timeframe.trim() ||
       !trainStart ||
       !trainEnd ||
       !validationStart ||
@@ -80,7 +89,13 @@ export function CampaignCreatePage() {
       !oosStart ||
       !oosEnd
     ) {
-      setClientValidationError("Campaign ID and all six window bounds are required.");
+      setClientValidationError(
+        "Campaign ID, symbol, timeframe, and all six window bounds are required.",
+      );
+      return;
+    }
+    if (symbol !== symbol.trim() || timeframe !== timeframe.trim()) {
+      setClientValidationError("Symbol and timeframe cannot have surrounding whitespace.");
       return;
     }
     if (!pinConfirmed) {
@@ -119,6 +134,8 @@ export function CampaignCreatePage() {
     setSubmitting(true);
     const response = await createCampaign({
       campaign_id: campaignId,
+      symbol,
+      timeframe,
       spec: parsedFields.spec as Record<string, unknown>,
       limits: parsedFields.limits as Record<string, unknown>,
       train_start_utc: trainStart,
@@ -157,6 +174,15 @@ export function CampaignCreatePage() {
           makes campaigns sort chronologically wherever they are listed. The id is
           write-once: a badly-named campaign is replaced, not renamed.
         </small>
+        <label>
+          Symbol
+          <input required value={symbol} onChange={(event) => setSymbol(event.target.value)} />
+        </label>
+        <label>
+          Timeframe
+          <input required value={timeframe}
+            onChange={(event) => setTimeframe(event.target.value)} />
+        </label>
         <label>
           Train start (UTC)
           <input type="date" value={trainStart} onChange={(event) => setTrainStart(event.target.value)} />
@@ -224,11 +250,13 @@ export function CampaignCreatePage() {
           <h3>Immutable preview</h3>
           <p>OOS is reserved history, never future data. These limits, axes, perturbations, and
             windows are fixed forever; replace a badly pinned campaign instead of editing it.</p>
-          <pre>{JSON.stringify({ trainStart, trainEnd, validationStart, validationEnd,
-            oosStart, oosEnd, limits, robustnessConfig }, null, 2)}</pre>
+          <pre>{JSON.stringify({ campaignId, symbol, timeframe, spec, trainStart, trainEnd,
+            validationStart, validationEnd, oosStart, oosEnd, limits, robustnessConfig }, null, 2)}</pre>
           <label>
             <input type="checkbox" checked={pinConfirmed}
-              onChange={(event) => setPinConfirmed(event.target.checked)} />
+              onChange={(event) => setConfirmedPreview(
+                event.target.checked ? previewIdentity : null,
+              )} />
             I confirm this write-once campaign pin
           </label>
         </section>

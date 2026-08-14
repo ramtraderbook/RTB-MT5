@@ -1,13 +1,14 @@
-"""Background supervisor for whitelisted RTB composition roots."""
+"""Closed dispatcher and handle-owned supervision for operator jobs."""
 
 from __future__ import annotations
 
-import subprocess
+import os
 import sys
 import threading
 from pathlib import Path
 
-from rtb.process_inventory import process_fingerprint, process_info, same_executable
+from rtb.operator_jobs.mutex import database_identity
+from rtb.owned_process import OwnedProcess, OwnedProcessLauncher
 from rtb.storage.db import connect
 from rtb.storage.operator_jobs import OperatorJobRepository
 
@@ -22,143 +23,329 @@ _DRIVE_FLAGS = (
     "--tick-pin-terminal-dir",
 )
 _EXPORT_FLAGS = ("--candidate-id", "--db", "--dest", "--generation-root")
+_REGISTRY_LOCK = threading.RLock()
+_REGISTRY_CHANGED = threading.Condition(_REGISTRY_LOCK)
+_OWNED: dict[tuple[str, str], OwnedProcess] = {}
+_LOCAL_ACTIVE: set[tuple[str, str]] = set()
+_CLOSING_DATABASES: set[str] = set()
 
 
 def _validate(arguments: tuple[str, ...]) -> None:
-    """Accept only the two exact argument grammars built by the API."""
-    if len(arguments) < 3 or not same_executable(arguments[0], sys.executable):
-        raise ValueError("job arguments must dispatch a sanctioned RTB composition root")
-    if any("\x00" in item for item in arguments):
-        raise ValueError("job arguments contain a NUL byte")
-    module = tuple(arguments[1:3])
-    expected = (
+    if (
+        len(arguments) < 3
+        or not os.path.isabs(arguments[0])
+        or os.path.normcase(arguments[0]) != os.path.normcase(os.path.realpath(arguments[0]))
+        or os.path.normcase(arguments[0]) != os.path.normcase(os.path.realpath(sys.executable))
+    ):
+        raise ValueError("operator job must use the current Python executable")
+    if arguments[1] != "-m":
+        raise ValueError("operator job must launch a sanctioned module")
+    module = arguments[2]
+    flags = (
         _DRIVE_FLAGS
-        if module == ("-m", "rtb.orchestrator")
-        else _EXPORT_FLAGS
-        if module == ("-m", "rtb.approved")
-        else None
+        if module == "rtb.orchestrator"
+        else (_EXPORT_FLAGS if module == "rtb.approved" else None)
     )
-    if expected is None or len(arguments) != 3 + 2 * len(expected):
-        raise ValueError("job arguments must dispatch a sanctioned RTB composition root")
-    flags = tuple(arguments[index] for index in range(3, len(arguments), 2))
-    values = tuple(arguments[index] for index in range(4, len(arguments), 2))
-    if flags != expected or any(not value or value.startswith("--") for value in values):
-        raise ValueError("job arguments do not match the closed composition-root grammar")
-    candidate = values[0]
-    if candidate in {".", ".."} or "/" in candidate or "\\" in candidate:
-        raise ValueError("candidate id must be one contained path segment")
-    path_indexes = (1, 2, 4, 7) if expected is _DRIVE_FLAGS else (1, 2, 3)
-    if any(not Path(values[index]).is_absolute() for index in path_indexes):
-        raise ValueError("job path arguments must be absolute")
+    if flags is None or len(arguments) != 3 + len(flags) * 2:
+        raise ValueError("operator job arguments do not match a sanctioned root")
+    for offset, flag in enumerate(flags, start=0):
+        index = 3 + offset * 2
+        value = arguments[index + 1]
+        if arguments[index] != flag or not value:
+            raise ValueError("operator job arguments do not match the closed grammar")
+        if "\x00" in value:
+            raise ValueError("operator job argument contains NUL")
+        if value.startswith("-"):
+            raise ValueError("operator job values cannot look like options")
+        if flag == "--candidate-id" and (
+            value in {".", ".."} or "/" in value or "\\" in value or ".." in value
+        ):
+            raise ValueError("candidate id is not a path")
+        path_flags = {
+            "--db",
+            "--registry",
+            "--config",
+            "--tick-pin-terminal-dir",
+            "--dest",
+            "--generation-root",
+        }
+        if flag in path_flags and not Path(value).is_absolute():
+            raise ValueError(f"{flag} requires an absolute path")
+
+
+def _terminal_outcome(arguments: tuple[str, ...], exit_code: int | None) -> tuple[str, str | None]:
+    module = arguments[2]
+    refused_code = 5 if module == "rtb.orchestrator" else 3
+    state = "succeeded" if exit_code == 0 else "refused" if exit_code == refused_code else "failed"
+    result_path = None
+    if state == "succeeded" and module == "rtb.approved":
+        result_path = str(
+            Path(arguments[arguments.index("--dest") + 1])
+            / arguments[arguments.index("--candidate-id") + 1]
+        )
+    return state, result_path
+
+
+def _key(db_path: Path, job_id: str) -> tuple[str, str]:
+    return database_identity(db_path), job_id
+
+
+def start_accepting_jobs(db_path: Path) -> None:
+    """Open one database lifecycle after its API mutex has been acquired."""
+    prefix = database_identity(db_path)
+    with _REGISTRY_CHANGED:
+        if any(key[0] == prefix for key in _LOCAL_ACTIVE) or any(
+            key[0] == prefix for key in _OWNED
+        ):
+            raise RuntimeError("operator supervisor still owns work for this database")
+        _CLOSING_DATABASES.discard(prefix)
+        _REGISTRY_CHANGED.notify_all()
 
 
 def launch_job(db_path: Path, job_id: str, arguments: tuple[str, ...]) -> None:
-    """Launch with shell disabled and persist its complete terminal outcome."""
+    """Launch asynchronously after validating the exact composition-root grammar."""
     _validate(arguments)
+    key = _key(db_path, job_id)
+    with _REGISTRY_CHANGED:
+        if key[0] in _CLOSING_DATABASES:
+            raise RuntimeError("operator supervisor is closing this database")
+        _LOCAL_ACTIVE.add(key)
+        _REGISTRY_CHANGED.notify_all()
 
     def run() -> None:
-        conn = connect(db_path)
-        repository = OperatorJobRepository(conn)
-        process: subprocess.Popen[str] | None = None
+        conn = None
+        repository: OperatorJobRepository | None = None
+        owned: OwnedProcess | None = None
+        registered = False
         try:
-            process = subprocess.Popen(
-                list(arguments),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                shell=False,
-            )
-            identity = process_info(process.pid)
-            if identity is None:
-                if process.poll() is not None:
-                    stdout, stderr = process.communicate()
-                    repository.finish(
-                        job_id, state="failed", exit_code=process.returncode,
-                        stdout=stdout, stderr=stderr,
-                        error="spawned process exited before its identity could be recorded",
-                    )
-                    return
-                raise RuntimeError("spawned process identity could not be recorded")
+            conn = connect(db_path)
+            repository = OperatorJobRepository(conn)
+            job = repository.get(job_id)
+            if job.owner_kind != "windows-job" or not job.owner_name:
+                raise RuntimeError("queued operator job has no Windows ownership identity")
+            owned = OwnedProcessLauncher().start(job.owner_name, arguments)
+            metadata = owned.metadata
             repository.mark_running(
                 job_id,
-                pid=process.pid,
-                process_started_at_utc=identity.started_at_utc,
-                executable=identity.executable_path,
-                fingerprint=process_fingerprint(identity),
+                pid=metadata.pid,
+                process_started_at_utc=metadata.started_at_utc,
+                executable=metadata.executable_path,
+                fingerprint=metadata.fingerprint,
             )
-            stdout, stderr = process.communicate()
-            if process.returncode == 0:
-                state = "succeeded"
-            elif process.returncode == 5:
-                state = "refused"
+            with _REGISTRY_CHANGED:
+                _OWNED[key] = owned
+                registered = True
+                _REGISTRY_CHANGED.notify_all()
+                closing = key[0] in _CLOSING_DATABASES
+                if not closing:
+                    # Resume and the closing transition share the lifecycle
+                    # lock: shutdown can never overtake this admission point.
+                    owned.resume()
+            if closing:
+                owned.terminate_tree()
+                owned.communicate_tree()
+                repository.mark_lost(job_id, error="API shutdown closed the owned Windows Job")
+                return
+            exit_code, stdout, stderr = owned.communicate_tree()
+            if owned.termination_requested:
+                repository.finish(
+                    job_id,
+                    state="lost",
+                    exit_code=exit_code,
+                    stdout=stdout,
+                    stderr=stderr,
+                    error="API shutdown closed the owned Windows Job",
+                )
             else:
-                state = "failed"
-            repository.finish(
-                job_id,
-                state=state,
-                exit_code=process.returncode,
-                stdout=stdout,
-                stderr=stderr,
-                result_path=(
-                    str(
-                        Path(arguments[arguments.index("--dest") + 1])
-                        / arguments[arguments.index("--candidate-id") + 1]
-                    )
-                    if state == "succeeded" and arguments[2] == "rtb.approved"
-                    else None
-                ),
-            )
+                state, result_path = _terminal_outcome(arguments, exit_code)
+                repository.finish(
+                    job_id,
+                    state=state,
+                    exit_code=exit_code,
+                    stdout=stdout,
+                    stderr=stderr,
+                    result_path=result_path,
+                )
         except Exception as error:
-            stdout = stderr = ""
-            exit_code = None
-            if process is not None:
-                if process.poll() is None:
-                    process.kill()
-                stdout, stderr = process.communicate()
-                exit_code = process.returncode
-            repository.finish(
-                job_id, state="failed", exit_code=exit_code,
-                stdout=stdout, stderr=stderr, error=str(error)
-            )
+            if repository is None:
+                return
+            if repository.get(job_id).state not in {"queued", "running"}:
+                return
+            with _REGISTRY_CHANGED:
+                closing = key[0] in _CLOSING_DATABASES
+            if owned is None:
+                if closing:
+                    repository.mark_lost(
+                        job_id, error="API shutdown closed admission before ownership"
+                    )
+                else:
+                    repository.finish(
+                        job_id,
+                        state="failed",
+                        exit_code=None,
+                        stdout="",
+                        stderr="",
+                        error=str(error),
+                    )
+            else:
+                try:
+                    owned.terminate_tree()
+                    exit_code, stdout, stderr = owned.communicate_tree()
+                except Exception as termination_error:
+                    repository.record_active_error(
+                        job_id,
+                        error=f"{error}; owned tree remains locked: {termination_error}",
+                    )
+                else:
+                    if closing:
+                        repository.mark_lost(
+                            job_id, error="API shutdown closed the owned Windows Job"
+                        )
+                    else:
+                        repository.finish(
+                            job_id,
+                            state="failed",
+                            exit_code=exit_code,
+                            stdout=stdout,
+                            stderr=stderr,
+                            error=str(error),
+                        )
         finally:
-            conn.close()
+            with _REGISTRY_CHANGED:
+                _LOCAL_ACTIVE.discard(key)
+                if registered:
+                    _OWNED.pop(key, None)
+                _REGISTRY_CHANGED.notify_all()
+            try:
+                if owned is not None:
+                    owned.close()
+            finally:
+                if conn is not None:
+                    conn.close()
 
-    threading.Thread(target=run, name=f"operator-job-{job_id}", daemon=True).start()
+    try:
+        threading.Thread(target=run, name=f"operator-job-{job_id}", daemon=True).start()
+    except Exception:
+        with _REGISTRY_CHANGED:
+            _LOCAL_ACTIVE.discard(key)
+            _REGISTRY_CHANGED.notify_all()
+        raise
 
 
 def reconcile_running_jobs(db_path: Path) -> None:
-    """Mark unverifiable inherited work lost without signalling any process."""
+    """Reconcile persisted owner names without discovering or signalling a PID."""
     conn = connect(db_path)
     try:
         repository = OperatorJobRepository(conn)
-        # A queued row has no process identity at all. If it survived until a
-        # new API lifespan, the prior process crashed between create() and
-        # mark_running(); it cannot ever make progress and must release the
-        # partial unique index without inspecting or signalling any PID.
-        for job in repository.queued():
-            repository.mark_lost(job.id, error="queued job was abandoned before process identity")
-        for job in repository.running():
-            reconcile_job(repository, job.id)
+        launcher: OwnedProcessLauncher | None = None
+        for job in repository.active():
+            if job.owner_kind == "legacy-unowned":
+                repository.record_active_error(
+                    job.id, error="legacy job requires explicit offline recovery"
+                )
+                continue
+            if not job.owner_name:
+                repository.record_active_error(job.id, error="active job has no owner name")
+                continue
+            launcher = launcher or OwnedProcessLauncher()
+            if launcher.owner_exists(job.owner_name):
+                repository.record_active_error(
+                    job.id, error="persisted owner is still active; exclusivity remains locked"
+                )
+            else:
+                repository.mark_lost(
+                    job.id,
+                    error="persisted owner is absent after restart; kill-on-close ended its tree",
+                )
     finally:
         conn.close()
 
 
 def reconcile_job(repository: OperatorJobRepository, job_id: str) -> None:
+    """Compatibility helper used by GET: owner absence is the only restart proof."""
     job = repository.get(job_id)
-    if job.state != "running":
+    if job.state not in {"queued", "running"}:
         return
-    identity = process_info(job.pid) if job.pid is not None else None
-    matches = (
-        identity is not None
-        and job.executable_path is not None
-        and job.process_started_at_utc == identity.started_at_utc
-        and same_executable(job.executable_path, identity.executable_path)
-        and job.command_fingerprint == process_fingerprint(identity)
-    )
-    if not matches:
+    if job.owner_kind != "windows-job" or not job.owner_name:
+        repository.record_active_error(job.id, error="job has no verifiable owned process tree")
+        return
+    row = repository.conn.execute("PRAGMA database_list").fetchone()
+    database = Path(str(row[2])).resolve() if row and row[2] else Path(":memory:")
+    with _REGISTRY_CHANGED:
+        if _key(database, job.id) in _LOCAL_ACTIVE:
+            return
+    if not OwnedProcessLauncher().owner_exists(job.owner_name):
         repository.mark_lost(
-            job.id, error="recorded process identity cannot be verified after restart"
+            job.id, error="persisted owner is absent; kill-on-close ended its tree"
         )
 
 
-__all__ = ["launch_job", "reconcile_job", "reconcile_running_jobs"]
+def shutdown_owned_jobs(db_path: Path) -> None:
+    """Close admission and wait until no local launch can register or resume."""
+    prefix = database_identity(db_path)
+    signalled: set[tuple[str, str]] = set()
+    with _REGISTRY_CHANGED:
+        _CLOSING_DATABASES.add(prefix)
+        _REGISTRY_CHANGED.notify_all()
+    while True:
+        with _REGISTRY_CHANGED:
+            local = {key for key in _LOCAL_ACTIVE if key[0] == prefix}
+            selected = [
+                (key, owned)
+                for key, owned in _OWNED.items()
+                if key[0] == prefix and key not in signalled
+            ]
+            if not local and not selected:
+                return
+        for key, owned in selected:
+            owned.request_termination()
+            signalled.add(key)
+            if key not in local:
+                # Compatibility for an owner registered without a worker (and
+                # a useful crash-test seam): shutdown owns terminalization.
+                try:
+                    exit_code, stdout, stderr = owned.communicate_tree()
+                except Exception as error:
+                    conn = connect(db_path)
+                    try:
+                        OperatorJobRepository(conn).record_active_error(
+                            key[1], error=f"shutdown could not verify owned termination: {error}"
+                        )
+                    finally:
+                        conn.close()
+                    continue
+                conn = connect(db_path)
+                try:
+                    repository = OperatorJobRepository(conn)
+                    job = repository.get(key[1])
+                    if job.state in {"queued", "running"}:
+                        repository.finish(
+                            job.id,
+                            state="lost",
+                            exit_code=exit_code,
+                            stdout=stdout,
+                            stderr=stderr,
+                            error="API shutdown closed the owned Windows Job",
+                        )
+                finally:
+                    conn.close()
+                owned.close()
+                with _REGISTRY_CHANGED:
+                    _OWNED.pop(key, None)
+                    _REGISTRY_CHANGED.notify_all()
+        with _REGISTRY_CHANGED:
+            if any(key[0] == prefix for key in _LOCAL_ACTIVE) or any(
+                key[0] == prefix for key in _OWNED
+            ):
+                _REGISTRY_CHANGED.wait(timeout=0.05)
+
+
+__all__ = [
+    "_terminal_outcome",
+    "_validate",
+    "launch_job",
+    "reconcile_job",
+    "reconcile_running_jobs",
+    "shutdown_owned_jobs",
+    "start_accepting_jobs",
+]

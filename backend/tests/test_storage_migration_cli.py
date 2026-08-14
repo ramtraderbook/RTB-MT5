@@ -23,19 +23,19 @@ def _schema_26(path: Path) -> bytes:
     return path.read_bytes()
 
 
-def test_migrate_26_to_29_and_restore_exact_bytes(tmp_path: Path) -> None:
+def test_migrate_26_to_latest_and_restore_exact_bytes(tmp_path: Path) -> None:
     database = tmp_path / "research.db"
     original = _schema_26(database)
 
     backup, report = migrate_database(database)
 
     assert report == {
-        "version": 31,
+        "version": 32,
         "integrity": "ok",
         "attestation": "verified",
         "rowids": "clean",
     }
-    assert verify_database(database)["version"] == 31
+    assert verify_database(database)["version"] == 32
     restore_database(database, backup)
     assert database.read_bytes() == original
 
@@ -125,7 +125,7 @@ def test_post_swap_verification_failure_restores_original_and_retains_migrated_c
     assert len(failed) == 1
     conn = sqlite3.connect(failed[0])
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 31
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 32
     finally:
         conn.close()
 
@@ -168,7 +168,7 @@ def test_same_second_repeated_failures_never_overwrite_backup_or_failed_artifact
     for artifact in failed:
         conn = sqlite3.connect(artifact)
         try:
-            assert conn.execute("PRAGMA user_version").fetchone()[0] == 31
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == 32
         finally:
             conn.close()
 
@@ -197,7 +197,7 @@ def test_post_swap_keyboard_interrupt_restores_original_retains_failed_and_rerai
     assert len(failed) == 1
     conn = sqlite3.connect(failed[0])
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 31
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 32
     finally:
         conn.close()
 

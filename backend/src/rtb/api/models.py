@@ -1077,6 +1077,13 @@ class CampaignCreateRequest(BaseModel):
         # creation gate the only moment this can be caught at all.
         return validate_identifier(value, kind="campaign_id")
 
+    @field_validator("symbol", "timeframe")
+    @classmethod
+    def _validate_instrument_text(cls, value: str | None) -> str | None:
+        if value is not None and (not value.strip() or value != value.strip()):
+            raise ValueError("must be non-empty and contain no surrounding whitespace")
+        return value
+
     @field_validator("spec")
     @classmethod
     def _validate_spec_has_no_non_finite_numbers(cls, value: dict[str, Any]) -> dict[str, Any]:

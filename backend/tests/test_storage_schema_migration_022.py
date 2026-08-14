@@ -198,19 +198,13 @@ class TestEveryWriteOnceGuardCoversItsRowid:
                 "SELECT sql FROM sqlite_master WHERE type='table' AND name = ?", (table,)
             ).fetchone()[0]
             match = re.search(r"(\w+)\s+INTEGER\s+PRIMARY\s+KEY", ddl, re.IGNORECASE)
-            # A silent `continue` here would exempt the table without any
-            # signal -- reintroducing exactly the vacuous pass this test
-            # exists to prevent. Every table in this schema declares its
-            # rowid alias INLINE, so a miss means the schema grew a shape
-            # this check does not understand (a table-level
-            # `PRIMARY KEY (x)` clause, or a WITHOUT ROWID table) and the
-            # check must be extended rather than quietly skipped.
-            assert match is not None, (
-                f"{table!r} has a BEFORE INSERT guard but no inline "
-                "`<col> INTEGER PRIMARY KEY` declaration this check can read -- "
-                "extend the derivation instead of letting the table go unchecked"
+            # Tables without an INTEGER PRIMARY KEY still have SQLite's
+            # implicit `rowid`; derive that name rather than exempting the
+            # first guarded TEXT-primary-key table from replace protection.
+            assert "WITHOUT ROWID" not in ddl.upper(), (
+                f"{table!r} is WITHOUT ROWID; extend this derivation explicitly"
             )
-            rowid_column = match.group(1)
+            rowid_column = match.group(1) if match else "rowid"
             pattern = rf"\b{rowid_column}\s*=\s*NEW\.{rowid_column}\b"
             if not any(re.search(pattern, sql) for sql in triggers):
                 uncovered.append(f"{table} (rowid column {rowid_column!r})")

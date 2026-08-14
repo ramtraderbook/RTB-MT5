@@ -78,6 +78,8 @@ async function fillForm(user: ReturnType<typeof userEvent.setup>) {
   // part. Asserting the SUBMITTED id below therefore asserts the prefix
   // reached the request, which is the whole point of prefilling.
   await user.type(screen.getByLabelText("Campaign ID"), "camp-1");
+  await user.type(screen.getByLabelText("Symbol"), "EURUSD");
+  await user.type(screen.getByLabelText("Timeframe"), "H1");
   await user.type(screen.getByLabelText("Train start (UTC)"), "2026-01-01");
   await user.type(screen.getByLabelText("Train end (UTC)"), "2026-02-01");
   await user.type(screen.getByLabelText("Validation start (UTC)"), "2026-02-01");
@@ -106,6 +108,8 @@ describe("CampaignCreatePage", () => {
     expect(campaignPostCalls()).toHaveLength(1);
     expect(submittedBody()).toEqual({
       campaign_id: `${todayPrefix()}camp-1`,
+      symbol: "EURUSD",
+      timeframe: "H1",
       spec: {},
       limits: JSON.parse(LIMITS_JSON),
       train_start_utc: "2026-01-01",
@@ -176,8 +180,65 @@ describe("CampaignCreatePage", () => {
     await user.click(screen.getByRole("button", { name: "Create campaign" }));
 
     expect(screen.getByRole("alert")).toHaveTextContent(
-      "Campaign ID and all six window bounds are required.",
+      "Campaign ID, symbol, timeframe, and all six window bounds are required.",
     );
+    expect(campaignPostCalls()).toHaveLength(0);
+  });
+
+  it("keeps explicit instrument fields top-level instead of duplicating them in spec", async () => {
+    mockCampaignFetch(201, campaignResponse());
+    const user = userEvent.setup();
+    renderPage();
+    await fillForm(user);
+    await pasteInto(user, "Spec (JSON)", JSON.stringify({ strategy: "rsi2" }));
+    await user.click(screen.getByLabelText("I confirm this write-once campaign pin"));
+    await user.click(screen.getByRole("button", { name: "Create campaign" }));
+
+    expect(submittedBody()).toMatchObject({
+      symbol: "EURUSD",
+      timeframe: "H1",
+      spec: { strategy: "rsi2" },
+    });
+    expect(submittedBody().spec).not.toHaveProperty("symbol");
+    expect(submittedBody().spec).not.toHaveProperty("timeframe");
+  });
+
+  it("does not submit when the explicit symbol is missing", async () => {
+    mockCampaignFetch(201, campaignResponse());
+    const user = userEvent.setup();
+    renderPage();
+    await fillForm(user);
+    const symbol = screen.getByLabelText("Symbol");
+    await user.clear(symbol);
+    await user.click(screen.getByRole("button", { name: "Create campaign" }));
+
+    expect(symbol).toBeInvalid();
+    expect(campaignPostCalls()).toHaveLength(0);
+  });
+
+  it("refuses surrounding whitespace in symbol and timeframe", async () => {
+    mockCampaignFetch(201, campaignResponse());
+    const user = userEvent.setup();
+    renderPage();
+    await fillForm(user);
+    await user.type(screen.getByLabelText("Symbol"), " ");
+    await user.click(screen.getByRole("button", { name: "Create campaign" }));
+
+    expect(screen.getByRole("alert")).toHaveTextContent("cannot have surrounding whitespace");
+    expect(campaignPostCalls()).toHaveLength(0);
+  });
+
+  it("invalidates immutable confirmation after any preview field changes", async () => {
+    mockCampaignFetch(201, campaignResponse());
+    const user = userEvent.setup();
+    renderPage();
+    await fillForm(user);
+    await user.type(screen.getByLabelText("Symbol"), "x");
+    expect(screen.getByLabelText("I confirm this write-once campaign pin")).not.toBeChecked();
+
+    await user.click(screen.getByRole("button", { name: "Create campaign" }));
+
+    expect(screen.getByRole("alert")).toHaveTextContent("Confirm the immutable campaign preview");
     expect(campaignPostCalls()).toHaveLength(0);
   });
 
@@ -187,6 +248,7 @@ describe("CampaignCreatePage", () => {
     renderPage();
     await fillForm(user);
     await pasteInto(user, "Robustness config (JSON)", "{not json");
+    await user.click(screen.getByLabelText("I confirm this write-once campaign pin"));
     await user.click(screen.getByRole("button", { name: "Create campaign" }));
 
     expect(screen.getByRole("alert")).toHaveTextContent("Robustness config is not valid JSON.");
@@ -205,6 +267,7 @@ describe("CampaignCreatePage", () => {
     renderPage();
     await fillForm(user);
     await pasteInto(user, "Limits (JSON)", raw);
+    await user.click(screen.getByLabelText("I confirm this write-once campaign pin"));
     await user.click(screen.getByRole("button", { name: "Create campaign" }));
 
     expect(screen.getByRole("alert")).toHaveTextContent("Limits must be a JSON object.");

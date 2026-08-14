@@ -107,14 +107,14 @@ class TestMigration025GoldenHashPin:
 
 
 class TestMigration025Additivity:
-    def test_migrations_tuple_is_gapless_and_ordered_through_029(self) -> None:
+    def test_migrations_tuple_is_gapless_and_ordered_through_032(self) -> None:
         # A LITERAL, not `latest_version()`. Deriving it would make this
         # agree with whatever the tuple says, which is the one thing it
         # must not do: adding a migration has to be a decision someone
         # takes, not a number that follows along. Bumped to 26 by
         # `storage-persist-opening-balance`, then 27 by contextual
         # sensitivity evidence, then 28-29 by guarded-identity repair.
-        assert [version for version, _ in schema.MIGRATIONS] == list(range(1, 32))
+        assert [version for version, _ in schema.MIGRATIONS] == list(range(1, 33))
         # THE TAIL TRIPWIRE MOVED ON, to
         # `test_storage_schema_migration_026.py`, exactly as 024 handed it
         # here. What stays is this file's own claim: 025 is where it was,

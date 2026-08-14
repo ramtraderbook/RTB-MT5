@@ -410,6 +410,31 @@ Como mínimo:
 - período máximo sin nuevos máximos;
 - fechas reales de las operaciones.
 
+### Recuperación de jobs heredados
+
+Los jobs iniciados por la UI quedan contenidos en un Windows Job Object antes de
+ejecutar el payload. Al cerrar la API, se termina únicamente ese árbol propio;
+RTB nunca mata procesos por nombre de imagen ni señaliza un PID descubierto.
+
+Una base actualizada desde el esquema 31 puede contener jobs activos heredados.
+La migración conserva esas filas y su evidencia, incluso si se solapan. Con la
+API detenida, el único procedimiento autorizado para liberar jobs cuyo proceso
+ya no existe es:
+
+```powershell
+.\.venv\Scripts\python.exe -m rtb.api --db research.db --recover-operator-jobs
+```
+
+El comando realiza un preflight de solo lectura y no envía señales. Solo libera
+un job heredado cuando el último reinicio verificado del sistema es posterior a
+la identidad temporal registrada del proceso; la ausencia del PID raíz no basta
+porque puede quedar un nieto huérfano. Si encuentra un job en cola, evidencia
+incompleta, un proceso vivo o ambiguo, un terminal asociado u otra API para la
+misma base física, rechaza toda la operación sin migrar ni modificar la base.
+Antes de desplegar el esquema 32 se debe conservar una copia verificada de
+la base en versión 31; el rollback es restaurar esa copia, nunca hacer una
+migración inversa en el sitio.
+
 ## 10. Autorizar la evaluación OOS
 
 Consumir el OOS es la decisión irreversible más importante de la campaña.

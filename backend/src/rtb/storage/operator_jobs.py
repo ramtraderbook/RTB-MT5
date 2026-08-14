@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from uuid import uuid4
+
+from rtb.operator_jobs.mutex import database_identity
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,6 +34,8 @@ class OperatorJob:
     stderr: str | None
     error: str | None
     result_path: str | None
+    owner_kind: str | None
+    owner_name: str | None
 
 
 _COLUMNS = (
@@ -52,6 +58,8 @@ _COLUMNS = (
     "stderr",
     "error",
     "result_path",
+    "owner_kind",
+    "owner_name",
 )
 
 
@@ -71,12 +79,24 @@ class OperatorJobRepository:
         campaign_public_id: str | None,
         terminal_id: str | None,
         arguments: tuple[str, ...],
+        owner_kind: str = "windows-job",
+        owner_name: str | None = None,
     ) -> OperatorJob:
         job_id = uuid4().hex
+        if owner_name is None:
+            row = self.conn.execute("PRAGMA database_list").fetchone()
+            database = Path(str(row[2])) if row and row[2] else Path(":memory:")
+            digest = hashlib.sha256(database_identity(database).encode()).hexdigest()[:16]
+            # Global namespace prevents two interactive Windows sessions from
+            # creating independent owners for the same database/job identity.
+            # The token's default DACL keeps access restricted; access denial
+            # in another account fails closed rather than weakening ownership.
+            owner_name = f"Global\\RTB-MT5-{digest}-{job_id}"
         self.conn.execute(
             "INSERT INTO operator_jobs "
             "(id, kind, state, candidate_public_id, campaign_public_id, terminal_id, "
-            "arguments_json, created_at_utc) VALUES (?, ?, 'queued', ?, ?, ?, ?, ?)",
+            "arguments_json, created_at_utc, owner_kind, owner_name) "
+            "VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)",
             (
                 job_id,
                 kind,
@@ -85,6 +105,8 @@ class OperatorJobRepository:
                 terminal_id,
                 json.dumps(arguments),
                 _now(),
+                owner_kind,
+                owner_name,
             ),
         )
         self.conn.commit()
@@ -100,11 +122,15 @@ class OperatorJobRepository:
         values[6] = tuple(json.loads(values[6]))
         return OperatorJob(*values)
 
-    def active_drive(self, terminal_id: str) -> OperatorJob | None:
+    def active_drive(
+        self, *, terminal_id: str, campaign_public_id: str, candidate_public_id: str
+    ) -> OperatorJob | None:
         row = self.conn.execute(
-            "SELECT id FROM operator_jobs WHERE terminal_id = ? AND kind = 'drive' "
-            "AND state IN ('queued', 'running') ORDER BY created_at_utc LIMIT 1",
-            (terminal_id,),
+            "SELECT id FROM operator_jobs WHERE kind = 'drive' "
+            "AND state IN ('queued', 'running') "
+            "AND (terminal_id = ? OR campaign_public_id = ? OR candidate_public_id = ?) "
+            "ORDER BY created_at_utc LIMIT 1",
+            (terminal_id, campaign_public_id, candidate_public_id),
         ).fetchone()
         return self.get(str(row[0])) if row else None
 
@@ -116,17 +142,18 @@ class OperatorJobRepository:
         ).fetchone()
         return self.get(str(row[0])) if row else None
 
-    def running(self) -> tuple[OperatorJob, ...]:
+    def active(self) -> tuple[OperatorJob, ...]:
         rows = self.conn.execute(
-            "SELECT id FROM operator_jobs WHERE state='running' ORDER BY created_at_utc"
+            "SELECT id FROM operator_jobs WHERE state IN ('queued','running') "
+            "ORDER BY created_at_utc"
         ).fetchall()
         return tuple(self.get(str(row[0])) for row in rows)
 
+    def running(self) -> tuple[OperatorJob, ...]:
+        return tuple(job for job in self.active() if job.state == "running")
+
     def queued(self) -> tuple[OperatorJob, ...]:
-        rows = self.conn.execute(
-            "SELECT id FROM operator_jobs WHERE state='queued' ORDER BY created_at_utc"
-        ).fetchall()
-        return tuple(self.get(str(row[0])) for row in rows)
+        return tuple(job for job in self.active() if job.state == "queued")
 
     def mark_running(
         self,
@@ -159,15 +186,39 @@ class OperatorJobRepository:
         error: str | None = None,
         result_path: str | None = None,
     ) -> None:
-        self.conn.execute(
+        cursor = self.conn.execute(
             "UPDATE operator_jobs SET state=?, exit_code=?, stdout=?, stderr=?, error=?, "
             "finished_at_utc=?, result_path=? WHERE id=? AND state IN ('queued','running')",
             (state, exit_code, stdout, stderr, error, _now(), result_path, job_id),
         )
+        if cursor.rowcount != 1:
+            self.conn.rollback()
+            raise RuntimeError(f"operator job {job_id!r} is no longer active")
         self.conn.commit()
 
     def mark_lost(self, job_id: str, *, error: str) -> None:
         self.finish(job_id, state="lost", exit_code=None, stdout="", stderr="", error=error)
+
+    def record_active_error(self, job_id: str, *, error: str) -> None:
+        self.conn.execute(
+            "UPDATE operator_jobs SET error=CASE WHEN error IS NULL OR error='' THEN ? "
+            "ELSE error || char(10) || ? END "
+            "WHERE id=? AND state IN ('queued','running')",
+            (error, error, job_id),
+        )
+        self.conn.commit()
+
+    def recover_lost(self, job_id: str, *, error: str) -> None:
+        """Mark proven-dead legacy work lost without rewriting persisted evidence."""
+        cursor = self.conn.execute(
+            "UPDATE operator_jobs SET state='lost', "
+            "error=CASE WHEN error IS NULL OR error='' THEN ? ELSE error || char(10) || ? END, "
+            "finished_at_utc=? "
+            "WHERE id=? AND state IN ('queued','running') AND owner_kind='legacy-unowned'",
+            (error, error, _now(), job_id),
+        )
+        if cursor.rowcount != 1:
+            raise RuntimeError(f"legacy operator job {job_id!r} is no longer recoverable")
 
 
 __all__ = ["OperatorJob", "OperatorJobRepository"]

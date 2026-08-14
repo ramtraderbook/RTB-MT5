@@ -16,6 +16,7 @@ class ProcessInfo:
     executable_path: str
     command_line: str
     started_at_utc: str = ""
+    parent_pid: int = 0
 
 
 class ProcessInventoryError(RuntimeError):
@@ -84,7 +85,8 @@ def process_info(pid: int) -> ProcessInfo | None:
             "-NonInteractive",
             "-Command",
             '$p=Get-CimInstance Win32_Process -Filter "ProcessId=' + str(pid) + '"; '
-            "$p | Select-Object ProcessId, ExecutablePath, CommandLine, CreationDate | "
+            "$p | Select-Object ProcessId, ParentProcessId, ExecutablePath, "
+            "CommandLine, CreationDate | "
             "ConvertTo-Json -Compress",
         ],
         capture_output=True,
@@ -102,11 +104,52 @@ def process_info(pid: int) -> ProcessInfo | None:
             executable_path=str(row.get("ExecutablePath") or ""),
             command_line=str(row.get("CommandLine") or ""),
             started_at_utc=str(row.get("CreationDate") or ""),
+            parent_pid=int(row.get("ParentProcessId") or 0),
         )
     except json.JSONDecodeError, KeyError, TypeError, ValueError:
         return None
 
 
+def process_tree_info(root_pid: int) -> tuple[ProcessInfo, ...]:
+    """Snapshot the root and every current descendant using parent links."""
+    processes = list_processes()
+    selected = {root_pid}
+    while True:
+        additions = {item.pid for item in processes if item.parent_pid in selected}
+        if additions <= selected:
+            break
+        selected.update(additions)
+    return tuple(item for item in processes if item.pid in selected)
+
+
+def list_processes() -> tuple[ProcessInfo, ...]:
+    """Return one complete, read-only process snapshot for offline proofs."""
+    script = (
+        "Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, "
+        "ExecutablePath, CommandLine, CreationDate | ConvertTo-Json -Compress"
+    )
+    try:
+        completed = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True, text=True, check=False, timeout=15, shell=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise ProcessInventoryError(f"complete process inventory failed: {error}") from error
+    if completed.returncode != 0 or not completed.stdout.strip():
+        raise ProcessInventoryError("complete process inventory could not be verified")
+    try:
+        raw = json.loads(completed.stdout)
+        rows = raw if isinstance(raw, list) else [raw]
+        return tuple(
+            ProcessInfo(
+                int(row["ProcessId"]), str(row.get("ExecutablePath") or ""),
+                str(row.get("CommandLine") or ""), str(row.get("CreationDate") or ""),
+                int(row.get("ParentProcessId") or 0),
+            )
+            for row in rows
+        )
+    except (json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
+        raise ProcessInventoryError("complete process inventory returned malformed JSON") from error
 def process_executable(pid: int) -> str | None:
     """Compatibility projection for callers needing only the executable."""
     found = process_info(pid)
@@ -131,8 +174,10 @@ __all__ = [
     "ProcessInventoryError",
     "canonical_executable",
     "list_terminal_processes",
+    "list_processes",
     "process_executable",
     "process_fingerprint",
     "process_info",
+    "process_tree_info",
     "same_executable",
 ]

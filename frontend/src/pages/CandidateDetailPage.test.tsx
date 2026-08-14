@@ -1,6 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { CandidateDetailPage } from "./CandidateDetailPage";
 import { candidateResponse } from "../test/fixtures";
@@ -117,5 +117,145 @@ describe("CandidateDetailPage", () => {
     expect(await screen.findByText(/Job job-1: refused/)).toBeInTheDocument();
     expect(screen.getByText(/refused this run before completion/)).toBeInTheDocument();
     expect(screen.getByText("foreign terminal")).toBeInTheDocument();
+  });
+
+  it("shows readiness failures returned by the API", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const isReadiness = url.includes("/readiness?");
+      const body = isReadiness ? { detail: "readiness inventory unavailable" }
+        : url.endsWith("/reports") ? []
+          : url.endsWith("/monte-carlo-visualization")
+            ? { status: "legacy_absent", artifact: null, reason: "Artifact was not recorded." }
+            : dossier;
+      return new Response(JSON.stringify(body), {
+        status: isReadiness ? 409 : 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }));
+    const user = userEvent.setup();
+    render(<MemoryRouter initialEntries={["/candidates/cand-5"]}><Routes>
+      <Route path="/candidates/:candidateId" element={<CandidateDetailPage />} />
+    </Routes></MemoryRouter>);
+    await screen.findByRole("heading", { name: "cand-5" });
+
+    await user.click(screen.getByRole("button", { name: "Check readiness" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("readiness inventory unavailable");
+  });
+
+  it("refreshes job, dossier, and readiness while a drive is active", async () => {
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    let readinessCalls = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      let body: unknown;
+      if (url.endsWith("/reports")) body = [];
+      else if (url.endsWith("/monte-carlo-visualization")) {
+        body = { status: "legacy_absent", artifact: null, reason: "Artifact was not recorded." };
+      } else if (url.includes("/readiness?")) {
+        readinessCalls += 1;
+        body = { candidate_state: readinessCalls > 1 ? "COMPILED" : "GENERATED",
+          next_stage: "SMOKE_TEST_PASSED", binding_matches: true, ready: true,
+          blockers: [], powershell_command: "python -m rtb.orchestrator", processes: [] };
+      } else if (url.includes("/operator-jobs/")) {
+        body = { job_id: "job-1", kind: "drive", state: "succeeded", stdout: "",
+          stderr: "", error: null, result_path: null };
+      } else if (init?.method === "POST") {
+        body = { job_id: "job-1", kind: "drive", state: "queued", stdout: "",
+          stderr: "", error: null, result_path: null };
+      } else body = dossier;
+      return new Response(JSON.stringify(body), {
+        status: init?.method === "POST" ? 202 : 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }));
+    const user = userEvent.setup();
+    render(<MemoryRouter initialEntries={["/candidates/cand-5"]}><Routes>
+      <Route path="/candidates/:candidateId" element={<CandidateDetailPage />} />
+    </Routes></MemoryRouter>);
+    await screen.findByRole("heading", { name: "cand-5" });
+    await user.click(screen.getByRole("button", { name: "Check readiness" }));
+    await user.click(await screen.findByRole("button", { name: "Drive pipeline" }));
+
+    expect(await screen.findByText("Job job-1: succeeded", {}, { timeout: 3000 }))
+      .toBeInTheDocument();
+    expect(screen.getByText(/Current: COMPILED/)).toBeInTheDocument();
+    const calls = (globalThis.fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls;
+    expect(calls.filter((call) => String(call[0]).includes("/dossier")).length).toBeGreaterThan(1);
+    expect(calls.filter((call) => (call[1] as RequestInit | undefined)?.method === "POST"))
+      .toHaveLength(1);
+  });
+
+  it("binds workflow state and drive requests to the current candidate route", async () => {
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    const dossierTwo = {
+      ...dossier,
+      candidate: candidateResponse({ id: 6, candidate_id: "cand-6", state: "GENERATED" }),
+      design: { ...dossier.design, candidate_id: "cand-6" },
+      report_slugs: ["design/one", "cand-6"],
+    };
+    let candidateFiveReadinessCalls = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const routeId = url.includes("cand-6") ? "cand-6" : "cand-5";
+      let body: unknown;
+      let status = init?.method === "POST" ? 202 : 200;
+      if (url.endsWith("/reports")) body = [];
+      else if (url.endsWith("/monte-carlo-visualization")) {
+        body = { status: "legacy_absent", artifact: null, reason: "Artifact was not recorded." };
+      } else if (url.includes("/readiness?")) {
+        if (routeId === "cand-5" && ++candidateFiveReadinessCalls > 1) {
+          status = 409;
+          body = { detail: "cand-5 readiness failed" };
+        } else {
+          body = { candidate_state: "GENERATED", next_stage: "COMPILED",
+            binding_matches: true, ready: true, blockers: [],
+            powershell_command: `command-${routeId}`, processes: [] };
+        }
+      } else if (init?.method === "POST") {
+        body = { job_id: `job-${routeId}`, kind: "drive", state: "refused", stdout: "",
+          stderr: "", error: null, result_path: null };
+      } else body = routeId === "cand-6" ? dossierTwo : dossier;
+      return new Response(JSON.stringify(body), {
+        status,
+        headers: { "Content-Type": "application/json" },
+      });
+    }));
+    function NavigationHarness() {
+      const navigate = useNavigate();
+      return <>
+        <button onClick={() => navigate("/candidates/cand-6")}>Next candidate</button>
+        <Routes><Route path="/candidates/:candidateId" element={<CandidateDetailPage />} /></Routes>
+      </>;
+    }
+    const user = userEvent.setup();
+    render(<MemoryRouter initialEntries={["/candidates/cand-5"]}>
+      <NavigationHarness />
+    </MemoryRouter>);
+    await screen.findByRole("heading", { name: "cand-5" });
+    await user.click(screen.getByRole("button", { name: "Check readiness" }));
+    expect(await screen.findByText("command-cand-5")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Drive pipeline" }));
+    expect(await screen.findByText("Job job-cand-5: refused")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Check readiness" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("cand-5 readiness failed");
+
+    await user.click(screen.getByRole("button", { name: "Next candidate" }));
+    expect(await screen.findByRole("heading", { name: "cand-6" })).toBeInTheDocument();
+    expect(screen.queryByText("command-cand-5")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Job job-cand-5/)).not.toBeInTheDocument();
+    expect(screen.queryByText("cand-5 readiness failed")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Check readiness" }));
+    await user.click(await screen.findByRole("button", { name: "Drive pipeline" }));
+
+    const calls = (globalThis.fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls;
+    const posts = calls.filter(
+      (call) => (call[1] as RequestInit | undefined)?.method === "POST",
+    );
+    expect(posts.map((post) => String(post[0]))).toEqual([
+      "/api/candidates/cand-5/drive",
+      "/api/candidates/cand-6/drive",
+    ]);
   });
 });

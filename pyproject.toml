@@ -18,6 +18,7 @@ dependencies = [
     "pandas>=2.3",
     "pydantic>=2",
     "PyYAML>=6",
+    "pywin32>=311; sys_platform == 'win32'",
     "skfolio>=0.20,<0.21",  # selector API verified only against 0.20.1
     "uvicorn>=0.35",
 ]

@@ -59,9 +59,15 @@ const job = (value: unknown): value is OperatorJobResponse =>
 const guidance = (value: unknown): value is AuthoringGuidanceResponse =>
   object(value) && typeof value.binding_matches === "boolean" && Array.isArray(value.checklist);
 
-export function getReadiness(candidateId: string, terminal: string, profile: string) {
+export function getReadiness(
+  candidateId: string, terminal: string, profile: string, signal?: AbortSignal,
+) {
   const query = new URLSearchParams({ terminal_id: terminal, profile });
-  return apiFetch(`/candidates/${encodeURIComponent(candidateId)}/readiness?${query}`, undefined, readiness);
+  return apiFetch(
+    `/candidates/${encodeURIComponent(candidateId)}/readiness?${query}`,
+    signal ? { signal } : undefined,
+    readiness,
+  );
 }
 
 export function driveCandidate(
@@ -75,8 +81,12 @@ export function driveCandidate(
   );
 }
 
-export function getOperatorJob(jobId: string) {
-  return apiFetch(`/operator-jobs/${encodeURIComponent(jobId)}`, undefined, job);
+export function getOperatorJob(jobId: string, signal?: AbortSignal) {
+  return apiFetch(
+    `/operator-jobs/${encodeURIComponent(jobId)}`,
+    signal ? { signal } : undefined,
+    job,
+  );
 }
 
 export function bindCampaign(campaignId: string) {

@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ApprovedPackagesPage } from "./ApprovedPackagesPage";
 import { approvalReportFor, candidateIdFromManifest } from "../api/reports";
 import { mockFetch, mockFetchByPath } from "../test/mockFetch";
@@ -67,6 +67,68 @@ describe("ApprovedPackagesPage", () => {
     expect(await screen.findByText(/Copyable bundle: C:\/approved\/cand-9/)).toBeInTheDocument();
     expect(screen.getByText(/did not install or run/)).toBeInTheDocument();
   });
+
+  it("shows an export refusal returned by the API", async () => {
+    mockFetchByPath({
+      "/api/approved-packages": {
+        status: 200, body: [approvedPackageResponse({ id: 3, candidate_id: 9 })],
+      },
+      "/api/reports": { status: 200, body: [] },
+      "/api/approved-packages/3/export": {
+        status: 409, body: { detail: "bundle conflicts with existing content" },
+      },
+    });
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByText("Package #3 (candidate 9)");
+
+    await user.click(screen.getByRole("button", { name: "Prepare folder for terminal" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "bundle conflicts with existing content",
+    );
+  });
+
+  it("pauses bounded polling and retries only the status GET", async () => {
+    let jobReads = 0;
+    let exportWrites = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/approved-packages")) return new Response(JSON.stringify([
+        approvedPackageResponse({ id: 3, candidate_id: 9 }),
+      ]), { status: 200, headers: { "Content-Type": "application/json" } });
+      if (url.endsWith("/reports")) return new Response("[]", {
+        status: 200, headers: { "Content-Type": "application/json" },
+      });
+      if (init?.method === "POST") {
+        exportWrites += 1;
+        return new Response(JSON.stringify({ job_id: "export-1", kind: "export",
+          state: "queued", stdout: "", stderr: "", error: null, result_path: null }),
+        { status: 202, headers: { "Content-Type": "application/json" } });
+      }
+      jobReads += 1;
+      const failed = jobReads <= 3;
+      return new Response(JSON.stringify(failed ? { detail: "temporary" }
+        : { job_id: "export-1", kind: "export", state: "succeeded", stdout: "",
+            stderr: "", error: null, result_path: "C:/approved/cand-9" }), {
+        status: failed ? 500 : 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }));
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByText("Package #3 (candidate 9)");
+    await user.click(screen.getByRole("button", { name: "Prepare folder for terminal" }));
+
+    const retry = await screen.findByRole("button", { name: "Retry status refresh" },
+      { timeout: 5000 });
+    await user.click(retry);
+
+    expect(await screen.findByText("Export job: succeeded", {}, { timeout: 3000 }))
+      .toBeInTheDocument();
+    expect(exportWrites).toBe(1);
+    expect(jobReads).toBe(4);
+  }, 10000);
 });
 
 /* THE LAST ARTEFACT BEFORE A DEMO ACCOUNT.

@@ -3041,6 +3041,77 @@ ON operator_jobs (candidate_public_id)
 WHERE kind = 'export' AND state IN ('queued', 'running');
 """
 
+_MIGRATION_032_OPERATOR_DRIVE_SCOPE = """
+ALTER TABLE operator_jobs ADD COLUMN owner_kind TEXT;
+ALTER TABLE operator_jobs ADD COLUMN owner_name TEXT;
+
+UPDATE operator_jobs
+SET owner_kind = 'legacy-unowned'
+WHERE state IN ('queued', 'running');
+
+CREATE TRIGGER operator_jobs_no_reinsert_rowid
+BEFORE INSERT ON operator_jobs
+WHEN NEW.rowid >= 0
+ AND EXISTS (SELECT 1 FROM operator_jobs WHERE rowid = NEW.rowid)
+BEGIN
+    SELECT RAISE(ABORT, 'operator_jobs rowid is write-once');
+END;
+
+CREATE TRIGGER operator_jobs_active_owner_required_insert
+BEFORE INSERT ON operator_jobs
+WHEN NEW.state IN ('queued', 'running')
+ AND (NEW.owner_kind IS NULL OR NEW.owner_name IS NULL)
+BEGIN
+    SELECT RAISE(ABORT, 'active operator job requires persisted ownership');
+END;
+
+CREATE TRIGGER operator_jobs_active_owner_required_update
+BEFORE UPDATE OF state, owner_kind, owner_name ON operator_jobs
+WHEN NEW.state IN ('queued', 'running')
+ AND (NEW.owner_kind IS NULL
+      OR (NEW.owner_kind != 'legacy-unowned' AND NEW.owner_name IS NULL))
+BEGIN
+    SELECT RAISE(ABORT, 'active operator job requires persisted ownership');
+END;
+
+CREATE TRIGGER operator_jobs_drive_scope_insert
+BEFORE INSERT ON operator_jobs
+WHEN NEW.kind = 'drive' AND NEW.state IN ('queued', 'running')
+ AND EXISTS (
+    SELECT 1 FROM operator_jobs AS active
+    WHERE active.kind = 'drive' AND active.state IN ('queued', 'running')
+      AND (active.terminal_id = NEW.terminal_id
+        OR active.campaign_public_id = NEW.campaign_public_id
+        OR active.candidate_public_id = NEW.candidate_public_id)
+ )
+BEGIN
+    SELECT RAISE(ABORT, 'active drive scope conflict');
+END;
+
+CREATE TRIGGER operator_jobs_drive_scope_update
+BEFORE UPDATE OF kind, state, terminal_id, campaign_public_id, candidate_public_id
+ON operator_jobs
+WHEN NEW.kind = 'drive' AND NEW.state IN ('queued', 'running')
+ AND (
+    OLD.state NOT IN ('queued', 'running')
+    OR OLD.kind != NEW.kind
+    OR OLD.terminal_id IS NOT NEW.terminal_id
+    OR OLD.campaign_public_id IS NOT NEW.campaign_public_id
+    OR OLD.candidate_public_id IS NOT NEW.candidate_public_id
+ )
+ AND EXISTS (
+    SELECT 1 FROM operator_jobs AS active
+    WHERE active.id != OLD.id AND active.kind = 'drive'
+      AND active.state IN ('queued', 'running')
+      AND (active.terminal_id = NEW.terminal_id
+        OR active.campaign_public_id = NEW.campaign_public_id
+        OR active.candidate_public_id = NEW.candidate_public_id)
+ )
+BEGIN
+    SELECT RAISE(ABORT, 'active drive scope conflict');
+END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -3073,6 +3144,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (29, _MIGRATION_029_COMPLETE_GUARDED_IDENTITIES),
     (30, _MIGRATION_030_MONTE_CARLO_VISUALIZATION_ARTIFACTS),
     (31, _MIGRATION_031_OPERATOR_JOBS),
+    (32, _MIGRATION_032_OPERATOR_DRIVE_SCOPE),
 )
 
 
@@ -3448,6 +3520,49 @@ def _build_ledgered_migration_script(
     parts.append(f"PRAGMA user_version = {version};")
     parts.append("COMMIT;")
     return "\n".join(parts)
+
+
+def _prepared_migration_statements(
+    conn: sqlite3.Connection, version: int
+) -> tuple[str, ...]:
+    """Prepare one pending migration for an already-owned transaction.
+
+    Offline legacy-job recovery must acquire an EXCLUSIVE transaction before
+    it revalidates its evidence, then keep that same transaction through the
+    v32 DDL and recovery writes.  ``executescript`` cannot do that because it
+    commits any caller-owned transaction first.  This helper builds the exact
+    ledgered migration and returns its statements without the normal outer
+    BEGIN/COMMIT, allowing that narrow composition root to preserve one lock
+    boundary.  It is intentionally private and accepts exactly the next
+    migration.
+    """
+    current = current_version(conn)
+    if version != current + 1:
+        raise ValueError(f"migration {version} is not the next version after {current}")
+    try:
+        sql_script = dict(MIGRATIONS)[version]
+    except KeyError as error:
+        raise UnknownSchemaVersionError(f"unknown migration version {version}") from error
+    resolved_sql = _migration_sql_for_connection(conn, version, sql_script)
+    script = _build_ledgered_migration_script(
+        conn,
+        version,
+        sql_script,
+        adopt_mismatched_schema=False,
+        resolved_sql=resolved_sql,
+    )
+    statements: list[str] = []
+    pending = ""
+    for line in script.splitlines(keepends=True):
+        pending += line
+        if sqlite3.complete_statement(pending):
+            statements.append(pending.strip())
+            pending = ""
+    if pending.strip() or not statements:
+        raise RuntimeError(f"migration {version} did not parse into complete statements")
+    if statements[0].upper() != "BEGIN IMMEDIATE;" or statements[-1].upper() != "COMMIT;":
+        raise RuntimeError(f"migration {version} has an unexpected transaction envelope")
+    return tuple(statements[1:-1])
 
 
 def apply_migrations(

@@ -87,8 +87,9 @@ import uvicorn
 
 from rtb.api.app import create_app
 from rtb.api.deps import ApiSettings, ApiSettingsPathError
+from rtb.operator_jobs.recovery import recover_legacy_jobs
 from rtb.storage.db import connect as db_connect
-from rtb.storage.errors import SchemaDowngradeError, StorageError
+from rtb.storage.errors import OperatorJobRecoveryError, SchemaDowngradeError, StorageError
 from rtb.storage.schema import current_version, latest_version
 
 __all__ = ["main"]
@@ -253,7 +254,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "Serving is read-only; the directory is never created here."
         ),
     )
-    parser.add_argument(
+    maintenance = parser.add_mutually_exclusive_group()
+    maintenance.add_argument(
         "--init-db",
         action="store_true",
         help=(
@@ -262,9 +264,19 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "creates one."
         ),
     )
+    maintenance.add_argument(
+        "--recover-operator-jobs",
+        action="store_true",
+        help=(
+            "Offline, fail-closed recovery of legacy v31 operator jobs after a "
+            "verified reboot boundary; never signals a process."
+        ),
+    )
     args = parser.parse_args(argv)
-    if not args.init_db and args.registry is None:
-        parser.error("--registry is required (omit it only when passing --init-db)")
+    if not args.init_db and not args.recover_operator_jobs and args.registry is None:
+        parser.error(
+            "--registry is required (omit it only for --init-db or --recover-operator-jobs)"
+        )
     return args
 
 
@@ -389,6 +401,16 @@ def main(argv: list[str] | None = None) -> None:
     # `create_app()` or `uvicorn.run()`.
     if args.init_db:
         _init_db(args.db)
+        return
+    if args.recover_operator_jobs:
+        path = Path(args.db).resolve()
+        if not path.is_file():
+            raise SystemExit(f"python -m rtb.api: --db '{path}' is not an existing file")
+        try:
+            recovered = recover_legacy_jobs(path)
+        except (OperatorJobRecoveryError, RuntimeError, sqlite3.Error) as exc:
+            raise SystemExit(f"python -m rtb.api: {exc}") from exc
+        print(f"Recovered {len(recovered)} legacy operator job(s) as lost.")
         return
     settings = ApiSettings(
         db_path=args.db,

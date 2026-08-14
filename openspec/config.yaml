@@ -10,7 +10,7 @@ context: |
   on-demand audits, audit_readonly terminals only. Phases 1-9 and RTB-Flow
   (Slices 1-5), P3 autonomous orchestration/search-cost observability, complete
   evaluation dossiers, and persisted Monte Carlo fan charts are complete and
-  archived. SQLite is at user_version 31
+  archived. SQLite is at user_version 32
   (`rtb.storage.schema.latest_version()`, measured). Nine gated
   mt5live/real_terminal tests exist; the original eight and the complete
   absent-design autonomous path have been executed against real research
@@ -25,10 +25,10 @@ context: |
 stack:
   language: python
   python: "3.14 (pinned; requires-python '>=3.14,<3.15', ruff py314 — SETTLED, do not widen)"
-  backend: [fastapi, uvicorn, mcp (official Python MCP SDK, in-house server), sqlite (user_version 31), pydantic>=2, PyYAML]
+  backend: [fastapi, uvicorn, mcp (official Python MCP SDK, in-house server), sqlite (user_version 32), pydantic>=2, PyYAML, pywin32]
   mt5: [MetaTrader5 (official PyPI package)]
   analytics: [pandas, numpy, "mlflow>=3.1", "skfolio>=0.20,<0.21"]
-  frontend: "cd frontend && npm test (vitest run) - 347 passed across 34 files on 2026-08-13"
+  frontend: "cd frontend && npm test (vitest run) - 364 passed across 36 files on 2026-08-14"
   warnings: "zero local Tester* collection warnings and zero frontend React act warnings; upstream-only: one FastAPI/Starlette httpx collection deprecation plus MLflow codecs.open deprecations during tracking execution"
 
 # Observed convention: tests always accompany changes (5400+ selected tests, structural
@@ -38,7 +38,7 @@ strict_tdd: false
 testing:
   runner: pytest
   command: ./.venv/Scripts/python.exe -m pytest -q
-  baseline: "5538 passed, 9 gated tests deselected on main, measured 2026-08-13"
+  baseline: "5584 passed, 9 gated tests deselected, measured 2026-08-14"
   config: "pyproject.toml: testpaths=[backend/tests], pythonpath=[backend/src, backend], addopts excludes markers mt5live and real_terminal (need a real MT5 terminal)"
   unit: pytest
   integration: pytest + httpx (FastAPI TestClient)
@@ -47,7 +47,7 @@ testing:
   linter: ./.venv/Scripts/python.exe -m ruff check backend/src backend/tests  # clean on main; must stay clean
   type_checker: none
   formatter: "NONE — ruff format was NEVER adopted (no [tool.ruff.format], no CI). Do not introduce it or 'fix' the ruff-format delta (155 files on 2026-07-30, up from 127 purely because the codebase grew); it is noise, not debt, and the number drifts."
-  frontend: "cd frontend && npm test (vitest run) - 347 passed across 34 files on 2026-08-13"
+  frontend: "cd frontend && npm test (vitest run) - 364 passed across 36 files on 2026-08-14"
   warnings: "pytest collection has zero local Tester* warnings; one upstream FastAPI/Starlette httpx deprecation remains and requires dependency migration, not suppression"
 
 safety:

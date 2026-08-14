@@ -94,9 +94,6 @@ def drive_candidate(
         raise HTTPException(status_code=422, detail="unknown terminal") from error
     if terminal.mode is not Mode.RESEARCH:
         raise HTTPException(status_code=403, detail="drive requires a research terminal")
-    existing = OperatorJobRepository(conn).active_drive(terminal.id)
-    if existing is not None:
-        return _job(existing)
     campaign_public = conn.execute(
         "SELECT campaign_id FROM campaigns WHERE id=?", (candidate.campaign_id,)
     ).fetchone()
@@ -139,8 +136,29 @@ def drive_candidate(
         "--tick-pin-terminal-dir",
         str(Path(terminal.path).resolve().parent),
     )
+    repository = OperatorJobRepository(conn)
+    existing = repository.active_drive(
+        terminal_id=terminal.id,
+        campaign_public_id=campaign.campaign_id,
+        candidate_public_id=candidate.candidate_id,
+    )
+    if existing is not None:
+        if (
+            existing.terminal_id == terminal.id
+            and existing.campaign_public_id == campaign.campaign_id
+            and existing.candidate_public_id == candidate.candidate_id
+            and existing.arguments == arguments
+        ):
+            return _job(existing)
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "an active drive already owns this terminal, campaign, or candidate; "
+                "wait for it to finish before starting a different drive"
+            ),
+        ) from None
     try:
-        job = OperatorJobRepository(conn).create(
+        job = repository.create(
             kind="drive",
             candidate_public_id=candidate.candidate_id,
             campaign_public_id=campaign.campaign_id,
@@ -148,10 +166,28 @@ def drive_candidate(
             arguments=arguments,
         )
     except sqlite3.IntegrityError:
-        duplicate = OperatorJobRepository(conn).active_drive(terminal.id)
+        conn.rollback()
+        duplicate = repository.active_drive(
+            terminal_id=terminal.id,
+            campaign_public_id=campaign.campaign_id,
+            candidate_public_id=candidate.candidate_id,
+        )
         if duplicate is None:
             raise
-        return _job(duplicate)
+        if (
+            duplicate.terminal_id == terminal.id
+            and duplicate.campaign_public_id == campaign.campaign_id
+            and duplicate.candidate_public_id == candidate.candidate_id
+            and duplicate.arguments == arguments
+        ):
+            return _job(duplicate)
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "an active drive already owns this terminal, campaign, or candidate; "
+                "wait for it to finish before starting a different drive"
+            ),
+        ) from None
     launch_job(Path(str(settings.db_path)).resolve(), job.id, arguments)  # type: ignore[attr-defined]
     return _job(job)
 
