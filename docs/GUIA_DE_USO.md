@@ -1,13 +1,14 @@
 # Guía de uso de RTB-MT5
 
 Esta guía explica cómo utilizar RTB-MT5 sin exigir conocimientos de programación.
-El programa se opera principalmente desde una terminal mediante un agente con un
-modelo de lenguaje (LLM). La interfaz web se utiliza como tablero de consulta para
-seguir campañas, candidatos, métricas, gráficos, informes y auditorías.
+La interfaz web es el camino principal del operador para crear campañas, revisar
+preparación, conducir candidatos, exportar paquetes y ejecutar auditorías. Una
+sesión con un agente compatible con MCP sigue siendo el único puesto de autoría:
+allí se escribe, compila, verifica y acuña la estrategia.
 
-> **Idea principal:** la terminal con el agente LLM es el puesto de mando; la
-> interfaz web es el tablero de instrumentos; MetaTrader 5 ejecuta las pruebas; y
-> la persona responsable conserva el control sobre las decisiones importantes.
+> **Idea principal:** React conduce el flujo, MCP crea el candidato, MetaTrader 5
+> ejecuta las pruebas y la persona conserva el control sobre los pasos
+> irreversibles. Ninguna superficie envía órdenes.
 
 ## Recorrido rápido
 
@@ -15,15 +16,16 @@ seguir campañas, candidatos, métricas, gráficos, informes y auditorías.
 2. Iniciar los servicios del backend y la interfaz web.
 3. Abrir un cliente LLM compatible con MCP, como Codex o Claude Code.
 4. Describir la idea de trading en lenguaje natural.
-5. Pedir al agente que revise antecedentes y proponga una campaña.
-6. Aprobar la campaña y crearla.
-7. Abrir una sesión nueva del agente para esa campaña.
-8. Pedir al agente que construya un candidato sin utilizar todavía el período OOS.
-9. Revisar la evidencia previa y autorizar expresamente la prueba OOS.
-10. Consultar en la interfaz el resultado: aprobado, rechazado o inconcluso.
-11. Si se aprueba, exportar el paquete e instalarlo manualmente en demo.
-12. Auditar periódicamente la estrategia desde la terminal, sin permitir que
-    RTB-MT5 opere o modifique la cuenta.
+5. Crear y confirmar la campaña con el formulario guiado de React.
+6. Reabrir la sesión del agente: el binding solo cambia en el próximo arranque MCP.
+7. Pedir al agente que revise antecedentes, construya, verifique y acuñe un
+   candidato `GENERATED` sin utilizar todavía el período OOS.
+8. En el dossier, comprobar readiness y cerrar manualmente cualquier terminal
+   marcado como extranjero; RTB no lo mata.
+9. Conducir el candidato desde React y confirmar expresamente el gasto OOS.
+10. Consultar el resultado: aprobado, rechazado o inconcluso.
+11. Si se aprueba, preparar el paquete desde React y copiarlo manualmente a demo.
+12. Ejecutar auditorías bajo demanda desde React; RTB-MT5 no opera la cuenta.
 
 ## 1. Qué es RTB-MT5
 
@@ -57,7 +59,7 @@ una estrategia sin evidencia suficiente.
 | Agente LLM | Traduce la intención, usa las herramientas, conduce la investigación y explica la evidencia. |
 | RTB-MT5 | Ejecuta el proceso, aplica límites, conserva evidencia y determina los estados. |
 | MetaTrader 5 | Compila el EA y ejecuta las pruebas históricas. |
-| Interfaz web | Presenta campañas, candidatos, métricas, gráficos, informes y auditorías. |
+| Interfaz web | Guía campaña, binding, readiness, drive, exportación y auditoría; presenta toda la evidencia. |
 
 El flujo general es:
 
@@ -121,7 +123,7 @@ python -m rtb.api --db research.db --init-db
 
 `--init-db` crea o migra la base y termina sin iniciar el servidor. Es la vía
 operativa prevista para crearla. El esquema actual es
-`PRAGMA user_version = 30`; una ejecución normal de la API espera que el archivo
+`PRAGMA user_version = 32`; una ejecución normal de la API espera que el archivo
 ya exista.
 
 ### Iniciar backend y frontend
@@ -266,7 +268,12 @@ Al crear la campaña se fijan sus fechas, límites y configuración de robustez.
 esa configuración contiene un error importante, debe crearse una campaña nueva;
 no debe modificarse silenciosamente después de conocer resultados.
 
-### Confirmar la creación
+### Crear y confirmar desde React
+
+Abra **Campaigns -> Create campaign**. El formulario proviene de
+`GET /campaigns/creation-schema`: React no copia defaults ni reglas del motor.
+Revise el preview final de fechas, límites, ejes y robustez. El pin es write-once;
+si está mal, se reemplaza con una campaña nueva, no se edita.
 
 ```text
 Aprobado. Crea la campaña exactamente con esa configuración. Confirma que quedó
@@ -281,7 +288,7 @@ haya creado otra.
 
 El orden correcto es:
 
-1. crear la campaña;
+1. crear la campaña o pulsar **Work on this campaign** en una campaña anterior;
 2. cerrar la sesión actual del cliente LLM;
 3. abrir una sesión nueva desde el directorio del proyecto;
 4. indicar el identificador de la campaña;
@@ -296,7 +303,9 @@ candidato GENERATED, pero no consumas el período OOS sin mi autorización
 explícita.
 ```
 
-Terminar una campaña no exige detener servicios ni cerrar MetaTrader. La sesión
+La confirmación de React significa “archivo listo para el próximo arranque”; no
+significa que una sesión MCP abierta ya cambió. Terminar una campaña no exige
+detener servicios ni cerrar MetaTrader. La sesión
 nueva es necesaria para cargar la campaña correcta, no para limpiar procesos.
 
 ## 8. Construir el candidato
@@ -344,7 +353,20 @@ GENERATED
 
 En este punto el período OOS todavía puede permanecer sin utilizar.
 
-### Conducir un candidato acuñado desde la CLI
+### Conducir un candidato acuñado desde React
+
+En **Candidate detail**, seleccione terminal y perfil, pulse **Check readiness**
+y resuelva los blockers. La tabla de procesos es de solo lectura: si una
+instancia bloquearía el launch guard, ciérrela usted. No existe kill por nombre
+de imagen ni por PID descubierto.
+
+**Drive pipeline** crea un job durable y muestra `queued`, `running`,
+`succeeded`, `refused`, `failed` o `lost`. El polling confirma primero el estado
+del job y después actualiza dossier y readiness; no publica terminalidad sobre
+una proyección antigua. Antes del OOS, el servidor exige la confirmación además
+del diálogo de React.
+
+### Alternativa CLI
 
 La CLI pública conduce exactamente un candidato `GENERATED` o reanuda uno que
 ya avanzó. `--config` y `--tick-pin-terminal-dir` son obligatorios en cada
@@ -415,6 +437,12 @@ Como mínimo:
 Los jobs iniciados por la UI quedan contenidos en un Windows Job Object antes de
 ejecutar el payload. Al cerrar la API, se termina únicamente ese árbol propio;
 RTB nunca mata procesos por nombre de imagen ni señaliza un PID descubierto.
+La comprobación cubre el árbol completo, no solo el proceso raíz: un puerto de
+finalización registra cada miembro y conserva handles de observación. Al quedar
+vacío, RTB contrasta todos los códigos de salida y el recuento total. Si una
+terminación afectó incluso solo a un descendiente, el job queda `lost`; si la
+cobertura tiene un hueco, también queda `lost` con diagnóstico indeterminado.
+Solo una carrera natural con cobertura completa conserva el resultado real.
 
 Una base actualizada desde el esquema 31 puede contener jobs activos heredados.
 La migración conserva esas filas y su evidencia, incluso si se solapan. Con la
@@ -431,6 +459,11 @@ la identidad temporal registrada del proceso; la ausencia del PID raíz no basta
 porque puede quedar un nieto huérfano. Si encuentra un job en cola, evidencia
 incompleta, un proceso vivo o ambiguo, un terminal asociado u otra API para la
 misma base física, rechaza toda la operación sin migrar ni modificar la base.
+También rehúsa una base con hardlinks antes de abrir SQLite, para no crear un
+segundo par `-wal`/`-shm` bajo otro nombre. La preparación de migration 032 queda
+atada a `user_version` y al hash canónico del esquema; ambos se comparan otra
+vez dentro de `BEGIN EXCLUSIVE` antes de ejecutar DDL o cambiar un job.
+
 Antes de desplegar el esquema 32 se debe conservar una copia verificada de
 la base en versión 31; el rollback es restaurar esa copia, nunca hacer una
 migración inversa en el sitio.
@@ -512,21 +545,21 @@ operación, no equity intratrade.
 
 ## 12. Consultar resultados en la interfaz web
 
-La interfaz se abre en `http://localhost:5183` y se utiliza principalmente como
-superficie de observación.
+La interfaz se abre en `http://localhost:5183` y es la superficie operativa
+principal, además de la superficie de observación.
 
 | Sección | Uso |
 |---|---|
-| Campaigns | Consultar campañas y estados. |
-| Campaign detail | Ver diseños, candidatos y comparaciones de una campaña. |
-| Candidate detail | Revisar etapas, parámetros, métricas, criterios y rechazos. |
+| Campaigns | Consultar y crear campañas mediante el schema del backend. |
+| Campaign detail | Ver evidencia, preparar el binding y usar el checklist de autoría MCP. |
+| Candidate detail | Revisar evidencia, readiness, procesos y progreso del drive. |
 | Reports | Abrir informes detallados de las ejecuciones. |
-| Approved packages | Consultar candidatos aprobados para demo. |
-| Audit results | Revisar auditorías anteriores. |
+| Approved packages | Consultar aprobados y preparar una carpeta confinada para copia manual. |
+| Audit results | Ejecutar auditorías bajo demanda y revisar resultados anteriores. |
 
-Aunque la UI actual también ofrece formularios para crear campañas y ejecutar
-auditorías, el flujo operativo recomendado en esta guía utiliza la terminal y el
-agente LLM como interfaz principal.
+La excepción deliberada es la autoría: React ofrece checklist y brief, pero no
+edita MQL5 ni duplica compile/smoke/semantic/mint. Esas capacidades permanecen
+en MCP por diseño.
 
 ### Qué presenta el expediente del candidato
 
@@ -662,6 +695,10 @@ Exporta el paquete aprobado para demo y verifica su integridad. No instales ni
 modifiques nada fuera del directorio de exportación.
 ```
 
+En **Approved packages**, pulse **Prepare folder for terminal**. La API inicia
+el composition root cerrado `rtb.approved` y devuelve una ruta confinada. Eso
+no instala el EA ni lo copia a MT5. El comando siguiente es la alternativa CLI.
+
 El comando interno es:
 
 ```powershell
@@ -717,16 +754,22 @@ La duración no debe evaluarse únicamente en días. Una estrategia de baja
 frecuencia necesita suficientes operaciones y variedad de condiciones antes de
 obtener una conclusión útil.
 
-## 17. Ejecutar auditorías desde la terminal
+## 17. Ejecutar auditorías desde React
 
-Mensaje recomendado:
+La superficie principal es **Run audit**. Ábrala desde el expediente del
+candidato o desde la navegación, seleccione la terminal `audit_readonly`, indique
+la ventana UTC y confirme **Run audit**. React envía la solicitud validada a
+`POST /audits/run`; el resultado queda persistido y puede revisarse en **Audit
+results** o desde el paquete aprobado. La auditoría solo lee cuenta, historial y
+mercado: no abre, modifica ni cierra operaciones.
 
-```text
-Ejecuta una auditoría de solo lectura para el candidato <candidate-id> sobre
-darwinex_demo, desde <fecha inicial> hasta <fecha final>. No realices ninguna
-operación ni modificación sobre la cuenta. Explica el resultado y conserva la
-evidencia.
-```
+Para automatización avanzada se puede invocar directamente el mismo endpoint
+HTTP con `terminal_id`, el identificador numérico `candidate_id`,
+`window_start_utc` y `window_end_utc`. Un integrador Python también puede llamar
+`rtb.audit.runner.run_audit()` con una conexión envuelta en
+`ReadOnlyMT5Proxy`. Son alternativas de integración, no un segundo flujo de
+operador; la UI sigue siendo el camino normal y conserva la misma validación del
+servidor.
 
 ### PASS
 
@@ -826,10 +869,9 @@ parámetros exportados sean exactamente los aprobados.
 
 ### Auditar demo
 
-```text
-Audita el candidato en darwinex_demo durante esta ventana. No modifiques la cuenta
-ni abras o cierres operaciones.
-```
+Abra **Run audit** en React desde el candidato aprobado, seleccione
+`darwinex_demo`, indique la ventana y confirme. Revise después el veredicto y la
+evidencia en **Audit results**.
 
 ## 19. Reglas operativas
 
@@ -841,7 +883,7 @@ ni abras o cierres operaciones.
 6. No confundir `APPROVED_FOR_DEMO` con apta para real.
 7. Utilizar los parámetros congelados del paquete aprobado.
 8. Mantener instalación y control de operaciones bajo responsabilidad humana.
-9. Utilizar la UI principalmente para comprender resultados.
+9. Utilizar la UI como superficie operativa principal; la autoría permanece en MCP.
 10. Exigir siempre mediciones, no solamente un veredicto.
 
 ## 20. Lista de comprobación diaria
@@ -863,20 +905,20 @@ El uso normal del programa es:
 
 ```text
 Idea en lenguaje natural
-  -> campaña de investigación
-  -> sesión nueva del agente
-  -> diseño y generación del EA
-  -> pruebas previas
-  -> autorización humana del OOS
-  -> evaluación completa
-  -> aprobación, rechazo o resultado inconcluso
-  -> consulta de evidencia en la UI
-  -> exportación e instalación manual en demo
-  -> auditorías de solo lectura
+  -> React: crear y revisar el pin write-once de la campaña
+  -> reabrir la sesión MCP con el binding de esa campaña
+  -> MCP: revisar intentos, diseñar, verificar y acuñar el candidato GENERATED
+  -> React: comprobar readiness y procesos sin matar terminales
+  -> React: confirmar el gasto OOS y conducir el pipeline
+  -> React: revisar aprobación, rechazo o resultado inconcluso
+  -> React: Prepare folder for terminal para un paquete aprobado
+  -> persona: copiar e instalar manualmente en demo
+  -> React: Run audit y revisar auditorías de solo lectura
   -> decisión humana de continuar o detener
 ```
 
-La terminal con el agente LLM dirige el proceso. La interfaz web facilita su
-comprensión. RTB-MT5 aplica las reglas y conserva la evidencia. MetaTrader 5
-ejecuta las pruebas. La persona responsable define el objetivo y conserva el
-control sobre toda decisión que pueda afectar una cuenta demo o real.
+React conduce el recorrido operativo; MCP conserva en exclusiva la autoría y
+verificación del EA. RTB-MT5 aplica las reglas y conserva la evidencia.
+MetaTrader 5 ejecuta las pruebas. La persona responsable define el objetivo,
+autoriza el gasto OOS, instala manualmente en demo y conserva el control sobre
+toda decisión que pueda afectar una cuenta demo o real.

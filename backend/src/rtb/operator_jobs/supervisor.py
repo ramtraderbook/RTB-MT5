@@ -86,6 +86,51 @@ def _terminal_outcome(arguments: tuple[str, ...], exit_code: int | None) -> tupl
     return state, result_path
 
 
+def _finish_communicated(
+    repository: OperatorJobRepository,
+    job_id: str,
+    arguments: tuple[str, ...],
+    owned: OwnedProcess,
+    *,
+    exit_code: int | None,
+    stdout: str,
+    stderr: str,
+    original_error: Exception | None = None,
+    lost_default: str = "owned Windows Job termination affected the process tree",
+) -> None:
+    if owned.termination_forces_lost:
+        termination_error = owned.termination_diagnostic or lost_default
+        error = f"{original_error}; {termination_error}" if original_error else termination_error
+        repository.finish(
+            job_id,
+            state="lost",
+            exit_code=exit_code,
+            stdout=stdout,
+            stderr=stderr,
+            error=error,
+        )
+        return
+    if original_error is not None:
+        repository.finish(
+            job_id,
+            state="failed",
+            exit_code=exit_code,
+            stdout=stdout,
+            stderr=stderr,
+            error=str(original_error),
+        )
+        return
+    state, result_path = _terminal_outcome(arguments, exit_code)
+    repository.finish(
+        job_id,
+        state=state,
+        exit_code=exit_code,
+        stdout=stdout,
+        stderr=stderr,
+        result_path=result_path,
+    )
+
+
 def _key(db_path: Path, job_id: str) -> tuple[str, str]:
     return database_identity(db_path), job_id
 
@@ -143,29 +188,29 @@ def launch_job(db_path: Path, job_id: str, arguments: tuple[str, ...]) -> None:
                     owned.resume()
             if closing:
                 owned.terminate_tree()
-                owned.communicate_tree()
-                repository.mark_lost(job_id, error="API shutdown closed the owned Windows Job")
+                exit_code, stdout, stderr = owned.communicate_tree()
+                _finish_communicated(
+                    repository,
+                    job_id,
+                    arguments,
+                    owned,
+                    exit_code=exit_code,
+                    stdout=stdout,
+                    stderr=stderr,
+                    lost_default="API shutdown closed the owned Windows Job",
+                )
                 return
             exit_code, stdout, stderr = owned.communicate_tree()
-            if owned.termination_requested:
-                repository.finish(
-                    job_id,
-                    state="lost",
-                    exit_code=exit_code,
-                    stdout=stdout,
-                    stderr=stderr,
-                    error="API shutdown closed the owned Windows Job",
-                )
-            else:
-                state, result_path = _terminal_outcome(arguments, exit_code)
-                repository.finish(
-                    job_id,
-                    state=state,
-                    exit_code=exit_code,
-                    stdout=stdout,
-                    stderr=stderr,
-                    result_path=result_path,
-                )
+            _finish_communicated(
+                repository,
+                job_id,
+                arguments,
+                owned,
+                exit_code=exit_code,
+                stdout=stdout,
+                stderr=stderr,
+                lost_default="API shutdown closed the owned Windows Job",
+            )
         except Exception as error:
             if repository is None:
                 return
@@ -197,19 +242,21 @@ def launch_job(db_path: Path, job_id: str, arguments: tuple[str, ...]) -> None:
                         error=f"{error}; owned tree remains locked: {termination_error}",
                     )
                 else:
-                    if closing:
-                        repository.mark_lost(
-                            job_id, error="API shutdown closed the owned Windows Job"
-                        )
-                    else:
-                        repository.finish(
-                            job_id,
-                            state="failed",
-                            exit_code=exit_code,
-                            stdout=stdout,
-                            stderr=stderr,
-                            error=str(error),
-                        )
+                    _finish_communicated(
+                        repository,
+                        job_id,
+                        arguments,
+                        owned,
+                        exit_code=exit_code,
+                        stdout=stdout,
+                        stderr=stderr,
+                        original_error=error,
+                        lost_default=(
+                            "API shutdown closed the owned Windows Job"
+                            if closing
+                            else "owned tree cleanup affected the process tree"
+                        ),
+                    )
         finally:
             with _REGISTRY_CHANGED:
                 _LOCAL_ACTIVE.discard(key)
@@ -319,13 +366,15 @@ def shutdown_owned_jobs(db_path: Path) -> None:
                     repository = OperatorJobRepository(conn)
                     job = repository.get(key[1])
                     if job.state in {"queued", "running"}:
-                        repository.finish(
+                        _finish_communicated(
+                            repository,
                             job.id,
-                            state="lost",
+                            job.arguments,
+                            owned,
                             exit_code=exit_code,
                             stdout=stdout,
                             stderr=stderr,
-                            error="API shutdown closed the owned Windows Job",
+                            lost_default="API shutdown closed the owned Windows Job",
                         )
                 finally:
                     conn.close()

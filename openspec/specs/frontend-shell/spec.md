@@ -2,11 +2,15 @@
 
 ## Purpose
 
-React views (`frontend/src/pages/`, `frontend/src/components/`) that make
-the current read projections, plus campaign creation and the on-demand audit
-trigger, usable
-by a human operator: campaigns, candidates with full robustness evidence,
-approved packages, audit results, and a fail-closed audit-trigger form.
+React views (`frontend/src/pages/`, `frontend/src/components/`) that provide the
+single human operator path over persisted projections and five closed actions:
+guided campaign creation, next-start binding, readiness and durable drive,
+confined approved export, and on-demand audit. React never authors. In the
+interactive human/operator flow, MCP performs real authoring, verification, and
+minting. The separate provider-neutral autonomous service is a programmatic
+surface with caller-injected dependencies and no CLI. Only the generic MCP
+`compile`/`backtest`/`optimize` tools are declaration-only; specific authoring
+verification tools execute real gated work.
 
 ## Requirements
 
@@ -189,6 +193,18 @@ The shell SHALL guide schema-driven creation, readiness, next-start binding, dri
 - GIVEN a drive reports `refused` before candidate progress
 - WHEN the view updates
 - THEN refusal and recovery are shown instead of indefinite polling or inferred success
+
+#### Scenario: Terminal projection refresh is causal
+- GIVEN polling observes a terminal operator job
+- WHEN dossier or readiness refresh fails
+- THEN the shell retains the active job projection and retries within its bound
+- AND it publishes terminality only after both post-terminal projections succeed
+
+#### Scenario: Terminal dossier belongs to another candidate
+- GIVEN polling observes a terminal operator job for the current route
+- WHEN the dossier request returns HTTP 200 with a different candidate id
+- THEN the shell treats the response as a projection failure, displays an error, and retries
+- AND it retains the active job projection instead of publishing terminality
 
 #### Scenario: Approved export succeeds
 - GIVEN an approved bundle is prepared

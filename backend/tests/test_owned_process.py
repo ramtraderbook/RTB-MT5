@@ -5,50 +5,109 @@ import json
 import sys
 import threading
 import time
+from collections import deque
 from uuid import uuid4
 
 import pytest
 
 from rtb.owned_process import (
+    JobAccounting,
+    JobMessage,
     OwnedProcess,
     OwnedProcessLauncher,
     OwnedProcessMetadata,
+    TerminationEvidence,
     _PyWin32Adapter,
 )
 
 
 class Adapter:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        messages: list[JobMessage] | None = None,
+        codes: dict[str, int | None] | None = None,
+        accounting: JobAccounting | None = None,
+        terminate_effect: str | None = None,
+        open_failure: bool = False,
+    ) -> None:
+        self.messages = deque(
+            messages
+            if messages is not None
+            else [JobMessage("new", 1), JobMessage("exit", 1), JobMessage("empty", None)]
+        )
+        self.codes = codes or {"process": 0}
+        self.accounting = accounting or JobAccounting(1, 0)
+        self.terminate_effect = terminate_effect
+        self.open_failure = open_failure
         self.events: list[str] = []
+        self.waiting = threading.Event()
 
-    def terminate_job(self, _job, _exit_code):
+    def create_job(self, _name):
+        self.events.append("create-job")
+        return "job"
+
+    def create_completion_port(self):
+        self.events.append("create-port")
+        return "port"
+
+    def associate_completion_port(self, _job, _port, _key):
+        self.events.append("associate")
+
+    def create_suspended(self, _argv):
+        self.events.append("create-suspended")
+        return "process", "thread", 1, io.BytesIO(b"out"), io.BytesIO(b"err")
+
+    def assign(self, _job, _process):
+        self.events.append("assign")
+
+    def resume(self, _thread):
+        self.events.append("resume")
+
+    def next_job_message(self, _port, _key, _timeout):
+        self.events.append("message")
+        if self.messages:
+            return self.messages.popleft()
+        self.waiting.set()
+        time.sleep(0.001)
+        return None
+
+    def open_observation_process(self, pid, _job):
+        self.events.append(f"open-{pid}")
+        return None if self.open_failure else f"child-{pid}"
+
+    def process_exit_code(self, handle):
+        self.events.append(f"code-{handle}")
+        return self.codes.get(handle)
+
+    def job_accounting(self, _job):
+        self.events.append("accounting")
+        if self.terminate_effect is not None and "terminate" not in self.events:
+            return JobAccounting(self.accounting.total_processes, 1)
+        return self.accounting
+
+    def terminate_job(self, _job, exit_code):
         self.events.append("terminate")
+        if self.terminate_effect == "root":
+            self.codes["process"] = exit_code
+            self.messages.extend([JobMessage("exit", 1), JobMessage("empty", None)])
+        elif self.terminate_effect == "root-no-empty":
+            self.codes["process"] = exit_code
+            self.messages.append(JobMessage("exit", 1))
+        elif self.terminate_effect == "child":
+            self.codes["child-2"] = exit_code
+            self.messages.extend([JobMessage("exit", 2), JobMessage("empty", None)])
+        elif self.terminate_effect == "none":
+            self.messages.append(JobMessage("empty", None))
 
-    def wait_job_empty(self, _job, _timeout):
-        self.events.append("empty")
-
-    def wait_process(self, _process, _timeout=None):
-        self.events.append("wait")
-        return 1
+    def terminate_process(self, _process, _exit_code):
+        self.events.append("terminate-process")
 
     def close_handle(self, handle):
         self.events.append(f"close-{handle}")
 
-
-class PollingAdapter(Adapter):
-    def __init__(self) -> None:
-        super().__init__()
-        self.terminated = threading.Event()
-        self.waiting = threading.Event()
-
-    def wait_process(self, _process, _timeout=None):
-        self.events.append("wait")
-        self.waiting.set()
-        return 1 if self.terminated.is_set() else None
-
-    def terminate_job(self, _job, _exit_code):
-        self.events.append("terminate")
-        self.terminated.set()
+    def owner_exists(self, _name):
+        return False
 
 
 def _owned(adapter: Adapter) -> OwnedProcess:
@@ -56,65 +115,266 @@ def _owned(adapter: Adapter) -> OwnedProcess:
         adapter=adapter,
         owner_name="Global\\owner",
         job="job",
+        completion_port="port",
+        completion_key=7,
         process="process",
         thread="thread",
         metadata=OwnedProcessMetadata(1, "now", "python", "command"),
         stdout_file=io.BytesIO(b"out"),
         stderr_file=io.BytesIO(b"err"),
+        termination_token=0x40001234,
     )
 
 
-def test_terminate_before_resume_remains_observable_from_handle() -> None:
-    adapter = Adapter()
-    owned = _owned(adapter)
-
-    owned.terminate_tree()
-    result = owned.communicate_tree()
-
-    assert result == (1, "out", "err")
-    assert adapter.events == ["terminate", "empty", "wait", "empty"]
-
-
-def test_close_is_idempotent_and_releases_job_handle() -> None:
-    adapter = Adapter()
-    owned = _owned(adapter)
-
-    owned.close()
-    owned.close()
-
-    assert adapter.events == ["close-thread", "close-process", "close-job"]
-
-
-def test_shutdown_request_is_executed_by_the_waiting_handle_owner() -> None:
-    adapter = PollingAdapter()
+def test_empty_before_shutdown_preserves_natural_outcome() -> None:
+    adapter = Adapter(messages=[JobMessage("new", 1), JobMessage("empty", None)])
     owned = _owned(adapter)
     owned._resumed = True
-    result: list[tuple[int, str, str]] = []
-    worker = threading.Thread(target=lambda: result.append(owned.communicate_tree()))
-    worker.start()
-    assert adapter.waiting.wait(5)
-
-    owned.request_termination()
-    worker.join(5)
-
-    assert not worker.is_alive()
-    assert result == [(1, "out", "err")]
-    assert "terminate" in adapter.events
-    assert owned.termination_requested is True
-
-
-def test_shutdown_request_after_observed_completion_preserves_outcome() -> None:
-    adapter = Adapter()
-    owned = _owned(adapter)
-    owned._resumed = True
-
-    assert owned.communicate_tree() == (1, "out", "err")
     owned.request_termination()
 
-    assert owned.termination_requested is False
+    assert owned.communicate_tree() == (0, "out", "err")
+    assert owned.termination_evidence is TerminationEvidence.NOT_INVOKED_NATURAL
     assert "terminate" not in adapter.events
 
 
+def test_normal_execution_is_not_bounded_by_tree_timeout() -> None:
+    adapter = Adapter(messages=[])
+    owned = _owned(adapter)
+    owned._resumed = True
+    result: list[tuple[int, str, str]] = []
+    worker = threading.Thread(
+        target=lambda: result.append(owned.communicate_tree(tree_timeout=0.01))
+    )
+    worker.start()
+
+    assert adapter.waiting.wait(5)
+    time.sleep(0.05)
+    adapter.messages.extend(
+        [JobMessage("new", 1), JobMessage("exit", 1), JobMessage("empty", None)]
+    )
+    worker.join(5)
+
+    assert not worker.is_alive()
+    assert result == [(0, "out", "err")]
+    assert owned.termination_evidence is TerminationEvidence.NOT_INVOKED_NATURAL
+
+
+def test_requested_active_tree_remains_bounded() -> None:
+    adapter = Adapter(messages=[], accounting=JobAccounting(1, 1))
+    owned = _owned(adapter)
+    owned._resumed = True
+    owned.request_termination()
+
+    with pytest.raises(TimeoutError, match="did not become empty"):
+        owned.communicate_tree(tree_timeout=0.01)
+
+    assert "terminate" in adapter.events
+
+
+def test_accounting_zero_is_authoritative_when_empty_notification_is_missing() -> None:
+    adapter = Adapter(
+        messages=[JobMessage("new", 1), JobMessage("exit", 1)],
+        codes={"process": 0},
+        accounting=JobAccounting(1, 0),
+    )
+    owned = _owned(adapter)
+    owned._resumed = True
+
+    assert owned.communicate_tree() == (0, "out", "err")
+    assert owned.termination_evidence is TerminationEvidence.NOT_INVOKED_NATURAL
+    assert "ACTIVE_PROCESS_ZERO notification missing" in " ".join(
+        owned._observation_gaps
+    )
+
+
+def test_missing_empty_notification_fails_closed_after_termination() -> None:
+    adapter = Adapter(
+        messages=[JobMessage("new", 1)],
+        codes={"process": None},
+        accounting=JobAccounting(1, 0),
+        terminate_effect="root-no-empty",
+    )
+    owned = _owned(adapter)
+    owned._resumed = True
+    owned.request_termination()
+
+    assert owned.communicate_tree(tree_timeout=0.01)[0] == owned.termination_token
+    assert owned.termination_evidence is TerminationEvidence.INDETERMINATE
+    assert owned.termination_forces_lost is True
+
+
+def test_empty_notification_does_not_override_active_accounting() -> None:
+    adapter = Adapter(
+        messages=[JobMessage("empty", None)],
+        codes={"process": None},
+        accounting=JobAccounting(1, 1),
+    )
+    owned = _owned(adapter)
+    owned._resumed = True
+    owned.request_termination()
+
+    with pytest.raises(TimeoutError, match="did not become empty"):
+        owned.communicate_tree(tree_timeout=0.01)
+
+    assert "terminate" in adapter.events
+
+
+def test_active_root_killed_by_owner_has_tree_level_evidence() -> None:
+    adapter = Adapter(
+        messages=[JobMessage("new", 1)],
+        codes={"process": None},
+        terminate_effect="root",
+    )
+    owned = _owned(adapter)
+    owned._resumed = True
+    owned.request_termination()
+
+    exit_code, _stdout, _stderr = owned.communicate_tree()
+
+    assert exit_code == owned.termination_token
+    assert owned.termination_evidence is TerminationEvidence.INVOKED_AFFECTED
+    assert owned.termination_forces_lost is True
+
+
+def test_natural_root_and_killed_child_is_applied_not_success() -> None:
+    adapter = Adapter(
+        messages=[
+            JobMessage("new", 1),
+            JobMessage("new", 2),
+            JobMessage("exit", 1),
+        ],
+        codes={"process": 0, "child-2": None},
+        accounting=JobAccounting(2, 0),
+        terminate_effect="child",
+    )
+    owned = _owned(adapter)
+    owned._resumed = True
+    owned.request_termination()
+
+    assert owned.communicate_tree()[0] == 0
+    assert owned.termination_evidence is TerminationEvidence.INVOKED_AFFECTED
+
+
+def test_fully_observed_natural_race_is_invoked_no_effect() -> None:
+    adapter = Adapter(
+        messages=[
+            JobMessage("new", 1),
+            JobMessage("new", 2),
+            JobMessage("exit", 1),
+            JobMessage("exit", 2),
+        ],
+        codes={"process": 0, "child-2": 0},
+        accounting=JobAccounting(2, 0),
+        terminate_effect="none",
+    )
+    owned = _owned(adapter)
+    owned._resumed = True
+    owned.request_termination()
+
+    assert owned.communicate_tree()[0] == 0
+    assert owned.termination_evidence is TerminationEvidence.INVOKED_NO_EFFECT
+    assert owned.termination_forces_lost is False
+
+
+@pytest.mark.parametrize(
+    ("open_failure", "accounting"),
+    [(True, JobAccounting(2, 0)), (False, JobAccounting(3, 0))],
+)
+def test_observation_gap_or_accounting_mismatch_is_indeterminate(
+    open_failure: bool, accounting: JobAccounting
+) -> None:
+    adapter = Adapter(
+        messages=[
+            JobMessage("new", 1),
+            JobMessage("new", 2),
+            JobMessage("exit", 1),
+            JobMessage("exit", 2),
+        ],
+        codes={"process": 0, "child-2": 0},
+        accounting=accounting,
+        terminate_effect="none",
+        open_failure=open_failure,
+    )
+    owned = _owned(adapter)
+    owned._resumed = True
+    owned.request_termination()
+
+    owned.communicate_tree(tree_timeout=0.01)
+
+    assert owned.termination_evidence is TerminationEvidence.INDETERMINATE
+    assert owned.termination_forces_lost is True
+    assert owned.termination_diagnostic is not None
+
+
+def test_close_is_idempotent_and_closes_observation_and_completion_handles() -> None:
+    adapter = Adapter(
+        messages=[
+            JobMessage("new", 1),
+            JobMessage("new", 2),
+            JobMessage("exit", 1),
+            JobMessage("exit", 2),
+            JobMessage("empty", None),
+        ],
+        codes={"process": 0, "child-2": 0},
+        accounting=JobAccounting(2, 0),
+    )
+    owned = _owned(adapter)
+    owned._resumed = True
+    owned.communicate_tree()
+
+    owned.close()
+    owned.close()
+
+    for handle in ("child-2", "thread", "process", "port", "job"):
+        assert adapter.events.count(f"close-{handle}") == 1
+
+
+def test_launcher_associates_completion_port_before_assign_and_resume() -> None:
+    adapter = Adapter()
+    owned = OwnedProcessLauncher(adapter).start("Global\\owner", (sys.executable, "-V"))
+
+    assert adapter.events == [
+        "create-job",
+        "create-port",
+        "associate",
+        "create-suspended",
+        "assign",
+    ]
+    owned.resume()
+    assert adapter.events[-1] == "resume"
+
+
+@pytest.mark.parametrize(("reported_pid", "in_job"), [(99, True), (42, False)])
+def test_observation_handle_rejects_pid_reuse_or_wrong_job_membership(
+    reported_pid: int, in_job: bool
+) -> None:
+    closed: list[str] = []
+    adapter = _PyWin32Adapter.__new__(_PyWin32Adapter)
+    adapter.con = type(
+        "Constants",
+        (),
+        {"SYNCHRONIZE": 0x100000, "PROCESS_QUERY_LIMITED_INFORMATION": 0x1000},
+    )()
+    adapter.api = type(
+        "Api",
+        (),
+        {
+            "OpenProcess": lambda _self, _access, _inherit, _pid: "observed",
+            "CloseHandle": lambda _self, handle: closed.append(handle),
+        },
+    )()
+    adapter.process = type(
+        "ProcessApi", (), {"GetProcessId": lambda _self, _handle: reported_pid}
+    )()
+    adapter.job = type(
+        "JobApi", (), {"IsProcessInJob": lambda _self, _handle, _job: in_job}
+    )()
+
+    assert adapter.open_observation_process(42, "job") is None
+    assert closed == ["observed"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="requires Windows Job Objects")
 def test_windows_adapter_contains_fast_verbose_child_and_drains_both_pipes() -> None:
     owned = OwnedProcessLauncher().start(
         f"Global\\RTB-MT5-test-{uuid4().hex}",
@@ -131,6 +391,96 @@ def test_windows_adapter_contains_fast_verbose_child_and_drains_both_pipes() -> 
         owned.close()
 
     assert (exit_code, len(stdout), len(stderr)) == (0, 100_000, 100_000)
+    assert owned.termination_evidence is TerminationEvidence.NOT_INVOKED_NATURAL
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="requires Windows Job Objects")
+def test_windows_active_root_is_killed_with_tree_evidence() -> None:
+    owned = OwnedProcessLauncher().start(
+        f"Global\\RTB-MT5-active-shutdown-{uuid4().hex}",
+        (sys.executable, "-c", "import time; time.sleep(30)"),
+    )
+    try:
+        owned.resume()
+        owned.request_termination()
+        exit_code, _stdout, _stderr = owned.communicate_tree()
+    finally:
+        owned.close()
+
+    assert exit_code == owned.termination_token
+    assert owned.termination_evidence in {
+        TerminationEvidence.INVOKED_AFFECTED,
+        TerminationEvidence.INDETERMINATE,
+    }
+    assert owned.termination_forces_lost is True
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="requires Windows Job Objects")
+def test_windows_natural_root_with_live_child_records_descendant_termination() -> None:
+    script = (
+        "import subprocess,sys; "
+        "subprocess.Popen([sys.executable,'-c','import time; time.sleep(30)'], "
+        "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); print('spawned',flush=True)"
+    )
+    owned = OwnedProcessLauncher().start(
+        f"Global\\RTB-MT5-child-shutdown-{uuid4().hex}",
+        (sys.executable, "-c", script),
+    )
+    try:
+        owned.resume()
+        deadline = time.monotonic() + 5
+        while owned.adapter.process_exit_code(owned.process) is None:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        owned.request_termination()
+        exit_code, stdout, stderr = owned.communicate_tree()
+    finally:
+        owned.close()
+
+    assert (exit_code, stdout.strip(), stderr) == (0, "spawned", "")
+    assert owned.termination_evidence in {
+        TerminationEvidence.INVOKED_AFFECTED,
+        TerminationEvidence.INDETERMINATE,
+    }
+    assert owned.termination_forces_lost is True
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="requires Windows Job Objects")
+def test_windows_full_process_tree_can_finish_naturally() -> None:
+    script = (
+        "import subprocess,sys; "
+        "child=subprocess.Popen([sys.executable,'-c','print(42)'], "
+        "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+        "raise SystemExit(child.wait())"
+    )
+    owned = OwnedProcessLauncher().start(
+        f"Global\\RTB-MT5-natural-tree-{uuid4().hex}",
+        (sys.executable, "-c", script),
+    )
+    try:
+        owned.resume()
+        exit_code, stdout, stderr = owned.communicate_tree()
+    finally:
+        owned.close()
+
+    assert (exit_code, stdout, stderr) == (0, "", "")
+    assert owned.termination_evidence is TerminationEvidence.NOT_INVOKED_NATURAL
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="requires Windows Job Objects")
+def test_windows_normal_execution_outlives_short_tree_timeout() -> None:
+    owned = OwnedProcessLauncher().start(
+        f"Global\\RTB-MT5-unbounded-normal-{uuid4().hex}",
+        (sys.executable, "-c", "import time; time.sleep(0.2)"),
+    )
+    try:
+        owned.resume()
+        exit_code, stdout, stderr = owned.communicate_tree(tree_timeout=0.01)
+    finally:
+        owned.close()
+
+    assert (exit_code, stdout, stderr) == (0, "", "")
+    assert owned.termination_evidence is TerminationEvidence.NOT_INVOKED_NATURAL
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="requires Windows handle inheritance")
@@ -145,13 +495,8 @@ def test_windows_adapter_allowlists_only_output_handles_under_concurrent_launche
     security.bInheritHandle = True
     event = win32event.CreateEvent(security, True, True, None)
     inherited_file = win32file.CreateFile(
-        "NUL",
-        win32con.GENERIC_READ,
-        win32con.FILE_SHARE_READ,
-        security,
-        win32con.OPEN_EXISTING,
-        0,
-        None,
+        "NUL", win32con.GENERIC_READ, win32con.FILE_SHARE_READ, security,
+        win32con.OPEN_EXISTING, 0, None,
     )
     script = (
         "import ctypes,json,sys; k=ctypes.WinDLL('kernel32',use_last_error=True); "
@@ -192,10 +537,7 @@ def test_windows_adapter_allowlists_only_output_handles_under_concurrent_launche
     for exit_code, stdout, stderr in results:
         first_line, verbose = stdout.split("\r\n", 1)
         assert (exit_code, json.loads(first_line), len(verbose), len(stderr)) == (
-            0,
-            [False, False],
-            100_000,
-            100_000,
+            0, [False, False], 100_000, 100_000,
         )
 
 
@@ -203,13 +545,11 @@ def test_windows_adapter_allowlists_only_output_handles_under_concurrent_launche
 def test_windows_adapter_queries_real_owner_presence_with_job_access_constant() -> None:
     adapter = _PyWin32Adapter()
     name = f"Global\\RTB-MT5-presence-{uuid4().hex}"
-
     handle = adapter.create_job(name)
     try:
         assert adapter.owner_exists(name) is True
     finally:
         adapter.close_handle(handle)
-
     assert adapter.owner_exists(name) is False
 
 
@@ -238,7 +578,6 @@ def test_inheritable_pipe_creation_window_is_serialized_between_launches(
     adapter = _PyWin32Adapter.__new__(_PyWin32Adapter)
     first = threading.Thread(target=adapter.create_suspended, args=(("first",),))
     second = threading.Thread(target=adapter.create_suspended, args=(("second",),))
-
     first.start()
     assert first_entered.wait(5)
     second.start()
@@ -247,6 +586,5 @@ def test_inheritable_pipe_creation_window_is_serialized_between_launches(
     allow_first_to_leave.set()
     first.join(5)
     second.join(5)
-
     assert not first.is_alive() and not second.is_alive()
     assert maximum == 1

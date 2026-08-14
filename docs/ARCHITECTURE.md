@@ -170,6 +170,75 @@ the transport architecture has since changed:
 Meanwhile the operator surface already exists and is hardened across ten
 fix rounds: the endpoint above, plus the React shell over it.
 
+### Professional operator surface
+
+React now supplies one operator path without becoming a second author:
+
+```text
+guided campaign -> next-start MCP binding -> MCP author/verify/mint
+-> readiness -> durable drive -> confined export -> manual demo -> audit
+```
+
+The backend remains authoritative for campaign validation and returns the
+creation schema used by React. Binding changes only
+`config/active-research.json`; an open MCP stdio session cannot change and the
+operator must reopen it. React never authors. In this interactive human/operator
+flow, MCP performs real authoring, compile, static/smoke/semantic verification,
+and minting. The separate provider-neutral `run_autonomous_design_pipeline()`
+service is a programmatic surface with caller-injected provider/generation
+dependencies and no CLI. Only the generic MCP tools named
+`compile`/`backtest`/`optimize` are declaration-only; the specific authoring
+verification tools execute real gated work. React reads their evidence but does
+not reimplement them.
+
+The API has exactly five sanctioned POST actions: campaign creation,
+next-start binding, drive-job creation, confined bundle export, and audit
+execution. There is no PUT/PATCH/DELETE surface. Drive/export accept closed
+arguments and launch existing composition roots; `rtb.api` still cannot import
+`rtb.tester`, does not run pipeline logic inside a request, and never installs a
+bundle or operates a terminal.
+
+There are exactly five backend `__main__.py` composition roots: `rtb.api`,
+`rtb.mcp`, `rtb.orchestrator`, `rtb.reporting`, and `rtb.approved`. The dev
+launcher and React/Vite are process launchers outside that backend root count.
+
+Operator jobs are durable and exclusive by active terminal, campaign, and
+candidate. On Windows the payload is created suspended, assigned to a
+machine-wide named Job Object configured kill-on-close, given an explicit
+stdout/stderr handle allowlist, and only then resumed. Before assignment, the
+empty Job is associated with a dedicated IO completion port. Each
+`NEW_PROCESS` event retains a handle after verifying identity and Job
+membership; handles are observation-only and a discovered PID is never a
+signalling authority.
+
+Job accounting `ActiveProcesses == 0` is the authoritative empty-tree
+condition. The supervisor then drains ready completion messages, records a
+missing `ACTIVE_PROCESS_ZERO` notification as a telemetry gap, checks exit
+codes for the full observed tree against an owner-specific termination token,
+and verifies coverage with lifetime `TotalProcesses` accounting. With complete
+coverage, a token on any member means termination affected the tree and the
+durable job becomes `lost`. Complete
+coverage without a token proves a no-effect natural race and preserves the root
+outcome. When termination was invoked, missing events/handles, PID reuse, and
+accounting mismatch make its effect indeterminate and fail closed to `lost`.
+Without a termination invocation, natural completion remains natural even when
+observation telemetry is incomplete. Neither a successful `TerminateJobObject`
+call nor the root exit code alone is evidence. Image-name kill remains
+forbidden.
+
+Migration 031 introduced `operator_jobs`; migration 032 added persisted owner
+identity and conflict-tolerant triggers. It preserves overlapping active v31
+rows so upgrades can finish, but those rows block new overlapping admission.
+The existing `rtb.api` root provides explicit offline recovery. Recovery proves
+a reboot boundary and absence of the legacy tree, verifies the prepared
+`user_version` and canonical schema hash again inside `BEGIN EXCLUSIVE`, and
+preserves prior evidence. It rechecks link count after mutex/inventory, before
+connect, and inside the exclusive transaction before DDL. Inode identity safely
+unifies the machine-wide mutex, while SQLite WAL/SHM filenames still depend on
+the opened path. A hard link may race between filesystem checks, so observed
+aliases are refused and rolled back rather than claiming sidecars are
+structurally impossible.
+
 **Reopen condition:** System B needing an operator surface the web API
 genuinely cannot serve. Revisit it then TOGETHER with (2)'s schema
 question and (1)'s cross-process serialization — never as a standalone
@@ -182,7 +251,7 @@ Both systems read from MT5 terminals directly (`MetaTrader5` package,
 account/market state — reads go to the terminal itself. Persistence for
 research artifacts is the SQLite store `rtb.storage` (Phase 3+, stdlib
 `sqlite3` only — WAL, foreign keys, append-only migration history,
-currently at `user_version` **30**; see `docs/ROADMAP.md`
+currently at `user_version` **32**; see `docs/ROADMAP.md`
 for the per-migration ledger), with deterministic deal analytics in
 `rtb.analytics`. It persists research artifacts (strategies, candidates,
 backtests, robustness evidence, approved packages, audit results), never

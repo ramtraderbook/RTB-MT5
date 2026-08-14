@@ -60,6 +60,7 @@ def _job(job: OperatorJob) -> dict[str, object]:
 def get_operator_job(
     job_id: str, conn: sqlite3.Connection = Depends(get_conn)
 ) -> dict[str, object]:
+    """Return a job after reconcile-on-read may persist lost/error evidence."""
     try:
         repository = OperatorJobRepository(conn)
         found = repository.get(job_id)

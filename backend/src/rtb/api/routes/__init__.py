@@ -1,4 +1,8 @@
-"""Route modules for `rtb.api` -- one module per resource group:
-`campaigns` (PR1, read-only), `packages`/`audits` (PR2)."""
+"""Route modules for the current local operator API resource groups.
+
+Most GET handlers are projection-only. ``GET /operator-jobs/{job_id}`` is the
+documented exception: it may reconcile owned work to ``lost`` or append an
+active-job diagnostic before returning the persisted job projection.
+"""
 
 from __future__ import annotations

@@ -1,10 +1,11 @@
-"""Minimal local FastAPI web API (`rtb.api`, change `phase-8a-web-api`).
+"""Local FastAPI operator API (`rtb.api`), bound to loopback only.
 
-Exposes Phases 1-7 data (campaigns, candidates, robustness evidence,
-approved packages, audit results) read-only to a single local operator,
-plus one on-demand audit-execution endpoint (PR2). Binds to `127.0.0.1`
-only, no authentication (spec `web-api`, requirement "Loopback Binding,
-No Authentication").
+It exposes read projections plus exactly five sanctioned mutations: campaign
+creation, next-start campaign binding, candidate drive-job creation, confined
+approved-bundle export, and read-only audit execution. None edits write-once
+research evidence or adds a trade/order surface. It binds to `127.0.0.1` only
+and has no authentication (spec `web-api`, requirement "Loopback Binding, No
+Authentication").
 
 This package MUST NEVER import `rtb.tester` (the sole process-launch
 surface), `rtb.mcp`, or `rtb.permissions`, MUST NOT define/import/expose

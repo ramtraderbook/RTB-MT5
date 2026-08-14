@@ -2,10 +2,13 @@
 
 ## Purpose
 
-A local FastAPI backend (`rtb.api`) exposing Phases 1-7 data (campaigns,
-candidates, robustness evidence, approved packages, audit results) to a
-single local operator, plus one on-demand audit-execution endpoint. No
-trade/order-mutation surface exists or is reachable through this API.
+A local, loopback-only FastAPI backend (`rtb.api`) exposing campaign,
+candidate, evidence, approved-package, report, binding, readiness, job, and
+audit projections to one operator. Its mutation boundary contains exactly five
+sanctioned POST actions: `/campaigns`, `/campaigns/{campaign_id}/bind`,
+`/candidates/{candidate_id}/drive`,
+`/approved-packages/{approved_package_id}/export`, and `/audits/run`. None edits
+write-once research evidence or exposes a trade/order-mutation surface.
 
 ## Requirements
 
@@ -28,16 +31,22 @@ single-user local tool, not a silent default.
 - THEN it is processed the same as an authenticated request would be — no
   auth layer exists to reject it
 
-### Requirement: Read Endpoints Are Strictly Read-Only
+### Requirement: Read Endpoints Are Projection-Oriented With One Reconciliation Exception
 
-Read endpoints MUST NOT mutate state. Sanctioned mutations SHALL be limited to campaign creation, audit execution, next-start binding, drive-job creation, and confined bundle export; none may edit pins, evidence, frozen rows, or baselines.
+Read endpoints MUST NOT mutate research evidence, pins, frozen rows, or baselines. `GET /operator-jobs/{job_id}` is the sole reconciliation exception: before returning its projection it MAY persist `lost` or append an error diagnostic derived from owned-process evidence. Sanctioned action mutations SHALL be limited to campaign creation, audit execution, next-start binding, drive-job creation, and confined bundle export.
 
 (Previously: workflow mutations beyond campaign creation and audit execution were absent.)
 
-#### Scenario: Reads remain mutation-free
+#### Scenario: Evidence reads remain mutation-free
 - GIVEN persisted workflow data
 - WHEN a list or detail route is called
 - THEN stored data is returned without mutation
+
+#### Scenario: Operator-job read reconciles lifecycle evidence
+- GIVEN an active durable operator job whose owned process is provably absent or whose ownership check fails closed
+- WHEN `GET /operator-jobs/{job_id}` is called
+- THEN reconciliation may persist `lost` or append its diagnostic before the current job projection is returned
+- AND no research evidence, pin, package row, or baseline is edited
 
 #### Scenario: Mutation boundary
 - GIVEN the registered routes

@@ -374,7 +374,7 @@ Migration 032 MUST preserve legacy jobs despite v31 overlaps. Afterwards, the da
 
 ### Requirement: Offline Legacy Recovery Is Evidence-Preserving
 
-Existing root `rtb.api` MUST provide offline recovery. It MAY mark legacy active work `lost` only after exclusive-offline proof and a verified reboot boundary later than the recorded legacy process identities. Its preflight MUST be read-only and precede migration. It MUST preserve and append to evidence, record the reason, never infer success or signal processes, and refuse mutation byte-identically on incomplete proof. Database coordination and command binding MUST use the existing SQLite file identity so aliases cannot create parallel authority.
+Existing root `rtb.api` MUST provide offline recovery. It MAY mark legacy active work `lost` only after exclusive-offline proof and a verified reboot boundary later than the recorded legacy process identities. Its preflight MUST be read-only and precede migration. The prepared migration MUST be bound to a `(user_version, canonical schema hash)` snapshot and rechecked inside `BEGIN EXCLUSIVE` before any DDL or job transition. It MUST preserve and append to evidence, record the reason, never infer success or signal processes, and refuse mutation on incomplete proof or snapshot drift. Database coordination and command binding MUST use the existing SQLite file identity so aliases cannot create parallel authority. Recovery MUST revalidate filesystem link count after acquiring the mutex and inventory, immediately before SQLite connect, and inside `BEGIN EXCLUSIVE` immediately before DDL or job transition. Any observed multiple-link state MUST refuse or roll back without RTB mutation. Because a hard link can appear between filesystem checks and SQLite derives WAL/SHM names from the opened path, the system MUST NOT claim absolute prevention of alias sidecars.
 
 #### Scenario: Dead legacy ownership is proven
 - GIVEN exclusive recovery proves a legacy identity and tree absent
@@ -385,3 +385,14 @@ Existing root `rtb.api` MUST provide offline recovery. It MAY mark legacy active
 - GIVEN a job is queued, live, foreign, ambiguous, or not offline
 - WHEN recovery runs
 - THEN it names blockers and leaves the database unchanged
+
+#### Scenario: Schema drifts after migration preparation
+- GIVEN preparation attests one version and canonical schema hash
+- WHEN the exclusive transaction observes different schema identity
+- THEN recovery rolls back and applies neither migration DDL nor job transitions
+
+#### Scenario: Database has a hard-link alias
+- GIVEN the SQLite file has more than one filesystem link
+- WHEN recovery starts through any alias
+- THEN the next controlled-boundary check refuses or rolls back before RTB DDL or job transition
+- AND documentation does not claim a filesystem race can never create an alias-specific sidecar

@@ -1,5 +1,6 @@
 """Campaign/candidate endpoints (PR1 read surface, spec `web-api`,
-requirement "Read Endpoints Are Strictly Read-Only"; plus the campaign
+requirement "Read Endpoints Are Projection-Oriented With One Reconciliation
+Exception"; plus the campaign
 CREATION endpoint added by change `campaign-config-bound-at-creation`).
 
 Every READ handler in this module calls only SELECT-backed repository

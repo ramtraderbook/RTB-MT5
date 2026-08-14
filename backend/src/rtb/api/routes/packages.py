@@ -1,5 +1,6 @@
 """Read-only approved-package/audit-result endpoints (PR2, spec
-`web-api`, requirement "Read Endpoints Are Strictly Read-Only").
+`web-api`, requirement "Read Endpoints Are Projection-Oriented With One
+Reconciliation Exception").
 
 Every handler here calls only SELECT-backed repository methods
 (`list_approved_packages`, `list_for_package`, `list_audit_results`,

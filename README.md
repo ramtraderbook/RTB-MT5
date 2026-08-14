@@ -27,6 +27,32 @@ development launcher because it replaces only processes whose command line is
 anchored to this checkout; it never kills an unrelated process merely because
 it owns one of the ports.
 
+## Operator path
+
+1. Create a campaign in React from the backend-derived schema and confirm the
+   immutable limits, robustness axes, and historical OOS window.
+2. Reopen the MCP client session. The binding written by campaign creation (or
+   **Work on this campaign**) applies only to the next MCP start.
+3. Use the MCP session for authorship: check prior attempts, author, compile,
+   run static/smoke/semantic verification, then mint one `GENERATED` candidate.
+4. In the candidate dossier, select the research terminal/profile, check
+   readiness, close any terminal identified as foreign, and drive the durable
+   job. A pre-OOS drive requires explicit confirmation of the one-time look.
+5. For `APPROVED_FOR_DEMO`, prepare the confined bundle from the UI, copy it
+   manually to a demo terminal, and run on-demand read-only audits from React.
+
+React is the unified interactive operator surface, not a strategy author. In
+the human-operated flow, an MCP session performs the real authoring, compile,
+smoke, semantic verification, and minting work. A separate provider-neutral
+programmatic surface, `run_autonomous_design_pipeline()`, performs the bounded
+design-to-verdict service through caller-injected provider/generation
+dependencies and deliberately has no CLI. Only the generic MCP tools named
+`compile`/`backtest`/`optimize` are declaration-only; the specific authoring
+verification tools execute real gated work. The API has exactly five sanctioned
+POST actions: campaign creation, next-start binding, drive-job creation,
+confined approved-bundle export, and audit execution. It exposes no
+PUT/PATCH/DELETE route and never installs a bundle or operates MT5.
+
 For terminal registration, candidate execution, UI interpretation, resume
 semantics, and troubleshooting, follow the [operator guide](docs/GUIA_DE_USO.md).
 
@@ -39,10 +65,21 @@ semantics, and troubleshooting, follow the [operator guide](docs/GUIA_DE_USO.md)
   required tick-data pinning, machine-readable outcomes, and optional MLflow
   tracking.
 - React evaluation dossiers with lifecycle, lineage, attempts, reports,
-  search-cost/Deflated-Sharpe evidence, comparisons, and persisted Monte Carlo
-  fan charts.
+  search-cost/Deflated-Sharpe evidence, comparisons, persisted Monte Carlo fan
+  charts, guided campaign creation, readiness, durable drive progress,
+  next-start binding, and confined approved-bundle export.
 - SQLite schema version 32 with attested, forward-only migrations, immutable
-  Monte Carlo visualization artifacts, and additive durable operator jobs.
+  Monte Carlo visualization artifacts, and durable exclusive operator jobs.
+  Windows payloads start suspended, enter kill-on-close Job Objects before
+  execution, inherit only their output handles, and are reconciled without PID
+  discovery or image-name termination. Completion-port events, retained
+  observation handles, and final accounting prove termination across the full
+  owned tree; when termination was invoked, missing evidence needed to
+  attribute its effect fails closed. A naturally completed tree needs no
+  termination attribution.
+- API reads are projections except `GET /operator-jobs/{job_id}`: its
+  reconcile-on-read step may persist `lost` or append an active-job diagnostic
+  before returning the current job.
 - Nine gated real-terminal tests, excluded from the default suite; the full
   autonomous path has been exercised against a real research terminal and
   accepts either honest business verdict, not profitability as a prerequisite.
@@ -60,8 +97,8 @@ npm run build
 Pop-Location
 ```
 
-Last recorded release evidence on `main` (2026-08-13): **5,538 backend tests
-passed, 9 gated tests deselected; 347 frontend tests passed; Ruff, Oxlint, and
+Release evidence for this revision (2026-08-14): **5,627 backend tests passed,
+9 gated tests deselected; 368 frontend tests passed; Ruff, Oxlint, and
 the TypeScript/Vite build passed.** These are historical verification numbers,
 not a substitute for rerunning the commands after a change.
 

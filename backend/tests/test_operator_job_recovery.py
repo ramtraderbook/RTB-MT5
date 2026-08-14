@@ -312,6 +312,50 @@ def test_recovery_rejects_snapshot_interleaving_before_any_v32_ddl(
         conn.close()
 
 
+@pytest.mark.parametrize(("drift", "observed_version"), [("schema", 31), ("version", 30)])
+def test_recovery_rejects_schema_drift_between_preparation_and_exclusive_lock(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    drift: str,
+    observed_version: int,
+) -> None:
+    path = tmp_path / "schema-race.db"
+    _legacy_db(path)
+    original = recovery._prepared_migration_statements
+
+    def drift_after_preparation(conn: sqlite3.Connection, version: int):
+        statements = original(conn, version)
+        peer = sqlite3.connect(path)
+        try:
+            if drift == "schema":
+                peer.execute("CREATE TABLE peer_schema_drift (id INTEGER PRIMARY KEY)")
+            else:
+                peer.execute("PRAGMA user_version = 30")
+            peer.commit()
+        finally:
+            peer.close()
+        return statements
+
+    monkeypatch.setattr(recovery, "_prepared_migration_statements", drift_after_preparation)
+
+    with pytest.raises(OperatorJobRecoveryError, match="schema changed before mutation"):
+        recover_legacy_jobs(
+            path, inventory=lambda: (), boot_time=lambda: "2021-01-01T00:00:00Z"
+        )
+
+    conn = sqlite3.connect(path)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == observed_version
+        assert conn.execute("SELECT state,error FROM operator_jobs WHERE id='a'").fetchone() == (
+            "running",
+            "original error",
+        )
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(operator_jobs)")}
+        assert {"owner_kind", "owner_name"}.isdisjoint(columns)
+    finally:
+        conn.close()
+
+
 def test_existing_api_root_exposes_mutually_exclusive_recovery(tmp_path: Path, monkeypatch) -> None:
     path = tmp_path / "existing.db"
     path.write_bytes(b"db")
@@ -359,14 +403,124 @@ def test_database_mutex_collapses_hardlink_aliases(tmp_path: Path) -> None:
         first.close()
 
 
-def test_recovery_binds_stored_database_to_hardlink_file_identity(tmp_path: Path) -> None:
+def test_recovery_rejects_hardlink_before_opening_alias_sidecars(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     original = tmp_path / "legacy-original.db"
     alias = tmp_path / "legacy-alias.db"
     _legacy_db(original)
     os.link(original, alias)
+    real_connect = sqlite3.connect
+    live = real_connect(original)
+    live.execute("PRAGMA journal_mode=WAL")
+    live.execute("UPDATE operator_jobs SET error='uncheckpointed' WHERE id='a'")
+    live.commit()
+    assert Path(f"{original}-wal").exists()
 
-    recovered = recover_legacy_jobs(
-        alias, inventory=lambda: (), boot_time=lambda: "2021-01-01T00:00:00Z"
-    )
+    def sqlite_must_not_open(*_args, **_kwargs):
+        raise AssertionError("hard-link refusal must precede sqlite3.connect")
 
-    assert recovered == ("a",)
+    monkeypatch.setattr(recovery.sqlite3, "connect", sqlite_must_not_open)
+
+    try:
+        with pytest.raises(OperatorJobRecoveryError, match="hard links"):
+            recover_legacy_jobs(
+                alias, inventory=lambda: (), boot_time=lambda: "2021-01-01T00:00:00Z"
+            )
+    finally:
+        live.close()
+
+    assert not Path(f"{alias}-wal").exists()
+    assert not Path(f"{alias}-shm").exists()
+    conn = real_connect(original)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 31
+        assert conn.execute("SELECT state FROM operator_jobs WHERE id='a'").fetchone() == (
+            "running",
+        )
+    finally:
+        conn.close()
+
+
+def test_recovery_rechecks_hardlinks_after_acquiring_mutex(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "mutex-race.db"
+    alias = tmp_path / "mutex-race-alias.db"
+    _legacy_db(path)
+
+    class LinkingMutex:
+        def __init__(self, _path: Path) -> None:
+            pass
+
+        def __enter__(self):
+            os.link(path, alias)
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    monkeypatch.setattr(recovery, "ApiDatabaseMutex", LinkingMutex)
+
+    with pytest.raises(OperatorJobRecoveryError, match="hard links"):
+        recover_legacy_jobs(
+            path, inventory=lambda: (), boot_time=lambda: "2021-01-01T00:00:00Z"
+        )
+
+    assert not Path(f"{alias}-wal").exists()
+    assert not Path(f"{alias}-shm").exists()
+
+
+def test_recovery_rechecks_hardlinks_after_inventory(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "inventory-race.db"
+    alias = tmp_path / "inventory-race-alias.db"
+    _legacy_db(path)
+
+    def linking_inventory() -> tuple[ProcessInfo, ...]:
+        if not alias.exists():
+            os.link(path, alias)
+        return ()
+
+    with pytest.raises(OperatorJobRecoveryError, match="hard links"):
+        recover_legacy_jobs(
+            path,
+            inventory=linking_inventory,
+            boot_time=lambda: "2021-01-01T00:00:00Z",
+        )
+
+    assert not Path(f"{alias}-wal").exists()
+    assert not Path(f"{alias}-shm").exists()
+
+
+def test_recovery_rolls_back_if_hardlink_appears_before_ddl(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "ddl-race.db"
+    alias = tmp_path / "ddl-race-alias.db"
+    _legacy_db(path)
+    original = recovery._prepared_migration_statements
+
+    def link_after_preparation(conn: sqlite3.Connection, version: int):
+        statements = original(conn, version)
+        os.link(path, alias)
+        return statements
+
+    monkeypatch.setattr(recovery, "_prepared_migration_statements", link_after_preparation)
+
+    with pytest.raises(OperatorJobRecoveryError, match="hard links"):
+        recover_legacy_jobs(
+            path, inventory=lambda: (), boot_time=lambda: "2021-01-01T00:00:00Z"
+        )
+
+    conn = sqlite3.connect(path)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 31
+        assert conn.execute("SELECT state FROM operator_jobs WHERE id='a'").fetchone() == (
+            "running",
+        )
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(operator_jobs)")}
+        assert {"owner_kind", "owner_name"}.isdisjoint(columns)
+    finally:
+        conn.close()

@@ -13,7 +13,9 @@ def database_identity(db_path: Path) -> str:
 
     Paths are only a creation-time fallback.  Once the file exists, the
     filesystem's device/inode tuple makes hard links and symlink targets share
-    the same coordination identity.
+    the same coordination identity.  This coordination does not make opening
+    SQLite through a hard link safe: SQLite names WAL/SHM sidecars from the
+    opened path, so offline recovery refuses multi-link files before connect.
     """
     path = Path(db_path)
     try:

@@ -1,5 +1,5 @@
 # OpenSpec configuration — RTB-MT5
-# Refreshed against main on 2026-08-13.
+# Refreshed against the release candidate on 2026-08-14.
 # Persistence mode: hybrid (Engram + OpenSpec).
 # Every value below was verified against the repository on the refresh date.
 
@@ -16,6 +16,19 @@ context: |
   absent-design autonomous path have been executed against real research
   terminals. The autonomous service accepts either honest terminal business
   verdict; it does not require a profitable strategy.
+  The professional operator flow is complete: React guides backend-derived
+  campaign creation, next-start binding, readiness, durable drive, confined
+  export and audit. In that interactive human/operator flow, MCP performs real
+  authoring, compile, verification, and minting; React does not author. The
+  provider-neutral `run_autonomous_design_pipeline()` is a separate programmatic
+  surface with caller-injected dependencies and no CLI. Only the generic MCP
+  `compile`/`backtest`/`optimize` tools are declaration-only; specific authoring
+  verification tools execute real gated work.
+  The API has exactly five sanctioned POST actions and no edit/removal verbs.
+  Migrations 031-032 provide durable exclusive operator jobs. Windows payloads
+  start suspended inside machine-wide kill-on-close Job Objects; explicit
+  offline recovery rechecks version/schema under BEGIN EXCLUSIVE and refuses
+  hard-linked SQLite files before connect.
   SAFETY INVARIANT (structural, non-negotiable): no trade/order-mutation
   tool is EVER constructed for a research or audit_readonly terminal. The
   Capability enum has no trade member; MCP tools come exclusively from
@@ -28,7 +41,7 @@ stack:
   backend: [fastapi, uvicorn, mcp (official Python MCP SDK, in-house server), sqlite (user_version 32), pydantic>=2, PyYAML, pywin32]
   mt5: [MetaTrader5 (official PyPI package)]
   analytics: [pandas, numpy, "mlflow>=3.1", "skfolio>=0.20,<0.21"]
-  frontend: "cd frontend && npm test (vitest run) - 364 passed across 36 files on 2026-08-14"
+  frontend: "cd frontend && npm test (vitest run) - 368 passed across 36 files on 2026-08-14"
   warnings: "zero local Tester* collection warnings and zero frontend React act warnings; upstream-only: one FastAPI/Starlette httpx collection deprecation plus MLflow codecs.open deprecations during tracking execution"
 
 # Observed convention: tests always accompany changes (5400+ selected tests, structural
@@ -38,7 +51,7 @@ strict_tdd: false
 testing:
   runner: pytest
   command: ./.venv/Scripts/python.exe -m pytest -q
-  baseline: "5584 passed, 9 gated tests deselected, measured 2026-08-14"
+  baseline: "5627 passed, 9 gated tests deselected, measured 2026-08-14"
   config: "pyproject.toml: testpaths=[backend/tests], pythonpath=[backend/src, backend], addopts excludes markers mt5live and real_terminal (need a real MT5 terminal)"
   unit: pytest
   integration: pytest + httpx (FastAPI TestClient)
@@ -47,7 +60,7 @@ testing:
   linter: ./.venv/Scripts/python.exe -m ruff check backend/src backend/tests  # clean on main; must stay clean
   type_checker: none
   formatter: "NONE — ruff format was NEVER adopted (no [tool.ruff.format], no CI). Do not introduce it or 'fix' the ruff-format delta (155 files on 2026-07-30, up from 127 purely because the codebase grew); it is noise, not debt, and the number drifts."
-  frontend: "cd frontend && npm test (vitest run) - 364 passed across 36 files on 2026-08-14"
+  frontend: "cd frontend && npm test (vitest run) - 368 passed across 36 files on 2026-08-14"
   warnings: "pytest collection has zero local Tester* warnings; one upstream FastAPI/Starlette httpx deprecation remains and requires dependency migration, not suppression"
 
 safety:

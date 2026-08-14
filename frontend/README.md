@@ -3,7 +3,9 @@
 React 19 + TypeScript + Vite operator shell for the local `rtb.api` backend.
 It presents campaign/candidate lifecycles, complete evaluation dossiers,
 optimization attempts, report provenance and search cost, comparisons,
-approved packages, audit results, and persisted Monte Carlo fan charts.
+approved packages, audit results, and persisted Monte Carlo fan charts. It also
+guides campaign creation, next-start binding, readiness, durable pipeline jobs,
+approved-bundle preparation, and MCP authoring handoff.
 
 ## Quick path
 
@@ -33,8 +35,8 @@ npm run build    # TypeScript project build + Vite bundle
 npm run preview
 ```
 
-Last recorded release evidence on `main` (2026-08-13): 347 tests passed
-across 34 files; lint and build passed. Rerun the commands after a change.
+Release evidence for this revision (2026-08-14): 368 tests passed across 36
+files; lint and build passed. Rerun the commands after a change.
 
 ## Network boundary
 
@@ -57,6 +59,25 @@ API default, Vite proxy, orchestrator report URL, and MCP report URL together.
 - Monte Carlo fan charts validate bounds and provenance before rendering. They
   show the observed realized-balance curve, percentile bands, and 20–25 stored
   representative paths. They never synthesize curves from aggregate ladders.
+- A terminal job is shown only after the dossier and readiness projections
+  fetched causally after that terminal response succeed. Failed final refreshes
+  retain the active projection and retry instead of publishing stale evidence.
+- React never authors MQL5, changes an open MCP session, kills MT5, installs a
+  bundle, or duplicates backend validation. Those boundaries stay visible in
+  the copy and controls.
+
+## Happy path
+
+`Campaigns -> Create campaign -> reopen MCP -> MCP author/verify/mint ->
+Candidate -> Check readiness -> Drive pipeline -> Approved packages ->
+Prepare folder for terminal -> manual demo copy -> Run audit`.
+
+The UI calls only the five sanctioned mutations: `POST /campaigns`,
+`POST /campaigns/{campaign_id}/bind`, `POST /candidates/{candidate_id}/drive`,
+`POST /approved-packages/{approved_package_id}/export`, and
+`POST /audits/run`. Every other browser request returns a projection, but
+`GET /operator-jobs/{job_id}` first performs the backend's documented
+reconcile-on-read and may persist `lost` or append an active-job diagnostic.
 
 See the [operator guide](../docs/GUIA_DE_USO.md) for the complete workflow and
 [`report/README.md`](report/README.md) for generated self-contained HTML pages.

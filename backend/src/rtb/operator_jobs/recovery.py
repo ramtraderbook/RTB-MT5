@@ -18,7 +18,7 @@ from rtb.operator_jobs.supervisor import _validate
 from rtb.process_inventory import ProcessInfo, list_processes, process_fingerprint, same_executable
 from rtb.storage.errors import OperatorJobRecoveryError
 from rtb.storage.operator_jobs import OperatorJob, OperatorJobRepository
-from rtb.storage.schema import _prepared_migration_statements
+from rtb.storage.schema import _canonical_schema_sha256, _prepared_migration_statements
 
 
 def _terminal_directory(job: OperatorJob) -> Path | None:
@@ -190,18 +190,52 @@ def _read_active_legacy_jobs(db_path: Path) -> tuple[OperatorJob, ...]:
         conn.close()
 
 
+def _refuse_hardlinked_database(db_path: Path) -> None:
+    """Refuse an observed multi-link SQLite identity at the current boundary."""
+    try:
+        links = db_path.stat().st_nlink
+    except OSError as error:
+        raise OperatorJobRecoveryError(
+            f"offline recovery cannot inspect database identity: {error}"
+        ) from error
+    if links > 1:
+        raise OperatorJobRecoveryError(
+            "offline recovery refuses databases with hard links; use the canonical "
+            "single-link database path after removing aliases"
+        )
+
+
 def recover_legacy_jobs(
     db_path: Path,
     *,
     inventory: Callable[[], tuple[ProcessInfo, ...]] = list_processes,
     boot_time: Callable[[], str] = system_boot_time_utc,
 ) -> tuple[str, ...]:
-    """Recover only when one complete inventory proves every legacy tree absent."""
+    """Recover only with complete tree proof and an unchanged locked schema.
+
+    Link count is checked at every controllable boundary, including inside the
+    exclusive transaction before DDL. A filesystem race can still introduce an
+    alias after a check, so a sidecar-absence claim is limited to aliases
+    observed by those checks. Migration preparation is bound to the version and
+    canonical schema observed again under the exclusive transaction.
+    """
+    # The mutex intentionally still derives its name from physical file identity,
+    # but opening SQLite through a hard-link alias is unsafe: WAL/SHM sidecars are
+    # path-derived. Refuse pre-existing aliases before sqlite3.connect(), then
+    # repeat the check at each controllable boundary to narrow the filesystem
+    # race rather than claiming the filesystem makes aliases impossible.
+    _refuse_hardlinked_database(db_path)
     with ApiDatabaseMutex(db_path):
+        # The link count can change while the process waits for the mutex.
+        _refuse_hardlinked_database(db_path)
         # Every refusal occurs before the first migration-capable connection.
         # In particular a v31 file stays byte-identical when proof is weak.
         processes = inventory()
         booted_at_utc = boot_time()
+        # Inventory is injected and may take arbitrarily long.  Revalidate at
+        # the last possible point before the read-only SQLite preflight opens
+        # path-derived WAL/SHM names.
+        _refuse_hardlinked_database(db_path)
         api_peers = [
             item
             for item in processes
@@ -226,12 +260,14 @@ def recover_legacy_jobs(
         # schema-hash preparation uses SQLite backup and therefore cannot run
         # while this connection owns a transaction.  No statement is executed
         # yet, so every refusal above remains byte-identical.
+        _refuse_hardlinked_database(db_path)
         conn = sqlite3.connect(db_path, isolation_level=None)
         try:
             conn.execute("PRAGMA busy_timeout = 5000")
             conn.execute("PRAGMA foreign_keys = ON")
             conn.execute("PRAGMA recursive_triggers = ON")
             version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+            prepared_snapshot = (version, _canonical_schema_sha256(conn))
             migration = _prepared_migration_statements(conn, 32) if version == 31 else ()
 
             # The EXCLUSIVE lock is the atomic boundary.  A legacy v31 peer
@@ -240,6 +276,14 @@ def recover_legacy_jobs(
             # and committed.  A current peer is additionally excluded by the
             # machine-wide mutex above.
             conn.execute("BEGIN EXCLUSIVE")
+            locked_snapshot = (
+                int(conn.execute("PRAGMA user_version").fetchone()[0]),
+                _canonical_schema_sha256(conn),
+            )
+            if locked_snapshot != prepared_snapshot:
+                raise OperatorJobRecoveryError(
+                    "offline recovery schema changed before mutation"
+                )
             locked_processes = inventory()
             locked_peers = [
                 item
@@ -263,6 +307,11 @@ def recover_legacy_jobs(
                 raise OperatorJobRecoveryError(
                     "offline recovery proof changed before mutation: " + "; ".join(locked_blockers)
                 )
+            # A hard-link alias can appear after every earlier filesystem
+            # check.  Revalidate under the exclusive transaction immediately
+            # before the first migration DDL or job transition; refusal rolls
+            # the transaction back without applying either mutation.
+            _refuse_hardlinked_database(db_path)
             for statement in migration:
                 conn.execute(statement)
             repository = OperatorJobRepository(conn)

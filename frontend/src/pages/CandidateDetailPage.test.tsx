@@ -185,6 +185,124 @@ describe("CandidateDetailPage", () => {
     expect(calls.filter((call) => String(call[0]).includes("/dossier")).length).toBeGreaterThan(1);
     expect(calls.filter((call) => (call[1] as RequestInit | undefined)?.method === "POST"))
       .toHaveLength(1);
+    const jobPoll = calls.findIndex((call) => String(call[0]).includes("/operator-jobs/"));
+    const terminalReadiness = calls.findIndex(
+      (call, index) => index > jobPoll && String(call[0]).includes("/readiness?"),
+    );
+    expect(jobPoll).toBeGreaterThan(-1);
+    expect(terminalReadiness).toBeGreaterThan(jobPoll);
+  });
+
+  it("retries a failed terminal projection without publishing stale terminal state", async () => {
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    let terminalReadinessCalls = 0;
+    let jobPolls = 0;
+    let releaseRetry: (() => void) | undefined;
+    const retryGate = new Promise<void>((resolve) => { releaseRetry = resolve; });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      let body: unknown;
+      let status = init?.method === "POST" ? 202 : 200;
+      if (url.endsWith("/reports")) body = [];
+      else if (url.endsWith("/monte-carlo-visualization")) {
+        body = { status: "legacy_absent", artifact: null, reason: "Artifact was not recorded." };
+      } else if (url.includes("/operator-jobs/")) {
+        jobPolls += 1;
+        if (jobPolls > 1) await retryGate;
+        body = { job_id: "job-1", kind: "drive", state: "succeeded", stdout: "",
+          stderr: "", error: null, result_path: null };
+      } else if (url.includes("/readiness?")) {
+        terminalReadinessCalls += 1;
+        if (terminalReadinessCalls === 2) {
+          status = 409;
+          body = { detail: "projection temporarily unavailable" };
+        } else {
+          body = { candidate_state: terminalReadinessCalls > 2 ? "COMPILED" : "GENERATED",
+            next_stage: "SMOKE_TEST_PASSED", binding_matches: true, ready: true,
+            blockers: [], powershell_command: "command", processes: [] };
+        }
+      } else if (init?.method === "POST") {
+        body = { job_id: "job-1", kind: "drive", state: "queued", stdout: "",
+          stderr: "", error: null, result_path: null };
+      } else body = dossier;
+      return new Response(JSON.stringify(body), {
+        status,
+        headers: { "Content-Type": "application/json" },
+      });
+    }));
+    const user = userEvent.setup();
+    render(<MemoryRouter initialEntries={["/candidates/cand-5"]}><Routes>
+      <Route path="/candidates/:candidateId" element={<CandidateDetailPage />} />
+    </Routes></MemoryRouter>);
+    await screen.findByRole("heading", { name: "cand-5" });
+    await user.click(screen.getByRole("button", { name: "Check readiness" }));
+    await user.click(screen.getByRole("button", { name: "Drive pipeline" }));
+
+    expect(await screen.findByText("projection temporarily unavailable", {}, { timeout: 3000 }))
+      .toBeInTheDocument();
+    expect(screen.getByText("Job job-1: queued")).toBeInTheDocument();
+    expect(screen.queryByText("Job job-1: succeeded")).not.toBeInTheDocument();
+
+    releaseRetry?.();
+    expect(await screen.findByText("Job job-1: succeeded", {}, { timeout: 3000 }))
+      .toBeInTheDocument();
+    expect(screen.getByText(/Current: COMPILED/)).toBeInTheDocument();
+  });
+
+  it("retries when a terminal dossier response belongs to another candidate", async () => {
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    let dossierCalls = 0;
+    let jobPolls = 0;
+    let releaseRetry: (() => void) | undefined;
+    const retryGate = new Promise<void>((resolve) => { releaseRetry = resolve; });
+    const wrongDossier = {
+      ...dossier,
+      candidate: candidateResponse({ id: 6, candidate_id: "cand-6", state: "COMPILED" }),
+    };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      let body: unknown;
+      if (url.endsWith("/reports")) body = [];
+      else if (url.endsWith("/monte-carlo-visualization")) {
+        body = { status: "legacy_absent", artifact: null, reason: "Artifact was not recorded." };
+      } else if (url.includes("/operator-jobs/")) {
+        jobPolls += 1;
+        if (jobPolls > 1) await retryGate;
+        body = { job_id: "job-1", kind: "drive", state: "succeeded", stdout: "",
+          stderr: "", error: null, result_path: null };
+      } else if (url.includes("/readiness?")) {
+        body = { candidate_state: "COMPILED", next_stage: "SMOKE_TEST_PASSED",
+          binding_matches: true, ready: true, blockers: [],
+          powershell_command: "command", processes: [] };
+      } else if (init?.method === "POST") {
+        body = { job_id: "job-1", kind: "drive", state: "queued", stdout: "",
+          stderr: "", error: null, result_path: null };
+      } else {
+        dossierCalls += 1;
+        body = dossierCalls === 2 ? wrongDossier : dossier;
+      }
+      return new Response(JSON.stringify(body), {
+        status: init?.method === "POST" ? 202 : 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }));
+    const user = userEvent.setup();
+    render(<MemoryRouter initialEntries={["/candidates/cand-5"]}><Routes>
+      <Route path="/candidates/:candidateId" element={<CandidateDetailPage />} />
+    </Routes></MemoryRouter>);
+    await screen.findByRole("heading", { name: "cand-5" });
+    await user.click(screen.getByRole("button", { name: "Check readiness" }));
+    await user.click(screen.getByRole("button", { name: "Drive pipeline" }));
+
+    expect(await screen.findByRole("alert", {}, { timeout: 3000 })).toHaveTextContent(
+      "Candidate dossier projection returned a different candidate.",
+    );
+    expect(screen.getByText("Job job-1: queued")).toBeInTheDocument();
+    expect(screen.queryByText("Job job-1: succeeded")).not.toBeInTheDocument();
+
+    releaseRetry?.();
+    expect(await screen.findByText("Job job-1: succeeded", {}, { timeout: 3000 }))
+      .toBeInTheDocument();
   });
 
   it("binds workflow state and drive requests to the current candidate route", async () => {

@@ -25,17 +25,13 @@ exactly like `rtb.reports_root`, which this package already takes the
 reports path from for the same reason. `rtb.api` never imports
 `rtb.mcp`; both import the leaf.
 
-## Read-only, and that is a decision
+## Next-start mutation, and that is a narrow decision
 
-There is no route here that SETS the binding, and an earlier draft had
-one. `backend/tests/test_api_read.py` pins that this API exposes exactly
-two mutation routes, and the pin was right to refuse a third: activation
-already happens where it belongs, at `POST /campaigns`, because nobody
-creates a campaign they do not intend to work on. A second way to do the
-same thing would be a second thing to keep right.
-
-Re-activating an OLDER campaign is `scripts/dev.py --bind-campaign <id>`,
-which is the rarer act and the one worth being explicit about.
+The POST route writes the same leaf-owned binding used by campaign creation and
+`scripts/dev.py --bind-campaign`; it does not implement a second binding rule.
+It exists for the explicit older-campaign workflow and is one of exactly five
+sanctioned API mutations. Its response distinguishes the file's campaign from
+the open session, because an already-running MCP process cannot be rebound.
 
 ## What this does NOT do
 

@@ -1,26 +1,49 @@
 """Windows Job Object ownership for sanctioned operator subprocesses.
 
-The payload is created suspended, assigned to a kill-on-close Job Object, and
-only then resumed.  No operation in this module accepts a discovered PID.
+The payload is created suspended and assigned only after an IO completion port
+is associated with its kill-on-close Job Object.  Termination is classified
+from the entire observed process tree; no operation signals a discovered PID.
 """
 
 from __future__ import annotations
 
+import ctypes
+import ctypes.wintypes as wintypes
 import os
+import secrets
 import subprocess
 import threading
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Protocol
+from enum import StrEnum
+from typing import Any, Literal, Protocol
 
 from rtb.process_inventory import ProcessInfo, process_fingerprint
 
-# Pipe creation and process creation remain serialized so a future change cannot
-# accidentally expose an inheritable writer before the explicit handle list is
-# installed.  The STARTUPINFOEX handle list below is the actual security
-# boundary: the child receives only its stdout and stderr writers.
 _CREATE_PROCESS_LOCK = threading.Lock()
+_POLL_SECONDS = 0.05
+
+
+class TerminationEvidence(StrEnum):
+    """Tree-level evidence for an attempted Job Object termination."""
+
+    NOT_INVOKED_NATURAL = "not_invoked_natural"
+    INVOKED_AFFECTED = "invoked_affected"
+    INVOKED_NO_EFFECT = "invoked_no_effect"
+    INDETERMINATE = "indeterminate"
+
+
+@dataclass(frozen=True, slots=True)
+class JobMessage:
+    kind: Literal["new", "exit", "abnormal_exit", "empty"]
+    pid: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class JobAccounting:
+    total_processes: int
+    active_processes: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,11 +62,15 @@ class OwnedProcessMetadata:
 
 class Win32Adapter(Protocol):
     def create_job(self, name: str) -> Any: ...
+    def create_completion_port(self) -> Any: ...
+    def associate_completion_port(self, job: Any, port: Any, key: int) -> None: ...
     def create_suspended(self, argv: tuple[str, ...]) -> tuple[Any, Any, int, Any, Any]: ...
     def assign(self, job: Any, process: Any) -> None: ...
     def resume(self, thread: Any) -> None: ...
-    def wait_process(self, process: Any, timeout: float | None = None) -> int | None: ...
-    def wait_job_empty(self, job: Any, timeout: float) -> None: ...
+    def next_job_message(self, port: Any, key: int, timeout: float) -> JobMessage | None: ...
+    def open_observation_process(self, pid: int, job: Any) -> Any | None: ...
+    def process_exit_code(self, process: Any) -> int | None: ...
+    def job_accounting(self, job: Any) -> JobAccounting: ...
     def terminate_job(self, job: Any, exit_code: int) -> None: ...
     def terminate_process(self, process: Any, exit_code: int) -> None: ...
     def close_handle(self, handle: Any) -> None: ...
@@ -51,6 +78,24 @@ class Win32Adapter(Protocol):
 
 
 class _PyWin32Adapter:
+    """pywin32 adapter with a minimal ctypes shim for Job IOCP messages.
+
+    pywin32 311 currently raises ``NotImplementedError`` for
+    ``JobObjectAssociateCompletionPortInformation``.  Its completion wrapper
+    also interprets ``lpOverlapped`` as an OVERLAPPED object, while Job Objects
+    place a PID in that field.  The two affected calls therefore use their
+    exact Win32 signatures here; process and Job handles remain pywin32-owned.
+    """
+
+    _ASSOCIATE_COMPLETION_PORT_INFORMATION = 7
+    _WAIT_TIMEOUT = 258
+
+    class _Association(ctypes.Structure):
+        _fields_ = [
+            ("CompletionKey", wintypes.LPVOID),
+            ("CompletionPort", wintypes.HANDLE),
+        ]
+
     def __init__(self) -> None:
         import pywintypes
         import win32api
@@ -69,6 +114,24 @@ class _PyWin32Adapter:
         self.pipe = win32pipe
         self.process = win32process
         self.types = pywintypes
+        self._kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self._set_job_information = self._kernel32.SetInformationJobObject
+        self._set_job_information.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_int,
+            wintypes.LPVOID,
+            wintypes.DWORD,
+        ]
+        self._set_job_information.restype = wintypes.BOOL
+        self._get_completion = self._kernel32.GetQueuedCompletionStatus
+        self._get_completion.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(wintypes.DWORD),
+            ctypes.POINTER(ctypes.c_size_t),
+            ctypes.POINTER(wintypes.LPVOID),
+            wintypes.DWORD,
+        ]
+        self._get_completion.restype = wintypes.BOOL
 
     def create_job(self, name: str) -> Any:
         handle = self.job.CreateJobObject(None, name)
@@ -81,6 +144,22 @@ class _PyWin32Adapter:
         info["BasicLimitInformation"]["LimitFlags"] |= self.job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
         self.job.SetInformationJobObject(handle, self.job.JobObjectExtendedLimitInformation, info)
         return handle
+
+    def create_completion_port(self) -> Any:
+        return self.file.CreateIoCompletionPort(-1, None, 0, 1)
+
+    def associate_completion_port(self, job: Any, port: Any, key: int) -> None:
+        association = self._Association(
+            ctypes.c_void_p(key), ctypes.c_void_p(int(port))
+        )
+        if not self._set_job_information(
+            int(job),
+            self._ASSOCIATE_COMPLETION_PORT_INFORMATION,
+            ctypes.byref(association),
+            ctypes.sizeof(association),
+        ):
+            error = ctypes.get_last_error()
+            raise OSError(error, "SetInformationJobObject completion-port association failed")
 
     def create_suspended(self, argv: tuple[str, ...]) -> tuple[Any, Any, int, Any, Any]:
         with _CREATE_PROCESS_LOCK:
@@ -102,15 +181,9 @@ class _PyWin32Adapter:
         startup.hStdInput = 0
         startup.hStdOutput = int(stdout_write)
         startup.hStdError = int(stderr_write)
-        startup.lpAttributeList = {
-            "handle_list": [int(stdout_write), int(stderr_write)],
-        }
+        startup.lpAttributeList = {"handle_list": [int(stdout_write), int(stderr_write)]}
         flags = self.process.CREATE_SUSPENDED | self.process.CREATE_NO_WINDOW
         try:
-            # CPython's Win32 binding constructs STARTUPINFOEX and
-            # PROC_THREAD_ATTRIBUTE_HANDLE_LIST from lpAttributeList.  Passing
-            # bInheritHandles=True is required by Windows for the allowlist,
-            # but it does not broaden inheritance beyond these two handles.
             process, thread, pid, _tid = _winapi.CreateProcess(
                 argv[0],
                 subprocess.list2cmdline(argv),
@@ -138,26 +211,67 @@ class _PyWin32Adapter:
         if self.process.ResumeThread(thread) == -1:
             raise RuntimeError("ResumeThread failed")
 
-    def wait_process(self, process: Any, timeout: float | None = None) -> int | None:
-        milliseconds = self.event.INFINITE if timeout is None else max(0, int(timeout * 1000))
-        result = self.event.WaitForSingleObject(process, milliseconds)
-        if result == self.event.WAIT_TIMEOUT:
-            return None
-        if result != self.event.WAIT_OBJECT_0:
-            raise RuntimeError(f"process wait failed: {result}")
-        return int(self.process.GetExitCodeProcess(process))
-
-    def wait_job_empty(self, job: Any, timeout: float) -> None:
+    def next_job_message(self, port: Any, key: int, timeout: float) -> JobMessage | None:
+        kinds = {
+            self.job.JOB_OBJECT_MSG_NEW_PROCESS: "new",
+            self.job.JOB_OBJECT_MSG_EXIT_PROCESS: "exit",
+            self.job.JOB_OBJECT_MSG_ABNORMAL_EXIT_PROCESS: "abnormal_exit",
+            self.job.JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO: "empty",
+        }
         deadline = time.monotonic() + timeout
         while True:
-            info = self.job.QueryInformationJobObject(
-                job, self.job.JobObjectBasicAccountingInformation
+            message = wintypes.DWORD()
+            actual_key = ctypes.c_size_t()
+            pid_pointer = wintypes.LPVOID()
+            remaining = max(0.0, deadline - time.monotonic())
+            milliseconds = max(0, int(remaining * 1000))
+            ctypes.set_last_error(0)
+            ok = self._get_completion(
+                int(port),
+                ctypes.byref(message),
+                ctypes.byref(actual_key),
+                ctypes.byref(pid_pointer),
+                milliseconds,
             )
-            if int(info["ActiveProcesses"]) == 0:
-                return
+            if not ok:
+                error = ctypes.get_last_error()
+                if error == self._WAIT_TIMEOUT:
+                    return None
+                raise OSError(error, "GetQueuedCompletionStatus failed")
+            if actual_key.value != key:
+                raise RuntimeError("owned Job completion key mismatch")
+            kind = kinds.get(int(message.value))
+            if kind is not None:
+                return JobMessage(
+                    kind, None if kind == "empty" else int(pid_pointer.value or 0)
+                )
             if time.monotonic() >= deadline:
-                raise TimeoutError("owned process tree did not become empty")
-            time.sleep(0.02)
+                return None
+
+    def open_observation_process(self, pid: int, job: Any) -> Any | None:
+        access = self.con.SYNCHRONIZE | self.con.PROCESS_QUERY_LIMITED_INFORMATION
+        try:
+            handle = self.api.OpenProcess(access, False, pid)
+        except Exception:
+            return None
+        try:
+            valid = int(self.process.GetProcessId(handle)) == pid and bool(
+                self.job.IsProcessInJob(handle, job)
+            )
+        except Exception:
+            valid = False
+        if valid:
+            return handle
+        self.api.CloseHandle(handle)
+        return None
+
+    def process_exit_code(self, process: Any) -> int | None:
+        code = int(self.process.GetExitCodeProcess(process))
+        return None if code == self.con.STILL_ACTIVE else code
+
+    def job_accounting(self, job: Any) -> JobAccounting:
+        info = self.job.QueryInformationJobObject(job, self.job.JobObjectBasicAccountingInformation)
+        return JobAccounting(int(info["TotalProcesses"]), int(info["ActiveProcesses"]))
 
     def terminate_job(self, job: Any, exit_code: int) -> None:
         self.job.TerminateJobObject(job, exit_code)
@@ -180,6 +294,14 @@ class _PyWin32Adapter:
         return True
 
 
+@dataclass(slots=True)
+class _Observation:
+    handle: Any
+    owned: bool
+    saw_new: bool = False
+    saw_exit: bool = False
+
+
 class OwnedProcess:
     def __init__(
         self,
@@ -187,27 +309,66 @@ class OwnedProcess:
         adapter: Win32Adapter,
         owner_name: str,
         job: Any,
+        completion_port: Any,
+        completion_key: int,
         process: Any,
         thread: Any,
         metadata: OwnedProcessMetadata,
         stdout_file: Any,
         stderr_file: Any,
+        termination_token: int,
     ) -> None:
         self.adapter = adapter
         self.owner_name = owner_name
         self.job = job
+        self.completion_port = completion_port
+        self.completion_key = completion_key
         self.process = process
         self.thread = thread
         self.metadata = metadata
         self.stdout_file = stdout_file
         self.stderr_file = stderr_file
+        self.termination_token = termination_token
+        self._observations: dict[int, _Observation] = {
+            metadata.pid: _Observation(process, owned=False)
+        }
+        self._new_message_count = 0
+        self._observation_gaps: list[str] = []
         self._resumed = False
-        self._terminated = False
+        self._termination_invoked = False
+        self._termination_evidence: TerminationEvidence | None = None
         self._closed = False
         self._completed = False
         self._termination_requested = threading.Event()
         self._operation_lock = threading.RLock()
         self._state_lock = threading.Lock()
+
+    @property
+    def termination_requested(self) -> bool:
+        return self._termination_requested.is_set()
+
+    @property
+    def termination_evidence(self) -> TerminationEvidence | None:
+        with self._state_lock:
+            return self._termination_evidence
+
+    @property
+    def termination_applied(self) -> bool:
+        return self.termination_evidence is TerminationEvidence.INVOKED_AFFECTED
+
+    @property
+    def termination_forces_lost(self) -> bool:
+        return self.termination_evidence in {
+            TerminationEvidence.INVOKED_AFFECTED,
+            TerminationEvidence.INDETERMINATE,
+        }
+
+    @property
+    def termination_diagnostic(self) -> str | None:
+        if self.termination_evidence is not TerminationEvidence.INDETERMINATE:
+            return None
+        gaps = "; ".join(self._observation_gaps) or "tree evidence was incomplete"
+        return f"owned tree termination was indeterminate: {gaps}"
 
     def resume(self) -> None:
         with self._operation_lock:
@@ -221,37 +382,151 @@ class OwnedProcess:
             self._resumed = True
 
     def request_termination(self) -> None:
-        """Ask the worker that owns the handles to terminate its own tree."""
         with self._state_lock:
-            if not self._completed:
-                self._termination_requested.set()
+            if self._completed:
+                return
+            self._termination_requested.set()
 
-    @property
-    def termination_requested(self) -> bool:
-        return self._termination_requested.is_set()
+    def _observe(self, message: JobMessage) -> None:
+        if message.kind == "empty":
+            return
+        pid = message.pid
+        if not pid:
+            self._observation_gaps.append(f"{message.kind} message had no PID")
+            return
+        if message.kind == "new":
+            self._new_message_count += 1
+            existing = self._observations.get(pid)
+            if existing is not None:
+                if pid != self.metadata.pid or existing.saw_new:
+                    self._observation_gaps.append(f"duplicate NEW_PROCESS for PID {pid}")
+                    return
+                existing.saw_new = True
+                return
+            handle = self.adapter.open_observation_process(pid, self.job)
+            if handle is None:
+                self._observation_gaps.append(
+                    f"NEW_PROCESS PID {pid} could not be opened and verified in the Job"
+                )
+                return
+            observation = _Observation(handle, owned=True)
+            observation.saw_new = True
+            self._observations[pid] = observation
+            return
+        observation = self._observations.get(pid)
+        if observation is None:
+            self._observation_gaps.append(f"{message.kind} for unobserved PID {pid}")
+        elif observation.saw_exit:
+            self._observation_gaps.append(f"duplicate exit for PID {pid}")
+        else:
+            observation.saw_exit = True
+
+    def _drain_ready_messages(self) -> bool:
+        saw_empty = False
+        while True:
+            message = self.adapter.next_job_message(
+                self.completion_port, self.completion_key, 0.0
+            )
+            if message is None:
+                return saw_empty
+            self._observe(message)
+            if message.kind == "empty":
+                saw_empty = True
+
+    def _finish_evidence(self, accounting: JobAccounting) -> int:
+        root_exit = self.adapter.process_exit_code(self.process)
+        if root_exit is None:
+            self._observation_gaps.append("root exit code unavailable after ACTIVE_PROCESS_ZERO")
+            root_exit = self.termination_token if self._termination_invoked else 1
+        codes: list[int] = []
+        for pid, observation in self._observations.items():
+            code = self.adapter.process_exit_code(observation.handle)
+            if code is None:
+                self._observation_gaps.append(f"exit code unavailable for PID {pid}")
+            else:
+                codes.append(code)
+            if self._termination_invoked and not observation.saw_exit:
+                self._observation_gaps.append(f"exit notification missing for PID {pid}")
+        coverage = (
+            accounting.active_processes == 0
+            and self._new_message_count == accounting.total_processes
+            and len(self._observations) == accounting.total_processes
+            and not self._observation_gaps
+        )
+        if not self._termination_invoked:
+            evidence = TerminationEvidence.NOT_INVOKED_NATURAL
+        elif not coverage:
+            if self._new_message_count != accounting.total_processes:
+                self._observation_gaps.append(
+                    "NEW_PROCESS/accounting mismatch "
+                    f"({self._new_message_count} != {accounting.total_processes})"
+                )
+            if len(self._observations) != accounting.total_processes:
+                self._observation_gaps.append(
+                    "observation/accounting mismatch "
+                    f"({len(self._observations)} != {accounting.total_processes})"
+                )
+            evidence = TerminationEvidence.INDETERMINATE
+        elif self.termination_token in codes:
+            evidence = TerminationEvidence.INVOKED_AFFECTED
+        else:
+            evidence = TerminationEvidence.INVOKED_NO_EFFECT
+        with self._state_lock:
+            self._termination_evidence = evidence
+            self._completed = True
+        return root_exit
 
     def communicate_tree(self, *, tree_timeout: float = 30.0) -> tuple[int, str, str]:
         with self._operation_lock:
-            if not self._resumed and not self._terminated:
+            if not self._resumed and not self._termination_requested.is_set():
                 raise RuntimeError("owned process has not been resumed")
+            deadline: float | None = None
+            saw_empty_notification = False
+            accounting: JobAccounting | None = None
             while True:
-                if self._termination_requested.is_set() and not self._terminated:
-                    self.adapter.terminate_job(self.job, 1)
-                    self._terminated = True
-                exit_code = self.adapter.wait_process(self.process, 0.05)
-                if exit_code is not None:
+                if self._termination_requested.is_set() and deadline is None:
+                    deadline = time.monotonic() + tree_timeout
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise TimeoutError("owned process tree did not become empty")
+                poll_seconds = _POLL_SECONDS
+                if deadline is not None:
+                    poll_seconds = min(poll_seconds, max(0.0, deadline - time.monotonic()))
+                message = self.adapter.next_job_message(
+                    self.completion_port, self.completion_key, poll_seconds
+                )
+                if message is not None:
+                    self._observe(message)
+                    saw_empty_notification |= message.kind == "empty"
+
+                # ACTIVE_PROCESS_ZERO is delivery telemetry, not the authority
+                # for tree emptiness.  Accounting is queried on every pass so a
+                # dropped completion packet cannot hang natural execution.
+                accounting = self.adapter.job_accounting(self.job)
+                if accounting.active_processes == 0:
+                    saw_empty_notification |= self._drain_ready_messages()
+                    accounting = self.adapter.job_accounting(self.job)
+                    if accounting.active_processes != 0:
+                        continue
+                    if not saw_empty_notification:
+                        self._observation_gaps.append(
+                            "ACTIVE_PROCESS_ZERO notification missing after Job accounting "
+                            "reached zero"
+                        )
                     break
-            self.adapter.wait_job_empty(self.job, tree_timeout)
-            result = (exit_code, self._read(self.stdout_file), self._read(self.stderr_file))
-            with self._state_lock:
-                self._completed = True
-            return result
+                if self._termination_requested.is_set() and not self._termination_invoked:
+                    saw_empty_notification |= self._drain_ready_messages()
+                    accounting = self.adapter.job_accounting(self.job)
+                    if accounting.active_processes == 0:
+                        continue
+                    self.adapter.terminate_job(self.job, self.termination_token)
+                    self._termination_invoked = True
+            assert accounting is not None
+            root_exit = self._finish_evidence(accounting)
+            return root_exit, self._read(self.stdout_file), self._read(self.stderr_file)
 
     def terminate_tree(self, *, tree_timeout: float = 30.0) -> None:
-        with self._operation_lock:
-            self.adapter.terminate_job(self.job, 1)
-            self._terminated = True
-            self.adapter.wait_job_empty(self.job, tree_timeout)
+        del tree_timeout
+        self.request_termination()
 
     @staticmethod
     def _read(stream: Any) -> str:
@@ -267,7 +542,10 @@ class OwnedProcess:
             if self._closed:
                 return
             self._closed = True
-            for handle in (self.thread, self.process, self.job):
+            for observation in self._observations.values():
+                if observation.owned:
+                    self.adapter.close_handle(observation.handle)
+            for handle in (self.thread, self.process, self.completion_port, self.job):
                 self.adapter.close_handle(handle)
             self.stdout_file.close()
             self.stderr_file.close()
@@ -326,9 +604,13 @@ class OwnedProcessLauncher:
 
     def start(self, owner_name: str, argv: tuple[str, ...]) -> OwnedProcess:
         job = self.adapter.create_job(owner_name)
-        process = thread = stdout_file = stderr_file = None
+        completion_port = process = thread = stdout_file = stderr_file = None
         assigned = False
+        completion_key = secrets.randbits(63) | 1
+        termination_token = secrets.randbits(30) | 0x40000000
         try:
+            completion_port = self.adapter.create_completion_port()
+            self.adapter.associate_completion_port(job, completion_port, completion_key)
             process, thread, pid, stdout_file, stderr_file = self.adapter.create_suspended(argv)
             self.adapter.assign(job, process)
             assigned = True
@@ -342,16 +624,19 @@ class OwnedProcessLauncher:
                 adapter=self.adapter,
                 owner_name=owner_name,
                 job=job,
+                completion_port=completion_port,
+                completion_key=completion_key,
                 process=process,
                 thread=thread,
                 metadata=metadata,
                 stdout_file=stdout_file,
                 stderr_file=stderr_file,
+                termination_token=termination_token,
             )
         except Exception:
             if process is not None and not assigned:
                 self.adapter.terminate_process(process, 1)
-            for handle in (thread, process, job):
+            for handle in (thread, process, completion_port, job):
                 if handle is not None:
                     self.adapter.close_handle(handle)
             for stream in (stdout_file, stderr_file):
@@ -364,8 +649,11 @@ class OwnedProcessLauncher:
 
 
 __all__ = [
+    "JobAccounting",
+    "JobMessage",
     "OwnedProcess",
     "OwnedProcessLauncher",
     "OwnedProcessMetadata",
+    "TerminationEvidence",
     "Win32Adapter",
 ]

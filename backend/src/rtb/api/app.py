@@ -1,8 +1,9 @@
-"""FastAPI app factory for `rtb.api` (change `phase-8a-web-api`).
+"""FastAPI app factory for the local operator API (`rtb.api`).
 
-Purely additive read (PR1) + audit-execution (PR2) surface over Phases
-1-7 storage, plus campaign CREATION (change
-`campaign-config-bound-at-creation`). `rtb.api` never imports
+The API exposes read projections plus exactly five sanctioned mutations:
+campaign creation, next-start campaign binding, candidate drive-job creation,
+confined approved-bundle export, and read-only audit execution. None edits
+write-once research evidence or adds a trade/order surface. `rtb.api` never imports
 `rtb.tester`, `rtb.mcp`, or `rtb.permissions` (spec `web-api`,
 `terminal-permissions`) -- see
 `backend/tests/test_permissions.py::TestApiModuleCoveredByStructuralScan`

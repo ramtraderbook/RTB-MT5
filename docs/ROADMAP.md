@@ -20,6 +20,7 @@ file is updated as each phase's PRs land.
 | RTB-Flow | Generation front `IDEA -> GENERATED` (contract, MQL5 kernel, verify loop, minting, MCP tools, generation memory) | `rtb-flow-generation-front` | **Done** (Slices 1-5; live E2E gated, EXECUTED green) |
 | P3 | Autonomous design-to-verdict loop + report search-cost observability | `complete-p3-product-observability` | **Done** (full real-terminal program test gated, EXECUTED) |
 | UI | Complete evaluation dossiers and Monte Carlo fan chart | `complete-ui-interpretability`, `persist-monte-carlo-fan-chart` | **Done** |
+| Operator flow | Guided campaign, readiness, durable drive/export jobs, binding and authoring handoff | `professional-operator-flow`, `operator-job-ownership-recovery` | **Done** |
 
 > **"Gated" and "unexecuted" are two different words.** The original eight
 > `mt5live`/`real_terminal` tests ran green against real terminals by
@@ -81,8 +82,45 @@ Reads are SELECT-only and never reconstruct missing evidence. The
 self-contained generated Monte Carlo report remains aggregate-only because its
 input contract contains `MonteCarloResult`, not the visualization artifact.
 
-Latest full release evidence recorded on `main` (2026-08-13): **5,538 backend
-tests passed, 9 gated tests deselected; 347 frontend tests passed; Ruff, Oxlint,
+## Professional operator flow and ownership
+
+The React shell now carries the daily interactive operator path:
+backend-derived campaign creation, truthful next-start binding, MCP authoring
+checklist/brief, candidate readiness, durable pipeline progress, confined
+approved export, and audit execution. React never authors; in this human flow,
+MCP performs the real authoring, verification, and minting work, and an open
+stdio session cannot be rebound. The separate provider-neutral
+`run_autonomous_design_pipeline()` service is the programmatic surface with
+caller-injected dependencies and no CLI. Only the generic MCP
+`compile`/`backtest`/`optimize` tools are declaration-only; specific authoring
+verification tools execute real gated work. The API has exactly five sanctioned
+POST actions and still exposes no edit/removal verb.
+
+Migrations 031-032 take SQLite to schema 32. Durable operator jobs are exclusive
+by active terminal/campaign/candidate; v31 overlaps survive upgrade but block new
+admission. Windows payloads start suspended and are assigned to machine-wide
+kill-on-close Job Objects before execution with an explicit inherited-handle
+allowlist. A completion port associated before assignment records the full
+process tree; verified observation handles and final `TotalProcesses`
+accounting distinguish termination affecting any member from a fully natural
+race. When termination was invoked, missing events, handles, membership proof,
+or accounting make attribution indeterminate and fail closed to `lost`.
+No-invocation natural completion remains natural despite incomplete observation
+telemetry. The root exit code and success from `TerminateJobObject` are not
+proof. Pre-ownership loss and restart reconciliation after kill-on-close remain
+valid independent `lost` paths.
+
+Legacy recovery stays on the existing `rtb.api` root and is explicit/offline.
+It uses process/reboot evidence without signalling discovered PIDs, rechecks
+`user_version` plus canonical schema hash inside `BEGIN EXCLUSIVE`, and checks
+link count after mutex/inventory, before connect, and again before DDL. Observed
+multi-link files are refused and rolled back; because a filesystem alias can
+race between checks, the implementation does not claim absolute prevention of
+alias-specific WAL/SHM sidecars. No MT5 image-name kill, engine, gate, or order
+invariant changed.
+
+Latest full release evidence for this revision (2026-08-14): **5,627 backend
+tests passed, 9 gated tests deselected; 368 frontend tests passed; Ruff, Oxlint,
 and the TypeScript/Vite build passed.** Counts are evidence for that revision,
 not permanent acceptance thresholds.
 
@@ -846,19 +884,19 @@ invents it) — `None`, or a `.mq5`/`.ex5` suffix mismatch, at a
 compile is attempted.
 
 **Explicitly deferred, no defaults added:** candidate GENERATION
-(`IDEA -> GENERATED`) — a future generation orchestrator's job, not this
-change's. No schema/migration/`Capability` change; `COMPILED`/
+(`IDEA -> GENERATED`) — outside that change and now delivered by RTB-Flow,
+not an open future orchestrator. No schema/migration/`Capability` change;
+`COMPILED`/
 `SMOKE_TEST_PASSED` remain plain, non-gate-locked table edges exactly as
 before.
 
 ## Post-phase security-hardening rounds — migrations 011-014  ✅
 
-> **Doc-vs-code reconciliation (updated 2026-08-07).** The phase
+> **Historical doc-vs-code reconciliation (snapshot 2026-08-07).** The phase
 > narratives above document the schema only through **migration 010**
-> (Phase 9b). The shipped `backend/src/rtb/storage/schema.py` is at
-> `user_version` **30** (measured, not asserted:
-> `rtb.storage.schema.latest_version()` returns 30 and a fresh
-> `db.connect()` reports `PRAGMA user_version = 30`):
+> (Phase 9b). At that snapshot `backend/src/rtb/storage/schema.py` was at
+> `user_version` **30**; the current schema is 32 as recorded in the live
+> status section above. That historical v30 snapshot comprised:
 > four additional additive migrations (011-014) landed as post-hoc
 > audit-hardening **fix branches**, then RTB-Flow added **015**
 > (`strategy_designs`, SDD change `rtb-flow-generation-front`), **016**
@@ -2454,10 +2492,11 @@ the HTTP probes kept only as evidence that they are wired.
   `AggregateMismatchError` BEFORE any state mutation, alongside the
   existing evidence-binding/confinement guards. No schema/migration/
   state-machine change; no production caller existed to migrate.
-- **Orchestrator gate-binding (future System-A wiring, Phase 7).** Two
-  residual boundaries surfaced by the aggregate-trust review, both assigned
-  to the future orchestrator that will wire the gates together (none exists
-  yet — the gates are only called from tests today):
+- **Orchestrator gate-binding (historical finding, now resolved).** Two
+  residual boundaries surfaced before the System-A driver existed. The
+  shipped `rtb.orchestrator.driver.run_candidate_pipeline()` now wires every
+  gate with persisted evidence; the original future-orchestrator premise is
+  retained here only as history:
   (a) **RESOLVED (`state-machine-structural-hardening`):**
   `machine.transition()` now refuses `APPROVED_FOR_DEMO`
   unconditionally — `rtb.campaign.approval_gate.freeze_approved_
@@ -2487,5 +2526,3 @@ the HTTP probes kept only as evidence that they are wired.
   in `test_storage_schema.py` now asserts no `RAISE(...)` call anywhere
   in `schema.py` concatenates its message with `||` (only parseable on
   SQLite ≥ 3.47, above the project's ≥ 3.45 floor).
-- Optional: add a GitHub remote to turn the stacked work-unit commits into
-  real PRs.

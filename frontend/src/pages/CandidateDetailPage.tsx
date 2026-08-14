@@ -53,15 +53,25 @@ export function CandidateDetailPage() {
     if (pollFailures >= 3) return;
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
-      const [jobResult, dossierResult, readinessResult] = await Promise.all([
-        getOperatorJob(job.job_id, controller.signal),
+      // The job response is the causal boundary.  A terminal response may be
+      // persisted just before the candidate/dossier projection catches up, so
+      // never start those reads before observing the latest job state.
+      const jobResult = await getOperatorJob(job.job_id, controller.signal);
+      if (controller.signal.aborted) return;
+      if (jobResult.kind !== "ok") {
+        setActionErrorState({ candidateId: routeCandidateId, value: jobResult });
+        setPollFailures((count) => count + 1);
+        return;
+      }
+      const isTerminal = !["queued", "running"].includes(jobResult.data.state);
+      if (!isTerminal) {
+        setJobState({ candidateId: routeCandidateId, value: jobResult.data });
+      }
+      const [dossierResult, readinessResult] = await Promise.all([
         getCandidateDossier(routeCandidateId, controller.signal),
         getReadiness(routeCandidateId, terminal, profile, controller.signal),
       ]);
       if (controller.signal.aborted) return;
-      if (jobResult.kind === "ok") {
-        setJobState({ candidateId: routeCandidateId, value: jobResult.data });
-      }
       if (dossierResult.kind === "ok" &&
           dossierResult.data.candidate.candidate_id === routeCandidateId) {
         setRefreshedDossierState({ candidateId: routeCandidateId, value: dossierResult.data });
@@ -69,15 +79,29 @@ export function CandidateDetailPage() {
       if (readinessResult.kind === "ok") {
         setReadinessState({ candidateId: routeCandidateId, value: readinessResult.data });
       }
-      const failed = [jobResult, dossierResult, readinessResult].find(
-        (result) => result.kind !== "ok",
-      );
+      const projectionMismatch: Exclude<ApiResult<unknown>, { kind: "ok" }> | null =
+        dossierResult.kind === "ok" &&
+        dossierResult.data.candidate.candidate_id !== routeCandidateId
+          ? {
+            kind: "backendError",
+            status: 0,
+            message: "Candidate dossier projection returned a different candidate.",
+          }
+          : null;
+      const failed = projectionMismatch ??
+        (dossierResult.kind !== "ok" ? dossierResult
+          : readinessResult.kind !== "ok" ? readinessResult : null);
       if (failed) {
         setActionErrorState({ candidateId: routeCandidateId, value: failed });
         setPollFailures((count) => count + 1);
       } else {
         setActionErrorState(null);
         setPollFailures(0);
+        // Publishing terminality stops polling, so it must be the final state
+        // update after both terminal projections have succeeded.
+        if (isTerminal) {
+          setJobState({ candidateId: routeCandidateId, value: jobResult.data });
+        }
       }
     }, 1000);
     return () => {

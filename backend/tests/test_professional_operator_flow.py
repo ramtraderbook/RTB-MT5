@@ -19,7 +19,12 @@ from rtb.operator_jobs.supervisor import (
     shutdown_owned_jobs,
     start_accepting_jobs,
 )
-from rtb.owned_process import OwnedProcessLauncher, OwnedProcessMetadata
+from rtb.owned_process import (
+    JobAccounting,
+    JobMessage,
+    OwnedProcessLauncher,
+    OwnedProcessMetadata,
+)
 from rtb.process_inventory import list_terminal_processes, same_executable
 from rtb.storage import db
 from rtb.storage.operator_jobs import OperatorJobRepository
@@ -105,10 +110,18 @@ class FakeAdapter:
         self.exit_code = exit_code
         self.assign_error = assign_error
         self.exists = False
+        self.messages = [JobMessage("new", 42), JobMessage("exit", 42), JobMessage("empty", None)]
 
     def create_job(self, _name):
         self.events.append("create-job")
         return "job"
+
+    def create_completion_port(self):
+        self.events.append("create-port")
+        return "port"
+
+    def associate_completion_port(self, _job, _port, _key):
+        self.events.append("associate-port")
 
     def create_suspended(self, _argv):
         self.events.append("create-suspended")
@@ -122,12 +135,19 @@ class FakeAdapter:
     def resume(self, _thread):
         self.events.append("resume")
 
-    def wait_process(self, _process, _timeout=None):
-        self.events.append("wait-process")
+    def next_job_message(self, _port, _key, _timeout):
+        self.events.append("job-message")
+        return self.messages.pop(0) if self.messages else None
+
+    def open_observation_process(self, _pid, _job):
+        raise AssertionError("root must use its creation handle")
+
+    def process_exit_code(self, _process):
+        self.events.append("process-exit")
         return self.exit_code
 
-    def wait_job_empty(self, _job, _timeout):
-        self.events.append("wait-tree")
+    def job_accounting(self, _job):
+        return JobAccounting(1, 0)
 
     def terminate_job(self, _job, _exit_code):
         self.events.append("terminate-job")
@@ -146,7 +166,13 @@ def test_owner_contains_before_resume_and_observes_fast_exit(tmp_path: Path) -> 
     adapter = FakeAdapter(exit_code=7)
     owned = OwnedProcessLauncher(adapter).start("Local\\owner", _drive_arguments(tmp_path))
 
-    assert adapter.events == ["create-job", "create-suspended", "assign"]
+    assert adapter.events == [
+        "create-job",
+        "create-port",
+        "associate-port",
+        "create-suspended",
+        "assign",
+    ]
     owned.resume()
     exit_code, stdout, stderr = owned.communicate_tree()
 
@@ -161,7 +187,7 @@ def test_owner_setup_failure_never_resumes_and_closes_handles(tmp_path: Path) ->
 
     assert "resume" not in adapter.events
     assert "terminate-process" in adapter.events
-    assert {"close-thread", "close-process", "close-job"} <= set(adapter.events)
+    assert {"close-thread", "close-process", "close-port", "close-job"} <= set(adapter.events)
 
 
 def test_owner_name_collision_never_creates_payload(tmp_path: Path) -> None:
@@ -329,12 +355,21 @@ class ImmediateThread:
 
 
 class FakeOwned:
-    def __init__(self, exit_code: int) -> None:
+    def __init__(
+        self,
+        exit_code: int,
+        *,
+        termination_forces_lost: bool = False,
+        termination_diagnostic: str | None = None,
+    ) -> None:
         self.metadata = OwnedProcessMetadata(44, "created", sys.executable, "command")
         self.exit_code = exit_code
         self.resumed = False
         self.closed = False
         self.termination_requested = False
+        self.termination_applied = False
+        self.termination_forces_lost = termination_forces_lost
+        self.termination_diagnostic = termination_diagnostic
 
     def resume(self):
         self.resumed = True
@@ -344,10 +379,13 @@ class FakeOwned:
         return self.exit_code, "complete output", "diagnostic"
 
     def terminate_tree(self):
+        self.termination_applied = True
+        self.termination_forces_lost = True
         self.exit_code = 1
 
     def request_termination(self):
         self.termination_requested = True
+        self.termination_forces_lost = True
         self.exit_code = 1
 
     def close(self):
@@ -392,6 +430,160 @@ def test_supervisor_persists_handle_outcome(
         "complete output",
     )
     assert owned.closed
+    conn.close()
+
+
+def test_supervisor_preserves_natural_outcome_when_shutdown_was_only_requested(
+    tmp_path: Path, monkeypatch
+) -> None:
+    path = tmp_path / "natural-race.db"
+    conn = db.connect(path)
+    arguments = _export_arguments(tmp_path)
+    repository = OperatorJobRepository(conn)
+    job = repository.create(
+        kind="export",
+        candidate_public_id="cand-a",
+        campaign_public_id="camp-a",
+        terminal_id="term-a",
+        arguments=arguments,
+    )
+    owned = FakeOwned(0)
+    owned.termination_requested = True
+    monkeypatch.setattr(
+        "rtb.operator_jobs.supervisor.OwnedProcessLauncher",
+        lambda: type("Launcher", (), {"start": lambda _self, _name, _argv: owned})(),
+    )
+    monkeypatch.setattr("rtb.operator_jobs.supervisor.threading.Thread", ImmediateThread)
+
+    launch_job(path, job.id, arguments)
+
+    outcome = repository.get(job.id)
+    assert (outcome.state, outcome.exit_code, outcome.error) == ("succeeded", 0, None)
+    conn.close()
+
+
+@pytest.mark.parametrize(
+    ("diagnostic", "expected_error"),
+    [
+        (None, "API shutdown closed the owned Windows Job"),
+        (
+            "owned tree termination was indeterminate: observation/accounting mismatch",
+            "owned tree termination was indeterminate: observation/accounting mismatch",
+        ),
+    ],
+)
+def test_supervisor_marks_applied_or_indeterminate_tree_termination_lost(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    diagnostic: str | None,
+    expected_error: str,
+) -> None:
+    path = tmp_path / "tree-evidence.db"
+    conn = db.connect(path)
+    arguments = _export_arguments(tmp_path)
+    repository = OperatorJobRepository(conn)
+    job = repository.create(
+        kind="export",
+        candidate_public_id="cand-a",
+        campaign_public_id=None,
+        terminal_id=None,
+        arguments=arguments,
+    )
+    owned = FakeOwned(
+        0,
+        termination_forces_lost=True,
+        termination_diagnostic=diagnostic,
+    )
+    monkeypatch.setattr(
+        "rtb.operator_jobs.supervisor.OwnedProcessLauncher",
+        lambda: type("Launcher", (), {"start": lambda _self, _name, _argv: owned})(),
+    )
+    monkeypatch.setattr("rtb.operator_jobs.supervisor.threading.Thread", ImmediateThread)
+
+    launch_job(path, job.id, arguments)
+
+    outcome = repository.get(job.id)
+    assert (outcome.state, outcome.exit_code, outcome.error) == (
+        "lost",
+        0,
+        expected_error,
+    )
+    conn.close()
+
+
+@pytest.mark.parametrize("failure_point", ["resume", "communicate"])
+@pytest.mark.parametrize(
+    ("cleanup_evidence", "expected_state", "expected_diagnostic"),
+    [
+        ("affected", "lost", "owned tree termination affected a process"),
+        ("indeterminate", "lost", "indeterminate: accounting mismatch"),
+        ("natural", "failed", None),
+    ],
+)
+def test_supervisor_maps_exception_cleanup_from_tree_evidence(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure_point: str,
+    cleanup_evidence: str,
+    expected_state: str,
+    expected_diagnostic: str | None,
+) -> None:
+    path = tmp_path / f"cleanup-{failure_point}-{cleanup_evidence}.db"
+    conn = db.connect(path)
+    arguments = _export_arguments(tmp_path)
+    repository = OperatorJobRepository(conn)
+    job = repository.create(
+        kind="export",
+        candidate_public_id="cand-a",
+        campaign_public_id=None,
+        terminal_id=None,
+        arguments=arguments,
+    )
+
+    class CleanupOwned(FakeOwned):
+        def __init__(self) -> None:
+            super().__init__(0)
+            self.communicate_calls = 0
+
+        def resume(self) -> None:
+            if failure_point == "resume":
+                raise RuntimeError("resume failed")
+            self.resumed = True
+
+        def communicate_tree(self) -> tuple[int, str, str]:
+            self.communicate_calls += 1
+            if failure_point == "communicate" and self.communicate_calls == 1:
+                raise RuntimeError("first communicate failed")
+            return 17, "cleanup output", "cleanup diagnostic"
+
+        def terminate_tree(self) -> None:
+            diagnostics = {
+                "affected": "owned tree termination affected a process",
+                "indeterminate": "owned tree termination was indeterminate: accounting mismatch",
+            }
+            self.termination_forces_lost = cleanup_evidence != "natural"
+            self.termination_diagnostic = diagnostics.get(cleanup_evidence)
+
+    owned = CleanupOwned()
+    monkeypatch.setattr(
+        "rtb.operator_jobs.supervisor.OwnedProcessLauncher",
+        lambda: type("Launcher", (), {"start": lambda _self, _name, _argv: owned})(),
+    )
+    monkeypatch.setattr("rtb.operator_jobs.supervisor.threading.Thread", ImmediateThread)
+
+    launch_job(path, job.id, arguments)
+
+    outcome = repository.get(job.id)
+    original_error = (
+        "resume failed" if failure_point == "resume" else "first communicate failed"
+    )
+    assert outcome.state == expected_state
+    assert outcome.exit_code == 17
+    assert original_error in (outcome.error or "")
+    if expected_diagnostic is not None:
+        assert expected_diagnostic in (outcome.error or "")
+    else:
+        assert outcome.error == original_error
     conn.close()
 
 
@@ -485,16 +677,20 @@ def test_shutdown_blocks_admission_and_waits_for_pending_owner_registration(
         resumed = False
         terminated = False
         termination_requested = False
+        termination_diagnostic = None
+        termination_forces_lost = False
 
         def resume(self) -> None:
             self.resumed = True
 
         def terminate_tree(self) -> None:
             self.terminated = True
+            self.termination_forces_lost = True
 
         def request_termination(self) -> None:
             self.termination_requested = True
             self.terminated = True
+            self.termination_forces_lost = True
 
         def communicate_tree(self) -> tuple[int, str, str]:
             return 1, "", ""

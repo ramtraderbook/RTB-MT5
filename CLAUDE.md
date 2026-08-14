@@ -74,6 +74,8 @@ non-goal with a guard test, and do not treat one as permanent.
 - Frontend: React + Vite + TypeScript under `frontend/` (Phase 8b), with
   its own Vitest test runner separate from `pytest`.
 - `pytest` + `ruff` for backend testing and linting.
+- `pywin32` for pre-execution Windows Job Object ownership and the
+  machine-wide per-database mutex used by operator jobs/recovery.
 
 ## Toolchain
 
@@ -128,9 +130,14 @@ any of the five below.
 #    phantom EMPTY database. Read that docstring before relying on the claim.
 ./.venv/Scripts/python.exe -m rtb.api --db research.db --init-db
 
-# 1. Web API (Phase 8a) -- System B's operator surface (POST /audits/run,
-#    POST /campaigns), the React shell's backend, AND the generated backtest
-#    reports at GET /reports (+ /reports/index.html). Loopback only.
+# 1. Web API (Phase 8a) -- the React operator surface. Exactly five POST
+#    actions are sanctioned: campaign creation, next-start binding, durable
+#    drive creation, confined approved-bundle export, and audit execution.
+#    GETs are projections except GET /operator-jobs/{job_id}, whose documented
+#    reconcile-on-read may persist `lost` or append an active-job diagnostic
+#    before returning the projection. PUT/PATCH/DELETE are forbidden. It also
+#    serves generated reports at GET /reports (+ /reports/index.html).
+#    Loopback only.
 #    Listens on 8010 by DEFAULT (no --port needed) and that is deliberate:
 #    port 8000 belongs permanently to a DIFFERENT repository on this
 #    machine. frontend/vite.config.ts proxies to the same port -- move
@@ -396,7 +403,7 @@ DISJOINT from the bound campaign's out-of-sample period.
 | `registry` | Loads `config/terminals.yaml` into typed terminal entries. |
 | `permissions` | The `Capability` enum and `build_toolset()` — the single factory deciding what a terminal's `mode` may do. |
 | `tester` | Strategy Tester runner: compile, backtest, report parsing, process/launch guard, tick-data snapshots. `performance.py` adapts a parsed report into the operator metric table. |
-| `storage` | The SQLite store — schema + migrations 001-030, attestation ledger, rowid audit, opening backfill, immutable Monte Carlo visualization artifacts, and repositories. `attempt_memory.py` is the strategy attempt memory: read-only and coverage-only, with a source-text scan over its executable code as the guard — one guard, not a structural guarantee, as its own docstring is careful to say. |
+| `storage` | The SQLite store — schema + migrations 001-032, attestation ledger, rowid audit, opening backfill, immutable Monte Carlo visualization artifacts, and repositories. `attempt_memory.py` is the strategy attempt memory: read-only and coverage-only, with a source-text scan over its executable code as the guard — one guard, not a structural guarantee, as its own docstring is careful to say. |
 | `analytics` | Deterministic deal analytics, baselines, and position pairing. `performance.py` is the operator metric table (`PerformanceSummary`); it takes primitives, never models, so it never imports `rtb.tester`. `sharpe.py` adds the Sharpe family and the multiple-testing correction — the one place a search COUNT changes a number. |
 | `campaign` | State machine, campaign limits/usage, approval-gate freezing, manifests, and EVERY gate module — the three robustness gates AND `optimization_gate.py`. A gate lives here, never in the engine package it scores. |
 | `robustness` | The Monte Carlo engine and its shared config/input models. |
@@ -412,6 +419,8 @@ DISJOINT from the bound campaign's out-of-sample period.
 | `portfolio` | skfolio portfolio selection (Phase 8d). |
 | `reporting` | The operator report: the CLI metric block, the self-contained HTML page for one backtest, and the ONE aggregate page for a whole structure of backtests. Imports `rtb.tester` + `rtb.analytics`, so **`rtb.api` may never import it** — serve the written file instead. |
 | `approved` | The APPROVED_FOR_DEMO export bundle — the FIFTH composition root (entry point 5 above). Reads the database and a generation workspace, writes one directory an operator copies into a terminal. |
+| `operator_jobs` | Durable drive/export admission, exclusivity, supervision, reconciliation, and explicit offline recovery. It launches only sanctioned composition roots and never owns MT5 processes discovered by inventory. |
+| `owned_process.py` | Windows suspended-process launch and machine-wide Job Object ownership. Payload execution starts only after containment and explicit inherited-handle setup succeed. |
 | `identifiers.py` | The third leaf, and the one the date-first identifier rule lives in. `validate_identifier()` is applied at exactly three production surfaces; see "Naming anything: date first". Imports nothing from `rtb`, for the reason the other two leaves do not. |
 | `research_binding.py` | The fourth leaf. Reads and writes `config/active-research.json`, the per-machine record of which campaign the MCP server binds to. It imports nothing from `rtb`, which is what keeps `scripts/dev.py` from becoming a sixth composition root. |
 | `serialization.py` | Canonical-JSON leaf. It imports nothing from `rtb` — keep it that way; `rtb.api` may not load `rtb.tester`. |
@@ -452,6 +461,11 @@ with no extra flags. Tests marked `@pytest.mark.mt5live` or
 excluded by default via `addopts = "-m 'not mt5live and not real_terminal'"`.
 Prefer the pinned interpreter explicitly:
 `./.venv/Scripts/python.exe -m pytest -q`.
+
+Release evidence for this revision (2026-08-14): 5,627 default backend tests
+passed with 9 real-terminal tests deselected; the structural selection passed
+183 tests; frontend passed 368 tests across 36 files. Ruff, Oxlint, TypeScript,
+and Vite were green. These are measured revision evidence, not thresholds.
 
 **DO NOT ADD `--ignore=backend/tests/test_mcp_server.py` BY REFLEX.**
 This line used to prescribe it, on the grounds that `mcp` was an
@@ -506,11 +520,18 @@ minting, and the existing candidate driver with persisted-state resume and an
 atomic handoff claim. Report sidecars, snapshots, `GET /reports`, and the index
 carry validated search cost without recomputing attempt breadth. The React UI
 ships complete candidate dossiers and a persisted Monte Carlo fan chart. The
-database is at schema 31 (additive operator jobs; rollback leaves inert rows and never
-downgrades the database) and the last recorded full release evidence on
-2026-08-13 is 5,538 backend passes / 9 gated deselections plus 347 frontend
-passes; rerun the suites instead of treating those counts as a permanent
-constant.
+database is at schema 32 (migrations 031-032 add durable jobs, persisted Win32
+ownership, and conflict-tolerant terminal/campaign/candidate exclusivity;
+rollback restores a verified backup and never down-migrates in place). The
+React shell is now the unified interactive operator path and never authors.
+In the human-operated flow, MCP performs the real authoring, verification, and
+minting work. The provider-neutral `run_autonomous_design_pipeline()` is the
+separate programmatic surface: its provider/generation dependencies are
+caller-injected and it deliberately has no CLI. Only the generic MCP
+`compile`/`backtest`/`optimize` tools are declaration-only; the specific
+authoring verification tools execute real gated work.
+See the measured release baseline below; rerun the suites instead of treating
+counts as permanent constants.
 
 **RTB-Flow generation front — DONE (SDD change `rtb-flow-generation-front`,
 package `rtb.flow`).** The previously-deferred `IDEA -> GENERATED` edge is
@@ -580,7 +601,7 @@ structural rather than documentary — the CHECK `(source='executed') =
 execution. Rows 1..18 are backfilled from schema equivalence and attest
 NOTHING about execution history; 019's own row is self-reported.
 
-The SQLite schema is at `PRAGMA user_version` **30** (001-014 hardening
+The SQLite schema is at `PRAGMA user_version` **32** (001-014 hardening
 ledger — see the ROADMAP's "Post-phase security-hardening rounds" — plus
 migration 015 `strategy_designs`, migration 016 minting/schema-integrity
 hardening, migration 017 the generation-memory fingerprint column,
@@ -596,8 +617,56 @@ and driver-seam writeup — plus the four append-only rounds below, and
 migrations 025-026 at the end of this section, migrations 027-029's
 priority-closure execution-context and derived rowid/completeness
 hardening, and migration 030's immutable one-to-one
-`monte_carlo_visualization_artifacts` table. Migration 030 has no legacy
-backfill; candidate reads are SELECT-only and never recompute evidence.)
+`monte_carlo_visualization_artifacts` table, migration 031's durable
+`operator_jobs`, and migration 032's persisted owner identity plus
+conflict-tolerant active-scope triggers. Migration 030 has no legacy backfill;
+candidate reads are SELECT-only and never recompute evidence.)
+
+### Professional operator flow and process ownership
+
+The happy path is one surface with one deliberate MCP handoff:
+
+1. React creates a campaign from `GET /campaigns/creation-schema`, previews the
+   write-once pin, and reports binding activation truthfully.
+2. The operator reopens the MCP session; open stdio sessions never change
+   campaign in place. In this interactive human flow, MCP performs
+   prior-attempt checks, real authoring, compile/static/smoke/semantic
+   verification, and minting. The separate autonomous library service remains
+   programmatic, dependency-injected, and has no CLI.
+3. React reads candidate readiness and process inventory, then creates a
+   durable drive only after the required OOS confirmation. It never kills MT5.
+4. An approved package can be exported by a closed `rtb.approved` job; the UI
+   returns the confined path but never installs or operates it.
+5. The human copies to demo and uses `POST /audits/run` for read-only audits.
+
+`rtb.api` never imports `rtb.tester` and launches only the closed orchestrator
+and approved composition roots. On Windows, each payload is created suspended,
+given only explicit stdout/stderr handles, and assigned to a named machine-wide
+kill-on-close Job Object whose IO completion port was associated while empty;
+only then is it resumed. The owner retains verified observation handles for
+every `NEW_PROCESS` member. Job accounting `ActiveProcesses == 0` is the
+authoritative empty-tree condition; `ACTIVE_PROCESS_ZERO` is drained telemetry
+whose absence is recorded. It combines every observed exit code with
+`TotalProcesses` accounting. With complete coverage, an owner-specific exit
+token on any member proves termination affected the tree and no token proves a
+natural race. When termination was invoked, missing
+handles/events, PID reuse, or an accounting mismatch make its effect
+indeterminate and fail closed to `lost`. Without a termination invocation,
+natural completion remains natural even if observation telemetry has a gap. A
+successful `TerminateJobObject` call or the root exit code alone proves
+nothing. No PID is ever used as a signalling authority.
+
+Migration 032 tolerates overlapping active rows inherited from v31 but rejects
+new terminal/campaign/candidate overlaps transactionally. Explicit offline
+recovery (`python -m rtb.api --db <path> --recover-operator-jobs`) requires a
+verified reboot boundary, refuses live/ambiguous evidence, binds preparation to
+`user_version` plus the canonical schema hash inside `BEGIN EXCLUSIVE`, and
+never signals a discovered PID. Recovery revalidates link count after mutex and
+inventory boundaries, immediately before connect, and again inside
+`BEGIN EXCLUSIVE` before DDL. Physical inode identity safely unifies the mutex,
+but SQLite derives WAL/SHM sidecars from the opened path, so a filesystem race
+can still create an alias between checks; hard-link aliases are not safe DB
+entry points and any observed alias makes recovery roll back.
 
 **Migrations 021-024 — closing the `INSERT OR REPLACE` bypass, then
 `deals`, then `baselines`.** A write-once table protected only by `*_no_update` /
