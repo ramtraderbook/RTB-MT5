@@ -119,7 +119,7 @@ race between checks, the implementation does not claim absolute prevention of
 alias-specific WAL/SHM sidecars. No MT5 image-name kill, engine, gate, or order
 invariant changed.
 
-Latest full release evidence for this revision (2026-08-14): **5,627 backend
+Latest full release evidence for this revision (2026-08-14): **5,633 backend
 tests passed, 9 gated tests deselected; 368 frontend tests passed; Ruff, Oxlint,
 and the TypeScript/Vite build passed.** Counts are evidence for that revision,
 not permanent acceptance thresholds.

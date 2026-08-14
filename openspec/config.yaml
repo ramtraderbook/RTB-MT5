@@ -51,7 +51,7 @@ strict_tdd: false
 testing:
   runner: pytest
   command: ./.venv/Scripts/python.exe -m pytest -q
-  baseline: "5627 passed, 9 gated tests deselected, measured 2026-08-14"
+  baseline: "5633 passed, 9 gated tests deselected, measured 2026-08-14"
   config: "pyproject.toml: testpaths=[backend/tests], pythonpath=[backend/src, backend], addopts excludes markers mt5live and real_terminal (need a real MT5 terminal)"
   unit: pytest
   integration: pytest + httpx (FastAPI TestClient)

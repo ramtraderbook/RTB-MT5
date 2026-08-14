@@ -462,7 +462,7 @@ excluded by default via `addopts = "-m 'not mt5live and not real_terminal'"`.
 Prefer the pinned interpreter explicitly:
 `./.venv/Scripts/python.exe -m pytest -q`.
 
-Release evidence for this revision (2026-08-14): 5,627 default backend tests
+Release evidence for this revision (2026-08-14): 5,633 default backend tests
 passed with 9 real-terminal tests deselected; the structural selection passed
 183 tests; frontend passed 368 tests across 36 files. Ruff, Oxlint, TypeScript,
 and Vite were green. These are measured revision evidence, not thresholds.

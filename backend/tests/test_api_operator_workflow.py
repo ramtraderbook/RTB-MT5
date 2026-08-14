@@ -190,7 +190,7 @@ def test_drive_requires_oos_confirmation_and_deduplicates_active_terminal(
 def test_get_does_not_reconcile_a_locally_launching_job_as_lost(
     tmp_path: Path, monkeypatch
 ) -> None:
-    client, _database, _settings = _setup(tmp_path)
+    client, database, _settings = _setup(tmp_path)
     launch_entered = Event()
     allow_owner_creation = Event()
     launch_finished = Event()
@@ -198,6 +198,8 @@ def test_get_does_not_reconcile_a_locally_launching_job_as_lost(
     class PausedOwned:
         metadata = OwnedProcessMetadata(73, "created", "python.exe", "rtb.orchestrator")
         termination_requested = False
+        termination_forces_lost = False
+        termination_diagnostic = None
 
         def resume(self) -> None:
             return None
@@ -241,6 +243,11 @@ def test_get_does_not_reconcile_a_locally_launching_job_as_lost(
     finally:
         allow_owner_creation.set()
     assert launch_finished.wait(5)
+    conn = db.connect(database)
+    try:
+        assert OperatorJobRepository(conn).get(first.json()["job_id"]).state == "succeeded"
+    finally:
+        conn.close()
 
 
 @pytest.mark.parametrize(("field", "value"), [("symbol", " EURUSD"), ("timeframe", "H1 ")])

@@ -440,9 +440,12 @@ RTB nunca mata procesos por nombre de imagen ni señaliza un PID descubierto.
 La comprobación cubre el árbol completo, no solo el proceso raíz: un puerto de
 finalización registra cada miembro y conserva handles de observación. Al quedar
 vacío, RTB contrasta todos los códigos de salida y el recuento total. Si una
-terminación afectó incluso solo a un descendiente, el job queda `lost`; si la
-cobertura tiene un hueco, también queda `lost` con diagnóstico indeterminado.
-Solo una carrera natural con cobertura completa conserva el resultado real.
+terminación afectó incluso solo a un descendiente, el job queda `lost`. Cuando
+se invocó la terminación, solo la cobertura completa de todos los miembros puede
+demostrar `INVOKED_NO_EFFECT` y conservar el resultado real; cualquier hueco
+queda `lost` con diagnóstico indeterminado. Si la terminación no llegó a
+invocarse, una finalización natural conserva su resultado aunque exista un hueco
+de telemetría, porque ese hueco no es evidencia de que RTB afectara el árbol.
 
 Una base actualizada desde el esquema 31 puede contener jobs activos heredados.
 La migración conserva esas filas y su evidencia, incluso si se solapan. Con la
