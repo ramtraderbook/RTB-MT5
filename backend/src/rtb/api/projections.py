@@ -399,7 +399,14 @@ def candidate_dossier(
             walk_forward.passed,
             _gate_reason(walk_forward.passed, transitions, "Persisted walk-forward gate verdict."),
             walk_forward.recorded_at_utc,
-            _metrics(
+            [
+                _metric(
+                    "Evidence kind",
+                    walk_forward.evidence_kind,
+                    "walk_forward_results.evidence_kind",
+                )
+            ]
+            + _metrics(
                 {
                     "profitable_fold_fraction": walk_forward.profitable_fold_fraction,
                     "max_fold_profit_share": walk_forward.max_fold_profit_share,

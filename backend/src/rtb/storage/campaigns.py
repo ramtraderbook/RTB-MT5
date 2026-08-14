@@ -257,6 +257,11 @@ class WalkForwardResultRecord:
     passed: bool
     recorded_at_utc: str
 
+    @property
+    def evidence_kind(self) -> str:
+        """Migration-005 rows measured disjoint temporal stability, not true WFO."""
+        return "temporal_stability"
+
 
 @dataclass(frozen=True, slots=True)
 class SensitivityResultRecord:
@@ -396,7 +401,6 @@ class ExecutionProfileRecord:
     profile_json: str
     profile_sha256: str
     recorded_at_utc: str
-
 
 @dataclass(frozen=True, slots=True)
 class CampaignExecutionProfileProjection:

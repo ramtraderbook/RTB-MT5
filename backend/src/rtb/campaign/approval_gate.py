@@ -235,6 +235,22 @@ def _professional_evidence_if_required(
             f"candidate {candidate.candidate_id!r} professional evidence is not conclusively "
             f"passing ({'; '.join(incomplete)}); freeze refused"
         )
+    causal = conn.execute(
+        "SELECT verdict FROM causal_validation_results WHERE candidate_id=?", (candidate.id,)
+    ).fetchone()
+    if causal is None or causal[0] != "PASS":
+        raise IncompleteApprovalEvidenceError(
+            f"candidate {candidate.candidate_id!r} lacks persisted passing causal evidence; "
+            "freeze refused"
+        )
+    true_wf = conn.execute(
+        "SELECT verdict FROM true_walk_forward_results WHERE candidate_id=?", (candidate.id,)
+    ).fetchone()
+    if true_wf is None or true_wf[0] != "PASS":
+        raise IncompleteApprovalEvidenceError(
+            f"candidate {candidate.candidate_id!r} has only temporal-stability/legacy "
+            "walk-forward evidence or no passing true walk-forward result; freeze refused"
+        )
     return evidence
 
 

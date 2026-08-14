@@ -98,6 +98,15 @@ class WalkForwardResult:
     max_fold_profit_share: float
     worst_fold_net_profit: float
 
+    @property
+    def evidence_kind(self) -> str:
+        """The historical disjoint-fold statistic is not true WFO authority."""
+        return "temporal_stability"
+
+    @property
+    def satisfies_true_walk_forward(self) -> bool:
+        return False
+
     def to_dict(self) -> dict[str, object]:
         return {
             "n_folds": self.n_folds,

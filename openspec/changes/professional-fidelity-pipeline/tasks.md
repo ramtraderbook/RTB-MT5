@@ -60,9 +60,20 @@ Delivery strategy: auto-chain; six sequential feature-branch PRs.
 
 ## Phase 3: Causality and Walk-Forward
 
-- [ ] 3.1 RED: test future reads, absent warm-up metadata, future-informed selection, anchored windows, and legacy stability exclusion.
-- [ ] 3.2 Create `causality/`; gate OOS before launch and persist typed reject/inconclusive evidence.
-- [ ] 3.3 Add rolling/anchored train-select-freeze-forward in `walkforward/`; relabel old folds `temporal_stability`.
+- [x] 3.1 RED: test future reads, absent warm-up metadata, future-informed selection, anchored windows, and legacy stability exclusion.
+- [x] 3.2 Create `causality/`; gate OOS before launch and persist typed reject/inconclusive evidence.
+- [x] 3.3 Add rolling/anchored train-select-freeze-forward in `walkforward/`; relabel old folds `temporal_stability`.
+
+### Phase 3 Work Unit Evidence
+
+| Evidence | Result |
+|---|---|
+| RED | `pytest -q backend/tests/test_causality.py backend/tests/test_walkforward_runner.py` failed collection because `rtb.causality` and `rtb.walkforward.professional` did not exist. |
+| Focused tests | `pytest -q backend/tests/test_causality.py backend/tests/test_walkforward_runner.py` -> `20 passed in 1.00s`. |
+| Relevant regression | Causality/WFO, legacy folds/gate, campaign service/machine, approval/professional evidence/manifest, API projections, schema/migration 034, and tester-profile selection -> `346 passed, 1 upstream warning in 13.03s`. |
+| Runtime harness | Injected fake anchored and rolling select/freeze/forward runs are covered by the focused suite; scratch in-memory `v34 -> v35` migration printed `scratch-v34->v35 causal/WFO migration: PASS`. No live database or MT5 terminal was opened. |
+| Lint | `ruff check backend/src backend/tests` -> `All checks passed!`. |
+| Rollback boundary | Revert `causality/`, `walkforward/professional.py`, migration 035, OOS/freeze preconditions, temporal-stability projection, their tests, and this evidence section; retain migration 035 in databases where it has already been applied. |
 
 ## Phase 4: Natural-Language Workflow
 

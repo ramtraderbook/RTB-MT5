@@ -3243,6 +3243,45 @@ BEFORE DELETE ON professional_approval_evidence
 BEGIN SELECT RAISE(ABORT, 'professional approval evidence is write-once'); END;
 """
 
+_MIGRATION_035_CAUSALITY_AND_TRUE_WALK_FORWARD = """
+CREATE TABLE causal_validation_results (
+    id INTEGER PRIMARY KEY,
+    candidate_id INTEGER NOT NULL UNIQUE REFERENCES candidates(id),
+    verdict TEXT NOT NULL CHECK (verdict IN ('PASS','REJECT','INCONCLUSIVE')),
+    evidence_json TEXT NOT NULL,
+    evidence_sha256 TEXT NOT NULL UNIQUE CHECK (length(evidence_sha256) = 64),
+    recorded_at_utc TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE true_walk_forward_results (
+    id INTEGER PRIMARY KEY,
+    campaign_id INTEGER NOT NULL REFERENCES campaigns(id),
+    candidate_id INTEGER NOT NULL UNIQUE REFERENCES candidates(id),
+    mode TEXT NOT NULL CHECK (mode IN ('ROLLING','ANCHORED')),
+    config_json TEXT NOT NULL,
+    result_json TEXT NOT NULL,
+    result_sha256 TEXT NOT NULL UNIQUE CHECK (length(result_sha256) = 64),
+    verdict TEXT NOT NULL CHECK (verdict IN ('PASS','FAIL','INCONCLUSIVE')),
+    recorded_at_utc TEXT NOT NULL
+) STRICT;
+
+CREATE TRIGGER causal_validation_results_no_update BEFORE UPDATE ON causal_validation_results
+BEGIN SELECT RAISE(ABORT, 'causal validation evidence is write-once'); END;
+CREATE TRIGGER causal_validation_results_no_delete BEFORE DELETE ON causal_validation_results
+BEGIN SELECT RAISE(ABORT, 'causal validation evidence is write-once'); END;
+CREATE TRIGGER true_walk_forward_results_no_update BEFORE UPDATE ON true_walk_forward_results
+BEGIN SELECT RAISE(ABORT, 'true walk-forward evidence is write-once'); END;
+CREATE TRIGGER true_walk_forward_results_no_delete BEFORE DELETE ON true_walk_forward_results
+BEGIN SELECT RAISE(ABORT, 'true walk-forward evidence is write-once'); END;
+CREATE TRIGGER true_walk_forward_config_pinned_per_campaign
+BEFORE INSERT ON true_walk_forward_results
+WHEN EXISTS (
+    SELECT 1 FROM true_walk_forward_results
+    WHERE campaign_id=NEW.campaign_id AND config_json <> NEW.config_json
+)
+BEGIN SELECT RAISE(ABORT, 'true walk-forward config is pinned per campaign'); END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -3278,6 +3317,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (32, _MIGRATION_032_OPERATOR_DRIVE_SCOPE),
     (33, _MIGRATION_033_TESTER_EXECUTION_PROFILES),
     (34, _MIGRATION_034_PROFESSIONAL_EVIDENCE),
+    (35, _MIGRATION_035_CAUSALITY_AND_TRUE_WALK_FORWARD),
 )
 
 

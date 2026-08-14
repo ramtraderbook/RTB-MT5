@@ -12,6 +12,7 @@ forwards them to the injected `run_backtest_fn`.
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -25,6 +26,16 @@ from rtb.walkforward.errors import (
     InsufficientFoldTradesError,
 )
 from rtb.walkforward.folds import generate_fold_windows
+from rtb.walkforward.professional import (
+    ForwardMetrics,
+    ForwardWindow,
+    FrozenSelection,
+    ProfessionalWalkForwardConfig,
+    TrueWalkForwardEvidenceRepository,
+    WalkForwardMode,
+    build_forward_windows,
+    run_true_walk_forward,
+)
 from rtb.walkforward.runner import run_walk_forward
 
 _TRAIN_START = "2020-01-01T00:00:00Z"
@@ -32,6 +43,167 @@ _OOS_START = "2020-06-30T00:00:00Z"  # 181 days -> 5 folds of 36 days (r=1)
 
 _APPROVED = object()  # opaque placeholder -- never inspected by the runner itself
 _EX5_PATH = "C:/MT5/Research-01/MQL5/Experts/strategy.ex5"
+
+
+class TestTrueWalkForwardOptimization:
+    def test_anchored_windows_expand_train_and_advance_forward_only(self) -> None:
+        config = ProfessionalWalkForwardConfig(
+            mode=WalkForwardMode.ANCHORED,
+            n_windows=3,
+            train_days=60,
+            validation_days=10,
+            step_days=10,
+        )
+        windows = build_forward_windows("2025-01-01", "2025-05-01", config)
+        assert [window.train_from for window in windows] == ["2025-01-01"] * 3
+        assert [window.train_to for window in windows] == [
+            "2025-03-01",
+            "2025-03-11",
+            "2025-03-21",
+        ]
+        assert windows[0].validation_from == "2025-03-02"
+        assert windows[0].validation_to == "2025-03-11"
+
+    def test_select_freeze_forward_stitches_only_validation_metrics(self) -> None:
+        config = ProfessionalWalkForwardConfig(
+            mode=WalkForwardMode.ROLLING,
+            n_windows=2,
+            train_days=30,
+            validation_days=5,
+            step_days=5,
+        )
+        windows = build_forward_windows("2025-01-01", "2025-03-01", config)
+        selected: list[tuple[str, str]] = []
+        evaluated: list[tuple[str, dict[str, object]]] = []
+
+        def select(window):
+            selected.append((window.train_from, window.train_to))
+            return FrozenSelection(
+                parameters={"period": window.index + 10},
+                evidence_from_utc=window.train_from,
+                evidence_to_utc=window.train_to,
+                evidence_sha256=f"{'a' if window.index == 0 else 'b'}" * 64,
+            )
+
+        def evaluate(window, parameters):
+            evaluated.append((window.validation_from, dict(parameters)))
+            return ForwardMetrics(net_profit=10.0 + window.index, total_trades=5)
+
+        result = run_true_walk_forward(windows, select_fn=select, evaluate_fn=evaluate)
+        assert selected == [(w.train_from, w.train_to) for w in windows]
+        assert evaluated == [
+            (windows[0].validation_from, {"period": 10}),
+            (windows[1].validation_from, {"period": 11}),
+        ]
+        assert result.total_forward_net_profit == 21.0
+        assert result.total_forward_trades == 10
+        assert all(fold.selection.parameters["period"] in {10, 11} for fold in result.folds)
+
+    def test_future_informed_selection_refused_before_forward_evaluation(self) -> None:
+        config = ProfessionalWalkForwardConfig(
+            mode=WalkForwardMode.ANCHORED,
+            n_windows=2,
+            train_days=30,
+            validation_days=5,
+            step_days=5,
+        )
+        windows = build_forward_windows("2025-01-01", "2025-03-01", config)
+        forward_calls = 0
+
+        def select(window):
+            return FrozenSelection(
+                parameters={"period": 10},
+                evidence_from_utc=window.train_from,
+                evidence_to_utc=windows[window.index].validation_to,
+                evidence_sha256="c" * 64,
+            )
+
+        def evaluate(window, parameters):
+            nonlocal forward_calls
+            forward_calls += 1
+            return ForwardMetrics(net_profit=1.0, total_trades=1)
+
+        with pytest.raises(FoldWindowError, match="future-informed"):
+            run_true_walk_forward(windows, select_fn=select, evaluate_fn=evaluate)
+        assert forward_calls == 0
+
+    def test_future_informed_plan_is_refused_before_selection(self) -> None:
+        selections = 0
+
+        def select(window):
+            nonlocal selections
+            selections += 1
+            raise AssertionError("selection must not run")
+
+        malformed = (
+            ForwardWindow(0, "2025-01-01", "2025-01-30", "2025-01-30", "2025-02-03"),
+        )
+        with pytest.raises(FoldWindowError, match="future-informed"):
+            run_true_walk_forward(
+                malformed,
+                select_fn=select,
+                evaluate_fn=lambda window, parameters: ForwardMetrics(1.0, 1),
+            )
+        assert selections == 0
+
+    def test_legacy_fold_result_is_explicit_temporal_stability(self) -> None:
+        fake = _FakeTester([_metrics(net_profit=10.0) for _ in range(2)])
+        result = run_walk_forward(
+            _APPROVED,
+            _EX5_PATH,
+            _windows(2),
+            WalkForwardConfig(n_folds=2, min_fold_days=1),
+            symbol="EURUSD",
+            period="H1",
+            run_backtest_fn=fake.run_backtest_fn,
+            parse_report_fn=fake.parse_report_fn,
+        )
+        assert result.evidence_kind == "temporal_stability"
+        assert result.satisfies_true_walk_forward is False
+
+    def test_true_forward_evidence_is_write_once_and_campaign_config_is_pinned(self) -> None:
+        from rtb.storage.schema import apply_migrations
+
+        conn = sqlite3.connect(":memory:")
+        apply_migrations(conn)
+        config = ProfessionalWalkForwardConfig(
+            mode=WalkForwardMode.ANCHORED,
+            n_windows=2,
+            train_days=30,
+            validation_days=5,
+            step_days=5,
+        )
+        windows = build_forward_windows("2025-01-01", "2025-03-01", config)
+        result = run_true_walk_forward(
+            windows,
+            select_fn=lambda window: FrozenSelection(
+                {"period": 10}, window.train_from, window.train_to, "d" * 64
+            ),
+            evaluate_fn=lambda window, parameters: ForwardMetrics(2.0, 3),
+        )
+        repo = TrueWalkForwardEvidenceRepository(conn)
+        saved = repo.append(
+            campaign_id=1,
+            candidate_id=11,
+            config=config,
+            result=result,
+            verdict="PASS",
+            recorded_at_utc="2026-08-14T00:00:00Z",
+        )
+        assert saved.mode == "ANCHORED"
+        with pytest.raises(sqlite3.IntegrityError, match="write-once"):
+            conn.execute("UPDATE true_walk_forward_results SET verdict='FAIL'")
+        with pytest.raises(sqlite3.IntegrityError, match="pinned"):
+            repo.append(
+                campaign_id=1,
+                candidate_id=12,
+                config=ProfessionalWalkForwardConfig(
+                    WalkForwardMode.ROLLING, 2, 30, 5, 5
+                ),
+                result=result,
+                verdict="PASS",
+                recorded_at_utc="2026-08-14T00:00:01Z",
+            )
 
 
 def _metrics(*, net_profit: float, total_trades: int = 15) -> BacktestMetrics:

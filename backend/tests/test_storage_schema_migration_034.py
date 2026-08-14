@@ -15,7 +15,7 @@ def test_v33_upgrades_additively_to_professional_evidence_tables() -> None:
             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
         )
     }
-    schema.apply_migrations(conn)
+    schema.apply_migrations(conn, target_version=34)
     after = {
         row[0] for row in conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"

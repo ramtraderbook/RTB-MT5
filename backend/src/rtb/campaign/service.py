@@ -116,6 +116,7 @@ from rtb.campaign.errors import (
 )
 from rtb.campaign.limits import CampaignUsage, enforce_campaign_limits
 from rtb.campaign.states import CampaignState, CandidateState
+from rtb.causality import require_oos_causality_precondition
 from rtb.storage.campaigns import (
     Campaign,
     Candidate,
@@ -158,6 +159,13 @@ def record_oos_result(
             f"campaign {campaign.campaign_id!r} is {campaign.state!r}, not ACTIVE: "
             "no OOS evaluation accepted"
         )
+
+    require_oos_causality_precondition(
+        conn,
+        campaign_id=campaign.id,
+        candidate_id=candidate.id,
+        candidate_key=candidate.candidate_id,
+    )
 
     if OOSResultRepository(conn).locked(campaign.id):
         raise OOSWriteOnceViolationError(
