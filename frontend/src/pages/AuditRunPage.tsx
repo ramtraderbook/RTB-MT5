@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
 import { runAudit } from "../api/audits";
 import type { ApiResult } from "../api/client";
@@ -23,6 +23,7 @@ export function AuditRunPage() {
   const [windowStart, setWindowStart] = useState("");
   const [windowEnd, setWindowEnd] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   // `phase-8-round2 R2`: the result is stored TOGETHER with the candidate
   // the URL identified when it was requested, because clearing `result` on
   // navigation is not enough on its own — a POST already in flight resolves
@@ -32,6 +33,7 @@ export function AuditRunPage() {
   // which is the exact mis-attribution the reset exists to remove.
   const [result, setResult] = useState<{
     requestedFor: string;
+    submittedCandidateId: number;
     value: ApiResult<AuditResultResponse>;
   } | null>(null);
   const [clientValidationError, setClientValidationError] = useState<string | null>(null);
@@ -67,6 +69,7 @@ export function AuditRunPage() {
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (submittingRef.current) return;
     setClientValidationError(null);
     setResult(null);
 
@@ -90,15 +93,12 @@ export function AuditRunPage() {
     // at the moment of submission, and the response is tagged with it so a
     // later render can never show it under a different one.
     const requestedFor = queryCandidateId;
+    submittingRef.current = true;
     setSubmitting(true);
-    const response = await runAudit({
-      terminal_id: terminalId,
-      candidate_id: numericCandidateId,
-      window_start_utc: windowStart,
-      window_end_utc: windowEnd,
-    });
-    setSubmitting(false);
-    setResult({ requestedFor, value: response });
+    try {
+      const response = await runAudit({ terminal_id: terminalId, candidate_id: numericCandidateId, window_start_utc: windowStart, window_end_utc: windowEnd });
+      setResult({ requestedFor, submittedCandidateId: numericCandidateId, value: response });
+    } finally { submittingRef.current = false; setSubmitting(false); }
   }
 
   // The staleness guard itself, declarative rather than a cancellation
@@ -135,8 +135,8 @@ export function AuditRunPage() {
           Window end (UTC)
           <input value={windowEnd} onChange={(event) => setWindowEnd(event.target.value)} />
         </label>
-        <button type="submit" disabled={submitting}>
-          Run audit
+        <button type="submit" disabled={submitting} aria-busy={submitting}>
+          {submitting ? "Running audit…" : "Run audit"}
         </button>
       </form>
 
@@ -145,6 +145,7 @@ export function AuditRunPage() {
       {displayedResult !== null && displayedResult.kind === "ok" && (
         <section>
           <h3>Result</h3>
+          <p>Candidate: {result?.submittedCandidateId}</p>
           <p>Verdict: {displayedResult.data.verdict}</p>
           {displayedResult.data.blocked_reason !== null && (
             <p>Blocked reason: {displayedResult.data.blocked_reason}</p>

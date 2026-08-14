@@ -62,6 +62,37 @@ describe("AuditRunPage", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
+  it("attributes the result to the exact edited candidate submitted, not the route", async () => {
+    mockFetch(200, auditResultResponse({ verdict: "OK" }));
+    const user = userEvent.setup();
+    renderPage("/audits/run?candidate_id=1");
+    await fillAndSubmit(user);
+    expect(await screen.findByText("Candidate: 42")).toBeInTheDocument();
+    expect(screen.queryByText("Candidate: 1")).not.toBeInTheDocument();
+  });
+
+  it("admits only one request while submit is in flight", async () => {
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    const fetchMock = vi.fn(async () => {
+      await pending;
+      return new Response(JSON.stringify(auditResultResponse()), {
+        status: 200, headers: { "Content-Type": "application/json" },
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const user = userEvent.setup();
+    renderPage();
+    await fillAndSubmit(user);
+    const button = screen.getByRole("button", { name: "Running audit…" });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute("aria-busy", "true");
+    await user.click(button);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    release();
+    expect(await screen.findByText("Verdict: OK")).toBeInTheDocument();
+  });
+
   it("renders a 200 BLOCKED verdict as a normal result, not an error", async () => {
     mockFetch(200, auditResultResponse({ verdict: "BLOCKED", blocked_reason: "threshold breach" }));
     const user = userEvent.setup();

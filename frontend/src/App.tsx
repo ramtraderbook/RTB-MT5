@@ -10,21 +10,21 @@ import { PackageAuditsPage } from "./pages/PackageAuditsPage";
 import { AuditResultsPage } from "./pages/AuditResultsPage";
 import { AuditRunPage } from "./pages/AuditRunPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
+import { ResearchRequestsPage } from "./pages/ResearchRequestsPage";
 
 export function App() {
   return (
-    <div>
-      <nav>
+    <div className="app-shell">
+      <a className="skip-link" href="#main-content">Skip to content</a>
+      <header className="app-header">
+      <div><h1>RTB · MT5</h1><span>Evidence-first research</span></div>
+      <nav aria-label="Research workflow">
+        <Link to="/research-requests">Ideas</Link>
         <Link to="/">Campaigns</Link>
-        {" | "}
-        <Link to="/create-campaign">Create campaign</Link>
-        {" | "}
-        <Link to="/packages">Approved packages</Link>
-        {" | "}
-        <Link to="/audit-results">Audit results</Link>
-        {" | "}
-        <Link to="/audits/run">Run audit</Link>
-        {" | "}
+        <Link to="/create-campaign">Authoring</Link>
+        <Link to="/">Evaluation</Link>
+        <Link to="/packages">Approved for demo</Link>
+        <Link to="/audit-results">Audits</Link>
         {/* THE WHOLE REPORT TREE, reachable from the menu.
             The per-candidate links reach a candidate's own reports; this
             reaches the index, which is the only place a run whose
@@ -40,7 +40,8 @@ export function App() {
           Reports
         </a>
       </nav>
-      <main>
+      </header>
+      <main id="main-content">
         <Routes>
           <Route path="/" element={<CampaignsListPage />} />
           {/* Deliberately NOT `/campaigns/new`, which reads better but would
@@ -57,6 +58,7 @@ export function App() {
           <Route path="/packages/:approvedPackageId/audits" element={<PackageAuditsPage />} />
           <Route path="/audit-results" element={<AuditResultsPage />} />
           <Route path="/audits/run" element={<AuditRunPage />} />
+          <Route path="/research-requests" element={<ResearchRequestsPage />} />
           {/* Catch-all: every URL outside the 8 routes above resolves to an
               explicit not-found screen instead of a blank `<main>`. */}
           <Route path="*" element={<NotFoundPage />} />

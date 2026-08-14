@@ -301,6 +301,18 @@ const limitation: FieldCheck = (value) =>
     title: nonEmptyStr,
     explanation: nonEmptyStr,
   });
+const PROFESSIONAL_STATUSES = new Set(["PASS", "FAIL", "INCONCLUSIVE", "LEGACY"]);
+const professionalStatus: FieldCheck = (value) => typeof value === "string" && PROFESSIONAL_STATUSES.has(value);
+const professionalSummary: FieldCheck = (value) => matchesSpec(value, {
+  status: professionalStatus, profile_conformance: professionalStatus,
+  statistical_sufficiency: professionalStatus, causality: professionalStatus,
+  true_walk_forward: professionalStatus, reproducibility: professionalStatus,
+  blockers: stringArray,
+});
+const optimizationTrial: FieldCheck = (value) => matchesSpec(value, {
+  pass_number: integer, ordinal: integer, parameters: jsonObject, metrics: jsonObject,
+  verdict: nonEmptyStr, tester_receipt_sha256: nonEmptyStr,
+});
 
 export function isCandidateDossierResponse(value: unknown): value is CandidateDossierResponse {
   return matchesSpec(value, {
@@ -312,6 +324,8 @@ export function isCandidateDossierResponse(value: unknown): value is CandidateDo
     design: nullable(design),
     report_slugs: stringArray,
     limitations: arrayOf(limitation),
+    professional_summary: nullable(professionalSummary),
+    optimization_trials: arrayOf(optimizationTrial),
   });
 }
 

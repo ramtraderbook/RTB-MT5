@@ -32,6 +32,8 @@ const dossier = {
     { key: "balance_not_equity", title: "Realized balance is not intratrade equity", explanation: "No intratrade equity." },
     { key: "monte_carlo_summary_only", title: "Monte Carlo paths are not persisted", explanation: "Percentiles are summaries." },
   ],
+  professional_summary: null,
+  optimization_trials: [],
 };
 
 function renderPage() {

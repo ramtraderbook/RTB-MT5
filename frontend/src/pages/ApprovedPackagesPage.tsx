@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { usePackages, useReports } from "../api/hooks";
 import { approvalReportFor, reportHref } from "../api/reports";
@@ -14,6 +14,9 @@ export function ApprovedPackagesPage() {
   const [actionError, setActionError] = useState<Exclude<ApiResult<unknown>, { kind: "ok" }> | null>(null);
   const [pollFailures, setPollFailures] = useState(0);
   const [pollRetry, setPollRetry] = useState(0);
+  const [exportingId, setExportingId] = useState<number | null>(null);
+  const exportLock = useRef(false);
+  const exportKeys = useRef(new Map<number, string>());
   const state = usePackages();
   // DEGRADES, NEVER BLOCKS. The packages are what this page is for; an
   // unreachable reports listing must cost the links and nothing else.
@@ -66,14 +69,18 @@ export function ApprovedPackagesPage() {
               </>
             ) : null}
             {" · "}
-            <button onClick={async () => {
+            <button disabled={exportingId !== null} aria-busy={exportingId === pkg.id} onClick={async () => {
+              if (exportLock.current) return; exportLock.current = true; setExportingId(pkg.id);
               setActionError(null);
-              const result = await exportPackage(pkg.id);
+              let idempotencyKey = exportKeys.current.get(pkg.id);
+              if (!idempotencyKey) { idempotencyKey = `ui:export:${pkg.id}:${crypto.randomUUID()}`; exportKeys.current.set(pkg.id, idempotencyKey); }
+              const result = await exportPackage(pkg.id, idempotencyKey);
               if (result.kind === "ok") {
                 setExportJob(result.data);
                 setPollFailures(0);
               } else setActionError(result);
-            }}>Prepare folder for terminal</button>
+              exportLock.current = false; setExportingId(null);
+            }}>{exportingId === pkg.id ? "Preparing folder…" : "Prepare folder for terminal"}</button>
           </li>
         );
       })}

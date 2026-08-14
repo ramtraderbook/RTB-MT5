@@ -96,9 +96,22 @@ Delivery strategy: auto-chain; six sequential feature-branch PRs.
 
 ## Phase 5: Frontend and E2E
 
-- [ ] 5.1 RED: test route/form attribution, duplicate clicks, retries, invalid lifecycle, `BLOCKED`, typed errors, keyboard flow, and legacy dossier.
-- [ ] 5.2 Update `frontend/src/api/`, `AuditRunPage.tsx`, and costly actions with attribution, stable idempotency, and busy exclusion.
-- [ ] 5.3 Build workflow shell, summary/timeline, accessible landmarks; add Playwright/axe fake-API journey.
+- [x] 5.1 RED: test route/form attribution, duplicate clicks, retries, invalid lifecycle, `BLOCKED`, typed errors, keyboard flow, and legacy dossier.
+- [x] 5.2 Update `frontend/src/api/`, `AuditRunPage.tsx`, and costly actions with attribution, stable idempotency, and busy exclusion.
+- [x] 5.3 Build workflow shell, summary/timeline, accessible landmarks; add Playwright/axe fake-API journey.
+
+### Phase 5 Work Unit Evidence
+
+| Evidence | Result |
+|---|---|
+| RED | Focused Vitest initially failed with 5 files red: missing research-request client/page, wrong AuditRun attribution/busy label, absent professional summary, and absent semantic shell landmarks. |
+| Unit/regression | `npm test` -> `38 passed` files, `378 passed` tests in `52.49s`. |
+| Lint | `npm run lint` -> Oxlint exit 0 with no findings. |
+| Type/build | `npm run build` -> TypeScript and Vite exit 0; production assets emitted successfully. |
+| Browser journey | `npm run test:e2e` -> `2 passed` Chromium Playwright tests in `3.1s`, covering staged create/resume, duplicate exclusion, axe, `BLOCKED`, and exact edited-candidate audit attribution against fake API routes. |
+| Dependency setup | `npm install -D @playwright/test @axe-core/playwright` -> 128 packages audited, 0 vulnerabilities; `npx playwright install chromium` completed. |
+| Safety/runtime | Tests use injected/fake HTTP responses only. No real MT5 terminal, capital, secrets, or live `research.db` was accessed. Browser/UI actions remain orchestration-only and do not mutate trades. |
+| Rollback boundary | Revert Phase 5 frontend client/page/shell/styles, attribution and busy/idempotency changes, Playwright config/tests/dependencies, and this evidence section. Backend storage, evidence, jobs, and request APIs remain intact. |
 
 ## Phase 6: Reproducible Engineering Gates
 

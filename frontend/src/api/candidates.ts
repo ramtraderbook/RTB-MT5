@@ -207,6 +207,12 @@ function legacyDossier(candidate: CandidateDetailResponse): CandidateDossierResp
     }] : [],
     design: null,
     report_slugs: [candidate.candidate_id],
+    professional_summary: {
+      status: "LEGACY", profile_conformance: "LEGACY", statistical_sufficiency: "LEGACY",
+      causality: "LEGACY", true_walk_forward: "LEGACY", reproducibility: "LEGACY",
+      blockers: ["Legacy candidate predates professional evidence."],
+    },
+    optimization_trials: [],
     limitations: [
       {
         key: "balance_not_equity",

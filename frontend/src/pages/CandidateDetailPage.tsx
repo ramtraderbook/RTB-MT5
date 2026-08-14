@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useCandidateDossier } from "../api/hooks";
 import { getCandidateDossier } from "../api/candidates";
@@ -29,6 +29,10 @@ export function CandidateDetailPage() {
     useState<RouteValue<Exclude<ApiResult<unknown>, { kind: "ok" }>> | null>(null);
   const [pollFailures, setPollFailures] = useState(0);
   const [pollRetry, setPollRetry] = useState(0);
+  const [readinessBusy, setReadinessBusy] = useState(false);
+  const [driveBusy, setDriveBusy] = useState(false);
+  const actionLock = useRef<"readiness" | "drive" | null>(null);
+  const driveKeys = useRef(new Map<string, string>());
   const { candidateId } = useParams<{ candidateId: string }>();
   const routeCandidateId = candidateId ?? "";
   const state = useCandidateDossier(routeCandidateId);
@@ -130,7 +134,8 @@ export function CandidateDetailPage() {
         <h3>Can I run?</h3>
         <label>Research terminal<input value={terminal} onChange={(event) => setTerminal(event.target.value)} /></label>
         <label>Pipeline profile<input value={profile} onChange={(event) => setProfile(event.target.value)} /></label>
-        <button onClick={async () => {
+        <button disabled={readinessBusy || driveBusy} aria-busy={readinessBusy} onClick={async () => {
+          if (actionLock.current) return; actionLock.current = "readiness"; setReadinessBusy(true);
           setActionErrorState(null);
           const result = await getReadiness(routeCandidateId, terminal, profile);
           if (result.kind === "ok") {
@@ -138,7 +143,8 @@ export function CandidateDetailPage() {
           } else {
             setActionErrorState({ candidateId: routeCandidateId, value: result });
           }
-        }}>Check readiness</button>
+          actionLock.current = null; setReadinessBusy(false);
+        }}>{readinessBusy ? "Checking readiness…" : "Check readiness"}</button>
         {readiness && <div role="status">
           <p>Current: {readiness.candidate_state}; next: {readiness.next_stage ?? "none"}</p>
           {readiness.blockers.map((blocker) => <p key={blocker}>{blocker}</p>)}
@@ -149,28 +155,36 @@ export function CandidateDetailPage() {
             <td>{process.command_line || "Unavailable"}</td><td>{process.guard_classification}</td>
           </tr>)}</tbody></table>}
           {readiness.powershell_command && <pre>{readiness.powershell_command}</pre>}
-          <button disabled={!readiness.ready} onClick={async () => {
+          <button disabled={!readiness.ready || driveBusy || readinessBusy} aria-busy={driveBusy} onClick={async () => {
+            if (actionLock.current) return; actionLock.current = "drive"; setDriveBusy(true);
             if (dossier.candidate.candidate_id !== routeCandidateId) {
               setActionErrorState({ candidateId: routeCandidateId, value: {
                 kind: "backendError", status: 0,
                 message: "Candidate data changed; check readiness again.",
               } });
               setReadinessState(null);
+              actionLock.current = null; setDriveBusy(false);
               return;
             }
             const requiresOosConfirmation = PRE_OOS_STATES.has(readiness.candidate_state);
             if (requiresOosConfirmation &&
-                !window.confirm("This can spend the campaign's one OOS look. Continue?")) return;
+                !window.confirm("This can spend the campaign's one OOS look. Continue?")) { actionLock.current = null; setDriveBusy(false); return; }
+            const intent = `${routeCandidateId}:${terminal}:${profile}:${requiresOosConfirmation}`;
+            let idempotencyKey = driveKeys.current.get(intent);
+            if (!idempotencyKey) { idempotencyKey = `ui:drive:${crypto.randomUUID()}`; driveKeys.current.set(intent, idempotencyKey); }
             const result = await driveCandidate(
-              routeCandidateId, terminal, profile, requiresOosConfirmation,
+              routeCandidateId, terminal, profile, requiresOosConfirmation, idempotencyKey,
             );
-            if (result.kind === "ok") {
+            if (result.kind === "ok" && (result.data.candidate_id == null || result.data.candidate_id === routeCandidateId)) {
               setJobState({ candidateId: routeCandidateId, value: result.data });
               setPollFailures(0);
+            } else if (result.kind === "ok") {
+              setActionErrorState({ candidateId: routeCandidateId, value: { kind: "backendError", status: 0, message: "Drive job attribution returned a different candidate." } });
             } else {
               setActionErrorState({ candidateId: routeCandidateId, value: result });
             }
-          }}>Drive pipeline</button>
+            actionLock.current = null; setDriveBusy(false);
+          }}>{driveBusy ? "Starting pipeline…" : "Drive pipeline"}</button>
         </div>}
         {job && <div role="status">
           <p>Job {job.job_id}: {job.state}</p>

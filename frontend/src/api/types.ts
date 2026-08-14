@@ -216,6 +216,23 @@ export interface CandidateDossierResponse {
   design: DesignLineageProjection | null;
   report_slugs: string[];
   limitations: AnalyticalLimitation[];
+  professional_summary: ProfessionalDecisionSummary | null;
+  optimization_trials: OptimizationTrialProjection[];
+}
+
+export type ProfessionalEvidenceStatus = "PASS" | "FAIL" | "INCONCLUSIVE" | "LEGACY";
+export interface ProfessionalDecisionSummary {
+  status: ProfessionalEvidenceStatus;
+  profile_conformance: ProfessionalEvidenceStatus;
+  statistical_sufficiency: ProfessionalEvidenceStatus;
+  causality: ProfessionalEvidenceStatus;
+  true_walk_forward: ProfessionalEvidenceStatus;
+  reproducibility: ProfessionalEvidenceStatus;
+  blockers: string[];
+}
+export interface OptimizationTrialProjection {
+  pass_number: number; ordinal: number; parameters: Record<string, unknown>;
+  metrics: Record<string, unknown>; verdict: string; tester_receipt_sha256: string;
 }
 
 export interface DesignDossierResponse {

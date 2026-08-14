@@ -1,0 +1,30 @@
+:root { font-family: Inter, ui-sans-serif, system-ui, sans-serif; color: #162234; background: #f4f7fb; line-height: 1.5; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+a { color: #075985; }
+.skip-link { position: fixed; top: -4rem; left: 1rem; z-index: 10; padding: .7rem 1rem; background: white; }
+.skip-link:focus { top: 1rem; }
+.app-header { color: white; background: #102a43; padding: 1rem clamp(1rem, 4vw, 4rem); display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.app-header div { display: grid; }
+.app-header h1 { margin: 0; font-size: 1.15rem; }
+.app-header span { color: #9fb3c8; font-size: .85rem; }
+.app-header nav { display: flex; flex-wrap: wrap; gap: .8rem 1.2rem; }
+.app-header a { color: #e0f2fe; text-decoration: none; padding: .3rem; }
+.app-header a:focus-visible, button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 3px solid #fbbf24; outline-offset: 3px; }
+main { width: min(1120px, calc(100% - 2rem)); margin: 2rem auto; }
+.page-stack { display: grid; gap: 1.5rem; }
+.eyebrow { color: #0369a1; text-transform: uppercase; font-weight: 700; letter-spacing: .08em; }
+.form-grid, .evidence-card, .decision-summary { display: grid; gap: 1rem; padding: clamp(1rem, 3vw, 2rem); background: white; border: 1px solid #d9e2ec; border-radius: .75rem; box-shadow: 0 8px 24px rgb(16 42 67 / 8%); }
+.form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.form-grid label { display: grid; gap: .35rem; font-weight: 650; }
+.form-grid .wide { grid-column: 1 / -1; }
+input, textarea, select, button { font: inherit; padding: .7rem .8rem; border: 1px solid #9fb3c8; border-radius: .35rem; }
+textarea { min-height: 6rem; resize: vertical; }
+button { width: max-content; color: white; background: #0369a1; border-color: #0369a1; font-weight: 700; cursor: pointer; }
+button:disabled { opacity: .6; cursor: wait; }
+.status-badge { width: max-content; padding: .25rem .65rem; color: #075985; background: #e0f2fe; border-radius: 999px; font-weight: 700; }
+.decision-summary dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: .7rem; }
+.decision-summary dl div { padding: .7rem; background: #f4f7fb; border-radius: .35rem; }
+.decision-summary dt { color: #52667a; font-size: .85rem; }.decision-summary dd { margin: .2rem 0 0; font-weight: 800; }
+@media (max-width: 720px) { .app-header { align-items: flex-start; flex-direction: column; }.form-grid { grid-template-columns: 1fr; }.form-grid .wide { grid-column: auto; } }
+@media (prefers-reduced-motion: no-preference) { button, a { transition: opacity .15s ease, background-color .15s ease; } }

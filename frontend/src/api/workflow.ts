@@ -26,6 +26,14 @@ export interface OperatorJobResponse {
   error: string | null;
   bundle_root?: string;
   result_path: string | null;
+  candidate_id?: string | null;
+  campaign_id?: string | null;
+  terminal_id?: string | null;
+  pid?: number | null;
+  exit_code?: number | null;
+  action?: string;
+  request_id?: string | null;
+  idempotency_key?: string | null;
 }
 
 export interface AuthoringGuidanceResponse {
@@ -54,8 +62,11 @@ const JOB_STATES = new Set(["queued", "running", "succeeded", "refused", "failed
 const job = (value: unknown): value is OperatorJobResponse =>
   object(value) && typeof value.job_id === "string" && typeof value.kind === "string" &&
   JOB_KINDS.has(value.kind) && typeof value.state === "string" && JOB_STATES.has(value.state) &&
-  (value.result_path === null || typeof value.result_path === "string" ||
-    value.result_path === undefined);
+  (value.result_path === null || typeof value.result_path === "string" || value.result_path === undefined) &&
+  (value.candidate_id === undefined || value.candidate_id === null || typeof value.candidate_id === "string") &&
+  (value.campaign_id === undefined || value.campaign_id === null || typeof value.campaign_id === "string") &&
+  (value.terminal_id === undefined || value.terminal_id === null || typeof value.terminal_id === "string") &&
+  (value.idempotency_key === undefined || value.idempotency_key === null || typeof value.idempotency_key === "string");
 const guidance = (value: unknown): value is AuthoringGuidanceResponse =>
   object(value) && typeof value.binding_matches === "boolean" && Array.isArray(value.checklist);
 
@@ -71,12 +82,13 @@ export function getReadiness(
 }
 
 export function driveCandidate(
-  candidateId: string, terminal: string, profile: string, confirmed: boolean,
+  candidateId: string, terminal: string, profile: string, confirmed: boolean, idempotencyKey?: string,
 ): Promise<ApiResult<OperatorJobResponse>> {
   return apiFetch(
     `/candidates/${encodeURIComponent(candidateId)}/drive`,
     { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ terminal_id: terminal, profile, oos_spend_confirmed: confirmed }) },
+      body: JSON.stringify({ terminal_id: terminal, profile, oos_spend_confirmed: confirmed,
+        ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}) }) },
     job,
   );
 }
@@ -104,8 +116,9 @@ export function getAuthoringGuidance(campaignId: string, recipe?: string) {
   );
 }
 
-export function exportPackage(packageId: number) {
+export function exportPackage(packageId: number, idempotencyKey?: string) {
   return apiFetch(
-    `/approved-packages/${packageId}/export`, { method: "POST" }, job,
+    `/approved-packages/${packageId}/export`, { method: "POST",
+      ...(idempotencyKey ? { headers: { "Idempotency-Key": idempotencyKey } } : {}) }, job,
   );
 }

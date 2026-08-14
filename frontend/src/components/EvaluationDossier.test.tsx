@@ -2,7 +2,8 @@ import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { reportResponse } from "../test/fixtures";
-import { ReportCatalogue } from "./EvaluationDossier";
+import { EvaluationDossier, ReportCatalogue } from "./EvaluationDossier";
+import { candidateResponse } from "../test/fixtures";
 
 function renderCatalogue(slugs = ["cand-5"]) {
   return render(<MemoryRouter><ReportCatalogue slugs={slugs} /></MemoryRouter>);
@@ -55,5 +56,26 @@ describe("ReportCatalogue", () => {
     expect(screen.getByRole("heading", { name: "Exploratory and auxiliary reports" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Pipeline result" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Exploratory result" })).toBeInTheDocument();
+  });
+});
+
+describe("professional decision summary", () => {
+  it("leads with legacy evidence without inferring a pass", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify([]), {
+      status: 200, headers: { "Content-Type": "application/json" },
+    })));
+    render(<MemoryRouter><EvaluationDossier dossier={{
+      candidate: candidateResponse({ state: "APPROVED_FOR_DEMO" }),
+      outcome: "APPROVED_FOR_DEMO", outcome_reason: "Legacy approval.",
+      timeline: [], optimization_attempts: [], design: null, report_slugs: [], limitations: [],
+      professional_summary: {
+        status: "LEGACY", profile_conformance: "LEGACY", statistical_sufficiency: "LEGACY",
+        causality: "LEGACY", true_walk_forward: "LEGACY", reproducibility: "LEGACY",
+        blockers: ["Legacy candidate predates professional evidence."],
+      }, optimization_trials: [],
+    }} /></MemoryRouter>);
+    expect(screen.getByRole("heading", { name: "Decision summary" })).toBeInTheDocument();
+    expect(screen.getByText("Legacy candidate predates professional evidence.")).toBeInTheDocument();
+    expect(screen.queryByText("Professional evidence: PASS")).not.toBeInTheDocument();
   });
 });

@@ -75,6 +75,12 @@ export function EvaluationDossier({ dossier }: { dossier: CandidateDossierRespon
   const visualization = useMonteCarloVisualization(dossier.candidate.candidate_id);
   return (
     <article>
+      {dossier.professional_summary && <section className="decision-summary">
+        <h2>Decision summary</h2>
+        <p><strong>Professional evidence:</strong> {dossier.professional_summary.status}</p>
+        <dl>{(["profile_conformance", "statistical_sufficiency", "causality", "true_walk_forward", "reproducibility"] as const).map((field) => <div key={field}><dt>{displayEnum(field)}</dt><dd>{dossier.professional_summary![field]}</dd></div>)}</dl>
+        {dossier.professional_summary.blockers.length > 0 && <><h3>Blockers</h3><ul>{dossier.professional_summary.blockers.map((blocker) => <li key={blocker}>{blocker}</li>)}</ul></>}
+      </section>}
       <header>
         <h2>{dossier.candidate.candidate_id}</h2>
         <p><strong>Outcome:</strong> {displayEnum(dossier.outcome)}</p>
