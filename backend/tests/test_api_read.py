@@ -12,13 +12,15 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
 from rtb.api.app import create_app
-from rtb.api.deps import ApiSettings, ApiSettingsPathError
+from rtb.api.deps import ApiSettings, ApiSettingsPathError, get_conn
 from rtb.storage import db
 from rtb.storage.audits import AuditResultRepository
 from rtb.storage.campaigns import (
@@ -93,6 +95,23 @@ def db_path(tmp_path: Path) -> Path:
 def client(db_path: Path, tmp_path: Path) -> TestClient:
     settings = ApiSettings(db_path=db_path, registry_path=tmp_path / "terminals.yaml")
     return TestClient(create_app(settings), base_url="http://127.0.0.1")
+
+
+def test_request_connection_survives_fastapi_worker_thread_handoff(db_path: Path) -> None:
+    """FastAPI may enter, execute, and finalize a sync dependency on different workers."""
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(settings=ApiSettings(
+        db_path=db_path, registry_path=db_path.with_suffix(".yaml")
+    ))))
+    dependency = get_conn(request)  # type: ignore[arg-type]
+
+    def finish() -> None:
+        with pytest.raises(StopIteration):
+            next(dependency)
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        conn = worker.submit(next, dependency).result()
+        assert conn.execute("SELECT 1").fetchone() == (1,)
+        worker.submit(finish).result()
 
 
 class TestApiSettingsPathValidation:

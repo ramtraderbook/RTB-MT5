@@ -381,9 +381,16 @@ def get_settings(request: Request) -> ApiSettings:
 
 def get_conn(request: Request) -> Iterator[sqlite3.Connection]:
     """One fresh, migrated SQLite connection for this request only --
-    closed in `finally`, regardless of whether the handler raises."""
+    closed in `finally`, regardless of whether the handler raises.
+
+    FastAPI may run a synchronous generator dependency's entry, route, and
+    finalizer on different worker threads.  The connection is never shared
+    between requests, so disabling sqlite3's thread-affinity check here is
+    both required for that handoff and narrower than changing storage's safe
+    default for every non-HTTP caller.
+    """
     settings = get_settings(request)
-    conn = connect(settings.db_path)
+    conn = connect(settings.db_path, check_same_thread=False)
     try:
         yield conn
     finally:
