@@ -89,9 +89,11 @@ non-goal with a guard test, and do not treat one as permanent.
   reproducible and aligned with the interpreter this project has been
   validated against. Do not create the venv with a 3.13/3.15 host just
   because it happens to be installed; use 3.14.
-- The venv lives at the project ROOT: `./.venv`. To set up:
-  `py -3.14 -m venv .venv`, activate it, then `pip install -e ".[dev]"`.
-  Run backend tooling via `./.venv/Scripts/python.exe` (Windows).
+- The venv lives at the project ROOT: `./.venv`. Use the locked environment:
+  install the pinned project tooling with `py -3.14 -m pip install uv==0.12.5`,
+  then run `uv lock --check` and `uv sync --locked --all-extras`. Run backend
+  tooling via `./.venv/Scripts/python.exe` (Windows). Do not replace this with
+  an ad-hoc editable install: it bypasses the dependency lock.
 
 ## How to run the program (the five entry points)
 
@@ -299,7 +301,7 @@ any of the five below.
 #    --report-base-url sets the host the printed http link points at.
 ./.venv/Scripts/python.exe -m rtb.orchestrator --candidate-id <public-candidate-id> \
   --db research.db --registry config/terminals.yaml \
-  --terminal-id research_01 --config pipeline.json --symbol EURUSD --period M15 \
+  --terminal-id research_01 --config pipeline_h4.json --symbol EURUSD --period H4 \
   --tick-pin-terminal-dir C:/MT5/Research-01
 
 # 4. Operator reports for work that did NOT go through a driver. Read-only:
@@ -462,11 +464,11 @@ excluded by default via `addopts = "-m 'not mt5live and not real_terminal'"`.
 Prefer the pinned interpreter explicitly:
 `./.venv/Scripts/python.exe -m pytest -q`.
 
-Release evidence for this revision (2026-08-14): 5,715 default backend tests
-passed with 9 real-terminal tests deselected; the structural selection passed
-183 tests; frontend passed 384 tests across 38 files. Ruff, Oxlint, TypeScript,
-and Vite were green. A separate explicitly opted-in run against the installed
-Darwinex demo environment passed all 9 real-terminal tests in 320.10 seconds.
+Release evidence for this revision (2026-08-15): 5,726 default backend tests
+passed with 9 real-terminal tests deselected; frontend passed 392 tests across
+38 files. Ruff, scoped Pyright, Oxlint, TypeScript, Vite, 2 Playwright journeys,
+and `npm audit` were green. A separate explicitly opted-in run against the
+installed Darwinex demo environment passed all 9 real-terminal tests.
 These are measured revision evidence, not thresholds.
 
 **DO NOT ADD `--ignore=backend/tests/test_mcp_server.py` BY REFLEX.**
@@ -607,7 +609,7 @@ structural rather than documentary — the CHECK `(source='executed') =
 execution. Rows 1..18 are backfilled from schema equivalence and attest
 NOTHING about execution history; 019's own row is self-reported.
 
-The SQLite schema is at `PRAGMA user_version` **32** (001-014 hardening
+The SQLite schema is at `PRAGMA user_version` **36** (001-014 hardening
 ledger — see the ROADMAP's "Post-phase security-hardening rounds" — plus
 migration 015 `strategy_designs`, migration 016 minting/schema-integrity
 hardening, migration 017 the generation-memory fingerprint column,
@@ -624,8 +626,11 @@ migrations 025-026 at the end of this section, migrations 027-029's
 priority-closure execution-context and derived rowid/completeness
 hardening, and migration 030's immutable one-to-one
 `monte_carlo_visualization_artifacts` table, migration 031's durable
-`operator_jobs`, and migration 032's persisted owner identity plus
-conflict-tolerant active-scope triggers. Migration 030 has no legacy backfill;
+`operator_jobs`, migration 032's persisted owner identity plus
+conflict-tolerant active-scope triggers, migration 033's canonical tester
+execution profiles, migration 034's professional evidence/receipt/trial ledger,
+migration 035's causal-validation and true walk-forward evidence, and migration
+036's durable research-request lifecycle and action identities. Migration 030 has no legacy backfill;
 candidate reads are SELECT-only and never recompute evidence.)
 
 ### Professional operator flow and process ownership
@@ -633,7 +638,9 @@ candidate reads are SELECT-only and never recompute evidence.)
 The happy path is one surface with one deliberate MCP handoff:
 
 1. React creates a campaign from `GET /campaigns/creation-schema`, previews the
-   write-once pin, and reports binding activation truthfully.
+   write-once pin, requires a canonical tester execution-profile JSON, and
+   reports binding activation truthfully. The profile is also write-once; use
+   measured terminal/symbol/dataset values, never copied fixture data.
 2. The operator reopens the MCP session; open stdio sessions never change
    campaign in place. Any compatible terminal/TUI LLM can submit typed requests,
    inspect or advance their checkpoints, perform prior-attempt checks, author,
@@ -642,9 +649,13 @@ The happy path is one surface with one deliberate MCP handoff:
    monitors these persisted projections but cannot create or advance them.
 3. React reads candidate readiness and process inventory, then creates a
    durable drive only after the required OOS confirmation. It never kills MT5.
-4. An approved package can be exported by a closed `rtb.approved` job; the UI
-   returns the confined path but never installs or operates it.
-5. The human copies to demo and uses `POST /audits/run` for read-only audits.
+4. The standard driver currently stops short of profile-bound approval unless a
+   trusted composition has already persisted every professional receipt,
+   causal-validation row, and true-WFO row required by the fail-closed approval
+   gate. Do not describe these primitives as fully wired production evidence.
+5. An actually approved package can be exported by a closed `rtb.approved` job;
+   the UI returns the confined path but never installs or operates it.
+6. The human copies to demo and uses `POST /audits/run` for read-only audits.
 
 `rtb.api` never imports `rtb.tester` and launches only the closed orchestrator
 and approved composition roots. On Windows, each payload is created suspended,
@@ -2243,6 +2254,11 @@ The `IDEA -> APPROVED_FOR_DEMO` path was walked end to end for the first
 time on 2026-07-30. Two of the defects it found were invisible to the
 whole green suite AND to the gated live tests, for the same reason: two
 well-tested halves had never been exercised TOGETHER.
+
+**Historical boundary:** that walk predates migrations 033-035 and does not
+prove that today's standard driver produces the complete profile-bound
+professional evidence now required for approval. It does not. Preserve this
+section as defect history, not as a current operational claim.
 `backend/tests/test_production_path_integration.py` now walks it with
 REAL wiring (real
 `_bootstrap()`, real `RtbMcpServer.dispatch()`, real orchestrator to

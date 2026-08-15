@@ -112,19 +112,21 @@ El proyecto requiere Python 3.14 y Node.js 24 o posterior. En una copia nueva,
 instale ambos grupos de dependencias antes de utilizar el lanzador conjunto:
 
 ```powershell
-py -3.14 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -e ".[dev]"
+py -3.14 -m pip install uv==0.12.5
+uv lock --check
+uv sync --locked --all-extras
 Push-Location frontend
 npm ci
 Pop-Location
-python -m rtb.api --db research.db --init-db
+.\.venv\Scripts\python.exe -m rtb.api --db research.db --init-db
 ```
 
 `--init-db` crea o migra la base y termina sin iniciar el servidor. Es la vía
 operativa prevista para crearla. El esquema actual es
 `PRAGMA user_version = 36`; una ejecución normal de la API espera que el archivo
-ya exista.
+ya exista. `uv sync` crea o actualiza `.venv` desde `uv.lock`; no mezcle este
+entorno con una instalación editable manual, porque perdería la reproducibilidad
+de dependencias que utiliza CI.
 
 ### Iniciar backend y frontend
 
@@ -217,23 +219,13 @@ No crees la campaña todavía. Explica las decisiones de forma sencilla y
 verifica que el período OOS no haya sido utilizado anteriormente.
 ```
 
-### Registrar la solicitud mediante MCP
+### Preparar la solicitud que se registrará mediante MCP
 
-El agente de terminal interpreta la idea y utiliza las herramientas MCP
-`submit_research_request`, `get_research_request`, `list_research_requests` y
-`advance_research_request`. RTB-MT5 valida y conserva la instrucción exacta, su
-hash, las suposiciones, las ambigüedades, el modo y cada checkpoint; no vuelve a
-interpretar el texto con otro modelo.
-
-- **AUTOMATIC:** el agente externo sigue inmediatamente la siguiente acción MCP
-  hasta llegar a un bloqueo, una aclaración necesaria o un resultado terminal.
-- **STAGED:** el agente se detiene después de cada checkpoint durable y espera la
-  indicación humana para efectuar la siguiente llamada.
-
-Es comportamiento del agente, no un proceso autónomo del backend. La página
-**Research request monitoring** permite cargar una campaña y observar etapa,
-resultado, ambigüedades, evidencia y linaje. Solo ejecuta consultas GET: no crea,
-reanuda ni modifica solicitudes.
+En este punto el agente puede interpretar la idea, detectar ambigüedades y
+preparar el artefacto tipado, pero todavía no debe llamar a
+`submit_research_request`: toda solicitud queda vinculada a una campaña
+persistida y la sesión MCP debe abrirse con ese identificador. Primero cree la
+campaña y complete el vínculo descrito en las secciones 6 y 7.
 
 ## 6. Diseñar la campaña
 
@@ -292,12 +284,23 @@ Al crear la campaña se fijan sus fechas, límites y configuración de robustez.
 esa configuración contiene un error importante, debe crearse una campaña nueva;
 no debe modificarse silenciosamente después de conocer resultados.
 
+También queda fijado un **perfil canónico de ejecución del tester**. Debe
+describir valores reales de la terminal y del símbolo: build y agente del tester,
+broker/servidor/modo de cuenta, contrato del símbolo, volumen, spread, comisión,
+swaps, deslizamiento, sesiones, zona horaria y snapshot exacto del dataset. El
+`dataset_sha256` es el SHA-256 de los bytes UTF-8 exactos de
+`dataset_snapshot_json`. No copie valores de fixtures o ejemplos sin medirlos:
+un perfil incorrecto exige una campaña nueva y una desviación posterior se
+rechaza antes de confiar en el resultado.
+
 ### Crear y confirmar desde React
 
 Abra **Campaigns -> Create campaign**. El formulario proviene de
 `GET /campaigns/creation-schema`: React no copia defaults ni reglas del motor.
-Revise el preview final de fechas, límites, ejes y robustez. El pin es write-once;
-si está mal, se reemplaza con una campaña nueva, no se edita.
+Revise el preview final de fechas, límites, ejes y robustez. La interfaz solicita
+el perfil de ejecución como JSON porque el esquema de creación todavía no
+proyecta sus campos individualmente. Tanto el pin de campaña como ese perfil son
+write-once; si alguno está mal, se reemplaza con una campaña nueva, no se edita.
 
 ```text
 Aprobado. Crea la campaña exactamente con esa configuración. Confirma que quedó
@@ -331,6 +334,24 @@ La confirmación de React significa “archivo listo para el próximo arranque�
 significa que una sesión MCP abierta ya cambió. Terminar una campaña no exige
 detener servicios ni cerrar MetaTrader. La sesión
 nueva es necesaria para cargar la campaña correcta, no para limpiar procesos.
+
+### Registrar la solicitud vinculada mediante MCP
+
+Ya dentro de la sesión vinculada, el agente utiliza
+`submit_research_request`, `get_research_request`, `list_research_requests` y
+`advance_research_request`. RTB-MT5 valida y conserva la instrucción exacta, su
+hash, las suposiciones, las ambigüedades, el modo y cada checkpoint; no vuelve a
+interpretar el texto con otro modelo.
+
+- **AUTOMATIC:** el agente externo sigue inmediatamente la siguiente acción MCP
+  hasta llegar a un bloqueo, una aclaración necesaria o un resultado terminal.
+- **STAGED:** el agente se detiene después de cada checkpoint durable y espera la
+  indicación humana para efectuar la siguiente llamada.
+
+Es comportamiento del agente TUI, no un proceso autónomo del backend. La página
+**Research request monitoring** permite cargar una campaña y observar etapa,
+resultado, ambigüedades, evidencia y linaje. Solo ejecuta consultas GET: no crea,
+reanuda ni modifica solicitudes.
 
 ## 8. Construir el candidato
 
@@ -402,9 +423,9 @@ invocación, incluida una reanudación:
   --db research.db `
   --registry config/terminals.yaml `
   --terminal-id research_01 `
-  --config pipeline.json `
+  --config pipeline_h4.json `
   --symbol EURUSD `
-  --period M15 `
+  --period H4 `
   --tick-pin-terminal-dir C:/MT5/Research-01
 ```
 
@@ -491,9 +512,10 @@ segundo par `-wal`/`-shm` bajo otro nombre. La preparación de migration 032 que
 atada a `user_version` y al hash canónico del esquema; ambos se comparan otra
 vez dentro de `BEGIN EXCLUSIVE` antes de ejecutar DDL o cambiar un job.
 
-Antes de desplegar el esquema 32 se debe conservar una copia verificada de
-la base en versión 31; el rollback es restaurar esa copia, nunca hacer una
-migración inversa en el sitio.
+El esquema actual es 36 y sus migraciones son únicamente hacia adelante. Antes
+de actualizar una base existente, conserve y verifique una copia previa al
+upgrade. El rollback consiste en restaurar esa copia verificada, nunca en hacer
+una migración inversa sobre el archivo en uso.
 
 ## 10. Autorizar la evaluación OOS
 
@@ -707,6 +729,16 @@ No significa:
 En la salida de la CLI, esta clasificación aparece como `APPROVED`; el estado
 persistido del candidato es `APPROVED_FOR_DEMO`.
 
+**Limitación actual:** los perfiles, receipts atestados, control de intentos,
+validación causal, true walk-forward y gate profesional existen y rechazan de
+forma segura la evidencia incompleta. Sin embargo, el driver estándar todavía
+no compone todos esos productores de evidencia. Por eso una campaña nueva,
+vinculada obligatoriamente a un perfil, puede terminar de forma honesta en
+rechazo o resultado inconcluso, pero no llegará por la ruta normal de React/CLI
+a `APPROVED_FOR_DEMO` hasta integrar esa composición o hasta que otra composición
+confiable haya persistido toda la evidencia. No fuerce ni rellene manualmente la
+aprobación: el rechazo sin mutación es el comportamiento correcto.
+
 ## 14. Revisar y exportar una estrategia aprobada
 
 Antes de exportarla:
@@ -832,13 +864,13 @@ configuración y dataset. Un candidato `APPROVED_FOR_DEMO` o
 
 | Problema | Comprobación |
 |---|---|
-| `ModuleNotFoundError: rtb` | Active `.venv` o utilice `.\.venv\Scripts\python.exe`. |
-| No existe `research.db` | Ejecute `python -m rtb.api --db research.db --init-db`. |
-| Puerto 8010 o 5183 ocupado | Ejecute `python scripts/dev.py --status`; el lanzador no terminará un proceso ajeno. |
+| `ModuleNotFoundError: rtb` | Ejecute `uv sync --locked --all-extras` y verifique con `.\.venv\Scripts\python.exe -c "import rtb"`. |
+| No existe `research.db` | Ejecute `.\.venv\Scripts\python.exe -m rtb.api --db research.db --init-db`. |
+| Puerto 8010 o 5183 ocupado | Ejecute `.\.venv\Scripts\python.exe scripts\dev.py --status`; el lanzador no terminará un proceso ajeno. |
 | La UI no conecta | Abra exactamente `http://localhost:5183` y confirme la API en `http://127.0.0.1:8010`. |
 | MT5 es rechazado como proceso ajeno | Cierre la instancia iniciada manualmente y deje que el runner abra la suya. |
 | El agente sigue en la campaña anterior | Vuelva a vincular la campaña y reinicie o reconecte el cliente MCP; el proceso no relee el archivo en caliente. |
-| La configuración no coincide | Compare `pipeline.json` con la configuración canónica de la campaña; no cambie el pin después de observar resultados. |
+| La configuración no coincide | Compare el perfil elegido (`pipeline_h4.json` o `pipeline_d1.json`) con la configuración canónica de la campaña; el valor inicial `config/pipeline.json` de la UI es solo un placeholder que debe reemplazarse. No cambie el pin después de observar resultados. |
 | Cambió el dataset de ticks | Investigue el origen de los bytes. No omita `--tick-pin-terminal-dir` ni fuerce la continuación. |
 | No aparece el fan chart | Consulte `legacy_absent`, `malformed` o `unsupported`; la lectura no reconstruye evidencia faltante. |
 | No aparece Deflated Sharpe | El sidecar puede ser heredado, inválido o carecer del conteo y las confidencias necesarias. |
@@ -940,8 +972,8 @@ Idea en lenguaje natural
   -> MCP: revisar intentos, diseñar, verificar y acuñar el candidato GENERATED
   -> React: comprobar readiness y procesos sin matar terminales
   -> React: confirmar el gasto OOS y conducir el pipeline
-  -> React: revisar aprobación, rechazo o resultado inconcluso
-  -> React: Prepare folder for terminal para un paquete aprobado
+  -> React: revisar rechazo o resultado inconcluso; aprobación solo con evidencia profesional completa
+  -> React: Prepare folder for terminal únicamente para un paquete realmente aprobado
   -> persona: copiar e instalar manualmente en demo
   -> React: Run audit y revisar auditorías de solo lectura
   -> decisión humana de continuar o detener

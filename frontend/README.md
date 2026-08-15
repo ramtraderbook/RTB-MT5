@@ -35,8 +35,9 @@ npm run build    # TypeScript project build + Vite bundle
 npm run preview
 ```
 
-Release evidence for this revision (2026-08-14): 368 tests passed across 36
-files; lint and build passed. Rerun the commands after a change.
+Release evidence for this revision (2026-08-15): 392 tests passed across 38
+files; lint, build, and 2 Playwright journeys passed. Rerun the commands after a
+change.
 
 ## Network boundary
 

@@ -21,6 +21,7 @@ file is updated as each phase's PRs land.
 | P3 | Autonomous design-to-verdict loop + report search-cost observability | `complete-p3-product-observability` | **Done** (full real-terminal program test gated, EXECUTED) |
 | UI | Complete evaluation dossiers and Monte Carlo fan chart | `complete-ui-interpretability`, `persist-monte-carlo-fan-chart` | **Done** |
 | Operator flow | Guided campaign, readiness, durable drive/export jobs, binding and authoring handoff | `professional-operator-flow`, `operator-job-ownership-recovery` | **Done** |
+| Professional fidelity composition | Canonical profiles, receipts, causal validation, true WFO, and approval evidence | `professional-fidelity-backlog` | **Primitives done; standard driver integration pending** |
 
 > **"Gated" and "unexecuted" are two different words.** The original eight
 > `mt5live`/`real_terminal` tests ran green against real terminals by
@@ -94,6 +95,18 @@ until a durable stop; `STAGED` means it pauses after a committed checkpoint.
 Migrations 033-036 bring the current database schema to version 36 while
 preserving prior request and evidence rows.
 
+## Current priority — compose professional evidence in the production driver
+
+Canonical tester profiles, attested run receipts, trial/search-cost accounting,
+causal checks, true walk-forward evidence, and fail-closed professional approval
+are implemented and persisted by migrations 033-035. The standard
+single-candidate driver does not yet invoke all of those evidence writers as one
+production flow. Because API-created campaigns are profile-bound, the normal
+UI/driver path currently reaches honest rejection or inconclusive outcomes but
+cannot reach `APPROVED_FOR_DEMO` without complete evidence produced by another
+trusted composition. The gate correctly refuses missing proof without mutating
+candidate state. Closing this orchestration gap is the next priority.
+
 ## Professional operator flow and ownership
 
 The React shell now carries the daily interactive operator path:
@@ -133,11 +146,12 @@ race between checks, the implementation does not claim absolute prevention of
 alias-specific WAL/SHM sidecars. No MT5 image-name kill, engine, gate, or order
 invariant changed.
 
-Latest full release evidence for this revision (2026-08-14): **5,715 backend
-tests passed, 9 gated tests deselected; 384 frontend tests passed; Ruff, Oxlint,
-and the TypeScript/Vite build passed.** A separate explicit Darwinex demo run
-passed all **9/9 `mt5live`/`real_terminal` tests** in 320.10 seconds. Counts are
-evidence for that revision, not permanent acceptance thresholds.
+Latest full release evidence for this revision (2026-08-15): **5,726 backend
+tests passed, 9 gated tests deselected; 392 frontend tests passed across 38
+files; Ruff, scoped Pyright, Oxlint, TypeScript, Vite, 2 Playwright journeys,
+and `npm audit` passed.** A separate explicit Darwinex demo run passed all
+**9/9 `mt5live`/`real_terminal` tests**. Counts are evidence for that revision,
+not permanent acceptance thresholds.
 
 ---
 
@@ -910,7 +924,7 @@ before.
 > **Historical doc-vs-code reconciliation (snapshot 2026-08-07).** The phase
 > narratives above document the schema only through **migration 010**
 > (Phase 9b). At that snapshot `backend/src/rtb/storage/schema.py` was at
-> `user_version` **30**; the current schema is 32 as recorded in the live
+> `user_version` **30**; the current schema is 36 as recorded in the live
 > status section above. That historical v30 snapshot comprised:
 > four additional additive migrations (011-014) landed as post-hoc
 > audit-hardening **fix branches**, then RTB-Flow added **015**
@@ -1474,6 +1488,12 @@ individually well tested, had never been exercised TOGETHER on the real
 production path — and 4122 green tests plus the gated real-terminal tests
 missed BOTH. The later entries are the gaps that walking the path then
 made visible.
+
+> **Historical scope:** this walk predates migrations 033-035. It remains valid
+> evidence for the composition defects described below, but it does not prove
+> that today's standard driver writes the newer profile-bound receipts, causal
+> validation, true-WFO, and professional approval evidence. The current gap is
+> recorded in the live status section above.
 
 **The class, and the test that closes it.**
 `backend/tests/test_production_path_integration.py` composes the real

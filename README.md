@@ -10,14 +10,14 @@ a trade/order-mutation capability.
 ## Quick start
 
 ```powershell
-py -3.14 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -e ".[dev]"
+py -3.14 -m pip install uv==0.12.5
+uv lock --check
+uv sync --locked --all-extras
 Push-Location frontend
 npm ci
 Pop-Location
-python -m rtb.api --db research.db --init-db
-python scripts/dev.py
+.\.venv\Scripts\python.exe -m rtb.api --db research.db --init-db
+.\.venv\Scripts\python.exe scripts\dev.py
 ```
 
 Open the operator UI at <http://localhost:5183/>. The API and generated report
@@ -32,7 +32,9 @@ terminal/TUI LLM client that supports MCP.
 ## Operator path
 
 1. Create a campaign in React from the backend-derived schema and confirm the
-   immutable limits, robustness axes, and historical OOS window.
+   immutable limits, robustness axes, historical OOS window, and canonical
+   tester execution profile. The profile is write-once and must describe the
+   real terminal, symbol contract, costs, sessions, and exact dataset snapshot.
 2. Reopen the MCP client session. The binding written by campaign creation (or
    **Work on this campaign**) applies only to the next MCP start.
 3. Use the MCP session for authorship: check prior attempts, author, compile,
@@ -40,8 +42,9 @@ terminal/TUI LLM client that supports MCP.
 4. In the candidate dossier, select the research terminal/profile, check
    readiness, close any terminal identified as foreign, and drive the durable
    job. A pre-OOS drive requires explicit confirmation of the one-time look.
-5. For `APPROVED_FOR_DEMO`, prepare the confined bundle from the UI, copy it
-   manually to a demo terminal, and run on-demand read-only audits from React.
+5. If complete professional evidence has been produced and the candidate reaches
+   `APPROVED_FOR_DEMO`, prepare the confined bundle from the UI, copy it manually
+   to a demo terminal, and run on-demand read-only audits from React.
 
 React is the unified interactive operator surface, not a strategy author. It
 monitors MCP-authored requests, checkpoints, ambiguities, evidence, and lineage
@@ -92,25 +95,45 @@ semantics, and troubleshooting, follow the [operator guide](docs/GUIA_DE_USO.md)
   autonomous path has been exercised against a real research terminal and
   accepts either honest business verdict, not profitability as a prerequisite.
 
+## Current limitation
+
+The professional fidelity building blocks are implemented: canonical execution
+profiles, attested tester receipts, trial accounting, causal validation, true
+walk-forward evidence, and a fail-closed approval gate. The standard production
+candidate driver does **not yet compose all of those writers end to end**.
+Consequently, a new profile-bound campaign created through the API can be driven
+to an honest rejection or inconclusive stop, but the normal UI/driver path will
+not reach `APPROVED_FOR_DEMO` unless a separate trusted composition has already
+persisted the complete required evidence. The approval gate refuses without
+mutating state; it does not invent missing proof. Wiring this evidence production
+into the standard driver is the current priority, not a finished capability.
+
 ## Verification
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest -q
-.\.venv\Scripts\python.exe -m ruff check backend/src backend/tests
+uv lock --check
+uv sync --locked --all-extras
+uv run --locked --all-extras python -m pytest -q
+uv run --locked --all-extras ruff check backend/src backend/tests
+uv run --locked --all-extras pyright --project pyproject.toml
 Push-Location frontend
 npm ci
 npm test
 npm run lint
 npm run build
+npm run test:e2e
+npm audit
 Pop-Location
 ```
 
-Release evidence for this revision (2026-08-14): **5,715 backend tests passed,
-9 gated tests deselected; 384 frontend tests passed; Ruff, Oxlint, and
-the TypeScript/Vite build passed.** A separate explicit run against the installed
-Darwinex demo environment passed all **9/9 `mt5live`/`real_terminal` tests** in
-320.10 seconds. These are historical verification numbers, not a substitute for
-rerunning the commands after a change.
+Release evidence for this revision (2026-08-15): **5,726 backend tests passed,
+9 gated tests deselected; 392 frontend tests passed across 38 files; Ruff,
+scoped Pyright, Oxlint, TypeScript, Vite, and 2 Playwright journeys passed;
+`npm audit` found 0 vulnerabilities.** A separate explicit run against the
+installed Darwinex demo environment passed all **9/9
+`mt5live`/`real_terminal` tests**. A user-shaped TUI/MCP/real-MT5 flow also ran
+through an honest OOS terminal verdict. These are measured revision facts, not a
+substitute for rerunning the commands after a change.
 
 ## Repository map
 

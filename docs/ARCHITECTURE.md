@@ -8,7 +8,7 @@ never share write access to trading.
 
 ### System A — automatic research factory
 
-Unattended pipeline: `IDEA -> ... -> APPROVED_FOR_DEMO`. Runs strategy
+Research pipeline: `IDEA -> ... -> terminal verdict`. Runs strategy
 compilation, backtesting, and optimization against `research`-mode
 terminals. Never touches a demo or real account. **Built (Phases 2-9):**
 the Strategy Tester runner (`rtb.tester`), the campaign state machine
@@ -20,7 +20,10 @@ single-candidate orchestrator driver + in-sample optimization engine +
 compile/smoke front (Phase 9). The driver
 (`rtb.orchestrator.driver.run_candidate_pipeline()`) re-reads a
 candidate's persisted `state` each iteration and drives it through the
-full gate chain, so persisted state *is* the resume marker.
+  existing gate chain, so persisted state *is* the resume marker. The current
+  standard driver can reach honest rejection or inconclusive stops, but it is
+  not yet wired to produce every profile-bound professional receipt required by
+  the final approval gate; see "Professional evidence composition gap" below.
 
 The **generation front (`IDEA -> GENERATED`)** is now BUILT too — the
 **RTB-Flow** generation front (SDD change `rtb-flow-generation-front`,
@@ -100,7 +103,10 @@ the terminal state structurally unreachable in production (see
 `docs/ROADMAP.md`, "The production path, walked end to end"). Those tests
 remain GATED by default because they need a real MT5 install; gated and
 unexecuted are different words. RTB-Flow is COMPLETE (Slices 1-5,
-including the generation-memory anti-repetition fingerprint).
+including the generation-memory anti-repetition fingerprint). That 2026-07-30
+walk predates migrations 033-035: it is valid historical integration evidence,
+not proof that the current standard driver produces the newer profile-bound
+professional evidence required for approval.
 
 A ninth gated test starts with an absent design and exercises the complete
 autonomous service against a real research terminal. Its success criterion is
@@ -108,7 +114,7 @@ an honest business terminal result (`APPROVED_FOR_DEMO` or
 `CANDIDATE_REJECTED`), not finding a profitable strategy. It remains excluded
 from default pytest and requires explicit environment opt-in.
 
-One program-level gap survives, and it is not a gated test: hedged,
+A separate program-level coverage gap survives: hedged,
 simultaneously-opposing position classification in `rtb.analytics.pairing`
 has fake-only coverage, because the hedging demo account has zero trades
 and this codebase structurally cannot open any. See `docs/ROADMAP.md`,
@@ -176,7 +182,8 @@ React now supplies one operator path without becoming a second author:
 
 ```text
 guided campaign -> next-start MCP binding -> MCP author/verify/mint
--> readiness -> durable drive -> confined export -> manual demo -> audit
+-> readiness -> durable drive -> terminal verdict
+-> [only with complete professional evidence] confined export -> manual demo -> audit
 ```
 
 The backend remains authoritative for campaign validation and returns the
@@ -200,6 +207,21 @@ execution. There is no PUT/PATCH/DELETE surface. Drive/export accept closed
 arguments and launch existing composition roots; `rtb.api` still cannot import
 `rtb.tester`, does not run pipeline logic inside a request, and never installs a
 bundle or operates a terminal.
+
+#### Professional evidence composition gap
+
+Migrations 033-035 and their domain services implement canonical tester
+profiles, attested execution receipts, trial/search-cost accounting, causal
+validation, true walk-forward evidence, and profile-bound fail-closed approval.
+Those primitives are authoritative, but the standard
+`rtb.orchestrator.driver.run_candidate_pipeline()` composition does not yet
+write the complete evidence set. New campaigns created by the API always bind a
+canonical profile, so the production UI/driver path cannot truthfully claim
+`APPROVED_FOR_DEMO` until that integration lands or a separate trusted
+composition has persisted all required evidence. Missing evidence produces a
+refusal with no state mutation. This is an orchestration gap, not a relaxation
+of the approval gate. Historical campaigns created before migration 033 retain
+only the explicitly implemented legacy compatibility behavior.
 
 There are exactly five backend `__main__.py` composition roots: `rtb.api`,
 `rtb.mcp`, `rtb.orchestrator`, `rtb.reporting`, and `rtb.approved`. The dev
@@ -254,7 +276,7 @@ Both systems read from MT5 terminals directly (`MetaTrader5` package,
 account/market state — reads go to the terminal itself. Persistence for
 research artifacts is the SQLite store `rtb.storage` (Phase 3+, stdlib
 `sqlite3` only — WAL, foreign keys, append-only migration history,
-currently at `user_version` **32**; see `docs/ROADMAP.md`
+currently at `user_version` **36**; see `docs/ROADMAP.md`
 for the per-migration ledger), with deterministic deal analytics in
 `rtb.analytics`. It persists research artifacts (strategies, candidates,
 backtests, robustness evidence, approved packages, audit results), never
