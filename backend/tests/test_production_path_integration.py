@@ -93,6 +93,7 @@ from rtb.campaign.states import CandidateState
 from rtb.flow.deps import SmokeReport
 from rtb.flow.models import (
     AcceptanceExample,
+    Direction,
     EvaluationTiming,
     ExecutionSettings,
     MarketSpec,
@@ -102,6 +103,7 @@ from rtb.flow.models import (
     PositionSizingMode,
     SignalSpec,
     StrategyDesign,
+    StrategyRequest,
 )
 from rtb.mcp.server import RtbMcpServer
 from rtb.orchestrator.models import CandidateArtifacts
@@ -545,6 +547,51 @@ def _walk_authoring_to_mint(
     authoring, the 4 verify, and `freeze_and_mint`)."""
     results: dict[str, dict[str, object]] = {}
 
+    request = StrategyRequest(
+        symbol=design.market.symbol,
+        timeframe=design.market.timeframe,
+        directions=frozenset({Direction.LONG}),
+        reference_capital=10_000,
+        position_sizing=design.risk,
+        execution=design.execution,
+        logic="Use the exact typed design supplied through MCP.",
+    )
+    results["submit_research_request"] = _payload(
+        server.dispatch(
+            "submit_research_request",
+            {
+                "campaign_id": campaign.id,
+                "instruction": "Build the supplied deterministic strategy",
+                "request": request.model_dump(mode="json"),
+                "design": design.model_dump(mode="json"),
+                "assumptions": [],
+                "ambiguities": [],
+                "mode": "AUTOMATIC",
+                "idempotency_key": f"submit:{design_id}",
+            },
+        )
+    )
+    request_id = str(results["submit_research_request"]["request"]["request_id"])
+    results["get_research_request"] = _payload(
+        server.dispatch(
+            "get_research_request",
+            {"campaign_id": campaign.id, "request_id": request_id},
+        )
+    )
+    results["list_research_requests"] = _payload(
+        server.dispatch("list_research_requests", {"campaign_id": campaign.id})
+    )
+    results["advance_research_request"] = _payload(
+        server.dispatch(
+            "advance_research_request",
+            {
+                "campaign_id": campaign.id,
+                "request_id": request_id,
+                "design": design.model_dump(mode="json"),
+                "idempotency_key": f"advance:{design_id}",
+            },
+        )
+    )
     results["register_strategy_design"] = _payload(
         server.dispatch(
             "register_strategy_design",
@@ -556,6 +603,7 @@ def _walk_authoring_to_mint(
                 # two tools genuinely differ, and getting it wrong is the
                 # kind of wiring fault this file exists to surface.
                 "campaign_id": campaign.id,
+                "request_id": request_id,
             },
         )
     )

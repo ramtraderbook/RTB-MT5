@@ -260,6 +260,7 @@ def _make_register_handler(ctx: AuthoringContext) -> _AuthoringToolHandler:
                 design_id=arguments["design_id"],
                 campaign_id=arguments["campaign_id"],
                 created_at_utc=ctx.now_fn(),
+                request_id=arguments.get("request_id"),
             )
         except KeyError as exc:
             return _missing_argument_result(exc)
@@ -413,6 +414,12 @@ _REGISTER_TOOL = types.Tool(
                     "The campaign's INTEGER row id. MUST name the campaign this server "
                     "was launched with (--campaign-id) -- the campaign whose out-of-sample "
                     "period the server's evidence window was validated against."
+                ),
+            },
+            "request_id": {
+                "type": "string",
+                "description": (
+                    "Optional immutable research-request attribution. Legacy callers may omit it."
                 ),
             },
         },

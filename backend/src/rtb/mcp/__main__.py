@@ -306,6 +306,7 @@ from rtb.flow.generation import DEFAULT_KERNEL_ROOT, DEFAULT_WORKSPACE_ROOT
 from rtb.flow.verification import VerificationDeps, VerificationWorkspace
 from rtb.mcp.authoring import AuthoringContext
 from rtb.mcp.campaign_binding import BoundCampaign
+from rtb.mcp.requests import ResearchRequestContext
 from rtb.mcp.server import RtbMcpServer
 from rtb.mcp.verification import VerificationContext
 from rtb.mt5client.connection import (
@@ -1475,6 +1476,7 @@ def _bootstrap(
     _validate_cross_flags(parser, args, cfg.mode)
 
     authoring_context: AuthoringContext | None = None
+    request_context: ResearchRequestContext | None = None
     verification_context: VerificationContext | None = None
 
     if cfg.mode is Mode.RESEARCH:
@@ -1512,6 +1514,11 @@ def _bootstrap(
             now_fn=_now_utc_iso,
             campaign=bound_campaign,
         )
+        request_context = ResearchRequestContext(
+            conn=conn,
+            now_fn=_now_utc_iso,
+            campaign=bound_campaign,
+        )
         verification_context = VerificationContext(
             workspace=VerificationWorkspace(
                 conn=conn, workspace_root=workspace_root, kernel_root=kernel_root
@@ -1532,6 +1539,7 @@ def _bootstrap(
             cfg,
             connection,
             authoring_context=authoring_context,
+            request_context=request_context,
             verification_context=verification_context,
         )
     except BaseException:

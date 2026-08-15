@@ -26,10 +26,20 @@ Chain strategy: feature-branch-chain
 
 ## Phase 1: Canonical Domain and Research MCP
 
-- [ ] 1.1 RED: extend `test_research_requests.py`, new `test_mcp_requests.py`, and `test_flow_authoring.py` for exact hash/artifacts, AUTOMATIC/STAGED pauses, scoped reads, replay/key conflict, malformed/missing context, audit/mismatched campaign, invalid design, concurrent advance, atomic attribution race/rollback, and legacy absence.
-- [ ] 1.2 GREEN: refactor `rtb/requests/{models,service,repository,__init__}.py` to remove interpreter/server continuation and add typed submission, scoped projections, next-transition admission, and transaction-safe immutable attribution without migration.
-- [ ] 1.3 GREEN: create `rtb/mcp/requests.py`; wire four lifecycle tools through `mcp/{server,__main__,authoring}.py` under existing `AUTHOR_STRATEGY`, preserving unchanged capabilities, audit structural absence, legacy registration, and no-trade source scan.
-- [ ] 1.4 REFACTOR: cover every registered research tool through real `dispatch()` in `test_production_path_integration.py`; run Unit 1 command and runtime harness.
+- [x] 1.1 RED: extend `test_research_requests.py`, new `test_mcp_requests.py`, and `test_flow_authoring.py` for exact hash/artifacts, AUTOMATIC/STAGED pauses, scoped reads, replay/key conflict, malformed/missing context, audit/mismatched campaign, invalid design, concurrent advance, atomic attribution race/rollback, and legacy absence.
+- [x] 1.2 GREEN: refactor `rtb/requests/{models,service,repository,__init__}.py` to remove interpreter/server continuation and add typed submission, scoped projections, next-transition admission, and transaction-safe immutable attribution without migration.
+- [x] 1.3 GREEN: create `rtb/mcp/requests.py`; wire four lifecycle tools through `mcp/{server,__main__,authoring}.py` under existing `AUTHOR_STRATEGY`, preserving unchanged capabilities, audit structural absence, legacy registration, and no-trade source scan.
+- [x] 1.4 REFACTOR: cover every registered research tool through real `dispatch()` in `test_production_path_integration.py`; run Unit 1 command and runtime harness.
+
+### Work Unit Evidence — Unit 1
+
+| Evidence | Result |
+|---|---|
+| Focused tests | `pytest -q test_research_requests.py test_mcp_requests.py test_mcp_server.py test_mcp_launcher.py test_flow_authoring.py test_production_path_integration.py` — 188 passed, 1 deselected |
+| Runtime/structural harness | Real `_bootstrap()` plus `RtbMcpServer.dispatch()` covers every research tool; audit server and no-trade scan included — 117 passed |
+| Relevant regression | MCP authoring and current API request compatibility — 62 passed, 1 upstream Starlette warning |
+| Lint/diff | Scoped Ruff clean; `git diff --check` clean |
+| Rollback boundary | Revert request domain/MCP adapters, optional authoring attribution, and their tests; schema-36 rows and capability declarations are unchanged |
 
 ## Phase 2: Provider-Free API and Orchestration
 

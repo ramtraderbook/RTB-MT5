@@ -117,6 +117,7 @@ from mcp.server.lowlevel import Server
 
 from rtb.mcp.authoring import AuthoringContext, build_authoring_tool_definitions
 from rtb.mcp.outcome import OK_CONTRACT_NOTE, with_ok
+from rtb.mcp.requests import ResearchRequestContext, build_request_tool_definitions
 from rtb.mcp.verification import (
     VerificationContext,
     build_mint_tool_definitions,
@@ -443,6 +444,7 @@ class RtbMcpServer:
         connection: MT5Connection,
         *,
         authoring_context: AuthoringContext | None = None,
+        request_context: ResearchRequestContext | None = None,
         verification_context: VerificationContext | None = None,
     ) -> None:
         self._cfg = cfg
@@ -471,6 +473,13 @@ class RtbMcpServer:
                 # `authoring_context` is guaranteed not-None here — the
                 # fail-closed check above already raised otherwise.
                 for definition in build_authoring_tool_definitions(authoring_context):  # type: ignore[arg-type]
+                    tool_definitions[definition.tool.name] = definition  # type: ignore[assignment]
+                resolved_request_context = request_context or ResearchRequestContext(
+                    conn=authoring_context.workspace.conn,  # type: ignore[union-attr]
+                    now_fn=authoring_context.now_fn,  # type: ignore[union-attr]
+                    campaign=authoring_context.campaign,  # type: ignore[union-attr]
+                )
+                for definition in build_request_tool_definitions(resolved_request_context):
                     tool_definitions[definition.tool.name] = definition  # type: ignore[assignment]
                 continue
             if capability is Capability.VERIFY_STRATEGY:

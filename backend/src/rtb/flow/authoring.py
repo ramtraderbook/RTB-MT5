@@ -71,6 +71,8 @@ from rtb.flow.workspace_paths import (
     reject_reserved_windows_device_name,
     reject_symlinked_design_root,
 )
+from rtb.requests.models import ResearchRequestStage
+from rtb.requests.repository import ResearchRequestRepository
 from rtb.storage.attempt_memory import AttemptMemoryRepository, FamilyMemory, PriorAttempt
 from rtb.storage.db import transaction
 from rtb.storage.strategy_designs import PriorAttemptRecord, StrategyDesignRepository
@@ -303,6 +305,7 @@ def register_strategy_design(
     design_id: str,
     campaign_id: int,
     created_at_utc: str,
+    request_id: str | None = None,
 ) -> dict[str, object]:
     """Register a new design's authoring workspace: validate -> get-
     precheck -> scaffold (filesystem, idempotent) -> draft (DB, the
@@ -415,52 +418,82 @@ def register_strategy_design(
         )
 
     reject_symlinked_design_root(workspace.workspace_root, design_id, error_type=WorkspacePathError)
-    if StrategyDesignRepository(workspace.conn).get(design_id) is not None:
-        raise DesignRegistrationError(
-            f"design_id {design_id!r} is already registered -- refusing to re-scaffold "
-            "(which would destroy any authored workspace content) before drafting"
-        )
+    with transaction(workspace.conn):
+        request_repository = ResearchRequestRepository(workspace.conn)
+        if request_id is not None:
+            try:
+                request_record = request_repository.get_for_campaign(campaign_id, request_id)
+            except KeyError:
+                raise DesignRegistrationError(
+                    "request_id is unavailable for the supplied campaign"
+                ) from None
+            if request_record.stage is not ResearchRequestStage.READY_FOR_AUTHORING:
+                raise DesignRegistrationError(
+                    f"request_id {request_id!r} is at {request_record.stage.value}, not "
+                    "READY_FOR_AUTHORING"
+                )
+            if request_record.design_json is None:
+                raise DesignRegistrationError(
+                    f"request_id {request_id!r} has no immutable strategy design"
+                )
+            request_design = StrategyDesign.model_validate_json(request_record.design_json)
+            if request_design.model_dump(mode="json") != strategy_design.model_dump(mode="json"):
+                raise DesignRegistrationError(
+                    "registered design differs from the request's immutable strategy design"
+                )
+            if request_record.design_id not in (None, design_id):
+                raise DesignRegistrationError(
+                    f"request_id {request_id!r} already attributes design_id "
+                    f"{request_record.design_id!r}"
+                )
 
-    project_dir = scaffold_project(
-        strategy_design,
-        candidate_id=design_id,
-        workspace_root=workspace.workspace_root,
-        kernel_root=workspace.kernel_root,
-    )
-
-    prior_attempts = StrategyDesignRepository(workspace.conn).prior_attempts_for(fingerprint)
-    # Read BEFORE the draft below, for the same self-exclusion-by-ordering
-    # reason `prior_attempts_for()` is read here: querying first means the
-    # design being registered can never count itself as its own prior
-    # attempt, and the trial count stays the count of what came BEFORE.
-    family_memory = AttemptMemoryRepository(workspace.conn).family_memory(fingerprint)
-
-    try:
-        StrategyDesignRepository(workspace.conn).draft(
-            campaign_id=campaign_id,
-            design_id=design_id,
-            design_json=strategy_design.model_dump_json(),
-            created_at_utc=created_at_utc,
-            fingerprint=fingerprint,
-        )
-    except sqlite3.IntegrityError as exc:
-        known = (
-            "strategy_designs are append-only: a row with this identity already exists",
-            "strategy_designs insert requires the referenced campaign to be ACTIVE",
-        )
-        if str(exc) in known:
+        if StrategyDesignRepository(workspace.conn).get(design_id) is not None:
             raise DesignRegistrationError(
-                f"could not draft design_id {design_id!r}: {exc}"
-            ) from exc
-        raise
+                f"design_id {design_id!r} is already registered -- refusing to re-scaffold "
+                "(which would destroy any authored workspace content) before drafting"
+            )
 
-    return {
+        project_dir = scaffold_project(
+            strategy_design,
+            candidate_id=design_id,
+            workspace_root=workspace.workspace_root,
+            kernel_root=workspace.kernel_root,
+        )
+
+        prior_attempts = StrategyDesignRepository(workspace.conn).prior_attempts_for(fingerprint)
+        family_memory = AttemptMemoryRepository(workspace.conn).family_memory(fingerprint)
+
+        try:
+            StrategyDesignRepository(workspace.conn).draft(
+                campaign_id=campaign_id,
+                design_id=design_id,
+                design_json=strategy_design.model_dump_json(),
+                created_at_utc=created_at_utc,
+                fingerprint=fingerprint,
+            )
+            if request_id is not None:
+                request_repository.bind_design_attribution(request_id, design_id)
+        except sqlite3.IntegrityError as exc:
+            known = (
+                "strategy_designs are append-only: a row with this identity already exists",
+                "strategy_designs insert requires the referenced campaign to be ACTIVE",
+            )
+            if str(exc) in known or request_id is not None:
+                raise DesignRegistrationError(
+                    f"could not atomically register design_id {design_id!r}: {exc}"
+                ) from exc
+            raise
+
+    result: dict[str, object] = {
         "design_id": design_id,
         "workspace_dir": str(project_dir),
         "status": "DRAFTED",
         "prior_attempts": [_prior_attempt_payload(record) for record in prior_attempts],
         "family_memory": _family_memory_payload(family_memory),
     }
+    if request_id is not None:
+        result["request_id"] = request_id
+    return result
 
 
 def check_prior_attempts(

@@ -16,6 +16,7 @@ import hashlib
 import os
 import sqlite3
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -43,6 +44,7 @@ from rtb.flow.models import (
     AcceptanceExample,
     CapabilityDefinition,
     CapabilityTier,
+    Direction,
     EvaluationTiming,
     ExecutionSettings,
     MarketSpec,
@@ -52,11 +54,54 @@ from rtb.flow.models import (
     PositionSizingMode,
     SignalSpec,
     StrategyDesign,
+    StrategyRequest,
 )
 from rtb.flow.workspace_paths import _check_no_symlink_ancestor
+from rtb.requests import (
+    ResearchExecutionMode,
+    ResearchRequestRepository,
+    ResearchRequestStage,
+    advance_research_request,
+    submit_research_request,
+)
 from rtb.storage import db
 from rtb.storage.campaigns import CampaignRepository, CandidateRepository
 from rtb.storage.strategy_designs import StrategyDesignRepository
+
+
+def _ready_request_for_design(
+    conn: sqlite3.Connection, *, campaign_id: int, design: StrategyDesign, key: str
+) -> str:
+    repository = ResearchRequestRepository(conn)
+    request = StrategyRequest(
+        symbol=design.market.symbol,
+        timeframe=design.market.timeframe,
+        directions=frozenset({Direction.LONG}),
+        reference_capital=10_000,
+        position_sizing=design.risk,
+        execution=design.execution,
+        logic="Use the exact typed design supplied by the terminal agent.",
+    )
+    record = submit_research_request(
+        repository,
+        campaign_id=campaign_id,
+        instruction="Build the supplied strategy",
+        mode=ResearchExecutionMode.STAGED,
+        request=request,
+        design=design,
+        assumptions=(),
+        ambiguities=(),
+        idempotency_key=f"submit-{key}",
+        now_utc="2026-08-14T00:00:00Z",
+    )
+    return advance_research_request(
+        repository,
+        campaign_id=campaign_id,
+        request_id=record.request_id,
+        design=design,
+        idempotency_key=f"advance-{key}",
+        now_utc="2026-08-14T00:00:01Z",
+    ).request_id
 
 _LIMITS = {
     "max_candidates": 1000,
@@ -322,6 +367,115 @@ class TestRegisterOrderingAndCleanup:
             )
 
         assert StrategyDesignRepository(conn).get("design-inactive-01") is None
+
+
+class TestRequestAttribution:
+    def test_registration_atomically_binds_the_exact_ready_request(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp-request-attribution")
+        design = _design(strategy_id="request-attribution-strategy")
+        request_id = _ready_request_for_design(
+            conn, campaign_id=campaign.id, design=design, key="attribution"
+        )
+
+        result = register_strategy_design(
+            _workspace(conn, tmp_path),
+            design=design,
+            design_id="design-request-attribution",
+            campaign_id=campaign.id,
+            request_id=request_id,
+            created_at_utc="2026-08-14T00:00:02Z",
+        )
+
+        assert result["request_id"] == request_id
+        record = ResearchRequestRepository(conn).get(request_id)
+        assert record.stage is ResearchRequestStage.READY_FOR_AUTHORING
+        assert record.design_id == "design-request-attribution"
+
+    def test_design_mismatch_rolls_back_both_registration_and_attribution(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp-request-mismatch")
+        submitted = _design(strategy_id="request-submitted-strategy")
+        request_id = _ready_request_for_design(
+            conn, campaign_id=campaign.id, design=submitted, key="mismatch"
+        )
+
+        with pytest.raises(DesignRegistrationError, match="immutable strategy design"):
+            register_strategy_design(
+                _workspace(conn, tmp_path),
+                design=_design(strategy_id="request-different-strategy"),
+                design_id="design-request-mismatch",
+                campaign_id=campaign.id,
+                request_id=request_id,
+                created_at_utc="2026-08-14T00:00:02Z",
+            )
+
+        assert StrategyDesignRepository(conn).get("design-request-mismatch") is None
+        assert ResearchRequestRepository(conn).get(request_id).design_id is None
+
+    def test_legacy_registration_preserves_absent_attribution_and_response_shape(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp-request-legacy")
+        result = register_strategy_design(
+            _workspace(conn, tmp_path),
+            design=_design(strategy_id="request-legacy-strategy"),
+            design_id="design-request-legacy",
+            campaign_id=campaign.id,
+            created_at_utc="2026-08-14T00:00:02Z",
+        )
+        assert "request_id" not in result
+
+    def test_concurrent_incompatible_attribution_has_one_database_winner(
+        self, tmp_path: Path
+    ) -> None:
+        rtb_db_path = tmp_path / "attribution-race.db"
+        setup = db.connect(rtb_db_path)
+        campaign = _make_campaign(setup, campaign_id="camp-request-race")
+        design = _design(strategy_id="request-race-strategy")
+        request_id = _ready_request_for_design(
+            setup, campaign_id=campaign.id, design=design, key="race"
+        )
+        setup.close()
+
+        def attempt(design_id: str) -> str:
+            conn = db.connect(rtb_db_path)
+            try:
+                register_strategy_design(
+                    _workspace(conn, tmp_path),
+                    design=design,
+                    design_id=design_id,
+                    campaign_id=campaign.id,
+                    request_id=request_id,
+                    created_at_utc="2026-08-14T00:00:02Z",
+                )
+                return "committed"
+            except DesignRegistrationError:
+                return "refused"
+            finally:
+                conn.close()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(
+                pool.map(attempt, ("design-request-race-a", "design-request-race-b"))
+            )
+        assert sorted(outcomes) == ["committed", "refused"]
+
+        verify = db.connect(rtb_db_path)
+        try:
+            attributed = ResearchRequestRepository(verify).get(request_id).design_id
+            assert attributed in {"design-request-race-a", "design-request-race-b"}
+            assert (
+                verify.execute(
+                    "SELECT COUNT(*) FROM strategy_designs WHERE campaign_id=?",
+                    (campaign.id,),
+                ).fetchone()[0]
+                == 1
+            )
+        finally:
+            verify.close()
 
 
 class TestRegisterPriorAttempts:

@@ -12,6 +12,7 @@ from rtb.requests.models import (
     ResearchRequestRecord,
     ResearchRequestStage,
 )
+from rtb.storage.db import transaction
 
 
 class ResearchRequestRepository:
@@ -45,6 +46,23 @@ class ResearchRequestRepository:
             created_at_utc=str(row[13]),
             updated_at_utc=str(row[14]),
         )
+
+    def get_for_campaign(self, campaign_id: int, request_id: str) -> ResearchRequestRecord:
+        """Return one request only when it belongs to the supplied campaign."""
+        row = self.conn.execute(
+            "SELECT request_id FROM research_requests WHERE campaign_id=? AND request_id=?",
+            (campaign_id, request_id),
+        ).fetchone()
+        if row is None:
+            raise KeyError(request_id)
+        return self.get(str(row[0]))
+
+    def list_for_campaign(self, campaign_id: int) -> tuple[ResearchRequestRecord, ...]:
+        rows = self.conn.execute(
+            "SELECT request_id FROM research_requests WHERE campaign_id=? ORDER BY id",
+            (campaign_id,),
+        ).fetchall()
+        return tuple(self.get(str(row[0])) for row in rows)
 
     def find_action(self, idempotency_key: str) -> ResearchRequestAction | None:
         row = self.conn.execute(
@@ -115,7 +133,6 @@ class ResearchRequestRepository:
         self._insert_action(
             row_id, campaign_id, "CREATE", idempotency_key, intent_sha256, stage, now_utc
         )
-        self.conn.commit()
         return self.get(request_id)
 
     def advance(
@@ -135,17 +152,18 @@ class ResearchRequestRepository:
                 (record.id,),
             ).fetchone()[0]
         ) + 1
-        self.conn.execute(
+        cursor = self.conn.execute(
             "UPDATE research_requests SET stage=?, design_id=?, updated_at_utc=? "
             "WHERE id=? AND stage=?",
             (stage.value, design_id, now_utc, record.id, record.stage.value),
         )
+        if cursor.rowcount != 1:
+            raise sqlite3.IntegrityError("research request checkpoint changed concurrently")
         self._insert_checkpoint(record.id, ordinal, stage, artifact_json, now_utc)
         self._insert_action(
             record.id, record.campaign_id, "ADVANCE", idempotency_key,
             intent_sha256, stage, now_utc,
         )
-        self.conn.commit()
         return self.get(record.request_id)
 
     def checkpoints(self, request_id: str) -> tuple[ResearchRequestStage, ...]:
@@ -158,12 +176,18 @@ class ResearchRequestRepository:
 
     def bind_design_attribution(self, request_id: str, design_id: str) -> ResearchRequestRecord:
         """Persist real pipeline attribution; never mint an action/job identity."""
-        self.conn.execute(
-            "UPDATE research_requests SET design_id=? WHERE request_id=? "
-            "AND (design_id IS NULL OR design_id=?)",
-            (design_id, request_id, design_id),
-        )
-        self.conn.commit()
+        with transaction(self.conn):
+            cursor = self.conn.execute(
+                "UPDATE research_requests SET design_id=? WHERE request_id=? "
+                "AND design_id IS NULL",
+                (design_id, request_id),
+            )
+            if cursor.rowcount != 1:
+                record = self.get(request_id)
+                if record.design_id != design_id:
+                    raise sqlite3.IntegrityError(
+                        "research request already attributes a different strategy design"
+                    )
         return self.get(request_id)
 
     def _insert_checkpoint(

@@ -15,7 +15,13 @@ from rtb.requests.models import (
     ResearchRequestStage,
 )
 from rtb.requests.repository import ResearchRequestRepository
-from rtb.requests.service import advance_research_request, create_research_request
+from rtb.requests.service import (
+    advance_research_request,
+    create_research_request,
+    get_research_request,
+    list_research_requests,
+    submit_research_request,
+)
 
 __all__ = [
     "InterpretationResult",
@@ -31,4 +37,7 @@ __all__ = [
     "ResearchTargetRejectedError",
     "advance_research_request",
     "create_research_request",
+    "get_research_request",
+    "list_research_requests",
+    "submit_research_request",
 ]
