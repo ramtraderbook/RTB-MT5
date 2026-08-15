@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-from dataclasses import replace
 
 import pytest
 
@@ -17,17 +16,14 @@ from rtb.flow.models import (
     StrategyDesign,
     StrategyRequest,
 )
-from rtb.orchestrator.autonomous import run_autonomous_request_pipeline
-from rtb.orchestrator.models import AutonomousOutcome, AutonomousOutcomeKind
 from rtb.requests import (
-    InterpretationResult,
     ResearchExecutionMode,
     ResearchRequestConflictError,
     ResearchRequestRepository,
     ResearchRequestStage,
     ResearchTargetRejectedError,
     advance_research_request,
-    create_research_request,
+    submit_research_request,
 )
 from rtb.storage import db
 from rtb.storage.campaigns import CampaignRepository
@@ -73,13 +69,13 @@ def _campaign(conn) -> object:
     )
 
 
-def _result(*, ambiguities: tuple[str, ...] = ()) -> InterpretationResult:
-    return InterpretationResult(
-        request=_request(),
-        assumptions=("Signals are evaluated on closed bars.",),
-        ambiguities=ambiguities,
-        provider_metadata={"provider": "injected-adapter", "model": "caller-owned"},
-        design=StrategyDesign(
+def _submission(*, ambiguities: tuple[str, ...] = ()) -> dict[str, object]:
+    return {
+        "request": _request(),
+        "assumptions": ("Signals are evaluated on closed bars.",),
+        "ambiguities": ambiguities,
+        "provider_metadata": {"provider": "terminal", "model": "caller-owned"},
+        "design": StrategyDesign(
             schema_version=1,
             strategy_id="natural-request-strategy",
             market=MarketSpec(symbol="EURUSD", timeframe="H1"),
@@ -104,19 +100,19 @@ def _result(*, ambiguities: tuple[str, ...] = ()) -> InterpretationResult:
                 ),
             ),
         ),
-    )
+    }
 
 
 def test_material_ambiguity_pauses_without_authoring() -> None:
     conn = db.connect(":memory:")
     campaign = _campaign(conn)
 
-    record = create_research_request(
+    record = submit_research_request(
         ResearchRequestRepository(conn),
         campaign_id=campaign.id,
         instruction="Trade a trend somehow",
         mode=ResearchExecutionMode.AUTOMATIC,
-        interpretation=_result(ambiguities=("exit rule is missing",)),
+        **_submission(ambiguities=("exit rule is missing",)),
         idempotency_key="request-ambiguity-1",
         now_utc="2026-08-14T00:00:00Z",
     )
@@ -131,23 +127,24 @@ def test_provider_metadata_does_not_change_canonical_request_behavior() -> None:
     conn = db.connect(":memory:")
     campaign = _campaign(conn)
     repository = ResearchRequestRepository(conn)
-    first = create_research_request(
+    first = submit_research_request(
         repository,
         campaign_id=campaign.id,
         instruction="Closed-bar trend strategy",
         mode=ResearchExecutionMode.STAGED,
-        interpretation=_result(),
+        **_submission(),
         idempotency_key="provider-a",
         now_utc="2026-08-14T00:00:00Z",
     )
-    second = create_research_request(
+    second = submit_research_request(
         repository,
         campaign_id=campaign.id,
         instruction="Closed-bar trend strategy",
         mode=ResearchExecutionMode.STAGED,
-        interpretation=replace(
-            _result(), provider_metadata={"provider": "another-injected-adapter"}
-        ),
+        **{
+            **_submission(),
+            "provider_metadata": {"provider": "another-terminal"},
+        },
         idempotency_key="provider-b",
         now_utc="2026-08-14T00:00:01Z",
     )
@@ -165,17 +162,17 @@ def test_duplicate_admission_is_idempotent_and_key_subject_conflict_is_refused()
         campaign_id=campaign.id,
         instruction="Closed-bar trend strategy",
         mode=ResearchExecutionMode.STAGED,
-        interpretation=_result(),
+        **_submission(),
         idempotency_key="stable-key",
         now_utc="2026-08-14T00:00:00Z",
     )
-    first = create_research_request(repository, **kwargs)
-    duplicate = create_research_request(repository, **kwargs)
+    first = submit_research_request(repository, **kwargs)
+    duplicate = submit_research_request(repository, **kwargs)
 
     assert duplicate.request_id == first.request_id
     assert conn.execute("SELECT COUNT(*) FROM research_requests").fetchone()[0] == 1
     with pytest.raises(ResearchRequestConflictError, match="different intent"):
-        create_research_request(
+        submit_research_request(
             repository,
             **{**kwargs, "instruction": "A different strategy"},
         )
@@ -185,12 +182,12 @@ def test_staged_resume_commits_only_next_checkpoint_and_never_reinterprets() -> 
     conn = db.connect(":memory:")
     campaign = _campaign(conn)
     repository = ResearchRequestRepository(conn)
-    created = create_research_request(
+    created = submit_research_request(
         repository,
         campaign_id=campaign.id,
         instruction="Closed-bar trend strategy",
         mode=ResearchExecutionMode.STAGED,
-        interpretation=_result(),
+        **_submission(),
         idempotency_key="create-staged",
         now_utc="2026-08-14T00:00:00Z",
     )
@@ -228,12 +225,12 @@ def test_audit_readonly_target_is_refused_before_persistence() -> None:
     conn = db.connect(":memory:")
     campaign = _campaign(conn)
     with pytest.raises(ResearchTargetRejectedError, match="research"):
-        create_research_request(
+        submit_research_request(
             ResearchRequestRepository(conn),
             campaign_id=campaign.id,
             instruction="Closed-bar trend strategy",
             mode=ResearchExecutionMode.AUTOMATIC,
-            interpretation=_result(),
+            **_submission(),
             idempotency_key="audit-target",
             now_utc="2026-08-14T00:00:00Z",
             target_mode="audit_readonly",
@@ -245,21 +242,21 @@ def test_instruction_hash_uses_exact_original_bytes() -> None:
     conn = db.connect(":memory:")
     campaign = _campaign(conn)
     repository = ResearchRequestRepository(conn)
-    first = create_research_request(
+    first = submit_research_request(
         repository,
         campaign_id=campaign.id,
         instruction="Trend strategy",
         mode=ResearchExecutionMode.STAGED,
-        interpretation=_result(),
+        **_submission(),
         idempotency_key="exact-a",
         now_utc="2026-08-14T00:00:00Z",
     )
-    second = create_research_request(
+    second = submit_research_request(
         repository,
         campaign_id=campaign.id,
         instruction="Trend strategy ",
         mode=ResearchExecutionMode.STAGED,
-        interpretation=_result(),
+        **_submission(),
         idempotency_key="exact-b",
         now_utc="2026-08-14T00:00:00Z",
     )
@@ -267,75 +264,3 @@ def test_instruction_hash_uses_exact_original_bytes() -> None:
     assert second.original_instruction == "Trend strategy "
     assert first.instruction_sha256 != second.instruction_sha256
     assert json.loads(first.normalized_request_json)["symbol"] == "EURUSD"
-
-
-def test_autonomous_request_resume_does_not_repeat_interpretation() -> None:
-    conn = db.connect(":memory:")
-    campaign = _campaign(conn)
-    calls: list[str] = []
-
-    class Interpreter:
-        def interpret(self, instruction: str) -> InterpretationResult:
-            calls.append(instruction)
-            return _result()
-
-    pipeline_calls: list[object] = []
-
-    def run_pipeline(_conn, request, _deps):
-        pipeline_calls.append(request)
-        return AutonomousOutcome(
-            kind=AutonomousOutcomeKind.INCONCLUSIVE,
-            design_id="design-natural",
-            candidate_id=None,
-            generation_attempts=0,
-            final_state="DRAFTED",
-        )
-
-    kwargs = dict(
-        campaign_id=campaign.id,
-        instruction="Closed-bar trend strategy",
-        mode=ResearchExecutionMode.AUTOMATIC,
-        interpreter=Interpreter(),
-        autonomous_request_factory=lambda _result: object(),
-        deps=object(),
-        idempotency_key="autonomous-request",
-        now_utc="2026-08-14T00:00:00Z",
-        run_design_pipeline_fn=run_pipeline,
-    )
-    first = run_autonomous_request_pipeline(conn, **kwargs)
-    resumed = run_autonomous_request_pipeline(conn, **kwargs)
-
-    assert first.request.stage is ResearchRequestStage.READY_FOR_AUTHORING
-    assert resumed.request.request_id == first.request.request_id
-    assert calls == ["Closed-bar trend strategy"]
-    assert len(pipeline_calls) == 2
-
-
-def test_autonomous_resume_refuses_changed_subject_and_uses_persisted_mode() -> None:
-    conn = db.connect(":memory:")
-    campaign = _campaign(conn)
-
-    class Interpreter:
-        def interpret(self, _instruction: str) -> InterpretationResult:
-            return _result()
-
-    kwargs = dict(
-        campaign_id=campaign.id,
-        instruction="Closed-bar trend strategy",
-        mode=ResearchExecutionMode.STAGED,
-        interpreter=Interpreter(),
-        autonomous_request_factory=lambda _result: object(),
-        deps=object(),
-        idempotency_key="bound-resume",
-        now_utc="2026-08-14T00:00:00Z",
-    )
-    first = run_autonomous_request_pipeline(conn, **kwargs)
-    assert first.pipeline is None
-    with pytest.raises(ResearchRequestConflictError, match="different intent or subject"):
-        run_autonomous_request_pipeline(
-            conn, **{**kwargs, "instruction": "Changed instruction"}
-        )
-    with pytest.raises(ResearchRequestConflictError, match="different intent or subject"):
-        run_autonomous_request_pipeline(
-            conn, **{**kwargs, "mode": ResearchExecutionMode.AUTOMATIC}
-        )

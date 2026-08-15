@@ -32,16 +32,23 @@ def test_api_only_preflight_does_not_require_frontend(monkeypatch) -> None:
     module = _module()
     monkeypatch.setattr(module.shutil, "which", lambda _name: None)
 
-    assert module._preflight(("api",), read_only=True) is None
+    assert module._preflight(("api",)) is None
 
 
-def test_api_preflight_refuses_implicit_provider_selection() -> None:
+def test_api_launch_is_provider_free(monkeypatch) -> None:
     module = _module()
+    launched = []
+    monkeypatch.setattr(
+        module.subprocess,
+        "Popen",
+        lambda argv, **kwargs: launched.append((argv, kwargs)),
+    )
 
-    error = module._preflight(("api",))
+    module._launch("api")
 
-    assert error is not None
-    assert "--research-composition" in error
+    argv, _kwargs = launched[0]
+    assert "--research-composition" not in argv
+    assert "--read-only" not in argv
 
 
 def test_failed_web_preflight_never_stops_a_healthy_process(monkeypatch) -> None:

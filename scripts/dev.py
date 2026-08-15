@@ -186,15 +186,8 @@ def _report(processes: list[Process]) -> None:
         )
 
 
-def _launch(
-    kind: str, *, research_composition: str | None, read_only: bool
-) -> subprocess.Popen[bytes]:
+def _launch(kind: str) -> subprocess.Popen[bytes]:
     if kind == "api":
-        research_args = (
-            ["--read-only"]
-            if read_only
-            else ["--research-composition", str(research_composition)]
-        )
         return subprocess.Popen(
             [
                 str(VENV_PYTHON),
@@ -204,7 +197,6 @@ def _launch(
                 "research.db",
                 "--registry",
                 "config/terminals.yaml",
-                *research_args,
             ],
             cwd=str(REPO_ROOT),
         )
@@ -214,15 +206,8 @@ def _launch(
     )
 
 
-def _preflight(
-    wanted: tuple[str, ...], *, research_composition: str | None = None, read_only: bool = False
-) -> str | None:
+def _preflight(wanted: tuple[str, ...]) -> str | None:
     """Return an actionable dependency failure before stopping a healthy service."""
-    if "api" in wanted and research_composition is None and not read_only:
-        return (
-            "natural-language research has no provider composition -- pass "
-            "--research-composition module:attribute, or explicitly use --read-only"
-        )
     if "web" not in wanted:
         return None
     if shutil.which("npm.cmd") is None:
@@ -362,16 +347,6 @@ def main(argv: list[str] | None = None) -> int:
         default="C:/MT5/Research-01/MQL5/Experts",
         help="with --bind-campaign: where the terminal stages Experts",
     )
-    research = parser.add_mutually_exclusive_group()
-    research.add_argument(
-        "--research-composition",
-        help="operator-owned ResearchPipelineComposition as module:attribute",
-    )
-    research.add_argument(
-        "--read-only",
-        action="store_true",
-        help="start the API without natural-language research POST support",
-    )
     args = parser.parse_args(argv)
 
     if args.bind_campaign:
@@ -390,11 +365,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.status:
         return 0
 
-    preflight_error = _preflight(
-        wanted,
-        research_composition=args.research_composition,
-        read_only=args.read_only,
-    )
+    preflight_error = _preflight(wanted)
     if preflight_error is not None:
         print(f"refusing to restart: {preflight_error}", file=sys.stderr)
         return 2
@@ -427,11 +398,7 @@ def main(argv: list[str] | None = None) -> int:
         children.append(
             (
                 kind,
-                _launch(
-                    kind,
-                    research_composition=args.research_composition,
-                    read_only=args.read_only,
-                ),
+                _launch(kind),
             )
         )
 

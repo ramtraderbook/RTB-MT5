@@ -15,7 +15,6 @@ from rtb.requests.errors import (
     ResearchTargetRejectedError,
 )
 from rtb.requests.models import (
-    InterpretationResult,
     ResearchExecutionMode,
     ResearchRequestRecord,
     ResearchRequestStage,
@@ -98,7 +97,6 @@ def _persist_research_request(
     idempotency_key: str,
     now_utc: str,
     target_mode: str = "research",
-    continue_automatic: bool = True,
 ) -> ResearchRequestRecord:
     """Persist exact instruction and interpreted artifacts, idempotently."""
 
@@ -176,48 +174,7 @@ def _persist_research_request(
             raise ResearchRequestConflictError(
                 "idempotency key is already bound to a different intent or subject"
             ) from None
-    if (
-        continue_automatic
-        and mode is ResearchExecutionMode.AUTOMATIC
-        and not ambiguities
-        and design is not None
-    ):
-        return advance_research_request(
-            repository,
-            request_id=record.request_id,
-            idempotency_key=f"automatic:{record.request_id}:ready-for-authoring",
-            now_utc=now_utc,
-        )
     return record
-
-
-def create_research_request(
-    repository: ResearchRequestRepository,
-    *,
-    campaign_id: int,
-    instruction: str,
-    mode: ResearchExecutionMode,
-    interpretation: InterpretationResult,
-    idempotency_key: str,
-    now_utc: str,
-    target_mode: str = "research",
-) -> ResearchRequestRecord:
-    """Compatibility adapter pending removal of the HTTP/provider orchestration surface."""
-    return _persist_research_request(
-        repository,
-        campaign_id=campaign_id,
-        instruction=instruction,
-        mode=mode,
-        request=interpretation.request,
-        assumptions=interpretation.assumptions,
-        ambiguities=interpretation.ambiguities,
-        design=interpretation.design,
-        provider_metadata=interpretation.provider_metadata,
-        idempotency_key=idempotency_key,
-        now_utc=now_utc,
-        target_mode=target_mode,
-        continue_automatic=True,
-    )
 
 
 def submit_research_request(
@@ -251,7 +208,6 @@ def submit_research_request(
         idempotency_key=idempotency_key,
         now_utc=now_utc,
         target_mode=target_mode,
-        continue_automatic=False,
     )
 
 
@@ -349,7 +305,6 @@ def advance_research_request(
 
 __all__ = [
     "advance_research_request",
-    "create_research_request",
     "get_research_request",
     "list_research_requests",
     "submit_research_request",

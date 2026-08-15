@@ -85,6 +85,10 @@ _FULL_RESEARCH_TOOL_NAMES = frozenset(
         "run_smoke",
         "run_semantic",
         "freeze_and_mint",
+        "submit_research_request",
+        "get_research_request",
+        "list_research_requests",
+        "advance_research_request",
     }
 )
 

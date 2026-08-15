@@ -5,9 +5,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Protocol
 
-from rtb.flow.models import StrategyDesign, StrategyRequest
+from rtb.flow.models import StrategyRequest
 
 
 class ResearchExecutionMode(StrEnum):
@@ -19,21 +18,6 @@ class ResearchRequestStage(StrEnum):
     CLARIFICATION_REQUIRED = "CLARIFICATION_REQUIRED"
     REQUEST_VALIDATED = "REQUEST_VALIDATED"
     READY_FOR_AUTHORING = "READY_FOR_AUTHORING"
-
-
-@dataclass(frozen=True, slots=True)
-class InterpretationResult:
-    request: StrategyRequest
-    assumptions: tuple[str, ...] = ()
-    ambiguities: tuple[str, ...] = ()
-    provider_metadata: Mapping[str, str] | None = None
-    design: StrategyDesign | None = None
-
-
-class ResearchRequestInterpreter(Protocol):
-    """Injected interpretation boundary; no provider or model is selected here."""
-
-    def interpret(self, instruction: str) -> InterpretationResult: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,10 +56,8 @@ class ResearchRequestAction:
 
 
 __all__ = [
-    "InterpretationResult",
     "ResearchExecutionMode",
     "ResearchRequestAction",
-    "ResearchRequestInterpreter",
     "ResearchRequestRecord",
     "ResearchRequestStage",
 ]

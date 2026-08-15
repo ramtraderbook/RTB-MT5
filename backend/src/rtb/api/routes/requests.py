@@ -1,44 +1,17 @@
-"""Resumable, provider-neutral natural-language research request API."""
+"""Read-only HTTP projections for MCP-authored research requests."""
 
 from __future__ import annotations
 
 import sqlite3
-from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, Field, StrictStr
 
-from rtb.api.deps import ApiSettings, get_conn, get_settings
-from rtb.orchestrator.autonomous import run_autonomous_request_pipeline
-from rtb.requests import (
-    ResearchExecutionMode,
-    ResearchRequestConflictError,
-    ResearchRequestRepository,
-    ResearchRequestValidationError,
-    advance_research_request,
-)
+from rtb.api.deps import get_conn
+from rtb.requests import ResearchRequestRepository, list_research_requests
 from rtb.storage.campaigns import CampaignRepository
 
 router = APIRouter()
-
-
-class ResearchRequestCreate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    instruction: StrictStr = Field(min_length=1)
-    execution_mode: ResearchExecutionMode
-    idempotency_key: StrictStr = Field(min_length=1, max_length=200)
-
-
-class ResearchRequestAdvance(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    idempotency_key: StrictStr = Field(min_length=1, max_length=200)
-
-
-def _now() -> str:
-    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
 def _projection(repository: ResearchRequestRepository, request_id: str) -> dict[str, Any]:
@@ -77,45 +50,20 @@ def _projection(repository: ResearchRequestRepository, request_id: str) -> dict[
     }
 
 
-@router.post("/campaigns/{campaign_id}/research-requests", status_code=202)
-def create_request(
+@router.get("/campaigns/{campaign_id}/research-requests")
+def list_requests(
     campaign_id: str,
-    body: ResearchRequestCreate,
     conn: sqlite3.Connection = Depends(get_conn),
-    settings: ApiSettings = Depends(get_settings),
-) -> dict[str, Any]:
+) -> list[dict[str, Any]]:
     try:
         campaign = CampaignRepository(conn).get(campaign_id)
     except KeyError as error:
         raise HTTPException(status_code=404, detail="campaign not found") from error
     repository = ResearchRequestRepository(conn)
-    try:
-        try:
-            composition = settings.require_research_composition()
-        except ValueError as error:
-            raise HTTPException(status_code=503, detail=str(error)) from error
-        outcome = run_autonomous_request_pipeline(
-            conn,
-            campaign_id=campaign.id,
-            instruction=body.instruction,
-            mode=body.execution_mode,
-            interpreter=composition.interpreter,
-            autonomous_request_factory=composition.request_factory,
-            deps=composition.deps,
-            idempotency_key=body.idempotency_key,
-            now_utc=_now(),
-            run_design_pipeline_fn=composition.design_runner,
-        )
-        record = outcome.request
-        if outcome.pipeline is not None:
-            record = repository.bind_design_attribution(
-                record.request_id, outcome.pipeline.design_id
-            )
-    except ResearchRequestConflictError as error:
-        raise HTTPException(status_code=409, detail=str(error)) from error
-    except ResearchRequestValidationError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
-    return _projection(repository, record.request_id)
+    return [
+        _projection(repository, record.request_id)
+        for record in list_research_requests(repository, campaign_id=campaign.id)
+    ]
 
 
 @router.get("/research-requests/{request_id}")
@@ -128,29 +76,6 @@ def get_request(
         return _projection(repository, request_id)
     except KeyError as error:
         raise HTTPException(status_code=404, detail="research request not found") from error
-
-
-@router.post("/research-requests/{request_id}/advance", status_code=202)
-def advance_request(
-    request_id: str,
-    body: ResearchRequestAdvance,
-    conn: sqlite3.Connection = Depends(get_conn),
-) -> dict[str, Any]:
-    repository = ResearchRequestRepository(conn)
-    try:
-        record = advance_research_request(
-            repository,
-            request_id=request_id,
-            idempotency_key=body.idempotency_key,
-            now_utc=_now(),
-        )
-    except KeyError as error:
-        raise HTTPException(status_code=404, detail="research request not found") from error
-    except ResearchRequestConflictError as error:
-        raise HTTPException(status_code=409, detail=str(error)) from error
-    except ResearchRequestValidationError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
-    return _projection(repository, record.request_id)
 
 
 __all__ = ["router"]

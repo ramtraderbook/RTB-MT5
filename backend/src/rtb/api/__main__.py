@@ -78,7 +78,6 @@ one."""
 from __future__ import annotations
 
 import argparse
-import importlib
 import logging
 import socket
 import sqlite3
@@ -87,7 +86,7 @@ from pathlib import Path
 import uvicorn
 
 from rtb.api.app import create_app
-from rtb.api.deps import ApiSettings, ApiSettingsPathError, ResearchPipelineComposition
+from rtb.api.deps import ApiSettings, ApiSettingsPathError
 from rtb.operator_jobs.recovery import recover_legacy_jobs
 from rtb.storage.db import connect as db_connect
 from rtb.storage.errors import OperatorJobRecoveryError, SchemaDowngradeError, StorageError
@@ -255,22 +254,6 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "Serving is read-only; the directory is never created here."
         ),
     )
-    research = parser.add_mutually_exclusive_group()
-    research.add_argument(
-        "--research-composition",
-        help=(
-            "Operator-owned provider composition as module:attribute. The target must "
-            "be a ResearchPipelineComposition or a zero-argument callable returning one."
-        ),
-    )
-    research.add_argument(
-        "--read-only",
-        action="store_true",
-        help=(
-            "Serve projections/audits without natural-language research. Research POSTs "
-            "fail explicitly with 503; this never selects a provider or model."
-        ),
-    )
     maintenance = parser.add_mutually_exclusive_group()
     maintenance.add_argument(
         "--init-db",
@@ -295,28 +278,6 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "--registry is required (omit it only for --init-db or --recover-operator-jobs)"
         )
     return args
-
-
-def _load_research_composition(reference: str) -> ResearchPipelineComposition:
-    """Load one explicit operator-owned composition without choosing a provider."""
-
-    module_name, separator, attribute_name = reference.partition(":")
-    if not separator or not module_name or not attribute_name:
-        raise ValueError("--research-composition must use module:attribute syntax")
-    try:
-        target = getattr(importlib.import_module(module_name), attribute_name)
-    except (ImportError, AttributeError) as exc:
-        raise ValueError(
-            f"could not load research composition {reference!r}: {exc}"
-        ) from exc
-    composition = target if isinstance(target, ResearchPipelineComposition) else target()
-    if not isinstance(composition, ResearchPipelineComposition):
-        raise ValueError(
-            f"research composition {reference!r} did not produce "
-            "ResearchPipelineComposition"
-        )
-    composition.validate()
-    return composition
 
 
 def _init_db(db_path: str) -> None:
@@ -378,8 +339,7 @@ def _init_db(db_path: str) -> None:
     print(
         f"python -m rtb.api: database at '{path}' is initialized at schema version "
         f"{version}. Start the server with: python -m rtb.api --db '{path}' "
-        "--registry <path to terminals.yaml> --research-composition "
-        "<operator_module:composition> (or add --read-only explicitly)"
+        "--registry <path to terminals.yaml>"
     )
 
 
@@ -452,18 +412,9 @@ def main(argv: list[str] | None = None) -> None:
             raise SystemExit(f"python -m rtb.api: {exc}") from exc
         print(f"Recovered {len(recovered)} legacy operator job(s) as lost.")
         return
-    try:
-        research_composition = (
-            None
-            if args.research_composition is None
-            else _load_research_composition(args.research_composition)
-        )
-    except (TypeError, ValueError) as exc:
-        raise SystemExit(f"python -m rtb.api: {exc}") from exc
     settings = ApiSettings(
         db_path=args.db,
         registry_path=args.registry,
-        research_composition=research_composition,
         **({} if args.reports_root is None else {"reports_root": args.reports_root}),
     )
     # C1: fail closed on a mistyped/absent path BEFORE `create_app()` and
@@ -478,11 +429,6 @@ def main(argv: list[str] | None = None) -> None:
         settings.validate_paths()
     except ApiSettingsPathError as exc:
         raise SystemExit(f"python -m rtb.api: {exc}") from exc
-    if not args.read_only:
-        try:
-            settings.require_research_composition()
-        except ValueError as exc:
-            raise SystemExit(f"python -m rtb.api: {exc}") from exc
     # BEFORE `create_app()`, so a port collision costs nothing: building
     # the app opens the database and resolves the presentation assets,
     # and none of that is worth doing for a process that cannot listen.

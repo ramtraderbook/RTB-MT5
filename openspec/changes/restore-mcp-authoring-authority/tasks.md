@@ -43,9 +43,19 @@ Chain strategy: feature-branch-chain
 
 ## Phase 2: Provider-Free API and Orchestration
 
-- [ ] 2.1 RED: update API/launcher tests for provider-free startup, campaign-scoped list/detail including nullable legacy lineage, absent HTTP mutations, and no hidden LLM invocation.
-- [ ] 2.2 GREEN: remove `ResearchPipelineComposition`, `--research-composition`, loaders, and POST handlers from `api/{deps,__main__,routes/requests}.py` and `scripts/dev.py`; retain only projection GETs.
-- [ ] 2.3 GREEN: remove instruction/provider sequencing from `orchestrator/autonomous.py`; make request/recipe/missing-prerequisite guidance name external MCP continuation; run Unit 2 command and startup harness.
+- [x] 2.1 RED: update API/launcher tests for provider-free startup, campaign-scoped list/detail including nullable legacy lineage, absent HTTP mutations, and no hidden LLM invocation.
+- [x] 2.2 GREEN: remove `ResearchPipelineComposition`, `--research-composition`, loaders, and POST handlers from `api/{deps,__main__,routes/requests}.py` and `scripts/dev.py`; retain only projection GETs.
+- [x] 2.3 GREEN: remove instruction/provider sequencing from `orchestrator/autonomous.py`; make request/recipe/missing-prerequisite guidance name external MCP continuation; run Unit 2 command and startup harness.
+
+### Work Unit Evidence — Unit 2
+
+| Evidence | Result |
+|---|---|
+| Focused tests | `pytest -q test_api_research_requests.py test_api_read.py test_dev_script.py test_orchestrator_autonomous.py test_research_requests.py` — 71 passed, 1 upstream Starlette warning |
+| Runtime harness | Real FastAPI `TestClient` GET list/detail and mutation refusal plus `api.main()` with mocked server boundary; `python -m rtb.api --help` exposes provider-free startup and no provider flags |
+| Relevant regression | API, MCP, orchestrator, permissions, production-path, request, and dev-script selection — 866 passed, 4 gated tests deselected, 1 upstream Starlette warning |
+| Lint/diff | Scoped Ruff clean; `git diff --check` clean |
+| Rollback boundary | Revert API projection/startup, autonomous compatibility removal, request interpreter compatibility types, dev script, and their tests; MCP Unit 1, schema-36 rows, existing sanctioned API mutations, and capabilities remain unchanged |
 
 ## Phase 3: Monitoring UI, E2E, and Documentation
 

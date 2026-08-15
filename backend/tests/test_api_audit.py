@@ -1355,7 +1355,6 @@ class TestEntrypointRefusesMissingPaths:
                 str(registry_path),
                 "--port",
                 "8123",
-                "--read-only",
             ]
         )
 
@@ -1475,7 +1474,6 @@ class TestEntrypointRefusesAnOccupiedPort:
                     "--db", str(db_path),
                     "--registry", str(registry_path),
                     "--port", str(occupied),
-                    "--read-only",
                 ]
             )
         message = str(excinfo.value)
@@ -1518,7 +1516,6 @@ class TestEntrypointRefusesAnOccupiedPort:
                 "--db", str(db_path),
                 "--registry", str(registry_path),
                 "--port", str(free_port),
-                "--read-only",
             ]
         )
         assert served["port"] == free_port
@@ -1595,7 +1592,6 @@ class TestEntrypointInitDb:
                 "--db", str(new_db),
                 "--registry", str(registry_path),
                 "--port", str(free_port),
-                "--read-only",
             ]
         )
 

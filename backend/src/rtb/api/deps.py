@@ -137,31 +137,6 @@ _REPO_ROOT = Path(__file__).resolve().parents[4]
 
 
 @dataclass(frozen=True, slots=True)
-class ResearchPipelineComposition:
-    """Provider-owned adapters injected as one complete production unit.
-
-    The API never selects a provider or model.  An operator composition module
-    supplies the interpreter and the already-constructed deterministic pipeline
-    dependencies together, preventing partially configured production paths.
-    """
-
-    interpreter: object
-    request_factory: Callable[[object], object]
-    deps: object
-    design_runner: Callable[..., object] | None = None
-
-    def validate(self) -> None:
-        if not callable(getattr(self.interpreter, "interpret", None)):
-            raise ValueError("research interpreter must expose callable interpret()")
-        if not callable(self.request_factory):
-            raise ValueError("research request_factory must be callable")
-        if self.deps is None:
-            raise ValueError("research pipeline deps must be configured")
-        if self.design_runner is not None and not callable(self.design_runner):
-            raise ValueError("research design_runner must be callable when supplied")
-
-
-@dataclass(frozen=True, slots=True)
 class ApiSettings:
     """Process-wide configuration stored on `app.state` by
     `create_app()`. `mt5_api_factory` defaults to a lazy import of the
@@ -211,20 +186,6 @@ class ApiSettings:
         default_factory=lambda: _REPO_ROOT / "backend" / "var" / "generation"
     )
     pipeline_profile_root: str | Path = field(default_factory=lambda: _REPO_ROOT)
-    research_composition: ResearchPipelineComposition | None = None
-
-    def require_research_composition(self) -> ResearchPipelineComposition:
-        """Return a complete provider-neutral composition or fail explicitly."""
-
-        composition = self.research_composition
-        if composition is None:
-            raise ValueError(
-                "natural-language research is not configured; supply an operator-owned "
-                "ResearchPipelineComposition (the API never selects a provider or model)"
-            )
-        composition.validate()
-        return composition
-
     def validate_paths(self) -> None:
         """Fail closed at STARTUP when `db_path` or `registry_path` is
         not something this server can actually be backed by (bugfix,

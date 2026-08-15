@@ -216,7 +216,11 @@ def authoring_guidance(
                 status_code=409,
                 detail="research request is attributed to a different campaign",
             )
-    brief = None
+    brief = (
+        "Use an external terminal/TUI agent connected to the campaign's research MCP. "
+        "Complete the binding and readiness checklist before supplying typed request and "
+        "design artifacts to submit_research_request; this API creates nothing."
+    )
     if recipe:
         symbol = spec.get("symbol")
         timeframe = spec.get("timeframe", spec.get("period"))
@@ -227,15 +231,20 @@ def authoring_guidance(
             )
         brief = (
             f"Campaign {campaign.campaign_id}; symbol {symbol}; timeframe {timeframe}. "
-            f"Explore {_RECIPES[recipe]}. Call check_prior_attempts before register_attempt; "
-            "keep authorship, semantic verification, compile, smoke, and mint in MCP."
+            f"Explore {_RECIPES[recipe]}. In the external terminal/TUI agent, supply "
+            "the exact instruction plus typed request/design artifacts to "
+            "submit_research_request, then follow its MCP next_action. Call "
+            "check_prior_attempts before register_attempt; keep authorship, semantic "
+            "verification, compile, smoke, and mint in research MCP."
         )
     elif research_request is not None:
         brief = (
             f"Campaign {campaign.campaign_id}; request {research_request.request_id}; "
-            f"stage {research_request.stage.value}. Review persisted assumptions and "
-            "ambiguities before check_prior_attempts and register_strategy_design; keep "
-            "deterministic validation, authorship, compile, smoke, and mint in MCP."
+            f"stage {research_request.stage.value}. The external terminal/TUI agent owns "
+            "continuation: review persisted assumptions and ambiguities, call "
+            "advance_research_request with the exact validated design when admitted, then "
+            "follow its MCP next_action toward check_prior_attempts and "
+            "register_strategy_design. The server never starts the next stage itself."
         )
     request_ready = (
         research_request is not None
@@ -263,6 +272,8 @@ def authoring_guidance(
         "brief": brief,
         "creates_candidate": False,
         "authors_mql5": False,
+        "authoring_surface": "research MCP",
+        "server_continues_automatically": False,
         "binding_error": binding_error,
         "request_id": research_request.request_id if research_request else None,
         "request_stage": research_request.stage.value if research_request else None,
