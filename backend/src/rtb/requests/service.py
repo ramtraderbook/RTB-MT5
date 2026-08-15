@@ -137,7 +137,7 @@ def _persist_research_request(
         existing = repository.find_action(idempotency_key)
         if existing is not None:
             if existing.action == "CREATE" and existing.intent_sha256 == intent_sha256:
-                return repository.get(existing.request_id)
+                return repository.record_for_action(idempotency_key)
             raise ResearchRequestConflictError(
                 "idempotency key is already bound to a different intent or subject"
             )
@@ -170,7 +170,7 @@ def _persist_research_request(
                 and raced.action == "CREATE"
                 and raced.intent_sha256 == intent_sha256
             ):
-                return repository.get(raced.request_id)
+                return repository.record_for_action(idempotency_key)
             raise ResearchRequestConflictError(
                 "idempotency key is already bound to a different intent or subject"
             ) from None
@@ -279,7 +279,7 @@ def advance_research_request(
                 and existing.request_id == request_id
                 and existing.intent_sha256 == intent_sha256
             ):
-                return record
+                return repository.record_for_action(idempotency_key)
             raise ResearchRequestConflictError(
                 "idempotency key is already bound to a different intent or subject"
             )

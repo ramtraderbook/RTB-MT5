@@ -6,7 +6,7 @@ import json
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import NamedTuple
+from typing import NamedTuple, cast
 
 from mcp import types
 from pydantic import ValidationError
@@ -78,7 +78,10 @@ def _string_tuple(value: object, *, name: str) -> tuple[str, ...]:
 
 
 def _record_payload(
-    repository: ResearchRequestRepository, record: ResearchRequestRecord
+    repository: ResearchRequestRepository,
+    record: ResearchRequestRecord,
+    *,
+    checkpoints: tuple[ResearchRequestStage, ...] | None = None,
 ) -> dict[str, object]:
     return {
         "request_id": record.request_id,
@@ -93,7 +96,12 @@ def _record_payload(
         "mode": record.mode.value,
         "stage": record.stage.value,
         "design_id": record.design_id,
-        "checkpoints": [stage.value for stage in repository.checkpoints(record.request_id)],
+        "checkpoints": [
+            stage.value
+            for stage in (
+                repository.checkpoints(record.request_id) if checkpoints is None else checkpoints
+            )
+        ],
         "created_at_utc": record.created_at_utc,
         "updated_at_utc": record.updated_at_utc,
     }
@@ -131,10 +139,21 @@ def _next_action(record: ResearchRequestRecord) -> dict[str, object]:
 
 
 def _success(
-    repository: ResearchRequestRepository, record: ResearchRequestRecord
+    repository: ResearchRequestRepository,
+    record: ResearchRequestRecord,
+    *,
+    idempotency_key: str | None = None,
 ) -> list[types.TextContent]:
+    checkpoints = (
+        None
+        if idempotency_key is None
+        else repository.checkpoints_for_action(idempotency_key)
+    )
     return _text_result(
-        {"request": _record_payload(repository, record), "next_action": _next_action(record)}
+        {
+            "request": _record_payload(repository, record, checkpoints=checkpoints),
+            "next_action": _next_action(record),
+        }
     )
 
 
@@ -194,7 +213,11 @@ def _submit_handler(ctx: ResearchRequestContext) -> _Handler:
             idempotency_key=arguments["idempotency_key"],
             now_utc=ctx.now_fn(),
         )
-        return _success(ResearchRequestRepository(ctx.conn), record)
+        return _success(
+            ResearchRequestRepository(ctx.conn),
+            record,
+            idempotency_key=cast(str, arguments["idempotency_key"]),
+        )
 
     return _guarded(handler)
 
@@ -249,7 +272,11 @@ def _advance_handler(ctx: ResearchRequestContext) -> _Handler:
             idempotency_key=arguments["idempotency_key"],
             now_utc=ctx.now_fn(),
         )
-        return _success(repository, record)
+        return _success(
+            repository,
+            record,
+            idempotency_key=cast(str, arguments["idempotency_key"]),
+        )
 
     return _guarded(handler)
 

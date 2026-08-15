@@ -182,6 +182,51 @@ def test_submit_get_list_and_advance_are_deterministic_and_agent_driven() -> Non
     assert staged["next_action"]["continue_immediately"] is False
 
 
+def test_submit_replay_returns_the_exact_original_response_after_later_mutations() -> None:
+    conn = db.connect(":memory:")
+    campaign = _campaign(conn)
+    tools = _tools(conn, campaign)
+
+    submitted = _submit(tools, campaign, mode="AUTOMATIC")
+    request_id = submitted["request"]["request_id"]
+    _payload(
+        tools["advance_research_request"](
+            None,
+            {
+                "campaign_id": campaign.id,
+                "request_id": request_id,
+                "design": _design().model_dump(mode="json"),
+                "idempotency_key": "advance-after-submit",
+            },
+        )
+    )
+    ResearchRequestRepository(conn).bind_design_attribution(request_id, "design-later")
+
+    replayed = _submit(tools, campaign, mode="AUTOMATIC")
+
+    assert replayed == submitted
+
+
+def test_advance_replay_returns_the_exact_original_response_after_attribution() -> None:
+    conn = db.connect(":memory:")
+    campaign = _campaign(conn)
+    tools = _tools(conn, campaign)
+    submitted = _submit(tools, campaign, mode="AUTOMATIC")
+    request_id = submitted["request"]["request_id"]
+    arguments = {
+        "campaign_id": campaign.id,
+        "request_id": request_id,
+        "design": _design().model_dump(mode="json"),
+        "idempotency_key": "advance-exact-replay",
+    }
+    advanced = _payload(tools["advance_research_request"](None, arguments))
+    ResearchRequestRepository(conn).bind_design_attribution(request_id, "design-later")
+
+    replayed = _payload(tools["advance_research_request"](None, arguments))
+
+    assert replayed == advanced
+
+
 def test_request_tools_refuse_cross_campaign_disclosure_and_key_conflict() -> None:
     conn = db.connect(":memory:")
     campaign = _campaign(conn)

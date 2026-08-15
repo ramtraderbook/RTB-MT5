@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from dataclasses import replace
 from uuid import uuid4
 
 from rtb.requests.models import (
@@ -97,6 +98,41 @@ class ResearchRequestRepository:
         action = self.find_action(str(row[0]))
         assert action is not None
         return action
+
+    def record_for_action(self, idempotency_key: str) -> ResearchRequestRecord:
+        """Rebuild the immutable request projection committed by one action.
+
+        ``research_requests`` is the current projection, while actions and
+        checkpoints are append-only.  Replays must therefore take their stage
+        and timestamp from the action rather than leak later progression or
+        strategy-design attribution.
+        """
+        action = self.find_action(idempotency_key)
+        if action is None:
+            raise KeyError(idempotency_key)
+        return replace(
+            self.get(action.request_id),
+            stage=action.outcome_stage,
+            design_id=None,
+            updated_at_utc=action.created_at_utc,
+        )
+
+    def checkpoints_for_action(
+        self, idempotency_key: str
+    ) -> tuple[ResearchRequestStage, ...]:
+        """Return only checkpoints visible when the named action committed."""
+        rows = self.conn.execute(
+            "SELECT c.stage FROM research_request_checkpoints c "
+            "JOIN research_request_actions a ON a.idempotency_key=? "
+            "WHERE c.request_id=a.request_id AND c.ordinal <= ("
+            "SELECT COUNT(*) FROM research_request_actions prior "
+            "WHERE prior.request_id=a.request_id AND prior.id<=a.id"
+            ") ORDER BY c.ordinal",
+            (idempotency_key,),
+        ).fetchall()
+        if not rows:
+            raise KeyError(idempotency_key)
+        return tuple(ResearchRequestStage(str(row[0])) for row in rows)
 
     def insert_request(
         self,
