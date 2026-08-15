@@ -59,6 +59,16 @@ Chain strategy: feature-branch-chain
 
 ## Phase 3: Monitoring UI, E2E, and Documentation
 
-- [ ] 3.1 RED: update `researchRequests.test.ts` and `ResearchRequestsPage.test.tsx` for closed lifecycle parsing, nullable attribution, no mutations, MCP guidance, refusal, causal refresh failure, wrong-candidate dossier, truthful export, ambiguity, and lineage.
-- [ ] 3.2 GREEN: make `api/researchRequests.ts` and `pages/ResearchRequestsPage.tsx` projection-only; preserve truthful async states and accessibility.
-- [ ] 3.3 REFACTOR: update Playwright fake-API coverage plus `README.md`, `CLAUDE.md`, `docs/{ARCHITECTURE,GUIA_DE_USO,ROADMAP}.md`; remove provider/browser-authoring claims, run Unit 3 harness, full backend/frontend regressions, Ruff, Pyright, build, and no-trade scan.
+- [x] 3.1 RED: update `researchRequests.test.ts` and `ResearchRequestsPage.test.tsx` for closed lifecycle parsing, nullable attribution, no mutations, MCP guidance, refusal, causal refresh failure, wrong-candidate dossier, truthful export, ambiguity, and lineage.
+- [x] 3.2 GREEN: make `api/researchRequests.ts` and `pages/ResearchRequestsPage.tsx` projection-only; preserve truthful async states and accessibility.
+- [x] 3.3 REFACTOR: update Playwright fake-API coverage plus `README.md`, `CLAUDE.md`, `docs/{ARCHITECTURE,GUIA_DE_USO,ROADMAP}.md`; remove provider/browser-authoring claims, run Unit 3 harness, full backend/frontend regressions, Ruff, Pyright, build, and no-trade scan.
+
+### Work Unit Evidence — Unit 3
+
+| Evidence | Result |
+|---|---|
+| RED / focused tests | New projection-only client/page tests failed 7/12 before implementation, then `npm test -- researchRequests ResearchRequestsPage` passed 12/12 |
+| Runtime harness | Playwright fake API served only GET projections; one MCP-created request changed from `REQUEST_VALIDATED` to `READY_FOR_AUTHORING`; 2/2 E2E tests and axe passed with zero browser mutations |
+| Full regression | Backend 5715 passed, 9 gated deselected; frontend 384 passed across 38 files |
+| Static/build/audit | Ruff, scoped Pyright, Oxlint, TypeScript/Vite build, `npm audit --audit-level=high`, provider/browser-authoring scans, and `git diff --check` passed |
+| Rollback boundary | Revert frontend request client/page/navigation/style/tests, E2E fixture, public documentation, and OpenSpec context only; Units 1-2 backend/domain behavior and schema-36 data remain valid |

@@ -195,11 +195,10 @@ any of the five below.
 #    `malformed`, and `unsupported` are truthful outcomes, not retry signals;
 #    the UI keeps the aggregate drawdown ladder visible and never synthesizes
 #    paths or interpolates a cone.
-./.venv/Scripts/python.exe -m rtb.api --db research.db --registry config/terminals.yaml \
-  --research-composition your_package.rtb:composition
+./.venv/Scripts/python.exe -m rtb.api --db research.db --registry config/terminals.yaml
 
-# 2. MCP stdio server -- the RTB-Flow authoring/verification surface a
-#    research-mode client (Claude Code) drives. --terminal-id/--db/--registry
+# 2. MCP stdio server -- the RTB-Flow authoring/verification surface any
+#    compatible terminal/TUI LLM client drives. --terminal-id/--db/--registry
 #    are required for BOTH modes. The other seven below are
 #    `_RESEARCH_REQUIRED_FLAGS`: REQUIRED for a `research` terminal and
 #    REFUSED for `audit_readonly`.
@@ -404,14 +403,14 @@ DISJOINT from the bound campaign's out-of-sample period.
 | `registry` | Loads `config/terminals.yaml` into typed terminal entries. |
 | `permissions` | The `Capability` enum and `build_toolset()` — the single factory deciding what a terminal's `mode` may do. |
 | `tester` | Strategy Tester runner: compile, backtest, report parsing, process/launch guard, tick-data snapshots. `performance.py` adapts a parsed report into the operator metric table. |
-| `storage` | The SQLite store — schema + migrations 001-032, attestation ledger, rowid audit, opening backfill, immutable Monte Carlo visualization artifacts, and repositories. `attempt_memory.py` is the strategy attempt memory: read-only and coverage-only, with a source-text scan over its executable code as the guard — one guard, not a structural guarantee, as its own docstring is careful to say. |
+| `storage` | The SQLite store — schema + migrations 001-036, attestation ledger, rowid audit, opening backfill, immutable research evidence, Monte Carlo visualization artifacts, request checkpoints, and repositories. `attempt_memory.py` is the strategy attempt memory: read-only and coverage-only, with a source-text scan over its executable code as the guard — one guard, not a structural guarantee, as its own docstring is careful to say. |
 | `analytics` | Deterministic deal analytics, baselines, and position pairing. `performance.py` is the operator metric table (`PerformanceSummary`); it takes primitives, never models, so it never imports `rtb.tester`. `sharpe.py` adds the Sharpe family and the multiple-testing correction — the one place a search COUNT changes a number. |
 | `campaign` | State machine, campaign limits/usage, approval-gate freezing, manifests, and EVERY gate module — the three robustness gates AND `optimization_gate.py`. A gate lives here, never in the engine package it scores. |
 | `robustness` | The Monte Carlo engine and its shared config/input models. |
 | `walkforward` | Walk-forward engine. |
 | `sensitivity` | Parameter-sensitivity engine. |
 | `optimization` | In-sample candidate optimization — grid, objective, runner (Phase 9b). The `OPTIMIZED` gate itself is in `campaign`. |
-| `orchestrator` | System-A candidate driver + CLI, and the provider-neutral `run_autonomous_design_pipeline()` service above it. The autonomous service has no CLI; its generation/verification dependencies are caller-injected. |
+| `orchestrator` | System-A candidate driver + CLI, and `run_autonomous_design_pipeline()` for an already-typed design. The programmatic service has no CLI or LLM interpretation; its deterministic generation/verification dependencies are caller-injected. |
 | `flow` | RTB-Flow: `IDEA -> GENERATED` — contract, validator, static checks, semantic verification, minting. |
 | `mcp` | The MCP server, its stdio launcher, and the authoring/verification tool surfaces. |
 | `audit` | System B's on-demand audit (Phase 7) — PASS/FAIL/BLOCKED against the frozen envelope. |
@@ -463,9 +462,9 @@ excluded by default via `addopts = "-m 'not mt5live and not real_terminal'"`.
 Prefer the pinned interpreter explicitly:
 `./.venv/Scripts/python.exe -m pytest -q`.
 
-Release evidence for this revision (2026-08-14): 5,633 default backend tests
+Release evidence for this revision (2026-08-14): 5,715 default backend tests
 passed with 9 real-terminal tests deselected; the structural selection passed
-183 tests; frontend passed 368 tests across 36 files. Ruff, Oxlint, TypeScript,
+183 tests; frontend passed 384 tests across 38 files. Ruff, Oxlint, TypeScript,
 and Vite were green. A separate explicitly opted-in run against the installed
 Darwinex demo environment passed all 9 real-terminal tests in 320.10 seconds.
 These are measured revision evidence, not thresholds.
@@ -517,20 +516,24 @@ smoke pipeline front). Phase 9's live-E2E path is no longer merely coded:
 the whole `-m "mt5live or real_terminal"` selection now RUNS against real
 terminals — see "The gated E2E backlog is closed" below.
 
-**P3 product and observability — DONE.** The provider-neutral autonomous
-service now composes design registration, bounded generation, authoritative
+**P3 product and observability — DONE.** The typed-design programmatic service
+composes design registration, bounded generation, authoritative
 minting, and the existing candidate driver with persisted-state resume and an
 atomic handoff claim. Report sidecars, snapshots, `GET /reports`, and the index
 carry validated search cost without recomputing attempt breadth. The React UI
 ships complete candidate dossiers and a persisted Monte Carlo fan chart. The
-database is at schema 32 (migrations 031-032 add durable jobs, persisted Win32
+database is at schema 36 (migrations 031-032 add durable jobs, persisted Win32
 ownership, and conflict-tolerant terminal/campaign/candidate exclusivity;
 rollback restores a verified backup and never down-migrates in place). The
 React shell is now the unified interactive operator path and never authors.
-In the human-operated flow, MCP performs the real authoring, verification, and
-minting work. The provider-neutral `run_autonomous_design_pipeline()` is the
-separate programmatic surface: its provider/generation dependencies are
-caller-injected and it deliberately has no CLI. Only the generic MCP
+It monitors MCP-authored request checkpoints and lineage through GET projections.
+In the human-operated flow, a compatible terminal/TUI LLM performs request
+submission, authoring, verification, and minting through MCP. `AUTOMATIC` and
+`STAGED` describe whether that external agent continues or pauses after a
+durable checkpoint; the server does not sequence the calls. The separate
+`run_autonomous_design_pipeline()` surface begins from an already-typed design,
+has no LLM interpretation or CLI, and receives deterministic generation
+dependencies from its caller. Only the generic MCP
 `compile`/`backtest`/`optimize` tools are declaration-only; the specific
 authoring verification tools execute real gated work.
 See the measured release baseline below; rerun the suites instead of treating
@@ -632,10 +635,11 @@ The happy path is one surface with one deliberate MCP handoff:
 1. React creates a campaign from `GET /campaigns/creation-schema`, previews the
    write-once pin, and reports binding activation truthfully.
 2. The operator reopens the MCP session; open stdio sessions never change
-   campaign in place. In this interactive human flow, MCP performs
-   prior-attempt checks, real authoring, compile/static/smoke/semantic
-   verification, and minting. The separate autonomous library service remains
-   programmatic, dependency-injected, and has no CLI.
+   campaign in place. Any compatible terminal/TUI LLM can submit typed requests,
+   inspect or advance their checkpoints, perform prior-attempt checks, author,
+   compile, verify, and mint through MCP. `AUTOMATIC` continuation is agent
+   behavior; `STAGED` pauses the agent after each durable checkpoint. React
+   monitors these persisted projections but cannot create or advance them.
 3. React reads candidate readiness and process inventory, then creates a
    durable drive only after the required OOS confirmation. It never kills MT5.
 4. An approved package can be exported by a closed `rtb.approved` job; the UI

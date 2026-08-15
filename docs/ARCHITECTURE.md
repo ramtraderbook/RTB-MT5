@@ -31,19 +31,19 @@ verification by diagnostic-log replay, the `strategy_designs` table
 (migration 015) + a sanctioned minting writer, and a research-mode MCP
 tool surface (`rtb.mcp.authoring`/`rtb.mcp.verification`) an operator
 drives to author MQL5, verify it, and `freeze_and_mint` it into a
-`GENERATED` candidate. Codegen is **Model A** — Claude Code (a research-
-mode MCP client) drives the tools; this codebase is the server side, and
-the real MetaEditor/backtest steps are gated. So a design can now go
+`GENERATED` candidate. Codegen is **Model A**: any compatible terminal/TUI
+LLM client drives the MCP tools; this codebase validates and executes the server-side steps, and the real
+MetaEditor/backtest operations remain gated. So a design can now go
 from `IDEA` all the way to an honest terminal classification.
 
-The P3 autonomous layer closes the former manual handoff. The
-provider-neutral `run_autonomous_design_pipeline()` service registers one
-design, runs the bounded generation loop, verifies and mints through the
+The P3 typed-design runner closes the deterministic handoff after authoring.
+`run_autonomous_design_pipeline()` starts from a caller-supplied, validated
+`StrategyDesign`, runs bounded generation, verifies and mints through the
 authoritative writer, then hands the resulting candidate to the same driver
 above. It re-reads persisted design/candidate state on resume and uses an
 atomic, design-scoped handoff claim so concurrent invocations create at most
-one candidate and one active dispatch. Provider/model selection and generation
-effects are injected; there is deliberately no autonomous CLI choosing them.
+one candidate and one active dispatch. It does not interpret natural language,
+select a provider/model, or expose an autonomous CLI.
 The public candidate CLI remains a separate one-candidate composition root.
 
 #### Two composition properties of the research-mode MCP launcher
@@ -182,11 +182,14 @@ guided campaign -> next-start MCP binding -> MCP author/verify/mint
 The backend remains authoritative for campaign validation and returns the
 creation schema used by React. Binding changes only
 `config/active-research.json`; an open MCP stdio session cannot change and the
-operator must reopen it. React never authors. In this interactive human/operator
-flow, MCP performs real authoring, compile, static/smoke/semantic verification,
-and minting. The separate provider-neutral `run_autonomous_design_pipeline()`
-service is a programmatic surface with caller-injected provider/generation
-dependencies and no CLI. Only the generic MCP tools named
+operator must reopen it. React never authors. It only reads persisted request
+checkpoints, ambiguities, evidence, and lineage. In this interactive flow, any
+compatible terminal/TUI LLM submits and advances typed requests, then performs
+authoring, compile, static/smoke/semantic verification, and minting through MCP.
+`AUTOMATIC` means that external agent continues until a durable stop; `STAGED`
+means it pauses after each committed checkpoint. The server never sequences
+those calls. `run_autonomous_design_pipeline()` begins from an already-typed
+design and is not an LLM authoring surface. Only the generic MCP tools named
 `compile`/`backtest`/`optimize` are declaration-only; the specific authoring
 verification tools execute real gated work. React reads their evidence but does
 not reimplement them.

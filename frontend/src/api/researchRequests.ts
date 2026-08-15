@@ -4,12 +4,6 @@ export type ExecutionMode = "AUTOMATIC" | "STAGED";
 export type ResearchStage = "CLARIFICATION_REQUIRED" | "REQUEST_VALIDATED" | "READY_FOR_AUTHORING";
 export type ResearchOutcome = "CLARIFICATION_REQUIRED" | "CHECKPOINT_COMMITTED";
 
-export interface ResearchRequestCreate {
-  instruction: string;
-  execution_mode: ExecutionMode;
-  idempotency_key: string;
-}
-
 export interface ResearchRequestProjection {
   request_id: string; campaign_id: string; candidate_id: string | null; design_id: string | null;
   execution_mode: ExecutionMode; stage: ResearchStage; outcome: ResearchOutcome;
@@ -34,18 +28,18 @@ function isProjection(value: unknown): value is ResearchRequestProjection {
     (v.action === "CREATE" || v.action === "ADVANCE");
 }
 
-export function createResearchRequest(campaignId: string, request: ResearchRequestCreate): Promise<ApiResult<ResearchRequestProjection>> {
-  return apiFetch(`/campaigns/${encodeURIComponent(campaignId)}/research-requests`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request),
-  }, isProjection);
-}
-
 export function getResearchRequest(requestId: string): Promise<ApiResult<ResearchRequestProjection>> {
   return apiFetch(`/research-requests/${encodeURIComponent(requestId)}`, undefined, isProjection);
 }
 
-export function advanceResearchRequest(requestId: string, idempotencyKey: string): Promise<ApiResult<ResearchRequestProjection>> {
-  return apiFetch(`/research-requests/${encodeURIComponent(requestId)}/advance`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ idempotency_key: idempotencyKey }),
-  }, isProjection);
+function isProjectionList(value: unknown): value is ResearchRequestProjection[] {
+  return Array.isArray(value) && value.every(isProjection);
+}
+
+export function listResearchRequests(campaignId: string): Promise<ApiResult<ResearchRequestProjection[]>> {
+  return apiFetch(
+    `/campaigns/${encodeURIComponent(campaignId)}/research-requests`,
+    undefined,
+    isProjectionList,
+  );
 }

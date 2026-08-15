@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { advanceResearchRequest, createResearchRequest, getResearchRequest } from "./researchRequests";
+import { getResearchRequest, listResearchRequests } from "./researchRequests";
+import * as requestApi from "./researchRequests";
 import { mockFetch } from "../test/mockFetch";
 
 const projection = {
@@ -10,7 +11,7 @@ const projection = {
   execution_mode: "STAGED",
   stage: "REQUEST_VALIDATED",
   outcome: "CHECKPOINT_COMMITTED",
-  assumptions: [],
+  assumptions: ["Closed bars only"],
   ambiguities: [],
   instruction_sha256: "a".repeat(64),
   job_id: null,
@@ -18,39 +19,58 @@ const projection = {
   action: "CREATE",
 } as const;
 
-const request = {
-  instruction: "Trade the trend on closed H1 bars.",
-  execution_mode: "STAGED" as const,
-  idempotency_key: "stable-create-key",
-};
-
-describe("research request API", () => {
-  it("accepts the production projection with an action and no operator job", async () => {
+describe("research request projection API", () => {
+  it("exports only read operations and performs a detail GET", async () => {
+    expect(Object.keys(requestApi).sort()).toEqual(["getResearchRequest", "listResearchRequests"]);
     mockFetch(200, projection);
+
     expect(await getResearchRequest("req-1")).toEqual({ kind: "ok", data: projection });
+    expect(globalThis.fetch).toHaveBeenCalledWith("/api/research-requests/req-1", undefined);
   });
 
-  it("sends only operator intent and leaves normalized design authority to backend", async () => {
-    mockFetch(202, projection);
-    await createResearchRequest(projection.campaign_id, request);
-    const body = JSON.parse(vi.mocked(globalThis.fetch).mock.calls[0][1]?.body as string);
-    expect(Object.keys(body).sort()).toEqual(["execution_mode", "idempotency_key", "instruction"]);
-    expect(body.idempotency_key).toBe("stable-create-key");
+  it("lists MCP-created requests through a campaign-scoped GET", async () => {
+    mockFetch(200, [projection]);
+
+    expect(await listResearchRequests(projection.campaign_id)).toEqual({
+      kind: "ok",
+      data: [projection],
+    });
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      "/api/campaigns/20260814-eurusd-h1-natural-001/research-requests",
+      undefined,
+    );
+    expect(vi.mocked(globalThis.fetch).mock.calls[0][1]).toBeUndefined();
   });
 
-  it("uses the supplied stable idempotency key when resuming", async () => {
-    mockFetch(202, { ...projection, stage: "READY_FOR_AUTHORING", action: "ADVANCE" });
-    await advanceResearchRequest("req-1", "stable-advance-key");
-    expect(globalThis.fetch).toHaveBeenCalledWith("/api/research-requests/req-1/advance", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ idempotency_key: "stable-advance-key" }),
+  it("preserves absent legacy attribution instead of synthesizing it", async () => {
+    mockFetch(200, projection);
+    const result = await getResearchRequest("req-1");
+
+    expect(result.kind).toBe("ok");
+    if (result.kind === "ok") {
+      expect(result.data.design_id).toBeNull();
+      expect(result.data.candidate_id).toBeNull();
+      expect(result.data.job_id).toBeNull();
+    }
+  });
+
+  it.each([
+    ["stage", "MAGIC_UNKNOWN_STAGE"],
+    ["outcome", "SERVER_CONTINUING"],
+    ["execution_mode", "BACKGROUND"],
+    ["action", "RETRY"],
+  ])("fails closed on unsupported %s lifecycle data", async (field, value) => {
+    mockFetch(200, { ...projection, [field]: value });
+
+    expect(await getResearchRequest("req-1")).toEqual({
+      kind: "backendError", status: 0, message: "Invalid response body",
     });
   });
 
-  it("fails closed on an unsupported lifecycle stage", async () => {
-    mockFetch(200, { ...projection, stage: "MAGIC_UNKNOWN_STAGE" });
-    expect(await getResearchRequest("req-1")).toEqual({
+  it("fails closed when one item in a list is malformed", async () => {
+    mockFetch(200, [projection, { ...projection, request_id: 42 }]);
+
+    expect(await listResearchRequests(projection.campaign_id)).toEqual({
       kind: "backendError", status: 0, message: "Invalid response body",
     });
   });

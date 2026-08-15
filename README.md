@@ -17,7 +17,7 @@ Push-Location frontend
 npm ci
 Pop-Location
 python -m rtb.api --db research.db --init-db
-python scripts/dev.py --research-composition your_package.rtb:composition
+python scripts/dev.py
 ```
 
 Open the operator UI at <http://localhost:5183/>. The API and generated report
@@ -25,10 +25,9 @@ index are available at <http://127.0.0.1:8010/> and
 <http://127.0.0.1:8010/reports/index.html>. `scripts/dev.py` is the preferred
 development launcher because it replaces only processes whose command line is
 anchored to this checkout; it never kills an unrelated process merely because
-it owns one of the ports. The composition is operator-owned and supplies the
-provider interpreter plus deterministic pipeline dependencies; RTB-MT5 never
-selects a provider or model. Use `--read-only` instead only when research POSTs
-should be disabled explicitly.
+it owns one of the ports. Normal startup requires no model, provider, API key,
+or application-side LLM composition. Strategy instructions belong in any
+terminal/TUI LLM client that supports MCP.
 
 ## Operator path
 
@@ -44,12 +43,16 @@ should be disabled explicitly.
 5. For `APPROVED_FOR_DEMO`, prepare the confined bundle from the UI, copy it
    manually to a demo terminal, and run on-demand read-only audits from React.
 
-React is the unified interactive operator surface, not a strategy author. In
-the human-operated flow, an MCP session performs the real authoring, compile,
-smoke, semantic verification, and minting work. A separate provider-neutral
-programmatic surface, `run_autonomous_design_pipeline()`, performs the bounded
-design-to-verdict service through caller-injected provider/generation
-dependencies and deliberately has no CLI. Only the generic MCP tools named
+React is the unified interactive operator surface, not a strategy author. It
+monitors MCP-authored requests, checkpoints, ambiguities, evidence, and lineage
+through read-only HTTP projections. In the human-operated flow, an MCP session
+performs the real request submission, authoring, compile, smoke, semantic
+verification, and minting work. `AUTOMATIC` means the external terminal agent
+continues the MCP sequence until a durable stop; `STAGED` means it pauses after
+each committed checkpoint. The server and browser never continue the sequence
+themselves. The programmatic `run_autonomous_design_pipeline()` accepts an
+already-typed design and deterministic generation dependencies; it is not an
+LLM or natural-language authoring surface. Only the generic MCP tools named
 `compile`/`backtest`/`optimize` are declaration-only; the specific authoring
 verification tools execute real gated work. The API has exactly five sanctioned
 POST actions: campaign creation, next-start binding, drive-job creation,
@@ -61,17 +64,19 @@ semantics, and troubleshooting, follow the [operator guide](docs/GUIA_DE_USO.md)
 
 ## Current capabilities
 
-- Provider-neutral autonomous service from design registration through the
-  existing candidate driver (`run_autonomous_design_pipeline`); provider and
-  generation dependencies remain caller-injected. There is no autonomous CLI.
+- Deterministic programmatic service from an already-typed design through the
+  existing candidate driver (`run_autonomous_design_pipeline`); generation
+  dependencies remain caller-injected. There is no autonomous CLI or embedded
+  LLM provider.
 - One-candidate CLI (`python -m rtb.orchestrator`) with persisted-state resume,
   required tick-data pinning, machine-readable outcomes, and optional MLflow
   tracking.
-- React evaluation dossiers with lifecycle, lineage, attempts, reports,
+- React evaluation dossiers and read-only request monitoring with lifecycle,
+  checkpoint, ambiguity, action/evidence, lineage, attempts, reports,
   search-cost/Deflated-Sharpe evidence, comparisons, persisted Monte Carlo fan
   charts, guided campaign creation, readiness, durable drive progress,
   next-start binding, and confined approved-bundle export.
-- SQLite schema version 32 with attested, forward-only migrations, immutable
+- SQLite schema version 36 with attested, forward-only migrations, immutable
   Monte Carlo visualization artifacts, and durable exclusive operator jobs.
   Windows payloads start suspended, enter kill-on-close Job Objects before
   execution, inherit only their output handles, and are reconciled without PID
@@ -100,8 +105,8 @@ npm run build
 Pop-Location
 ```
 
-Release evidence for this revision (2026-08-14): **5,633 backend tests passed,
-9 gated tests deselected; 368 frontend tests passed; Ruff, Oxlint, and
+Release evidence for this revision (2026-08-14): **5,715 backend tests passed,
+9 gated tests deselected; 384 frontend tests passed; Ruff, Oxlint, and
 the TypeScript/Vite build passed.** A separate explicit run against the installed
 Darwinex demo environment passed all **9/9 `mt5live`/`real_terminal` tests** in
 320.10 seconds. These are historical verification numbers, not a substitute for

@@ -123,13 +123,13 @@ python -m rtb.api --db research.db --init-db
 
 `--init-db` crea o migra la base y termina sin iniciar el servidor. Es la vía
 operativa prevista para crearla. El esquema actual es
-`PRAGMA user_version = 32`; una ejecución normal de la API espera que el archivo
+`PRAGMA user_version = 36`; una ejecución normal de la API espera que el archivo
 ya exista.
 
 ### Iniciar backend y frontend
 
 ```powershell
-.\.venv\Scripts\python.exe scripts\dev.py --research-composition su_paquete.rtb:composition
+.\.venv\Scripts\python.exe scripts\dev.py
 ```
 
 Servicios disponibles:
@@ -144,10 +144,11 @@ Para consultar el estado sin reiniciar:
 .\.venv\Scripts\python.exe scripts\dev.py --status
 ```
 
-La composición la proporciona el operador e inyecta el intérprete y las
-dependencias del pipeline sin que RTB-MT5 elija un proveedor ni un modelo. Para
-servir solamente consultas y auditorías, utilice `--read-only`; los POST de
-investigación responderán 503 de forma explícita.
+El arranque normal no necesita proveedor, modelo, clave API ni una composición
+de IA dentro del servidor. El modelo vive en el cliente de terminal/TUI y usa
+MCP para entregar artefactos tipados a RTB-MT5. La API y React solo proyectan
+el estado persistido de esas solicitudes; no existe un POST web para crearlas o
+avanzarlas.
 
 `scripts/dev.py` es el lanzador recomendado. Sustituye solamente procesos cuya
 línea de comandos pertenece a esta copia del repositorio y nunca termina un
@@ -215,6 +216,24 @@ OOS, límites y configuración de robustez.
 No crees la campaña todavía. Explica las decisiones de forma sencilla y
 verifica que el período OOS no haya sido utilizado anteriormente.
 ```
+
+### Registrar la solicitud mediante MCP
+
+El agente de terminal interpreta la idea y utiliza las herramientas MCP
+`submit_research_request`, `get_research_request`, `list_research_requests` y
+`advance_research_request`. RTB-MT5 valida y conserva la instrucción exacta, su
+hash, las suposiciones, las ambigüedades, el modo y cada checkpoint; no vuelve a
+interpretar el texto con otro modelo.
+
+- **AUTOMATIC:** el agente externo sigue inmediatamente la siguiente acción MCP
+  hasta llegar a un bloqueo, una aclaración necesaria o un resultado terminal.
+- **STAGED:** el agente se detiene después de cada checkpoint durable y espera la
+  indicación humana para efectuar la siguiente llamada.
+
+Es comportamiento del agente, no un proceso autónomo del backend. La página
+**Research request monitoring** permite cargar una campaña y observar etapa,
+resultado, ambigüedades, evidencia y linaje. Solo ejecuta consultas GET: no crea,
+reanuda ni modifica solicitudes.
 
 ## 6. Diseñar la campaña
 
@@ -406,11 +425,11 @@ compone registro, generación acotada, verificación, minting y el mismo driver 
 candidato, y puede reanudarse desde el estado persistido. Protege el handoff
 para que dos invocaciones concurrentes no creen o despachen dos candidatos.
 
-No existe una CLI pública para este servicio autónomo. El proceso que lo llama
-debe aportar explícitamente diseño, identidades, límites, proveedor/generador,
-dependencias de verificación, terminal de investigación aprobada y origen del
-pin de ticks. El servicio no elige por sí mismo modelo, proveedor ni perfil de
-razonamiento.
+No existe una CLI pública para este servicio. El proceso que lo llama debe
+aportar un diseño ya tipado y validado, identidades, límites, dependencias
+deterministas de generación/verificación, una terminal de investigación
+aprobada y el origen del pin de ticks. No interpreta lenguaje natural ni elige o
+invoca un modelo; la autoría normal pertenece al agente TUI mediante MCP.
 
 ## 9. Qué debe informar el agente
 
@@ -559,15 +578,17 @@ principal, además de la superficie de observación.
 | Sección | Uso |
 |---|---|
 | Campaigns | Consultar y crear campañas mediante el schema del backend. |
+| Research request monitoring | Consultar solicitudes, checkpoints, ambigüedades, evidencia y linaje creados mediante MCP. |
 | Campaign detail | Ver evidencia, preparar el binding y usar el checklist de autoría MCP. |
 | Candidate detail | Revisar evidencia, readiness, procesos y progreso del drive. |
 | Reports | Abrir informes detallados de las ejecuciones. |
 | Approved packages | Consultar aprobados y preparar una carpeta confinada para copia manual. |
 | Audit results | Ejecutar auditorías bajo demanda y revisar resultados anteriores. |
 
-La excepción deliberada es la autoría: React ofrece checklist y brief, pero no
-edita MQL5 ni duplica compile/smoke/semantic/mint. Esas capacidades permanecen
-en MCP por diseño.
+La excepción deliberada es la autoría: React ofrece checklist, brief y
+proyecciones de solicitudes, pero no recibe instrucciones, crea o avanza
+solicitudes, edita MQL5 ni duplica compile/smoke/semantic/mint. Esas capacidades
+permanecen en MCP por diseño.
 
 ### Qué presenta el expediente del candidato
 
@@ -915,6 +936,7 @@ El uso normal del programa es:
 Idea en lenguaje natural
   -> React: crear y revisar el pin write-once de la campaña
   -> reabrir la sesión MCP con el binding de esa campaña
+  -> TUI + MCP: registrar la solicitud y resolver sus checkpoints
   -> MCP: revisar intentos, diseñar, verificar y acuñar el candidato GENERATED
   -> React: comprobar readiness y procesos sin matar terminales
   -> React: confirmar el gasto OOS y conducir el pipeline
@@ -925,8 +947,9 @@ Idea en lenguaje natural
   -> decisión humana de continuar o detener
 ```
 
-React conduce el recorrido operativo; MCP conserva en exclusiva la autoría y
-verificación del EA. RTB-MT5 aplica las reglas y conserva la evidencia.
+React conduce y observa el recorrido operativo; el agente TUI mediante MCP
+conserva en exclusiva la interpretación, autoría y verificación del EA.
+RTB-MT5 aplica las reglas y conserva la evidencia.
 MetaTrader 5 ejecuta las pruebas. La persona responsable define el objetivo,
 autoriza el gasto OOS, instala manualmente en demo y conserva el control sobre
 toda decisión que pueda afectar una cuenta demo o real.

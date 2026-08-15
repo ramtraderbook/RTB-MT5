@@ -23,8 +23,17 @@ textarea { min-height: 6rem; resize: vertical; }
 button { width: max-content; color: white; background: #0369a1; border-color: #0369a1; font-weight: 700; cursor: pointer; }
 button:disabled { opacity: .6; cursor: wait; }
 .status-badge { width: max-content; padding: .25rem .65rem; color: #075985; background: #e0f2fe; border-radius: 999px; font-weight: 700; }
+.monitor-toolbar { display: flex; align-items: end; flex-wrap: wrap; gap: 1rem; padding: clamp(1rem, 3vw, 1.5rem); background: white; border: 1px solid #d9e2ec; border-radius: .75rem; }
+.monitor-toolbar label { display: grid; flex: 1 1 20rem; gap: .35rem; font-weight: 650; }
+.request-monitor { display: grid; gap: 1rem; }
+.request-card-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; }
+.request-card-heading h3, .request-card-heading p { margin: 0; }
+.request-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: .7rem; margin: 0; }
+.request-summary div { padding: .7rem; background: #f4f7fb; border-radius: .35rem; }
+.request-summary dt { color: #52667a; font-size: .85rem; }.request-summary dd { margin: .2rem 0 0; font-weight: 800; }
+.digest { overflow-wrap: anywhere; }
 .decision-summary dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: .7rem; }
 .decision-summary dl div { padding: .7rem; background: #f4f7fb; border-radius: .35rem; }
 .decision-summary dt { color: #52667a; font-size: .85rem; }.decision-summary dd { margin: .2rem 0 0; font-weight: 800; }
-@media (max-width: 720px) { .app-header { align-items: flex-start; flex-direction: column; }.form-grid { grid-template-columns: 1fr; }.form-grid .wide { grid-column: auto; } }
+@media (max-width: 720px) { .app-header { align-items: flex-start; flex-direction: column; }.form-grid { grid-template-columns: 1fr; }.form-grid .wide { grid-column: auto; }.request-card-heading { flex-direction: column; } }
 @media (prefers-reduced-motion: no-preference) { button, a { transition: opacity .15s ease, background-color .15s ease; } }

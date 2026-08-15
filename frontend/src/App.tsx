@@ -19,7 +19,7 @@ export function App() {
       <header className="app-header">
       <div><h1>RTB · MT5</h1><span>Evidence-first research</span></div>
       <nav aria-label="Research workflow">
-        <Link to="/research-requests">Ideas</Link>
+        <Link to="/research-requests">Request monitoring</Link>
         <Link to="/">Campaigns</Link>
         <Link to="/create-campaign">Authoring</Link>
         <Link to="/">Evaluation</Link>

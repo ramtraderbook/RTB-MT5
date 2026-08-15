@@ -7,26 +7,35 @@ const projection = (stage: "REQUEST_VALIDATED" | "READY_FOR_AUTHORING", action: 
   instruction_sha256: "a".repeat(64), job_id: null, action_id: `action-${action.toLowerCase()}`, action,
 });
 
-test("keyboard-accessible staged workflow suppresses duplicates and resumes", async ({ page }) => {
-  let creates = 0; let advances = 0;
-  await page.route(/\/api\/(campaigns\/.*\/research-requests|research-requests\/.*\/advance)$/, async (route) => {
-    if (route.request().url().endsWith("/advance")) { advances++; await route.fulfill({ json: projection("READY_FOR_AUTHORING", "ADVANCE"), status: 202 }); return; }
-    if (route.request().url().includes("research-requests")) { creates++; await new Promise((resolve) => setTimeout(resolve, 100)); await route.fulfill({ json: projection("REQUEST_VALIDATED", "CREATE"), status: 202 }); return; }
+test("keyboard-accessible browser monitors MCP-authored requests without authoring", async ({ page }) => {
+  let reads = 0; const mutations: string[] = [];
+  await page.route(/\/api\/campaigns\/.*\/research-requests$/, async (route) => {
+    const method = route.request().method();
+    if (method !== "GET") {
+      mutations.push(method);
+      await route.fulfill({ status: 405 });
+      return;
+    }
+    reads++;
+    const state = reads === 1
+      ? projection("REQUEST_VALIDATED", "CREATE")
+      : { ...projection("READY_FOR_AUTHORING", "ADVANCE"), design_id: "design-e2e" };
+    await route.fulfill({ json: [state], status: 200 });
   });
   await page.goto("/research-requests");
   await expect(page.getByRole("navigation", { name: "Research workflow" })).toBeVisible();
   await page.getByLabel("Campaign ID").fill("campaign-e2e");
-  await page.getByLabel("Instructions").fill("Trade the trend on closed bars.");
-  const create = page.getByRole("button", { name: "Create research request" });
-  await create.click();
-  await expect(page.getByRole("button", { name: "Creating request…" })).toBeDisabled();
+  await expect(page.getByLabel("Instructions")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /create|advance|resume|retry/i })).toHaveCount(0);
+  await page.getByRole("button", { name: "Load persisted requests" }).click();
   await expect(page.getByText("Request req-e2e")).toBeVisible();
   await expect(page.getByText("Action ID:", { exact: false })).toContainText("action-create");
   await expect(page.getByText("Operator job:", { exact: false })).toHaveCount(0);
-  expect(creates).toBe(1);
-  await page.getByRole("button", { name: "Resume next checkpoint" }).click();
+  await page.getByRole("button", { name: "Refresh persisted requests" }).click();
   await expect(page.getByText("Ready for authoring", { exact: true }).first()).toBeVisible();
-  expect(advances).toBe(1);
+  await expect(page.getByText("Design ID:", { exact: false })).toContainText("design-e2e");
+  expect(reads).toBe(2);
+  expect(mutations).toEqual([]);
   const violations = await new AxeBuilder({ page }).analyze();
   expect(violations.violations).toEqual([]);
 });

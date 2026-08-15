@@ -57,11 +57,11 @@ are complete. The archived evidence is under
 Archived at
 `openspec/changes/archive/2026-08-11-complete-p3-product-observability/`.
 
-- `run_autonomous_design_pipeline()` now carries one design through
+- `run_autonomous_design_pipeline()` carries one already-typed design through
   registration, bounded generation, authoritative minting, and the existing
-  candidate driver. It is provider-neutral, resumes from persisted truth, and
-  uses a design-scoped atomic handoff claim so concurrent invocations cannot
-  mint or dispatch twice. It is a library service, not a provider-selecting CLI.
+  candidate driver. It resumes from persisted truth and uses a design-scoped
+  atomic handoff claim so concurrent invocations cannot mint or dispatch twice.
+  It is a deterministic library service, not an LLM or natural-language author.
 - Report `.metrics.json` sidecars now persist typed search-cost evidence. The
   generated snapshot, `GET /reports`, and report index preserve parity, fail
   soft for legacy/corrupt sidecars, and never present Deflated Sharpe without
@@ -82,16 +82,30 @@ Reads are SELECT-only and never reconstruct missing evidence. The
 self-contained generated Monte Carlo report remains aggregate-only because its
 input contract contains `MonteCarloResult`, not the visualization artifact.
 
+## MCP authoring authority correction
+
+Natural-language authoring now has one authority: any compatible terminal/TUI
+LLM supplies typed artifacts through the research MCP request lifecycle
+(`submit`, `get`, `list`, and `advance`). FastAPI exposes only persisted request
+GET projections, React provides monitoring without instruction or continuation
+controls, and normal `scripts/dev.py` startup requires no provider, model, key,
+or application LLM composition. `AUTOMATIC` means the external agent continues
+until a durable stop; `STAGED` means it pauses after a committed checkpoint.
+Migrations 033-036 bring the current database schema to version 36 while
+preserving prior request and evidence rows.
+
 ## Professional operator flow and ownership
 
 The React shell now carries the daily interactive operator path:
 backend-derived campaign creation, truthful next-start binding, MCP authoring
 checklist/brief, candidate readiness, durable pipeline progress, confined
-approved export, and audit execution. React never authors; in this human flow,
-MCP performs the real authoring, verification, and minting work, and an open
-stdio session cannot be rebound. The separate provider-neutral
-`run_autonomous_design_pipeline()` service is the programmatic surface with
-caller-injected dependencies and no CLI. Only the generic MCP
+approved export, and audit execution. React never authors; it monitors persisted
+request checkpoints and lineage through read-only projections. In this human flow, any compatible terminal/TUI
+LLM submits and advances typed requests, then performs authoring, verification,
+and minting through MCP; an open stdio session cannot be rebound. `AUTOMATIC`
+and `STAGED` describe external-agent continuation or pause, never a server loop.
+The separate `run_autonomous_design_pipeline()` service starts from an
+already-typed design and is not an LLM surface. Only the generic MCP
 `compile`/`backtest`/`optimize` tools are declaration-only; specific authoring
 verification tools execute real gated work. The API has exactly five sanctioned
 POST actions and still exposes no edit/removal verb.
@@ -119,8 +133,8 @@ race between checks, the implementation does not claim absolute prevention of
 alias-specific WAL/SHM sidecars. No MT5 image-name kill, engine, gate, or order
 invariant changed.
 
-Latest full release evidence for this revision (2026-08-14): **5,633 backend
-tests passed, 9 gated tests deselected; 368 frontend tests passed; Ruff, Oxlint,
+Latest full release evidence for this revision (2026-08-14): **5,715 backend
+tests passed, 9 gated tests deselected; 384 frontend tests passed; Ruff, Oxlint,
 and the TypeScript/Vite build passed.** A separate explicit Darwinex demo run
 passed all **9/9 `mt5live`/`real_terminal` tests** in 320.10 seconds. Counts are
 evidence for that revision, not permanent acceptance thresholds.
