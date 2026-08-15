@@ -1,5 +1,6 @@
 import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
 import { ErrorMessage } from "./ErrorMessage";
 
 describe("ErrorMessage", () => {
@@ -19,7 +20,7 @@ describe("ErrorMessage", () => {
     expect(screen.getByText(/window_start_utc: must be before window_end_utc/)).toBeInTheDocument();
   });
 
-  it("explains backend failures and offers a retry action", () => {
+  it("explains backend failures and offers an honest page reload by default", () => {
     render(
       <ErrorMessage
         result={{ kind: "backendError", status: 500, message: "Backend error" }}
@@ -29,7 +30,21 @@ describe("ErrorMessage", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(
       "The backend could not complete this request",
     );
-    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Reload page" })).toBeInTheDocument();
+  });
+
+  it("invokes an operation-specific retry when one is supplied", async () => {
+    const onRetry = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <ErrorMessage
+        result={{ kind: "backendError", status: 500, message: "Backend error" }}
+        onRetry={onRetry}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Retry request" }));
+    expect(onRetry).toHaveBeenCalledOnce();
   });
 
   it("gives startup guidance when no valid response is available", () => {
@@ -40,7 +55,7 @@ describe("ErrorMessage", () => {
     );
 
     expect(screen.getByRole("alert")).toHaveTextContent(
-      "Check that the backend is running",
+      "The backend could not be reached",
     );
   });
 });

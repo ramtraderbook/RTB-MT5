@@ -145,6 +145,24 @@ describe("AuditRunPage", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Audit service unavailable");
   });
 
+  it("retries the failed audit with the original payload without clearing the form", async () => {
+    mockFetch(503, { detail: "busy", error: "AuditBusyError" });
+    const user = userEvent.setup();
+    renderPage();
+    await fillAndSubmit(user);
+    await screen.findByRole("button", { name: "Retry request" });
+
+    mockFetch(200, auditResultResponse({ verdict: "OK" }));
+    await user.click(screen.getByRole("button", { name: "Retry request" }));
+
+    expect(await screen.findByText("Verdict: OK")).toBeInTheDocument();
+    expect(screen.getByLabelText("Terminal ID")).toHaveValue("audit-1");
+    const retriedBody = JSON.parse(
+      vi.mocked(globalThis.fetch).mock.calls[0][1]?.body as string,
+    );
+    expect(retriedBody).toMatchObject({ terminal_id: "audit-1", candidate_id: 42 });
+  });
+
   it("submits the numeric candidate_id from the query-param pre-fill unchanged (no id conflation)", async () => {
     mockFetch(200, auditResultResponse({ verdict: "OK" }));
     const user = userEvent.setup();

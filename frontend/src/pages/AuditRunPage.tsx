@@ -34,6 +34,7 @@ export function AuditRunPage() {
   const [result, setResult] = useState<{
     requestedFor: string;
     submittedCandidateId: number;
+    payload: Parameters<typeof runAudit>[0];
     value: ApiResult<AuditResultResponse>;
   } | null>(null);
   const [clientValidationError, setClientValidationError] = useState<string | null>(null);
@@ -67,6 +68,28 @@ export function AuditRunPage() {
     setClientValidationError(null);
   }
 
+  async function submitAudit(
+    payload: Parameters<typeof runAudit>[0],
+    requestedFor: string,
+  ) {
+    if (submittingRef.current) return;
+    setResult(null);
+    submittingRef.current = true;
+    setSubmitting(true);
+    try {
+      const response = await runAudit(payload);
+      setResult({
+        requestedFor,
+        submittedCandidateId: payload.candidate_id,
+        payload,
+        value: response,
+      });
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
+    }
+  }
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (submittingRef.current) return;
@@ -93,12 +116,15 @@ export function AuditRunPage() {
     // at the moment of submission, and the response is tagged with it so a
     // later render can never show it under a different one.
     const requestedFor = queryCandidateId;
-    submittingRef.current = true;
-    setSubmitting(true);
-    try {
-      const response = await runAudit({ terminal_id: terminalId, candidate_id: numericCandidateId, window_start_utc: windowStart, window_end_utc: windowEnd });
-      setResult({ requestedFor, submittedCandidateId: numericCandidateId, value: response });
-    } finally { submittingRef.current = false; setSubmitting(false); }
+    await submitAudit(
+      {
+        terminal_id: terminalId,
+        candidate_id: numericCandidateId,
+        window_start_utc: windowStart,
+        window_end_utc: windowEnd,
+      },
+      requestedFor,
+    );
   }
 
   // The staleness guard itself, declarative rather than a cancellation
@@ -154,7 +180,12 @@ export function AuditRunPage() {
         </section>
       )}
       {displayedResult !== null && displayedResult.kind !== "ok" && (
-        <ErrorMessage result={displayedResult} />
+        <ErrorMessage
+          result={displayedResult}
+          onRetry={result === null ? undefined : () => {
+            void submitAudit(result.payload, result.requestedFor);
+          }}
+        />
       )}
     </div>
   );

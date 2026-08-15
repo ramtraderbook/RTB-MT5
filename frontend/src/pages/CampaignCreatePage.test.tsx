@@ -291,6 +291,21 @@ describe("CampaignCreatePage", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("campaign_id already exists");
   });
 
+  it("retries the failed creation without discarding the pinned form", async () => {
+    mockCampaignFetch(500, { detail: "hidden" });
+    const user = userEvent.setup();
+    renderPage();
+    await fillForm(user);
+    await user.click(screen.getByRole("button", { name: "Create campaign" }));
+    await screen.findByRole("button", { name: "Retry request" });
+
+    mockCampaignFetch(201, campaignResponse({ campaign_id: "camp-retried" }));
+    await user.click(screen.getByRole("button", { name: "Retry request" }));
+
+    expect(await screen.findByRole("link", { name: "camp-retried" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Symbol")).toHaveValue("EURUSD");
+  });
+
   it("renders server-side validation errors per field", async () => {
     mockCampaignFetch(422, {
       detail: [

@@ -5,7 +5,13 @@ type ErrorResult<T> = Exclude<ApiResult<T>, { kind: "ok" }>;
 /** Renders the error branch of an `ApiResult`, per the status taxonomy
  * (spec `frontend-shell`, "Loading/error/empty state parity") — every
  * view uses this same mapping instead of inventing its own error text. */
-export function ErrorMessage<T>({ result }: { result: ErrorResult<T> }) {
+export function ErrorMessage<T>({
+  result,
+  onRetry,
+}: {
+  result: ErrorResult<T>;
+  onRetry?: () => void;
+}) {
   switch (result.kind) {
     case "notFound":
       return <p role="alert">Not found: {result.detail}</p>;
@@ -27,12 +33,12 @@ export function ErrorMessage<T>({ result }: { result: ErrorResult<T> }) {
         <div role="alert">
           <p>{result.message}</p>
           <p>
-            {result.status === 0
-              ? "The application could not read a valid response. Check that the backend is running."
+            {result.message === "Network error"
+              ? "The backend could not be reached. Check that it is running and try again."
               : "The backend could not complete this request. No successful result was recorded."}
           </p>
-          <button type="button" onClick={() => window.location.reload()}>
-            Retry
+          <button type="button" onClick={onRetry ?? (() => window.location.reload())}>
+            {onRetry === undefined ? "Reload page" : "Retry request"}
           </button>
         </div>
       );

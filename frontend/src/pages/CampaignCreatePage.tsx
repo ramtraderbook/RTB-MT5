@@ -66,6 +66,10 @@ export function CampaignCreatePage() {
   const [executionProfile, setExecutionProfile] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<ApiResult<CampaignResponse> | null>(null);
+  const [lastSubmission, setLastSubmission] = useState<{
+    payload: Parameters<typeof createCampaign>[0];
+    robustnessConfig: string;
+  } | null>(null);
   const [clientValidationError, setClientValidationError] = useState<string | null>(null);
   const [confirmedPreview, setConfirmedPreview] = useState<string | null>(null);
   const previewIdentity = JSON.stringify({
@@ -73,6 +77,17 @@ export function CampaignCreatePage() {
     validationEnd, oosStart, oosEnd, limits, robustnessConfig, executionProfile,
   });
   const pinConfirmed = confirmedPreview === previewIdentity;
+
+  async function submitCampaign(
+    payload: Parameters<typeof createCampaign>[0],
+    pinnedRobustnessConfig: string,
+  ) {
+    setResult(null);
+    setSubmitting(true);
+    const response = await createCampaign(payload, pinnedRobustnessConfig);
+    setSubmitting(false);
+    setResult(response);
+  }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -133,8 +148,7 @@ export function CampaignCreatePage() {
       parsedFields[field] = parsed;
     }
 
-    setSubmitting(true);
-    const response = await createCampaign({
+    const payload = {
       campaign_id: campaignId,
       symbol,
       timeframe,
@@ -148,9 +162,9 @@ export function CampaignCreatePage() {
       oos_end_utc: oosEnd,
       robustness_config: parsedFields.robustness_config as Record<string, unknown>,
       execution_profile: parsedFields.execution_profile as Record<string, unknown>,
-    }, robustnessConfig);
-    setSubmitting(false);
-    setResult(response);
+    };
+    setLastSubmission({ payload, robustnessConfig });
+    await submitCampaign(payload, robustnessConfig);
   }
 
   return (
@@ -302,7 +316,14 @@ export function CampaignCreatePage() {
           <KeyValueTable data={result.data} />
         </section>
       )}
-      {result !== null && result.kind !== "ok" && <ErrorMessage result={result} />}
+      {result !== null && result.kind !== "ok" && (
+        <ErrorMessage
+          result={result}
+          onRetry={lastSubmission === null ? undefined : () => {
+            void submitCampaign(lastSubmission.payload, lastSubmission.robustnessConfig);
+          }}
+        />
+      )}
     </div>
   );
 }
