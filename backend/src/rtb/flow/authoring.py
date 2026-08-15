@@ -71,8 +71,6 @@ from rtb.flow.workspace_paths import (
     reject_reserved_windows_device_name,
     reject_symlinked_design_root,
 )
-from rtb.requests.models import ResearchRequestStage
-from rtb.requests.repository import ResearchRequestRepository
 from rtb.storage.attempt_memory import AttemptMemoryRepository, FamilyMemory, PriorAttempt
 from rtb.storage.db import transaction
 from rtb.storage.strategy_designs import PriorAttemptRecord, StrategyDesignRepository
@@ -419,6 +417,9 @@ def register_strategy_design(
 
     reject_symlinked_design_root(workspace.workspace_root, design_id, error_type=WorkspacePathError)
     with transaction(workspace.conn):
+        from rtb.requests.models import ResearchRequestStage
+        from rtb.requests.repository import ResearchRequestRepository
+
         request_repository = ResearchRequestRepository(workspace.conn)
         if request_id is not None:
             try:
