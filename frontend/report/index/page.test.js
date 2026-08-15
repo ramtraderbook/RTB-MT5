@@ -51,8 +51,8 @@ const SKELETON = `
       </div>
       <p class="note tight" id="metric-legend" hidden></p>
     </header>
-    <div id="index-body"></div>
-    <p class="foot"><code id="f-root"></code><code id="f-generated"></code></p>
+    <main id="index-body"></main>
+    <footer class="foot"><code id="f-root"></code><code id="f-generated"></code></footer>
   </div>
   <script id="report-data" type="application/json"></script>
 `;
@@ -154,7 +154,7 @@ function renderPage(reports) {
     copy: COPY,
     generated_at: "2026-08-04 07:51:02",
     root: "reports",
-    api_path: "/reports",
+    api_path: "../reports",
     reports,
   });
   globalThis.RTBFormat = new Function(`${FORMAT_JS}\nreturn RTBFormat;`)();
@@ -530,7 +530,7 @@ describe("the legend across a live refresh", () => {
       copy: COPY,
       generated_at: "2026-08-04 07:51:02",
       root: "reports",
-      api_path: "/reports",
+      api_path: "../reports",
       reports: first,
     });
     /* `GET /reports` answers with a bare ARRAY, and `refresh()` refuses

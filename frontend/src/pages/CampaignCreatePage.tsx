@@ -161,7 +161,7 @@ export function CampaignCreatePage() {
         <code> optimization.axes</code> fixes the parameter grid this campaign may ever search; a
         campaign pinned to an unusable config is replaced, not corrected.
       </p>
-      <form onSubmit={handleSubmit}>
+      <form className="form-grid" onSubmit={handleSubmit}>
         <label>
           Campaign ID
           <input value={campaignId} onChange={(event) => setCampaignId(event.target.value)} />
@@ -171,7 +171,7 @@ export function CampaignCreatePage() {
             becomes part of the field's accessible name, so the control
             stops answering to "Campaign ID" — for a screen reader and,
             identically, for `getByLabelText`. Ten tests said so. */}
-        <small>
+        <small className="wide">
           <code>YYYYMMDD-name</code>, lowercase ASCII letters, digits and hyphens — for
           example <code>20260804-eurusd-d1-rsi2-connors-001</code>. The date prefix is what
           makes campaigns sort chronologically wherever they are listed. The id is
@@ -222,7 +222,7 @@ export function CampaignCreatePage() {
             placeholder="{}"
           />
         </label>
-        <details>
+        <details className="wide">
           <summary>Advanced raw pin JSON</summary>
           <p>The guided controls above are the normal path. Use this only to inspect or
             recover a schema response; the server remains the sole validator.</p>
@@ -257,7 +257,7 @@ export function CampaignCreatePage() {
             />
           </label>
         </details>
-        <section>
+        <section className="wide">
           <h3>Immutable preview</h3>
           <p>OOS is reserved history, never future data. These limits, axes, perturbations, and
             windows are fixed forever; replace a badly pinned campaign instead of editing it.</p>

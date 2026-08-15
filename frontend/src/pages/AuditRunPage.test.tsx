@@ -48,6 +48,11 @@ async function fillAndSubmit(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe("AuditRunPage", () => {
+  it("uses the responsive form grid", () => {
+    const { container } = renderPage();
+    expect(container.querySelector("form")).toHaveClass("form-grid");
+  });
+
   it("pre-fills candidate_id from the ?candidate_id= query param", () => {
     renderPage("/audits/run?candidate_id=42");
     expect(screen.getByLabelText("Candidate ID")).toHaveValue(42);

@@ -27,6 +27,11 @@ function renderPage() {
   );
 }
 
+it("uses the responsive form grid", () => {
+  const { container } = renderPage();
+  expect(container.querySelector("form")).toHaveClass("form-grid");
+});
+
 const LIMITS_JSON = JSON.stringify({
   max_candidates: 10,
   max_generations: 5,

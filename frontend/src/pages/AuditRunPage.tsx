@@ -114,7 +114,7 @@ export function AuditRunPage() {
   return (
     <div>
       <h2>Run audit</h2>
-      <form onSubmit={handleSubmit}>
+      <form className="form-grid" onSubmit={handleSubmit}>
         <label>
           Terminal ID
           <input value={terminalId} onChange={(event) => setTerminalId(event.target.value)} />

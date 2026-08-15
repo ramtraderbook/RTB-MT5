@@ -23,6 +23,18 @@ export function ErrorMessage<T>({ result }: { result: ErrorResult<T> }) {
         </div>
       );
     case "backendError":
-      return <p role="alert">{result.message}</p>;
+      return (
+        <div role="alert">
+          <p>{result.message}</p>
+          <p>
+            {result.status === 0
+              ? "The application could not read a valid response. Check that the backend is running."
+              : "The backend could not complete this request. No successful result was recorded."}
+          </p>
+          <button type="button" onClick={() => window.location.reload()}>
+            Retry
+          </button>
+        </div>
+      );
   }
 }

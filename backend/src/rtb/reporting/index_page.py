@@ -43,7 +43,9 @@ __all__ = ["ReportEntry", "render_index_page"]
 
 _PAGE = "index"
 
-DEFAULT_API_PATH = "/reports"
+# Resolves to the listing endpoint both when the API serves this page at
+# `/reports/index.html` and when Vite proxies it at `/api/reports/index.html`.
+DEFAULT_API_PATH = "../reports"
 """The route `rtb.api.routes.reports` answers with the live listing.
 
 RELATIVE on purpose. The generator does not know -- and must not have to
@@ -217,12 +219,12 @@ _SKELETON = """<!doctype html>
     <p class="note tight" id="metric-legend" hidden></p>
   </header>
 
-  <div id="index-body"></div>
+  <main id="index-body"></main>
 
-  <p class="foot">
+  <footer class="foot">
     {index_root} <code id="f-root"></code> ·
     {foot_generated} <code id="f-generated"></code>. {foot_note}
-  </p>
+  </footer>
 
 </div>
 

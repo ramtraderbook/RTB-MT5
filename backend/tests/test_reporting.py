@@ -974,6 +974,15 @@ class TestReportIndexAndWebLink:
         analysis = analyze_backtest_report(_report([], trades=0), IDENTITY)
         assert "fetch(" not in render_backtest_page(analysis, generated_at=CLOCK)
 
+    def test_the_index_uses_landmarks_and_a_proxy_safe_listing_path(self) -> None:
+        from rtb.reporting.index_page import render_index_page
+
+        index = render_index_page([], generated_at=CLOCK, root_label="reports")
+
+        assert '<main id="index-body"></main>' in index
+        assert '<footer class="foot">' in index
+        assert '"api_path": "../reports"' in index
+
 
 class TestPresentationAssets:
     """One look, and it must actually be inlined.
@@ -1015,6 +1024,30 @@ class TestPresentationAssets:
         assert "prefers-color-scheme: dark" in css
         assert ':root[data-theme="dark"]' in css
         assert ':root[data-theme="light"]' in css
+
+    @pytest.mark.parametrize(
+        ("foreground", "background"),
+        (("#626d76", "#f5f7f8"), ("#7e8991", "#1d2124")),
+    )
+    def test_tertiary_text_keeps_normal_text_contrast(
+        self, foreground: str, background: str
+    ) -> None:
+        def luminance(color: str) -> float:
+            channels = [int(color[index:index + 2], 16) / 255 for index in (1, 3, 5)]
+            linear = [
+                channel / 12.92
+                if channel <= 0.04045
+                else ((channel + 0.055) / 1.055) ** 2.4
+                for channel in channels
+            ]
+            return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+        css = load_page_assets("index").css
+        assert foreground in css
+        lighter, darker = sorted(
+            (luminance(foreground), luminance(background)), reverse=True
+        )
+        assert (lighter + 0.05) / (darker + 0.05) >= 4.5
 
     def test_the_stylesheet_reaches_no_network(self) -> None:
         # A report is archival: it must render identically years later

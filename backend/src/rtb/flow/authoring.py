@@ -416,10 +416,13 @@ def register_strategy_design(
         )
 
     reject_symlinked_design_root(workspace.workspace_root, design_id, error_type=WorkspacePathError)
-    with transaction(workspace.conn):
-        from rtb.requests.models import ResearchRequestStage
-        from rtb.requests.repository import ResearchRequestRepository
 
+    # Keep these imports function-local to avoid the requests.models -> flow.models ->
+    # flow.__init__ -> authoring startup cycle, but load them before the DB transaction.
+    from rtb.requests.models import ResearchRequestStage
+    from rtb.requests.repository import ResearchRequestRepository
+
+    with transaction(workspace.conn):
         request_repository = ResearchRequestRepository(workspace.conn)
         if request_id is not None:
             try:
