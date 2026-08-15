@@ -45,7 +45,11 @@ export function ResearchRequestsPage() {
       <p className="status-badge">{label(projection.stage)}</p><p><strong>Current state:</strong> {label(projection.stage)}</p>
       <p><strong>Next action:</strong> {canResume ? "Resume the validated checkpoint." : projection.stage === "READY_FOR_AUTHORING" ? "Ready for authoring." : "Resolve blockers and submit a clarified request."}</p>
       {projection.ambiguities.length > 0 && <section><h4>Blockers</h4><ul>{projection.ambiguities.map((x) => <li key={x}>{x}</li>)}</ul></section>}
-      <details><summary>Technical evidence</summary><p>Instruction SHA-256: <code>{projection.instruction_sha256}</code></p><p>Job: {projection.job_id} · {projection.action}</p></details>
+      <details><summary>Technical evidence</summary>
+        <p>Instruction SHA-256: <code>{projection.instruction_sha256}</code></p>
+        <p>Action ID: <code>{projection.action_id}</code> · {projection.action}</p>
+        {projection.job_id !== null && <p>Operator job: <code>{projection.job_id}</code></p>}
+      </details>
       {canResume && <button onClick={resume} disabled={busy} aria-busy={busy}>{busy ? "Resuming checkpoint…" : "Resume next checkpoint"}</button>}
     </article>}
   </div>;

@@ -13,7 +13,8 @@ const projection = {
   assumptions: [],
   ambiguities: [],
   instruction_sha256: "a".repeat(64),
-  job_id: "job-1",
+  job_id: null,
+  action_id: "action-1",
   action: "CREATE",
 } as const;
 
@@ -24,6 +25,11 @@ const request = {
 };
 
 describe("research request API", () => {
+  it("accepts the production projection with an action and no operator job", async () => {
+    mockFetch(200, projection);
+    expect(await getResearchRequest("req-1")).toEqual({ kind: "ok", data: projection });
+  });
+
   it("sends only operator intent and leaves normalized design authority to backend", async () => {
     mockFetch(202, projection);
     await createResearchRequest(projection.campaign_id, request);

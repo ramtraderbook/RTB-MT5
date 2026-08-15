@@ -14,7 +14,7 @@ export interface ResearchRequestProjection {
   request_id: string; campaign_id: string; candidate_id: string | null; design_id: string | null;
   execution_mode: ExecutionMode; stage: ResearchStage; outcome: ResearchOutcome;
   assumptions: string[]; ambiguities: string[]; instruction_sha256: string;
-  job_id: string; action: "CREATE" | "ADVANCE";
+  job_id: string | null; action_id: string; action: "CREATE" | "ADVANCE";
 }
 
 function isProjection(value: unknown): value is ResearchRequestProjection {
@@ -29,7 +29,9 @@ function isProjection(value: unknown): value is ResearchRequestProjection {
     Array.isArray(v.assumptions) && v.assumptions.every((x) => typeof x === "string") &&
     Array.isArray(v.ambiguities) && v.ambiguities.every((x) => typeof x === "string") &&
     typeof v.instruction_sha256 === "string" && /^[0-9a-f]{64}$/.test(v.instruction_sha256) &&
-    typeof v.job_id === "string" && (v.action === "CREATE" || v.action === "ADVANCE");
+    (v.job_id === null || typeof v.job_id === "string") &&
+    typeof v.action_id === "string" &&
+    (v.action === "CREATE" || v.action === "ADVANCE");
 }
 
 export function createResearchRequest(campaignId: string, request: ResearchRequestCreate): Promise<ApiResult<ResearchRequestProjection>> {

@@ -24,7 +24,7 @@ describe("ResearchRequestsPage", () => {
         candidate_id: null, design_id: null, execution_mode: "STAGED",
         stage: "REQUEST_VALIDATED", outcome: "CHECKPOINT_COMMITTED",
         assumptions: [], ambiguities: [], instruction_sha256: "a".repeat(64),
-        job_id: "job-1", action: "CREATE",
+        job_id: null, action_id: "action-1", action: "CREATE",
       }), { status: 202, headers: { "Content-Type": "application/json" } });
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -39,12 +39,14 @@ describe("ResearchRequestsPage", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     release();
     expect(await screen.findByText("Request req-1")).toBeInTheDocument();
+    expect(screen.getByText("Action ID:", { exact: false })).toHaveTextContent("action-1");
+    expect(screen.queryByText("Operator job:", { exact: false })).not.toBeInTheDocument();
   });
 
   it("resumes only the next staged checkpoint and reuses the retry key", async () => {
     const responses = [
-      { stage: "REQUEST_VALIDATED", action: "CREATE", job_id: "job-create" },
-      { stage: "READY_FOR_AUTHORING", action: "ADVANCE", job_id: "job-advance" },
+      { stage: "REQUEST_VALIDATED", action: "CREATE", job_id: null, action_id: "action-create" },
+      { stage: "READY_FOR_AUTHORING", action: "ADVANCE", job_id: null, action_id: "action-advance" },
     ];
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => {
       const next = responses.shift()!;
@@ -73,7 +75,7 @@ describe("ResearchRequestsPage", () => {
       candidate_id: null, design_id: null, execution_mode: "AUTOMATIC",
       stage: "CLARIFICATION_REQUIRED", outcome: "CLARIFICATION_REQUIRED",
       assumptions: [], ambiguities: ["Exit rule is missing"],
-      instruction_sha256: "c".repeat(64), job_id: "job-blocked", action: "CREATE",
+      instruction_sha256: "c".repeat(64), job_id: null, action_id: "action-blocked", action: "CREATE",
     }), { status: 202, headers: { "Content-Type": "application/json" } })));
     const user = userEvent.setup();
     renderPage();

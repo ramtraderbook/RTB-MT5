@@ -4,7 +4,7 @@ import { expect, test } from "@playwright/test";
 const projection = (stage: "REQUEST_VALIDATED" | "READY_FOR_AUTHORING", action: "CREATE" | "ADVANCE") => ({
   request_id: "req-e2e", campaign_id: "campaign-e2e", candidate_id: null, design_id: null,
   execution_mode: "STAGED", stage, outcome: "CHECKPOINT_COMMITTED", assumptions: [], ambiguities: [],
-  instruction_sha256: "a".repeat(64), job_id: `job-${action.toLowerCase()}`, action,
+  instruction_sha256: "a".repeat(64), job_id: null, action_id: `action-${action.toLowerCase()}`, action,
 });
 
 test("keyboard-accessible staged workflow suppresses duplicates and resumes", async ({ page }) => {
@@ -21,6 +21,8 @@ test("keyboard-accessible staged workflow suppresses duplicates and resumes", as
   await create.click();
   await expect(page.getByRole("button", { name: "Creating request…" })).toBeDisabled();
   await expect(page.getByText("Request req-e2e")).toBeVisible();
+  await expect(page.getByText("Action ID:", { exact: false })).toContainText("action-create");
+  await expect(page.getByText("Operator job:", { exact: false })).toHaveCount(0);
   expect(creates).toBe(1);
   await page.getByRole("button", { name: "Resume next checkpoint" }).click();
   await expect(page.getByText("Ready for authoring", { exact: true }).first()).toBeVisible();
