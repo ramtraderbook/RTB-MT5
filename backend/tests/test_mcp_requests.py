@@ -297,6 +297,58 @@ def test_missing_arguments_are_typed_and_mutate_nothing() -> None:
     assert conn.execute("SELECT COUNT(*) FROM research_requests").fetchone()[0] == 0
 
 
+def test_unambiguous_submit_requires_design_and_mutates_nothing() -> None:
+    conn = db.connect(":memory:")
+    campaign = _campaign(conn)
+    tools = _tools(conn, campaign)
+
+    result = _payload(
+        tools["submit_research_request"](
+            None,
+            {
+                "campaign_id": campaign.id,
+                "instruction": "Build a closed-bar strategy",
+                "request": _request().model_dump(mode="json"),
+                "assumptions": [],
+                "ambiguities": [],
+                "mode": "AUTOMATIC",
+                "idempotency_key": "missing-design",
+            },
+        )
+    )
+
+    assert result["ok"] is False
+    assert result["error"] == "ResearchRequestValidationError"
+    assert "design is required" in result["message"]
+    assert conn.execute("SELECT COUNT(*) FROM research_requests").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM research_request_actions").fetchone()[0] == 0
+
+
+def test_submit_schema_requires_design_or_a_material_ambiguity() -> None:
+    conn = db.connect(":memory:")
+    campaign = _campaign(conn)
+    submit = next(
+        definition.tool
+        for definition in build_request_tool_definitions(
+            ResearchRequestContext(
+                conn=conn,
+                now_fn=lambda: "2026-08-14T00:00:00Z",
+                campaign=BoundCampaign(
+                    row_id=campaign.id,
+                    public_id=campaign.campaign_id,
+                ),
+            )
+        )
+        if definition.tool.name == "submit_research_request"
+    )
+
+    assert submit.inputSchema["anyOf"] == [
+        {"required": ["design"]},
+        {"properties": {"ambiguities": {"minItems": 1}}},
+    ]
+    assert "required when ambiguities is empty" in submit.description
+
+
 def test_concurrent_advance_commits_at_most_one_checkpoint(tmp_path) -> None:
     rtb_db_path = tmp_path / "requests-race.db"
     setup = db.connect(rtb_db_path)

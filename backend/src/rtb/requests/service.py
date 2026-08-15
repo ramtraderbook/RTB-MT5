@@ -118,6 +118,10 @@ def _persist_research_request(
         raise ResearchRequestValidationError("provider metadata must map strings to strings")
     _validate_campaign_binding(repository, campaign_id, request)
     design = _validated_design(request, design)
+    if not ambiguities and design is None:
+        raise ResearchRequestValidationError(
+            "a validated strategy design is required when ambiguities is empty"
+        )
     normalized_json = request.model_dump_json()
     design_json = design.model_dump_json() if design is not None else None
     intent = _canonical(

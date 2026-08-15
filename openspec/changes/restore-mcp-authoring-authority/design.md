@@ -44,7 +44,7 @@ Every MCP write requires the launcher-bound campaign row identity. Get/advance f
 
 ## Interfaces / Contracts
 
-MCP tools are `submit_research_request`, `get_research_request`, `list_research_requests`, and `advance_research_request`. Submit carries campaign identity, exact instruction, typed request, optional validated design, assumptions/ambiguities, mode, optional provenance, and idempotency key. Advance carries request, campaign, immutable design, and key. `register_strategy_design` adds optional `request_id`; omission preserves its current response and behavior. HTTP exposes only `GET /campaigns/{campaign_id}/research-requests` and `GET /research-requests/{request_id}`.
+MCP tools are `submit_research_request`, `get_research_request`, `list_research_requests`, and `advance_research_request`. Submit carries campaign identity, exact instruction, typed request, assumptions/ambiguities, mode, optional provenance, idempotency key, and a validated design unless at least one material ambiguity remains unresolved. Advance carries request, campaign, immutable design, and key. `register_strategy_design` adds optional `request_id`; omission preserves its current response and behavior. HTTP exposes only `GET /campaigns/{campaign_id}/research-requests` and `GET /research-requests/{request_id}`.
 
 ## Testing Strategy
 

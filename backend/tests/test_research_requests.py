@@ -21,6 +21,7 @@ from rtb.requests import (
     ResearchRequestConflictError,
     ResearchRequestRepository,
     ResearchRequestStage,
+    ResearchRequestValidationError,
     ResearchTargetRejectedError,
     advance_research_request,
     submit_research_request,
@@ -112,7 +113,10 @@ def test_material_ambiguity_pauses_without_authoring() -> None:
         campaign_id=campaign.id,
         instruction="Trade a trend somehow",
         mode=ResearchExecutionMode.AUTOMATIC,
-        **_submission(ambiguities=("exit rule is missing",)),
+        **{
+            **_submission(ambiguities=("exit rule is missing",)),
+            "design": None,
+        },
         idempotency_key="request-ambiguity-1",
         now_utc="2026-08-14T00:00:00Z",
     )
@@ -121,6 +125,25 @@ def test_material_ambiguity_pauses_without_authoring() -> None:
     assert record.ambiguities == ("exit rule is missing",)
     assert record.design_id is None
     assert conn.execute("SELECT COUNT(*) FROM strategy_designs").fetchone()[0] == 0
+
+
+def test_unambiguous_submission_without_design_is_refused_before_persistence() -> None:
+    conn = db.connect(":memory:")
+    campaign = _campaign(conn)
+
+    with pytest.raises(ResearchRequestValidationError, match="design is required"):
+        submit_research_request(
+            ResearchRequestRepository(conn),
+            campaign_id=campaign.id,
+            instruction="Closed-bar trend strategy",
+            mode=ResearchExecutionMode.AUTOMATIC,
+            **{**_submission(), "design": None},
+            idempotency_key="missing-design",
+            now_utc="2026-08-14T00:00:00Z",
+        )
+
+    assert conn.execute("SELECT COUNT(*) FROM research_requests").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM research_request_actions").fetchone()[0] == 0
 
 
 def test_provider_metadata_does_not_change_canonical_request_behavior() -> None:

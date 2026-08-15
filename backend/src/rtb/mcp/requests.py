@@ -114,7 +114,7 @@ def _next_action(record: ResearchRequestRecord) -> dict[str, object]:
             "continue_immediately": False,
             "guidance": (
                 "Resolve every material ambiguity in the terminal before submitting a new "
-                "typed request."
+                "typed request. A design may be omitted only while material ambiguities remain."
             ),
         }
     if record.stage is ResearchRequestStage.REQUEST_VALIDATED:
@@ -298,7 +298,9 @@ def build_request_tool_definitions(ctx: ResearchRequestContext) -> tuple[_ToolDe
                 name="submit_research_request",
                 description=(
                     common
-                    + "Persist an exact instruction and typed request."
+                    + "Persist an exact instruction and typed request. A validated design is "
+                    "required when ambiguities is empty; omit it only while at least one "
+                    "material ambiguity remains."
                     + OK_CONTRACT_NOTE
                 ),
                 inputSchema={
@@ -307,7 +309,13 @@ def build_request_tool_definitions(ctx: ResearchRequestContext) -> tuple[_ToolDe
                         "campaign_id": _CAMPAIGN,
                         "instruction": {"type": "string"},
                         "request": _OBJECT,
-                        "design": _OBJECT,
+                        "design": {
+                            "type": "object",
+                            "description": (
+                                "Validated StrategyDesign; required unless ambiguities contains "
+                                "at least one unresolved material ambiguity."
+                            ),
+                        },
                         "assumptions": {"type": "array", "items": {"type": "string"}},
                         "ambiguities": {"type": "array", "items": {"type": "string"}},
                         "mode": {"type": "string", "enum": ["AUTOMATIC", "STAGED"]},
@@ -317,6 +325,10 @@ def build_request_tool_definitions(ctx: ResearchRequestContext) -> tuple[_ToolDe
                     "required": [
                         "campaign_id", "instruction", "request", "assumptions",
                         "ambiguities", "mode", "idempotency_key",
+                    ],
+                    "anyOf": [
+                        {"required": ["design"]},
+                        {"properties": {"ambiguities": {"minItems": 1}}},
                     ],
                 },
             ),
