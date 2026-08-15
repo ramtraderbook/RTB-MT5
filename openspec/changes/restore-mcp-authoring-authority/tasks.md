@@ -1,0 +1,44 @@
+# Tasks: Restore MCP Authoring Authority
+
+## Review Workload Forecast
+
+| Field | Value |
+|---|---|
+| Estimated changed lines | 900–1,300 |
+| 400-line budget risk | High |
+| Chained PRs recommended | Yes |
+| Suggested split | PR 1 domain/MCP → PR 2 API removal → PR 3 monitoring/docs |
+| Delivery strategy | auto-chain |
+| Chain strategy | feature-branch-chain |
+
+Decision needed before apply: No
+Chained PRs recommended: Yes
+Chain strategy: feature-branch-chain
+400-line budget risk: High
+
+### Suggested Work Units
+
+| Unit | Goal / base | Focused test command | Runtime harness | Rollback boundary |
+|---|---|---|---|---|
+| 1 | Canonical domain, MCP lifecycle, atomic attribution; PR 1 base = feature/tracker | `./.venv/Scripts/python.exe -m pytest -q backend/tests/test_research_requests.py backend/tests/test_mcp_requests.py backend/tests/test_mcp_server.py backend/tests/test_mcp_launcher.py backend/tests/test_flow_authoring.py backend/tests/test_production_path_integration.py` | Construct research/audit servers and dispatch submit→advance→register; no MT5 | Revert request/MCP/authoring adapters; schema-36 rows untouched |
+| 2 | Provider-free API/projections; PR 2 base = PR 1 branch | `./.venv/Scripts/python.exe -m pytest -q backend/tests/test_api_research_requests.py backend/tests/test_api_read.py backend/tests/test_dev_script.py backend/tests/test_orchestrator_autonomous.py` | Start API without provider flags; GET projections; POSTs resolve 404 | Revert API/orchestrator/dev-script adapters; no data rollback |
+| 3 | Monitoring-only React and docs; PR 3 base = PR 2 branch | `cd frontend; npm test -- researchRequests ResearchRequestsPage` | `npm run test:e2e -- e2e/professional-workflow.spec.ts` against fake API | Revert frontend/docs only; backend contract remains valid |
+
+## Phase 1: Canonical Domain and Research MCP
+
+- [ ] 1.1 RED: extend `test_research_requests.py`, new `test_mcp_requests.py`, and `test_flow_authoring.py` for exact hash/artifacts, AUTOMATIC/STAGED pauses, scoped reads, replay/key conflict, malformed/missing context, audit/mismatched campaign, invalid design, concurrent advance, atomic attribution race/rollback, and legacy absence.
+- [ ] 1.2 GREEN: refactor `rtb/requests/{models,service,repository,__init__}.py` to remove interpreter/server continuation and add typed submission, scoped projections, next-transition admission, and transaction-safe immutable attribution without migration.
+- [ ] 1.3 GREEN: create `rtb/mcp/requests.py`; wire four lifecycle tools through `mcp/{server,__main__,authoring}.py` under existing `AUTHOR_STRATEGY`, preserving unchanged capabilities, audit structural absence, legacy registration, and no-trade source scan.
+- [ ] 1.4 REFACTOR: cover every registered research tool through real `dispatch()` in `test_production_path_integration.py`; run Unit 1 command and runtime harness.
+
+## Phase 2: Provider-Free API and Orchestration
+
+- [ ] 2.1 RED: update API/launcher tests for provider-free startup, campaign-scoped list/detail including nullable legacy lineage, absent HTTP mutations, and no hidden LLM invocation.
+- [ ] 2.2 GREEN: remove `ResearchPipelineComposition`, `--research-composition`, loaders, and POST handlers from `api/{deps,__main__,routes/requests}.py` and `scripts/dev.py`; retain only projection GETs.
+- [ ] 2.3 GREEN: remove instruction/provider sequencing from `orchestrator/autonomous.py`; make request/recipe/missing-prerequisite guidance name external MCP continuation; run Unit 2 command and startup harness.
+
+## Phase 3: Monitoring UI, E2E, and Documentation
+
+- [ ] 3.1 RED: update `researchRequests.test.ts` and `ResearchRequestsPage.test.tsx` for closed lifecycle parsing, nullable attribution, no mutations, MCP guidance, refusal, causal refresh failure, wrong-candidate dossier, truthful export, ambiguity, and lineage.
+- [ ] 3.2 GREEN: make `api/researchRequests.ts` and `pages/ResearchRequestsPage.tsx` projection-only; preserve truthful async states and accessibility.
+- [ ] 3.3 REFACTOR: update Playwright fake-API coverage plus `README.md`, `CLAUDE.md`, `docs/{ARCHITECTURE,GUIA_DE_USO,ROADMAP}.md`; remove provider/browser-authoring claims, run Unit 3 harness, full backend/frontend regressions, Ruff, Pyright, build, and no-trade scan.
