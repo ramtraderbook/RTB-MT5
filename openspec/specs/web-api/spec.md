@@ -33,25 +33,27 @@ single-user local tool, not a silent default.
 
 ### Requirement: Read Endpoints Are Projection-Oriented With One Reconciliation Exception
 
-Read endpoints MUST NOT mutate research evidence, pins, frozen rows, or baselines. `GET /operator-jobs/{job_id}` is the sole reconciliation exception: before returning its projection it MAY persist `lost` or append an error diagnostic derived from owned-process evidence. Sanctioned action mutations SHALL be limited to campaign creation, audit execution, next-start binding, drive-job creation, and confined bundle export.
+Read endpoints MUST NOT mutate research evidence, pins, frozen rows, or baselines. `GET /operator-jobs/{job_id}` MAY reconcile owned-process evidence. Sanctioned POST actions SHALL be limited to campaign creation, natural-language request creation/advance, audit execution, next-start binding, candidate drive, and confined bundle export. Costly actions MUST accept bounded idempotency and return persisted target attribution.
 
-(Previously: workflow mutations beyond campaign creation and audit execution were absent.)
+(Previously: natural-language request actions and uniform idempotent attribution were absent.)
 
 #### Scenario: Evidence reads remain mutation-free
+
 - GIVEN persisted workflow data
 - WHEN a list or detail route is called
-- THEN stored data is returned without mutation
+- THEN stored research evidence is returned without mutation
 
 #### Scenario: Operator-job read reconciles lifecycle evidence
-- GIVEN an active durable operator job whose owned process is provably absent or whose ownership check fails closed
-- WHEN `GET /operator-jobs/{job_id}` is called
-- THEN reconciliation may persist `lost` or append its diagnostic before the current job projection is returned
-- AND no research evidence, pin, package row, or baseline is edited
+
+- GIVEN an active job whose owned process is provably absent
+- WHEN its projection is read
+- THEN reconciliation MAY persist `lost` before returning without editing research evidence
 
 #### Scenario: Mutation boundary
-- GIVEN the registered routes
+
+- GIVEN registered routes
 - WHEN inspected
-- THEN no evidence, pin, package-row, or baseline edit exists
+- THEN no arbitrary command, evidence edit, or order-mutation action exists
 
 ## ADDED Requirements
 
@@ -329,3 +331,19 @@ Workflow actions MUST preserve loopback and no-trade guarantees, use closed argu
 - GIVEN the workflow API
 - WHEN scanned
 - THEN no tester import, arbitrary command, order capability, or process-kill surface exists
+
+### Requirement: Research Request API Is Resumable
+
+The API MUST create a typed request in automatic or staged mode and MUST advance only the next valid staged transition. Responses MUST expose request, stage, target, outcome, ambiguity, and job identifiers.
+
+#### Scenario: Staged advance
+
+- GIVEN a staged request at a persisted checkpoint
+- WHEN its advance action is admitted
+- THEN only the next valid stage starts and repeated admission is idempotent
+
+#### Scenario: Invalid stage advance
+
+- GIVEN a request cannot advance because clarification or terminality applies
+- WHEN advance is requested
+- THEN a typed 4xx refusal is returned and no job starts

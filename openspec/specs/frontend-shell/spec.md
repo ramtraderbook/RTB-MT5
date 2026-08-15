@@ -79,29 +79,35 @@ The system MUST render per-package audit results
 - WHEN the per-package view renders
 - THEN it shows a "not found" error state
 
-### Requirement: Audit-trigger form invokes the validated endpoint only
+### Requirement: Audit-Trigger Form Invokes the Validated Endpoint Only
 
-The audit-trigger form MUST submit `terminal_id`, `candidate_id`,
-`window_start_utc`, `window_end_utc` to `POST /audits/run`. Client-side
-validation MUST be limited to required-field presence; the form MUST NOT
-duplicate or bypass server-side window-bound or terminal-mode validation.
-Any 200 response, including a `BLOCKED` verdict with `blocked_reason`,
-MUST display as a valid result, not an error.
+The form MUST submit and display the exact candidate identity captured at submission with terminal and window inputs. It MUST keep server validation authoritative, treat a 200 `BLOCKED` verdict as a result, and prevent another submission while the request is active.
+
+(Previously: the displayed result could derive candidate identity from route state and submission exclusivity was unspecified.)
+
+#### Scenario: Edited candidate differs from route
+
+- GIVEN the route candidate differs from the validated form candidate
+- WHEN the audit succeeds
+- THEN the result is attributed only to the submitted candidate
+
+#### Scenario: Duplicate click
+
+- GIVEN an audit request is active
+- WHEN the operator activates submit again
+- THEN no second request is sent and the control exposes its busy state
 
 #### Scenario: BLOCKED verdict displays as a result
 
-- GIVEN the server evaluates the audit and persists a `BLOCKED` verdict
-- WHEN `POST /audits/run` returns 200
-- THEN the form displays the verdict and `blocked_reason` as a successful
-  result, not an error banner
+- GIVEN the server persists `BLOCKED`
+- WHEN the response returns 200
+- THEN verdict and reason render as a successful audit result
 
 #### Scenario: Server-side errors surface distinctly
 
-- GIVEN the server returns 403 (wrong mode), 404 (unknown terminal or
-  candidate), 422 (invalid window bounds), or a 5xx
-- WHEN the form submission fails
-- THEN the form surfaces the specific error type without inventing or
-  duplicating window/mode validation client-side
+- GIVEN the server returns a typed 4xx or 5xx response
+- WHEN submission completes
+- THEN the mapped error is displayed without duplicating server validation
 
 ### Requirement: Loading/error/empty state parity
 
@@ -210,3 +216,13 @@ The shell SHALL guide schema-driven creation, readiness, next-start binding, dri
 - GIVEN an approved bundle is prepared
 - WHEN the result renders
 - THEN its copyable path is shown without claiming installation or trading
+
+### Requirement: Accessible Workflow-Oriented Shell
+
+Navigation MUST follow Ideas, Campaigns, Authoring, Evaluation, Approved for Demo, and Audits. Views MUST provide semantic landmarks, keyboard focus, labelled controls, consistent status badges, and a pipeline timeline with state, next action, blockers, and OOS status. Technical evidence MUST remain progressively discoverable.
+
+#### Scenario: Keyboard workflow
+
+- GIVEN an operator uses only a keyboard
+- WHEN navigating and starting a sanctioned action
+- THEN focus order, labels, busy state, and resulting status are perceivable
