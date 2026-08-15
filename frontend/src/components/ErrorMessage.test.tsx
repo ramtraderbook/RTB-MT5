@@ -47,6 +47,18 @@ describe("ErrorMessage", () => {
     expect(onRetry).toHaveBeenCalledOnce();
   });
 
+  it("does not offer an identical retry for a deterministic 4xx refusal", () => {
+    render(
+      <ErrorMessage
+        result={{ kind: "backendError", status: 409, message: "Already exists" }}
+        onRetry={() => {}}
+      />,
+    );
+
+    expect(screen.queryByRole("button", { name: "Retry request" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Reload page" })).not.toBeInTheDocument();
+  });
+
   it("gives startup guidance when no valid response is available", () => {
     render(
       <ErrorMessage

@@ -29,6 +29,8 @@ export function ErrorMessage<T>({
         </div>
       );
     case "backendError":
+      const operationRetryAllowed =
+        onRetry !== undefined && (result.status === 0 || result.status >= 500);
       return (
         <div role="alert">
           <p>{result.message}</p>
@@ -37,9 +39,15 @@ export function ErrorMessage<T>({
               ? "The backend could not be reached. Check that it is running and try again."
               : "The backend could not complete this request. No successful result was recorded."}
           </p>
-          <button type="button" onClick={onRetry ?? (() => window.location.reload())}>
-            {onRetry === undefined ? "Reload page" : "Retry request"}
-          </button>
+          {onRetry === undefined ? (
+            <button type="button" onClick={() => window.location.reload()}>
+              Reload page
+            </button>
+          ) : operationRetryAllowed ? (
+            <button type="button" onClick={onRetry}>
+              Retry request
+            </button>
+          ) : null}
         </div>
       );
   }
