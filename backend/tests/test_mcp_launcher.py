@@ -2304,6 +2304,51 @@ class _AttributingStdout:
         return getattr(self._wrapped, name)
 
 
+class _SessionStdin:
+    """Keep the client pipe open until the requested response is observed.
+
+    A real MCP client does not close stdin immediately after writing a request.
+    Ending a finite ``StringIO`` input does exactly that, and the SDK correctly
+    cancels any request handlers still running when it observes EOF.  Whether
+    ``tools/list`` wins that race depends on runner load, so such a fixture does
+    not model a protocol round trip.
+    """
+
+    def __init__(self, lines: tuple[str, ...], response_received: anyio.Event) -> None:
+        self._lines = iter(lines)
+        self._response_received = response_received
+
+    def __aiter__(self) -> _SessionStdin:
+        return self
+
+    async def __anext__(self) -> str:
+        try:
+            return next(self._lines)
+        except StopIteration:
+            await self._response_received.wait()
+            raise StopAsyncIteration from None
+
+
+class _SessionStdout:
+    """Capture JSON-RPC and release the client pipe after response ``id=2``."""
+
+    def __init__(self, response_received: anyio.Event) -> None:
+        import io
+
+        self.buffer = io.StringIO()
+        self._response_received = response_received
+
+    async def write(self, text: str) -> int:
+        written = self.buffer.write(text)
+        for line in text.splitlines():
+            if line.strip() and json.loads(line).get("id") == 2:
+                self._response_received.set()
+        return written
+
+    async def flush(self) -> None:
+        return None
+
+
 def _stdout_written_by(
     capsys: pytest.CaptureFixture[str], run: Callable[[], None]
 ) -> str:
@@ -2568,12 +2613,6 @@ class TestFullStdioSessionStdoutPurity:
                 (initialize_request, initialized_notification, list_tools_request)
             ) + "\n"
 
-            import io
-
-            fake_stdin = anyio.wrap_file(io.StringIO(stdin_text))
-            fake_stdout_buffer = io.StringIO()
-            fake_stdout = anyio.wrap_file(fake_stdout_buffer)
-
             # THE DEADLINE IS AN ENVIRONMENT BOUND, AND THE TEST HAS TO
             # SAY SO WHEN IT FIRES.
             #
@@ -2595,9 +2634,19 @@ class TestFullStdioSessionStdoutPurity:
 
             async def _run_one_round_trip() -> None:
                 nonlocal deadline_expired
+                response_received = anyio.Event()
+                fake_stdin = _SessionStdin(
+                    tuple(stdin_text.splitlines(keepends=True)), response_received
+                )
+                fake_stdout = _SessionStdout(response_received)
                 with anyio.move_on_after(30) as scope:
-                    await mcp_main._serve(server.mcp_server, fake_stdin, fake_stdout)
+                    await mcp_main._serve(  # type: ignore[arg-type]
+                        server.mcp_server, fake_stdin, fake_stdout
+                    )
                 deadline_expired = scope.cancelled_caught
+                fake_stdout_text.append(fake_stdout.buffer.getvalue())
+
+            fake_stdout_text: list[str] = []
 
             # THE WINDOW IS THE SESSION, NOT THE TEST.
             #
@@ -2646,7 +2695,7 @@ class TestFullStdioSessionStdoutPurity:
             # handshake (silently swallowed by the deadline) would leave
             # the buffer empty and this test would pass vacuously.
             replies_by_id: dict[object, dict] = {}
-            for line in fake_stdout_buffer.getvalue().splitlines():
+            for line in "".join(fake_stdout_text).splitlines():
                 if not line.strip():
                     continue
                 payload = json.loads(line)
