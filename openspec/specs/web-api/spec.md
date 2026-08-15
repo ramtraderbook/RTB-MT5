@@ -332,18 +332,24 @@ Workflow actions MUST preserve loopback and no-trade guarantees, use closed argu
 - WHEN scanned
 - THEN no tester import, arbitrary command, order capability, or process-kill surface exists
 
-### Requirement: Research Request API Is Resumable
+### Requirement: Research Request Projections Are Read-Only
 
-The API MUST create a typed request in automatic or staged mode and MUST advance only the next valid staged transition. Responses MUST expose request, stage, target, outcome, ambiguity, and job identifiers.
+The API MUST expose request details, lists, checkpoints, outcomes, ambiguities, and request-to-design lineage as persisted projections. It MUST NOT submit, interpret, advance, or otherwise mutate a research request, and startup MUST require no LLM composition.
 
-#### Scenario: Staged advance
+#### Scenario: Monitor request
 
-- GIVEN a staged request at a persisted checkpoint
-- WHEN its advance action is admitted
-- THEN only the next valid stage starts and repeated admission is idempotent
+- GIVEN a persisted request
+- WHEN its projection is read
+- THEN stored state and nullable attribution return without mutation or inference
 
-#### Scenario: Invalid stage advance
+#### Scenario: Legacy request
 
-- GIVEN a request cannot advance because clarification or terminality applies
-- WHEN advance is requested
-- THEN a typed 4xx refusal is returned and no job starts
+- GIVEN a legacy request lacks design attribution
+- WHEN its projection is read
+- THEN the absent link is represented truthfully rather than repaired
+
+#### Scenario: Mutation attempt
+
+- GIVEN a client attempts request creation or advancement through HTTP
+- WHEN routing is resolved
+- THEN no such application route exists

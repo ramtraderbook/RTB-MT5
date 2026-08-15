@@ -4,24 +4,24 @@
 
 ### Requirement: Bounded MCP Assistance
 
-The system SHALL checklist binding, reopened MCP session, terminal readiness, prior attempts, request ambiguities, and deterministic validation. It MAY create typed requests and briefs from operator instructions and bounded recipes, but MUST NOT let React author MQL5, mint candidates, bulk-generate strategies, or bypass MCP verification and campaign gates.
+The system SHALL explain binding, reopened MCP sessions, readiness, prior attempts, ambiguities, deterministic validation, and the external agent's next MCP action. Only research MCP MAY persist typed requests or authoring artifacts. API and React MUST remain read-only for requests and MUST NOT interpret instructions, author MQL5, mint candidates, or bypass gates.
 
-(Previously: guidance covered binding/readiness and briefs but not typed natural-language requests or ambiguity validation.)
+(Previously: assistance could create typed requests outside the MCP authority.)
 
-#### Scenario: Request assistance
+#### Scenario: Request guidance
 
-- GIVEN operator instructions and complete prerequisites
-- WHEN assistance is requested
-- THEN a typed request and reviewable brief are produced without minting a candidate
+- GIVEN complete prerequisites
+- WHEN guidance is read
+- THEN it identifies the research MCP tools and required typed artifacts without creating them
 
-#### Scenario: Recipe assistance
+#### Scenario: Recipe guidance
 
-- GIVEN a supported recipe and complete inputs
-- WHEN assistance is requested
-- THEN a brief for the MCP flow is produced without creating a candidate
+- GIVEN a supported recipe
+- WHEN guidance is read
+- THEN it describes a reviewable MCP brief without creating a candidate
 
 #### Scenario: Missing prerequisite
 
-- GIVEN binding, session readiness, or required request meaning is incomplete
-- WHEN the checklist is displayed
+- GIVEN binding, readiness, or meaning is incomplete
+- WHEN guidance is read
 - THEN the missing item is explicit and no readiness or authoring claim is made

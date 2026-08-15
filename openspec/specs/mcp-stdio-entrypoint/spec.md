@@ -13,32 +13,29 @@ existing, already-hardened tool surface reachable in production.
 
 ### Requirement: Registered Tools Exactly Match the Terminal's Derived Toolset
 
-The launcher MUST construct `RtbMcpServer` from the terminal's `TerminalConfig`
-exactly as loaded from the registry, without adding, filtering, or
-overriding any tool. The registered tool set MUST equal
-`build_toolset(cfg).capabilities`, mapped through `RtbMcpServer`'s own
-existing capability-to-tool table. The launcher MUST NOT introduce a new
-`Capability` member and MUST NOT modify `MODE_CAPABILITIES`.
+The launcher MUST construct `RtbMcpServer` from the registered `TerminalConfig` without ad-hoc additions or filtering. Capability-derived factories MUST register the request lifecycle only within the research authoring surface. The launcher MUST NOT change `Capability` or `MODE_CAPABILITIES`, and audit mode MUST structurally lack every request and authoring tool.
 
-#### Scenario: audit_readonly terminal serves only the read surface
+(Previously: the research generation surface did not include request lifecycle tools.)
 
-- GIVEN a registered terminal whose mode is `audit_readonly`
-- WHEN the launcher constructs and serves its MCP server
-- THEN exactly the three read tools (`read_account`, `read_history`, `read_market`) are reachable
-- AND no authoring, verify, or mint tool is registered
+#### Scenario: audit_readonly terminal serves only reads
 
-#### Scenario: research terminal serves the full generation surface
+- GIVEN an `audit_readonly` terminal
+- WHEN its MCP server is constructed
+- THEN only `read_account`, `read_history`, and `read_market` exist
+- AND request, authoring, verify, mint, and trade tools are not registered
 
-- GIVEN a registered terminal whose mode is `research`
-- WHEN the launcher constructs and serves its MCP server
-- THEN the 5 authoring tools, the 4 verify tools, and `freeze_and_mint` are all reachable
-- AND the declaration-only `compile`/`backtest`/`optimize` tools remain registered and inert
+#### Scenario: research terminal serves request and generation tools
 
-#### Scenario: No capability or mode mapping is altered
+- GIVEN a `research` terminal with required contexts
+- WHEN its MCP server is constructed
+- THEN request lifecycle, existing authoring, verification, and mint tools are reachable
+- AND declaration-only analysis tools remain inert
 
-- GIVEN the launcher module is imported and used to serve either mode
-- WHEN `Capability` and `MODE_CAPABILITIES` are inspected afterward
-- THEN both are byte-identical to their pre-import definitions
+#### Scenario: Mode permissions remain unchanged
+
+- GIVEN either launcher mode is used
+- WHEN `Capability` and `MODE_CAPABILITIES` are inspected
+- THEN they are unchanged and the no-trade boundary remains structural
 
 ### Requirement: Contexts Are Supplied Per Mode
 

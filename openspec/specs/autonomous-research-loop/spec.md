@@ -8,33 +8,33 @@ Orchestrate one System A design through existing generation, minting, and evalua
 
 ### Requirement: Provider-Neutral Research Lifecycle
 
-The service MUST accept a validated natural-language research request or design, explicit identities/inputs, execution mode (`automatic` or `staged`), and injected dependencies. It MUST use bounded generation, authoritative minting, deterministic validation, and candidate-driver contracts. It MUST NOT select a provider/model, construct trading, target `audit_readonly`, or bypass write-once gates.
+The external terminal/TUI agent MUST own interpretation and continuation through MCP. RTB-MT5 MUST validate and persist each supplied artifact, run unchanged deterministic generation/evaluation contracts, and MUST NOT select or invoke a provider/model. `AUTOMATIC` means the external agent continues the tool sequence until a durable stop; `STAGED` means it stops after each durable checkpoint.
 
-(Previously: the lifecycle accepted one complete design and had no automatic-or-staged request mode.)
+(Previously: an application service accepted injected interpretation/generation dependencies and sequenced the request.)
 
-#### Scenario: Automatic request completes safely
+#### Scenario: Automatic agent continuation
 
-- GIVEN a valid request, research target, and conforming injected dependencies
-- WHEN automatic execution runs
-- THEN it advances through resumable stages until a terminal, clarification, or inconclusive outcome
+- GIVEN a valid automatic request and research target
+- WHEN the terminal agent follows MCP outcomes
+- THEN it continues until terminality, clarification, failure, or inconclusive outcome
 
-#### Scenario: Fresh design completes safely
+#### Scenario: Fresh typed design
 
-- GIVEN a valid design, approved research target, and conforming injected dependencies
-- WHEN automatic execution runs
+- GIVEN the agent supplies a valid design
+- WHEN deterministic processing starts
 - THEN registration, generation, minting, and dispatch use existing guarded contracts
 
-#### Scenario: Staged request pauses
+#### Scenario: Staged agent pause
 
-- GIVEN a valid request configured for staged execution
-- WHEN the current stage commits its artifacts
-- THEN the service returns the persisted checkpoint without starting the next stage
+- GIVEN a staged request
+- WHEN one stage commits
+- THEN MCP returns the checkpoint and the server starts no next stage itself
 
-#### Scenario: Boundary failure stops progression
+#### Scenario: Boundary failure
 
-- GIVEN exhausted generation, infrastructure failure, ambiguity, or an `audit_readonly` target
-- WHEN handled
-- THEN typed refusal or pause semantics apply before any forbidden progression
+- GIVEN invalid artifacts, exhausted generation, ambiguity, or an audit target
+- WHEN a tool handles it
+- THEN progression stops before forbidden effects
 
 ### Requirement: Resume Uses Persisted Truth
 
@@ -62,10 +62,12 @@ Concurrent invocations MUST create at most one candidate and durable handoff cla
 
 ### Requirement: Resume Preserves Chosen Mode
 
-The execution mode and completed stage artifacts MUST be persisted. Resume MUST re-read them and MUST NOT repeat committed write-once effects.
+The execution mode and completed artifacts MUST be persisted. Every MCP call MUST re-read them, MUST NOT repeat committed effects, and MUST leave continuation to the external agent.
+
+(Previously: application orchestration resumed the next stage.)
 
 #### Scenario: Resume staged request
 
 - GIVEN a staged request with a committed design
-- WHEN the next stage is advanced
-- THEN design interpretation is not repeated and execution continues from persisted truth
+- WHEN the agent advances it
+- THEN interpretation is not repeated and only the next valid transition may commit

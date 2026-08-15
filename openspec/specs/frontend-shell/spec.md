@@ -193,29 +193,39 @@ The shell MUST render persisted observed balance, percentile bands, and represen
 
 ### Requirement: Truthful operator path
 
-The shell SHALL guide schema-driven creation, readiness, next-start binding, drive progress, export, and authoring assistance. Raw robustness JSON MUST NOT be primary. Irreversible actions MUST disclose consequences and require confirmation; asynchronous and MCP/process states MUST remain truthful, with no kill controls or installation claims.
+The shell SHALL guide campaign setup, readiness, binding, drive progress, export, audit, and read-only request monitoring. It MUST direct authoring to a terminal/TUI LLM through research MCP and MUST NOT accept or interpret prompts, submit or advance requests, or claim the server continues an automatic sequence. Irreversible actions and asynchronous states MUST remain truthful.
+
+(Previously: browser authoring assistance and request mutation were part of the operator path.)
+
+#### Scenario: Request monitoring
+
+- GIVEN a request is advanced through MCP
+- WHEN the shell refreshes
+- THEN persisted checkpoint, mode, blockers, ambiguities, and lineage are shown read-only
 
 #### Scenario: Refused drive
-- GIVEN a drive reports `refused` before candidate progress
+
+- GIVEN a drive reports `refused`
 - WHEN the view updates
-- THEN refusal and recovery are shown instead of indefinite polling or inferred success
+- THEN refusal and recovery appear instead of inferred progress
 
 #### Scenario: Terminal projection refresh is causal
-- GIVEN polling observes a terminal operator job
-- WHEN dossier or readiness refresh fails
-- THEN the shell retains the active job projection and retries within its bound
-- AND it publishes terminality only after both post-terminal projections succeed
+
+- GIVEN polling observes a terminal job
+- WHEN a dependent projection refresh fails
+- THEN the active projection remains until successful reconciliation
 
 #### Scenario: Terminal dossier belongs to another candidate
-- GIVEN polling observes a terminal operator job for the current route
-- WHEN the dossier request returns HTTP 200 with a different candidate id
-- THEN the shell treats the response as a projection failure, displays an error, and retries
-- AND it retains the active job projection instead of publishing terminality
+
+- GIVEN a dossier identifies another candidate
+- WHEN the response is validated
+- THEN it is treated as projection failure and terminality is not published
 
 #### Scenario: Approved export succeeds
+
 - GIVEN an approved bundle is prepared
 - WHEN the result renders
-- THEN its copyable path is shown without claiming installation or trading
+- THEN its path is shown without claiming installation or trading
 
 ### Requirement: Accessible Workflow-Oriented Shell
 

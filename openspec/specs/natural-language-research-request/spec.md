@@ -8,27 +8,36 @@ Convert operator instructions into provider-neutral, auditable research contract
 
 ### Requirement: Typed Request Before Generation
 
-The system MUST preserve the original instruction and hash, normalize it into a versioned `StrategyRequest`, and produce a validated `StrategyDesign` before MQL5 generation. Assumptions and unresolved ambiguities MUST be explicit; deterministic validators, not an AI provider, MUST decide admissibility.
+The research MCP client MUST supply the original instruction, a typed versioned `StrategyRequest`, explicit assumptions and ambiguities, and a validated `StrategyDesign` before generation. RTB-MT5 MUST preserve the exact instruction hash, validate the supplied artifacts deterministically, and link request and design immutably; it MUST NOT interpret the instruction itself.
 
-#### Scenario: Complete instruction
+(Previously: application-injected interpretation produced the typed request and design.)
 
-- GIVEN an instruction contains sufficient strategy and risk constraints
-- WHEN interpretation completes
-- THEN the original, typed request, assumptions, and validated design are linked immutably
+#### Scenario: Complete terminal-authored request
+
+- GIVEN a terminal LLM supplies complete typed artifacts
+- WHEN research MCP admits them
+- THEN the instruction, hash, request, assumptions, and design are linked immutably
 
 #### Scenario: Material ambiguity
 
-- GIVEN an instruction omits information required by deterministic contracts
-- WHEN interpretation completes
-- THEN the request pauses with typed clarification needs and no code is generated
+- GIVEN required meaning remains unresolved
+- WHEN the typed request is submitted or advanced
+- THEN a durable clarification checkpoint is returned and no design or code is generated
 
 ### Requirement: Provider Neutrality
 
-Callers MUST inject interpretation and generation dependencies. Persisted lineage MAY record provider/model metadata but MUST NOT require or select a concrete provider or model.
+RTB-MT5 MUST NOT construct or call an LLM provider, require provider/model configuration, or store provider secrets. Any compatible terminal/TUI LLM MAY reason externally and use the same MCP contract; persisted provider/model metadata MAY be supplied as non-authoritative provenance.
 
-#### Scenario: Equivalent injected provider
+(Previously: application callers injected interpretation and generation dependencies.)
 
-- GIVEN a conforming alternate provider adapter
-- WHEN it returns the same normalized artifacts
-- THEN downstream deterministic behavior is unchanged
+#### Scenario: Compatible terminal client
 
+- GIVEN any conforming TUI LLM connects through MCP
+- WHEN it supplies equivalent typed artifacts
+- THEN deterministic downstream behavior is unchanged without application provider configuration
+
+#### Scenario: Provider-free startup
+
+- GIVEN no model, API key, or provider adapter is configured
+- WHEN API or MCP starts
+- THEN startup succeeds and RTB-MT5 makes no LLM call
