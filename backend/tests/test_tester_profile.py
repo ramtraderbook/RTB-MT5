@@ -66,6 +66,34 @@ def _binding(profile: ExecutionProfile) -> CampaignExecutionProfileInput:
     )
 
 
+def _v2_payload(profile: ExecutionProfile) -> dict[str, dict[str, object]]:
+    values = json.loads(profile.canonical_json())
+    declared = {
+        "model", "deposit", "tester_agent", "commission_per_lot", "slippage_points",
+        "sessions", "timezone", "dataset_snapshot_json", "dataset_sha256",
+    }
+    return {
+        field: {
+            "value": value,
+            "source_kind": "declared" if field in declared else "observed",
+            "source_identity": "operator" if field in declared else profile.terminal_id,
+            "captured_at": "2026-08-15T00:00:00Z",
+            "verification": "verified",
+        }
+        for field, value in values.items()
+    }
+
+
+def _v2_binding(payload: dict[str, dict[str, object]], *, model: int = 4):
+    profile_json = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return CampaignExecutionProfileInput(
+        schema_version=2,
+        model=model,
+        profile_json=profile_json,
+        profile_sha256=hashlib.sha256(profile_json.encode()).hexdigest(),
+    )
+
+
 def _create_campaign(
     conn: sqlite3.Connection,
     *,
@@ -123,7 +151,7 @@ def test_decisive_model_one_is_inconclusive() -> None:
         profile.require_decisive()
 
 
-def test_campaign_creation_binds_profile_atomically_and_reuses_identity() -> None:
+def test_legacy_v1_campaign_profile_remains_bound_but_is_not_decisive() -> None:
     conn = db.connect(":memory:")
     profile = _profile()
     campaign = _create_campaign(conn, profile=profile)
@@ -138,12 +166,77 @@ def test_campaign_creation_binds_profile_atomically_and_reuses_identity() -> Non
         recorded_at_utc="2026-08-14T02:00:00Z",
     )
     assert first_projection.profile_sha256 == profile.canonical_sha256()
-    assert first_projection.provenance_status == "CURRENT"
-    assert first_projection.decisive_status == "PROFILE_ELIGIBLE"
+    assert first_projection.provenance_status == "LEGACY"
+    assert first_projection.decisive_status == "INCONCLUSIVE"
     assert rebound == first_projection
     assert second_projection.profile_id == first_projection.profile_id
     assert conn.execute("SELECT count(*) FROM tester_execution_profiles").fetchone() == (1,)
     assert conn.execute("SELECT count(*) FROM campaign_execution_profiles").fetchone() == (2,)
+
+
+@pytest.mark.parametrize(
+    "malformation", ["missing-field", "forged-provenance", "model-one", "negative-deposit"]
+)
+def test_fresh_v2_profile_rejects_invalid_authority_without_mutation(
+    malformation: str,
+) -> None:
+    conn = db.connect(":memory:")
+    payload = _v2_payload(_profile())
+    model = 4
+    if malformation == "missing-field":
+        del payload["broker"]
+    elif malformation == "forged-provenance":
+        payload["broker"]["source_identity"] = "different-terminal"
+    elif malformation == "negative-deposit":
+        payload["deposit"]["value"] = -1.0
+    else:
+        payload["model"]["value"] = 1
+        model = 1
+
+    with pytest.raises(ValueError, match="v2"):
+        ExecutionProfileRepository(conn).put_once(
+            profile=_v2_binding(payload, model=model),
+            recorded_at_utc="2026-08-15T00:00:00Z",
+        )
+
+    assert conn.execute("SELECT count(*) FROM tester_execution_profiles").fetchone() == (0,)
+
+
+@pytest.mark.parametrize(
+    "malformation", ["missing-field", "forged-provenance", "bad-hash", "negative-deposit"]
+)
+def test_projection_refuses_malformed_historical_v2_authority(malformation: str) -> None:
+    conn = db.connect(":memory:")
+    campaign = _create_campaign(conn)
+    payload = _v2_payload(_profile())
+    if malformation == "missing-field":
+        del payload["broker"]
+    elif malformation == "forged-provenance":
+        payload["broker"]["source_identity"] = "different-terminal"
+    elif malformation == "negative-deposit":
+        payload["deposit"]["value"] = -1.0
+    profile_json = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    profile_hash = hashlib.sha256(profile_json.encode()).hexdigest()
+    if malformation == "bad-hash":
+        profile_hash = "0" * 64
+    cursor = conn.execute(
+        "INSERT INTO tester_execution_profiles "
+        "(schema_version,model,profile_json,profile_sha256,recorded_at_utc) "
+        "VALUES (2,4,?,?,?)",
+        (profile_json, profile_hash, "2026-08-15T00:00:00Z"),
+    )
+    conn.execute(
+        "INSERT INTO campaign_execution_profiles "
+        "(campaign_id,profile_id,recorded_at_utc) VALUES (?,?,?)",
+        (campaign.id, cursor.lastrowid, "2026-08-15T00:00:00Z"),
+    )
+
+    projection = ExecutionProfileRepository(conn).project_for_campaign(campaign.id)
+
+    assert projection.profile_id == cursor.lastrowid
+    assert projection.provenance_status == "LEGACY"
+    assert projection.decisive_status == "INCONCLUSIVE"
+    assert ExecutionProfileRepository(conn).get_by_hash(profile_hash) is None
 
 
 def test_bound_profile_drift_is_refused_without_mutation() -> None:

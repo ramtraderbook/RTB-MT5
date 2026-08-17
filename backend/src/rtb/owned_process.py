@@ -357,6 +357,11 @@ class OwnedProcess:
         return self.termination_evidence is TerminationEvidence.INVOKED_AFFECTED
 
     @property
+    def ownership_verified(self) -> bool:
+        with self._state_lock:
+            return self._completed and not self._observation_gaps
+
+    @property
     def termination_forces_lost(self) -> bool:
         return self.termination_evidence in {
             TerminationEvidence.INVOKED_AFFECTED,
@@ -476,7 +481,9 @@ class OwnedProcess:
             self._completed = True
         return root_exit
 
-    def communicate_tree(self, *, tree_timeout: float = 30.0) -> tuple[int, str, str]:
+    def communicate_tree(
+        self, *, tree_timeout: float = 30.0, kill_after_root: bool = False
+    ) -> tuple[int, str, str]:
         with self._operation_lock:
             if not self._resumed and not self._termination_requested.is_set():
                 raise RuntimeError("owned process has not been resumed")
@@ -502,6 +509,9 @@ class OwnedProcess:
                 # for tree emptiness.  Accounting is queried on every pass so a
                 # dropped completion packet cannot hang natural execution.
                 accounting = self.adapter.job_accounting(self.job)
+                if (kill_after_root and accounting.active_processes > 0
+                        and self.adapter.process_exit_code(self.process) is not None):
+                    self.request_termination()
                 if accounting.active_processes == 0:
                     saw_empty_notification |= self._drain_ready_messages()
                     accounting = self.adapter.job_accounting(self.job)

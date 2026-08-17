@@ -1,0 +1,230 @@
+from __future__ import annotations
+
+import hashlib
+import importlib
+import json
+import sqlite3
+import sys
+import threading
+import uuid
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime, timedelta
+
+from rtb.owned_process import OwnedProcessLauncher
+from rtb.process_inventory import ProcessInfo, list_terminal_processes, same_executable
+from rtb.registry import Mode, TerminalConfig
+from rtb.storage.campaigns import CampaignExecutionProfileInput, ExecutionProfileRepository
+from rtb.storage.db import transaction
+from rtb.tester.profile import TesterExecutionProfile
+
+_DECLARED = frozenset(("symbol base_symbol model deposit tester_agent commission_per_lot "
+                       "slippage_points "
+                       "sessions timezone dataset_snapshot_json dataset_sha256").split())
+_OBSERVED = frozenset(("currency leverage terminal_build broker data_server account_mode symbol "
+                       "symbol_suffix symbol_digits point contract_size volume_min volume_max "
+                       "volume_step stops_level_points freeze_level_points spread_points swap_long "
+                       "swap_short").split())
+
+
+def _canonical_v2_identity(
+    values: Mapping[str, object],
+    provenance: Mapping[str, tuple[str, str, str]],
+    captured_at: str,
+) -> str:
+    payload = {
+        field: {
+            "value": value, "source_kind": provenance[field][0],
+            "source_identity": provenance[field][1], "captured_at": captured_at,
+            "verification": provenance[field][2],
+        }
+        for field, value in values.items()
+    }
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                      allow_nan=False)
+
+
+class CaptureBlocked(RuntimeError):
+    def __init__(self, message: str, *, state: str = "blocked") -> None:
+        super().__init__(message)
+        self.state = state
+def _utc_now() -> str:
+    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
+def _symbol_suffix(exact: str, base: str) -> str:
+    if not exact.startswith(base):
+        raise ValueError(f"broker symbol {exact!r} does not match base symbol {base!r}")
+    return exact[len(base):]
+def _finish(conn: sqlite3.Connection, operation_id: str, state: str, error: str | None) -> None:
+    conn.execute(
+        "UPDATE terminal_profile_operations SET state=?,finished_at_utc=?,error=? WHERE id=?",
+        (state, _utc_now(), error, operation_id),
+    )
+def _reconcile_stale(conn: sqlite3.Connection, terminal_id: str,
+                     launcher: OwnedProcessLauncher, timeout: float) -> None:
+    cutoff = datetime.now(UTC) - timedelta(seconds=timeout + 30)
+    for operation_id, owner_name, created in conn.execute(
+        "SELECT id,owner_name,created_at_utc FROM terminal_profile_operations "
+        "WHERE terminal_id=? AND state='active'", (terminal_id,)
+    ):
+        try:
+            stale = datetime.fromisoformat(str(created).replace("Z", "+00:00")) < cutoff
+        except ValueError:
+            stale = False
+        if stale and not launcher.owner_exists(str(owner_name)):
+            _finish(conn, str(operation_id), "failed", "stale capture owner is absent")
+def capture_profile(
+    conn: sqlite3.Connection,
+    terminal: TerminalConfig,
+    declarations: Mapping[str, object],
+    *,
+    launcher: OwnedProcessLauncher,
+    inventory: Callable[[], tuple[ProcessInfo, ...]] = list_terminal_processes,
+    timeout: float = 120.0,
+    supersedes: int | None = None,
+    reason: str | None = None,
+    actor: str = "operator",
+) -> int:
+    if not actor or actor.strip() != actor:
+        raise CaptureBlocked("actor must be non-empty and have no surrounding whitespace")
+    corrections = declarations.get("observed_corrections", {})
+    if not isinstance(corrections, Mapping) or not corrections.keys() <= _OBSERVED:
+        raise CaptureBlocked("observed_corrections must contain only observed profile fields")
+    if corrections and (supersedes is None or not reason or not actor):
+        raise CaptureBlocked("observed corrections require supersedes, reason, and actor")
+    missing = sorted(_DECLARED - declarations.keys())
+    if missing:
+        raise CaptureBlocked(f"missing required declarations: {', '.join(missing)}")
+    if terminal.mode is not Mode.RESEARCH or not terminal.installed:
+        raise CaptureBlocked("capture requires an installed registered research terminal")
+    for process in inventory():
+        if same_executable(process.executable_path, terminal.path):
+            raise CaptureBlocked(f"foreign PID {process.pid} already uses the research terminal")
+    operation_id = uuid.uuid4().hex
+    owner_name = f"Global\\RTB-MT5-profile-{terminal.id}-{operation_id}"
+    _reconcile_stale(conn, terminal.id, launcher, timeout)
+    try:
+        conn.execute(
+            "INSERT INTO terminal_profile_operations VALUES (?,?,?,?,?,?,?)",
+            (operation_id, terminal.id, "active", owner_name, _utc_now(), None, None),
+        )
+    except sqlite3.IntegrityError as error:
+        raise CaptureBlocked(f"profile capture is already active for {terminal.id}") from error
+    owned = None
+    try:
+        argv = (sys.executable, "-m", __name__, "--child", terminal.path,
+                str(declarations["symbol"]), str(declarations["base_symbol"]))
+        try:
+            owned = launcher.start(owner_name, argv)
+            owned.resume()
+            timed_out = threading.Event()
+            timer = threading.Timer(timeout, lambda: (timed_out.set(), owned.request_termination()))
+            timer.start()
+            try:
+                code, out, err = owned.communicate_tree(tree_timeout=10.0, kill_after_root=True)
+            finally:
+                timer.cancel()
+        except TimeoutError as error:
+            if owned is not None:
+                owned.request_termination()
+            raise CaptureBlocked("owned profile probe timed out") from error
+        except OSError as error:
+            raise CaptureBlocked(f"profile probe spawn failed: {error}", state="failed") from error
+        if timed_out.is_set():
+            raise CaptureBlocked("owned profile probe timed out")
+        if code != 0:
+            raise CaptureBlocked(f"profile probe child exited {code}: {err.strip()}")
+        if not owned.ownership_verified:
+            raise CaptureBlocked("profile probe ownership evidence is incomplete")
+        try:
+            observed = json.loads(out)
+            if not isinstance(observed, dict):
+                raise ValueError("not an object")
+        except (json.JSONDecodeError, ValueError) as error:
+            raise CaptureBlocked(f"profile probe returned malformed JSON: {error}") from error
+        captured_at = _utc_now()
+        values = {key: value for key, value in declarations.items()
+                  if key not in {"base_symbol", "observed_corrections"}}
+        values.update(observed, schema_version=1, terminal_id=terminal.id)
+        values.update(corrections)
+        values["sessions"] = tuple(values["sessions"])
+        profile = TesterExecutionProfile(**values)
+        canonical_values = json.loads(profile.canonical_json())
+        provenance = {
+            field: ("declared", actor, "operator-corrected" if field in corrections else "verified")
+            if field in (_DECLARED - {"symbol", "base_symbol"}) or field in corrections
+            else ("observed", terminal.id, "verified")
+            for field in canonical_values
+        }
+        identity_json = _canonical_v2_identity(canonical_values, provenance, captured_at)
+        binding = CampaignExecutionProfileInput(
+            2, profile.model, identity_json,
+            hashlib.sha256(identity_json.encode("utf-8")).hexdigest(),
+        )
+        with transaction(conn):
+            record = ExecutionProfileRepository(conn)._put_once(profile=binding,
+                                                                  recorded_at_utc=captured_at)
+            expected = [(record.id, field, json.dumps(value, separators=(",", ":")),
+                         provenance[field][0], provenance[field][1], captured_at,
+                         provenance[field][2])
+                        for field, value in canonical_values.items()]
+            persisted = conn.execute(
+                "SELECT field_name,value_json,source_kind,source_identity,captured_at_utc,"
+                "verification "
+                "FROM execution_profile_fields WHERE profile_id=? ORDER BY field_name",
+                (record.id,),
+            ).fetchall()
+            comparable = sorted(row[1:] for row in expected)
+            if persisted and persisted != comparable:
+                raise CaptureBlocked("existing profile provenance does not exactly match capture")
+            if not persisted:
+                conn.executemany("INSERT INTO execution_profile_fields VALUES (?,?,?,?,?,?,?)",
+                                 expected)
+            if supersedes is not None:
+                if not reason or not actor:
+                    raise CaptureBlocked("correction requires a reason and actor declaration")
+                conn.execute(
+                    "INSERT INTO execution_profile_supersessions VALUES (?,?,?,?,?)",
+                    (supersedes, record.id, reason, actor, captured_at),
+                )
+            _finish(conn, operation_id, "succeeded", None)
+        return record.id
+    except CaptureBlocked as error:
+        _finish(conn, operation_id, error.state, str(error))
+        raise
+    except Exception as error:
+        _finish(conn, operation_id, "failed", str(error))
+        raise
+    finally:
+        if owned is not None:
+            owned.close()
+def _child(path: str, symbol: str, base_symbol: str) -> int:
+    mt5 = importlib.import_module("MetaTrader5")
+    if not mt5.initialize(path=path, portable=True, timeout=120_000):
+        return 2
+    try:
+        account, terminal = mt5.account_info(), mt5.terminal_info()
+        contract = mt5.symbol_info(symbol)
+        if None in (account, terminal, contract):
+            return 3
+        payload = {
+            "currency": account.currency, "leverage": account.leverage,
+            "terminal_build": terminal.build, "broker": account.company,
+            "data_server": account.server,
+            "account_mode": "hedging" if account.margin_mode == 2 else "netting",
+            "symbol": contract.name,
+            "symbol_suffix": _symbol_suffix(contract.name, base_symbol),
+            "symbol_digits": contract.digits, "point": contract.point,
+            "contract_size": contract.trade_contract_size, "volume_min": contract.volume_min,
+            "volume_max": contract.volume_max, "volume_step": contract.volume_step,
+            "stops_level_points": contract.trade_stops_level,
+            "freeze_level_points": contract.trade_freeze_level, "spread_points": contract.spread,
+            "swap_long": contract.swap_long, "swap_short": contract.swap_short,
+        }
+        print(json.dumps(payload, sort_keys=True, separators=(",", ":")))
+        return 0
+    finally:
+        mt5.shutdown()
+def main() -> int:
+    args = sys.argv[1:]
+    return _child(args[1], args[2], args[3]) if len(args) == 4 and args[0] == "--child" else 2
+if __name__ == "__main__":
+    raise SystemExit(main())

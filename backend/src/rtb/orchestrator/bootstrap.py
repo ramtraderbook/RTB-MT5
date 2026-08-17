@@ -9,12 +9,13 @@ that will exist once `__main__.py` is built.
 
 **PR1a (config loader, design D5/D6)**: `load_pipeline_configs()` turns
 an already-JSON-decoded `dict` into a `rtb.orchestrator.models.
-PipelineConfigs`, and `OOS_CRITERION_REGISTRY` resolves the
+PipelineConfigs`; `load_pipeline_config_file()` is the single JSON file
+boundary shared by the production launcher and read-only diagnostics; and
+`OOS_CRITERION_REGISTRY` resolves the
 `oos_criterion` name field to a real callable via a CLOSED name
 registry -- never a dotted import path (design D5's own rejected
 alternative: an arbitrary-code-execution channel this launcher refuses
-to open). Reading the `--config` file itself (`json.load()`) is the
-CLI's job (`__main__.py`, PR2), not this module's.
+to open).
 
 **PR1b (this slice) adds three more pure/read-only halves, still
 inert**: identity resolution (`resolve_strategy_identity()`, D3/D4),
@@ -59,6 +60,7 @@ WIRE WHAT EXISTS AND IS TESTED, REFUSE WHAT WAS NEVER WRITTEN.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import shutil
@@ -107,6 +109,7 @@ __all__ = [
     "build_result_document",
     "compose_campaign_usage",
     "compose_candidate_artifacts",
+    "load_pipeline_config_file",
     "load_pipeline_configs",
     "outcome_to_document",
     "resolve_strategy_identity",
@@ -356,6 +359,12 @@ def load_pipeline_configs(data: Mapping[str, Any]) -> PipelineConfigs:
         smoke=sections["smoke"],
         oos_criterion=oos_criterion,
     )
+
+
+def load_pipeline_config_file(path: str | Path) -> PipelineConfigs:
+    """Read and validate the JSON pipeline file used by production drives."""
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    return load_pipeline_configs(data)
 
 
 # -- Identity resolution (design D3/D4, PR1b) -------------------------

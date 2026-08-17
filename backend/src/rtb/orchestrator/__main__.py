@@ -258,7 +258,7 @@ from rtb.orchestrator.bootstrap import (
     build_result_document,
     compose_campaign_usage,
     compose_candidate_artifacts,
-    load_pipeline_configs,
+    load_pipeline_config_file,
     outcome_to_document,
     resolve_strategy_identity,
     stage_candidate_artifacts,
@@ -756,10 +756,8 @@ def _load_configs(config_path: str) -> PipelineConfigs:
     launcher could ever cause, so a broad `except Exception` here is
     deliberate and safe, not a shortcut: by this function's own contract,
     every exception it can raise belongs in the `REFUSED` bucket."""
-    path = Path(config_path)
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return load_pipeline_configs(data)
+        return load_pipeline_config_file(config_path)
     except Exception as exc:
         raise _Refusal(
             f"--config {config_path!r} could not be parsed into a valid pipeline config "

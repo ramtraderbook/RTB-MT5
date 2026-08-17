@@ -3399,6 +3399,17 @@ CREATE TRIGGER research_request_actions_no_delete BEFORE DELETE ON research_requ
 BEGIN SELECT RAISE(ABORT, 'research request actions are write-once'); END;
 """
 
+_MIGRATION_037_PROFILE_CAPTURE = """
+CREATE TABLE execution_profile_fields (profile_id INTEGER NOT NULL REFERENCES tester_execution_profiles(id), field_name TEXT NOT NULL, value_json TEXT NOT NULL, source_kind TEXT NOT NULL CHECK (source_kind IN ('observed','declared')), source_identity TEXT NOT NULL, captured_at_utc TEXT NOT NULL, verification TEXT NOT NULL, PRIMARY KEY (profile_id, field_name)) STRICT; CREATE TABLE execution_profile_supersessions (old_profile_id INTEGER NOT NULL REFERENCES tester_execution_profiles(id), new_profile_id INTEGER NOT NULL REFERENCES tester_execution_profiles(id), reason TEXT NOT NULL, actor_declaration TEXT NOT NULL, recorded_at_utc TEXT NOT NULL, PRIMARY KEY (old_profile_id, new_profile_id), CHECK (old_profile_id != new_profile_id)) STRICT; CREATE TABLE terminal_profile_operations (id TEXT PRIMARY KEY, terminal_id TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('active','succeeded','blocked','failed')), owner_name TEXT NOT NULL, created_at_utc TEXT NOT NULL, finished_at_utc TEXT, error TEXT) STRICT;
+CREATE UNIQUE INDEX terminal_profile_operations_one_active ON terminal_profile_operations(terminal_id) WHERE state = 'active';
+CREATE TRIGGER terminal_profile_operations_drive_guard BEFORE INSERT ON terminal_profile_operations WHEN NEW.state = 'active' AND EXISTS (SELECT 1 FROM operator_jobs WHERE kind = 'drive' AND state IN ('queued','running') AND terminal_id = NEW.terminal_id) BEGIN SELECT RAISE(ABORT, 'terminal has an active drive'); END;
+CREATE TRIGGER operator_jobs_capture_guard BEFORE INSERT ON operator_jobs WHEN NEW.kind = 'drive' AND NEW.state IN ('queued','running') AND EXISTS (SELECT 1 FROM terminal_profile_operations WHERE state = 'active' AND terminal_id = NEW.terminal_id) BEGIN SELECT RAISE(ABORT, 'terminal has an active profile capture'); END;
+CREATE TRIGGER operator_jobs_capture_update_guard BEFORE UPDATE OF kind,state,terminal_id ON operator_jobs WHEN NEW.kind = 'drive' AND NEW.state IN ('queued','running') AND EXISTS (SELECT 1 FROM terminal_profile_operations WHERE state = 'active' AND terminal_id = NEW.terminal_id) BEGIN SELECT RAISE(ABORT, 'terminal has an active profile capture'); END;
+CREATE TRIGGER execution_profile_fields_no_update BEFORE UPDATE ON execution_profile_fields BEGIN SELECT RAISE(ABORT, 'execution profile provenance is write-once'); END; CREATE TRIGGER execution_profile_fields_no_delete BEFORE DELETE ON execution_profile_fields BEGIN SELECT RAISE(ABORT, 'execution profile provenance is write-once'); END; CREATE TRIGGER execution_profile_fields_no_reinsert BEFORE INSERT ON execution_profile_fields WHEN EXISTS (SELECT 1 FROM execution_profile_fields WHERE (profile_id=NEW.profile_id AND field_name=NEW.field_name) OR rowid=NEW.rowid) BEGIN SELECT RAISE(ABORT, 'execution profile provenance is write-once'); END;
+CREATE TRIGGER execution_profile_supersessions_no_update BEFORE UPDATE ON execution_profile_supersessions BEGIN SELECT RAISE(ABORT, 'execution profile supersession is write-once'); END; CREATE TRIGGER execution_profile_supersessions_no_delete BEFORE DELETE ON execution_profile_supersessions BEGIN SELECT RAISE(ABORT, 'execution profile supersession is write-once'); END; CREATE TRIGGER execution_profile_supersessions_no_reinsert BEFORE INSERT ON execution_profile_supersessions WHEN EXISTS (SELECT 1 FROM execution_profile_supersessions WHERE (old_profile_id=NEW.old_profile_id AND new_profile_id=NEW.new_profile_id) OR rowid=NEW.rowid) BEGIN SELECT RAISE(ABORT, 'execution profile supersession is write-once'); END;
+CREATE TRIGGER terminal_profile_operations_no_reinsert BEFORE INSERT ON terminal_profile_operations WHEN EXISTS (SELECT 1 FROM terminal_profile_operations WHERE id=NEW.id OR rowid=NEW.rowid OR (terminal_id=NEW.terminal_id AND state='active' AND NEW.state='active')) BEGIN SELECT RAISE(ABORT, 'terminal profile operation identities are write-once'); END;
+"""  # noqa: E501
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -3436,6 +3447,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (34, _MIGRATION_034_PROFESSIONAL_EVIDENCE),
     (35, _MIGRATION_035_CAUSALITY_AND_TRUE_WALK_FORWARD),
     (36, _MIGRATION_036_RESEARCH_REQUESTS),
+    (37, _MIGRATION_037_PROFILE_CAPTURE),
 )
 
 

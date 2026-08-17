@@ -118,6 +118,7 @@ _MT5_IMPORT_ALLOWED_DIRS = (_REPO_RTB_SRC / "mt5client",)
 _MT5_IMPORT_ALLOWED_FILES = (
     _REPO_RTB_SRC / "api" / "deps.py",
     _REPO_RTB_SRC / "mcp" / "__main__.py",
+    _REPO_RTB_SRC / "tester" / "profile_probe.py",
 )
 
 # Capability/tool NAME pattern that would indicate a trade/order/
@@ -458,8 +459,9 @@ class TestNoTradeCapabilityExists:
         """D2 hardening: scan every `.py` under `backend/src/rtb` and
         assert a raw `import MetaTrader5` / `from MetaTrader5` appears
         ONLY in the reviewed locations — `rtb.mt5client` (which in fact
-        imports nothing, taking the API by injection) plus the two lazy
-        factories in `rtb/api/deps.py` and `rtb/mcp/__main__.py` (change
+        imports nothing, taking the API by injection), the two lazy
+        factories in `rtb/api/deps.py` and `rtb/mcp/__main__.py`, and the
+        ownership-contained read-only `rtb/tester/profile_probe.py` helper (change
         `mcp-server-launcher`), each of which returns the RAW module
         UNWRAPPED — the wrap happens one seam later, when the caller hands
         that module to `MT5Connection.__init__`
@@ -482,7 +484,7 @@ class TestNoTradeCapabilityExists:
 
         assert not offending, (
             "raw `MetaTrader5` imports must be confined to rtb.mt5client and the "
-            "reviewed rtb/api/deps.py / rtb/mcp/__main__.py lazy factories; found "
+            "reviewed API/MCP factories and read-only profile probe; found "
             "unexpected import(s) in:\n" + "\n".join(offending)
         )
 

@@ -1,0 +1,330 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+
+import pytest
+
+from rtb.doctor.service import _has_complete_profile
+from rtb.process_inventory import ProcessInfo
+from rtb.registry import Mode, TerminalConfig
+from rtb.storage import db
+from rtb.storage.campaigns import CampaignExecutionProfileInput, ExecutionProfileRepository
+from rtb.storage.operator_jobs import OperatorJobRepository
+from rtb.tester.profile_probe import CaptureBlocked, _symbol_suffix, capture_profile
+
+
+def _payload() -> tuple[dict[str, object], dict[str, object]]:
+    snapshot = '{"entries":[],"version":1}'
+    observed = {
+        "currency": "USD", "leverage": 100, "terminal_build": 5370,
+        "broker": "Broker", "data_server": "Demo", "account_mode": "hedging",
+        "symbol": "EURUSD", "symbol_suffix": "", "symbol_digits": 5,
+        "point": 0.00001, "contract_size": 100000.0, "volume_min": 0.01,
+        "volume_max": 100.0, "volume_step": 0.01, "stops_level_points": 0,
+        "freeze_level_points": 0, "spread_points": 12.0, "swap_long": -1.0,
+        "swap_short": 0.5,
+    }
+    declared = {
+        "symbol": "EURUSD", "base_symbol": "EURUSD", "model": 4, "deposit": 10000.0,
+        "tester_agent": "local",
+        "commission_per_lot": 2.5, "slippage_points": 3.0,
+        "sessions": ["mon-fri:00:00-23:59"], "timezone": "UTC",
+        "dataset_snapshot_json": snapshot,
+        "dataset_sha256": hashlib.sha256(snapshot.encode()).hexdigest(),
+    }
+    return observed, declared
+class Owned:
+    def __init__(self, *, exit_code: int = 0, gap: bool = False, timeout: bool = False):
+        self.exit_code, self.ownership_verified, self.timeout = exit_code, not gap, timeout
+        self.terminated = self.closed = self.termination_requested = False
+    def resume(self): pass
+    def request_termination(self): self.terminated = self.termination_requested = True
+    def close(self): self.closed = True
+    def communicate_tree(self, **_):
+        if self.timeout:
+            raise TimeoutError("late")
+        observed, _ = _payload()
+        return self.exit_code, json.dumps(observed), "child failed" if self.exit_code else ""
+class Launcher:
+    def __init__(self, owned: Owned | None = None, error: Exception | None = None):
+        self.owned, self.error, self.started = owned or Owned(), error, False
+    def start(self, *_):
+        self.started = True
+        if self.error:
+            raise self.error
+        return self.owned
+    def owner_exists(self, _): return False
+def _terminal() -> TerminalConfig:
+    return TerminalConfig(id="research_01", path="C:/MT5/Research-01/terminal64.exe",
+                          mode=Mode.RESEARCH, installed=True)
+def _capture(conn: sqlite3.Connection, launcher: Launcher, **kwargs):
+    _, declarations = _payload()
+    return capture_profile(conn, _terminal(), declarations, launcher=launcher,
+                           inventory=lambda: (), **kwargs)
+def test_foreign_pid_blocks_before_spawn_and_is_not_signalled() -> None:
+    foreign = ProcessInfo(991, _terminal().path, "terminal64.exe /portable")
+    launcher = Launcher()
+    with pytest.raises(CaptureBlocked, match="foreign PID 991"):
+        capture_profile(db.connect(":memory:"), _terminal(), _payload()[1], launcher=launcher,
+                        inventory=lambda: (foreign,))
+    assert not launcher.started and foreign.pid == 991
+def test_concurrent_capture_lease_blocks() -> None:
+    conn = db.connect(":memory:")
+    conn.execute("INSERT INTO terminal_profile_operations VALUES (?,?,?,?,?,?,?)",
+                 ("busy", "research_01", "active", "owner", "now", None, None))
+    with pytest.raises(CaptureBlocked, match="already active"):
+        _capture(conn, Launcher())
+def test_spawn_failure_is_recorded() -> None:
+    conn = db.connect(":memory:")
+    with pytest.raises(CaptureBlocked, match="spawn failed"):
+        _capture(conn, Launcher(error=OSError("no spawn")))
+    assert conn.execute("SELECT state FROM terminal_profile_operations").fetchone() == ("failed",)
+def test_timeout_terminates_only_owned_tree() -> None:
+    owned = Owned(timeout=True)
+    with pytest.raises(CaptureBlocked, match="timed out"):
+        _capture(db.connect(":memory:"), Launcher(owned))
+    assert owned.terminated and owned.closed
+def test_child_crash_blocks_capture() -> None:
+    with pytest.raises(CaptureBlocked, match="child exited 1"):
+        _capture(db.connect(":memory:"), Launcher(Owned(exit_code=1)))
+def test_ownership_gap_blocks_capture() -> None:
+    with pytest.raises(CaptureBlocked, match="ownership evidence"):
+        _capture(db.connect(":memory:"), Launcher(Owned(gap=True)))
+def test_missing_declaration_blocks_before_spawn() -> None:
+    declarations = _payload()[1]
+    del declarations["timezone"]
+    launcher = Launcher()
+    with pytest.raises(CaptureBlocked, match="timezone"):
+        capture_profile(db.connect(":memory:"), _terminal(), declarations, launcher=launcher,
+                        inventory=lambda: ())
+    assert not launcher.started
+def test_correction_creates_new_profile_and_supersession() -> None:
+    conn = db.connect(":memory:")
+    first = _capture(conn, Launcher())
+    declarations = _payload()[1] | {"slippage_points": 4.0}
+    second = capture_profile(conn, _terminal(), declarations, launcher=Launcher(),
+                             inventory=lambda: (), supersedes=first,
+                             reason="operator correction", actor="operator")
+    assert conn.execute("SELECT old_profile_id,new_profile_id FROM "
+                        "execution_profile_supersessions").fetchone() == (first, second)
+def test_provenance_is_structurally_immutable() -> None:
+    conn = db.connect(":memory:")
+    with pytest.raises(sqlite3.IntegrityError, match="write-once"):
+        conn.execute("UPDATE execution_profile_fields SET value_json='null' WHERE profile_id=?",
+                     (_capture(conn, Launcher()),))
+
+
+def test_reuse_requires_exact_provenance() -> None:
+    conn = db.connect(":memory:")
+    profile_id = _capture(conn, Launcher())
+    recaptured_id = _capture(conn, Launcher(), actor="different operator")
+    rows = conn.execute(
+        "SELECT schema_version,profile_json,profile_sha256 FROM "
+        "tester_execution_profiles ORDER BY id"
+    ).fetchall()
+    assert recaptured_id != profile_id
+    assert [row[0] for row in rows] == [2, 2]
+    assert rows[0][1] != rows[1][1] and rows[0][2] != rows[1][2]
+    assert json.loads(rows[0][1])["model"]["value"] == 4
+    assert json.loads(rows[1][1])["model"]["source_identity"] == "different operator"
+
+
+def test_campaign_binding_keeps_original_v2_identity_after_recapture() -> None:
+    conn = db.connect(":memory:")
+    first_id = _capture(conn, Launcher())
+    first = conn.execute(
+        "SELECT schema_version,model,profile_json,profile_sha256 "
+        "FROM tester_execution_profiles WHERE id=?", (first_id,)
+    ).fetchone()
+    conn.execute(
+        "INSERT INTO campaigns (campaign_id,spec_json,limits_json,train_start_utc,"
+        "train_end_utc,validation_start_utc,validation_end_utc,oos_start_utc,oos_end_utc,"
+        "state,created_at_utc) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        ("profile-campaign", "{}",
+         '{"max_candidates":1,"max_generations":1,"max_optimization_passes":1,'
+         '"max_campaign_runtime_seconds":60.0,"max_parameter_count":4,'
+         '"max_strategy_complexity_score":10.0}',
+         "2025-01-01T00:00:00Z", "2025-02-01T00:00:00Z", "2025-02-01T00:00:00Z",
+         "2025-03-01T00:00:00Z", "2025-03-01T00:00:00Z", "2025-04-01T00:00:00Z",
+         "ACTIVE", "2026-08-15T00:00:00Z"),
+    )
+    campaign_id = conn.execute("SELECT id FROM campaigns").fetchone()[0]
+    repo = ExecutionProfileRepository(conn)
+    bound = repo.bind_once(
+        campaign_id, profile=CampaignExecutionProfileInput(*first),
+        recorded_at_utc="2026-08-15T00:00:00Z",
+    )
+    second_id = _capture(conn, Launcher(), actor="different operator")
+    assert second_id != first_id
+    assert repo.project_for_campaign(campaign_id) == bound
+    assert bound.profile_id == first_id
+    assert (bound.provenance_status, bound.decisive_status) == (
+        "CURRENT", "PROFILE_ELIGIBLE",
+    )
+
+
+@pytest.mark.parametrize(
+    ("field", "column", "bad_value"),
+    [("broker", "source_identity", ""), ("broker", "verification", ""),
+     ("broker", "captured_at_utc", "not-a-timestamp"),
+     ("broker", "source_kind", "declared"), ("model", "source_kind", "observed")],
+)
+def test_doctor_rejects_forged_or_blank_provenance(
+    field: str, column: str, bad_value: str
+) -> None:
+    source = db.connect(":memory:")
+    profile_id = _capture(source, Launcher())
+    assert _has_complete_profile(source)
+    conn = db.connect(":memory:")
+    profile_row = source.execute(
+        "SELECT schema_version,model,profile_json,profile_sha256,recorded_at_utc "
+        "FROM tester_execution_profiles WHERE id=?", (profile_id,)
+    ).fetchone()
+    conn.execute(
+        "INSERT INTO tester_execution_profiles "
+        "(schema_version,model,profile_json,profile_sha256,recorded_at_utc) "
+        "VALUES (?,?,?,?,?)", profile_row,
+    )
+    rows = source.execute(
+        "SELECT field_name,value_json,source_kind,source_identity,captured_at_utc,verification "
+        "FROM execution_profile_fields WHERE profile_id=?", (profile_id,)
+    ).fetchall()
+    index = {"source_kind": 2, "source_identity": 3, "captured_at_utc": 4,
+             "verification": 5}[column]
+    forged = []
+    for row in rows:
+        changed = list(row)
+        if row[0] == field:
+            changed[index] = bad_value
+        forged.append((1, *changed))
+    conn.executemany("INSERT INTO execution_profile_fields VALUES (?,?,?,?,?,?,?)", forged)
+    assert not _has_complete_profile(conn)
+
+
+def test_doctor_never_treats_legacy_v1_identity_as_readiness_eligible() -> None:
+    source = db.connect(":memory:")
+    profile_id = _capture(source, Launcher())
+    values = {
+        field: json.loads(value_json)
+        for field, value_json in source.execute(
+            "SELECT field_name,value_json FROM execution_profile_fields WHERE profile_id=?",
+            (profile_id,),
+        )
+    }
+    legacy_json = json.dumps(values, sort_keys=True, separators=(",", ":"))
+    conn = db.connect(":memory:")
+    cursor = conn.execute(
+        "INSERT INTO tester_execution_profiles "
+        "(schema_version,model,profile_json,profile_sha256,recorded_at_utc) "
+        "VALUES (1,4,?,?,?)",
+        (
+            legacy_json,
+            hashlib.sha256(legacy_json.encode()).hexdigest(),
+            "2026-08-15T00:00:00Z",
+        ),
+    )
+    rows = source.execute(
+        "SELECT field_name,value_json,source_kind,source_identity,captured_at_utc,verification "
+        "FROM execution_profile_fields WHERE profile_id=?",
+        (profile_id,),
+    ).fetchall()
+    conn.executemany(
+        "INSERT INTO execution_profile_fields VALUES (?,?,?,?,?,?,?)",
+        [(cursor.lastrowid, *row) for row in rows],
+    )
+
+    assert not _has_complete_profile(conn)
+
+
+def test_doctor_requires_model_four_for_readiness() -> None:
+    source = db.connect(":memory:")
+    profile_id = _capture(source, Launcher())
+    identity = json.loads(
+        source.execute(
+            "SELECT profile_json FROM tester_execution_profiles WHERE id=?", (profile_id,)
+        ).fetchone()[0]
+    )
+    identity["model"]["value"] = 1
+    profile_json = json.dumps(identity, sort_keys=True, separators=(",", ":"))
+    conn = db.connect(":memory:")
+    cursor = conn.execute(
+        "INSERT INTO tester_execution_profiles "
+        "(schema_version,model,profile_json,profile_sha256,recorded_at_utc) "
+        "VALUES (2,1,?,?,?)",
+        (
+            profile_json,
+            hashlib.sha256(profile_json.encode()).hexdigest(),
+            "2026-08-15T00:00:00Z",
+        ),
+    )
+    rows = source.execute(
+        "SELECT field_name,value_json,source_kind,source_identity,captured_at_utc,verification "
+        "FROM execution_profile_fields WHERE profile_id=?",
+        (profile_id,),
+    ).fetchall()
+    conn.executemany(
+        "INSERT INTO execution_profile_fields VALUES (?,?,?,?,?,?,?)",
+        [
+            (cursor.lastrowid, field, "1" if field == "model" else value, *provenance)
+            for field, value, *provenance in rows
+        ],
+    )
+
+    assert not _has_complete_profile(conn)
+
+
+def test_observed_field_correction_is_explicitly_attributed() -> None:
+    conn = db.connect(":memory:")
+    first = _capture(conn, Launcher())
+    declarations = _payload()[1] | {"observed_corrections": {"spread_points": 15.0}}
+    second = capture_profile(conn, _terminal(), declarations, launcher=Launcher(),
+                             inventory=lambda: (), supersedes=first,
+                             reason="measured correction", actor="operator")
+    assert second != first
+    assert conn.execute(
+        "SELECT source_kind,source_identity,verification FROM execution_profile_fields "
+        "WHERE profile_id=? AND field_name='spread_points'", (second,)
+    ).fetchone() == ("declared", "operator", "operator-corrected")
+
+
+def test_capture_and_drive_share_terminal_lease_and_stale_capture_recovers() -> None:
+    conn = db.connect(":memory:")
+    repo = OperatorJobRepository(conn)
+    repo.create(kind="drive", candidate_public_id="candidate", campaign_public_id="campaign",
+                terminal_id="research_01", arguments=("python",))
+    with pytest.raises(CaptureBlocked, match="already active"):
+        _capture(conn, Launcher())
+    conn.execute("UPDATE operator_jobs SET state='lost'")
+    conn.execute("INSERT INTO terminal_profile_operations VALUES (?,?,?,?,?,?,?)",
+                 ("live", "research_01", "active", "present", "now", None, None))
+    with pytest.raises(sqlite3.IntegrityError, match="active profile capture"):
+        repo.create(kind="drive", candidate_public_id="other", campaign_public_id="other",
+                    terminal_id="research_01", arguments=("python",))
+    conn.execute("UPDATE terminal_profile_operations SET state='failed' WHERE id='live'")
+    conn.execute("INSERT INTO terminal_profile_operations VALUES (?,?,?,?,?,?,?)",
+                 ("stale", "research_01", "active", "absent", "2000-01-01T00:00:00Z",
+                  None, None))
+    assert _capture(conn, Launcher())
+    assert conn.execute(
+        "SELECT state FROM terminal_profile_operations WHERE id='stale'"
+    ).fetchone() == ("failed",)
+
+
+def test_raw_replace_is_blocked_and_broker_suffix_uses_base_symbol() -> None:
+    conn = db.connect(":memory:")
+    profile_id = _capture(conn, Launcher())
+    with pytest.raises(sqlite3.IntegrityError, match="write-once"):
+        conn.execute("INSERT OR REPLACE INTO execution_profile_fields SELECT * FROM "
+                     "execution_profile_fields WHERE profile_id=? AND field_name='broker'",
+                     (profile_id,))
+    declarations = _payload()[1] | {"slippage_points": 4.0}
+    corrected = capture_profile(conn, _terminal(), declarations, launcher=Launcher(),
+                                inventory=lambda: (), supersedes=profile_id,
+                                reason="corrected cost", actor="operator")
+    with pytest.raises(sqlite3.IntegrityError, match="write-once"):
+        conn.execute("INSERT OR REPLACE INTO execution_profile_supersessions SELECT * FROM "
+                     "execution_profile_supersessions WHERE old_profile_id=? AND new_profile_id=?",
+                     (profile_id, corrected))
+    assert _symbol_suffix("EURUSD.a", "EURUSD") == ".a"

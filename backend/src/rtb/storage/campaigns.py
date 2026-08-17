@@ -60,7 +60,7 @@ import math
 import sqlite3
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 from rtb.storage.db import transaction
 from rtb.storage.errors import (
@@ -354,6 +354,121 @@ class CampaignRobustnessConfigInput:
     optimization_json: str
 
 
+_V2_PROFILE_FIELDS = frozenset(
+    (
+        "schema_version model deposit currency leverage terminal_id terminal_build tester_agent "
+        "broker data_server account_mode symbol symbol_suffix symbol_digits point contract_size "
+        "volume_min volume_max volume_step stops_level_points freeze_level_points spread_points "
+        "commission_per_lot swap_long swap_short slippage_points sessions timezone "
+        "dataset_snapshot_json dataset_sha256"
+    ).split()
+)
+_V2_DECLARED_FIELDS = frozenset(
+    (
+        "model deposit tester_agent commission_per_lot slippage_points sessions timezone "
+        "dataset_snapshot_json dataset_sha256"
+    ).split()
+)
+_V2_CORRECTABLE_OBSERVED_FIELDS = frozenset(
+    (
+        "currency leverage terminal_build broker data_server account_mode symbol symbol_suffix "
+        "symbol_digits point contract_size volume_min volume_max volume_step stops_level_points "
+        "freeze_level_points spread_points swap_long swap_short"
+    ).split()
+)
+_V2_PROVENANCE_KEYS = frozenset(
+    {"value", "source_kind", "source_identity", "captured_at", "verification"}
+)
+
+
+def _is_utc_timestamp(value: object) -> bool:
+    if not isinstance(value, str) or not value or value.strip() != value:
+        return False
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return parsed.tzinfo is not None and parsed.utcoffset() == UTC.utcoffset(parsed)
+
+
+def _validate_v2_profile_identity(model: int, payload: object) -> None:
+    if model != 4 or isinstance(model, bool):
+        raise ValueError("profile_json v2 authority requires MT5 Model 4")
+    if not isinstance(payload, dict) or set(payload) != _V2_PROFILE_FIELDS:
+        raise ValueError("profile_json v2 must contain the exact canonical profile fields")
+    if any(not isinstance(field, dict) or set(field) != _V2_PROVENANCE_KEYS
+           for field in payload.values()):
+        raise ValueError("profile_json v2 must contain canonical provenance fields")
+
+    terminal_id = payload["terminal_id"]["value"]
+    if not isinstance(terminal_id, str) or not terminal_id or terminal_id.strip() != terminal_id:
+        raise ValueError("profile_json v2 terminal_id must be non-blank canonical text")
+    if payload["model"]["value"] != 4 or isinstance(payload["model"]["value"], bool):
+        raise ValueError("profile_json v2 Model 4 disagrees with its envelope")
+
+    values = {name: field["value"] for name, field in payload.items()}
+    try:
+        # Import lazily so the storage module does not trigger the tester package's
+        # process-facing facade during module initialization.
+        from rtb.tester.profile import TesterExecutionProfile
+
+        TesterExecutionProfile.from_json(
+            json.dumps(
+                values,
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=False,
+                allow_nan=False,
+            )
+        )
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            "profile_json v2 has invalid TesterExecutionProfile values"
+        ) from exc
+
+    for name, field in payload.items():
+        source_kind = field["source_kind"]
+        source_identity = field["source_identity"]
+        verification = field["verification"]
+        if (
+            not isinstance(source_identity, str)
+            or not source_identity
+            or source_identity.strip() != source_identity
+            or not _is_utc_timestamp(field["captured_at"])
+        ):
+            raise ValueError(f"profile_json v2 field {name!r} has invalid provenance")
+        if name in _V2_DECLARED_FIELDS:
+            valid = source_kind == "declared" and verification == "verified"
+        elif source_kind == "observed":
+            valid = source_identity == terminal_id and verification == "verified"
+        else:
+            valid = (
+                name in _V2_CORRECTABLE_OBSERVED_FIELDS
+                and source_kind == "declared"
+                and verification == "operator-corrected"
+            )
+        if not valid:
+            raise ValueError(f"profile_json v2 field {name!r} has invalid provenance semantics")
+
+
+def _valid_v2_profile_record(record: ExecutionProfileRecord) -> bool:
+    if record.schema_version != 2:
+        return True
+    if hashlib.sha256(record.profile_json.encode("utf-8")).hexdigest() != record.profile_sha256:
+        return False
+    try:
+        payload = json.loads(record.profile_json)
+        canonical = json.dumps(
+            payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+        )
+        if canonical != record.profile_json:
+            return False
+        _validate_v2_profile_identity(record.model, payload)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return False
+    return True
+
+
 @dataclass(frozen=True, slots=True)
 class CampaignExecutionProfileInput:
     """Storage-safe canonical profile envelope supplied at campaign creation.
@@ -387,10 +502,15 @@ class CampaignExecutionProfileInput:
         )
         if canonical != self.profile_json:
             raise ValueError("profile_json must use canonical JSON serialization")
-        if payload.get("schema_version") != self.schema_version:
-            raise ValueError("profile_json schema_version disagrees with its envelope")
-        if payload.get("model") != self.model:
-            raise ValueError("profile_json model disagrees with its envelope")
+        if self.schema_version == 1:
+            if payload.get("schema_version") != self.schema_version:
+                raise ValueError("profile_json schema_version disagrees with its envelope")
+            if payload.get("model") != self.model:
+                raise ValueError("profile_json model disagrees with its envelope")
+        elif self.schema_version == 2:
+            _validate_v2_profile_identity(self.model, payload)
+        else:
+            raise ValueError("unsupported execution profile schema_version")
 
 
 @dataclass(frozen=True, slots=True)
@@ -2306,11 +2426,15 @@ class ExecutionProfileRepository:
             "FROM tester_execution_profiles WHERE profile_sha256 = ?",
             (profile_sha256,),
         ).fetchone()
-        return ExecutionProfileRecord(*row) if row is not None else None
+        if row is None:
+            return None
+        record = ExecutionProfileRecord(*row)
+        return record if _valid_v2_profile_record(record) else None
 
     def project_for_campaign(self, campaign_id: int) -> CampaignExecutionProfileProjection:
         row = self._conn.execute(
-            "SELECT p.id, p.profile_sha256, p.model "
+            "SELECT p.id, p.profile_sha256, p.model, p.schema_version, "
+            "p.profile_json, p.recorded_at_utc "
             "FROM campaign_execution_profiles AS binding "
             "JOIN tester_execution_profiles AS p ON p.id = binding.profile_id "
             "WHERE binding.campaign_id = ?",
@@ -2325,14 +2449,23 @@ class ExecutionProfileRepository:
                 provenance_status="LEGACY",
                 decisive_status="INCONCLUSIVE",
             )
-        profile_id, profile_sha256, model = row
+        profile_id, profile_sha256, model, schema_version, profile_json, recorded_at_utc = row
+        record = ExecutionProfileRecord(
+            profile_id,
+            schema_version,
+            model,
+            profile_json,
+            profile_sha256,
+            recorded_at_utc,
+        )
+        current = schema_version == 2 and _valid_v2_profile_record(record)
         return CampaignExecutionProfileProjection(
             campaign_id=campaign_id,
             profile_id=profile_id,
             profile_sha256=profile_sha256,
             model=model,
-            provenance_status="CURRENT",
-            decisive_status="PROFILE_ELIGIBLE" if model == 4 else "INCONCLUSIVE",
+            provenance_status="CURRENT" if current else "LEGACY",
+            decisive_status="PROFILE_ELIGIBLE" if current and model == 4 else "INCONCLUSIVE",
         )
 
     def _get_profile_by_id(self, profile_id: int) -> ExecutionProfileRecord:
@@ -2343,7 +2476,12 @@ class ExecutionProfileRepository:
         ).fetchone()
         if row is None:
             raise KeyError(profile_id)
-        return ExecutionProfileRecord(*row)
+        record = ExecutionProfileRecord(*row)
+        if not _valid_v2_profile_record(record):
+            raise ValueError(
+                f"tester execution profile row {profile_id!r} has invalid v2 authority"
+            )
+        return record
 
     @staticmethod
     def _require_same_profile(
